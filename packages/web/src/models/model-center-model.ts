@@ -1,26 +1,6 @@
-/**
- * Pure-function model and search/filter logic for the Models & Credentials
- * Center.
- *
- * Covers:
- * - Provider and model data structures;
- * - static metadata for mainstream built-in LLM providers (Anthropic, OpenAI,
- *   DeepSeek, Gemini, Ollama, ...);
- * - multi-dimensional search (provider name, ID, description and included
- *   model names);
- * - category counting and default-model option building.
- * - Front-end conventions: pure property-driven logic, zero ID-string guessing.
- *
- * i18n: functions that produce display copy take an optional trailing
- * Model-center pure model builders, option selectors, and validation helpers.
- */
-import {
-  formatModelShortName,
-  type ModelProviderSummary,
-  type ProviderConfig,
-} from '@helmx/protocol/browser'
+import { formatModelShortName, type ModelProviderSummary, type ProviderConfig } from '@helmx/protocol/browser'
 import type { ModelDescriptor } from '../lib/api.js'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
+import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { formatTokens } from '../lib/format.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
@@ -49,9 +29,11 @@ export interface ProviderItem {
   models?: ProviderModelItem[]
 }
 
+export type ProviderFilterTab = 'all' | 'configured'
+export interface FilterProvidersOptions { query?: string; statusTab?: ProviderFilterTab }
+
 const CUSTOM_GATEWAY_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/
 
-/** Parse newline- or comma-separated custom gateway model IDs (trimmed, deduplicated). */
 export function parseCustomModelIds(raw: string): string[] {
   const seen = new Set<string>()
   const out: string[] = []
@@ -65,15 +47,8 @@ export function parseCustomModelIds(raw: string): string[] {
   return out
 }
 
-/** Validate custom gateway create/edit fields against providers.json protocol requirements. */
 export function validateCustomGatewayInput(
-  input: {
-    id: string
-    baseUrl: string
-    modelsText: string
-    isNew: boolean
-    existingIds?: ReadonlyArray<string>
-  },
+  input: { id: string; baseUrl: string; modelsText: string; isNew: boolean; existingIds?: ReadonlyArray<string> },
   t: WebMessageTranslator,
 ): string | null {
   const id = input.id.trim().toLowerCase()
@@ -89,17 +64,10 @@ export function validateCustomGatewayInput(
   const baseUrl = input.baseUrl.trim()
   if (!baseUrl) return t('models.errors.customGatewayEndpointEmpty')
   if (!/^https?:\/\/\S+$/i.test(baseUrl)) return t('models.errors.customGatewayUrlInvalid')
-  if (parseCustomModelIds(input.modelsText).length === 0) {
-    return t('models.errors.customGatewayModelsRequired')
-  }
+  if (parseCustomModelIds(input.modelsText).length === 0) return t('models.errors.customGatewayModelsRequired')
   return null
 }
 
-/**
- * Whether per-model routing disable toggles can actually be saved for this
- * provider: unconfigured static preset previews not present in the live
- * backend catalog cannot be filtered yet.
- */
 export function isProviderFilterEligible(
   provider: ProviderItem | null | undefined,
   catalogModels: ReadonlyArray<ModelDescriptor> = [],
@@ -110,198 +78,104 @@ export function isProviderFilterEligible(
   return catalogModels.some((m) => m.provider.toLowerCase() === key)
 }
 
-export type ProviderFilterTab = 'all' | 'configured'
-
-/**
- * Provider filter pills with labels resolved through the active-locale
- * translator (`common.all` is shared exactly; the configured label is
- * domain copy).
- */
-export function buildProviderFilterTabs(
-  t: WebMessageTranslator,
-): Array<{ key: ProviderFilterTab; label: string }> {
+export function buildProviderFilterTabs(t: WebMessageTranslator): Array<{ key: ProviderFilterTab; label: string }> {
   return [
     { key: 'all', label: t('common.all') },
     { key: 'configured', label: t('models.configured') },
   ]
 }
 
-export interface FilterProvidersOptions {
-  query?: string
-  statusTab?: ProviderFilterTab
+type PresetModelSeed = readonly [id: string, name: string, tags: ReadonlyArray<WebMessageKey | `=${string}`>]
+type PresetProviderSeed = readonly [
+  id: string,
+  name: string,
+  descKey: WebMessageKey,
+  models: ReadonlyArray<PresetModelSeed>,
+  baseUrl?: string,
+  dynamic?: boolean,
+]
+
+const PRESET_PROVIDERS: ReadonlyArray<PresetProviderSeed> = [
+  ['anthropic', 'Anthropic', 'models.preset.anthropic.description', [
+    ['claude-3-7-sonnet', 'Claude 3.7 Sonnet', ['models.tag.hybridReasoning', 'models.tag.code', '=200K']],
+    ['claude-3-5-sonnet', 'Claude 3.5 Sonnet', ['models.tag.generalFoundation', 'models.tag.code', '=200K']],
+    ['claude-3-5-haiku', 'Claude 3.5 Haiku', ['models.tag.fastResponse', 'models.tag.lightweight']],
+  ]],
+  ['openai', 'OpenAI', 'models.preset.openai.description', [
+    ['gpt-4o', 'GPT-4o', ['models.tag.multimodal', 'models.tag.highIntelligence', '=128K']],
+    ['gpt-4o-mini', 'GPT-4o Mini', ['models.tag.greatValue', 'models.tag.fast']],
+    ['o1', 'o1', ['models.tag.deepReasoning', 'models.tag.mathLogic']],
+    ['o3-mini', 'o3-mini', ['models.tag.lightweightReasoning', '=STEM']],
+  ]],
+  ['deepseek', 'DeepSeek', 'models.preset.deepseek.description', [
+    ['deepseek-reasoner', 'DeepSeek R1', ['models.tag.deepThinking', 'models.tag.reinforcementLearning', '=64K']],
+    ['deepseek-chat', 'DeepSeek V3', ['models.tag.generalConversation', 'models.tag.greatValue', '=64K']],
+  ]],
+  ['gemini', 'Google Gemini', 'models.preset.gemini.description', [
+    ['gemini-2.5-pro', 'Gemini 2.5 Pro', ['models.tag.veryLongContext', '=2M']],
+    ['gemini-2.5-flash', 'Gemini 2.5 Flash', ['models.tag.lowLatency', 'models.tag.multimodal']],
+    ['gemini-2.0-flash', 'Gemini 2.0 Flash', ['models.tag.fastResponse']],
+  ]],
+  ['ollama', 'Ollama', 'models.preset.ollama.description', [], 'http://127.0.0.1:11434', true],
+  ['openrouter', 'OpenRouter', 'models.preset.openrouter.description', [], 'https://openrouter.ai/api/v1', true],
+  ['mistral', 'Mistral AI', 'models.preset.mistral.description', [
+    ['mistral-large-latest', 'Mistral Large', ['models.tag.flagshipFoundation', '=128K']],
+    ['codestral-latest', 'Codestral', ['models.tag.codeGeneration', '=32K']],
+    ['ministral-8b-latest', 'Ministral 8B', ['models.tag.edgeFast']],
+  ]],
+  ['groq', 'Groq', 'models.preset.groq.description', [
+    ['llama-3.3-70b-versatile', 'Llama 3.3 70B Versatile', ['models.tag.ultraLowLatency', '=LPU']],
+    ['deepseek-r1-distill-llama-70b', 'DeepSeek R1 Distill 70B', ['models.tag.fastInference']],
+  ]],
+]
+
+export function buildDefaultProviders(t: WebMessageTranslator): ProviderItem[] {
+  return PRESET_PROVIDERS.map(([id, name, descKey, models, baseUrl, dynamic]) => ({
+    id,
+    name,
+    configured: false,
+    modelsCount: models.length,
+    ...(baseUrl !== undefined ? { baseUrl } : {}),
+    ...(dynamic !== undefined ? { dynamic } : {}),
+    description: t(descKey),
+    models: models.map(([mid, mname, tags]) => ({
+      id: mid,
+      name: mname,
+      tags: tags.map((tag) => (tag.startsWith('=') ? tag.slice(1) : t(tag as WebMessageKey))),
+      enabled: true,
+    })),
+  }))
 }
 
-/**
- * Built-in mainstream provider presets with display copy resolved through the
- * translator; brand names, model ids and numeric tokens (200K, LPU, ...) are
- * locale-stable data and stay literal.
- */
-export function buildDefaultProviders(
-  t: WebMessageTranslator,
-): ProviderItem[] {
-  return [
-    {
-      id: 'anthropic',
-      name: 'Anthropic',
-      configured: false,
-      modelsCount: 3,
-      description: t('models.preset.anthropic.description'),
-      models: [
-        { id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet', tags: [t('models.tag.hybridReasoning'), t('models.tag.code'), '200K'], enabled: true },
-        { id: 'claude-3-5-sonnet', name: 'Claude 3.5 Sonnet', tags: [t('models.tag.generalFoundation'), t('models.tag.code'), '200K'], enabled: true },
-        { id: 'claude-3-5-haiku', name: 'Claude 3.5 Haiku', tags: [t('models.tag.fastResponse'), t('models.tag.lightweight')], enabled: true },
-      ],
-    },
-    {
-      id: 'openai',
-      name: 'OpenAI',
-      configured: false,
-      modelsCount: 4,
-      description: t('models.preset.openai.description'),
-      models: [
-        { id: 'gpt-4o', name: 'GPT-4o', tags: [t('models.tag.multimodal'), t('models.tag.highIntelligence'), '128K'], enabled: true },
-        { id: 'gpt-4o-mini', name: 'GPT-4o Mini', tags: [t('models.tag.greatValue'), t('models.tag.fast')], enabled: true },
-        { id: 'o1', name: 'o1', tags: [t('models.tag.deepReasoning'), t('models.tag.mathLogic')], enabled: true },
-        { id: 'o3-mini', name: 'o3-mini', tags: [t('models.tag.lightweightReasoning'), 'STEM'], enabled: true },
-      ],
-    },
-    {
-      id: 'deepseek',
-      name: 'DeepSeek',
-      configured: false,
-      modelsCount: 2,
-      description: t('models.preset.deepseek.description'),
-      models: [
-        { id: 'deepseek-reasoner', name: 'DeepSeek R1', tags: [t('models.tag.deepThinking'), t('models.tag.reinforcementLearning'), '64K'], enabled: true },
-        { id: 'deepseek-chat', name: 'DeepSeek V3', tags: [t('models.tag.generalConversation'), t('models.tag.greatValue'), '64K'], enabled: true },
-      ],
-    },
-    {
-      id: 'gemini',
-      name: 'Google Gemini',
-      configured: false,
-      modelsCount: 3,
-      description: t('models.preset.gemini.description'),
-      models: [
-        { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', tags: [t('models.tag.veryLongContext'), '2M'], enabled: true },
-        { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', tags: [t('models.tag.lowLatency'), t('models.tag.multimodal')], enabled: true },
-        { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash', tags: [t('models.tag.fastResponse')], enabled: true },
-      ],
-    },
-    {
-      id: 'ollama',
-      name: 'Ollama',
-      configured: false,
-      modelsCount: 0,
-      baseUrl: 'http://127.0.0.1:11434',
-      dynamic: true,
-      description: t('models.preset.ollama.description'),
-      models: [],
-    },
-    {
-      id: 'openrouter',
-      name: 'OpenRouter',
-      configured: false,
-      modelsCount: 0,
-      baseUrl: 'https://openrouter.ai/api/v1',
-      dynamic: true,
-      description: t('models.preset.openrouter.description'),
-      models: [],
-    },
-    {
-      id: 'mistral',
-      name: 'Mistral AI',
-      configured: false,
-      modelsCount: 3,
-      description: t('models.preset.mistral.description'),
-      models: [
-        { id: 'mistral-large-latest', name: 'Mistral Large', tags: [t('models.tag.flagshipFoundation'), '128K'], enabled: true },
-        { id: 'codestral-latest', name: 'Codestral', tags: [t('models.tag.codeGeneration'), '32K'], enabled: true },
-        { id: 'ministral-8b-latest', name: 'Ministral 8B', tags: [t('models.tag.edgeFast')], enabled: true },
-      ],
-    },
-    {
-      id: 'groq',
-      name: 'Groq',
-      configured: false,
-      modelsCount: 2,
-      description: t('models.preset.groq.description'),
-      models: [
-        { id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B Versatile', tags: [t('models.tag.ultraLowLatency'), 'LPU'], enabled: true },
-        { id: 'deepseek-r1-distill-llama-70b', name: 'DeepSeek R1 Distill 70B', tags: [t('models.tag.fastInference')], enabled: true },
-      ],
-    },
-  ]
-}
-
-/**
- * Count total and configured providers.
- */
-export function buildProviderCategoryCounts(
-  providers: ProviderItem[],
-): Record<ProviderFilterTab, number> {
+export function buildProviderCategoryCounts(providers: ProviderItem[]): Record<ProviderFilterTab, number> {
   let configured = 0
-  for (const p of providers) {
-    if (p.configured) configured++
-  }
-  return {
-    all: providers.length,
-    configured,
-  }
+  for (const p of providers) if (p.configured) configured++
+  return { all: providers.length, configured }
 }
 
-/**
- * Default provider ordering: configured first, then ascending by name.
- */
 export function sortProvidersConfiguredFirst(providers: ProviderItem[]): ProviderItem[] {
-  return [...providers].sort(
-    (a, b) =>
-      Number(b.configured) - Number(a.configured) ||
-      a.name.localeCompare(b.name),
-  )
+  return [...providers].sort((a, b) => Number(b.configured) - Number(a.configured) || a.name.localeCompare(b.name))
 }
 
-/**
- * Extract the first N available model short names for the card preview plus
- * the remaining count.
- */
 export function summarizeCardModels(
   provider: ProviderItem,
   maxPreview = 3,
 ): { previewNames: string[]; remainingCount: number } {
   const available = (provider.models ?? []).filter((m) => m.enabled !== false)
   const previewNames = available.slice(0, maxPreview).map((m) => formatModelShortName(m.name || m.id))
-  const totalAvailable = available.length
-  return {
-    previewNames,
-    remainingCount: Math.max(0, totalAvailable - previewNames.length),
-  }
+  return { previewNames, remainingCount: Math.max(0, available.length - previewNames.length) }
 }
 
-/**
- * Multi-dimensional provider filtering:
- * matches the category status (all / configured) and a keyword (provider
- * name, ID, description or included model id/name).
- */
-export function filterProviders(
-  providers: ProviderItem[],
-  options: FilterProvidersOptions,
-): ProviderItem[] {
+export function filterProviders(providers: ProviderItem[], options: FilterProvidersOptions): ProviderItem[] {
   const query = options.query ?? ''
   const statusTab = options.statusTab ?? 'all'
   return providers.filter((provider) => {
     if (statusTab === 'configured' && !provider.configured) return false
     if (matchesNormalizedQuery(query, [provider.id, provider.name, provider.description])) return true
-    return Boolean(
-      provider.models?.some((m) => matchesNormalizedQuery(query, [m.id, m.name, ...(m.tags ?? [])])),
-    )
+    return Boolean(provider.models?.some((m) => matchesNormalizedQuery(query, [m.id, m.name, ...(m.tags ?? [])])))
   })
 }
 
-/**
- * Merge the preset providers with the live backend catalog, runtime
- * credentials, custom gateways and catalog models.
- */
 export function buildMergedProviders(
   baseProviders: ProviderItem[],
   credentials: Array<{ id: string; configured?: boolean }> | undefined,
@@ -310,27 +184,18 @@ export function buildMergedProviders(
   catalog: ModelProviderSummary[] | undefined,
   t: WebMessageTranslator,
 ): ProviderItem[] {
-  const configuredIds = new Set(
-    (credentials ?? [])
-      .filter((c) => Boolean(c.configured))
-      .map((c) => c.id.toLowerCase()),
-  )
-
+  const configuredIds = new Set((credentials ?? []).filter((c) => Boolean(c.configured)).map((c) => c.id.toLowerCase()))
   const modelsByProvider = new Map<string, ModelDescriptor[]>()
   for (const m of catalogModels ?? []) {
-    const list = modelsByProvider.get(m.provider) ?? []
-    list.push(m)
-    modelsByProvider.set(m.provider, list)
+    const list = modelsByProvider.get(m.provider)
+    if (list) list.push(m)
+    else modelsByProvider.set(m.provider, [m])
   }
 
-  // 1. Seed an id-keyed map from the high-fidelity preset metadata.
-  const providerMap = new Map<string, ProviderItem>()
-  for (const base of baseProviders) {
-    providerMap.set(base.id.toLowerCase(), { ...base })
-  }
+  const providerMap = new Map<string, ProviderItem>(
+    baseProviders.map((base) => [base.id.toLowerCase(), { ...base }] as const),
+  )
 
-  // 2. Merge the full backend provider catalog pulled live (magpie plus every
-  //    plugin- or externally-registered provider).
   for (const cat of catalog ?? []) {
     const key = cat.id.toLowerCase()
     const existing = providerMap.get(key)
@@ -340,9 +205,7 @@ export function buildMergedProviders(
       existing.dynamic = Boolean(cat.dynamic || existing.dynamic)
       existing.pluginId = cat.pluginId || existing.pluginId
       existing.authMethods = cat.authMethods ?? existing.authMethods
-      if (cat.modelCount && cat.modelCount > existing.modelsCount) {
-        existing.modelsCount = cat.modelCount
-      }
+      if (cat.modelCount && cat.modelCount > existing.modelsCount) existing.modelsCount = cat.modelCount
     } else {
       providerMap.set(key, {
         id: cat.id,
@@ -360,15 +223,10 @@ export function buildMergedProviders(
     }
   }
 
-  // 3. Merge custom gateways (store.providers).
   for (const gw of gateways ?? []) {
     const key = gw.id.toLowerCase()
     const existing = providerMap.get(key)
-    const fallbackModels: ProviderModelItem[] = (gw.models ?? []).map((id) => ({
-      id,
-      name: id,
-      enabled: true,
-    }))
+    const fallbackModels: ProviderModelItem[] = (gw.models ?? []).map((id) => ({ id, name: id, enabled: true }))
     if (existing) {
       existing.name = gw.label || existing.name || gw.id
       existing.baseUrl = gw.baseUrl || existing.baseUrl
@@ -396,26 +254,15 @@ export function buildMergedProviders(
     }
   }
 
-  // 4. Reconcile credential state and model counts (credentials and the live
-  //    catalog win).
-  for (const [key, p] of providerMap.entries()) {
+  for (const [key, p] of providerMap) {
     const remoteModels = modelsByProvider.get(key)
-    const isConfiguredByKey = configuredIds.has(key)
-    const hasAvailableModel = Boolean(remoteModels && remoteModels.some((m) => m.available))
-    p.configured = Boolean(p.configured || isConfiguredByKey || hasAvailableModel)
-
-    // 5. Aggregate live catalog models and refresh the count. The checked
-    //    state means "routing enabled": it is driven by `disabled` only and
-    //    decoupled from credential availability — otherwise saving a key for a
-    //    provider without credentials would wrongly disable all its models;
-    //    `available` feeds the model picker / default-model option filtering.
+    p.configured = Boolean(p.configured || configuredIds.has(key) || remoteModels?.some((m) => m.available))
+    // Checked state means routing-enabled (`!disabled`), decoupled from credential availability so saving
+    // an unconfigured provider does not lose its routing selections.
     if (remoteModels && remoteModels.length > 0) {
       p.modelsCount = remoteModels.length
       p.models = remoteModels.map((m) => {
-        // Tag order: thinking models first, then the real known window
-        // (positive token count, compact format); never guess or default an
-        // unknown window; keep undefined when neither applies (empty semantics
-        // suppress the badge rendering).
+        // Tag order: thinking first, then known positive context window (never guess/default unknown windows).
         const tags: string[] = []
         if (m.thinkingLevels && m.thinkingLevels.length > 1) tags.push(t('models.tag.thinking'))
         if (typeof m.contextWindow === 'number' && m.contextWindow > 0) {
@@ -431,10 +278,5 @@ export function buildMergedProviders(
     }
   }
 
-  // 6. Order: configured first, then ascending alphabetically by name.
-  return Array.from(providerMap.values()).sort(
-    (a, b) =>
-      Number(b.configured) - Number(a.configured) ||
-      a.name.localeCompare(b.name),
-  )
+  return sortProvidersConfiguredFirst(Array.from(providerMap.values()))
 }

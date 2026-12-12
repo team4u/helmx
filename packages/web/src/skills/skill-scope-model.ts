@@ -1,47 +1,27 @@
-/**
- * 技能作用域纯函数模型：
- * - 技能中心按节点选择（默认 Hub `'local'`，或任意在线计算节点；URL 仅携带 `?node=<nodeId>`）；
- * - 会话与待命页 `/` 斜杠菜单按 `(nodeId, cwd?)` 补入节点机器级技能与工作区 `.helmx/skills`。
- *
- * 遵循 Fast Refresh 约定：纯函数与常量只放本模块，不进组件文件。
- */
 import type { SelectOption } from '@helmx/ui'
 import type { NodeInfo, SkillSummary } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 
-/** 技能目录作用域：节点必有值，cwd 仅会话/待命页补全时附带。 */
 export interface SkillScope {
   nodeId: string
   cwd?: string
 }
 
-/** Hub 默认节点 ID（同时用作技能中心 Select 的 Hub 选项值）。 */
 export const HUB_SKILL_NODE_ID = 'local'
 
-/** nodeId 归一：空白/缺省视为 'local'（与内核会话坐标缺省语义一致）。 */
-export function normalizeSkillScopeNodeId(nodeId: string | undefined): string {
-  const trimmed = (nodeId ?? '').trim()
-  return trimmed === '' ? HUB_SKILL_NODE_ID : trimmed
-}
+export const normalizeSkillScopeNodeId = (nodeId: string | undefined): string =>
+  (nodeId ?? '').trim() || HUB_SKILL_NODE_ID
 
-/**
- * 解析技能中心目标的 nodeId：
- * - 未设置时为 Hub 默认（undefined，无需规范化）；
- * - 显式写了 `'local'`、空白或含首尾空格时归一并标记 `shouldNormalize`，由调用方 replace 清理地址栏。
- */
 export function parseSkillCenterNodeId(rawNodeId: string | undefined): {
   nodeId: string | undefined
   shouldNormalize: boolean
 } {
   if (rawNodeId === undefined) return { nodeId: undefined, shouldNormalize: false }
   const trimmed = rawNodeId.trim()
-  if (trimmed === '' || trimmed === HUB_SKILL_NODE_ID) {
-    return { nodeId: undefined, shouldNormalize: true }
-  }
+  if (trimmed === '' || trimmed === HUB_SKILL_NODE_ID) return { nodeId: undefined, shouldNormalize: true }
   return { nodeId: trimmed, shouldNormalize: trimmed !== rawNodeId }
 }
 
-/** 技能中心目标构造函数（Hub 默认不写 nodeId；非 Hub 节点写 nodeId；可选保留 skillId）。 */
 export function skillCenterTarget(
   nodeId: string | undefined,
   keep?: { skillId?: string },
@@ -55,20 +35,14 @@ export function skillCenterTarget(
   }
 }
 
-/** 构建节点副标（主机名/平台/状态，不泄露任何会话或路径信息）。 */
 function formatOnlineNodeMeta(node: NodeInfo, statusLabel: string): string {
-  const host = node.hostname !== undefined && node.hostname !== '' && node.hostname !== node.id
-    ? node.hostname
-    : undefined
-  const platform = node.platform !== undefined && node.platform !== '' ? node.platform : undefined
-  return [host, platform, statusLabel].filter(Boolean).join(' · ')
+  const host = node.hostname && node.hostname !== node.id ? node.hostname : undefined
+  return [host, node.platform || undefined, statusLabel].filter(Boolean).join(' · ')
 }
 
 /**
- * 构建技能中心节点下拉选项：
- * - 第一项恒为 Hub（local）；
- * - 后续为所有可用在线节点（`id !== 'local' && online`）；
- * - 若 URL 深链指向了离线或尚未注册的节点，仍如实保留该选中项（绝不静默回退 Hub）。
+ * Build Skill Center node selector options: Hub (`local`) first, then online remote nodes.
+ * If a URL deep-link targets an offline or unknown node, keep that selection honestly instead of falling back to Hub.
  */
 export function buildSkillNodeOptions(
   nodes: ReadonlyArray<NodeInfo>,
@@ -76,81 +50,51 @@ export function buildSkillNodeOptions(
   t: WebMessageTranslator,
 ): Array<SelectOption<string>> {
   const options: Array<SelectOption<string>> = [
-    {
-      value: HUB_SKILL_NODE_ID,
-      label: t('skills.scope.hub'),
-      icon: 'monitor',
-      meta: t('skills.scope.hubMeta'),
-    },
+    { value: HUB_SKILL_NODE_ID, label: t('skills.scope.hub'), icon: 'monitor', meta: t('skills.scope.hubMeta') },
+    ...nodes
+      .filter((n) => n.id !== HUB_SKILL_NODE_ID && n.online)
+      .map((n) => ({
+        value: n.id,
+        label: n.id,
+        icon: 'network' as const,
+        meta: formatOnlineNodeMeta(n, t('common.online')),
+      })),
   ]
-  for (const node of nodes) {
-    if (node.id === HUB_SKILL_NODE_ID || !node.online) continue
-    options.push({
-      value: node.id,
-      label: node.id,
-      icon: 'network',
-      meta: formatOnlineNodeMeta(node, t('common.online')),
-    })
-  }
-  if (
-    selectedNodeId !== undefined &&
-    selectedNodeId !== HUB_SKILL_NODE_ID &&
-    !options.some((option) => option.value === selectedNodeId)
-  ) {
-    const matched = nodes.find((node) => node.id === selectedNodeId)
-    if (matched !== undefined) {
-      options.push({
-        value: matched.id,
-        label: matched.id,
-        icon: 'network',
-        meta: formatOnlineNodeMeta(matched, t('common.offline')),
-      })
-    } else {
-      options.push({
-        value: selectedNodeId,
-        label: selectedNodeId,
-        icon: 'alert-circle',
-        meta: t('skills.scope.nodeUnavailableMeta'),
-      })
-    }
+  if (selectedNodeId && selectedNodeId !== HUB_SKILL_NODE_ID && !options.some((o) => o.value === selectedNodeId)) {
+    const matched = nodes.find((n) => n.id === selectedNodeId)
+    options.push(
+      matched
+        ? {
+            value: matched.id,
+            label: matched.id,
+            icon: 'network',
+            meta: formatOnlineNodeMeta(matched, t('common.offline')),
+          }
+        : {
+            value: selectedNodeId,
+            label: selectedNodeId,
+            icon: 'alert-circle',
+            meta: t('skills.scope.nodeUnavailableMeta'),
+          },
+    )
   }
   return options
 }
 
-/**
- * 会话的技能目录作用域：
- * - 有 cwd 时返回 `{ nodeId, cwd }`（叠加该工作区 `.helmx/skills`）；
- * - 远端节点即使无 cwd 也有节点机器级技能（返回 `{ nodeId }`）；
- * - local 且无 cwd 时返回 undefined（Hub 目录本身即全部）。
- */
-export function conversationSkillScope(
-  conversation: { nodeId?: string; cwd?: string },
-): SkillScope | undefined {
-  const nodeId = normalizeSkillScopeNodeId(conversation.nodeId)
-  const cwd = (conversation.cwd ?? '').trim()
-  if (cwd !== '') return { nodeId, cwd }
-  if (nodeId !== HUB_SKILL_NODE_ID) return { nodeId }
-  return undefined
-}
-
-/**
- * 待命草稿的有效环境作用域：显式定制（envCustomized）优先，否则回退角色配置；
- * 有 cwd 时携带 cwd，远端节点无 cwd 时仍拉取节点机器级技能，local 无 cwd 返回 undefined。
- */
-export function standbySkillScope(
-  draft: { envCustomized: boolean; envNodeId?: string; envCwd?: string },
-  profile: { nodeId?: string; cwd?: string } | undefined,
-): SkillScope | undefined {
-  const rawNodeId = draft.envCustomized ? draft.envNodeId : profile?.nodeId
-  const rawCwd = draft.envCustomized ? draft.envCwd : profile?.cwd
+function buildScope(rawNodeId: string | undefined, rawCwd: string | undefined): SkillScope | undefined {
   const nodeId = normalizeSkillScopeNodeId(rawNodeId)
   const cwd = (rawCwd ?? '').trim()
   if (cwd !== '') return { nodeId, cwd }
-  if (nodeId !== HUB_SKILL_NODE_ID) return { nodeId }
-  return undefined
+  return nodeId !== HUB_SKILL_NODE_ID ? { nodeId } : undefined
 }
 
-/** 合并目录里属于节点来源（节点机器级根目录或工作区 `.helmx/skills`）的技能。 */
-export function isNodeSourceSkill(skill: SkillSummary): boolean {
-  return skill.source === 'node'
-}
+export const conversationSkillScope = (conversation: { nodeId?: string; cwd?: string }): SkillScope | undefined =>
+  buildScope(conversation.nodeId, conversation.cwd)
+
+export const standbySkillScope = (
+  draft: { envCustomized: boolean; envNodeId?: string; envCwd?: string },
+  profile: { nodeId?: string; cwd?: string } | undefined,
+): SkillScope | undefined =>
+  buildScope(draft.envCustomized ? draft.envNodeId : profile?.nodeId, draft.envCustomized ? draft.envCwd : profile?.cwd)
+
+export const isNodeSourceSkill = (skill: SkillSummary): boolean => skill.source === 'node'

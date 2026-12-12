@@ -1,92 +1,62 @@
-/**
- * 插件包管理纯函数模型
- *
- * 覆盖安装来源（npm / git / 本地路径）的本地识别与展示推导、
- * doctor 结构化检查结果的展示条目化、HTTP 错误诊断文案。
- * 仅做前端输入引导；最终解析与校验由 Hub 安装器裁决。
- */
-import type { HelmxLocale, PluginDoctorReport, PluginPackageSource, PluginSummary, PluginUpdateResult } from '@helmx/protocol/browser'
+import type {
+  HelmxLocale,
+  PluginDoctorReport,
+  PluginPackageSource,
+  PluginSummary,
+  PluginUpdateResult,
+} from '@helmx/protocol/browser'
 import { isAbsoluteTargetPath } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { isPlainRecord } from '../centers/center-utils.js'
+import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 
-/** 安装来源的本地识别结果（仅用于输入引导与安全提示，不预判服务端行为）。 */
 export type PluginSourceKindHint = 'npm' | 'git' | 'local' | 'unknown'
+export interface PluginSourceHint { kind: PluginSourceKindHint; label: string }
+export interface PluginDoctorCheckItem { id: string; label: string; ok: boolean; errorText: string }
 
-export interface PluginSourceHint {
-  kind: PluginSourceKindHint
-  /** 来源的人类可读标签（如「npm 包」「Git 仓库」）。 */
-  label: string
+export const isNpmSource = (input: string): boolean => /^npm:[^\s]/.test(input.trim())
+export const isGitSource = (input: string): boolean => {
+  const v = input.trim()
+  return /^git:[^\s]+$/.test(v) || /^https:\/\/[^\s]+$/.test(v)
 }
-
-/** 识别 `npm:<spec>` 前缀。 */
-export function isNpmSource(input: string): boolean {
-  return /^npm:[^\s]/.test(input.trim())
-}
-
-/** 识别 `git:<repo>[@<ref>]` 或 HTTPS Git URL（可省略 `.git` 和 ref）。 */
-export function isGitSource(input: string): boolean {
-  const value = input.trim()
-  return /^git:[^\s]+$/.test(value) || /^https:\/\/[^\s]+$/.test(value)
-}
-
 /**
- * 识别本地路径：跨平台绝对路径（POSIX `/`、Windows 盘符、UNC，复用 `@helmx/protocol` 的
- * `isAbsoluteTargetPath` 词法判定——与 Hub 端 `parsePluginSource`、会话 cwd 校验同源，
- * 前后端对路径形态的判定永不分裂）或显式 `./`、`../` 相对路径。
+ * Reuses `@helmx/protocol`'s `isAbsoluteTargetPath` (same lexical rules as Hub `parsePluginSource`
+ * and cwd validation so frontend/backend path classification never diverges) plus explicit `./` / `../`.
  */
-export function isLocalSource(input: string): boolean {
-  const value = input.trim()
-  if (isAbsoluteTargetPath(value)) return true
-  return value.startsWith('./') || value.startsWith('../')
+export const isLocalSource = (input: string): boolean => {
+  const v = input.trim()
+  return isAbsoluteTargetPath(v) || v.startsWith('./') || v.startsWith('../')
 }
 
-/** Classify raw installation source text without formatting a localized label. */
+/** Local classification is only for inline input hints; final validation is owned by the Hub installer. */
 function classifyPluginSourceKind(input: string): PluginSourceKindHint {
-  const value = input.trim()
-  if (value === '') return 'unknown'
-  if (isNpmSource(value)) return 'npm'
-  if (isGitSource(value)) return 'git'
-  if (isLocalSource(value)) return 'local'
+  const v = input.trim()
+  if (v === '') return 'unknown'
+  if (isNpmSource(v)) return 'npm'
+  if (isGitSource(v)) return 'git'
+  if (isLocalSource(v)) return 'local'
   return 'unknown'
 }
 
-/**
- * 本地识别安装来源类别：仅用于输入框旁的即时来源提示，
- * 不替代服务端解析（非法输入最终由安装器返回结构化错误）。
- */
-export function detectPluginSourceKind(
-  input: string,
-  t: WebMessageTranslator,
-): PluginSourceHint {
+const SOURCE_KIND_KEYS: Record<Exclude<PluginSourceKindHint, 'unknown'>, WebMessageKey> = {
+  npm: 'plugins.package.sourceKind.npm',
+  git: 'plugins.package.sourceKind.git',
+  local: 'plugins.package.sourceKind.local',
+}
+
+export function detectPluginSourceKind(input: string, t: WebMessageTranslator): PluginSourceHint {
   const kind = classifyPluginSourceKind(input)
-  if (kind === 'npm') return { kind, label: t('plugins.package.sourceKind.npm') }
-  if (kind === 'git') return { kind, label: t('plugins.package.sourceKind.git') }
-  if (kind === 'local') return { kind, label: t('plugins.package.sourceKind.local') }
+  if (kind !== 'unknown') return { kind, label: t(SOURCE_KIND_KEYS[kind]) }
   return { kind: 'unknown', label: input.trim() === '' ? '' : t('plugins.package.sourceKind.unknown') }
 }
 
-/** 来源是否可作为安装请求提交（unknown 时不允许提交，避免盲发）。 */
-export function isInstallSourceSubmittable(input: string): boolean {
-  const kind = classifyPluginSourceKind(input)
-  return kind === 'npm' || kind === 'git' || kind === 'local'
-}
+/** Disallow submitting `unknown` sources so invalid raw input is not sent blindly to the Hub. */
+export const isInstallSourceSubmittable = (input: string): boolean => classifyPluginSourceKind(input) !== 'unknown'
 
-/** 推导受管来源徽章的短标签（npm / git / 本地）。 */
-export function pluginSourceBadgeLabel(
-  source: PluginPackageSource,
-  t: WebMessageTranslator,
-): string {
-  if (source.kind === 'npm') return 'npm'
-  if (source.kind === 'git') return 'git'
-  return t('plugins.package.sourceBadge.local')
-}
+export const pluginSourceBadgeLabel = (source: PluginPackageSource, t: WebMessageTranslator): string =>
+  source.kind === 'npm' || source.kind === 'git' ? source.kind : t('plugins.package.sourceBadge.local')
 
-/** 推导受管来源的完整展示文本（如 `npm:helmx-plugin-foo@^1.2.0`、`https://…#dev`）。 */
-export function pluginSourceDisplayText(source: PluginPackageSource): string {
-  return source.raw
-}
+export const pluginSourceDisplayText = (source: PluginPackageSource): string => source.raw
 
-/** 格式化安装时间为可读本地时间串；非法值回退空串。 */
 export function formatInstalledAt(ms: number, locale?: HelmxLocale): string {
   if (!Number.isFinite(ms) || ms <= 0) return ''
   try {
@@ -96,94 +66,70 @@ export function formatInstalledAt(ms: number, locale?: HelmxLocale): string {
   }
 }
 
-/** doctor 单项检查的展示条目。 */
-export interface PluginDoctorCheckItem {
-  id: string
-  label: string
-  ok: boolean
-  /** 失败时的诊断文本（`code: message`）。 */
-  errorText: string
-}
-
-/** 将结构化 doctor 报告转为逐项展示条目（保持服务端执行顺序）。 */
 export function buildDoctorCheckItems(report: PluginDoctorReport): PluginDoctorCheckItem[] {
   return (report.checks ?? []).map((check) => ({
     id: check.id,
     label: check.label,
     ok: check.error === undefined,
-    errorText:
-      check.error === undefined ? '' : `${check.error.code}: ${check.error.message}`,
+    errorText: check.error === undefined ? '' : `${check.error.code}: ${check.error.message}`,
   }))
 }
 
-/** 提取插件包操作（安装/更新/移除）失败时的诊断文案；409 在途任务给出明确指引。 */
-export function pluginPackageErrorText(
-  err: unknown,
-  action: string,
-  t: WebMessageTranslator,
-): string {
+export function pluginPackageErrorText(err: unknown, action: string, t: WebMessageTranslator): string {
   if (err instanceof Error && 'status' in err && (err as { status?: number }).status === 409) {
-    const code = (err as { code?: string }).code ?? 'plugin_has_live_tasks'
-    return t('plugins.package.errorLiveTasks', { action, code })
+    return t('plugins.package.errorLiveTasks', {
+      action,
+      code: (err as { code?: string }).code ?? 'plugin_has_live_tasks',
+    })
   }
   return err instanceof Error
     ? t('plugins.package.errorWithMessage', { action, message: err.message })
     : t('plugins.package.errorGeneric', { action })
 }
 
+/** Reject any malformed report instead of fabricating partial checks. */
+function isDoctorReportShape(value: unknown): value is PluginDoctorReport {
+  if (!isPlainRecord(value)) return false
+  if (
+    typeof value.dir !== 'string' ||
+    value.dir === '' ||
+    typeof value.ok !== 'boolean' ||
+    !Array.isArray(value.checks)
+  ) {
+    return false
+  }
+  return value.checks.every(
+    (c) =>
+      isPlainRecord(c) &&
+      typeof c.id === 'string' &&
+      typeof c.label === 'string' &&
+      (c.error === undefined ||
+        (isPlainRecord(c.error) && typeof c.error.code === 'string' && typeof c.error.message === 'string')),
+  )
+}
+
 /**
- * 从安装失败错误中提取 doctor 报告并做形状校验，无有效报告时返回 null（绝不编造）。
- *
- * 真实 Hub 安装预检失败（422 plugin_package_doctor_failed）把完整报告放在
- * HelmxError.details.report，经 HTTP 错误信封到达 ApiClientError.details.report；
- * 除此之外的挂载位置一概不认。
+ * Hub 422 `plugin_package_doctor_failed` places the structured report strictly at `err.details.report`;
+ * return null if absent or invalid (never fabricate a report from other shapes).
  */
 export function extractDoctorReport(err: unknown): PluginDoctorReport | null {
-  if (err === null || typeof err !== 'object') return null
-  const details = (err as { details?: unknown }).details
-  if (details === null || typeof details !== 'object' || Array.isArray(details)) return null
-  const candidate = (details as Record<string, unknown>).report
-  return isDoctorReportShape(candidate) ? candidate : null
+  if (!isPlainRecord(err) || !isPlainRecord(err.details)) return null
+  return isDoctorReportShape(err.details.report) ? err.details.report : null
 }
 
-/** 形状校验：dir 非空字符串、ok 布尔、checks 为逐项形状合法的数组；不满足即拒绝。 */
-function isDoctorReportShape(value: unknown): value is PluginDoctorReport {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const report = value as Record<string, unknown>
-  if (typeof report.dir !== 'string' || report.dir === '') return false
-  if (typeof report.ok !== 'boolean') return false
-  if (!Array.isArray(report.checks)) return false
-  return report.checks.every((check) => {
-    if (check === null || typeof check !== 'object' || Array.isArray(check)) return false
-    const c = check as Record<string, unknown>
-    if (typeof c.id !== 'string' || typeof c.label !== 'string') return false
-    if (c.error === undefined) return true
-    if (c.error === null || typeof c.error !== 'object') return false
-    const err = c.error as Record<string, unknown>
-    return typeof err.code === 'string' && typeof err.message === 'string'
-  })
-}
+export const listManagedPlugins = (plugins: readonly PluginSummary[]): PluginSummary[] =>
+  plugins.filter((plugin) => plugin.managed !== undefined)
 
-/** 筛选出由包管理器托管、支持更新与卸载的外部插件。 */
-export function listManagedPlugins(plugins: readonly PluginSummary[]): PluginSummary[] {
-  return plugins.filter((plugin) => plugin.managed !== undefined)
-}
-
-/** 格式化单插件更新结果详情文案（区分真实升级与源无变化）。 */
-export function formatUpdateResultDetail(
-  result: PluginUpdateResult,
-  t: WebMessageTranslator,
-): string {
-  const versionLabel = result.record.version || t('plugins.package.unknownVersion')
+export function formatUpdateResultDetail(result: PluginUpdateResult, t: WebMessageTranslator): string {
+  const version = result.record.version || t('plugins.package.unknownVersion')
   return result.changed
     ? t('plugins.package.updatedBody', {
-        version: versionLabel,
+        version,
         previous: result.previousVersion || t('plugins.package.unknownVersion'),
       })
-    : t('plugins.package.unchangedBody', { version: versionLabel })
+    : t('plugins.package.unchangedBody', { version })
 }
 
-/** 格式化批量更新汇总文案（仅拼接非零项，全零兜底 0 个无变化）。 */
 export function formatBatchUpdateSummary(
   counts: { updated: number; unchanged: number; failed: number },
   t: WebMessageTranslator,
@@ -192,6 +138,7 @@ export function formatBatchUpdateSummary(
   if (counts.updated > 0) parts.push(t('plugins.package.batchUpdatedCount', { count: counts.updated }))
   if (counts.unchanged > 0) parts.push(t('plugins.package.batchUnchangedCount', { count: counts.unchanged }))
   if (counts.failed > 0) parts.push(t('plugins.package.batchFailedCount', { count: counts.failed }))
-  if (parts.length === 0) return t('plugins.package.batchUnchangedCount', { count: 0 })
-  return parts.join(t('plugins.desc.listSeparator'))
+  return parts.length === 0
+    ? t('plugins.package.batchUnchangedCount', { count: 0 })
+    : parts.join(t('plugins.desc.listSeparator'))
 }

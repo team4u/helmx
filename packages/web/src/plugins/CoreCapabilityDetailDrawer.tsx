@@ -2,24 +2,71 @@ import React, { useMemo } from 'react'
 import {
   Badge,
   Button,
-  Callout,
   Card,
   CopyButton,
   DetailDrawer,
   EmptyState,
   HelperText,
-  HelmxIcon,
   KvGrid,
   MonoId,
+  SelectCard,
   Stack,
 } from '@helmx/ui'
+import { SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
+import { useOptionalWebLocale } from '../centers/center-hooks.js'
 import { CodeBlockView } from '../conversation/MarkdownView.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import {
-  formatCoreCliCommand,
-  formatCoreSchemaJson,
-  type CoreCapabilityOwner,
-} from './core-capability-model.js'
+import { formatCoreCliCommand, formatCoreSchemaJson, type CoreCapabilityOwner } from './core-capability-model.js'
+
+export interface CoreCapabilityCardProps {
+  owner: CoreCapabilityOwner
+  selected: boolean
+  onSelect: () => void
+}
+
+export function CoreCapabilityCard({ owner, selected, onSelect }: CoreCapabilityCardProps): React.JSX.Element {
+  const { t } = useOptionalWebLocale()
+  return (
+    <SelectCard
+      className="plugin-card core-capability-card"
+      selected={selected}
+      onSelect={onSelect}
+      data-core-owner={owner.id}
+      title={<span title={owner.name}>{owner.name}</span>}
+      badges={
+        <Badge tone="accent" icon="shield" title={t('plugins.core.readOnlyHint')}>
+          {t('plugins.core.badge')}
+        </Badge>
+      }
+      subtitle={<span className="mono break-word" title={owner.id}>{owner.id}</span>}
+      description={<span title={owner.description}>{owner.description}</span>}
+      footer={
+        <Stack direction="horizontal" gap="xs" align="center" wrap>
+          {owner.actions.length > 0 && (
+            <Badge
+              tone="neutral"
+              mono
+              icon="zap"
+              title={t('plugins.core.actionsTitle', { count: owner.actions.length })}
+            >
+              {t('plugins.core.actionsPill', { count: owner.actions.length })}
+            </Badge>
+          )}
+          {owner.skills.length > 0 && (
+            <Badge
+              tone="neutral"
+              mono
+              icon="sparkles"
+              title={t('plugins.core.skillsTitle', { count: owner.skills.length })}
+            >
+              {t('plugins.core.skillsPill', { count: owner.skills.length })}
+            </Badge>
+          )}
+        </Stack>
+      }
+    />
+  )
+}
 
 export interface CoreCapabilityDetailDrawerProps {
   owner: CoreCapabilityOwner | null
@@ -31,9 +78,6 @@ export interface CoreCapabilityDetailDrawerProps {
   inline?: boolean
 }
 
-/**
- * Read-only detail drawer for a kernel-owned `core:*` capability namespace.
- */
 export function CoreCapabilityDetailDrawer({
   owner,
   open,
@@ -44,13 +88,10 @@ export function CoreCapabilityDetailDrawer({
   inline = false,
 }: CoreCapabilityDetailDrawerProps): React.JSX.Element {
   const { t } = useWebLocale()
-
-  const selectedAction = useMemo(() => {
-    if (!owner || !selectedActionId) return null
-    return owner.actions.find((action) => action.id === selectedActionId) ?? null
-  }, [owner, selectedActionId])
-
-  const isMissingAction = Boolean(owner && selectedActionId && selectedAction === null)
+  const selectedAction = useMemo(
+    () => (owner && selectedActionId ? owner.actions.find((a) => a.id === selectedActionId) ?? null : null),
+    [owner, selectedActionId],
+  )
   const selectedCliCommand = selectedAction ? formatCoreCliCommand(selectedAction) : null
 
   return (
@@ -64,23 +105,15 @@ export function CoreCapabilityDetailDrawer({
       titleExtra={
         owner ? (
           <>
-            <Badge tone="accent" icon="shield" title={t('plugins.core.readOnlyHint')}>
-              {t('plugins.core.badge')}
-            </Badge>
-            <Badge tone="neutral" icon="lock">
-              {t('plugins.core.readOnly')}
-            </Badge>
+            <Badge tone="accent" icon="shield" title={t('plugins.core.readOnlyHint')}>{t('plugins.core.badge')}</Badge>
+            <Badge tone="neutral" icon="lock">{t('plugins.core.readOnly')}</Badge>
           </>
         ) : undefined
       }
       meta={owner ? <MonoId value={owner.id} /> : undefined}
       metaClassName="text-subtle break-word"
       belowTitle={owner ? <div className="plugin-drawer-desc">{owner.description}</div> : undefined}
-      aria-label={
-        owner
-          ? t('plugins.core.drawerAriaSelected', { name: owner.name })
-          : t('plugins.core.drawerTitleFallback')
-      }
+      aria-label={owner ? t('plugins.core.drawerAriaSelected', { name: owner.name }) : t('plugins.core.drawerTitleFallback')}
       closeLabel={t('common.close')}
     >
       {!owner ? (
@@ -89,31 +122,21 @@ export function CoreCapabilityDetailDrawer({
         <>
           <Card variant="subtle">
             <Stack direction="horizontal" gap="sm" align="center" wrap>
-              <Badge tone="ok" icon="check">
-                {t('plugins.core.alwaysActive')}
-              </Badge>
+              <Badge tone="ok" icon="check">{t('plugins.core.alwaysActive')}</Badge>
               <span className="text-subtle">{t('plugins.core.readOnlyHint')}</span>
             </Stack>
           </Card>
 
           <Card
             variant="subtle"
-            title={
-              <Stack direction="horizontal" gap="xs" align="center" inline>
-                <HelmxIcon name="zap" size={13} />
-                <span>{t('plugins.core.actionsSection', { count: owner.actions.length })}</span>
-              </Stack>
-            }
+            title={<SectionTitle icon="zap" label={t('plugins.core.actionsSection', { count: owner.actions.length })} />}
           >
             <Stack direction="vertical" gap="sm">
-              {isMissingAction && selectedActionId && (
-                <Callout tone="warn">
-                  <span className="callout-text" role="alert">
-                    {t('plugins.core.actionNotFound', { action: `${owner.id}.${selectedActionId}` })}
-                  </span>
-                </Callout>
+              {selectedActionId && selectedAction === null && (
+                <StatusCallout tone="warn" role="alert">
+                  {t('plugins.core.actionNotFound', { action: `${owner.id}.${selectedActionId}` })}
+                </StatusCallout>
               )}
-
               {owner.actions.length === 0 ? (
                 <HelperText>{t('plugins.drawer.noActions')}</HelperText>
               ) : (
@@ -164,10 +187,7 @@ export function CoreCapabilityDetailDrawer({
                   }
                   actions={
                     <Stack direction="horizontal" gap="xs" align="center">
-                      <CopyButton
-                        text={`${owner.id}.${selectedAction.id}`}
-                        label={t('plugins.core.copyActionId')}
-                      />
+                      <CopyButton text={`${owner.id}.${selectedAction.id}`} label={t('plugins.core.copyActionId')} />
                       {onSelectAction && (
                         <Button variant="ghost" size="xs" onClick={() => onSelectAction(undefined)}>
                           {t('plugins.core.closeActionDetail')}
@@ -187,19 +207,17 @@ export function CoreCapabilityDetailDrawer({
                           value: <MonoId value={`${owner.id}.${selectedAction.id}`} />,
                         },
                         ...(selectedCliCommand
-                          ? [
-                              {
-                                key: t('plugins.core.field.cliCommand'),
-                                value: (
-                                  <Stack direction="horizontal" gap="xs" align="center" wrap>
-                                    <MonoId value={selectedCliCommand} />
-                                    {selectedAction.cli?.hidden && (
-                                      <Badge tone="neutral">{t('plugins.core.cliHidden')}</Badge>
-                                    )}
-                                  </Stack>
-                                ),
-                              },
-                            ]
+                          ? [{
+                              key: t('plugins.core.field.cliCommand'),
+                              value: (
+                                <Stack direction="horizontal" gap="xs" align="center" wrap>
+                                  <MonoId value={selectedCliCommand} />
+                                  {selectedAction.cli?.hidden && (
+                                    <Badge tone="neutral">{t('plugins.core.cliHidden')}</Badge>
+                                  )}
+                                </Stack>
+                              ),
+                            }]
                           : []),
                         {
                           key: t('plugins.core.field.visibility'),
@@ -209,28 +227,26 @@ export function CoreCapabilityDetailDrawer({
                           key: t('plugins.core.field.idempotency'),
                           value: (
                             <Badge tone={selectedAction.idempotent ? 'ok' : 'neutral'}>
-                              {selectedAction.idempotent
-                                ? t('plugins.core.idempotent')
-                                : t('plugins.core.nonIdempotent')}
+                              {t(selectedAction.idempotent ? 'plugins.core.idempotent' : 'plugins.core.nonIdempotent')}
                             </Badge>
                           ),
                         },
                         {
                           key: t('plugins.core.field.promptExposure'),
-                          value:
+                          value: t(
                             selectedAction.exposeToPrompt === false
-                              ? t('plugins.core.onDemandOnly')
-                              : t('plugins.core.exposed'),
+                              ? 'plugins.core.onDemandOnly'
+                              : 'plugins.core.exposed',
+                          ),
                         },
                         {
                           key: t('plugins.core.field.toolExposure'),
                           value: selectedAction.exposeAsTool
-                            ? selectedAction.toolName ?? t('plugins.core.exposed')
+                            ? (selectedAction.toolName ?? t('plugins.core.exposed'))
                             : t('plugins.core.notExposed'),
                         },
                       ]}
                     />
-
                     {(
                       [
                         ['inputSchema', t('plugins.core.inputSchema'), selectedAction.inputSchema],
@@ -251,10 +267,7 @@ export function CoreCapabilityDetailDrawer({
           <Card
             variant="subtle"
             title={
-              <Stack direction="horizontal" gap="xs" align="center" inline>
-                <HelmxIcon name="sparkles" size={13} />
-                <span>{t('plugins.core.skillsSection', { count: owner.skills.length })}</span>
-              </Stack>
+              <SectionTitle icon="sparkles" label={t('plugins.core.skillsSection', { count: owner.skills.length })} />
             }
           >
             {owner.skills.length === 0 ? (

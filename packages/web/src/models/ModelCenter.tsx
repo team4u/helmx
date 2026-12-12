@@ -1,21 +1,16 @@
 import type * as React from 'react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
-import { Badge, Button, HelmxIcon, SegmentedControl, usePersistedState } from '@helmx/ui'
+import { Badge, HelmxIcon } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
+import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
+import { notify, notifyError, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc } from '../lib/api.js'
-import {
-  useCredentials,
-  useModelDefaults,
-  useModels,
-  useProviders,
-  useStoreActions,
-} from '../lib/store-context.js'
+import { useCredentials, useModelDefaults, useModels, useProviders, useStoreActions } from '../lib/store-context.js'
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
-import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
@@ -26,7 +21,6 @@ import {
   buildDefaultProviders,
   buildMergedProviders,
   buildProviderCategoryCounts,
-  buildProviderFilterTabs,
   filterProviders,
   isProviderFilterEligible,
   sortProvidersConfiguredFirst,
@@ -34,31 +28,19 @@ import {
   type ProviderItem,
 } from './model-center-model.js'
 
-const parseProviderFilterTab = createCategoryTabParser<ProviderFilterTab>(['all', 'configured'])
+const STATUS_TABS: ReadonlyArray<ProviderFilterTab> = ['all', 'configured']
+const parseProviderFilterTab = createCategoryTabParser(STATUS_TABS)
 
 export interface ModelCenterProps {
   isSplit?: boolean
   inlineDrawer?: boolean
   providers?: ProviderItem[]
-  onSaveProvider?: (
-    providerId: string,
-    data: ProviderSavePayload,
-  ) => Promise<void> | void
-  onTestConnection?: (
-    providerId: string,
-    baseUrl?: string,
-  ) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
+  onSaveProvider?: (providerId: string, data: ProviderSavePayload) => Promise<void> | void
+  onTestConnection?: (providerId: string, baseUrl?: string) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
 }
 
-/**
- * Full-screen Models & Credentials Center primary view container.
- */
 export function ModelCenter({
-  isSplit = false,
-  inlineDrawer = false,
-  providers: customProviders,
-  onSaveProvider,
-  onTestConnection,
+  isSplit = false, inlineDrawer = false, providers: customProviders, onSaveProvider, onTestConnection,
 }: ModelCenterProps): React.JSX.Element {
   const models = useModels()
   const hostModels = useHostModels()
@@ -68,61 +50,53 @@ export function ModelCenter({
   const { refreshAssets, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   useSearchFocusAnchor()
-  const scopeKey = isSplit ? 'split' : 'primary'
-  const [query, setQuery] = usePersistedState<string>('models-query', '', {
-    tier: 'session',
-    scopeKey,
-    parse: parseSearchQuery,
-  })
-  const [statusTab, setStatusTab] = usePersistedState<ProviderFilterTab>('models-status-tab', 'all', {
-    tier: 'local',
-    scopeKey,
-    parse: parseProviderFilterTab,
-  })
+
   const [catalog, setCatalog] = useState<ModelProviderSummary[]>([])
   const [savedDefaultOverride, setSavedDefaultOverride] = useState<DefaultModelInfo | null>(null)
   const [refreshingCatalog, setRefreshingCatalog] = useState(false)
 
-  useEffect(() => {
-    setSavedDefaultOverride(null)
-  }, [modelDefaults])
+  useEffect(() => { setSavedDefaultOverride(null) }, [modelDefaults])
 
   const defaultModelInfo: DefaultModelInfo | null = useMemo(() => {
     if (savedDefaultOverride !== null) return savedDefaultOverride
+    const {
+      defaultModel,
+      defaultThinkingLevel,
+      defaultCompactionModel,
+      defaultCompactionThinkingLevel,
+      modelThinkingLevels,
+    } = modelDefaults
     if (
-      modelDefaults.defaultModel === undefined &&
-      modelDefaults.defaultThinkingLevel === undefined &&
-      modelDefaults.defaultCompactionModel === undefined &&
-      modelDefaults.defaultCompactionThinkingLevel === undefined &&
-      modelDefaults.modelThinkingLevels === undefined
+      defaultModel === undefined &&
+      defaultThinkingLevel === undefined &&
+      defaultCompactionModel === undefined &&
+      defaultCompactionThinkingLevel === undefined &&
+      modelThinkingLevels === undefined
     ) {
       return null
     }
     return {
-      defaultModel: modelDefaults.defaultModel ?? '',
-      defaultThinkingLevel: modelDefaults.defaultThinkingLevel ?? '',
-      ...(modelDefaults.modelThinkingLevels !== undefined ? { modelThinkingLevels: modelDefaults.modelThinkingLevels } : {}),
-      ...(modelDefaults.defaultCompactionModel !== undefined ? { defaultCompactionModel: modelDefaults.defaultCompactionModel } : {}),
-      ...(modelDefaults.defaultCompactionThinkingLevel !== undefined
-        ? { defaultCompactionThinkingLevel: modelDefaults.defaultCompactionThinkingLevel }
-        : {}),
+      defaultModel: defaultModel ?? '',
+      defaultThinkingLevel: defaultThinkingLevel ?? '',
+      ...(modelThinkingLevels !== undefined ? { modelThinkingLevels } : {}),
+      ...(defaultCompactionModel !== undefined ? { defaultCompactionModel } : {}),
+      ...(defaultCompactionThinkingLevel !== undefined ? { defaultCompactionThinkingLevel } : {}),
     }
   }, [modelDefaults, savedDefaultOverride])
 
-  // "Current:" facts mirror the kernel's chains, converged to the target model's supported levels.
-  const defaultChainLevel = (
-    modelRef: string | undefined,
-    configuredLevel: string | undefined,
+  const chainLevel = (
+    ref: string | undefined,
+    level: string | undefined,
     chain: 'conversation' | 'compaction' = 'conversation',
-  ): string => {
-    const level = resolveDefaultChainThinkingLevel(hostModels, modelRef, configuredLevel, chain)
-    return level !== '' && level !== 'off' ? level : ''
+  ) => {
+    const resolved = resolveDefaultChainThinkingLevel(hostModels, ref, level, chain)
+    return resolved !== '' && resolved !== 'off' ? resolved : ''
   }
   const defaultThinkingLevel = defaultModelInfo
-    ? defaultChainLevel(defaultModelInfo.defaultModel, defaultModelInfo.defaultThinkingLevel)
+    ? chainLevel(defaultModelInfo.defaultModel, defaultModelInfo.defaultThinkingLevel)
     : ''
   const compactionThinkingLevel = defaultModelInfo
-    ? defaultChainLevel(defaultModelInfo.defaultCompactionModel, defaultModelInfo.defaultCompactionThinkingLevel, 'compaction')
+    ? chainLevel(defaultModelInfo.defaultCompactionModel, defaultModelInfo.defaultCompactionThinkingLevel, 'compaction')
     : ''
 
   useEffect(() => {
@@ -132,32 +106,37 @@ export function ModelCenter({
       .then((cat) => {
         if (!cancelled && Array.isArray(cat)) setCatalog(cat)
       })
-      .catch(() => {
-        // ignore transient catalog fetch errors
-      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [models, credentials])
 
-  const providers = useMemo(() => {
-    if (customProviders) return sortProvidersConfiguredFirst(customProviders)
-    return buildMergedProviders(buildDefaultProviders(t), credentials, storeProviders, models, catalog, t)
-  }, [customProviders, credentials, storeProviders, models, catalog, t])
-
-  const statusCounts = useMemo(() => buildProviderCategoryCounts(providers), [providers])
-  const pills = useMemo(
+  const providers = useMemo(
     () =>
-      buildProviderFilterTabs(t).map((tab) => ({
-        key: tab.key,
-        label: tab.label,
-        count: statusCounts[tab.key] ?? 0,
-      })),
-    [statusCounts, t],
+      customProviders
+        ? sortProvidersConfiguredFirst(customProviders)
+        : buildMergedProviders(buildDefaultProviders(t), credentials, storeProviders, models, catalog, t),
+    [customProviders, credentials, storeProviders, models, catalog, t],
   )
+  const statusCounts = useMemo(() => buildProviderCategoryCounts(providers), [providers])
+  const getStatusLabel = useCallback(
+    (key: ProviderFilterTab) => t(key === 'all' ? 'common.all' : 'models.configured'),
+    [t],
+  )
+  const filters = useCenterFilters({
+    isSplit,
+    queryKey: 'models-query',
+    tabKey: 'models-status-tab',
+    defaultTab: 'all',
+    tabs: STATUS_TABS,
+    parseTab: parseProviderFilterTab,
+    counts: statusCounts,
+    getLabel: getStatusLabel,
+  })
   const filteredProviders = useMemo(
-    () => filterProviders(providers, { query, statusTab }),
-    [providers, query, statusTab],
+    () => filterProviders(providers, { query: filters.query, statusTab: filters.activeTab }),
+    [providers, filters.query, filters.activeTab],
   )
 
   const nav = useCenterDrawerNavigation({
@@ -171,18 +150,16 @@ export function ModelCenter({
   const centerTab: ModelsCenterTab = nav.target?.tab ?? 'providers'
   const isProvidersTab = centerTab === 'providers'
 
-  const handleTabChange = (tab: string) => {
-    if (tab === centerTab) return
-    nav.navigate(tab === 'defaults' ? { kind: 'models', tab: 'defaults' } : { kind: 'models' })
-  }
-
-  const pushErrorNotice = (title: string, err: unknown) => {
-    pushNotice?.({
-      type: 'notification',
-      level: 'error',
-      title,
-      body: err instanceof Error ? err.message : String(err),
-    })
+  const runMutation = async (
+    failKey: 'models.notice.saveFailed' | 'models.notice.catalogRefreshFailed',
+    task: () => Promise<void>,
+  ) => {
+    try {
+      await task()
+    } catch (err) {
+      notifyError(pushNotice, t(failKey), err)
+      throw err
+    }
   }
 
   const handleRefreshAll = async () => {
@@ -191,15 +168,10 @@ export function ModelCenter({
       await assetsApi.refreshModels()
       const cat = await coreRpc.call('models.providers').catch(() => [])
       if (Array.isArray(cat)) setCatalog(cat)
-      if (refreshAssets) await refreshAssets()
-      pushNotice?.({
-        type: 'notification',
-        level: 'info',
-        title: t('models.notice.catalogRefreshed'),
-        body: t('models.notice.catalogRefreshedBody'),
-      })
+      await refreshAssets?.()
+      notify(pushNotice, 'info', t('models.notice.catalogRefreshed'), t('models.notice.catalogRefreshedBody'))
     } catch (err) {
-      pushErrorNotice(t('models.notice.catalogRefreshFailed'), err)
+      notifyError(pushNotice, t('models.notice.catalogRefreshFailed'), err)
     } finally {
       setRefreshingCatalog(false)
     }
@@ -211,86 +183,74 @@ export function ModelCenter({
       return
     }
     const provider = providers.find((p) => p.id === providerId)
-    const filterEligible = isProviderFilterEligible(provider, models)
-    try {
+    await runMutation('models.notice.saveFailed', async () => {
       if (data.apiKey) await assetsApi.setCredential(providerId, data.apiKey)
-      if (provider?.custom === true && data.baseUrl !== undefined && data.baseUrl !== '') {
+      if (provider?.custom === true && data.baseUrl) {
         const gateways = storeProviders ?? []
         const gateway = gateways.find((g) => g.id === providerId)
-        if (gateway === undefined) {
+        if (!gateway) {
           throw new Error(`Custom gateway ${providerId} not found in providers.json; cannot update the endpoint`)
         }
-        const nextGateway: ProviderConfig = {
+        const next: ProviderConfig = {
           ...gateway,
           baseUrl: data.baseUrl,
           ...(data.protocol !== undefined ? { protocol: data.protocol } : {}),
           ...(data.label !== undefined ? { label: data.label || undefined } : {}),
           ...(data.customModelIds !== undefined ? { models: data.customModelIds } : {}),
         }
-        await coreRpc.call('providers.set', { providers: gateways.map((g) => (g.id === providerId ? nextGateway : g)) })
+        await coreRpc.call('providers.set', { providers: gateways.map((g) => (g.id === providerId ? next : g)) })
       }
-      if (data.models && filterEligible) {
-        const disabledModels = data.models.filter((m) => !m.enabled).map((m) => m.id)
-        await assetsApi.setModelFilter({ provider: providerId, disabledModels })
+      if (data.models && isProviderFilterEligible(provider, models)) {
+        await assetsApi.setModelFilter({
+          provider: providerId,
+          disabledModels: data.models.filter((m) => !m.enabled).map((m) => m.id),
+        })
       }
-      pushNotice?.({
-        type: 'notification',
-        level: 'info',
-        title: t('models.notice.providerUpdated'),
-        body: t('models.notice.providerUpdatedBody', { providerId }),
-      })
-      if (refreshAssets) await refreshAssets()
-    } catch (err) {
-      pushErrorNotice(t('models.notice.saveFailed'), err)
-      throw err
-    }
+      notify(
+        pushNotice,
+        'info',
+        t('models.notice.providerUpdated'),
+        t('models.notice.providerUpdatedBody', { providerId }),
+      )
+      await refreshAssets?.()
+    })
   }
 
-  const handleCreateCustomGateway = async (input: CustomGatewayCreateInput) => {
-    const gateways = storeProviders ?? []
-    const nextConfig: ProviderConfig = {
-      id: input.id,
-      protocol: input.protocol,
-      baseUrl: input.baseUrl,
-      models: input.models,
-      ...(input.label ? { label: input.label } : {}),
-      enabled: true,
-    }
-    try {
-      await coreRpc.call('providers.set', { providers: [...gateways, nextConfig] })
+  const handleCreateCustomGateway = (input: CustomGatewayCreateInput) =>
+    runMutation('models.notice.saveFailed', async () => {
+      const next: ProviderConfig = {
+        id: input.id,
+        protocol: input.protocol,
+        baseUrl: input.baseUrl,
+        models: input.models,
+        ...(input.label ? { label: input.label } : {}),
+        enabled: true,
+      }
+      await coreRpc.call('providers.set', { providers: [...(storeProviders ?? []), next] })
       if (input.apiKey) await assetsApi.setCredential(input.id, input.apiKey)
-      if (refreshAssets) await refreshAssets()
-      pushNotice?.({
-        type: 'notification',
-        level: 'info',
-        title: t('models.notice.customCreated'),
-        body: t('models.notice.customCreatedBody', { name: input.label || input.id, id: input.id }),
-      })
+      await refreshAssets?.()
+      notify(
+        pushNotice,
+        'info',
+        t('models.notice.customCreated'),
+        t('models.notice.customCreatedBody', { name: input.label || input.id, id: input.id }),
+      )
       nav.select(input.id)
-    } catch (err) {
-      pushErrorNotice(t('models.notice.saveFailed'), err)
-      throw err
-    }
-  }
+    })
 
-  const handleDeleteCustomGateway = async (providerId: string) => {
-    const gateways = storeProviders ?? []
-    const target = providers.find((p) => p.id === providerId)
-    try {
-      await coreRpc.call('providers.set', { providers: gateways.filter((g) => g.id !== providerId) })
-      if (refreshAssets) await refreshAssets()
-      pushNotice?.({
-        type: 'notification',
-        level: 'info',
-        title: t('models.notice.customDeleted'),
-        body: t('models.notice.customDeletedBody', { name: target?.name || providerId }),
-      })
+  const handleDeleteCustomGateway = (providerId: string) =>
+    runMutation('models.notice.saveFailed', async () => {
+      const target = providers.find((p) => p.id === providerId)
+      await coreRpc.call('providers.set', { providers: (storeProviders ?? []).filter((g) => g.id !== providerId) })
+      await refreshAssets?.()
+      notify(
+        pushNotice,
+        'info',
+        t('models.notice.customDeleted'),
+        t('models.notice.customDeletedBody', { name: target?.name || providerId }),
+      )
       nav.close()
-    } catch (err) {
-      pushErrorNotice(t('models.notice.saveFailed'), err)
-      throw err
-    }
-  }
+    })
 
   return (
     <ResourceCenter
@@ -301,61 +261,49 @@ export function ModelCenter({
       toolbarLabel={t('models.viewsAria')}
       categoriesAriaLabel={t('models.filterAria')}
       toolbarLeading={
-        <SegmentedControl
-          size="sm"
-          aria-label={t('models.viewsAria')}
+        <CenterTabSwitch
+          ariaLabel={t('models.viewsAria')}
           value={centerTab}
-          onValueChange={handleTabChange}
+          onChange={(tab) => {
+            if (tab !== centerTab) nav.navigate(tab === 'defaults' ? { kind: 'models', tab: 'defaults' } : { kind: 'models' })
+          }}
           items={[
-            {
-              value: 'providers',
-              icon: <HelmxIcon name="layers" size={13} />,
-              label: <span>{t('models.tab.providers')}</span>,
-            },
-            {
-              value: 'defaults',
-              icon: <HelmxIcon name="sliders" size={13} />,
-              label: <span>{t('models.tab.defaults')}</span>,
-            },
+            { value: 'providers', icon: 'layers', label: t('models.tab.providers') },
+            { value: 'defaults', icon: 'sliders', label: t('models.tab.defaults') },
           ]}
         />
       }
       actions={
         <>
-          <Button
-            variant="secondary"
-            size="sm"
-            icon={<HelmxIcon name="refresh-cw" size={12} className={refreshingCatalog ? 'spin' : undefined} />}
+          <ToolbarAction
+            icon="refresh-cw"
+            spin={refreshingCatalog}
             onClick={handleRefreshAll}
             disabled={refreshingCatalog}
             title={t('models.refreshCatalogTitle')}
-          >
-            <span className="pane-action-label">{t('models.refreshCatalog')}</span>
-          </Button>
-          <Button
+            label={t('models.refreshCatalog')}
+          />
+          <ToolbarAction
             variant="primary"
-            size="sm"
             icon="plus"
             onClick={nav.openCreate}
             title={t('models.addCustomGatewayTitle')}
-          >
-            <span className="pane-action-label">{t('models.addCustomGateway')}</span>
-          </Button>
+            label={t('models.addCustomGateway')}
+          />
         </>
       }
-      searchValue={isProvidersTab ? query : undefined}
-      onSearchChange={isProvidersTab ? setQuery : undefined}
+      {...(isProvidersTab ? filters.resourceProps : { canResetFilters: filters.canReset, onResetFilters: filters.reset })}
       searchPlaceholder={t('models.searchPlaceholder')}
       searchAriaLabel={t('models.searchAria')}
       clearSearchLabel={t('models.searchClear')}
-      activeCategory={isProvidersTab ? statusTab : undefined}
-      onCategoryChange={isProvidersTab ? setStatusTab : undefined}
-      categories={isProvidersTab ? pills : undefined}
+      resetFiltersLabel={t('models.resetFilters')}
+      emptyTitle={t('models.emptyTitle')}
+      emptyHint={t('models.emptyHint')}
       banner={
         <div className="model-defaults-status flex-row-md flex-wrap shrink-0 text-sm">
           <HelmxIcon name="sliders" size={13} />
           <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>
-            {defaultModelInfo?.defaultModel ? t('models.configured') : t('models.defaults.notSet')}
+            {t(defaultModelInfo?.defaultModel ? 'models.configured' : 'models.defaults.notSet')}
           </Badge>
           {defaultModelInfo?.defaultModel ? (
             <span>
@@ -404,14 +352,6 @@ export function ModelCenter({
           onSelect={() => nav.select(provider.id)}
         />
       )}
-      emptyTitle={t('models.emptyTitle')}
-      emptyHint={t('models.emptyHint')}
-      canResetFilters={Boolean(query) || statusTab !== 'all'}
-      resetFiltersLabel={t('models.resetFilters')}
-      onResetFilters={() => {
-        setQuery('')
-        setStatusTab('all')
-      }}
     />
   )
 }

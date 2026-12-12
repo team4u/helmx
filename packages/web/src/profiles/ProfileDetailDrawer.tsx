@@ -1,27 +1,39 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { PROFILE_DETAIL_SECTION_SLOT } from '@helmx/protocol/browser'
-import { Badge, Callout, DetailDrawer, MonoId } from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
+import { DirectoryInput, PluginSlot } from '@helmx/plugin-client'
+import {
+  Badge, Button, Card, Checkbox, DetailDrawer, Field, HelperText, HelmxIcon,
+  Input, List, ListRow, MonoId, SearchBox, Select, Stack, StatusLight, Switch, formatTime,
+} from '@helmx/ui'
+import { CenterModelPicker, StatusCallout } from '../centers/CenterPrimitives.js'
+import { useEscClearInput } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { summarizeSingleLine } from '../lib/format.js'
+import {
+  useConversationBackgroundSlice, useConversations, useNodes, usePlugins,
+  useProfilesSlice, useSkills, useStoreActions,
+} from '../lib/store-context.js'
+import { hasConversationStatusLight } from '../shell/background-activity-model.js'
+import { conversationStatusLabel } from '../shell/conversation-status-model.js'
+import { filterSkills } from '../skills/skill-center-model.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useResourceEditor } from '../ui/use-resource-editor.js'
-import { isSystemProfile, profileIdValid, profilesApi, type Profile } from './profile-center-model.js'
-import { ProfileActivityCard } from './profile-detail/ProfileActivityCard.js'
-import { ProfileBasicFieldsCard } from './profile-detail/ProfileBasicFieldsCard.js'
-import { ProfileSkillsCard } from './profile-detail/ProfileSkillsCard.js'
+import {
+  PROFILE_SKILL_SEARCH_THRESHOLD,
+  isSystemProfile,
+  profileIdValid,
+  profilesApi,
+  type Profile,
+} from './profile-center-model.js'
+import { buildProfileActivityView, buildProfileOverviewTarget } from './profile-detail/profile-activity-model.js'
+import {
+  buildProfileNodeSelectOptions, createInitialForm, isProfileFormDirty, mergeHydratedDetailPreservingEdits,
+  newStarterItem, saveProfileForm, settleProfileForm, validateProfileForm, type ProfileFormState,
+} from './profile-detail/profile-form-model.js'
 import { ProfileStartersCard } from './profile-detail/ProfileStartersCard.js'
 import { ProfileSystemPromptCard } from './profile-detail/ProfileSystemPromptCard.js'
-import {
-  createInitialForm,
-  isProfileFormDirty,
-  mergeHydratedDetailPreservingEdits,
-  newStarterItem,
-  saveProfileForm,
-  settleProfileForm,
-  validateProfileForm,
-  type ProfileFormState,
-} from './profile-detail/profile-form-model.js'
 
 export interface ProfileDetailDrawerProps {
   profile: Profile | null
@@ -33,39 +45,111 @@ export interface ProfileDetailDrawerProps {
   onDeleted?: (id: string) => void
 }
 
-/**
- * 智能体角色详情与配置抽屉（520px-560px 宽度）：
- * - 基于 Radix Dialog 原语实现平滑右侧滑出；
- * - 覆盖角色 ID、名称、描述、默认模型、默认节点、工作目录、系统提示词、插件扩展子插槽与技能白名单
- *   （候选技能超过 PROFILE_SKILL_SEARCH_THRESHOLD 时提供按名称 / ID / 描述搜索，焦点在搜索框时 Esc 先清空搜索再关抽屉）；
- * - 表单初值 / 异步详情回填 / 脏检查 / 保存 / 删除 / 二次确认由 `useResourceEditor` 统一托管，
- *   角色域规则见 ./profile-detail/profile-form-model.ts，各分区卡片见 ./profile-detail/；
- * - 严格遵循零 Emoji 铁律与 Fast Refresh 规范。
- */
-export function ProfileDetailDrawer({
-  profile,
-  isNew = false,
-  open,
-  onClose,
-  inline = false,
-  onSaved,
-  onDeleted,
-}: ProfileDetailDrawerProps): React.JSX.Element {
+function ProfileActivitySection({ profileId }: { profileId: string }): React.JSX.Element | null {
+  const effectiveId = profileId.trim()
+  const conversations = useConversations()
+  const plugins = usePlugins()
+  const { profiles } = useProfilesSlice()
+  const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
+  const { openTarget } = useStoreActions()
   const { t } = useWebLocale()
+  const activity = useMemo(
+    () =>
+      buildProfileActivityView({
+        profileId: effectiveId,
+        conversations,
+        background: backgroundSnapshot.byConversation,
+        profiles,
+        plugins,
+        t,
+      }),
+    [effectiveId, conversations, backgroundSnapshot.byConversation, profiles, plugins, t],
+  )
+  if (effectiveId === '') return null
+
+  return (
+    <Card
+      variant="subtle"
+      data-profile-activity={effectiveId}
+      title={t('profiles.drawer.activity.title')}
+      actions={
+        <Button
+          variant="secondary"
+          size="xs"
+          icon="external-link"
+          onClick={() => openTarget(buildProfileOverviewTarget(effectiveId))}
+        >
+          {t('profiles.drawer.activity.viewAll')}
+        </Button>
+      }
+    >
+      <Stack direction="vertical" gap="sm">
+        <Stack direction="horizontal" gap="xs" align="center" wrap>
+          <Badge tone={activity.needsAttentionCount > 0 ? 'warn' : 'neutral'} className="tabular-nums">
+            {t('profiles.drawer.activity.needsAttentionCount', { count: activity.needsAttentionCount })}
+          </Badge>
+          <Badge tone={activity.workingCount > 0 ? 'accent' : 'neutral'} className="tabular-nums">
+            {t('profiles.drawer.activity.workingCount', { count: activity.workingCount })}
+          </Badge>
+          <Badge tone="neutral" className="tabular-nums">
+            {t('profiles.drawer.activity.totalCount', { count: activity.totalCount })}
+          </Badge>
+        </Stack>
+        {activity.recentCards.length === 0 ? (
+          <HelperText>{t('profiles.drawer.activity.empty')}</HelperText>
+        ) : (
+          <List density="compact" label={t('profiles.drawer.activity.recentListAria')}>
+            {activity.recentCards.map((card) => {
+              const background = card.backgroundActive ? { active: true, summary: card.backgroundSummary } : undefined
+              const hasLight = hasConversationStatusLight({ conv: card.representative, background, showDone: true })
+              const timestamp = formatTime(card.root.updatedAt || card.root.createdAt)
+              return (
+                <ListRow
+                  key={card.root.id}
+                  data-profile-activity-conv-id={card.root.id}
+                  tone={card.hasError ? 'danger' : card.hasWaiting ? 'warn' : 'default'}
+                  leading={<HelmxIcon name={card.automated ? 'bot' : 'message-square'} size={13} className="text-muted" />}
+                  title={<span className="truncate">{card.root.title || `#${card.root.id}`}</span>}
+                  meta={
+                    <>
+                      <span className="mono text-subtle">#{card.root.id}</span>
+                      <Badge tone="neutral">
+                        {t(card.automated ? 'profiles.drawer.activity.automated' : 'profiles.drawer.activity.human')}
+                      </Badge>
+                      {timestamp && <span className="mono text-subtle tabular-nums">{timestamp}</span>}
+                    </>
+                  }
+                  description={card.summaryText || undefined}
+                  status={
+                    hasLight ? (
+                      <ConversationStatusLight conv={card.representative} background={background} showDone />
+                    ) : (
+                      <StatusLight tone="idle" label={conversationStatusLabel(card.representative.status, t)} />
+                    )
+                  }
+                  onSelect={() => openTarget({ kind: 'conversation', conversationId: card.targetConversationId })}
+                />
+              )
+            })}
+          </List>
+        )}
+      </Stack>
+    </Card>
+  )
+}
+
+export function ProfileDetailDrawer({
+  profile, isNew = false, open, onClose, inline = false, onSaved, onDeleted,
+}: ProfileDetailDrawerProps): React.JSX.Element {
+  const { locale, t } = useWebLocale()
+  const nodes = useNodes()
+  const skills = useSkills() ?? []
   const isSystem = Boolean(profile && isSystemProfile(profile))
+
   const editor = useResourceEditor<Profile, ProfileFormState>({
-    item: profile,
-    isNew,
-    open,
-    scopeKey: profile?.id ?? '',
-    onClose,
+    item: profile, isNew, open, scopeKey: profile?.id ?? '', onClose,
     toDraft: (item) => createInitialForm(item, isNew),
-    // 列表摘要可能缺完整 SYSTEM.md：拉取全文详情后仅回填用户未触碰的字段
-    // （MEMORY.md 由 builtin:memory 插件子插槽自治拉取，不经宿主 Profile 表单）。
-    load: {
-      fetch: (item) => profilesApi.get(item.id),
-      merge: mergeHydratedDetailPreservingEdits,
-    },
+    load: { fetch: (item) => profilesApi.get(item.id), merge: mergeHydratedDetailPreservingEdits },
     isDirty: isProfileFormDirty,
     validate: (draft) => validateProfileForm(draft, isNew, t),
     save: (draft) => saveProfileForm(draft, isNew),
@@ -77,44 +161,18 @@ export function ProfileDetailDrawer({
   const { draft: form, setDraft: setForm, patch } = editor
   const [skillQuery, setSkillQuery] = useState('')
   const skillSearchInputRef = useRef<HTMLInputElement | null>(null)
-  const profileId = profile?.id
 
-  // 与表单作用域同步的交互态：打开 / 切角色时清空技能搜索词。
-  useEffect(() => {
-    if (open) setSkillQuery('')
-  }, [open, profileId, isNew])
+  useEffect(() => { if (open) setSkillQuery('') }, [open, profile?.id, isNew])
 
-  // 分层 Esc（焦点限定：仅焦点在技能搜索框时介入，其余位置沿用原关闭链）。
-  // Radix DismissableLayer 在 document 捕获阶段处理 Escape，React 合成事件拦不住，
-  // 只能经 DetailDrawer 的 onEscapeKeyDown 钩子拦截。
-  const handleDrawerEscapeKeyDown = (event: KeyboardEvent) => {
-    if (skillSearchInputRef.current === null || document.activeElement !== skillSearchInputRef.current) {
-      return
-    }
-    // IME 组合中 Esc 属于输入法（确认/取消候选），不关抽屉
-    if (event.isComposing || event.keyCode === 229) {
-      event.preventDefault()
-      return
-    }
-    if (skillQuery !== '') {
-      event.preventDefault()
-      setSkillQuery('')
-    }
-  }
-
-  // 技能勾选切换
-  const handleToggleSkill = (skillId: string, checked: boolean) => {
-    setForm((prev) => {
-      const set = new Set(prev.selectedSkillIds)
-      if (checked) {
-        set.add(skillId)
-      } else {
-        set.delete(skillId)
-      }
-      return { ...prev, selectedSkillIds: Array.from(set) }
-    })
-  }
-
+  const handleEscape = useEscClearInput(skillSearchInputRef, skillQuery, () => setSkillQuery(''))
+  const nodeOptions = useMemo(
+    () => buildProfileNodeSelectOptions({ nodes, selectedNodeId: form.nodeId, t }),
+    [nodes, form.nodeId, t],
+  )
+  const visibleSkills = useMemo(
+    () => filterSkills(skills, { query: skillQuery, categoryTab: 'all' }),
+    [skills, skillQuery],
+  )
   const titleText = isNew
     ? t('profiles.drawer.newTitle')
     : form.name || form.id || profile?.name || profile?.id || t('profiles.drawer.titleFallback')
@@ -128,7 +186,7 @@ export function ProfileDetailDrawer({
       open={open}
       inline={inline}
       onClose={editor.requestClose}
-      onEscapeKeyDown={handleDrawerEscapeKeyDown}
+      onEscapeKeyDown={handleEscape}
       onSubmit={submitProfile}
       title={titleText}
       titleClassName="break-word"
@@ -161,63 +219,180 @@ export function ProfileDetailDrawer({
         />
       }
     >
-      {editor.error !== null && (
-        <Callout tone="err">
-          <span className="callout-text" role="alert">{editor.error}</span>
-        </Callout>
-      )}
+      {editor.error !== null && <StatusCallout tone="err">{editor.error}</StatusCallout>}
 
-      <ProfileBasicFieldsCard
-        form={form}
-        isNew={isNew}
-        inline={inline}
-        disabled={editor.busy}
-        resetKey={isNew ? '__new__' : (profileId ?? '')}
-        onChange={patch}
-      />
+      <Card variant="subtle">
+        <Stack direction="vertical" gap="md">
+          <Field label={t('profiles.drawer.field.id')} htmlFor="profile-form-id" required={isNew} layout="horizontal">
+            <Input
+              mono
+              value={form.id}
+              disabled={!isNew}
+              readOnly={!isNew}
+              placeholder={isNew ? t('profiles.drawer.field.idPlaceholder') : undefined}
+              onChange={
+                isNew
+                  ? (e) => patch({ id: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '') })
+                  : undefined
+              }
+            />
+          </Field>
+          <Field label={t('profiles.drawer.field.name')} htmlFor="profile-form-name" layout="horizontal">
+            <Input
+              placeholder={t('profiles.drawer.field.namePlaceholder')}
+              value={form.name}
+              onChange={(e) => patch({ name: e.target.value })}
+            />
+          </Field>
+          <Field
+            label={t('profiles.drawer.field.defaultModel')}
+            htmlFor="profile-form-model"
+            hint={t('profiles.drawer.modelHint')}
+            layout="horizontal"
+          >
+            <CenterModelPicker
+              buttonId="profile-form-model"
+              ariaLabel={t('profiles.drawer.field.defaultModel')}
+              placeholder={t('profiles.modelOption.followSystemDefault')}
+              model={form.model}
+              thinkingLevel={form.thinkingLevel}
+              disabled={editor.busy}
+              onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })}
+              onReset={() => patch({ model: '', thinkingLevel: '' })}
+            />
+          </Field>
+          <Field
+            label={t('profiles.drawer.field.defaultNode')}
+            htmlFor="profile-form-node"
+            hint={t('profiles.drawer.nodeHint')}
+            layout="horizontal"
+          >
+            <Select
+              value={form.nodeId}
+              options={nodeOptions}
+              popoverClassName="helmx-select-popover-wide"
+              className="w-full mono"
+              inline={inline}
+              placeholder={t('profiles.drawer.unboundNode')}
+              onChange={(e) => patch({ nodeId: e.target.value })}
+            />
+          </Field>
+          <Field label={t('profiles.drawer.field.cwd')} htmlFor="profile-form-cwd" layout="horizontal">
+            <DirectoryInput
+              nodeId={form.nodeId || 'local'}
+              value={form.cwd}
+              disabled={editor.busy}
+              inline={inline}
+              resetKey={isNew ? '__new__' : (profile?.id ?? '')}
+              locale={locale}
+              placeholder={t('profiles.drawer.field.cwdPlaceholder')}
+              browseLabel={t('profiles.drawer.field.browseCwd')}
+              browseAriaLabel={t('profiles.drawer.field.browseCwdAria')}
+              onChange={(cwd) => patch({ cwd })}
+            />
+          </Field>
+          <Field
+            label={t('profiles.drawer.field.restrictToCwd')}
+            htmlFor="profile-form-restrict-cwd"
+            hint={t('profiles.drawer.field.restrictToCwdHint')}
+            layout="horizontal"
+          >
+            <Switch
+              id="profile-form-restrict-cwd"
+              checked={form.restrictToCwd}
+              onChange={(restrictToCwd) => patch({ restrictToCwd })}
+            />
+          </Field>
+        </Stack>
+      </Card>
 
-      {!isNew && form.id.trim() !== '' ? (
-        <ProfileActivityCard profileId={form.id.trim()} />
-      ) : null}
-
+      {!isNew && form.id.trim() !== '' && <ProfileActivitySection profileId={form.id.trim()} />}
       <ProfileSystemPromptCard
         system={form.system}
         disabled={editor.busy}
         onSystemChange={(text) => patch({ system: text, systemEdited: true })}
         onSave={submitProfile}
       />
-
-      {/* Plugin extension slots (e.g. builtin:memory long-term memory section) */}
       <PluginSlot
         ownerPluginId="builtin:profile"
         name={PROFILE_DETAIL_SECTION_SLOT}
-        slotProps={{
-          profileId: form.id.trim(),
-          isNew,
-          disabled: editor.busy,
-        }}
+        slotProps={{ profileId: form.id.trim(), isNew, disabled: editor.busy }}
       />
-
       <ProfileStartersCard
         starters={form.starters}
         disabled={editor.busy}
-        onStartersChange={(next) => patch({ starters: next })}
-        onAdd={() => setForm((prev) => ({ ...prev, starters: [...prev.starters, newStarterItem()] }))}
+        onStartersChange={(starters) => patch({ starters })}
+        onAdd={() => setForm((p) => ({ ...p, starters: [...p.starters, newStarterItem()] }))}
       />
 
-      <ProfileSkillsCard
-        useAllSkills={form.useAllSkills}
-        selectedSkillIds={form.selectedSkillIds}
-        skillQuery={skillQuery}
-        skillSearchInputRef={skillSearchInputRef}
-        onUseAllSkillsChange={(val) => {
-          // 切回「全部可用技能」时清空关键词，避免再次关闭白名单时列表被旧关键词过滤
-          if (val) setSkillQuery('')
-          patch({ useAllSkills: val })
-        }}
-        onSkillQueryChange={setSkillQuery}
-        onToggleSkill={handleToggleSkill}
-      />
+      <Card
+        variant="subtle"
+        title={t('profiles.drawer.skills.title')}
+        actions={
+          <Switch
+            id="profile-form-skills-switch"
+            checked={form.useAllSkills}
+            onChange={(val) => {
+              // Clear filter when switching back to all skills so reopening the whitelist starts unfiltered.
+              if (val) setSkillQuery('')
+              patch({ useAllSkills: val })
+            }}
+            label={t('profiles.card.allSkills')}
+          />
+        }
+      >
+        {form.useAllSkills ? (
+          <HelperText>{t('profiles.drawer.skills.allHint')}</HelperText>
+        ) : (
+          <>
+            {skills.length > PROFILE_SKILL_SEARCH_THRESHOLD && (
+              <SearchBox
+                value={skillQuery}
+                onChange={setSkillQuery}
+                inputRef={skillSearchInputRef}
+                placeholder={t('profiles.drawer.skills.searchPlaceholder')}
+                ariaLabel={t('profiles.drawer.skills.searchAria')}
+                clearLabel={t('profiles.drawer.skills.clearSearch')}
+                onCleared={() => skillSearchInputRef.current?.focus()}
+              />
+            )}
+            <Stack direction="vertical" gap="sm" className="profile-skills-scroll">
+              {skills.length === 0 ? (
+                <HelperText>{t('profiles.drawer.skills.empty')}</HelperText>
+              ) : visibleSkills.length === 0 ? (
+                <HelperText>{t('profiles.drawer.skills.noMatches')}</HelperText>
+              ) : (
+                visibleSkills.map((s) => {
+                  const desc = summarizeSingleLine(s.description)
+                  return (
+                    <Checkbox
+                      key={s.id}
+                      checked={form.selectedSkillIds.includes(s.id)}
+                      onChange={(checked) =>
+                        setForm((prev) => {
+                          const set = new Set(prev.selectedSkillIds)
+                          if (checked) set.add(s.id)
+                          else set.delete(s.id)
+                          return { ...prev, selectedSkillIds: Array.from(set) }
+                        })
+                      }
+                      label={
+                        <span className="profile-skill-option-label flex-col">
+                          <span className="flex-row text-muted">
+                            <span>{s.name}</span>
+                            <span className="mono text-subtle">({s.id})</span>
+                          </span>
+                          {desc !== '' && <span className="profile-skill-desc" title={s.description}>{desc}</span>}
+                        </span>
+                      }
+                    />
+                  )
+                })
+              )}
+            </Stack>
+          </>
+        )}
+      </Card>
     </DetailDrawer>
   )
 }

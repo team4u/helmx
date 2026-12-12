@@ -1,108 +1,52 @@
-/**
- * 插件描述与图标裁决纯函数（无组件，供 PluginCard / PluginDetailDrawer 共用）。
- *
- * - 优先展示插件定义自带的 description 与 icon（summaryOf 透传，外部插件同样生效）；
- * - 未声明描述时依据能力透视生成（tools/actions/hooks 计数），未声明图标时回退
- *   系统默认占位图标（'puzzle'）；
- * - 不按插件 ID 硬编码任何业务特判——属性是插件自己的事，前端只负责展示。
- */
 import type { HelmxLocale, PluginSummary, ScreenSpec } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { isPlainRecord } from '../centers/center-utils.js'
+import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive, type PluginActivityLike } from '../lib/live-state.js'
 import type { GroupedUiSpecs } from '../lib/types.js'
 
-export function getPluginDescription(
-  plugin: PluginSummary,
-  locale: HelmxLocale,
-  t: WebMessageTranslator,
-): string {
+export interface PluginUsageItem { kind: string; id: string; label: string }
+export interface PluginScreenRef { pluginId: string; screenId: string; spec: ScreenSpec }
+
+export function getPluginDescription(plugin: PluginSummary, locale: HelmxLocale, t: WebMessageTranslator): string {
   const declared = plugin.description !== undefined ? resolveLocalizedText(plugin.description, locale) : ''
-  if (declared.trim() !== '') {
-    return declared
-  }
-
-  const toolCount = plugin.tools?.length ?? 0
-  const actionCount = plugin.actions?.length ?? 0
-  const hookCount = plugin.hooks?.length ?? 0
-
-  if (toolCount > 0 || actionCount > 0 || hookCount > 0) {
-    const parts: string[] = []
-    if (toolCount > 0) parts.push(t('plugins.desc.toolsPart', { count: toolCount }))
-    if (actionCount > 0) parts.push(t('plugins.desc.actionsPart', { count: actionCount }))
-    if (hookCount > 0) parts.push(t('plugins.desc.hooksPart', { count: hookCount }))
-    return t('plugins.desc.providesCapabilities', {
-      parts: parts.join(t('plugins.desc.listSeparator')),
-    })
-  }
-
-  return t('plugins.desc.default')
+  if (declared.trim() !== '') return declared
+  const parts: string[] = []
+  if (plugin.tools?.length) parts.push(t('plugins.desc.toolsPart', { count: plugin.tools.length }))
+  if (plugin.actions?.length) parts.push(t('plugins.desc.actionsPart', { count: plugin.actions.length }))
+  if (plugin.hooks?.length) parts.push(t('plugins.desc.hooksPart', { count: plugin.hooks.length }))
+  return parts.length > 0
+    ? t('plugins.desc.providesCapabilities', { parts: parts.join(t('plugins.desc.listSeparator')) })
+    : t('plugins.desc.default')
 }
 
-export function pluginErrorStageLabel(
-  stage: string | undefined,
-  t: WebMessageTranslator,
-): string {
-  switch (stage) {
-    case 'scan':
-      return t('plugins.errorStage.scan')
-    case 'load':
-      return t('plugins.errorStage.load')
-    case 'define':
-      return t('plugins.errorStage.define')
-    case 'enable':
-      return t('plugins.errorStage.enable')
-    default:
-      return t('plugins.errorStage.unknown')
-  }
+const ERROR_STAGE_KEYS: Record<string, WebMessageKey> = {
+  scan: 'plugins.errorStage.scan',
+  load: 'plugins.errorStage.load',
+  define: 'plugins.errorStage.define',
+  enable: 'plugins.errorStage.enable',
 }
 
-/** 409 plugin_in_use 错误 details.usages 中的占用项形状。 */
-export interface PluginUsageItem {
-  kind: string
-  id: string
-  label: string
-}
+export const pluginErrorStageLabel = (stage: string | undefined, t: WebMessageTranslator): string =>
+  t((stage !== undefined && ERROR_STAGE_KEYS[stage]) || 'plugins.errorStage.unknown')
 
-/**
- * 从 ApiClientError（409 plugin_in_use）的 details.usages 提取占用清单；
- * 形状非法时返回空数组（由调用方回退到原始错误文案展示）。
- */
 export function extractPluginUsages(details?: Record<string, unknown>): PluginUsageItem[] {
   const raw = details?.['usages']
   if (!Array.isArray(raw)) return []
   const items: PluginUsageItem[] = []
   for (const entry of raw) {
-    if (typeof entry !== 'object' || entry === null) continue
-    const record = entry as Record<string, unknown>
-    if (typeof record['kind'] !== 'string' || typeof record['id'] !== 'string') continue
-    const label = typeof record['label'] === 'string' ? record['label'] : record['id']
-    items.push({ kind: record['kind'], id: record['id'], label })
+    if (!isPlainRecord(entry) || typeof entry['kind'] !== 'string' || typeof entry['id'] !== 'string') continue
+    items.push({ kind: entry['kind'], id: entry['id'], label: typeof entry['label'] === 'string' ? entry['label'] : entry['id'] })
   }
   return items
 }
 
-// ---------------------------------------------------------------------------
-// 插件 ↔ Screen 关联（PluginSummary 不携带 screens，从 grouped UI 左连接）
-// ---------------------------------------------------------------------------
-
-export interface PluginScreenRef {
-  pluginId: string
-  screenId: string
-  spec: ScreenSpec
-}
-
-/** 取某插件的全部 Screen 贡献（按 grouped UI 注册顺序）。 */
-export function listPluginScreens(
-  grouped: Pick<GroupedUiSpecs, 'screens'>,
-  pluginId: string,
-): PluginScreenRef[] {
+export function listPluginScreens(grouped: Pick<GroupedUiSpecs, 'screens'>, pluginId: string): PluginScreenRef[] {
   return grouped.screens
     .filter((item) => item.pluginId === pluginId)
     .map((item) => ({ pluginId: item.pluginId, screenId: item.spec.id, spec: item.spec }))
 }
 
-/** 插件是否具备可打开的主视图（处于活跃运行态且至少声明一个 Screen 贡献；enabled=true 但 status=failed 不得视为可打开）。 */
 export function pluginHasOpenableScreen(
   grouped: Pick<GroupedUiSpecs, 'screens'>,
   plugin: { id: string } & PluginActivityLike,

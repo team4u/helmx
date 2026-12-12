@@ -1,51 +1,32 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
-import {
-  Badge,
-  Button,
-  Callout,
-  ConfirmDialog,
-  DetailDrawer,
-  EmptyState,
-  MonoId,
-  Stack,
-} from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
-import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
+import { PluginSlot } from '@helmx/plugin-client'
+import {
+  Badge, Button, Card, ConfirmDialog, DetailDrawer, EmptyState, Field, HelperText,
+  HelmxIcon, Input, MonoId, SearchBox, Select, Stack, Textarea, ToggleChip, ToggleChipGroup,
+} from '@helmx/ui'
+import { SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
+import { notify, useAsyncOps, useEscClearInput } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { assetsApi, coreRpc, type ModelDescriptor } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
+import { useOptionalModels, useOptionalStoreActions } from '../lib/store-context.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import {
-  isProviderFilterEligible,
-  parseCustomModelIds,
-  validateCustomGatewayInput,
-  type ProviderItem,
-  type ProviderModelItem,
+  isProviderFilterEligible, parseCustomModelIds, validateCustomGatewayInput,
+  type ProviderItem, type ProviderModelItem,
 } from './model-center-model.js'
-import {
-  ProviderCredentialsSection,
-  type ProviderCredentialsFormState,
-  type ProviderTestResult,
-} from './ProviderCredentialsSection.js'
-import { ProviderModelChipsSection } from './ProviderModelChipsSection.js'
+
+// Cap initial chip render before expanding so huge catalogs never flood the drawer in one frame.
+const CHIP_RENDER_LIMIT = 80
 
 export interface ProviderSavePayload {
-  apiKey?: string
-  baseUrl?: string
-  label?: string
-  protocol?: 'openai' | 'anthropic'
-  customModelIds?: string[]
-  models?: ProviderModelItem[]
+  apiKey?: string; baseUrl?: string; label?: string; protocol?: 'openai' | 'anthropic'
+  customModelIds?: string[]; models?: ProviderModelItem[]
 }
-
 export interface CustomGatewayCreateInput {
-  id: string
-  label?: string
-  protocol: 'openai' | 'anthropic'
-  baseUrl: string
-  models: string[]
-  apiKey?: string
+  id: string; label?: string; protocol: 'openai' | 'anthropic'; baseUrl: string; models: string[]; apiKey?: string
 }
-
 export interface ModelDetailDrawerProps {
   provider: ProviderItem | null
   isNewCustom?: boolean
@@ -63,23 +44,18 @@ export interface ModelDetailDrawerProps {
   ) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
 }
 
-interface ProviderDrawerDraft extends ProviderCredentialsFormState {
-  models: ProviderModelItem[]
+interface ProviderTestResult { success: boolean; latencyMs?: number; message?: string }
+interface ProviderDraft {
+  customId: string; customLabel: string; customProtocol: 'openai' | 'anthropic'
+  customModelsText: string; apiKey: string; baseUrl: string; models: ProviderModelItem[]
 }
-
 interface ProviderAsyncState {
-  testing: boolean
-  refreshingCatalog: boolean
-  saving: boolean
-  deleting: boolean
-  testResult: ProviderTestResult | null
-  saveError: string | null
+  testing: boolean; refreshingCatalog: boolean; saving: boolean; deleting: boolean
+  testResult: ProviderTestResult | null; saveError: string | null
 }
-
 type ProviderOpKind = 'test' | 'refresh' | 'del' | 'save'
 type ProviderBusyFlag = 'testing' | 'refreshingCatalog' | 'deleting' | 'saving'
-
-const INITIAL_ASYNC_STATE: ProviderAsyncState = {
+const INITIAL_ASYNC: ProviderAsyncState = {
   testing: false,
   refreshingCatalog: false,
   saving: false,
@@ -88,140 +64,86 @@ const INITIAL_ASYNC_STATE: ProviderAsyncState = {
   saveError: null,
 }
 
-function createInitialProviderDraft(
-  provider: ProviderItem | null,
-  isNewCustom: boolean,
-): ProviderDrawerDraft {
-  if (isNewCustom || !provider) {
-    return {
-      customId: '',
-      customLabel: '',
-      customProtocol: 'openai',
-      customModelsText: '',
-      apiKey: '',
-      baseUrl: '',
-      models: [],
-    }
-  }
-  return {
-    customId: provider.id,
-    customLabel: provider.name ?? '',
-    customProtocol: provider.protocol ?? 'openai',
-    customModelsText: (provider.gatewayModels ?? provider.models?.map((m) => m.id) ?? []).join('\n'),
-    apiKey: '',
-    baseUrl: provider.baseUrl ?? '',
-    models: provider.models ? provider.models.map((m) => ({ ...m })) : [],
-  }
-}
+const toInitialDraft = (provider: ProviderItem | null, isNewCustom: boolean): ProviderDraft =>
+  isNewCustom || !provider
+    ? {
+        customId: '',
+        customLabel: '',
+        customProtocol: 'openai',
+        customModelsText: '',
+        apiKey: '',
+        baseUrl: '',
+        models: [],
+      }
+    : {
+        customId: provider.id,
+        customLabel: provider.name ?? '',
+        customProtocol: provider.protocol ?? 'openai',
+        customModelsText: (provider.gatewayModels ?? provider.models?.map((m) => m.id) ?? []).join('\n'),
+        apiKey: '',
+        baseUrl: provider.baseUrl ?? '',
+        models: provider.models ? provider.models.map((m) => ({ ...m })) : [],
+      }
 
-/**
- * Provider details & credentials drawer of the Models & Credentials Center.
- */
 export function ModelDetailDrawer({
-  provider,
-  isNewCustom = false,
-  existingProviderIds = [],
-  open,
-  onClose,
-  inline = false,
-  availableModels,
-  onSave,
-  onCreateCustomGateway,
-  onDeleteCustomGateway,
-  onTestConnection,
+  provider, isNewCustom = false, existingProviderIds = [], open, onClose, inline = false,
+  availableModels, onSave, onCreateCustomGateway, onDeleteCustomGateway, onTestConnection,
 }: ModelDetailDrawerProps): React.JSX.Element {
   const storeModels = useOptionalModels()
   const actions = useOptionalStoreActions()
   const { t } = useWebLocale()
+  const ops = useAsyncOps<ProviderOpKind>()
   const catalogModels = availableModels ?? storeModels ?? []
-  const providerId = provider?.id
   const providerRef = useRef(provider)
   providerRef.current = provider
 
-  const [draft, setDraft] = useState<ProviderDrawerDraft>(() =>
-    createInitialProviderDraft(provider, isNewCustom),
-  )
-  const [asyncState, setAsyncState] = useState<ProviderAsyncState>(INITIAL_ASYNC_STATE)
+  const [draft, setDraft] = useState<ProviderDraft>(() => toInitialDraft(provider, isNewCustom))
+  const [asyncState, setAsyncState] = useState<ProviderAsyncState>(INITIAL_ASYNC)
   const [confirmDialog, setConfirmDialog] = useState<'none' | 'credential' | 'gateway'>('none')
-  const [catalogView, setCatalogView] = useState<{ filter: string; expanded: boolean }>({
-    filter: '',
-    expanded: false,
-  })
+  const [catalogView, setCatalogView] = useState({ filter: '', expanded: false })
   const modelFilterInputRef = useRef<HTMLInputElement | null>(null)
-
-  const mountedRef = useRef(true)
-  const scopeGenRef = useRef(0)
-  const opGenRef = useRef<Record<ProviderOpKind, number>>({ test: 0, refresh: 0, del: 0, save: 0 })
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
 
   const endpointEditable = isNewCustom || provider?.custom === true
   const canTestConnection = Boolean(!isNewCustom && provider && (onTestConnection || provider.dynamic))
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
-  // Reset form ONLY on open transition, provider ID switch, or create-mode switch
-  // so background SSE refreshes of the same provider never wipe unsaved user edits.
+  // Keyed on provider?.id (not provider object) so background SSE refreshes never wipe unsaved edits.
   useEffect(() => {
-    scopeGenRef.current += 1
+    ops.invalidate()
     setConfirmDialog('none')
-    setAsyncState(INITIAL_ASYNC_STATE)
+    setAsyncState(INITIAL_ASYNC)
     if (!open) return
-    setDraft(createInitialProviderDraft(providerRef.current, isNewCustom))
+    setDraft(toInitialDraft(providerRef.current, isNewCustom))
     setCatalogView({ filter: '', expanded: false })
-  }, [open, providerId, isNewCustom])
+  }, [open, provider?.id, isNewCustom, ops])
 
+  // Guard state updates with isCurrent() so stale responses never clobber newer drawer state.
   const runOp = useCallback(
     async (
       kind: ProviderOpKind,
       busy: ProviderBusyFlag,
       task: (isCurrent: () => boolean) => Promise<void>,
-      extraStart?: Partial<ProviderAsyncState>,
-    ): Promise<void> => {
-      const scopeGen = scopeGenRef.current
-      const seq = ++opGenRef.current[kind]
-      const isCurrent = () =>
-        mountedRef.current && scopeGenRef.current === scopeGen && opGenRef.current[kind] === seq
-      setAsyncState((prev) => ({ ...prev, ...extraStart, [busy]: true, saveError: null }))
+      extra?: Partial<ProviderAsyncState>,
+    ) => {
+      const isCurrent = ops.begin(kind)
+      setAsyncState((prev) => ({ ...prev, ...extra, [busy]: true, saveError: null }))
       try {
         await task(isCurrent)
       } catch (err) {
-        if (isCurrent()) {
-          setAsyncState((prev) => ({
-            ...prev,
-            saveError: err instanceof Error ? err.message : String(err),
-          }))
-        }
+        if (isCurrent()) setAsyncState((prev) => ({ ...prev, saveError: errorText(err) }))
       } finally {
         if (isCurrent()) setAsyncState((prev) => ({ ...prev, [busy]: false }))
       }
     },
-    [],
+    [ops],
   )
 
-  const updateForm = useCallback((patch: Partial<ProviderCredentialsFormState>) => {
-    setDraft((prev) => ({ ...prev, ...patch }))
-  }, [])
-
-  const handleToggleModel = (modelId: string) => {
+  const patchDraft = (p: Partial<ProviderDraft>) => setDraft((prev) => ({ ...prev, ...p }))
+  const setModelsEnabled = (ids: ReadonlySet<string> | null, enabled: boolean) =>
     setDraft((prev) => ({
       ...prev,
-      models: prev.models.map((item) => (item.id === modelId ? { ...item, enabled: !item.enabled } : item)),
+      models: prev.models.map((m) => (ids === null || ids.has(m.id) ? { ...m, enabled } : m)),
     }))
-  }
-
-  const setModelsEnabled = (matchedIds: ReadonlySet<string> | null, enabled: boolean) => {
-    setDraft((prev) => ({
-      ...prev,
-      models: prev.models.map((item) =>
-        matchedIds === null || matchedIds.has(item.id) ? { ...item, enabled } : item,
-      ),
-    }))
-  }
 
   const handleTest = async () => {
     if (!provider || !canTestConnection) return
@@ -229,19 +151,18 @@ export function ModelDetailDrawer({
       'test',
       'testing',
       async (isCurrent) => {
-        let nextResult: ProviderTestResult | null = null
-        if (onTestConnection) {
-          nextResult = await onTestConnection(provider.id, draft.baseUrl.trim() || undefined)
-        } else if (provider.dynamic) {
+        let next: ProviderTestResult | null = null
+        if (onTestConnection) next = await onTestConnection(provider.id, draft.baseUrl.trim() || undefined)
+        else if (provider.dynamic) {
           const start = Date.now()
           const res = await assetsApi.refreshModels([provider.id])
           const latencyMs = Date.now() - start
-          const refreshError = res.errors?.[provider.id]
-          nextResult = refreshError
-            ? { success: false, latencyMs, message: t('models.test.failed', { error: refreshError }) }
+          const err = res.errors?.[provider.id]
+          next = err
+            ? { success: false, latencyMs, message: t('models.test.failed', { error: err }) }
             : { success: true, latencyMs, message: t('models.test.ok') }
         }
-        if (isCurrent()) setAsyncState((prev) => ({ ...prev, testResult: nextResult }))
+        if (isCurrent()) setAsyncState((prev) => ({ ...prev, testResult: next }))
       },
       { testResult: null },
     )
@@ -252,20 +173,18 @@ export function ModelDetailDrawer({
     await runOp('refresh', 'refreshingCatalog', async (isCurrent) => {
       const res = await assetsApi.refreshModels([provider.id])
       if (!isCurrent()) return
-      if (actions?.refreshAssets) await actions.refreshAssets()
+      await actions?.refreshAssets?.()
       if (!isCurrent()) return
-      const refreshError = res.errors?.[provider.id]
-      if (refreshError) {
-        setAsyncState((prev) => ({ ...prev, saveError: refreshError }))
-      } else if (res.aborted) {
-        setAsyncState((prev) => ({ ...prev, saveError: t('models.refresh.cancelled') }))
+      const err = res.errors?.[provider.id]
+      if (err || res.aborted) {
+        setAsyncState((prev) => ({ ...prev, saveError: err || t('models.refresh.cancelled') }))
       } else {
-        actions?.pushNotice?.({
-          type: 'notification',
-          level: 'info',
-          title: t('models.notice.catalogRefreshed'),
-          body: t('models.notice.catalogResynced', { name: provider.name }),
-        })
+        notify(
+          actions?.pushNotice,
+          'info',
+          t('models.notice.catalogRefreshed'),
+          t('models.notice.catalogResynced', { name: provider.name }),
+        )
       }
     })
   }
@@ -275,15 +194,15 @@ export function ModelDetailDrawer({
     await runOp('del', 'deleting', async (isCurrent) => {
       await coreRpc.call('credentials.delete', { id: provider.id })
       if (!isCurrent()) return
-      setDraft((prev) => ({ ...prev, apiKey: '' }))
-      if (actions?.refreshAssets) await actions.refreshAssets()
+      patchDraft({ apiKey: '' })
+      await actions?.refreshAssets?.()
       if (!isCurrent()) return
-      actions?.pushNotice?.({
-        type: 'notification',
-        level: 'info',
-        title: t('models.notice.secretDeleted'),
-        body: t('models.notice.secretDeletedBody', { name: provider.name }),
-      })
+      notify(
+        actions?.pushNotice,
+        'info',
+        t('models.notice.secretDeleted'),
+        t('models.notice.secretDeletedBody', { name: provider.name }),
+      )
       setConfirmDialog('none')
     })
   }
@@ -297,13 +216,13 @@ export function ModelDetailDrawer({
   }
 
   const handleSaveProvider = async () => {
-    if (isNewCustom) {
+    if (isNewCustom || provider?.custom === true) {
       const validationError = validateCustomGatewayInput(
         {
-          id: draft.customId,
+          id: isNewCustom ? draft.customId : provider!.id,
           baseUrl: draft.baseUrl,
           modelsText: draft.customModelsText,
-          isNew: true,
+          isNew: isNewCustom,
           existingIds: existingProviderIds,
         },
         t,
@@ -312,6 +231,8 @@ export function ModelDetailDrawer({
         setAsyncState((prev) => ({ ...prev, saveError: validationError }))
         return
       }
+    }
+    if (isNewCustom) {
       if (!onCreateCustomGateway) return
       await runOp('save', 'saving', async () => {
         await onCreateCustomGateway({
@@ -325,19 +246,7 @@ export function ModelDetailDrawer({
       })
       return
     }
-
     if (!provider) return
-    if (provider.custom === true) {
-      const validationError = validateCustomGatewayInput(
-        { id: provider.id, baseUrl: draft.baseUrl, modelsText: draft.customModelsText, isNew: false },
-        t,
-      )
-      if (validationError !== null) {
-        setAsyncState((prev) => ({ ...prev, saveError: validationError }))
-        return
-      }
-    }
-
     await runOp('save', 'saving', async (isCurrent) => {
       if (onSave) {
         await onSave(provider.id, {
@@ -355,17 +264,45 @@ export function ModelDetailDrawer({
       } else if (draft.apiKey.trim()) {
         await assetsApi.setCredential(provider.id, draft.apiKey.trim())
         if (!isCurrent()) return
-        if (actions?.refreshAssets) await actions.refreshAssets()
-        actions?.pushNotice?.({
-          type: 'notification',
-          level: 'info',
-          title: t('models.notice.providerUpdated'),
-          body: t('models.notice.providerUpdatedBody', { providerId: provider.id }),
-        })
+        await actions?.refreshAssets?.()
+        notify(
+          actions?.pushNotice,
+          'info',
+          t('models.notice.providerUpdated'),
+          t('models.notice.providerUpdatedBody', { providerId: provider.id }),
+        )
       }
     })
   }
 
+  const protocolOptions = useMemo(
+    () => [
+      { value: 'openai', label: t('models.custom.protocolOpenai') },
+      { value: 'anthropic', label: t('models.custom.protocolAnthropic') },
+    ],
+    [t],
+  )
+  const endpointHint = endpointEditable
+    ? t('models.endpoint.hintCustom')
+    : provider?.pluginId
+      ? t('models.endpoint.hintPlugin', { pluginId: provider.pluginId })
+      : t('models.endpoint.hintBuiltIn')
+  const enabledCount = useMemo(() => draft.models.reduce((s, m) => s + (m.enabled ? 1 : 0), 0), [draft.models])
+  const filteredModels = useMemo(
+    () => draft.models.filter((m) => matchesNormalizedQuery(catalogView.filter, [m.id, m.name, ...(m.tags ?? [])])),
+    [draft.models, catalogView.filter],
+  )
+  const hasModelFilter = catalogView.filter.trim() !== ''
+  const visibleModels =
+    hasModelFilter || catalogView.expanded ? filteredModels : filteredModels.slice(0, CHIP_RENDER_LIMIT)
+  const hiddenModelCount = filteredModels.length - visibleModels.length
+  const matchedIds = useMemo(
+    () => (hasModelFilter ? new Set(filteredModels.map((m) => m.id)) : null),
+    [hasModelFilter, filteredModels],
+  )
+  const handleEscape = useEscClearInput(modelFilterInputRef, catalogView.filter, () =>
+    setCatalogView((p) => ({ ...p, filter: '' })),
+  )
   const isGatewayConfirm = confirmDialog === 'gateway'
 
   return (
@@ -375,20 +312,9 @@ export function ModelDetailDrawer({
         inline={inline}
         onClose={onClose}
         initialFocus="first-field"
-        onEscapeKeyDown={(event) => {
-          if (
-            modelFilterInputRef.current !== null &&
-            document.activeElement === modelFilterInputRef.current &&
-            catalogView.filter !== ''
-          ) {
-            event.preventDefault()
-            setCatalogView((prev) => ({ ...prev, filter: '' }))
-          }
-        }}
+        onEscapeKeyDown={handleEscape}
         onSubmit={() => {
-          if (!asyncState.saving && (isNewCustom || provider !== null)) {
-            void handleSaveProvider()
-          }
+          if (!asyncState.saving && (isNewCustom || provider !== null)) void handleSaveProvider()
         }}
         title={isNewCustom ? t('models.custom.drawerTitle') : provider?.name || t('models.drawer.titleFallback')}
         titleClassName="break-word"
@@ -398,7 +324,7 @@ export function ModelDetailDrawer({
           ) : (
             <>
               <Badge tone={provider?.configured ? 'ok' : 'neutral'}>
-                {provider?.configured ? t('models.configured') : t('models.notConfigured')}
+                {t(provider?.configured ? 'models.configured' : 'models.notConfigured')}
               </Badge>
               {provider?.dynamic && <Badge tone="neutral">{t('models.dynamicSyncBadge')}</Badge>}
               {provider?.custom && <Badge tone="neutral">{t('models.customBadge')}</Badge>}
@@ -418,11 +344,7 @@ export function ModelDetailDrawer({
         footer={
           <Stack direction="horizontal" gap="sm" align="center" justify="between" className="flex-1">
             <div className="flex-1">
-              {asyncState.saveError && (
-                <Callout tone="err">
-                  <span className="callout-text" role="alert">{asyncState.saveError}</span>
-                </Callout>
-              )}
+              {asyncState.saveError && <StatusCallout tone="err">{asyncState.saveError}</StatusCallout>}
             </div>
             <Button
               variant="primary"
@@ -432,11 +354,13 @@ export function ModelDetailDrawer({
               onClick={handleSaveProvider}
               disabled={!isNewCustom && !provider}
             >
-              {asyncState.saving
-                ? t('models.saving')
-                : isNewCustom
-                  ? t('models.custom.createAction')
-                  : t('models.saveConfig')}
+              {t(
+                asyncState.saving
+                  ? 'models.saving'
+                  : isNewCustom
+                    ? 'models.custom.createAction'
+                    : 'models.saveConfig',
+              )}
             </Button>
           </Stack>
         }
@@ -445,58 +369,357 @@ export function ModelDetailDrawer({
           <EmptyState title={t('models.drawer.noSelection')} />
         ) : (
           <>
-            <ProviderCredentialsSection
-              provider={provider}
-              isNewCustom={isNewCustom}
-              endpointEditable={endpointEditable}
-              canTestConnection={canTestConnection}
-              inline={inline}
-              hasDeleteCustomGateway={onDeleteCustomGateway !== undefined}
-              form={draft}
-              status={{
-                testing: asyncState.testing,
-                refreshingCatalog: asyncState.refreshingCatalog,
-                deleting: asyncState.deleting,
-                testResult: asyncState.testResult,
-              }}
-              actions={{
-                onFormChange: updateForm,
-                onRefreshCatalog: () => void handleRefreshCatalog(),
-                onTest: () => void handleTest(),
-                onRequestDeleteCredential: () => setConfirmDialog('credential'),
-                onRequestDeleteGateway: () => setConfirmDialog('gateway'),
-                onOpenPluginSettings:
-                  actions !== null ? (pid) => actions.openTarget({ kind: 'plugins', pluginId: pid }) : undefined,
-              }}
-            />
+            <Card
+              variant="subtle"
+              title={<SectionTitle icon="key" size={14} label={t('models.drawer.credentialsSection')} />}
+              actions={
+                !isNewCustom && provider?.dynamic ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    icon={
+                      <HelmxIcon
+                        name="refresh-cw"
+                        size={12}
+                        className={asyncState.refreshingCatalog ? 'spin' : undefined}
+                      />
+                    }
+                    onClick={() => void handleRefreshCatalog()}
+                    disabled={asyncState.refreshingCatalog}
+                    title={t('models.drawer.resyncTitle')}
+                  >
+                    {t(asyncState.refreshingCatalog ? 'models.refreshing' : 'models.refreshCatalog')}
+                  </Button>
+                ) : undefined
+              }
+            >
+              <Stack direction="vertical" gap="md">
+                {isNewCustom && (
+                  <Field
+                    label={t('models.custom.idLabel')}
+                    htmlFor="model-drawer-custom-id"
+                    required
+                    layout="horizontal"
+                  >
+                    <Input
+                      mono
+                      value={draft.customId}
+                      onChange={(e) => patchDraft({ customId: e.target.value })}
+                      placeholder={t('models.custom.idPlaceholder')}
+                      autoComplete="off"
+                    />
+                  </Field>
+                )}
+                {endpointEditable && (
+                  <>
+                    <Field
+                      label={t('models.custom.labelLabel')}
+                      htmlFor="model-drawer-custom-label"
+                      layout="horizontal"
+                    >
+                      <Input
+                        value={draft.customLabel}
+                        onChange={(e) => patchDraft({ customLabel: e.target.value })}
+                        placeholder={t('models.custom.labelPlaceholder')}
+                        autoComplete="off"
+                      />
+                    </Field>
+                    <Field
+                      label={t('models.custom.protocolLabel')}
+                      htmlFor="model-drawer-custom-protocol"
+                      layout="horizontal"
+                    >
+                      <Select
+                        value={draft.customProtocol}
+                        options={protocolOptions}
+                        inline={inline}
+                        onChange={(e) =>
+                          patchDraft({ customProtocol: e.target.value === 'anthropic' ? 'anthropic' : 'openai' })
+                        }
+                      />
+                    </Field>
+                  </>
+                )}
+                {!isNewCustom && provider?.pluginId ? (
+                  <Field
+                    label={t('models.apiKey')}
+                    htmlFor={false}
+                    hint={t('models.apiKey.pluginManagedHint')}
+                    layout="horizontal"
+                  >
+                    <Stack direction="vertical" gap="xs">
+                      <div className="provider-readonly-value" title={t('models.apiKey.pluginKeyTitle')}>
+                        {t('models.apiKey.pluginManaged', { pluginId: provider.pluginId })}
+                      </div>
+                      {actions !== null && (
+                        <div>
+                          <Button
+                            variant="secondary"
+                            size="xs"
+                            icon="puzzle"
+                            onClick={() => actions.openTarget({ kind: 'plugins', pluginId: provider.pluginId! })}
+                          >
+                            {t('models.plugin.openSettings', { pluginId: provider.pluginId })}
+                          </Button>
+                        </div>
+                      )}
+                    </Stack>
+                  </Field>
+                ) : (
+                  <Field
+                    label={t('models.apiKey')}
+                    htmlFor="model-drawer-api-key"
+                    hint={t('models.apiKey.secretHint')}
+                    layout="horizontal"
+                  >
+                    <Input
+                      type="password"
+                      value={draft.apiKey}
+                      onChange={(e) => patchDraft({ apiKey: e.target.value })}
+                      autoComplete="off"
+                      placeholder={t(
+                        !isNewCustom && provider?.configured
+                          ? 'models.apiKey.placeholderConfigured'
+                          : 'models.apiKey.placeholderEnter',
+                      )}
+                    />
+                  </Field>
+                )}
+                <Field
+                  label={t('models.endpoint')}
+                  htmlFor={endpointEditable ? 'model-drawer-base-url' : false}
+                  hint={endpointHint}
+                  required={endpointEditable}
+                  layout="horizontal"
+                >
+                  {endpointEditable ? (
+                    <Input
+                      mono
+                      value={draft.baseUrl}
+                      onChange={(e) => patchDraft({ baseUrl: e.target.value })}
+                      placeholder={
+                        provider?.baseUrl ||
+                        (provider?.type === 'local'
+                          ? 'http://127.0.0.1:11434'
+                          : t('models.endpoint.defaultUrlPlaceholder'))
+                      }
+                    />
+                  ) : (
+                    <div
+                      className="provider-readonly-value mono break-word selectable"
+                      title={t('models.endpoint.readOnlyTitle')}
+                    >
+                      {provider?.baseUrl || '—'}
+                    </div>
+                  )}
+                </Field>
+                {endpointEditable && (
+                  <Field
+                    label={t('models.custom.modelsLabel')}
+                    htmlFor="model-drawer-custom-models"
+                    hint={t('models.custom.modelsHint')}
+                    required
+                    layout="horizontal"
+                  >
+                    <Textarea
+                      mono
+                      rows={4}
+                      value={draft.customModelsText}
+                      onChange={(e) => patchDraft({ customModelsText: e.target.value })}
+                      placeholder={t('models.custom.modelsPlaceholder')}
+                    />
+                  </Field>
+                )}
+              </Stack>
+
+              {!isNewCustom &&
+                provider &&
+                (canTestConnection ||
+                  provider.configured ||
+                  (provider.custom === true && onDeleteCustomGateway !== undefined)) && (
+                  <Stack direction="horizontal" gap="sm" align="center" justify="between" wrap>
+                    <Stack direction="horizontal" gap="sm" align="center">
+                      {canTestConnection && (
+                        <Button
+                          size="sm"
+                          icon="activity"
+                          pending={asyncState.testing}
+                          onClick={() => void handleTest()}
+                        >
+                          {t(asyncState.testing ? 'models.test.testing' : 'models.test.action')}
+                        </Button>
+                      )}
+                    </Stack>
+                    <Stack direction="horizontal" gap="sm" align="center">
+                      {provider.configured && !provider.pluginId && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          icon="trash-2"
+                          onClick={() => setConfirmDialog('credential')}
+                          disabled={asyncState.deleting}
+                        >
+                          {t('models.credentials.delete')}
+                        </Button>
+                      )}
+                      {provider.custom === true && onDeleteCustomGateway !== undefined && (
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          icon="trash-2"
+                          onClick={() => setConfirmDialog('gateway')}
+                          disabled={asyncState.deleting}
+                        >
+                          {t('models.custom.deleteAction')}
+                        </Button>
+                      )}
+                    </Stack>
+                  </Stack>
+                )}
+
+              {asyncState.testResult && (
+                <StatusCallout
+                  tone={asyncState.testResult.success ? 'ok' : 'err'}
+                  role={asyncState.testResult.success ? 'status' : 'alert'}
+                  selectable
+                >
+                  {asyncState.testResult.message}
+                  {asyncState.testResult.latencyMs !== undefined &&
+                    t('models.test.latency', { ms: asyncState.testResult.latencyMs })}
+                </StatusCallout>
+              )}
+            </Card>
 
             {!isNewCustom && provider && (
-              <PluginSlot
-                ownerPluginId="builtin:model"
-                name={MODEL_PROVIDER_DETAIL_SECTION_SLOT}
-                slotProps={{
-                  providerId: provider.id,
-                  ...(provider.pluginId ? { pluginId: provider.pluginId } : {}),
-                  isDynamic: provider.dynamic === true,
-                  isNew: false,
-                } satisfies ModelProviderDetailSlotProps}
-              />
-            )}
-
-            {!isNewCustom && provider && (
-              <ProviderModelChipsSection
-                provider={provider}
-                models={draft.models}
-                filterEligible={filterEligible}
-                modelFilter={catalogView.filter}
-                filterInputRef={modelFilterInputRef}
-                isExpanded={catalogView.expanded}
-                onModelFilterChange={(filter) => setCatalogView((prev) => ({ ...prev, filter }))}
-                onToggleExpanded={() => setCatalogView((prev) => ({ ...prev, expanded: !prev.expanded }))}
-                onToggleModel={handleToggleModel}
-                onSelectAll={(ids) => setModelsEnabled(ids, true)}
-                onClearAll={(ids) => setModelsEnabled(ids, false)}
-              />
+              <>
+                <PluginSlot
+                  ownerPluginId="builtin:model"
+                  name={MODEL_PROVIDER_DETAIL_SECTION_SLOT}
+                  slotProps={
+                    {
+                      providerId: provider.id,
+                      ...(provider.pluginId ? { pluginId: provider.pluginId } : {}),
+                      isDynamic: provider.dynamic === true,
+                      isNew: false,
+                    } satisfies ModelProviderDetailSlotProps
+                  }
+                />
+                <Card
+                  variant="subtle"
+                  title={<SectionTitle icon="cpu" size={14} label={t('models.models.section')} />}
+                  actions={
+                    <Badge tone="neutral" mono className="tabular-nums">
+                      {t('models.models.countBadge', { enabled: enabledCount, total: draft.models.length })}
+                    </Badge>
+                  }
+                >
+                  <HelperText>
+                    {t(filterEligible ? 'models.models.hint' : 'models.models.filterRequiresConfig')}
+                  </HelperText>
+                  {draft.models.length === 0 ? (
+                    <HelperText>
+                      {t(provider.dynamic ? 'models.models.emptyDynamic' : 'models.models.emptyStatic')}
+                    </HelperText>
+                  ) : (
+                    <div className="models model-chips-container flex-col">
+                      <div className="mbulk model-chips-toolbar flex-row flex-wrap">
+                        <SearchBox
+                          size="sm"
+                          className="flex-1"
+                          inputRef={modelFilterInputRef}
+                          value={catalogView.filter}
+                          onChange={(filter) => setCatalogView((p) => ({ ...p, filter }))}
+                          clearOnEscape={catalogView.filter !== ''}
+                          placeholder={t('models.models.filterPlaceholder')}
+                          ariaLabel={t('models.models.filterAria')}
+                        />
+                        <div className="model-chips-actions flex-row">
+                          {(
+                            [
+                              [
+                                true,
+                                'models.models.enableMatchesTitle',
+                                'models.models.enableMatches',
+                                'models.models.enableAll',
+                              ],
+                              [
+                                false,
+                                'models.models.disableMatchesTitle',
+                                'models.models.disableMatches',
+                                'models.models.disableAll',
+                              ],
+                            ] as const
+                          ).map(([enabled, matchTitle, matchLabel, allLabel]) => (
+                            <Button
+                              key={String(enabled)}
+                              variant="secondary"
+                              size="sm"
+                              disabled={!filterEligible}
+                              onClick={() => setModelsEnabled(matchedIds, enabled)}
+                              title={t(hasModelFilter ? matchTitle : allLabel)}
+                            >
+                              {hasModelFilter ? t(matchLabel, { count: filteredModels.length }) : t(allLabel)}
+                            </Button>
+                          ))}
+                        </div>
+                      </div>
+                      <ToggleChipGroup
+                        className={`mchips${catalogView.expanded ? ' is-expanded' : ''}`}
+                        label={t('models.models.selectAria')}
+                      >
+                        {visibleModels.length === 0 ? (
+                          <HelperText>{t('models.models.noMatches')}</HelperText>
+                        ) : (
+                          visibleModels.map((model) => (
+                            <ToggleChip
+                              key={model.id}
+                              role="checkbox"
+                              aria-checked={Boolean(model.enabled)}
+                              size="xs"
+                              selected={Boolean(model.enabled)}
+                              disabled={!filterEligible}
+                              onClick={() =>
+                                setDraft((p) => ({
+                                  ...p,
+                                  models: p.models.map((m) => (m.id === model.id ? { ...m, enabled: !m.enabled } : m)),
+                                }))
+                              }
+                              title={t(
+                                model.enabled ? 'models.models.chipTitleDisable' : 'models.models.chipTitleEnable',
+                                { name: model.name, id: model.id },
+                              )}
+                            >
+                              <span>{model.name}</span>
+                              {model.tags?.map((tag) => (
+                                <Badge key={tag} tone="neutral">{tag}</Badge>
+                              ))}
+                            </ToggleChip>
+                          ))
+                        )}
+                      </ToggleChipGroup>
+                      {draft.models.length > 12 && (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          className="mchips-fold w-full"
+                          aria-expanded={catalogView.expanded}
+                          onClick={() => setCatalogView((p) => ({ ...p, expanded: !p.expanded }))}
+                          title={t(catalogView.expanded ? 'models.models.collapseList' : 'models.models.expandAll')}
+                        >
+                          <span>
+                            {catalogView.expanded
+                              ? t('models.models.collapseList')
+                              : hiddenModelCount > 0
+                                ? t('models.models.expandAllHidden', { count: hiddenModelCount })
+                                : t('models.models.expandAll')}
+                          </span>
+                          <HelmxIcon name={catalogView.expanded ? 'chevron-up' : 'chevron-down'} size={12} />
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </Card>
+              </>
             )}
           </>
         )}
@@ -507,16 +730,10 @@ export function ModelDetailDrawer({
         onOpenChange={(nextOpen) => {
           if (!nextOpen) setConfirmDialog('none')
         }}
-        title={isGatewayConfirm ? t('models.custom.deleteConfirmTitle') : t('models.confirm.title')}
-        description={
-          isGatewayConfirm
-            ? t('models.custom.deleteConfirmBody', {
-                name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider'),
-              })
-            : t('models.confirm.body', {
-                name: provider?.name ?? t('models.confirm.thisProvider'),
-              })
-        }
+        title={t(isGatewayConfirm ? 'models.custom.deleteConfirmTitle' : 'models.confirm.title')}
+        description={t(isGatewayConfirm ? 'models.custom.deleteConfirmBody' : 'models.confirm.body', {
+          name: provider?.name ?? provider?.id ?? t('models.confirm.thisProvider'),
+        })}
         confirmText={t('models.confirm.confirm')}
         cancelText={t('common.cancel')}
         danger

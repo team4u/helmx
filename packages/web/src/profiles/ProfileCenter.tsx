@@ -1,59 +1,44 @@
 import type * as React from 'react'
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import type { PromptTemplate } from '@helmx/protocol/browser'
-import {
-  Badge,
-  Button,
-  EmptyState,
-  HelmxIcon,
-  List,
-  ListRow,
-  MonoId,
-  SegmentedControl,
-  TabCount,
-  usePersistedState,
-} from '@helmx/ui'
+import { Badge, Button, EmptyState, HelmxIcon, List, ListRow, MonoId, usePersistedState } from '@helmx/ui'
+import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
+import { notify, useCenterFilters } from '../centers/center-hooks.js'
 import { formatTemplateModelBadge, templateActionIcon } from '../conversation/prompt-templates-model.js'
 import { parsePromptTemplate } from '../conversation/template-slots-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { summarizeSingleLine } from '../lib/format.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useModelDefaults, useProfilesSlice, useStoreActions, useTemplates } from '../lib/store-context.js'
 import type { ProfilesCenterTab } from '../lib/types.js'
-import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { ResourceCenter } from '../ui/ResourceCenter.js'
 import { createCategoryTabParser } from '../ui/resource-center-model.js'
 import { useCenterDrawerNavigation } from '../ui/use-center-drawer-navigation.js'
 import { ProfileCard } from './ProfileCard.js'
 import { ProfileDetailDrawer } from './ProfileDetailDrawer.js'
 import { TemplateDetailDrawer } from './TemplateDetailDrawer.js'
-import type { Profile } from './profile-center-model.js'
 import {
   buildProfileCategoryCounts,
-  buildProfileCategoryTabs,
   filterProfiles,
+  type Profile,
   type ProfileCategoryTab,
 } from './profile-center-model.js'
 import { filterTemplates, templatesAtLimit } from './template-form-model.js'
 
-const parseProfileCategoryTab = createCategoryTabParser<ProfileCategoryTab>(['all', 'system', 'custom'])
+const PROFILE_TABS: ReadonlyArray<ProfileCategoryTab> = ['all', 'system', 'custom']
+const parseProfileCategoryTab = createCategoryTabParser(PROFILE_TABS)
 
 export interface ProfileCenterProps {
   isSplit?: boolean
-  /** Render the detail drawer inline explicitly (for tests and unified SSR assertions). */
   inlineDrawer?: boolean
 }
 
-/**
- * Full-screen agent profile & global prompt template center (primary stage).
- */
-export function ProfileCenter({
-  isSplit = false,
-  inlineDrawer = false,
-}: ProfileCenterProps): React.JSX.Element {
+export function ProfileCenter({ isSplit = false, inlineDrawer = false }: ProfileCenterProps): React.JSX.Element {
   const { profiles } = useProfilesSlice()
   const templates = useTemplates()
   const modelDefaults = useModelDefaults()
   const { refreshAssets, pushNotice } = useStoreActions()
+  const { t } = useWebLocale()
   const nav = useCenterDrawerNavigation({
     kind: 'profiles',
     isSplit,
@@ -78,92 +63,49 @@ export function ProfileCenter({
       ? 'templates'
       : 'profiles'
   const isTemplatesTab = centerTab === 'templates'
-  const { t } = useWebLocale()
-  const scopeKey = isSplit ? 'split' : 'primary'
-  const [query, setQuery] = usePersistedState<string>('profiles-query', '', {
-    tier: 'session',
-    scopeKey,
-    parse: parseSearchQuery,
+
+  const categoryCounts = useMemo(() => buildProfileCategoryCounts(profiles), [profiles])
+  const getCategoryLabel = useCallback(
+    (key: ProfileCategoryTab) =>
+      t(key === 'all' ? 'common.all' : key === 'system' ? 'common.builtIn' : 'profiles.tab.custom'),
+    [t],
+  )
+  const filters = useCenterFilters({
+    isSplit,
+    queryKey: 'profiles-query',
+    tabKey: 'profiles-category-tab',
+    defaultTab: 'all',
+    tabs: PROFILE_TABS,
+    parseTab: parseProfileCategoryTab,
+    counts: categoryCounts,
+    getLabel: getCategoryLabel,
   })
   const [templateQuery, setTemplateQuery] = usePersistedState<string>('profiles-template-query', '', {
     tier: 'session',
-    scopeKey,
+    scopeKey: isSplit ? 'split' : 'primary',
     parse: parseSearchQuery,
   })
-  const [activeTab, setActiveTab] = usePersistedState<ProfileCategoryTab>('profiles-category-tab', 'all', {
-    tier: 'local',
-    scopeKey,
-    parse: parseProfileCategoryTab,
-  })
 
-  const handleCenterTabChange = (nextTab: string) => {
-    if (nextTab === centerTab) return
-    nav.navigate(nextTab === 'templates' ? { kind: 'profiles', tab: 'templates' } : { kind: 'profiles' })
-  }
-
-  const effectiveDefaultModelInfo = useMemo(() => {
-    if (modelDefaults.defaultModel === undefined && modelDefaults.defaultThinkingLevel === undefined) {
-      return null
-    }
-    return {
-      defaultModel: modelDefaults.defaultModel ?? '',
-      defaultThinkingLevel: modelDefaults.defaultThinkingLevel ?? '',
-    }
-  }, [modelDefaults.defaultModel, modelDefaults.defaultThinkingLevel])
-
-  const categoryTabs = useMemo(() => buildProfileCategoryTabs(t), [t])
-  const effectiveTab: ProfileCategoryTab = categoryTabs.some((tab) => tab.key === activeTab)
-    ? activeTab
-    : 'all'
-  const categoryCounts = useMemo(() => buildProfileCategoryCounts(profiles), [profiles])
-  const pills = useMemo(
-    () => categoryTabs.map((tab) => ({ key: tab.key, label: tab.label, count: categoryCounts[tab.key] ?? 0 })),
-    [categoryTabs, categoryCounts],
+  const effectiveDefaultModelInfo = useMemo(
+    () =>
+      modelDefaults.defaultModel === undefined && modelDefaults.defaultThinkingLevel === undefined
+        ? null
+        : {
+            defaultModel: modelDefaults.defaultModel ?? '',
+            defaultThinkingLevel: modelDefaults.defaultThinkingLevel ?? '',
+          },
+    [modelDefaults.defaultModel, modelDefaults.defaultThinkingLevel],
   )
+
   const filteredProfiles = useMemo(
-    () => filterProfiles(profiles, { query, categoryTab: effectiveTab }),
-    [profiles, query, effectiveTab],
+    () => filterProfiles(profiles, { query: filters.query, categoryTab: filters.activeTab }),
+    [profiles, filters.query, filters.activeTab],
   )
-  const filteredTemplates = useMemo(
-    () => filterTemplates(templates, templateQuery),
-    [templates, templateQuery],
-  )
+  const filteredTemplates = useMemo(() => filterTemplates(templates, templateQuery), [templates, templateQuery])
 
   const notifyAndRefresh = (title: string, body: string) => {
     void refreshAssets()
-    pushNotice({ type: 'notification', level: 'info', title, body })
-  }
-
-  const handleProfileSaved = (saved: Profile) => {
-    notifyAndRefresh(
-      t('profiles.notice.savedTitle'),
-      t('profiles.notice.savedBody', { name: saved.name || saved.id }),
-    )
-    nav.select(saved.id)
-  }
-
-  const handleProfileDeleted = (deletedId: string) => {
-    notifyAndRefresh(
-      t('profiles.notice.deletedTitle'),
-      t('profiles.notice.deletedBody', { id: deletedId }),
-    )
-    nav.close()
-  }
-
-  const handleTemplateSaved = (saved: PromptTemplate) => {
-    notifyAndRefresh(
-      t('profiles.templates.notice.savedTitle'),
-      t('profiles.templates.notice.savedBody', { label: saved.label }),
-    )
-    templateNav.select(saved.id)
-  }
-
-  const handleTemplateDeleted = (deletedId: string) => {
-    notifyAndRefresh(
-      t('profiles.templates.notice.deletedTitle'),
-      t('profiles.templates.notice.deletedBody', { id: deletedId }),
-    )
-    templateNav.close()
+    notify(pushNotice, 'info', title, body)
   }
 
   const templatesBody = isTemplatesTab ? (
@@ -185,19 +127,13 @@ export function ProfileCenter({
               trailing={
                 parsed.hasSlots || tpl.autoSend === true || modelBadge !== undefined ? (
                   <span className="template-list-trailing shrink-0">
-                    {!parsed.hasSlots && tpl.autoSend === true ? (
+                    {!parsed.hasSlots && tpl.autoSend === true && (
                       <Badge tone="neutral">{t('profiles.templates.autoSendBadge')}</Badge>
-                    ) : null}
-                    {modelBadge !== undefined ? (
-                      <Badge tone="neutral" className="mono">
-                        {modelBadge}
-                      </Badge>
-                    ) : null}
-                    {parsed.hasSlots ? (
-                      <Badge tone="neutral">
-                        {t('profiles.templates.slotsBadge', { count: parsed.slots.length })}
-                      </Badge>
-                    ) : null}
+                    )}
+                    {modelBadge !== undefined && <Badge tone="neutral" className="mono">{modelBadge}</Badge>}
+                    {parsed.hasSlots && (
+                      <Badge tone="neutral">{t('profiles.templates.slotsBadge', { count: parsed.slots.length })}</Badge>
+                    )}
                   </span>
                 ) : undefined
               }
@@ -211,8 +147,8 @@ export function ProfileCenter({
       <EmptyState
         prominent
         icon={templateQuery ? 'search' : 'sliders'}
-        title={templateQuery ? t('profiles.templates.emptySearchTitle') : t('profiles.templates.emptyTitle')}
-        hint={templateQuery ? t('profiles.templates.emptySearchHint') : t('profiles.templates.emptyHint')}
+        title={t(templateQuery ? 'profiles.templates.emptySearchTitle' : 'profiles.templates.emptyTitle')}
+        hint={t(templateQuery ? 'profiles.templates.emptySearchHint' : 'profiles.templates.emptyHint')}
         action={
           templateQuery ? (
             <Button size="sm" icon="rotate-ccw" onClick={() => setTemplateQuery('')}>
@@ -243,62 +179,48 @@ export function ProfileCenter({
       toolbarLabel={t('profiles.center.viewsAria')}
       categoriesAriaLabel={t('profiles.center.filterLabel')}
       toolbarLeading={
-        <SegmentedControl
-          size="sm"
-          aria-label={t('profiles.center.viewsAria')}
+        <CenterTabSwitch
+          ariaLabel={t('profiles.center.viewsAria')}
           value={centerTab}
-          onValueChange={handleCenterTabChange}
+          onChange={(nextTab) => {
+            if (nextTab !== centerTab) {
+              nav.navigate(nextTab === 'templates' ? { kind: 'profiles', tab: 'templates' } : { kind: 'profiles' })
+            }
+          }}
           items={[
-            {
-              value: 'profiles',
-              icon: <HelmxIcon name="bot" size={13} />,
-              label: (
-                <>
-                  <span>{t('profiles.center.tabProfiles')}</span>
-                  <TabCount>{profiles.length}</TabCount>
-                </>
-              ),
-            },
-            {
-              value: 'templates',
-              icon: <HelmxIcon name="sliders" size={13} />,
-              label: (
-                <>
-                  <span>{t('profiles.center.tabTemplates')}</span>
-                  <TabCount>{templates.length}</TabCount>
-                </>
-              ),
-            },
+            { value: 'profiles', icon: 'bot', label: t('profiles.center.tabProfiles'), count: profiles.length },
+            { value: 'templates', icon: 'sliders', label: t('profiles.center.tabTemplates'), count: templates.length },
           ]}
         />
       }
       actions={
         isTemplatesTab ? (
-          <Button
+          <ToolbarAction
             variant="primary"
-            size="sm"
             icon="plus"
             disabled={templatesAtLimit(templates)}
             onClick={templateNav.openCreate}
-          >
-            <span className="pane-action-label">{t('profiles.templates.newTemplate')}</span>
-          </Button>
+            label={t('profiles.templates.newTemplate')}
+          />
         ) : (
-          <Button variant="primary" size="sm" icon="plus" onClick={nav.openCreate}>
-            <span className="pane-action-label">{t('profiles.center.newProfile')}</span>
-          </Button>
+          <ToolbarAction
+            variant="primary"
+            icon="plus"
+            onClick={nav.openCreate}
+            label={t('profiles.center.newProfile')}
+          />
         )
       }
-      searchValue={isTemplatesTab ? templateQuery : query}
-      onSearchChange={isTemplatesTab ? setTemplateQuery : setQuery}
-      searchPlaceholder={
-        isTemplatesTab ? t('profiles.templates.searchPlaceholder') : t('profiles.center.searchPlaceholder')
-      }
-      searchAriaLabel={isTemplatesTab ? t('profiles.templates.searchLabel') : t('profiles.center.searchLabel')}
+      searchValue={isTemplatesTab ? templateQuery : filters.query}
+      onSearchChange={isTemplatesTab ? setTemplateQuery : filters.setQuery}
+      searchPlaceholder={t(
+        isTemplatesTab ? 'profiles.templates.searchPlaceholder' : 'profiles.center.searchPlaceholder',
+      )}
+      searchAriaLabel={t(isTemplatesTab ? 'profiles.templates.searchLabel' : 'profiles.center.searchLabel')}
       clearSearchLabel={t('profiles.center.clearSearch')}
-      activeCategory={isTemplatesTab ? undefined : effectiveTab}
-      onCategoryChange={isTemplatesTab ? undefined : setActiveTab}
-      categories={isTemplatesTab ? undefined : pills}
+      activeCategory={isTemplatesTab ? undefined : filters.activeTab}
+      onCategoryChange={isTemplatesTab ? undefined : filters.setActiveTab}
+      categories={isTemplatesTab ? undefined : filters.pills}
       customBody={templatesBody}
       items={filteredProfiles}
       getItemKey={(p) => p.id}
@@ -312,12 +234,9 @@ export function ProfileCenter({
       )}
       emptyTitle={t('profiles.center.emptyTitle')}
       emptyHint={t('profiles.center.emptyHint')}
-      canResetFilters={Boolean(query) || effectiveTab !== 'all'}
+      canResetFilters={filters.canReset}
       resetFiltersLabel={t('profiles.center.resetFilters')}
-      onResetFilters={() => {
-        setQuery('')
-        setActiveTab('all')
-      }}
+      onResetFilters={filters.reset}
       overlays={
         <>
           <ProfileDetailDrawer
@@ -326,8 +245,17 @@ export function ProfileCenter({
             open={!isTemplatesTab && nav.isDrawerOpen}
             onClose={nav.close}
             inline={inlineDrawer}
-            onSaved={handleProfileSaved}
-            onDeleted={handleProfileDeleted}
+            onSaved={(saved: Profile) => {
+              notifyAndRefresh(
+                t('profiles.notice.savedTitle'),
+                t('profiles.notice.savedBody', { name: saved.name || saved.id }),
+              )
+              nav.select(saved.id)
+            }}
+            onDeleted={(deletedId: string) => {
+              notifyAndRefresh(t('profiles.notice.deletedTitle'), t('profiles.notice.deletedBody', { id: deletedId }))
+              nav.close()
+            }}
           />
           <TemplateDetailDrawer
             template={templateNav.selectedItem}
@@ -335,8 +263,20 @@ export function ProfileCenter({
             open={isTemplatesTab && templateNav.isDrawerOpen}
             onClose={templateNav.close}
             inline={inlineDrawer}
-            onSaved={handleTemplateSaved}
-            onDeleted={handleTemplateDeleted}
+            onSaved={(saved: PromptTemplate) => {
+              notifyAndRefresh(
+                t('profiles.templates.notice.savedTitle'),
+                t('profiles.templates.notice.savedBody', { label: saved.label }),
+              )
+              templateNav.select(saved.id)
+            }}
+            onDeleted={(deletedId: string) => {
+              notifyAndRefresh(
+                t('profiles.templates.notice.deletedTitle'),
+                t('profiles.templates.notice.deletedBody', { id: deletedId }),
+              )
+              templateNav.close()
+            }}
           />
         </>
       }

@@ -13,57 +13,30 @@ export interface SkillCardProps {
   skill: SkillSummary
   selected?: boolean
   onSelect: () => void
-  /** Optional companion kit sync summary resolved from GET /api/skills/kits. */
   kitStatus?: SkillKitStatusSummary
 }
 
-/**
- * One skill card in the full-screen skill center:
- * - built on SelectCard (<article> + <button aria-pressed> + sibling footer);
- * - header shows the name, effective source badge (built-in / shared /
- *   workspace / plugin) and the monospace ID;
- * - middle shows the description and optional semantic badges (companion kit
- *   sync state & workflow script count);
- * - footer shows the one-click-copy `/skill:<id>` command button and the
- *   reference document count badge (omitted when 0);
- * - follows the zero-emoji rule and Fast Refresh conventions strictly.
- */
-export function SkillCard({
-  skill,
-  selected = false,
-  onSelect,
-  kitStatus,
-}: SkillCardProps): React.JSX.Element {
+export function SkillCard({ skill, selected = false, onSelect, kitStatus }: SkillCardProps): React.JSX.Element {
   const { t } = useWebLocale()
   const sourceBadge = getSkillSourceBadge(skill, t)
   const refSummary = summarizeSkillReferences(skill.references)
   const kitBadge = getSkillKitBadge(refSummary.hasKit, kitStatus, t)
-  const hasSemanticMeta = kitBadge !== null || refSummary.workflowCount > 0
   const description = skill.description || t('skills.card.noDescription')
   const slashCommand = `/skill:${skill.id}`
   const [copied, setCopied] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    }
-  }, [])
+  useEffect(() => () => { if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current) }, [])
 
   const handleCopyCommand = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation()
-    const ok = await copyToClipboard(slashCommand)
-    if (!ok) return
+    if (!(await copyToClipboard(slashCommand))) return
     setCopied(true)
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-    copyTimerRef.current = setTimeout(() => {
-      setCopied(false)
-      copyTimerRef.current = null
-    }, 1500)
+    copyTimerRef.current = setTimeout(() => { setCopied(false); copyTimerRef.current = null }, 1500)
   }
 
-  const badgeTone: BadgeTone =
-    sourceBadge.variant === 'agents' || sourceBadge.variant === 'core' ? 'accent' : 'neutral'
+  const badgeTone: BadgeTone = sourceBadge.variant === 'agents' || sourceBadge.variant === 'core' ? 'accent' : 'neutral'
   const sourceTitleLabel =
     sourceBadge.variant === 'core' && skill.managedByPlugin
       ? `${sourceBadge.label} (${skill.managedByPlugin})`
@@ -85,11 +58,7 @@ export function SkillCard({
           {sourceBadge.label}
         </Badge>
       }
-      subtitle={
-        <span className="mono break-word" title={skill.id}>
-          {skill.id}
-        </span>
-      }
+      subtitle={<span className="mono break-word" title={skill.id}>{skill.id}</span>}
       description={<span title={description}>{description}</span>}
       footer={
         <>
@@ -119,7 +88,7 @@ export function SkillCard({
         </>
       }
     >
-      {hasSemanticMeta ? (
+      {(kitBadge !== null || refSummary.workflowCount > 0) && (
         <Stack direction="horizontal" gap="xs" align="center" wrap className="skill-card-meta">
           {kitBadge !== null && (
             <Badge
@@ -144,7 +113,7 @@ export function SkillCard({
             </Badge>
           )}
         </Stack>
-      ) : null}
+      )}
     </SelectCard>
   )
 }

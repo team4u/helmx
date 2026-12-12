@@ -1,42 +1,39 @@
-/**
- * Models & Credentials domain contributor for Omnibox (pure, zero React/DOM deps).
- *
- * Owns:
- * - Models center + global defaults sub-tab (`models:defaults`)
- * - Merged model providers with child-model reverse lookup hints
- * - Add custom model gateway command (context command when on `models`)
- * - Models active-surface spec (curating defaults + configured providers in empty state)
- */
 import type { ModelProviderSummary } from '@helmx/protocol/browser'
 import type { ModelDescriptor } from '../lib/api.js'
 import type { OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
-import { omniboxCenterCommands, omniboxCreateCommand, omniboxPageItem, omniboxSurfaceSpec } from '../omnibox/center-items.js'
+import {
+  omniboxCenterCommands,
+  omniboxCreateCommand,
+  omniboxPageItem,
+  omniboxSurfaceSpec,
+} from '../omnibox/center-items.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import { buildDefaultProviders, buildMergedProviders } from './model-center-model.js'
 
 const MODELS_EMPTY_STATE_PROVIDERS_LIMIT = 5
 
-function buildSyntheticCatalogFromModels(
-  models: ReadonlyArray<ModelDescriptor>,
-): ModelProviderSummary[] {
+function buildSyntheticCatalogFromModels(models: ReadonlyArray<ModelDescriptor>): ModelProviderSummary[] {
   const seen = new Map<string, number>()
   for (const m of models) {
     const key = m.provider.trim()
-    if (key === '') continue
-    seen.set(key, (seen.get(key) ?? 0) + 1)
+    if (key !== '') seen.set(key, (seen.get(key) ?? 0) + 1)
   }
-  return [...seen.entries()].map(([id, modelCount]) => ({
-    id,
-    name: id,
-    modelCount,
-    authMethods: [],
-  }))
+  return [...seen.entries()].map(([id, modelCount]) => ({ id, name: id, modelCount, authMethods: [] }))
 }
 
 function buildModelsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
   const { providers, credentials, models, t } = ctx
   const modelsCrumb = t('shell.center.models')
-  const items: OmniboxItem[] = [
+  const mergedProviders = buildMergedProviders(
+    buildDefaultProviders(t),
+    [...credentials],
+    [...providers],
+    [...models],
+    buildSyntheticCatalogFromModels(models),
+    t,
+  )
+
+  return [
     omniboxPageItem({
       id: 'builtin:open-provider-auth',
       surface: 'models',
@@ -78,23 +75,7 @@ function buildModelsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
       target: { kind: 'models', tab: 'defaults' },
       focusAnchor: 'models:defaults',
     }),
-  ]
-
-  const syntheticCatalog = buildSyntheticCatalogFromModels(models)
-  const mergedProviders = buildMergedProviders(
-    buildDefaultProviders(t),
-    [...credentials],
-    [...providers],
-    [...models],
-    syntheticCatalog,
-    t,
-  )
-  for (const provider of mergedProviders) {
-    const modelAliases: string[] = []
-    for (const m of provider.models ?? []) {
-      modelAliases.push(m.id, `${provider.id}/${m.id}`, m.name, ...(m.tags ?? []))
-    }
-    items.push(
+    ...mergedProviders.map((provider) =>
       omniboxPageItem({
         id: `provider:${provider.id}`,
         surface: 'models',
@@ -109,17 +90,16 @@ function buildModelsPageItems(ctx: OmniboxDomainBuildContext): OmniboxItem[] {
           breadcrumb: [modelsCrumb, 'Models', 'Provider', '模型', '供应商'],
           aliases: [
             provider.description, provider.baseUrl, provider.protocol, provider.pluginId,
-            ...modelAliases, 'provider', 'model', 'api key', '模型', '供应商', '网关',
+            ...(provider.models ?? []).flatMap((m) => [m.id, `${provider.id}/${m.id}`, m.name, ...(m.tags ?? [])]),
+            'provider', 'model', 'api key', '模型', '供应商', '网关',
           ],
           exactTokens: [provider.id],
         },
         target: { kind: 'models', providerId: provider.id },
         extra: { providerModels: (provider.models ?? []).map((m) => ({ id: m.id, name: m.name })) },
       }),
-    )
-  }
-
-  return items
+    ),
+  ]
 }
 
 export const modelsOmniboxModule: OmniboxDomainModule = {
@@ -144,23 +124,14 @@ export const modelsOmniboxModule: OmniboxDomainModule = {
     if (ctx.activeSurface.kind !== 'models') return null
     const pages = buildModelsPageItems(ctx)
     const providerItems = pages.filter((item) => item.id.startsWith('provider:'))
-    const configuredProviders = providerItems.filter((item) => item.statusBadge !== undefined)
-    const curatedProviders = (configuredProviders.length > 0 ? configuredProviders : providerItems).slice(
-      0,
-      MODELS_EMPTY_STATE_PROVIDERS_LIMIT,
-    )
-    const defaultsItem = pages.find((item) => item.id === 'builtin:open-models-defaults')
-    const emptyStateItems: OmniboxItem[] = []
-    if (defaultsItem !== undefined && ctx.activeSurface.params?.tab !== 'defaults') {
-      emptyStateItems.push(defaultsItem)
-    }
-    emptyStateItems.push(...curatedProviders)
-
+    const configured = providerItems.filter((item) => item.statusBadge !== undefined)
+    const curated = (configured.length > 0 ? configured : providerItems).slice(0, MODELS_EMPTY_STATE_PROVIDERS_LIMIT)
     const isDefaultsTab = ctx.activeSurface.params?.tab === 'defaults'
+    const defaultsItem = !isDefaultsTab ? pages.find((item) => item.id === 'builtin:open-models-defaults') : undefined
     return omniboxSurfaceSpec(ctx, 'models', {
       label: isDefaultsTab ? ctx.t('modals.omnibox.page.modelsDefaults') : ctx.t('shell.center.models'),
       icon: 'key',
-      emptyStateItems,
+      emptyStateItems: [...(defaultsItem !== undefined ? [defaultsItem] : []), ...curated],
     })
   },
 }

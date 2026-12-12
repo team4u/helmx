@@ -1,40 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
-import {
-  Badge,
-  Button,
-  Callout,
-  Card,
-  ConfirmDialog,
-  DetailDrawer,
-  EmptyState,
-  Field,
-  Input,
-  KvGrid,
-  MonoId,
-  Stack,
-  ToggleChip,
-  ToggleChipGroup,
-} from '@helmx/ui'
-import { PluginSlot } from '@helmx/plugin-client'
-import { nodesApi } from '../lib/api.js'
-import { formatBytes } from '../lib/format.js'
-import { useOptionalNodes } from '../lib/store-context.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
-import {
-  formatHubEndpointTag,
-  formatUptime,
-  formatUsage,
-  resolveHubEndpointOptions,
-  validateNodeIdInput,
-} from '../modals/nodes-modal-model.js'
-import {
-  canRetryNodeAutoUpgrade,
-  describeNodeAutoUpgrade,
-  getNodeDisplayName,
-  isNodeLocal,
-  isNodeOnline,
-  type NodeInfo,
-} from './node-center-model.js'
+import React, { useEffect, useMemo, useState } from 'react'
 import {
   NODE_DETAIL_SECTION_SLOT,
   buildNodeConnectGuide,
@@ -43,74 +7,81 @@ import {
   type NodeConnectGuide,
   type NodeUpgradeCheckResult,
 } from '@helmx/protocol/browser'
-import { CopyableCommandRow, MonoValue, NodeSectionTitle } from './node-detail/NodeDetailPrimitives.js'
+import { PluginSlot } from '@helmx/plugin-client'
+import {
+  Badge, Button, Callout, Card, ConfirmDialog, DetailDrawer, EmptyState,
+  Field, Input, KvGrid, MonoId, Stack, ToggleChip, ToggleChipGroup,
+} from '@helmx/ui'
+import { CopyableCodeRow, MonoValue, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
+import { useAsyncOps } from '../centers/center-hooks.js'
+import { formatVersionTag } from '../centers/center-utils.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { nodesApi } from '../lib/api.js'
+import { errorText } from '../lib/error-text.js'
+import { formatBytes } from '../lib/format.js'
+import { useOptionalNodes } from '../lib/store-context.js'
+import {
+  formatHubEndpointTag, formatUptime, formatUsage, resolveHubEndpointOptions, validateNodeIdInput,
+} from '../modals/nodes-modal-model.js'
+import {
+  canRetryNodeAutoUpgrade, describeNodeAutoUpgrade, getNodeDisplayName, isNodeLocal, isNodeOnline, type NodeInfo,
+} from './node-center-model.js'
 
 export interface NodeDetailDrawerProps {
   node: NodeInfo | null
   open: boolean
   onClose: () => void
-  /** Render inline (uniform assertions for tests and SSR). */
   inline?: boolean
-  /** Whether the drawer is in the new-node enrollment mode. */
   isNew?: boolean
-  /** Optional Hub reachable address summary override (defaults to `local` node `hubAccess`). */
   hubAccess?: HubAccessInfo
   onTokenIssued?: (token: string) => void
   onRefresh?: () => Promise<unknown> | void
 }
 
 type NodeOpKind = 'token' | 'health' | 'del' | 'retry'
-interface ScopedValue<T> {
-  nodeId: string
-  value: T
+type Scoped<T> = { nodeId: string; value: T } | null
+const scoped = <T,>(entry: Scoped<T>, expected: string | undefined): T | null =>
+  expected && entry !== null && entry.nodeId === expected ? entry.value : null
+
+interface NodeDrawerViewState {
+  issuedHubAccess: HubAccessInfo | null
+  selectedEndpointUrl: string | null
+  customMode: boolean
+  customHubUrl: string
+  showMoreEndpoints: boolean
+  health: Scoped<NodeUpgradeCheckResult>
+  healthError: Scoped<string>
+  confirmDeleteOpen: boolean
+  deleteError: Scoped<string>
+  retryError: Scoped<string>
 }
 
-function resolveScoped<T>(entry: ScopedValue<T> | null, expectedNodeId: string | undefined): T | null {
-  return expectedNodeId && entry !== null && entry.nodeId === expectedNodeId ? entry.value : null
+const INITIAL_VIEW: NodeDrawerViewState = {
+  issuedHubAccess: null, selectedEndpointUrl: null, customMode: false, customHubUrl: '', showMoreEndpoints: false,
+  health: null, healthError: null, confirmDeleteOpen: false, deleteError: null, retryError: null,
 }
 
-/**
- * Right slide-over drawer of the full-screen Compute Nodes Center (`NodeDetailDrawer`).
- */
 export function NodeDetailDrawer({
-  node,
-  open,
-  onClose,
-  inline = false,
-  isNew = false,
-  hubAccess: hubAccessProp,
-  onTokenIssued,
-  onRefresh,
+  node, open, onClose, inline = false, isNew = false, hubAccess: hubAccessProp, onTokenIssued, onRefresh,
 }: NodeDetailDrawerProps): React.JSX.Element {
   const { t } = useWebLocale()
   const storeNodes = useOptionalNodes()
-  const [issuedTokenState, setIssuedTokenState] = useState<{
+  const ops = useAsyncOps<NodeOpKind>()
+  const [newNodeId, setNewNodeId] = useState('')
+  const [tokenState, setTokenState] = useState<{
     nodeId: string
     token: string
     connectGuide?: NodeConnectGuide
   } | null>(null)
-  const [issuedHubAccess, setIssuedHubAccess] = useState<HubAccessInfo | null>(null)
-  const [newNodeId, setNewNodeId] = useState('')
   const [tokenError, setTokenError] = useState<string | null>(null)
-  const [selectedEndpointUrl, setSelectedEndpointUrl] = useState<string | null>(null)
-  const [customMode, setCustomMode] = useState(false)
-  const [customHubUrl, setCustomHubUrl] = useState('')
-  const [showMoreEndpoints, setShowMoreEndpoints] = useState(false)
-
+  const [view, setView] = useState<NodeDrawerViewState>(INITIAL_VIEW)
   const [busy, setBusy] = useState<Record<NodeOpKind, boolean>>({
     token: false,
     health: false,
     del: false,
     retry: false,
   })
-  const [healthState, setHealthState] = useState<ScopedValue<NodeUpgradeCheckResult> | null>(null)
-  const [healthErrorState, setHealthErrorState] = useState<ScopedValue<string> | null>(null)
-  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
-  const [deleteErrorState, setDeleteErrorState] = useState<ScopedValue<string> | null>(null)
-  const [retryErrorState, setRetryErrorState] = useState<ScopedValue<string> | null>(null)
-
-  const mountedRef = useRef(true)
-  const opGenRef = useRef<Record<NodeOpKind, number>>({ token: 0, health: 0, del: 0, retry: 0 })
+  const patchView = (patch: Partial<NodeDrawerViewState>) => setView((prev) => ({ ...prev, ...patch }))
 
   const isLocal = node ? isNodeLocal(node) : false
   const canDelete = !isNew && !isLocal && node !== null
@@ -120,14 +91,14 @@ export function NodeDetailDrawer({
     : node
       ? getNodeDisplayName(node, t)
       : t('nodes.drawer.titleFallback')
+  const versionTag = formatVersionTag(node?.version)
 
   const rawOrigin = typeof window !== 'undefined' ? window.location?.origin : undefined
   const localHubAccess = useMemo(
     () => storeNodes?.find((n) => n.id === 'local' || n.kind === 'local')?.hubAccess,
     [storeNodes],
   )
-  const effectiveHubAccess = issuedHubAccess ?? hubAccessProp ?? localHubAccess
-
+  const effectiveHubAccess = view.issuedHubAccess ?? hubAccessProp ?? localHubAccess
   const resolvedEndpoints = useMemo(
     () =>
       resolveHubEndpointOptions({
@@ -137,16 +108,13 @@ export function NodeDetailDrawer({
       }),
     [effectiveHubAccess, rawOrigin, isNew, node?.hubUrl],
   )
-
   const activeEndpointUrl =
-    selectedEndpointUrl !== null && resolvedEndpoints.all.some((opt) => opt.url === selectedEndpointUrl)
-      ? selectedEndpointUrl
+    view.selectedEndpointUrl !== null && resolvedEndpoints.all.some((opt) => opt.url === view.selectedEndpointUrl)
+      ? view.selectedEndpointUrl
       : resolvedEndpoints.defaultUrl
-
-  const effectiveHubUrl = customMode
-    ? customHubUrl.trim() || resolvedEndpoints.defaultUrl
+  const effectiveHubUrl = view.customMode
+    ? view.customHubUrl.trim() || resolvedEndpoints.defaultUrl
     : activeEndpointUrl
-
   const issueHubUrl = useMemo(() => {
     const trimmed = effectiveHubUrl.trim()
     if (trimmed === '' || trimmed === '<HUB_URL>') return undefined
@@ -160,121 +128,91 @@ export function NodeDetailDrawer({
     }
   }, [effectiveHubUrl])
 
-  const isLoopbackEffective = effectiveHubUrl !== '<HUB_URL>' && isLoopbackHubUrl(effectiveHubUrl)
   const targetNodeId = isNew ? newNodeId.trim() : node?.id ?? ''
   const activeExistingId = open && !isNew ? node?.id : undefined
-
-  const issuedToken =
-    open && targetNodeId !== '' && issuedTokenState?.nodeId === targetNodeId ? issuedTokenState.token : null
-  const healthResult = resolveScoped(healthState, activeExistingId)
-  const healthError = resolveScoped(healthErrorState, activeExistingId)
-  const deleteError = resolveScoped(deleteErrorState, canDelete ? activeExistingId : undefined)
-  const retryAutoUpgradeError = resolveScoped(retryErrorState, activeExistingId)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-      opGenRef.current.token += 1
-      opGenRef.current.health += 1
-      opGenRef.current.del += 1
-      opGenRef.current.retry += 1
-    }
-  }, [])
+  const issuedToken = open && targetNodeId !== '' && tokenState?.nodeId === targetNodeId ? tokenState.token : null
+  const healthResult = scoped(view.health, activeExistingId)
+  const healthError = scoped(view.healthError, activeExistingId)
+  const deleteError = scoped(view.deleteError, canDelete ? activeExistingId : undefined)
+  const retryError = scoped(view.retryError, activeExistingId)
 
   // Clear one-time token state and invalidate in-flight token requests on target/mode/visibility change.
   useEffect(() => {
-    opGenRef.current.token += 1
-    setIssuedTokenState(null)
+    ops.invalidate('token')
+    setTokenState(null)
     setTokenError(null)
     setBusy((prev) => (prev.token ? { ...prev, token: false } : prev))
-  }, [open, isNew, targetNodeId])
+  }, [open, isNew, targetNodeId, ops])
 
   useEffect(() => {
-    opGenRef.current.health += 1
-    opGenRef.current.del += 1
-    opGenRef.current.retry += 1
-    setHealthState(null)
-    setHealthErrorState(null)
-    setConfirmDeleteOpen(false)
-    setDeleteErrorState(null)
-    setRetryErrorState(null)
+    ops.invalidate('health')
+    ops.invalidate('del')
+    ops.invalidate('retry')
+    setView(INITIAL_VIEW)
     setBusy((prev) => ({ ...prev, health: false, del: false, retry: false }))
-    setIssuedHubAccess(null)
-    setSelectedEndpointUrl(null)
-    setCustomMode(false)
-    setCustomHubUrl('')
-    setShowMoreEndpoints(false)
     if (!open || !isNew) setNewNodeId('')
-  }, [open, isNew, node?.id])
+  }, [open, isNew, node?.id, ops])
 
   useEffect(() => {
-    if (node?.autoUpgrade?.status !== 'failed') setRetryErrorState(null)
+    if (node?.autoUpgrade?.status !== 'failed') {
+      setView((prev) => (prev.retryError === null ? prev : { ...prev, retryError: null }))
+    }
   }, [node?.autoUpgrade?.status])
-
-  const isCurrentOp = (kind: NodeOpKind, gen: number): boolean =>
-    mountedRef.current && opGenRef.current[kind] === gen
 
   const runNodeOp = async (
     kind: NodeOpKind,
     task: (isCurrent: () => boolean) => Promise<void>,
-    onError: (message: string) => void,
-  ): Promise<void> => {
-    const gen = ++opGenRef.current[kind]
-    const isCurrent = () => isCurrentOp(kind, gen)
+    onError: (msg: string) => void,
+  ) => {
+    const isCurrent = ops.begin(kind)
     setBusy((prev) => ({ ...prev, [kind]: true }))
     try {
       await task(isCurrent)
     } catch (err) {
-      if (isCurrent()) onError(err instanceof Error ? err.message : String(err))
+      if (isCurrent()) onError(errorText(err))
     } finally {
       if (isCurrent()) setBusy((prev) => ({ ...prev, [kind]: false }))
     }
   }
 
-  const serverConnectGuide =
+  const serverGuide =
     open &&
     targetNodeId !== '' &&
-    issuedTokenState?.nodeId === targetNodeId &&
-    issuedTokenState.connectGuide !== undefined &&
+    tokenState?.nodeId === targetNodeId &&
+    tokenState.connectGuide !== undefined &&
     (issueHubUrl === undefined ||
-      issuedTokenState.connectGuide.hubUrl.replace(/\/+$/, '').toLowerCase() === issueHubUrl.toLowerCase())
-      ? issuedTokenState.connectGuide
+      tokenState.connectGuide.hubUrl.replace(/\/+$/, '').toLowerCase() === issueHubUrl.toLowerCase())
+      ? tokenState.connectGuide
       : null
-
   const guide = targetNodeId
-    ? serverConnectGuide ??
-      buildNodeConnectGuide(effectiveHubUrl, {
-        nodeId: targetNodeId,
-        token: issuedToken || '<TOKEN>',
-      })
+    ? serverGuide ?? buildNodeConnectGuide(effectiveHubUrl, { nodeId: targetNodeId, token: issuedToken || '<TOKEN>' })
     : null
 
   const handleIssueToken = async () => {
     if (isNew) {
-      const validation = validateNodeIdInput(newNodeId, t)
-      if (!validation.ok) {
-        setTokenError(validation.error)
+      const v = validateNodeIdInput(newNodeId, t)
+      if (!v.ok) {
+        setTokenError(v.error)
         return
       }
     }
-    const requestedNodeId = targetNodeId
-    if (!requestedNodeId) {
+    if (!targetNodeId) {
       setTokenError(t('nodes.drawer.invalidNodeId'))
       return
     }
+    const requested = targetNodeId
     setTokenError(null)
     await runNodeOp(
       'token',
       async (isCurrent) => {
-        const res = await nodesApi.issueToken(requestedNodeId, issueHubUrl)
+        const res = await nodesApi.issueToken(requested, issueHubUrl)
         if (!isCurrent()) return
-        setIssuedTokenState({
-          nodeId: requestedNodeId,
+        setTokenState({
+          nodeId: requested,
           token: res.token,
           ...(res.connectGuide !== undefined ? { connectGuide: res.connectGuide } : {}),
         })
-        if (res.hubAccess !== undefined) setIssuedHubAccess(res.hubAccess)
+        if (res.hubAccess !== undefined) patchView({ issuedHubAccess: res.hubAccess })
         onTokenIssued?.(res.token)
         if (onRefresh) await onRefresh()
       },
@@ -283,92 +221,53 @@ export function NodeDetailDrawer({
   }
 
   const handleHealthCheck = async () => {
-    const requestedNodeId = node?.id
-    if (!requestedNodeId) return
-    setHealthErrorState(null)
-    await runNodeOp(
-      'health',
-      async (isCurrent) => {
-        const res = await nodesApi.checkUpgrade(requestedNodeId)
-        if (isCurrent()) setHealthState({ nodeId: requestedNodeId, value: res })
-      },
-      (message) => setHealthErrorState({ nodeId: requestedNodeId, value: message }),
-    )
+    const id = node?.id
+    if (!id) return
+    patchView({ healthError: null })
+    await runNodeOp('health', async (isCurrent) => {
+      const res = await nodesApi.checkUpgrade(id)
+      if (isCurrent()) patchView({ health: { nodeId: id, value: res } })
+    }, (value) => patchView({ healthError: { nodeId: id, value } }))
   }
 
   const handleConfirmDelete = async () => {
-    const requestedNodeId = node?.id
-    if (!requestedNodeId || !canDelete || busy.del) return
-    setDeleteErrorState(null)
-    await runNodeOp(
-      'del',
-      async (isCurrent) => {
-        await nodesApi.remove(requestedNodeId)
-        if (!isCurrent()) return
-        setConfirmDeleteOpen(false)
-        onClose()
-        if (onRefresh) await onRefresh()
-      },
-      (message) => {
-        setConfirmDeleteOpen(false)
-        setDeleteErrorState({ nodeId: requestedNodeId, value: message })
-      },
-    )
+    const id = node?.id
+    if (!id || !canDelete || busy.del) return
+    patchView({ deleteError: null })
+    await runNodeOp('del', async (isCurrent) => {
+      await nodesApi.remove(id)
+      if (!isCurrent()) return
+      patchView({ confirmDeleteOpen: false })
+      onClose()
+      if (onRefresh) await onRefresh()
+    }, (value) => patchView({ confirmDeleteOpen: false, deleteError: { nodeId: id, value } }))
   }
 
   const handleRetryAutoUpgrade = async () => {
-    const requestedNodeId = node?.id
-    if (!requestedNodeId || !canRetryNodeAutoUpgrade(node) || busy.retry) return
-    setRetryErrorState(null)
-    await runNodeOp(
-      'retry',
-      async (isCurrent) => {
-        await nodesApi.retryAutoUpgrade(requestedNodeId)
-        if (isCurrent() && onRefresh) await onRefresh()
-      },
-      (message) => setRetryErrorState({ nodeId: requestedNodeId, value: message }),
-    )
+    const id = node?.id
+    if (!id || !canRetryNodeAutoUpgrade(node) || busy.retry) return
+    patchView({ retryError: null })
+    await runNodeOp('retry', async (isCurrent) => {
+      await nodesApi.retryAutoUpgrade(id)
+      if (isCurrent() && onRefresh) await onRefresh()
+    }, (value) => patchView({ retryError: { nodeId: id, value } }))
   }
 
   const health = node?.health
   const autoUpgradeView =
     !isNew && node?.autoUpgrade !== undefined ? describeNodeAutoUpgrade(node.autoUpgrade, t) : null
-  const canRetryAutoUpgrade = !isNew && canRetryNodeAutoUpgrade(node)
   const memUsage = health ? formatUsage(health.memFreeBytes, health.memTotalBytes, t) : null
   const diskUsage = health ? formatUsage(health.diskFreeBytes, health.diskTotalBytes, t) : null
-  const uptime = formatUptime(health?.uptimeSec ?? node?.uptimeSec)
   const tools = Array.isArray(node?.tools) ? node.tools : []
-
-  const overviewItems = node
-    ? [
-        [t('nodes.drawer.os'), node.os || node.platform || '--'],
-        [t('nodes.drawer.arch'), node.arch || '--'],
-        [t('nodes.drawer.version'), node.version || '--'],
-        [t('nodes.drawer.hostname'), node.hostname || '--'],
-        [t('nodes.drawer.cwd'), node.cwd || '--'],
-        [t('nodes.drawer.channel'), node.hubUrl || (isLocal ? t('nodes.drawer.localIpc') : '--')],
-        [t('nodes.drawer.uptime'), uptime],
-      ].map(([key, val]) => ({ key: key!, value: <MonoValue>{val}</MonoValue> }))
-    : []
-
+  const toKv = (rows: Array<[string, string]>) =>
+    rows.map(([key, val]) => ({ key, value: <MonoValue>{val}</MonoValue> }))
   const systemLoadValue = health?.loadAvg
-    ? `${health.loadAvg[0]?.toFixed(2) ?? '--'} / ${health.loadAvg[1]?.toFixed(2) ?? '--'} / ${health.loadAvg[2]?.toFixed(2) ?? '--'}`
+    ? `${health.loadAvg[0]?.toFixed(2) ?? '--'} / ${health.loadAvg[1]?.toFixed(2) ?? '--'} / ${
+        health.loadAvg[2]?.toFixed(2) ?? '--'
+      }`
     : health?.load1 !== undefined
       ? `${health.load1} / ${health.load5 ?? '--'} / ${health.load15 ?? '--'}`
       : '--'
-
-  const healthItems = [
-    [t('nodes.drawer.cpuUsage'), health?.cpuUsagePercent !== undefined ? `${health.cpuUsagePercent}%` : '--'],
-    [t('nodes.drawer.systemLoad'), systemLoadValue],
-    [
-      t('nodes.drawer.memUsage'),
-      memUsage?.label ?? (health?.memTotalBytes !== undefined ? formatBytes(health.memTotalBytes) : '--'),
-    ],
-    [
-      t('nodes.drawer.diskSpace'),
-      diskUsage?.label ?? (health?.diskTotalBytes !== undefined ? formatBytes(health.diskTotalBytes) : '--'),
-    ],
-  ].map(([key, val]) => ({ key: key!, value: <MonoValue>{val}</MonoValue> }))
 
   const guideCommandGroups: Array<{
     label: string
@@ -396,24 +295,18 @@ export function NodeDetailDrawer({
     <DetailDrawer
       open={open}
       inline={inline}
-      onClose={() => {
-        if (!busy.del) onClose()
-      }}
+      onClose={() => { if (!busy.del) onClose() }}
       title={displayName}
       titleClassName="break-word"
       titleExtra={
         <>
           {!isNew && (
             <Badge tone={isOnline ? 'ok' : 'neutral'} icon={isOnline ? 'check' : 'circle'}>
-              {isOnline ? t('common.online') : t('common.offline')}
+              {t(isOnline ? 'common.online' : 'common.offline')}
             </Badge>
           )}
           {isLocal && <Badge tone="neutral">{t('nodes.local')}</Badge>}
-          {node?.version && (
-            <Badge tone="neutral" mono>
-              {node.version.startsWith('v') ? node.version : `v${node.version}`}
-            </Badge>
-          )}
+          {versionTag && <Badge tone="neutral" mono>{versionTag}</Badge>}
         </>
       }
       meta={!isNew && node?.id ? <MonoId value={node.id} /> : undefined}
@@ -424,9 +317,7 @@ export function NodeDetailDrawer({
       onSubmit={
         !isLocal || isNew
           ? () => {
-              if (!busy.token && (!isNew || newNodeId.trim() !== '')) {
-                void handleIssueToken()
-              }
+              if (!busy.token && (!isNew || newNodeId.trim() !== '')) void handleIssueToken()
             }
           : undefined
       }
@@ -439,9 +330,9 @@ export function NodeDetailDrawer({
                 size="sm"
                 icon="trash-2"
                 disabled={busy.del}
-                onClick={() => setConfirmDeleteOpen(true)}
+                onClick={() => patchView({ confirmDeleteOpen: true })}
               >
-                {busy.del ? t('nodes.drawer.deleting') : t('nodes.drawer.delete')}
+                {t(busy.del ? 'nodes.drawer.deleting' : 'nodes.drawer.delete')}
               </Button>
             )}
           </div>
@@ -453,21 +344,19 @@ export function NodeDetailDrawer({
       aux={
         canDelete && node ? (
           <ConfirmDialog
-            open={confirmDeleteOpen}
+            open={view.confirmDeleteOpen}
             inline={inline}
             onOpenChange={(nextOpen) => {
-              if (!nextOpen && !busy.del) setConfirmDeleteOpen(false)
+              if (!nextOpen && !busy.del) patchView({ confirmDeleteOpen: false })
             }}
             title={t('nodes.drawer.deleteConfirm.title')}
             description={t('nodes.drawer.deleteConfirm.body', { name: displayName, id: node.id })}
-            confirmText={busy.del ? t('nodes.drawer.deleting') : t('nodes.drawer.deleteConfirm.confirm')}
+            confirmText={t(busy.del ? 'nodes.drawer.deleting' : 'nodes.drawer.deleteConfirm.confirm')}
             cancelText={t('common.cancel')}
             danger
             pending={busy.del}
             onConfirm={() => void handleConfirmDelete()}
-            onCancel={() => {
-              if (!busy.del) setConfirmDeleteOpen(false)
-            }}
+            onCancel={() => { if (!busy.del) patchView({ confirmDeleteOpen: false }) }}
           />
         ) : undefined
       }
@@ -476,12 +365,7 @@ export function NodeDetailDrawer({
         <EmptyState title={t('nodes.drawer.noSelection')} />
       ) : (
         <>
-          {deleteError && (
-            <Callout tone="err">
-              <span className="callout-text" role="alert">{deleteError}</span>
-            </Callout>
-          )}
-
+          {deleteError && <StatusCallout tone="err">{deleteError}</StatusCallout>}
           {autoUpgradeView && (
             <Callout
               tone={autoUpgradeView.tone}
@@ -491,7 +375,7 @@ export function NodeDetailDrawer({
                 <div className="callout-text break-word" role={autoUpgradeView.role}>
                   {autoUpgradeView.detail ?? autoUpgradeView.title}
                 </div>
-                {canRetryAutoUpgrade && (
+                {!isNew && canRetryNodeAutoUpgrade(node) && (
                   <Stack direction="horizontal" gap="sm" align="center">
                     <Button
                       variant="secondary"
@@ -500,74 +384,84 @@ export function NodeDetailDrawer({
                       pending={busy.retry}
                       onClick={() => void handleRetryAutoUpgrade()}
                     >
-                      {busy.retry
-                        ? t('nodes.drawer.autoUpgrade.retryingAction')
-                        : t('nodes.drawer.autoUpgrade.retryAction')}
+                      {t(
+                        busy.retry
+                          ? 'nodes.drawer.autoUpgrade.retryingAction'
+                          : 'nodes.drawer.autoUpgrade.retryAction',
+                      )}
                     </Button>
                   </Stack>
                 )}
               </Stack>
             </Callout>
           )}
-
-          {retryAutoUpgradeError && (
-            <Callout tone="err">
-              <span className="callout-text break-word" role="alert">{retryAutoUpgradeError}</span>
-            </Callout>
-          )}
+          {retryError && <StatusCallout tone="err" breakWord>{retryError}</StatusCallout>}
 
           {!isNew && node && (
-            <Card variant="subtle" title={<NodeSectionTitle icon="cpu" label={t('nodes.drawer.overview')} />}>
-              <KvGrid items={overviewItems} />
-            </Card>
-          )}
-
-          {!isNew && node && (
-            <PluginSlot
-              ownerPluginId="builtin:node"
-              name={NODE_DETAIL_SECTION_SLOT}
-              slotProps={{ nodeId: node.id, isLocal, isOnline, isNew: false }}
-            />
-          )}
-
-          {!isNew && node && (
-            <Card
-              variant="subtle"
-              title={<NodeSectionTitle icon="activity" label={t('nodes.drawer.healthSection')} />}
-              actions={
-                <Button
-                  size="sm"
-                  icon="activity"
-                  pending={busy.health}
-                  onClick={() => void handleHealthCheck()}
-                >
-                  {busy.health ? t('nodes.drawer.checking') : t('nodes.drawer.healthAction')}
-                </Button>
-              }
-            >
-              <KvGrid items={healthItems} />
-              {healthResult && (
-                <Callout tone={healthResult.updateAvailable ? 'warn' : 'ok'}>
-                  <span className="callout-text" role="status">
+            <>
+              <Card variant="subtle" title={<SectionTitle icon="cpu" label={t('nodes.drawer.overview')} />}>
+                <KvGrid
+                  items={toKv([
+                    [t('nodes.drawer.os'), node.os || node.platform || '--'],
+                    [t('nodes.drawer.arch'), node.arch || '--'],
+                    [t('nodes.drawer.version'), node.version || '--'],
+                    [t('nodes.drawer.hostname'), node.hostname || '--'],
+                    [t('nodes.drawer.cwd'), node.cwd || '--'],
+                    [t('nodes.drawer.channel'), node.hubUrl || (isLocal ? t('nodes.drawer.localIpc') : '--')],
+                    [t('nodes.drawer.uptime'), formatUptime(health?.uptimeSec ?? node.uptimeSec)],
+                  ])}
+                />
+              </Card>
+              <PluginSlot
+                ownerPluginId="builtin:node"
+                name={NODE_DETAIL_SECTION_SLOT}
+                slotProps={{ nodeId: node.id, isLocal, isOnline, isNew: false }}
+              />
+              <Card
+                variant="subtle"
+                title={<SectionTitle icon="activity" label={t('nodes.drawer.healthSection')} />}
+                actions={
+                  <Button size="sm" icon="activity" pending={busy.health} onClick={() => void handleHealthCheck()}>
+                    {t(busy.health ? 'nodes.drawer.checking' : 'nodes.drawer.healthAction')}
+                  </Button>
+                }
+              >
+                <KvGrid
+                  items={toKv([
+                    [
+                      t('nodes.drawer.cpuUsage'),
+                      health?.cpuUsagePercent !== undefined ? `${health.cpuUsagePercent}%` : '--',
+                    ],
+                    [t('nodes.drawer.systemLoad'), systemLoadValue],
+                    [
+                      t('nodes.drawer.memUsage'),
+                      memUsage?.label ??
+                        (health?.memTotalBytes !== undefined ? formatBytes(health.memTotalBytes) : '--'),
+                    ],
+                    [
+                      t('nodes.drawer.diskSpace'),
+                      diskUsage?.label ??
+                        (health?.diskTotalBytes !== undefined ? formatBytes(health.diskTotalBytes) : '--'),
+                    ],
+                  ])}
+                />
+                {healthResult && (
+                  <StatusCallout tone={healthResult.updateAvailable ? 'warn' : 'ok'} role="status">
                     {healthResult.updateAvailable
                       ? t('nodes.drawer.updateAvailable', { version: healthResult.latestVersion })
                       : t('nodes.drawer.upToDate')}
-                  </span>
-                </Callout>
-              )}
-              {healthError && (
-                <Callout tone="err">
-                  <span className="callout-text" role="alert">{healthError}</span>
-                </Callout>
-              )}
-            </Card>
+                  </StatusCallout>
+                )}
+                {healthError && <StatusCallout tone="err">{healthError}</StatusCallout>}
+              </Card>
+            </>
           )}
 
           {(!isLocal || isNew) && (
             <Card
               variant="subtle"
               className="border-accent"
-              title={<NodeSectionTitle icon="key" label={t('nodes.drawer.enrollSection')} />}
+              title={<SectionTitle icon="key" label={t('nodes.drawer.enrollSection')} />}
             >
               {isNew && (
                 <Field label={t('nodes.drawer.nodeId')} htmlFor="new-node-id-input" layout="horizontal">
@@ -580,7 +474,6 @@ export function NodeDetailDrawer({
                   />
                 </Field>
               )}
-
               <Stack direction="horizontal" gap="sm" align="center">
                 <Button
                   variant="primary"
@@ -590,28 +483,20 @@ export function NodeDetailDrawer({
                   disabled={isNew && !newNodeId.trim()}
                   onClick={() => void handleIssueToken()}
                 >
-                  {issuedToken ? t('nodes.drawer.reissueToken') : t('nodes.drawer.issueToken')}
+                  {t(issuedToken ? 'nodes.drawer.reissueToken' : 'nodes.drawer.issueToken')}
                 </Button>
               </Stack>
-
-              {tokenError && (
-                <Callout tone="err">
-                  <span className="callout-text" role="alert">{tokenError}</span>
-                </Callout>
-              )}
-
+              {tokenError && <StatusCallout tone="err">{tokenError}</StatusCallout>}
               {issuedToken && (
                 <Stack direction="vertical" gap="xs">
                   <div className="text-subtle">{t('nodes.drawer.tokenLabel')}</div>
-                  <CopyableCommandRow text={issuedToken} label={t('nodes.drawer.copyToken')} />
+                  <CopyableCodeRow text={issuedToken} label={t('nodes.drawer.copyToken')} />
                 </Stack>
               )}
-
               {guide && (
                 <Stack direction="vertical" gap="xs">
                   <div className="text-subtle">{t('nodes.drawer.installLabel')}</div>
-                  <CopyableCommandRow text={guide.installCommand} label={t('nodes.drawer.copyCommand')} />
-
+                  <CopyableCodeRow text={guide.installCommand} label={t('nodes.drawer.copyCommand')} />
                   <div className="node-endpoint-picker flex-col">
                     <div className="node-endpoint-header flex-between flex-wrap">
                       <span className="text-subtle">{t('nodes.drawer.hubUrlLabel')}</span>
@@ -622,31 +507,26 @@ export function NodeDetailDrawer({
                       )}
                     </div>
                     <ToggleChipGroup label={t('nodes.drawer.hubUrlLabel')}>
-                      {(showMoreEndpoints ? resolvedEndpoints.all : resolvedEndpoints.primary).map((opt) => (
+                      {(view.showMoreEndpoints ? resolvedEndpoints.all : resolvedEndpoints.primary).map((opt) => (
                         <ToggleChip
                           key={opt.url}
                           size="sm"
-                          selected={!customMode && activeEndpointUrl === opt.url}
-                          onClick={() => {
-                            setCustomMode(false)
-                            setSelectedEndpointUrl(opt.url)
-                          }}
+                          selected={!view.customMode && activeEndpointUrl === opt.url}
+                          onClick={() => patchView({ customMode: false, selectedEndpointUrl: opt.url })}
                         >
                           <span className="node-endpoint-chip-host mono text-xs truncate">{opt.displayLabel}</span>
-                          <span className="node-endpoint-chip-tag shrink-0 nowrap">
-                            {formatHubEndpointTag(opt, t)}
-                          </span>
+                          <span className="node-endpoint-chip-tag shrink-0 nowrap">{formatHubEndpointTag(opt, t)}</span>
                         </ToggleChip>
                       ))}
                       {resolvedEndpoints.more.length > 0 && (
                         <Button
                           variant="secondary"
                           size="sm"
-                          icon={showMoreEndpoints ? 'chevron-up' : 'chevron-down'}
-                          aria-expanded={showMoreEndpoints}
-                          onClick={() => setShowMoreEndpoints((v) => !v)}
+                          icon={view.showMoreEndpoints ? 'chevron-up' : 'chevron-down'}
+                          aria-expanded={view.showMoreEndpoints}
+                          onClick={() => setView((prev) => ({ ...prev, showMoreEndpoints: !prev.showMoreEndpoints }))}
                         >
-                          {showMoreEndpoints
+                          {view.showMoreEndpoints
                             ? t('nodes.drawer.lessEndpoints')
                             : t('nodes.drawer.moreEndpoints', { count: resolvedEndpoints.more.length })}
                         </Button>
@@ -654,44 +534,45 @@ export function NodeDetailDrawer({
                       <ToggleChip
                         size="sm"
                         icon="edit"
-                        selected={customMode}
-                        onClick={() => {
-                          if (!customMode) {
-                            setCustomHubUrl((prev) => prev || activeEndpointUrl)
-                            setCustomMode(true)
-                          } else {
-                            setCustomMode(false)
-                          }
-                        }}
+                        selected={view.customMode}
+                        onClick={() =>
+                          setView((prev) => {
+                            const nextCustom = !prev.customMode
+                            return {
+                              ...prev,
+                              customMode: nextCustom,
+                              ...(nextCustom && !prev.customHubUrl ? { customHubUrl: activeEndpointUrl } : {}),
+                            }
+                          })
+                        }
                       >
                         {t('nodes.drawer.customEndpoint')}
                       </ToggleChip>
                     </ToggleChipGroup>
-                    {customMode && (
+                    {view.customMode && (
                       <Input
                         mono
                         aria-label={t('nodes.drawer.customEndpointAria')}
                         placeholder={t('nodes.drawer.customEndpointPlaceholder')}
-                        value={customHubUrl}
-                        onChange={(e) => setCustomHubUrl(e.target.value)}
+                        value={view.customHubUrl}
+                        onChange={(e) => patchView({ customHubUrl: e.target.value })}
                       />
                     )}
-                    {isLoopbackEffective && (
-                      <Callout tone="warn">
-                        <span className="callout-text">
-                          {effectiveHubAccess?.loopbackOnly
-                            ? t('nodes.drawer.loopbackOnlyWarning')
-                            : t('nodes.drawer.loopbackSelectedWarning')}
-                        </span>
-                      </Callout>
+                    {effectiveHubUrl !== '<HUB_URL>' && isLoopbackHubUrl(effectiveHubUrl) && (
+                      <StatusCallout tone="warn">
+                        {t(
+                          effectiveHubAccess?.loopbackOnly
+                            ? 'nodes.drawer.loopbackOnlyWarning'
+                            : 'nodes.drawer.loopbackSelectedWarning',
+                        )}
+                      </StatusCallout>
                     )}
                   </div>
-
                   {guideCommandGroups.map((group) => (
                     <React.Fragment key={group.label}>
                       <div className="text-subtle">{group.label}</div>
                       {group.commands.map((cmd) => (
-                        <CopyableCommandRow key={cmd.text} text={cmd.text} label={cmd.copyLabel} />
+                        <CopyableCodeRow key={cmd.text} text={cmd.text} label={cmd.copyLabel} />
                       ))}
                       {group.hint && <div className="text-subtle">{group.hint}</div>}
                     </React.Fragment>
@@ -702,7 +583,7 @@ export function NodeDetailDrawer({
           )}
 
           {!isNew && (
-            <Card variant="subtle" title={<NodeSectionTitle icon="wrench" label={t('nodes.drawer.toolsSection')} />}>
+            <Card variant="subtle" title={<SectionTitle icon="wrench" label={t('nodes.drawer.toolsSection')} />}>
               <Stack direction="horizontal" gap="xs" align="center" wrap>
                 {tools.length > 0 ? (
                   tools.map((tool) => (

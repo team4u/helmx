@@ -1,184 +1,73 @@
-/**
- * 会话总览（对话空间一级全量看板与治理大盘 `#/overview`）：
- *
- * - 入口定位：通过侧栏工作集底部（「查看全部 N 个会话」「已归档会话 (N)」及搜索态「在会话总览中查看匹配」）、
- *   全局命令面板（Mod+K）或 `#/overview` 深链按需进入；冷启动空 Hash 默认直进对话空间待命页，Hub 升级卡与
- *   被动升级提示条挂载于主舞台壳层而非本页；
- * - 复用态势模型的唯一树聚合口径：一张卡片 = 一棵根会话树（含安静树），
- *   卡面只呈现真实事实（根会话状态 + 树级后台在途的灯位、lastError /
- *   doing / 后台摘要 / 后代运行计数），绝不编造进度；
- * - 分层态势分组（Grouped Triage Stage）：默认按状态分为「需处理 → 进行中 →
- *   未读完成 → 空闲」四节纵向排列（空节零占位），并支持切换按角色 /
- *   按节点分组及分节折叠；当筛选把分组维度收敛为单一值时自动去套娃平铺，
- *   搜索激活时自动临时展开分节防藏匿；活跃卡片展示最多 5 枚后代芯片，
- *   安静树默认收拢后代为单枚「N 个子会话」展开胶囊以消除网格高矮参差；
- * - 直进语义：卡片主体 / 后代芯片点击直达主屏会话（树内有等待人类的会话
- *   时直达最新审批现场），与会话列表点击完全一致；「抽屉速览」与「右分屏
- *   打开」收进卡片 `...` 菜单（prependItems 通用前置动作），托管/受保护卡
- *   也至少保留这两个只读视图动作；
- * - 顶栏「新话题」：单候选角色直进待命页，多候选下拉选角（最近活跃根会话
- *   所属角色置顶，远端节点 @后缀标注）；首次发送才落库，不预创建会话；
- * - 筛选：全部 / 需处理 / 进行中 / 未读 / 已归档（SegmentedControl）+ 角色 / 节点 /
- *   来源（SDK Select）+ 标题/摘要搜索，全部状态经唯一 URL Hash 导航模型
- *   持久化（overview 目标的 sp. / ssp. 路由参数，仅参数变化 replace，
- *   刷新/前进/后退/深链可恢复）；来源 = 常规对话 vs 托管会话，托管判定与
- *   侧栏 sidebarSection filterTag 同源，零插件 ID 特判；排序桶序 + createdAt
- *   倒序，流式输出不跳卡；
- * - 无结果语义：真实空系统与筛选无命中显式区分，无命中提供一键清除筛选；
- *   桶徽标计数在其余筛选上下文内统计（如实表达切桶后的剩余量）；
- * - 批量管理：选择集合始终收敛为当前可见可勾选卡片的子集（筛选变化与
- *   实时会话变化后隐藏项立即出局，绝不悄悄操作不可见对象）；托管/bot 会话
- *   保护与部分失败通知与侧栏同语义；
- * - 卡片元信息区挂 OVERVIEW_CARD_META_SLOT 只读插槽（插件贡献跳转胶囊等，
- *   插槽内可点元素自行拦截冒泡；无贡献零占位）；
- * - 审批仍走 AskDoc、后台通知仍走浏览器通知旧链路——本视图是态势的分发
- *   大堂，不是新的通知收件箱；
- * - 与侧栏工作集共享会话树条目的语义：身份 / 灯位 / 时间锚 / 勾选口径经
- *   overview/conversation-item-model 派生一次，行尾动作簇 / 勾选框 / 灯位 /
- *   批量操作栏复用 ui/ConversationItemPrimitives 与 shell/ConversationBatchBar，
- *   卡片与侧栏树项只保留各自布局；
- * - 移动端主舞台自适应：筛选折行、卡片网格单列化（responsive 断点）。
- */
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ReactNode } from 'react'
-import {
-  Button,
-  HelmxIcon,
-  IconButton,
-  LoadingState,
-  Screen,
-  ScreenSection,
-  ScreenToolbar,
-  SearchBox,
-  SegmentedControl,
-  Select,
-  StatusLight,
-  TabCount,
-  Tooltip,
-  useArrowItemNavigation,
-  useContextMenuTrigger,
-  usePersistedState,
-  type StatusLightTone,
-} from '@helmx/ui'
-import { isModEnter } from '../lib/keyboard-modifiers.js'
-import { PluginSlot } from '@helmx/plugin-client'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT } from '@helmx/protocol/browser'
+import { PluginSlot } from '@helmx/plugin-client'
 import {
-  useAuthConnection,
-  useConversations,
-  useGroupedUi,
-  useLocationTargets,
-  usePlugins,
-  useProfilesSlice,
-  useStoreActions,
-} from '../lib/store-context.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
+  Button, HelmxIcon, IconButton, LoadingState, Screen, ScreenSection, ScreenToolbar,
+  SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip,
+  useArrowItemNavigation, useContextMenuTrigger, usePersistedState, type StatusLightTone,
+} from '@helmx/ui'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
+import { isModEnter } from '../lib/keyboard-modifiers.js'
+import {
+  useAuthConnection, useConversations, useGroupedUi, useLocationTargets,
+  usePlugins, useProfilesSlice, useStoreActions,
+} from '../lib/store-context.js'
+import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
+import { ElapsedTimer } from '../shell/ElapsedTimer.js'
+import { NewTopicButton } from '../shell/NewTopicButton.js'
+import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
+import { useGlobalAttention } from '../shell/use-attention-indicator.js'
+import { useBulkArchive } from '../shell/use-bulk-archive.js'
+import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
-import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
-import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
-import { ElapsedTimer } from '../shell/ElapsedTimer.js'
-import { NewTopicButton } from '../shell/NewTopicButton.js'
-import { useBulkArchive } from '../shell/use-bulk-archive.js'
-import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
-import { useGlobalAttention } from '../shell/use-attention-indicator.js'
-import { formatDurationMs, formatFullTimestamp } from '../lib/format.js'
 import { hasConversationRowActions } from './conversation-item-model.js'
 import {
-  batchModeToggleLabel,
-  batchToggleLabel,
-  buildArchivedOverviewCards,
-  buildConversationDescendantModel,
-  buildConversationTreeItemModel,
-  buildOverviewCards,
-  filterOverviewCards,
-  getOverviewSearchDebounceMs,
-  groupOverviewCards,
-  overviewBucketCounts,
-  overviewFilterParamsRepair,
-  overviewNodeOptions,
-  overviewProfileOptions,
-  overviewShouldShowSectionHeaders,
-  parseOverviewFilterParams,
-  resolveOverviewCardTiming,
-  OVERVIEW_DESCENDANT_LIMIT,
-  type OverviewBucketFilter,
-  type OverviewCard,
-  type OverviewCardBucket,
-  type OverviewFilterParamKey,
-  type OverviewGroupBy,
-  type OverviewSourceFilter,
+  OVERVIEW_DESCENDANT_LIMIT, batchModeToggleLabel, batchToggleLabel, buildArchivedOverviewCards,
+  buildConversationDescendantModel, buildConversationTreeItemModel, buildOverviewCards,
+  filterOverviewCards, getOverviewSearchDebounceMs, groupOverviewCards, overviewBucketCounts,
+  overviewFilterParamsRepair, overviewNodeOptions, overviewProfileOptions, overviewShouldShowSectionHeaders,
+  parseOverviewFilterParams, resolveOverviewCardTiming,
+  type OverviewBucketFilter, type OverviewCard, type OverviewCardBucket,
+  type OverviewFilterParamKey, type OverviewGroupBy, type OverviewSourceFilter,
 } from './overview-model.js'
 
-export interface ConversationOverviewProps {
-  isSplit?: boolean
-}
-
-type BucketFilterValue = OverviewBucketFilter
-type SourceFilterValue = OverviewSourceFilter
+export interface ConversationOverviewProps { isSplit?: boolean }
 
 const EMPTY_EXPANDED_IDS: number[] = []
 const EMPTY_EXPANDED_ID_SET: ReadonlySet<number> = new Set()
-
-/** 分节标题灯色：态势三桶按同义 StatusLightTone；安静不是运行状态，用中性的 idle 灰点。
- * `archived` 是筛选 / 生命周期分类而非运行状态，故不在此表内——归档分节不渲染灯。 */
+/**
+ * Status lights for bucket headers: active attention buckets map to semantic tones, quiet uses neutral idle.
+ * `archived` is a lifecycle filter rather than a live run state, so archived sections omit status lights.
+ */
 const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, StatusLightTone> = {
-  needs_attention: 'blocked',
-  running: 'working',
-  unread_done: 'done',
-  quiet: 'idle',
+  needs_attention: 'blocked', running: 'working', unread_done: 'done', quiet: 'idle',
 }
 
-/** 单卡：根会话树聚合卡（只读）；卡面/芯片直进主屏会话。
- * 可访问性结构：外层 article 仅承载鼠标整卡点击便利（不挂交互 ARIA 角色，
- * 避免交互嵌套），真正的语义入口是标题簇真按钮（#id + 标题，
- * 键盘 Enter/Space 可达）；右侧状态灯与 `...` 菜单同构于侧栏工作集，
- * 菜单/勾选框/芯片/展开开关均为独立兄弟控件，绝不嵌套进按钮。
- * 批量模式下按钮与整卡点击变为勾选切换（aria-pressed）。 */
 const OverviewCardView = memo(function OverviewCardView({
-  card,
-  onOpenConversation,
-  onOpenSplit,
-  viewedConversationIds,
-  batchMode = false,
-  selected = false,
-  /** 卡内后代芯片是否展开全量（确定性排序不变，仅补齐剩余）。 */
-  expanded = false,
-  onToggleSelect,
-  onToggleExpanded,
+  card, onOpenConversation, onOpenSplit, viewedConversationIds, batchMode = false,
+  selected = false, expanded = false, onToggleSelect, onToggleExpanded,
 }: {
-  card: OverviewCard
-  onOpenConversation: (conversationId: number) => void
-  onOpenSplit: (conversationId: number) => void
-  viewedConversationIds: ReadonlySet<number>
-  batchMode?: boolean
-  selected?: boolean
-  expanded?: boolean
-  onToggleSelect: (conversationId: number) => void
-  onToggleExpanded?: (rootConversationId: number) => void
+  card: OverviewCard; onOpenConversation: (id: number) => void; onOpenSplit: (id: number) => void
+  viewedConversationIds: ReadonlySet<number>; batchMode?: boolean; selected?: boolean; expanded?: boolean
+  onToggleSelect: (id: number) => void; onToggleExpanded?: (rootId: number) => void
 }): ReactNode {
   const { t } = useWebLocale()
   const attentionId = useId()
   const needsAttention = card.bucket === 'needs_attention'
   const { titleText: cardTitleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
     buildConversationTreeItemModel(card, viewedConversationIds, t)
-  const staticTiming =
-    waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
+  const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
 
-  // 紧凑元信息行：角色 · @节点 · 耗时/秒表 · 摘要 同一行（远端节点与耗时折叠进来，
-  // 不增加卡片高度）；摘要尾随弹性截断，角色/节点/耗时固定不丢事实。
   const leadingParts: ReactNode[] = []
   if (card.profileLabel !== '') {
-    leadingParts.push(
-      <span key="profile" className="overview-card-sub-profile">
-        {card.profileLabel}
-      </span>,
-    )
+    leadingParts.push(<span key="profile" className="overview-card-sub-profile">{card.profileLabel}</span>)
   }
   if (remoteNodeId !== null) {
     leadingParts.push(
@@ -188,89 +77,68 @@ const OverviewCardView = memo(function OverviewCardView({
     )
   }
   if (staticTiming?.settledRunMs !== undefined) {
-    const createdText = formatFullTimestamp(card.root.createdAt)
-    const updatedText = formatFullTimestamp(card.root.updatedAt)
-    const timingTooltip = [
-      createdText !== '' ? t('shell.overview.createdAt', { time: createdText }) : '',
-      updatedText !== '' ? t('shell.overview.updatedAt', { time: updatedText }) : '',
-    ].filter((line) => line !== '').join('\n')
+    const cAt = formatFullTimestamp(card.root.createdAt)
+    const uAt = formatFullTimestamp(card.root.updatedAt)
+    const tip = [
+      cAt && t('shell.overview.createdAt', { time: cAt }),
+      uAt && t('shell.overview.updatedAt', { time: uAt }),
+    ]
+      .filter(Boolean)
+      .join('\n')
     leadingParts.push(
-      <span
-        key="timing"
-        className="overview-card-sub-time mono tabular-nums"
-        title={timingTooltip || undefined}
-      >
+      <span key="timing" className="overview-card-sub-time mono tabular-nums" title={tip || undefined}>
         {t('shell.overview.totalRun', { duration: formatDurationMs(staticTiming.settledRunMs) })}
       </span>,
     )
   }
-  const trailingSummary =
-    !needsAttention && card.summaryText !== '' ? (
-      <span key="summary" className="overview-card-sub-summary" title={card.summaryText}>
-        {card.summaryText}
-      </span>
-    ) : null
-  const liveTimerNode =
-    waitingSince !== undefined ? (
-      <ElapsedTimer
-        since={waitingSince}
-        formatText={(duration) => t('shell.overview.waited', { duration })}
-        className="overview-card-sub-time overview-card-sub-time-warn mono tabular-nums"
-        leadingSeparator={leadingParts.length > 0}
-        trailingSeparator={trailingSummary !== null}
-      />
-    ) : runningSince !== undefined ? (
-      <ElapsedTimer
-        since={runningSince}
-        className="overview-card-sub-time mono tabular-nums"
-        leadingSeparator={leadingParts.length > 0}
-        trailingSeparator={trailingSummary !== null}
-      />
-    ) : null
-  const hasMetaSub = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
-  const toggleCardSelect = (): void => {
-    if (selectable) onToggleSelect(card.root.id)
-  }
-  const activateCard = (): void => {
-    if (batchMode) {
-      toggleCardSelect()
-      return
-    }
-    onOpenConversation(card.targetConversationId)
-  }
-  // 批量模式按钮语义切换为勾选（aria-pressed 表态，名称如实描述切换动作）；
-  // 普通模式不覆写 aria-label——可访问名称直接由内容组成（#id + 标题），
-  // 异常/等待人类事实经 aria-describedby 关联读屏。
+  const trailingSummary = !needsAttention && card.summaryText !== '' ? (
+    <span key="summary" className="overview-card-sub-summary" title={card.summaryText}>
+      {card.summaryText}
+    </span>
+  ) : null
+  const timerSince = waitingSince ?? runningSince
+  const liveTimerNode = timerSince !== undefined ? (
+    <ElapsedTimer
+      since={timerSince}
+      formatText={waitingSince !== undefined ? (duration) => t('shell.overview.waited', { duration }) : undefined}
+      className={
+        `overview-card-sub-time${waitingSince !== undefined ? ' overview-card-sub-time-warn' : ''} mono tabular-nums`
+      }
+      leadingSeparator={leadingParts.length > 0}
+      trailingSeparator={trailingSummary !== null}
+    />
+  ) : null
+
+  const toggleCardSelect = () => { if (selectable) onToggleSelect(card.root.id) }
+  const activateCard = () => (batchMode ? toggleCardSelect() : onOpenConversation(card.targetConversationId))
   const buttonLabel = batchMode
     ? batchToggleLabel(cardTitleText, t)
     : t('shell.attention.openConversation', { id: card.targetConversationId })
   const descendantItems = card.directDescendants
-  const collapseDescendantsByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
+  const collapseByDefault = card.bucket === 'quiet' || card.bucket === 'archived'
   const shownDescendants = expanded
     ? descendantItems
-    : collapseDescendantsByDefault
+    : collapseByDefault
       ? []
       : descendantItems.slice(0, OVERVIEW_DESCENDANT_LIMIT)
-  const hiddenDirectDescendantCount = Math.max(0, descendantItems.length - OVERVIEW_DESCENDANT_LIMIT)
-  const showDescendantToggle = collapseDescendantsByDefault
-    ? descendantItems.length > 0
-    : hiddenDirectDescendantCount > 0
+  const hiddenCount = Math.max(0, descendantItems.length - OVERVIEW_DESCENDANT_LIMIT)
+  const showDescendantToggle = collapseByDefault ? descendantItems.length > 0 : hiddenCount > 0
   const descendantToggleLabel = expanded
     ? t('shell.overview.collapseDescendants')
-    : collapseDescendantsByDefault
+    : collapseByDefault
       ? descendantItems.length === 1
         ? t('shell.overview.quietDescendantOne')
         : t('shell.overview.quietDescendants', { count: descendantItems.length })
-      : t('shell.overview.moreDescendants', { count: hiddenDirectDescendantCount })
-  const hasActions = hasConversationRowActions({
-    conversation: card.root,
-    enableDelete: true,
-    prependItemsCount: 1,
-  })
+      : t('shell.overview.moreDescendants', { count: hiddenCount })
+
+  // Disable custom context menu when row has zero actions so native browser context menu is preserved.
+  const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
   const contextMenu = useContextMenuTrigger({
     returnFocusSelector: '.overview-card-open',
     disabled: batchMode || !hasActions,
   })
+
+  // Real button on title cluster avoids nested interactive controls while card surface delegates click.
   return (
     <article
       className={`overview-card overview-card-${card.bucket}${selected ? ' is-selected' : ''}`}
@@ -288,7 +156,6 @@ const OverviewCardView = memo(function OverviewCardView({
             onToggleSelect={onToggleSelect}
           />
         )}
-        {/* 语义主入口：真按钮包住 #id + 标题；右侧状态灯与行尾菜单与侧栏工作集完全同构。 */}
         <button
           type="button"
           className="overview-card-open"
@@ -309,9 +176,7 @@ const OverviewCardView = memo(function OverviewCardView({
           }}
         >
           <span className="overview-card-id mono tabular-nums">#{card.root.id}</span>
-          <span className="overview-card-title">
-            {cardTitleText}
-          </span>
+          <span className="overview-card-title">{cardTitleText}</span>
         </button>
         <ConversationItemHeadMeta
           className="overview-card-head-meta"
@@ -340,28 +205,20 @@ const OverviewCardView = memo(function OverviewCardView({
           {errorText && ` · ${errorText}`}
         </p>
       )}
-      {hasMetaSub && (
+      {(leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null) && (
         <div className="overview-card-sub">
-          {leadingParts.flatMap((part, index) =>
-            index === 0
+          {leadingParts.flatMap((part, idx) =>
+            idx === 0
               ? [part]
-              : [
-                  <span key={`sep-${index}`} className="overview-card-sub-sep" aria-hidden="true">
-                    ·
-                  </span>,
-                  part,
-                ],
+              : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part],
           )}
           {liveTimerNode}
-          {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null ? (
-            <span className="overview-card-sub-sep" aria-hidden="true">
-              ·
-            </span>
-          ) : null}
+          {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && (
+            <span className="overview-card-sub-sep" aria-hidden="true">·</span>
+          )}
           {trailingSummary}
         </div>
       )}
-      {/* 插槽位于标题按钮之外，插件可点元素沿用 stopPropagation 契约。 */}
       <PluginSlot
         ownerPluginId="builtin:overview"
         name={OVERVIEW_CARD_META_SLOT}
@@ -372,7 +229,8 @@ const OverviewCardView = memo(function OverviewCardView({
       {descendantItems.length > 0 && (
         <div className="overview-chips">
           {shownDescendants.map((descendant) => {
-            const descendantModel = buildConversationDescendantModel(descendant, viewedConversationIds, t)
+            const dm = buildConversationDescendantModel(descendant, viewedConversationIds, t)
+            const subCount = descendant.subtreeDescendantCount ?? 0
             return (
               <button
                 key={descendant.conv.id}
@@ -381,40 +239,42 @@ const OverviewCardView = memo(function OverviewCardView({
                 title={t('shell.attention.openConversation', { id: descendant.conv.id })}
                 onClick={(e) => {
                   e.stopPropagation()
-                  if (batchMode) {
-                    toggleCardSelect()
-                    return
-                  }
-                  onOpenConversation(descendant.conv.id)
+                  if (batchMode) toggleCardSelect()
+                  else onOpenConversation(descendant.conv.id)
                 }}
               >
-                <span className="overview-chip-label">{descendantModel.titleText}</span>
-                {(descendant.subtreeDescendantCount ?? 0) > 0 ? (
-                  <span className="overview-chip-elapsed tabular-nums" title={t('shell.sidebar.overviewDirectSubBadge', { count: descendant.subtreeDescendantCount ?? 0 })}>
-                    {descendant.subtreeDescendantCount}
+                <span className="overview-chip-label">{dm.titleText}</span>
+                {subCount > 0 && (
+                  <span
+                    className="overview-chip-elapsed tabular-nums"
+                    title={t('shell.sidebar.overviewDirectSubBadge', { count: subCount })}
+                  >
+                    {subCount}
                   </span>
-                ) : null}
-                {descendantModel.anchor !== undefined ? (
+                )}
+                {dm.anchor && (
                   <ElapsedTimer
-                    since={descendantModel.anchor.since}
-                    className={`overview-chip-elapsed mono tabular-nums${descendantModel.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`}
+                    since={dm.anchor.since}
+                    className={
+                      `overview-chip-elapsed mono tabular-nums${dm.anchor.kind === 'waiting' ? ' overview-chip-elapsed-warn' : ''}`
+                    }
                   />
-                ) : null}
+                )}
                 <ConversationStatusLight
-                  conv={descendantModel.status.conv}
-                  background={descendantModel.status.background}
-                  aggregate={descendantModel.status.aggregate}
-                  showDone={descendantModel.status.showDone}
+                  conv={dm.status.conv}
+                  background={dm.status.background}
+                  aggregate={dm.status.aggregate}
+                  showDone={dm.status.showDone}
                 />
               </button>
             )
           })}
-          {/* 安静卡默认折叠全部后代为「N 个子会话」，活跃卡超过上限折叠为「还有 N 个」，
-              点击均就地按同序展开补齐剩余后代，再点收起。 */}
           {showDescendantToggle && (
             <button
               type="button"
-              className={`overview-chip-more tabular-nums${collapseDescendantsByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`}
+              className={
+                `overview-chip-more tabular-nums${collapseByDefault && !expanded ? ' overview-chip-quiet-summary' : ''}`
+              }
               aria-expanded={expanded}
               title={descendantToggleLabel}
               onClick={(e) => {
@@ -452,94 +312,57 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const sectionIdPrefix = useId()
 
-  // 筛选与分组状态接入唯一 URL Hash 导航模型：总览目标在 sp. / ssp. 命名
-  // 空间携带 bucket/profile/node/source/q/group 路由参数（主屏 sp.、分屏 ssp.），
-  // 经 store.setScreenParams 写入——仅参数变化默认 replace 不污染后退栈，
-  // 刷新/前进/后退/深链恢复全由地址栏唯一事实源驱动；切换主屏目标时
-  // 命名空间参数随之丢弃（重新进入总览即回到默认态）。
+  // Filter/group state lives in the unique Hash URL (`sp.*` / `ssp.*` params via store.setScreenParams, replace by default).
   const routeTarget = isSplit ? rightTarget : primaryTarget
-  const overviewParams = routeTarget !== null && routeTarget.kind === 'overview' ? routeTarget.params : undefined
+  const overviewParams = routeTarget?.kind === 'overview' ? routeTarget.params : undefined
   const filter = useMemo(() => parseOverviewFilterParams(overviewParams), [overviewParams])
-  const bucketFilter = filter.bucket
-  const profileFilter = filter.profileId
-  const nodeFilter = filter.nodeId
-  const sourceFilter = filter.source
-  const routeQueryFilter = filter.query
-  const groupBy = filter.groupBy
+  const {
+    bucket: bucketFilter, profileId: profileFilter, nodeId: nodeFilter,
+    source: sourceFilter, query: routeQueryFilter, groupBy,
+  } = filter
   const [searchDraft, setSearchDraft] = useState(routeQueryFilter)
   const searchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevRouteQueryRef = useRef(routeQueryFilter)
+
+  const clearSearchTimer = useCallback(() => {
+    if (searchTimerRef.current !== null) {
+      clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+  }, [])
   useEffect(() => {
     if (prevRouteQueryRef.current === routeQueryFilter) return
     prevRouteQueryRef.current = routeQueryFilter
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
-    }
+    clearSearchTimer()
     setSearchDraft((prev) => (prev === routeQueryFilter ? prev : routeQueryFilter))
-  }, [routeQueryFilter])
-  useEffect(() => {
-    return () => {
-      if (searchTimerRef.current !== null) {
-        clearTimeout(searchTimerRef.current)
-        searchTimerRef.current = null
-      }
-    }
-  }, [])
-  const queryFilter = searchDraft
-  const effectiveFilter = useMemo(
-    () => ({
-      bucket: bucketFilter,
-      profileId: profileFilter,
-      nodeId: nodeFilter,
-      source: sourceFilter,
-      groupBy,
-      query: queryFilter,
-    }),
-    [bucketFilter, profileFilter, nodeFilter, sourceFilter, groupBy, queryFilter],
-  )
+  }, [routeQueryFilter, clearSearchTimer])
+  useEffect(() => clearSearchTimer, [clearSearchTimer])
+
   const applyFilterParam = useCallback(
-    (patch: Partial<Record<OverviewFilterParamKey, string | undefined>>): void => {
-      setScreenParams(patch, { split: isSplit === true })
-    },
+    (patch: Partial<Record<OverviewFilterParamKey, string | undefined>>) =>
+      setScreenParams(patch, { split: isSplit === true }),
     [setScreenParams, isSplit],
   )
-  const handleSearchChange = useCallback(
-    (next: string): void => {
-      setSearchDraft(next)
-      if (searchTimerRef.current !== null) {
-        clearTimeout(searchTimerRef.current)
-        searchTimerRef.current = null
-      }
-      if (next === '') {
-        applyFilterParam({ q: undefined })
-        return
-      }
-      searchTimerRef.current = setTimeout(() => {
-        searchTimerRef.current = null
-        applyFilterParam({ q: next.trim() === '' ? undefined : next })
-      }, getOverviewSearchDebounceMs())
-    },
-    [applyFilterParam],
-  )
-  const clearSearchImmediately = useCallback((): void => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
-      searchTimerRef.current = null
+  const handleSearchChange = useCallback((next: string) => {
+    setSearchDraft(next)
+    clearSearchTimer()
+    if (next === '') {
+      applyFilterParam({ q: undefined })
+      return
     }
-    setSearchDraft('')
-    applyFilterParam({ q: undefined })
-  }, [applyFilterParam])
-  const clearAllFilters = useCallback((): void => {
-    if (searchTimerRef.current !== null) {
-      clearTimeout(searchTimerRef.current)
+    searchTimerRef.current = setTimeout(() => {
       searchTimerRef.current = null
-    }
+      applyFilterParam({ q: next.trim() === '' ? undefined : next })
+    }, getOverviewSearchDebounceMs())
+  }, [applyFilterParam, clearSearchTimer])
+
+  const clearAllFilters = useCallback(() => {
+    clearSearchTimer()
     setSearchDraft('')
     applyFilterParam({ bucket: undefined, profile: undefined, node: undefined, source: undefined, q: undefined })
-  }, [applyFilterParam])
-  // 深链自愈：手工拼写的非法枚举值/未知键（Hash 模型只能拦键形与空值）
-  // 在组件边界一次性修正为规范形态（replace，不产生额外历史项）。
+  }, [applyFilterParam, clearSearchTimer])
+
+  // Deep-link self-repair: strip unknown keys / invalid enum values once at the boundary (replace history).
   useEffect(() => {
     const repair = overviewFilterParamsRepair(overviewParams)
     if (repair !== null) setScreenParams(repair, { split: isSplit === true })
@@ -554,7 +377,6 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     [conversations, background, profiles, plugins],
   )
   const isArchivedView = bucketFilter === 'archived'
-  const showArchivedTab = archivedCards.length > 0 || isArchivedView
   const activePoolCards = isArchivedView ? archivedCards : cards
   const visibleCards = useMemo(
     () =>
@@ -563,143 +385,102 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         profileId: profileFilter,
         nodeId: nodeFilter,
         source: isArchivedView ? 'all' : sourceFilter,
-        query: queryFilter,
+        query: searchDraft,
       }),
-    [activePoolCards, isArchivedView, bucketFilter, profileFilter, nodeFilter, sourceFilter, queryFilter],
+    [activePoolCards, isArchivedView, bucketFilter, profileFilter, nodeFilter, sourceFilter, searchDraft],
   )
-  const showSectionHeaders = overviewShouldShowSectionHeaders(effectiveFilter)
+  const showSectionHeaders = overviewShouldShowSectionHeaders({
+    bucket: bucketFilter,
+    profileId: profileFilter,
+    nodeId: nodeFilter,
+    groupBy,
+  })
   const cardGroups = useMemo(
     () => (showSectionHeaders ? groupOverviewCards(visibleCards, groupBy, t) : []),
     [showSectionHeaders, visibleCards, groupBy, t],
   )
-  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(queryFilter, {
+  const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, {
     persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups',
     tier: 'local',
   })
-  const renderedCards = useMemo(() => {
-    if (!showSectionHeaders) return visibleCards
-    return cardGroups.flatMap((group) => (activeCollapsedKeys.has(group.key) ? [] : group.cards))
-  }, [showSectionHeaders, visibleCards, cardGroups, activeCollapsedKeys])
+  const renderedCards = useMemo(
+    () => (showSectionHeaders ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards)) : visibleCards),
+    [showSectionHeaders, visibleCards, cardGroups, activeCollapsedKeys],
+  )
+  // Data readiness gate: show loading until conversations arrive or assets + SSE are both ready so
+  // an unloaded initial snapshot is never misreported as an empty system.
   const dataReady = conversations.length > 0 || (assetsLoaded && sseConnected)
   const allKnownCards = useMemo(() => [...cards, ...archivedCards], [cards, archivedCards])
   const profileOptions = useMemo(() => overviewProfileOptions(allKnownCards), [allKnownCards])
   const nodeOptions = useMemo(() => overviewNodeOptions(allKnownCards), [allKnownCards])
-  // 来源筛选仅在非已归档视图且存在自动化会话（或已选非默认 human，防深链困住）时展示。
-  const automatedCount = useMemo(() => cards.filter((card) => card.automated).length, [cards])
-  const hasAutomatedCards = automatedCount > 0
+  const automatedCount = useMemo(() => cards.filter((c) => c.automated).length, [cards])
   const automatedNeedsAttentionCount = useMemo(
-    () => cards.filter((card) => card.automated && card.bucket === 'needs_attention').length,
+    () => cards.filter((c) => c.automated && c.bucket === 'needs_attention').length,
     [cards],
   )
-  const sourcePoolTotal = useMemo(() => {
-    if (isArchivedView) return archivedCards.length
-    if (sourceFilter === 'human') return cards.filter((card) => !card.automated).length
-    if (sourceFilter === 'automated') return automatedCount
-    return cards.length
-  }, [isArchivedView, archivedCards.length, cards, sourceFilter, automatedCount])
-  const showSourceFilter = !isArchivedView && (sourceFilter !== 'human' || hasAutomatedCards)
+  // Denominator tracks the active source pool so filtered counts stay aligned with the visible context.
+  const sourcePoolTotal = isArchivedView
+    ? archivedCards.length
+    : sourceFilter === 'human'
+      ? cards.length - automatedCount
+      : sourceFilter === 'automated'
+        ? automatedCount
+        : cards.length
   const anySubFilterActive =
     profileFilter !== '' ||
     nodeFilter !== '' ||
     (!isArchivedView && sourceFilter !== 'human') ||
-    queryFilter.trim() !== ''
+    searchDraft.trim() !== ''
   const anyFilterActive = bucketFilter !== 'all' || anySubFilterActive
-
-  // 桶计数在角色/节点/来源/搜索上下文内统计：徽标如实表达「切到该桶后
-  // 剩几张卡」，避免全量计数与当前上下文错位造成误解。
   const bucketCounts = useMemo(
     () =>
       overviewBucketCounts(
         cards,
-        {
-          profileId: profileFilter,
-          nodeId: nodeFilter,
-          source: sourceFilter,
-          query: queryFilter,
-        },
+        { profileId: profileFilter, nodeId: nodeFilter, source: sourceFilter, query: searchDraft },
         archivedCards,
       ),
-    [cards, archivedCards, profileFilter, nodeFilter, sourceFilter, queryFilter],
+    [cards, archivedCards, profileFilter, nodeFilter, sourceFilter, searchDraft],
   )
 
-  // 批量管理勾选口径：人类自有根会话（可归档可删除）与空闲自动化历史会话
-  // （仅可批量删除，如已结束的 swarm worker）的并集；在途（working/
-  // blocked）helmx 会话不参与勾选，插件 manageConversation 托管保护由服务端
-  // bulk-delete 逐项权威判定。且收起分节内的卡片不可见，不得进入可勾选与
-  // 有效选择集。
-  const renderedRoots = useMemo(() => renderedCards.map((card) => card.root), [renderedCards])
-  const archiveSourceRoots = useMemo(() => activePoolCards.map((card) => card.root), [activePoolCards])
-  const batch = useBulkArchive({
-    renderedRoots,
-    archiveSourceRoots,
-    targetArchived: !isArchivedView,
-    pushNotice,
-    t,
-  })
+  // Batch selection operates only on currently visible (non-collapsed) roots; server bulk-delete enforces plugin guards.
+  const renderedRoots = useMemo(() => renderedCards.map((c) => c.root), [renderedCards])
+  const archiveSourceRoots = useMemo(() => activePoolCards.map((c) => c.root), [activePoolCards])
+  const batch = useBulkArchive({ renderedRoots, archiveSourceRoots, targetArchived: !isArchivedView, pushNotice, t })
 
   const toggleCardExpanded = useCallback(
-    (rootConversationId: number): void => {
-      setExpandedCardIdList((prev) =>
-        prev.includes(rootConversationId)
-          ? prev.filter((id) => id !== rootConversationId)
-          : [...prev, rootConversationId],
-      )
-    },
+    (rootId: number) =>
+      setExpandedCardIdList((prev) => (prev.includes(rootId) ? prev.filter((id) => id !== rootId) : [...prev, rootId])),
     [setExpandedCardIdList],
   )
-
   const openConversation = useCallback(
-    (conversationId: number): void => {
-      // 直进语义：与会话列表点击完全一致（总览开在右分屏时进同侧分屏）。
-      openTarget({ kind: 'conversation', conversationId }, isSplit ? { split: true } : undefined)
-    },
+    (conversationId: number) =>
+      openTarget({ kind: 'conversation', conversationId }, isSplit ? { split: true } : undefined),
     [openTarget, isSplit],
   )
-
   const openSplit = useCallback(
-    (conversationId: number): void => {
-      openRightConversation(conversationId)
-    },
+    (conversationId: number) => openRightConversation(conversationId),
     [openRightConversation],
   )
-
-  // 卡片舞台跨节方向键漫游：↑↓←→ 在整页所有可见卡片主按钮间移动焦点，→ 进入卡片 `...` 菜单、← 返回。
-  const {
-    containerRef: cardStageRef,
-    onKeyDown: onCardArrowKeyDown,
-    onFocusCapture: onCardFocusCapture,
-  } = useArrowItemNavigation({
-    itemSelector: '.overview-card-open',
-    orientation: 'grid',
-    rowSelector: 'article.overview-card',
-    rowActionSelector: '.overview-card-actions button',
-  })
-
-  // 顶栏「新话题」候选：与侧栏总览模式共用 buildNewTopicCandidates，仅人类可选
-  // 且可见的角色可开新聊；最近活跃根会话所属角色置顶，其余按站位序。
+  const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } =
+    useArrowItemNavigation({
+      itemSelector: '.overview-card-open',
+      orientation: 'grid',
+      rowSelector: 'article.overview-card',
+      rowActionSelector: '.overview-card-actions button',
+    })
   const newTopicCandidates = useMemo(
-    () =>
-      buildNewTopicCandidates({
-        profiles,
-        conversations,
-        plugins,
-        sidebarItems: groupedUi.sidebarItems,
-        locale,
-      }),
+    () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
     [profiles, conversations, plugins, groupedUi.sidebarItems, locale],
   )
-
-  const openNewTopic = useCallback((profileId: string, opts?: { flush?: boolean }): void => {
-    openStandbyWithFocus(
-      { panel: isSplit ? 'split' : 'primary', profileId },
-      () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined),
-      opts,
-    )
-  }, [isSplit, openTarget])
-
-  // 数据就绪门：会话快照未到（且资产未齐/SSE 未连）时如实展示加载态，
-  // 绝不把「还没加载」伪报成「没有会话」；一旦有任何会话或资产+SSE 双就绪，
-  // 空列表才是真实的空（此后瞬时断连保留既有快照，不闪加载）。
+  const openNewTopic = useCallback(
+    (profileId: string, opts?: { flush?: boolean }) =>
+      openStandbyWithFocus(
+        { panel: isSplit ? 'split' : 'primary', profileId },
+        () => openTarget({ kind: 'agent', profileId }, isSplit ? { split: true } : undefined),
+        opts,
+      ),
+    [isSplit, openTarget],
+  )
 
   const statsSubtitle = isArchivedView
     ? anySubFilterActive
@@ -708,6 +489,22 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     : anyFilterActive
       ? t('shell.overview.statsFiltered', { count: visibleCards.length, total: sourcePoolTotal })
       : t('shell.overview.stats', { count: visibleCards.length })
+
+  const renderCards = (list: ReadonlyArray<OverviewCard>) =>
+    list.map((card) => (
+      <OverviewCardView
+        key={card.root.id}
+        card={card}
+        onOpenConversation={openConversation}
+        onOpenSplit={openSplit}
+        viewedConversationIds={viewedConversationIds}
+        batchMode={batch.batchMode}
+        selected={batch.selectedIds.has(card.root.id)}
+        expanded={expandedCardIds.has(card.root.id)}
+        onToggleSelect={batch.toggleSelect}
+        onToggleExpanded={toggleCardExpanded}
+      />
+    ))
 
   return (
     <Screen
@@ -738,7 +535,11 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 className="overview-search-box"
                 value={searchDraft}
                 onChange={handleSearchChange}
-                onCleared={clearSearchImmediately}
+                onCleared={() => {
+                  clearSearchTimer()
+                  setSearchDraft('')
+                  applyFilterParam({ q: undefined })
+                }}
                 placeholder={t('shell.overview.searchPlaceholder')}
                 ariaLabel={t('shell.overview.searchLabel')}
                 clearLabel={t('shell.overview.clearSearch')}
@@ -758,18 +559,34 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
             </>
           }
         >
-          <SegmentedControl<BucketFilterValue>
+          <SegmentedControl<OverviewBucketFilter>
             size="sm"
             value={bucketFilter}
-            onValueChange={(value) => applyFilterParam({ bucket: value === 'all' ? undefined : value })}
             aria-label={t('shell.overview.title')}
+            onValueChange={(value) => applyFilterParam({ bucket: value === 'all' ? undefined : value })}
             items={[
               { value: 'all', label: t('shell.overview.filterAll'), badge: <TabCount>{bucketCounts.all}</TabCount> },
-              { value: 'needs_attention', label: t('shell.overview.filterNeeds'), badge: <TabCount>{bucketCounts.needs_attention}</TabCount> },
-              { value: 'unread_done', label: t('shell.overview.filterUnread'), badge: <TabCount>{bucketCounts.unread_done}</TabCount> },
-              { value: 'running', label: t('shell.overview.filterRunning'), badge: <TabCount>{bucketCounts.running}</TabCount> },
-              ...(showArchivedTab
-                ? [{ value: 'archived' as const, label: t('shell.overview.filterArchived'), badge: <TabCount>{bucketCounts.archived}</TabCount> }]
+              {
+                value: 'needs_attention',
+                label: t('shell.overview.filterNeeds'),
+                badge: <TabCount>{bucketCounts.needs_attention}</TabCount>,
+              },
+              {
+                value: 'unread_done',
+                label: t('shell.overview.filterUnread'),
+                badge: <TabCount>{bucketCounts.unread_done}</TabCount>,
+              },
+              {
+                value: 'running',
+                label: t('shell.overview.filterRunning'),
+                badge: <TabCount>{bucketCounts.running}</TabCount>,
+              },
+              ...(archivedCards.length > 0 || isArchivedView
+                ? [{
+                    value: 'archived' as const,
+                    label: t('shell.overview.filterArchived'),
+                    badge: <TabCount>{bucketCounts.archived}</TabCount>,
+                  }]
                 : []),
             ]}
           />
@@ -778,47 +595,46 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               size="sm"
               className="overview-filter-select"
               aria-label={t('shell.overview.profileFilterLabel')}
+              value={profileFilter}
               options={[
                 { value: '', label: t('shell.overview.profileFilter') },
-                ...profileOptions.map((option) => ({ value: option.id, label: option.label })),
+                ...profileOptions.map((o) => ({ value: o.id, label: o.label })),
               ]}
-              value={profileFilter}
-              onChange={(event) => applyFilterParam({ profile: event.target.value === '' ? undefined : event.target.value })}
+              onChange={(e) => applyFilterParam({ profile: e.target.value || undefined })}
             />
             <Select
               size="sm"
               className="overview-filter-select"
               aria-label={t('shell.overview.nodeFilterLabel')}
+              value={nodeFilter}
               options={[
                 { value: '', label: t('shell.overview.nodeFilter') },
-                ...nodeOptions.map((nodeId) => ({
-                  value: nodeId,
-                  label: nodeId === 'local' ? t('shell.overview.localNode') : nodeId,
+                ...nodeOptions.map((id) => ({
+                  value: id,
+                  label: id === 'local' ? t('shell.overview.localNode') : id,
                 })),
               ]}
-              value={nodeFilter}
-              onChange={(event) => applyFilterParam({ node: event.target.value === '' ? undefined : event.target.value })}
+              onChange={(e) => applyFilterParam({ node: e.target.value || undefined })}
             />
-            {showSourceFilter && (
+            {!isArchivedView && (sourceFilter !== 'human' || automatedCount > 0) && (
               <Select
                 size="sm"
                 className="overview-filter-select"
                 aria-label={t('shell.overview.sourceFilterLabel')}
+                value={sourceFilter}
                 options={[
                   { value: 'human', label: t('shell.overview.sourceHuman') },
                   {
                     value: 'automated',
-                    label:
-                      automatedCount > 0
-                        ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount })
-                        : t('shell.overview.sourceAutomated'),
+                    label: automatedCount > 0
+                      ? t('shell.overview.sourceAutomatedWithCount', { count: automatedCount })
+                      : t('shell.overview.sourceAutomated'),
                   },
                   { value: 'all', label: t('shell.overview.sourceFilter') },
                 ]}
-                value={sourceFilter}
-                onChange={(event) =>
+                onChange={(e) =>
                   applyFilterParam({
-                    source: event.target.value === 'human' ? undefined : (event.target.value as SourceFilterValue),
+                    source: e.target.value === 'human' ? undefined : (e.target.value as OverviewSourceFilter),
                   })
                 }
               />
@@ -828,15 +644,15 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               className="overview-filter-select overview-group-select"
               prefixIcon="layers"
               aria-label={t('shell.overview.groupByLabel')}
+              value={groupBy}
               options={[
                 { value: 'status', label: t('shell.overview.groupByStatus') },
                 { value: 'profile', label: t('shell.overview.groupByProfile') },
                 { value: 'node', label: t('shell.overview.groupByNode') },
               ]}
-              value={groupBy}
-              onChange={(event) =>
+              onChange={(e) =>
                 applyFilterParam({
-                  group: event.target.value === 'status' ? undefined : (event.target.value as OverviewGroupBy),
+                  group: e.target.value === 'status' ? undefined : (e.target.value as OverviewGroupBy),
                 })
               }
             />
@@ -867,7 +683,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         </div>
       )}
 
-      {dataReady === false ? (
+      {!dataReady ? (
         <div className="overview-grid">
           <div className="overview-empty overview-loading">
             <LoadingState label={t('shell.overview.loading')} iconSize={13} />
@@ -875,24 +691,17 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         </div>
       ) : visibleCards.length === 0 ? (
         <div className="overview-grid">
-          {isArchivedView && archivedCards.length === 0 ? (
-            <div className="overview-empty">
-              <span>{t('shell.overview.emptyArchived')}</span>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon="rotate-ccw"
-                className="overview-clear-filters"
-                onClick={clearAllFilters}
-              >
-                {t('shell.overview.clearFilters')}
-              </Button>
-            </div>
-          ) : !isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
+          {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
             <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
           ) : (
             <div className="overview-empty">
-              <span>{t('shell.overview.emptyFiltered')}</span>
+              <span>
+                {t(
+                  isArchivedView && archivedCards.length === 0
+                    ? 'shell.overview.emptyArchived'
+                    : 'shell.overview.emptyFiltered',
+                )}
+              </span>
               <Button
                 variant="secondary"
                 size="sm"
@@ -912,55 +721,32 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           onKeyDown={onCardArrowKeyDown}
           onFocusCapture={onCardFocusCapture}
         >
-          {cardGroups.map((group) => {
-            const collapsed = activeCollapsedKeys.has(group.key)
-            const headingId = `${sectionIdPrefix}-${group.key}`
-            const leading =
-              group.kind === 'bucket' && group.bucket !== undefined && group.bucket !== 'archived' ? (
-                <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
-              ) : group.kind === 'profile' ? (
-                <HelmxIcon name="bot" size={12} className="overview-section-icon" />
-              ) : group.kind === 'node' ? (
-                <HelmxIcon
-                  name={group.nodeId === 'local' ? 'laptop' : 'server'}
-                  size={12}
-                  className="overview-section-icon"
-                />
-              ) : undefined
-            return (
-              <ScreenSection
-                key={group.key}
-                className={`overview-section overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`}
-                data-group-key={group.key}
-                headingId={headingId}
-                collapsible
-                open={!collapsed}
-                onOpenChange={() => toggleGroupCollapsed(group.key)}
-                rule
-                leading={leading}
-                title={group.label}
-                titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
-                count={group.cards.length}
-              >
-                <div className="overview-grid">
-                  {group.cards.map((card) => (
-                    <OverviewCardView
-                      key={card.root.id}
-                      card={card}
-                      onOpenConversation={openConversation}
-                      onOpenSplit={openSplit}
-                      viewedConversationIds={viewedConversationIds}
-                      batchMode={batch.batchMode}
-                      selected={batch.selectedIds.has(card.root.id)}
-                      expanded={expandedCardIds.has(card.root.id)}
-                      onToggleSelect={batch.toggleSelect}
-                      onToggleExpanded={toggleCardExpanded}
-                    />
-                  ))}
-                </div>
-              </ScreenSection>
-            )
-          })}
+          {cardGroups.map((group) => (
+            <ScreenSection
+              key={group.key}
+              className={`overview-section overview-section-${group.kind}${group.bucket ? ` overview-section-${group.bucket}` : ''}`}
+              data-group-key={group.key}
+              headingId={`${sectionIdPrefix}-${group.key}`}
+              collapsible
+              open={!activeCollapsedKeys.has(group.key)}
+              onOpenChange={() => toggleGroupCollapsed(group.key)}
+              rule
+              leading={
+                group.kind === 'bucket' && group.bucket !== undefined && group.bucket !== 'archived' ? (
+                  <StatusLight tone={SECTION_BUCKET_TONE[group.bucket]} size="sm" decorative />
+                ) : group.kind === 'profile' ? (
+                  <HelmxIcon name="bot" size={12} className="overview-section-icon" />
+                ) : group.kind === 'node' ? (
+                  <HelmxIcon name={group.nodeId === 'local' ? 'laptop' : 'server'} size={12} className="overview-section-icon" />
+                ) : undefined
+              }
+              title={group.label}
+              titleClassName={group.kind === 'node' && group.nodeId !== 'local' ? 'mono' : undefined}
+              count={group.cards.length}
+            >
+              <div className="overview-grid">{renderCards(group.cards)}</div>
+            </ScreenSection>
+          ))}
         </div>
       ) : (
         <div
@@ -969,20 +755,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           onKeyDown={onCardArrowKeyDown}
           onFocusCapture={onCardFocusCapture}
         >
-          {visibleCards.map((card) => (
-            <OverviewCardView
-              key={card.root.id}
-              card={card}
-              onOpenConversation={openConversation}
-              onOpenSplit={openSplit}
-              viewedConversationIds={viewedConversationIds}
-              batchMode={batch.batchMode}
-              selected={batch.selectedIds.has(card.root.id)}
-              expanded={expandedCardIds.has(card.root.id)}
-              onToggleSelect={batch.toggleSelect}
-              onToggleExpanded={toggleCardExpanded}
-            />
-          ))}
+          {renderCards(visibleCards)}
         </div>
       )}
     </Screen>

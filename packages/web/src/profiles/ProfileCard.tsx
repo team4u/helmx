@@ -1,33 +1,26 @@
 import React from 'react'
-import type { Profile } from './profile-center-model.js'
+import { Badge, Button, HelmxIcon, SelectCard, Stack, StatusLight, type StatusLightTone } from '@helmx/ui'
+import { useHostModels } from '@helmx/plugin-client'
+import { openStandbyWithFocus } from '../conversation/standby-focus.js'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useOptionalConversations, useOptionalPlugins, useOptionalStoreActions } from '../lib/store-context.js'
 import {
   formatProfileLocation,
   formatShortModelName,
   isSystemProfile,
   resolveEffectiveProfileModel,
   summarizeProfileActivity,
+  type Profile,
 } from './profile-center-model.js'
-import { Badge, Button, HelmxIcon, SelectCard, Stack, StatusLight, type StatusLightTone } from '@helmx/ui'
-import { useHostModels } from '@helmx/plugin-client'
-import {
-  useOptionalConversations,
-  useOptionalPlugins,
-  useOptionalStoreActions,
-} from '../lib/store-context.js'
-import { useWebLocale } from '../i18n/use-web-locale.js'
-import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 
 export interface ProfileCardProps {
   profile: Profile
   selected?: boolean
   onSelect: () => void
-  /** Optional: global default model info (parent supplies the fetched /api/models/default result). */
   defaultModelInfo?: { defaultModel: string; defaultThinkingLevel: string } | null
-  /** Optional: bottom-right "Conversation" direct action (defaults to store.openTarget -> #/a/<profileId>). */
   onStartChat?: () => void
 }
 
-/** Activity state → strongly typed StatusLightTone. */
 const ACTIVITY_LIGHT_TONE: Record<
   'working' | 'blocked' | 'error' | 'plugin-disabled' | 'active' | 'idle',
   StatusLightTone
@@ -40,15 +33,6 @@ const ACTIVITY_LIGHT_TONE: Record<
   idle: 'idle',
 }
 
-/**
- * Agent profile card:
- * - built on SelectCard (<article> + <button aria-pressed> + sibling footer),
- *   compactly showing the profile name/ID, system lock, activity state,
- *   effective model (with thinking level / global-inheritance markers), node
- *   and working directory, skill count, and the bottom-right direct-conversation
- *   button;
- * - follows the zero-emoji and zero-inline-style rules strictly.
- */
 export function ProfileCard({
   profile,
   selected = false,
@@ -61,46 +45,23 @@ export function ProfileCard({
   const actions = useOptionalStoreActions()
   const { t } = useWebLocale()
   const isSystem = isSystemProfile(profile)
-  const hostModels = useHostModels()
-  const effectiveModel = resolveEffectiveProfileModel(profile, defaultModelInfo, hostModels)
+  const effectiveModel = resolveEffectiveProfileModel(profile, defaultModelInfo, useHostModels())
   const location = formatProfileLocation(profile)
-  const activity = summarizeProfileActivity(
-    profile,
-    storeConversations ?? [],
-    storePlugins ?? [],
-    t,
-  )
+  const activity = summarizeProfileActivity(profile, storeConversations ?? [], storePlugins ?? [], t)
   const displayName = profile.name || profile.id
-
   const skillsLabel =
     profile.skills === undefined
       ? t('profiles.card.allSkills')
       : t('profiles.card.skillsCount', { count: profile.skills.length })
-
-  const handleChatClick = (event: React.MouseEvent<HTMLButtonElement>) => {
-    event.stopPropagation()
-    if (activity.managingPluginDisabled) return
-    if (onStartChat) {
-      onStartChat()
-      return
-    }
-    openStandbyWithFocus(
-      { panel: 'primary', profileId: profile.id },
-      () => actions?.openTarget({ kind: 'agent', profileId: profile.id }),
-    )
-  }
-
   const shortModelName = formatShortModelName(effectiveModel.model)
-
   const thinkingSuffix = effectiveModel.thinkingLevel
     ? t('profiles.card.thinkingSuffix', { level: effectiveModel.thinkingLevel })
     : ''
   const modelTitle = effectiveModel.model
-    ? effectiveModel.source === 'bound'
-      ? t('profiles.card.boundModel', { model: effectiveModel.model }) + thinkingSuffix
-      : t('profiles.card.inheritModel', { model: effectiveModel.model }) + thinkingSuffix
+    ? t(effectiveModel.source === 'bound' ? 'profiles.card.boundModel' : 'profiles.card.inheritModel', {
+        model: effectiveModel.model,
+      }) + thinkingSuffix
     : t('profiles.card.followGlobalTitle')
-
   const locationText = location.isPinnedNode
     ? location.cwd
       ? `${location.nodeId} · ${location.cwd}`
@@ -123,17 +84,11 @@ export function ProfileCard({
         ) : undefined
       }
       status={
-        <StatusLight
-          tone={ACTIVITY_LIGHT_TONE[activity.stateKind]}
-          label={activity.stateLabel}
-          className="tabular-nums"
-        />
+        <StatusLight tone={ACTIVITY_LIGHT_TONE[activity.stateKind]} label={activity.stateLabel} className="tabular-nums" />
       }
       subtitle={<span className="mono break-word">{profile.id}</span>}
       description={
-        <span title={profile.description || undefined}>
-          {profile.description || t('profiles.card.noDescription')}
-        </span>
+        <span title={profile.description || undefined}>{profile.description || t('profiles.card.noDescription')}</span>
       }
       footer={
         <>
@@ -152,7 +107,14 @@ export function ProfileCard({
                 ? t('profiles.card.chatDisabledTitle')
                 : t('profiles.card.startConversationTitle', { name: displayName })
             }
-            onClick={handleChatClick}
+            onClick={(event) => {
+              event.stopPropagation()
+              if (activity.managingPluginDisabled) return
+              if (onStartChat) { onStartChat(); return }
+              openStandbyWithFocus({ panel: 'primary', profileId: profile.id }, () =>
+                actions?.openTarget({ kind: 'agent', profileId: profile.id }),
+              )
+            }}
           >
             {t('profiles.card.conversationAction')}
           </Button>
@@ -170,7 +132,6 @@ export function ProfileCard({
           <HelmxIcon name={location.isRemoteNode ? 'server' : 'laptop'} size={11} />
           <span className="break-word">{locationText}</span>
         </Stack>
-
         <Stack direction="horizontal" gap="xs" align="center" wrap className="profile-card-pills min-w-0">
           {shortModelName ? (
             <Badge tone="neutral" mono icon="cpu" title={modelTitle}>
@@ -187,10 +148,7 @@ export function ProfileCard({
             </Badge>
           )}
           {effectiveModel.source === 'global' && (
-            <Badge
-              tone="neutral"
-              title={t('profiles.card.inheritModel', { model: effectiveModel.model ?? '' })}
-            >
+            <Badge tone="neutral" title={t('profiles.card.inheritModel', { model: effectiveModel.model ?? '' })}>
               {t('profiles.card.globalDefault')}
             </Badge>
           )}

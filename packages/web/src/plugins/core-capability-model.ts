@@ -1,11 +1,3 @@
-/**
- * Pure-function model for the Plugin Center's Core Capabilities tab:
- * - Aggregates kernel-owned `core:*` ActionManifest entries (`useCatalogActions`)
- *   and `core:*` managed SkillSummary entries (`useSkills`) by owner namespace;
- * - Provides multi-dimensional search, category filtering, summary metrics and
- *   read-only contract formatting helpers;
- * - Strictly zero React/DOM dependencies (Fast Refresh compliant).
- */
 import {
   CORE_NAMESPACE_PREFIX,
   isValidCoreOwnerId,
@@ -16,29 +8,16 @@ import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 export type CoreCapabilityFilter = 'all' | 'actions' | 'skills'
-
 export interface CoreCapabilityOwner {
-  /** Kernel owner namespace, e.g. `core:conversations`, `core:host`, `core:plugins`. */
   id: string
-  /** Domain suffix after `core:`, e.g. `conversations`, `host`, `plugins`. */
   domain: string
-  /** Localized display name. */
   name: string
-  /** Localized summary description. */
   description: string
-  /** Linear icon name for HelmxIcon. */
   icon: string
-  /** Kernel actions owned by this namespace, sorted by action id. */
   actions: ActionManifest[]
-  /** Managed skills owned by this namespace, sorted by skill id. */
   skills: SkillSummary[]
 }
-
-export interface CoreCapabilityFilterState {
-  query?: string
-  filter?: CoreCapabilityFilter
-}
-
+export interface CoreCapabilityFilterState { query?: string; filter?: CoreCapabilityFilter }
 export interface CoreCapabilitySummaryStats {
   total: number
   withActions: number
@@ -47,173 +26,94 @@ export interface CoreCapabilitySummaryStats {
   totalSkills: number
 }
 
-interface CoreOwnerMeta {
-  icon: string
-  order: number
-  nameKey: WebMessageKey
-  descKey: WebMessageKey
+type CoreOwnerMetaEntry = readonly [icon: string, order: number, nameKey: WebMessageKey, descKey: WebMessageKey]
+const CORE_OWNER_META: Record<string, CoreOwnerMetaEntry> = {
+  conversations: [
+    'message-square',
+    10,
+    'plugins.core.owner.conversations.name',
+    'plugins.core.owner.conversations.desc',
+  ],
+  profiles: ['user', 20, 'plugins.core.owner.profiles.name', 'plugins.core.owner.profiles.desc'],
+  models: ['cpu', 30, 'plugins.core.owner.models.name', 'plugins.core.owner.models.desc'],
+  nodes: ['server', 40, 'plugins.core.owner.nodes.name', 'plugins.core.owner.nodes.desc'],
+  plugins: ['puzzle', 50, 'plugins.core.owner.plugins.name', 'plugins.core.owner.plugins.desc'],
+  asks: ['help-circle', 60, 'plugins.core.owner.asks.name', 'plugins.core.owner.asks.desc'],
+  skills: ['sparkles', 70, 'plugins.core.owner.skills.name', 'plugins.core.owner.skills.desc'],
+  templates: ['sliders', 75, 'plugins.core.owner.templates.name', 'plugins.core.owner.templates.desc'],
+  host: ['terminal', 80, 'plugins.core.owner.host.name', 'plugins.core.owner.host.desc'],
 }
 
-const CORE_OWNER_META: Record<string, CoreOwnerMeta> = {
-  conversations: {
-    icon: 'message-square',
-    order: 10,
-    nameKey: 'plugins.core.owner.conversations.name',
-    descKey: 'plugins.core.owner.conversations.desc',
-  },
-  profiles: {
-    icon: 'user',
-    order: 20,
-    nameKey: 'plugins.core.owner.profiles.name',
-    descKey: 'plugins.core.owner.profiles.desc',
-  },
-  models: {
-    icon: 'cpu',
-    order: 30,
-    nameKey: 'plugins.core.owner.models.name',
-    descKey: 'plugins.core.owner.models.desc',
-  },
-  nodes: {
-    icon: 'server',
-    order: 40,
-    nameKey: 'plugins.core.owner.nodes.name',
-    descKey: 'plugins.core.owner.nodes.desc',
-  },
-  plugins: {
-    icon: 'puzzle',
-    order: 50,
-    nameKey: 'plugins.core.owner.plugins.name',
-    descKey: 'plugins.core.owner.plugins.desc',
-  },
-  asks: {
-    icon: 'help-circle',
-    order: 60,
-    nameKey: 'plugins.core.owner.asks.name',
-    descKey: 'plugins.core.owner.asks.desc',
-  },
-  skills: {
-    icon: 'sparkles',
-    order: 70,
-    nameKey: 'plugins.core.owner.skills.name',
-    descKey: 'plugins.core.owner.skills.desc',
-  },
-  templates: {
-    icon: 'sliders',
-    order: 75,
-    nameKey: 'plugins.core.owner.templates.name',
-    descKey: 'plugins.core.owner.templates.desc',
-  },
-  host: {
-    icon: 'terminal',
-    order: 80,
-    nameKey: 'plugins.core.owner.host.name',
-    descKey: 'plugins.core.owner.host.desc',
-  },
-}
+export const isCoreNamespace = (id: string | undefined): id is string =>
+  typeof id === 'string' && isValidCoreOwnerId(id)
 
-/** Whether an owner/plugin identifier is a valid kernel-reserved `core:<domain>` namespace. */
-export function isCoreNamespace(id: string | undefined): id is string {
-  return typeof id === 'string' && isValidCoreOwnerId(id)
-}
-
-function formatFallbackOwnerName(domain: string): string {
-  if (domain === '') return 'core'
-  return domain.charAt(0).toUpperCase() + domain.slice(1)
-}
-
-function resolveOwnerDisplay(
-  ownerId: string,
-  actionCount: number,
-  skillCount: number,
-  t: WebMessageTranslator,
-): { domain: string; name: string; description: string; icon: string; order: number } {
+function resolveOwnerDisplay(ownerId: string, actionCount: number, skillCount: number, t: WebMessageTranslator) {
   const domain = ownerId.slice(CORE_NAMESPACE_PREFIX.length)
   const meta = Object.hasOwn(CORE_OWNER_META, domain) ? CORE_OWNER_META[domain] : undefined
   if (meta !== undefined) {
-    return {
-      domain,
-      name: t(meta.nameKey),
-      description: t(meta.descKey),
-      icon: meta.icon,
-      order: meta.order,
-    }
+    return { domain, icon: meta[0], order: meta[1], name: t(meta[2]), description: t(meta[3]) }
   }
   const parts: string[] = []
   if (actionCount > 0) parts.push(t('plugins.desc.actionsPart', { count: actionCount }))
   if (skillCount > 0) parts.push(t('plugins.core.skillsTitle', { count: skillCount }))
-  const description =
-    parts.length > 0
-      ? t('plugins.core.owner.fallbackDesc', { parts: parts.join(t('plugins.desc.listSeparator')) })
-      : t('plugins.core.owner.fallbackEmptyDesc')
   return {
     domain,
-    name: formatFallbackOwnerName(domain),
-    description,
+    name: domain === '' ? 'core' : domain.charAt(0).toUpperCase() + domain.slice(1),
+    description:
+      parts.length > 0
+        ? t('plugins.core.owner.fallbackDesc', { parts: parts.join(t('plugins.desc.listSeparator')) })
+        : t('plugins.core.owner.fallbackEmptyDesc'),
     icon: 'shield',
     order: 1000,
   }
 }
 
 /**
- * Group `core:*` actions and `core:*` managed skills by owner namespace.
- * Discovery-source skills (`agents` / `node`) are excluded so only Hub kernel-managed
- * skills appear under core owners.
+ * Group `core:*` actions and kernel-managed skills by owner namespace.
+ * Discovery-source skills (`agents` / `node`) are excluded so only Hub kernel-managed skills appear under core owners.
  */
 export function buildCoreCapabilityOwners(
   actions: ReadonlyArray<ActionManifest>,
   skills: ReadonlyArray<SkillSummary>,
   t: WebMessageTranslator,
 ): CoreCapabilityOwner[] {
-  const bucketMap = new Map<string, { actions: ActionManifest[]; skills: SkillSummary[] }>()
-
-  const ensureBucket = (ownerId: string) => {
-    let bucket = bucketMap.get(ownerId)
-    if (bucket === undefined) {
-      bucket = { actions: [], skills: [] }
-      bucketMap.set(ownerId, bucket)
+  const buckets = new Map<string, { actions: ActionManifest[]; skills: SkillSummary[] }>()
+  const ensure = (id: string) => {
+    let b = buckets.get(id)
+    if (!b) {
+      b = { actions: [], skills: [] }
+      buckets.set(id, b)
     }
-    return bucket
+    return b
   }
-
-  for (const action of actions) {
-    if (!isCoreNamespace(action.pluginId)) continue
-    ensureBucket(action.pluginId).actions.push(action)
-  }
-
+  for (const action of actions) if (isCoreNamespace(action.pluginId)) ensure(action.pluginId).actions.push(action)
   for (const skill of skills) {
-    if (skill.source === 'agents' || skill.source === 'node') continue
-    if (!isCoreNamespace(skill.managedByPlugin)) continue
-    ensureBucket(skill.managedByPlugin).skills.push(skill)
+    if (skill.source !== 'agents' && skill.source !== 'node' && isCoreNamespace(skill.managedByPlugin)) {
+      ensure(skill.managedByPlugin).skills.push(skill)
+    }
   }
-
-  const owners: Array<{ order: number; owner: CoreCapabilityOwner }> = []
-  for (const [ownerId, bucket] of bucketMap) {
-    const sortedActions = [...bucket.actions].sort((a, b) => a.id.localeCompare(b.id))
-    const sortedSkills = [...bucket.skills].sort((a, b) => a.id.localeCompare(b.id))
-    const display = resolveOwnerDisplay(ownerId, sortedActions.length, sortedSkills.length, t)
-    owners.push({
-      order: display.order,
-      owner: {
-        id: ownerId,
-        domain: display.domain,
-        name: display.name,
-        description: display.description,
-        icon: display.icon,
-        actions: sortedActions,
-        skills: sortedSkills,
-      },
+  return Array.from(buckets.entries())
+    .map(([id, b]) => {
+      const sortedActions = [...b.actions].sort((a, c) => a.id.localeCompare(c.id))
+      const sortedSkills = [...b.skills].sort((a, c) => a.id.localeCompare(c.id))
+      const d = resolveOwnerDisplay(id, sortedActions.length, sortedSkills.length, t)
+      return {
+        order: d.order,
+        owner: {
+          id,
+          domain: d.domain,
+          name: d.name,
+          description: d.description,
+          icon: d.icon,
+          actions: sortedActions,
+          skills: sortedSkills,
+        },
+      }
     })
-  }
-
-  owners.sort((a, b) => {
-    if (a.order !== b.order) return a.order - b.order
-    return a.owner.id.localeCompare(b.owner.id)
-  })
-
-  return owners.map((entry) => entry.owner)
+    .sort((a, b) => a.order - b.order || a.owner.id.localeCompare(b.owner.id))
+    .map((e) => e.owner)
 }
 
-/** Filter core capability owners by pill filter and search query (pure). */
 export function filterCoreCapabilities(
   owners: ReadonlyArray<CoreCapabilityOwner>,
   state: CoreCapabilityFilterState,
@@ -225,73 +125,43 @@ export function filterCoreCapabilities(
     if (filter === 'skills' && owner.skills.length === 0) return false
     if (matchesNormalizedQuery(query, [owner.id, owner.domain, owner.name, owner.description])) return true
     if (
-      owner.actions.some((action) =>
-        matchesNormalizedQuery(query, [
-          action.id,
-          `${owner.id}.${action.id}`,
-          action.description,
-          action.cli?.command?.join(' '),
-        ]),
+      owner.actions.some((a) =>
+        matchesNormalizedQuery(query, [a.id, `${owner.id}.${a.id}`, a.description, a.cli?.command?.join(' ')]),
       )
     ) {
       return true
     }
-    return owner.skills.some((skill) => matchesNormalizedQuery(query, [skill.id, skill.name, skill.description]))
+    return owner.skills.some((s) => matchesNormalizedQuery(query, [s.id, s.name, s.description]))
   })
 }
 
-/** Summarize core capability metrics for toolbar pills. */
-export function summarizeCoreCapabilities(
-  owners: ReadonlyArray<CoreCapabilityOwner>,
-): CoreCapabilitySummaryStats {
+export function summarizeCoreCapabilities(owners: ReadonlyArray<CoreCapabilityOwner>): CoreCapabilitySummaryStats {
   let withActions = 0
   let withSkills = 0
   let totalActions = 0
   let totalSkills = 0
-
-  for (const owner of owners) {
-    if (owner.actions.length > 0) withActions++
-    if (owner.skills.length > 0) withSkills++
-    totalActions += owner.actions.length
-    totalSkills += owner.skills.length
+  for (const o of owners) {
+    if (o.actions.length > 0) withActions++
+    if (o.skills.length > 0) withSkills++
+    totalActions += o.actions.length
+    totalSkills += o.skills.length
   }
-
-  return {
-    total: owners.length,
-    withActions,
-    withSkills,
-    totalActions,
-    totalSkills,
-  }
+  return { total: owners.length, withActions, withSkills, totalActions, totalSkills }
 }
 
-/** Localized pill label for CoreCapabilities filters. */
-export function coreCapabilityFilterLabel(
-  filter: CoreCapabilityFilter,
-  t: WebMessageTranslator,
-): string {
-  switch (filter) {
-    case 'all':
-      return t('common.all')
-    case 'actions':
-      return t('plugins.core.tabActions')
-    case 'skills':
-      return t('plugins.core.tabSkills')
-  }
+const CORE_FILTER_KEYS: Record<CoreCapabilityFilter, WebMessageKey> = {
+  all: 'common.all',
+  actions: 'plugins.core.tabActions',
+  skills: 'plugins.core.tabSkills',
 }
+export const coreCapabilityFilterLabel = (filter: CoreCapabilityFilter, t: WebMessageTranslator): string =>
+  t(CORE_FILTER_KEYS[filter])
 
-/** Format a core action's CLI command path (or null when undeclared). */
 export function formatCoreCliCommand(action: Pick<ActionManifest, 'cli'>): string | null {
   const parts = action.cli?.command
-  if (!Array.isArray(parts) || parts.length === 0) return null
-  return `helmx ${parts.join(' ')}`
+  return Array.isArray(parts) && parts.length > 0 ? `helmx ${parts.join(' ')}` : null
 }
 
-/** Format JSON schema safely for read-only inspection. */
 export function formatCoreSchemaJson(schema: Record<string, unknown> | undefined): string {
-  try {
-    return JSON.stringify(schema ?? {}, null, 2)
-  } catch {
-    return '{}'
-  }
+  try { return JSON.stringify(schema ?? {}, null, 2) } catch { return '{}' }
 }

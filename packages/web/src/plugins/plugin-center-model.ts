@@ -1,46 +1,13 @@
-/**
- * 插件中心纯函数模型与检索过滤
- *
- * 提供多维检索（名称/ID/工具/动作）、状态筛选及指标统计。
- * 遵循前端规范：纯属性驱动，零 ID 硬编码猜测。
- */
 import type { HelmxLocale, PluginSummary } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/protocol/browser'
-import type { WebMessageTranslator } from '../i18n/catalog.js'
+import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
 import type { GroupedUiSpecs, PluginsCenterTab, ResolvedTarget } from '../lib/types.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 import { pluginHasOpenableScreen } from './plugin-card-model.js'
 
 export type PluginStatusFilter = 'all' | 'views' | 'enabled' | 'disabled'
-
-/** Which plugins-center tab a target expresses: the reserved `core` segment or a core owner means the Core tab, anything else the plugin list. */
-export function pluginsCenterTab(target: Extract<ResolvedTarget, { kind: 'plugins' }>): PluginsCenterTab {
-  return target.tab === 'core' || target.coreOwner !== undefined ? 'core' : 'plugins'
-}
-
-/** Localized status filter tab label (reuses common.all / plugins.center.tabViews / common.enabled / common.disabled). */
-export function pluginStatusTabLabel(
-  status: PluginStatusFilter,
-  t: WebMessageTranslator,
-): string {
-  switch (status) {
-    case 'all':
-      return t('common.all')
-    case 'views':
-      return t('plugins.center.tabViews')
-    case 'enabled':
-      return t('common.enabled')
-    case 'disabled':
-      return t('common.disabled')
-  }
-}
-
-export interface PluginFilterState {
-  query?: string
-  status?: PluginStatusFilter
-}
-
+export interface PluginFilterState { query?: string; status?: PluginStatusFilter }
 export interface PluginSummaryStats {
   total: number
   withViews: number
@@ -51,16 +18,21 @@ export interface PluginSummaryStats {
   totalActions: number
 }
 
-/** 判定插件是否处于故障态：宿主仅在 lastError 存在时投影 status === 'failed'（并同时附带 error）。 */
-export function isPluginFailed(plugin: PluginSummary): boolean {
-  return plugin.status === 'failed'
+const STATUS_LABEL_KEYS: Record<PluginStatusFilter, WebMessageKey> = {
+  all: 'common.all',
+  views: 'plugins.center.tabViews',
+  enabled: 'common.enabled',
+  disabled: 'common.disabled',
 }
 
-/**
- * 按多维条件过滤插件列表（纯函数，返回新数组，不修改原数组）。
- * 名称匹配消费按当前 locale 解析后的显示名（display copy），机器 ID 与
- * tools/actions 契约名保持原样匹配；'views' 筛选仅保留活跃且至少声明一个 ctx.ui.screen 的插件。
- */
+export const pluginsCenterTab = (target: Extract<ResolvedTarget, { kind: 'plugins' }>): PluginsCenterTab =>
+  target.tab === 'core' || target.coreOwner !== undefined ? 'core' : 'plugins'
+
+export const pluginStatusTabLabel = (status: PluginStatusFilter, t: WebMessageTranslator): string =>
+  t(STATUS_LABEL_KEYS[status])
+
+export const isPluginFailed = (plugin: PluginSummary): boolean => plugin.status === 'failed'
+
 export function filterPlugins(
   plugins: PluginSummary[],
   filter: PluginFilterState,
@@ -76,61 +48,27 @@ export function filterPlugins(
     if (status === 'enabled' && !active) return false
     if (status === 'disabled' && active) return false
     return matchesNormalizedQuery(query, [
-      resolveLocalizedText(plugin.name, locale),
-      plugin.id,
-      ...(plugin.tools ?? []),
-      ...(plugin.actions ?? []),
+      resolveLocalizedText(plugin.name, locale), plugin.id, ...(plugin.tools ?? []), ...(plugin.actions ?? []),
     ])
   })
 }
 
-/**
- * 汇总插件列表统计指标
- */
 export function summarizePlugins(
   plugins: PluginSummary[],
   groupedUi?: Pick<GroupedUiSpecs, 'screens'>,
 ): PluginSummaryStats {
-  if (!Array.isArray(plugins)) {
-    return {
-      total: 0,
-      withViews: 0,
-      enabled: 0,
-      disabled: 0,
-      failed: 0,
-      totalTools: 0,
-      totalActions: 0,
-    }
-  }
-
+  const list = Array.isArray(plugins) ? plugins : []
   let withViews = 0
   let enabled = 0
-  let disabled = 0
   let failed = 0
   let totalTools = 0
   let totalActions = 0
-
-  for (const plugin of plugins) {
-    if (groupedUi !== undefined && pluginHasOpenableScreen(groupedUi, plugin)) {
-      withViews++
-    }
-    if (isPluginSummaryActive(plugin)) {
-      enabled++
-    } else {
-      disabled++
-    }
+  for (const plugin of list) {
+    if (groupedUi !== undefined && pluginHasOpenableScreen(groupedUi, plugin)) withViews++
+    if (isPluginSummaryActive(plugin)) enabled++
     if (isPluginFailed(plugin)) failed++
     totalTools += plugin.tools?.length ?? 0
     totalActions += plugin.actions?.length ?? 0
   }
-
-  return {
-    total: plugins.length,
-    withViews,
-    enabled,
-    disabled,
-    failed,
-    totalTools,
-    totalActions,
-  }
+  return { total: list.length, withViews, enabled, disabled: list.length - enabled, failed, totalTools, totalActions }
 }
