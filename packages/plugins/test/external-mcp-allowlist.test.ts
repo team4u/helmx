@@ -33,14 +33,23 @@ import {
   isBlacklistedExternalMcpAction,
   synthesizeExternalProfileAllowActions,
 } from '../src/external-mcp-allowlist.js'
-import { SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID } from '../src/contracts.js'
+import {
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+  SWARM_PLUGIN_ID,
+  WORKFLOW_PLUGIN_ID,
+  WORKTREE_PLUGIN_ID,
+  type ExternalMcpExtraActionsCapability,
+} from '../src/contracts.js'
 import { createBackgroundPolicy, createBackgroundReporter } from '../src/workflow/background.js'
 import { registerWorkflowActions } from '../src/workflow/actions.js'
 import { InflightSubagentRegistry } from '../src/workflow/dispatch-core.js'
 import { createWorkflowEngineHost, WorkflowService } from '../src/workflow/runs/index.js'
 import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from '../src/workflow/tools.js'
 
-function createAllowlistTestCtx(opts: { planModeActive?: () => boolean } = {}) {
+function createAllowlistTestCtx(opts: {
+  planModeActive?: () => boolean
+  extraActionsByConv?: (conversationId: number) => readonly string[]
+} = {}) {
   const actions: ActionManifest[] = [
     // Public core:* actions
     { pluginId: 'core:conversations', id: 'list', description: 'List conversations', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
@@ -59,6 +68,10 @@ function createAllowlistTestCtx(opts: { planModeActive?: () => boolean } = {}) {
     { pluginId: WORKFLOW_PLUGIN_ID, id: 'subagent', description: 'Spawn subagent', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
     { pluginId: WORKFLOW_PLUGIN_ID, id: 'run_graph', description: 'Run workflow graph', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
     { pluginId: WORKFLOW_PLUGIN_ID, id: 'runs', description: 'List workflow runs', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_read', description: 'Read swarm board', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_post', description: 'Post to swarm board', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_status', description: 'Read swarm status', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
+    { pluginId: SWARM_PLUGIN_ID, id: 'inspect_worker', description: 'Inspect swarm worker', visibility: 'public', idempotent: true, inputSchema: {}, outputSchema: {} },
     { pluginId: SWARM_PLUGIN_ID, id: 'dispatch_worker', description: 'Dispatch worker', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
     { pluginId: SWARM_PLUGIN_ID, id: 'complete_board_members', description: 'UI completer', visibility: 'ui', inputSchema: {}, outputSchema: {} },
     { pluginId: WORKTREE_PLUGIN_ID, id: 'cleanup_worktree', description: 'Cleanup worktree', visibility: 'public', idempotent: false, inputSchema: {}, outputSchema: {} },
@@ -79,25 +92,33 @@ function createAllowlistTestCtx(opts: { planModeActive?: () => boolean } = {}) {
   ]
 
   return {
-    consume: (capId: string) =>
-      capId === CONVERSATION_ACTION_GUARD_CAPABILITY_ID
-        ? [
-            {
-              pluginId: 'builtin:plan',
-              impl: {
-                assertActionAllowed: (req: { idempotent: boolean; pluginId: string; actionId: string }) => {
-                  if (opts.planModeActive?.() && !req.idempotent) {
-                    throw new HelmxError(
-                      'action_read_only_violation',
-                      `blocked ${req.pluginId}.${req.actionId} in read-only Plan Mode`,
-                      403,
-                    )
-                  }
-                },
+    consume: (capId: string) => {
+      if (capId === CONVERSATION_ACTION_GUARD_CAPABILITY_ID) {
+        return [
+          {
+            pluginId: 'builtin:plan',
+            impl: {
+              assertActionAllowed: (req: { idempotent: boolean; pluginId: string; actionId: string }) => {
+                if (opts.planModeActive?.() && !req.idempotent) {
+                  throw new HelmxError(
+                    'action_read_only_violation',
+                    `blocked ${req.pluginId}.${req.actionId} in read-only Plan Mode`,
+                    403,
+                  )
+                }
               },
             },
-          ]
-        : [],
+          },
+        ]
+      }
+      if (capId === EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID && opts.extraActionsByConv !== undefined) {
+        const provider: ExternalMcpExtraActionsCapability = {
+          resolveExtraActions: ({ conversationId }) => opts.extraActionsByConv!(conversationId),
+        }
+        return [{ pluginId: SWARM_PLUGIN_ID, impl: provider }]
+      }
+      return []
+    },
     host: {
       skills: {
         list: async () => [
@@ -269,6 +290,90 @@ test('T9 external-mcp-allowlist: top-level default vs restricted Profile vs empt
     applyConversationGuards: false,
   })
   assert.deepEqual(topWarmStable, topDefault)
+})
+
+test('EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID merges granted protocol actions into baseActions while enforcing denylist, public visibility, child anti-recursion, and maxActions', async () => {
+  const swarmWorkerBoardActions = [
+    `${SWARM_PLUGIN_ID}.board_post`,
+    `${SWARM_PLUGIN_ID}.board_read`,
+    `${SWARM_PLUGIN_ID}.board_status`,
+    `${SWARM_PLUGIN_ID}.inspect_worker`,
+  ]
+  const ctx = createAllowlistTestCtx({
+    extraActionsByConv: (conversationId) => {
+      if (conversationId === 42) {
+        return [
+          ...swarmWorkerBoardActions,
+          // Must all be stripped by security/visibility/active/existence gates:
+          'core:asks.answer',
+          'core:asks.cancel',
+          'core:credentials.set',
+          'core:auth.login',
+          'core:nodes.issue',
+          `${SWARM_PLUGIN_ID}.complete_board_members`, // visibility: 'ui'
+          `${WORKTREE_PLUGIN_ID}.acquire_worktree`, // visibility: 'internal'
+          'builtin:disabled-plugin.ping', // disabled plugin
+          'builtin:unknown.nonexistent', // unregistered
+          'malformed-no-dot',
+        ]
+      }
+      return []
+    },
+  })
+
+  // 1. Child session receives granted protocol actions via capability while keeping DEFAULT_EXCLUDED_EXTERNAL_MCP_PLUGINS
+  const childWorker = await synthesizeExternalProfileAllowActions(ctx, {
+    profile: { id: 'assistant', name: 'Assistant' } as Profile,
+    conversationId: 42,
+  })
+  for (const boardAction of swarmWorkerBoardActions) {
+    assert.ok(childWorker.includes(boardAction), `child worker should receive granted ${boardAction}`)
+  }
+  assert.ok(childWorker.includes('builtin:notes.search'))
+  assert.equal(childWorker.includes(`${SWARM_PLUGIN_ID}.dispatch_worker`), false, 'non-granted swarm action stays excluded')
+  assert.equal(childWorker.includes(`${WORKFLOW_PLUGIN_ID}.subagent`), false, 'child anti-recursion stays intact')
+  for (const blocked of [
+    'core:asks.answer',
+    'core:asks.cancel',
+    'core:credentials.set',
+    'core:auth.login',
+    'core:nodes.issue',
+    `${SWARM_PLUGIN_ID}.complete_board_members`,
+    `${WORKTREE_PLUGIN_ID}.acquire_worktree`,
+    'builtin:disabled-plugin.ping',
+    'builtin:unknown.nonexistent',
+    'malformed-no-dot',
+  ]) {
+    assert.equal(childWorker.includes(blocked), false, `capability must never bypass denylist/visibility for ${blocked}`)
+  }
+
+  // 2. Child session with `skills: []` or `profile: undefined` still receives granted protocol actions
+  const emptySkillsWorker = await synthesizeExternalProfileAllowActions(ctx, {
+    profile: { id: 'bare', name: 'Bare', skills: [] } as Profile,
+    conversationId: 42,
+  })
+  assert.deepEqual(emptySkillsWorker, swarmWorkerBoardActions)
+
+  const noProfileWorker = await synthesizeExternalProfileAllowActions(ctx, {
+    conversationId: 42,
+  })
+  assert.deepEqual(noProfileWorker, swarmWorkerBoardActions)
+
+  // 3. Other conversations get none of conversation #42's granted actions
+  const otherChild = await synthesizeExternalProfileAllowActions(ctx, {
+    profile: { id: 'bare', name: 'Bare', skills: [] } as Profile,
+    conversationId: 99,
+  })
+  assert.deepEqual(otherChild, [])
+
+  // 4. maxActions ceiling is respected
+  const capped = await synthesizeExternalProfileAllowActions(ctx, {
+    profile: { id: 'assistant', name: 'Assistant' } as Profile,
+    conversationId: 42,
+    maxActions: 2,
+  })
+  assert.equal(capped.length, 2)
+  assert.deepEqual(capped, swarmWorkerBoardActions.slice(0, 2))
 })
 
 test('T10 workflow MCP parity actions: preserves native ctx.tool, defaults human action calls to background returning runId + deliverAgentReport, and propagates 429 acp_nested_capacity_risk on sync calls', async (t) => {

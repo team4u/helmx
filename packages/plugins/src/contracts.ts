@@ -23,14 +23,12 @@ import {
   sanitizeAgentNamespacedMeta,
   type AgentExecutionInfo,
   type AgentNamespacedMeta,
-  type ConversationStatus,
   type HelmxPluginContext,
   type Infer,
   type JsonSafeObject,
   type JsonSafeValue,
   type JsonSchema,
   type LocalizedText,
-  type TurnOutcome,
 } from '@helmx/protocol'
 import type {
   GitDiffCommitEntry,
@@ -533,179 +531,21 @@ export interface TerminalWorkspaceResolverCapability {
 }
 
 // ---------------------------------------------------------------------------
-// 异构 Swarm 外部成员薄驱动能力契约（由外部运行时插件提供，builtin:swarm 插件无关消费）
+// 外部 MCP 协议附加动作与模型 MCP 就绪门禁能力契约（插件无关跨插件契约）
 // ---------------------------------------------------------------------------
 
-/** 能力契约 ID：外部运行时接入 builtin:swarm 异构成员的统一薄驱动接口。 */
-export const SWARM_MEMBER_DRIVER_CAPABILITY_ID = 'helmx.swarm-member-driver' as const
+/** 能力契约 ID：按会话动态补充外部 MCP 协议动作白名单（如协作插件向成员会话授予协议动作）。 */
+export const EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID = 'helmx.external-mcp-extra-actions' as const
 
-export type SwarmMemberDriverStatus = ConversationStatus
-
-export interface SwarmMemberDriverSpawnRequest {
-  /** Swarm 协作组 ID。 */
-  groupId: string
-  /** 成员名（组内唯一小写标识）。 */
-  memberName: string
-  /** 外部运行时标识（`<namespace>:<kind>`）。 */
-  agentType: string
-  /** 主控会话 ID（供外部驱动转发 AskDoc 审批/提问及追踪父归属）。 */
-  parentConversationId: number
-  /** 目标计算节点 ID。 */
-  nodeId: string
-  /** 最终工作目录（`isolation: 'worktree'` 时为已分配的 worktree 路径）。 */
-  cwd: string
-  /** 可选模型覆盖。 */
-  model?: string
-  /** 可选思考/推理档位覆盖。 */
-  effort?: string
-  /** 宿主签发受限令牌所绑定的不可伪造主体标识（格式 `plugin:builtin:swarm:<groupId>:<memberName>`）。 */
-  principal: string
-  /** 成员允许通过 `/api/mcp` 调用的动作 ID 白名单。 */
-  allowActions: readonly string[]
-  /** 可选系统规则段（如 `<active_swarm_group ...>`），供驱动缓存用于首轮或冷恢复。 */
-  systemSection?: string
-  signal?: AbortSignal
+export interface ExternalMcpExtraActionsCapability {
+  resolveExtraActions(input: { conversationId: number }): readonly string[]
 }
 
-export interface SwarmMemberDriverSpawnResult {
-  /** 驱动分配的全局唯一执行 ID。 */
-  executionId: string
-  /** 实际生效节点 ID。 */
-  nodeId: string
-  /** 实际生效工作目录。 */
-  cwd: string
-  /** 实际生效模型标识。 */
-  model?: string
-  /** 实际生效思考等级。 */
-  thinkingLevel?: string
-}
+/** 能力契约 ID：模型级 MCP 就绪前置门禁（创建/派发依赖 MCP 回路的会话前做显式就绪校验）。 */
+export const MODEL_MCP_READINESS_CAPABILITY_ID = 'helmx.model-mcp-readiness' as const
 
-export interface SwarmMemberDriverLiveSnapshot {
-  executionId: string
-  status: SwarmMemberDriverStatus
-  /** 单调递增状态变更水位（任何状态迁移或回合启停均递增，供 Swarm CAS 防重）。 */
-  stateChangeSeq: number
-  /** 单调递增回合完成序号（每次回合 settle 递增，供 Swarm 唤醒与停滞水位判定）。 */
-  completionSeq: number
-  model?: string
-  thinkingLevel?: string
-  doing?: string | null
-  lastError?: string
-  runDurationMs?: number
-  runStartedAt?: number
-  pendingAskSince?: number
-}
-
-export interface SwarmMemberDriverDeliverOptions {
-  /** 幂等请求 ID（如 `swarm-wakeup:...` / `swarm-nudge:...`）。 */
-  requestId: string
-  /** 可选 CAS 乐观锁水位：若当前 `stateChangeSeq !== expectedStateSeq`，驱动应抛 `409 state_seq_conflict`。 */
-  expectedStateSeq?: number
-  /** 主控会话 ID（冷恢复时补齐 AskDoc 归属）。 */
-  parentConversationId?: number
-  /** 成员主体标识与动作白名单（Hub 重启冷恢复重签 `hxr~` 令牌时使用）。 */
-  principal?: string
-  allowActions?: readonly string[]
-  signal?: AbortSignal
-}
-
-export interface SwarmMemberDriverAbortOptions {
-  /** 可选 CAS 乐观锁水位：不匹配时抛 `409 state_seq_conflict`。 */
-  expectedStateSeq?: number
-  signal?: AbortSignal
-}
-
-export interface SwarmMemberDriverSwitchModelSpec {
-  model: string
-  effort?: string
-}
-
-export interface SwarmMemberDriverSwitchModelResult {
-  model: string
-  thinkingLevel?: string
-}
-
-export interface SwarmMemberDriverToolCallEntry {
-  id: string
-  name: string
-  status: 'running' | 'completed' | 'failed'
-  title?: string
-  detail?: string
-}
-
-export interface SwarmMemberDriverUsageSummary {
-  inputTokens?: number
-  outputTokens?: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
-  totalTokens?: number
-}
-
-export interface SwarmMemberDriverInspectResult {
-  executionId: string
-  agentType: string
-  nodeId: string
-  cwd: string
-  model?: string
-  thinkingLevel?: string
-  status: SwarmMemberDriverStatus
-  doing?: string | null
-  completionSeq: number
-  stateChangeSeq: number
-  toolCalls: SwarmMemberDriverToolCallEntry[]
-  thoughtSummary?: string
-  outputPreview: string
-  usage?: SwarmMemberDriverUsageSummary
-  lastError?: string
-  updatedAt: number
-}
-
-export interface SwarmMemberDriverSettledEvent {
-  executionId: string
-  groupId: string
-  memberName: string
-  completionSeq: number
-  stateChangeSeq: number
-  outcome: TurnOutcome
-  error?: string
-  lastReplySummary: string
-}
-
-export interface SwarmMemberDriverDefaultTarget {
-  nodeId?: string
-  cwd?: string
-}
-
-export interface SwarmMemberDriverCapability {
-  /** 判断该驱动是否承接指定 `<namespace>:<kind>` 外部运行时。 */
-  supportsAgentType(agentType: string): boolean
-  /** 可选：在 worktree 分配前解析该外部运行时的默认节点与默认工作目录（cwd 仅在解析节点与默认节点一致时生效）。 */
-  resolveDefaultTarget?(agentType: string): SwarmMemberDriverDefaultTarget | undefined
-  /** 为 Swarm 外部成员创建独立会话与受限令牌绑定（返回时处于空闲态，等待 `deliverInput` 投递首轮简报）。 */
-  spawn(request: SwarmMemberDriverSpawnRequest): Promise<SwarmMemberDriverSpawnResult>
-  /** 同步读取外部成员实时状态快照（不存在或已销毁返回 `undefined`）。 */
-  getLiveSnapshot(executionId: string): SwarmMemberDriverLiveSnapshot | undefined
-  /** 向外部成员投递简报/唤醒/续催信封（异步执行回合，结束后通过 `onSettled` 回调通知；CAS 冲突抛 `409 state_seq_conflict`）。 */
-  deliverInput(
-    executionId: string,
-    envelope: string,
-    opts: SwarmMemberDriverDeliverOptions,
-  ): Promise<void>
-  /** 中止外部成员当前在途回合（CAS 冲突抛 `409 state_seq_conflict`）。 */
-  abort(executionId: string, opts?: SwarmMemberDriverAbortOptions): Promise<void>
-  /** 切换外部成员模型与可选思考等级（返回实际生效值）。 */
-  switchModel(
-    executionId: string,
-    spec: SwarmMemberDriverSwitchModelSpec,
-  ): Promise<SwarmMemberDriverSwitchModelResult>
-  /** 销毁外部成员会话、关闭子进程并吊销其专属受限令牌（幂等）。 */
-  dispose(executionId: string): Promise<void>
-  /** 只读检视外部成员执行轨迹（供 `swarm_inspect_worker` 与 Web 只读抽屉展示）。 */
-  inspect(executionId: string): Promise<SwarmMemberDriverInspectResult>
-  /** 订阅外部成员回合结算事件，返回取消订阅函数。 */
-  onSettled(listener: (event: SwarmMemberDriverSettledEvent) => void): () => void
-  /** 可选：订阅状态快照变更（如 `working <-> blocked`），用于实时刷新 Swarm 看板投影。 */
-  onSnapshotChange?(listener: (snapshot: SwarmMemberDriverLiveSnapshot) => void): () => void
+export interface ModelMcpReadinessCapability {
+  assertConversationMcpReady(input: { modelRef: string; nodeId: string }): Promise<void> | void
 }
 
 export {

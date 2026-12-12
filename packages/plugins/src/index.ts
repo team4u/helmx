@@ -15,7 +15,13 @@ export { createMemoryPlugin, MEMORY_PLUGIN_ID } from './memory.js';
 export { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from './workflow.js';
 export { createWorktreePlugin, WORKTREE_PLUGIN_ID } from './worktree.js';
 export { createChangesPlugin, CHANGES_PLUGIN_ID, CHANGES_SCREEN_ID, CHANGES_PANEL_ID } from './changes.js';
-export { WORKFLOW_SKILL_ID } from './contracts.js';
+export {
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+  MODEL_MCP_READINESS_CAPABILITY_ID,
+  WORKFLOW_SKILL_ID,
+  type ExternalMcpExtraActionsCapability,
+  type ModelMcpReadinessCapability,
+} from './contracts.js';
 export { createSwarmPlugin, SWARM_PLUGIN_ID } from './swarm.js';
 export { createTriggersPlugin, TRIGGERS_PLUGIN_ID, TRIGGERS_SKILL_ID } from './triggers.js';
 export { createJsonRenderPlugin } from './json-render.js'
@@ -295,19 +301,15 @@ export {
 export {
   createAcpPlugin,
   ACP_AGENTS_DOC,
-  ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_SCREEN_ID,
   ACP_SKILL_ID,
   ACP_STATUS_DOC,
-  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   type AcpAgentConfig,
   type AcpAgentSummary,
   type AcpAgentsDoc,
   type AcpApprovalMode,
-  type AcpExecutionRecord,
   type AcpInspectInput,
-  type AcpInspectOutput,
   type AcpListOutput,
   type AcpModelOption,
   type AcpParkInput,
@@ -322,6 +324,4 @@ export {
   type AcpToolCallRecord,
   type AcpUsage,
   type CreateAcpPluginOptions,
-  type SwarmMemberDriverCapability,
-  type SwarmMemberDriverDefaultTarget,
 } from './acp.js';

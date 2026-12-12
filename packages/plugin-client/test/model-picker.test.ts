@@ -1100,7 +1100,7 @@ test('ModelPickerControl keyboard & ARIA: combobox/listbox roles, Home/End, Arro
   }
 })
 
-test('ModelPickerControl (T13): agent_turn grouping, no redundant ACP badge/tier subtitle or trigger cpu icon, and excludeAgentTurnModels', async () => {
+test('ModelPickerControl (T13): unified model list with no External agents separation or ACP badges/icons, and excludeAgentTurnModels', async () => {
   const mixedCatalog: HostModelsSlice = {
     models: [
       {
@@ -1183,7 +1183,7 @@ test('ModelPickerControl (T13): agent_turn grouping, no redundant ACP badge/tier
     assert.ok(tierTrigger.querySelector('svg.lucide-cpu') === null)
     assert.equal(tierTrigger.querySelectorAll('svg').length, 1)
 
-    // 2. LLM model omits data-execution-mode and cpu icon; open popover to inspect External agents group and absence of redundant ACP badge/subtitle
+    // 2. Popover renders agent_turn models seamlessly inside the single unified model list (no External agents / 外部代理 header, zero ACP badges/icons)
     await act(async () => {
       root.render(
         e(
@@ -1207,7 +1207,10 @@ test('ModelPickerControl (T13): agent_turn grouping, no redundant ACP badge/tier
     })
     const popover = document.body.querySelector<HTMLElement>('.composer-model-popover')!
     const headers = [...popover.querySelectorAll('.popover-header')].map((h) => (h.textContent ?? '').trim())
-    assert.deepEqual(headers, ['Model tiers', 'Model list', 'External agents'])
+    assert.deepEqual(headers, ['Model tiers', 'Model list'])
+    assert.ok(!headers.includes('External agents'))
+    assert.ok(!headers.includes('外部代理'))
+    assert.equal('agentTurnHeader' in DEFAULT_MODEL_PICKER_COPY, false)
 
     const options = [...popover.querySelectorAll<HTMLElement>('[role="option"]')]
     assert.equal(options.length, 4)
@@ -1217,10 +1220,12 @@ test('ModelPickerControl (T13): agent_turn grouping, no redundant ACP badge/tier
     assert.equal(codingTierRow.querySelector('.composer-model-row-source')?.textContent, 'External coding agent')
     assert.ok(!(codingTierRow.querySelector('.composer-model-row-source')?.textContent ?? '').includes('· ACP'))
     assert.ok(codingTierRow.querySelector('.composer-model-agent-badge') === null)
-    // Concrete agent_turn model renders in External agents group without redundant ACP badge or `· ACP` subtitle
+    // Concrete agent_turn model renders seamlessly in the unified model list without ACP badge/icon or `· ACP` subtitle
     const acpModelRow = options.find((opt) => (opt.textContent ?? '').includes('acp/codex'))!
     assert.equal(acpModelRow.getAttribute('data-execution-mode'), 'agent_turn')
     assert.ok(acpModelRow.querySelector('.composer-model-agent-badge') === null)
+    assert.ok(acpModelRow.querySelector('.composer-model-agent-icon') === null)
+    assert.ok(acpModelRow.querySelector('svg.lucide-cpu') === null)
     assert.ok(!(acpModelRow.textContent ?? '').includes('· ACP'))
 
     // 3. excludeAgentTurnModels={true} filters out both agent_turn models and tiers resolving to them

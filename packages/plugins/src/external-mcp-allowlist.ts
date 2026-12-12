@@ -1,7 +1,6 @@
 /**
  * Shared Profile-driven external MCP `allowActions` synthesis (plugin-agnostic helper used by
- * `builtin:acp` top-level/child conversations and `builtin:swarm` external workers with zero
- * cross-plugin coupling).
+ * external MCP runtimes with zero cross-plugin coupling).
  *
  * Two permission tiers (`isTopLevel`, default `false` for child safety):
  * - Top-level (`isTopLevel: true`, `parentConversationId === undefined`):
@@ -14,6 +13,13 @@
  *   `acp`, `plan`, `worktree`) and restricts expansion to skill-backed plugins allowed by
  *   `Profile.skills` (`[]` = none, `undefined` = all active non-excluded skill-bearing plugins,
  *   `[...]` = allowlist only).
+ *
+ * Conversation-scoped protocol extensions:
+ * - When `conversationId` is provided and `ctx.consume` is available, active
+ *   `EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID` providers may grant explicit protocol action keys
+ *   for that conversation (merged into `baseActions`, still subject to permanent security
+ *   denylist, `visibility === 'public'`, active plugin status, and `maxActions` ceiling, while
+ *   automatic child plugin expansion still obeys `DEFAULT_EXCLUDED_EXTERNAL_MCP_PLUGINS`).
  *
  * Both tiers permanently enforce:
  * - Only `visibility: 'public'` actions (excluding `'ui'` / `'internal'`);
@@ -30,12 +36,19 @@ import {
   CORE_OPERATIONS,
   isPluginSummaryActive,
   isSkillAvailable,
+  type ActionManifest,
   type ConversationActionGuardCapability,
   type CoreOperationSpec,
   type HelmxPluginContext,
   type Profile,
 } from '@helmx/protocol'
-import { SWARM_PLUGIN_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID } from './contracts.js'
+import {
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+  SWARM_PLUGIN_ID,
+  WORKFLOW_PLUGIN_ID,
+  WORKTREE_PLUGIN_ID,
+  type ExternalMcpExtraActionsCapability,
+} from './contracts.js'
 
 export const MAX_EXTERNAL_MCP_ALLOW_ACTIONS = 512
 
@@ -125,26 +138,83 @@ export async function synthesizeExternalProfileAllowActions(
   ctx: Pick<HelmxPluginContext, 'host' | 'consume'>,
   options: SynthesizeExternalAllowActionsOptions,
 ): Promise<string[]> {
-  const baseActions = options.baseActions ?? []
   const maxActions = options.maxActions ?? MAX_EXTERNAL_MCP_ALLOW_ACTIONS
   const isTopLevel = options.isTopLevel === true
-  const allowed = new Set<string>(baseActions)
+  const baseActions: string[] = []
+  const allowed = new Set<string>()
+  for (const actionKey of options.baseActions ?? []) {
+    if (!allowed.has(actionKey)) {
+      allowed.add(actionKey)
+      baseActions.push(actionKey)
+    }
+  }
+
+  let cachedActions: ActionManifest[] | undefined
+  let cachedActivePluginIds: Set<string> | undefined
+  const getAllActions = (): ActionManifest[] => {
+    cachedActions ??= ctx.host.listActions()
+    return cachedActions
+  }
+  const getActivePluginIds = (): Set<string> => {
+    cachedActivePluginIds ??= new Set(
+      ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id),
+    )
+    return cachedActivePluginIds
+  }
+
+  if (options.conversationId !== undefined && typeof ctx.consume === 'function') {
+    const providers = ctx.consume<ExternalMcpExtraActionsCapability>(
+      EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+    )
+    if (providers.length > 0) {
+      const actionsByFullId = new Map<string, ActionManifest>()
+      for (const action of getAllActions()) {
+        actionsByFullId.set(`${action.pluginId}.${action.id}`, action)
+      }
+      const activePluginIds = getActivePluginIds()
+      const capabilityExtras: string[] = []
+      for (const provider of providers) {
+        if (typeof provider.impl?.resolveExtraActions !== 'function') continue
+        const resolved = provider.impl.resolveExtraActions({ conversationId: options.conversationId })
+        if (!Array.isArray(resolved)) continue
+        for (const actionKey of resolved) {
+          if (typeof actionKey !== 'string') continue
+          const dot = actionKey.indexOf('.')
+          if (dot <= 0 || dot === actionKey.length - 1) continue
+          const pluginId = actionKey.slice(0, dot)
+          const actionId = actionKey.slice(dot + 1)
+          if (isBlacklistedExternalMcpAction(pluginId, actionId)) continue
+          const manifest = actionsByFullId.get(actionKey)
+          if (manifest === undefined) continue
+          if (manifest.visibility !== undefined && manifest.visibility !== 'public') continue
+          if (!pluginId.startsWith('core:') && !activePluginIds.has(pluginId)) continue
+          if (!allowed.has(actionKey)) {
+            allowed.add(actionKey)
+            capabilityExtras.push(actionKey)
+          }
+        }
+      }
+      capabilityExtras.sort()
+      baseActions.push(...capabilityExtras)
+    }
+  }
+
   const profile = options.profile
 
   if (profile === undefined) {
-    return [...allowed].slice(0, maxActions)
+    return baseActions.slice(0, maxActions)
   }
 
   const skillsEmpty = Array.isArray(profile.skills) && profile.skills.length === 0
   // Child conversations with `skills: []` skip all expansion; top-level still allows public `core:*` (minus denylist).
   if (!isTopLevel && skillsEmpty) {
-    return [...allowed].slice(0, maxActions)
+    return baseActions.slice(0, maxActions)
   }
 
   const excludeSet = new Set<string>(
     options.excludePluginIds ?? (isTopLevel ? [] : DEFAULT_EXCLUDED_EXTERNAL_MCP_PLUGINS),
   )
-  const activePluginIds = new Set(ctx.host.listPlugins().filter(isPluginSummaryActive).map((p) => p.id))
+  const activePluginIds = getActivePluginIds()
   const allowedPluginIds = new Set<string>()
 
   if (!skillsEmpty) {
@@ -173,7 +243,7 @@ export async function synthesizeExternalProfileAllowActions(
         ? ctx.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)
         : []
 
-    for (const action of ctx.host.listActions()) {
+    for (const action of getAllActions()) {
       const isCoreAction = action.pluginId.startsWith('core:')
       const permittedByScope =
         (isTopLevel && isCoreAction && !excludeSet.has(action.pluginId)) ||

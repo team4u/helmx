@@ -14,7 +14,8 @@
  *   `core:asks.answer`, `core:asks.cancel`, and `action: false` core ops NEVER enter MCP.
  * - Two-tier `tools/list` projection: `<= 12` permitted actions expose directly as named MCP tools
  *   (`exposeAsTool` `toolName` or `<plugin>_<action>`, `annotations: { readOnlyHint }`); `> 12`
- *   permitted actions fold into a single `helmx_action` meta-tool mirroring kernel `run_action`.
+ *   permitted actions keep up to 12 `exposeAsTool` actions direct (non-`core:` plugins first)
+ *   alongside a single `helmx_action` meta-tool mirroring kernel `run_action`.
  * - Outbound redaction via `SecretStash` and existing 1 MiB JSON body size limits.
  */
 import { createHash } from 'node:crypto'
@@ -224,9 +225,10 @@ function buildHelmxActionMetaTool(permitted: readonly ActionManifest[]): McpTool
 /**
  * Pure mechanism-level MCP tool projection (zero plugin-ID special cases):
  * - When `permitted.length <= 12`, expose all permitted actions directly as named MCP tools;
- * - When `permitted.length > 12`, keep `exposeAsTool`-marked actions direct when their count
- *   is within `1..12` (mirroring kernel `exposeAsTool` + `run_action`), and expose `helmx_action`
- *   with a bounded permitted-plugin summary for on-demand discovery and invocation.
+ * - When `permitted.length > 12`, keep up to 12 `exposeAsTool`-marked actions direct
+ *   (prioritizing non-`core:` plugin `exposeAsTool` actions first, then deterministic sort,
+ *   sliced to `MCP_DIRECT_TOOL_LIMIT`), alongside `helmx_action` with a bounded permitted-plugin
+ *   summary for on-demand discovery and invocation.
  */
 function resolveMcpToolProjection(permitted: readonly ActionManifest[]): {
   directToolMap: Map<string, ActionManifest>
@@ -246,7 +248,16 @@ function resolveMcpToolProjection(permitted: readonly ActionManifest[]): {
       m.toolName !== MCP_META_TOOL_NAME,
   )
   const directActions =
-    exposed.length > 0 && exposed.length <= MCP_DIRECT_TOOL_LIMIT ? exposed : []
+    exposed.length > 0
+      ? [...exposed]
+          .sort((a, b) => {
+            const aCore = a.pluginId.startsWith('core:') ? 1 : 0
+            const bCore = b.pluginId.startsWith('core:') ? 1 : 0
+            if (aCore !== bCore) return aCore - bCore
+            return compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`)
+          })
+          .slice(0, MCP_DIRECT_TOOL_LIMIT)
+      : []
   return {
     directToolMap: buildDirectMcpToolMap(directActions),
     includeMeta: true,

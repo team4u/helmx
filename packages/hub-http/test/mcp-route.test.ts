@@ -738,6 +738,180 @@ test('/api/mcp: hybrid projection keeps 1..12 exposeAsTool actions direct alongs
   }
 })
 
+test('/api/mcp: > 12 exposeAsTool actions keeps top 12 direct (prioritizing non-core plugin tools first) alongside helmx_action', async () => {
+  const env = await makeMcpHarness([
+    {
+      id: 'builtin:swarm',
+      definePlugin(ctx) {
+        for (const id of ['board_read', 'board_post', 'board_status', 'inspect_worker']) {
+          ctx.action({
+            id,
+            description: `Swarm ${id}`,
+            idempotent: id !== 'board_post',
+            exposeAsTool: { name: `swarm_${id}` },
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ tool: `swarm_${id}` }),
+          })
+        }
+      },
+    },
+    {
+      id: 'ext:alpha',
+      definePlugin(ctx) {
+        for (let i = 1; i <= 6; i += 1) {
+          ctx.action({
+            id: `tool_${i}`,
+            description: `Alpha tool ${i}`,
+            idempotent: true,
+            exposeAsTool: { name: `alpha_tool_${i}` },
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ alpha: i }),
+          })
+        }
+      },
+    },
+    {
+      id: 'ext:beta',
+      definePlugin(ctx) {
+        for (let i = 1; i <= 6; i += 1) {
+          ctx.action({
+            id: `tool_${i}`,
+            description: `Beta tool ${i}`,
+            idempotent: true,
+            exposeAsTool: { name: `beta_tool_${i}` },
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ beta: i }),
+          })
+        }
+      },
+    },
+  ])
+
+  try {
+    // 1. Real PluginHost: 16 exposeAsTool actions -> keeps top 12 direct (deterministic code-unit sort) + helmx_action
+    const listRes = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+    const listJson = (await listRes.json()) as {
+      result: { tools: Array<{ name: string }> }
+    }
+    const names = listJson.result.tools.map((t) => t.name)
+    assert.equal(names.length, MCP_DIRECT_TOOL_LIMIT + 1)
+    assert.deepEqual(names, [
+      'swarm_board_post',
+      'swarm_board_read',
+      'swarm_board_status',
+      'swarm_inspect_worker',
+      'alpha_tool_1',
+      'alpha_tool_2',
+      'alpha_tool_3',
+      'alpha_tool_4',
+      'alpha_tool_5',
+      'alpha_tool_6',
+      'beta_tool_1',
+      'beta_tool_2',
+      MCP_META_TOOL_NAME,
+    ])
+
+    // Kept exposeAsTool action is directly callable
+    const directRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'swarm_board_post', arguments: {} },
+    })
+    const directJson = (await directRes.json()) as { result: { content: Array<{ text: string }> } }
+    assert.deepEqual(JSON.parse(directJson.result.content[0]!.text), { tool: 'swarm_board_post' })
+
+    // Overflow exposeAsTool action remains callable via helmx_action
+    const overflowRes = await env.postMcp({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: MCP_META_TOOL_NAME, arguments: { actionId: 'ext:beta.tool_6', input: {} } },
+    })
+    const overflowJson = (await overflowRes.json()) as { result: { content: Array<{ text: string }> } }
+    assert.deepEqual(JSON.parse(overflowJson.result.content[0]!.text), { beta: 6 })
+
+    // 2. Non-core plugin exposeAsTool actions are prioritized ahead of core:* exposeAsTool actions
+    //    even though 'core:*' sorts lexicographically before 'ext:*'
+    const syntheticActions = [
+      ...Array.from({ length: 8 }, (_, idx) => {
+        const n = String(idx + 1).padStart(2, '0')
+        return {
+          pluginId: 'core:demo',
+          id: `op_${n}`,
+          description: `Core op ${n}`,
+          visibility: 'public' as const,
+          idempotent: true,
+          exposeAsTool: true,
+          toolName: `core_demo_op_${n}`,
+          inputSchema: EMPTY_OBJ,
+          outputSchema: ANY_OBJ,
+        }
+      }),
+      ...Array.from({ length: 8 }, (_, idx) => {
+        const n = String(idx + 1).padStart(2, '0')
+        return {
+          pluginId: 'ext:zeta',
+          id: `tool_${n}`,
+          description: `Zeta tool ${n}`,
+          visibility: 'public' as const,
+          idempotent: true,
+          exposeAsTool: true,
+          toolName: `zeta_tool_${n}`,
+          inputSchema: EMPTY_OBJ,
+          outputSchema: ANY_OBJ,
+        }
+      }),
+    ]
+    const priorityHandle = createHubHandler({
+      kernel: {
+        dataDir: env.dataDir,
+        auth: { verifyToken: async (token: string) => token === 'user-token' },
+        processTokens: env.processTokens,
+        stash: env.stash,
+        plugins: {
+          listActions: () => syntheticActions,
+          invokeAction: async () => ({ ok: true }),
+        },
+      } as unknown as KernelHttpTarget,
+    })
+    const priorityRes = await priorityHandle(
+      new Request('http://127.0.0.1:3202/api/mcp', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer user-token',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'tools/list' }),
+      }),
+    )
+    const priorityJson = (await priorityRes.json()) as { result: { tools: Array<{ name: string }> } }
+    assert.deepEqual(
+      priorityJson.result.tools.map((t) => t.name),
+      [
+        'zeta_tool_01',
+        'zeta_tool_02',
+        'zeta_tool_03',
+        'zeta_tool_04',
+        'zeta_tool_05',
+        'zeta_tool_06',
+        'zeta_tool_07',
+        'zeta_tool_08',
+        'core_demo_op_01',
+        'core_demo_op_02',
+        'core_demo_op_03',
+        'core_demo_op_04',
+        MCP_META_TOOL_NAME,
+      ],
+    )
+  } finally {
+    await env.close()
+  }
+})
+
 test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/list, helmx_action discover, and tools/call with the same hxr~ token', async () => {
   let readOnlyConv1 = false
   let saveCalls = 0

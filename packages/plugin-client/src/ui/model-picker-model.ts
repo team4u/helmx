@@ -190,7 +190,6 @@ export interface ModelPickerControlCopy {
   tiersHeader: string
   tierRowTitle: string
   listHeader: string
-  agentTurnHeader?: string
   navHint: string
   emptyCatalog: string
   openModelsCenter?: string
@@ -223,7 +222,6 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   tiersHeader: 'Model tiers',
   tierRowTitle: 'Use {tier} ({model})',
   listHeader: 'Model list',
-  agentTurnHeader: 'External agents',
   navHint: '↑↓ select · Enter confirm',
   emptyCatalog: 'No models available; configure a provider key in Models & credentials first',
   openModelsCenter: 'Configure models',
@@ -256,7 +254,6 @@ export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.
   tiersHeader: '模型档位',
   tierRowTitle: '使用 {tier}（{model}）',
   listHeader: '模型列表',
-  agentTurnHeader: '外部代理',
   navHint: '↑↓ 选择 · Enter 确认',
   emptyCatalog: '暂无可用模型；请先在「模型与凭据」配置供应商密钥',
   openModelsCenter: '前往配置模型',
@@ -364,8 +361,6 @@ export function isAgentTurnTierEntry(
 export interface ModelPickerFilteredCatalog {
   filteredTiers: ReadonlyArray<ModelTierCatalogEntry>
   filteredModels: ReadonlyArray<HostModelEntry>
-  filteredLlmModels: ReadonlyArray<HostModelEntry>
-  filteredAgentTurnModels: ReadonlyArray<HostModelEntry>
   navItems: ReadonlyArray<{ id: string }>
   syncKey: string
   initialActiveIndex: number
@@ -377,8 +372,6 @@ export const EMPTY_MODELS: ReadonlyArray<HostModelEntry> = []
 const CLOSED_FILTERED_CATALOG: ModelPickerFilteredCatalog = {
   filteredTiers: EMPTY_TIERS,
   filteredModels: EMPTY_MODELS,
-  filteredLlmModels: EMPTY_MODELS,
-  filteredAgentTurnModels: EMPTY_MODELS,
   navItems: [],
   syncKey: '',
   initialActiveIndex: -1,
@@ -414,16 +407,9 @@ export function filterModelPickerCatalog(
       (tier.description?.toLowerCase().includes(queryLower) ?? false)
     )
   })
-  const matchingModels = eligibleModels.filter(
+  const filteredModels = eligibleModels.filter(
     (model) => model.available && model.disabled !== true && model.id.toLowerCase().includes(queryLower),
   )
-  const filteredLlmModels: HostModelEntry[] = []
-  const filteredAgentTurnModels: HostModelEntry[] = []
-  for (const model of matchingModels) {
-    if (isAgentTurnModelEntry(model)) filteredAgentTurnModels.push(model)
-    else filteredLlmModels.push(model)
-  }
-  const filteredModels = [...filteredLlmModels, ...filteredAgentTurnModels]
   const navItems: Array<{ id: string }> = [
     ...filteredTiers.map((tier) => ({ id: `${MODEL_TIER_PREFIX}/${tier.id}` })),
     ...filteredModels.map((model) => ({ id: model.id })),
@@ -434,8 +420,6 @@ export function filterModelPickerCatalog(
   return {
     filteredTiers,
     filteredModels,
-    filteredLlmModels,
-    filteredAgentTurnModels,
     navItems,
     syncKey: `${query}\0${navItems.map((item) => item.id).join('|')}`,
     initialActiveIndex: initialModelActiveIndex(navItems, query),
