@@ -32,9 +32,12 @@ interface EventPublishResult {
 }
 
 function conversationOf(event: HelmxEvent): number | undefined {
-  if ('conversationId' in event) return event.conversationId
-  if ('conversation' in event) return event.conversation.id
-  if ('ask' in event) return event.ask.conversationId
+  if ('conversationId' in event && typeof event.conversationId === 'number') return event.conversationId
+  // Subscribers share the event object, so a field may have been corrupted by the time this runs.
+  const owner = 'conversation' in event ? event.conversation : 'ask' in event ? event.ask : undefined
+  return owner !== null && typeof owner === 'object' && typeof (owner as { id?: unknown }).id === 'number'
+    ? (owner as { id: number }).id
+    : undefined
 }
 
 export class EventHub {
@@ -105,10 +108,10 @@ export class EventHub {
 
   publish(type: string, payload: unknown, options?: { internalPayload?: unknown }): EventPublishResult {
     const seq = this.seqValue + 1
-    const event = assembleHelmxEvent(type, payload, this.redact)
+    const event = assembleHelmxEvent(type, payload, (t) => this.redact(t))
     const internal = options?.internalPayload === undefined
       ? event
-      : assembleHelmxEvent(type, options.internalPayload, this.redact)
+      : assembleHelmxEvent(type, options.internalPayload, (t) => this.redact(t))
     const frame = { seq, event }
     // Serialize once before persistence. Neither failure may leave a gap in the replay ring.
     const bytes = serializeEventFrame(event.type, frame)
@@ -116,18 +119,20 @@ export class EventHub {
     this.seqValue = seq
     this.pushRing(seq, bytes)
     this.reconcileLive(event)
+    // Read the id before broadcasting: subscribers receive the shared event object and may mutate it.
+    const conversationId = conversationOf(event)
     for (const deliver of [...this.subscribers]) {
       try {
         deliver(frame, bytes)
       } catch (error) {
-        this.report('events.subscriber', `Event subscriber failed while handling ${event.type}`, error, conversationOf(event))
+        this.report('events.subscriber', `Event subscriber failed while handling ${event.type}`, error, conversationId)
       }
     }
     return { frame, internal: this.hostDispatcher?.(internal) }
   }
 
   dispatchInternalOnly(type: string, payload: unknown): MaybePromise<void> | undefined {
-    const event = assembleHelmxEvent(type, payload, this.redact)
+    const event = assembleHelmxEvent(type, payload, (t) => this.redact(t))
     return this.hostDispatcher?.(event)
   }
 
@@ -142,7 +147,7 @@ export class EventHub {
   }
 
   publishTransientLive(live: ConversationLive): MaybePromise<void> | undefined {
-    const validated = validateAndRedactConversationLive(live, this.redact)
+    const validated = validateAndRedactConversationLive(live, (t) => this.redact(t))
     const { conversationId: id, text, thinking, tools, generation, queuedInputs } = validated
     const rev = (this.liveRevs.get(id) ?? 0) + 1
     this.liveRevs.set(id, rev)
@@ -227,7 +232,7 @@ export class EventHub {
 
   currentSnapshot(): HelmxSnapshot {
     const snap = this.options.snapshot()
-    const result = redactJsonValue(snap, this.redact, { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
+    const result = redactJsonValue(snap, (t) => this.redact(t), { stripUndefined: 'object-proto-only' }) as HelmxSnapshot
     if (this.deltaIds.size) {
       const missing = new Set(this.deltaIds)
       result.conversationLives = (result.conversationLives ?? []).map((item) => {

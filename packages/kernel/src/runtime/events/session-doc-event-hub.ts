@@ -10,11 +10,15 @@ import { serializeEventFrame, type EventStreamFrame, type EventStreamHandle, typ
 export interface SessionDocSnapshot extends PluginSessionDocSnapshot {}
 export interface SessionDocTarget extends SessionDocSubscription {}
 
-type Listener = (frame: HelmxEventFrame, single: () => EventStreamFrame, multi: () => EventStreamFrame) => void
 const updateType = 'plugin.session_doc.updated'
+interface UpdateFrame extends HelmxEventFrame {
+  event: { type: typeof updateType; doc: PublicPluginSessionDoc }
+}
+type Listener = (frame: UpdateFrame, single: () => EventStreamFrame) => void
 const keyOf = (target: SessionDocTarget) => `${target.pluginId}\0${target.name}\0${target.conversationId}`
 
-function multiplex(target: SessionDocTarget, { seq, doc }: SessionDocSnapshot, action: SessionDocMultiplexFrame['action']) {
+/** The frame addresses the subscribed tuple, never the shared (and mutable) document carried inside it. */
+function multiplex(target: SessionDocTarget, seq: number, doc: PublicPluginSessionDoc, action: SessionDocMultiplexFrame['action']) {
   const { pluginId, name, conversationId } = target
   return serializeEventFrame('session_doc', { action, pluginId, name, conversationId, seq, doc } satisfies SessionDocMultiplexFrame)
 }
@@ -42,6 +46,8 @@ export class SessionDocEventHub {
 
   close(): void {
     for (const close of [...this.streams.keys()]) close()
+    // Unsubscribe closures capture their own set: empty it so a retained closure cannot pin listeners.
+    for (const set of this.subscribers.values()) set.clear()
     this.subscribers.clear()
   }
 
@@ -64,15 +70,13 @@ export class SessionDocEventHub {
     const seq = ++this.seqValue
     const listeners = this.subscribers.get(keyOf(doc))
     if (!listeners) return
-    const frame: HelmxEventFrame = { seq, event: { type: updateType, doc } }
-    // Each wire shape is encoded at most once, even across multiple connections.
+    const frame: UpdateFrame = { seq, event: { type: updateType, doc } }
+    // The dedicated wire shape is encoded at most once and shared by every connection.
     let single: EventStreamFrame | undefined
-    let multi: EventStreamFrame | undefined
     const getSingle = () => single ??= serializeEventFrame(updateType, frame)
-    const getMulti = () => multi ??= multiplex(doc, { seq, doc }, doc.deleted ? 'deleted' : 'updated')
     for (const deliver of [...listeners]) {
       try {
-        deliver(frame, getSingle, getMulti)
+        deliver(frame, getSingle)
       } catch {
         // A failing in-process listener must not suppress delivery to its peers.
       }
@@ -126,15 +130,16 @@ export class SessionDocEventHub {
       sink.close()
     })
     // All targets must be subscribed before any snapshot provider can publish or close a stream.
-    const subscriptions = targets.map((target, index) => this.listen(target, (frame, single, multiplexed) => {
-      stream.push(frame.seq, multi ? multiplexed() : single(), index)
+    const subscriptions = targets.map((target, index) => this.listen(target, (frame, single) => {
+      const { doc } = frame.event
+      stream.push(frame.seq, multi ? multiplex(target, frame.seq, doc, doc.deleted === true ? 'deleted' : 'updated') : single(), index)
     }))
     this.streams.set(stream.close, targets)
     const watermarks: number[] = []
     const handshake = stream.sample(() => targets.map((target) => {
       const snap = snapshot(target)
       watermarks.push(snap.seq)
-      return multi ? multiplex(target, snap, 'snapshot') : serializeEventFrame('snapshot', snap)
+      return multi ? multiplex(target, snap.seq, snap.doc, 'snapshot') : serializeEventFrame('snapshot', snap)
     }))
     return { handshake, replay: [], goLive: () => stream.goLive(watermarks), close: stream.close }
   }

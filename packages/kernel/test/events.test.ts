@@ -9,7 +9,7 @@
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
-import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot } from '@helmx/protocol'
+import type { ConversationSummary, HelmxEventFrame, HelmxSnapshot, SessionDocMultiplexFrame } from '@helmx/protocol'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter, type KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
 import { EventHub, SessionDocEventHub, type SseFrame, type SnapshotProvider } from '../src/runtime/events.js'
 import { RecordingEventSink, RejectingLiveSink, startStream, type RecordedFrame } from './helpers/event-stream-sink.js'
@@ -58,6 +58,22 @@ function makeFixture(opts?: {
 // openStream(): transport-neutral stream protocol
 // ---------------------------------------------------------------------------
 
+function openModeStream(mode: 'global' | 'single' | 'multiplex', sink: RecordingEventSink) {
+  const { hub } = makeFixture()
+  const docs = new SessionDocEventHub()
+  const target = { pluginId: 'p', name: 'state', conversationId: 1 }
+  const snapshot = () => ({ seq: 0, doc: { ...target, value: null } })
+  const publish = () => (mode === 'global' ? hub.publish('demo', {}) : docs.dispatch({ doc: { ...target, value: null } }))
+  const stream = mode === 'global'
+    ? hub.openStream(sink)
+    : mode === 'single'
+      ? docs.openStream(sink, { target, snapshot })
+      : docs.openMultiplexStream(sink, [target], { snapshot })
+  return { hub, docs, publish, stream }
+}
+
+const deliveredSeqs = (sink: RecordingEventSink): number[] => sink.frames.map(({ data }) => (data as { seq: number }).seq)
+
 describe('event stream handoff', () => {
   it('tears down all targets if a multiplexed stream closes during a snapshot', () => {
     const docs = new SessionDocEventHub()
@@ -74,6 +90,101 @@ describe('event stream handoff', () => {
     assert.equal(docs.subscriberCount, 0)
   })
 
+  for (const mode of ['global', 'single', 'multiplex'] as const) {
+    it(`${mode} preserves buffered order when a delivery synchronously publishes another event`, () => {
+      const sink = new RecordingEventSink()
+      const { hub, docs, publish, stream } = openModeStream(mode, sink)
+      const record = sink.send.bind(sink)
+      sink.send = (frame) => {
+        const accepted = record(frame)
+        if (sink.frames.length === 2) publish() // the first update after the handshake
+        return accepted
+      }
+      publish()
+      publish()
+      assert.ok(startStream(stream, sink))
+      publish()
+      stream.close()
+      assert.deepEqual(deliveredSeqs(sink), [0, 1, 2, 3, 4])
+      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
+    })
+
+    it(`${mode} queues a frame published while a full backlog drains instead of closing the stream`, () => {
+      const sink = new RecordingEventSink()
+      const { hub, docs, publish, stream } = openModeStream(mode, sink)
+      for (let i = 0; i < 512; i += 1) publish() // fills the hand-off buffer to its cap
+      const record = sink.send.bind(sink)
+      sink.send = (frame) => {
+        const accepted = record(frame)
+        if (sink.frames.length === 2) publish() // exactly one frame has been drained so far
+        return accepted
+      }
+      assert.ok(startStream(stream, sink), 'the drained frame leaves room for exactly one new frame')
+      assert.deepEqual(deliveredSeqs(sink), [0, ...Array.from({ length: 513 }, (_, i) => i + 1)])
+      stream.close()
+      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
+    })
+  }
+
+  it('a session-doc sink that throws ends only its own stream, both while replaying and once live', () => {
+    for (const live of [false, true]) {
+      const docs = new SessionDocEventHub()
+      const target = { pluginId: 'p', name: 'state', conversationId: 1 }
+      const snapshot = () => ({ seq: 0, doc: { ...target, value: null } })
+      const peer = new RecordingEventSink()
+      const sink = new RecordingEventSink()
+      const record = sink.send.bind(sink)
+      sink.send = (frame) => {
+        if (frame.name !== 'snapshot') throw new Error('transport exploded')
+        return record(frame)
+      }
+      const stream = docs.openStream(sink, { target, snapshot })
+      assert.ok(startStream(docs.openStream(peer, { target, snapshot }), peer))
+      if (live) assert.ok(stream.goLive())
+      docs.dispatch({ doc: { ...target, value: { n: 1 } } })
+      assert.equal(stream.goLive(), false)
+      assert.equal(sink.closeCount, 1)
+      assert.equal(docs.subscriberCount, 1, 'only the healthy peer stays subscribed')
+      assert.deepEqual(peer.names(), ['snapshot', 'plugin.session_doc.updated'])
+      docs.close()
+    }
+  })
+
+  it('multiplex frames address the subscribed tuple even if a subscriber rewrites the shared doc', () => {
+    const docs = new SessionDocEventHub()
+    const target = { pluginId: 'p', name: 'state', conversationId: 1 }
+    docs.subscribe(target, (frame) => {
+      (frame.event as { doc: { conversationId: number } }).doc.conversationId = 2
+    })
+    const sink = new RecordingEventSink()
+    const stream = docs.openMultiplexStream(sink, [target], { snapshot: () => ({ seq: 0, doc: { ...target, value: null } }) })
+    assert.ok(startStream(stream, sink))
+    docs.dispatch({ doc: { ...target, value: { n: 1 } } })
+    const update = sink.frames[1]!.data as SessionDocMultiplexFrame
+    assert.equal(update.action, 'updated')
+    assert.equal(update.conversationId, 1)
+    assert.deepEqual(update.doc.value, { n: 1 })
+    stream.close()
+  })
+
+  it('a subscriber that corrupts the shared event and throws cannot break delivery to peers or the host dispatcher', () => {
+    const { hub } = makeFixture()
+    const internal: unknown[] = []
+    hub.setHostDispatcher((event) => {
+      internal.push(event)
+    })
+    const peers: HelmxEventFrame[] = []
+    hub.subscribe((frame) => {
+      if (frame.event.type === 'conversation.upsert') (frame.event as { conversation: unknown }).conversation = null
+      throw new Error('hostile subscriber')
+    })
+    hub.subscribe((frame) => peers.push(frame))
+    assert.doesNotThrow(() => hub.publish('conversation.upsert', summary(7, 'still delivered')))
+    assert.equal(peers.length, 1)
+    assert.equal(internal.length, 1)
+    hub.close()
+  })
+
   it('detaches a throwing transient sink and still delivers to the healthy peer', () => {
     const { hub } = makeFixture()
     const broken = new RecordingEventSink()
@@ -81,43 +192,20 @@ describe('event stream handoff', () => {
     const handle = hub.openStream(broken)
     startStream(handle, broken)
     startStream(hub.openStream(peer), peer)
-    broken.send = () => { throw new Error('disconnected') }
-    hub.publishTransientLive({ conversationId: 1, text: 'test', tools: [], updatedAt: 1 })
+    let attempts = 0
+    broken.send = () => {
+      attempts += 1
+      throw new Error('disconnected')
+    }
+    hub.publishTransientLive({ conversationId: 1, text: 'first', tools: [], updatedAt: 1 })
+    hub.publishTransientLive({ conversationId: 1, text: 'second', tools: [], updatedAt: 2 })
+    assert.equal(attempts, 1, 'nothing is sent to a stream that already failed')
     assert.equal(handle.goLive(), false)
     assert.equal(broken.closeCount, 1)
     assert.equal(hub.subscriberCount, 1)
-    assert.deepEqual(peer.names(), ['snapshot', 'conversation.live'])
+    assert.deepEqual(peer.names(), ['snapshot', 'conversation.live', 'conversation.live.delta'])
     hub.close()
   })
-
-  for (const mode of ['global', 'single', 'multiplex'] as const) {
-    it(`${mode} preserves buffered order when a delivery synchronously publishes another event`, () => {
-      const { hub } = makeFixture()
-      const docs = new SessionDocEventHub()
-      const target = { pluginId: 'p', name: 'state', conversationId: 1 }
-      const snapshot = () => ({ seq: 0, doc: { ...target, value: null } })
-      const publish = () => mode === 'global'
-        ? hub.publish('demo', {})
-        : docs.dispatch({ doc: { ...target, value: docs.seq } })
-      const sink = new RecordingEventSink()
-      const record = sink.send.bind(sink)
-      sink.send = (frame) => {
-        const accepted = record(frame)
-        if (sink.frames.length === 2) publish() // first update after the handshake
-        return accepted
-      }
-      const stream = mode === 'global' ? hub.openStream(sink)
-        : mode === 'single' ? docs.openStream(sink, { target, snapshot })
-        : docs.openMultiplexStream(sink, [target], { snapshot })
-      publish()
-      publish()
-      assert.ok(startStream(stream, sink))
-      publish()
-      stream.close()
-      assert.deepEqual(sink.frames.map(({ data }) => (data as { seq: number }).seq), [0, 1, 2, 3, 4])
-      assert.equal(hub.subscriberCount + docs.subscriberCount, 0)
-    })
-  }
 })
 
 describe('EventHub.openStream stream port', () => {
