@@ -92,12 +92,66 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
       heartbeat: (nodeId: string, input?: NodeHeartbeatInput) => registry.noteHeartbeat(nodeId, ws, input),
       onEnvExecOutput: (event: Parameters<HubConnectionLocal['onEnvExecOutput']>[0]) => callbacks?.onEnvExecOutput(event),
     }
+    const NO_SYNC_ERROR = Symbol('no-sync-error')
+    let dispatchInbound: ((data: unknown) => unknown) | undefined
+
+    const failAsyncSend = (reqId: string | undefined, sendError: Error): void => {
+      if (reqId !== undefined) {
+        if (rpc.$closed) return
+        // Deliver a local error response for this exact pending outbound request id through birpc's `onMessage`:
+        // - If `$close()` or a peer reply already settled `reqId`, birpc ignores it (empty map lookup);
+        // - Otherwise birpc clears its timer, rejects only that call with `sendError`, and invokes `onGeneralError`.
+        // Keeping `post` synchronous guarantees birpc's `handler()` returns `promise` to `_call` before any
+        // async `ws.send` callback fires, avoiding `$close()` / fast-reply `unhandledRejection` races.
+        Promise.resolve(dispatchInbound?.({ t: 's', i: reqId, e: sendError })).catch(() => undefined)
+        return
+      }
+      // Inbound reply (`t: 's'`) or fire-and-forget event (`i === undefined`) async send failure:
+      // closed-socket failures are safely absorbed; online write failures log without killing the healthy socket.
+      if (!(sendError instanceof NodeTransportClosedError)) {
+        log(`node RPC transport error (async-send): ${formatTransportError(sendError)}`)
+      }
+      if (ws.readyState !== ws.OPEN) {
+        queueMicrotask(() => {
+          if (ws.readyState !== ws.OPEN) ws.terminate()
+        })
+      }
+    }
+
     const rpc = createBirpc<NodeSideFunctions, typeof local>(local, {
       post: (data) => {
         if (ws.readyState !== ws.OPEN) throw new NodeTransportClosedError(ws.readyState)
-        ws.send(JSON.stringify(data))
+        const reqId =
+          typeof data === 'object' &&
+          data !== null &&
+          (data as { t?: unknown }).t === 'q' &&
+          typeof (data as { i?: unknown }).i === 'string'
+            ? (data as { i: string }).i
+            : undefined
+        let syncSendError: unknown = NO_SYNC_ERROR
+        let inSend = true
+        try {
+          ws.send(JSON.stringify(data), (err) => {
+            if (err === undefined || err === null) return
+            const sendError =
+              ws.readyState !== ws.OPEN
+                ? new NodeTransportClosedError(ws.readyState, err instanceof Error ? err.message : String(err))
+                : err instanceof Error
+                  ? err
+                  : new Error(String(err))
+            if (inSend) {
+              syncSendError = sendError
+              return
+            }
+            failAsyncSend(reqId, sendError)
+          })
+        } finally {
+          inSend = false
+        }
+        if (syncSendError !== NO_SYNC_ERROR) throw syncSendError
       },
       on: (dispatch) => {
+        dispatchInbound = dispatch
         ws.on('message', (raw) => {
           if (!registered) {
             const bytes = typeof raw === 'string'
@@ -116,16 +170,21 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           try { data = JSON.parse(raw.toString()) } catch { ws.close(1007, 'invalid JSON'); return }
           if (!data || typeof data !== 'object' || Array.isArray(data)) { ws.close(1007, 'invalid RPC frame'); return }
           Promise.resolve(dispatch(data)).catch((err: unknown) => {
+            // Closed/closing inbound reply send failures are already logged and handled by `onGeneralError`;
+            // absorb them here without double-logging or leaking an unhandledRejection.
+            if (err instanceof NodeTransportClosedError) return
             log(`node RPC dispatch failed: ${err instanceof Error ? err.message : String(err)}`)
           })
         })
       },
-      // Never swallow outbound call failures into `undefined` (callers must receive real rejections to distinguish
-      // closed/closing transport from online send failures or remote rejections). Inbound reply send failures are
-      // caught by `Promise.resolve(dispatch(data)).catch(...)` above. Only terminate when socket is already non-OPEN,
-      // deferred off birpc's catch frame so birpc's `finally` removes the failed pending id before `$close()` runs.
-      onGeneralError: (error, type) => {
-        log(`node RPC transport error (${type ?? 'outbound'}): ${formatTransportError(error)}`)
+      // Outbound failures (`functionName === undefined`) ALWAYS return `false` so callers receive the real
+      // rejection (never swallowed into `undefined`). Inbound reply failures (`functionName !== undefined`)
+      // also return `false` so birpc exits `onMessage` immediately instead of attempting a second `post({ e })`
+      // on a dead socket; `Promise.resolve(dispatch(data)).catch(...)` above safely absorbs closed-socket reply
+      // failures with zero unhandled rejections. Defer `ws.terminate()` off birpc's catch frame so birpc's
+      // `finally` removes the failed pending id before `$close()` runs.
+      onGeneralError: (error, functionName) => {
+        log(`node RPC transport error (${functionName ?? 'outbound'}): ${formatTransportError(error)}`)
         if (ws.readyState !== ws.OPEN) {
           queueMicrotask(() => {
             if (ws.readyState !== ws.OPEN) ws.terminate()

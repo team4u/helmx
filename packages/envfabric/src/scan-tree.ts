@@ -320,12 +320,26 @@ export async function scanNodeTree(
       signal,
     )
   } catch (error) {
-    if (error instanceof HelmxError) throw error
+    // Explicit AbortSignal cancellation always stays 499 regardless of concurrent socket state.
+    if (error instanceof HelmxError && error.code === 'aborted') throw error
+    const closed = (rpc as { readonly $closed?: boolean }).$closed === true
+    const transportUnavailable =
+      error instanceof NodeTransportClosedError || closed || !deps.isOnline(nodeId)
+    if (error instanceof HelmxError) {
+      // Only report 504 timeout when the original connection is still OPEN at deadline;
+      // if it already entered CLOSING / closed (even before `close` fires), report 409 node_offline.
+      if (error.code === 'timeout' && transportUnavailable) {
+        throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
+      }
+      throw error
+    }
     if (isBirpcTimeoutError(error)) {
+      if (transportUnavailable) {
+        throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
+      }
       throw new HelmxError('timeout', `node ${nodeId} envScanTree timed out`, 504, { nodeId })
     }
-    const closed = (rpc as { readonly $closed?: boolean }).$closed === true
-    if (error instanceof NodeTransportClosedError || closed || !deps.isOnline(nodeId)) {
+    if (transportUnavailable) {
       throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
     }
     const message = errorMessageOf(error)

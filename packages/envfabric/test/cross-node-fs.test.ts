@@ -32,10 +32,12 @@ import {
   createEnvFabric,
   createScopedNodeFs,
   createTargetLock,
-  NodeTransportClosedError,
+  NodeRegistry,
   scanNodeTree,
   type HubConnectionLocal,
 } from '../src/index.js'
+import * as envfabricPublic from '../src/index.js'
+import { NodeTransportClosedError } from '../src/ws-gateway.js'
 import { testRegistryOf } from '../src/testing.js'
 
 async function startTestHub(expectedNodeId: string, expectedSecret: string) {
@@ -1131,4 +1133,361 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
   // Allow microtasks from deferred ws.terminate() to settle and verify zero unhandled rejections.
   await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(unhandled, [], 'no unhandled rejections may leak from WS close/closing/timeout paths')
+})
+
+test('ws-gateway: NodeTransportClosedError stays package-internal and closed inbound replies absorb cleanly without unhandledRejection', async (t) => {
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(envfabricPublic, 'NodeTransportClosedError'),
+    false,
+    'NodeTransportClosedError must not be exported on @helmx/envfabric public barrel',
+  )
+
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onUnhandled)
+  t.onTestFinished(() => {
+    process.off('unhandledRejection', onUnhandled)
+  })
+
+  const authGate = deferred<boolean>()
+  const authStarted = deferred<void>()
+  const logs: string[] = []
+  const registry = new NodeRegistry({
+    authenticate: async () => {
+      authStarted.resolve()
+      return await authGate.promise
+    },
+    heartbeatIntervalMs: 60_000,
+    heartbeatTimeoutMs: 60_000,
+  })
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const addr = server.address()
+  assert.ok(addr !== null && typeof addr === 'object')
+  const gateway = attachNodeWsGateway(server, {
+    registry,
+    log: (msg) => logs.push(msg),
+  })
+  t.onTestFinished(async () => {
+    await gateway.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  })
+
+  // 1. Peer disconnects mid-auth so inbound `register` reply hits a CLOSED socket:
+  //    must absorb once (no second post({ e }), no double dispatch-failed log, zero unhandledRejection).
+  const ws1 = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/node?nodeId=node-closed-reply`)
+  await new Promise<void>((resolve, reject) => {
+    ws1.once('open', () => resolve())
+    ws1.once('error', reject)
+  })
+  const ws1Closed = new Promise<void>((resolve) => ws1.once('close', () => resolve()))
+  ws1.send(
+    JSON.stringify({
+      t: 'q',
+      i: 'req-closed-1',
+      m: 'register',
+      a: [
+        {
+          nodeId: 'node-closed-reply',
+          token: 'node-closed-reply:secret',
+          hostname: 'box',
+          platform: 'linux',
+          capabilities: { upgrades: true, pipeProcess: true, envScanTree: true },
+        },
+      ],
+    }),
+  )
+  await authStarted.promise
+  ws1.terminate()
+  await ws1Closed
+  // Wait briefly for server-side close event to fire before auth resolves.
+  await new Promise((r) => setTimeout(r, 20))
+  authGate.resolve(true)
+  await new Promise((r) => setTimeout(r, 30))
+
+  assert.equal(
+    logs.filter((line) => line.includes('node RPC transport error (register)')).length,
+    1,
+    `expected exactly one inbound transport error log (no duplicate birpc error-reply post); got ${JSON.stringify(logs)}`,
+  )
+  assert.equal(
+    logs.filter((line) => line.includes('node RPC dispatch failed')).length,
+    0,
+    `closed-socket inbound reply failure must be absorbed cleanly without dispatch-failed log; got ${JSON.stringify(logs)}`,
+  )
+
+  // 2. Invalid registration (routedNodeId mismatch) calls ws.close(4003) before reply:
+  //    must also settle cleanly with zero unhandledRejection and no dispatch-failed log.
+  const ws2 = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/node?nodeId=node-expected`)
+  await new Promise<void>((resolve, reject) => {
+    ws2.once('open', () => resolve())
+    ws2.once('error', reject)
+  })
+  const ws2Closed = new Promise<void>((resolve) => ws2.once('close', () => resolve()))
+  ws2.send(
+    JSON.stringify({
+      t: 'q',
+      i: 'req-mismatch-1',
+      m: 'register',
+      a: [
+        {
+          nodeId: 'node-other',
+          token: 'node-other:secret',
+          hostname: 'box',
+          platform: 'linux',
+          capabilities: { upgrades: true, pipeProcess: true, envScanTree: true },
+        },
+      ],
+    }),
+  )
+  await ws2Closed
+  await new Promise((r) => setTimeout(r, 30))
+
+  assert.equal(
+    logs.filter((line) => line.includes('node RPC dispatch failed')).length,
+    0,
+    `closing-socket invalid registration reply must not emit dispatch-failed; got ${JSON.stringify(logs)}`,
+  )
+  assert.deepEqual(unhandled, [], 'closed/closing inbound reply failures must never leak unhandledRejection')
+})
+
+test('ws-gateway & scanTree: async ws.send callback failures propagate immediately (502 online / 409 closing / safe after close or abort) and in-flight CLOSING window yields 409 at deadline while abort stays 499', async (t) => {
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onUnhandled)
+  t.onTestFinished(() => {
+    process.off('unhandledRejection', onUnhandled)
+  })
+
+  const hub = await startTestHub('node-async-io', 'secret-async-io')
+  t.onTestFinished(async () => {
+    await hub.close()
+  })
+  const registry = testRegistryOf(hub.fabric)
+
+  const makeScanDeps = (remoteTimeoutMs: number) => ({
+    isOnline: (id: string) => {
+      const c = registry.get(id)
+      return c !== undefined && c.socket.readyState === WebSocket.OPEN
+    },
+    supportsEnvScanTree: (id: string) => registry.get(id)?.capabilities?.envScanTree === true,
+    nodePlatformOf: (id: string) => hub.fabric.execution.nodePlatformOf(id),
+    envFor: (id: string, cwd: string) => hub.fabric.execution.envFor(id, cwd),
+    getNodeEnvRpc: (id: string) => registry.getNodeEnvRpc(id),
+    remoteTimeoutMs,
+  })
+
+  // 1. P1: Async `ws.send(data, cb)` write failures on an OPEN socket (nextTick / microtask / timer / sync-cb)
+  //    must propagate immediately as 502 (NEVER hang until 55ms/30s deadline -> 504), keep socket healthy, and leak 0 unhandledRejections.
+  let nextHandler: (input: unknown) => Promise<unknown> = async () => ({
+    ok: true,
+    value: { entries: [{ relPath: 'alive.md', size: 5, mtimeMs: 1 }], truncated: false },
+  })
+  const peer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-async-io',
+    secret: 'secret-async-io',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: (input) => nextHandler(input),
+  })
+  t.onTestFinished(() => peer.close())
+  assert.equal(peer.reg.ok, true)
+
+  const conn = registry.get('node-async-io')
+  assert.ok(conn !== undefined)
+  const originalSend = conn.socket.send.bind(conn.socket)
+
+  for (const [label, scheduleCb] of [
+    ['nextTick', (cb: (err?: Error) => void) => process.nextTick(() => cb(new Error('EPIPE nextTick write failure')))],
+    ['microtask', (cb: (err?: Error) => void) => queueMicrotask(() => cb(new Error('EPIPE microtask write failure')))],
+    ['timer', (cb: (err?: Error) => void) => setTimeout(() => cb(new Error('EPIPE timer write failure')), 5)],
+    ['sync-cb', (cb: (err?: Error) => void) => cb(new Error('EPIPE sync-cb write failure'))],
+  ] as const) {
+    conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+      const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+      assert.equal(typeof cb, 'function', `ws-gateway must pass write completion callback to ws.send (${label})`)
+      scheduleCb(cb!)
+    }) as typeof conn.socket.send
+    try {
+      await assert.rejects(
+        () => scanNodeTree(makeScanDeps(55), 'node-async-io', '/repo'),
+        (e: unknown) =>
+          e instanceof HelmxError &&
+          e.code === 'node_scan_tree_failed' &&
+          e.status === 502 &&
+          String((e.details as { cause?: string } | undefined)?.cause).includes(`EPIPE ${label} write failure`),
+        `async ws.send callback failure (${label}) must map immediately to 502, never 504 timeout`,
+      )
+    } finally {
+      conn.socket.send = originalSend
+    }
+    assert.equal(conn.socket.readyState, WebSocket.OPEN, `online async send error (${label}) must leave OPEN socket healthy`)
+  }
+
+  // Confirm connection still works normally after transient online send errors.
+  const healthySnap = await hub.fabric.execution.scanTree('node-async-io', '/repo')
+  assert.deepEqual(
+    healthySnap.entries.map((entry) => entry.relPath),
+    ['alive.md'],
+  )
+
+  // 2. P1 race: explicit abort (499) settles BEFORE delayed `ws.send` error callback fires -> 499 and 0 unhandledRejections.
+  let lateAbortCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    lateAbortCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+  }) as typeof conn.socket.send
+  const abortController = new AbortController()
+  const abortedDuringWrite = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo', undefined, abortController.signal)
+  assert.equal(typeof lateAbortCb, 'function')
+  abortController.abort()
+  await assert.rejects(
+    () => abortedDuringWrite,
+    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+  )
+  conn.socket.send = originalSend
+  // Now deliver the late write failure after the call was already aborted and cleaned up.
+  lateAbortCb!(new Error('late EPIPE after abort'))
+  await new Promise((r) => setTimeout(r, 15))
+
+  // 3. P1 race: socket `close` / `$close()` arrives BEFORE delayed `ws.send` error callback fires -> 409 and 0 unhandledRejections.
+  let lateCloseCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    lateCloseCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+  }) as typeof conn.socket.send
+  const inflightBeforeClose = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo')
+  assert.equal(typeof lateCloseCb, 'function')
+  peer.ws.terminate()
+  await assert.rejects(
+    () => inflightBeforeClose,
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+  )
+  // Deliver delayed write error AFTER `$close()` already cleared pending calls.
+  lateCloseCb!(new Error('late EPIPE after close'))
+  await new Promise((r) => setTimeout(r, 20))
+
+  // 3b. P1 race: async `ws.send` error callback fires while socket is in CLOSING (before `close` event / `$closed=false`) -> 409 node_offline.
+  const closingCbPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-async-io',
+    secret: 'secret-async-io',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: async () => ({ ok: true, value: { entries: [], truncated: false } }),
+  })
+  t.onTestFinished(() => closingCbPeer.close())
+  assert.equal(closingCbPeer.reg.ok, true)
+  const closingCbConn = registry.get('node-async-io')
+  assert.ok(closingCbConn !== undefined)
+  const closingCbTcp = (closingCbPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
+  assert.ok(closingCbTcp !== undefined)
+  let pendingClosingCb: ((err?: Error) => void) | undefined
+  closingCbConn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    pendingClosingCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+  }) as typeof closingCbConn.socket.send
+  const closingCbCall = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo')
+  assert.equal(typeof pendingClosingCb, 'function')
+  closingCbTcp.pause()
+  closingCbConn.socket.close(1000, 'closing-during-write')
+  assert.equal(closingCbConn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((closingCbConn.rpc as { readonly $closed?: boolean }).$closed, false)
+  pendingClosingCb!(new Error('EPIPE while closing'))
+  await assert.rejects(
+    () => closingCbCall,
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+    'async ws.send error while socket is CLOSING must report 409 node_offline immediately',
+  )
+  closingCbTcp.resume()
+  closingCbPeer.close()
+  await new Promise((r) => setTimeout(r, 20))
+
+  // 4. P2: In-flight RPC already received by daemon, peer pauses TCP read stream, Hub calls `ws.close()` entering
+  //    pure CLOSING window (`readyState=2`, `$closed=false`), and injected 55ms deadline expires -> 409 node_offline (NOT 504).
+  const receivedInflight = deferred<void>()
+  const stalledInflight = deferred<unknown>()
+  const closingInflightPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-async-io',
+    secret: 'secret-async-io',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: () => {
+      receivedInflight.resolve()
+      return stalledInflight.promise
+    },
+  })
+  t.onTestFinished(() => closingInflightPeer.close())
+  assert.equal(closingInflightPeer.reg.ok, true)
+
+  const closingInflightConn = registry.get('node-async-io')
+  assert.ok(closingInflightConn !== undefined)
+  const inflightClosingCall = scanNodeTree(makeScanDeps(55), 'node-async-io', '/repo')
+  await receivedInflight.promise
+
+  const closingClientTcp = (closingInflightPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
+  assert.ok(closingClientTcp !== undefined)
+  closingClientTcp.pause()
+  closingInflightConn.socket.close(1000, 'inflight-closing-window')
+  assert.equal(closingInflightConn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((closingInflightConn.rpc as { readonly $closed?: boolean }).$closed, false)
+
+  await assert.rejects(
+    () => inflightClosingCall,
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_offline' &&
+      e.status === 409 &&
+      (e.details as { nodeId?: string } | undefined)?.nodeId === 'node-async-io',
+    'in-flight RPC whose connection entered CLOSING before deadline must report 409 node_offline, never 504 timeout',
+  )
+  assert.equal(closingInflightConn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((closingInflightConn.rpc as { readonly $closed?: boolean }).$closed, false)
+
+  // Resume and close cleanly before testing explicit abort inside CLOSING window.
+  closingClientTcp.resume()
+  stalledInflight.resolve({ ok: true, value: { entries: [], truncated: false } })
+  closingInflightPeer.close()
+  await new Promise((r) => setTimeout(r, 20))
+
+  // 5. P2 companion: explicit AbortSignal during in-flight CLOSING window still reports 499 aborted (never 409 or 504).
+  const receivedAbortClosing = deferred<void>()
+  const stalledAbortClosing = deferred<unknown>()
+  const abortClosingPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-async-io',
+    secret: 'secret-async-io',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: () => {
+      receivedAbortClosing.resolve()
+      return stalledAbortClosing.promise
+    },
+  })
+  t.onTestFinished(() => abortClosingPeer.close())
+  assert.equal(abortClosingPeer.reg.ok, true)
+
+  const abortClosingConn = registry.get('node-async-io')
+  assert.ok(abortClosingConn !== undefined)
+  const acClosing = new AbortController()
+  const inflightAbortClosing = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo', undefined, acClosing.signal)
+  await receivedAbortClosing.promise
+
+  const abortClientTcp = (abortClosingPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
+  assert.ok(abortClientTcp !== undefined)
+  abortClientTcp.pause()
+  abortClosingConn.socket.close(1000, 'closing-then-abort')
+  assert.equal(abortClosingConn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((abortClosingConn.rpc as { readonly $closed?: boolean }).$closed, false)
+
+  acClosing.abort()
+  await assert.rejects(
+    () => inflightAbortClosing,
+    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+    'explicit AbortSignal during in-flight CLOSING window must preserve 499 aborted',
+  )
+  abortClientTcp.resume()
+  stalledAbortClosing.resolve({ ok: true, value: { entries: [], truncated: false } })
+  abortClosingPeer.close()
+
+  await new Promise((r) => setTimeout(r, 25))
+  assert.deepEqual(unhandled, [], 'async ws.send callbacks, close races, and CLOSING deadline/abort paths must leak zero unhandledRejections')
 })

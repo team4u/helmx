@@ -44,6 +44,14 @@ export interface NodeCapabilities {
   envScanTree?: boolean
 }
 
+/**
+ * Compile-time strict capability declaration emitted by a current-generation `@helmx/node` daemon:
+ * every capability flag in `NodeCapabilities` is required so new capabilities cannot be silently omitted
+ * by production daemon code, while `NodeRegisterInput.capabilities` keeps newer flags optional on the
+ * wire reception side so Hub treats older daemons' omissions as undeclared (pre-RPC `501`).
+ */
+export type DaemonNodeCapabilities = Readonly<Required<NodeCapabilities>>
+
 /** Hub-side automatic node version-follow state exposed on `NodeInfo` and `node.changed` for observability. */
 export type NodeAutoUpgradePhase =
   | 'pending'
@@ -204,6 +212,11 @@ export interface NodeRegisterInput {
   health?: NodeHealthSnapshot
   /** Capabilities declared by the daemon at registration (absent on older daemons = undeclared = unsupported). */
   capabilities?: NodeCapabilities
+}
+
+/** Registration payload emitted by the production `@helmx/node` daemon (requires full `DaemonNodeCapabilities`). */
+export type DaemonNodeRegisterInput = Omit<NodeRegisterInput, 'capabilities'> & {
+  readonly capabilities: DaemonNodeCapabilities
 }
 
 /** Upgrade completion heartbeat commit: the candidate new daemon confirms the upgrade result to the Hub via heartbeat. */
