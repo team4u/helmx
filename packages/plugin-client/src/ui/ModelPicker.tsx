@@ -213,7 +213,6 @@ export function ModelPickerControl({
       : undefined
   const isTriggerAgentTurn =
     isAgentTurnModelEntry(currentModel) || isAgentTurnTierEntry(currentTier, modelsById)
-  const agentTurnBadge = copy.agentTurnBadge ?? DEFAULT_MODEL_PICKER_COPY.agentTurnBadge ?? 'ACP'
   const agentTurnHeader = copy.agentTurnHeader ?? DEFAULT_MODEL_PICKER_COPY.agentTurnHeader ?? 'External agents'
   const rawShortName = formatModelShortName(triggerModel)
   const shortName = rawShortName !== '' ? rawShortName : (placeholderLabel ?? copy.defaultLabel)
@@ -493,8 +492,7 @@ export function ModelPickerControl({
                         ? resolveEffectiveThinkingLevel(effectiveTierLevels ?? [rawTierLevel], rawTierLevel)
                         : ''
                     const tierIsAgentTurn = isAgentTurnTierEntry(tier, modelsById)
-                    const tierSourceBase = tier.description || tier.model
-                    const tierSourceText = tierIsAgentTurn ? `${tierSourceBase} · ${agentTurnBadge}` : tierSourceBase
+                    const tierSourceText = tier.description || tier.model
                     return (
                       <div
                         key={tierRef}
@@ -570,11 +568,6 @@ export function ModelPickerControl({
                       >
                         <span className="composer-model-row-name-line">
                           <span className="mono composer-model-row-name">{display.name}</span>
-                          {isAgentTurn ? (
-                            <Badge tone="neutral" className="composer-model-agent-badge">
-                              {agentTurnBadge}
-                            </Badge>
-                          ) : null}
                           {isCurrent ? <HelmxIcon name="check" size={12} className="composer-model-row-check" /> : null}
                         </span>
                         <span className="popover-item-meta composer-model-row-source">{display.source}</span>

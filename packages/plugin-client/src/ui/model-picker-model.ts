@@ -191,7 +191,6 @@ export interface ModelPickerControlCopy {
   tierRowTitle: string
   listHeader: string
   agentTurnHeader?: string
-  agentTurnBadge?: string
   navHint: string
   emptyCatalog: string
   openModelsCenter?: string
@@ -225,7 +224,6 @@ export const DEFAULT_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Objec
   tierRowTitle: 'Use {tier} ({model})',
   listHeader: 'Model list',
   agentTurnHeader: 'External agents',
-  agentTurnBadge: 'ACP',
   navHint: '↑↓ select · Enter confirm',
   emptyCatalog: 'No models available; configure a provider key in Models & credentials first',
   openModelsCenter: 'Configure models',
@@ -259,7 +257,6 @@ export const ZH_CN_MODEL_PICKER_COPY: Readonly<ModelPickerControlCopy> = Object.
   tierRowTitle: '使用 {tier}（{model}）',
   listHeader: '模型列表',
   agentTurnHeader: '外部代理',
-  agentTurnBadge: 'ACP',
   navHint: '↑↓ 选择 · Enter 确认',
   emptyCatalog: '暂无可用模型；请先在「模型与凭据」配置供应商密钥',
   openModelsCenter: '前往配置模型',
