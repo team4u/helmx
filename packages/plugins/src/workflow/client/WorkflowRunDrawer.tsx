@@ -26,6 +26,7 @@ import {
   LoadingState,
   ModalDialog,
   StatusLight,
+  isImeComposingEvent,
   resolveLocalizedText,
 } from '@helmx/ui'
 import {
@@ -633,7 +634,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                   placeholder={t(COPY.replayArgsPlaceholder)}
                   className="mono"
                   onKeyDown={(e) => {
-                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                    if (isImeComposingEvent(e)) return
                     if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !actionCtl.pending) {
                       e.preventDefault()
                       handleReplaySubmit()

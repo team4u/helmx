@@ -42,6 +42,7 @@ import {
   TabStrip,
   createNavigableItemHandlers,
   formatShortcutDisplay,
+  isImeComposingEvent,
   useArrowItemNavigation,
   useContextMenuTrigger,
   usePersistedState,
@@ -81,7 +82,6 @@ import {
   type TerminalRuntimeDetail,
 } from './types.ts'
 import { buildNodeDisplayNames, useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
-import { isImeComposingEvent } from './parse-helpers.ts'
 import {
   TERMINAL_INPUT_COPY,
   parseDesktopShortcutPinned,

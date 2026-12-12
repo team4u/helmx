@@ -31,6 +31,7 @@ import {
   PointDropdownMenu,
   SearchBox,
   createNavigableItemHandlers,
+  isImeComposingEvent,
   useArrowItemNavigation,
   useContextMenuTrigger,
   type ContextMenuSurfaceTriggerProps,
@@ -38,7 +39,6 @@ import {
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { getNoteBasenameTitle, type NotesVaultInfo, type NoteTreeNode } from './models.ts'
-import { isImeComposingEvent } from './shortcuts.ts'
 import { VaultSwitcher } from './VaultSwitcher.tsx'
 import {
   NOTES_COPY,

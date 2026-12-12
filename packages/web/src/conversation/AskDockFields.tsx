@@ -7,9 +7,8 @@ import {
   type AskFieldSpec,
   type AskKind,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Input, Select, Stack, Textarea } from '@helmx/ui'
+import { Button, HelmxIcon, Input, isImeComposingEvent, Select, Stack, Textarea } from '@helmx/ui'
 import { ModelPickerControl } from '@helmx/plugin-client'
-import { isImeComposing } from '../lib/ime.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useModelPickerControlAdapter } from './model-picker-adapter.js'
 import { composeMultiChoiceValues, isMultiChoiceField } from './ask-dock-model.js'
@@ -186,7 +185,7 @@ function AskChoiceGroup({
 
   const handleChoiceKeyDown = (index: number, e: React.KeyboardEvent<HTMLButtonElement>): void => {
     if (disabled || totalChoices === 0 || e.altKey || e.ctrlKey || e.metaKey) return
-    if (e.key === 'Enter' && !isImeComposing(e)) {
+    if (e.key === 'Enter' && !isImeComposingEvent(e)) {
       e.preventDefault()
       if (allowCustom && index === options.length) {
         if (!isCustomActive || (!multiple && customInputValue.trim() === '')) activateCustom(true)
@@ -246,13 +245,13 @@ function AskChoiceGroup({
   }
 
   const handleCustomInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === 'Escape' && !isImeComposing(e)) {
+    if (e.key === 'Escape' && !isImeComposingEvent(e)) {
       e.preventDefault()
       e.stopPropagation()
       optionRefs.current[options.length]?.focus()
       return
     }
-    if (!e.altKey && !e.ctrlKey && !e.metaKey && !isImeComposing(e) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
+    if (!e.altKey && !e.ctrlKey && !e.metaKey && !isImeComposingEvent(e) && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) {
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'ArrowUp') {
@@ -267,7 +266,7 @@ function AskChoiceGroup({
     }
     if (e.key === 'Enter') {
       e.preventDefault()
-      if (isImeComposing(e)) e.stopPropagation()
+      if (isImeComposingEvent(e)) e.stopPropagation()
       else onEnterNextOrSubmit()
     }
   }
@@ -514,14 +513,14 @@ export function AskFieldInput({
 
   const placeholderText = field.placeholder !== undefined ? resolveLocalizedText(field.placeholder, locale) : fieldLabel
   const handleTextKeyDown = (multiline: boolean) => (e: React.KeyboardEvent): void => {
-    if (e.key === 'Escape' && !isImeComposing(e)) {
+    if (e.key === 'Escape' && !isImeComposingEvent(e)) {
       e.preventDefault()
       e.stopPropagation()
       onExitTextToCard()
       return
     }
     if (multiline) {
-      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposing(e)) {
+      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !isImeComposingEvent(e)) {
         e.preventDefault()
         onEnterNextOrSubmit()
       }
@@ -529,7 +528,7 @@ export function AskFieldInput({
     }
     if (e.key === 'Enter') {
       e.preventDefault()
-      if (isImeComposing(e)) e.stopPropagation()
+      if (isImeComposingEvent(e)) e.stopPropagation()
       else onEnterNextOrSubmit()
     }
   }

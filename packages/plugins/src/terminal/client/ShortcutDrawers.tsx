@@ -37,6 +37,7 @@ import {
   ToggleChip,
   ToggleChipGroup,
   formatShortcutDisplay,
+  isImeComposingEvent,
   useListKeyboardNav,
   usePersistedState,
   useScreenTabHost,
@@ -75,7 +76,7 @@ import {
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { useTerminalPreferences } from './live-docs.ts'
-import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
+import { isTerminalElementVisible } from './parse-helpers.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 

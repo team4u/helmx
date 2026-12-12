@@ -6,6 +6,7 @@
 import { useEffect } from 'react'
 import { flushSync } from 'react-dom'
 import { matchesPluginCommandShortcut, parsePluginCommandShortcut } from '@helmx/protocol/browser'
+import { isElementVisibleInDocument, isImeComposingEvent } from '@helmx/ui'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { commandActionPluginId } from './commands-model.js'
 import {
@@ -50,9 +51,7 @@ import {
   rightStageFrameKey,
 } from './right-stage-model.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
-import { isElementVisibleInDocument } from './dom-visibility.js'
 import type { HelmxExternalStore } from './helmx-store.js'
-import { isImeComposing } from './ime.js'
 import {
   isInlineRightStageViewport,
   isSameResolvedTarget,
@@ -112,7 +111,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
     let cancelPendingFocusRetry: (() => void) | null = null
     const keydown = (event: KeyboardEvent) => {
       if (!store.getAuthenticated()) return
-      if (isImeComposing(event, false)) return
+      if (isImeComposingEvent(event, { blockProcessKeyCode: false })) return
 
       const targetEl =
         typeof HTMLElement !== 'undefined' && event.target instanceof HTMLElement
@@ -120,7 +119,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           : (typeof document !== 'undefined' ? document.activeElement : null)
       const inEditable = isEditableShortcutTarget(targetEl)
       const hasModifier = event.ctrlKey || event.metaKey || event.altKey
-      if (isImeComposing(event) && inEditable && !hasModifier) return
+      if (isImeComposingEvent(event) && inEditable && !hasModifier) return
 
       const keyLower = resolveShortcutKeyLower(event)
       const hasPlatformMod = isModModifier(event)

@@ -18,6 +18,7 @@ import {
   Kbd,
   SearchBox,
   formatShortcutDisplay,
+  isImeComposingEvent,
   useScreenTabHost,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -30,7 +31,7 @@ import {
 } from './types.ts'
 import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { copyTextPreservingFocus, formatTerminalShortcut, openSafeExternalUrl } from './clipboard-links.ts'
-import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
+import { isTerminalElementVisible } from './parse-helpers.ts'
 import type { ScrollbackStateSnapshot, SearchResultsSnapshot } from './xterm-manager.ts'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 

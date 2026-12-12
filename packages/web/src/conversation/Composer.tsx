@@ -6,7 +6,7 @@ import {
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Kbd } from '@helmx/ui'
+import { Button, HelmxIcon, isImeComposingEvent, Kbd } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -17,7 +17,6 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
-import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
   useGroupedUi,
@@ -265,7 +264,7 @@ export const Composer = memo(function Composer({
       }
       if (
         isPlainArrowUpEvent(e) &&
-        !isImeComposing(e) &&
+        !isImeComposingEvent(e) &&
         sendState.editingEntryId === null &&
         canRecallOnArrowUp(e.currentTarget.value, e.currentTarget.selectionStart)
       ) {

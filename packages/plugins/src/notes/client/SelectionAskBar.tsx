@@ -16,9 +16,9 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { Button, IconButton, resolveLocalizedText, useScreenTabHost } from '@helmx/ui'
+import { Button, IconButton, isImeComposingEvent, resolveLocalizedText, useScreenTabHost } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { isImeComposingEvent, isVisibleElement } from './shortcuts.ts'
+import { isVisibleElement } from './shortcuts.ts'
 
 export type SelectionAskBarPlacement = 'floating' | 'bottom-dock'
 

@@ -21,12 +21,13 @@ import {
   LoadingState,
   PopoverHeader,
   PopoverItem,
+  isImeComposingEvent,
   resolveLocalizedText,
   useListKeyboardNav,
   useScreenTabHost,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
-import { isImeComposingEvent, isVisibleElement } from './shortcuts.ts'
+import { isVisibleElement } from './shortcuts.ts'
 
 export interface NoteLinkCompleterItem {
   vault: string

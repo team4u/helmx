@@ -17,7 +17,13 @@ import {
   type RefObject,
 } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
-import { useKeepAliveBoundary, usePersistedState, useScreenTabHost, type KeepAliveBoundaryHandle } from '@helmx/ui'
+import {
+  isImeComposingEvent,
+  useKeepAliveBoundary,
+  usePersistedState,
+  useScreenTabHost,
+  type KeepAliveBoundaryHandle,
+} from '@helmx/ui'
 import {
   useHostProfiles,
   usePluginContext,
@@ -50,7 +56,7 @@ import {
   type TerminalThemeMode,
 } from './types.ts'
 import { TerminalWsClient, type TerminalWsClientOptions } from './ws-client.ts'
-import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
+import { isTerminalElementVisible } from './parse-helpers.ts'
 import {
   XtermManager,
   stripTerminalQueryResponses,

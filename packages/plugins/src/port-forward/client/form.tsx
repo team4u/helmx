@@ -18,6 +18,7 @@ import {
   Stack,
   StatusLight,
   Switch,
+  isImeComposingEvent,
   type BadgeTone,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -87,14 +88,6 @@ const STATUS_BADGE_TONE: Record<SynthesizedPortForwardRow['statusKind'], BadgeTo
   stopped: 'neutral',
 }
 
-function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
-  return (
-    event.nativeEvent?.isComposing === true ||
-    event.keyCode === 229 ||
-    event.nativeEvent?.keyCode === 229
-  )
-}
-
 export function PortForwardRuleDrawer({
   open,
   inline,
@@ -119,7 +112,7 @@ export function PortForwardRuleDrawer({
   const nodeOptions = buildNodeSelectOptions(nodes, draft.nodeId, locale)
 
   const handleFormKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(event)) return
+    if (isImeComposingEvent(event)) return
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter' && canSave) {
       event.preventDefault()
       onSubmit()

@@ -3,73 +3,23 @@
  * Zero React dependencies; Fast Refresh friendly.
  */
 
+import {
+  isEditableTarget,
+  isElementVisibleInDocument,
+  isImeComposingEvent,
+  type ElementVisibilityOptions,
+} from '@helmx/ui'
+
 export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai'
 
-export interface VisibilityOptions {
-  checkInert?: boolean
-  checkVisibilityStyle?: boolean
-}
+export type VisibilityOptions = Pick<ElementVisibilityOptions, 'checkInert' | 'checkVisibilityStyle'>
 
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
-  const tag = target.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable) {
-    return true
-  }
-  const attr = target.getAttribute('contenteditable')
-  if (attr !== null && attr.trim().toLowerCase() !== 'false') return true
-  const editableHost = target.closest('[contenteditable]')
-  if (editableHost !== null) {
-    const hostAttr = editableHost.getAttribute('contenteditable')
-    if (hostAttr !== null && hostAttr.trim().toLowerCase() !== 'false') return true
-  }
-  if (target.closest('[role="textbox"]') !== null) return true
-  return false
-}
-
-export interface ImeComposingEventLike {
-  readonly isComposing?: boolean
-  readonly keyCode?: number
-  readonly nativeEvent?: {
-    readonly isComposing?: boolean
-    readonly keyCode?: number
-  }
-}
-
-export function isImeComposingEvent(event: ImeComposingEventLike | null | undefined): boolean {
-  if (event == null) return false
-  return (
-    event.isComposing === true ||
-    event.keyCode === 229 ||
-    event.nativeEvent?.isComposing === true ||
-    event.nativeEvent?.keyCode === 229
-  )
+  return isEditableTarget(target, { includeRoleTextbox: true })
 }
 
 export function isVisibleElement(el: Element | null, options?: VisibilityOptions): boolean {
-  if (el === null || !el.isConnected) return false
-  const win = el.ownerDocument?.defaultView
-  const checkInert = options?.checkInert === true
-  const checkVisibilityStyle = options?.checkVisibilityStyle === true
-  let cur: Element | null = el
-  while (cur !== null) {
-    if ((cur as HTMLElement).hidden === true) return false
-    if (cur.getAttribute('aria-hidden') === 'true') return false
-    if (checkInert && cur.hasAttribute('inert')) return false
-    if ((cur as HTMLElement).style?.display === 'none') return false
-    if (win !== null && win !== undefined) {
-      try {
-        const computed = win.getComputedStyle(cur)
-        if (computed.display === 'none') return false
-        if (checkVisibilityStyle && computed.visibility === 'hidden') return false
-      } catch {
-        // Ignore detached or cross-realm elements.
-      }
-    }
-    cur = cur.parentElement
-  }
-  return true
+  return isElementVisibleInDocument(el, { ...options, checkAriaHidden: true })
 }
 
 const BLOCKING_OVERLAY_SELECTOR = [
@@ -99,9 +49,7 @@ const INFLOW_STAGE_SELECTOR = '.helmx-workbench-view, .helmx-pane'
  * holding panel focus in split view).
  */
 export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boolean {
-  if (workspaceEl === null || !workspaceEl.isConnected) return false
-  if (workspaceEl.closest('[inert], [aria-hidden="true"]') !== null) return false
-  if (!isVisibleElement(workspaceEl, { checkInert: true, checkVisibilityStyle: true })) {
+  if (workspaceEl === null || !isVisibleElement(workspaceEl, { checkInert: true, checkVisibilityStyle: true })) {
     return false
   }
 
@@ -144,7 +92,7 @@ export function resolveNotesSingleKeyAction(
   state: { hasActiveNote: boolean; editing: boolean },
 ): NotesSingleKeyAction | null {
   if (event.defaultPrevented || event.repeat) return null
-  if (event.isComposing || event.keyCode === 229) return null
+  if (isImeComposingEvent(event)) return null
   if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return null
   if (state.editing) return null
 
@@ -175,7 +123,7 @@ export interface ModEnterKeyEventShape {
 }
 
 export function isModEnterKey(event: ModEnterKeyEventShape): boolean {
-  if (event.isComposing === true || event.keyCode === 229) return false
+  if (isImeComposingEvent(event)) return false
   if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return false
   return event.key === 'Enter'
 }
@@ -184,7 +132,7 @@ export function isPlainEscapeKey(
   event: ModEnterKeyEventShape & { repeat?: boolean },
 ): boolean {
   if (event.repeat === true) return false
-  if (event.isComposing === true || event.keyCode === 229) return false
+  if (isImeComposingEvent(event)) return false
   if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return false
   return event.key === 'Escape'
 }

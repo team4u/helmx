@@ -20,6 +20,7 @@ import {
   Select,
   Stack,
   Switch,
+  isImeComposingEvent,
 } from '@helmx/ui'
 import { DirectoryInput, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
 import {
@@ -106,14 +107,6 @@ function formatModelOptionLabel(model: Pick<AcpModelOption, 'id' | 'displayName'
   return `${display} (${model.id})`
 }
 
-function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
-  return (
-    event.nativeEvent?.isComposing === true ||
-    event.keyCode === 229 ||
-    event.nativeEvent?.keyCode === 229
-  )
-}
-
 export function AcpAgentDrawer({
   open,
   inline,
@@ -162,7 +155,7 @@ export function AcpAgentDrawer({
   )
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(event)) return
+    if (isImeComposingEvent(event)) return
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
@@ -483,7 +476,7 @@ export function AcpAgentDrawer({
                     placeholder={t(ACP_MANUAL_MODEL_PLACEHOLDER)}
                     onChange={(e) => setManualModelId(e.target.value)}
                     onKeyDown={(e) => {
-                      if (isImeComposing(e)) return
+                      if (isImeComposingEvent(e)) return
                       if (
                         e.key === 'Enter' &&
                         !e.metaKey &&

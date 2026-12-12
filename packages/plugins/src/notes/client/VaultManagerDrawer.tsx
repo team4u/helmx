@@ -18,13 +18,13 @@ import {
   Select,
   Stack,
   Switch,
+  isImeComposingEvent,
   type SelectOption,
 } from '@helmx/ui'
 import { DirectoryInput, useHostNodes, usePluginTranslator } from '@helmx/plugin-client'
 import type { HelmxLocale } from '@helmx/protocol/browser'
 import { formatVaultMetaPath, type NotesVaultInfo } from './models.ts'
 import { NOTES_COPY, notesActionFailed, notesVaultUnlinkConfirmBody } from './copy.ts'
-import { isImeComposingEvent } from './shortcuts.ts'
 
 export type VaultDrawerMode = 'link' | 'manage' | null
 

@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type * as React from 'react'
 import type { AskAnswers, AskSpec } from '@helmx/protocol/browser'
-import { isImeComposing } from '../../lib/ime.js'
+import { isImeComposingEvent } from '@helmx/ui'
 import { isEditableShortcutTarget } from '../../shell/shortcuts-model.js'
 import { resolveAskKeyboardChoiceTarget } from '../ask-dock-model.js'
 import type { FocusChoiceOptionRequest } from '../AskDockFields.js'
@@ -88,7 +88,7 @@ export function useAskCardKeyboard(options: AskCardKeyboardOptions): AskCardKeyb
 
   const handleSharedKeyDown = useCallback(
     (e: AskSharedKeyEvent, sourceOrigin: 'form' | 'window'): void => {
-      if (submittingRef.current !== null || e.defaultPrevented || isImeComposing(e)) return
+      if (submittingRef.current !== null || e.defaultPrevented || isImeComposingEvent(e)) return
 
       const formEl = formRef.current
       if (formEl === null) return

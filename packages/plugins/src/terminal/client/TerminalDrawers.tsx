@@ -29,6 +29,7 @@ import {
   Textarea,
   ToggleChip,
   ToggleChipGroup,
+  isImeComposingEvent,
   usePersistedState,
   type SelectOption,
 } from '@helmx/ui'
@@ -67,7 +68,6 @@ import {
   type TerminalStatusStrategy,
 } from './types.ts'
 import { buildNodeDisplayNames } from './live-docs.ts'
-import { isImeComposingEvent } from './parse-helpers.ts'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
 const MODEL_CUSTOM_SENTINEL = '__custom__'

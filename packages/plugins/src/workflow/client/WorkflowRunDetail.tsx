@@ -27,6 +27,7 @@ import {
   formatCompactTimestamp,
   formatDurationMs,
   formatOffsetMs,
+  isImeComposingEvent,
   resolveLocalizedText,
   type HelmxLocale,
 } from '@helmx/ui'
@@ -151,7 +152,7 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
                 setReplayError(undefined)
               }}
               onKeyDown={(e) => {
-                if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                if (isImeComposingEvent(e)) return
                 if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !pending) {
                   e.preventDefault()
                   handleReplay()

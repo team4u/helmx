@@ -14,9 +14,8 @@
  * Component files export only components and TS types (Fast Refresh rule).
  */
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
-import { EmptyState, HelmxIcon, Kbd, LoadingState, PopoverHeader, PopoverItem } from '@helmx/ui'
+import { EmptyState, HelmxIcon, isImeComposingEvent, Kbd, LoadingState, PopoverHeader, PopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isImeComposing } from '../lib/ime.js'
 import type { CompletionGroup, MergedCompletionItem } from './composer-completion-model.js'
 import { COMPLETION_VISIBLE_LIMIT } from './composer-completion-model.js'
 import { ComposerPopoverShell } from './ComposerPopoverShell.js'
@@ -128,7 +127,7 @@ export function CompletionPopover({
     const onKey = (event: KeyboardEvent): void => {
       // Do not intercept any key during IME composition (syllables may contain
       // trigger symbols; Enter confirms the composition candidate).
-      if (isImeComposing(event)) return
+      if (isImeComposingEvent(event)) return
       if (event.altKey || event.shiftKey || event.ctrlKey || event.metaKey) return
       if (event.key === 'Escape') {
         event.preventDefault()

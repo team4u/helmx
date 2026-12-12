@@ -21,6 +21,7 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  isImeComposingEvent,
   resolveLocalizedText,
   useArrowItemNavigation,
   type LocalizedText,
@@ -59,10 +60,6 @@ export interface ChangesInspectorStageProps {
   onInspectRecentCommits?: () => void
   masterWidth?: number
   stageRef?: RefObject<HTMLDivElement | null>
-}
-
-function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
-  return event.nativeEvent?.isComposing === true || event.keyCode === 229 || event.nativeEvent?.keyCode === 229
 }
 
 function ChangesSummaryBadges({ model }: { model: ChangesInspectorModel }): ReactNode {
@@ -226,7 +223,7 @@ export function ChangesInspectorStage({
   })
 
   const handleDetailKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (!isNarrowDiff || e.defaultPrevented || isImeComposing(e)) return
+    if (!isNarrowDiff || e.defaultPrevented || isImeComposingEvent(e)) return
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
     if (e.key === 'Escape') {
       e.preventDefault()

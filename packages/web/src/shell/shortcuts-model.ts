@@ -15,10 +15,10 @@ import {
   type Profile,
   type SidebarItemSpec,
 } from '@helmx/protocol/browser'
+import { isEditableTarget, isElementVisibleInDocument, isImeComposingEvent } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { createWebTranslator, type WebMessageKey, type WebMessageTranslator } from '../i18n/catalog.js'
-import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
-import { isImeComposing } from '../lib/ime.js'
+import { hasVisibleOverlayElement } from '../lib/dom-visibility.js'
 import { readStorageItem, writeStorageItem } from '../lib/storage.js'
 import type { ActiveModal, FocusedPanel, QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import {
@@ -196,27 +196,14 @@ export function isRightStageEditableTarget(target: EventTarget | null): boolean 
   )
 }
 
-function isEnabledContentEditable(el: Element | null): boolean {
-  const attr = el?.getAttribute('contenteditable')
-  return attr !== null && attr !== undefined && attr.trim().toLowerCase() !== 'false'
-}
-
 /**
  * Whether a keyboard event target is a visible, active editable control where
  * plain single-key shortcuts must not hijack typing.
  */
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false
-  if (!isElementVisibleInDocument(target)) return false
-  if (target.closest('[inert], [aria-hidden="true"]') !== null) return false
-  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT') {
-    return true
-  }
-  return (
-    target.isContentEditable === true ||
-    isEnabledContentEditable(target) ||
-    isEnabledContentEditable(target.closest('[contenteditable]'))
-  )
+  if (!isElementVisibleInDocument(target, { checkInert: true, checkAriaHidden: true })) return false
+  return isEditableTarget(target)
 }
 
 export const isApplePlatform = (): boolean => isProtocolApplePlatform()
@@ -254,7 +241,10 @@ export function isSlashShortcutKey(
   event: ShortcutKeyEventShape,
   options?: SymbolShortcutMatchOptions,
 ): boolean {
-  return !isImeComposing(event, options?.blockProcessKeyCode ?? false) && (event.key === '/' || event.code === 'Slash')
+  return (
+    !isImeComposingEvent(event, { blockProcessKeyCode: options?.blockProcessKeyCode ?? false }) &&
+    (event.key === '/' || event.code === 'Slash')
+  )
 }
 
 export function isSemicolonShortcutKey(
@@ -262,7 +252,7 @@ export function isSemicolonShortcutKey(
   options?: SymbolShortcutMatchOptions,
 ): boolean {
   return (
-    !isImeComposing(event, options?.blockProcessKeyCode ?? false) &&
+    !isImeComposingEvent(event, { blockProcessKeyCode: options?.blockProcessKeyCode ?? false }) &&
     (event.key === ';' || event.key === '；' || event.code === 'Semicolon')
   )
 }
@@ -301,7 +291,11 @@ export function resolveNewTopicTarget(input: ResolveNewTopicTargetInput): Resolv
 }
 
 const isBareAltChord = (event: ShortcutKeyEventShape): boolean =>
-  !isImeComposing(event, false) && Boolean(event.altKey) && !event.ctrlKey && !event.metaKey && !event.shiftKey
+  !isImeComposingEvent(event, { blockProcessKeyCode: false }) &&
+  Boolean(event.altKey) &&
+  !event.ctrlKey &&
+  !event.metaKey &&
+  !event.shiftKey
 
 export function isAltArrowConversationKey(event: ShortcutKeyEventShape): 'ArrowUp' | 'ArrowDown' | null {
   if (!isBareAltChord(event)) return null
@@ -321,7 +315,7 @@ export function isAltTabStepKey(event: ShortcutKeyEventShape): -1 | 1 | null {
 
 export function isAltShiftReopenTabKey(event: ShortcutKeyEventShape): boolean {
   return (
-    !isImeComposing(event, false) &&
+    !isImeComposingEvent(event, { blockProcessKeyCode: false }) &&
     Boolean(event.altKey) &&
     Boolean(event.shiftKey) &&
     !event.ctrlKey &&
@@ -331,7 +325,7 @@ export function isAltShiftReopenTabKey(event: ShortcutKeyEventShape): boolean {
 }
 
 export function isFocusRegionCycleKey(event: ShortcutKeyEventShape): -1 | 1 | null {
-  if (isImeComposing(event, false)) return null
+  if (isImeComposingEvent(event, { blockProcessKeyCode: false })) return null
   if (event.altKey || event.ctrlKey || event.metaKey) return null
   if (event.key !== 'F6' && event.code !== 'F6') return null
   return event.shiftKey ? -1 : 1
