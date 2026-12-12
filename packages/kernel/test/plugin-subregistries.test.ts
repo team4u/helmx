@@ -129,10 +129,11 @@ function createSessionFixture() {
   const store = new MemoryDocStore();
   const sessionStore = new MemorySessionDocStore();
   const existing = new Set<number>([101, 202]);
+  const docEvents: Array<{ pluginId: string; name: string; value: unknown }> = [];
   const sessionEvents: Array<Record<string, unknown>> = [];
   const registry = new PluginDocRegistry(
     store,
-    () => {},
+    (pluginId, name, value) => { docEvents.push({ pluginId, name, value }); },
     {
       sessionStore,
       assertConversationExists: (conversationId: number) => {
@@ -151,7 +152,7 @@ function createSessionFixture() {
   const assertUsable = () => {
     if (!usable) throw new HelmxError('plugin_context_expired', 'sessionDoc handle expired', 409);
   };
-  return { registry, store, sessionStore, sessionEvents, existing, setUsable: (v: boolean) => (usable = v), assertUsable };
+  return { registry, store, sessionStore, docEvents, sessionEvents, existing, setUsable: (v: boolean) => (usable = v), assertUsable };
 }
 
 test('PluginDocRegistry: sessionDoc read/write, conversation isolation, and delete events emit initial value', async () => {
@@ -423,6 +424,63 @@ test('PluginDocRegistry: defensive deep-cloning isolation and clear/removePlugin
   f.registry.removePlugin('test-plugin');
   assert.equal(f.registry.hasPublicDoc('test-plugin', 'myDoc'), false);
   assert.equal(f.registry.hasPublicSessionDoc('test-plugin', 'convState'), false);
+});
+
+test('PluginDocRegistry: public/private boundaries, explicit null, and durable/transient clear isolation', () => {
+  const f = createSessionFixture();
+  type State = { v: number } | null;
+  const { registry: reg, assertUsable: ok } = f;
+  const privDoc = reg.registerDoc('p1', 'privG', { v: 0 }, { public: false }, ok);
+  const pubTr = reg.registerDoc<State>('p1', 'pubT', { v: 1 }, { public: true, durable: false }, ok);
+  const pubDur = reg.registerDoc<State>('p1', 'pubD', { v: 1 }, { public: true }, ok);
+  const privSess = reg.registerSessionDoc('p1', 'privS', { v: 0 }, { public: false }, ok);
+  const pubTrS = reg.registerSessionDoc<State>('p1', 'pubTS', { v: 1 }, { public: true, durable: false }, ok);
+  const pubDurS = reg.registerSessionDoc<State>('p1', 'pubDS', { v: 1 }, { public: true }, ok);
+  const peer = reg.registerDoc('p2', 'keep', { v: 1 }, { public: true, durable: false }, ok);
+  privDoc.set({ v: 1 });
+  privSess.set(101, { v: 1 });
+  privSess.delete(101);
+  assert.equal(f.docEvents.length + f.sessionEvents.length, 0);
+  assert.throws(() => reg.getPublicSessionDoc('p1', 'privG', 101, true), (e: unknown) => e instanceof HelmxError && e.code === 'plugin_doc_not_found');
+  assert.deepEqual(reg.listPublicDocDescriptors('p1').map((d) => [d.kind, d.name, d.durable]), [['doc', 'pubD', true], ['doc', 'pubT', false], ['sessionDoc', 'pubDS', true], ['sessionDoc', 'pubTS', false]]);
+  assert.deepEqual([reg.hasTransientSessionDocs('p1'), reg.hasTransientSessionDocs('p2')], [true, false]);
+  pubDur.set(null); pubTr.set(null); pubDurS.set(101, null); pubTrS.set(101, null);
+  assert.deepEqual([pubDur.get(), pubTr.get(), reg.getPublicDoc('p1', 'pubT', true).value, pubDurS.get(101), pubTrS.get(101), reg.getPublicSessionDoc('p1', 'pubTS', 101, true).value], [null, null, null, null, null, null]);
+  assert.deepEqual(Object.fromEntries(reg.listPublicDocs(['p1']).map((d) => [d.name, d.value])), { pubD: null, pubT: null });
+  assert.deepEqual([pubDurS.listConversationIds(), pubTrS.listConversationIds()], [[101], [101]]);
+  pubTr.update((p) => (p === null ? { v: 2 } : { v: 9 }));
+  pubTrS.update(101, (p) => (p === null ? { v: 2 } : { v: 9 }));
+  assert.deepEqual([pubTr.get(), pubTrS.get(101)], [{ v: 2 }, { v: 2 }]);
+  peer.set({ v: 9 });
+  reg.clear('p1');
+  assert.deepEqual(peer.get(), { v: 9 });
+  assert.equal(reg.registerDoc<State>('p1', 'pubD', { v: 1 }, { public: true }, ok).get(), null);
+  assert.deepEqual(reg.registerDoc<State>('p1', 'pubT', { v: 1 }, { public: true, durable: false }, ok).get(), { v: 1 });
+  assert.equal(reg.registerSessionDoc<State>('p1', 'pubDS', { v: 1 }, { public: true }, ok).get(101), null);
+  assert.deepEqual(reg.registerSessionDoc<State>('p1', 'pubTS', { v: 1 }, { public: true, durable: false }, ok).get(101), { v: 1 });
+});
+
+test('PluginDocRegistry: event/snapshot mutation isolation and stale conversation eviction', () => {
+  const f = createSessionFixture();
+  const init = { n: 0 };
+  const mutate = (v: unknown) => { (v as { n: number }).n = 77; };
+  const durDoc = f.registry.registerDoc('p1', 'durG', init, { public: true }, f.assertUsable);
+  const trDoc = f.registry.registerDoc('p1', 'trG', init, { public: true, durable: false }, f.assertUsable);
+  const durS = f.registry.registerSessionDoc('p1', 'durS', init, { public: true }, f.assertUsable);
+  const trS = f.registry.registerSessionDoc('p1', 'trS', init, { public: true, durable: false }, f.assertUsable);
+  init.n = 99;
+  assert.deepEqual([trDoc.get(), trS.get(101)], [{ n: 0 }, { n: 0 }]);
+  durDoc.set({ n: 1 }); mutate(f.docEvents.at(-1)!.value);
+  mutate(f.registry.getPublicDoc('p1', 'durG', true).value);
+  trDoc.set({ n: 2 }); mutate(f.docEvents.at(-1)!.value);
+  durS.set(101, { n: 3 }); durS.delete(101); mutate(f.sessionEvents.at(-1)!.value);
+  assert.deepEqual([durDoc.get(), trDoc.get(), durS.get(101)], [{ n: 1 }, { n: 2 }, { n: 0 }]);
+  for (const id of [101, 202]) { durS.set(id, { n: id }); trS.set(id, { n: id }); }
+  f.existing.delete(101);
+  assert.throws(() => trS.get(101), (e: unknown) => e instanceof HelmxError && e.code === 'conversation_not_found');
+  assert.deepEqual([trS.listConversationIds(), durS.listConversationIds()], [[202], [202]]);
+  f.registry.deleteConversation(202);
+  assert.deepEqual([trS.listConversationIds(), durS.listConversationIds()], [[], []]);
 });
 
 test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', async () => {
