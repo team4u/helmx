@@ -37,40 +37,39 @@ export interface WordSegment {
   changed: boolean
 }
 
-function wordSegmentsFor(oldText: string, newText: string, side: 'remove' | 'add'): WordSegment[] | undefined {
-  if (oldText.length > WORD_DIFF_MAX_LINE_CHARS || newText.length > WORD_DIFF_MAX_LINE_CHARS) return undefined
-  let indent = 0
-  while (indent < oldText.length && oldText[indent] === newText[indent] && /\s/.test(oldText[indent]!)) indent++
-  try {
-    const changes = diffWordsWithSpace(oldText.slice(indent), newText.slice(indent), {
-      maxEditLength: WORD_DIFF_MAX_EDIT_LENGTH,
-      timeout: 30,
-    })
-    if (changes === undefined) return undefined
-    const segments: WordSegment[] = indent > 0 ? [{ text: oldText.slice(0, indent), changed: false }] : []
-    for (const change of changes) {
-      // 只保留本侧文本；把另一侧插入/删除混进来会令高亮后的源码失真。
-      if ((side === 'remove' && change.added) || (side === 'add' && change.removed)) continue
-      if (change.value !== '') segments.push({ text: change.value, changed: side === 'remove' ? change.removed === true : change.added === true })
-    }
-    const original = side === 'remove' ? oldText : newText
-    return segments.length > 0 && segments.map((segment) => segment.text).join('') === original ? segments : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function decorateAdjacentWordPairs<R extends { kind: 'add' | 'remove' | 'context'; text: string }>(
-  rows: R[],
-  attach: (row: R, segments: WordSegment[] | undefined) => void,
+function decorateAdjacentWordPairs(
+  rows: ReadonlyArray<{ kind: 'add' | 'remove' | 'context'; text: string; word?: WordSegment[] }>,
 ): void {
   for (let i = 0; i < rows.length - 1; i++) {
     const current = rows[i]!
     const next = rows[i + 1]!
     if (current.kind !== 'remove' || next.kind !== 'add') continue
     if (rows[i - 1]?.kind === 'remove' || rows[i + 2]?.kind === 'add') continue
-    attach(current, wordSegmentsFor(current.text, next.text, 'remove'))
-    attach(next, wordSegmentsFor(current.text, next.text, 'add'))
+    const oldText = current.text
+    const newText = next.text
+    if (oldText.length > WORD_DIFF_MAX_LINE_CHARS || newText.length > WORD_DIFF_MAX_LINE_CHARS) continue
+    let indent = 0
+    while (indent < oldText.length && oldText[indent] === newText[indent] && /\s/.test(oldText[indent]!)) indent++
+    try {
+      const changes = diffWordsWithSpace(oldText.slice(indent), newText.slice(indent), {
+        maxEditLength: WORD_DIFF_MAX_EDIT_LENGTH,
+        timeout: 30,
+      })
+      if (changes === undefined) continue
+      const prefix = oldText.slice(0, indent)
+      const remove: WordSegment[] = indent > 0 ? [{ text: prefix, changed: false }] : []
+      const add: WordSegment[] = indent > 0 ? [{ text: prefix, changed: false }] : []
+      for (const change of changes) {
+        if (change.value === '') continue
+        // 只保留各自本侧文本；把另一侧插入/删除混进来会令高亮后的源码失真。
+        if (!change.added) remove.push({ text: change.value, changed: change.removed === true })
+        if (!change.removed) add.push({ text: change.value, changed: change.added === true })
+      }
+      if (remove.length > 0 && remove.map((segment) => segment.text).join('') === oldText) current.word = remove
+      if (add.length > 0 && add.map((segment) => segment.text).join('') === newText) next.word = add
+    } catch {
+      continue
+    }
   }
 }
 
@@ -177,9 +176,7 @@ export function buildPendingEditDiff(input: unknown): PendingEditDiff | undefine
         }
       }
       // Run adjacent word diff per edit item so neighboring hunks never bleed into each other.
-      decorateAdjacentWordPairs(pairRows, (row, segments) => {
-        if (segments !== undefined) row.word = segments
-      })
+      decorateAdjacentWordPairs(pairRows)
       rows.push(...pairRows)
     }
     return { kind: 'computed', rows, addedLines, removedLines, truncated: totalRows > rows.length }
@@ -192,8 +189,6 @@ export type AppliedDiffRowView = ToolDiffRow & { word?: WordSegment[] }
 
 export function decorateAppliedDiffRows(rows: ReadonlyArray<ToolDiffRow>): AppliedDiffRowView[] {
   const view: AppliedDiffRowView[] = rows.map((row) => ({ ...row }))
-  decorateAdjacentWordPairs(view, (row, segments) => {
-    if (segments !== undefined) row.word = segments
-  })
+  decorateAdjacentWordPairs(view)
   return view
 }

@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
+import { wordsWithSpaceDiff, type ChangeObject, type DiffWordsOptionsAbortable } from 'diff'
 import {
   buildPendingEditDiff,
   checkEditToolResult,
@@ -16,6 +17,8 @@ import {
   PENDING_DIFF_MAX_INPUT_CHARS,
   PENDING_DIFF_MAX_EDIT_LENGTH,
   PENDING_DIFF_MAX_ROWS,
+  WORD_DIFF_MAX_EDIT_LENGTH,
+  WORD_DIFF_MAX_LINE_CHARS,
 } from '../src/conversation/edit-diff-model.js'
 import type { ToolDiffRow } from '@helmx/protocol'
 
@@ -306,4 +309,230 @@ test('buildPendingEditDiff：支持 edits[] 批量与 JSON 字符串容错，独
   if (stringified.kind !== 'computed') return
   assert.equal(stringified.addedLines, 1)
   assert.equal(stringified.removedLines, 1)
+})
+
+test('词级标注单次调用 diffWordsWithSpace 同步产出双侧并保持预算/超时降级契约', (t) => {
+  const expectedOpts = { maxEditLength: WORD_DIFF_MAX_EDIT_LENGTH, timeout: 30 }
+  type AbortableWordsDiffTarget = {
+    diff(
+      oldStr: string,
+      newStr: string,
+      options?: DiffWordsOptionsAbortable,
+    ): ChangeObject<string>[] | undefined
+  }
+  const target: AbortableWordsDiffTarget = wordsWithSpaceDiff
+  const originalDiff = target.diff.bind(target)
+  const spy = vi.spyOn(target, 'diff')
+  const resetSpy = (): void => {
+    spy.mockReset()
+    spy.mockImplementation((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+  }
+  t.onTestFinished(() => {
+    spy.mockRestore()
+    vi.useRealTimers()
+  })
+
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+
+  const appliedInput: ToolDiffRow[] = [
+    { kind: 'remove', oldLine: 1, text: '  const value = oldName' },
+    { kind: 'add', newLine: 1, text: '  const value = newName' },
+  ]
+
+  // 场景 1：单次词差分返回 undefined（超时/超预算），后续透传真实实现；
+  // 若存在旧版第二次调用，add 侧会误获单侧高亮。单次实现必须只调用 1 次且双侧同步无 word。
+  resetSpy()
+  spy.mockReturnValueOnce(undefined)
+  const appliedTimedOut = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal('word' in appliedTimedOut[0]!, false)
+  assert.equal('word' in appliedTimedOut[1]!, false)
+
+  resetSpy()
+  spy.mockReturnValueOnce(undefined)
+  const pendingTimedOut = buildPendingEditDiff({
+    oldText: '  const value = oldName',
+    newText: '  const value = newName',
+  })
+  assert.ok(pendingTimedOut !== undefined && pendingTimedOut.kind === 'computed')
+  if (pendingTimedOut.kind !== 'computed') return
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal('word' in pendingTimedOut.rows[0]!, false)
+  assert.equal('word' in pendingTimedOut.rows[1]!, false)
+
+  // 场景 2：第 1 次透传真实实现，第 2 次（若误触发）返回 undefined；
+  // 单次实现必须仅调 1 次即同时产出双侧完整 word（且带公共缩进）。
+  resetSpy()
+  spy
+    .mockImplementationOnce((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+    .mockReturnValueOnce(undefined)
+  const appliedOk = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.ok(appliedOk[0]!.word?.some((s) => s.changed && s.text === 'oldName'))
+  assert.ok(appliedOk[1]!.word?.some((s) => s.changed && s.text === 'newName'))
+  assert.equal(appliedOk[0]!.word?.map((s) => s.text).join(''), appliedInput[0]!.text)
+  assert.equal(appliedOk[1]!.word?.map((s) => s.text).join(''), appliedInput[1]!.text)
+
+  resetSpy()
+  spy
+    .mockImplementationOnce((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+    .mockReturnValueOnce(undefined)
+  const pendingOk = buildPendingEditDiff({
+    oldText: '  const value = oldName',
+    newText: '  const value = newName',
+  })
+  assert.ok(pendingOk !== undefined && pendingOk.kind === 'computed')
+  if (pendingOk.kind !== 'computed') return
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal(pendingOk.rows[0]!.word?.map((s) => s.text).join(''), '  const value = oldName')
+  assert.equal(pendingOk.rows[1]!.word?.map((s) => s.text).join(''), '  const value = newName')
+
+  // 场景 3：真实 diffWordsWithSpace 命中 30ms 超时（单调时钟每次推进 >30ms，不依赖内部轮数）
+  vi.useRealTimers()
+  resetSpy()
+  let monotonicNow = 10_000
+  const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+    const current = monotonicNow
+    monotonicNow += 31
+    return current
+  })
+  t.onTestFinished(() => { dateSpy.mockRestore() })
+
+  const realTimedOut = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.equal('word' in realTimedOut[0]!, false)
+  assert.equal('word' in realTimedOut[1]!, false)
+})
+
+test('词级标注保持特殊空白、空行配对与多脚本 Unicode 原文语义', (t) => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => { vi.useRealTimers() })
+
+  // 前导缩进扩展：仅高亮新增空白，且双侧不共享同一 segment 对象引用
+  const indentRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '  const x = 1' },
+    { kind: 'add', newLine: 1, text: '    const x = 1' },
+  ])
+  assert.deepEqual(indentRows[0]!.word, [
+    { text: '  ', changed: false },
+    { text: 'const x = 1', changed: false },
+  ])
+  assert.deepEqual(indentRows[1]!.word, [
+    { text: '  ', changed: false },
+    { text: '  ', changed: true },
+    { text: 'const x = 1', changed: false },
+  ])
+  assert.ok(indentRows[0]!.word![0] !== indentRows[1]!.word![0], '双侧前导空白 segment 须为独立对象')
+
+  // 空行配对：非空侧保留整行高亮，空侧不写入 word 自有属性
+  const emptyOld = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '' },
+    { kind: 'add', newLine: 1, text: 'hello world' },
+  ])
+  assert.equal('word' in emptyOld[0]!, false)
+  assert.deepEqual(emptyOld[1]!.word, [{ text: 'hello world', changed: true }])
+
+  const emptyNew = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: 'hello world' },
+    { kind: 'add', newLine: 1, text: '' },
+  ])
+  assert.deepEqual(emptyNew[0]!.word, [{ text: 'hello world', changed: true }])
+  assert.equal('word' in emptyNew[1]!, false)
+
+  const bothEmpty = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '' },
+    { kind: 'add', newLine: 1, text: '' },
+  ])
+  assert.equal('word' in bothEmpty[0]!, false)
+  assert.equal('word' in bothEmpty[1]!, false)
+
+  // 特殊空白与多脚本 Unicode：精准重建原文
+  const richPairs: ReadonlyArray<readonly [string, string]> = [
+    ['\t  foo(a)', '\t  bar(a)'],
+    ['\tfoo', '  foo'],
+    ['   ', '     '],
+    ['\u00A0foo', '\u00A0bar'],
+    ['\u3000中文', '\u3000改文'],
+    ['こんにちは world', 'こんばんは world'],
+    ['const café = "naïve"', 'const cafe = "naive"'],
+    ['status 😀 ok', 'status 😎 ok'],
+    ['a 👨‍👩‍👧‍👦 b', 'a 👩‍💻 b'],
+    ['e\u0301 foo', 'e\u0301 bar'],
+  ]
+  for (const [before, after] of richPairs) {
+    const view = decorateAppliedDiffRows([
+      { kind: 'remove', oldLine: 1, text: before },
+      { kind: 'add', newLine: 1, text: after },
+    ])
+    assert.ok(view[0]!.word !== undefined && view[1]!.word !== undefined)
+    assert.equal(view[0]!.word.map((s) => s.text).join(''), before)
+    assert.equal(view[1]!.word.map((s) => s.text).join(''), after)
+  }
+})
+
+test('词级标注严格遵守字符上限与编辑距离预算（含长行稀疏改动）', (t) => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => { vi.useRealTimers() })
+
+  // 恰好 2048 字符：允许计算
+  const exactOld = `${'a'.repeat(WORD_DIFF_MAX_LINE_CHARS - 3)}old`
+  const exactNew = `${'a'.repeat(WORD_DIFF_MAX_LINE_CHARS - 3)}new`
+  const exactRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: exactOld },
+    { kind: 'add', newLine: 1, text: exactNew },
+  ])
+  assert.equal(exactRows[0]!.word?.map((s) => s.text).join(''), exactOld)
+  assert.equal(exactRows[1]!.word?.map((s) => s.text).join(''), exactNew)
+
+  // 2049 字符：两侧均跳过
+  const overRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: `${exactOld}x` },
+    { kind: 'add', newLine: 1, text: `${exactNew}x` },
+  ])
+  assert.equal('word' in overRows[0]!, false)
+  assert.equal('word' in overRows[1]!, false)
+
+  // 长行分散多处改动：仍在字符与编辑距离预算内，两侧完整高亮
+  const longOld = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' ')
+  const longNew = Array.from({ length: 200 }, (_, i) => (i === 5 || i === 100 || i === 195 ? `E${i}` : `w${i}`)).join(' ')
+  assert.ok(longOld.length <= WORD_DIFF_MAX_LINE_CHARS && longNew.length <= WORD_DIFF_MAX_LINE_CHARS)
+  const longRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: longOld },
+    { kind: 'add', newLine: 1, text: longNew },
+  ])
+  assert.equal(longRows[0]!.word?.map((s) => s.text).join(''), longOld)
+  assert.equal(longRows[1]!.word?.map((s) => s.text).join(''), longNew)
+  assert.equal(longRows[0]!.word?.filter((s) => s.changed).length, 3)
+  assert.equal(longRows[1]!.word?.filter((s) => s.changed).length, 3)
+
+  // 字符数 <= 2048 但词编辑距离 > WORD_DIFF_MAX_EDIT_LENGTH：双侧跳过
+  const denseOld = Array.from({ length: 600 }, (_, i) => `a${i.toString(36)}`).join(' ').slice(0, WORD_DIFF_MAX_LINE_CHARS)
+  const denseNew = Array.from({ length: 600 }, (_, i) => `b${i.toString(36)}`).join(' ').slice(0, WORD_DIFF_MAX_LINE_CHARS)
+  assert.ok(denseOld.length === WORD_DIFF_MAX_LINE_CHARS && WORD_DIFF_MAX_EDIT_LENGTH === 1_024)
+  const denseRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: denseOld },
+    { kind: 'add', newLine: 1, text: denseNew },
+  ])
+  assert.equal('word' in denseRows[0]!, false)
+  assert.equal('word' in denseRows[1]!, false)
 })
