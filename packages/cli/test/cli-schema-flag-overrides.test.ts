@@ -231,6 +231,55 @@ test('composite command --help renders protocol-typed flags with CLI-local help 
   assert.equal(config.code, 0, config.err)
   assert.match(config.out, /--input <json>\s+full values JSON object/)
   assert.doesNotMatch(config.out, /--input <json> \(required\)/)
+
+  // Migrated table-driven commands preserve their CLI-facing help descriptions and stable flag order.
+  const byPath = new Map(coreCommands().map((cmd) => [cmd.path.join(' '), cmd] as const))
+  assert.equal(
+    byPath.get('conversations entry')?.description,
+    'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
+  )
+  assert.equal(
+    byPath.get('conversations grep')?.description,
+    'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)',
+  )
+  assert.deepEqual(
+    (byPath.get('conversations grep')?.flags ?? []).map((f) => `${f.name}:${f.type}`),
+    ['current:boolean', 'regex:boolean', 'ignore-case:boolean', 'scope:string', 'after-reset-only:boolean', 'limit:string', 'cursor:string'],
+  )
+  assert.equal(
+    byPath.get('search')?.description,
+    'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
+  )
+  assert.deepEqual(
+    (byPath.get('search')?.flags ?? []).map((f) => f.name),
+    ['conversation', 'profile', 'owned-by', 'top-level', 'tag', 'updated-after', 'updated-before', 'limit', 'offset', 'max-per-conversation'],
+  )
+  assert.equal(
+    byPath.get('omnibox search')?.description,
+    'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)',
+  )
+  assert.deepEqual(
+    (byPath.get('omnibox search')?.flags ?? []).map((f) => f.name),
+    ['surface', 'plugin', 'screen', 'profile', 'entity', 'surface-params', 'context-only', 'limit', 'locale', 'conversation', 'current'],
+  )
+  assert.equal(
+    byPath.get('omnibox suggest')?.description,
+    'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)',
+  )
+  assert.deepEqual(
+    (byPath.get('omnibox suggest')?.flags ?? []).map((f) => f.name),
+    ['surface', 'plugin', 'screen', 'profile', 'entity', 'surface-params', 'limit', 'locale', 'conversation', 'current'],
+  )
+
+  // Unknown or duplicate flagOrder entries fail at build time.
+  assert.throws(
+    () => commandsFromOperations([DEMO_SPEC], { flagOrder: { 'demo.run': ['nope'] } }),
+    isTableConflict(/flagOrder\["demo\.run"\].*"nope"/),
+  )
+  assert.throws(
+    () => commandsFromOperations([DEMO_SPEC], { flagOrder: { 'demo.run': ['mode', 'mode'] } }),
+    isTableConflict(/flagOrder\["demo\.run"\].*"mode"/),
+  )
 })
 
 test('formatTableHuman: supports static columns, dynamic columns, unwrap, empty arrays, and non-array fallback', () => {

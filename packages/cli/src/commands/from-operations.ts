@@ -27,7 +27,7 @@ import {
   schemaPropertyNames,
 } from '../schema-flags.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { assertNoExtraPositionals, printResult } from './shared.js'
+import { assertNoExtraPositionals, printResult, requirePositional } from './shared.js'
 
 export type CoreCliFormatHuman<TInput = Record<string, unknown>, TResult = unknown> = (
   ctx: CommandContext,
@@ -73,6 +73,8 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
   readonly skipSchemaValidation?: ReadonlySet<CoreOperationKey<TOps>>
   /** Optional HTTP response shape check after request, keyed by `spec.key`. */
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse>>
+  /** Optional CLI-local help description override keyed by `spec.key` (replaces default protocol description + HTTP suffix). */
+  readonly description?: Partial<Record<CoreOperationKey<TOps>, string>>
   /** Optional extra CLI flags appended to or overriding schema-derived flags, keyed by `spec.key`. */
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
   /**
@@ -80,6 +82,11 @@ export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperati
    * flag stays schema-derived (type, auto-collection and alias mapping untouched); unknown flag names fail at build time.
    */
   readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
+  /**
+   * Optional flag display order keyed by `spec.key` (flag names without leading `--`).
+   * Listed flags appear first in the given order; unknown or duplicate names fail at build time.
+   */
+  readonly flagOrder?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
   /** Optional per-operation positional coercion overrides keyed by `spec.key` -> `pos.field`. */
   readonly coercePositionals?: Partial<
     Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>
@@ -190,6 +197,33 @@ function applyFlagHelpOverrides(
   })
 }
 
+/** Reorder merged flags into a stable CLI help order; unknown or duplicate names are a build-time contract error. */
+function applyFlagOrder(
+  spec: CoreOperationSpec,
+  flags: FlagSpec[],
+  order: readonly string[] | undefined,
+): FlagSpec[] {
+  if (order === undefined) return flags
+  const byName = new Map(flags.map((flag) => [flag.name, flag] as const))
+  const ordered: FlagSpec[] = []
+  const seen = new Set<string>()
+  for (const name of order) {
+    const flag = byName.get(name)
+    if (flag === undefined || seen.has(name)) {
+      throw new CliError(
+        `flagOrder["${spec.key}"] contains unknown or duplicate flag "${name}" (available: ${[...byName.keys()].join(', ') || '(none)'})`,
+        'command_table_conflict',
+      )
+    }
+    seen.add(name)
+    ordered.push(flag)
+  }
+  for (const flag of flags) {
+    if (!seen.has(flag.name)) ordered.push(flag)
+  }
+  return ordered
+}
+
 function buildStandardCommand(
   spec: CoreOperationSpec,
   options: CommandsFromOperationsOptions<readonly CoreOperationSpec[]>,
@@ -205,12 +239,18 @@ function buildStandardCommand(
   const properties = schemaPropertiesOf(spec.inputSchema) ?? {}
   const extraFlags = options.extraFlags?.[spec.key] ?? []
   const { flags, overriddenNames } = mergeFlagsWithOverrides(schemaFlags, extraFlags)
-  const finalFlags = applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key])
+  const finalFlags = applyFlagOrder(
+    spec,
+    applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key]),
+    options.flagOrder?.[spec.key],
+  )
   const positionalSynopsis = formatPositionalSynopsis(spec.cli.positional)
 
   return {
     path: [...spec.cli.command],
-    description: `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
+    description:
+      options.description?.[spec.key] ??
+      `${spec.cli.description ?? spec.description} (${spec.http.method} ${spec.http.path})`,
     ...(finalFlags.length > 0 ? { flags: finalFlags } : {}),
     ...(positionalSynopsis !== undefined ? { positional: positionalSynopsis } : {}),
     async run(ctx: CommandContext) {
@@ -227,32 +267,13 @@ function buildStandardCommand(
       if (customParsePositionals !== undefined) {
         customParsePositionals(input, ctx)
       } else {
-        assertNoExtraPositionals(ctx.positionals, positionals.length)
         const positionalCoercers = options.coercePositionals?.[spec.key]
-        const firstRequiredIndex = positionals.findIndex((p) => p.required === true)
-        const hasOptionalLeading = firstRequiredIndex > 0
-        let lastRequiredIndex = -1
-        if (hasOptionalLeading) {
-          for (let i = positionals.length - 1; i >= firstRequiredIndex; i--) {
-            if (positionals[i]!.required === true) {
-              lastRequiredIndex = i
-              break
-            }
-          }
-        }
-        const shift = hasOptionalLeading
-          ? Math.min(firstRequiredIndex, Math.max(0, lastRequiredIndex + 1 - ctx.positionals.length))
-          : 0
         for (const [index, pos] of positionals.entries()) {
-          const argIndex = index - shift
-          const raw = argIndex >= 0 ? ctx.positionals[argIndex] : undefined
+          const raw = ctx.positionals[index]
           const label = pos.label ?? pos.field
           if (raw === undefined) {
             if (pos.required === true && input[pos.field] === undefined) {
-              throw new CliError(
-                `missing <${label}> positional argument`,
-                hasOptionalLeading ? 'missing_positional' : 'missing_id',
-              )
+              requirePositional(ctx.positionals, index, label, 'missing_id')
             }
             continue
           }
@@ -268,6 +289,7 @@ function buildStandardCommand(
           }
           input[pos.field] = coerced
         }
+        assertNoExtraPositionals(ctx.positionals, positionals.length)
       }
 
       const validator = options.validateInput?.[spec.key]

@@ -599,9 +599,10 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
   assert.equal(minimalSuggest.code, 0, minimalSuggest.err)
   assert.deepEqual(JSON.parse(minimalSuggest.out), { surface: { kind: 'models' }, items: [] })
 
-  // Client-side validation rejects invalid inputs without contacting Hub
+  // Client-side validation rejects invalid inputs without contacting Hub (including multi-error precedence)
+  const envNoCurrent = makeCliEnv(hub.url, dir)
   const hitsBeforeBad = hub.recorded.hits.length
-  const badCases: Array<{ argv: string[]; expectedCode: string }> = [
+  const badCases: Array<{ argv: string[]; expectedCode: string; envObj?: NodeJS.ProcessEnv }> = [
     { argv: ['omnibox', 'suggest'], expectedCode: 'missing_required_flag' },
     { argv: ['omnibox', 'suggest', '--surface', 'bogus'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'suggest', '--surface', 'screen', 'extra'], expectedCode: 'unexpected_positional' },
@@ -611,9 +612,12 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     { argv: ['omnibox', 'search', 'alpha', '--surface', 'nope'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--plugin', '\x01'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--limit', '0', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--locale', 'bogus', '--current', '--conversation', '1'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--current', '--surface', 'bogus'], expectedCode: 'current_conversation_missing', envObj: envNoCurrent },
   ]
   for (const tc of badCases) {
-    const res = await runCliCaptured([...tc.argv, '--json'], env)
+    const res = await runCliCaptured([...tc.argv, '--json'], tc.envObj ?? env)
     assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
     const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
     assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)

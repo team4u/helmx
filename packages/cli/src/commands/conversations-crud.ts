@@ -107,6 +107,25 @@ const GREP_FLAG_HELP: Readonly<Record<string, string>> = {
   cursor: 'continuation cursor from a previous grep page',
 }
 
+function parseOptionalConvAndRequiredArg(
+  ctx: CommandContext,
+  label: string,
+): { conversationId: number; arg: string } {
+  const first = ctx.positionals[0]
+  const second = ctx.positionals[1]
+  assertNoExtraPositionals(ctx.positionals, 2)
+  if (first === undefined) {
+    throw new CliError(
+      `missing <${label}> positional argument ([id] <${label}>; use --current for target conversation)`,
+      'missing_positional',
+    )
+  }
+  return {
+    conversationId: resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env),
+    arg: second ?? first,
+  }
+}
+
 export function coerceOptionalConversationId(raw: string, _pos: unknown, ctx: CommandContext): number {
   if (ctx.flags.get('current') === true) {
     throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
@@ -132,17 +151,7 @@ const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   ],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
-    const first = ctx.positionals[0]
-    const second = ctx.positionals[1]
-    assertNoExtraPositionals(ctx.positionals, 2)
-    if (first === undefined) {
-      throw new CliError(
-        'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
-        'missing_positional',
-      )
-    }
-    const id = resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env)
-    const filePath = (second ?? first) as string
+    const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(ctx, 'path')
     if (filePath.trim() === '') {
       throw new CliError('workspace file path cannot be empty', 'invalid_path')
     }
@@ -178,10 +187,21 @@ const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
 
 export function conversationCrudCommands(): CommandSpec[] {
   return commandsFromOperations(CONVERSATION_CRUD_OPERATIONS, {
+    description: {
+      'conversations.entry':
+        'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
+      'conversations.grep':
+        'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)',
+    },
     extraFlags: {
       'conversations.get': convFlags,
       'conversations.entry': convFlags,
-      'conversations.grep': convFlags,
+      'conversations.grep': [
+        ...convFlags,
+        // Keep string flag + parsePositiveInt so literals like "01" / "1.0" / "0" keep exact CLI semantics
+        // while backend schema validation enforces the 1-100 upper bound (`validation_error`).
+        { name: 'limit', type: 'string', help: GREP_FLAG_HELP['limit'] },
+      ],
       'conversations.create': [
         { name: 'tags', type: 'string', help: 'JSON array or comma-separated' },
       ],
@@ -200,16 +220,27 @@ export function conversationCrudCommands(): CommandSpec[] {
       'conversations.grep': GREP_FLAG_HELP,
       'conversations.runtime_model': RUNTIME_MODEL_FLAG_HELP,
     },
+    flagOrder: {
+      'conversations.grep': ['current', ...Object.keys(GREP_FLAG_HELP)],
+    },
     coercePositionals: {
       'conversations.get': { conversationId: coerceOptionalConversationId },
-      'conversations.entry': {
-        conversationId: coerceOptionalConversationId,
-        entryId: (raw) => parsePositiveInt(raw, 'entryId'),
-      },
-      'conversations.grep': { conversationId: coerceOptionalConversationId },
       'conversations.update': { conversationId: coerceOptionalConversationId },
       'conversations.runtime_model': { conversationId: coerceOptionalConversationId },
     },
+    parsePositionals: {
+      'conversations.entry': (input, ctx) => {
+        const { conversationId, arg } = parseOptionalConvAndRequiredArg(ctx, 'entryId')
+        input['conversationId'] = conversationId
+        input['entryId'] = parsePositiveInt(arg, 'entryId')
+      },
+      'conversations.grep': (input, ctx) => {
+        const { conversationId, arg } = parseOptionalConvAndRequiredArg(ctx, 'pattern')
+        input['conversationId'] = conversationId
+        input['pattern'] = arg
+      },
+    },
+    skipSchemaValidation: new Set(['conversations.grep']),
     validateInput: {
       'conversations.list': (input) => validateConversationListFilterInput(input, failCli),
       'conversations.get': (input, ctx) => ({
@@ -217,14 +248,10 @@ export function conversationCrudCommands(): CommandSpec[] {
         conversationId: resolveOptionalConversationId(input, ctx),
         ...validateConversationPaginationInput(input, failCli),
       }),
-      'conversations.entry': (input, ctx) => ({
-        ...input,
-        conversationId: resolveOptionalConversationId(input, ctx),
-      }),
-      'conversations.grep': (input, ctx) => ({
-        ...input,
-        conversationId: resolveOptionalConversationId(input, ctx),
-      }),
+      'conversations.grep': (input, ctx) => {
+        const rawLimit = flagValue<string>(ctx.flags, 'limit')
+        return rawLimit === undefined ? input : { ...input, limit: parsePositiveInt(rawLimit, 'limit') }
+      },
       'conversations.create': (input, ctx) => {
         if (!ctx.flags.has('tags')) return input
         return { ...input, tags: coerceTags(ctx.flags.get('tags')) }

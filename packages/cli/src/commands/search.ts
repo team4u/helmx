@@ -10,6 +10,7 @@ import {
   HELMX_LOCALES,
   OMNIBOX_CORE_OPERATIONS,
   OMNIBOX_SURFACE_KINDS,
+  isHelmxLocale,
   isPlainObject,
   type ConversationSearchResponse,
   type OmniboxSearchResponse,
@@ -22,6 +23,7 @@ import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, resolveConversationTarget } from './shared.js'
 
+const MAX_SEARCH_LIMIT = 100
 const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
 const MAX_SURFACE_PARAM_KEYS = 8
 const MAX_SURFACE_PARAM_ENTRY_LENGTH = 128
@@ -143,10 +145,28 @@ const OMNIBOX_CONTEXT_ID_FIELDS = [
   ['entityId', 'entity'],
 ] as const
 
+const OMNIBOX_CONTEXT_FLAG_KEYS = Object.keys(OMNIBOX_CONTEXT_FLAG_HELP)
+const OMNIBOX_SEARCH_FLAG_ORDER = [
+  ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(0, 6),
+  'context-only',
+  ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(6),
+  'current',
+]
+
 function validateOmniboxContextInput(
   input: Record<string, unknown>,
   ctx: CommandContext,
 ): Record<string, unknown> {
+  // Preserve original validation order: limit/locale fail with invalid_flag_value before
+  // --conversation/--current conflict or env lookup, which in turn precede surface/id/params checks.
+  const limit = input['limit']
+  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT)) {
+    throw new CliError(`--limit must be an integer between 1 and ${MAX_SEARCH_LIMIT}, got "${limit}"`, 'invalid_flag_value')
+  }
+  const locale = input['locale']
+  if (locale !== undefined && (typeof locale !== 'string' || !isHelmxLocale(locale))) {
+    throw new CliError(`--locale must be ${HELMX_LOCALES.join('|')}, got "${locale}"`, 'invalid_flag_value')
+  }
   const hasConversation = ctx.flags.has('conversation')
   const hasCurrent = ctx.flags.get('current') === true
   if (hasConversation && hasCurrent) {
@@ -157,12 +177,8 @@ function validateOmniboxContextInput(
     next['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
   }
   for (const [field, flagName] of OMNIBOX_CONTEXT_ID_FIELDS) {
-    const val = next[field]
-    if (typeof val === 'string' && SINGLE_LINE_CONTROL_RE.test(val)) {
-      throw new CliError(
-        `--${flagName} must be a trimmed non-empty single-line string`,
-        'invalid_flag_value',
-      )
+    if (typeof next[field] === 'string' && SINGLE_LINE_CONTROL_RE.test(next[field])) {
+      throw new CliError(`--${flagName} must be a trimmed non-empty single-line string`, 'invalid_flag_value')
     }
   }
   if (typeof next['surfaceParams'] === 'string') {
@@ -186,8 +202,15 @@ function formatOmniboxPluginRows(
 export function searchCommands(): CommandSpec[] {
   return [
     ...commandsFromOperations(SEARCH_OPERATIONS, {
+      description: {
+        'conversations.search':
+          'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
+      },
       flagHelp: {
         'conversations.search': SEARCH_FLAG_HELP,
+      },
+      flagOrder: {
+        'conversations.search': Object.keys(SEARCH_FLAG_HELP),
       },
       parsePositionals: {
         'conversations.search': collectQueryPositional,
@@ -231,6 +254,12 @@ export function searchCommands(): CommandSpec[] {
       },
     }),
     ...commandsFromOperations(OMNIBOX_CORE_OPERATIONS, {
+      description: {
+        'omnibox.search':
+          'Unified context-aware Omnibox search across conversation messages and active plugin search providers (GET /api/omnibox/search?q=)',
+        'omnibox.suggest':
+          'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)',
+      },
       extraFlags: {
         'omnibox.search': [OMNIBOX_CURRENT_FLAG],
         'omnibox.suggest': [OMNIBOX_CURRENT_FLAG],
@@ -238,6 +267,10 @@ export function searchCommands(): CommandSpec[] {
       flagHelp: {
         'omnibox.search': OMNIBOX_SEARCH_FLAG_HELP,
         'omnibox.suggest': OMNIBOX_CONTEXT_FLAG_HELP,
+      },
+      flagOrder: {
+        'omnibox.search': OMNIBOX_SEARCH_FLAG_ORDER,
+        'omnibox.suggest': [...OMNIBOX_CONTEXT_FLAG_KEYS, 'current'],
       },
       parsePositionals: {
         'omnibox.search': collectQueryPositional,

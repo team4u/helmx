@@ -366,6 +366,19 @@ test('conversations entry: parses and validates [id] <entryId> and --current', a
   assert.equal(noEntry.code, 1)
   assert.equal(parseCliError(noEntry).code, 'missing_conversation_target')
 
+  // Conversation target is resolved before parsing entryId (preserves original diagnostic precedence).
+  const badSingleTarget = await runCliCaptured(['conversations', 'entry', 'bad', '--json'], env)
+  assert.equal(badSingleTarget.code, 1)
+  assert.equal(parseCliError(badSingleTarget).code, 'missing_conversation_target')
+
+  const badSingleCurrentMissing = await runCliCaptured(['conversations', 'entry', '--current', 'bad', '--json'], env)
+  assert.equal(badSingleCurrentMissing.code, 1)
+  assert.equal(parseCliError(badSingleCurrentMissing).code, 'current_conversation_missing')
+
+  const badSingleCurrentInvalidEntry = await runCliCaptured(['conversations', 'entry', '--current', 'bad', '--json'], envCurrent)
+  assert.equal(badSingleCurrentInvalidEntry.code, 1)
+  assert.equal(parseCliError(badSingleCurrentInvalidEntry).code, 'invalid_id')
+
   const badEntry = await runCliCaptured(['conversations', 'entry', '7', 'abc', '--json'], env)
   assert.equal(badEntry.code, 1)
   assert.equal(parseCliError(badEntry).code, 'invalid_id')
@@ -393,9 +406,14 @@ test('conversations entry: parses and validates [id] <entryId> and --current', a
   const extraWithConflict = await runCliCaptured(['conversations', 'entry', '--current', '7', '42', 'x', '--json'], envCurrent)
   assert.equal(extraWithConflict.code, 1)
   assert.equal(parseCliError(extraWithConflict).code, 'unexpected_positional')
+
+  // Existing table-driven commands (e.g. conversations get) retain positional-coercion-before-extra order.
+  const getBadExtra = await runCliCaptured(['conversations', 'get', 'bad', 'extra', '--json'], env)
+  assert.equal(getBadExtra.code, 1)
+  assert.equal(parseCliError(getBadExtra).code, 'invalid_id')
 })
 
-test('conversations grep: parses [id] <pattern> with --current shift, forwards protocol query flags, and renders human/json output', async (t) => {
+test('conversations grep: parses [id] <pattern> with --current shift, preserves literal --limit rules, and renders human/json output', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-grep-')
   const grepHitBody = {
     conversationId: 7,
@@ -411,6 +429,11 @@ test('conversations grep: parses [id] <pattern> with --current shift, forwards p
     {
       'GET /api/conversations/7/grep?pattern=needle&regex=true&ignoreCase=false&scope=tool&afterResetOnly=true&limit=5&cursor=cur-1': () => ({
         body: grepHitBody,
+      }),
+      'GET /api/conversations/7/grep?pattern=needle&limit=1': () => ({ body: grepHitBody }),
+      'GET /api/conversations/7/grep?pattern=needle&limit=101': () => ({
+        status: 400,
+        body: { error: { code: 'validation_error', message: 'limit must be <= 100' } },
       }),
       'GET /api/conversations/9/grep?pattern=missing': () => ({ body: grepEmptyBody }),
     },
@@ -442,6 +465,16 @@ test('conversations grep: parses [id] <pattern> with --current shift, forwards p
   assert.ok(explicit.out.includes('  ...needle here...'), explicit.out)
   assert.ok(explicit.out.includes('more: --cursor cur-2'), explicit.out)
 
+  // Leading-zero integer literal "01" normalizes to 1 (parsePositiveInt), while 101 stays backend-validated (validation_error).
+  const leadingZeroLimit = await runCliCaptured(['conversations', 'grep', '7', 'needle', '--limit', '01', '--json'], env)
+  assert.equal(leadingZeroLimit.code, 0, leadingZeroLimit.err)
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/grep?pattern=needle&limit=1')
+
+  const overMaxLimit = await runCliCaptured(['conversations', 'grep', '7', 'needle', '--limit', '101', '--json'], env)
+  assert.equal(overMaxLimit.code, 1)
+  assert.equal(parseCliError(overMaxLimit).code, 'validation_error')
+  assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/grep?pattern=needle&limit=101')
+
   const currentEmpty = await runCliCaptured(['conversations', 'grep', '--current', 'missing'], envCurrent)
   assert.equal(currentEmpty.code, 0, currentEmpty.err)
   assert.equal(currentEmpty.out, '(no matches in #9; scanned 4 entries)\n')
@@ -455,11 +488,13 @@ test('conversations grep: parses [id] <pattern> with --current shift, forwards p
     { argv: ['conversations', 'grep', '--json'], code: 'missing_positional' },
     { argv: ['conversations', 'grep', '--current', '--json'], envObj: envCurrent, code: 'missing_positional' },
     { argv: ['conversations', 'grep', 'needle', '--json'], code: 'missing_conversation_target' },
+    { argv: ['conversations', 'grep', '--current', 'needle', '--json'], code: 'current_conversation_missing' },
     { argv: ['conversations', 'grep', '--current', '7', 'needle', '--json'], envObj: envCurrent, code: 'conflicting_flags' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', '--json'], code: 'invalid_flag_value' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '101', '--json'], code: 'invalid_flag_value' },
-    { argv: ['conversations', 'grep', '7', 'needle', '--limit', 'abc', '--json'], code: 'invalid_flag_value' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', '--json'], code: 'invalid_id' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '1.0', '--json'], code: 'invalid_id' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', 'abc', '--json'], code: 'invalid_id' },
     { argv: ['conversations', 'grep', '7', 'needle', 'extra', '--json'], code: 'unexpected_positional' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', 'extra', '--json'], code: 'unexpected_positional' },
   ]
   for (const tc of badCases) {
     const res = await runCliCaptured(tc.argv, tc.envObj ?? env)
