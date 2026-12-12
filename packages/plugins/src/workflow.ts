@@ -266,6 +266,7 @@ export function createWorkflowPlugin(): PluginDefinition {
           registry.hydrate()
           await workflows.prepareRecovery()
         },
+        recoveryNodeIds: () => workflows.collectRecoveryNodeIds(),
         async start() {
           await ctx.host.skills.ensureSkill(readWorkflowSkillAsset())
           await workflows.init()

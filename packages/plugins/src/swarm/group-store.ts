@@ -206,6 +206,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const groupQueue = createKeyedQueue<string>()
   const coordCreateQueue = createKeyedQueue<number>()
   let stopping = false
+  let hydratedFromDisk = false
 
   const isAlive = (): boolean => { const c = getCoordinator(); return !stopping && c.isActive() && !c.isShutdown() && !ctx.host.isClosing }
   const logDiagnostic = (msg: string): void => console.error(`[swarm] ${ctx.host.redact(msg)}`)
@@ -400,6 +401,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   }
 
   const resetRuntimeMaps = (): void => {
+    hydratedFromDisk = false
     workerHolds.releaseAll()
     groupQueue.clear()
     coordCreateQueue.clear()
@@ -457,25 +459,64 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
     return purged
   }
 
+  const hydrateFromDisk = async (): Promise<void> => {
+    stopping = false
+    resetRuntimeMaps()
+    dispatcher.resetWatermarks()
+
+    let dirEntries: Array<{ name: string; isDirectory(): boolean }> = []
+    try { dirEntries = await readdir(groupsRootDir(), { withFileTypes: true }) } catch (err) { if (!isEnoent(err)) throw err }
+    const groupIds = dirEntries.filter((e) => e.isDirectory()).map((e) => assertGroupId(e.name))
+    const loadedGroups = await Promise.all(
+      groupIds.map(async (groupId) => ({
+        groupId,
+        loaded: await loadGroupFromDisk({ ...diskPorts, isCoordinatorMissing: (cid) => !getCoordinator().readConversationOrUndefined(cid) }, groupId),
+      })),
+    )
+    for (const { groupId, loaded } of loadedGroups) {
+      groupsById.set(groupId, loaded.record)
+      if (loaded.posts !== undefined) postsByGroup.set(groupId, loaded.posts)
+    }
+    hydratedFromDisk = true
+  }
+
   return {
+    hydrateFromDisk,
+
+    collectRecoveryNodeIds(): Set<string> {
+      const coord = getCoordinator()
+      const nodeIds = new Set<string>()
+      const addRemote = (nodeId: string | undefined): void => {
+        if (typeof nodeId === 'string' && nodeId !== '' && nodeId !== 'local') {
+          nodeIds.add(nodeId)
+        }
+      }
+      for (const g of groupsById.values()) {
+        if (g.status !== 'active') continue
+        for (const m of g.members) {
+          if (m.lifecycle !== 'active') continue
+          const needsRecovery =
+            hasPendingDeliverableWakeup(m) ||
+            m.inflightWakeup !== undefined ||
+            m.inflightNudge !== undefined ||
+            m.lastWakeCompletionSeq !== undefined ||
+            (m.lastWakeTaskSeq !== undefined && (m.lastPostSeq ?? 0) < m.lastWakeTaskSeq)
+          if (!needsRecovery) continue
+          addRemote(coord.readConversationOrUndefined(m.conversationId)?.nodeId ?? m.nodeId)
+        }
+        if (!g.coordinatorDetached && (g.inflightReport !== undefined || g.coordinatorPendingSeq > g.coordinatorNotifiedSeq)) {
+          addRemote(coord.readConversationOrUndefined(g.coordinatorConversationId)?.nodeId)
+        }
+      }
+      return nodeIds
+    },
+
     async loadAllFromDisk() {
       stopping = false
-      resetRuntimeMaps()
-      dispatcher.resetWatermarks()
-
-      let dirEntries: Array<{ name: string; isDirectory(): boolean }> = []
-      try { dirEntries = await readdir(groupsRootDir(), { withFileTypes: true }) } catch (err) { if (!isEnoent(err)) throw err }
-      const groupIds = dirEntries.filter((e) => e.isDirectory()).map((e) => assertGroupId(e.name))
-      const loadedGroups = await Promise.all(
-        groupIds.map(async (groupId) => ({
-          groupId,
-          loaded: await loadGroupFromDisk({ ...diskPorts, isCoordinatorMissing: (cid) => !getCoordinator().readConversationOrUndefined(cid) }, groupId),
-        })),
-      )
-      for (const { groupId, loaded } of loadedGroups) {
-        groupsById.set(groupId, loaded.record)
-        if (loaded.posts !== undefined) postsByGroup.set(groupId, loaded.posts)
+      if (!hydratedFromDisk) {
+        await hydrateFromDisk()
       }
+      hydratedFromDisk = false
       for (const g of groupsById.values()) {
         if (g.status !== 'active') continue
         for (const m of g.members) {

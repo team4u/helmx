@@ -23,12 +23,14 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import {
   createNodeDaemon,
   type NodeDaemon,
 } from '@helmx/node'
 import { isForcedKillExit } from '@helmx/test-kit/node'
 import { KernelRuntime } from '../src/runtime/index.js'
+import type { KernelDiagnosticEvent } from '../src/runtime/diagnostics.js'
 import { startHub } from '@helmx/hub-http'
 import { createPlatform } from '@helmx/platform'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -326,6 +328,248 @@ process.kill(process.pid, 'SIGKILL')
     } finally {
       await daemon?.close()
       await hub.close()
+      await kernel.close()
+    }
+  })
+
+  it('plugin recoveryNodeIds() holds kernel.start() until registered offline node reconnects even when all conversations are idle', async () => {
+    const dataDir = join(rootDir, 'plugin-grace-hold')
+    const nodeDataDir = join(rootDir, 'plugin-grace-hold-node')
+    await mkdir(dataDir, { recursive: true })
+    await mkdir(nodeDataDir, { recursive: true })
+
+    const { models } = makeFauxModels()
+    const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
+      platform: createPlatform,
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      models: models as never,
+      autoResume: false,
+      nodeJoinGraceMs: 8_000,
+    })
+
+    // Reject non-function recoveryNodeIds at registration boundary (400 invalid_service_spec).
+    await assert.rejects(
+      kernel.plugins.register({
+        id: 'ext:invalid-recovery-spec',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'bad',
+            start() {},
+            stop() {},
+            recoveryNodeIds: 'not-a-function' as unknown as () => Iterable<string>,
+          })
+        },
+      }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_service_spec' && err.status === 400,
+    )
+
+    const issued = await kernel.nodes.issueNodeToken('plugin-grace-node')
+    const events: string[] = []
+    let prepared = false
+    let prepareCount = 0
+    let startSawOnline = false
+    let reconcileSawOnline = false
+
+    const probePlugin: PluginDefinition = {
+      id: 'ext:recovery-grace-probe',
+      definePlugin(ctx) {
+        ctx.service({
+          id: 'probe',
+          prepare() {
+            prepareCount += 1
+            prepared = true
+            events.push(`prepare:online=${ctx.host.nodeIpc.isOnline('plugin-grace-node')}`)
+          },
+          recoveryNodeIds() {
+            events.push(`recoveryNodeIds:prepared=${prepared}:online=${ctx.host.nodeIpc.isOnline('plugin-grace-node')}`)
+            return prepared ? ['plugin-grace-node'] : []
+          },
+          start() {
+            startSawOnline = ctx.host.nodeIpc.isOnline('plugin-grace-node')
+            events.push(`start:online=${startSawOnline}`)
+          },
+          reconcile() {
+            reconcileSawOnline = ctx.host.nodeIpc.isOnline('plugin-grace-node')
+            events.push(`reconcile:online=${reconcileSawOnline}`)
+          },
+          stop() {
+            prepared = false
+            events.push('stop')
+          },
+        })
+      },
+    }
+
+    await kernel.plugins.register(probePlugin)
+    const hub = await startHub({ kernel: kernel as never, port: 0 })
+    let daemon: NodeDaemon | undefined
+    try {
+      // All conversations are idle; only the plugin's recoveryNodeIds() declares the offline node.
+      for (const conv of kernel.conversations.listConversations()) {
+        assert.equal(conv.status, 'idle')
+      }
+
+      const startedAt = Date.now()
+      const startPromise = kernel.start()
+      await delay(200)
+      assert.equal(kernel.started, false, 'plugin recoveryNodeIds() must hold kernel.start() while node is offline')
+      assert.equal(prepareCount, 1, 'prepare() must run before node-join-grace')
+      assert.deepEqual(events, [
+        'prepare:online=false',
+        'recoveryNodeIds:prepared=true:online=false',
+      ])
+
+      daemon = await createNodeDaemon({
+        hubUrl: hub.url,
+        identity: { nodeId: 'plugin-grace-node', token: issued.token },
+        dataDir: nodeDataDir,
+        reconnectBaseDelayMs: 100,
+        reconnectMaxDelayMs: 400,
+        log: () => undefined,
+      })
+      assert.ok(await daemon.waitUntilRegistered(), 'daemon should reconnect promptly')
+
+      await startPromise
+      const elapsed = Date.now() - startedAt
+      assert.ok(elapsed >= 150, `start() should have waited for plugin-declared node (elapsed ${elapsed}ms)`)
+      assert.equal(kernel.started, true)
+      assert.equal(prepareCount, 1, 'start() must NOT re-run prepare() after PluginHost.prepare()')
+      assert.equal(startSawOnline, true)
+      assert.equal(reconcileSawOnline, true)
+      assert.deepEqual(events, [
+        'prepare:online=false',
+        'recoveryNodeIds:prepared=true:online=false',
+        'start:online=true',
+        'reconcile:online=true',
+      ])
+
+      // Stopping PluginHost resets host-level servicesPrepared so a newly registered plugin
+      // prepares cleanly on the next prepare(), while already-prepared services stay idempotent.
+      await kernel.plugins.stop()
+      let latePrepareCount = 0
+      await kernel.plugins.register({
+        id: 'ext:late-after-stop',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'late',
+            prepare() {
+              latePrepareCount += 1
+            },
+            start() {},
+            stop() {},
+          })
+        },
+      })
+      await kernel.plugins.prepare()
+      assert.equal(prepareCount, 1, 'already-prepared service stays idempotent across stop/prepare')
+      assert.equal(latePrepareCount, 1, 'newly registered service prepares cleanly after stop()')
+      await kernel.plugins.start()
+      assert.equal(latePrepareCount, 1, 'start() after re-prepare must stay idempotent')
+    } finally {
+      await daemon?.close()
+      await hub.close()
+      await kernel.close()
+    }
+  })
+
+  it('isolates throwing/invalid/unregistered/local recoveryNodeIds() with redacted diagnostics and zero startup stall', async () => {
+    const dataDir = join(rootDir, 'plugin-grace-fault-isolation')
+    await mkdir(dataDir, { recursive: true })
+    const secretValue = 'SECRET_RECOVERY_PROBE_TOKEN_987654'
+    const diagnostics: KernelDiagnosticEvent[] = []
+    const { models } = makeFauxModels()
+    const kernel = await KernelRuntime.open({
+      execution: createEnvFabric,
+      platform: createPlatform,
+      dataDir,
+      cwd: dataDir,
+      model: 'faux/faux-1',
+      models: models as never,
+      autoResume: false,
+      nodeJoinGraceMs: 5_000,
+      onDiagnostic: (event) => diagnostics.push(event),
+    })
+    kernel.stash.addRedaction(secretValue)
+    try {
+      await kernel.plugins.register({
+        id: 'ext:recovery-throws',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'thrower',
+            start() {},
+            stop() {},
+            recoveryNodeIds() {
+              throw new Error(`recovery scan failed with ${secretValue}`)
+            },
+          })
+        },
+      })
+      await kernel.plugins.register({
+        id: 'ext:recovery-invalid-string',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'str-return',
+            start() {},
+            stop() {},
+            // Bare string is technically Iterable<string> in JS and must be rejected as invalid.
+            recoveryNodeIds: () => 'remote-node' as unknown as Iterable<string>,
+          })
+        },
+      })
+      await kernel.plugins.register({
+        id: 'ext:recovery-invalid-non-iterable',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'num-return',
+            start() {},
+            stop() {},
+            recoveryNodeIds: () => 42 as unknown as Iterable<string>,
+          })
+        },
+      })
+      await kernel.plugins.register({
+        id: 'ext:recovery-invalid-element',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'bad-elem',
+            start() {},
+            stop() {},
+            recoveryNodeIds: () => ['valid-ish', 99 as unknown as string],
+          })
+        },
+      })
+      await kernel.plugins.register({
+        id: 'ext:recovery-non-waiting-ids',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'non-wait',
+            start() {},
+            stop() {},
+            recoveryNodeIds: () => ['local', '', '   ', 'unregistered-ghost-node'],
+          })
+        },
+      })
+
+      const startedAt = Date.now()
+      await kernel.start()
+      const elapsed = Date.now() - startedAt
+      assert.equal(kernel.started, true)
+      assert.ok(elapsed < 2_000, `unregistered/local/invalid recoveryNodeIds must not stall startup (elapsed ${elapsed}ms)`)
+
+      const recoveryDiags = diagnostics.filter((d) => d.source === 'plugins.recovery_nodes')
+      assert.equal(recoveryDiags.length, 4, `expected 4 isolated diagnostics, got ${JSON.stringify(recoveryDiags)}`)
+      for (const diag of recoveryDiags) {
+        assert.equal(diag.message.includes(secretValue), false, 'secret must be redacted from diagnostic message')
+        assert.equal(diag.error?.includes(secretValue) ?? false, false, 'secret must be redacted from diagnostic error')
+      }
+      assert.ok(
+        recoveryDiags.some((d) => d.message.includes('ext:recovery-throws') && d.message.includes('[REDACTED]')),
+        'throwing plugin diagnostic should include redacted error detail',
+      )
+    } finally {
       await kernel.close()
     }
   })

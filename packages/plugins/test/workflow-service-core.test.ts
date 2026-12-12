@@ -1866,3 +1866,204 @@ test('SP-6b: consolidated workflow dsl/runs barrels preserve every public export
   assert.ok(DIRECT_WORK_GUIDELINE.includes('Work directly in the current turn by default.'))
   assert.ok(BACKGROUND_DELEGATION_GUIDELINE.includes('ownedBy="human"'))
 })
+
+test('WorkflowService.collectRecoveryNodeIds returns only remote nodes for reattach_subagent and reattach_workflow items', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-recovery-nodes-'))
+  const kv = createMemoryKvStore<RunHeader>()
+  const convNodes = new Map<number, string>([
+    [10, 'node-parent-wf'],
+    [11, 'node-carrier-wf'],
+    [12, 'node-child-wf'],
+    [20, 'node-parent-sub'],
+    [21, 'node-child-sub'],
+    [30, 'local'],
+    [40, 'node-settled-ignored'],
+    [50, 'node-cleanup-ignored'],
+    [60, 'node-fail-ignored'],
+  ])
+
+  const runsDir = join(dir, 'runs')
+  mkdirSync(runsDir, { recursive: true })
+  const writeDetail = (id: string, detail: Record<string, unknown>) => {
+    writeFileSync(join(runsDir, `${id}.detail.json`), JSON.stringify({ id, ...detail }), 'utf8')
+  }
+  const writeJournal = (id: string, lines: Array<Record<string, unknown>>) => {
+    const p = join(runsDir, `${id}.journal.jsonl`)
+    writeFileSync(p, lines.map((l) => JSON.stringify(l)).join('\n') + (lines.length > 0 ? '\n' : ''), 'utf8')
+    return p
+  }
+
+  const now = Date.now()
+  // 1) Settled workflow on remote node -> MUST NOT be returned
+  kv.set('wf_settled_1', {
+    id: 'wf_settled_1',
+    kind: 'workflow',
+    name: 'settled',
+    conversationId: 40,
+    nodeId: 'node-settled-explicit',
+    status: 'completed',
+    phase: 'settled',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+    settledAt: now - 50,
+    journalPath: writeJournal('wf_settled_1', []),
+  })
+
+  // 2) cleanup_only workflow on remote node -> MUST NOT be returned
+  kv.set('wf_cleanup_1', {
+    id: 'wf_cleanup_1',
+    kind: 'workflow',
+    name: 'cleanup',
+    conversationId: 50,
+    nodeId: 'node-cleanup-explicit',
+    childConversationIds: [50],
+    status: 'aborted',
+    phase: 'cleanup_pending',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+    journalPath: writeJournal('wf_cleanup_1', []),
+  })
+
+  // 3) fail_and_abort workflow (missing script source) on remote node -> MUST NOT be returned
+  kv.set('wf_fail_1', {
+    id: 'wf_fail_1',
+    kind: 'workflow',
+    name: 'unrecoverable',
+    conversationId: 60,
+    nodeId: 'node-fail-explicit',
+    status: 'running',
+    phase: 'running',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+    journalPath: writeJournal('wf_fail_1', []),
+  })
+  writeDetail('wf_fail_1', {})
+
+  // 4) reattach_workflow with parent, carrier, child (plus missing child 999 -> caught), explicit nodeId, node state, and journal agent_started
+  kv.set('wf_reattach_1', {
+    id: 'wf_reattach_1',
+    kind: 'workflow',
+    name: 'reattach-wf',
+    conversationId: 10,
+    carrierConversationId: 11,
+    nodeId: 'node-header-wf',
+    childConversationIds: [12, 999],
+    nodes: [{ id: 'agent-1', kind: 'agent', status: 'running', nodeId: 'node-header-step' }],
+    status: 'running',
+    phase: 'suspended',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+    journalPath: writeJournal('wf_reattach_1', [
+      {
+        v: 1,
+        seq: 1,
+        scopePath: 'root',
+        scopeCallIndex: 0,
+        type: 'agent_started',
+        index: 0,
+        key: 'k1',
+        requestId: 'req-j1',
+        execution: { nodeId: 'node-journal-step', conversationId: 998 },
+      },
+    ]),
+  })
+  writeDetail('wf_reattach_1', {
+    script: 'export const meta = { name: "reattach-wf", description: "d" }\nreturn "ok"',
+    nodes: [{ id: 'agent-2', kind: 'agent', status: 'running', nodeId: 'node-detail-step' }],
+  })
+
+  // 5) reattach_subagent with parent conv, child conv, execution.nodeId, and subagentSpec.nodeId
+  kv.set('sub_reattach_1', {
+    id: 'sub_reattach_1',
+    kind: 'subagent',
+    name: 'reattach-sub',
+    conversationId: 20,
+    childConversationIds: [21, 997],
+    execution: { nodeId: 'node-sub-exec', conversationId: 21 },
+    status: 'running',
+    phase: 'suspended',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+  })
+  writeDetail('sub_reattach_1', {
+    subagentSpec: {
+      agentId: 'a1',
+      requestId: 'req-sub-1',
+      prompt: 'do remote work',
+      nodeId: 'node-sub-spec',
+    },
+    subagentMeta: {
+      execution: { nodeId: 'node-sub-meta-exec', conversationId: 21 },
+    },
+  })
+
+  // 6) Local-only reattach workflow -> contributes zero remote nodes
+  kv.set('wf_reattach_local', {
+    id: 'wf_reattach_local',
+    kind: 'workflow',
+    name: 'reattach-local',
+    conversationId: 30,
+    nodeId: 'local',
+    status: 'running',
+    phase: 'suspended',
+    createdAt: now - 100,
+    updatedAt: now - 50,
+    journalPath: writeJournal('wf_reattach_local', []),
+  })
+  writeDetail('wf_reattach_local', {
+    script: 'export const meta = { name: "reattach-local", description: "d" }\nreturn "local-ok"',
+  })
+
+  const makeService = (autoRecoverOnRestart: boolean) =>
+    new WorkflowService({
+      dataDir: dir,
+      kv,
+      autoRecoverOnRestart,
+      deferReconcile: true,
+      host: {
+        spawnAgent: async () => 'ok',
+        invokeAction: async () => ({}),
+        listActions: () => [],
+        getConversation: (id) => {
+          const nodeId = convNodes.get(id)
+          if (nodeId === undefined) throw new HelmxError('not_found', `conversation ${id} not found`, 404)
+          return { ...makeParentSummary(id, dir), nodeId }
+        },
+        abortConversationGuarded: async () => {},
+        emitEvent: () => {},
+      },
+    })
+
+  const svcAutoOff = makeService(false)
+  const svcAutoOn = makeService(true)
+  t.onTestFinished(async () => {
+    await svcAutoOff.close()
+    await svcAutoOn.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  // With autoRecoverOnRestart=false, every non-settled run becomes fail_and_abort/cleanup_only -> empty set
+  await svcAutoOff.prepareRecovery()
+  assert.deepEqual([...svcAutoOff.collectRecoveryNodeIds()], [])
+
+  // With autoRecoverOnRestart=true, only reattach_workflow and reattach_subagent contribute remote nodeIds
+  await svcAutoOn.prepareRecovery()
+  assert.deepEqual([...svcAutoOn.collectRecoveryNodeIds()].sort(), [
+    'node-carrier-wf',
+    'node-child-sub',
+    'node-child-wf',
+    'node-detail-step',
+    'node-header-step',
+    'node-header-wf',
+    'node-journal-step',
+    'node-parent-sub',
+    'node-parent-wf',
+    'node-sub-exec',
+    'node-sub-meta-exec',
+    'node-sub-spec',
+  ])
+
+  // After init() consumes plannedItems, collectRecoveryNodeIds() returns empty
+  await svcAutoOn.init()
+  assert.deepEqual([...svcAutoOn.collectRecoveryNodeIds()], [])
+})

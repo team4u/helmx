@@ -142,6 +142,8 @@ export interface MemberTurnSettledInput {
 }
 
 export interface CollabGroupRuntime {
+  hydrateFromDisk(): Promise<void>
+  collectRecoveryNodeIds(): Set<string>
   loadAllFromDisk(): Promise<void>
   reconcileOrphansOnBoot(): Promise<void>
   reconcileRecoveredGroups(): Promise<void>

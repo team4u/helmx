@@ -611,22 +611,33 @@ export class KernelRuntime {
     if (this.#started) return
     if (this.startPromise) return this.startPromise
     const attempt = (async () => {
+      if (this.pluginHost) {
+        await this.pluginHost.prepare()
+      }
       // Startup node-join grace (bounded, skip-if-empty): when recovery depends on registered remote
-      // nodes that are currently offline, wait for their reconnection before driving plugin recovery
-      // and the scheduler — remote-bound turns/workflows then see online nodes (platform facts, AGENTS.md
-      // reads, RPC reattach all converge) instead of failing fast on a race the Hub itself created by
-      // listening only after recovery. Only meaningful when the composition root already opened the
-      // /ws/node gateway (listen-before-start); waiting without a listener is a no-op bounded sleep,
-      // so `autoResume` startup (kernel opened and started before any server) skips it entirely.
+      // nodes that are currently offline (either conversations with runnable work or plugin recovery
+      // targets declared after `prepare()`), wait for their reconnection before driving plugin start/
+      // recovery and the scheduler — remote-bound turns/workflows/swarms then see online nodes
+      // (platform facts, AGENTS.md reads, RPC reattach all converge) instead of failing fast on a
+      // race the Hub itself created by listening only after recovery. Only meaningful when the
+      // composition root already opened the /ws/node gateway (listen-before-start); waiting without a
+      // listener is a no-op bounded sleep, so `autoResume` startup (kernel opened and started before
+      // any server) skips it entirely.
       const graceMs = this.init.nodeJoinGraceMs ?? 0
       if (graceMs > 0 && !this.init.autoResume && !this.nodeJoinGraceDone) {
         const needed = new Set<string>()
+        const addIfRegisteredOffline = (nodeId: string): void => {
+          if (nodeId === 'local' || nodeId === '') return
+          if (!this.nodes.hasNode(nodeId)) return
+          if (this.envFabric.isOnline(nodeId)) return
+          needed.add(nodeId)
+        }
         for (const meta of this.store.listConvs()) {
-          if (meta.nodeId === 'local' || meta.nodeId === '') continue
           if (!this.svc.tracker.hasRunnableWork(meta.id)) continue
-          if (!this.nodes.hasNode(meta.nodeId)) continue
-          if (this.envFabric.isOnline(meta.nodeId)) continue
-          needed.add(meta.nodeId)
+          addIfRegisteredOffline(meta.nodeId)
+        }
+        for (const nodeId of this.pluginHost?.collectRecoveryNodeIds() ?? []) {
+          addIfRegisteredOffline(nodeId)
         }
         await waitForNodesOnline({
           nodeIds: needed,

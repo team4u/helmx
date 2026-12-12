@@ -11,7 +11,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
+import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import { createWakeDispatcher } from '../src/swarm/wake-dispatcher.js'
@@ -45,9 +45,11 @@ import {
   resolveSwarmConfig,
   shouldFlushCoordinatorReport,
   synthesizeBoardView,
+  type BoardBadgesDoc,
   type BoardPost,
   type BoardReceiptPost,
   type CollabGroupRecord,
+  type SwarmIndexDoc,
   type GroupMemberState,
 } from '../src/swarm.js'
 import { checkCoordinatorEligibility } from '../src/swarm/actions.js'
@@ -4379,4 +4381,272 @@ test('swarm boot recovery: crash-interrupted worker (status=idle, completionSeq=
   assert.equal(m14.lastWakeCompletionSeq, 0)
   assert.equal(m14.lastWakeRequestId, 'swarm-wakeup:grp_latch_boot:genuinely_queued:1-4')
   assert.equal(submitted.some((s) => s.id === 14), false, 'genuinely queued member must not double-wake')
+})
+
+test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly recovery-dependent remote nodes without acquiring holds or double-reading disk', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'helmx-swarm-recovery-nodes-'))
+  try {
+    const writeGroup = (record: CollabGroupRecord, posts: BoardPost[] = []) => {
+      const gdir = join(dir, 'groups', record.id)
+      mkdirSync(gdir, { recursive: true })
+      writeFileSync(join(gdir, 'meta.json'), `${JSON.stringify(record, null, 2)}\n`, 'utf8')
+      writeFileSync(
+        join(gdir, 'board.jsonl'),
+        posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '',
+        'utf8',
+      )
+    }
+
+    // 1) Closed group with pending fields -> MUST be ignored
+    writeGroup(
+      makeGroup({
+        id: 'grp_closed_remote',
+        status: 'closed',
+        coordinatorConversationId: 100,
+        coordinatorPendingSeq: 2,
+        coordinatorNotifiedSeq: 0,
+        headSeq: 2,
+        members: [
+          makeMember({ name: 'w_closed', conversationId: 101, nodeId: 'node-closed', pendingWakeupSeq: 2, readCursorSeq: 0 }),
+        ],
+      }),
+    )
+
+    // 2) Active idle settled group with remote worker & remote coordinator -> MUST return empty
+    writeGroup(
+      makeGroup({
+        id: 'grp_idle_settled',
+        status: 'active',
+        coordinatorConversationId: 200,
+        coordinatorPendingSeq: 2,
+        coordinatorNotifiedSeq: 2,
+        headSeq: 2,
+        members: [
+          makeMember({
+            name: 'w_idle',
+            conversationId: 201,
+            nodeId: 'node-idle-worker',
+            readCursorSeq: 1,
+            pendingWakeupSeq: 1,
+            lastWakeTaskSeq: 1,
+            lastPostSeq: 2,
+          }),
+          makeMember({
+            name: 'w_archived',
+            conversationId: 202,
+            nodeId: 'node-archived',
+            lifecycle: 'archived',
+            archivedAt: 2_000,
+            readCursorSeq: 0,
+            pendingWakeupSeq: 1,
+          }),
+          makeMember({
+            name: 'w_exhausted',
+            conversationId: 203,
+            nodeId: 'node-exhausted',
+            readCursorSeq: 0,
+            pendingWakeupSeq: 1,
+            wakeupRecovery: { toSeq: 1, nextAttempt: 1, exhausted: true },
+          }),
+        ],
+      }),
+      [
+        makePost(1, { groupId: 'grp_idle_settled', from: 'coordinator', to: ['w_idle'], resolvedTargets: ['w_idle'], kind: 'brief', wake: true }),
+        makePost(2, { groupId: 'grp_idle_settled', from: 'w_idle', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'done', wake: true }),
+      ],
+    )
+
+    // 3) Active group with every pending recovery trigger + detached coordinator skipped
+    writeGroup(
+      makeGroup({
+        id: 'grp_pending_members',
+        status: 'active',
+        coordinatorConversationId: 300,
+        coordinatorDetached: true,
+        coordinatorPendingSeq: 5,
+        coordinatorNotifiedSeq: 0,
+        headSeq: 5,
+        members: [
+          // Pending deliverable wakeup; live conversation nodeId overrides persisted m.nodeId
+          makeMember({ name: 'w_wake', conversationId: 301, nodeId: 'node-stale', readCursorSeq: 0, pendingWakeupSeq: 1 }),
+          // Inflight wakeup; conversation missing -> falls back to m.nodeId
+          makeMember({
+            name: 'w_inflight_wake',
+            conversationId: 302,
+            nodeId: 'node-fallback',
+            readCursorSeq: 1,
+            pendingWakeupSeq: 1,
+            inflightWakeup: { requestId: 'req-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 },
+          }),
+          // Inflight nudge
+          makeMember({
+            name: 'w_inflight_nudge',
+            conversationId: 303,
+            nodeId: 'node-nudge',
+            readCursorSeq: 2,
+            pendingWakeupSeq: 2,
+            inflightNudge: { requestId: 'req-2', taskSeq: 2, baseCompletionSeq: 1 },
+          }),
+          // lastWakeCompletionSeq set
+          makeMember({
+            name: 'w_latch',
+            conversationId: 304,
+            nodeId: 'node-latch',
+            readCursorSeq: 3,
+            pendingWakeupSeq: 3,
+            lastWakeCompletionSeq: 1,
+          }),
+          // Unresolved task (lastPostSeq < lastWakeTaskSeq)
+          makeMember({
+            name: 'w_unresolved',
+            conversationId: 305,
+            nodeId: 'node-unresolved',
+            readCursorSeq: 4,
+            pendingWakeupSeq: 4,
+            lastWakeTaskSeq: 4,
+            lastPostSeq: 2,
+          }),
+          // Local member with pending wakeup -> ignored
+          makeMember({
+            name: 'w_local',
+            conversationId: 306,
+            nodeId: 'local',
+            readCursorSeq: 0,
+            pendingWakeupSeq: 5,
+          }),
+        ],
+      }),
+      [
+        makePost(1, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_wake'], resolvedTargets: ['w_wake'], kind: 'brief', wake: true }),
+        makePost(2, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_inflight_nudge'], resolvedTargets: ['w_inflight_nudge'], kind: 'brief', wake: true }),
+        makePost(3, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_latch'], resolvedTargets: ['w_latch'], kind: 'brief', wake: true }),
+        makePost(4, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_unresolved'], resolvedTargets: ['w_unresolved'], kind: 'brief', wake: true }),
+        makePost(5, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_local'], resolvedTargets: ['w_local'], kind: 'brief', wake: true }),
+      ],
+    )
+
+    // 4) Active group with pending coordinator report (non-detached)
+    writeGroup(
+      makeGroup({
+        id: 'grp_pending_coord_report',
+        status: 'active',
+        coordinatorConversationId: 400,
+        coordinatorPendingSeq: 1,
+        coordinatorNotifiedSeq: 0,
+        headSeq: 1,
+        members: [],
+      }),
+      [makePost(1, { groupId: 'grp_pending_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'blocker', wake: true })],
+    )
+
+    // 5) Active group with inflight coordinator report (non-detached)
+    writeGroup(
+      makeGroup({
+        id: 'grp_inflight_coord_report',
+        status: 'active',
+        coordinatorConversationId: 500,
+        coordinatorPendingSeq: 1,
+        coordinatorNotifiedSeq: 1,
+        inflightReport: { requestId: 'rep-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0, hadActiveWorkers: false },
+        headSeq: 1,
+        members: [],
+      }),
+      [makePost(1, { groupId: 'grp_inflight_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'blocker', wake: true })],
+    )
+
+    const convs = new Map<number, Pick<ConversationSummary, 'id' | 'nodeId' | 'status' | 'completionSeq'>>([
+      [100, { id: 100, nodeId: 'node-closed-coord', status: 'idle', completionSeq: 0 }],
+      [200, { id: 200, nodeId: 'node-idle-coord', status: 'idle', completionSeq: 0 }],
+      [201, { id: 201, nodeId: 'node-idle-worker', status: 'idle', completionSeq: 1 }],
+      [300, { id: 300, nodeId: 'node-detached-coord', status: 'idle', completionSeq: 0 }],
+      [301, { id: 301, nodeId: 'node-live-override', status: 'idle', completionSeq: 0 }],
+      [303, { id: 303, nodeId: 'node-nudge', status: 'idle', completionSeq: 1 }],
+      [304, { id: 304, nodeId: 'node-latch', status: 'idle', completionSeq: 1 }],
+      [305, { id: 305, nodeId: 'node-unresolved', status: 'idle', completionSeq: 1 }],
+      [306, { id: 306, nodeId: 'local', status: 'idle', completionSeq: 0 }],
+      [400, { id: 400, nodeId: 'node-coord-pending', status: 'idle', completionSeq: 0 }],
+      [500, { id: 500, nodeId: 'node-coord-inflight', status: 'idle', completionSeq: 0 }],
+    ])
+
+    let active = false
+    const managedIds: number[] = []
+    let lockCalls = 0
+    const fakeCtx = {
+      dataDir: dir,
+      host: {
+        isClosing: false,
+        redact: (text: string) => text,
+        withFileLock: async <T>(_p: string, fn: () => Promise<T>) => {
+          lockCalls += 1
+          return fn()
+        },
+        atomicWriteFile: async (filePath: string, content: string) => {
+          mkdirSync(dirname(filePath), { recursive: true })
+          writeFileSync(filePath, content, 'utf8')
+        },
+        manageConversation: (id: number) => {
+          managedIds.push(id)
+          return () => {}
+        },
+      },
+    } as never
+
+    let indexDoc: SwarmIndexDoc = { workers: [], groups: [] }
+    let badgesDoc: BoardBadgesDoc = { byConversation: {} }
+    const fakeCoordinator = {
+      isActive: () => active,
+      isShutdown: () => false,
+      getConfig: () => resolveSwarmConfig({}),
+      getDocs: () => ({
+        index: { get: () => indexDoc, set: (v: SwarmIndexDoc) => { indexDoc = v } },
+        boardBadges: { get: () => badgesDoc, set: (v: BoardBadgesDoc) => { badgesDoc = v } },
+        boardView: { get: () => null, set: () => {}, delete: () => {}, listConversationIds: () => [] },
+      }),
+      readIndex: () => indexDoc,
+      writeIndex: (next: SwarmIndexDoc) => { indexDoc = next; return next },
+      readConversationOrUndefined: (id: number | undefined) => (id === undefined ? undefined : convs.get(id)),
+      readMemberRuntime: (m: { conversationId: number }) => {
+        const s = convs.get(m.conversationId)
+        return s ? { status: s.status, completionSeq: s.completionSeq } : undefined
+      },
+      reportError: () => {},
+      enqueueDispatch: <T>(_k: string, fn: () => Promise<T>) => fn(),
+      track: <T>(_l: string, fn: () => T) => fn(),
+      settlingWorkers: new Map<string, number>(),
+    } as never
+
+    const runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
+
+    // Phase 1: prepare() hydrates from disk while active === false -> zero manageConversation holds acquired
+    await runtime.hydrateFromDisk()
+    assert.equal(managedIds.length, 0, 'hydrateFromDisk must NOT acquire manageConversation holds during prepare()')
+    const locksAfterHydrate = lockCalls
+    assert.equal(locksAfterHydrate, 5, 'each group directory read once during hydrateFromDisk')
+
+    const recoveryNodes = [...runtime.collectRecoveryNodeIds()].sort()
+    assert.deepEqual(recoveryNodes, [
+      'node-coord-inflight',
+      'node-coord-pending',
+      'node-fallback',
+      'node-latch',
+      'node-live-override',
+      'node-nudge',
+      'node-unresolved',
+    ])
+
+    // Phase 2: start() sets active = true and calls loadAllFromDisk() -> reuses hydrated groups without double disk reads, acquires holds
+    active = true
+    await runtime.loadAllFromDisk()
+    assert.equal(lockCalls, locksAfterHydrate, 'loadAllFromDisk must reuse hydrated groups without re-reading disk')
+    assert.ok(managedIds.includes(201) && managedIds.includes(301), 'loadAllFromDisk must acquire manageConversation holds for active members')
+
+    // Phase 3: stopAndClear() resets hydration state cleanly
+    await runtime.stopAndClear()
+    assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

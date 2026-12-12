@@ -1130,6 +1130,10 @@ export class WorkflowService {
     return this.recovery.prepareRecovery()
   }
 
+  collectRecoveryNodeIds(): Set<string> {
+    return this.recovery.collectRecoveryNodeIds()
+  }
+
   async init(): Promise<void> {
     await this.recovery.init()
     this.presets.init()

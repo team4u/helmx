@@ -476,6 +476,14 @@ export interface PluginServiceSpec {
    * honestly as busy reasons so upgrades never proceed blindly.
    */
   nodeBusyReason?(nodeId: string): string | undefined
+  /**
+   * Optional synchronous read-only declaration of remote `nodeId`s required by upcoming
+   * `start()`/`reconcile()` recovery. Queried right after `prepare()` and before the startup
+   * `node-join-grace` wait so recovery waits for registered offline remote nodes to reconnect.
+   * Return an empty iterable when idle or only local recovery is needed; thrown errors and
+   * invalid return values are isolated via diagnostics without crashing startup.
+   */
+  recoveryNodeIds?(): Iterable<string>
 }
 
 /**

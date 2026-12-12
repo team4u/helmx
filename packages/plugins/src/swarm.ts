@@ -241,6 +241,13 @@ export function createSwarmPlugin(): PluginDefinition {
           return labels
         },
         inUse: () => (active ? groupsRuntime.inUseItems() : []),
+        async prepare() {
+          shutdown = false
+          getConfig()
+          readIndex()
+          await groupsRuntime.hydrateFromDisk()
+        },
+        recoveryNodeIds: () => groupsRuntime.collectRecoveryNodeIds(),
         async start() {
           shutdown = false
           getConfig()

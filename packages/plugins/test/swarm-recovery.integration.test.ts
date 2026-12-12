@@ -6,15 +6,17 @@
  */
 import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
+import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { KernelRuntime } from '@helmx/kernel'
 import { createPlatform } from '@helmx/platform'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
+import { createNodeDaemon, type NodeDaemon } from '../../node/src/index.js'
 import { createSwarmPlugin } from '../src/swarm.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
@@ -1361,6 +1363,196 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       assert.equal(abrtMember.pendingWakeupSeq, 2)
     } finally {
       await app2.close()
+    }
+  })
+
+  // ---------------------------------------------------------------------------
+  // int13: Swarm boot-wakeup waits on registered remote node reconnect via node-join-grace
+  // ---------------------------------------------------------------------------
+
+  test('swarm-int13: Swarm boot recovery holds kernel.start() until remote worker node reconnects, then delivers pending wakeup on the online node', async (t) => {
+    const root = useTempDir(t, 'helmx-swarm-remote-grace-')
+    const dataDir = join(root, 'data')
+    const nodeDataDir = join(root, 'node-data')
+    const workDir = join(root, 'work')
+    mkdirSync(dataDir, { recursive: true })
+    mkdirSync(nodeDataDir, { recursive: true })
+    mkdirSync(workDir, { recursive: true })
+
+    // Phase 1: create registered remote node token, idle coordinator & remote worker conversations,
+    // and persist an active swarm group with an undelivered wakeup for the remote worker.
+    const faux1 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    const k1 = await KernelRuntime.open({
+      execution: createEnvFabric,
+      platform: createPlatform,
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: workDir,
+      model: 'faux/faux-1',
+      providers: [faux1.provider],
+      autoResume: false,
+    })
+    let nodeToken = ''
+    let coordConvId = 0
+    let workerConvId = 0
+    let groupId = ''
+    try {
+      await k1.plugins.register(createSwarmPlugin())
+      await k1.start()
+
+      const issued = await k1.nodes.issueNodeToken('swarm-grace-node')
+      nodeToken = issued.token
+
+      const coordConv = await k1.conversations.createConversation({
+        title: 'Swarm Grace Coordinator',
+        nodeId: 'local',
+        cwd: workDir,
+        tags: [COORDINATOR_TAG],
+      })
+      coordConvId = coordConv.id
+
+      const workerConv = await k1.conversations.createConversation({
+        title: 'Swarm Grace Remote Worker',
+        nodeId: 'swarm-grace-node',
+        cwd: workDir,
+        ownedBy: 'helmx',
+        tags: [WORKER_TAG],
+      })
+      workerConvId = workerConv.id
+
+      const created = (await k1.plugins.invokeAction(
+        SWARM_PLUGIN_ID,
+        'create_group',
+        { title: 'Remote Grace Group' },
+        { conversationId: coordConvId },
+      )) as { groupId: string }
+      groupId = created.groupId
+      await k1.documentStore.flush()
+    } finally {
+      await k1.close()
+    }
+
+    // Seed an active group with an idle remote worker carrying a pending deliverable wakeup (#1).
+    const now = Date.now()
+    const groupDir = join(dataDir, 'plugins', 'builtin%3Aswarm', 'groups', groupId)
+    const metaPath = join(groupDir, 'meta.json')
+    const meta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
+    meta.headSeq = 1
+    meta.members = [
+      {
+        name: 'remote_worker',
+        conversationId: workerConvId,
+        profileId: 'assistant',
+        access: 'readwrite',
+        isolation: 'inherit',
+        nodeId: 'swarm-grace-node',
+        cwd: workDir,
+        lifecycle: 'active',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 1,
+        lastWakeTaskSeq: 1,
+        createdAt: now - 50,
+      },
+    ]
+    const pendingPost: BoardPost = {
+      groupId,
+      seq: 1,
+      from: 'coordinator',
+      to: ['remote_worker'],
+      resolvedTargets: ['remote_worker'],
+      wake: true,
+      kind: 'brief',
+      refs: [],
+      body: 'Execute remote task once swarm-grace-node reconnects.',
+      createdAt: now - 50,
+    }
+    writeFileSync(join(groupDir, 'board.jsonl'), `${JSON.stringify(pendingPost)}\n`, 'utf8')
+    writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf8')
+
+    // Phase 2: reopen with autoResume=false & nodeJoinGraceMs; listen first, verify grace holds
+    // kernel.start() while every conversation is idle, then connect the remote node daemon and
+    // verify the wakeup runs only after the node is online.
+    const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
+    let workerSawOnline = false
+    let kernel2Ref: KernelRuntime | undefined
+    faux2.setResponses([
+      () => {
+        workerSawOnline = kernel2Ref?.envFabric.isOnline('swarm-grace-node') === true
+        return fauxAssistantMessage(
+          [
+            fauxToolCall('swarm_board_post', {
+              to: ['coordinator'],
+              kind: 'done',
+              body: 'Remote wakeup completed after node reconnected.',
+            }),
+          ],
+          { stopReason: 'toolUse' },
+        )
+      },
+      fauxAssistantMessage('Worker finished remote wakeup.'),
+      fauxAssistantMessage('Coordinator received remote worker completion.'),
+    ])
+
+    const k2 = await KernelRuntime.open({
+      execution: createEnvFabric,
+      platform: createPlatform,
+      buildProvider: createPluginBuildProvider(),
+      dataDir,
+      cwd: workDir,
+      model: 'faux/faux-1',
+      providers: [faux2.provider],
+      autoResume: false,
+      nodeJoinGraceMs: 8_000,
+    })
+    kernel2Ref = k2
+    await k2.plugins.register(createSwarmPlugin())
+    const hub = await startHub({ kernel: k2 as never, port: 0 })
+    let daemon: NodeDaemon | undefined
+    try {
+      // Every conversation is idle on restart — only builtin:swarm's recoveryNodeIds() triggers grace.
+      assert.equal(k2.conversations.getConversation(coordConvId).status, 'idle')
+      assert.equal(k2.conversations.getConversation(workerConvId).status, 'idle')
+
+      const startedAt = Date.now()
+      const startPromise = k2.start()
+      await new Promise((r) => setTimeout(r, 200))
+      assert.equal(k2.started, false, 'Swarm pending wakeup must hold kernel.start() while remote node is offline')
+      assert.equal(k2.conversations.getConversation(workerConvId).completionSeq, 0, 'wakeup must not fire before node reconnects')
+
+      daemon = await createNodeDaemon({
+        hubUrl: hub.url,
+        identity: { nodeId: 'swarm-grace-node', token: nodeToken },
+        dataDir: nodeDataDir,
+        reconnectBaseDelayMs: 100,
+        reconnectMaxDelayMs: 400,
+        log: () => undefined,
+      })
+      assert.ok(await daemon.waitUntilRegistered(), 'remote node daemon should reconnect promptly')
+
+      await startPromise
+      const elapsed = Date.now() - startedAt
+      assert.ok(elapsed >= 150, `start() should have waited for swarm-grace-node (elapsed ${elapsed}ms)`)
+      assert.equal(k2.started, true)
+      assert.equal(k2.envFabric.isOnline('swarm-grace-node'), true)
+
+      await waitFor(
+        () =>
+          k2.conversations.getConversation(workerConvId).completionSeq >= 1 &&
+          isSettledStatus(k2.conversations.getConversation(workerConvId).status) &&
+          k2.conversations.getConversation(coordConvId).completionSeq >= 1 &&
+          isSettledStatus(k2.conversations.getConversation(coordConvId).status),
+        { timeoutMs: 8_000 },
+      )
+      assert.equal(workerSawOnline, true, 'remote worker boot-wakeup must execute after swarm-grace-node is online')
+      const board = (await k2.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
+      assert.ok(
+        board.posts.some((p) => p.from === 'remote_worker' && p.kind === 'done'),
+        'remote worker should complete and post done to the board after reconnecting',
+      )
+    } finally {
+      await daemon?.close()
+      await hub.close()
+      await k2.close()
     }
   })
 })

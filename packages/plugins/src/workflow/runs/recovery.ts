@@ -556,6 +556,59 @@ export class StartupRecoveryCoordinator {
     this.recoveryPrepared = true
   }
 
+  /** Read-only declaration of remote nodes required by upcoming `reattach_subagent` / `reattach_workflow` recovery. */
+  collectRecoveryNodeIds(): Set<string> {
+    const { host } = this.core.deps
+    const nodeIds = new Set<string>()
+    const addRemote = (nodeId: string | undefined): void => {
+      if (typeof nodeId === 'string' && nodeId !== '' && nodeId !== 'local') {
+        nodeIds.add(nodeId)
+      }
+    }
+    const addConversationNode = (conversationId: number | undefined): void => {
+      if (conversationId === undefined) return
+      try {
+        addRemote(host.getConversation(conversationId).nodeId)
+      } catch (err) {
+        if (err instanceof HelmxError && (err.code === 'not_found' || err.status === 404)) return
+        throw err
+      }
+    }
+    for (const item of this.plannedItems) {
+      if (item.kind !== 'reattach_subagent' && item.kind !== 'reattach_workflow') continue
+      const { header, detail } = item
+      addConversationNode(header.conversationId)
+      if (header.kind === 'workflow') {
+        addConversationNode(header.carrierConversationId)
+        addRemote(header.nodeId)
+      } else {
+        addRemote(header.execution?.nodeId)
+        addRemote(detail.subagentMeta?.execution?.nodeId)
+        addRemote(detail.subagentSpec?.nodeId)
+        addConversationNode(detail.subagentMeta?.execution?.conversationId)
+      }
+      for (const childId of childIdsOfHeader(header)) {
+        addConversationNode(childId)
+      }
+      for (const node of header.nodes ?? []) {
+        addRemote(node.nodeId)
+      }
+      for (const node of detail.nodes ?? []) {
+        addRemote(node.nodeId)
+        addConversationNode(node.conversationId)
+      }
+      if (item.kind === 'reattach_workflow') {
+        for (const entry of item.journal.entries) {
+          if (entry.type === 'agent_started') {
+            addRemote(entry.execution.nodeId)
+            addConversationNode(entry.execution.conversationId)
+          }
+        }
+      }
+    }
+    return nodeIds
+  }
+
   /** Phase 2 (service.start, before harness.resume): fail unrecoverable items, register ActiveRuns & pre-reattach native children. */
   async init(): Promise<void> {
     if (this.recovered) return

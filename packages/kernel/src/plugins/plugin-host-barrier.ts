@@ -27,15 +27,15 @@ export async function activatePluginServices(
 }
 
 /**
- * Global service startup barrier: runs `prepare()` for all enabled plugins before `start()`,
- * re-checking hard dependencies before each step so an isolated dependency failure prevents
- * dependent plugins from running against a broken peer (`409 plugin_dependency_not_enabled`).
+ * Global service prepare barrier: runs `prepare()` for all enabled plugins in dependency order,
+ * re-checking hard dependencies before each plugin and isolating external-plugin failures.
+ * Idempotent: `prepareServices` skips services whose `prepared` flag is already true.
  */
-export async function runServiceStartBarrier(
+export async function runServicePrepareBarrier(
   plugins: ReadonlyMap<string, PluginState>,
   enabledInOrder: PluginState[],
   onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
-): Promise<void> {
+): Promise<PluginState[]> {
   const prepared: PluginState[] = [];
   for (const state of enabledInOrder) {
     if (!state.enabled) continue;
@@ -50,6 +50,20 @@ export async function runServiceStartBarrier(
       await onIsolatedFailure(state, err);
     }
   }
+  return prepared;
+}
+
+/**
+ * Global service startup barrier: runs `prepare()` for all enabled plugins before `start()`,
+ * re-checking hard dependencies before each step so an isolated dependency failure prevents
+ * dependent plugins from running against a broken peer (`409 plugin_dependency_not_enabled`).
+ */
+export async function runServiceStartBarrier(
+  plugins: ReadonlyMap<string, PluginState>,
+  enabledInOrder: PluginState[],
+  onIsolatedFailure: (state: PluginState, err: unknown) => Promise<void>,
+): Promise<void> {
+  const prepared = await runServicePrepareBarrier(plugins, enabledInOrder, onIsolatedFailure);
   const started: PluginState[] = [];
   for (const state of prepared) {
     if (!state.enabled) continue;

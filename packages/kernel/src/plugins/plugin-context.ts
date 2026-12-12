@@ -348,6 +348,14 @@ export function createPluginContext(options: CreatePluginContextOptions): HelmxP
           { pluginId, serviceId: spec.id },
         );
       }
+      if (spec.recoveryNodeIds !== undefined && typeof spec.recoveryNodeIds !== 'function') {
+        throw new HelmxError(
+          'invalid_service_spec',
+          `Plugin ${pluginId} service ${spec.id} recoveryNodeIds must be a function`,
+          400,
+          { pluginId, serviceId: spec.id },
+        );
+      }
       const reconcileAfter = normalizeServiceReconcileAfter(pluginId, spec.id, spec.reconcileAfter);
       if (state.services.some((s) => s.id === spec.id)) {
         throw new HelmxError('duplicate_service', `Plugin ${pluginId} declared duplicate service ${spec.id}`, 409);

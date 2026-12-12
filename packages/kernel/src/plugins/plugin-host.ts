@@ -87,6 +87,7 @@ import {
 import { PluginHostGate } from './plugin-host-gate.js';
 import { enabledStatesInDependencyOrder, enabledStatesInReconcileOrder } from './plugin-host-deps.js';
 import {
+  runServicePrepareBarrier,
   runServiceReconcileBarrier,
   runServiceStartBarrier,
   stopEnabledPluginServices,
@@ -136,8 +137,10 @@ export class PluginHost {
   private configWriteMutex = createKeyedMutex<string>();
   protected disposed = false;
   protected registerSeq = 0;
+  protected servicesPrepared = false;
   protected servicesStarted: boolean;
   protected servicesReconciled = false;
+  protected preparePromise?: Promise<void>;
   protected startPromise?: Promise<void>;
   protected reconcilePromise?: Promise<void>;
   protected gate = new PluginHostGate();
@@ -154,6 +157,7 @@ export class PluginHost {
     });
     this.uiRegistry = new UiRegistry(options.buildProvider, (id) => this.getPluginLifecycle(id));
     this.servicesStarted = options.deferServices !== true;
+    this.servicesPrepared = this.servicesStarted;
     for (const name of Object.keys(HOOK_ALLOWED_ACTIONS) as HookName[]) {
       this.pipelines.set(name, new HookPipeline(name));
     }
@@ -279,6 +283,30 @@ export class PluginHost {
     });
   }
 
+  async prepare(): Promise<void> {
+    this.assertNotDisposed();
+    if (this.servicesStarted || this.servicesPrepared) return;
+    if (this.preparePromise) return this.preparePromise;
+    const run = this.gate.withWriteLock(async () => {
+      if (this.servicesStarted || this.servicesPrepared) return;
+      for (const state of this.plugins.values()) {
+        state.servicesStopped = false;
+      }
+      await runServicePrepareBarrier(
+        this.plugins,
+        enabledStatesInDependencyOrder(this.plugins),
+        (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
+      );
+      this.servicesPrepared = true;
+    });
+    this.preparePromise = run;
+    try {
+      await run;
+    } finally {
+      this.preparePromise = undefined;
+    }
+  }
+
   async start(): Promise<void> {
     this.assertNotDisposed();
     if (this.servicesStarted) return;
@@ -288,11 +316,17 @@ export class PluginHost {
       for (const state of this.plugins.values()) {
         state.servicesStopped = false;
       }
-      await runServiceStartBarrier(
-        this.plugins,
-        enabledStatesInDependencyOrder(this.plugins),
-        (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
-      );
+      try {
+        await runServiceStartBarrier(
+          this.plugins,
+          enabledStatesInDependencyOrder(this.plugins),
+          (state, err) => rollbackIsolatedPlugin(state, err, 'enable', this.lifecycleContext()),
+        );
+      } catch (err) {
+        this.servicesPrepared = false;
+        throw err;
+      }
+      this.servicesPrepared = true;
       this.servicesStarted = true;
     });
     this.startPromise = run;
@@ -334,7 +368,10 @@ export class PluginHost {
   async stop(): Promise<void> {
     this.assertNotDisposed();
     await this.gate.withWriteLock(async () => {
-      if (!this.servicesStarted) return;
+      if (!this.servicesStarted) {
+        this.servicesPrepared = false;
+        return;
+      }
       const stopping = enabledStatesInDependencyOrder(this.plugins);
       for (const state of stopping) {
         if (state.enabled) {
@@ -349,6 +386,7 @@ export class PluginHost {
           if (state.phase === 'deactivating') state.phase = 'idle';
           state.servicesStopped = true;
         }
+        this.servicesPrepared = false;
         this.servicesStarted = false;
         this.servicesReconciled = false;
       }
@@ -529,6 +567,75 @@ export class PluginHost {
       }
     }
     return reasons.length > 0 ? reasons.join('; ') : undefined;
+  }
+
+  /**
+   * Collects optional `recoveryNodeIds()` declarations across all active enabled plugins' services
+   * (zero plugin-ID hardcoding). Queried after `prepare()` and before the startup `node-join-grace`
+   * wait; isolates thrown errors or invalid return shapes per service by emitting a redacted
+   * diagnostic (`source: 'plugins.recovery_nodes'`) without crashing startup.
+   */
+  collectRecoveryNodeIds(): Set<string> {
+    this.assertNotDisposed();
+    const out = new Set<string>();
+    const emit = this.options.emitDiagnostic ?? this.fallbackEmitDiagnostic;
+    for (const [pluginId, state] of this.plugins) {
+      if (!isPluginStateActive(state) || state.servicesStopped === true) continue;
+      for (const svc of state.services) {
+        if (svc.recoveryNodeIds === undefined) continue;
+        try {
+          const raw = svc.recoveryNodeIds();
+          if (
+            raw === null ||
+            raw === undefined ||
+            typeof raw === 'string' ||
+            typeof (raw as { [Symbol.iterator]?: unknown })[Symbol.iterator] !== 'function'
+          ) {
+            emit({
+              level: 'error',
+              source: 'plugins.recovery_nodes',
+              message: this.redactProjectionText(
+                `Plugin ${pluginId} service ${svc.id} returned invalid recoveryNodeIds (${raw === null ? 'null' : typeof raw})`,
+              ),
+            });
+            continue;
+          }
+          let invalidElement = false;
+          const collected: string[] = [];
+          for (const item of raw) {
+            if (typeof item !== 'string') {
+              invalidElement = true;
+              emit({
+                level: 'error',
+                source: 'plugins.recovery_nodes',
+                message: this.redactProjectionText(
+                  `Plugin ${pluginId} service ${svc.id} returned non-string element in recoveryNodeIds (${typeof item})`,
+                ),
+              });
+              break;
+            }
+            const trimmed = item.trim();
+            if (trimmed.length > 0) {
+              collected.push(trimmed);
+            }
+          }
+          if (!invalidElement) {
+            for (const id of collected) out.add(id);
+          }
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : String(err);
+          emit({
+            level: 'error',
+            source: 'plugins.recovery_nodes',
+            message: this.redactProjectionText(
+              `Plugin ${pluginId} service ${svc.id} recoveryNodeIds check failed: ${errMessage}`,
+            ),
+            error: err,
+          });
+        }
+      }
+    }
+    return out;
   }
 
   consumeCapability<T>(capabilityId: string): ReadonlyArray<ProvidedCapability<T>> {
@@ -880,6 +987,9 @@ export class PluginHost {
         (id) => removePluginRegistries(id, this.registries()),
       );
     } finally {
+      this.servicesPrepared = false;
+      this.servicesStarted = false;
+      this.servicesReconciled = false;
       for (const coreOwnerId of this.coreOwnerIds) {
         this.tracker.removePlugin(coreOwnerId);
         this.capabilityRegistry.removePlugin(coreOwnerId);
