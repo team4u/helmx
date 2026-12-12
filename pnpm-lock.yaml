@@ -564,6 +564,9 @@ importers:
       cron-parser:
         specifier: ^5.10.4
         version: 5.10.4
+      diff:
+        specifier: 8.0.4
+        version: 8.0.4
     devDependencies:
       '@happy-dom/global-registrator':
         specifier: ^21.0.4

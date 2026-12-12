@@ -167,7 +167,8 @@
     "@earendil-works/pi-durable": "1.10.0",
     "@helmx/env-io": "workspace:*",
     "@helmx/protocol": "workspace:*",
-    "cron-parser": "^5.10.4"
+    "cron-parser": "^5.10.4",
+    "diff": "8.0.4"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.4",

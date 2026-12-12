@@ -153,6 +153,88 @@ describe('git-diff validators and -z parsers', () => {
     assert.deepEqual(hunks[0]!.rows[4], { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' })
   })
 
+  it('parseUnifiedDiffHunks preserves --/++ hunk lines while closing hunks on subsequent file headers', () => {
+    const sqlPatch = [
+      'diff --git a/query.sql b/query.sql',
+      '--- a/query.sql',
+      '+++ b/query.sql',
+      '@@ -1,3 +1,3 @@',
+      ' SELECT 1;',
+      '--- old sql comment',
+      '+++ new marker',
+      ' SELECT 2;',
+      '--- a/second.sql',
+      '+++ b/second.sql',
+      '@@ -5,1 +5,1 @@',
+      '-DROP TABLE a;',
+      '+DROP TABLE b;',
+      'diff --git a/third.sql b/third.sql',
+      'index 111..222 100644',
+      '--- a/third.sql',
+      '+++ b/third.sql',
+      '@@ -1,4 +1,4 @@',
+      '-truncated old',
+      '+truncated new',
+      '--- a/fourth.sql',
+      '+++ b/fourth.sql',
+      '@@ -2,1 +2,1 @@',
+      '-x',
+      '+y',
+      '',
+    ].join('\n')
+    const hunks = parseUnifiedDiffHunks(sqlPatch)
+    assert.equal(hunks.length, 4)
+    assert.deepEqual(hunks[0]!.rows, [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'SELECT 1;' },
+      { kind: 'remove', oldLine: 2, text: '-- old sql comment' },
+      { kind: 'add', newLine: 2, text: '++ new marker' },
+      { kind: 'context', oldLine: 3, newLine: 3, text: 'SELECT 2;' },
+    ])
+    assert.deepEqual(hunks[1]!.rows, [
+      { kind: 'remove', oldLine: 5, text: 'DROP TABLE a;' },
+      { kind: 'add', newLine: 5, text: 'DROP TABLE b;' },
+    ])
+    assert.deepEqual(hunks[2]!.rows, [
+      { kind: 'remove', oldLine: 1, text: 'truncated old' },
+      { kind: 'add', newLine: 1, text: 'truncated new' },
+    ])
+    assert.deepEqual(hunks[3]!.rows, [
+      { kind: 'remove', oldLine: 2, text: 'x' },
+      { kind: 'add', newLine: 2, text: 'y' },
+    ])
+  })
+
+  it('parseUnifiedDiffHunks accepts U+2028/U+2029 in hunk section headers while preserving file header boundaries', () => {
+    const patch = [
+      '--- a/sep.ts',
+      '+++ b/sep.ts',
+      '@@ -12,2 +12,2 @@ function demo(\u2028) {',
+      '-oldA',
+      '+newA',
+      ' keepA',
+      '--- a/sep2.ts',
+      '+++ b/sep2.ts',
+      '@@ -20,1 +20,1 @@ label\u2029tail',
+      '-oldB',
+      '+newB',
+      '',
+    ].join('\n')
+    const hunks = parseUnifiedDiffHunks(patch)
+    assert.equal(hunks.length, 2)
+    assert.equal(hunks[0]!.oldStart, 12)
+    assert.equal(hunks[0]!.header, '@@ -12,2 +12,2 @@ function demo(\u2028) {')
+    assert.deepEqual(hunks[0]!.rows, [
+      { kind: 'remove', oldLine: 12, text: 'oldA' },
+      { kind: 'add', newLine: 12, text: 'newA' },
+      { kind: 'context', oldLine: 13, newLine: 13, text: 'keepA' },
+    ])
+    assert.equal(hunks[1]!.oldStart, 20)
+    assert.deepEqual(hunks[1]!.rows, [
+      { kind: 'remove', oldLine: 20, text: 'oldB' },
+      { kind: 'add', newLine: 20, text: 'newB' },
+    ])
+  })
+
   it('computeWordDiffSegments reconstructs lines verbatim and returns undefined above char budget', () => {
     const oldText = 'const answer = oldValue + 1'
     const newText = 'const answer = newValue + 2'

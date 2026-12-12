@@ -12,6 +12,7 @@
  *   and MCP/other tools -> clean explicit tool name + structured object input + unwrapped output;
  * - Strictly redacts all string values and bounds payload sizes without fabricating missing fields.
  */
+import { diffArrays } from 'diff'
 import {
   TOOL_DIFF_MAX_ROW_CHARS,
   TOOL_DIFF_MAX_ROWS,
@@ -23,6 +24,7 @@ import {
   type ToolDiffRow,
   type ToolEditDiff,
 } from '@helmx/protocol'
+import { parseUnifiedDiffHunks } from '../git-diff/git-diff-parser.js'
 
 export interface AcpRawToolCallState {
   readonly toolCallId: string
@@ -56,7 +58,10 @@ const MAX_INPUT_STRING_CHARS = 16_384
 const MAX_INPUT_ARRAY_ITEMS = 64
 const MAX_INPUT_OBJECT_KEYS = 48
 const MAX_INPUT_DEPTH = 6
-const MAX_LCS_CELLS = 120_000
+// Deterministic cross-pair cell & Myers edit budgets so large/multi-pair replacements fall back in O(N) without stalling the Hub.
+const MAX_PAIR_DIFF_CELLS = 120_000
+const MAX_PAIR_DIFF_EDIT_LENGTH = TOOL_DIFF_MAX_ROWS * 2
+const MAX_PAIR_DIFF_TIMEOUT_MS = 250
 
 const BASH_TOOL_NAMES = new Set([
   'bash',
@@ -97,7 +102,6 @@ const IDENTIFIER_TOOL_NAME_RE = /^[A-Za-z][A-Za-z0-9_.:/-]{0,79}$/
 const TITLE_PREFIX_TOOL_RE = /^([A-Za-z][A-Za-z0-9_.-]{1,63})\s*(?::|\()/
 const BASH_EXIT_HEADER_RE = /^Command exited with code (-?\d+)\.(?:\r?\n\r?\nCommand output:\r?\n([\s\S]*)|\r?\n([\s\S]*)|$)/
 const EXIT_CODE_PREFIX_RE = /^Exit code:\s*(-?\d+)(?:\r?\n([\s\S]*)|$)/i
-const UNIFIED_HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/
 
 function clampString(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text
@@ -532,145 +536,76 @@ function splitContentLines(text: string): string[] {
   return lines
 }
 
-function parseUnifiedDiff(diffText: string, redact: (s: string) => string): ToolEditDiff | undefined {
-  const lines = diffText.split(/\r?\n/)
+function createToolDiffBuilder(redact: (s: string) => string) {
   const rows: ToolDiffRow[] = []
   let addedLines = 0
   let removedLines = 0
   let firstChangedLine: number | undefined
   let truncated = false
+  let budgetExhausted = false
   let textChars = 0
-  let inHunk = false
   let oldLine = 1
   let newLine = 1
 
-  const pushRow = (row: ToolDiffRow): void => {
-    if (rows.length >= TOOL_DIFF_MAX_ROWS || textChars + row.text.length > TOOL_DIFF_MAX_TEXT_CHARS) {
-      truncated = true
-      return
-    }
-    rows.push(row)
-    textChars += row.text.length
-  }
-
-  for (const rawLine of lines) {
-    const hunk = UNIFIED_HUNK_RE.exec(rawLine)
-    if (hunk) {
-      inHunk = true
-      oldLine = Math.max(1, Number(hunk[1]))
-      newLine = Math.max(1, Number(hunk[2]))
-      continue
-    }
-    if (!inHunk) continue
-    if (rawLine.startsWith('diff --git ') || rawLine.startsWith('--- ') || rawLine.startsWith('+++ ')) {
-      inHunk = false
-      continue
-    }
-    if (rawLine.startsWith('\\ No newline')) continue
-    const prefix = rawLine[0]
-    if (prefix === '+') {
-      const text = clampString(redact(rawLine.slice(1)), TOOL_DIFF_MAX_ROW_CHARS)
-      addedLines += 1
-      if (firstChangedLine === undefined) firstChangedLine = newLine
-      pushRow({ kind: 'add', newLine, text })
-      newLine += 1
-    } else if (prefix === '-') {
-      const text = clampString(redact(rawLine.slice(1)), TOOL_DIFF_MAX_ROW_CHARS)
-      removedLines += 1
-      if (firstChangedLine === undefined) firstChangedLine = newLine
-      pushRow({ kind: 'remove', oldLine, text })
-      oldLine += 1
-    } else if (prefix === ' ') {
-      const text = clampString(redact(rawLine.slice(1)), TOOL_DIFF_MAX_ROW_CHARS)
-      pushRow({ kind: 'context', oldLine, newLine, text })
-      oldLine += 1
-      newLine += 1
-    }
-  }
-
-  if (rows.length === 0 || firstChangedLine === undefined) return undefined
   return {
-    rows,
-    addedLines,
-    removedLines,
-    firstChangedLine,
-    truncated,
+    seek(oldStart: number, newStart: number): void {
+      oldLine = Math.max(1, oldStart)
+      newLine = Math.max(1, newStart)
+    },
+    push(kind: 'add' | 'remove' | 'context', rawText: string): void {
+      if (kind === 'add') addedLines += 1
+      else if (kind === 'remove') removedLines += 1
+      if (kind !== 'context') firstChangedLine ??= newLine
+
+      if (budgetExhausted || rows.length >= TOOL_DIFF_MAX_ROWS) {
+        budgetExhausted = true
+        truncated = true
+      } else {
+        let text = redact(rawText)
+        if (text.length > TOOL_DIFF_MAX_ROW_CHARS) {
+          truncated = true
+          text = clampString(text, TOOL_DIFF_MAX_ROW_CHARS)
+        }
+        if (textChars + text.length > TOOL_DIFF_MAX_TEXT_CHARS) {
+          budgetExhausted = true
+          truncated = true
+        } else {
+          rows.push(
+            kind === 'add'
+              ? { kind: 'add', newLine, text }
+              : kind === 'remove'
+                ? { kind: 'remove', oldLine, text }
+                : { kind: 'context', oldLine, newLine, text },
+          )
+          textChars += text.length
+        }
+      }
+
+      if (kind !== 'add') oldLine += 1
+      if (kind !== 'remove') newLine += 1
+    },
+    markTruncated(): void {
+      truncated = true
+    },
+    finish(): ToolEditDiff | undefined {
+      if (rows.length === 0 || firstChangedLine === undefined) return undefined
+      return { rows, addedLines, removedLines, firstChangedLine, truncated }
+    },
   }
 }
 
-function diffLineArrays(
-  oldLines: readonly string[],
-  newLines: readonly string[],
-): Array<{ kind: 'context' | 'remove' | 'add'; text: string }> {
-  let prefix = 0
-  while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
-    prefix += 1
-  }
-  let suffix = 0
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
-  const out: Array<{ kind: 'context' | 'remove' | 'add'; text: string }> = []
-  for (let i = 0; i < prefix; i += 1) {
-    out.push({ kind: 'context', text: oldLines[i]! })
-  }
-
-  const midOld = oldLines.slice(prefix, oldLines.length - suffix)
-  const midNew = newLines.slice(prefix, newLines.length - suffix)
-
-  if (midOld.length * midNew.length <= MAX_LCS_CELLS && midOld.length > 0 && midNew.length > 0) {
-    const m = midOld.length
-    const n = midNew.length
-    const dp = new Int32Array((m + 1) * (n + 1))
-    const stride = n + 1
-    for (let i = m - 1; i >= 0; i -= 1) {
-      for (let j = n - 1; j >= 0; j -= 1) {
-        if (midOld[i] === midNew[j]) {
-          dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1
-        } else {
-          const down = dp[(i + 1) * stride + j]!
-          const right = dp[i * stride + (j + 1)]!
-          dp[i * stride + j] = down >= right ? down : right
-        }
-      }
+function parseUnifiedDiff(diffText: string, redact: (s: string) => string): ToolEditDiff | undefined {
+  const hunks = parseUnifiedDiffHunks(diffText)
+  if (hunks.length === 0) return undefined
+  const diff = createToolDiffBuilder(redact)
+  for (const hunk of hunks) {
+    if (!Number.isSafeInteger(hunk.oldStart) || !Number.isSafeInteger(hunk.newStart)) return undefined
+    diff.seek(hunk.oldStart, hunk.newStart)
+    for (const row of hunk.rows) {
+      diff.push(row.kind, row.text)
     }
-    let i = 0
-    let j = 0
-    while (i < m && j < n) {
-      if (midOld[i] === midNew[j]) {
-        out.push({ kind: 'context', text: midOld[i]! })
-        i += 1
-        j += 1
-      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
-        out.push({ kind: 'remove', text: midOld[i]! })
-        i += 1
-      } else {
-        out.push({ kind: 'add', text: midNew[j]! })
-        j += 1
-      }
-    }
-    while (i < m) {
-      out.push({ kind: 'remove', text: midOld[i]! })
-      i += 1
-    }
-    while (j < n) {
-      out.push({ kind: 'add', text: midNew[j]! })
-      j += 1
-    }
-  } else {
-    for (const line of midOld) out.push({ kind: 'remove', text: line })
-    for (const line of midNew) out.push({ kind: 'add', text: line })
   }
-
-  for (let i = oldLines.length - suffix; i < oldLines.length; i += 1) {
-    out.push({ kind: 'context', text: oldLines[i]! })
-  }
-  return out
+  return diff.finish()
 }
 
 function buildEditDiffFromPairs(
@@ -679,58 +614,63 @@ function buildEditDiffFromPairs(
   redact: (s: string) => string,
 ): ToolEditDiff | undefined {
   if (pairs.length === 0) return undefined
-  const rows: ToolDiffRow[] = []
-  let addedLines = 0
-  let removedLines = 0
-  let firstChangedLine: number | undefined
-  let truncated = false
-  let textChars = 0
-
-  const pushRow = (row: ToolDiffRow): void => {
-    if (rows.length >= TOOL_DIFF_MAX_ROWS || textChars + row.text.length > TOOL_DIFF_MAX_TEXT_CHARS) {
-      truncated = true
-      return
-    }
-    rows.push(row)
-    textChars += row.text.length
-  }
+  const diff = createToolDiffBuilder(redact)
+  let remainingDiffCells = MAX_PAIR_DIFF_CELLS
 
   for (const pair of pairs) {
     if (pair.oldText === pair.newText) continue
     const oldLines = splitContentLines(pair.oldText)
     const newLines = splitContentLines(pair.newText)
-    const ops = diffLineArrays(oldLines, newLines)
-    let oldLine = pair.startLine ?? fallbackStartLine ?? 1
-    let newLine = pair.startLine ?? fallbackStartLine ?? 1
+    const startLine = pair.startLine ?? fallbackStartLine ?? 1
+    diff.seek(startLine, startLine)
 
-    for (const op of ops) {
-      const text = clampString(redact(op.text), TOOL_DIFF_MAX_ROW_CHARS)
-      if (op.kind === 'context') {
-        pushRow({ kind: 'context', oldLine, newLine, text })
-        oldLine += 1
-        newLine += 1
-      } else if (op.kind === 'remove') {
-        removedLines += 1
-        if (firstChangedLine === undefined) firstChangedLine = newLine
-        pushRow({ kind: 'remove', oldLine, text })
-        oldLine += 1
-      } else {
-        addedLines += 1
-        if (firstChangedLine === undefined) firstChangedLine = newLine
-        pushRow({ kind: 'add', newLine, text })
-        newLine += 1
-      }
+    let prefix = 0
+    while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
+      prefix += 1
     }
+    let suffix = 0
+    while (
+      suffix < oldLines.length - prefix &&
+      suffix < newLines.length - prefix &&
+      oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
+    ) {
+      suffix += 1
+    }
+
+    for (let i = 0; i < prefix; i += 1) diff.push('context', oldLines[i]!)
+
+    const midOldEnd = oldLines.length - suffix
+    const midNewEnd = newLines.length - suffix
+    const midOldLen = midOldEnd - prefix
+    const midNewLen = midNewEnd - prefix
+    let usedDiff = false
+    if (midOldLen > 0 && midNewLen > 0) {
+      const cells = midOldLen * midNewLen
+      if (cells <= remainingDiffCells) {
+        remainingDiffCells -= cells
+        const changes = diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
+          maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
+          timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
+        })
+        if (changes !== undefined) {
+          usedDiff = true
+          for (const change of changes) {
+            const kind = change.added ? 'add' : change.removed ? 'remove' : 'context'
+            for (const line of change.value) diff.push(kind, line)
+          }
+        }
+      }
+      if (!usedDiff) diff.markTruncated()
+    }
+    if (!usedDiff) {
+      for (let i = prefix; i < midOldEnd; i += 1) diff.push('remove', oldLines[i]!)
+      for (let i = prefix; i < midNewEnd; i += 1) diff.push('add', newLines[i]!)
+    }
+
+    for (let i = midOldEnd; i < oldLines.length; i += 1) diff.push('context', oldLines[i]!)
   }
 
-  if (rows.length === 0 || firstChangedLine === undefined) return undefined
-  return {
-    rows,
-    addedLines,
-    removedLines,
-    firstChangedLine,
-    truncated,
-  }
+  return diff.finish()
 }
 
 function normalizeStatus(rawStatus: string | undefined): { status: 'running' | 'done' | 'error'; isError: boolean } {
