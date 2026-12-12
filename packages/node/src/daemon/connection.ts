@@ -14,12 +14,13 @@ import process from 'node:process';
 import { WebSocket } from 'ws';
 import { createBirpc, type BirpcReturn } from 'birpc';
 import type {
+  DaemonNodeCapabilities,
+  DaemonNodeRegisterInput,
   EnvExecOutputEvent,
   NodeEnvRpcFunctions,
   NodeHealthSnapshot,
   NodeHeartbeatInput,
   NodeInstallMode,
-  NodeRegisterInput,
   NodeRegisterResult,
   NodeUpgradeCheckInput,
   NodeUpgradeCheckResult,
@@ -37,10 +38,21 @@ import { getNodeVersion } from './upgrader.js';
 
 /** Hub-side RPC functions invoked by the node daemon (`register`, `heartbeat`, event streams). */
 export interface HubSideFunctions {
-  register(input: NodeRegisterInput): Promise<NodeRegisterResult>;
+  register(input: DaemonNodeRegisterInput): Promise<NodeRegisterResult>;
   heartbeat(nodeId: string, input?: NodeHeartbeatInput): Promise<boolean>;
   onEnvExecOutput(event: EnvExecOutputEvent): Promise<void> | void;
 }
+
+/**
+ * Handshake capabilities advertised by this daemon: `DaemonNodeCapabilities` (`Readonly<Required<NodeCapabilities>>`)
+ * enforces compile-time declaration of every capability flag so adding a new optional wire capability never slips
+ * past `@helmx/node`. The Hub must never infer support from the birpc proxy (every property is callable there).
+ */
+const DAEMON_CAPABILITIES: DaemonNodeCapabilities = Object.freeze({
+  upgrades: true,
+  pipeProcess: true,
+  envScanTree: true,
+});
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const REGISTER_TIMEOUT_MS = 15_000;
@@ -448,9 +460,7 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
               installMode: deps.installMode,
               ...(deps.upgradeAttemptId !== undefined ? { upgradeAttemptId: deps.upgradeAttemptId } : {}),
               ...(health !== undefined ? { health } : {}),
-              // Handshake capabilities: this daemon always mounts the upgrade RPCs and `/ws/node-pipe`; the Hub
-              // must never infer support from the birpc proxy (every property is callable there).
-              capabilities: { upgrades: true, pipeProcess: true },
+              capabilities: DAEMON_CAPABILITIES,
             })
             .then((result) => ({ kind: 'ack', result })),
           REGISTER_TIMEOUT_MS,

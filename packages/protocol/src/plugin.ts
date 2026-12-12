@@ -1341,7 +1341,7 @@ export interface HelmxHostEnvApi {
   ): Promise<T>
   /**
    * Single-RPC bounded directory tree snapshot on `nodeId` (0ms `409 node_offline` when offline;
-   * falls back cleanly to bounded `listDir` walk on older daemons lacking `envScanTree`).
+   * older daemons lacking `envScanTree` fail explicitly with `501 node_capability_unsupported`).
    */
   scanNodeTree(
     nodeId: string,

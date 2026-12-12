@@ -26,7 +26,7 @@ export interface ScanLocalTreeOptions extends EnvScanTreeOptions {
   signal?: AbortSignal
 }
 
-/** Normalize an extension allowlist to lowercase `.`-prefixed suffixes (shared with the remote `listDir` fallback walk in `@helmx/envfabric`). */
+/** Normalize an extension allowlist to lowercase `.`-prefixed suffixes. */
 export function normalizeExtensionSet(extensions: readonly string[] | undefined): ReadonlySet<string> | undefined {
   if (extensions === undefined || extensions.length === 0) return undefined
   const set = new Set<string>()

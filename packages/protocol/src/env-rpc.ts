@@ -40,7 +40,17 @@ export interface NodeCapabilities {
   upgrades: boolean
   /** Daemon supports cross-node bidirectional pipe processes (`nodePipeOpen` / `/ws/node-pipe`). */
   pipeProcess?: boolean
+  /** Daemon supports single-RPC bounded directory tree snapshots (`envScanTree`). */
+  envScanTree?: boolean
 }
+
+/**
+ * Compile-time strict capability declaration emitted by a current-generation `@helmx/node` daemon:
+ * every capability flag in `NodeCapabilities` is required so new capabilities cannot be silently omitted
+ * by production daemon code, while `NodeRegisterInput.capabilities` keeps newer flags optional on the
+ * wire reception side so Hub treats older daemons' omissions as undeclared (pre-RPC `501`).
+ */
+export type DaemonNodeCapabilities = Readonly<Required<NodeCapabilities>>
 
 /** Hub-side automatic node version-follow state exposed on `NodeInfo` and `node.changed` for observability. */
 export type NodeAutoUpgradePhase =
@@ -202,6 +212,11 @@ export interface NodeRegisterInput {
   health?: NodeHealthSnapshot
   /** Capabilities declared by the daemon at registration (absent on older daemons = undeclared = unsupported). */
   capabilities?: NodeCapabilities
+}
+
+/** Registration payload emitted by the production `@helmx/node` daemon (requires full `DaemonNodeCapabilities`). */
+export type DaemonNodeRegisterInput = Omit<NodeRegisterInput, 'capabilities'> & {
+  readonly capabilities: DaemonNodeCapabilities
 }
 
 /** Upgrade completion heartbeat commit: the candidate new daemon confirms the upgrade result to the Hub via heartbeat. */
@@ -620,9 +635,10 @@ export interface NodeEnvRpcFunctions {
   /**
    * Single-RPC bounded directory tree snapshot executed locally on the node (ignores hidden entries
    * when `ignoreHidden !== false`, skips `ignoreDirs` and symlinks safely, normalizes `relPath` to POSIX `/`).
-   * Optional on older daemons: callers fall back cleanly to bounded concurrent `listDir` walks.
+   * Daemons advertise support via `NodeCapabilities.envScanTree`; undeclared or unsupported daemons
+   * fail explicitly with `501 node_capability_unsupported`.
    */
-  envScanTree?(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
+  envScanTree(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
   envCanonicalPath(input: { path: string; cwd?: string }): Promise<RpcResult<string>>
   envExists(input: { path: string; cwd?: string }): Promise<RpcResult<boolean>>
 

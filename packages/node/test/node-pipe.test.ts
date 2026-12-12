@@ -21,7 +21,7 @@ import { WebSocketServer } from 'ws';
 import { NODE_PIPE_FRAME, type NodeEnvRpcFunctions, type NodeRegisterInput } from '@helmx/protocol';
 import { waitFor } from '@helmx/test-kit';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
-import { createDaemonConnectionManager } from '../src/daemon/connection.js';
+import { createDaemonConnectionManager, type HubSideFunctions } from '../src/daemon/connection.js';
 import { createNodeEnvRpcServer } from '../src/daemon/env-rpc-server.js';
 import { decodeWsRawData } from '../src/daemon/env-rpc-shared.js';
 import {
@@ -351,7 +351,35 @@ test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes deta
   try {
     conn.connect();
     assert.equal(await conn.waitUntilRegistered(10_000), true);
-    assert.deepEqual(seenCapabilities, { upgrades: true, pipeProcess: true });
+    assert.deepEqual(seenCapabilities, { upgrades: true, pipeProcess: true, envScanTree: true });
+    // Compile-time guard: production daemon registration (`HubSideFunctions['register']`) must require
+    // `capabilities` and every capability flag including `envScanTree` (never silently omitted).
+    type DaemonRegisterArg = Parameters<HubSideFunctions['register']>[0];
+    const _validDaemonReg: DaemonRegisterArg = {
+      nodeId: 'n',
+      token: 'n:s',
+      hostname: 'h',
+      platform: 'linux',
+      capabilities: { upgrades: true, pipeProcess: true, envScanTree: true },
+    };
+    assert.equal(_validDaemonReg.capabilities.envScanTree, true);
+    const _missingEnvScanTree: DaemonRegisterArg = {
+      nodeId: 'n',
+      token: 'n:s',
+      hostname: 'h',
+      platform: 'linux',
+      // @ts-expect-error omitting capabilities.envScanTree must fail compilation on daemon registration
+      capabilities: { upgrades: true, pipeProcess: true },
+    };
+    // @ts-expect-error omitting capabilities altogether must fail compilation on daemon registration
+    const _missingCapabilities: DaemonRegisterArg = {
+      nodeId: 'n',
+      token: 'n:s',
+      hostname: 'h',
+      platform: 'linux',
+    };
+    void _missingEnvScanTree;
+    void _missingCapabilities;
     assert.ok(nodeRpc !== undefined);
 
     // Open a detachable pipe: active workload count stays 0

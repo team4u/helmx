@@ -151,12 +151,13 @@ export interface NodeMetadata {
   readonly upgradeSupport: { readonly check: boolean; readonly upgrade: boolean }
 }
 
-/** Validate declared registration capabilities: `upgrades` must be boolean and optional `pipeProcess` must be boolean. */
+/** Validate declared registration capabilities: `upgrades` must be boolean and optional capability flags must be boolean. */
 function isValidCapabilities(value: unknown): value is NodeCapabilities {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const o = value as Record<string, unknown>
   if (typeof o['upgrades'] !== 'boolean') return false
   if (o['pipeProcess'] !== undefined && typeof o['pipeProcess'] !== 'boolean') return false
+  if (o['envScanTree'] !== undefined && typeof o['envScanTree'] !== 'boolean') return false
   return true
 }
 
@@ -506,6 +507,7 @@ export class NodeRegistry {
             capabilities: {
               upgrades: capabilities.upgrades,
               ...(capabilities.pipeProcess !== undefined ? { pipeProcess: capabilities.pipeProcess } : {}),
+              ...(capabilities.envScanTree !== undefined ? { envScanTree: capabilities.envScanTree } : {}),
             },
           }
         : {}),

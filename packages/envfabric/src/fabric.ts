@@ -61,7 +61,7 @@ import { createScopedExecutionEnv, type EnvTarget, type ScopedExecutionEnv } fro
 import type { EnvOptionsComposer } from './env-types.js'
 import { attachNodeTunnelGateway } from './ws-tunnel-gateway.js'
 import { attachNodePipeGateway } from './ws-pipe-gateway.js'
-import { attachNodeWsGateway } from './ws-gateway.js'
+import { attachNodeWsGateway, NodeTransportClosedError } from './ws-gateway.js'
 import { normalizeOpenPipeProcessInput, openLocalPipeProcess } from './local-pipe.js'
 import { scanNodeTree } from './scan-tree.js'
 import { createScopedNodeFs, createTargetLock } from './scoped-fs.js'
@@ -173,7 +173,7 @@ export interface ExecutionPort {
    * Single-RPC bounded directory tree snapshot on `nodeId`:
    * - 0ms `409 node_offline` fail-fast for offline remote nodes (never waits 30s or falls back to local);
    * - `local` executes `scanLocalDirectoryTree` in-process;
-   * - remote invokes `envScanTree` RPC and falls back cleanly to bounded concurrent `listDir` walk on older daemons.
+   * - remote invokes `envScanTree` RPC and fails explicitly with `501 node_capability_unsupported` on daemons lacking it.
    */
   scanTree(nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult>
   /**
@@ -492,6 +492,12 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     return entry
   }
 
+  /** True when the remote node is registered and its WebSocket is currently OPEN (not CLOSING/CLOSED). */
+  const isNodeTransportOpen = (nodeId: string): boolean => {
+    const conn = registry.get(nodeId)
+    return conn !== undefined && conn.socket.readyState === conn.socket.OPEN
+  }
+
   /** Require an online node's RPC (shared by IPC bridge; fails immediately when offline without waiting for reconnect). */
   const requireRpc = async (nodeId: string, signal?: AbortSignal): Promise<NodeEnvRpcFunctions> => {
     if (signal?.aborted) throw new HelmxError('aborted', 'IPC call cancelled', 499)
@@ -662,17 +668,27 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         )
       const fn = rpc!.envPathUsage
       if (fn === undefined) throw envPathUsageUnsupported()
-      // birpc may resolve to undefined (gateway absorbs missing-method errors on old daemons): explicitly allow undefined.
+      // Custom transports may resolve missing-method errors on old daemons to undefined: explicitly allow undefined.
       let result: RpcResult<import('@helmx/protocol').NodePathUsage> | undefined
       try {
         result = await fn({ path: expectedPath })
       } catch (error) {
         // birpc proxy exposes every property as a function: calling a missing method on an older daemon rejects
-        // with `function ... not found`—classify this as unsupported (501) rather than scan failure or local fallback;
-        // transport/timeout errors remain 502.
+        // with `function ... not found` (or JSON-serialized `{}` over WS while the connection remains open)—
+        // classify this as unsupported (501) rather than scan failure or local fallback; transport/timeout errors remain 502.
         const message = error instanceof Error ? error.message : String(error)
         if (message.includes('[birpc] function') && message.includes('not found')) {
           throw envPathUsageUnsupported({ cause: message })
+        }
+        if (
+          typeof error === 'object' &&
+          error !== null &&
+          !Array.isArray(error) &&
+          !(error instanceof Error) &&
+          Object.keys(error as Record<string, unknown>).length === 0 &&
+          isNodeTransportOpen(nodeId)
+        ) {
+          throw envPathUsageUnsupported()
         }
         throw new HelmxError(
           'node_path_usage_failed',
@@ -682,7 +698,7 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         )
       }
       if (result === undefined || result === null) {
-        // Older daemon without `envPathUsage`: birpc gateway `onGeneralError` absorbed it as undefined—classify
+        // Older daemon without `envPathUsage` on a custom transport resolving to undefined/null—classify
         // as unsupported (501), never fall back to local and never treat as an empty snapshot.
         throw envPathUsageUnsupported()
       }
@@ -754,7 +770,8 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
     ): Promise<EnvScanTreeResult> {
       return scanNodeTree(
         {
-          isOnline: execution.isOnline,
+          isOnline: (id) => (id === 'local' ? true : isNodeTransportOpen(id)),
+          supportsEnvScanTree: (id) => id === 'local' || registry.get(id)?.capabilities?.envScanTree === true,
           nodePlatformOf: execution.nodePlatformOf,
           envFor: execution.envFor,
           getNodeEnvRpc: (id) => registry.getNodeEnvRpc(id),
@@ -867,11 +884,12 @@ export function createEnvFabric(options: EnvFabricOptions): EnvFabric {
         value = (await call(input as never)) as RpcResult<NodeUpgradeResult> | undefined
       } catch (error) {
         if (isBirpcMethodNotFound(error)) throw notSupported(nodeId, 'nodeUpgrade', error.message)
+        if (transport.$closed === true || error instanceof NodeTransportClosedError) {
+          return { kind: 'transportClosed' }
+        }
         throw error
       }
-      // birpc `$close` rejects in-flight calls and the gateway's onGeneralError swallows that rejection into
-      // `undefined`: only a closed transport turns an empty reply into "preempted" (caller waits for commit);
-      // any other empty reply stays a reply and fails the caller's boundary validation.
+      // Preserve compatibility for custom transports whose `$close` resolves pending calls to `undefined`.
       if ((value as unknown) === undefined && transport.$closed === true) return { kind: 'transportClosed' }
       return { kind: 'reply', value }
     },
