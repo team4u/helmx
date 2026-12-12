@@ -17,6 +17,7 @@ import {
   type InputOrigin,
   type ModelCatalogEntry,
   type ModelTierCatalogEntry,
+  type ModelTurnTraceSource,
   type NodeAutoUpgradeStatus,
   type OmniboxSurfaceContext,
   type OmniboxSurfaceKind,
@@ -369,6 +370,16 @@ export interface ModelCatalogInfo extends ModelCatalogDefaults {
 
 const nonEmptyStr = (v: unknown): string | undefined => (typeof v === 'string' && v !== '' ? v : undefined)
 
+function parseModelTurnTraceSource(raw: unknown): ModelTurnTraceSource | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const rec = raw as Record<string, unknown>
+  const pluginId = typeof rec['pluginId'] === 'string' ? rec['pluginId'].trim() : ''
+  const liveDoc = typeof rec['liveDoc'] === 'string' ? rec['liveDoc'].trim() : ''
+  const archiveDoc = typeof rec['archiveDoc'] === 'string' ? rec['archiveDoc'].trim() : ''
+  if (pluginId === '' || liveDoc === '' || archiveDoc === '') return undefined
+  return { pluginId, liveDoc, archiveDoc }
+}
+
 export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray((raw as { models?: unknown }).models)) {
     throw new Error('Invalid model catalog format')
@@ -404,6 +415,7 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
         : undefined
     const defaultNodeId = nonEmptyStr(entry.defaultNodeId)
     const defaultCwd = nonEmptyStr(entry.defaultCwd)
+    const turnTrace = parseModelTurnTraceSource(entry.turnTrace)
     return {
       id,
       provider: entry.provider,
@@ -414,6 +426,7 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
       ...(executionMode !== undefined ? { executionMode } : {}),
       ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
       ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+      ...(turnTrace !== undefined ? { turnTrace } : {}),
       thinkingLevels:
         Array.isArray(levels) && levels.every((l) => typeof l === 'string') && levels.length > 0
           ? (levels as string[])
@@ -434,6 +447,7 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
           : undefined
       const tierDefaultNodeId = nonEmptyStr(entry.defaultNodeId)
       const tierDefaultCwd = nonEmptyStr(entry.defaultCwd)
+      const tierTurnTrace = parseModelTurnTraceSource(entry.turnTrace)
       modelTiers.push({
         id: entry.id!,
         model: entry.model!,
@@ -444,6 +458,7 @@ export function normalizeModelCatalogInfo(raw: unknown): ModelCatalogInfo {
         ...(tierExecutionMode !== undefined ? { executionMode: tierExecutionMode } : {}),
         ...(tierDefaultNodeId !== undefined ? { defaultNodeId: tierDefaultNodeId } : {}),
         ...(tierDefaultCwd !== undefined ? { defaultCwd: tierDefaultCwd } : {}),
+        ...(tierTurnTrace !== undefined ? { turnTrace: tierTurnTrace } : {}),
         ...(Array.isArray(entry.thinkingLevels) && entry.thinkingLevels.every((l) => typeof l === 'string')
           ? { thinkingLevels: entry.thinkingLevels }
           : {}),

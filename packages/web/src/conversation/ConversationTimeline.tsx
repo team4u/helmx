@@ -48,7 +48,6 @@ import {
 } from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import {
-  buildActiveEntryIndex,
   buildAssistantModelBoundaries,
   buildLiveTimelineTail,
   buildSettledTimelinePrefix,
@@ -56,11 +55,11 @@ import {
   findLatestProcessTurnKey,
   isQueuedTimelineItem,
   lastEditableHumanInput,
-  resolveAssistantAnchorEntry,
   type EditRequestTarget,
   type ProcessShortcutCommand,
   type TimelineItem,
 } from './timeline-model.js'
+import { useExternalTurnTraces } from './use-external-turn-traces.js'
 import { useTimelineScroll, type TimelineOutlineScrollRequest } from './use-timeline-scroll.js'
 
 interface TimelineBeforeCommitSnapshotProps {
@@ -167,6 +166,21 @@ export function ConversationTimeline({
 
   const isWorking = conversation.status === 'working'
   const isCompacting = conversation.contextUsage?.compacting === true
+  const { settled: fallbackSettledExternalTraces, live: fallbackLiveExternalTrace } = useExternalTurnTraces({
+    enabled: timelineItems === undefined,
+    conversationId: conversation.id,
+    detailEntries,
+    modelRefs: [
+      conversation.model,
+      conversation.effectiveModelRef,
+      conversation.modelOverride,
+      conversationDetail?.model,
+      conversationDetail?.effectiveModelRef,
+      conversationDetail?.modelOverride,
+    ],
+    liveActive: timelineItems === undefined && (isWorking || live !== undefined),
+    liveTaskId: live?.generation?.taskId,
+  })
   const fallbackSettledPrefix = useMemo(
     () =>
       timelineItems !== undefined
@@ -174,8 +188,11 @@ export function ConversationTimeline({
         : buildSettledTimelinePrefix(detailEntries, {
             timelineRenderers: groupedUi.timelineRenderers,
             toolViews: groupedUi.toolViews,
+            ...(fallbackSettledExternalTraces !== undefined
+              ? { externalTraces: { settled: fallbackSettledExternalTraces } }
+              : {}),
           }),
-    [timelineItems, detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews],
+    [timelineItems, detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews, fallbackSettledExternalTraces],
   )
   const items = useMemo(() => {
     if (timelineItems !== undefined) return timelineItems
@@ -186,9 +203,27 @@ export function ConversationTimeline({
       compacting: isCompacting,
       timelineRenderers: groupedUi.timelineRenderers,
       toolViews: groupedUi.toolViews,
+      ...(fallbackSettledExternalTraces !== undefined || fallbackLiveExternalTrace !== null
+        ? {
+            externalTraces: {
+              ...(fallbackSettledExternalTraces !== undefined ? { settled: fallbackSettledExternalTraces } : {}),
+              ...(fallbackLiveExternalTrace !== null ? { live: fallbackLiveExternalTrace } : {}),
+            },
+          }
+        : {}),
     })
     return tail.length === 0 ? prefix.items : [...prefix.items, ...tail]
-  }, [timelineItems, fallbackSettledPrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews])
+  }, [
+    timelineItems,
+    fallbackSettledPrefix,
+    live,
+    isWorking,
+    isCompacting,
+    groupedUi.timelineRenderers,
+    groupedUi.toolViews,
+    fallbackSettledExternalTraces,
+    fallbackLiveExternalTrace,
+  ])
 
   const resolvedForkedFrom = forkedFrom ?? conversation.forkedFrom ?? conversationDetail?.forkedFrom
   const forkPartition = useMemo(() => partitionForkTimelineItems(items, resolvedForkedFrom), [items, resolvedForkedFrom])
@@ -202,7 +237,6 @@ export function ConversationTimeline({
   const isForkFolded = canCollapseFork && effectiveForkCollapsed
   const visibleItems = isForkFolded ? forkPartition.branchItems : items
 
-  const activeEntriesById = useMemo(() => buildActiveEntryIndex(detailEntries), [detailEntries])
   const hasLiveTurn = items.some((item) => item.kind === 'assistant' && item.live)
   const [toolCallsStore] = useState(() => createTimelineToolCallsStore(collectToolCallsByName(items)))
   useIsomorphicLayoutEffect(() => {
@@ -413,7 +447,6 @@ export function ConversationTimeline({
         <AssistantTurnView
           turn={item}
           conversation={conversation}
-          anchorEntry={resolveAssistantAnchorEntry(item.entryIds, activeEntriesById)}
           isLatestTurn={item.key === lastAssistantKey}
           isTrailingTurn={item.key === trailingAssistantKey}
           isLatestProcessTurn={item.key === latestProcessTurnKey}

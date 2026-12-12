@@ -6,8 +6,9 @@
  */
 import { useMemo } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationLive } from '@helmx/protocol/browser'
-import { useConversationLive, useGroupedUi } from '../../lib/store-context.js'
+import { useConversationLive, useConversationSummary, useGroupedUi } from '../../lib/store-context.js'
 import { buildLiveTimelineTail, buildSettledTimelinePrefix, type TimelineItem } from '../timeline-model.js'
+import { useExternalTurnTraces } from '../use-external-turn-traces.js'
 
 const EMPTY_ENTRIES: ReadonlyArray<ConversationEntry> = []
 
@@ -28,15 +29,32 @@ export function useConversationPaneTimeline(
   isCompacting: boolean,
 ): ConversationPaneTimeline {
   const live = useConversationLive(conversationId, staged)
+  const summary = useConversationSummary(conversationId)
   const groupedUi = useGroupedUi()
   const detailEntries = detail?.entries ?? EMPTY_ENTRIES
+  const { settled: settledExternalTraces, live: liveExternalTrace } = useExternalTurnTraces({
+    enabled: true,
+    conversationId,
+    detailEntries,
+    modelRefs: [
+      summary?.model,
+      summary?.effectiveModelRef,
+      summary?.modelOverride,
+      detail?.model,
+      detail?.effectiveModelRef,
+      detail?.modelOverride,
+    ],
+    liveActive: isWorking || live !== undefined || staged,
+    liveTaskId: live?.generation?.taskId,
+  })
   const settledTimelinePrefix = useMemo(
     () =>
       buildSettledTimelinePrefix(detailEntries, {
         timelineRenderers: groupedUi.timelineRenderers,
         toolViews: groupedUi.toolViews,
+        ...(settledExternalTraces !== undefined ? { externalTraces: { settled: settledExternalTraces } } : {}),
       }),
-    [detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews],
+    [detailEntries, groupedUi.timelineRenderers, groupedUi.toolViews, settledExternalTraces],
   )
   const timelineTail = useMemo(
     () =>
@@ -46,8 +64,25 @@ export function useConversationPaneTimeline(
         compacting: isCompacting,
         timelineRenderers: groupedUi.timelineRenderers,
         toolViews: groupedUi.toolViews,
+        ...(settledExternalTraces !== undefined || liveExternalTrace !== null
+          ? {
+              externalTraces: {
+                ...(settledExternalTraces !== undefined ? { settled: settledExternalTraces } : {}),
+                ...(liveExternalTrace !== null ? { live: liveExternalTrace } : {}),
+              },
+            }
+          : {}),
       }),
-    [settledTimelinePrefix, live, isWorking, isCompacting, groupedUi.timelineRenderers, groupedUi.toolViews],
+    [
+      settledTimelinePrefix,
+      live,
+      isWorking,
+      isCompacting,
+      groupedUi.timelineRenderers,
+      groupedUi.toolViews,
+      settledExternalTraces,
+      liveExternalTrace,
+    ],
   )
   const timelineItems = useMemo(
     () =>

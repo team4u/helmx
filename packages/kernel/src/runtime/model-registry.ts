@@ -13,11 +13,12 @@ import type {
   ModelExecutionMode,
   ModelProvidersRefreshResult,
   ModelTierSpec,
+  ModelTurnTraceSource,
   PluginProviderOptions,
 } from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import type { ModelDefaultsStore, ModelSource } from '../platform-ports.js'
-import { normalizePluginProviderOptions } from '../plugins/provider-coordinator.js'
+import { normalizePluginProviderOptions, stampProviderTurnTrace } from '../plugins/provider-coordinator.js'
 import type { SecretStash } from '../services/index.js'
 import { createDiagnosticEmitter, type KernelDiagnosticEmitter } from './diagnostics.js'
 import {
@@ -122,6 +123,7 @@ export class ModelRegistry {
       isClosed: this.isClosed,
       emitDiagnostic,
       executionModeOf: (providerId) => this.runtimeTracker.executionModeOf(providerId),
+      turnTraceOf: (providerId) => this.runtimeTracker.turnTraceOf(providerId),
     })
     this.modelsCurrent = initialModels
     this.defaultModel = defaults.model
@@ -167,6 +169,7 @@ export class ModelRegistry {
 
   async listModels(): Promise<ModelCatalog> {
     const executionModeOf = (providerId: string): ModelExecutionMode => this.runtimeTracker.executionModeOf(providerId)
+    const turnTraceOf = (providerId: string): ModelTurnTraceSource | undefined => this.runtimeTracker.turnTraceOf(providerId)
     const catalog = await listModelCatalog(this.modelsCurrent, {
       model: this.defaultModel,
       thinkingLevel: this.defaultThinkingLevel,
@@ -175,6 +178,7 @@ export class ModelRegistry {
       compactionThinkingLevel: this.defaultCompactionThinkingLevel,
       disabledModels: this.disabledModels,
       executionModeOf,
+      turnTraceOf,
     })
     const tiers = this.getRegisteredTiers()
     if (Object.keys(tiers).length > 0) {
@@ -183,6 +187,7 @@ export class ModelRegistry {
         tiers,
         (p, m) => this.isModelDisabled(p, m),
         executionModeOf,
+        turnTraceOf,
       )
     }
     return catalog
@@ -191,6 +196,11 @@ export class ModelRegistry {
   /** Execution mode declared by the provider (`'agent_turn'` or `'llm'`). */
   executionModeOf(providerId: string): ModelExecutionMode {
     return this.runtimeTracker.executionModeOf(providerId)
+  }
+
+  /** External turn trace sessionDoc source declared by the provider (when present). */
+  turnTraceOf(providerId: string): ModelTurnTraceSource | undefined {
+    return this.runtimeTracker.turnTraceOf(providerId)
   }
 
   /** Machine-readable 409 error code reported when stateless single-shot completion targets an `agent_turn` provider. */
@@ -529,6 +539,8 @@ export class ModelRegistry {
       provider.id,
       options,
     )
+    // Validate pluginId ownership before mutating or queueing runtime provider state.
+    stampProviderTurnTrace(pluginId, provider.id, normalizedOptions?.turnTrace)
     const registered = await this.enqueueModelsChange(async () => {
       const conflict = await this.runtimeTracker.findConflict(provider.id)
       if (conflict !== undefined) {

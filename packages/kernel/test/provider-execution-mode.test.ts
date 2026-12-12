@@ -128,6 +128,35 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
         () => kernel.models.registerRuntimeProvider(p, 'test:direct', 'not-an-object' as unknown as PluginProviderOptions),
         (err: unknown) => err instanceof HelmxError && err.code === 'invalid_provider_spec' && err.status === 400,
       )
+      for (const badTurnTrace of [
+        null,
+        'not-an-object',
+        [],
+        {},
+        { liveDoc: '', archiveDoc: 'archive' },
+        { liveDoc: '   ', archiveDoc: 'archive' },
+        { liveDoc: 'live', archiveDoc: '' },
+        { liveDoc: 'live', archiveDoc: '   ' },
+        { liveDoc: 123, archiveDoc: 'archive' },
+      ]) {
+        await assert.rejects(
+          () =>
+            kernel.plugins.register({
+              id: `test:bad-trace-${Math.random().toString(36).slice(2, 8)}`,
+              definePlugin(ctx) {
+                ctx.provider(p, { turnTrace: badTurnTrace as never })
+              },
+            }),
+          (err: unknown) => err instanceof HelmxError && err.code === 'invalid_provider_spec' && err.status === 400,
+        )
+      }
+      await assert.rejects(
+        () =>
+          kernel.models.registerRuntimeProvider(p, undefined, {
+            turnTrace: { liveDoc: 'turn-live', archiveDoc: 'turn-archive' },
+          }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_provider_spec' && err.status === 400,
+      )
     } finally {
       await kernel.close()
     }
@@ -174,6 +203,12 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
           ctx.provider(agentProvider, {
             executionMode: 'agent_turn',
             disableAutoCompaction: true,
+            // Caller-supplied pluginId must be ignored and overwritten with the registering plugin's real ID.
+            turnTrace: {
+              liveDoc: ' turn-live ',
+              archiveDoc: ' turn-archive ',
+              pluginId: 'evil:spoofed',
+            } as unknown as PluginProviderOptions['turnTrace'],
           })
         },
       })
@@ -194,7 +229,13 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       assert.equal(Object.hasOwn(llmEntry, 'executionMode'), false, 'llm models must omit executionMode')
       assert.equal(Object.hasOwn(llmEntry, 'defaultNodeId'), false)
       assert.equal(Object.hasOwn(llmEntry, 'defaultCwd'), false)
+      assert.equal(Object.hasOwn(llmEntry, 'turnTrace'), false, 'llm models must omit turnTrace')
 
+      const expectedTurnTrace = {
+        pluginId: 'test:agent-provider',
+        liveDoc: 'turn-live',
+        archiveDoc: 'turn-archive',
+      }
       const agentEntry = catalog.models.find((m) => m.provider === 'agent-drv' && m.modelId === 'worker/m1')
       assert.ok(agentEntry)
       assert.equal(agentEntry.available, true)
@@ -202,6 +243,7 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       assert.equal(agentEntry.contextWindow, undefined, 'helmxContextWindowKnown: false must omit contextWindow')
       assert.equal(agentEntry.defaultNodeId, 'node-west')
       assert.equal(agentEntry.defaultCwd, '/srv/workspace')
+      assert.deepEqual(agentEntry.turnTrace, expectedTurnTrace)
 
       const codingTier = catalog.modelTiers?.find((t) => t.id === 'coding')
       assert.ok(codingTier)
@@ -209,16 +251,21 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       assert.equal(codingTier.executionMode, 'agent_turn')
       assert.equal(codingTier.defaultNodeId, 'node-west')
       assert.equal(codingTier.defaultCwd, '/srv/workspace')
+      assert.deepEqual(codingTier.turnTrace, expectedTurnTrace)
 
       const fastTier = catalog.modelTiers?.find((t) => t.id === 'fast')
       assert.ok(fastTier)
       assert.equal(fastTier.available, true)
       assert.equal(Object.hasOwn(fastTier, 'executionMode'), false, 'llm tier must omit executionMode')
+      assert.equal(Object.hasOwn(fastTier, 'turnTrace'), false, 'llm tier must omit turnTrace')
 
-      // resolveModelRef propagates executionMode for both concrete and tier refs.
+      // resolveModelRef propagates executionMode and turnTrace for both concrete and tier refs.
       assert.equal(kernel.models.resolveModelRef('agent-drv/worker/m1').executionMode, 'agent_turn')
+      assert.deepEqual(kernel.models.resolveModelRef('agent-drv/worker/m1').turnTrace, expectedTurnTrace)
       assert.equal(kernel.models.resolveModelRef('tier/coding').executionMode, 'agent_turn')
+      assert.deepEqual(kernel.models.resolveModelRef('tier/coding').turnTrace, expectedTurnTrace)
       assert.equal(kernel.models.resolveModelRef('tier/fast').executionMode, undefined)
+      assert.equal(kernel.models.resolveModelRef('tier/fast').turnTrace, undefined)
 
       // Default model MAY be an agent_turn model or tier.
       await kernel.models.setDefaultModel('tier/coding')
@@ -253,13 +300,15 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       assert.equal(disabledTier.available, false)
       assert.equal(Object.hasOwn(disabledTier, 'executionMode'), false)
       assert.equal(Object.hasOwn(disabledTier, 'defaultNodeId'), false)
+      assert.equal(Object.hasOwn(disabledTier, 'turnTrace'), false)
+      assert.equal(kernel.models.turnTraceOf('agent-drv'), undefined)
       tiersMap = {}
     } finally {
       await kernel.close()
     }
   })
 
-  it('preserves executionMode and disableAutoCompaction when provider unregister fails and rolls back', async () => {
+  it('preserves executionMode, disableAutoCompaction, and turnTrace when provider unregister fails and rolls back', async () => {
     const dir = join(root, 'rollback-options')
     const kernel = await KernelRuntime.open({
       execution: createEnvFabric,
@@ -273,19 +322,29 @@ describe('PluginProviderOptions: executionMode, location hints, tiers, and compa
       const unregister = await kernel.models.registerRuntimeProvider(p, 'test:rb', {
         executionMode: 'agent_turn',
         disableAutoCompaction: true,
+        turnTrace: { liveDoc: 'rb-live', archiveDoc: 'rb-archive' },
       })
+      const expectedTrace = { pluginId: 'test:rb', liveDoc: 'rb-live', archiveDoc: 'rb-archive' }
       assert.equal(kernel.models.executionModeOf('rb-agent'), 'agent_turn')
+      assert.deepEqual(kernel.models.turnTraceOf('rb-agent'), expectedTrace)
       assert.deepEqual(kernel.models.listAutoCompactionDisabledModelRefs(), ['rb-agent/m1'])
 
       await writeFile(join(dir, 'models-store.json'), '{corrupt')
       await assert.rejects(unregister(), { code: 'models_store_corrupted' })
-      // Rollback must restore options alongside provider and owner.
+      // Rollback must restore options and stamped turnTrace alongside provider and owner.
       assert.equal(kernel.models.executionModeOf('rb-agent'), 'agent_turn')
+      assert.deepEqual(kernel.models.turnTraceOf('rb-agent'), expectedTrace)
       assert.deepEqual(kernel.models.listAutoCompactionDisabledModelRefs(), ['rb-agent/m1'])
 
       await writeFile(join(dir, 'models-store.json'), '{}')
+      const catalogBeforeUnreg = await kernel.models.listModels()
+      assert.deepEqual(
+        catalogBeforeUnreg.models.find((m) => m.provider === 'rb-agent' && m.modelId === 'm1')?.turnTrace,
+        expectedTrace,
+      )
       await unregister()
       assert.equal(kernel.models.executionModeOf('rb-agent'), 'llm')
+      assert.equal(kernel.models.turnTraceOf('rb-agent'), undefined)
       assert.deepEqual(kernel.models.listAutoCompactionDisabledModelRefs(), [])
     } finally {
       await kernel.close()

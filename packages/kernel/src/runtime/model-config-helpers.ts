@@ -2,7 +2,13 @@
  * Model configuration parsing, validation, and single-source defaults normalization helpers
  * (extracted from `model-registry.ts`).
  */
-import type { ModelCatalog, ModelExecutionMode, ModelTierCatalogEntry, ModelTierSpec } from '@helmx/protocol'
+import type {
+  ModelCatalog,
+  ModelExecutionMode,
+  ModelTierCatalogEntry,
+  ModelTierSpec,
+  ModelTurnTraceSource,
+} from '@helmx/protocol'
 import { HelmxError, MODEL_TIER_PREFIX } from '@helmx/protocol'
 import { THINKING_LEVELS } from './models.js'
 
@@ -157,6 +163,7 @@ export function buildModelTierCatalogEntries(
   tiers: Record<string, ModelTierSpec>,
   isModelDisabled: (providerId: string, modelId: string) => boolean,
   executionModeOf?: (providerId: string) => ModelExecutionMode | undefined,
+  turnTraceOf?: (providerId: string) => ModelTurnTraceSource | undefined,
 ): ModelTierCatalogEntry[] {
   const modelMap = new Map<string, (typeof catalog.models)[number]>(
     catalog.models.map((m) => [`${m.provider}/${m.modelId}`, m]),
@@ -171,6 +178,9 @@ export function buildModelTierCatalogEntries(
     const executionMode =
       primaryEntry?.executionMode ??
       (primaryTarget !== undefined ? executionModeOf?.(primaryTarget.provider) : undefined)
+    const turnTrace =
+      primaryEntry?.turnTrace ??
+      (primaryTarget !== undefined ? turnTraceOf?.(primaryTarget.provider) : undefined)
     modelTiers.push({
       id,
       model: spec.model,
@@ -182,6 +192,7 @@ export function buildModelTierCatalogEntries(
       ...(executionMode === 'agent_turn' ? { executionMode } : {}),
       ...(primaryEntry?.defaultNodeId !== undefined ? { defaultNodeId: primaryEntry.defaultNodeId } : {}),
       ...(primaryEntry?.defaultCwd !== undefined ? { defaultCwd: primaryEntry.defaultCwd } : {}),
+      ...(turnTrace !== undefined ? { turnTrace } : {}),
     })
   }
   return modelTiers

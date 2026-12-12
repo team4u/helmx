@@ -7,6 +7,7 @@ import type {
   ConversationEntry,
   ConversationInputChannel,
   ConversationLive,
+  ExternalTurnTrace,
   InputOrigin,
   TimelineRendererSpec,
   ToolResultTruncation,
@@ -165,12 +166,18 @@ export interface EditRequestTarget {
   references?: ContextReference[]
 }
 
+export interface ExternalTurnTracesInput {
+  readonly settled?: ReadonlyArray<ExternalTurnTrace>
+  readonly live?: ExternalTurnTrace | null
+}
+
 export interface BuildTimelineOptions {
   live?: ConversationLive
   working?: boolean
   compacting?: boolean
   timelineRenderers?: ReadonlyArray<QualifiedRenderer>
   toolViews?: ReadonlyArray<QualifiedToolView>
+  externalTraces?: ExternalTurnTracesInput
 }
 
 export interface QueuedAgentTextCollapse {

@@ -10,21 +10,25 @@ import {
   HelmxError,
   MODEL_TIER_PREFIX,
   type ModelExecutionMode,
+  type ModelTurnTraceSource,
   type PluginProviderOptions,
 } from '@helmx/protocol'
 import type { ModelSource } from '../platform-ports.js'
+import { stampProviderTurnTrace } from '../plugins/provider-coordinator.js'
 
 const builtinProviderIds = new Set(builtinProviders().map((p) => p.id))
 
 export interface RetiredRuntimeProviderState {
   readonly owner: string | undefined
   readonly options: PluginProviderOptions | undefined
+  readonly turnTrace: ModelTurnTraceSource | undefined
 }
 
 export class RuntimeProviderTracker {
   private readonly providers = new Map<string, Provider>()
   private readonly owners = new Map<string, string>()
   private readonly optionsByProvider = new Map<string, PluginProviderOptions>()
+  private readonly turnTracesByProvider = new Map<string, ModelTurnTraceSource>()
   private readonly usage = new Map<string, number>()
   private readonly retiring = new Set<string>()
 
@@ -61,6 +65,10 @@ export class RuntimeProviderTracker {
 
   executionModeOf(id: string): ModelExecutionMode {
     return this.optionsByProvider.get(id)?.executionMode ?? 'llm'
+  }
+
+  turnTraceOf(id: string): ModelTurnTraceSource | undefined {
+    return this.turnTracesByProvider.get(id)
   }
 
   statelessCompletionErrorCodeOf(id: string): string {
@@ -111,11 +119,14 @@ export class RuntimeProviderTracker {
   }
 
   addWrapped(provider: Provider, pluginId?: string, options?: PluginProviderOptions): Provider {
+    const turnTrace = stampProviderTurnTrace(pluginId, provider.id, options?.turnTrace)
     const wrapped = this.wrap(provider)
     this.providers.set(provider.id, wrapped)
     if (pluginId !== undefined) this.owners.set(provider.id, pluginId)
     if (options !== undefined) this.optionsByProvider.set(provider.id, Object.freeze({ ...options }))
     else this.optionsByProvider.delete(provider.id)
+    if (turnTrace !== undefined) this.turnTracesByProvider.set(provider.id, turnTrace)
+    else this.turnTracesByProvider.delete(provider.id)
     return wrapped
   }
 
@@ -123,11 +134,13 @@ export class RuntimeProviderTracker {
     this.providers.delete(providerId)
     this.owners.delete(providerId)
     this.optionsByProvider.delete(providerId)
+    this.turnTracesByProvider.delete(providerId)
   }
 
   beginRetire(providerId: string): RetiredRuntimeProviderState {
     const owner = this.owners.get(providerId)
     const options = this.optionsByProvider.get(providerId)
+    const turnTrace = this.turnTracesByProvider.get(providerId)
     if ((this.usage.get(providerId) ?? 0) > 0) {
       throw new HelmxError('plugin_has_live_tasks', `Provider '${providerId}' still has requests in flight`, 409, { providers: [providerId] })
     }
@@ -136,13 +149,15 @@ export class RuntimeProviderTracker {
     this.providers.delete(providerId)
     this.owners.delete(providerId)
     this.optionsByProvider.delete(providerId)
-    return { owner, options }
+    this.turnTracesByProvider.delete(providerId)
+    return { owner, options, turnTrace }
   }
 
   rollbackRetire(provider: Provider, retired: RetiredRuntimeProviderState): void {
     this.providers.set(provider.id, provider)
     if (retired.owner !== undefined) this.owners.set(provider.id, retired.owner)
     if (retired.options !== undefined) this.optionsByProvider.set(provider.id, retired.options)
+    if (retired.turnTrace !== undefined) this.turnTracesByProvider.set(provider.id, retired.turnTrace)
   }
 
   endRetire(providerId: string): void {

@@ -218,6 +218,53 @@ export interface ModelTierSpec {
 export const MODEL_EXECUTION_MODES = ['llm', 'agent_turn'] as const
 export type ModelExecutionMode = (typeof MODEL_EXECUTION_MODES)[number]
 
+/** Optional read-only sessionDoc names declared by a plugin provider (`ctx.provider`) for external turn tool traces. */
+export interface PluginProviderTurnTraceOptions {
+  readonly liveDoc: string
+  readonly archiveDoc: string
+}
+
+/** Host-stamped read-only external turn trace source propagated onto model and tier catalog entries. */
+export interface ModelTurnTraceSource {
+  readonly pluginId: string
+  readonly liveDoc: string
+  readonly archiveDoc: string
+}
+
+/** Single external tool execution step projected inline into the native host conversation timeline. */
+export interface ExternalTurnToolStep {
+  readonly callId: string
+  readonly toolName: string
+  readonly input?: unknown
+  readonly resultText?: string
+  readonly status: 'running' | 'done' | 'error'
+  readonly isError?: boolean
+  readonly startedAt?: number
+  readonly endedAt?: number
+  readonly durationMs?: number
+  readonly afterContentIndex?: number
+  readonly presentationMeta?: Readonly<Record<string, unknown>>
+}
+
+/** External tool trace for one assistant turn (live or settled). */
+export interface ExternalTurnTrace {
+  readonly turnId: string
+  readonly taskId?: number
+  readonly attempt?: number
+  readonly assistantTimestamp?: number
+  readonly toolSteps: ReadonlyArray<ExternalTurnToolStep>
+}
+
+/** Public sessionDoc contract for the active in-flight external turn trace. */
+export interface ExternalTurnLiveDoc {
+  readonly activeTurn?: ExternalTurnTrace | null
+}
+
+/** Public sessionDoc contract for settled historical external turn traces. */
+export interface ExternalTurnArchiveDoc {
+  readonly turns?: ReadonlyArray<ExternalTurnTrace>
+}
+
 /** Public model tier entry exposed in `GET /api/models` (`ModelCatalog.modelTiers`). */
 export interface ModelTierCatalogEntry extends ModelTierSpec {
   /** Tier identifier (addressed as `tier/<id>`). */
@@ -234,6 +281,8 @@ export interface ModelTierCatalogEntry extends ModelTierSpec {
   defaultNodeId?: string
   /** Optional default working directory hint propagated from the resolved target model. */
   defaultCwd?: string
+  /** Optional external turn trace sessionDoc source propagated from the resolved target model. */
+  turnTrace?: ModelTurnTraceSource
 }
 
 /** Public model catalog entry of `GET /api/models`. */
@@ -251,6 +300,8 @@ export interface ModelCatalogEntry {
   defaultNodeId?: string
   /** Optional default working directory hint declared by a runtime provider model (paired with `defaultNodeId`). */
   defaultCwd?: string
+  /** Optional external turn trace sessionDoc source declared by the registering plugin provider. */
+  turnTrace?: ModelTurnTraceSource
 }
 
 /** Full catalog of `GET /api/models`: model list + per-model thinking levels (off/minimal/low/medium/high/xhigh/max). */

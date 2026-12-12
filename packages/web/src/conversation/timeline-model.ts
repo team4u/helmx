@@ -2,7 +2,13 @@
  * Timeline normalization pure-function layer (plain .ts, zero React/DOM deps).
  * Converts backend `ConversationEntry[]` + live `ConversationLive` into structured render items.
  */
-import type { ConversationEntry, ConversationLive, ToolResultTruncation } from '@helmx/protocol/browser'
+import type {
+  ConversationEntry,
+  ConversationLive,
+  ExternalTurnToolStep,
+  ExternalTurnTrace,
+  ToolResultTruncation,
+} from '@helmx/protocol/browser'
 import { foldTurnSegments, isFoldableStep, type RawSegment } from './timeline-folding.js'
 import {
   assistantModelFullLabel,
@@ -48,6 +54,7 @@ import type {
   BuildTimelineOptions,
   DividerItem,
   EditRequestTarget,
+  ExternalTurnTracesInput,
   FoldableStep,
   HelmxInputData,
   HumanInputItem,
@@ -70,6 +77,7 @@ export type {
   BuildTimelineOptions,
   DividerItem,
   EditRequestTarget,
+  ExternalTurnTracesInput,
   FoldableStep,
   HelmxInputData,
   HumanInputItem,
@@ -120,6 +128,7 @@ export {
 
 const FAILED_STOP_REASONS: ReadonlySet<string> = new Set(['error', 'aborted', 'deferred'])
 const RETRY_REASON_MAX_CHARS = 160
+const EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS = 5_000
 
 const readPositiveTs = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined)
 const readNonNegMs = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined)
@@ -155,9 +164,22 @@ interface TurnAcc {
   retryCount?: number
   retryDurationMs?: number
   lastRetryReason?: string
+  settledExternalTurnIds: Set<string>
+  settledResponseIds: Set<string>
+  settledTaskIds: Set<number>
+  matchedExternalTraces: ExternalTurnTrace[]
 }
 
-const newTurn = (): TurnAcc => ({ entryIds: [], segments: [], toolsByCallId: new Map(), toolIntervals: [] })
+const newTurn = (): TurnAcc => ({
+  entryIds: [],
+  segments: [],
+  toolsByCallId: new Map(),
+  toolIntervals: [],
+  settledExternalTurnIds: new Set(),
+  settledResponseIds: new Set(),
+  settledTaskIds: new Set(),
+  matchedExternalTraces: [],
+})
 
 function advanceTurnSettledAt(acc: TurnAcc, timestamp: number | undefined): void {
   const ts = readPositiveTs(timestamp)
@@ -302,11 +324,118 @@ function pruneFailedAttemptSegments(acc: TurnAcc): void {
   }
 }
 
+function appendExternalToolStep(
+  acc: TurnAcc,
+  step: ExternalTurnToolStep,
+  toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
+  recordTiming: boolean,
+): void {
+  if (typeof step.callId !== 'string' || step.callId.trim() === '' || typeof step.toolName !== 'string' || step.toolName.trim() === '') {
+    return
+  }
+  if (acc.toolsByCallId.has(step.callId)) return
+  const isError = step.isError === true || step.status === 'error'
+  const status: ToolTraceStatus = step.status === 'running' ? 'running' : isError ? 'error' : 'done'
+  const startedAt = readPositiveTs(step.startedAt)
+  const endedAt = readPositiveTs(step.endedAt)
+  const durationMs =
+    readNonNegMs(step.durationMs) ??
+    (status !== 'running' && startedAt !== undefined && endedAt !== undefined && endedAt >= startedAt
+      ? endedAt - startedAt
+      : undefined)
+  const resultText = typeof step.resultText === 'string' && step.resultText !== '' ? step.resultText : undefined
+  const presentationMeta = isPlainRecord(step.presentationMeta)
+    ? (step.presentationMeta as Readonly<Record<string, unknown>>)
+    : undefined
+  const key = `tool:${step.callId}`
+  const tool = makeToolTrace(key, step.toolName, {
+    callId: step.callId,
+    ...(step.input !== undefined ? { input: step.input } : {}),
+    status,
+    isError,
+    ...(resultText !== undefined ? { resultText } : {}),
+    ...(presentationMeta !== undefined ? { presentationMeta } : {}),
+    ...(startedAt !== undefined ? { startedAt } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    toolViewByName,
+  })
+  tool.artifactRef = detectArtifactRef(tool.resultText)
+  acc.segments.push({ kind: 'tool', key, tool })
+  registerTurnTool(acc, tool)
+
+  if (recordTiming) {
+    if (durationMs !== undefined) {
+      acc.toolDurationMs = (acc.toolDurationMs ?? 0) + durationMs
+      if (durationMs > 0) {
+        if (endedAt !== undefined) acc.toolIntervals.push([endedAt - durationMs, endedAt])
+        else if (startedAt !== undefined) acc.toolIntervals.push([startedAt, startedAt + durationMs])
+        else acc.hasUnanchoredToolDuration = true
+      }
+    }
+    if (endedAt !== undefined) advanceTurnSettledAt(acc, endedAt)
+    else if (startedAt !== undefined && durationMs !== undefined) advanceTurnSettledAt(acc, startedAt + durationMs)
+  }
+}
+
+function matchSettledExternalTrace(
+  settledTraces: ReadonlyArray<ExternalTurnTrace> | undefined,
+  usedTraces: Set<ExternalTurnTrace> | undefined,
+  entry: ConversationEntry,
+  msg: Record<string, unknown>,
+  timestamp: number | undefined,
+): ExternalTurnTrace | undefined {
+  if (settledTraces === undefined || settledTraces.length === 0) return undefined
+  const isAvailable = (trace: ExternalTurnTrace): boolean => usedTraces === undefined || !usedTraces.has(trace)
+
+  const responseId = typeof msg.responseId === 'string' && msg.responseId.trim() !== '' ? msg.responseId.trim() : undefined
+  if (responseId !== undefined) {
+    for (const trace of settledTraces) {
+      if (!isAvailable(trace)) continue
+      if (trace.turnId === responseId) return trace
+    }
+  }
+
+  const entryTaskId = typeof entry.taskId === 'number' && Number.isFinite(entry.taskId) ? entry.taskId : undefined
+  if (entryTaskId !== undefined) {
+    let bestByTask: ExternalTurnTrace | undefined
+    for (const trace of settledTraces) {
+      if (!isAvailable(trace)) continue
+      if (trace.taskId !== entryTaskId) continue
+      if (bestByTask === undefined || (trace.attempt ?? 0) >= (bestByTask.attempt ?? 0)) {
+        bestByTask = trace
+      }
+    }
+    if (bestByTask !== undefined) return bestByTask
+  }
+
+  if (timestamp !== undefined) {
+    let bestByTime: ExternalTurnTrace | undefined
+    let bestDelta = EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS + 1
+    for (const trace of settledTraces) {
+      if (!isAvailable(trace)) continue
+      if (entryTaskId !== undefined && trace.taskId !== undefined && trace.taskId !== entryTaskId) continue
+      const traceTs = readPositiveTs(trace.assistantTimestamp)
+      if (traceTs === undefined) continue
+      const delta = Math.abs(traceTs - timestamp)
+      if (delta <= EXTERNAL_TRACE_TIMESTAMP_TOLERANCE_MS && delta < bestDelta) {
+        bestDelta = delta
+        bestByTime = trace
+      }
+    }
+    if (bestByTime !== undefined) return bestByTime
+  }
+
+  return undefined
+}
+
 function appendAssistantEntry(
   acc: TurnAcc,
   entry: ConversationEntry,
   toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
   modelIdentity: AssistantModelIdentity | undefined,
+  settledExternalTraces?: ReadonlyArray<ExternalTurnTrace>,
+  usedExternalTraces?: Set<ExternalTurnTrace>,
 ): void {
   acc.entryIds.push(entry.id)
   pruneFailedAttemptSegments(acc)
@@ -362,43 +491,81 @@ function appendAssistantEntry(
       acc.modelDurationMs = (acc.modelDurationMs ?? 0) + durationMs
     }
 
-    if (!Array.isArray(msg.content)) continue
-    const responseMs = durationMs !== undefined && durationMs > 0 && isEligibleProcessContent(msg.content) ? durationMs : undefined
-    let responseAttached = responseMs === undefined
-    for (let bi = 0; bi < msg.content.length; bi++) {
-      const b = msg.content[bi]
-      if (!isStringRecord(b)) continue
-      const key = `${entry.id}:${mi}:${bi}`
-      if (b.type === 'thinking') {
-        const thinking = typeof b.thinking === 'string' ? b.thinking : ''
-        if (thinking.trim() === '') continue
-        acc.segments.push({
-          kind: 'thinking',
-          key: `think:${key}`,
-          text: thinking,
-          ...(!responseAttached && responseMs !== undefined ? { responseDurationMs: responseMs } : {}),
-          ...(failedAttempt ? { failedAttempt: true } : {}),
-        })
-        responseAttached = true
-      } else if (b.type === 'text') {
-        if (typeof b.text === 'string' && b.text !== '') {
-          acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(failedAttempt ? { failedAttempt: true } : {}) })
-        }
-      } else if ((b.type === 'toolCall' || b.type === 'tool_use') && !failedAttempt) {
-        const callId = typeof b.id === 'string' ? b.id : typeof b.callId === 'string' ? b.callId : undefined
-        const name = typeof b.name === 'string' ? b.name : '(unknown tool)'
-        const startedAt = timestamp !== undefined && durationMs !== undefined ? timestamp + durationMs : entry.createdAt
-        const toolKey = `tool:${callId ?? key}`
-        const tool = makeToolTrace(toolKey, name, {
-          callId,
-          input: 'arguments' in b ? b.arguments : b.input,
-          startedAt,
-          toolViewByName,
-        })
-        acc.segments.push({ kind: 'tool', key: toolKey, tool })
-        registerTurnTool(acc, tool)
+    let externalSteps: ReadonlyArray<ExternalTurnToolStep> | undefined
+    if (!failedAttempt) {
+      if (typeof msg.responseId === 'string' && msg.responseId.trim() !== '') {
+        acc.settledResponseIds.add(msg.responseId.trim())
+      }
+      if (typeof entry.taskId === 'number' && Number.isFinite(entry.taskId)) {
+        acc.settledTaskIds.add(entry.taskId)
+      }
+      const matchedTrace = matchSettledExternalTrace(settledExternalTraces, usedExternalTraces, entry, msg, timestamp)
+      if (matchedTrace !== undefined) {
+        usedExternalTraces?.add(matchedTrace)
+        acc.settledExternalTurnIds.add(matchedTrace.turnId)
+        acc.matchedExternalTraces.push(matchedTrace)
+        if (matchedTrace.toolSteps.length > 0) externalSteps = matchedTrace.toolSteps
       }
     }
+
+    const content = Array.isArray(msg.content) ? msg.content : undefined
+    if (content === undefined && externalSteps === undefined) continue
+    const emittedExternal = externalSteps !== undefined ? new Uint8Array(externalSteps.length) : undefined
+    const emitExternalUpTo = (maxIndex: number | null): void => {
+      if (externalSteps === undefined || emittedExternal === undefined) return
+      for (let si = 0; si < externalSteps.length; si++) {
+        if (emittedExternal[si] === 1) continue
+        const step = externalSteps[si]!
+        if (maxIndex !== null) {
+          if (typeof step.afterContentIndex !== 'number' || !Number.isFinite(step.afterContentIndex) || step.afterContentIndex > maxIndex) {
+            continue
+          }
+        }
+        emittedExternal[si] = 1
+        appendExternalToolStep(acc, step, toolViewByName, true)
+      }
+    }
+
+    if (content !== undefined) {
+      const responseMs = durationMs !== undefined && durationMs > 0 && isEligibleProcessContent(content) ? durationMs : undefined
+      let responseAttached = responseMs === undefined
+      for (let bi = 0; bi < content.length; bi++) {
+        emitExternalUpTo(bi)
+        const b = content[bi]
+        if (!isStringRecord(b)) continue
+        const key = `${entry.id}:${mi}:${bi}`
+        if (b.type === 'thinking') {
+          const thinking = typeof b.thinking === 'string' ? b.thinking : ''
+          if (thinking.trim() === '') continue
+          acc.segments.push({
+            kind: 'thinking',
+            key: `think:${key}`,
+            text: thinking,
+            ...(!responseAttached && responseMs !== undefined ? { responseDurationMs: responseMs } : {}),
+            ...(failedAttempt ? { failedAttempt: true } : {}),
+          })
+          responseAttached = true
+        } else if (b.type === 'text') {
+          if (typeof b.text === 'string' && b.text !== '') {
+            acc.segments.push({ kind: 'text', key: `text:${key}`, text: b.text, ...(failedAttempt ? { failedAttempt: true } : {}) })
+          }
+        } else if ((b.type === 'toolCall' || b.type === 'tool_use') && !failedAttempt) {
+          const callId = typeof b.id === 'string' ? b.id : typeof b.callId === 'string' ? b.callId : undefined
+          const name = typeof b.name === 'string' ? b.name : '(unknown tool)'
+          const startedAt = timestamp !== undefined && durationMs !== undefined ? timestamp + durationMs : entry.createdAt
+          const toolKey = `tool:${callId ?? key}`
+          const tool = makeToolTrace(toolKey, name, {
+            callId,
+            input: 'arguments' in b ? b.arguments : b.input,
+            startedAt,
+            toolViewByName,
+          })
+          acc.segments.push({ kind: 'tool', key: toolKey, tool })
+          registerTurnTool(acc, tool)
+        }
+      }
+    }
+    emitExternalUpTo(null)
   }
 }
 
@@ -478,31 +645,96 @@ function appendToolResultEntry(
   }
 }
 
+function resolveLiveExternalSteps(
+  acc: TurnAcc,
+  live: ConversationLive | undefined,
+  externalLive: ExternalTurnTrace | null | undefined,
+): ReadonlyArray<ExternalTurnToolStep> {
+  if (externalLive === null || externalLive === undefined || !Array.isArray(externalLive.toolSteps) || externalLive.toolSteps.length === 0) {
+    return []
+  }
+  const genTaskId = live?.generation?.taskId
+  if (genTaskId !== undefined && externalLive.taskId !== undefined && genTaskId !== externalLive.taskId) {
+    return []
+  }
+  if (acc.settledExternalTurnIds.has(externalLive.turnId) || acc.settledResponseIds.has(externalLive.turnId)) {
+    return []
+  }
+  if (externalLive.taskId !== undefined && acc.settledTaskIds.has(externalLive.taskId)) {
+    return []
+  }
+  return externalLive.toolSteps
+}
+
 function mergeLiveIntoTurn(
   acc: TurnAcc,
-  live: ConversationLive,
+  live: ConversationLive | undefined,
   toolViewByName: ReadonlyMap<string, QualifiedToolView> | undefined,
+  externalLive?: ExternalTurnTrace | null,
 ): void {
-  const genContent = live.generation?.message?.content
-  if (genContent !== undefined) {
-    for (let bi = 0; bi < genContent.length; bi++) {
-      const block = genContent[bi]
-      if (block?.type !== 'thinking' || block.thinking.trim() === '') continue
-      if (acc.segments.some((s) => s.kind === 'thinking' && s.text === block.thinking)) continue
-      acc.segments.push({
-        kind: 'thinking',
-        key: `think:live:${bi}`,
-        text: block.thinking,
-        ...(bi === genContent.length - 1 ? { live: 'generation' as const } : {}),
-      })
+  const persistedSegments = acc.segments.slice()
+  const persistedLastThinking = persistedSegments.findLast((s) => s.kind === 'thinking')?.text
+  const persistedLastText = persistedSegments.findLast((s) => s.kind === 'text')?.text
+  const genContent = live?.generation?.message?.content
+  const externalSteps = resolveLiveExternalSteps(acc, live, externalLive)
+  const emittedExternal = externalSteps.length > 0 ? new Uint8Array(externalSteps.length) : undefined
+  const emitExternalUpTo = (maxIndex: number | null): void => {
+    if (emittedExternal === undefined) return
+    for (let si = 0; si < externalSteps.length; si++) {
+      if (emittedExternal[si] === 1) continue
+      const step = externalSteps[si]!
+      if (maxIndex !== null) {
+        if (typeof step.afterContentIndex !== 'number' || !Number.isFinite(step.afterContentIndex) || step.afterContentIndex > maxIndex) {
+          continue
+        }
+      }
+      emittedExternal[si] = 1
+      appendExternalToolStep(acc, step, toolViewByName, false)
     }
-  } else if (typeof live.thinking === 'string' && live.thinking.trim() !== '') {
-    const persisted = acc.segments.findLast((s) => s.kind === 'thinking')?.text
-    if (!persisted?.startsWith(live.thinking)) {
+  }
+
+  const genHasThinking = genContent?.some((b) => b?.type === 'thinking' && b.thinking.trim() !== '') === true
+  if (!genHasThinking && typeof live?.thinking === 'string' && live.thinking.trim() !== '') {
+    if (!persistedLastThinking?.startsWith(live.thinking)) {
       acc.segments.push({ kind: 'thinking', key: 'think:live', text: live.thinking, live: 'flat' })
     }
   }
-  for (const lt of live.tools) {
+
+  let sawGenText = false
+  if (genContent !== undefined) {
+    const hasTrailingExternalSteps = externalSteps.some(
+      (step) =>
+        typeof step.afterContentIndex !== 'number' ||
+        !Number.isFinite(step.afterContentIndex) ||
+        step.afterContentIndex >= genContent.length,
+    )
+    for (let bi = 0; bi < genContent.length; bi++) {
+      emitExternalUpTo(bi)
+      const block = genContent[bi]
+      if (block?.type === 'thinking') {
+        if (block.thinking.trim() === '') continue
+        if (persistedSegments.some((s) => s.kind === 'thinking' && s.text === block.thinking)) continue
+        acc.segments.push({
+          kind: 'thinking',
+          key: `think:live:${bi}`,
+          text: block.thinking,
+          ...(bi === genContent.length - 1 && !hasTrailingExternalSteps ? { live: 'generation' as const } : {}),
+        })
+      } else if (block?.type === 'text') {
+        if (block.text.trim() === '') continue
+        sawGenText = true
+        if (persistedSegments.some((s) => s.kind === 'text' && s.text === block.text)) continue
+        acc.segments.push({
+          kind: 'text',
+          key: `text:live:${bi}`,
+          text: block.text,
+        })
+      }
+    }
+  }
+  emitExternalUpTo(null)
+
+  for (const lt of live?.tools ?? []) {
     if (typeof lt?.callId !== 'string' || typeof lt.toolName !== 'string') continue
     const existing = acc.toolsByCallId.get(lt.callId)?.[0]
     if (existing !== undefined) {
@@ -528,9 +760,8 @@ function mergeLiveIntoTurn(
     acc.segments.push({ kind: 'tool', key, tool })
     registerTurnTool(acc, tool)
   }
-  if (typeof live.text === 'string' && live.text.trim() !== '') {
-    const persisted = acc.segments.findLast((s) => s.kind === 'text')?.text
-    if (!persisted?.startsWith(live.text)) acc.segments.push({ kind: 'text', key: 'text:live', text: live.text })
+  if (!sawGenText && typeof live?.text === 'string' && live.text.trim() !== '') {
+    if (!persistedLastText?.startsWith(live.text)) acc.segments.push({ kind: 'text', key: 'text:live', text: live.text })
   }
 }
 
@@ -539,6 +770,7 @@ export interface SettledTimelinePrefix {
   readonly tailTurnEntries: ReadonlyArray<ConversationEntry>
   readonly seenInputIds: ReadonlySet<string>
   readonly lastItemKey: string
+  readonly consumedExternalTraces?: ReadonlySet<ExternalTurnTrace>
 }
 
 function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: boolean): HumanInputItem {
@@ -561,13 +793,18 @@ function humanItemOf(entry: ConversationEntry, data: HelmxInputData, fallback: b
 
 export function buildSettledTimelinePrefix(
   entries: ReadonlyArray<ConversationEntry>,
-  options: Pick<BuildTimelineOptions, 'timelineRenderers' | 'toolViews'> = {},
+  options: Pick<BuildTimelineOptions, 'timelineRenderers' | 'toolViews'> & {
+    externalTraces?: Pick<ExternalTurnTracesInput, 'settled'>
+  } = {},
 ): SettledTimelinePrefix {
   const sortedRenderers =
     options.timelineRenderers !== undefined && options.timelineRenderers.length > 0
       ? sortByPriorityDescStable(options.timelineRenderers)
       : undefined
   const toolViewByName = buildToolViewIndex(options.toolViews)
+  const settledExternalTraces = options.externalTraces?.settled
+  const usedExternalTraces = settledExternalTraces !== undefined && settledExternalTraces.length > 0 ? new Set<ExternalTurnTrace>() : undefined
+  const closedExternalTraces = usedExternalTraces !== undefined ? new Set<ExternalTurnTrace>() : undefined
   const items: TimelineItem[] = []
   const seenInputIds = new Set<string>()
   let turn: TurnAcc | null = null
@@ -575,6 +812,9 @@ export function buildSettledTimelinePrefix(
   let lastHumanInputText: string | undefined
 
   const closeTurn = (): void => {
+    if (turn !== null && closedExternalTraces !== undefined) {
+      for (const trace of turn.matchedExternalTraces) closedExternalTraces.add(trace)
+    }
     flushTurn(turn, items, false)
     turn = null
     tailTurnEntries = []
@@ -645,7 +885,7 @@ export function buildSettledTimelinePrefix(
           }
         }
         turn ??= newTurn()
-        appendAssistantEntry(turn, entry, toolViewByName, modelIdentity)
+        appendAssistantEntry(turn, entry, toolViewByName, modelIdentity, settledExternalTraces, usedExternalTraces)
         tailTurnEntries.push(entry)
         break
       }
@@ -681,18 +921,33 @@ export function buildSettledTimelinePrefix(
     tailTurnEntries,
     seenInputIds,
     lastItemKey: items.length > 0 ? items[items.length - 1]!.key : 'root',
+    ...(closedExternalTraces !== undefined && closedExternalTraces.size > 0
+      ? { consumedExternalTraces: closedExternalTraces }
+      : {}),
   }
 }
 
 export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: BuildTimelineOptions = {}): TimelineItem[] {
   const toolViewByName = buildToolViewIndex(options.toolViews)
+  const settledExternalTraces = options.externalTraces?.settled
+  const usedExternalTraces =
+    settledExternalTraces !== undefined && settledExternalTraces.length > 0
+      ? new Set<ExternalTurnTrace>(prefix.consumedExternalTraces)
+      : undefined
   const tailItems: TimelineItem[] = []
   let turn: TurnAcc | null = null
 
   for (const entry of prefix.tailTurnEntries) {
     if (entry.kind === 'pi.assistant') {
       turn ??= newTurn()
-      appendAssistantEntry(turn, entry, toolViewByName, parseAssistantModelIdentity(entry))
+      appendAssistantEntry(
+        turn,
+        entry,
+        toolViewByName,
+        parseAssistantModelIdentity(entry),
+        settledExternalTraces,
+        usedExternalTraces,
+      )
     } else if (entry.kind === 'pi.tool-result') {
       turn ??= newTurn()
       appendToolResultEntry(turn, entry, toolViewByName)
@@ -700,10 +955,11 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   }
 
   const isLive = options.working ?? options.live !== undefined
+  const externalLive = options.externalTraces?.live
   if (isLive && turn !== null) pruneFailedAttemptSegments(turn)
-  if (options.live !== undefined) {
+  if (options.live !== undefined || (isLive && externalLive != null)) {
     turn ??= newTurn()
-    mergeLiveIntoTurn(turn, options.live, toolViewByName)
+    mergeLiveIntoTurn(turn, options.live, toolViewByName, externalLive)
   }
   flushTurn(turn, tailItems, isLive, prefix.lastItemKey)
 

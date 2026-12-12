@@ -40,6 +40,7 @@ import {
   type ModelCatalogEntry,
   type ModelExecutionMode,
   type ModelProviderSummary,
+  type ModelTurnTraceSource,
   type ProviderConfig,
 } from '@helmx/protocol'
 
@@ -240,6 +241,7 @@ export async function listModelCatalog(
     compactionThinkingLevel?: string
     disabledModels?: Readonly<Record<string, readonly string[]>>
     executionModeOf?: (providerId: string) => ModelExecutionMode | undefined
+    turnTraceOf?: (providerId: string) => ModelTurnTraceSource | undefined
   },
 ): Promise<ModelCatalog> {
   const entries: ModelCatalogEntry[] = []
@@ -251,6 +253,7 @@ export async function listModelCatalog(
     const auth = authResults[i]
     const disabled = defaults?.disabledModels?.[provider.id]
     const executionMode = defaults?.executionModeOf?.(provider.id)
+    const turnTrace = defaults?.turnTraceOf?.(provider.id)
     for (const model of models.getModels(provider.id)) {
       const contextWindow = knownContextWindowOf(model)
       const sourceMeta = model as Model<Api> & HelmxModelSourceMeta
@@ -271,6 +274,7 @@ export async function listModelCatalog(
         ...(executionMode === 'agent_turn' ? { executionMode } : {}),
         ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
         ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+        ...(turnTrace !== undefined ? { turnTrace } : {}),
       })
       let levels = thinkingLevelsCache.get(model)
       if (levels === undefined) {
@@ -306,6 +310,8 @@ export interface ResolvedModelRef extends ModelRefParts {
   tierThinkingLevel?: string
   /** Execution mode of the resolved concrete provider (omitted for `'llm'`; `'agent_turn'` for stateful agent-turn providers). */
   executionMode?: ModelExecutionMode
+  /** External turn trace sessionDoc source of the resolved concrete provider (when declared). */
+  turnTrace?: ModelTurnTraceSource
 }
 
 /** Resolve default model reference; missing config fails explicitly instead of fabricating a model. */

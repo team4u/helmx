@@ -1,12 +1,7 @@
 import { memo, useContext, useMemo, useState } from 'react'
-import {
-  CONVERSATION_TURN_AUX_SLOT,
-  type ConversationEntry,
-  type ConversationSummary,
-  type ConversationTurnAuxSlotProps,
-} from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
-import { PluginSlot, ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
+import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
 import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, TraceRow } from './TimelineRows.js'
@@ -57,8 +52,6 @@ export interface AssistantTurnViewProps {
   isLatestTurn?: boolean
   /** 是否为当前时间线末尾（忽略排队输入）的助手回合，用于在 blocked 态承接等待审批秒表。 */
   isTrailingTurn?: boolean
-  /** 回合锚点对应的真实持久化 pi.assistant 条目（见 resolveAssistantAnchorEntry）。 */
-  anchorEntry?: ConversationEntry
   /** 是否为最新含过程步骤回合（用于标注 Ctrl+O 折叠快捷键提示）。 */
   isLatestProcessTurn?: boolean
   /** Ctrl+O 过程步骤折叠指令（仅最新含过程步骤回合传入）。 */
@@ -262,7 +255,6 @@ function AssistantTurnContent({
   conversation,
   isLatestTurn = false,
   isTrailingTurn,
-  anchorEntry,
   isLatestProcessTurn = false,
   processShortcut,
   onForkFromHere,
@@ -494,34 +486,6 @@ function AssistantTurnContent({
     }
   }
 
-  const turnAuxSlotProps = useMemo<ConversationTurnAuxSlotProps & Record<string, unknown>>(() => {
-    const firstModelMsg =
-      anchorEntry?.model !== undefined &&
-      anchorEntry.model.length > 0 &&
-      typeof anchorEntry.model[0] === 'object' &&
-      anchorEntry.model[0] !== null
-        ? (anchorEntry.model[0] as Record<string, unknown>)
-        : undefined
-    const responseId =
-      typeof firstModelMsg?.['responseId'] === 'string' && firstModelMsg['responseId'].trim() !== ''
-        ? firstModelMsg['responseId']
-        : undefined
-    const timestamp =
-      typeof firstModelMsg?.['timestamp'] === 'number' && Number.isFinite(firstModelMsg['timestamp'])
-        ? firstModelMsg['timestamp']
-        : anchorEntry?.createdAt
-    return {
-      conversation,
-      ...(anchorEntry?.id !== undefined ? { entryId: anchorEntry.id } : {}),
-      ...(anchorEntry?.taskId !== undefined ? { taskId: anchorEntry.taskId } : {}),
-      ...(turn.model?.provider !== undefined ? { provider: turn.model.provider } : {}),
-      ...(turn.model?.model !== undefined ? { model: turn.model.model } : {}),
-      ...(responseId !== undefined ? { responseId } : {}),
-      ...(timestamp !== undefined ? { timestamp } : {}),
-      isLive: turn.live,
-    }
-  }, [conversation, anchorEntry, turn.model?.provider, turn.model?.model, turn.live])
-
   return (
     <div className="msg-ai-block">
       {turn.segments.map((seg, segIndex) => {
@@ -557,13 +521,6 @@ function AssistantTurnContent({
         )
       })}
       <TurnTouchedFilesBar files={touchedFiles} />
-      <PluginSlot
-        ownerPluginId="builtin:conversation"
-        name={CONVERSATION_TURN_AUX_SLOT}
-        conversationId={conversation.id}
-        className="msg-turn-aux-slot"
-        slotProps={turnAuxSlotProps}
-      />
       {showBlockedStopwatch ? (
         <span
           className="msg-origin-tag msg-live-indicator msg-live-indicator-warn"

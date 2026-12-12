@@ -7,7 +7,9 @@ import {
   MODEL_EXECUTION_MODES,
   isPlainObject,
   type ModelExecutionMode,
+  type ModelTurnTraceSource,
   type PluginProviderOptions,
+  type PluginProviderTurnTraceOptions,
 } from '@helmx/protocol';
 import {
   toJsonSafeError,
@@ -87,10 +89,30 @@ export function normalizePluginProviderOptions(
     }
     statelessCompletionErrorCode = rawErrorCode;
   }
+  const rawTurnTrace = (options as Record<string, unknown>)['turnTrace'];
+  let turnTrace: PluginProviderTurnTraceOptions | undefined;
+  if (rawTurnTrace !== undefined) {
+    if (!isPlainObject(rawTurnTrace)) {
+      throw fail('turnTrace must be a plain object');
+    }
+    const rawLiveDoc = rawTurnTrace['liveDoc'];
+    const rawArchiveDoc = rawTurnTrace['archiveDoc'];
+    if (typeof rawLiveDoc !== 'string' || rawLiveDoc.trim().length === 0) {
+      throw fail('turnTrace.liveDoc must be a non-empty string');
+    }
+    if (typeof rawArchiveDoc !== 'string' || rawArchiveDoc.trim().length === 0) {
+      throw fail('turnTrace.archiveDoc must be a non-empty string');
+    }
+    turnTrace = Object.freeze({
+      liveDoc: rawLiveDoc.trim(),
+      archiveDoc: rawArchiveDoc.trim(),
+    });
+  }
   if (
     executionMode === undefined &&
     disableAutoCompaction === undefined &&
-    statelessCompletionErrorCode === undefined
+    statelessCompletionErrorCode === undefined &&
+    turnTrace === undefined
   ) {
     return undefined;
   }
@@ -98,6 +120,32 @@ export function normalizePluginProviderOptions(
     ...(executionMode !== undefined ? { executionMode } : {}),
     ...(disableAutoCompaction !== undefined ? { disableAutoCompaction } : {}),
     ...(statelessCompletionErrorCode !== undefined ? { statelessCompletionErrorCode } : {}),
+    ...(turnTrace !== undefined ? { turnTrace } : {}),
+  });
+}
+
+/**
+ * Stamps the registering plugin's own ID onto a normalized `PluginProviderTurnTraceOptions`
+ * to build an immutable `ModelTurnTraceSource` (never trusts any caller-supplied `pluginId`).
+ */
+export function stampProviderTurnTrace(
+  pluginId: string | undefined,
+  providerId: string,
+  turnTrace: PluginProviderTurnTraceOptions | undefined,
+): ModelTurnTraceSource | undefined {
+  if (turnTrace === undefined) return undefined;
+  if (typeof pluginId !== 'string' || pluginId.trim().length === 0) {
+    throw new HelmxError(
+      'invalid_provider_spec',
+      `Runtime provider (${providerId}) declared options.turnTrace without an owning pluginId`,
+      400,
+      { providerId },
+    );
+  }
+  return Object.freeze({
+    pluginId: pluginId.trim(),
+    liveDoc: turnTrace.liveDoc,
+    archiveDoc: turnTrace.archiveDoc,
   });
 }
 

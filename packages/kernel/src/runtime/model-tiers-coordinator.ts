@@ -7,6 +7,7 @@ import type {
   ModelExecutionMode,
   ModelTiersCapability,
   ModelTierSpec,
+  ModelTurnTraceSource,
   ProvidedCapability,
 } from '@helmx/protocol'
 import {
@@ -36,6 +37,7 @@ export class ModelTiersCoordinator {
       readonly isClosed: () => boolean
       readonly emitDiagnostic: KernelDiagnosticEmitter
       readonly executionModeOf?: (providerId: string) => ModelExecutionMode | undefined
+      readonly turnTraceOf?: (providerId: string) => ModelTurnTraceSource | undefined
     },
   ) {}
 
@@ -197,11 +199,13 @@ export class ModelTiersCoordinator {
     const parsed = parseModelRefOrThrow(ref)
     if (parsed.provider !== MODEL_TIER_PREFIX) {
       const executionMode = this.deps.executionModeOf?.(parsed.provider)
+      const turnTrace = this.deps.turnTraceOf?.(parsed.provider)
       return {
         provider: parsed.provider,
         modelId: parsed.modelId,
         canonicalRef: `${parsed.provider}/${parsed.modelId}`,
         ...(executionMode === 'agent_turn' ? { executionMode } : {}),
+        ...(turnTrace !== undefined ? { turnTrace } : {}),
       }
     }
     const tier = this.getRegisteredTiers()[parsed.modelId]
@@ -223,6 +227,7 @@ export class ModelTiersCoordinator {
       )
     }
     const executionMode = this.deps.executionModeOf?.(target.provider)
+    const turnTrace = this.deps.turnTraceOf?.(target.provider)
     return {
       provider: target.provider,
       modelId: target.modelId,
@@ -232,6 +237,7 @@ export class ModelTiersCoordinator {
         ? { tierThinkingLevel: tier.thinkingLevel }
         : {}),
       ...(executionMode === 'agent_turn' ? { executionMode } : {}),
+      ...(turnTrace !== undefined ? { turnTrace } : {}),
     }
   }
 }

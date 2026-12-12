@@ -9,7 +9,6 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
-  CONVERSATION_TURN_AUX_SLOT,
   HOST_SLOT_CATALOG,
   HOST_SLOT_TARGETS,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -20,8 +19,29 @@ import {
   isArtifactKind,
   type ArtifactKind,
   type ArtifactMetadata,
+  type ExternalTurnArchiveDoc,
+  type ExternalTurnLiveDoc,
+  type ExternalTurnToolStep,
+  type ExternalTurnTrace,
+  type HostModelEntry,
+  type ModelCatalogEntry,
+  type ModelTierCatalogEntry,
+  type ModelTurnTraceSource,
+  type PluginProviderOptions,
+  type PluginProviderTurnTraceOptions,
   type PluginSlotContributionSpec,
 } from '../src/index.js'
+import type {
+  ExternalTurnArchiveDoc as BrowserExternalTurnArchiveDoc,
+  ExternalTurnLiveDoc as BrowserExternalTurnLiveDoc,
+  ExternalTurnToolStep as BrowserExternalTurnToolStep,
+  ExternalTurnTrace as BrowserExternalTurnTrace,
+  HostModelEntry as BrowserHostModelEntry,
+  ModelCatalogEntry as BrowserModelCatalogEntry,
+  ModelTierCatalogEntry as BrowserModelTierCatalogEntry,
+  ModelTurnTraceSource as BrowserModelTurnTraceSource,
+  PluginProviderTurnTraceOptions as BrowserPluginProviderTurnTraceOptions,
+} from '../src/browser.js'
 
 test('COMPOSER_DOCK_SLOT, COMPOSER_MENU_SLOT, COMPOSER_STATUS_SLOT, and COMPOSER_TOOLBAR_SLOT are exported and follow the builtin:composer/* namespace', () => {
   assert.equal(COMPOSER_STATUS_SLOT, 'builtin:composer/status')
@@ -38,15 +58,11 @@ test('PREVIEW_TOOLBAR_SLOT is exported and follows the builtin:preview/* namespa
   assert.equal(PREVIEW_TOOLBAR_SLOT, 'builtin:preview/toolbar')
 })
 
-test('CONVERSATION_TURN_AUX_SLOT is exported and follows the builtin:conversation/* namespace', () => {
-  assert.equal(CONVERSATION_TURN_AUX_SLOT, 'builtin:conversation/turn-aux')
-})
-
 test('MODEL_PROVIDER_DETAIL_SECTION_SLOT is exported and follows the builtin:model/* namespace', () => {
   assert.equal(MODEL_PROVIDER_DETAIL_SECTION_SLOT, 'builtin:model/provider-detail-section')
 })
 
-test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 10 real host slots', () => {
+test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 9 real host slots', () => {
   assert.deepEqual(HOST_SLOT_TARGETS, [
     PROFILE_DETAIL_SECTION_SLOT,
     MODEL_PROVIDER_DETAIL_SECTION_SLOT,
@@ -57,9 +73,8 @@ test('HOST_SLOT_CATALOG: single read-only catalog covers exactly the 10 real hos
     COMPOSER_DOCK_SLOT,
     OVERVIEW_CARD_META_SLOT,
     PREVIEW_TOOLBAR_SLOT,
-    CONVERSATION_TURN_AUX_SLOT,
   ])
-  assert.equal(HOST_SLOT_CATALOG.length, 10)
+  assert.equal(HOST_SLOT_CATALOG.length, 9)
   assert.equal(Object.isFrozen(HOST_SLOT_CATALOG), true)
   const seen = new Set<string>()
   for (const entry of HOST_SLOT_CATALOG) {
@@ -121,4 +136,70 @@ test('ArtifactKind / isArtifactKind / ArtifactMetadata.kind required-field contr
     createdAt: 1000,
   }
   assert.ok(missingKind)
+})
+
+test('External turn trace contracts are exported identically from root and browser entries', () => {
+  const turnTraceOpts: PluginProviderTurnTraceOptions = { liveDoc: 'turn-live', archiveDoc: 'turn-archive' }
+  const browserOpts: BrowserPluginProviderTurnTraceOptions = turnTraceOpts
+  const providerOpts: PluginProviderOptions = { executionMode: 'agent_turn', turnTrace: browserOpts }
+  const source: ModelTurnTraceSource = { pluginId: 'test:driver', ...turnTraceOpts }
+  const browserSource: BrowserModelTurnTraceSource = source
+  const step: ExternalTurnToolStep = {
+    callId: 'c1',
+    toolName: 'bash',
+    input: { command: 'ls' },
+    resultText: 'ok',
+    status: 'done',
+    isError: false,
+    startedAt: 1000,
+    endedAt: 1200,
+    durationMs: 200,
+    afterContentIndex: 1,
+    presentationMeta: { exitCode: 0 },
+  }
+  const browserStep: BrowserExternalTurnToolStep = step
+  const trace: ExternalTurnTrace = {
+    turnId: 'turn-1',
+    taskId: 42,
+    attempt: 1,
+    assistantTimestamp: 1300,
+    toolSteps: [browserStep],
+  }
+  const browserTrace: BrowserExternalTurnTrace = trace
+  const liveDoc: ExternalTurnLiveDoc = { activeTurn: browserTrace }
+  const browserLiveDoc: BrowserExternalTurnLiveDoc = liveDoc
+  const archiveDoc: ExternalTurnArchiveDoc = { turns: [browserTrace] }
+  const browserArchiveDoc: BrowserExternalTurnArchiveDoc = archiveDoc
+  const modelEntry: ModelCatalogEntry = {
+    provider: 'ext',
+    modelId: 'agent',
+    available: true,
+    executionMode: 'agent_turn',
+    turnTrace: browserSource,
+  }
+  const browserModelEntry: BrowserModelCatalogEntry = modelEntry
+  const tierEntry: ModelTierCatalogEntry = {
+    id: 'coding',
+    model: 'ext/agent',
+    available: true,
+    executionMode: 'agent_turn',
+    turnTrace: browserSource,
+  }
+  const browserTierEntry: BrowserModelTierCatalogEntry = tierEntry
+  const hostEntry: HostModelEntry = {
+    id: 'ext/agent',
+    provider: 'ext',
+    modelId: 'agent',
+    available: true,
+    thinkingLevels: ['off'],
+    executionMode: 'agent_turn',
+    turnTrace: browserSource,
+  }
+  const browserHostEntry: BrowserHostModelEntry = hostEntry
+  assert.equal(providerOpts.turnTrace?.liveDoc, 'turn-live')
+  assert.equal(browserLiveDoc.activeTurn?.turnId, 'turn-1')
+  assert.equal(browserArchiveDoc.turns?.length, 1)
+  assert.equal(browserModelEntry.turnTrace?.pluginId, 'test:driver')
+  assert.equal(browserTierEntry.turnTrace?.archiveDoc, 'turn-archive')
+  assert.equal(browserHostEntry.turnTrace?.liveDoc, 'turn-live')
 })

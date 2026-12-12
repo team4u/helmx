@@ -37,6 +37,7 @@ import type {
   ModelExecutionMode,
   ModelProvidersRefreshResult,
   ModelTierSpec,
+  PluginProviderTurnTraceOptions,
 } from './assets.js'
 import type {
   BuildPluginStandaloneBundleOptions,
@@ -756,6 +757,8 @@ export interface PluginProviderOptions {
   readonly disableAutoCompaction?: boolean
   /** Optional machine-readable error code thrown with HTTP `409` when stateless single-shot text completion (`completeText`) targets an `'agent_turn'` provider (defaults to `'stateless_completion_unsupported'`). */
   readonly statelessCompletionErrorCode?: string
+  /** Optional public sessionDoc pair exposing live and settled external tool step traces for native inline timeline rendering. */
+  readonly turnTrace?: PluginProviderTurnTraceOptions
 }
 
 /** Read-only active turn request metadata exposed via `ctx.host.resolveTurnRequest(signal)` for requests originating from `GenerationTask.beforeRequest`. */
