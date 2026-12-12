@@ -23,8 +23,11 @@ import {
   isWorkspaceTargetPruned,
   MAX_PERSISTED_WORKSPACE_TABS,
   MAX_RECENTLY_CLOSED_WORKSPACE_TABS,
+  normalizeTabMru,
   parseScreenTabKey,
   parseWorkspaceTabKeyToTarget,
+  pruneClosedEntryRight,
+  resolveLockedRightStageForTarget,
   resolveWorkspaceTabTarget,
   targetToWorkspaceTabKey,
   type ClosedWorkspaceTabEntry,
@@ -33,8 +36,6 @@ import {
   type WorkspaceTabsControllerState,
 } from '../shell/workspace-tabs-model.js'
 import {
-  activateRightStageTab,
-  activeRightStageFrame,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
   isDuplicateOfPrimaryTarget,
@@ -68,37 +69,10 @@ import {
 
 export const WORKSPACE_SCENE_STATE_KEY = 'workspace-scene'
 export const WORKSPACE_SCENE_MAX_BYTES = 128 * 1024
-export const WORKSPACE_SCENE_ADDRESS = Object.freeze({
-  owner: 'host',
-  key: WORKSPACE_SCENE_STATE_KEY,
-})
+export const WORKSPACE_SCENE_ADDRESS = Object.freeze({ owner: 'host', key: WORKSPACE_SCENE_STATE_KEY })
 
 const MAX_LABEL_LENGTH = 256
-
-/**
- * Structural pre-catalog validation for a persisted tab key vs its parsed `targetToken`:
- * before `groupedUi.screens` loads, multi-doc `screen:<pluginId>/<screenId>?k=v` keys cannot
- * be recomputed via `targetToWorkspaceTabKey(target)` alone, so verify matching plugin/screen
- * coordinates and that every key param matches `parsedTarget.params`.
- */
-function doesTabKeyMatchTargetStructurally(key: string, parsedTarget: ResolvedTarget): boolean {
-  if (key.startsWith('screen:')) {
-    const keyTarget = parseScreenTabKey(key)
-    if (keyTarget === null || parsedTarget.kind !== 'screen') return false
-    if (keyTarget.pluginId !== parsedTarget.pluginId || keyTarget.screenId !== parsedTarget.screenId) {
-      return false
-    }
-    if (keyTarget.params !== undefined) {
-      const actualParams = parsedTarget.params
-      if (actualParams === undefined) return false
-      for (const [paramKey, paramValue] of Object.entries(keyTarget.params)) {
-        if (actualParams[paramKey] !== paramValue) return false
-      }
-    }
-    return true
-  }
-  return targetToWorkspaceTabKey(parsedTarget) === key
-}
+const UI_STATE_ENVELOPE_HEADROOM_BYTES = 64
 
 export interface PersistedTabRightStage {
   tabs: string[]
@@ -109,19 +83,15 @@ export interface PersistedTabRightStage {
   maximized: boolean
 }
 
-export interface PersistedTabScene {
-  key: string
-  label: string
-  targetToken: string
-  preview?: boolean
-  right?: PersistedTabRightStage
-}
-
 export interface PersistedClosedTabScene {
   key: string
   label: string
   targetToken: string
   right?: PersistedTabRightStage
+}
+
+export interface PersistedTabScene extends PersistedClosedTabScene {
+  preview?: boolean
 }
 
 export interface WorkspaceSceneSnapshot {
@@ -160,6 +130,28 @@ export interface HomeLandingSceneCandidate {
   readonly rightLocked: boolean
 }
 
+/**
+ * Structural pre-catalog validation for a persisted tab key vs its parsed `targetToken`:
+ * before `groupedUi.screens` loads, multi-doc `screen:<pluginId>/<screenId>?k=v` keys cannot
+ * be recomputed via `targetToWorkspaceTabKey(target)` alone, so verify matching plugin/screen
+ * coordinates and that every key param matches `parsedTarget.params`.
+ */
+function doesTabKeyMatchTargetStructurally(key: string, parsedTarget: ResolvedTarget): boolean {
+  if (!key.startsWith('screen:')) return targetToWorkspaceTabKey(parsedTarget) === key
+  const keyTarget = parseScreenTabKey(key)
+  if (
+    keyTarget === null ||
+    parsedTarget.kind !== 'screen' ||
+    keyTarget.pluginId !== parsedTarget.pluginId ||
+    keyTarget.screenId !== parsedTarget.screenId
+  ) {
+    return false
+  }
+  if (keyTarget.params === undefined) return true
+  const actual = parsedTarget.params
+  return actual !== undefined && Object.entries(keyTarget.params).every(([k, v]) => actual[k] === v)
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
   const proto = Object.getPrototypeOf(value)
@@ -170,6 +162,13 @@ function sanitizeLabel(raw: string): string {
   const trimmed = raw.trim()
   return trimmed.length > MAX_LABEL_LENGTH ? trimmed.slice(0, MAX_LABEL_LENGTH) : trimmed
 }
+
+const resolveActiveKey = (
+  preferred: string,
+  validKeys: ReadonlySet<string>,
+  mru: ReadonlyArray<string>,
+  firstKey: string | undefined,
+): string => (validKeys.has(preferred) ? preferred : (mru[0] ?? firstKey ?? ''))
 
 let cachedEncoder: TextEncoder | undefined
 
@@ -192,22 +191,18 @@ export function serializeTabRightStage(
   if (entry === undefined) return undefined
   const normalized = normalizeRightStageState(entry.stage)
   if (normalized.tabs.length === 0) return undefined
-  const tabs = normalized.tabs.map((frame) =>
-    formatRightFrameToken(frame, { includeScreenParams: true }),
-  )
   const collapsed = entry.collapsed === true
-  const maximized = collapsed ? false : entry.maximized === true
   return {
-    tabs,
+    tabs: normalized.tabs.map((frame) => formatRightFrameToken(frame, { includeScreenParams: true })),
     activeKey: normalized.activeKey,
     mru: [...normalized.mru],
     ...(normalized.previewKey !== undefined ? { previewKey: normalized.previewKey } : {}),
     collapsed,
-    maximized,
+    maximized: collapsed ? false : entry.maximized === true,
   }
 }
 
-export function parsePersistedTabRightStage(raw: unknown): PersistedTabRightStage | undefined {
+function decodeRawTabRightStage(raw: unknown): RememberedTabRightStage | undefined {
   if (!isPlainRecord(raw) || !Array.isArray(raw['tabs'])) return undefined
   const frames: RightStageFrame[] = []
   const seenKeys = new Set<string>()
@@ -222,154 +217,93 @@ export function parsePersistedTabRightStage(raw: unknown): PersistedTabRightStag
     frames.push(frame)
   }
   if (frames.length === 0) return undefined
-
-  const rawMru = Array.isArray(raw['mru']) ? raw['mru'] : []
-  const mru: string[] = []
-  const seenMru = new Set<string>()
-  for (const key of rawMru) {
-    if (typeof key === 'string' && seenKeys.has(key) && !seenMru.has(key)) {
-      seenMru.add(key)
-      mru.push(key)
-    }
-  }
-  const rawActiveKey = typeof raw['activeKey'] === 'string' ? raw['activeKey'] : ''
-  const activeKey = seenKeys.has(rawActiveKey)
-    ? rawActiveKey
-    : (mru[0] ?? rightStageFrameKey(frames[0]!))
-  const rawPreviewKey = typeof raw['previewKey'] === 'string' ? raw['previewKey'] : undefined
-  const previewKey = rawPreviewKey !== undefined && seenKeys.has(rawPreviewKey) ? rawPreviewKey : undefined
-
-  const normalized = normalizeRightStageState({
-    tabs: frames,
-    activeKey,
-    mru,
-    ...(previewKey !== undefined ? { previewKey } : {}),
-  })
-  const collapsed = raw['collapsed'] === true
-  const maximized = collapsed ? false : raw['maximized'] === true
-  return serializeTabRightStage({ stage: normalized, collapsed, maximized })
-}
-
-export function hydrateTabRightStage(
-  persisted: PersistedTabRightStage | undefined,
-): RememberedTabRightStage | undefined {
-  if (persisted === undefined) return undefined
-  const frames: RightStageFrame[] = []
-  for (const token of persisted.tabs) {
-    const parsed = parseRightFrameToken(token)
-    if (parsed !== null) frames.push(parsed)
-  }
-  if (frames.length === 0) return undefined
+  const rawPreview = typeof raw['previewKey'] === 'string' ? raw['previewKey'] : undefined
   const stage = normalizeRightStageState({
     tabs: frames,
-    activeKey: persisted.activeKey,
-    mru: persisted.mru,
-    ...(persisted.previewKey !== undefined ? { previewKey: persisted.previewKey } : {}),
+    activeKey: typeof raw['activeKey'] === 'string' ? raw['activeKey'] : '',
+    mru: Array.isArray(raw['mru']) ? raw['mru'].filter((k): k is string => typeof k === 'string') : [],
+    ...(rawPreview !== undefined ? { previewKey: rawPreview } : {}),
   })
   if (stage.tabs.length === 0) return undefined
-  const collapsed = persisted.collapsed === true
-  const maximized = collapsed ? false : persisted.maximized === true
-  return { stage, collapsed, maximized }
+  const collapsed = raw['collapsed'] === true
+  return { stage, collapsed, maximized: collapsed ? false : raw['maximized'] === true }
 }
+
+export const parsePersistedTabRightStage = (raw: unknown): PersistedTabRightStage | undefined =>
+  serializeTabRightStage(decodeRawTabRightStage(raw))
+
+export const hydrateTabRightStage = (
+  persisted: PersistedTabRightStage | undefined,
+): RememberedTabRightStage | undefined => (persisted !== undefined ? decodeRawTabRightStage(persisted) : undefined)
 
 // ---------------------------------------------------------------------------
 // WorkspaceSceneSnapshot Strict Parse & Serialize
 // ---------------------------------------------------------------------------
 
+function parsePersistedTabEntry(
+  raw: unknown,
+  isAllowedKey: (key: string) => boolean,
+  includePreview: boolean,
+): PersistedTabScene | null {
+  if (!isPlainRecord(raw)) return null
+  const { key, label, targetToken } = raw
+  if (typeof key !== 'string' || typeof label !== 'string' || typeof targetToken !== 'string') return null
+  if (!isAllowedKey(key)) return null
+  const parsedTarget = parseResolvedTargetToken(targetToken)
+  if (parsedTarget === null || !doesTabKeyMatchTargetStructurally(key, parsedTarget)) return null
+  const right = raw['right'] !== undefined ? parsePersistedTabRightStage(raw['right']) : undefined
+  return {
+    key,
+    label: sanitizeLabel(label),
+    targetToken: formatResolvedTargetToken(parsedTarget),
+    ...(includePreview && raw['preview'] === true ? { preview: true } : {}),
+    ...(right !== undefined ? { right } : {}),
+  }
+}
+
 export function parseWorkspaceSceneSnapshot(raw: unknown): WorkspaceSceneSnapshot | undefined {
-  if (!isPlainRecord(raw)) return undefined
-  if (raw['version'] !== 1 || !Array.isArray(raw['tabs'])) return undefined
+  if (!isPlainRecord(raw) || raw['version'] !== 1 || !Array.isArray(raw['tabs'])) return undefined
 
   const tabs: PersistedTabScene[] = []
   const seenTabKeys = new Set<string>()
   for (const item of raw['tabs']) {
     if (tabs.length >= MAX_PERSISTED_WORKSPACE_TABS) break
-    if (!isPlainRecord(item)) continue
-    const key = item['key']
-    const label = item['label']
-    const targetToken = item['targetToken']
-    if (typeof key !== 'string' || typeof label !== 'string' || typeof targetToken !== 'string') continue
-    if (isPrototypeParamKey(key) || seenTabKeys.has(key)) continue
-    if (parseWorkspaceTabKeyToTarget(key) === null) continue
-    const parsedTarget = parseResolvedTargetToken(targetToken)
-    if (parsedTarget === null || !doesTabKeyMatchTargetStructurally(key, parsedTarget)) continue
-    const canonicalToken = formatResolvedTargetToken(parsedTarget)
-    const right = item['right'] !== undefined ? parsePersistedTabRightStage(item['right']) : undefined
-    seenTabKeys.add(key)
-    tabs.push({
-      key,
-      label: sanitizeLabel(label),
-      targetToken: canonicalToken,
-      ...(item['preview'] === true ? { preview: true } : {}),
-      ...(right !== undefined ? { right } : {}),
-    })
+    const entry = parsePersistedTabEntry(
+      item,
+      (k) => !isPrototypeParamKey(k) && !seenTabKeys.has(k) && parseWorkspaceTabKeyToTarget(k) !== null,
+      true,
+    )
+    if (entry === null) continue
+    seenTabKeys.add(entry.key)
+    tabs.push(entry)
   }
 
-  const mru: string[] = []
-  const seenMru = new Set<string>()
-  if (Array.isArray(raw['mru'])) {
-    for (const rawKey of raw['mru']) {
-      if (typeof rawKey === 'string' && seenTabKeys.has(rawKey) && !seenMru.has(rawKey)) {
-        seenMru.add(rawKey)
-        mru.push(rawKey)
-      }
-    }
-  }
-  for (const tab of tabs) {
-    if (!seenMru.has(tab.key)) {
-      seenMru.add(tab.key)
-      mru.push(tab.key)
-    }
-  }
-
+  const mru = normalizeTabMru(Array.isArray(raw['mru']) ? raw['mru'] : [], seenTabKeys, tabs.map((t) => t.key))
   const rawActiveKey = typeof raw['activeKey'] === 'string' ? raw['activeKey'] : ''
-  const activeKey = seenTabKeys.has(rawActiveKey) ? rawActiveKey : (mru[0] ?? tabs[0]?.key ?? '')
+  const activeKey = resolveActiveKey(rawActiveKey, seenTabKeys, mru, tabs[0]?.key)
 
   const recentlyClosed: PersistedClosedTabScene[] = []
   const seenClosed = new Set<string>()
   if (Array.isArray(raw['recentlyClosed'])) {
     for (const item of raw['recentlyClosed']) {
       if (recentlyClosed.length >= MAX_RECENTLY_CLOSED_WORKSPACE_TABS) break
-      if (!isPlainRecord(item)) continue
-      const key = item['key']
-      const label = item['label']
-      const targetToken = item['targetToken']
-      if (typeof key !== 'string' || typeof label !== 'string' || typeof targetToken !== 'string') continue
-      if (!isPersistableWorkspaceTabKey(key) || seenTabKeys.has(key) || seenClosed.has(key)) continue
-      const parsedTarget = parseResolvedTargetToken(targetToken)
-      if (parsedTarget === null || !doesTabKeyMatchTargetStructurally(key, parsedTarget)) continue
-      const right = item['right'] !== undefined ? parsePersistedTabRightStage(item['right']) : undefined
-      seenClosed.add(key)
-      recentlyClosed.push({
-        key,
-        label: sanitizeLabel(label),
-        targetToken: formatResolvedTargetToken(parsedTarget),
-        ...(right !== undefined ? { right } : {}),
-      })
+      const entry = parsePersistedTabEntry(
+        item,
+        (k) => isPersistableWorkspaceTabKey(k) && !seenTabKeys.has(k) && !seenClosed.has(k),
+        false,
+      )
+      if (entry === null) continue
+      seenClosed.add(entry.key)
+      recentlyClosed.push(entry)
     }
   }
 
   const lockedRight = raw['lockedRight'] !== undefined ? parsePersistedTabRightStage(raw['lockedRight']) : undefined
-
-  return {
-    version: 1,
-    activeKey,
-    tabs,
-    mru,
-    recentlyClosed,
-    ...(lockedRight !== undefined ? { lockedRight } : {}),
-  }
+  return { version: 1, activeKey, tabs, mru, recentlyClosed, ...(lockedRight !== undefined ? { lockedRight } : {}) }
 }
 
-export function isWorkspaceSceneEmpty(snapshot: WorkspaceSceneSnapshot): boolean {
-  return (
-    snapshot.tabs.length === 0 &&
-    snapshot.recentlyClosed.length === 0 &&
-    snapshot.lockedRight === undefined
-  )
-}
-
-const UI_STATE_ENVELOPE_HEADROOM_BYTES = 64
+export const isWorkspaceSceneEmpty = (snapshot: WorkspaceSceneSnapshot): boolean =>
+  snapshot.tabs.length === 0 && snapshot.recentlyClosed.length === 0 && snapshot.lockedRight === undefined
 
 function fitSnapshotToMaxBytes(
   snapshot: WorkspaceSceneSnapshot,
@@ -379,19 +313,15 @@ function fitSnapshotToMaxBytes(
   const budget = Math.max(0, maxBytes - UI_STATE_ENVELOPE_HEADROOM_BYTES)
   if (jsonUtf8Bytes(snapshot) <= budget) return snapshot
   const copy: WorkspaceSceneSnapshot = {
-    version: 1,
-    activeKey: snapshot.activeKey,
+    ...snapshot,
     tabs: snapshot.tabs.map((tab) => ({ ...tab })),
     mru: [...snapshot.mru],
     recentlyClosed: snapshot.recentlyClosed.map((item) => ({ ...item })),
-    ...(snapshot.lockedRight !== undefined ? { lockedRight: snapshot.lockedRight } : {}),
   }
-  while (copy.recentlyClosed.length > 0 && jsonUtf8Bytes(copy) > budget) {
-    copy.recentlyClosed.pop()
-  }
+  while (copy.recentlyClosed.length > 0 && jsonUtf8Bytes(copy) > budget) copy.recentlyClosed.pop()
   // Drop inactive tabs' companion right stages oldest-first (by reverse MRU) before touching active tab.
   const mruRank = new Map<string, number>(copy.mru.map((k, idx) => [k, idx]))
-  const tabsByOldest = [...copy.tabs]
+  const tabsByOldest = copy.tabs
     .filter((tab) => tab.key !== copy.activeKey && tab.right !== undefined)
     .sort((a, b) => (mruRank.get(b.key) ?? 999) - (mruRank.get(a.key) ?? 999))
   for (const tab of tabsByOldest) {
@@ -401,27 +331,31 @@ function fitSnapshotToMaxBytes(
   return copy
 }
 
+function formatPersistedEntry(
+  key: string,
+  label: string,
+  target: ResolvedTarget,
+  right: PersistedTabRightStage | undefined,
+  preview = false,
+): PersistedTabScene {
+  return {
+    key,
+    label: sanitizeLabel(label),
+    targetToken: formatResolvedTargetToken(target),
+    ...(preview ? { preview: true } : {}),
+    ...(right !== undefined ? { right } : {}),
+  }
+}
+
 export function serializeWorkspaceSceneSnapshot(
   input: SerializeWorkspaceSceneInput,
   mode: 'session' | 'local' = 'session',
 ): WorkspaceSceneSnapshot {
-  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, rightLocked, screens } =
-    input
+  const { workspaceTabs, tabRightMemory, activePrimaryTarget, activeRightStage, rightLocked, screens } = input
   const activePrimaryKey =
-    activePrimaryTarget !== undefined
-      ? targetToWorkspaceTabKey(activePrimaryTarget, screens)
-      : undefined
-  const persistedLockedRight =
-    rightLocked === true && activeRightStage !== undefined
-      ? serializeTabRightStage(activeRightStage)
-      : undefined
-
-  const lookupRight = (key: string): PersistedTabRightStage | undefined => {
-    if (persistedLockedRight === undefined && key === activePrimaryKey && activeRightStage !== undefined) {
-      return serializeTabRightStage(activeRightStage)
-    }
-    return serializeTabRightStage(tabRightMemory.get(key))
-  }
+    activePrimaryTarget !== undefined ? targetToWorkspaceTabKey(activePrimaryTarget, screens) : undefined
+  const lockedRight =
+    rightLocked === true && activeRightStage !== undefined ? serializeTabRightStage(activeRightStage) : undefined
 
   const tabs: PersistedTabScene[] = []
   const includedKeys = new Set<string>()
@@ -429,53 +363,38 @@ export function serializeWorkspaceSceneSnapshot(
     if (tabs.length >= MAX_PERSISTED_WORKSPACE_TABS) break
     if (includedKeys.has(tab.key)) continue
     if (mode === 'local') {
-      if (tab.fixed === true || tab.preview === true) continue
-      if (!isPersistableWorkspaceTabKey(tab.key)) continue
-    } else {
-      if (parseWorkspaceTabKeyToTarget(tab.key) === null) continue
+      if (tab.fixed === true || tab.preview === true || !isPersistableWorkspaceTabKey(tab.key)) continue
+    } else if (parseWorkspaceTabKeyToTarget(tab.key) === null) {
+      continue
     }
     const target =
       (tab.key === activePrimaryKey && activePrimaryTarget !== undefined
         ? activePrimaryTarget
         : resolveWorkspaceTabTarget(workspaceTabs, tab.key)) ?? parseWorkspaceTabKeyToTarget(tab.key)
     if (target === null) continue
-    const right = lookupRight(tab.key)
+    const right = serializeTabRightStage(
+      lockedRight === undefined && tab.key === activePrimaryKey && activeRightStage !== undefined
+        ? activeRightStage
+        : tabRightMemory.get(tab.key),
+    )
     includedKeys.add(tab.key)
-    tabs.push({
-      key: tab.key,
-      label: sanitizeLabel(tab.label),
-      targetToken: formatResolvedTargetToken(target),
-      ...(mode === 'session' && tab.preview === true ? { preview: true } : {}),
-      ...(right !== undefined ? { right } : {}),
-    })
+    tabs.push(formatPersistedEntry(tab.key, tab.label, target, right, mode === 'session' && tab.preview === true))
   }
 
-  const mru = workspaceTabs.strip.mru.filter((key) => includedKeys.has(key))
-  for (const tab of tabs) {
-    if (!mru.includes(tab.key)) mru.push(tab.key)
-  }
-
+  const mru = normalizeTabMru(workspaceTabs.strip.mru, includedKeys, tabs.map((t) => t.key))
   const preferredActive =
     activePrimaryKey !== undefined && includedKeys.has(activePrimaryKey)
       ? activePrimaryKey
       : workspaceTabs.strip.activeKey
-  const activeKey = includedKeys.has(preferredActive) ? preferredActive : (mru[0] ?? tabs[0]?.key ?? '')
+  const activeKey = resolveActiveKey(preferredActive, includedKeys, mru, tabs[0]?.key)
 
   const recentlyClosed: PersistedClosedTabScene[] = []
   const seenClosed = new Set<string>()
   for (const entry of workspaceTabs.recentlyClosed) {
     if (recentlyClosed.length >= MAX_RECENTLY_CLOSED_WORKSPACE_TABS) break
-    if (!isPersistableWorkspaceTabKey(entry.key) || includedKeys.has(entry.key) || seenClosed.has(entry.key)) {
-      continue
-    }
+    if (!isPersistableWorkspaceTabKey(entry.key) || includedKeys.has(entry.key) || seenClosed.has(entry.key)) continue
     seenClosed.add(entry.key)
-    const right = serializeTabRightStage(entry.right)
-    recentlyClosed.push({
-      key: entry.key,
-      label: sanitizeLabel(entry.label),
-      targetToken: formatResolvedTargetToken(entry.target),
-      ...(right !== undefined ? { right } : {}),
-    })
+    recentlyClosed.push(formatPersistedEntry(entry.key, entry.label, entry.target, serializeTabRightStage(entry.right)))
   }
 
   return fitSnapshotToMaxBytes({
@@ -484,7 +403,7 @@ export function serializeWorkspaceSceneSnapshot(
     tabs,
     mru,
     recentlyClosed,
-    ...(persistedLockedRight !== undefined ? { lockedRight: persistedLockedRight } : {}),
+    ...(lockedRight !== undefined ? { lockedRight } : {}),
   })
 }
 
@@ -511,31 +430,14 @@ export function loadWorkspaceScene(uiState: UiStateStore): WorkspaceSceneSnapsho
  * 2. Writes exact active-window scene (including preview tabs & standby) to `tier: 'session'` (`sessionStorage`)
  *    synchronously so the in-memory `UiStateStore` cache reflects the active window.
  */
-export function saveWorkspaceScene(
-  uiState: UiStateStore,
-  input: SerializeWorkspaceSceneInput,
-): void {
-  const localSnapshot = serializeWorkspaceSceneSnapshot(input, 'local')
-  const sessionSnapshot = serializeWorkspaceSceneSnapshot(input, 'session')
-
-  if (isWorkspaceSceneEmpty(localSnapshot)) {
-    uiState.clear(WORKSPACE_SCENE_ADDRESS, { tier: 'local' })
-  } else {
-    uiState.set(WORKSPACE_SCENE_ADDRESS, localSnapshot, {
-      tier: 'local',
-      debounceMs: 0,
-      maxBytes: WORKSPACE_SCENE_MAX_BYTES,
-    })
-  }
-
-  if (isWorkspaceSceneEmpty(sessionSnapshot)) {
-    uiState.clear(WORKSPACE_SCENE_ADDRESS, { tier: 'session' })
-  } else {
-    uiState.set(WORKSPACE_SCENE_ADDRESS, sessionSnapshot, {
-      tier: 'session',
-      debounceMs: 0,
-      maxBytes: WORKSPACE_SCENE_MAX_BYTES,
-    })
+export function saveWorkspaceScene(uiState: UiStateStore, input: SerializeWorkspaceSceneInput): void {
+  for (const tier of ['local', 'session'] as const) {
+    const snapshot = serializeWorkspaceSceneSnapshot(input, tier)
+    if (isWorkspaceSceneEmpty(snapshot)) {
+      uiState.clear(WORKSPACE_SCENE_ADDRESS, { tier })
+    } else {
+      uiState.set(WORKSPACE_SCENE_ADDRESS, snapshot, { tier, debounceMs: 0, maxBytes: WORKSPACE_SCENE_MAX_BYTES })
+    }
   }
 }
 
@@ -550,14 +452,9 @@ export function hydrateTabRightMemoryFromScene(
   if (snapshot === undefined) return memory
   // Seed oldest-first (reverse MRU) so the most recent tabs stay hottest in LRU.
   const byKey = new Map(snapshot.tabs.map((tab) => [tab.key, tab] as const))
-  const orderedKeys = [...snapshot.mru].reverse()
-  for (const tab of snapshot.tabs) {
-    if (!orderedKeys.includes(tab.key)) orderedKeys.unshift(tab.key)
-  }
+  const orderedKeys = normalizeTabMru(snapshot.mru, new Set(byKey.keys()), byKey.keys()).reverse()
   for (const key of orderedKeys) {
-    const tab = byKey.get(key)
-    if (tab?.right === undefined) continue
-    const hydrated = hydrateTabRightStage(tab.right)
+    const hydrated = hydrateTabRightStage(byKey.get(key)?.right)
     if (hydrated !== undefined) {
       setRememberedTabRightStage(
         memory,
@@ -585,94 +482,55 @@ export function hydrateWorkspaceTabsFromScene(
 
   for (const entry of snapshot.tabs) {
     const target = parseResolvedTargetToken(entry.targetToken) ?? parseWorkspaceTabKeyToTarget(entry.key)
-    if (target === null) continue
-    if (catalog !== undefined && isWorkspaceTabKeyPruned(entry.key, catalog)) continue
+    if (target === null || (catalog !== undefined && isWorkspaceTabKeyPruned(entry.key, catalog))) continue
     targetByKey[entry.key] = target
-    if (entry.label !== '') {
-      persistedLabels[entry.key] = entry.label
-    }
+    if (entry.label !== '') persistedLabels[entry.key] = entry.label
     if (target.kind === 'conversation' && catalog !== undefined) {
       const conv = catalog.conversations.find((c) => c.id === target.conversationId)
       if (conv !== undefined) {
-        conversationBaselines[conv.id] = {
-          completionSeq: conv.completionSeq,
-          updatedAt: conv.updatedAt,
-        }
+        conversationBaselines[conv.id] = { completionSeq: conv.completionSeq, updatedAt: conv.updatedAt }
       }
     }
-    const isPreview = entry.preview === true
-    const item: TabStripItem =
+    const baseItem: TabStripItem =
       catalog !== undefined
-        ? {
-            ...buildWorkspaceTabItem(
-              entry.key,
-              catalog,
-              entry.key === snapshot.activeKey,
-              entry.label,
-              undefined,
-              snapshot.activeKey,
-            ),
-            fixed: false,
-            preview: isPreview,
-          }
-        : {
-            key: entry.key,
-            label: entry.label || entry.key,
-            title: entry.label || entry.key,
-            fixed: false,
-            preview: isPreview,
-          }
-    stripTabs.push(item)
+        ? buildWorkspaceTabItem(
+            entry.key,
+            catalog,
+            entry.key === snapshot.activeKey,
+            entry.label,
+            undefined,
+            snapshot.activeKey,
+          )
+        : { key: entry.key, label: entry.label || entry.key, title: entry.label || entry.key }
+    stripTabs.push({ ...baseItem, fixed: false, preview: entry.preview === true })
   }
 
   const openKeySet = new Set(stripTabs.map((t) => t.key))
-  const mru = snapshot.mru.filter((k) => openKeySet.has(k))
-  for (const tab of stripTabs) {
-    if (!mru.includes(tab.key)) mru.push(tab.key)
-  }
-
-  const activeKey = openKeySet.has(snapshot.activeKey)
-    ? snapshot.activeKey
-    : (mru[0] ?? stripTabs[0]?.key ?? '')
+  const mru = normalizeTabMru(snapshot.mru, openKeySet, stripTabs.map((t) => t.key))
+  const activeKey = resolveActiveKey(snapshot.activeKey, openKeySet, mru, stripTabs[0]?.key)
 
   const recentlyClosed: ClosedWorkspaceTabEntry[] = []
   for (const closed of snapshot.recentlyClosed) {
-    if (openKeySet.has(closed.key)) continue
-    if (catalog !== undefined && isWorkspaceTabKeyPruned(closed.key, catalog)) continue
+    if (openKeySet.has(closed.key) || (catalog !== undefined && isWorkspaceTabKeyPruned(closed.key, catalog))) {
+      continue
+    }
     const target = parseResolvedTargetToken(closed.targetToken) ?? parseWorkspaceTabKeyToTarget(closed.key)
     if (target === null) continue
-    let right = hydrateTabRightStage(closed.right)
-    if (right !== undefined && catalog !== undefined) {
-      const prunedStage = pruneRightStageFrames(right.stage, (frame) =>
-        isRightStageFramePruned(frame, catalog),
-      )
-      right =
-        prunedStage.tabs.length > 0
-          ? {
-              stage: prunedStage,
-              collapsed: right.collapsed,
-              maximized: right.collapsed ? false : right.maximized,
-            }
-          : undefined
-    }
-    recentlyClosed.push({
+    const hydratedRight = hydrateTabRightStage(closed.right)
+    const entry: ClosedWorkspaceTabEntry = {
       key: closed.key,
       target,
       label: closed.label,
-      ...(right !== undefined ? { right } : {}),
-    })
+      ...(hydratedRight !== undefined ? { right: hydratedRight } : {}),
+    }
+    recentlyClosed.push(
+      catalog !== undefined ? pruneClosedEntryRight(entry, (frame) => isRightStageFramePruned(frame, catalog)) : entry,
+    )
   }
 
-  if (stripTabs.length === 0 && recentlyClosed.length === 0) {
-    return createEmptyWorkspaceTabsState()
-  }
-
+  if (stripTabs.length === 0 && recentlyClosed.length === 0) return createEmptyWorkspaceTabsState()
   return {
-    strip: {
-      tabs: stripTabs,
-      activeKey,
-      mru,
-    },
+    strip: { tabs: stripTabs, activeKey, mru },
     targetByKey,
     persistedLabels,
     conversationBaselines,
@@ -700,61 +558,40 @@ export function resolveBootSceneFromUrl(
   let activeTabKey = targetToWorkspaceTabKey(primaryTarget)
   if (primaryTarget.kind === 'screen' && snapshot !== undefined) {
     // Prefer an exact persisted tab match (covers multi-doc screen tabs before screens catalog loads).
-    const exactMatch = snapshot.tabs.find((tab) => {
-      const parsed = parseResolvedTargetToken(tab.targetToken)
-      return parsed !== null && isSameResolvedTarget(parsed, primaryTarget)
-    })
-    if (exactMatch !== undefined) {
-      activeTabKey = exactMatch.key
-    } else {
-      const docMatch = snapshot.tabs.find((tab) => {
-        if (!tab.key.includes('?')) return false
-        return doesTabKeyMatchTargetStructurally(tab.key, primaryTarget)
-      })
-      if (docMatch !== undefined) {
-        activeTabKey = docMatch.key
-      }
-    }
+    const matched =
+      snapshot.tabs.find((tab) => {
+        const parsed = parseResolvedTargetToken(tab.targetToken)
+        return parsed !== null && isSameResolvedTarget(parsed, primaryTarget)
+      }) ??
+      snapshot.tabs.find((tab) => tab.key.includes('?') && doesTabKeyMatchTargetStructurally(tab.key, primaryTarget))
+    if (matched !== undefined) activeTabKey = matched.key
   }
   const tabRightMemory = hydrateTabRightMemoryFromScene(snapshot)
   const hydratedLocked = hydrateTabRightStage(snapshot?.lockedRight)
   const savedRight = hydratedLocked ?? tabRightMemory.get(activeTabKey)
   const isLocked = hydratedLocked !== undefined
-  const sanitizedSavedStage =
+  const sanitized =
     savedRight !== undefined
       ? isLocked
         ? savedRight.stage
         : excludePrimaryTargetFrame(savedRight.stage, primaryTarget)
       : EMPTY_RIGHT_STAGE
 
-  let rightStage: RightStageState
-  let rightCollapsed: boolean
-  let rightMaximized: boolean
-
-  if (
-    bootLocation.rightFrame !== null &&
-    !isDuplicateOfPrimaryTarget(bootLocation.rightFrame, primaryTarget)
-  ) {
-    const key = rightStageFrameKey(bootLocation.rightFrame)
-    const mode: RightStageTabMode = sanitizedSavedStage.previewKey === key ? 'preview' : 'pinned'
-    rightStage = openRightStageTab(sanitizedSavedStage, bootLocation.rightFrame, { mode })
-    rightCollapsed = false
-    rightMaximized =
-      options.inlineDesktop && savedRight !== undefined && !savedRight.collapsed && savedRight.maximized
-  } else if (sanitizedSavedStage.tabs.length > 0) {
-    rightStage = sanitizedSavedStage
+  let rightStage: RightStageState = EMPTY_RIGHT_STAGE
+  let rightCollapsed = false
+  let rightMaximized = false
+  if (bootLocation.rightFrame !== null && !isDuplicateOfPrimaryTarget(bootLocation.rightFrame, primaryTarget)) {
+    const mode: RightStageTabMode =
+      sanitized.previewKey === rightStageFrameKey(bootLocation.rightFrame) ? 'preview' : 'pinned'
+    rightStage = openRightStageTab(sanitized, bootLocation.rightFrame, { mode })
+    rightMaximized = options.inlineDesktop && savedRight !== undefined && !savedRight.collapsed && savedRight.maximized
+  } else if (sanitized.tabs.length > 0) {
+    rightStage = sanitized
     rightCollapsed = true
-    rightMaximized = false
-  } else {
-    rightStage = EMPTY_RIGHT_STAGE
-    rightCollapsed = false
-    rightMaximized = false
   }
 
   // The active tab's companion stage lives in nav (`rightStage`) only when unlocked.
-  if (!isLocked) {
-    tabRightMemory.delete(activeTabKey)
-  }
+  if (!isLocked) tabRightMemory.delete(activeTabKey)
 
   return {
     primaryTarget,
@@ -785,57 +622,32 @@ export function resolveHomeLandingFromScene(
   const activeTab = snapshot.tabs.find((tab) => tab.key === snapshot.activeKey)
   if (activeTab === undefined) return null
   const target = parseResolvedTargetToken(activeTab.targetToken)
-  if (target === null) return null
-  if (isWorkspaceTargetPruned(target, catalog)) return null
+  if (target === null || isWorkspaceTargetPruned(target, catalog)) return null
 
   if (target.kind === 'conversation') {
     const conv = catalog.conversations.find((c) => c.id === target.conversationId)
     if (conv === undefined || isConversationArchived(conv)) return null
-  } else if (target.kind === 'agent') {
-    if (!isSpaceTargetAvailable(target, spaceInput)) return null
-  } else if (target.kind === 'screen') {
-    if (catalog.pluginsLoaded && !isSpaceTargetAvailable(target, spaceInput)) return null
+  } else if (
+    (target.kind === 'agent' || (target.kind === 'screen' && catalog.pluginsLoaded)) &&
+    !isSpaceTargetAvailable(target, spaceInput)
+  ) {
+    return null
   }
 
   const hydratedLocked = hydrateTabRightStage(snapshot.lockedRight)
   if (hydratedLocked !== undefined) {
-    const prunedLockedStage = pruneRightStageFrames(hydratedLocked.stage, (frame) =>
-      isRightStageFramePruned(frame, catalog),
-    )
-    if (prunedLockedStage.tabs.length > 0) {
-      const activeFrame = activeRightStageFrame(prunedLockedStage)
-      const activeDuplicatesPrimary =
-        activeFrame !== undefined && isDuplicateOfPrimaryTarget(activeFrame, target)
-      if (!activeDuplicatesPrimary) {
-        const collapsed = options.inlineDesktop ? hydratedLocked.collapsed : true
-        return {
-          tabKey: activeTab.key,
-          target,
-          rightStage: prunedLockedStage,
-          rightCollapsed: collapsed,
-          rightMaximized: options.inlineDesktop && !collapsed && hydratedLocked.maximized,
-          rightLocked: true,
-        }
-      }
-      const fallbackRight = prunedLockedStage.tabs.find((frame) => !isDuplicateOfPrimaryTarget(frame, target))
-      if (fallbackRight !== undefined) {
-        const collapsed = options.inlineDesktop ? hydratedLocked.collapsed : true
-        return {
-          tabKey: activeTab.key,
-          target,
-          rightStage: activateRightStageTab(prunedLockedStage, rightStageFrameKey(fallbackRight)),
-          rightCollapsed: collapsed,
-          rightMaximized: options.inlineDesktop && !collapsed && hydratedLocked.maximized,
-          rightLocked: true,
-        }
-      }
+    const prunedLocked = pruneRightStageFrames(hydratedLocked.stage, (f) => isRightStageFramePruned(f, catalog))
+    if (prunedLocked.tabs.length > 0) {
+      const resolution = resolveLockedRightStageForTarget(prunedLocked, target)
       // All locked frames duplicate the landing primary target: keep the locked stage collapsed non-destructively.
+      const collapsed =
+        resolution.kind === 'all-duplicate' || !options.inlineDesktop ? true : hydratedLocked.collapsed
       return {
         tabKey: activeTab.key,
         target,
-        rightStage: prunedLockedStage,
-        rightCollapsed: true,
-        rightMaximized: false,
+        rightStage: resolution.kind === 'switch' ? resolution.stage : prunedLocked,
+        rightCollapsed: collapsed,
+        rightMaximized: options.inlineDesktop && !collapsed && hydratedLocked.maximized,
         rightLocked: true,
       }
     }
@@ -848,14 +660,11 @@ export function resolveHomeLandingFromScene(
       : restoreRememberedRightStage(
           {
             ...hydratedRight,
-            stage: pruneRightStageFrames(hydratedRight.stage, (frame) =>
-              isRightStageFramePruned(frame, catalog),
-            ),
+            stage: pruneRightStageFrames(hydratedRight.stage, (f) => isRightStageFramePruned(f, catalog)),
           },
           target,
           options.inlineDesktop,
         )
-
   return {
     tabKey: activeTab.key,
     target,

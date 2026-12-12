@@ -9,14 +9,14 @@
  */
 import type { ConversationSummary, LocalizedText, UiPreferences } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
-import {
-  isConversationAbortable,
-  persistSidebarCollapsed,
-} from '../../shell/shortcuts-model.js'
-import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
-import { conversationsApi } from '../api.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
+import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
+import { conversationsApi } from '../api.js'
+import { errorText } from '../error-text.js'
+import { entryMatchesReference, type LiveState } from '../live-state.js'
+import { activeTargetForPanel, resolveFocusedPanel } from '../panel-focus.js'
+import type { StoreRequestManager } from '../request-manager.js'
 import {
   activateRightStageTab,
   activeRightConversationId,
@@ -38,14 +38,10 @@ import {
   rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   rightStagePlacementAfterDroppingFrames,
-  type RememberedTabRightStage,
   type RightStageFrame,
   type RightStageState,
   type RightStageTabMode,
 } from '../right-stage-model.js'
-import { errorText } from '../error-text.js'
-import { entryMatchesReference, type LiveState } from '../live-state.js'
-import type { StoreRequestManager } from '../request-manager.js'
 import {
   applyScreenParamsPatch,
   defaultSpaceTarget,
@@ -68,40 +64,47 @@ import { isSameLocationState, type WorkspaceLocationState } from '../url-hash-mo
 import type { HomeLandingSceneCandidate } from '../workspace-scene-model.js'
 import { applyUpdater, ESC_ABORT_NOTICE_ID } from './helpers.js'
 import type { CatalogSlice, NavSlice, StoreUpdater } from './types.js'
-import type { PrimaryOpenIntent } from './workspace-tabs-controller.js'
+import { rightStageNavPatch, type PrimaryOpenIntent } from './workspace-tabs-controller.js'
 
-export interface StoreNavHost {
+/** Bound read-side store bridge satisfied directly by `HelmxExternalStore`. */
+export interface StoreNavReadBridge {
   readonly requests: StoreRequestManager
-  setLastSyncedLocation(location: WorkspaceLocationState): void
-  setPendingHistoryMode(mode: 'push' | 'replace' | null): void
-  pinWorkspaceTab(key: string): void
-  /** Single-owner primary transition (strip + companion stage + nav in one batch). */
-  openPrimary(target: ResolvedTarget, intent: PrimaryOpenIntent): void
-  pruneConversationFromRightStages(conversationId: number): void
-  getOpenTargetsByMru(): ResolvedTarget[]
-  resolveHomeLandingCandidate(spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null
   getNavSlice(): NavSlice
   getLocationState(): WorkspaceLocationState
   getLiveState(): LiveState
   getCatalogSlice(): CatalogSlice
   getGroupedUi(): GroupedUiSpecs
-  getUiPreferences?(): UiPreferences
   getConversationSummary(id: number): ConversationSummary | undefined
   getLoadErrorsMap(): Record<string, string>
   getNotices(): ToastNotice[]
   translate(text: LocalizedText): string
-  tt(key: WebMessageKey, params?: Record<string, string | number>): string
   runInBatch<T>(fn: () => T): T
-  patchNav(patch: Partial<NavSlice>): void
   setNotices(update: StoreUpdater<ToastNotice[]>): void
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
+}
+
+/** Tab-controller bridge satisfied directly by `StoreWorkspaceTabsController`. */
+export interface StoreNavTabsBridge {
+  pinTab(key: string): void
+  /** Single-owner primary transition (strip + companion stage + nav in one batch). */
+  openPrimary(target: ResolvedTarget, intent: PrimaryOpenIntent): void
+  pruneConversationFromRightStages(conversationId: number): void
+  getOpenTargetsByMru(): ResolvedTarget[]
+  resolveHomeLandingCandidate(spaceInput: SpaceTargetInput, inlineDesktop: boolean): HomeLandingSceneCandidate | null
+}
+
+export interface StoreNavHost {
+  readonly store: StoreNavReadBridge
+  readonly tabs: StoreNavTabsBridge
+  setLastSyncedLocation(location: WorkspaceLocationState): void
+  setPendingHistoryMode(mode: 'push' | 'replace' | null): void
+  getUiPreferences?(): UiPreferences
+  tt(key: WebMessageKey, params?: Record<string, string | number>): string
+  patchNav(patch: Partial<NavSlice>): void
   loadEarlierEntries(id: number, opts?: { quiet?: boolean }): Promise<void>
 }
 
-export interface StoreNavActions {
-  clearEscTimer: () => void
-  reconcileEscAbort: () => void
-  applyPrimaryTarget: (target: ResolvedTarget) => void
+export interface PublicStoreNavActions {
   setFocusedPanel: (panel: FocusedPanel) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   toggleSidebarCollapsed: () => void
@@ -133,7 +136,6 @@ export interface StoreNavActions {
   toggleRightMaximized: () => void
   setRightLocked: (locked: boolean) => void
   toggleRightLocked: () => void
-  pruneConversationFromRightStage: (conversationId: number) => void
   setWorkbenchOpen: (update: StoreUpdater<boolean>) => void
   setWorkbenchTab: (update: StoreUpdater<string>) => void
   setActiveModal: (update: StoreUpdater<ActiveModal>) => void
@@ -155,6 +157,13 @@ export interface StoreNavActions {
     patch: Record<string, string | undefined>,
     options?: { split?: boolean; push?: boolean },
   ) => void
+}
+
+export interface StoreNavActions extends PublicStoreNavActions {
+  clearEscTimer: () => void
+  reconcileEscAbort: () => void
+  applyPrimaryTarget: (target: ResolvedTarget) => void
+  pruneConversationFromRightStage: (conversationId: number) => void
   applyExternalLocation: (parsed: WorkspaceLocationState) => void
   performHomeLanding: (initialLocation: WorkspaceLocationState) => void
   stepHighlightedEntry: () => void
@@ -162,80 +171,30 @@ export interface StoreNavActions {
   confirmOrArmEscAbort: (conversationId: number) => void
 }
 
-/** Nav patch carrying a companion right stage placement (stage + collapse/maximize); `patchNav` ignores unchanged fields. */
-const rightStageNavPatch = (placement: RememberedTabRightStage): Partial<NavSlice> => ({
-  rightStage: placement.stage,
-  rightCollapsed: placement.collapsed,
-  rightMaximized: placement.maximized,
-})
-
 export function createStoreNavActions(
   host: StoreNavHost,
   options: { escAbortWindowMs: number },
-): StoreNavActions {
+): { navActions: StoreNavActions; publicNavActions: PublicStoreNavActions } {
+  const { store, tabs } = host
   let escAbortTimer: ReturnType<typeof setTimeout> | null = null
   let searchFocusSeq = 0
 
-  const clearEscTimer = (): void => {
-    if (escAbortTimer !== null) {
-      clearTimeout(escAbortTimer)
-      escAbortTimer = null
-    }
-  }
-
   const resolveActiveStageConversationId = (): number | undefined => {
-    const nav = host.getNavSlice()
+    const nav = store.getNavSlice()
     const focused = resolveFocusedPanel(nav.focusedPanel, nav.rightOpen)
     const activeTarget = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, focused, nav.rightOpen)
     if (activeTarget.kind === 'conversation') return activeTarget.conversationId
-    if (nav.rightOpen) {
-      const activeRightConvId = activeRightConversationId(nav.rightStage)
-      if (activeRightConvId !== undefined) return activeRightConvId
-      const fallbackTarget = focused === 'split' ? nav.primaryTarget : nav.rightTarget
-      if (fallbackTarget?.kind === 'conversation') return fallbackTarget.conversationId
-    }
-    return undefined
+    if (!nav.rightOpen) return undefined
+    const activeRightConvId = activeRightConversationId(nav.rightStage)
+    if (activeRightConvId !== undefined) return activeRightConvId
+    const fallbackTarget = focused === 'split' ? nav.primaryTarget : nav.rightTarget
+    return fallbackTarget?.kind === 'conversation' ? fallbackTarget.conversationId : undefined
   }
 
-  const reconcileEscAbort = (): void => {
-    const nav = host.getNavSlice()
-    const pendingId = nav.pendingEscAbortConversationId
-    if (pendingId === null) return
-    const activeTarget = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
-    const targetInvalid = activeTarget.kind !== 'conversation' || activeTarget.conversationId !== pendingId
-    const conv = host.getConversationSummary(pendingId) ?? host.getLiveState().conversationDetails[pendingId]
-    if (!targetInvalid && isConversationAbortable(conv)) return
-
-    clearEscTimer()
-    host.patchNav({ pendingEscAbortConversationId: null })
-    if (host.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
-      host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID))
-    }
-  }
-
-  /** Live (SSE) fallback when the primary's conversation was deleted or archived: the split stays as is. */
-  const applyPrimaryTarget = (target: ResolvedTarget): void => {
-    host.openPrimary(target, { focus: false, keepRightStage: true })
-  }
-
-  const setFocusedPanel = (panel: FocusedPanel): void => {
-    const nav = host.getNavSlice()
-    const next = nav.rightMaximized && nav.rightOpen ? 'split' : resolveFocusedPanel(panel, nav.rightOpen)
-    host.patchNav({ focusedPanel: next })
-  }
-
-  const setSidebarCollapsed = (collapsed: boolean): void => {
-    persistSidebarCollapsed(collapsed)
-    host.patchNav({ sidebarCollapsed: collapsed })
-  }
-
-  const toggleSidebarCollapsed = (): void => {
-    const next = !host.getNavSlice().sidebarCollapsed
-    persistSidebarCollapsed(next)
-    host.patchNav({ sidebarCollapsed: next })
-  }
-
-  /** Patch revealing the primary target from the split: an expanded inline right stage collapses (its tabs are kept), primary takes focus and an optional highlight is carried. */
+  /**
+   * Patch revealing the primary target from the split: an expanded inline right stage collapses
+   * (its tabs are kept), primary takes focus and an optional highlight is carried.
+   */
   const primaryRevealPatch = (
     nav: NavSlice,
     shouldFocus: boolean,
@@ -251,12 +210,8 @@ export function createStoreNavActions(
       patch.rightMaximized = false
       patch.workbenchParams = null
     }
-    if (shouldFocus || patch.rightCollapsed === true) {
-      patch.focusedPanel = 'primary'
-    }
-    if (highlightedEntry !== undefined) {
-      patch.highlightedEntry = highlightedEntry
-    }
+    if (shouldFocus || patch.rightCollapsed === true) patch.focusedPanel = 'primary'
+    if (highlightedEntry !== undefined) patch.highlightedEntry = highlightedEntry
     return patch
   }
 
@@ -266,77 +221,14 @@ export function createStoreNavActions(
     highlightedEntry?: NavSlice['highlightedEntry'],
   ): void => {
     const patch = primaryRevealPatch(nav, shouldFocus, highlightedEntry)
-    if (Object.keys(patch).length > 0) {
-      host.patchNav(patch)
-    }
+    if (Object.keys(patch).length > 0) host.patchNav(patch)
   }
 
-  const openRightConversation = (conversationId: number): void => {
-    const nav = host.getNavSlice()
-    if (isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId }, nav.primaryTarget)) {
-      revealPrimaryTargetFromSplit(nav, true)
-      return
-    }
-    const key = `c:${conversationId}`
-    const existing = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key)
-    const frame: RightStageFrame = existing ?? { kind: 'conversation', conversationId }
-    const nextStage = openRightStageTab(nav.rightStage, frame, { mode: 'pinned' })
-    host.patchNav({ rightStage: nextStage, rightCollapsed: false, focusedPanel: 'split' })
-  }
-
-  const openRightWorkbench = (opts?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }): void => {
-    const nav = host.getNavSlice()
-    const active = activeRightStageFrame(nav.rightStage)
-    const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
-    const stageConvId = resolveActiveStageConversationId()
-    const underlyingConvId = nav.rightOpen ? activeRightConversationId(nav.rightStage) : undefined
-    let frameConversationId: number | undefined
-    if (opts?.conversationId !== undefined) {
-      frameConversationId =
-        underlyingConvId === undefined && opts.conversationId === stageConvId
-          ? undefined
-          : opts.conversationId
-    } else if (underlyingConvId !== undefined) {
-      frameConversationId = underlyingConvId
-    } else if (active?.kind === 'workbench' && active.conversationId !== undefined) {
-      frameConversationId = active.conversationId
-    }
-    const baseFrame: Extract<RightStageFrame, { kind: 'workbench' }> =
-      frameConversationId !== undefined
-        ? { kind: 'workbench', conversationId: frameConversationId, tab }
-        : { kind: 'workbench', tab }
-    const existingKey = rightStageFrameKey(baseFrame)
-    const existingTab = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === existingKey)
-    const preservedParams =
-      opts?.params === undefined && existingTab?.kind === 'workbench' && existingTab.params !== undefined
-        ? existingTab.params
-        : undefined
-    const nextFrame: RightStageFrame =
-      preservedParams !== undefined ? { ...baseFrame, params: preservedParams } : baseFrame
-    const nextStage = openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' })
-    const nextParams =
-      opts?.params !== undefined
-        ? {
-            tab,
-            ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
-            params: Object.freeze({ ...opts.params }),
-          }
-        : null
-    const dismissPreviewModal =
-      nav.activeModal !== null &&
-      (nav.activeModal.kind === 'workspace-file' || nav.activeModal.kind === 'artifact-preview')
-    host.patchNav({
-      rightStage: nextStage,
-      rightCollapsed: false,
-      focusedPanel: 'split',
-      workbenchTab: tab,
-      workbenchParams: nextParams,
-      ...(dismissPreviewModal ? { activeModal: null } : {}),
-    })
-  }
-
-  const applyRightStageUpdate = (nextStage: RightStageState, nextCollapsed = host.getNavSlice().rightCollapsed): void => {
-    const nav = host.getNavSlice()
+  const applyRightStageUpdate = (
+    nextStage: RightStageState,
+    nextCollapsed = store.getNavSlice().rightCollapsed,
+  ): void => {
+    const nav = store.getNavSlice()
     const effectiveCollapsed = nextStage.tabs.length === 0 ? false : nextCollapsed
     if (nextStage === nav.rightStage && effectiveCollapsed === nav.rightCollapsed) return
     const activeWbTab = activeRightWorkbenchTab(nextStage)
@@ -349,542 +241,526 @@ export function createStoreNavActions(
     })
   }
 
-  const activateRightTab = (key: string): void => {
-    applyRightStageUpdate(activateRightStageTab(host.getNavSlice().rightStage, key), false)
-  }
-
   /** Apply a collapse-preserving stage transform (pin / reorder). */
   const commitRightStageInPlace = (transform: (stage: RightStageState) => RightStageState): void => {
-    const nav = host.getNavSlice()
+    const nav = store.getNavSlice()
     const nextStage = transform(nav.rightStage)
-    if (nextStage === nav.rightStage) return
-    host.patchNav({ rightStage: nextStage })
+    if (nextStage !== nav.rightStage) host.patchNav({ rightStage: nextStage })
   }
 
-  const pinRightTab = (key: string): void =>
-    commitRightStageInPlace((stage) => pinRightStageTab(stage, key))
-
-  const reorderRightTab = (fromKey: string, toIndex: number): void =>
-    commitRightStageInPlace((stage) => reorderRightStageTab(stage, fromKey, toIndex))
-
-  const closeRightTab = (key: string): void => {
-    applyRightStageUpdate(closeRightStageTab(host.getNavSlice().rightStage, key))
-  }
-
-  const closeOtherRightTabs = (keepKey: string): void => {
-    applyRightStageUpdate(closeOtherRightStageTabs(host.getNavSlice().rightStage, keepKey))
-  }
-
-  const closeRightTabsToRight = (pivotKey: string): void => {
-    applyRightStageUpdate(closeRightStageTabsToRight(host.getNavSlice().rightStage, pivotKey))
-  }
-
-  const promoteRightTargetToPrimary = (key?: string): void => {
-    const nav = host.getNavSlice()
-    const frame =
-      key !== undefined
-        ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key)
-        : activeRightStageFrame(nav.rightStage)
-    if (frame === undefined) return
-    const nextPrimary = rightStageFrameAsResolvedTarget(frame)
-    if (nextPrimary === null) return
-    host.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
-  }
-
-  const collapseRightStage = (): void => {
-    const nav = host.getNavSlice()
-    if (nav.rightStage.tabs.length === 0 || nav.rightCollapsed) return
-    host.patchNav({
-      rightCollapsed: true,
-      rightMaximized: false,
-      focusedPanel: 'primary',
-      workbenchParams: null,
-    })
-  }
-
-  const expandRightStage = (): void => {
-    const nav = host.getNavSlice()
-    if (nav.rightStage.tabs.length === 0) {
-      openRightWorkbench()
-      return
-    }
-    if (!nav.rightCollapsed) return
-    host.patchNav({ rightCollapsed: false, focusedPanel: 'split' })
-  }
-
-  const closeRightStage = (): void => {
-    const nav = host.getNavSlice()
-    if (
-      nav.rightStage.tabs.length === 0 &&
-      !nav.rightCollapsed &&
-      !nav.rightMaximized &&
-      nav.workbenchParams === null
-    ) {
-      return
-    }
-    host.patchNav({
-      rightStage: EMPTY_RIGHT_STAGE,
-      rightCollapsed: false,
-      rightMaximized: false,
-      rightLocked: false,
-      focusedPanel: 'primary',
-      workbenchParams: null,
-    })
-  }
-
-  const openFilePreview = (opts: {
-    conversationId: number
-    path: string
-    startLine?: number
-    endLine?: number
-    mode?: RightStageTabMode
-  }): void => {
+  const openRightPreview = (modal: ActiveModal, frame: RightStageFrame, mode?: RightStageTabMode): void => {
     if (!isInlineRightStageViewport()) {
-      setActiveModal({
-        kind: 'workspace-file',
-        conversationId: opts.conversationId,
-        path: opts.path,
-        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
-        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
-      })
+      publicNavActions.setActiveModal(modal)
       return
     }
-    const frame: RightStageFrame = {
-      kind: 'file',
-      conversationId: opts.conversationId,
-      path: opts.path,
-      ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
-      ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
-    }
-    const nextStage = openRightStageTab(host.getNavSlice().rightStage, frame, { mode: opts.mode ?? 'preview' })
-    host.patchNav({ rightStage: nextStage, rightCollapsed: false })
-  }
-
-  const openArtifactPreview = (opts: {
-    artifactId: string
-    conversationId?: number
-    mode?: RightStageTabMode
-  }): void => {
-    if (!isInlineRightStageViewport()) {
-      setActiveModal({
-        kind: 'artifact-preview',
-        artifactId: opts.artifactId,
-        ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
-      })
-      return
-    }
-    const frame: RightStageFrame = {
-      kind: 'artifact',
-      artifactId: opts.artifactId,
-      ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
-    }
-    const nextStage = openRightStageTab(host.getNavSlice().rightStage, frame, { mode: opts.mode ?? 'preview' })
-    host.patchNav({ rightStage: nextStage, rightCollapsed: false })
-  }
-
-  const setRightMaximized = (maximized: boolean): void => {
-    const nav = host.getNavSlice()
-    const next = maximized && nav.rightOpen
-    if (next === nav.rightMaximized) return
     host.patchNav({
-      rightMaximized: next,
-      ...(next ? { focusedPanel: 'split' as const } : {}),
-    })
-  }
-
-  const toggleRightMaximized = (): void => {
-    setRightMaximized(!host.getNavSlice().rightMaximized)
-  }
-
-  const setRightLocked = (locked: boolean): void => {
-    const nav = host.getNavSlice()
-    const next = locked && nav.rightStage.tabs.length > 0
-    if (next === nav.rightLocked) return
-    host.patchNav({ rightLocked: next })
-  }
-
-  const toggleRightLocked = (): void => {
-    setRightLocked(!host.getNavSlice().rightLocked)
-  }
-
-  const pruneConversationFromRightStage = (conversationId: number): void => {
-    host.pruneConversationFromRightStages(conversationId)
-  }
-
-  const setWorkbenchOpen = (update: StoreUpdater<boolean>): void => {
-    const nav = host.getNavSlice()
-    const currentlyOpen = nav.rightOpen && isActiveRightWorkbench(nav.rightStage)
-    const next = applyUpdater(currentlyOpen, update)
-    if (next === currentlyOpen) return
-    if (!next) {
-      collapseRightStage()
-      return
-    }
-    if (nav.rightStage.tabs.length > 0 && nav.rightCollapsed) {
-      expandRightStage()
-      return
-    }
-    openRightWorkbench()
-  }
-
-  const setWorkbenchTab = (update: StoreUpdater<string>): void => {
-    const nav = host.getNavSlice()
-    const currentTab = activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab
-    const nextTab = normalizeWorkbenchTab(applyUpdater(currentTab, update))
-    const active = activeRightStageFrame(nav.rightStage)
-    let nextStage = nav.rightStage
-    if (active?.kind === 'workbench') {
-      nextStage = replaceActiveRightWorkbenchTab(nav.rightStage, nextTab)
-    }
-    const keepParams = nav.workbenchParams !== null && nextTab === nav.workbenchParams.tab
-    host.patchNav({
-      rightStage: nextStage,
-      workbenchTab: nextTab,
-      ...(!keepParams && nav.workbenchParams !== null ? { workbenchParams: null } : {}),
-    })
-  }
-
-  const setActiveModal = (update: StoreUpdater<ActiveModal>): void => {
-    const next = applyUpdater(host.getNavSlice().activeModal, update)
-    // 顶层预览弹窗（文件/产物/命令面板）与统一右舞台正交：互不覆盖、各自按叠层关闭。
-    host.patchNav({ activeModal: next })
-  }
-
-  const focusSearchAnchor = (anchorId: string): void => {
-    const trimmed = anchorId.trim()
-    if (trimmed === '') return
-    searchFocusSeq += 1
-    host.patchNav({ searchFocusAnchor: { anchorId: trimmed, seq: searchFocusSeq } })
-  }
-
-  const clearSearchFocusAnchor = (): void => {
-    if (host.getNavSlice().searchFocusAnchor !== null) {
-      host.patchNav({ searchFocusAnchor: null })
-    }
-  }
-
-  const openTarget: StoreNavActions['openTarget'] = (target, opts) => {
-    const conversations = host.getLiveState().conversations
-    const resolved = typeof target === 'string' ? resolveTargetString(target, conversations) : target
-    if (!resolved) {
-      host.pushNotice({
-        type: 'notification',
-        level: 'warning',
-        title: host.tt('shell.nav.targetNotReady'),
-        body: typeof target === 'string' ? target : host.tt('shell.nav.invalidTarget'),
-      })
-      return
-    }
-    if (opts?.history !== undefined) host.setPendingHistoryMode(opts.history)
-    if (resolved.kind !== 'agent') clearStandbyFocusRequest()
-    const nav = host.getNavSlice()
-    const resolvedReplaceTarget =
-      opts?.replaceTarget === undefined
-        ? undefined
-        : typeof opts.replaceTarget === 'string'
-          ? (resolveTargetString(opts.replaceTarget, conversations) ?? undefined)
-          : opts.replaceTarget
-    const highlightedEntry =
-      resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined
-        ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId }
-        : undefined
-
-    if (!opts?.split) {
-      // Re-opening the active target only pins (and focuses) it; everything else is one scene transition.
-      if (
-        resolvedReplaceTarget === undefined &&
-        opts?.tabMode === 'pinned' &&
-        isSameResolvedTarget(nav.primaryTarget, resolved)
-      ) {
-        host.pinWorkspaceTab(targetToWorkspaceTabKey(resolved, host.getGroupedUi().screens))
-        host.patchNav({
-          ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}),
-          ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
-        })
-        return
-      }
-      host.openPrimary(resolved, {
-        ...(opts?.tabMode !== undefined ? { mode: opts.tabMode } : {}),
-        ...(resolvedReplaceTarget !== undefined ? { replaceTarget: resolvedReplaceTarget } : {}),
-        ...(opts?.focus === false ? { focus: false } : {}),
-        ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
-      })
-      return
-    }
-
-    if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
-      if (resolvedReplaceTarget !== undefined) {
-        const withoutFrom = closeRightStageTab(nav.rightStage, rightStageFrameKey(resolvedReplaceTarget))
-        if (withoutFrom !== nav.rightStage) {
-          const placement = rightStagePlacementAfterDroppingFrames(nav, withoutFrom)
-          host.patchNav({
-            ...rightStageNavPatch(placement),
-            ...primaryRevealPatch({ ...nav, ...rightStageNavPatch(placement) }, true, highlightedEntry),
-          })
-          return
-        }
-      }
-      revealPrimaryTargetFromSplit(nav, opts.focus !== false, highlightedEntry)
-      return
-    }
-    const targetKey = rightStageFrameKey(resolved)
-    const existingConv =
-      resolved.kind === 'conversation'
-        ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === targetKey)
-        : undefined
-    const frame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
-    const nextStage =
-      resolvedReplaceTarget !== undefined
-        ? replaceRightStageTab(
-            nav.rightStage,
-            rightStageFrameKey(resolvedReplaceTarget),
-            frame,
-            opts.tabMode !== undefined ? { mode: opts.tabMode } : undefined,
-          )
-        : openRightStageTab(nav.rightStage, frame, { mode: opts.tabMode ?? 'pinned' })
-    host.patchNav({
-      rightStage: nextStage,
+      rightStage: openRightStageTab(store.getNavSlice().rightStage, frame, { mode: mode ?? 'preview' }),
       rightCollapsed: false,
-      ...(opts.focus !== false ? { focusedPanel: 'split' as const } : {}),
-      ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
     })
   }
 
   const buildSpaceTargetInput = (): SpaceTargetInput => {
-    const live = host.getLiveState()
-    const catalog = host.getCatalogSlice()
+    const live = store.getLiveState()
+    const catalog = store.getCatalogSlice()
     return {
       conversations: live.conversations,
       profiles: catalog.profiles,
       plugins: live.plugins,
       assetsLoaded: catalog.profilesLoaded || catalog.assetsLoaded,
-      grouped: host.getGroupedUi(),
-      ...(host.getUiPreferences !== undefined
-        ? { sidebarViews: host.getUiPreferences().sidebarViews }
-        : {}),
+      grouped: store.getGroupedUi(),
+      ...(host.getUiPreferences !== undefined ? { sidebarViews: host.getUiPreferences().sidebarViews } : {}),
     }
   }
 
-  const openSpace = (space: SidebarSpace): void => {
-    const resolution = resolveSpaceSwitch(
-      space,
-      host.getNavSlice().primaryTarget,
-      host.getOpenTargetsByMru(),
-      buildSpaceTargetInput(),
-    )
-    if (resolution.kind === 'already-in-space') return
-    if (resolution.kind === 'unavailable') {
-      host.pushNotice({
-        type: 'notification',
-        level: 'warning',
-        title: host.tt('shell.nav.noOpenableEntry'),
-        body: space === 'views' ? host.tt('shell.nav.noViewsBody') : host.tt('shell.nav.noConversationsBody'),
+  const publicNavActions: PublicStoreNavActions = {
+    setFocusedPanel: (panel) => {
+      const nav = store.getNavSlice()
+      host.patchNav({
+        focusedPanel: nav.rightMaximized && nav.rightOpen ? 'split' : resolveFocusedPanel(panel, nav.rightOpen),
       })
-      return
-    }
-    openTarget(resolution.target, { history: 'push' })
-  }
+    },
 
-  const setScreenParams = (
-    patch: Record<string, string | undefined>,
-    opts?: { split?: boolean; push?: boolean },
-  ): void => {
-    const { validEntries, invalidKeys } = partitionScreenParamsPatch(patch)
-    for (const key of invalidKeys) {
-      host.pushNotice({
-        type: 'notification',
-        level: 'warning',
-        title: host.tt('shell.nav.invalidScreenParamTitle'),
-        body: host.tt('shell.nav.invalidScreenParamBody', { key }),
-      })
-    }
-    const nav = host.getNavSlice()
-    const activeRight = activeRightStageFrame(nav.rightStage)
-    if (opts?.split && activeRight?.kind === 'workbench') {
-      if (validEntries.length === 0) return
-      const nextParams: Record<string, string> = { ...(activeRight.params ?? {}) }
-      for (const [rawKey, rawValue] of validEntries) {
-        if (rawValue === undefined) delete nextParams[rawKey]
-        else if (rawValue !== '') nextParams[rawKey] = rawValue
-      }
-      const params = Object.keys(nextParams).length === 0 ? undefined : nextParams
-      const updatedFrame: RightStageFrame = {
-        kind: 'workbench',
-        ...(activeRight.conversationId !== undefined ? { conversationId: activeRight.conversationId } : {}),
-        tab: activeRight.tab,
-        ...(params !== undefined ? { params } : {}),
-      }
-      if (opts.push) host.setPendingHistoryMode('push')
-      host.patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, updatedFrame) })
-      return
-    }
-    const currentTarget = opts?.split
-      ? activeRight !== undefined && (activeRight.kind === 'screen' || activeRight.kind === 'overview')
-        ? activeRight
-        : null
-      : nav.primaryTarget
-    if (validEntries.length === 0 || (currentTarget?.kind !== 'screen' && currentTarget?.kind !== 'overview')) return
-    if (opts?.push) host.setPendingHistoryMode('push')
-    if (opts?.split) {
-      host.patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, applyScreenParamsPatch(currentTarget, validEntries)) })
-      return
-    }
-    host.openPrimary(applyScreenParamsPatch(currentTarget, validEntries), {})
-  }
+    setSidebarCollapsed: (collapsed) => {
+      persistSidebarCollapsed(collapsed)
+      host.patchNav({ sidebarCollapsed: collapsed })
+    },
 
-  const applyExternalLocation = (parsed: WorkspaceLocationState): void => {
-    clearStandbyFocusRequest()
-    host.setPendingHistoryMode(null)
-    host.setLastSyncedLocation(parsed)
-    host.openPrimary(parsed.primaryTarget, {
-      focus: false,
-      external: { rightFrame: parsed.rightFrame, activeModal: parsed.activeModal },
-    })
-  }
+    toggleSidebarCollapsed: () => publicNavActions.setSidebarCollapsed(!store.getNavSlice().sidebarCollapsed),
 
-  const performHomeLanding = (initialLocation: WorkspaceLocationState): void => {
-    if (!isSameLocationState(host.getLocationState(), initialLocation)) return
-    const input = buildSpaceTargetInput()
-    const restored = host.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
-    if (restored === null) {
-      const home = defaultSpaceTarget('conversations', input)
-      if (home !== null) openTarget(home, { history: 'replace' })
-      return
-    }
-    host.setPendingHistoryMode('replace')
-    clearStandbyFocusRequest()
-    host.openPrimary(restored.target, {
-      placement: {
-        stage: restored.rightStage,
-        collapsed: restored.rightCollapsed,
-        maximized: restored.rightMaximized,
-      },
-      rightLocked: restored.rightLocked,
-    })
-  }
-
-  const stepHighlightedEntry = (): void => {
-    const current = host.getNavSlice().highlightedEntry
-    if (current === null) return
-    const detail = host.getLiveState().conversationDetails[current.conversationId]
-    if (!detail) return
-    const matched = detail.entries.find((entry) => entryMatchesReference(entry, current.entryId))
-    if (matched) {
-      if (matched.id !== current.entryId) {
-        host.patchNav({ highlightedEntry: { ...current, entryId: matched.id } })
+    openRightConversation: (conversationId) => {
+      const nav = store.getNavSlice()
+      if (isDuplicateOfPrimaryTarget({ kind: 'conversation', conversationId }, nav.primaryTarget)) {
+        revealPrimaryTargetFromSplit(nav, true)
         return
       }
-      host.requests.delay(() => {
-        if (host.getNavSlice().highlightedEntry === current) {
-          host.patchNav({ highlightedEntry: null })
+      const frame: RightStageFrame =
+        nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === `c:${conversationId}`) ?? {
+          kind: 'conversation',
+          conversationId,
         }
-      }, 5000)
-    } else if (detail.nextCursor && !host.getLoadErrorsMap()[`history:${detail.id}`]) {
-      void host.loadEarlierEntries(detail.id, { quiet: true })
-    } else if (!detail.nextCursor) {
-      host.pushNotice({
-        type: 'notification',
-        level: 'warning',
-        title: host.tt('shell.nav.searchEntryGone'),
-        target: { kind: 'conversation', conversationId: detail.id },
+      host.patchNav({
+        rightStage: openRightStageTab(nav.rightStage, frame, { mode: 'pinned' }),
+        rightCollapsed: false,
+        focusedPanel: 'split',
       })
-      host.patchNav({ highlightedEntry: null })
-    }
-  }
+    },
 
-  const clearEscAbortPrompt = (): void => {
-    clearEscTimer()
-    host.runInBatch(() => {
-      if (host.getNavSlice().pendingEscAbortConversationId !== null) {
-        host.patchNav({ pendingEscAbortConversationId: null })
+    openRightWorkbench: (opts) => {
+      const nav = store.getNavSlice()
+      const active = activeRightStageFrame(nav.rightStage)
+      const tab = normalizeWorkbenchTab(opts?.tab ?? activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab)
+      const underlyingConvId = nav.rightOpen ? activeRightConversationId(nav.rightStage) : undefined
+      const frameConversationId =
+        opts?.conversationId !== undefined
+          ? underlyingConvId === undefined && opts.conversationId === resolveActiveStageConversationId()
+            ? undefined
+            : opts.conversationId
+          : (underlyingConvId ?? (active?.kind === 'workbench' ? active.conversationId : undefined))
+      const baseFrame: Extract<RightStageFrame, { kind: 'workbench' }> = {
+        kind: 'workbench',
+        ...(frameConversationId !== undefined ? { conversationId: frameConversationId } : {}),
+        tab,
       }
-      if (host.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
-        host.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID))
-      }
-    })
-  }
+      const existingTab = nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(baseFrame))
+      const preservedParams =
+        opts?.params === undefined && existingTab?.kind === 'workbench' ? existingTab.params : undefined
+      const nextFrame: RightStageFrame =
+        preservedParams !== undefined ? { ...baseFrame, params: preservedParams } : baseFrame
+      const nextParams =
+        opts?.params !== undefined
+          ? {
+              tab,
+              ...(opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
+              params: Object.freeze({ ...opts.params }),
+            }
+          : null
+      const dismissPreviewModal =
+        nav.activeModal !== null &&
+        (nav.activeModal.kind === 'workspace-file' || nav.activeModal.kind === 'artifact-preview')
+      host.patchNav({
+        rightStage: openRightStageTab(nav.rightStage, nextFrame, { mode: 'pinned' }),
+        rightCollapsed: false,
+        focusedPanel: 'split',
+        workbenchTab: tab,
+        workbenchParams: nextParams,
+        ...(dismissPreviewModal ? { activeModal: null } : {}),
+      })
+    },
 
-  const armEscAbortPrompt = (conversationId: number): void => {
-    clearEscTimer()
-    host.runInBatch(() => {
-      host.patchNav({ pendingEscAbortConversationId: conversationId })
-      host.setNotices((prev) => [
-        ...prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID),
-        {
-          id: ESC_ABORT_NOTICE_ID,
+    activateRightTab: (key) => applyRightStageUpdate(activateRightStageTab(store.getNavSlice().rightStage, key), false),
+    pinRightTab: (key) => commitRightStageInPlace((s) => pinRightStageTab(s, key)),
+    reorderRightTab: (fromKey, toIndex) => commitRightStageInPlace((s) => reorderRightStageTab(s, fromKey, toIndex)),
+    closeRightTab: (key) => applyRightStageUpdate(closeRightStageTab(store.getNavSlice().rightStage, key)),
+    closeOtherRightTabs: (keepKey) =>
+      applyRightStageUpdate(closeOtherRightStageTabs(store.getNavSlice().rightStage, keepKey)),
+    closeRightTabsToRight: (pivotKey) =>
+      applyRightStageUpdate(closeRightStageTabsToRight(store.getNavSlice().rightStage, pivotKey)),
+
+    promoteRightTargetToPrimary: (key) => {
+      const nav = store.getNavSlice()
+      const frame =
+        key !== undefined
+          ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === key)
+          : activeRightStageFrame(nav.rightStage)
+      const nextPrimary = frame !== undefined ? rightStageFrameAsResolvedTarget(frame) : null
+      if (frame !== undefined && nextPrimary !== null) {
+        tabs.openPrimary(nextPrimary, { promotedRightFrameKey: rightStageFrameKey(frame) })
+      }
+    },
+
+    collapseRightStage: () => {
+      const nav = store.getNavSlice()
+      if (nav.rightStage.tabs.length === 0 || nav.rightCollapsed) return
+      host.patchNav({ rightCollapsed: true, rightMaximized: false, focusedPanel: 'primary', workbenchParams: null })
+    },
+
+    expandRightStage: () => {
+      const nav = store.getNavSlice()
+      if (nav.rightStage.tabs.length === 0) {
+        publicNavActions.openRightWorkbench()
+        return
+      }
+      if (nav.rightCollapsed) host.patchNav({ rightCollapsed: false, focusedPanel: 'split' })
+    },
+
+    closeRightStage: () => {
+      const nav = store.getNavSlice()
+      if (
+        nav.rightStage.tabs.length === 0 &&
+        !nav.rightCollapsed &&
+        !nav.rightMaximized &&
+        nav.workbenchParams === null
+      ) {
+        return
+      }
+      host.patchNav({
+        rightStage: EMPTY_RIGHT_STAGE,
+        rightCollapsed: false,
+        rightMaximized: false,
+        rightLocked: false,
+        focusedPanel: 'primary',
+        workbenchParams: null,
+      })
+    },
+
+    openFilePreview: (opts) => {
+      const range = {
+        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
+        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
+      }
+      openRightPreview(
+        { kind: 'workspace-file', conversationId: opts.conversationId, path: opts.path, ...range },
+        { kind: 'file', conversationId: opts.conversationId, path: opts.path, ...range },
+        opts.mode,
+      )
+    },
+
+    openArtifactPreview: (opts) => {
+      const conv = opts.conversationId !== undefined ? { conversationId: opts.conversationId } : {}
+      openRightPreview(
+        { kind: 'artifact-preview', artifactId: opts.artifactId, ...conv },
+        { kind: 'artifact', artifactId: opts.artifactId, ...conv },
+        opts.mode,
+      )
+    },
+
+    setRightMaximized: (maximized) => {
+      const nav = store.getNavSlice()
+      const next = maximized && nav.rightOpen
+      if (next !== nav.rightMaximized) {
+        host.patchNav({ rightMaximized: next, ...(next ? { focusedPanel: 'split' as const } : {}) })
+      }
+    },
+
+    toggleRightMaximized: () => publicNavActions.setRightMaximized(!store.getNavSlice().rightMaximized),
+
+    setRightLocked: (locked) => {
+      const nav = store.getNavSlice()
+      const next = locked && nav.rightStage.tabs.length > 0
+      if (next !== nav.rightLocked) host.patchNav({ rightLocked: next })
+    },
+
+    toggleRightLocked: () => publicNavActions.setRightLocked(!store.getNavSlice().rightLocked),
+
+    setWorkbenchOpen: (update) => {
+      const nav = store.getNavSlice()
+      const currentlyOpen = nav.rightOpen && isActiveRightWorkbench(nav.rightStage)
+      const next = applyUpdater(currentlyOpen, update)
+      if (next === currentlyOpen) return
+      if (!next) publicNavActions.collapseRightStage()
+      else if (nav.rightStage.tabs.length > 0 && nav.rightCollapsed) publicNavActions.expandRightStage()
+      else publicNavActions.openRightWorkbench()
+    },
+
+    setWorkbenchTab: (update) => {
+      const nav = store.getNavSlice()
+      const nextTab = normalizeWorkbenchTab(
+        applyUpdater(activeRightWorkbenchTab(nav.rightStage) ?? nav.workbenchTab, update),
+      )
+      const active = activeRightStageFrame(nav.rightStage)
+      const nextStage =
+        active?.kind === 'workbench' ? replaceActiveRightWorkbenchTab(nav.rightStage, nextTab) : nav.rightStage
+      const keepParams = nav.workbenchParams !== null && nextTab === nav.workbenchParams.tab
+      host.patchNav({
+        rightStage: nextStage,
+        workbenchTab: nextTab,
+        ...(!keepParams && nav.workbenchParams !== null ? { workbenchParams: null } : {}),
+      })
+    },
+
+    setActiveModal: (update) => {
+      // 顶层预览弹窗（文件/产物/命令面板）与统一右舞台正交：互不覆盖、各自按叠层关闭。
+      host.patchNav({ activeModal: applyUpdater(store.getNavSlice().activeModal, update) })
+    },
+
+    focusSearchAnchor: (anchorId) => {
+      const trimmed = anchorId.trim()
+      if (trimmed !== '') host.patchNav({ searchFocusAnchor: { anchorId: trimmed, seq: ++searchFocusSeq } })
+    },
+
+    clearSearchFocusAnchor: () => {
+      if (store.getNavSlice().searchFocusAnchor !== null) host.patchNav({ searchFocusAnchor: null })
+    },
+
+    openTarget: (target, opts) => {
+      const conversations = store.getLiveState().conversations
+      const resolved = typeof target === 'string' ? resolveTargetString(target, conversations) : target
+      if (!resolved) {
+        store.pushNotice({
           type: 'notification',
           level: 'warning',
-          title: host.tt('shell.esc.confirmTitle'),
-          body: host.tt('shell.esc.confirmBody'),
-          target: { kind: 'conversation', conversationId },
-          createdAt: Date.now(),
-        },
-      ])
-    })
-
-    escAbortTimer = setTimeout(() => {
-      escAbortTimer = null
-      clearEscAbortPrompt()
-    }, options.escAbortWindowMs)
-    const timerHandle = escAbortTimer as unknown as { unref?: () => void }
-    timerHandle.unref?.()
-  }
-
-  const confirmOrArmEscAbort = (conversationId: number): void => {
-    if (host.getNavSlice().pendingEscAbortConversationId === conversationId) {
-      clearEscAbortPrompt()
-      void conversationsApi.abort(conversationId).catch((error: unknown) => {
-        host.pushNotice({
-          type: 'notification',
-          level: 'error',
-          title: host.tt('shell.esc.abortFailedTitle'),
-          body: errorText(error),
-          target: { kind: 'conversation', conversationId },
+          title: host.tt('shell.nav.targetNotReady'),
+          body: typeof target === 'string' ? target : host.tt('shell.nav.invalidTarget'),
         })
+        return
+      }
+      if (opts?.history !== undefined) host.setPendingHistoryMode(opts.history)
+      if (resolved.kind !== 'agent') clearStandbyFocusRequest()
+      const nav = store.getNavSlice()
+      const resolvedReplaceTarget =
+        opts?.replaceTarget === undefined
+          ? undefined
+          : typeof opts.replaceTarget === 'string'
+            ? (resolveTargetString(opts.replaceTarget, conversations) ?? undefined)
+            : opts.replaceTarget
+      const highlightedEntry =
+        resolved.kind === 'conversation' && opts?.highlightEntryId !== undefined
+          ? { conversationId: resolved.conversationId, entryId: opts.highlightEntryId }
+          : undefined
+
+      if (!opts?.split) {
+        // Re-opening the active target only pins (and focuses) it; everything else is one scene transition.
+        if (
+          resolvedReplaceTarget === undefined &&
+          opts?.tabMode === 'pinned' &&
+          isSameResolvedTarget(nav.primaryTarget, resolved)
+        ) {
+          tabs.pinTab(targetToWorkspaceTabKey(resolved, store.getGroupedUi().screens))
+          host.patchNav({
+            ...(opts.focus !== false ? { focusedPanel: 'primary' as const } : {}),
+            ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
+          })
+          return
+        }
+        tabs.openPrimary(resolved, {
+          ...(opts?.tabMode !== undefined ? { mode: opts.tabMode } : {}),
+          ...(resolvedReplaceTarget !== undefined ? { replaceTarget: resolvedReplaceTarget } : {}),
+          ...(opts?.focus === false ? { focus: false } : {}),
+          ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
+        })
+        return
+      }
+
+      if (isDuplicateOfPrimaryTarget(resolved, nav.primaryTarget)) {
+        if (resolvedReplaceTarget !== undefined) {
+          const withoutFrom = closeRightStageTab(nav.rightStage, rightStageFrameKey(resolvedReplaceTarget))
+          if (withoutFrom !== nav.rightStage) {
+            const patch = rightStageNavPatch(rightStagePlacementAfterDroppingFrames(nav, withoutFrom))
+            host.patchNav({ ...patch, ...primaryRevealPatch({ ...nav, ...patch }, true, highlightedEntry) })
+            return
+          }
+        }
+        revealPrimaryTargetFromSplit(nav, opts.focus !== false, highlightedEntry)
+        return
+      }
+      const existingConv =
+        resolved.kind === 'conversation'
+          ? nav.rightStage.tabs.find((t) => rightStageFrameKey(t) === rightStageFrameKey(resolved))
+          : undefined
+      const frame: RightStageFrame = existingConv?.kind === 'conversation' ? existingConv : resolved
+      const nextStage =
+        resolvedReplaceTarget !== undefined
+          ? replaceRightStageTab(
+              nav.rightStage,
+              rightStageFrameKey(resolvedReplaceTarget),
+              frame,
+              opts.tabMode !== undefined ? { mode: opts.tabMode } : undefined,
+            )
+          : openRightStageTab(nav.rightStage, frame, { mode: opts.tabMode ?? 'pinned' })
+      host.patchNav({
+        rightStage: nextStage,
+        rightCollapsed: false,
+        ...(opts.focus !== false ? { focusedPanel: 'split' as const } : {}),
+        ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
       })
-    } else {
-      armEscAbortPrompt(conversationId)
-    }
+    },
+
+    openSpace: (space) => {
+      const resolution = resolveSpaceSwitch(
+        space,
+        store.getNavSlice().primaryTarget,
+        tabs.getOpenTargetsByMru(),
+        buildSpaceTargetInput(),
+      )
+      if (resolution.kind === 'already-in-space') return
+      if (resolution.kind === 'unavailable') {
+        store.pushNotice({
+          type: 'notification',
+          level: 'warning',
+          title: host.tt('shell.nav.noOpenableEntry'),
+          body: space === 'views' ? host.tt('shell.nav.noViewsBody') : host.tt('shell.nav.noConversationsBody'),
+        })
+        return
+      }
+      publicNavActions.openTarget(resolution.target, { history: 'push' })
+    },
+
+    setScreenParams: (patch, opts) => {
+      const { validEntries, invalidKeys } = partitionScreenParamsPatch(patch)
+      for (const key of invalidKeys) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'warning',
+          title: host.tt('shell.nav.invalidScreenParamTitle'),
+          body: host.tt('shell.nav.invalidScreenParamBody', { key }),
+        })
+      }
+      if (validEntries.length === 0) return
+      const nav = store.getNavSlice()
+      const activeRight = activeRightStageFrame(nav.rightStage)
+      if (opts?.split && activeRight?.kind === 'workbench') {
+        const nextParams: Record<string, string> = { ...(activeRight.params ?? {}) }
+        for (const [k, v] of validEntries) {
+          if (v === undefined) delete nextParams[k]
+          else if (v !== '') nextParams[k] = v
+        }
+        const params = Object.keys(nextParams).length === 0 ? undefined : nextParams
+        const updated: RightStageFrame = {
+          kind: 'workbench',
+          ...(activeRight.conversationId !== undefined ? { conversationId: activeRight.conversationId } : {}),
+          tab: activeRight.tab,
+          ...(params !== undefined ? { params } : {}),
+        }
+        if (opts.push) host.setPendingHistoryMode('push')
+        host.patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, updated) })
+        return
+      }
+      const currentTarget = opts?.split
+        ? activeRight !== undefined && (activeRight.kind === 'screen' || activeRight.kind === 'overview')
+          ? activeRight
+          : null
+        : nav.primaryTarget
+      if (currentTarget?.kind !== 'screen' && currentTarget?.kind !== 'overview') return
+      if (opts?.push) host.setPendingHistoryMode('push')
+      const patched = applyScreenParamsPatch(currentTarget, validEntries)
+      if (opts?.split) host.patchNav({ rightStage: replaceRightFrameParams(nav.rightStage, patched) })
+      else tabs.openPrimary(patched, {})
+    },
   }
 
-  return {
-    clearEscTimer,
-    reconcileEscAbort,
-    applyPrimaryTarget,
-    setFocusedPanel,
-    setSidebarCollapsed,
-    toggleSidebarCollapsed,
-    openRightConversation,
-    openRightWorkbench,
-    collapseRightStage,
-    expandRightStage,
-    activateRightTab,
-    pinRightTab,
-    reorderRightTab,
-    closeRightTab,
-    closeOtherRightTabs,
-    closeRightTabsToRight,
-    promoteRightTargetToPrimary,
-    openFilePreview,
-    openArtifactPreview,
-    closeRightStage,
-    setRightMaximized,
-    toggleRightMaximized,
-    setRightLocked,
-    toggleRightLocked,
-    pruneConversationFromRightStage,
-    setWorkbenchOpen,
-    setWorkbenchTab,
-    setActiveModal,
-    focusSearchAnchor,
-    clearSearchFocusAnchor,
-    openTarget,
-    openSpace,
-    setScreenParams,
-    applyExternalLocation,
-    performHomeLanding,
-    stepHighlightedEntry,
-    clearEscAbortPrompt,
-    confirmOrArmEscAbort,
+  const navActions: StoreNavActions = {
+    ...publicNavActions,
+
+    clearEscTimer: () => {
+      if (escAbortTimer !== null) {
+        clearTimeout(escAbortTimer)
+        escAbortTimer = null
+      }
+    },
+
+    reconcileEscAbort: () => {
+      const nav = store.getNavSlice()
+      const pendingId = nav.pendingEscAbortConversationId
+      if (pendingId === null) return
+      const activeTarget = activeTargetForPanel(nav.primaryTarget, nav.rightTarget, nav.focusedPanel, nav.rightOpen)
+      const targetInvalid = activeTarget.kind !== 'conversation' || activeTarget.conversationId !== pendingId
+      const conv = store.getConversationSummary(pendingId) ?? store.getLiveState().conversationDetails[pendingId]
+      if (!targetInvalid && isConversationAbortable(conv)) return
+      navActions.clearEscAbortPrompt()
+    },
+
+    /** Live (SSE) fallback when the primary's conversation was deleted or archived: the split stays as is. */
+    applyPrimaryTarget: (target) => tabs.openPrimary(target, { focus: false, keepRightStage: true }),
+
+    pruneConversationFromRightStage: (conversationId) => tabs.pruneConversationFromRightStages(conversationId),
+
+    applyExternalLocation: (parsed) => {
+      clearStandbyFocusRequest()
+      host.setPendingHistoryMode(null)
+      host.setLastSyncedLocation(parsed)
+      tabs.openPrimary(parsed.primaryTarget, {
+        focus: false,
+        external: { rightFrame: parsed.rightFrame, activeModal: parsed.activeModal },
+      })
+    },
+
+    performHomeLanding: (initialLocation) => {
+      if (!isSameLocationState(store.getLocationState(), initialLocation)) return
+      const input = buildSpaceTargetInput()
+      const restored = tabs.resolveHomeLandingCandidate(input, isInlineRightStageViewport())
+      if (restored === null) {
+        const home = defaultSpaceTarget('conversations', input)
+        if (home !== null) publicNavActions.openTarget(home, { history: 'replace' })
+        return
+      }
+      host.setPendingHistoryMode('replace')
+      clearStandbyFocusRequest()
+      tabs.openPrimary(restored.target, {
+        placement: {
+          stage: restored.rightStage,
+          collapsed: restored.rightCollapsed,
+          maximized: restored.rightMaximized,
+        },
+        rightLocked: restored.rightLocked,
+      })
+    },
+
+    stepHighlightedEntry: () => {
+      const current = store.getNavSlice().highlightedEntry
+      if (current === null) return
+      const detail = store.getLiveState().conversationDetails[current.conversationId]
+      if (!detail) return
+      const matched = detail.entries.find((entry) => entryMatchesReference(entry, current.entryId))
+      if (matched) {
+        if (matched.id !== current.entryId) {
+          host.patchNav({ highlightedEntry: { ...current, entryId: matched.id } })
+          return
+        }
+        store.requests.delay(() => {
+          if (store.getNavSlice().highlightedEntry === current) host.patchNav({ highlightedEntry: null })
+        }, 5000)
+      } else if (detail.nextCursor && !store.getLoadErrorsMap()[`history:${detail.id}`]) {
+        void host.loadEarlierEntries(detail.id, { quiet: true })
+      } else if (!detail.nextCursor) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'warning',
+          title: host.tt('shell.nav.searchEntryGone'),
+          target: { kind: 'conversation', conversationId: detail.id },
+        })
+        host.patchNav({ highlightedEntry: null })
+      }
+    },
+
+    clearEscAbortPrompt: () => {
+      navActions.clearEscTimer()
+      store.runInBatch(() => {
+        if (store.getNavSlice().pendingEscAbortConversationId !== null) {
+          host.patchNav({ pendingEscAbortConversationId: null })
+        }
+        if (store.getNotices().some((item) => item.id === ESC_ABORT_NOTICE_ID)) {
+          store.setNotices((prev) => prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID))
+        }
+      })
+    },
+
+    confirmOrArmEscAbort: (conversationId) => {
+      if (store.getNavSlice().pendingEscAbortConversationId === conversationId) {
+        navActions.clearEscAbortPrompt()
+        void conversationsApi.abort(conversationId).catch((error: unknown) => {
+          store.pushNotice({
+            type: 'notification',
+            level: 'error',
+            title: host.tt('shell.esc.abortFailedTitle'),
+            body: errorText(error),
+            target: { kind: 'conversation', conversationId },
+          })
+        })
+        return
+      }
+      navActions.clearEscTimer()
+      store.runInBatch(() => {
+        host.patchNav({ pendingEscAbortConversationId: conversationId })
+        store.setNotices((prev) => [
+          ...prev.filter((item) => item.id !== ESC_ABORT_NOTICE_ID),
+          {
+            id: ESC_ABORT_NOTICE_ID,
+            type: 'notification',
+            level: 'warning',
+            title: host.tt('shell.esc.confirmTitle'),
+            body: host.tt('shell.esc.confirmBody'),
+            target: { kind: 'conversation', conversationId },
+            createdAt: Date.now(),
+          },
+        ])
+      })
+      escAbortTimer = setTimeout(() => {
+        escAbortTimer = null
+        navActions.clearEscAbortPrompt()
+      }, options.escAbortWindowMs)
+      ;(escAbortTimer as unknown as { unref?: () => void }).unref?.()
+    },
   }
+
+  return { navActions, publicNavActions }
 }

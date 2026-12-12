@@ -71,9 +71,7 @@ export interface KeepAliveOptions {
 function firstNonFixedIndex(tabs: ReadonlyArray<TabStripItem>): number {
   let lastFixed = -1
   for (let i = 0; i < tabs.length; i++) {
-    if (tabs[i]!.fixed === true) {
-      lastFixed = i
-    }
+    if (tabs[i]!.fixed === true) lastFixed = i
   }
   return lastFixed + 1
 }
@@ -83,15 +81,9 @@ function resolveInsertIndex(
   activeKey: string,
   insertAfterActive: boolean,
 ): number {
-  const minIndex = firstNonFixedIndex(tabs)
-  if (!insertAfterActive) {
-    return tabs.length
-  }
+  if (!insertAfterActive) return tabs.length
   const activeIdx = tabs.findIndex((t) => t.key === activeKey)
-  if (activeIdx === -1) {
-    return tabs.length
-  }
-  return Math.max(activeIdx + 1, minIndex)
+  return activeIdx === -1 ? tabs.length : Math.max(activeIdx + 1, firstNonFixedIndex(tabs))
 }
 
 function touchMru(
@@ -101,31 +93,19 @@ function touchMru(
 ): string[] {
   const nonFixedKeys = new Set<string>()
   for (const tab of tabs) {
-    if (tab.fixed !== true) {
-      nonFixedKeys.add(tab.key)
-    }
+    if (tab.fixed !== true) nonFixedKeys.add(tab.key)
   }
   const next: string[] = []
   const seen = new Set<string>()
-  if (promoteKey !== undefined && nonFixedKeys.has(promoteKey)) {
-    next.push(promoteKey)
-    seen.add(promoteKey)
-  }
-  for (const key of mru) {
-    if (nonFixedKeys.has(key) && !seen.has(key)) {
-      next.push(key)
+  const push = (key: string | undefined): void => {
+    if (key !== undefined && nonFixedKeys.has(key) && !seen.has(key)) {
       seen.add(key)
+      next.push(key)
     }
   }
+  push(promoteKey)
+  for (const key of mru) push(key)
   return next
-}
-
-function arraysEqual(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
 }
 
 function reconcileActiveKey(
@@ -141,12 +121,10 @@ function reconcileActiveKey(
   if (prevIdx !== -1) {
     // Prefer right neighbor, then left neighbor.
     for (let i = prevIdx + 1; i < prevTabs.length; i++) {
-      const candidate = prevTabs[i]!.key
-      if (surviving.has(candidate)) return candidate
+      if (surviving.has(prevTabs[i]!.key)) return prevTabs[i]!.key
     }
     for (let i = prevIdx - 1; i >= 0; i--) {
-      const candidate = prevTabs[i]!.key
-      if (surviving.has(candidate)) return candidate
+      if (surviving.has(prevTabs[i]!.key)) return prevTabs[i]!.key
     }
   }
   return nextTabs[0]!.key
@@ -157,13 +135,32 @@ function reconcileActiveKey(
  * (active key changed to a non-empty key) is promoted to the MRU front.
  */
 function settleTabs(state: TabStripState, nextTabs: TabStripItem[], nextActiveKey: string): TabStripState {
-  const promoteKey =
-    nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
-  return {
-    tabs: nextTabs,
-    activeKey: nextActiveKey,
-    mru: touchMru(state.mru, nextTabs, promoteKey),
-  }
+  const promoteKey = nextActiveKey !== state.activeKey && nextActiveKey !== '' ? nextActiveKey : undefined
+  return { tabs: nextTabs, activeKey: nextActiveKey, mru: touchMru(state.mru, nextTabs, promoteKey) }
+}
+
+function filterAndSettle(
+  state: TabStripState,
+  keep: (tab: TabStripItem, index: number) => boolean,
+  fallbackActiveKey?: string,
+): TabStripState {
+  const nextTabs = state.tabs.filter(keep)
+  if (nextTabs.length === state.tabs.length) return state
+  const nextActiveKey =
+    fallbackActiveKey !== undefined
+      ? (nextTabs.some((t) => t.key === state.activeKey) ? state.activeKey : fallbackActiveKey)
+      : reconcileActiveKey(state.tabs, nextTabs, state.activeKey)
+  return settleTabs(state, nextTabs, nextActiveKey)
+}
+
+function insertAt(tabs: ReadonlyArray<TabStripItem>, index: number, item: TabStripItem): TabStripItem[] {
+  return [...tabs.slice(0, index), item, ...tabs.slice(index)]
+}
+
+function replaceAt(tabs: ReadonlyArray<TabStripItem>, index: number, item: TabStripItem): TabStripItem[] {
+  const next = tabs.slice()
+  next[index] = item
+  return next
 }
 
 /**
@@ -178,9 +175,7 @@ export function openTab(
   options?: OpenTabOptions,
 ): TabStripState {
   const mode: 'preview' | 'pinned' =
-    item.fixed === true
-      ? 'pinned'
-      : (options?.mode ?? (item.preview === true ? 'preview' : 'pinned'))
+    item.fixed === true ? 'pinned' : (options?.mode ?? (item.preview === true ? 'preview' : 'pinned'))
   const insertAfterActive = options?.insertAfterActive ?? true
 
   const existingIdx = state.tabs.findIndex((t) => t.key === item.key)
@@ -189,10 +184,7 @@ export function openTab(
     const nextFixed = item.fixed !== undefined ? item.fixed : existing.fixed
     const nextDirty = item.dirty !== undefined ? item.dirty : existing.dirty
     const nextPreview =
-      nextFixed === true || nextDirty === true || mode === 'pinned'
-        ? false
-        : existing.preview === true
-
+      nextFixed === true || nextDirty === true || mode === 'pinned' ? false : existing.preview === true
     const updated: TabStripItem = {
       ...existing,
       label: item.label,
@@ -205,9 +197,7 @@ export function openTab(
       ...(item.subtitle !== undefined ? { subtitle: item.subtitle } : {}),
       ...(item.title !== undefined ? { title: item.title } : {}),
     }
-
-    const nextTabs = state.tabs.slice()
-    nextTabs[existingIdx] = updated
+    const nextTabs = replaceAt(state.tabs, existingIdx, updated)
     return {
       tabs: nextTabs,
       activeKey: updated.key,
@@ -217,75 +207,36 @@ export function openTab(
 
   if (item.fixed === true) {
     const newFixed: TabStripItem = { ...item, fixed: true, preview: false }
-    const insertIdx = firstNonFixedIndex(state.tabs)
-    const nextTabs = [
-      ...state.tabs.slice(0, insertIdx),
-      newFixed,
-      ...state.tabs.slice(insertIdx),
-    ]
-    return {
-      tabs: nextTabs,
-      activeKey: newFixed.key,
-      mru: touchMru(state.mru, nextTabs),
-    }
+    const nextTabs = insertAt(state.tabs, firstNonFixedIndex(state.tabs), newFixed)
+    return { tabs: nextTabs, activeKey: newFixed.key, mru: touchMru(state.mru, nextTabs) }
   }
 
   const isPreview = mode === 'preview' && item.dirty !== true
   const newTab: TabStripItem = { ...item, preview: isPreview }
+  let baseTabs: ReadonlyArray<TabStripItem> = state.tabs
 
   if (isPreview) {
     const previewIdx = state.tabs.findIndex((t) => t.fixed !== true && t.preview === true)
     if (previewIdx !== -1) {
       const existingPreview = state.tabs[previewIdx]!
-      if (existingPreview.dirty === true) {
-        const promotedTabs = state.tabs.slice()
-        promotedTabs[previewIdx] = { ...existingPreview, preview: false }
-        const insertIdx = resolveInsertIndex(promotedTabs, state.activeKey, insertAfterActive)
-        const nextTabs = [
-          ...promotedTabs.slice(0, insertIdx),
-          newTab,
-          ...promotedTabs.slice(insertIdx),
-        ]
-        return {
-          tabs: nextTabs,
-          activeKey: newTab.key,
-          mru: touchMru(state.mru, nextTabs, newTab.key),
-        }
+      if (existingPreview.dirty !== true) {
+        const nextTabs = replaceAt(state.tabs, previewIdx, newTab)
+        return { tabs: nextTabs, activeKey: newTab.key, mru: touchMru(state.mru, nextTabs, newTab.key) }
       }
-
-      const nextTabs = state.tabs.slice()
-      nextTabs[previewIdx] = newTab
-      return {
-        tabs: nextTabs,
-        activeKey: newTab.key,
-        mru: touchMru(state.mru, nextTabs, newTab.key),
-      }
+      baseTabs = replaceAt(state.tabs, previewIdx, { ...existingPreview, preview: false })
     }
   }
 
-  const insertIdx = resolveInsertIndex(state.tabs, state.activeKey, insertAfterActive)
-  const nextTabs = [
-    ...state.tabs.slice(0, insertIdx),
-    newTab,
-    ...state.tabs.slice(insertIdx),
-  ]
-  return {
-    tabs: nextTabs,
-    activeKey: newTab.key,
-    mru: touchMru(state.mru, nextTabs, newTab.key),
-  }
+  const nextTabs = insertAt(baseTabs, resolveInsertIndex(baseTabs, state.activeKey, insertAfterActive), newTab)
+  return { tabs: nextTabs, activeKey: newTab.key, mru: touchMru(state.mru, nextTabs, newTab.key) }
 }
 
 /** Promote a preview tab to a pinned tab (`preview: false`). */
 export function pinTab(state: TabStripState, key: string): TabStripState {
   const idx = state.tabs.findIndex((t) => t.key === key)
-  if (idx === -1) return state
-  const current = state.tabs[idx]!
-  if (current.preview !== true) return state
-  const nextTabs = state.tabs.slice()
-  nextTabs[idx] = { ...current, preview: false }
+  if (idx === -1 || state.tabs[idx]!.preview !== true) return state
   return {
-    tabs: nextTabs,
+    tabs: replaceAt(state.tabs, idx, { ...state.tabs[idx]!, preview: false }),
     activeKey: state.activeKey,
     mru: state.mru,
   }
@@ -296,14 +247,14 @@ export function activateTab(state: TabStripState, key: string): TabStripState {
   const target = state.tabs.find((t) => t.key === key)
   if (target === undefined) return state
   const nextMru = touchMru(state.mru, state.tabs, target.fixed === true ? undefined : key)
-  if (state.activeKey === key && arraysEqual(state.mru, nextMru)) {
+  if (
+    state.activeKey === key &&
+    state.mru.length === nextMru.length &&
+    state.mru.every((k, i) => k === nextMru[i])
+  ) {
     return state
   }
-  return {
-    tabs: state.tabs,
-    activeKey: key,
-    mru: nextMru,
-  }
+  return { tabs: state.tabs, activeKey: key, mru: nextMru }
 }
 
 /**
@@ -318,8 +269,7 @@ export function reorderTab(
 ): TabStripState {
   if (!Number.isFinite(toIndex)) return state
   const fromIdx = state.tabs.findIndex((t) => t.key === fromKey)
-  if (fromIdx === -1) return state
-  if (state.tabs[fromIdx]!.fixed === true) return state
+  if (fromIdx === -1 || state.tabs[fromIdx]!.fixed === true) return state
   const minIdx = firstNonFixedIndex(state.tabs)
   const maxIdx = state.tabs.length - 1
   if (minIdx >= maxIdx) return state
@@ -328,19 +278,13 @@ export function reorderTab(
   const nextTabs = state.tabs.slice()
   const [moved] = nextTabs.splice(fromIdx, 1)
   nextTabs.splice(clampedTo, 0, moved!)
-  return {
-    tabs: nextTabs,
-    activeKey: state.activeKey,
-    mru: state.mru,
-  }
+  return { tabs: nextTabs, activeKey: state.activeKey, mru: state.mru }
 }
 
 /** Close a single non-fixed tab and reconcile `activeKey` (right neighbor -> left neighbor -> first remaining). */
 export function closeTab(state: TabStripState, key: string): TabStripState {
   const idx = state.tabs.findIndex((t) => t.key === key)
-  if (idx === -1) return state
-  if (state.tabs[idx]!.fixed === true) return state
-
+  if (idx === -1 || state.tabs[idx]!.fixed === true) return state
   const nextTabs = [...state.tabs.slice(0, idx), ...state.tabs.slice(idx + 1)]
   return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
 }
@@ -353,15 +297,11 @@ export function closeOtherTabs(
 ): TabStripState {
   if (!state.tabs.some((t) => t.key === keepKey)) return state
   const skipDirty = options?.skipDirty ?? true
-  const nextTabs = state.tabs.filter(
+  return filterAndSettle(
+    state,
     (t) => t.fixed === true || t.key === keepKey || (skipDirty && t.dirty === true),
+    keepKey,
   )
-  if (nextTabs.length === state.tabs.length) return state
-
-  const nextActiveKey = nextTabs.some((t) => t.key === state.activeKey)
-    ? state.activeKey
-    : keepKey
-  return settleTabs(state, nextTabs, nextActiveKey)
 }
 
 /** Close all non-fixed tabs strictly to the right of `pivotKey` (skips `dirty` tabs by default). */
@@ -373,16 +313,11 @@ export function closeTabsToRight(
   const pivotIdx = state.tabs.findIndex((t) => t.key === pivotKey)
   if (pivotIdx === -1) return state
   const skipDirty = options?.skipDirty ?? true
-
-  const nextTabs = state.tabs.filter(
+  return filterAndSettle(
+    state,
     (t, index) => index <= pivotIdx || t.fixed === true || (skipDirty && t.dirty === true),
+    pivotKey,
   )
-  if (nextTabs.length === state.tabs.length) return state
-
-  const nextActiveKey = nextTabs.some((t) => t.key === state.activeKey)
-    ? state.activeKey
-    : pivotKey
-  return settleTabs(state, nextTabs, nextActiveKey)
 }
 
 /** Close all non-fixed tabs (skips `dirty` tabs by default). */
@@ -391,12 +326,7 @@ export function closeAllClosableTabs(
   options?: CloseTabsOptions,
 ): TabStripState {
   const skipDirty = options?.skipDirty ?? true
-  const nextTabs = state.tabs.filter(
-    (t) => t.fixed === true || (skipDirty && t.dirty === true),
-  )
-  if (nextTabs.length === state.tabs.length) return state
-
-  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
+  return filterAndSettle(state, (t) => t.fixed === true || (skipDirty && t.dirty === true))
 }
 
 /**
@@ -409,12 +339,7 @@ export function pruneTabs(
   options?: PruneTabsOptions,
 ): TabStripState {
   const keepDirty = options?.keepDirty ?? true
-  const nextTabs = state.tabs.filter(
-    (t) => t.fixed === true || validKeys.has(t.key) || (keepDirty && t.dirty === true),
-  )
-  if (nextTabs.length === state.tabs.length) return state
-
-  return settleTabs(state, nextTabs, reconcileActiveKey(state.tabs, nextTabs, state.activeKey))
+  return filterAndSettle(state, (t) => t.fixed === true || validKeys.has(t.key) || (keepDirty && t.dirty === true))
 }
 
 /**
@@ -464,14 +389,7 @@ export function updateTabMeta(
     ...(nextSubtitle !== undefined ? { subtitle: nextSubtitle } : {}),
     ...(nextTitle !== undefined ? { title: nextTitle } : {}),
   }
-
-  const nextTabs = state.tabs.slice()
-  nextTabs[idx] = nextTab
-  return {
-    tabs: nextTabs,
-    activeKey: state.activeKey,
-    mru: state.mru,
-  }
+  return { tabs: replaceAt(state.tabs, idx, nextTab), activeKey: state.activeKey, mru: state.mru }
 }
 
 /**
@@ -488,36 +406,20 @@ export function computeKeptAliveKeys(
 
   for (const tab of state.tabs) {
     openKeys.add(tab.key)
-    if (tab.fixed === true || tab.dirty === true) {
-      kept.add(tab.key)
-    }
+    if (tab.fixed === true || tab.dirty === true) kept.add(tab.key)
+  }
+  if (state.activeKey !== '' && openKeys.has(state.activeKey)) kept.add(state.activeKey)
+  for (const key of options.protectedKeys ?? []) {
+    if (openKeys.has(key)) kept.add(key)
   }
 
-  if (state.activeKey !== '' && openKeys.has(state.activeKey)) {
-    kept.add(state.activeKey)
-  }
-
-  if (options.protectedKeys !== undefined) {
-    for (const key of options.protectedKeys) {
-      if (openKeys.has(key)) {
-        kept.add(key)
-      }
-    }
-  }
-
-  const cleanLimit = Number.isFinite(options.cleanMruLimit)
-    ? Math.max(0, Math.floor(options.cleanMruLimit))
-    : 0
-
+  const cleanLimit = Number.isFinite(options.cleanMruLimit) ? Math.max(0, Math.floor(options.cleanMruLimit)) : 0
   let addedClean = 0
-  if (cleanLimit > 0) {
-    for (const key of state.mru) {
-      if (addedClean >= cleanLimit) break
-      if (!openKeys.has(key) || kept.has(key)) continue
-      kept.add(key)
-      addedClean += 1
-    }
+  for (const key of state.mru) {
+    if (addedClean >= cleanLimit) break
+    if (!openKeys.has(key) || kept.has(key)) continue
+    kept.add(key)
+    addedClean += 1
   }
-
   return kept
 }
