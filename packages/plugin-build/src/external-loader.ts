@@ -53,8 +53,7 @@ import {
   MANIFEST_PLUGIN_ID_PATTERN,
   dedupePreserveOrder,
   inspectPluginDirManifest,
-  readManifestClientDependencies,
-  readManifestDependencies,
+  readLoaderManifestLists,
   readManifestStringField,
   resolveDeclaredPrebuiltClientPath,
   resolvePluginEntryFromManifest,
@@ -237,7 +236,7 @@ function resolveExternalPrebuiltClientDir(
     );
     return readPrebuiltClientManifest(resolvedPrebuilt, pluginId).rootReal;
   }
-  const declaredDist = resolveDeclaredPrebuiltClientPath(inspected);
+  const declaredDist = resolveDeclaredPrebuiltClientPath(inspected, { validateHelmxFallback: true });
   return declaredDist !== undefined ? readPrebuiltClientManifest(declaredDist, pluginId).rootReal : undefined;
 }
 
@@ -259,8 +258,8 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   const normalized = { ...definition };
   const inspected = inspectPluginDirManifest(dirPath);
   const { dirAbs, dirReal } = inspected;
-  // Frontend controlled npm dependencies: external plugins honor manifest declarations anchored to dirPath only.
-  const clientDeps = readManifestClientDependencies(inspected);
+  // Frontend controlled npm dependencies & full package.json#helmx validation (matches loader contract even when code overrides clientRoot).
+  const { clientDependencies: clientDeps, dependencies: manifestDeps } = readLoaderManifestLists(inspected);
   delete normalized.npmDependencies;
   if (clientDeps.length > 0) {
     normalized.npmDependencies = Object.fromEntries(clientDeps.map((spec) => [spec, dirPath]));
@@ -268,7 +267,7 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   // Cross-plugin dependencies: merge & deduplicate code and manifest (`plugin.json` and `package.json#helmx`);
   // self-dependencies are rejected at the host registration boundary.
   const codeDeps = normalizeCodeDependencies(dirPath, definition.id, definition.dependencies);
-  const mergedDeps = dedupePreserveOrder([...codeDeps, ...readManifestDependencies(inspected)]);
+  const mergedDeps = dedupePreserveOrder([...codeDeps, ...manifestDeps]);
   if (mergedDeps.length > 0) {
     normalized.dependencies = mergedDeps;
   } else {

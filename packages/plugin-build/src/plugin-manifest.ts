@@ -311,6 +311,11 @@ export function readManifestStringField(
   );
 }
 
+const CLIENT_DEP_REQUIREMENT =
+  "an array of npm specifiers (bare package names or subpaths; relative/absolute paths and '..' are disallowed)";
+const PLUGIN_DEP_REQUIREMENT =
+  'an array of plugin IDs (letters, digits, :, _, - only; declare npm packages in package.json dependencies)';
+
 /** Reads and deduplicates `clientDependencies` (`strict` enforces npm specifiers; `cli-trim` trims non-empty strings). */
 export function readManifestClientDependencies(
   manifest: InspectedPluginDirManifest,
@@ -332,20 +337,48 @@ export function readManifestClientDependencies(
     }
     return dedupePreserveOrder(specs);
   }
-  const req = "an array of npm specifiers (bare package names or subpaths; relative/absolute paths and '..' are disallowed)";
   return dedupePreserveOrder([
-    ...normalizeManifestStringList(manifest, 'plugin.json clientDependencies', manifest.pluginJson?.['clientDependencies'], isValidClientDependencySpec, req),
-    ...normalizeManifestStringList(manifest, 'package.json helmx.clientDependencies', manifest.helmxField?.['clientDependencies'], isValidClientDependencySpec, req),
+    ...normalizeManifestStringList(manifest, 'plugin.json clientDependencies', manifest.pluginJson?.['clientDependencies'], isValidClientDependencySpec, CLIENT_DEP_REQUIREMENT),
+    ...normalizeManifestStringList(manifest, 'package.json helmx.clientDependencies', manifest.helmxField?.['clientDependencies'], isValidClientDependencySpec, CLIENT_DEP_REQUIREMENT),
   ]);
 }
 
 /** Reads and validates inter-plugin `dependencies` from `plugin.json` and `package.json#helmx`. */
 export function readManifestDependencies(manifest: InspectedPluginDirManifest): string[] {
-  const req = 'an array of plugin IDs (letters, digits, :, _, - only; declare npm packages in package.json dependencies)';
   return dedupePreserveOrder([
-    ...normalizeManifestStringList(manifest, 'plugin.json dependencies', manifest.pluginJson?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), req),
-    ...normalizeManifestStringList(manifest, 'package.json helmx.dependencies', manifest.helmxField?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), req),
+    ...normalizeManifestStringList(manifest, 'plugin.json dependencies', manifest.pluginJson?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), PLUGIN_DEP_REQUIREMENT),
+    ...normalizeManifestStringList(manifest, 'package.json helmx.dependencies', manifest.helmxField?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), PLUGIN_DEP_REQUIREMENT),
   ]);
+}
+
+/** Validates the full `package.json#helmx` object in loader order (`main` -> `clientRoot` -> `clientDist` -> `clientDependencies` -> `dependencies`). */
+export function validateHelmxManifestObject(manifest: InspectedPluginDirManifest): {
+  readonly clientDependencies: string[];
+  readonly dependencies: string[];
+} {
+  const helmx = manifest.helmxField;
+  if (helmx === undefined) return { clientDependencies: [], dependencies: [] };
+  for (const field of ['main', 'clientRoot', 'clientDist'] as const) {
+    readStrictStringFrom(manifest, helmx, 'package.json helmx', field);
+  }
+  return {
+    clientDependencies: normalizeManifestStringList(manifest, 'package.json helmx.clientDependencies', helmx['clientDependencies'], isValidClientDependencySpec, CLIENT_DEP_REQUIREMENT),
+    dependencies: normalizeManifestStringList(manifest, 'package.json helmx.dependencies', helmx['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), PLUGIN_DEP_REQUIREMENT),
+  };
+}
+
+/** Validates `plugin.json` optional lists and the full `package.json#helmx` object in loader precedence order. */
+export function readLoaderManifestLists(manifest: InspectedPluginDirManifest): {
+  readonly clientDependencies: string[];
+  readonly dependencies: string[];
+} {
+  const pluginClientDeps = normalizeManifestStringList(manifest, 'plugin.json clientDependencies', manifest.pluginJson?.['clientDependencies'], isValidClientDependencySpec, CLIENT_DEP_REQUIREMENT);
+  const pluginDeps = normalizeManifestStringList(manifest, 'plugin.json dependencies', manifest.pluginJson?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), PLUGIN_DEP_REQUIREMENT);
+  const helmx = validateHelmxManifestObject(manifest);
+  return {
+    clientDependencies: dedupePreserveOrder([...pluginClientDeps, ...helmx.clientDependencies]),
+    dependencies: dedupePreserveOrder([...pluginDeps, ...helmx.dependencies]),
+  };
 }
 
 /**
@@ -383,6 +416,9 @@ export function resolvePluginEntryFromManifest(
       });
     }
     return resolveEntry(rawMain, 'plugin.json main');
+  }
+  if (options.pluginJsonMainMode !== 'standalone') {
+    validateHelmxManifestObject(inspected);
   }
   const main = readStrictStringFrom(inspected, helmxField, 'package.json helmx', 'main');
   if (main === undefined) {
@@ -449,9 +485,16 @@ export function probeContainedPluginEntry(
 /** Resolves manifest-declared `clientDist` or conventional `dist-client/` with containment checks. */
 export function resolveDeclaredPrebuiltClientPath(
   inspected: InspectedPluginDirManifest,
-  options: Pick<ProbeContainedEntryOptions, 'containment' | 'inspectErrorMessage' | 'inspectErrorDetails'> = {},
+  options: Pick<ProbeContainedEntryOptions, 'containment' | 'inspectErrorMessage' | 'inspectErrorDetails'> & {
+    readonly validateHelmxFallback?: boolean;
+  } = {},
 ): string | undefined {
-  const clientDist = readManifestStringField(inspected, 'clientDist');
+  const pluginClientDist = readStrictStringFrom(inspected, inspected.pluginJson, 'plugin.json', 'clientDist');
+  let clientDist = pluginClientDist;
+  if (clientDist === undefined && inspected.helmxField !== undefined) {
+    if (options.validateHelmxFallback) validateHelmxManifestObject(inspected);
+    clientDist = readStrictStringFrom(inspected, inspected.helmxField, 'package.json helmx', 'clientDist');
+  }
   if (clientDist !== undefined) {
     const resolvedDist = resolve(inspected.dirAbs, clientDist);
     assertContained(inspected, clientDist, resolvedDist, 'clientDist', options.containment);
@@ -467,10 +510,20 @@ export function resolveDeclaredPrebuiltClientPath(
 /**
  * Resolves a plugin directory's local client build plan (`pluginId`, contained `clientRoot`,
  * default/override `outDir`, and managed `npmRoots`) for `helmx plugins build`.
+ * Optional `validateOutDir` runs before normalizing `clientDependencies` so dangerous output
+ * paths fail before dependency-list errors while reusing the single manifest read.
  */
 export function resolvePluginClientBuildPlan(
   pluginDir: string,
-  options: { readonly outDir?: string } = {},
+  options: {
+    readonly outDir?: string;
+    readonly validateOutDir?: (plan: {
+      readonly pluginId: string;
+      readonly dirReal: string;
+      readonly clientRoot: string;
+      readonly outDir: string;
+    }) => void;
+  } = {},
 ): ResolvedPluginClientBuildPlan {
   const dirAbs = resolve(pluginDir);
   const dirReal = nativeRealpathSync(dirAbs);
@@ -516,6 +569,8 @@ export function resolvePluginClientBuildPlan(
     outDir = resolve(dirAbs, rawDist);
     assertContained(manifest, rawDist, outDir, hasManifestDist ? 'clientDist' : PREBUILT_CLIENT_DIR_NAME, containment);
   }
+
+  options.validateOutDir?.({ pluginId, dirReal, clientRoot, outDir });
 
   const clientDeps = readManifestClientDependencies(manifest, 'cli-trim');
   const npmRoots: PluginClientNpmRoot[] =

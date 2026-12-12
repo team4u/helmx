@@ -83,7 +83,15 @@ interface PluginBuildModuleExports {
   ) => Promise<BuildPluginClientBundleDirResult>
   resolvePluginClientBuildPlan?: (
     pluginDir: string,
-    options?: { readonly outDir?: string },
+    options?: {
+      readonly outDir?: string
+      readonly validateOutDir?: (plan: {
+        readonly pluginId: string
+        readonly dirReal: string
+        readonly clientRoot: string
+        readonly outDir: string
+      }) => void
+    },
   ) => {
     readonly pluginId: string
     readonly dirReal: string
@@ -328,11 +336,15 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
   const compiler = await loadPluginBuildCompiler(ctx.env)
   const outFlag = ctx.flags.get('out')
   const explicitOutDir = typeof outFlag === 'string' && outFlag.length > 0 ? path.resolve(ctx.cwd, outFlag) : undefined
-  const { pluginId, dirReal, clientRoot, outDir, npmRoots } = runBuildGuard(
+  const { pluginId, clientRoot, outDir, npmRoots } = runBuildGuard(
     `failed to resolve plugin build plan (${pluginDir})`,
-    () => compiler.resolvePluginClientBuildPlan(pluginDir, explicitOutDir !== undefined ? { outDir: explicitOutDir } : {}),
+    () =>
+      compiler.resolvePluginClientBuildPlan(pluginDir, {
+        ...(explicitOutDir !== undefined ? { outDir: explicitOutDir } : {}),
+        validateOutDir: ({ dirReal, clientRoot: resolvedClientRoot, outDir: resolvedOutDir }) =>
+          assertBuildOutDirSafe(compiler, pluginDir, dirReal, resolvedClientRoot, resolvedOutDir),
+      }),
   )
-  assertBuildOutDirSafe(compiler, pluginDir, dirReal, clientRoot, outDir)
 
   const result = await runAsyncBuildStep(() =>
     compiler.buildPluginClientBundleDir({

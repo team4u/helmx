@@ -596,6 +596,11 @@ test('plugins build: local prebuilt bundle compilation (--json, --out, --module,
   const blankDepsPlugin = path.join(dataDir, 'blank-deps-pl')
   await fsp.mkdir(blankDepsPlugin, { recursive: true })
   await fsp.writeFile(path.join(blankDepsPlugin, 'plugin.json'), JSON.stringify({ id: 'blank-deps-pl', clientDependencies: ['   '] }))
+  // Dangerous outDir guard runs before clientDependencies validation (returns invalid_plugin_definition first).
+  const dangerOutWithBlankDeps = await runCliCaptured(['plugins', 'build', blankDepsPlugin, '--out', blankDepsPlugin, '--json'], env)
+  assert.notEqual(dangerOutWithBlankDeps.code, 0)
+  assert.equal(parseCliError(dangerOutWithBlankDeps).code, 'invalid_plugin_definition')
+  // With a safe output directory, blank clientDependencies rejects with invalid_plugin_manifest.
   const blankDepsRes = await runCliCaptured(['plugins', 'build', blankDepsPlugin, '--json'], env)
   assert.notEqual(blankDepsRes.code, 0)
   assert.equal(parseCliError(blankDepsRes).code, 'invalid_plugin_manifest')

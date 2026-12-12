@@ -257,7 +257,28 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink contain
       /package\.json helmx\.main must be a non-empty string/.test(err.message),
   )
 
-  // 3d. plugin.json empty main yields 400 at entry resolution while inspectPluginDirManifest succeeds.
+  // 3d. Loader validates full package.json#helmx object (main -> clientRoot -> clientDist -> clientDependencies -> dependencies)
+  //     during resolvePluginEntry, normalizeDefinition (even when code overrides clientRoot), and verifyDeclaredPrebuiltDir.
+  const badHelmxRootDir = join(workDir, 'bad-helmx-client-root')
+  mkdirSync(join(badHelmxRootDir, 'dist'), { recursive: true })
+  writeFileSync(join(badHelmxRootDir, 'dist', 'index.js'), 'export default { id: "readonly-review", definePlugin() {} }\n')
+  writeJson(join(badHelmxRootDir, 'package.json'), {
+    name: 'readonly-review',
+    helmx: { main: 'dist/index.js', clientRoot: 2 },
+  })
+  const isHelmxClientRoot500 = (err: unknown): boolean =>
+    err instanceof HelmxError &&
+    err.code === 'plugin_manifest_invalid' &&
+    err.status === 500 &&
+    /package\.json helmx\.clientRoot must be a non-empty string/.test(err.message)
+  await assert.rejects(resolvePluginEntry(badHelmxRootDir), isHelmxClientRoot500)
+  assert.throws(
+    () => normalizeDefinition({ id: 'readonly-review', clientRoot: '.', definePlugin() {} }, badHelmxRootDir),
+    isHelmxClientRoot500,
+  )
+  assert.throws(() => verifyDeclaredPrebuiltDir(badHelmxRootDir), isHelmxClientRoot500)
+
+  // 3e. plugin.json empty main yields 400 at entry resolution while inspectPluginDirManifest succeeds.
   const emptyMainDir = join(workDir, 'plugin-json-empty-main')
   mkdirSync(emptyMainDir, { recursive: true })
   writeJson(join(emptyMainDir, 'plugin.json'), { id: 'plugin-json-empty-main', main: '' })
