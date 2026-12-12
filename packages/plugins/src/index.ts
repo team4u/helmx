@@ -309,7 +309,6 @@ export {
   type AcpAgentSummary,
   type AcpAgentsDoc,
   type AcpApprovalMode,
-  type AcpInspectInput,
   type AcpListOutput,
   type AcpModelOption,
   type AcpParkInput,
