@@ -7,7 +7,7 @@
  * Pure `.ts` hook module (Fast Refresh friendly).
  */
 import { useCallback, useEffect, useRef } from 'react'
-import { isImeComposingEvent } from '@helmx/ui'
+import { isImeComposing } from '../lib/ime.js'
 
 export function useModEnterSubmit(open: boolean, canSubmit: () => boolean, submit: () => void): (event: KeyboardEvent, stopPropagation?: boolean) => boolean {
   const canSubmitRef = useRef(canSubmit)
@@ -16,7 +16,7 @@ export function useModEnterSubmit(open: boolean, canSubmit: () => boolean, submi
   submitRef.current = submit
 
   const tryShortcut = useCallback((event: KeyboardEvent, stopPropagation = false): boolean => {
-    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposingEvent(event)) return false
+    if (!(event.metaKey || event.ctrlKey) || event.key !== 'Enter' || isImeComposing(event)) return false
     if (!canSubmitRef.current()) return false
     event.preventDefault()
     if (stopPropagation) event.stopPropagation()

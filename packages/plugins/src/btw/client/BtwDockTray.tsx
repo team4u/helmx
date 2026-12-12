@@ -17,7 +17,6 @@ import {
   PopoverRoot,
   PopoverTrigger,
   formatStopwatchMs,
-  isImeComposingEvent,
 } from '@helmx/ui'
 import {
   useComposerCommand,
@@ -213,7 +212,7 @@ function BtwJoinPopover({
             aria-label={t(BTW_COPY.joinNoteAria)}
             onChange={(ev) => setNote(ev.target.value)}
             onKeyDown={(ev) => {
-              if (isImeComposingEvent(ev)) return
+              if (ev.nativeEvent?.isComposing || ev.keyCode === 229 || ev.nativeEvent?.keyCode === 229) return
               if (ev.key === 'Enter' && !ev.altKey && !ev.shiftKey && !ev.metaKey && !ev.ctrlKey && canSubmit) {
                 ev.preventDefault()
                 handleSubmit()

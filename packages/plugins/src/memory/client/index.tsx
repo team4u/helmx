@@ -20,7 +20,6 @@ import {
   Select,
   Stack,
   Switch,
-  isImeComposingEvent,
   type SelectOption,
 } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -186,7 +185,7 @@ function MemoryCreateTopicForm({
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.defaultPrevented) return
-    if (isImeComposingEvent(event)) return
+    if (event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
     if (event.key === 'Escape' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
       if (busy === null) {
         event.preventDefault()

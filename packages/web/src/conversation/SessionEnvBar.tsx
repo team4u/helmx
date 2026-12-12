@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
-import { Button, ErrorText, isImeComposingEvent } from '@helmx/ui'
+import { Button, ErrorText } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
+import { isImeComposing } from '../lib/ime.js'
 import { useNodes, useStoreActions } from '../lib/store-context.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import {
@@ -122,7 +123,7 @@ export function SessionEnvBar({
           setDraft((prev) => ({ ...prev, cwd: nextCwd }))
         }}
         onCwdKeyDown={(e) => {
-          if (isImeComposingEvent(e)) return
+          if (isImeComposing(e)) return
           if (e.key === 'Enter') {
             e.preventDefault()
             void save()

@@ -15,7 +15,7 @@ import {
 import { useIsomorphicLayoutEffect } from '../use-isomorphic-layout-effect.js'
 import { mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 
-// ---- IME composition, DOM visibility & editable-target guards ----
+// ---- IME composition guard ----
 
 export interface ImeComposingEventLike {
   isComposing?: boolean
@@ -26,114 +26,18 @@ export interface ImeComposingEventLike {
   }
 }
 
-export interface ImeComposingOptions {
-  /** Whether legacy IME process `keyCode === 229` counts as composing (default `true`). */
-  blockProcessKeyCode?: boolean
-}
-
 /**
  * Returns true while an IME composition session is active (covering both standard
- * `isComposing` on native/React synthetic keyboard events and WebKit/Safari's legacy
- * `keyCode === 229`, unless `blockProcessKeyCode: false` is passed for modifier chords).
+ * `isComposing` and WebKit/Safari's legacy `keyCode === 229` on Enter/Escape).
  */
-export function isImeComposingEvent(
-  event: ImeComposingEventLike | null | undefined,
-  options?: ImeComposingOptions,
-): boolean {
+export function isImeComposingEvent(event: ImeComposingEventLike | null | undefined): boolean {
   if (event == null) return false
-  if (event.isComposing === true || event.nativeEvent?.isComposing === true) return true
-  if (options?.blockProcessKeyCode === false) return false
-  return event.keyCode === 229 || event.nativeEvent?.keyCode === 229
-}
-
-export interface ElementVisibilityOptions {
-  /** Stop walking ancestors when reaching `stopAt` (without inspecting `stopAt` itself). */
-  stopAt?: Element | null
-  /** Treat `inert` ancestors as hidden (default `false`). */
-  checkInert?: boolean
-  /** Treat `aria-hidden="true"` ancestors as hidden (default `false`). */
-  checkAriaHidden?: boolean
-  /** Check computed `visibility === 'hidden'` in addition to `display: none` (default `false`). */
-  checkVisibilityStyle?: boolean
-  /** Also treat computed `visibility === 'collapse'` as hidden (default `false`). */
-  checkVisibilityCollapse?: boolean
-}
-
-/**
- * Whether an element is connected and not hidden via `hidden`, `display: none`
- * (covering React `<Activity mode="hidden">`), or optional `inert` / `aria-hidden` / `visibility`.
- */
-export function isElementVisibleInDocument(
-  el: Element | null | undefined,
-  options?: ElementVisibilityOptions,
-): boolean {
-  if (el == null) return false
-  const stopAt = options?.stopAt
-  if (stopAt === undefined && !el.isConnected) return false
-  const win = el.ownerDocument?.defaultView
-  const checkInert = options?.checkInert === true
-  const checkAriaHidden = options?.checkAriaHidden === true
-  const checkVisibilityStyle = options?.checkVisibilityStyle === true
-  const checkVisibilityCollapse = options?.checkVisibilityCollapse === true
-  let cur: Element | null = el
-  while (cur !== null && cur !== stopAt) {
-    if ((cur as HTMLElement).hidden === true) return false
-    if (checkAriaHidden && typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
-      return false
-    }
-    if (checkInert && typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return false
-    if ((cur as HTMLElement).style?.display === 'none') return false
-    if (win != null && typeof win.getComputedStyle === 'function') {
-      try {
-        const computed = win.getComputedStyle(cur)
-        if (computed.display === 'none') return false
-        if (
-          (checkVisibilityStyle && computed.visibility === 'hidden') ||
-          (checkVisibilityCollapse && computed.visibility === 'collapse')
-        ) {
-          return false
-        }
-      } catch {
-        /* ignore detached/foreign elements */
-      }
-    }
-    cur = cur.parentElement
-  }
-  return true
-}
-
-export interface EditableTargetOptions {
-  /** Treat ARIA `[role="textbox"]` elements and descendants as editable targets (default `false`). */
-  includeRoleTextbox?: boolean
-}
-
-function hasNonFalseContentEditableAttr(el: Element | null): boolean {
-  const attr = el?.getAttribute('contenteditable')
-  return attr !== null && attr !== undefined && attr.trim().toLowerCase() !== 'false'
-}
-
-/**
- * Returns true when `target` is an editable form control (`<input>`, `<textarea>`, `<select>`),
- * an element with `isContentEditable` or a non-`"false"` `[contenteditable]` attribute/host,
- * or (when `includeRoleTextbox: true`) inside `[role="textbox"]`.
- */
-export function isEditableTarget(
-  target: EventTarget | null | undefined,
-  options?: EditableTargetOptions,
-): boolean {
-  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
-  const tag = target.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable) {
-    return true
-  }
-  if (
-    hasNonFalseContentEditableAttr(target) ||
-    hasNonFalseContentEditableAttr(target.closest('[contenteditable]'))
-  ) {
-    return true
-  }
-  return options?.includeRoleTextbox === true && target.closest('[role="textbox"]') !== null
+  return (
+    event.isComposing === true ||
+    event.keyCode === 229 ||
+    event.nativeEvent?.isComposing === true ||
+    event.nativeEvent?.keyCode === 229
+  )
 }
 
 // ---- Overlay z-index stacking (Dialog / AlertDialog / DetailDrawer / Portals) ----

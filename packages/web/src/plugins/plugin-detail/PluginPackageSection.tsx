@@ -1,7 +1,8 @@
 import React from 'react'
 import type { PluginDoctorReport, PluginManagedMeta } from '@helmx/protocol/browser'
-import { Badge, Button, Card, HelmxIcon, Input, isImeComposingEvent, KvGrid, Stack } from '@helmx/ui'
+import { Badge, Button, Card, HelmxIcon, Input, KvGrid, Stack } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
+import { isImeComposing } from '../../lib/ime.js'
 import {
   detectPluginSourceKind,
   formatInstalledAt,
@@ -100,7 +101,7 @@ export function PluginPackageSection({
                       disabled={operationsLocked}
                       onChange={(e) => onSourceDraftChange(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !isImeComposingEvent(e) && draftSubmittable) {
+                        if (e.key === 'Enter' && !isImeComposing(e) && draftSubmittable) {
                           e.preventDefault()
                           onUpdate()
                         }

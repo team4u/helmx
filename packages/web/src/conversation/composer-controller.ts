@@ -18,7 +18,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ComposerController, WhenBusy } from '@helmx/protocol/browser'
-import { isElementVisibleInDocument } from '@helmx/ui'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
@@ -97,7 +97,7 @@ export function useFocusComposerShortcut({
       if (detail === undefined || detail === null || detail.action !== 'focus-composer') return
       const el = textareaRef.current
       if (el !== null && el.isConnected && !el.disabled) {
-        if (!isElementVisibleInDocument(el, { checkInert: true, checkAriaHidden: true })) return
+        if (!isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) return
         const ownerPanel = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
         const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
         if (detail.panel !== resolvedPanel) return
@@ -108,7 +108,7 @@ export function useFocusComposerShortcut({
       if (templateHandle === null) return
       const rootEl = templateHandle.getRootElement?.() ?? null
       if (rootEl !== null) {
-        if (!isElementVisibleInDocument(rootEl, { checkInert: true, checkAriaHidden: true })) return
+        if (!rootEl.isConnected || !isElementVisibleInDocument(rootEl) || rootEl.closest('[inert], [aria-hidden="true"]') !== null) return
         const ownerPanel = rootEl.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')
         const resolvedPanel = ownerPanel === 'primary' || ownerPanel === 'split' ? ownerPanel : panel
         if (detail.panel !== resolvedPanel) return

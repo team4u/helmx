@@ -12,7 +12,7 @@ import {
   makeShortcutConversation,
   modInit,
 } from './helpers/shortcuts-harness.js'
-import { isElementVisibleInDocument } from '@helmx/ui'
+import { isElementVisibleInDocument } from '../src/lib/dom-visibility.js'
 import { isApplePlatform, type HelmxShortcutDetail } from '../src/shell/shortcuts-model.js'
 
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })

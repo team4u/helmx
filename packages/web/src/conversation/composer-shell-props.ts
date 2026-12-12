@@ -16,7 +16,6 @@ import {
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
-import { isImeComposingEvent } from '@helmx/ui'
 import type { ComposerCommandInvokeMeta, ComposerCommandRegistry } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
@@ -25,6 +24,7 @@ import {
   type QualifiedCommand,
   type SlashMenuItem,
 } from '../lib/commands-model.js'
+import { isImeComposing } from '../lib/ime.js'
 import {
   useGroupedUi,
   useHelmxExternalStore,
@@ -322,7 +322,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.defaultPrevented || e.nativeEvent.defaultPrevented || completions.shouldDeferKeyToPopover(e)) return
     if (isComposerSubmitEnterEvent(e)) {
-      if (!isImeComposingEvent(e)) {
+      if (!isImeComposing(e)) {
         e.preventDefault()
         input.onSubmitEnter(e)
       }

@@ -2,24 +2,56 @@
  * Pure keyboard shortcut helpers and scope guards for `builtin:notes` (`NotesLibraryScreen`).
  * Zero React dependencies; Fast Refresh friendly.
  */
-
-import {
-  isEditableTarget,
-  isElementVisibleInDocument,
-  isImeComposingEvent,
-  type ElementVisibilityOptions,
-} from '@helmx/ui'
+import { isImeComposingEvent } from '@helmx/ui'
 
 export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai'
 
-export type VisibilityOptions = Pick<ElementVisibilityOptions, 'checkInert' | 'checkVisibilityStyle'>
+export interface VisibilityOptions {
+  checkInert?: boolean
+  checkVisibilityStyle?: boolean
+}
 
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
-  return isEditableTarget(target, { includeRoleTextbox: true })
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable) {
+    return true
+  }
+  const attr = target.getAttribute('contenteditable')
+  if (attr !== null && attr.trim().toLowerCase() !== 'false') return true
+  const editableHost = target.closest('[contenteditable]')
+  if (editableHost !== null) {
+    const hostAttr = editableHost.getAttribute('contenteditable')
+    if (hostAttr !== null && hostAttr.trim().toLowerCase() !== 'false') return true
+  }
+  if (target.closest('[role="textbox"]') !== null) return true
+  return false
 }
 
 export function isVisibleElement(el: Element | null, options?: VisibilityOptions): boolean {
-  return isElementVisibleInDocument(el, { ...options, checkAriaHidden: true })
+  if (el === null || !el.isConnected) return false
+  const win = el.ownerDocument?.defaultView
+  const checkInert = options?.checkInert === true
+  const checkVisibilityStyle = options?.checkVisibilityStyle === true
+  let cur: Element | null = el
+  while (cur !== null) {
+    if ((cur as HTMLElement).hidden === true) return false
+    if (cur.getAttribute('aria-hidden') === 'true') return false
+    if (checkInert && cur.hasAttribute('inert')) return false
+    if ((cur as HTMLElement).style?.display === 'none') return false
+    if (win !== null && win !== undefined) {
+      try {
+        const computed = win.getComputedStyle(cur)
+        if (computed.display === 'none') return false
+        if (checkVisibilityStyle && computed.visibility === 'hidden') return false
+      } catch {
+        // Ignore detached or cross-realm elements.
+      }
+    }
+    cur = cur.parentElement
+  }
+  return true
 }
 
 const BLOCKING_OVERLAY_SELECTOR = [
@@ -49,7 +81,9 @@ const INFLOW_STAGE_SELECTOR = '.helmx-workbench-view, .helmx-pane'
  * holding panel focus in split view).
  */
 export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boolean {
-  if (workspaceEl === null || !isVisibleElement(workspaceEl, { checkInert: true, checkVisibilityStyle: true })) {
+  if (workspaceEl === null || !workspaceEl.isConnected) return false
+  if (workspaceEl.closest('[inert], [aria-hidden="true"]') !== null) return false
+  if (!isVisibleElement(workspaceEl, { checkInert: true, checkVisibilityStyle: true })) {
     return false
   }
 

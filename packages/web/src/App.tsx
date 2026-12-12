@@ -18,7 +18,6 @@ import {
 import {
   Button,
   HelmxIcon,
-  isElementVisibleInDocument,
   LoadingState,
   ModalDockStageSlot,
   ModalMinimizedBar,
@@ -35,6 +34,7 @@ import { standbyDraftKey } from './conversation/standby-model.js'
 import { RightStageShell, type RightStageTargetRenderOptions } from './conversation/RightStageShell.js'
 import { resolveInitialRightStageRatio, shouldAutoWidenRightStage } from './conversation/right-stage-view-model.js'
 import { useWebLocale } from './i18n/use-web-locale.js'
+import { isElementVisibleInDocument } from './lib/dom-visibility.js'
 import { activeRightStageFrame } from './lib/right-stage-model.js'
 import { useSearchFocusAnchor } from './lib/use-search-focus-anchor.js'
 import { HelmxStoreProvider } from './lib/HelmxStoreProvider.js'

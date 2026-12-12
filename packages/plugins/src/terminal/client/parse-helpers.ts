@@ -1,5 +1,4 @@
 /** Local defensive JSON readers confined strictly inside `terminal/client/` (zero containment escape). */
-import { isElementVisibleInDocument } from '@helmx/ui'
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -91,13 +90,32 @@ export function opt<K extends string, V>(key: K, value: V | undefined): Partial<
 
 /**
  * True when `el` is connected and not hidden inside `<Activity mode="hidden">`,
- * `hidden`, `inert`, `aria-hidden="true"`, or `display: none` / `visibility: hidden | collapse`.
+ * `hidden`, `inert`, `aria-hidden="true"`, or `display: none` / `visibility: hidden`.
  */
 export function isTerminalElementVisible(el: Element | null): boolean {
-  return isElementVisibleInDocument(el, {
-    checkInert: true,
-    checkAriaHidden: true,
-    checkVisibilityStyle: true,
-    checkVisibilityCollapse: true,
-  })
+  if (el === null || !el.isConnected) return false
+  const win = el.ownerDocument?.defaultView
+  let cur: Element | null = el
+  while (cur !== null) {
+    if ((cur as HTMLElement).hidden === true) return false
+    if (cur.getAttribute('aria-hidden') === 'true') return false
+    if (cur.hasAttribute('inert')) return false
+    if ((cur as HTMLElement).style?.display === 'none') return false
+    if (win !== null && win !== undefined && typeof win.getComputedStyle === 'function') {
+      try {
+        const computed = win.getComputedStyle(cur)
+        if (
+          computed.display === 'none' ||
+          computed.visibility === 'hidden' ||
+          computed.visibility === 'collapse'
+        ) {
+          return false
+        }
+      } catch {
+        // Ignore detached or cross-realm elements.
+      }
+    }
+    cur = cur.parentElement
+  }
+  return true
 }

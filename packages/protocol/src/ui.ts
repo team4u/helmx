@@ -1291,8 +1291,6 @@ export const UI_SHARED_EXPORTS = [
   'DialogClose',
   'DialogTrigger',
   'isImeComposingEvent',
-  'isElementVisibleInDocument',
-  'isEditableTarget',
   'ModalDialog',
   'Popover',
   'PopoverRoot',

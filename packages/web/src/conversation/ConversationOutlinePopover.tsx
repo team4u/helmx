@@ -9,11 +9,11 @@ import {
   PopoverTrigger,
   SearchBox,
   SegmentedControl,
-  isElementVisibleInDocument,
-  isImeComposingEvent,
 } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
+import { isImeComposing } from '../lib/ime.js'
 import {
   formatDurationMs,
   formatMessageTime,
@@ -265,7 +265,7 @@ export function ConversationOutlinePopover({
   }
 
   const handleKeyDown = (e: React.KeyboardEvent): void => {
-    if (isImeComposingEvent(e) || e.altKey || e.ctrlKey || e.metaKey) return
+    if (isImeComposing(e) || e.altKey || e.ctrlKey || e.metaKey) return
     const target = e.target instanceof HTMLElement ? e.target : null
     const inControlBar =
       target?.closest('.conversation-outline-earlier-btn, .conversation-outline-mode, [role="tablist"], .search-box-clear') !== null
@@ -353,7 +353,7 @@ export function ConversationOutlinePopover({
           }
         }}
         onEscapeKeyDown={(e) => {
-          if (isImeComposingEvent(e)) {
+          if (isImeComposing(e)) {
             e.preventDefault()
             return
           }
