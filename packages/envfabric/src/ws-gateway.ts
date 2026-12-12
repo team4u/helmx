@@ -15,6 +15,33 @@ export interface NodeWsGatewayOptions {
 }
 export interface NodeWsGateway { readonly onlineCount: number; close(): Promise<void> }
 
+/**
+ * Outbound transport error thrown when sending a node RPC while the WebSocket is no longer OPEN
+ * (e.g. `CLOSING` or `CLOSED` before the `close` event has finished evicting the connection).
+ */
+export class NodeTransportClosedError extends Error {
+  readonly code = 'node_transport_closed' as const
+  readonly readyState: number
+  constructor(readyState: number, message = `node connection is not open (readyState=${readyState})`) {
+    super(message)
+    this.name = 'NodeTransportClosedError'
+    this.readyState = readyState
+  }
+}
+
+function formatTransportError(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    !Array.isArray(error) &&
+    Object.keys(error as Record<string, unknown>).length === 0
+  ) {
+    return 'remote RPC rejected without error details'
+  }
+  return String(error)
+}
+
 /** Max WS frame size after registration (accommodates 64 MiB base64 binary transfer + JSON RPC envelope). */
 const DEFAULT_MAX_WS_PAYLOAD_BYTES = 128 * 1024 * 1024
 /** Tight pre-registration frame cap to reject oversized unauthenticated payloads immediately. */
@@ -67,7 +94,7 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
     }
     const rpc = createBirpc<NodeSideFunctions, typeof local>(local, {
       post: (data) => {
-        if (ws.readyState !== ws.OPEN) throw new Error('node connection closed')
+        if (ws.readyState !== ws.OPEN) throw new NodeTransportClosedError(ws.readyState)
         ws.send(JSON.stringify(data))
       },
       on: (dispatch) => {
@@ -93,12 +120,18 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           })
         })
       },
-      // Only terminate when socket is already non-OPEN (send failure from disconnect): do not kill a healthy
-      // connection on a transient single send error (e.g. temporary backpressure); let subsequent sends or close events handle it.
+      // Never swallow outbound call failures into `undefined` (callers must receive real rejections to distinguish
+      // closed/closing transport from online send failures or remote rejections). Inbound reply send failures are
+      // caught by `Promise.resolve(dispatch(data)).catch(...)` above. Only terminate when socket is already non-OPEN,
+      // deferred off birpc's catch frame so birpc's `finally` removes the failed pending id before `$close()` runs.
       onGeneralError: (error, type) => {
-        log(`node RPC transport error (${type}): ${error instanceof Error ? error.message : String(error)}`)
-        if (ws.readyState !== ws.OPEN) ws.terminate()
-        return true
+        log(`node RPC transport error (${type ?? 'outbound'}): ${formatTransportError(error)}`)
+        if (ws.readyState !== ws.OPEN) {
+          queueMicrotask(() => {
+            if (ws.readyState !== ws.OPEN) ws.terminate()
+          })
+        }
+        return false
       },
       serialize: (data) => data,
       deserialize: (data) => data as never,

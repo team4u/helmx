@@ -351,7 +351,7 @@ test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes deta
   try {
     conn.connect();
     assert.equal(await conn.waitUntilRegistered(10_000), true);
-    assert.deepEqual(seenCapabilities, { upgrades: true, pipeProcess: true });
+    assert.deepEqual(seenCapabilities, { upgrades: true, pipeProcess: true, envScanTree: true });
     assert.ok(nodeRpc !== undefined);
 
     // Open a detachable pipe: active workload count stays 0

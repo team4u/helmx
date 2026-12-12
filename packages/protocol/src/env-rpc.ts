@@ -40,6 +40,8 @@ export interface NodeCapabilities {
   upgrades: boolean
   /** Daemon supports cross-node bidirectional pipe processes (`nodePipeOpen` / `/ws/node-pipe`). */
   pipeProcess?: boolean
+  /** Daemon supports single-RPC bounded directory tree snapshots (`envScanTree`). */
+  envScanTree?: boolean
 }
 
 /** Hub-side automatic node version-follow state exposed on `NodeInfo` and `node.changed` for observability. */
@@ -620,7 +622,8 @@ export interface NodeEnvRpcFunctions {
   /**
    * Single-RPC bounded directory tree snapshot executed locally on the node (ignores hidden entries
    * when `ignoreHidden !== false`, skips `ignoreDirs` and symlinks safely, normalizes `relPath` to POSIX `/`).
-   * Daemons lacking this RPC fail explicitly with `501 node_capability_unsupported`.
+   * Daemons advertise support via `NodeCapabilities.envScanTree`; undeclared or unsupported daemons
+   * fail explicitly with `501 node_capability_unsupported`.
    */
   envScanTree(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
   envCanonicalPath(input: { path: string; cwd?: string }): Promise<RpcResult<string>>

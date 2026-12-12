@@ -21,7 +21,6 @@ import type { BinaryReader, ExecutionEnv, FileInfo, Result } from '@earendil-wor
 import { FileError, ok, err } from '@earendil-works/pi-durable/env'
 import {
   HelmxError,
-  type NodeEnvRpcFunctions,
   type NodeRegisterInput,
   type NodeRegisterResult,
 } from '@helmx/protocol'
@@ -33,6 +32,7 @@ import {
   createEnvFabric,
   createScopedNodeFs,
   createTargetLock,
+  NodeTransportClosedError,
   scanNodeTree,
   type HubConnectionLocal,
 } from '../src/index.js'
@@ -141,13 +141,15 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
 
   await daemon.close()
 
-  // 3. Connected daemon lacking `envScanTree` over real WS fails explicitly with 501 and never calls `envListDir`.
+  // 3. Connected daemon that omits `capabilities.envScanTree` over real WS fails pre-RPC with 501
+  //    without sending a single RPC frame or calling `envListDir`.
   const legacyHub = await startTestHub('node-legacy', 'secret-legacy')
   t.onTestFinished(async () => {
     await legacyHub.close()
   })
 
   const listDirCalls: string[] = []
+  const legacyFramesReceived: unknown[] = []
   const ws = new WebSocket(`${legacyHub.wsUrl}?nodeId=node-legacy`)
   t.onTestFinished(async () => {
     ws.terminate()
@@ -162,7 +164,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
     Record<string, (...args: unknown[]) => unknown>
   >(
     {
-      // Deliberately omit `envScanTree` to verify missing-method RPC fails explicitly without `envListDir` fallback.
+      // Deliberately omit `envScanTree` to verify undeclared capability fails pre-RPC without `envListDir` fallback.
       envListDir: async (input: unknown) => {
         listDirCalls.push((input as { path: string }).path)
         return { ok: true, value: [] }
@@ -171,7 +173,11 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
     {
       post: (data) => ws.send(JSON.stringify(data)),
       on: (fn) => {
-        ws.on('message', (raw) => fn(JSON.parse(String(raw))))
+        ws.on('message', (raw) => {
+          const parsed = JSON.parse(String(raw))
+          legacyFramesReceived.push(parsed)
+          fn(parsed)
+        })
       },
     },
   )
@@ -186,6 +192,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
   const regResult: NodeRegisterResult = await legacyRpc.register(regInput)
   assert.equal(regResult.ok, true)
 
+  const framesBeforeScan = legacyFramesReceived.length
   await assert.rejects(
     () =>
       legacyHub.fabric.execution.scanTree('node-legacy', '/vault', {
@@ -196,12 +203,14 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
       assert.ok(e instanceof HelmxError, `expected HelmxError, got ${String(e)}`)
       assert.equal(e.code, 'node_capability_unsupported')
       assert.equal(e.status, 501)
-      const details = e.details as { nodeId?: string; capability?: string } | undefined
+      const details = e.details as { nodeId?: string; capability?: string; cause?: string } | undefined
       assert.equal(details?.nodeId, 'node-legacy')
       assert.equal(details?.capability, 'envScanTree')
+      assert.equal(details?.cause, undefined)
       return true
     },
   )
+  assert.equal(legacyFramesReceived.length, framesBeforeScan, 'missing capabilities.envScanTree must reject pre-RPC without sending any frame')
   assert.deepEqual(listDirCalls, [], 'missing envScanTree must never fall back to envListDir')
 })
 
@@ -641,6 +650,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
 test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes, and rejects malformed snapshots with 502 node_scan_tree_failed', async () => {
   const makeDeps = (rawValue: unknown) => ({
     isOnline: () => true,
+    supportsEnvScanTree: () => true,
     nodePlatformOf: () => 'linux',
     envFor: () => {
       throw new Error('envFor should not be called')
@@ -680,130 +690,445 @@ test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes,
   }
 })
 
-test('scanNodeTree: unsupported/missing envScanTree errors map to 501 node_capability_unsupported while transport, envelope, offline, and abort semantics remain distinct', async () => {
-  const makeDeps = (rpc: unknown, isOnline: () => boolean = () => true) => ({
-    isOnline,
-    nodePlatformOf: () => 'linux',
-    envFor: () => {
-      throw new Error('envFor must not be called for remote scanTree')
+/** Helper: connect a raw WS fake daemon to `attachNodeWsGateway` with configurable capabilities and `envScanTree` handler. */
+async function connectFakeScanNode(
+  wsUrl: string,
+  opts: {
+    nodeId: string
+    secret: string
+    capabilities?: NodeRegisterInput['capabilities']
+    envScanTree?: (input: unknown) => Promise<unknown>
+  },
+) {
+  const ws = new WebSocket(`${wsUrl}?nodeId=${encodeURIComponent(opts.nodeId)}`)
+  await new Promise<void>((resolve, reject) => {
+    ws.once('open', () => resolve())
+    ws.once('error', reject)
+  })
+  const receivedFrames: unknown[] = []
+  const local: Record<string, (...args: unknown[]) => unknown> = {}
+  if (opts.envScanTree !== undefined) {
+    local['envScanTree'] = opts.envScanTree
+  }
+  const rpc = createBirpc<
+    HubConnectionLocal & { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
+    Record<string, (...args: unknown[]) => unknown>
+  >(local, {
+    post: (data) => {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data))
     },
-    getNodeEnvRpc: () => rpc as NodeEnvRpcFunctions,
+    on: (fn) => {
+      ws.on('message', (raw) => {
+        const parsed = JSON.parse(String(raw))
+        receivedFrames.push(parsed)
+        fn(parsed)
+      })
+    },
+    serialize: (d) => d,
+    deserialize: (d) => d,
+  })
+  const reg = await rpc.register({
+    nodeId: opts.nodeId,
+    token: `${opts.nodeId}:${opts.secret}`,
+    hostname: 'fake-scan-box',
+    platform: 'linux',
+    version: '0.2.0',
+    ...(opts.capabilities !== undefined ? { capabilities: opts.capabilities } : {}),
+  })
+  return {
+    ws,
+    rpc,
+    reg,
+    receivedFrames,
+    close: () => {
+      try {
+        rpc.$close()
+      } catch {
+        // already closed
+      }
+      ws.terminate()
+    },
+  }
+}
+
+test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409, online send failure 502, valid not_supported 501, bad envelopes 502, 504 deadline, and 499 abort', async (t) => {
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => {
+    unhandled.push(reason)
+  }
+  process.on('unhandledRejection', onUnhandled)
+  t.onTestFinished(() => {
+    process.off('unhandledRejection', onUnhandled)
   })
 
-  const assertUnsupported = (e: unknown, expectedCause?: string): boolean => {
-    assert.ok(e instanceof HelmxError, `expected HelmxError, got ${String(e)}`)
-    assert.equal(e.code, 'node_capability_unsupported')
-    assert.equal(e.status, 501)
-    const details = e.details as { nodeId?: string; capability?: string; cause?: string } | undefined
-    assert.equal(details?.nodeId, 'node-a')
-    assert.equal(details?.capability, 'envScanTree')
-    if (expectedCause !== undefined) assert.equal(details?.cause, expectedCause)
-    return true
+  const hub = await startTestHub('node-ws', 'secret-ws')
+  t.onTestFinished(async () => {
+    await hub.close()
+  })
+
+  // 1. Invalid `capabilities.envScanTree` type is rejected at registration (never coerced).
+  const badCapPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: 'yes' } as never,
+  })
+  t.onTestFinished(() => badCapPeer.close())
+  assert.equal(badCapPeer.reg.ok, false)
+  assert.equal(badCapPeer.reg.reason, 'invalid capabilities')
+  badCapPeer.close()
+
+  // 2. Explicit `capabilities.envScanTree: false` rejects pre-RPC with 501 (0 frames sent, even if handler exists).
+  let handlerCalled = 0
+  const falseCapPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: false },
+    envScanTree: async () => {
+      handlerCalled += 1
+      return { ok: true, value: { entries: [], truncated: false } }
+    },
+  })
+  t.onTestFinished(() => falseCapPeer.close())
+  assert.equal(falseCapPeer.reg.ok, true)
+  const framesBeforeFalseCap = falseCapPeer.receivedFrames.length
+  await assert.rejects(
+    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_capability_unsupported' &&
+      e.status === 501 &&
+      (e.details as { nodeId?: string; capability?: string; cause?: string } | undefined)?.capability === 'envScanTree' &&
+      (e.details as { cause?: string } | undefined)?.cause === undefined,
+  )
+  assert.equal(handlerCalled, 0)
+  assert.equal(falseCapPeer.receivedFrames.length, framesBeforeFalseCap)
+  falseCapPeer.close()
+
+  // 3. Real WS with `capabilities.envScanTree: true`: verify online send failure (502), remote throw (502),
+  //    valid `not_supported` (501), valid RpcResult business errors, bad envelopes (502), 504 deadline, and 499 abort.
+  let nextHandler: (input: unknown) => Promise<unknown> = async () => ({
+    ok: true,
+    value: { entries: [{ relPath: 'ok.md', size: 3, mtimeMs: 1 }], truncated: false },
+  })
+  const peer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: (input) => nextHandler(input),
+  })
+  t.onTestFinished(() => peer.close())
+  assert.equal(peer.reg.ok, true)
+
+  const registry = testRegistryOf(hub.fabric)
+
+  // 3a. Online send failure while WS stays OPEN -> gateway rejects (never `undefined`), scanTree maps to 502, socket stays healthy.
+  const conn = registry.get('node-ws')
+  assert.ok(conn !== undefined)
+  assert.equal(conn.socket.readyState, WebSocket.OPEN)
+  const originalSend = conn.socket.send.bind(conn.socket)
+  conn.socket.send = (() => {
+    throw new Error('EAGAIN transient write failure')
+  }) as typeof conn.socket.send
+  try {
+    await assert.rejects(
+      () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+      (e: unknown) =>
+        e instanceof HelmxError &&
+        e.code === 'node_scan_tree_failed' &&
+        e.status === 502 &&
+        String((e.details as { cause?: string } | undefined)?.cause).includes('EAGAIN transient write failure'),
+    )
+  } finally {
+    conn.socket.send = originalSend
   }
-
-  // 1. Runtime missing method on non-proxy RPC stub -> 501 node_capability_unsupported
-  await assert.rejects(
-    () => scanNodeTree(makeDeps({}), 'node-a', '/repo'),
-    (e: unknown) => assertUnsupported(e),
+  assert.equal(conn.socket.readyState, WebSocket.OPEN, 'transient online send error must not kill healthy OPEN socket')
+  const recovered = await hub.fabric.execution.scanTree('node-ws', '/repo')
+  assert.deepEqual(
+    recovered.entries.map((entry) => entry.relPath),
+    ['ok.md'],
   )
 
-  // 2. Explicit birpc missing-method rejection -> 501 node_capability_unsupported (not 502)
+  // 3b. Remote unhandled throw over real WS while online (birpc sends JSON `{}`) -> 502 (never swallowed to undefined or guessed as 501).
+  nextHandler = async () => {
+    throw new Error('unexpected remote crash')
+  }
   await assert.rejects(
-    () =>
-      scanNodeTree(
-        makeDeps({
-          envScanTree: async () => {
-            throw new Error('[birpc] function "envScanTree" not found')
-          },
-        }),
-        'node-a',
-        '/repo',
-      ),
-    (e: unknown) => assertUnsupported(e, '[birpc] function "envScanTree" not found'),
-  )
-
-  // 3. RPC error envelope with code `not_supported` -> 501 node_capability_unsupported (not 502)
-  await assert.rejects(
-    () =>
-      scanNodeTree(
-        makeDeps({
-          envScanTree: async () => ({
-            ok: false,
-            error: { code: 'not_supported', message: 'envScanTree disabled on daemon' },
-          }),
-        }),
-        'node-a',
-        '/repo',
-      ),
-    (e: unknown) => assertUnsupported(e, 'envScanTree disabled on daemon'),
-  )
-
-  // 4. Mid-call disconnect (`undefined` reply while transport closed / offline) -> 409 node_offline (not 501)
-  let online = true
-  await assert.rejects(
-    () =>
-      scanNodeTree(
-        makeDeps(
-          {
-            $closed: true,
-            envScanTree: async () => {
-              online = false
-              return undefined
-            },
-          },
-          () => online,
-        ),
-        'node-a',
-        '/repo',
-      ),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
-
-  // 5. Generic RPC transport error and malformed envelopes (`null`, non-boolean `ok`) -> 502 node_scan_tree_failed
-  await assert.rejects(
-    () =>
-      scanNodeTree(
-        makeDeps({
-          envScanTree: async () => {
-            throw new Error('socket reset')
-          },
-        }),
-        'node-a',
-        '/repo',
-      ),
+    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
     (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
   )
 
-  for (const badEnvelope of [null, 'garbage', { ok: 'yes' }]) {
+  // 3c. Valid `{ ok: false, error: { code: 'not_supported', message } }` -> 501 node_capability_unsupported with cause.
+  nextHandler = async () => ({
+    ok: false,
+    error: { code: 'not_supported', message: 'envScanTree disabled on daemon' },
+  })
+  await assert.rejects(
+    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_capability_unsupported' &&
+      e.status === 501 &&
+      (e.details as { nodeId?: string; capability?: string; cause?: string } | undefined)?.nodeId === 'node-ws' &&
+      (e.details as { capability?: string } | undefined)?.capability === 'envScanTree' &&
+      (e.details as { cause?: string } | undefined)?.cause === 'envScanTree disabled on daemon',
+  )
+
+  // 3d. Valid business `RpcResult` errors preserve exact protocol status/code mapping.
+  for (const [rpcCode, expectedCode, expectedStatus] of [
+    ['not_found', 'not_found', 404],
+    ['not_directory', 'not_a_directory', 400],
+    ['permission_denied', 'permission_denied', 403],
+    ['invalid', 'validation_error', 400],
+    ['aborted', 'aborted', 499],
+  ] as const) {
+    nextHandler = async () => ({
+      ok: false,
+      error: { code: rpcCode, message: `business ${rpcCode}` },
+    })
+    await assert.rejects(
+      () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+      (e: unknown) => e instanceof HelmxError && e.code === expectedCode && e.status === expectedStatus,
+    )
+  }
+
+  // 3e. Malformed envelopes (including `undefined`, `null`, array, non-boolean `ok`, and invalid `ok:false` error objects
+  //     such as `{ ok: false, error: { code: 'not_supported' } }` without message) all map strictly to 502, never 501.
+  for (const badEnvelope of [
+    undefined,
+    null,
+    'garbage',
+    [1, 2],
+    { ok: 'yes' },
+    { ok: false },
+    { ok: false, error: null },
+    { ok: false, error: 'text' },
+    { ok: false, error: [] },
+    { ok: false, error: { code: 'not_supported' } },
+    { ok: false, error: { code: 'not_supported', message: '   ' } },
+    { ok: false, error: { code: '', message: 'missing code' } },
+  ]) {
+    nextHandler = async () => badEnvelope
+    await assert.rejects(
+      () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+      `bad envelope ${JSON.stringify(badEnvelope)} must map to 502 node_scan_tree_failed`,
+    )
+  }
+
+  // 3f. 504 deadline over real WS when daemon stalls past timeout.
+  const hangGate = deferred<unknown>()
+  nextHandler = () => hangGate.promise
+  await assert.rejects(
+    () =>
+      scanNodeTree(
+        {
+          isOnline: (id) => {
+            const c = registry.get(id)
+            return c !== undefined && c.socket.readyState === WebSocket.OPEN
+          },
+          supportsEnvScanTree: (id) => registry.get(id)?.capabilities?.envScanTree === true,
+          nodePlatformOf: (id) => hub.fabric.execution.nodePlatformOf(id),
+          envFor: (id, cwd) => hub.fabric.execution.envFor(id, cwd),
+          getNodeEnvRpc: (id) => registry.getNodeEnvRpc(id),
+          remoteTimeoutMs: 40,
+        },
+        'node-ws',
+        '/repo',
+      ),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'timeout' &&
+      e.status === 504 &&
+      (e.details as { nodeId?: string } | undefined)?.nodeId === 'node-ws',
+  )
+  hangGate.resolve({ ok: true, value: { entries: [], truncated: false } })
+
+  // 3g. 499 AbortSignal over real WS while call is in flight.
+  const abortGate = deferred<unknown>()
+  const abortStarted = deferred<void>()
+  nextHandler = () => {
+    abortStarted.resolve()
+    return abortGate.promise
+  }
+  const ac = new AbortController()
+  const abortedCall = hub.fabric.execution.scanTree('node-ws', '/repo', undefined, ac.signal)
+  await abortStarted.promise
+  ac.abort()
+  await assert.rejects(
+    () => abortedCall,
+    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+  )
+  abortGate.resolve({ ok: true, value: { entries: [], truncated: false } })
+
+  // 4. Real WS mid-call disconnect (`ws.close()` while RPC is in-flight) -> 409 node_offline (never 501 / 502).
+  const midCloseGate = deferred<unknown>()
+  const midCloseStarted = deferred<void>()
+  nextHandler = () => {
+    midCloseStarted.resolve()
+    return midCloseGate.promise
+  }
+  const inflightClose = hub.fabric.execution.scanTree('node-ws', '/repo')
+  await midCloseStarted.promise
+  peer.ws.close(1000, 'mid-call close')
+  await assert.rejects(
+    () => inflightClose,
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_offline' &&
+      e.status === 409 &&
+      (e.details as { nodeId?: string } | undefined)?.nodeId === 'node-ws',
+  )
+  midCloseGate.resolve({ ok: true, value: { entries: [], truncated: false } })
+
+  // 5. Real WS mid-call abrupt drop (`ws.terminate()`) -> 409 node_offline.
+  const dropGate = deferred<unknown>()
+  const dropStarted = deferred<void>()
+  const dropPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: () => {
+      dropStarted.resolve()
+      return dropGate.promise
+    },
+  })
+  t.onTestFinished(() => dropPeer.close())
+  assert.equal(dropPeer.reg.ok, true)
+  const inflightDrop = hub.fabric.execution.scanTree('node-ws', '/repo')
+  await dropStarted.promise
+  dropPeer.ws.terminate()
+  await assert.rejects(
+    () => inflightDrop,
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+  )
+  dropGate.resolve({ ok: true, value: { entries: [], truncated: false } })
+
+  // 6. Real WS `CLOSING` window BEFORE `close` event fires (`readyState === CLOSING`, still in registry, `$closed === false`):
+  //    both pre-call `scanTree` AND racing outbound gateway `post` reject with 409 `node_offline` (never swallowed to `undefined` or 501).
+  const closingPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: true },
+    envScanTree: async () => ({ ok: true, value: { entries: [], truncated: false } }),
+  })
+  t.onTestFinished(() => closingPeer.close())
+  assert.equal(closingPeer.reg.ok, true)
+
+  const closingConn = registry.get('node-ws')
+  assert.ok(closingConn !== undefined)
+  // Pause client TCP socket so the peer does not echo the CLOSE frame yet, holding server WS deterministically in CLOSING.
+  const rawClientSocket = (closingPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
+  assert.ok(rawClientSocket !== undefined, 'ws client should expose underlying TCP socket')
+  rawClientSocket.pause()
+  closingConn.socket.close(1000, 'entering-closing-window')
+  assert.equal(closingConn.socket.readyState, WebSocket.CLOSING)
+  assert.ok(registry.get('node-ws') !== undefined, 'node remains registered until close event fires')
+  assert.equal((closingConn.rpc as { readonly $closed?: boolean }).$closed, false, 'birpc is not $closed during CLOSING window')
+
+  // 6a. High-level `fabric.execution.scanTree` sees non-OPEN WS -> 409 node_offline immediately.
+  await assert.rejects(
+    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+  )
+
+  // 6b. Even if calls race past pre-check into `ws-gateway` `post` while `readyState === CLOSING`,
+  //     `ws-gateway` throws `NodeTransportClosedError` (never swallowed to `undefined`) and `scanNodeTree` maps it to 409.
+  assert.equal(closingConn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((closingConn.rpc as { readonly $closed?: boolean }).$closed, false)
+  const rawClosingCall = closingConn.rpc.envScanTree({ path: '/repo' })
+  const scanClosingRace = scanNodeTree(
+    {
+      isOnline: () => true,
+      supportsEnvScanTree: () => true,
+      nodePlatformOf: () => 'linux',
+      envFor: () => {
+        throw new Error('envFor must not be called for remote scanTree')
+      },
+      getNodeEnvRpc: () => closingConn.rpc,
+    },
+    'node-ws',
+    '/repo',
+  )
+  await assert.rejects(
+    () => rawClosingCall,
+    (e: unknown) => e instanceof NodeTransportClosedError && e.readyState === WebSocket.CLOSING,
+  )
+  await assert.rejects(
+    () => scanClosingRace,
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+  )
+  rawClientSocket.resume()
+  closingPeer.close()
+
+  // 7. Declared `capabilities.envScanTree: true` over real WS, yet remote omits the handler (lying handshake):
+  //    never guessed as 501 from `{}` or `undefined` — surfaces as 502 `node_scan_tree_failed`.
+  const lyingPeer = await connectFakeScanNode(hub.wsUrl, {
+    nodeId: 'node-ws',
+    secret: 'secret-ws',
+    capabilities: { upgrades: true, envScanTree: true },
+    // Deliberately omit `envScanTree` handler despite advertising the capability.
+  })
+  t.onTestFinished(() => lyingPeer.close())
+  assert.equal(lyingPeer.reg.ok, true)
+  await assert.rejects(
+    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+  )
+  lyingPeer.close()
+
+  // 8. Never infer missing method from RPC rejection error text or `undefined` rejection when capability is declared:
+  //    both map strictly to 502 `node_scan_tree_failed`; birpc timeout maps to 504 `timeout`.
+  for (const rejection of [
+    new Error('[birpc] function "envScanTree" not found'),
+    undefined,
+  ]) {
     await assert.rejects(
       () =>
         scanNodeTree(
-          makeDeps({
-            envScanTree: async () => badEnvelope,
-          }),
+          {
+            isOnline: () => true,
+            supportsEnvScanTree: () => true,
+            nodePlatformOf: () => 'linux',
+            envFor: () => {
+              throw new Error('envFor must not be called')
+            },
+            getNodeEnvRpc: () =>
+              ({
+                envScanTree: async () => {
+                  throw rejection
+                },
+              }) as never,
+          },
           'node-a',
           '/repo',
         ),
       (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
     )
   }
-
-  // 6. AbortSignal cancels an in-flight remote envScanTree with 499 aborted
-  const gate = deferred<unknown>()
-  const ac = new AbortController()
-  const inflight = scanNodeTree(
-    makeDeps({
-      envScanTree: () => gate.promise,
-    }),
-    'node-a',
-    '/repo',
-    undefined,
-    ac.signal,
-  )
-  ac.abort()
   await assert.rejects(
-    () => inflight,
-    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+    () =>
+      scanNodeTree(
+        {
+          isOnline: () => true,
+          supportsEnvScanTree: () => true,
+          nodePlatformOf: () => 'linux',
+          envFor: () => {
+            throw new Error('envFor must not be called')
+          },
+          getNodeEnvRpc: () =>
+            ({
+              envScanTree: async () => {
+                throw new Error('[birpc] timeout on calling "envScanTree"')
+              },
+            }) as never,
+        },
+        'node-a',
+        '/repo',
+      ),
+    (e: unknown) => e instanceof HelmxError && e.code === 'timeout' && e.status === 504,
   )
-  gate.resolve({ ok: true, value: { entries: [], truncated: false } })
+
+  // Allow microtasks from deferred ws.terminate() to settle and verify zero unhandled rejections.
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(unhandled, [], 'no unhandled rejections may leak from WS close/closing/timeout paths')
 })

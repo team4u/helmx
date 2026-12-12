@@ -20,16 +20,20 @@ import {
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
   type NodeEnvRpcFunctions,
-  type RpcResult,
 } from '@helmx/protocol'
+import { NodeTransportClosedError } from './ws-gateway.js'
 
 const REMOTE_SCAN_TREE_TIMEOUT_MS = 30_000
 
 export interface ScanNodeTreeDeps {
   isOnline(nodeId: string): boolean
+  /** Whether the connected node declared `capabilities.envScanTree === true` at registration. */
+  supportsEnvScanTree(nodeId: string): boolean
   nodePlatformOf(nodeId: string): string | undefined
   envFor(nodeId: string, cwd: string): ExecutionEnv
   getNodeEnvRpc(nodeId: string): NodeEnvRpcFunctions | undefined
+  /** Optional remote RPC deadline override (ms; defaults to 30_000; injectable for deterministic timeout tests). */
+  remoteTimeoutMs?: number
 }
 
 function mapScanFailureToHelmxError(
@@ -154,6 +158,7 @@ async function raceWithAbortAndTimeout<T>(
   signal?: AbortSignal,
 ): Promise<T> {
   if (signal?.aborted) {
+    promise.catch(() => undefined)
     throw new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId })
   }
   return new Promise<T>((resolve, reject) => {
@@ -164,6 +169,7 @@ async function raceWithAbortAndTimeout<T>(
       signal?.removeEventListener('abort', onAbort)
       reject(new HelmxError('timeout', `node ${nodeId} envScanTree timed out after ${timeoutMs}ms`, 504, { nodeId }))
     }, timeoutMs)
+    timer.unref?.()
     const onAbort = (): void => {
       if (settled) return
       settled = true
@@ -195,12 +201,19 @@ function errorMessageOf(error: unknown): string {
   if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') {
     return (error as { message: string }).message
   }
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    !Array.isArray(error) &&
+    Object.keys(error as Record<string, unknown>).length === 0
+  ) {
+    return 'remote RPC rejected without error details'
+  }
   return String(error)
 }
 
-function isBirpcMissingMethodError(error: unknown): boolean {
-  const message = errorMessageOf(error)
-  return message.includes('[birpc] function') && message.includes('not found')
+function isBirpcTimeoutError(error: unknown): error is Error {
+  return error instanceof Error && /^\[birpc\] timeout on calling\b/.test(error.message)
 }
 
 function envScanTreeUnsupported(nodeId: string, cause?: string): HelmxError {
@@ -279,13 +292,19 @@ export async function scanNodeTree(
     throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot scan directory tree`, 409, { nodeId })
   }
 
-  // Runtime guard: birpc proxies expose every property as a callable, while partial/stubbed
-  // non-proxy RPC objects may still omit `envScanTree` despite the required TS contract.
+  // Capability is decided by registration handshake (`NodeCapabilities.envScanTree === true`),
+  // never inferred from the birpc proxy (which exposes every property as a callable).
+  if (!deps.supportsEnvScanTree(nodeId)) {
+    throw envScanTreeUnsupported(nodeId)
+  }
+
+  // Runtime guard for partial/stubbed non-proxy RPC objects in unit tests.
   if (typeof rpc.envScanTree !== 'function') {
     throw envScanTreeUnsupported(nodeId)
   }
 
-  let rawResult: RpcResult<EnvScanTreeResult> | undefined
+  const timeoutMs = deps.remoteTimeoutMs ?? REMOTE_SCAN_TREE_TIMEOUT_MS
+  let rawResult: unknown
   try {
     rawResult = await raceWithAbortAndTimeout(
       rpc.envScanTree({
@@ -297,33 +316,26 @@ export async function scanNodeTree(
         maxEntries: validated.maxEntries,
       }),
       nodeId,
-      REMOTE_SCAN_TREE_TIMEOUT_MS,
+      timeoutMs,
       signal,
     )
   } catch (error) {
     if (error instanceof HelmxError) throw error
-    const message = errorMessageOf(error)
-    if (isBirpcMissingMethodError(error)) {
-      throw envScanTreeUnsupported(nodeId, message)
+    if (isBirpcTimeoutError(error)) {
+      throw new HelmxError('timeout', `node ${nodeId} envScanTree timed out`, 504, { nodeId })
     }
+    const closed = (rpc as { readonly $closed?: boolean }).$closed === true
+    if (error instanceof NodeTransportClosedError || closed || !deps.isOnline(nodeId)) {
+      throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
+    }
+    const message = errorMessageOf(error)
     throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree RPC failed: ${message}`, 502, {
       nodeId,
       cause: message,
     })
   }
 
-  // Over WS, birpc gateway `onGeneralError` absorbs remote rejections (including older daemons
-  // rejecting missing `envScanTree` as JSON-serialized `{}`) into `undefined`. Distinguish a
-  // mid-call disconnect (`$closed` / offline) from an online daemon lacking the method.
-  if (rawResult === undefined) {
-    const closed = (rpc as { readonly $closed?: boolean }).$closed === true
-    if (closed || !deps.isOnline(nodeId)) {
-      throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
-    }
-    throw envScanTreeUnsupported(nodeId)
-  }
-
-  if (rawResult === null || typeof rawResult !== 'object') {
+  if (rawResult === null || typeof rawResult !== 'object' || Array.isArray(rawResult)) {
     throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree returned invalid RPC envelope`, 502, {
       nodeId,
     })
@@ -337,11 +349,24 @@ export async function scanNodeTree(
   }
   if (!envelope.ok) {
     const errObj = envelope.error as { code?: unknown; message?: unknown } | undefined
-    const code = typeof errObj?.code === 'string' && errObj.code !== '' ? errObj.code : 'unknown'
-    const message =
-      typeof errObj?.message === 'string' && errObj.message !== ''
-        ? errObj.message
-        : `envScanTree failed (${code})`
+    if (
+      typeof errObj !== 'object' ||
+      errObj === null ||
+      Array.isArray(errObj) ||
+      typeof errObj.code !== 'string' ||
+      errObj.code.trim() === '' ||
+      typeof errObj.message !== 'string' ||
+      errObj.message.trim() === ''
+    ) {
+      throw new HelmxError(
+        'node_scan_tree_failed',
+        `node ${nodeId} envScanTree returned invalid RPC error envelope`,
+        502,
+        { nodeId },
+      )
+    }
+    const code = errObj.code
+    const message = errObj.message
     if (code === 'not_supported') {
       throw envScanTreeUnsupported(nodeId, message)
     }

@@ -448,9 +448,9 @@ export function createDaemonConnectionManager(deps: DaemonConnectionManagerDeps)
               installMode: deps.installMode,
               ...(deps.upgradeAttemptId !== undefined ? { upgradeAttemptId: deps.upgradeAttemptId } : {}),
               ...(health !== undefined ? { health } : {}),
-              // Handshake capabilities: this daemon always mounts the upgrade RPCs and `/ws/node-pipe`; the Hub
-              // must never infer support from the birpc proxy (every property is callable there).
-              capabilities: { upgrades: true, pipeProcess: true },
+              // Handshake capabilities: this daemon always mounts the upgrade RPCs, `/ws/node-pipe`, and `envScanTree`;
+              // the Hub must never infer support from the birpc proxy (every property is callable there).
+              capabilities: { upgrades: true, pipeProcess: true, envScanTree: true },
             })
             .then((result) => ({ kind: 'ack', result })),
           REGISTER_TIMEOUT_MS,
