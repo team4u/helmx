@@ -17,7 +17,7 @@ import {
 } from 'react'
 import type * as React from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, IconButton, Select } from '@helmx/ui'
+import { Button, HelmxIcon, IconButton, isImeComposingEvent, Select } from '@helmx/ui'
 import { PluginClientHostContext } from '../host-port.js'
 import { usePluginLocale } from '../i18n.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
@@ -66,11 +66,6 @@ export interface TemplateSlotComposerProps {
   onEditAsText: () => void
   onClear: () => void
   onPasteFiles?: (e: React.ClipboardEvent) => void
-}
-
-function isImeComposing(e: React.KeyboardEvent): boolean {
-  const native = e.nativeEvent as { isComposing?: boolean; keyCode?: number } | undefined
-  return Boolean(native?.isComposing) || native?.keyCode === 229 || e.keyCode === 229
 }
 
 function isInsideSchemaOverlay(target: EventTarget | null, wrapper: HTMLElement | null): boolean {
@@ -238,7 +233,7 @@ export function TemplateSlotComposer({
 
   const handleCommonSlotKeyDown = useCallback(
     (e: React.KeyboardEvent, occurrenceIndex: number, skipSubmit = false): boolean => {
-      if (isImeComposing(e)) return true
+      if (isImeComposingEvent(e)) return true
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopPropagation()
@@ -409,7 +404,7 @@ export function TemplateSlotComposer({
                 data-slot-occurrence={seg.occurrenceIndex}
                 ref={bindControlNode(seg.occurrenceIndex)}
                 onKeyDownCapture={(e) => {
-                  if (isImeComposing(e)) return
+                  if (isImeComposingEvent(e)) return
                   if (e.key === 'Escape') {
                     handleCommonSlotKeyDown(e, seg.occurrenceIndex)
                     return
@@ -506,7 +501,7 @@ export function TemplateSlotComposer({
                     }
                   }}
                   onKeyDown={(e) => {
-                    if (isImeComposing(e)) return
+                    if (isImeComposingEvent(e)) return
                     if (e.key === 'Enter' && e.shiftKey && !e.altKey) {
                       e.preventDefault()
                       e.stopPropagation()

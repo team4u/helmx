@@ -42,6 +42,7 @@ import {
   PopoverItem,
   PopoverPortal,
   SplitButton,
+  isImeComposingEvent,
   useListKeyboardNav,
   usePersistedState,
 } from '@helmx/ui'
@@ -907,7 +908,7 @@ export function SendBox({
         dispatchInterceptedRawKey(mappedSpecial)
         return
       }
-      if (!e.nativeEvent?.isComposing && e.keyCode !== 229 && e.key.length === 1) {
+      if (!isImeComposingEvent(e) && e.key.length === 1) {
         e.preventDefault()
         dispatchInterceptedRawKey(e.key)
         return
@@ -915,10 +916,9 @@ export function SendBox({
     }
 
     const isComposing =
-      Boolean(e.nativeEvent?.isComposing) ||
+      isImeComposingEvent(e) ||
       composingRef.current ||
-      Date.now() - lastCompositionEndRef.current < 50 ||
-      e.keyCode === 229
+      Date.now() - lastCompositionEndRef.current < 50
     if (isComposing) return
 
     if (slashOpen) {

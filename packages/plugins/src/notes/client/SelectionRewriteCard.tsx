@@ -18,6 +18,7 @@ import {
   IconButton,
   Input,
   LoadingState,
+  isImeComposingEvent,
   resolveLocalizedText,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
@@ -94,7 +95,7 @@ export function SelectionRewriteCard({
   const hasVisibleChanges = diffLines.some((line) => line.kind !== 'context')
 
   const handleInstructionKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     if (event.key === 'Enter') {
       event.preventDefault()
       if (!loading && trimmedInstruction !== '') {

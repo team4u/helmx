@@ -20,12 +20,12 @@ import {
   Kbd,
   Tooltip,
   formatShortcutDisplay,
+  isElementVisibleInDocument,
   resolveLocalizedText,
   type BadgeTone,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { QualifiedCommand, SlashMenuItem } from '../lib/commands-model.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { formatBytes } from '../lib/format.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import { CommandPopover } from './CommandPopover.js'
@@ -156,7 +156,7 @@ function matchesShortcutScopeElement(
   detail: Partial<HelmxShortcutDetail>,
   shortcutPanel: 'primary' | 'split',
 ): boolean {
-  if (el === null || !el.isConnected || !isElementVisibleInDocument(el) || el.closest('[inert], [aria-hidden="true"]') !== null) {
+  if (el === null || !isElementVisibleInDocument(el, { checkInert: true, checkAriaHidden: true })) {
     return false
   }
   const ownerAttr = el.closest('[data-helmx-panel]')?.getAttribute('data-helmx-panel')

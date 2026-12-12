@@ -12,6 +12,7 @@ import {
   Textarea,
   ToggleChip,
   ToggleChipGroup,
+  isImeComposingEvent,
   type BadgeTone,
   type LocalizedText,
 } from '@helmx/ui'
@@ -32,14 +33,6 @@ const STATUS_BADGE: Readonly<Record<TierAvailabilityStatus, { tone: BadgeTone; c
   available: { tone: 'ok', copy: C.statusAvailable },
   disabled: { tone: 'warn', copy: C.statusDisabled },
   unavailable: { tone: 'warn', copy: C.statusUnavailable },
-}
-
-function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
-  return (
-    event.nativeEvent?.isComposing === true ||
-    event.keyCode === 229 ||
-    event.nativeEvent?.keyCode === 229
-  )
 }
 
 export interface TierDetailDrawerProps {
@@ -100,7 +93,7 @@ export function TierDetailDrawer({
   const canSave = !busy && (mode === 'create' || dirty)
 
   const handleFormKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(e)) return
+    if (isImeComposingEvent(e)) return
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'Enter' && canSave) {
       e.preventDefault()
       onSave()

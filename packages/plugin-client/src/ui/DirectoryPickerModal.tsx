@@ -25,6 +25,7 @@ import {
   LoadingState,
   ModalDialog,
   SearchBox,
+  isImeComposingEvent,
   useListKeyboardNav,
 } from '@helmx/ui'
 import { PluginClientHostContext, type PluginClientNodesPort } from '../host-port.js'
@@ -327,7 +328,7 @@ export function DirectoryPickerModal({
   }
 
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.nativeEvent?.isComposing || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&
@@ -408,7 +409,7 @@ export function DirectoryPickerModal({
             }
       }
       onEscapeKeyDown={(event) => {
-        if (event.isComposing || event.keyCode === 229) {
+        if (isImeComposingEvent(event)) {
           event.preventDefault()
           return
         }
@@ -473,7 +474,7 @@ export function DirectoryPickerModal({
               disabled={loading || !hasListDirs}
               onChange={(event) => setPathInput(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent?.isComposing && event.keyCode !== 229) {
+                if (event.key === 'Enter' && !isImeComposingEvent(event)) {
                   event.preventDefault()
                   event.stopPropagation()
                   submitJumpPath()

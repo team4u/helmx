@@ -13,9 +13,9 @@ import {
   type HostModelsSlice,
   type Profile,
 } from '@helmx/protocol/browser'
+import { isElementVisibleInDocument } from '@helmx/ui'
 import { resolveEffectiveThinkingLevel } from '@helmx/plugin-client/pure'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
-import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { errorText } from '../lib/error-text.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import type { ActiveModal, FocusedPanel } from '../lib/types.js'

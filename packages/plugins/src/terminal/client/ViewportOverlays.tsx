@@ -18,6 +18,8 @@ import {
   Kbd,
   SearchBox,
   formatShortcutDisplay,
+  isElementVisibleInDocument,
+  isImeComposingEvent,
   useScreenTabHost,
 } from '@helmx/ui'
 import { usePluginLocale, usePluginTranslator } from '@helmx/plugin-client'
@@ -30,7 +32,6 @@ import {
 } from './types.ts'
 import { TERMINAL_INPUT_COPY } from './keybindings.ts'
 import { copyTextPreservingFocus, formatTerminalShortcut, openSafeExternalUrl } from './clipboard-links.ts'
-import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import type { ScrollbackStateSnapshot, SearchResultsSnapshot } from './xterm-manager.ts'
 import type { TerminalViewportController, TerminalViewportUiState } from './TerminalViewport.tsx'
 
@@ -299,7 +300,15 @@ export function TextSelectionOverlay({
     if (!isActiveOverlay || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return
-      if (!isTerminalElementVisible(overlayRef.current)) return
+      if (
+        !isElementVisibleInDocument(overlayRef.current, {
+          checkInert: true,
+          checkAriaHidden: true,
+          checkVisibilityStyle: true,
+        })
+      ) {
+        return
+      }
       if (event.key === 'Escape') {
         event.preventDefault()
         onClose()

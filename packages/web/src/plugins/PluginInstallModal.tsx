@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { DEFAULT_HELMX_LOCALE, type PluginDoctorReport } from '@helmx/protocol/browser'
 import { pluginsApi } from '../lib/api.js'
-import { isImeComposing } from '../lib/ime.js'
 import { createWebTranslator } from '../i18n/catalog.js'
 import { useOptionalLocale } from '../lib/store-context.js'
 import {
@@ -9,6 +8,7 @@ import {
   Callout,
   Field,
   Input,
+  isImeComposingEvent,
   ModalDialog,
   Stack,
   Switch,
@@ -142,7 +142,7 @@ export function PluginInstallModal({
             disabled={installing}
             onChange={(e) => setSource(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !isImeComposing(e) && submittable) {
+              if (e.key === 'Enter' && !isImeComposingEvent(e) && submittable) {
                 e.preventDefault()
                 void handleInstall()
               }

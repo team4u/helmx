@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import { Field, Stack } from '@helmx/ui'
+import { Field, isImeComposingEvent, Stack } from '@helmx/ui'
 import { usePluginLocale } from '../i18n.js'
 import { SchemaFieldControl } from './SchemaFieldControl.js'
 import {
@@ -107,7 +107,7 @@ export function SchemaForm({
 
   const handleFormKeyDown = (event: React.KeyboardEvent<HTMLFormElement>): void => {
     if (disabled || onSubmit === undefined) return
-    if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
+    if (isImeComposingEvent(event)) return
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === 'Enter') {
       event.preventDefault()
       event.stopPropagation()

@@ -17,10 +17,10 @@ import {
   PopoverItem,
   PopoverTrigger,
   SearchBox,
+  isImeComposingEvent,
 } from '@helmx/ui'
 import { usePanelShortcut } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { isImeComposing } from '../lib/ime.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { formatModShiftShortcut } from '../shell/shortcuts-model.js'
 import { RemoteNodeTag } from '../shell/SidebarPrimitives.js'
@@ -130,7 +130,7 @@ export function StandbyProfilePicker({
   }
 
   const handlePopoverKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(event)) return
+    if (isImeComposingEvent(event)) return
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setActiveIndex((prev) => stepStandbyProfileIndex(prev, filtered.length, 1))

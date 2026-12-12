@@ -6,7 +6,7 @@
  */
 import { useCallback, useContext, useEffect, useRef } from 'react'
 import type * as React from 'react'
-import { isElementVisibleInDocument } from '../../lib/dom-visibility.js'
+import { isElementVisibleInDocument } from '@helmx/ui'
 import { resolveFocusedPanel } from '../../lib/panel-focus.js'
 import { activeRightStageFrame } from '../../lib/right-stage-model.js'
 import { HelmxExternalStoreContext } from '../../lib/store-context.js'

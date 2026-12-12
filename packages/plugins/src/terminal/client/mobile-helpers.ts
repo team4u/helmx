@@ -5,6 +5,7 @@
  * Kept in a `.ts` module to preserve strict React Fast Refresh on `.tsx` components.
  */
 
+import { isEditableTarget } from '@helmx/ui'
 import { copyTextPreservingFocus } from './clipboard-links.ts'
 
 export const MOBILE_HEIGHT_SETTLE_MS = 180
@@ -1499,9 +1500,7 @@ export interface AutoFocusTerminalGuardInput {
 
 function isEditableOutsideContainer(activeEl: Element | null, container: HTMLElement): boolean {
   if (!activeEl || container.contains(activeEl)) return false
-  const tag = activeEl.tagName.toUpperCase()
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
-  if ((activeEl as HTMLElement).isContentEditable) return true
+  if (isEditableTarget(activeEl)) return true
   const role = activeEl.getAttribute('role')
   if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true
   if (typeof activeEl.closest === 'function') {

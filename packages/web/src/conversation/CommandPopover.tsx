@@ -1,9 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 // `UiPopoverItem` avoids colliding with the exported slash-menu `PopoverItem` data type below.
-import { Badge, EmptyState, HelmxIcon, Kbd, PopoverHeader, PopoverItem as UiPopoverItem } from '@helmx/ui'
+import { Badge, EmptyState, HelmxIcon, isImeComposingEvent, Kbd, PopoverHeader, PopoverItem as UiPopoverItem } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { filterSlashMenuItems } from '../lib/commands-model.js'
-import { isImeComposing } from '../lib/ime.js'
 import { ComposerPopoverShell } from './ComposerPopoverShell.js'
 
 // ---------------------------------------------------------------------------
@@ -119,7 +118,7 @@ export function CommandPopover({
       if (anchorRef.current === null) return
       // Never intercept while IME is composing (syllables may contain triggers;
       // Enter belongs to candidate confirmation) or when modifier keys are held.
-      if (isImeComposing(e)) return
+      if (isImeComposingEvent(e)) return
       if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return
       if (visible.length === 0) {
         if (e.key === 'Enter' || e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Escape') {

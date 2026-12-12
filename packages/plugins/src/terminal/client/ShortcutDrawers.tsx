@@ -37,6 +37,9 @@ import {
   ToggleChip,
   ToggleChipGroup,
   formatShortcutDisplay,
+  isEditableTarget,
+  isElementVisibleInDocument,
+  isImeComposingEvent,
   useListKeyboardNav,
   usePersistedState,
   useScreenTabHost,
@@ -75,17 +78,10 @@ import {
   type TerminalPreferencesDoc,
 } from './keybindings.ts'
 import { useTerminalPreferences } from './live-docs.ts'
-import { isImeComposingEvent, isTerminalElementVisible } from './parse-helpers.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
 import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
-
-function isEditableTarget(el: Element | null): boolean {
-  if (!el) return false
-  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') return true
-  return el instanceof HTMLElement && el.isContentEditable
-}
 
 function moveArrayItem<T>(list: readonly T[], from: number, to: number): T[] {
   if (from < 0 || from >= list.length || to < 0 || to >= list.length || from === to) return [...list]
@@ -858,8 +854,17 @@ export function TerminalShortcutsDrawer({
     if (!open || !screenActive || !editing || !recording || typeof window === 'undefined') return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (isImeComposingEvent(event)) return
-      if (drawerBodyRef.current !== null && !isTerminalElementVisible(drawerBodyRef.current)) return
-      if (isEditableTarget(document.activeElement)) return
+      if (
+        drawerBodyRef.current !== null &&
+        !isElementVisibleInDocument(drawerBodyRef.current, {
+          checkInert: true,
+          checkAriaHidden: true,
+          checkVisibilityStyle: true,
+        })
+      ) {
+        return
+      }
+      if (isEditableTarget(document.activeElement, { includeSelect: false })) return
       const step = keyboardEventToKeyStep(event)
       if (!step) return
       event.preventDefault()

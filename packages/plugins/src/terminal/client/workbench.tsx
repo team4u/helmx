@@ -21,6 +21,7 @@ import {
   PaneToolbar,
   Select,
   formatShortcutDisplay,
+  isImeComposingEvent,
   usePersistedState,
   useScreenTabHost,
   type SelectOption,
@@ -44,7 +45,6 @@ import {
   type TerminalRuntimeDetail,
 } from './types.ts'
 import { useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
-import { isImeComposingEvent } from './parse-helpers.ts'
 import {
   TERMINAL_INPUT_COPY,
   parseDesktopShortcutPinned,

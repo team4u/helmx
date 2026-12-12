@@ -26,6 +26,7 @@ import {
   TabsContent,
   TabsList,
   TabsTrigger,
+  isImeComposingEvent,
   resolveLocalizedText,
 } from '@helmx/ui'
 import {
@@ -80,14 +81,6 @@ export interface WorkflowPresetDrawerProps {
 }
 
 type PresetDrawerTab = 'config' | 'runs'
-
-function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
-  return (
-    event.nativeEvent?.isComposing === true ||
-    event.keyCode === 229 ||
-    event.nativeEvent?.keyCode === 229
-  )
-}
 
 export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNode {
   const {
@@ -276,7 +269,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   }
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
-    if (isImeComposing(event)) return
+    if (isImeComposingEvent(event)) return
     if (
       (event.metaKey || event.ctrlKey) &&
       !event.altKey &&

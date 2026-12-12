@@ -26,6 +26,7 @@ import {
   Button,
   MarkdownEditor,
   UiLocaleProvider,
+  isImeComposingEvent,
   resolveLocalizedText,
   type MarkdownEditorCursorContext,
   type MarkdownEditorHandle,
@@ -528,7 +529,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleTitleKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>): void => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || isImeComposingEvent(event)) return
       if (isModEnterKey(event)) {
         event.preventDefault()
         event.stopPropagation()
@@ -595,7 +596,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const handleContainerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-      if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return
+      if (event.defaultPrevented || isImeComposingEvent(event)) return
       if (isModEnterKey(event)) {
         event.preventDefault()
         event.stopPropagation()

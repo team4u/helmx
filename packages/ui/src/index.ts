@@ -185,10 +185,15 @@ export {
   getOpenOverlayCount,
   useHasOpenOverlay,
   isImeComposingEvent,
+  isElementVisibleInDocument,
+  isEditableTarget,
   useDialogFocusReturn,
 } from './primitives/primitive-helpers.js'
 export type {
   ImeComposingEventLike,
+  ImeComposingOptions,
+  ElementVisibilityOptions,
+  EditableTargetOptions,
   DialogFocusReturnOptions,
   DialogFocusReturnHandlers,
 } from './primitives/primitive-helpers.js'

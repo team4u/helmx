@@ -27,6 +27,7 @@ import {
   SegmentedControl,
   Stack,
   formatCompactTimestamp,
+  isImeComposingEvent,
   resolveLocalizedText,
   usePersistedState,
 } from '@helmx/ui'
@@ -347,7 +348,7 @@ function PlanWorkbenchPanelInner({
                   onSubmit={(e) => { e.preventDefault(); handleSaveDraft() }}
                   onKeyDown={(e) => {
                     if (e.defaultPrevented) return
-                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                    if (isImeComposingEvent(e)) return
                     if (
                       e.key === 'Escape' &&
                       !e.altKey &&
