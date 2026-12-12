@@ -26,10 +26,12 @@ import {
   ACP_AGENT_PRESETS,
   buildNodeOptions,
   findAcpAgentPreset,
+  isLockedInlineModelOption,
   type AcpAgentConfig,
   type AcpAgentDraft,
   type AcpAgentPresetId,
   type AcpApprovalMode,
+  type AcpModelOption,
   type AcpProbeResultDto,
 } from './models.ts'
 import {
@@ -98,6 +100,12 @@ export interface AcpAgentDrawerProps {
 
 const THINKING_INHERIT_SENTINEL = '__inherit__'
 
+function formatModelOptionLabel(model: Pick<AcpModelOption, 'id' | 'displayName'>): string {
+  const display = model.displayName?.trim()
+  if (!display || display === model.id) return model.id
+  return `${display} (${model.id})`
+}
+
 function isImeComposing(event: KeyboardEvent<HTMLElement>): boolean {
   return (
     event.nativeEvent?.isComposing === true ||
@@ -136,11 +144,14 @@ export function AcpAgentDrawer({
   const selectedModels = draft.candidateModels.filter((m) => draft.selectedModelIds.includes(m.id))
   const defaultModelOptions = selectedModels.map((m) => ({
     value: m.id,
-    label: m.displayName ? `${m.displayName} (${m.id})` : m.id,
+    label: formatModelOptionLabel(m),
   }))
   const activeDefaultModel =
     selectedModels.find((m) => m.id === draft.defaultModelId) ?? selectedModels[0]
-  const thinkingValues = activeDefaultModel?.supportedThinkingValues ?? []
+  const thinkingValues =
+    activeDefaultModel && !isLockedInlineModelOption(activeDefaultModel)
+      ? (activeDefaultModel.supportedThinkingValues ?? [])
+      : []
   const thinkingOptions = [
     { value: THINKING_INHERIT_SENTINEL, label: t(ACP_THINKING_INHERIT) },
     ...thinkingValues.map((val) => ({ value: val, label: val })),
@@ -171,7 +182,12 @@ export function AcpAgentDrawer({
     const nextDefault = nextIds.includes(draft.defaultModelId)
       ? draft.defaultModelId
       : (nextIds[0] ?? '')
-    onPatchDraft({ selectedModelIds: nextIds, defaultModelId: nextDefault })
+    const defaultChanged = nextDefault !== draft.defaultModelId
+    onPatchDraft({
+      selectedModelIds: nextIds,
+      defaultModelId: nextDefault,
+      ...(defaultChanged ? { defaultThinkingLevel: '' } : {}),
+    })
   }
 
   const addManualModel = (): void => {
@@ -182,10 +198,13 @@ export function AcpAgentDrawer({
       ? draft.candidateModels
       : [...draft.candidateModels, { id: trimmed }]
     const nextSelected = [...new Set([...draft.selectedModelIds, trimmed])]
+    const nextDefault = draft.defaultModelId || trimmed
+    const defaultChanged = nextDefault !== draft.defaultModelId
     onPatchDraft({
       candidateModels: nextCandidates,
       selectedModelIds: nextSelected,
-      defaultModelId: draft.defaultModelId || trimmed,
+      defaultModelId: nextDefault,
+      ...(defaultChanged ? { defaultThinkingLevel: '' } : {}),
     })
     setManualModelId('')
   }
@@ -436,16 +455,19 @@ export function AcpAgentDrawer({
                   <div className="acp-model-list">
                     {draft.candidateModels.map((model) => {
                       const checked = draft.selectedModelIds.includes(model.id)
+                      const rowThinkingValues = isLockedInlineModelOption(model)
+                        ? []
+                        : (model.supportedThinkingValues ?? [])
                       return (
                         <div key={model.id} className="acp-model-row">
                           <Checkbox
                             checked={checked}
-                            label={model.displayName ? `${model.displayName} (${model.id})` : model.id}
+                            label={formatModelOptionLabel(model)}
                             onChange={(next) => toggleModelSelection(model.id, next)}
                           />
                           <span className="acp-model-meta">
-                            {model.supportedThinkingValues && model.supportedThinkingValues.length > 0 && (
-                              <Badge tone="neutral">{model.supportedThinkingValues.join('/')}</Badge>
+                            {rowThinkingValues.length > 0 && (
+                              <Badge tone="neutral">{rowThinkingValues.join('/')}</Badge>
                             )}
                           </span>
                         </div>
@@ -500,7 +522,11 @@ export function AcpAgentDrawer({
                     {thinkingValues.length > 0 && (
                       <Field label={t(ACP_FIELD_DEFAULT_THINKING)}>
                         <Select
-                          value={draft.defaultThinkingLevel || THINKING_INHERIT_SENTINEL}
+                          value={
+                            draft.defaultThinkingLevel && thinkingValues.includes(draft.defaultThinkingLevel)
+                              ? draft.defaultThinkingLevel
+                              : THINKING_INHERIT_SENTINEL
+                          }
                           inline={inline}
                           options={thinkingOptions}
                           onChange={(e) =>

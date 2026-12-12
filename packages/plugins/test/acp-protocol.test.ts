@@ -1150,6 +1150,31 @@ describe('acp inline effort suffix lock, family aggregation, and configOptions e
     )
     assert.equal(resolvedFamily.modelOption.id, 'gemini-4-lithium')
     assert.equal(resolvedFamily.thinkingLevel, 'high')
+
+    // sanitizeAgentsDoc also runs sanitizeModelOptions on lastProbe.availableModels
+    const sanitizedDoc = sanitizeAgentsDoc({
+      version: 1,
+      agents: [
+        {
+          ...rawAgent,
+          lastProbe: {
+            at: 1700000000000,
+            nodeId: 'local',
+            ok: true,
+            availableModels: pollutedSavedModels,
+          },
+        },
+      ],
+    })
+    const probed = sanitizedDoc.agents[0]!.lastProbe?.availableModels ?? []
+    assert.equal(probed.find((m) => m.id === 'gemini-4-hydrogen-high')?.supportedThinkingValues, undefined)
+    assert.equal(probed.find((m) => m.id === 'gemini-4-hydrogen-high')?.thinkingOptionId, undefined)
+    assert.equal(probed.find((m) => m.id === 'gpt-oss-120b-medium')?.supportedThinkingValues, undefined)
+    assert.deepEqual(probed.find((m) => m.id === 'gemini-4-lithium')?.effortModelIds, {
+      low: 'gemini-4-lithium-low',
+      high: 'gemini-4-lithium-high',
+    })
+    assert.equal(probed.find((m) => m.id === 'gemini-4-lithium')?.defaultEffort, 'high')
   })
 
   test('parseSessionOpenResult & aggregateEffortModelFamilies avoid suffixed pollution, collapse multi-variant families, and lock standalone variants', () => {

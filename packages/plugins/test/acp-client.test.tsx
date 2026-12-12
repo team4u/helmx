@@ -64,11 +64,15 @@ const {
   ACP_AGENT_PRESETS,
   ACP_PLUGIN_ID,
   ACP_STATUS_DOC,
+  agentToDraft,
   allocateUniqueAgentId,
   applyPresetToDraft,
   buildSavePayloadFromDraft,
   createEmptyDraft,
   findAcpAgentPreset,
+  hasInlineModelEffort,
+  parseAgentsDoc,
+  parseModelOptions,
 } = await import('../src/acp/client/models.ts')
 
 const ACP_CLIENT_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../src/acp/client')
@@ -1301,5 +1305,270 @@ describe('builtin:acp Web UI & bundle checks', () => {
         updatedAt: 99,
       },
     )
+  })
+
+  test('locked inline-suffixed models strip bogus thinking badges & hide default thinking dropdown, while aggregated family models preserve effortModelIds & defaultEffort', async () => {
+    // 1. Unit checks for hasInlineModelEffort, parseModelOptions, agentToDraft, buildSavePayloadFromDraft
+    assert.equal(hasInlineModelEffort('claude-sonnet-5-5-medium'), true)
+    assert.equal(hasInlineModelEffort('claude-sonnet-5-5-high'), true)
+    assert.equal(hasInlineModelEffort('gemini-4-hydrogen-high'), true)
+    assert.equal(hasInlineModelEffort('gemini-4-hydrogen-XHIGH'), true)
+    assert.equal(hasInlineModelEffort('claude-sonnet-5-5'), false)
+    assert.equal(hasInlineModelEffort('-high'), false)
+    assert.equal(hasInlineModelEffort('   -low'), false)
+    assert.equal(hasInlineModelEffort('high'), false)
+
+    const parsedModels = parseModelOptions([
+      {
+        id: 'claude-sonnet-5-5-medium',
+        displayName: 'claude-sonnet-5-5-medium',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        defaultEffort: 'medium',
+      },
+      {
+        id: 'claude-sonnet-5-5-high',
+        displayName: 'Claude Sonnet 5.5 (High)',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+      },
+      {
+        id: 'claude-sonnet-5-5',
+        displayName: 'Claude Sonnet 5.5',
+        supportedThinkingValues: ['medium', 'high'],
+        effortModelIds: {
+          medium: 'claude-sonnet-5-5-medium',
+          high: 'claude-sonnet-5-5-high',
+          ' ': 'ignored',
+        },
+        defaultEffort: 'HIGH',
+      },
+    ])
+    assert.equal(parsedModels.length, 3)
+    assert.equal(parsedModels[0]!.supportedThinkingValues, undefined)
+    assert.equal(parsedModels[0]!.thinkingOptionId, undefined)
+    assert.equal(parsedModels[0]!.defaultEffort, undefined)
+    assert.equal(parsedModels[1]!.supportedThinkingValues, undefined)
+    assert.equal(parsedModels[1]!.thinkingOptionId, undefined)
+    assert.deepEqual(parsedModels[2]!.supportedThinkingValues, ['medium', 'high'])
+    assert.deepEqual(parsedModels[2]!.effortModelIds, {
+      medium: 'claude-sonnet-5-5-medium',
+      high: 'claude-sonnet-5-5-high',
+    })
+    assert.equal(parsedModels[2]!.defaultEffort, 'high')
+
+    // Stale saved agents doc with locked inline-suffixed models + stale defaultThinkingLevel
+    const staleAgentsDoc = {
+      version: 1,
+      agents: [
+        {
+          id: 'agy',
+          name: 'Antigravity CLI',
+          enabled: true,
+          defaultNodeId: 'local',
+          command: 'agy',
+          args: ['acp'],
+          env: {},
+          secretEnvKeys: [],
+          approvalMode: 'auto',
+          idleTimeoutSec: 600,
+          maxConcurrentSessions: 4,
+          selectedModels: [
+            {
+              id: 'gemini-4-hydrogen-high',
+              displayName: 'Gemini 4 Hydrogen (High)',
+              thinkingOptionId: 'thought_level',
+              supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+            },
+            {
+              id: 'claude-sonnet-5-5-medium',
+              displayName: 'claude-sonnet-5-5-medium',
+              thinkingOptionId: 'thought_level',
+              supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+            },
+          ],
+          defaultModelId: 'gemini-4-hydrogen-high',
+          defaultThinkingLevel: 'high',
+          lastProbe: {
+            at: 1700000000000,
+            nodeId: 'local',
+            ok: true,
+            availableModels: [
+              {
+                id: 'claude-sonnet-5-5-medium',
+                displayName: 'claude-sonnet-5-5-medium',
+                thinkingOptionId: 'thought_level',
+                supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+              },
+              {
+                id: 'claude-sonnet-5-5-high',
+                displayName: 'Claude Sonnet 5.5 (High)',
+                thinkingOptionId: 'thought_level',
+                supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+              },
+              {
+                id: 'gemini-4-hydrogen-high',
+                displayName: 'Gemini 4 Hydrogen (High)',
+                thinkingOptionId: 'thought_level',
+                supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+              },
+            ],
+          },
+        },
+      ],
+    }
+
+    const parsedAgents = parseAgentsDoc(staleAgentsDoc)
+    assert.equal(parsedAgents.length, 1)
+    assert.equal(parsedAgents[0]!.selectedModels[0]!.supportedThinkingValues, undefined)
+    assert.equal(parsedAgents[0]!.lastProbe?.availableModels?.[0]?.supportedThinkingValues, undefined)
+    const draftFromStale = agentToDraft(parsedAgents[0]!)
+    assert.equal(draftFromStale.defaultThinkingLevel, '')
+    const staleBuilt = buildSavePayloadFromDraft({ ...draftFromStale, defaultThinkingLevel: 'high' })
+    assert.equal(staleBuilt.ok, true)
+    if (staleBuilt.ok) {
+      assert.equal(staleBuilt.payload['defaultThinkingLevel'], undefined)
+    }
+
+    // 2. UI test: stale saved doc renders ZERO low/medium/high/xhigh badges, hides 默认思考档位,
+    //    and deduplicates displayName === id
+    const harness = createAcpUiHarness({
+      locale: 'zh-CN',
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: staleAgentsDoc,
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: { byAgent: {} },
+      },
+      onAction: async (actionId) => {
+        if (actionId === 'probe') {
+          return {
+            ok: true,
+            nodeId: 'local',
+            agentVersion: '2.0.0',
+            resumable: true,
+            loadable: false,
+            supportsImages: true,
+            availableModels: [
+              {
+                id: 'claude-sonnet-5-5',
+                displayName: 'Claude Sonnet 5.5',
+                supportedThinkingValues: ['medium', 'high'],
+                effortModelIds: {
+                  medium: 'claude-sonnet-5-5-medium',
+                  high: 'claude-sonnet-5-5-high',
+                },
+                defaultEffort: 'high',
+              },
+            ],
+            diagnostics: [],
+          }
+        }
+        if (actionId === 'save') {
+          return { agent: { id: 'agy' }, parkedProcesses: 0 }
+        }
+        return {}
+      },
+    })
+
+    const mounted = mountUi(
+      React.createElement(AcpAgentsScreen, {
+        screenId: 'acp',
+        params: { edit: 'agy' },
+        inlineDrawer: true,
+        setParams: () => {},
+      }),
+      harness,
+    )
+
+    try {
+      const modelRowsText = [...mounted.container.querySelectorAll('.acp-model-meta')]
+        .map((el) => el.textContent?.trim() ?? '')
+        .filter((s) => s.length > 0)
+      assert.deepEqual(modelRowsText, [], 'locked inline-suffixed models must render ZERO thinking badges')
+
+      const drawerText = mounted.container.textContent ?? ''
+      assert.equal(drawerText.includes('low/medium/high/xhigh'), false)
+      assert.equal(drawerText.includes('默认思考档位'), false, '默认思考档位 dropdown must be hidden for locked inline-suffixed default model')
+      assert.equal(
+        drawerText.includes('claude-sonnet-5-5-medium (claude-sonnet-5-5-medium)'),
+        false,
+        'displayName === id must not duplicate id in parentheses',
+      )
+      assert.ok(drawerText.includes('claude-sonnet-5-5-medium'))
+
+      // Click Probe Models -> returns aggregated family claude-sonnet-5-5
+      const probeBtn = [...mounted.container.querySelectorAll('button')].find((b) =>
+        (b.textContent ?? '').includes('探测模型'),
+      )
+      assert.ok(probeBtn !== undefined)
+      await act(async () => {
+        probeBtn.click()
+        await Promise.resolve()
+      })
+
+      const badgesAfterProbe = [...mounted.container.querySelectorAll('.acp-model-meta')]
+        .map((el) => el.textContent?.trim() ?? '')
+        .filter((s) => s.length > 0)
+      assert.deepEqual(badgesAfterProbe, ['medium/high'])
+
+      // Uncheck the two stale suffixed models and check the aggregated family model so it becomes defaultModelId
+      const modelRows = [...mounted.container.querySelectorAll('.acp-model-row')]
+      const checkboxFor = (textFragment: string): HTMLButtonElement => {
+        const row = modelRows.find((r) => (r.textContent ?? '').includes(textFragment))
+        assert.ok(row !== undefined, `missing model row containing ${textFragment}`)
+        const cb = row.querySelector<HTMLButtonElement>('button[role="checkbox"]')
+        assert.ok(cb !== null)
+        return cb
+      }
+
+      await act(async () => {
+        checkboxFor('Claude Sonnet 5.5 (claude-sonnet-5-5)').click()
+      })
+      await act(async () => {
+        checkboxFor('Gemini 4 Hydrogen (High)').click()
+      })
+      await act(async () => {
+        checkboxFor('claude-sonnet-5-5-medium').click()
+      })
+
+      // Now claude-sonnet-5-5 is the active default model -> 默认思考档位 dropdown must appear!
+      assert.ok(
+        (mounted.container.textContent ?? '').includes('默认思考档位'),
+        '默认思考档位 dropdown must appear for aggregated family model',
+      )
+
+      // Click Save -> payload preserves effortModelIds & defaultEffort on claude-sonnet-5-5
+      const saveBtn = [...mounted.container.querySelectorAll('button')].find(
+        (b) => (b.textContent ?? '').trim() === '保存',
+      )
+      assert.ok(saveBtn !== undefined)
+      await act(async () => {
+        saveBtn.click()
+        await Promise.resolve()
+      })
+
+      const saveCall = harness.actionCalls.find((c) => c.actionId === 'save')
+      assert.ok(saveCall !== undefined)
+      const savePayload = saveCall.input as {
+        defaultModelId?: string
+        defaultThinkingLevel?: string
+        selectedModels: Array<{
+          id: string
+          supportedThinkingValues?: string[]
+          effortModelIds?: Record<string, string>
+          defaultEffort?: string
+        }>
+      }
+      assert.equal(savePayload.defaultModelId, 'claude-sonnet-5-5')
+      assert.equal(savePayload.defaultThinkingLevel, undefined)
+      assert.equal(savePayload.selectedModels.length, 1)
+      assert.deepEqual(savePayload.selectedModels[0]!.supportedThinkingValues, ['medium', 'high'])
+      assert.deepEqual(savePayload.selectedModels[0]!.effortModelIds, {
+        medium: 'claude-sonnet-5-5-medium',
+        high: 'claude-sonnet-5-5-high',
+      })
+      assert.equal(savePayload.selectedModels[0]!.defaultEffort, 'high')
+    } finally {
+      mounted.unmount()
+    }
   })
 })

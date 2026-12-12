@@ -154,10 +154,14 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     modelTiers?: Array<{ id: string; model: string; available: boolean }>
     isPlanMode?: () => boolean
     pluginOpts?: Parameters<typeof createAcpPlugin>[0]
+    initialAgentsDoc?: unknown
   }) {
     const tmp = await makeTempDir('acp-runtime-')
     const pipes = createRealPipeProcessFactory()
     const docStore = new MemoryDocStore()
+    if (overrides?.initialAgentsDoc !== undefined) {
+      docStore.set(`${ACP_PLUGIN_ID}:agents`, overrides.initialAgentsDoc)
+    }
     const sessionDocs = new MemorySessionDocStore()
     const configStore = new MemoryConfigStore()
     const kvStore = new MemoryKvStore()
@@ -473,6 +477,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       secretFailures,
       activeRedactions,
       kvStore,
+      docStore,
       profileMap,
       emittedEvents,
       runProviderTurn,
@@ -1657,5 +1662,86 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       legacyEvents.filter((e) => e['event'] === 'session/set_config_option').length,
       0,
     )
+
+    // 6. Startup sanitization cleans stale lastProbe.availableModels & selectedModels in durable agentsDoc,
+    //    and acp.save clears stale defaultThinkingLevel on locked inline-suffixed default models
+    const staleSetup = await setupHost({
+      initialAgentsDoc: {
+        version: 1,
+        agents: [
+          {
+            id: 'stale-agy',
+            name: 'Stale AGY',
+            enabled: true,
+            defaultNodeId: 'local',
+            command: process.execPath,
+            args: [FAKE_CLI_PATH],
+            env: {},
+            secretEnvKeys: [],
+            approvalMode: 'auto',
+            idleTimeoutSec: 600,
+            maxConcurrentSessions: 4,
+            selectedModels: [
+              {
+                id: 'gemini-4-hydrogen-high',
+                displayName: 'Gemini 4 Hydrogen (High)',
+                thinkingOptionId: 'thought_level',
+                supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+              },
+            ],
+            defaultModelId: 'gemini-4-hydrogen-high',
+            defaultThinkingLevel: 'high',
+            lastProbe: {
+              at: 1700000000000,
+              nodeId: 'local',
+              ok: true,
+              availableModels: [
+                {
+                  id: 'claude-sonnet-5-5-medium',
+                  thinkingOptionId: 'thought_level',
+                  supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+                },
+                {
+                  id: 'gemini-4-hydrogen-high',
+                  thinkingOptionId: 'thought_level',
+                  supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    const cleanedDoc = staleSetup.docStore.get<{
+      agents: Array<{
+        id: string
+        selectedModels: Array<{ id: string; supportedThinkingValues?: string[]; thinkingOptionId?: string }>
+        lastProbe?: { availableModels?: Array<{ id: string; supportedThinkingValues?: string[]; thinkingOptionId?: string }> }
+      }>
+    }>(`${ACP_PLUGIN_ID}:agents`, { agents: [] })
+    assert.equal(cleanedDoc.agents[0]!.selectedModels[0]!.supportedThinkingValues, undefined)
+    assert.equal(cleanedDoc.agents[0]!.selectedModels[0]!.thinkingOptionId, undefined)
+    assert.equal(cleanedDoc.agents[0]!.lastProbe?.availableModels?.[0]?.supportedThinkingValues, undefined)
+    assert.equal(cleanedDoc.agents[0]!.lastProbe?.availableModels?.[1]?.supportedThinkingValues, undefined)
+
+    // acp.save clears stale defaultThinkingLevel when default model is locked inline-suffixed
+    const saveOut = (await staleSetup.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'stale-agy',
+      name: 'Stale AGY',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen-high',
+          displayName: 'Gemini 4 Hydrogen (High)',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        },
+      ],
+      defaultModelId: 'gemini-4-hydrogen-high',
+      defaultThinkingLevel: 'high',
+    })) as { agent: { defaultThinkingLevel?: string; selectedModels: Array<{ supportedThinkingValues?: string[] }> } }
+    assert.equal(saveOut.agent.defaultThinkingLevel, undefined)
+    assert.equal(saveOut.agent.selectedModels[0]!.supportedThinkingValues, undefined)
   })
 })

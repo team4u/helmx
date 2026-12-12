@@ -106,6 +106,8 @@ export interface AcpModelOption {
   displayName?: string
   thinkingOptionId?: string
   supportedThinkingValues?: string[]
+  effortModelIds?: Record<string, string>
+  defaultEffort?: string
   contextWindow?: number
 }
 
@@ -215,24 +217,84 @@ export function parseArgsText(text: string): string[] {
     .filter((s) => s.length > 0)
 }
 
-function parseModelOptions(raw: unknown): AcpModelOption[] {
+const INLINE_MODEL_EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i
+
+export function hasInlineModelEffort(modelId: string): boolean {
+  const trimmed = modelId.trim()
+  if (trimmed === '') return false
+  const match = INLINE_MODEL_EFFORT_RE.exec(trimmed)
+  if (!match) return false
+  return match[1]!.trim() !== ''
+}
+
+export function isLockedInlineModelOption(
+  model: Pick<AcpModelOption, 'id' | 'effortModelIds'>,
+): boolean {
+  if (!hasInlineModelEffort(model.id)) return false
+  if (!model.effortModelIds) return true
+  return !Object.entries(model.effortModelIds).some(
+    ([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== '',
+  )
+}
+
+export function parseModelOptions(raw: unknown): AcpModelOption[] {
   if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
   const out: AcpModelOption[] = []
   for (const item of raw) {
     if (!isRecord(item)) continue
-    const id = asStr(item['id'])
-    if (!id) continue
-    const displayName = asStr(item['displayName'])
-    const thinkingOptionId = asStr(item['thinkingOptionId'])
-    const supportedThinkingValues = Array.isArray(item['supportedThinkingValues'])
-      ? item['supportedThinkingValues'].filter((v): v is string => typeof v === 'string' && v.length > 0)
-      : undefined
+    const id = asStr(item['id'])?.trim() ?? ''
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+
+    const rawDisplayName = asStr(item['displayName'])?.trim()
+    const displayName = rawDisplayName && rawDisplayName !== '' ? rawDisplayName : undefined
+
+    let effortModelIds: Record<string, string> | undefined
+    if (isRecord(item['effortModelIds'])) {
+      const sanitizedMap: Record<string, string> = {}
+      for (const [k, v] of Object.entries(item['effortModelIds'])) {
+        const key = k.trim().toLowerCase()
+        const val = typeof v === 'string' ? v.trim() : ''
+        if (key !== '' && val !== '') {
+          sanitizedMap[key] = val
+        }
+      }
+      if (Object.keys(sanitizedMap).length > 0) {
+        effortModelIds = sanitizedMap
+      }
+    }
+
+    const lockedInline = hasInlineModelEffort(id) && effortModelIds === undefined
+
+    const rawThinkingOptionId = asStr(item['thinkingOptionId'])?.trim()
+    const thinkingOptionId =
+      !lockedInline && rawThinkingOptionId && rawThinkingOptionId !== '' ? rawThinkingOptionId : undefined
+
+    const supportedThinkingValues =
+      !lockedInline && Array.isArray(item['supportedThinkingValues'])
+        ? [
+            ...new Set(
+              item['supportedThinkingValues']
+                .filter((v): v is string => typeof v === 'string')
+                .map((v) => v.trim())
+                .filter((v) => v.length > 0),
+            ),
+          ]
+        : undefined
+
+    const rawDefaultEffort = asStr(item['defaultEffort'])?.trim()
+    const defaultEffort =
+      !lockedInline && rawDefaultEffort && rawDefaultEffort !== '' ? rawDefaultEffort.toLowerCase() : undefined
+
     const contextWindow = asNum(item['contextWindow'])
     out.push({
       id,
       ...(displayName ? { displayName } : {}),
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(supportedThinkingValues && supportedThinkingValues.length > 0 ? { supportedThinkingValues } : {}),
+      ...(effortModelIds ? { effortModelIds } : {}),
+      ...(defaultEffort ? { defaultEffort } : {}),
       ...(contextWindow !== undefined && contextWindow > 0 ? { contextWindow } : {}),
     })
   }
@@ -403,10 +465,15 @@ export function createDraftFromPreset(
 }
 
 export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
-  const candidates = mergeCandidateModels(
-    agent.lastProbe?.availableModels ?? [],
-    agent.selectedModels,
-  )
+  const sanitizedProbed = parseModelOptions(agent.lastProbe?.availableModels ?? [])
+  const sanitizedSelected = parseModelOptions(agent.selectedModels)
+  const candidates = mergeCandidateModels(sanitizedProbed, sanitizedSelected)
+  const defaultModelId = agent.defaultModelId ?? sanitizedSelected[0]?.id ?? ''
+  const activeDefaultModel =
+    sanitizedSelected.find((m) => m.id === defaultModelId) ?? sanitizedSelected[0]
+  const hasSupportedThinking =
+    activeDefaultModel?.supportedThinkingValues !== undefined &&
+    activeDefaultModel.supportedThinkingValues.length > 0
   return {
     id: agent.id,
     name: agent.name,
@@ -422,9 +489,9 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
     idleTimeoutSec: String(agent.idleTimeoutSec),
     maxConcurrentSessions: String(agent.maxConcurrentSessions),
     candidateModels: candidates,
-    selectedModelIds: agent.selectedModels.map((m) => m.id),
-    defaultModelId: agent.defaultModelId ?? agent.selectedModels[0]?.id ?? '',
-    defaultThinkingLevel: agent.defaultThinkingLevel ?? '',
+    selectedModelIds: sanitizedSelected.map((m) => m.id),
+    defaultModelId,
+    defaultThinkingLevel: hasSupportedThinking ? (agent.defaultThinkingLevel ?? '') : '',
   }
 }
 
@@ -505,7 +572,7 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
     }
   }
 
-  const candidateById = new Map(draft.candidateModels.map((m) => [m.id, m]))
+  const candidateById = new Map(parseModelOptions(draft.candidateModels).map((m) => [m.id, m]))
   const selectedModels: AcpModelOption[] = []
   for (const modelId of draft.selectedModelIds) {
     const found = candidateById.get(modelId)
@@ -518,7 +585,13 @@ export function buildSavePayloadFromDraft(draft: AcpAgentDraft): {
       ? draft.defaultModelId
       : selectedModels[0]?.id
 
-  const defaultThinkingLevel = draft.defaultThinkingLevel.trim()
+  const activeDefaultModel = defaultModelId
+    ? selectedModels.find((m) => m.id === defaultModelId)
+    : undefined
+  const activeSupportsThinking =
+    activeDefaultModel?.supportedThinkingValues !== undefined &&
+    activeDefaultModel.supportedThinkingValues.length > 0
+  const defaultThinkingLevel = activeSupportsThinking ? draft.defaultThinkingLevel.trim() : ''
 
   return {
     ok: true,

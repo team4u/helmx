@@ -23,6 +23,7 @@ import {
   mergeCandidateModels,
   parseAgentsDoc,
   parseArgsText,
+  parseModelOptions,
   parseStatusDoc,
   synthesizeAgentRows,
   type AcpAgentConfig,
@@ -180,11 +181,24 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     }
     const res = await actions.run<AcpProbeResultDto>('probe', input, { key: 'probe' })
     if (!res) return
-    setProbeResult(res)
-    setDraft((prev) => ({
-      ...prev,
-      candidateModels: mergeCandidateModels(prev.candidateModels, res.availableModels),
-    }))
+    const probedModels = parseModelOptions(res.availableModels)
+    setProbeResult({ ...res, availableModels: probedModels })
+    setDraft((prev) => {
+      const nextCandidates = mergeCandidateModels(prev.candidateModels, probedModels)
+      const activeDefault =
+        nextCandidates.find((m) => m.id === prev.defaultModelId && prev.selectedModelIds.includes(m.id)) ??
+        nextCandidates.find((m) => prev.selectedModelIds.includes(m.id))
+      const supported = activeDefault?.supportedThinkingValues ?? []
+      const nextDefaultThinkingLevel =
+        supported.length > 0 && (prev.defaultThinkingLevel === '' || supported.includes(prev.defaultThinkingLevel))
+          ? prev.defaultThinkingLevel
+          : ''
+      return {
+        ...prev,
+        candidateModels: nextCandidates,
+        defaultThinkingLevel: nextDefaultThinkingLevel,
+      }
+    })
   }
 
   const submitDraft = async (): Promise<void> => {
@@ -204,6 +218,11 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
   }
 
   const toggleEnabled = async (row: AcpAgentRow, nextEnabled: boolean): Promise<void> => {
+    const activeDefaultModel =
+      row.selectedModels.find((m) => m.id === row.defaultModelId) ?? row.selectedModels[0]
+    const activeSupportsThinking =
+      activeDefaultModel?.supportedThinkingValues !== undefined &&
+      activeDefaultModel.supportedThinkingValues.length > 0
     const payload = {
       id: row.id,
       name: row.name,
@@ -218,7 +237,9 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
       maxConcurrentSessions: row.maxConcurrentSessions,
       selectedModels: row.selectedModels,
       ...(row.defaultModelId ? { defaultModelId: row.defaultModelId } : {}),
-      ...(row.defaultThinkingLevel ? { defaultThinkingLevel: row.defaultThinkingLevel } : {}),
+      ...(activeSupportsThinking && row.defaultThinkingLevel
+        ? { defaultThinkingLevel: row.defaultThinkingLevel }
+        : {}),
     }
     await actions.run('save', payload, { key: `toggle:${row.id}` })
   }

@@ -400,6 +400,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           providerHandle?.syncModels()
         },
         async start() {
+          const rawAgentsDoc = agentsDoc.get()
+          const sanitizedDoc = sanitizeAgentsDoc(rawAgentsDoc)
+          cachedAgents = sanitizedDoc.agents
+          if (JSON.stringify(rawAgentsDoc) !== JSON.stringify(sanitizedDoc)) {
+            await persistAgents(sanitizedDoc.agents)
+          }
           providerHandle?.syncModels()
           swarmDriver.start()
           await pool.start()
@@ -646,7 +652,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           assertNoSecretEnvFromConversation(actionCtx.conversationId, input.secretEnv)
           if (input.env) assertValidEnvRecord(input.env, 'env')
           if (input.secretEnv) assertValidEnvRecord(input.secretEnv, 'secretEnv')
-          const result = await pool.probe(input, actionCtx.signal)
+          const rawResult = await pool.probe(input, actionCtx.signal)
+          const result: AcpProbeOutput = {
+            ...rawResult,
+            availableModels: sanitizeModelOptions(rawResult.availableModels),
+          }
 
           if (input.id) {
             const targetId = input.id.trim()
@@ -714,8 +724,17 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                 { defaultModelId },
               )
             }
+            const activeDefaultModel =
+              defaultModelId !== undefined
+                ? selectedModels.find((m) => m.id === defaultModelId)
+                : selectedModels[0]
+            const activeSupportsThinking =
+              activeDefaultModel?.supportedThinkingValues !== undefined &&
+              activeDefaultModel.supportedThinkingValues.length > 0
             const defaultThinkingLevel =
-              input.defaultThinkingLevel !== undefined && input.defaultThinkingLevel.trim() !== ''
+              input.defaultThinkingLevel !== undefined &&
+              input.defaultThinkingLevel.trim() !== '' &&
+              (selectedModels.length === 0 || activeSupportsThinking)
                 ? input.defaultThinkingLevel.trim()
                 : undefined
 
