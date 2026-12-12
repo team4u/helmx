@@ -4,6 +4,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { AssistantMessage, ImageContent, Message, TextContent, ThinkingContent, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
+import type { ExternalTurnToolStep } from '@helmx/protocol'
 import type { AcpConversationBinding, AcpTurnTrace } from './session-doc-types.js'
 
 export const ACP_HANDOFF_BUDGET_BYTES = 32 * 1024
@@ -11,6 +12,7 @@ export const ACP_SESSION_CONTEXT_BUDGET_BYTES = 10 * 1024
 export const ACP_HANDOFF_TOOL_RESULT_MAX_BYTES = 1536
 export const ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES = 300
 export const ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES = 2 * 1024
+export const ACP_STEERED_TURN_CONTEXT_BUDGET_BYTES = 3 * 1024
 const ACP_READ_ONLY_CONSTRAINT_MAX_BYTES = 4 * 1024
 
 const GENERIC_READ_ONLY_CONSTRAINT = [
@@ -623,6 +625,110 @@ export function buildConversationHistoryHandoff(
   return `${openTag}${finalInner}${closeTag}`
 }
 
+export interface BuildSteeredTurnContextOptions {
+  /** User messages from the interrupted segment (original request or prior steer). */
+  readonly interruptedUsers: readonly UserMessage[]
+  /** Partial assistant output emitted during the interrupted segment (tail kept when over budget). */
+  readonly partialAssistantText?: string
+  /** Tool steps recorded during the interrupted segment (completed / error / cancelled). */
+  readonly toolSteps?: readonly ExternalTurnToolStep[]
+  readonly redact?: (text: string) => string
+  readonly budgetBytes?: number
+}
+
+function extractUserPreviewText(users: readonly UserMessage[]): string {
+  const parts: string[] = []
+  for (const user of users) {
+    if (typeof user.content === 'string') {
+      const trimmed = user.content.trim()
+      if (trimmed !== '') parts.push(trimmed)
+      continue
+    }
+    for (const block of user.content) {
+      if (block.type === 'text') {
+        const trimmed = block.text.trim()
+        if (trimmed !== '') parts.push(trimmed)
+      } else if (block.type === 'image') {
+        parts.push(`[image attachment: ${block.mimeType}]`)
+      }
+    }
+  }
+  return parts.join('\n').trim()
+}
+
+function truncateUtf8Tail(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const prefix = '...[earlier output omitted]...\n'
+  const prefixBytes = Buffer.byteLength(prefix, 'utf8')
+  if (maxBytes <= prefixBytes) return sliceUtf8Suffix(text, maxBytes)
+  return `${prefix}${sliceUtf8Suffix(text, maxBytes - prefixBytes)}`
+}
+
+/**
+ * Build a strictly bounded (`<= 3 KiB`) `<steered_turn_context>` block summarizing the interrupted
+ * segment so warm continuation works cleanly across BOTH ACP CLI behaviors (CLIs that preserve
+ * partial turn history AND CLIs that roll back a cancelled turn).
+ */
+export function buildSteeredTurnContextPrefix(
+  opts: BuildSteeredTurnContextOptions,
+): string | undefined {
+  const redact = opts.redact ?? ((s: string) => s)
+  const budgetBytes = opts.budgetBytes ?? ACP_STEERED_TURN_CONTEXT_BUDGET_BYTES
+  const openTag =
+    '<steered_turn_context>\nThe previous in-flight response was interrupted by a new user steering instruction below. Summary of the interrupted segment:\n'
+  const closeTag = '\n</steered_turn_context>'
+  const wrapperBytes = Buffer.byteLength(openTag + closeTag, 'utf8')
+  const innerBudget = Math.max(0, budgetBytes - wrapperBytes)
+  if (innerBudget <= 0) return undefined
+
+  const sections: string[] = []
+
+  const rawUserPreview = extractUserPreviewText(opts.interruptedUsers)
+  if (rawUserPreview !== '') {
+    const cleanReq = redact(rawUserPreview).replace(/\r\n/g, '\n').trim()
+    if (cleanReq !== '') {
+      const reqBudget = Math.min(768, Math.floor(innerBudget * 0.35))
+      sections.push(`Original request:\n${truncateUtf8(cleanReq, Math.max(64, reqBudget))}`)
+    }
+  }
+
+  const steps = opts.toolSteps ?? []
+  if (steps.length > 0) {
+    const toolLines: string[] = []
+    for (const step of steps.slice(-12)) {
+      const name = redact(step.toolName || step.callId).replace(/\s+/g, ' ').trim().slice(0, 48)
+      if (name === '') continue
+      const target = summarizeExecutedStepTarget(step.input, redact)
+      const label = target !== '' ? `${name}(${target})` : name
+      const statusLabel = step.status === 'done' ? 'done' : 'cancelled/error'
+      toolLines.push(`- ${label} [${statusLabel}]`)
+    }
+    if (toolLines.length > 0) {
+      const toolsBudget = Math.min(1024, Math.floor(innerBudget * 0.4))
+      const toolBody = truncateUtf8(toolLines.join('\n'), Math.max(64, toolsBudget))
+      sections.push(`Tool calls before interruption:\n${toolBody}`)
+    }
+  }
+
+  const rawPartial = opts.partialAssistantText?.trim() ?? ''
+  if (rawPartial !== '') {
+    const cleanPartial = redact(rawPartial).replace(/\r\n/g, '\n').trim()
+    if (cleanPartial !== '') {
+      const usedBytes = Buffer.byteLength(sections.join('\n\n'), 'utf8')
+      const remaining = Math.max(128, innerBudget - usedBytes - 64)
+      const partialBudget = Math.min(1024, remaining)
+      sections.push(`Partial assistant output before interruption:\n${truncateUtf8Tail(cleanPartial, partialBudget)}`)
+    }
+  }
+
+  if (sections.length === 0) return undefined
+
+  const body = truncateUtf8(sections.join('\n\n'), innerBudget)
+  if (body.trim() === '') return undefined
+  return `${openTag}${body}${closeTag}`
+}
+
 export function buildAcpPromptBlocksFromUsers(
   users: readonly UserMessage[],
   opts: {
@@ -630,7 +736,9 @@ export function buildAcpPromptBlocksFromUsers(
     sessionContextPrefix?: string
     handoffPrefix?: string
     interruptionNotice?: string
+    steeredTurnContext?: string
     readOnlyConstraint?: string
+    redact?: (text: string) => string
   },
 ): Array<Record<string, unknown>> {
   const blocks: Array<Record<string, unknown>> = []
@@ -638,6 +746,9 @@ export function buildAcpPromptBlocksFromUsers(
   if (opts.sessionContextPrefix) prefixParts.push(opts.sessionContextPrefix)
   if (opts.handoffPrefix) prefixParts.push(opts.handoffPrefix)
   if (opts.interruptionNotice) prefixParts.push(opts.interruptionNotice)
+  if (opts.steeredTurnContext) {
+    prefixParts.push(opts.redact ? opts.redact(opts.steeredTurnContext) : opts.steeredTurnContext)
+  }
   if (opts.readOnlyConstraint) prefixParts.push(opts.readOnlyConstraint)
   if (prefixParts.length > 0) {
     blocks.push({ type: 'text', text: prefixParts.join('\n\n') })

@@ -68,6 +68,7 @@ let currentMode = advertiseModes ? (env['FAKE_ACP_INITIAL_MODE'] || 'code') : ''
 let sessionCounter = 0
 let turnCount = 0
 let cancelled = false
+const cancelWaiters = []
 let nextServerReqId = 1000
 const pendingClientResponses = new Map()
 const activeSessions = new Map()
@@ -133,6 +134,8 @@ rl.on('line', (line) => {
     if (msg.method === 'session/cancel') {
       cancelled = true
       recordEvent({ event: 'session/cancel', params: msg.params })
+      const waiters = cancelWaiters.splice(0, cancelWaiters.length)
+      for (const fn of waiters) fn()
     }
     return
   }
@@ -561,6 +564,14 @@ async function handleRequest(id, method, params) {
           ],
         })
         recordEvent({ event: 'permission_result', turnCount, kind: permKind, permResp })
+        if (cancelled) {
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'cancelled', usage: { inputTokens: 10, outputTokens: 2 } },
+          })
+          return
+        }
         notify('session/update', {
           sessionId: params.sessionId,
           update: {
@@ -577,28 +588,41 @@ async function handleRequest(id, method, params) {
       }
 
       if (env['FAKE_ACP_INTERACTION'] === '1') {
-        const qResp = await callClient('session/request_permission', {
-          sessionId: params.sessionId,
-          toolCall: { toolCallId: 'interaction_ask_1', title: 'Which database should we use?' },
-          options: [
-            { optionId: 'sqlite', name: 'SQLite' },
-            { optionId: 'postgres', name: 'PostgreSQL' },
-          ],
-        })
-        recordEvent({ event: 'interaction_result', qResp })
-        notify('session/update', {
-          sessionId: params.sessionId,
-          update: {
-            sessionUpdate: 'agent_message_chunk',
-            content: { type: 'text', text: `interaction:${JSON.stringify(qResp.outcome)}` },
-          },
-        })
-        send({
-          jsonrpc: '2.0',
-          id,
-          result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } },
-        })
-        return
+        const interactionOnTurn = env['FAKE_ACP_INTERACTION_ON_TURN']
+          ? Number(env['FAKE_ACP_INTERACTION_ON_TURN'])
+          : undefined
+        if (interactionOnTurn === undefined || interactionOnTurn === turnCount) {
+          const qResp = await callClient('session/request_permission', {
+            sessionId: params.sessionId,
+            toolCall: { toolCallId: 'interaction_ask_1', title: 'Which database should we use?' },
+            options: [
+              { optionId: 'sqlite', name: 'SQLite' },
+              { optionId: 'postgres', name: 'PostgreSQL' },
+            ],
+          })
+          recordEvent({ event: 'interaction_result', qResp })
+          if (cancelled) {
+            send({
+              jsonrpc: '2.0',
+              id,
+              result: { stopReason: 'cancelled', usage: { inputTokens: 10, outputTokens: 2 } },
+            })
+            return
+          }
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `interaction:${JSON.stringify(qResp.outcome)}` },
+            },
+          })
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 10, outputTokens: 5 } },
+          })
+          return
+        }
       }
 
       if (env['FAKE_ACP_ELICITATION'] === '1') {
@@ -929,6 +953,115 @@ async function handleRequest(id, method, params) {
         return
       }
 
+      if (env['FAKE_ACP_STEER_GATE_MODE']) {
+        const steerMode = env['FAKE_ACP_STEER_GATE_MODE']
+        const gateTurn = env['FAKE_ACP_STEER_GATE_TURN'] ? Number(env['FAKE_ACP_STEER_GATE_TURN']) : 1
+        const hangOnceFile = env['FAKE_ACP_HANG_ONCE_FILE']
+        const shouldGate =
+          turnCount === gateTurn &&
+          (!hangOnceFile || !existsSync(hangOnceFile))
+
+        if (shouldGate) {
+          if (hangOnceFile && steerMode === 'hang') {
+            writeFileSync(hangOnceFile, String(process.pid), 'utf8')
+          }
+          const secretTag = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'agent_thought_chunk',
+              content: { type: 'text', text: `Pre-steer thinking turn=${turnCount}${secretTag}` },
+            },
+          })
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: `tc_steer_${turnCount}`,
+              title: `Inspect repo turn ${turnCount}${secretTag}`,
+              kind: 'read',
+              status: 'running',
+              rawInput: { path: 'src/before-steer.ts' },
+            },
+          })
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: `PRE_STEER_PARTIAL_${turnCount}${secretTag}` },
+            },
+          })
+
+          const gateFile = env['FAKE_ACP_LIVE_GATE_FILE']
+          if (steerMode === 'hang') {
+            // Deliberately ignore `session/cancel` so caller's `cancelDrainMs` expires and destroys this slot.
+            while (!gateFile || !existsSync(gateFile)) {
+              await new Promise((r) => setTimeout(r, 30))
+            }
+          } else {
+            // Fast / controlled cancel mode: wake immediately on `session/cancel` or `gateFile`.
+            await new Promise((resolve) => {
+              if (cancelled || (gateFile && existsSync(gateFile))) {
+                resolve()
+                return
+              }
+              let pollTimer
+              const done = () => {
+                if (pollTimer !== undefined) clearInterval(pollTimer)
+                resolve()
+              }
+              cancelWaiters.push(done)
+              if (gateFile) {
+                pollTimer = setInterval(() => {
+                  if (cancelled || existsSync(gateFile)) done()
+                }, 15)
+                pollTimer.unref?.()
+              }
+            })
+
+            if (cancelled) {
+              const releaseFile = env['FAKE_ACP_CANCEL_RELEASE_FILE']
+              if (releaseFile) {
+                while (!existsSync(releaseFile)) {
+                  await new Promise((r) => setTimeout(r, 15))
+                }
+              } else if (env['FAKE_ACP_CANCEL_SETTLE_DELAY_MS']) {
+                await new Promise((r) => setTimeout(r, Number(env['FAKE_ACP_CANCEL_SETTLE_DELAY_MS'])))
+              }
+              send({
+                jsonrpc: '2.0',
+                id,
+                result: { stopReason: 'cancelled', usage: { inputTokens: 15, outputTokens: 5 } },
+              })
+              return
+            }
+          }
+
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: `tc_steer_${turnCount}`,
+              status: 'completed',
+              rawOutput: { lines: 10 },
+            },
+          })
+          notify('session/update', {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: ` GATE_COMPLETED_${turnCount}` },
+            },
+          })
+          send({
+            jsonrpc: '2.0',
+            id,
+            result: { stopReason: 'end_turn', usage: { inputTokens: 20, outputTokens: 10 } },
+          })
+          return
+        }
+      }
+
       if (env['FAKE_ACP_LIVE_GATE_FILE']) {
         const gateFile = env['FAKE_ACP_LIVE_GATE_FILE']
         const secretTag = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
@@ -1105,7 +1238,17 @@ async function handleRequest(id, method, params) {
         },
       })
       const secretEcho = env['MY_SECRET_KEY'] ? ` secret=${env['MY_SECRET_KEY']}` : ''
-      const reply = `pid=${process.pid} turn=${turnCount} model=${currentModel} thinking=${currentThinking} images=${imageBlocks.length} echo=${textPrompt.slice(0, 80)}${secretEcho}`
+      const lastTextBlock = promptBlocks
+        .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text)
+        .slice(-1)[0] ?? ''
+      const tailTag =
+        (env['FAKE_ACP_STEER_GATE_MODE'] || textPrompt.includes('<steered_turn_context>')) &&
+        lastTextBlock !== '' &&
+        !textPrompt.slice(0, 80).includes(lastTextBlock.slice(0, 40))
+          ? ` tail=${lastTextBlock.slice(0, 120)}`
+          : ''
+      const reply = `pid=${process.pid} turn=${turnCount} model=${currentModel} thinking=${currentThinking} images=${imageBlocks.length} echo=${textPrompt.slice(0, 80)}${tailTag}${secretEcho}`
       if (usageWindow > 0 || env['FAKE_ACP_USAGE_TURN_USED'] !== undefined) {
         const turnUsed = env['FAKE_ACP_USAGE_TURN_USED'] !== undefined
           ? Number(env['FAKE_ACP_USAGE_TURN_USED'])

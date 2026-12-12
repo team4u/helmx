@@ -78,6 +78,7 @@ helmx acp remove --id agy
   4. **半途崩溃恢复**：发 `session/prompt` 前落盘 `inFlight: true`，正常结算置 `false`；检测到 `inFlight: true` 时禁止盲目增量续发，尝试冷恢复（附 `<interruption_recovery>` 提示）或重建并向用户发出可观测通知。
 - **三层只读模式集成（零插件 ID 硬编码）**：通过通用 `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` 能力检测会话只读态，解耦瞬态只读门禁与静态 `hxr~` `mcpAllowKey`（进出 `/plan` 全程保留同一热保活进程，`/api/mcp` 在 `tools/list` 与 `tools/call` 实时拦截非幂等写动作）：① 协议层解析 `SessionModeState`（`modes.availableModes` / `currentModeId`），命中 `plan`/`read_only`/`architect` 时原地调用 `session/set_mode` 切入、退出时切回默认模式；② 权限桥接层在只读态下对非纯只读工具（`read`/`search`/`think` 之外）禁用 `approvalMode: 'auto'` 并升级为带只读警示的人工 `AskDoc` 审批；③ 提示词层在本轮请求前置简洁只读约束。
 - **副作用防自动重放护栏**：按 `taskId` 记录是否已发出 `session/prompt`；发出后进程异常退出时返回不可重试终端错误，使回合直接进入 `error` 态待人类核查工作区后再决定是否执行 `continue`，绝不自动重放。
+- **回合内 Steer 接力（标准 ACP v1）**：在途 ACP 回合收到 `whenBusy: 'steer'`（含 queued `followUp` 经 `promote` 升级，所有来源全平权）时，仅使用标准 ACP v1 `session/cancel` 软中断当前 `session/prompt` 并在 `cancelDrainMs` 窗口内排空（若处于 `awaiting_ask` 则先由 `whenPendingAsk: 'supersede'` 取消 `AskDoc`）。排空结束后原子消费仍保留的 steer（自然合批快速连发、跳过排空期间被撤回的消息），在同一 `streamSimple` 流与同一 `live.run` 内记录精确 `steeredInputs: [{ entryId, afterContentIndex }]` 锚点并实时发布到 `acp_runtime.activeTurn`（时间线无跳变）：若热槽位在排空窗口内收敛，复用同一热进程并前置 `<= 3 KiB` 的 `<steered_turn_context>`（原请求摘要、中断前工具状态与部分输出尾部）继续执行；若上游 CLI 挂起导致排空超时，诚实销毁旧槽位并在同一循环内新建槽位 + 32 KiB 历史交接续跑。回合最终结算时将已消费 steer 纳入 `acp_session` 游标，使下一轮普通输入继续命中 `incremental_warm`。`followUp` 不触发 `session/cancel`、在整轮结束后顺序执行；显式 `abort` 始终优先生效并按硬中止结算 `aborted`。
 
 ### 3. 纯净流式输出、轨迹双通道与切回 LLM 衔接
 

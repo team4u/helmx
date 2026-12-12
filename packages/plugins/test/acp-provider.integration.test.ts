@@ -594,28 +594,29 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
     }
   })
 
-  test('T6: steer/followUp queue without triggering session/cancel; explicit abortConversation sends session/cancel -> aborted', async () => {
+  test('T6: in-run steer relay keeps warm slot & same live.run, followUp waits without cancel, promote triggers steer relay, and abortConversation hard-aborts', async () => {
     const stack = await openHubStack('helmx-acp-t6-')
     const stateFile = join(stack.rootDir, 't6-state.json')
-    const gateFile = join(stack.rootDir, 't6-gate.txt')
     try {
       const { kernel, rootConvId } = stack
       await saveFakeAcpAgent(kernel, {
         id: 'gated',
         env: {
           FAKE_ACP_STATE_FILE: stateFile,
-          FAKE_ACP_LIVE_GATE_FILE: gateFile,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
         },
       })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/gated/fake-model-1' })
 
       // Start turn 1 and wait until ACP is live in-flight (activeTurn populated in ephemeral acp_runtime)
-      await kernel.conversations.submitInput(rootConvId, 'turn-1-running')
+      const sub1 = await kernel.conversations.submitInput(rootConvId, 'turn-1-running')
+      const wait1Promise = kernel.conversations.waitForInput(rootConvId, sub1.submissionId)
+
       await waitFor(
         () => {
           const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, rootConvId)
             .value as AcpSessionRuntimeDoc | null
-          return rt?.activeTurn?.status === 'running'
+          return rt?.activeTurn?.status === 'running' && (rt.activeTurn.toolSteps.length ?? 0) >= 1
         },
         { timeoutMs: 10_000 },
       )
@@ -628,31 +629,94 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
         (err: unknown) => err instanceof HelmxError && err.code === 'acp_agent_busy' && err.status === 409,
       )
 
-      // Queue steer and followUp while turn 1 is active
-      await kernel.conversations.submitInput(rootConvId, 'queued-steer', { whenBusy: 'steer' })
-      await kernel.conversations.submitInput(rootConvId, 'queued-followup', { whenBusy: 'followUp' })
-
-      // Neither steer nor followUp should have sent session/cancel
-      const cancelsBeforeRelease = readStateEvents(stateFile).filter((e) => e['event'] === 'session/cancel')
-      assert.equal(cancelsBeforeRelease.length, 0, 'steer/followUp must NOT trigger session/cancel')
-
-      // Release gate -> turn 1 completes, then queued inputs run sequentially
-      writeFileSync(gateFile, 'OK', 'utf8')
-      await waitFor(
-        () => {
-          const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
-          const c = kernel.conversations.getConversation(rootConvId)
-          return prompts.length >= 2 && (c.status === 'done' || c.status === 'idle')
-        },
-        { timeoutMs: 15_000 },
-      )
+      // 1) Queue a followUp while turn 1 is active -> MUST NOT trigger session/cancel!
+      const followSub = await kernel.conversations.submitInput(rootConvId, 'queued-followup-after-steer', {
+        whenBusy: 'followUp',
+      })
+      const waitFollowPromise = kernel.conversations.waitForInput(rootConvId, followSub.submissionId)
+      await new Promise((r) => setTimeout(r, 80))
       assert.equal(
         readStateEvents(stateFile).filter((e) => e['event'] === 'session/cancel').length,
         0,
-        'no session/cancel should be emitted during normal queued steer/followUp execution',
+        'followUp must NOT trigger session/cancel',
       )
 
-      // Second conversation: explicit abortConversation sends session/cancel and settles aborted
+      // 2) Submit mid-turn steer -> immediately triggers session/cancel, absorbs steer inside SAME live.run,
+      //    and keeps warm slot alive! Initial submission wait resolves with final post-steer answer.
+      await kernel.conversations.submitInput(rootConvId, 'mid-turn-steer-pivot', { whenBusy: 'steer' })
+
+      const res1 = await wait1Promise
+      assert.ok(res1.text.includes('PRE_STEER_PARTIAL_1'), 'pre-steer text must remain in single AssistantMessage')
+      assert.ok(
+        res1.text.includes('mid-turn-steer-pivot'),
+        `initial submission.wait() must resolve with post-steer answer, got: ${res1.text}`,
+      )
+
+      // 3) Queued followUp runs ONLY after the steered run finishes, on the same warm slot
+      const followRes = await waitFollowPromise
+      assert.ok(followRes.text.includes('queued-followup-after-steer'))
+
+      // 4) Next normal turn STILL hits incremental_warm (1 session/new total across initial + steer + followUp + normal)
+      const beforeSeq = kernel.conversations.getConversation(rootConvId).completionSeq
+      await kernel.conversations.submitInput(rootConvId, 'next-normal-warm-turn')
+      await waitForConvIdle(kernel, rootConvId, beforeSeq + 1)
+
+      const evs = readStateEvents(stateFile)
+      assert.equal(evs.filter((e) => e['event'] === 'session/new').length, 1, 'warm slot must survive steer + followUp + next turn')
+      assert.equal(evs.filter((e) => e['event'] === 'session/cancel').length, 1, 'only the steer should send session/cancel')
+      const prompts = evs.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(prompts.length, 4)
+      assert.ok(String(prompts[1]!['promptText']).includes('<steered_turn_context>'))
+      assert.ok(String(prompts[1]!['promptText']).includes('mid-turn-steer-pivot'))
+      assert.equal(prompts[2]!['promptText'], 'queued-followup-after-steer')
+      assert.equal(prompts[3]!['promptText'], 'next-normal-warm-turn')
+
+      // Verify archived turn 1 recorded exact steeredInputs anchor
+      const turnsDoc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
+        .value as AcpTurnsSessionDoc
+      assert.equal(turnsDoc.turns[0]!.steeredInputs?.length, 1)
+      assert.ok((turnsDoc.turns[0]!.steeredInputs![0]!.afterContentIndex ?? 0) > 0)
+
+      // 5) promoteQueuedInput on a queued followUp immediately triggers session/cancel + steer relay
+      const promoteStateFile = join(stack.rootDir, 't6-promote-state.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'promote-agent',
+        env: {
+          FAKE_ACP_STATE_FILE: promoteStateFile,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+        },
+      })
+      const convPromote = await kernel.conversations.createConversation({
+        title: 'promote-test',
+        model: 'acp/promote-agent/fake-model-1',
+      })
+      const pSub1 = await kernel.conversations.submitInput(convPromote.id, 'promote-initial')
+      const pWait1 = kernel.conversations.waitForInput(convPromote.id, pSub1.submissionId)
+      await waitFor(
+        () => readStateEvents(promoteStateFile).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+      const qFollow = await kernel.conversations.submitInput(convPromote.id, 'promoted-to-steer-now', {
+        whenBusy: 'followUp',
+      })
+      await new Promise((r) => setTimeout(r, 80))
+      assert.equal(
+        readStateEvents(promoteStateFile).filter((e) => e['event'] === 'session/cancel').length,
+        0,
+        'unpromoted followUp must not trigger cancel',
+      )
+      const promoted = await kernel.conversations.promoteQueuedInput(convPromote.id, {
+        submissionId: Number(qFollow.submissionId),
+      })
+      assert.deepEqual(promoted, { status: 'promoted' })
+
+      const pRes1 = await pWait1
+      assert.ok(pRes1.text.includes('promoted-to-steer-now'), 'promote must trigger immediate steer relay in same run')
+      const pEvs = readStateEvents(promoteStateFile)
+      assert.equal(pEvs.filter((e) => e['event'] === 'session/new').length, 1)
+      assert.equal(pEvs.filter((e) => e['event'] === 'session/cancel').length, 1)
+
+      // 6) Explicit abortConversation still sends session/cancel and settles aborted
       const stateFile2 = join(stack.rootDir, 't6-abort-state.json')
       await saveFakeAcpAgent(kernel, {
         id: 'hanging',
@@ -1535,6 +1599,167 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.equal(prompts[1]!['sessionId'], prompts[0]!['sessionId'], 'warm slot must stay alive across model switch')
       assert.equal(prompts[1]!['model'], 'claude-fast')
       assert.equal(prompts[1]!['thinking'], '')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T19 E2E steer relay edge cases: rapid multi-steer batching, withdraw during cancel drain, hung cancel fresh-slot fallback, and awaiting_ask supersede', async () => {
+    const stack = await openHubStack('helmx-acp-t19-')
+    try {
+      const { kernel } = stack
+
+      // 1) Rapid multi-steer during cancel drain batches into one continuation prompt
+      const batchStateFile = join(stack.rootDir, 't19-batch.json')
+      const batchReleaseFile = join(stack.rootDir, 't19-batch-release.txt')
+      await saveFakeAcpAgent(kernel, {
+        id: 'batch-e2e',
+        env: {
+          FAKE_ACP_STATE_FILE: batchStateFile,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+          FAKE_ACP_CANCEL_RELEASE_FILE: batchReleaseFile,
+        },
+      })
+      const convBatch = await kernel.conversations.createConversation({
+        title: 't19-batch',
+        model: 'acp/batch-e2e/fake-model-1',
+      })
+      const batchSub1 = await kernel.conversations.submitInput(convBatch.id, 'initial batch work')
+      const batchWait1 = kernel.conversations.waitForInput(convBatch.id, batchSub1.submissionId)
+      await waitFor(
+        () => readStateEvents(batchStateFile).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+      await kernel.conversations.submitInput(convBatch.id, 'rapid-steer-alpha', { whenBusy: 'steer' })
+      await waitFor(
+        () => readStateEvents(batchStateFile).some((e) => e['event'] === 'session/cancel'),
+        { timeoutMs: 10_000 },
+      )
+      await kernel.conversations.submitInput(convBatch.id, 'rapid-steer-beta', { whenBusy: 'steer' })
+      writeFileSync(batchReleaseFile, 'GO', 'utf8')
+
+      const batchRes = await batchWait1
+      assert.ok(batchRes.text.includes('rapid-steer-beta'))
+      const batchEvs = readStateEvents(batchStateFile)
+      assert.equal(batchEvs.filter((e) => e['event'] === 'session/cancel').length, 1)
+      const batchPrompts = batchEvs.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(batchPrompts.length, 2)
+      assert.ok(
+        String(batchPrompts[1]!['promptText']).includes('rapid-steer-alpha') &&
+          String(batchPrompts[1]!['promptText']).includes('rapid-steer-beta'),
+      )
+      const batchTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, convBatch.id)
+        .value as AcpTurnsSessionDoc
+      assert.equal(batchTurns.turns[0]!.steeredInputs?.length, 2)
+      assert.equal(
+        batchTurns.turns[0]!.steeredInputs![0]!.afterContentIndex,
+        batchTurns.turns[0]!.steeredInputs![1]!.afterContentIndex,
+      )
+
+      // 2) Withdraw during cancel drain does not swallow withdrawn message
+      const wdStateFile = join(stack.rootDir, 't19-withdraw.json')
+      const wdReleaseFile = join(stack.rootDir, 't19-withdraw-release.txt')
+      await saveFakeAcpAgent(kernel, {
+        id: 'withdraw-e2e',
+        env: {
+          FAKE_ACP_STATE_FILE: wdStateFile,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+          FAKE_ACP_CANCEL_RELEASE_FILE: wdReleaseFile,
+        },
+      })
+      const convWd = await kernel.conversations.createConversation({
+        title: 't19-withdraw',
+        model: 'acp/withdraw-e2e/fake-model-1',
+      })
+      const wdSub1 = await kernel.conversations.submitInput(convWd.id, 'initial withdraw test')
+      const wdWait1 = kernel.conversations.waitForInput(convWd.id, wdSub1.submissionId)
+      await waitFor(
+        () => readStateEvents(wdStateFile).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+      const wdSteer = await kernel.conversations.submitInput(convWd.id, 'withdrawn-steer-text', {
+        whenBusy: 'steer',
+      })
+      await waitFor(
+        () => readStateEvents(wdStateFile).some((e) => e['event'] === 'session/cancel'),
+        { timeoutMs: 10_000 },
+      )
+      const wdRes = await kernel.conversations.withdrawQueuedInput(convWd.id, {
+        submissionId: Number(wdSteer.submissionId),
+      })
+      assert.equal(wdRes.status, 'withdrawn')
+      writeFileSync(wdReleaseFile, 'GO', 'utf8')
+
+      const wdFinal = await wdWait1
+      assert.ok(wdFinal.text.includes('PRE_STEER_PARTIAL_1'))
+      assert.equal(wdFinal.text.includes('withdrawn-steer-text'), false)
+      assert.equal(readStateEvents(wdStateFile).filter((e) => e['event'] === 'session/prompt').length, 1)
+
+      // 3) Hung session/cancel timeout falls back to fresh slot + handoff inside the SAME run
+      const hungStateFile = join(stack.rootDir, 't19-hung.json')
+      const hangOnceFile = join(stack.rootDir, 't19-hang-once.flag')
+      await saveFakeAcpAgent(kernel, {
+        id: 'hung-e2e',
+        env: {
+          FAKE_ACP_STATE_FILE: hungStateFile,
+          FAKE_ACP_STEER_GATE_MODE: 'hang',
+          FAKE_ACP_HANG_ONCE_FILE: hangOnceFile,
+        },
+      })
+      const convHung = await kernel.conversations.createConversation({
+        title: 't19-hung',
+        model: 'acp/hung-e2e/fake-model-1',
+      })
+      const hungSub1 = await kernel.conversations.submitInput(convHung.id, 'hung-initial-prompt')
+      const hungWait1 = kernel.conversations.waitForInput(convHung.id, hungSub1.submissionId)
+      await waitFor(
+        () => readStateEvents(hungStateFile).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+      await kernel.conversations.submitInput(convHung.id, 'recover-via-fresh-slot', { whenBusy: 'steer' })
+
+      const hungFinal = await hungWait1
+      assert.ok(hungFinal.text.includes('PRE_STEER_PARTIAL_1'))
+      assert.ok(hungFinal.text.includes('recover-via-fresh-slot'))
+      const hungEvs = readStateEvents(hungStateFile)
+      assert.equal(hungEvs.filter((e) => e['event'] === 'session/new').length, 2)
+      const hungPrompts = hungEvs.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(hungPrompts.length, 2)
+      assert.ok(String(hungPrompts[1]!['promptText']).includes('<conversation_history_handoff>'))
+      assert.ok(String(hungPrompts[1]!['promptText']).includes('recover-via-fresh-slot'))
+
+      // 4) awaiting_ask + steer supersedes ask and pivots cleanly on the warm slot
+      const askStateFile = join(stack.rootDir, 't19-ask.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'ask-e2e',
+        approvalMode: 'ask',
+        env: {
+          FAKE_ACP_STATE_FILE: askStateFile,
+          FAKE_ACP_PERMISSION: '1',
+          FAKE_ACP_PERMISSION_ON_TURN: '1',
+        },
+      })
+      const convAsk = await kernel.conversations.createConversation({
+        title: 't19-ask',
+        model: 'acp/ask-e2e/fake-model-1',
+      })
+      const askSub1 = await kernel.conversations.submitInput(convAsk.id, 'ask-initial-edit')
+      const askWait1 = kernel.conversations.waitForInput(convAsk.id, askSub1.submissionId)
+      await waitFor(
+        () => kernel.asks.listAsks({ conversationId: convAsk.id, status: 'pending' }).length === 1,
+        { timeoutMs: 10_000 },
+      )
+      await kernel.conversations.submitInput(convAsk.id, 'skip edit and summarize instead', {
+        whenBusy: 'steer',
+        whenPendingAsk: 'supersede',
+      })
+
+      const askFinal = await askWait1
+      assert.ok(askFinal.text.includes('skip edit and summarize instead'))
+      assert.equal(kernel.asks.listAsks({ conversationId: convAsk.id, status: 'pending' }).length, 0)
+      const askEvs = readStateEvents(askStateFile)
+      assert.equal(askEvs.filter((e) => e['event'] === 'session/new').length, 1)
+      assert.equal(askEvs.filter((e) => e['event'] === 'session/prompt').length, 2)
     } finally {
       await stack.close()
     }

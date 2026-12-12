@@ -7,6 +7,7 @@
 import type {
   ExternalTurnArchiveDoc,
   ExternalTurnLiveDoc,
+  ExternalTurnSteeredInput,
   ExternalTurnToolStep,
   ExternalTurnTrace,
 } from '@helmx/protocol'
@@ -42,6 +43,8 @@ export interface AcpTurnTrace extends ExternalTurnTrace {
   assistantEntryId?: string
   /** Normalized native-aligned tool steps spliced into the conversation timeline by `afterContentIndex`. */
   toolSteps: ExternalTurnToolStep[]
+  /** Mid-turn steered user entries absorbed during this turn, anchored by `afterContentIndex`. */
+  steeredInputs?: ExternalTurnSteeredInput[]
   agentId: string
   agentName: string
   /** Canonical model ref (`acp/<agentId>/<modelId>`). */

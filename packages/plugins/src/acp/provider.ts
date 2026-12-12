@@ -26,14 +26,17 @@ import {
   type ThinkingContent,
   type TranscriptContext,
   type Usage,
+  type UserMessage,
 } from '@earendil-works/pi-ai'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   errorMessageOf,
+  type ConsumedTurnSteer,
   type ConversationActionGuardCapability,
   type ConversationSummary,
+  type ExternalTurnSteeredInput,
   type ExternalTurnToolStep,
   type HelmxPluginContext,
   type PluginSessionDocHandle,
@@ -60,6 +63,7 @@ import {
   buildAcpWorkspaceHandoffSummary,
   buildConversationHistoryHandoff,
   buildReadOnlyTurnConstraint,
+  buildSteeredTurnContextPrefix,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
@@ -91,6 +95,7 @@ const ACP_COMPAT_DEFAULT_CONTEXT_WINDOW = 128_000
 const ACP_COMPAT_DEFAULT_MAX_TOKENS = 16_384
 const MAX_DISPATCHED_TASK_IDS = 512
 const MAX_STORED_TOOL_CALLS_PER_TURN = 60
+const MAX_STEER_RELAYS_PER_TURN = 32
 
 const INTERRUPTION_RECOVERY_NOTICE =
   '<interruption_recovery>The previous turn in this conversation was interrupted mid-flight by a host restart. Check the current workspace state before continuing.</interruption_recovery>'
@@ -246,6 +251,45 @@ function mapAcpUsageToPiUsage(usage: AcpUsage | undefined): Usage {
     totalTokens: usage.totalTokens,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   }
+}
+
+function addAcpUsage(a: AcpUsage | undefined, b: AcpUsage | undefined): AcpUsage | undefined {
+  if (!a) return b
+  if (!b) return a
+  return {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    ...(a.cacheReadTokens !== undefined || b.cacheReadTokens !== undefined
+      ? { cacheReadTokens: (a.cacheReadTokens ?? 0) + (b.cacheReadTokens ?? 0) }
+      : {}),
+    ...(a.cacheWriteTokens !== undefined || b.cacheWriteTokens !== undefined
+      ? { cacheWriteTokens: (a.cacheWriteTokens ?? 0) + (b.cacheWriteTokens ?? 0) }
+      : {}),
+    ...(a.thoughtTokens !== undefined || b.thoughtTokens !== undefined
+      ? { thoughtTokens: (a.thoughtTokens ?? 0) + (b.thoughtTokens ?? 0) }
+      : {}),
+    totalTokens: a.totalTokens + b.totalTokens,
+  }
+}
+
+function consumedSteerToUserMessage(steer: ConsumedTurnSteer): UserMessage {
+  const content: UserMessage['content'] =
+    typeof steer.content === 'string'
+      ? steer.content
+      : steer.content.map((block) =>
+          block.type === 'text'
+            ? { type: 'text' as const, text: block.text }
+            : { type: 'image' as const, data: block.data, mimeType: block.mimeType },
+        )
+  return {
+    role: 'user',
+    content,
+    timestamp: steer.timestamp,
+  }
+}
+
+function scopeSegmentToolCallId(segmentIndex: number, toolCallId: string): string {
+  return segmentIndex === 0 ? toolCallId : `seg${segmentIndex}:${toolCallId}`
 }
 
 /**
@@ -681,6 +725,9 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const handleSlotClosed = (slot: AcpSessionSlot): void => {
     if (slot.conversationId === undefined) return
+    // While a turn is actively running (including mid-turn steer fallback rebuild), `runConversationTurn`
+    // owns `runtimeDoc` transitions so we avoid flickering `activeTurn: null` mid-run.
+    if (activeTurnOccupancyHandlers.has(slot.conversationId)) return
     let prev: AcpSessionRuntimeDoc | null
     try {
       prev = runtimeDoc.get(slot.conversationId)
@@ -833,27 +880,38 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     let latestObservedOccupancy: AcpContextOccupancy | undefined
 
     const toolAnchorById = new Map<string, number>()
-    let latestRawToolCalls: readonly AcpRawToolCallState[] = []
+    let priorSegmentToolSteps: ExternalTurnToolStep[] = []
+    let latestSegmentRawToolCalls: readonly AcpRawToolCallState[] = []
+    let currentSegmentIndex = 0
+    let accumulatedUsage: AcpUsage | undefined
+    const steeredInputs: ExternalTurnSteeredInput[] = []
+    const consumedSteerUsers: UserMessage[] = []
+    let activeSteerCancelController: AbortController | undefined
+    let unsubscribeSteer: (() => void) | undefined
 
-    const anchorToolCall = (toolCallId: string): number => {
-      const existing = toolAnchorById.get(toolCallId)
+    const anchorToolCall = (scopedToolCallId: string): number => {
+      const existing = toolAnchorById.get(scopedToolCallId)
       if (existing !== undefined) return existing
       closeThinkingBlock()
       closeTextBlock()
       const idx = partial.content.length
-      toolAnchorById.set(toolCallId, idx)
+      toolAnchorById.set(scopedToolCallId, idx)
       return idx
     }
 
-    const buildNormalizedToolSteps = (
+    const buildSegmentToolSteps = (
+      segIndex: number,
       rawCalls: readonly AcpRawToolCallState[],
       nodeId: string,
       opts?: { markRunningAsError?: boolean },
     ): ExternalTurnToolStep[] => {
       const now = Date.now()
       return rawCalls.slice(-MAX_STORED_TOOL_CALLS_PER_TURN).map((tc) => {
-        const afterContentIndex = anchorToolCall(tc.toolCallId)
-        const step = normalizeAcpToolCall(tc, {
+        const scopedId = scopeSegmentToolCallId(segIndex, tc.toolCallId)
+        const afterContentIndex = anchorToolCall(scopedId)
+        const scopedRaw: AcpRawToolCallState =
+          scopedId === tc.toolCallId ? tc : { ...tc, toolCallId: scopedId }
+        const step = normalizeAcpToolCall(scopedRaw, {
           afterContentIndex,
           nodeId,
           redact: (s) => ctx.host.redact(s),
@@ -1089,6 +1147,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       let promptBlocks: Array<Record<string, unknown>>
       let slot: AcpSessionSlot
+      let currentSegmentUsers: UserMessage[]
 
       if (route.kind === 'incremental_warm') {
         slot = existingSlot!
@@ -1107,6 +1166,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           },
         })
         await pool.applyModelAndThinking(slot, modelOption, thinkingLevel, options?.signal, isSyntheticDefault)
+        currentSegmentUsers = route.tailUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
           supportsImages: slot.initInfo.supportsImages,
           ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
@@ -1114,6 +1174,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       } else if (route.kind === 'incremental_cold_resume') {
         try {
           slot = await openColdResumedConversationSlot(bindingBeforePrompt!)
+          currentSegmentUsers = route.tailUsers
           promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
             supportsImages: slot.initInfo.supportsImages,
             ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
@@ -1125,6 +1186,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
               prior: nonSystem.slice(0, nonSystem.length - route.tailUsers.length),
               currentUsers: route.tailUsers,
             }
+            currentSegmentUsers = currentUsers
             const sessionContextPrefix = await buildFreshSessionContext()
             promptBlocks = buildAcpPromptBlocksFromUsers(currentUsers, {
               supportsImages: slot.initInfo.supportsImages,
@@ -1144,6 +1206,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
       } else if (route.kind === 'unresumable_rebuild') {
         slot = await openFreshConversationSlot()
+        currentSegmentUsers = route.currentUsers
         const sessionContextPrefix = await buildFreshSessionContext()
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
@@ -1171,8 +1234,9 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
         const needHandoff = !recoveredViaResume || !route.prefixMatched
         const sessionContextPrefix = openedFreshSession ? await buildFreshSessionContext() : undefined
+        currentSegmentUsers = needHandoff ? route.currentUsers : route.tailUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(
-          needHandoff ? route.currentUsers : route.tailUsers,
+          currentSegmentUsers,
           {
             supportsImages: slot.initInfo.supportsImages,
             ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
@@ -1192,6 +1256,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       } else {
         // Case 2: fresh_new (no binding, target/model/MCP changed, rewind, reset, compact, or LLM switch)
         slot = await openFreshConversationSlot()
+        currentSegmentUsers = route.currentUsers
         const sessionContextPrefix = await buildFreshSessionContext()
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
@@ -1316,104 +1381,315 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       stream.push({ type: 'start', partial })
 
-      let sawTextChunks = false
+      let steerRelayCount = 0
 
-      const result = await pool.runSessionPrompt({
-        slot,
-        agent,
-        promptBlocks,
-        parentConversationId: conversationId,
-        signal: options?.signal,
-        isReadOnly: () => isConversationReadOnly(ctx, conversationId),
-        onPromptDispatched: () => {
-          promptDispatched = true
-          recordDispatchedTask(turnCtx.taskId)
-        },
-        onThinkingDelta: (delta) => {
-          pushThinkingDelta(delta)
-        },
-        onTextDelta: (delta) => {
-          sawTextChunks = true
-          pushTextDelta(delta)
-        },
-        onPermissionToolCall: (toolCallId) => {
-          anchorToolCall(toolCallId)
-        },
-        onToolCallUpdate: (_toolCalls, _activeTool, rawToolCalls) => {
-          if (!activeTrace) return
-          const rawList = rawToolCalls ?? []
-          latestRawToolCalls = rawList
-          const toolSteps = buildNormalizedToolSteps(rawList, nodeId)
-          activeTrace = {
-            ...activeTrace,
-            toolSteps,
-            updatedAt: Date.now(),
-          }
-          publishLiveRuntime(
-            activeTrace,
-            slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
-          )
-        },
-        onUsageUpdate: (usage) => {
-          partial.usage = mapAcpUsageToPiUsage(usage)
-          if (activeTrace) {
+      const triggerSteerCancelIfPossible = (): void => {
+        if (options?.signal?.aborted) return
+        if (steerRelayCount >= MAX_STEER_RELAYS_PER_TURN) return
+        if (activeSteerCancelController && !activeSteerCancelController.signal.aborted) {
+          activeSteerCancelController.abort()
+        }
+      }
+
+      unsubscribeSteer = turnCtx.onSteerAvailable?.(() => {
+        triggerSteerCancelIfPossible()
+      })
+
+      while (true) {
+        const segIndex = currentSegmentIndex
+        const segSlot = slot
+        const segmentSteerCancel = new AbortController()
+        activeSteerCancelController = segmentSteerCancel
+        let sawTextChunksInSegment = false
+        let segmentText = ''
+        latestSegmentRawToolCalls = []
+
+        const result = await pool.runSessionPrompt({
+          slot: segSlot,
+          agent,
+          promptBlocks,
+          parentConversationId: conversationId,
+          signal: options?.signal,
+          steerCancelSignal: segmentSteerCancel.signal,
+          isReadOnly: () => isConversationReadOnly(ctx, conversationId),
+          onPromptDispatched: () => {
+            promptDispatched = true
+            recordDispatchedTask(turnCtx.taskId)
+            // Catch any steer that arrived during slot startup before this prompt dispatched.
+            if (
+              steerRelayCount < MAX_STEER_RELAYS_PER_TURN &&
+              !options?.signal?.aborted &&
+              (turnCtx.peekQueuedSteers?.().length ?? 0) > 0
+            ) {
+              triggerSteerCancelIfPossible()
+            }
+          },
+          onThinkingDelta: (delta) => {
+            pushThinkingDelta(delta)
+          },
+          onTextDelta: (delta) => {
+            sawTextChunksInSegment = true
+            segmentText += ctx.host.redact(delta)
+            pushTextDelta(delta)
+          },
+          onPermissionToolCall: (toolCallId) => {
+            anchorToolCall(scopeSegmentToolCallId(segIndex, toolCallId))
+          },
+          onToolCallUpdate: (_toolCalls, _activeTool, rawToolCalls) => {
+            if (!activeTrace) return
+            const rawList = rawToolCalls ?? []
+            latestSegmentRawToolCalls = rawList
+            const segSteps = buildSegmentToolSteps(segIndex, rawList, nodeId)
+            const allSteps = [...priorSegmentToolSteps, ...segSteps].slice(-MAX_STORED_TOOL_CALLS_PER_TURN)
             activeTrace = {
               ...activeTrace,
-              usage,
+              toolSteps: allSteps,
               updatedAt: Date.now(),
             }
             publishLiveRuntime(
               activeTrace,
-              slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
+              segSlot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
             )
-          }
-        },
-        onAskStateChange: (awaitingAsk) => {
-          const nextStatus: AcpTurnStatus = awaitingAsk ? 'awaiting_ask' : 'running'
-          const nextProcessState: AcpProcessState = awaitingAsk ? 'awaiting_ask' : 'running'
-          if (activeTrace) {
-            activeTrace = {
-              ...activeTrace,
-              status: nextStatus,
-              updatedAt: Date.now(),
+          },
+          onUsageUpdate: (usage) => {
+            const combinedUsage = addAcpUsage(accumulatedUsage, usage)
+            partial.usage = mapAcpUsageToPiUsage(combinedUsage)
+            if (activeTrace && combinedUsage) {
+              activeTrace = {
+                ...activeTrace,
+                usage: combinedUsage,
+                updatedAt: Date.now(),
+              }
+              publishLiveRuntime(
+                activeTrace,
+                segSlot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
+              )
             }
-            publishLiveRuntime(activeTrace, nextProcessState)
-          } else {
-            const currentOcc = slot.contextOccupancy ?? latestObservedOccupancy
-            setRuntimeState(conversationId, {
-              agentId: agent.id,
-              agentName: agent.name,
-              nodeId,
-              cwd,
-              processState: nextProcessState,
-              mcpStatus: resolvedMcpStatus,
-              ...occupancyFields(currentOcc),
-              activeTurn: null,
-            })
-          }
-        },
-      })
+          },
+          onAskStateChange: (awaitingAsk) => {
+            const nextStatus: AcpTurnStatus = awaitingAsk ? 'awaiting_ask' : 'running'
+            const nextProcessState: AcpProcessState = awaitingAsk ? 'awaiting_ask' : 'running'
+            if (activeTrace) {
+              activeTrace = {
+                ...activeTrace,
+                status: nextStatus,
+                updatedAt: Date.now(),
+              }
+              publishLiveRuntime(activeTrace, nextProcessState)
+            } else {
+              const currentOcc = segSlot.contextOccupancy ?? latestObservedOccupancy
+              setRuntimeState(conversationId, {
+                agentId: agent.id,
+                agentName: agent.name,
+                nodeId,
+                cwd,
+                processState: nextProcessState,
+                mcpStatus: resolvedMcpStatus,
+                ...occupancyFields(currentOcc),
+                activeTurn: null,
+              })
+            }
+          },
+        })
 
-      // If the upstream agent returned final text only in the `session/prompt` response without chunks:
-      if (!sawTextChunks && result.text !== '') {
-        pushTextDelta(result.text)
+        activeSteerCancelController = undefined
+
+        if (options?.signal?.aborted) {
+          throw new HelmxError('aborted', `ACP execution '${slotExecId}' aborted`, 499, {
+            executionId: slotExecId,
+          })
+        }
+
+        // If the upstream agent returned final text only in the `session/prompt` response without chunks:
+        if (!sawTextChunksInSegment && result.text !== '') {
+          segmentText += ctx.host.redact(result.text)
+          pushTextDelta(result.text)
+        }
+
+        accumulatedUsage = addAcpUsage(accumulatedUsage, result.usage)
+
+        const shouldCheckSteers =
+          steerRelayCount < MAX_STEER_RELAYS_PER_TURN &&
+          typeof turnCtx.consumeQueuedSteers === 'function' &&
+          (result.cancelledForSteer === true || (turnCtx.peekQueuedSteers?.().length ?? 0) > 0)
+
+        if (!shouldCheckSteers) {
+          const finalSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, {
+            markRunningAsError: result.cancelledForSteer === true,
+          })
+          priorSegmentToolSteps = [...priorSegmentToolSteps, ...finalSegSteps].slice(
+            -MAX_STORED_TOOL_CALLS_PER_TURN,
+          )
+          latestSegmentRawToolCalls = []
+          if (result.cancelledForSteer === true && result.slotSurvived === true && !segSlot.transport.isClosed) {
+            pool.markSlotIdle(segSlot)
+          }
+          break
+        }
+
+        // Synchronously re-claim the warm slot before awaiting `consumeQueuedSteers` so no concurrent
+        // capacity waiter can evict it mid-relay.
+        const warmSlotUsable = result.slotSurvived !== false && !segSlot.transport.isClosed
+        if (warmSlotUsable) {
+          pool.claimWarmSlot(segSlot)
+        }
+
+        const consumed = await turnCtx.consumeQueuedSteers!()
+
+        if (options?.signal?.aborted) {
+          throw new HelmxError('aborted', `ACP execution '${slotExecId}' aborted`, 499, {
+            executionId: slotExecId,
+          })
+        }
+
+        if (!consumed || consumed.length === 0) {
+          // Steer was withdrawn during cancel drain (or already consumed): finish cleanly with current output.
+          const finalSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, {
+            markRunningAsError: result.cancelledForSteer === true,
+          })
+          priorSegmentToolSteps = [...priorSegmentToolSteps, ...finalSegSteps].slice(
+            -MAX_STORED_TOOL_CALLS_PER_TURN,
+          )
+          latestSegmentRawToolCalls = []
+          if (warmSlotUsable && !segSlot.transport.isClosed) {
+            pool.markSlotIdle(segSlot)
+          }
+          break
+        }
+
+        // Finalize interrupted segment's tool steps (marking any still-running tool as error/cancelled).
+        const finishedSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, {
+          markRunningAsError: true,
+        })
+        priorSegmentToolSteps = [...priorSegmentToolSteps, ...finishedSegSteps].slice(
+          -MAX_STORED_TOOL_CALLS_PER_TURN,
+        )
+        latestSegmentRawToolCalls = []
+
+        // Close open blocks and record exact `afterContentIndex` anchor for every consumed steer.
+        closeThinkingBlock()
+        closeTextBlock()
+        const anchorIndex = partial.content.length
+        for (const c of consumed) {
+          steeredInputs.push({
+            entryId: String(c.entryId),
+            afterContentIndex: anchorIndex,
+          })
+        }
+
+        // Publish live runtime `activeTrace.steeredInputs` immediately so Web renders the split live.
+        activeTrace = {
+          ...activeTrace,
+          status: 'running',
+          toolSteps: [...priorSegmentToolSteps],
+          steeredInputs: [...steeredInputs],
+          ...(accumulatedUsage !== undefined ? { usage: accumulatedUsage } : {}),
+          updatedAt: Date.now(),
+        }
+        publishLiveRuntime(activeTrace, 'running')
+
+        const newSteerUsers = consumed.map(consumedSteerToUserMessage)
+        const priorConsumedSteers = [...consumedSteerUsers]
+        consumedSteerUsers.push(...newSteerUsers)
+
+        // Re-check read-only mode live (Plan Mode could have been toggled mid-turn).
+        const nextReadOnlyActive = isConversationReadOnly(ctx, conversationId)
+        const nextReadOnlyConstraint = nextReadOnlyActive
+          ? buildReadOnlyTurnConstraint(systemSections, (s) => ctx.host.redact(s))
+          : undefined
+
+        if (warmSlotUsable && !segSlot.transport.isClosed) {
+          // Warm continuation on the surviving slot: send `<steered_turn_context>` + new steer user(s).
+          await pool.syncReadOnlyMode(segSlot, nextReadOnlyActive, options?.signal)
+          const steeredTurnContext = buildSteeredTurnContextPrefix({
+            interruptedUsers: currentSegmentUsers,
+            partialAssistantText: segmentText,
+            toolSteps: finishedSegSteps,
+            redact: (s) => ctx.host.redact(s),
+          })
+          promptBlocks = buildAcpPromptBlocksFromUsers(newSteerUsers, {
+            supportsImages: segSlot.initInfo.supportsImages,
+            ...(steeredTurnContext !== undefined ? { steeredTurnContext } : {}),
+            ...(nextReadOnlyConstraint !== undefined ? { readOnlyConstraint: nextReadOnlyConstraint } : {}),
+            redact: (s) => ctx.host.redact(s),
+          })
+        } else {
+          // Cancel drain timed out (or transport closed) and slot was destroyed: honestly fall back to
+          // opening a fresh slot + 32 KiB handoff inside the SAME `streamSimple` loop.
+          activeSlot = undefined
+          slot = await openFreshConversationSlot()
+          activeSlot = slot
+          resolvedMcpStatus = slot.mcpStatus ?? (mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported')
+          await pool.syncReadOnlyMode(slot, nextReadOnlyActive, options?.signal)
+
+          // Update durable in-flight binding to the replacement `acpSessionId` for crash recovery honesty.
+          const replacementInFlightBinding: AcpConversationBinding = {
+            agentId: agent.id,
+            acpSessionId: slot.acpSessionId,
+            nodeId,
+            cwd,
+            syncedNonSystemCount: 0,
+            syncedNonSystemHash: '',
+            mcpAllowKey,
+            mcpStatus: resolvedMcpStatus,
+            inFlight: true,
+            resumable: slot.initInfo.resumable,
+            loadable: slot.initInfo.loadable,
+          }
+          sessionDoc.set(conversationId, replacementInFlightBinding)
+          await sessionDoc.flush()
+
+          const partialSnapshot: AssistantMessage = {
+            ...partial,
+            content: partial.content.map((b) => ({ ...b })),
+            stopReason: 'stop',
+          }
+          const snapshotTrace: AcpTurnTrace = {
+            ...activeTrace,
+            toolSteps: [...priorSegmentToolSteps],
+          }
+          const handoffTurns = archivedTurnsForHandoff
+            ? [...archivedTurnsForHandoff, snapshotTrace]
+            : [snapshotTrace]
+          const sessionContextPrefix = await buildFreshSessionContext()
+          const handoffPrefix = buildConversationHistoryHandoff(
+            [...nonSystem, ...priorConsumedSteers, partialSnapshot],
+            ACP_HANDOFF_BUDGET_BYTES,
+            {
+              archivedTurns: handoffTurns,
+              redact: (s) => ctx.host.redact(s),
+            },
+          )
+          promptBlocks = buildAcpPromptBlocksFromUsers(newSteerUsers, {
+            supportsImages: slot.initInfo.supportsImages,
+            ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+            ...(handoffPrefix !== undefined ? { handoffPrefix } : {}),
+            ...(nextReadOnlyConstraint !== undefined ? { readOnlyConstraint: nextReadOnlyConstraint } : {}),
+            redact: (s) => ctx.host.redact(s),
+          })
+        }
+
+        currentSegmentUsers = newSteerUsers
+        currentSegmentIndex += 1
+        steerRelayCount += 1
       }
 
       closeThinkingBlock()
       closeTextBlock()
 
-      partial.usage = mapAcpUsageToPiUsage(result.usage)
+      partial.usage = mapAcpUsageToPiUsage(accumulatedUsage)
       partial.stopReason = 'stop'
 
       const finishedAt = Date.now()
-      const absorbedNonSystem = [...nonSystem, partial]
+      const absorbedNonSystem = [...nonSystem, ...consumedSteerUsers, partial]
+      const slotClosedAtEnd = slot.transport.isClosed
       const settledBinding: AcpConversationBinding = {
         agentId: agent.id,
         acpSessionId: slot.acpSessionId,
         nodeId,
         cwd,
-        syncedNonSystemCount: absorbedNonSystem.length,
-        syncedNonSystemHash: computeNonSystemPrefixHash(absorbedNonSystem),
+        syncedNonSystemCount: slotClosedAtEnd ? 0 : absorbedNonSystem.length,
+        syncedNonSystemHash: slotClosedAtEnd ? '' : computeNonSystemPrefixHash(absorbedNonSystem),
         mcpAllowKey,
         mcpStatus: resolvedMcpStatus,
         inFlight: false,
@@ -1425,12 +1701,13 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       bindingWrittenInFlight = false
 
       const finalOccupancy = slot.contextOccupancy ?? latestObservedOccupancy
-      const finalToolSteps = buildNormalizedToolSteps(result.rawToolCalls, nodeId)
+      const finalToolSteps = priorSegmentToolSteps
       const archivedTrace: AcpTurnTrace = {
         ...activeTrace,
         status: 'completed',
         toolSteps: finalToolSteps,
-        ...(result.usage !== undefined ? { usage: result.usage } : {}),
+        ...(steeredInputs.length > 0 ? { steeredInputs: [...steeredInputs] } : {}),
+        ...(accumulatedUsage !== undefined ? { usage: accumulatedUsage } : {}),
         ...occupancyFields(finalOccupancy),
         updatedAt: finishedAt,
         finishedAt,
@@ -1498,13 +1775,20 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       const finalOccupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
       if (activeTrace) {
-        const finalToolSteps = buildNormalizedToolSteps(latestRawToolCalls, turnCtx.nodeId, {
-          markRunningAsError: true,
-        })
+        const latestSegSteps = buildSegmentToolSteps(
+          currentSegmentIndex,
+          latestSegmentRawToolCalls,
+          turnCtx.nodeId,
+          { markRunningAsError: true },
+        )
+        const finalToolSteps = [...priorSegmentToolSteps, ...latestSegSteps].slice(
+          -MAX_STORED_TOOL_CALLS_PER_TURN,
+        )
         const archivedTrace: AcpTurnTrace = {
           ...activeTrace,
           status: isAbort ? 'aborted' : 'failed',
           toolSteps: finalToolSteps,
+          ...(steeredInputs.length > 0 ? { steeredInputs: [...steeredInputs] } : {}),
           ...occupancyFields(finalOccupancy),
           lastError: errorMessage,
           updatedAt: finishedAt,
@@ -1548,6 +1832,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       stream.push({ type: 'error', reason: isAbort ? 'aborted' : 'error', error: partial })
       stream.end(partial)
     } finally {
+      activeSteerCancelController = undefined
+      unsubscribeSteer?.()
       activeTurnOccupancyHandlers.delete(conversationId)
       releaseInFlight()
     }

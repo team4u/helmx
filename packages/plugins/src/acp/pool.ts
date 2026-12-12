@@ -154,6 +154,14 @@ export interface AcpTurnRunOptions {
   promptBlocks: Array<Record<string, unknown>>
   parentConversationId: number
   signal?: AbortSignal
+  /**
+   * Internal soft-cancel signal for in-run steer relay (distinct from external hard abort `signal`).
+   * When fired (and external `signal` has NOT aborted), sends `session/cancel` and drains up to
+   * `cancelDrainMs`: if settled in time, returns `{ cancelledForSteer: true, slotSurvived: true }`
+   * while keeping the warm slot alive; otherwise destroys the slot and returns
+   * `{ cancelledForSteer: true, slotSurvived: false }`.
+   */
+  steerCancelSignal?: AbortSignal
   /** Live read-only check forwarded to `handleAcpInboundRequest` (disables auto-approval for mutating tools). */
   isReadOnly?: () => boolean
   onThinkingDelta?: (delta: string) => void
@@ -176,6 +184,10 @@ export interface AcpTurnRunResult {
   rawToolCalls: AcpRawToolCallState[]
   usage?: AcpUsage
   stopReason?: string
+  /** True when this prompt segment ended via internal `steerCancelSignal` (external abort did NOT fire). */
+  cancelledForSteer?: boolean
+  /** When `cancelledForSteer` is true, whether the warm ACP slot settled within `cancelDrainMs` and survived. */
+  slotSurvived?: boolean
 }
 
 export interface AcpConversationMcpPlan {
@@ -928,9 +940,16 @@ export class AcpProcessPool {
     let watchdogPaused = false
     let timedOut = false
     let aborted = false
-    let resolveTurn!: (v: unknown) => void
+    let steerCancelled = false
+    let cancelSent = false
+
+    type RaceOutcome =
+      | { readonly kind: 'completed'; readonly resp: unknown }
+      | { readonly kind: 'steer_cancelled'; readonly resp?: unknown; readonly slotSurvived: boolean }
+
+    let resolveTurn!: (v: RaceOutcome) => void
     let rejectTurn!: (e: Error) => void
-    const racePromise = new Promise<unknown>((res, rej) => {
+    const racePromise = new Promise<RaceOutcome>((res, rej) => {
       resolveTurn = res
       rejectTurn = rej
     })
@@ -943,30 +962,67 @@ export class AcpProcessPool {
     }
 
     let promptSettled = false
+    let promptRespValue: unknown
     let promptSettledResolve: (() => void) | undefined
     const promptSettledPromise = new Promise<void>((res) => {
       promptSettledResolve = res
     })
 
+    const sendCancelOnce = (): void => {
+      if (cancelSent || slot.transport.isClosed) return
+      cancelSent = true
+      slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
+    }
+
+    const drainPromptOrTimeout = async (): Promise<void> => {
+      if (promptSettled) return
+      let drainTimer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          promptSettledPromise,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, this.cancelDrainMs)
+            drainTimer.unref?.()
+          }),
+        ])
+      } finally {
+        if (drainTimer !== undefined) clearTimeout(drainTimer)
+      }
+    }
+
     const triggerCancelAndDrain = async (err: HelmxError): Promise<void> => {
       clearWatchdog()
-      slot.transport.notify('session/cancel', { sessionId: slot.acpSessionId })
-      await Promise.race([
-        promptSettledPromise,
-        new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, this.cancelDrainMs)
-          t.unref?.()
-        }),
-      ])
+      sendCancelOnce()
+      await drainPromptOrTimeout()
       if (!promptSettled) {
         this.destroySlot(slot)
       }
       rejectTurn(err)
     }
 
+    const triggerSteerCancelAndDrain = async (): Promise<void> => {
+      clearWatchdog()
+      sendCancelOnce()
+      await drainPromptOrTimeout()
+      // External hard abort or inactivity timeout always supersedes steer soft-cancel.
+      if (aborted || timedOut) return
+      const survived =
+        promptSettled &&
+        !slot.transport.isClosed &&
+        this.slots.get(slot.executionId) === slot
+      if (!survived) {
+        this.destroySlot(slot)
+      }
+      resolveTurn({
+        kind: 'steer_cancelled',
+        ...(promptRespValue !== undefined ? { resp: promptRespValue } : {}),
+        slotSurvived: survived,
+      })
+    }
+
     const armWatchdog = (): void => {
       clearWatchdog()
-      if (watchdogPaused || timedOut || aborted) return
+      if (watchdogPaused || timedOut || aborted || steerCancelled) return
       watchdogTimer = setTimeout(() => {
         timedOut = true
         void triggerCancelAndDrain(
@@ -991,11 +1047,19 @@ export class AcpProcessPool {
       )
     }
 
+    const handleSteerCancel = (): void => {
+      if (aborted || timedOut || steerCancelled || promptSettled) return
+      steerCancelled = true
+      void triggerSteerCancelAndDrain()
+    }
+
     if (opts.signal?.aborted) {
       handleAbort()
     }
     const onExternalAbort = (): void => handleAbort()
+    const onSteerCancel = (): void => handleSteerCancel()
     opts.signal?.addEventListener('abort', onExternalAbort, { once: true })
+    opts.steerCancelSignal?.addEventListener('abort', onSteerCancel, { once: true })
     turnAbort.signal.addEventListener('abort', onExternalAbort, { once: true })
 
     slot.transport.setHandlers({
@@ -1146,7 +1210,7 @@ export class AcpProcessPool {
           },
           onLeaveAsk: () => {
             watchdogPaused = false
-            if (!timedOut && !aborted && !slot.transport.isClosed) {
+            if (!timedOut && !aborted && !steerCancelled && !slot.transport.isClosed) {
               slot.status = 'running'
               this.publishStatus()
               armWatchdog()
@@ -1184,8 +1248,12 @@ export class AcpProcessPool {
         }),
       onClose: (err) => {
         this.retireClosedSlot(slot)
-        if (!timedOut && !aborted) {
+        if (!timedOut && !aborted && !steerCancelled) {
           rejectTurn(err ?? new HelmxError('acp_transport_closed', 'ACP process closed during turn', 502))
+        } else if (steerCancelled && !promptSettled) {
+          // Transport closed while draining steer cancel: unblock drain immediately with slotSurvived = false.
+          promptSettled = true
+          promptSettledResolve?.()
         }
       },
     })
@@ -1193,6 +1261,26 @@ export class AcpProcessPool {
     armWatchdog()
 
     try {
+      if (!aborted && opts.steerCancelSignal?.aborted) {
+        steerCancelled = true
+        clearWatchdog()
+        slot.activeTurnAbort = undefined
+        const survived = !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
+        if (survived) {
+          slot.status = 'idle'
+          slot.lastActiveAt = Date.now()
+        }
+        this.publishStatus()
+        return {
+          text: '',
+          toolCalls: [],
+          rawToolCalls: [],
+          stopReason: 'cancelled',
+          cancelledForSteer: true,
+          slotSurvived: survived,
+        }
+      }
+
       const promptPromise = slot.transport.request('session/prompt', {
         sessionId: slot.acpSessionId,
         prompt: opts.promptBlocks,
@@ -1200,21 +1288,26 @@ export class AcpProcessPool {
       opts.onPromptDispatched?.()
       void promptPromise.then(
         (val) => {
+          promptRespValue = val
           promptSettled = true
           promptSettledResolve?.()
-          if (!timedOut && !aborted) resolveTurn(val)
+          if (!timedOut && !aborted && !steerCancelled) {
+            resolveTurn({ kind: 'completed', resp: val })
+          }
         },
         (err) => {
           promptSettled = true
           promptSettledResolve?.()
-          if (!timedOut && !aborted) rejectTurn(err instanceof Error ? err : new Error(String(err)))
+          if (!timedOut && !aborted && !steerCancelled) {
+            rejectTurn(err instanceof Error ? err : new Error(String(err)))
+          }
         },
       )
 
-      const promptResp = await racePromise
+      const outcome = await racePromise
       clearWatchdog()
 
-      const respObj = isJsonObject(promptResp) ? promptResp : {}
+      const respObj = isJsonObject(outcome.resp) ? outcome.resp : {}
       const respUsage =
         settleAcpUsage(respObj['usage']) ??
         (isJsonObject(respObj['_meta']) ? settleAcpUsage(respObj['_meta']['usage']) : undefined)
@@ -1227,6 +1320,25 @@ export class AcpProcessPool {
           if (isJsonObject(block) && block['type'] === 'text' && typeof block['text'] === 'string') {
             assistantText += block['text']
           }
+        }
+      }
+
+      if (outcome.kind === 'steer_cancelled') {
+        slot.activeTurnAbort = undefined
+        if (outcome.slotSurvived && !slot.transport.isClosed) {
+          slot.status = 'idle'
+          slot.lastActiveAt = Date.now()
+        }
+        this.publishStatus()
+        return {
+          text: assistantText,
+          ...(thoughtText !== '' ? { thoughtSummary: thoughtText } : {}),
+          toolCalls: [...toolCallsById.values()],
+          rawToolCalls: [...rawToolCallsById.values()],
+          ...(settledUsage !== undefined ? { usage: settledUsage } : {}),
+          stopReason: typeof respObj['stopReason'] === 'string' ? respObj['stopReason'] : 'cancelled',
+          cancelledForSteer: true,
+          slotSurvived: outcome.slotSurvived,
         }
       }
 
@@ -1272,11 +1384,14 @@ export class AcpProcessPool {
       throw err
     } finally {
       opts.signal?.removeEventListener('abort', onExternalAbort)
+      opts.steerCancelSignal?.removeEventListener('abort', onSteerCancel)
       turnAbort.signal.removeEventListener('abort', onExternalAbort)
       // Restore slot-level idle notification & close handlers once turn settles, then wake FIFO waiters.
+      // When soft-cancelled for steer relay with a surviving slot, defer waking capacity waiters so the
+      // caller can immediately re-claim the warm slot for the continuation prompt (or call markSlotIdle if done).
       if (!slot.transport.isClosed) {
         this.installIdleSlotHandlers(slot)
-        if (slot.status === 'idle') {
+        if (slot.status === 'idle' && !steerCancelled) {
           this.notifyCapacityWaiters(slot.agentId)
         }
       }
