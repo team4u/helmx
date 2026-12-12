@@ -31,7 +31,7 @@ const DOM_PLUGINS_TS_FILES = [
   'packages/plugins/test/json-render-dsl.test.ts',
   'packages/plugins/test/json-render-schema-form.test.ts',
   'packages/plugins/test/plugin-client-dom.test.ts',
-  'packages/plugins/test/swarm-external-driver.test.ts',
+  'packages/plugins/test/swarm-single-track.test.ts',
   'packages/plugins/test/swarm-workbench-guards.test.ts',
   'packages/plugins/test/workflow-background-report.test.ts',
   'packages/plugins/test/workflow-client-interactions.test.ts',

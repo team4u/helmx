@@ -941,7 +941,7 @@ test('Single-track Swarm+ACP E2E: real Hub MODEL_MCP_READINESS 409, FIFO capacit
         },
         { conversationId: rootConvId },
       ),
-    ])) as Array<{ workerConversationId: number }>
+    ])) as [{ workerConversationId: number }, { workerConversationId: number }]
 
     await waitFor(async () => {
       const st = (await kernel.plugins.invokeAction(
