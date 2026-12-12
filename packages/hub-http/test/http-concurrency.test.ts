@@ -123,6 +123,8 @@ test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includ
         },
       ],
       get: (id: string) => (id === 'stale-plugin' ? summary : undefined),
+      beginTask: () => {},
+      endTask: () => {},
     },
   } as unknown as CoreRoutesTarget
   await assert.rejects(
@@ -133,22 +135,44 @@ test('pre-dispatch summary re-check: rejects 409 when listRoutes snapshot includ
   assert.equal(handlerCalled, false, 'handler must not execute mid-teardown')
 })
 
-test('lightweight test host omitting get/withTask preserves dispatch behavior (optional port)', async () => {
+test('plugin route dispatch tracks beginTask/endTask exactly once on completion and handler error', async () => {
+  const events: string[] = []
   const kernel = {
     plugins: {
       listRoutes: () => [
         {
-          pluginId: 'lite-plugin',
+          pluginId: 'tracked-plugin',
           method: 'GET' as const,
-          path: '/api/plugins/lite-plugin/routes/ping',
+          path: '/api/plugins/tracked-plugin/routes/ping',
           handler: () => Response.json({ pong: true }),
         },
+        {
+          pluginId: 'tracked-plugin',
+          method: 'GET' as const,
+          path: '/api/plugins/tracked-plugin/routes/boom',
+          handler: () => {
+            throw new HelmxError('boom', 'handler failed', 500)
+          },
+        },
       ],
+      get: () => undefined,
+      beginTask: (pluginId: string, label: string) => events.push(`begin:${pluginId}:${label}`),
+      endTask: (pluginId: string, label: string) => events.push(`end:${pluginId}:${label}`),
     },
   } as unknown as CoreRoutesTarget
-  const response = await handleApi(new Request('http://hub/api/plugins/lite-plugin/routes/ping'), kernel)
+  const response = await handleApi(new Request('http://hub/api/plugins/tracked-plugin/routes/ping'), kernel)
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { pong: true })
+  await assert.rejects(
+    handleApi(new Request('http://hub/api/plugins/tracked-plugin/routes/boom'), kernel),
+    (err: unknown) => err instanceof HelmxError && err.code === 'boom',
+  )
+  assert.deepEqual(events, [
+    'begin:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/ping',
+    'end:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/ping',
+    'begin:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/boom',
+    'end:tracked-plugin:route:GET /api/plugins/tracked-plugin/routes/boom',
+  ])
 })
 
 // ---------------------------------------------------------------------------
@@ -181,12 +205,15 @@ function forwardKernel(over: ForwardFixture): CoreRoutesTarget {
       async execEnv() { throw new Error('unused') },
     },
     nodeForward: {
+      start: async () => { throw new Error('unused') },
+      stop: async () => {},
       get: (id: string) => over.sessions.get(id),
       list: () => [...over.sessions.values()],
       onEvent: (_id: string, listener: (event: NodeForwardEvent) => void) => {
         over.events.push(listener)
         return () => undefined
       },
+      onStopped: () => () => undefined,
       acquireLease: (_id: string) => {
         over.lease.acquisitions += 1
         return () => {

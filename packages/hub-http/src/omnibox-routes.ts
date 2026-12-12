@@ -26,11 +26,11 @@ import {
 } from '@helmx/kernel'
 import { createCoreOperationRouter } from './core-operation-router.js'
 import type { JsonRedactor } from './http-utils.js'
-import { dispatchOrNotFound, routeNotSupported, type RouteContext } from './route-context.js'
+import { dispatchOrNotFound, type RouteContext } from './route-context.js'
 
 export interface OmniboxRoutesTarget {
   readonly conversations: Pick<ConversationService, 'search'>
-  readonly plugins: Partial<Pick<PluginHost, 'consumeCapability'>>
+  readonly plugins: Pick<PluginHost, 'consumeCapability'>
   readonly stash?: Pick<SecretStash, 'redact'>
 }
 
@@ -61,11 +61,7 @@ const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATI
           parseSurfaceParams(input.surfaceParams as string)
         }
       },
-      handle: (input, { route, redactor }) => {
-        const consumeCapability = kernel.plugins.consumeCapability
-        if (consumeCapability === undefined) {
-          return routeNotSupported(redactor, 'Current kernel does not support Omnibox capability search')
-        }
+      handle: (input, { route }) => {
         const query: OmniboxSearchQuery = {
           q: input.q as string,
           ...extractContextQueryFields(input),
@@ -74,7 +70,7 @@ const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATI
         return runOmniboxSearch(
           {
             conversations: kernel.conversations,
-            plugins: { consumeCapability: consumeCapability.bind(kernel.plugins) },
+            plugins: kernel.plugins,
           },
           query,
           {
@@ -90,18 +86,14 @@ const dispatchOmniboxJsonRoutes = createCoreOperationRouter(OMNIBOX_CORE_OPERATI
           parseSurfaceParams(input.surfaceParams as string)
         }
       },
-      handle: (input, { route, redactor }) => {
-        const consumeCapability = kernel.plugins.consumeCapability
-        if (consumeCapability === undefined) {
-          return routeNotSupported(redactor, 'Current kernel does not support Omnibox capability suggestions')
-        }
+      handle: (input, { route }) => {
         const query: OmniboxSuggestQuery = {
           ...extractContextQueryFields(input),
           surface: input.surface as OmniboxSurfaceKind,
         }
         return runOmniboxSuggest(
           {
-            plugins: { consumeCapability: consumeCapability.bind(kernel.plugins) },
+            plugins: kernel.plugins,
           },
           query,
           {

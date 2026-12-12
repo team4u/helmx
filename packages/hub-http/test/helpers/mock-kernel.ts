@@ -41,6 +41,11 @@ export function createMockRoutesKernel(
       },
     },
     events: { response: () => new Response(null, { status: 200 }) },
+    sessionDocEvents: {
+      seq: 0,
+      openStream: () => { throw new HelmxError('not_implemented', 'not wired', 501) },
+      openMultiplexStream: () => { throw new HelmxError('not_implemented', 'not wired', 501) },
+    },
     profiles: {
       list: async () => [],
       get: async () => undefined,
@@ -88,6 +93,25 @@ export function createMockRoutesKernel(
     },
     plugins: {
       list: async () => [],
+      get: () => undefined,
+      getManifest: (id: string) => ({
+        id,
+        name: id,
+        enabled: true,
+        status: 'active',
+        dependencies: [],
+        hooks: [],
+        actions: [],
+        tools: [],
+        ui: [],
+        routes: [],
+        docs: [],
+        configFields: [],
+        providers: [],
+        services: [],
+        clientModules: [],
+      }),
+      listConfigCatalog: () => [],
       enable: async () => {},
       disable: async (id: string, opts?: { force?: boolean }) => {
         calls.pluginDisable!.push([id, opts])
@@ -99,6 +123,7 @@ export function createMockRoutesKernel(
       },
       getConfig: () => ({}),
       getConfigSchema: () => ({}),
+      getConfigSources: () => ({}),
       setConfig: (id: string, values: unknown) => {
         calls.pluginConfig!.push([id, values])
       },
@@ -110,6 +135,17 @@ export function createMockRoutesKernel(
       getClientModule: async () => {
         throw new HelmxError('not_implemented', 'not wired', 501)
       },
+      consumeCapability: () => [],
+      beginTask: () => {},
+      endTask: () => {},
+      assertConversationActionGuard: () => {},
+      issueChannelTicket: async () => {
+        throw new HelmxError('not_found', 'channel not found', 404)
+      },
+      consumeChannelTicket: () => {
+        throw new HelmxError('not_found', 'channel not found', 404)
+      },
+      getChannelConfig: () => undefined,
     },
     conversations: {
       listConversations: () => [],
@@ -238,6 +274,8 @@ export function createMockRoutesKernel(
       get: () => undefined,
       list: () => [],
       onEvent: () => () => {},
+      onStopped: () => () => {},
+      acquireLease: () => () => {},
     },
     ...overrides,
   }

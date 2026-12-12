@@ -45,41 +45,34 @@ import {
   dispatchOrNotFound,
   parseOptionalJsonObjectBody,
   routeNotFound,
-  routeNotSupported,
   type RouteContext,
 } from './route-context.js'
 
 export type PluginRoutesHost = Pick<
   PluginHost,
   | 'list'
+  | 'get'
+  | 'getManifest'
+  | 'listConfigCatalog'
   | 'enable'
   | 'disable'
   | 'listActions'
   | 'invokeAction'
   | 'getConfig'
   | 'getConfigSchema'
+  | 'getConfigSources'
   | 'setConfig'
   | 'listRoutes'
   | 'getPublicDoc'
   | 'getPublicSessionDoc'
   | 'getClientModule'
-> &
-  Partial<
-    Pick<
-      PluginHost,
-      | 'getConfigSources'
-      | 'get'
-      | 'getManifest'
-      | 'listConfigCatalog'
-      | 'withTask'
-      | 'beginTask'
-      | 'endTask'
-      | 'assertConversationActionGuard'
-      | 'issueChannelTicket'
-      | 'consumeChannelTicket'
-      | 'getChannelConfig'
-    >
-  >
+  | 'beginTask'
+  | 'endTask'
+  | 'assertConversationActionGuard'
+  | 'issueChannelTicket'
+  | 'consumeChannelTicket'
+  | 'getChannelConfig'
+>
 
 export type PluginRoutesStash = Pick<SecretStash, 'redact'> &
   Partial<Pick<SecretStash, 'createStreamingRedactor'>>
@@ -88,7 +81,7 @@ export interface PluginRoutesTarget {
   readonly plugins: PluginRoutesHost
   /** External plugin management port (`undefined` in kernels assembled without a provider). */
   readonly pluginManagement?: PluginManagementPort
-  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'openStream'>
+  readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   readonly stash?: PluginRoutesStash
 }
 
@@ -105,19 +98,9 @@ function requireManagement(kernel: Pick<PluginRoutesTarget, 'pluginManagement'>)
 const dispatchPluginJsonRoutes = createCoreOperationRouter(PLUGIN_CORE_OPERATIONS, (kernel: Pick<PluginRoutesTarget, 'plugins' | 'pluginManagement' | 'stash'>) => ({
     'plugins.list': () => kernel.plugins.list(),
 
-    'plugins.config_catalog': (_input, { redactor }) => {
-      if (kernel.plugins.listConfigCatalog === undefined) {
-        return routeNotSupported(redactor, 'Current kernel does not support plugin config catalog')
-      }
-      return kernel.plugins.listConfigCatalog()
-    },
+    'plugins.config_catalog': () => kernel.plugins.listConfigCatalog(),
 
-    'plugins.manifest': (input, { redactor }) => {
-      if (kernel.plugins.getManifest === undefined) {
-        return routeNotSupported(redactor, 'Current kernel does not support plugin manifest projection')
-      }
-      return kernel.plugins.getManifest(input.id as string)
-    },
+    'plugins.manifest': (input) => kernel.plugins.getManifest(input.id as string),
 
     'plugins.doc': {
       validate: (input) => {
@@ -358,9 +341,6 @@ async function issueChannelTicketResponse(
       'channel ticket issuance requires user authentication',
     )
   }
-  if (kernel.plugins.issueChannelTicket === undefined) {
-    return routeNotSupported(redactor, 'Current kernel does not support plugin channels')
-  }
   const rawScope = await parseOptionalJsonObjectBody(ctx.request, (body) => body)
   const result = await kernel.plugins.issueChannelTicket(pluginId, channelId, rawScope, {
     authKind: 'user',
@@ -468,56 +448,6 @@ async function serveClientModule(
 
 /** Maximum byte budget for buffering `application/json` / `*+json` plugin route bodies before falling back to streaming redaction. */
 export const PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES = 4 * 1024 * 1024
-
-interface RouteTaskHandle {
-  readonly tracked: boolean
-  end(): void
-  waitIfEnded(): Promise<void>
-}
-
-function acquireRouteTask(
-  plugins: PluginRoutesHost,
-  pluginId: string,
-  label: string,
-): RouteTaskHandle {
-  if (plugins.beginTask !== undefined && plugins.endTask !== undefined) {
-    plugins.beginTask(pluginId, label)
-    let ended = false
-    return {
-      tracked: true,
-      end() {
-        if (ended) return
-        ended = true
-        plugins.endTask!(pluginId, label)
-      },
-      waitIfEnded: async () => {},
-    }
-  }
-  if (plugins.withTask !== undefined) {
-    let release!: () => void
-    const done = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    let ended = false
-    const taskPromise = plugins.withTask(pluginId, label, () => done).catch(() => {})
-    return {
-      tracked: true,
-      end() {
-        if (ended) return
-        ended = true
-        release()
-      },
-      async waitIfEnded() {
-        if (ended) await taskPromise
-      },
-    }
-  }
-  return {
-    tracked: false,
-    end() {},
-    waitIfEnded: async () => {},
-  }
-}
 
 /**
  * Wraps a plugin route's outbound `ReadableStream` so `liveTasks` stays active until the stream
@@ -647,14 +577,20 @@ async function dispatchPluginRoute(
     const rest = segments.slice(4).join('/')
     return errorResponse(redactor, 404, 'route_not_found', `Plugin route not found: ${method} /${rest}`)
   }
-  const summary = kernel.plugins.get?.(found.pluginId)
+  const summary = kernel.plugins.get(found.pluginId)
   if (summary !== undefined && !isPluginSummaryActive(summary)) {
     throw new HelmxError('plugin_disabled', `Plugin ${found.pluginId} is disabled; route unavailable`, 409, {
       pluginId: found.pluginId,
     })
   }
   const taskLabel = `route:${found.route.method} ${found.route.path}`
-  const task = acquireRouteTask(kernel.plugins, found.pluginId, taskLabel)
+  kernel.plugins.beginTask(found.pluginId, taskLabel)
+  let taskEnded = false
+  const endTask = (): void => {
+    if (taskEnded) return
+    taskEnded = true
+    kernel.plugins.endTask(found.pluginId, taskLabel)
+  }
   try {
     const response = await Promise.resolve(found.route.handler(request, { params: found.params }))
     if (!(response instanceof Response)) {
@@ -662,9 +598,9 @@ async function dispatchPluginRoute(
     }
     let trackedResponse = response
     if (response.body === null) {
-      task.end()
-    } else if (task.tracked) {
-      const trackedBody = await trackReadableStream(response.body, request.signal, () => task.end())
+      endTask()
+    } else {
+      const trackedBody = await trackReadableStream(response.body, request.signal, endTask)
       trackedResponse = new Response(trackedBody, {
         status: response.status,
         statusText: response.statusText,
@@ -672,7 +608,6 @@ async function dispatchPluginRoute(
       })
     }
     const finalResponse = await redactPluginRouteResponse(trackedResponse, kernel.stash)
-    await task.waitIfEnded()
     // Mark responses emitted by a plugin route handler so Web clients distinguish
     // plugin-level 401s (e.g. OAuth/webhook auth) from Hub token invalidation.
     const headers = new Headers(finalResponse.headers)
@@ -683,8 +618,7 @@ async function dispatchPluginRoute(
       headers,
     })
   } catch (err) {
-    task.end()
-    await task.waitIfEnded()
+    endTask()
     throw err
   }
 }

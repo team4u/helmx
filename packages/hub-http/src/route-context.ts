@@ -69,15 +69,6 @@ export function routeNotFound(redactor: JsonRedactor | undefined): Response {
   return errorResponse(redactor, 404, 'not_found', 'route not found')
 }
 
-/** Return a 501 Response directly without throwing (required at sites called directly via `handleApi`). */
-export function routeNotSupported(
-  redactor: JsonRedactor | undefined,
-  message: string,
-  code = 'not_supported',
-): Response {
-  return errorResponse(redactor, 501, code, message)
-}
-
 /** Execute a compiled `createCoreOperationRouter` dispatcher and fall back to standard 404 `not_found`. */
 export async function dispatchOrNotFound<TTarget>(
   dispatch: (kernel: TTarget) => (ctx: RouteContext, redactor: JsonRedactor | undefined) => Promise<Response | undefined>,

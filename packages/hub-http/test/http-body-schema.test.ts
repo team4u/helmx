@@ -759,9 +759,9 @@ test('routing parity: extra segments and mismatched methods do not cross-route',
     assert.equal(res.status, 405, `${m} ${p} should 405`)
     assert.equal(res.code, 'method_not_allowed')
   }
-  const unwiredManifest = await call(kernel, 'GET', '/api/plugins/builtin:x/manifest')
-  assert.equal(unwiredManifest.status, 501)
-  assert.equal(unwiredManifest.code, 'not_supported')
+  const manifest = await call(kernel, 'GET', '/api/plugins/builtin:x/manifest')
+  assert.equal(manifest.status, 200)
+  assert.equal(manifest.json.id, 'builtin:x')
 })
 
 // ---------------------------------------------------------------------------
@@ -852,7 +852,7 @@ test('profiles PUT validates matching/optional body.id while rejecting mismatche
 // Plugins & Skills CoreOperationRouter parity (501/400/static-before-param)
 // ---------------------------------------------------------------------------
 
-test('plugins & skills router parity: unwired 501 not_supported, static routes, doc query, and skills query validation', async () => {
+test('plugins & skills router parity: unwired pluginManagement 501, static routes, doc query, and skills query validation', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)
 

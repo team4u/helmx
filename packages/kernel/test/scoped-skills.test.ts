@@ -747,7 +747,7 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
       sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
       url: new URL(`http://hub/api/skills/scoped/catalog?nodeId=local&cwd=${encodeURIComponent(wsA)}`),
     },
-    { skills: env.skills, scopedSkills: env.scopedSkills },
+    { skills: env.skills, scopedSkills: env.scopedSkills, plugins: env.host },
     undefined,
   )
   assert.equal(httpCatalogRes.status, 200)
@@ -762,7 +762,7 @@ test('core:skills.{catalog,read}: ACL scope excludes session contexts, requires 
       sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
       url: new URL(`http://hub/api/skills/node-only?path=${encodeURIComponent('references/guide.md')}&nodeId=local&cwd=${encodeURIComponent(wsA)}`),
     },
-    { skills: env.skills, scopedSkills: env.scopedSkills },
+    { skills: env.skills, scopedSkills: env.scopedSkills, plugins: env.host },
     undefined,
   )
   assert.equal(httpReadRes.status, 200)

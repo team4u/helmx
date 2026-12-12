@@ -36,12 +36,12 @@ import { buildContentDisposition, jsonOk, readBinaryBodyWithLimit, readJsonBody,
 import { assertProcessRequestAuth } from './process-auth.js'
 import { decodeSegment } from './route-match.js'
 import type { PluginRoutesHost } from './plugin-routes.js'
-import { assertPort, dispatchOrNotFound, routeNotFound, type RouteContext } from './route-context.js'
+import { dispatchOrNotFound, routeNotFound, type RouteContext } from './route-context.js'
 
 export interface AssetRoutesTarget extends SkillCommandsDeps {
   readonly artifacts: Pick<ArtifactService, 'get' | 'readBufferForMetadata' | 'writeUploaded'>
-  /** Generic plugin action invoker for operations served by their `core:*` action (`skills.kits_*`); unwired -> explicit 501. */
-  readonly plugins?: Pick<PluginRoutesHost, 'invokeAction'>
+  /** Generic plugin action invoker for operations served by their `core:*` action (`skills.kits_*`). */
+  readonly plugins: Pick<PluginRoutesHost, 'invokeAction'>
   readonly conversations: Pick<ConversationService, 'getConversationDetail'>
 }
 
@@ -212,14 +212,7 @@ function invokeCoreOperation(
   actionId: string,
   input: unknown,
 ): Promise<unknown> {
-  const invoker = kernel.plugins
-  assertPort(
-    invoker,
-    `current runtime has no plugin action invoker; core action ${domain}.${actionId} is unavailable`,
-    'not_supported',
-    { pluginId: `core:${domain}`, actionId },
-  )
-  return invoker.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
+  return kernel.plugins.invokeAction(`core:${domain}`, actionId, input, undefined, { surface: 'http' })
 }
 
 const dispatchSkillJsonRoutes = createCoreOperationRouter(

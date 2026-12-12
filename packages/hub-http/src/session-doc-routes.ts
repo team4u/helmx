@@ -2,10 +2,9 @@
  * Conversation document SSE routes: the multiplexed `GET /api/session-docs/events?sub=...` and the dedicated
  * `GET /api/plugins/:id/docs/:name/events?conversationId=N` (routed here from `plugin-routes.ts`).
  *
- * Each route keeps its own port gate (a missing `plugins` / sync `getPublicSessionDoc` / `openMultiplexStream` on the
- * multiplex route, a missing `sessionDocEvents` on the dedicated route) and fails closed with `501 not_implemented`
- * (never a polling/in-memory fallback); both then refuse a pre-aborted request with `499 aborted` before subscribing
- * and open the kernel stream over the shared SSE transport adapter (`sse.ts`).
+ * Both routes validate inputs strictly, refuse a pre-aborted request with `499 aborted` before subscribing,
+ * and open the kernel stream over the shared SSE transport adapter (`sse.ts`) with a synchronous
+ * snapshot-after-subscribe provider (document read before hub `seq`) so no frame is lost or duplicated.
  */
 import { HelmxError, parseSessionDocSubParam, type SessionDocSubscription } from '@helmx/protocol'
 import {
@@ -17,13 +16,12 @@ import {
   type SessionDocSnapshot,
 } from '@helmx/kernel'
 import type { JsonRedactor } from './http-utils.js'
-import { assertPort, routeNotFound, type RouteContext } from './route-context.js'
+import { routeNotFound, type RouteContext } from './route-context.js'
 import { eventStreamResponse } from './sse.js'
 
 export interface SessionDocRoutesTarget {
-  readonly plugins?: Pick<PluginHost, 'getPublicSessionDoc'>
-  readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq'> &
-    Partial<Pick<SessionDocEventHub, 'openMultiplexStream'>>
+  readonly plugins: Pick<PluginHost, 'getPublicSessionDoc'>
+  readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openMultiplexStream'>
 }
 
 /** Upper bound on `?sub=` tuples per multiplexed SSE connection. */
@@ -62,20 +60,12 @@ export async function handleSessionDocsDomain(
     subs.push(parsed)
   }
 
-  const plugins = kernel.plugins
-  assertPort(plugins, 'current runtime does not provide plugin session document service')
-  assertPort(typeof plugins.getPublicSessionDoc === 'function' ? plugins.getPublicSessionDoc : undefined, 'current runtime does not provide plugin session document service')
-  const port = kernel.sessionDocEvents
-  assertPort(port, 'current runtime does not provide multiplexed conversation document event stream')
-  // Structural port access: keep the hub as `this` (the method reads hub state).
-  const openMultiplexStream = typeof port.openMultiplexStream === 'function' ? port.openMultiplexStream.bind(port) : undefined
-  assertPort(openMultiplexStream, 'current runtime does not provide multiplexed conversation document event stream')
   assertRequestNotAborted(ctx)
-
   return eventStreamResponse(
     (sink) =>
-      openMultiplexStream(sink, subs, {
-        snapshot: (sub) => sessionDocSnapshot(port, plugins, sub.pluginId, sub.name, sub.conversationId),
+      kernel.sessionDocEvents.openMultiplexStream(sink, subs, {
+        snapshot: (sub) =>
+          sessionDocSnapshot(kernel.sessionDocEvents, kernel.plugins, sub.pluginId, sub.name, sub.conversationId),
       }),
     { request: ctx.request, ...ctx.sse },
   )
@@ -86,14 +76,13 @@ export async function handleSessionDocsDomain(
  * - Auth shares hub middleware; returns structured JSON 401 when unauthorized;
  * - Sync snapshot provider runs after registering the buffered subscription to prevent missed frames;
  * - Stream closes cleanly on `plugin.changed` (`enabled=false`) or `conversation.deleted` events;
- * - Returns 501 if `sessionDocEvents` port is unavailable (no polling/in-memory fallback); SSE framing,
- *   keepalive and byte budgets come from the shared transport adapter (`sse.ts`).
+ * - SSE framing, keepalive and byte budgets come from the shared transport adapter (`sse.ts`).
  */
 export function sessionDocEventsResponse(
   ctx: RouteContext,
   kernel: {
     readonly plugins: Pick<PluginHost, 'getPublicSessionDoc'>
-    readonly sessionDocEvents?: Pick<SessionDocEventHub, 'seq' | 'openStream'>
+    readonly sessionDocEvents: Pick<SessionDocEventHub, 'seq' | 'openStream'>
   },
   pluginId: string,
   rawName: string,
@@ -104,14 +93,16 @@ export function sessionDocEventsResponse(
   if (conversationId === undefined) {
     throw new ValidationError('sessionDoc subscription requires ?conversationId=<positive integer>')
   }
-  const port = kernel.sessionDocEvents
-  assertPort(
-    port,
-    'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
-  )
   const target = { pluginId, name, conversationId }
   assertRequestNotAborted(ctx)
-  return eventStreamResponse((sink) => port.openStream(sink, { snapshot: () => sessionDocSnapshot(port, kernel.plugins, pluginId, name, conversationId), target }), { request: ctx.request, ...ctx.sse })
+  return eventStreamResponse(
+    (sink) =>
+      kernel.sessionDocEvents.openStream(sink, {
+        snapshot: () => sessionDocSnapshot(kernel.sessionDocEvents, kernel.plugins, pluginId, name, conversationId),
+        target,
+      }),
+    { request: ctx.request, ...ctx.sse },
+  )
 }
 
 /** Both session-doc SSE routes apply this gate right before subscribing: an already-aborted request never registers a subscription. */
@@ -121,10 +112,9 @@ function assertRequestNotAborted(ctx: RouteContext): void {
   }
 }
 
-/** Snapshot provider sampled after the buffered subscription exists: the document is read first (it must come back
- * synchronously — an async getter cannot provide the atomic snapshot-after-subscribe window and fails closed with 501)
- * and the hub seq afterwards, so a synchronous update published during the read is covered by the watermark and
- * `goLive()` never re-sends it. */
+/** Snapshot provider sampled after the buffered subscription exists: the document is read first and the hub seq
+ * afterwards, so a synchronous update published during the read is covered by the watermark and `goLive()` never
+ * re-sends it. */
 function sessionDocSnapshot(
   port: { readonly seq: number },
   plugins: Pick<PluginHost, 'getPublicSessionDoc'>,
@@ -133,12 +123,5 @@ function sessionDocSnapshot(
   conversationId: number,
 ): SessionDocSnapshot {
   const doc = plugins.getPublicSessionDoc(pluginId, name, conversationId)
-  if ((doc as unknown) instanceof Promise) {
-    throw new HelmxError(
-      'not_implemented',
-      'current runtime getPublicSessionDoc is async; cannot provide sync conversation document snapshot',
-      501,
-    )
-  }
   return { seq: port.seq, doc }
 }
