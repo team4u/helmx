@@ -16,6 +16,8 @@ import {
   PENDING_DIFF_MAX_INPUT_CHARS,
   PENDING_DIFF_MAX_EDIT_LENGTH,
   PENDING_DIFF_MAX_ROWS,
+  WORD_DIFF_MAX_EDIT_LENGTH,
+  WORD_DIFF_MAX_LINE_CHARS,
 } from '../src/conversation/edit-diff-model.js'
 import type { ToolDiffRow } from '@helmx/protocol'
 
@@ -306,4 +308,164 @@ test('buildPendingEditDiff：支持 edits[] 批量与 JSON 字符串容错，独
   if (stringified.kind !== 'computed') return
   assert.equal(stringified.addedLines, 1)
   assert.equal(stringified.removedLines, 1)
+})
+
+test('词级标注单次计算同步产出双侧，超时边界不再出现仅单侧高亮', (t) => {
+  const input: ToolDiffRow[] = [
+    { kind: 'remove', oldLine: 1, text: 'const value = oldName' },
+    { kind: 'add', newLine: 1, text: 'const value = newName' },
+  ]
+
+  // 场景 1：第 1 次词差分即越过 30ms 超时，随后时钟恢复。
+  // 旧实现调用两次 diffWordsWithSpace 会令 remove 失败而 add 命中（单侧高亮）；单次计算两侧必同时放弃。
+  const firstTimeoutTicks = [1000, 1031, 1000, 1000, 1000, 1000]
+  let tickIndex = 0
+  const spy = vi.spyOn(Date, 'now').mockImplementation(
+    () => firstTimeoutTicks[Math.min(tickIndex++, firstTimeoutTicks.length - 1)]!,
+  )
+  t.onTestFinished(() => { spy.mockRestore() })
+
+  const timedOut = decorateAppliedDiffRows(input)
+  assert.equal('word' in timedOut[0]!, false)
+  assert.equal('word' in timedOut[1]!, false)
+  assert.equal(tickIndex, 2, '词级超时后不应发起第二次 diffWordsWithSpace')
+
+  // 场景 2：正常完成一次词差分，若存在第二次调用则在入口立即超时。
+  // 单次计算须一次产出完整双侧且不再消耗后续时钟刻度。
+  spy.mockReset()
+  const singleCallTicks = [2000, 2000, 2000, 2000, 2031]
+  let singleCallIdx = 0
+  spy.mockImplementation(() => singleCallTicks[Math.min(singleCallIdx++, singleCallTicks.length - 1)]!)
+
+  const succeeded = decorateAppliedDiffRows(input)
+  assert.ok(succeeded[0]!.word?.some((s) => s.changed && s.text === 'oldName'))
+  assert.ok(succeeded[1]!.word?.some((s) => s.changed && s.text === 'newName'))
+  assert.equal(succeeded[0]!.word?.map((s) => s.text).join(''), input[0]!.text)
+  assert.equal(succeeded[1]!.word?.map((s) => s.text).join(''), input[1]!.text)
+  assert.equal(singleCallIdx, 3, '同对行只执行一次 diffWordsWithSpace（1 次初始化 + 2 步编辑距离检查）')
+
+  // 场景 3：buildPendingEditDiff 同样走单次词差分，词级超时时两侧同步降级。
+  spy.mockReset()
+  // diffLines 对 1 行替 1 行消耗 3 次 Date.now()（1 次初始化 + 2 步），随后词差分第 2 次读取越过 30ms。
+  const pendingTicks = [3000, 3000, 3000, 3000, 3031, 3000, 3000, 3000]
+  let pendingIdx = 0
+  spy.mockImplementation(() => pendingTicks[Math.min(pendingIdx++, pendingTicks.length - 1)]!)
+
+  const pending = buildPendingEditDiff({ oldText: 'const value = oldName', newText: 'const value = newName' })
+  assert.ok(pending !== undefined && pending.kind === 'computed')
+  if (pending.kind !== 'computed') return
+  assert.equal(pending.rows.length, 2)
+  assert.equal('word' in pending.rows[0]!, false)
+  assert.equal('word' in pending.rows[1]!, false)
+  assert.equal(pendingIdx, 5, 'pending 路径词级超时后不应再发起第二次词差分')
+})
+
+test('词级标注保持特殊空白、空行配对与多脚本 Unicode 原文语义', () => {
+  // 前导缩进扩展：仅高亮新增空白，且双侧不共享同一 segment 对象引用
+  const indentRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '  const x = 1' },
+    { kind: 'add', newLine: 1, text: '    const x = 1' },
+  ])
+  assert.deepEqual(indentRows[0]!.word, [
+    { text: '  ', changed: false },
+    { text: 'const x = 1', changed: false },
+  ])
+  assert.deepEqual(indentRows[1]!.word, [
+    { text: '  ', changed: false },
+    { text: '  ', changed: true },
+    { text: 'const x = 1', changed: false },
+  ])
+  assert.ok(indentRows[0]!.word![0] !== indentRows[1]!.word![0], '双侧前导空白 segment 须为独立对象')
+
+  // 空行配对：非空侧保留整行高亮，空侧不写入 word 自有属性
+  const emptyOld = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '' },
+    { kind: 'add', newLine: 1, text: 'hello world' },
+  ])
+  assert.equal('word' in emptyOld[0]!, false)
+  assert.deepEqual(emptyOld[1]!.word, [{ text: 'hello world', changed: true }])
+
+  const emptyNew = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: 'hello world' },
+    { kind: 'add', newLine: 1, text: '' },
+  ])
+  assert.deepEqual(emptyNew[0]!.word, [{ text: 'hello world', changed: true }])
+  assert.equal('word' in emptyNew[1]!, false)
+
+  const bothEmpty = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: '' },
+    { kind: 'add', newLine: 1, text: '' },
+  ])
+  assert.equal('word' in bothEmpty[0]!, false)
+  assert.equal('word' in bothEmpty[1]!, false)
+
+  // 特殊空白与多脚本 Unicode：精准重建原文
+  const richPairs: ReadonlyArray<readonly [string, string]> = [
+    ['\t  foo(a)', '\t  bar(a)'],
+    ['\tfoo', '  foo'],
+    ['   ', '     '],
+    ['\u00A0foo', '\u00A0bar'],
+    ['\u3000中文', '\u3000改文'],
+    ['こんにちは world', 'こんばんは world'],
+    ['const café = "naïve"', 'const cafe = "naive"'],
+    ['status 😀 ok', 'status 😎 ok'],
+    ['a 👨‍👩‍👧‍👦 b', 'a 👩‍💻 b'],
+    ['e\u0301 foo', 'e\u0301 bar'],
+  ]
+  for (const [before, after] of richPairs) {
+    const view = decorateAppliedDiffRows([
+      { kind: 'remove', oldLine: 1, text: before },
+      { kind: 'add', newLine: 1, text: after },
+    ])
+    assert.ok(view[0]!.word !== undefined && view[1]!.word !== undefined)
+    assert.equal(view[0]!.word.map((s) => s.text).join(''), before)
+    assert.equal(view[1]!.word.map((s) => s.text).join(''), after)
+  }
+})
+
+test('词级标注严格遵守字符上限与编辑距离预算（含长行稀疏改动）', (t) => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => { vi.useRealTimers() })
+
+  // 恰好 2048 字符：允许计算
+  const exactOld = `${'a'.repeat(WORD_DIFF_MAX_LINE_CHARS - 3)}old`
+  const exactNew = `${'a'.repeat(WORD_DIFF_MAX_LINE_CHARS - 3)}new`
+  const exactRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: exactOld },
+    { kind: 'add', newLine: 1, text: exactNew },
+  ])
+  assert.equal(exactRows[0]!.word?.map((s) => s.text).join(''), exactOld)
+  assert.equal(exactRows[1]!.word?.map((s) => s.text).join(''), exactNew)
+
+  // 2049 字符：两侧均跳过
+  const overRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: `${exactOld}x` },
+    { kind: 'add', newLine: 1, text: `${exactNew}x` },
+  ])
+  assert.equal('word' in overRows[0]!, false)
+  assert.equal('word' in overRows[1]!, false)
+
+  // 长行分散多处改动：仍在字符与编辑距离预算内，两侧完整高亮
+  const longOld = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' ')
+  const longNew = Array.from({ length: 200 }, (_, i) => (i === 5 || i === 100 || i === 195 ? `E${i}` : `w${i}`)).join(' ')
+  assert.ok(longOld.length <= WORD_DIFF_MAX_LINE_CHARS && longNew.length <= WORD_DIFF_MAX_LINE_CHARS)
+  const longRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: longOld },
+    { kind: 'add', newLine: 1, text: longNew },
+  ])
+  assert.equal(longRows[0]!.word?.map((s) => s.text).join(''), longOld)
+  assert.equal(longRows[1]!.word?.map((s) => s.text).join(''), longNew)
+  assert.equal(longRows[0]!.word?.filter((s) => s.changed).length, 3)
+  assert.equal(longRows[1]!.word?.filter((s) => s.changed).length, 3)
+
+  // 字符数 <= 2048 但词编辑距离 > WORD_DIFF_MAX_EDIT_LENGTH：双侧跳过
+  const denseOld = Array.from({ length: 600 }, (_, i) => `a${i.toString(36)}`).join(' ').slice(0, WORD_DIFF_MAX_LINE_CHARS)
+  const denseNew = Array.from({ length: 600 }, (_, i) => `b${i.toString(36)}`).join(' ').slice(0, WORD_DIFF_MAX_LINE_CHARS)
+  assert.ok(denseOld.length === WORD_DIFF_MAX_LINE_CHARS && WORD_DIFF_MAX_EDIT_LENGTH === 1_024)
+  const denseRows = decorateAppliedDiffRows([
+    { kind: 'remove', oldLine: 1, text: denseOld },
+    { kind: 'add', newLine: 1, text: denseNew },
+  ])
+  assert.equal('word' in denseRows[0]!, false)
+  assert.equal('word' in denseRows[1]!, false)
 })
