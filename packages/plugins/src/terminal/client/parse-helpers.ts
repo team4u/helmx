@@ -18,6 +18,28 @@ export function readTrimmed(rec: Record<string, unknown>, key: string): string |
   return t !== '' ? t : undefined
 }
 
+/** Return the raw string only when non-blank (preserves leading/trailing whitespace unlike `readTrimmed`). */
+export function readNonBlank(rec: Record<string, unknown>, key: string): string | undefined {
+  const v = rec[key]
+  return typeof v === 'string' && v.trim() !== '' ? v : undefined
+}
+
+export function parseRecordList<T>(
+  raw: unknown,
+  key: string,
+  parseItem: (item: Record<string, unknown>) => T | undefined,
+): T[] {
+  const rec = asRecord(raw)
+  if (!rec || !Array.isArray(rec[key])) return []
+  const out: T[] = []
+  for (const entry of rec[key]) {
+    const item = asRecord(entry)
+    const parsed = item ? parseItem(item) : undefined
+    if (parsed !== undefined) out.push(parsed)
+  }
+  return out
+}
+
 export function readFiniteNum(rec: Record<string, unknown>, key: string, fallback: number): number {
   const v = rec[key]
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback

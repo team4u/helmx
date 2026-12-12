@@ -200,9 +200,7 @@ const PRESET_MODEL_OPTION_SCHEMA = s.object({
   label: s.string({ description: 'Human-readable model display label' }),
 })
 
-const PRESET_MODEL_ITEM_SCHEMA = s.object({
-  id: s.string({ description: 'CLI model identifier' }),
-  label: s.string({ description: 'Human-readable model display label' }),
+const PRESET_MODEL_ITEM_SCHEMA = s.extend(PRESET_MODEL_OPTION_SCHEMA, {
   source: s.enum(['static', 'cli'] as const, {
     description: 'Whether this option came from curated static defaults or live CLI probing',
   }),
@@ -837,51 +835,34 @@ const KEYBINDING_TARGET_SCHEMA = s.enum(['terminal', 'sendbox'] as const, {
     'Execution target: terminal sends directly to PTY, sendbox inserts text into SendBox for editing',
 })
 
-const KEYBINDING_INPUT_SCHEMA = s.object({
-  id: s.string({ description: 'Unique keybinding identifier' }),
-  label: s.string({ description: 'Short display label for the keycap or shortcut button' }),
-  icon: s.optional(s.string({ description: 'Optional HelmxIcon name displayed beside the shortcut label' })),
-  steps: s.array(KEYBINDING_STEP_INPUT_SCHEMA, {
-    minItems: 1,
-    maxItems: MAX_KEYBINDING_STEPS,
-    description: 'Ordered macro execution steps',
-  }),
-  showInDesktop: s.optional(
-    s.boolean({ description: 'Whether this shortcut is displayed in the desktop shortcut popover' }),
-  ),
-  processes: s.optional(
-    s.array(s.string(), {
-      maxItems: 16,
-      description:
-        'Optional normalized process names or preset IDs where this shortcut applies (empty or omitted means common across all processes)',
+const makeKeybindingSchema = <S extends typeof KEYBINDING_STEP_INPUT_SCHEMA | typeof KEYBINDING_STEP_SCHEMA>(
+  stepSchema: S,
+) =>
+  s.object({
+    id: s.string({ description: 'Unique keybinding identifier' }),
+    label: s.string({ description: 'Short display label for the keycap or shortcut button' }),
+    icon: s.optional(s.string({ description: 'Optional HelmxIcon name displayed beside the shortcut label' })),
+    steps: s.array(stepSchema, {
+      minItems: 1,
+      maxItems: MAX_KEYBINDING_STEPS,
+      description: 'Ordered macro execution steps',
     }),
-  ),
-  target: s.optional(KEYBINDING_TARGET_SCHEMA),
-  builtin: s.optional(s.boolean({ description: 'Whether this shortcut originated from built-in defaults' })),
-})
+    showInDesktop: s.optional(
+      s.boolean({ description: 'Whether this shortcut is displayed in the desktop shortcut popover' }),
+    ),
+    processes: s.optional(
+      s.array(s.string(), {
+        maxItems: 16,
+        description:
+          'Optional normalized process names or preset IDs where this shortcut applies (empty or omitted means common across all processes)',
+      }),
+    ),
+    target: s.optional(KEYBINDING_TARGET_SCHEMA),
+    builtin: s.optional(s.boolean({ description: 'Whether this shortcut originated from built-in defaults' })),
+  })
 
-const KEYBINDING_SCHEMA = s.object({
-  id: s.string({ description: 'Unique keybinding identifier' }),
-  label: s.string({ description: 'Short display label for the keycap or shortcut button' }),
-  icon: s.optional(s.string({ description: 'Optional HelmxIcon name displayed beside the shortcut label' })),
-  steps: s.array(KEYBINDING_STEP_SCHEMA, {
-    minItems: 1,
-    maxItems: MAX_KEYBINDING_STEPS,
-    description: 'Ordered macro execution steps',
-  }),
-  showInDesktop: s.optional(
-    s.boolean({ description: 'Whether this shortcut is displayed in the desktop shortcut popover' }),
-  ),
-  processes: s.optional(
-    s.array(s.string(), {
-      maxItems: 16,
-      description:
-        'Optional normalized process names or preset IDs where this shortcut applies (empty or omitted means common across all processes)',
-    }),
-  ),
-  target: s.optional(KEYBINDING_TARGET_SCHEMA),
-  builtin: s.optional(s.boolean({ description: 'Whether this shortcut originated from built-in defaults' })),
-})
+const KEYBINDING_INPUT_SCHEMA = makeKeybindingSchema(KEYBINDING_STEP_INPUT_SCHEMA)
+const KEYBINDING_SCHEMA = makeKeybindingSchema(KEYBINDING_STEP_SCHEMA)
 
 export const PREFERENCES_GET_INPUT_SCHEMA = SCHEMA_PRIMITIVES.emptyObject
 
@@ -1267,21 +1248,10 @@ export interface TerminalSummaryDoc {
   terminals: TerminalSummaryEntry[]
 }
 
-export interface TerminalDetailedRuntime {
-  id: string
-  processState: TerminalProcessState
-  agentSignal: TerminalAgentSignal
-  unreadAttention: boolean
-  attachedClients: number
-  foregroundCommand?: string
-  activeProcess?: string
-  paneTitle?: string
-  cols: number
-  rows: number
-  exitCode?: number | null
-  lastActivityAt?: number
-  errorMessage?: string
-}
+export type TerminalDetailedRuntime = Omit<
+  TerminalViewItem,
+  Exclude<keyof TerminalSession, 'id'> | 'nodeOnline'
+>
 
 // ---------------------------------------------------------------------------
 // Interactive WebSocket channel protocol (`builtin:terminal` / `attach`)

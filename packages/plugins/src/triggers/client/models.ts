@@ -9,6 +9,8 @@
  */
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { DEFAULT_HELMX_LOCALE, resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import type { TriggerSessionMode, WebhookMeta } from '../contracts.js'
+import type { CronJob } from '../cron/contracts.js'
 import {
   TRIGGER_MODE_DEDICATED,
   TRIGGERS_STATUS_BLOCKED,
@@ -21,41 +23,11 @@ import {
   triggerTargetProfile,
 } from './copy.ts'
 
-export type TriggerSessionMode = 'isolated' | 'dedicated'
-
+export type { TriggerSessionMode }
 /** Row shape of the CronDoc (public doc 'crons'), display field subset. */
-export interface CronJobRow {
-  id: string
-  description?: string
-  schedule: string
-  timezone: string
-  text: string
-  enabled: boolean
-  catchUp: boolean
-  targetConversationId?: number
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
-  dedicatedConversationId?: number
-  lastRunAt?: number
-  nextRunAt?: number
-  lastError?: string
-  lastSkippedAt?: number
-  lastSkipReason?: string
-}
-
+export type CronJobRow = Omit<CronJob, 'rev'>
 /** Row shape of the WebhooksDoc (public doc 'webhooks'), display field subset. */
-export interface WebhookRow {
-  id: string
-  hasSecret: boolean
-  description?: string
-  targetConversationId?: number
-  mode?: TriggerSessionMode
-  profileId?: string
-  keepLast?: number
-  dedicatedConversationId?: number
-  createdAt: number
-}
+export type WebhookRow = Omit<WebhookMeta, 'rev'>
 
 export type TriggerDetailSelection =
   | { kind: 'cron'; id: string }

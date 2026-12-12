@@ -10,6 +10,9 @@ import {
   type SelectOption,
   type StatusLightTone,
 } from '@helmx/ui'
+import type { PortForwardListenerState, PortForwardRule, PortForwardRuntimeEntry } from '../contracts.js'
+
+export type { PortForwardListenerState, PortForwardRule, PortForwardRuntimeEntry }
 
 export const PF_PLUGIN_ID = 'builtin:port-forward'
 export const PF_SCREEN_ID = 'main'
@@ -17,29 +20,6 @@ export const PF_RULES_DOC = 'rules'
 export const PF_RUNTIME_DOC = 'runtime'
 
 const RESERVED_HUB_PORTS = new Set([3000, 3001, 3002, 3101, 3102, 3201, 3202])
-
-export type PortForwardListenerState = 'stopped' | 'listening' | 'error'
-
-export interface PortForwardRule {
-  id: string
-  name: string
-  nodeId: string
-  listenHost: string
-  listenPort: number
-  targetHost: string
-  targetPort: number
-  enabled: boolean
-  createdAt: number
-  updatedAt: number
-}
-
-export interface PortForwardRuntimeEntry {
-  listenerState: PortForwardListenerState
-  activeConnections: number
-  totalConnections: number
-  lastError?: string
-  startedAt?: number
-}
 
 export type PortForwardViewStatusKind = 'active_traffic' | 'listening' | 'waiting_node' | 'error' | 'stopped'
 

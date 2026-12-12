@@ -7,10 +7,18 @@
  * Zero React/DOM dependencies; Fast Refresh friendly.
  */
 import type { HelmxLocale } from '@helmx/protocol/browser'
-import type { NoteSummary, NoteTreeNode, NotesVaultInfo } from '../contracts.js'
+import type {
+  NoteSummary,
+  NoteTreeNode,
+  NotesMetaDoc as ServerNotesMetaDoc,
+  NotesSourcesDoc as ServerNotesSourcesDoc,
+  NotesVaultInfo,
+  NotesVaultSource,
+} from '../contracts.js'
 
 export type {
   NotesVaultInfo,
+  NotesVaultSource,
   NotesVaultsResult,
   NoteSummary,
   NoteTreeNode,
@@ -43,21 +51,8 @@ export const NOTES_CLIENT_VAULT_ID_RE = /^[a-z0-9][a-z0-9_-]{1,31}$/
 export const NOTES_STREAM_BATCH_SIZE = 30
 export const MAX_PERSISTED_EXPANDED_DIRS = 128
 
-export interface NotesVaultSource {
-  id: string
-  label: string
-  nodeId: string
-  path: string
-  autoCommit?: boolean
-}
-
-export interface NotesSourcesDoc {
-  vaults?: NotesVaultSource[]
-}
-
-export interface NotesMetaDoc {
-  rev?: number
-}
+export type NotesSourcesDoc = Partial<ServerNotesSourcesDoc>
+export type NotesMetaDoc = Partial<ServerNotesMetaDoc>
 
 export interface FolderNotEmptyDetails {
   path: string

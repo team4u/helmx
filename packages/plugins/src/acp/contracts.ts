@@ -49,139 +49,22 @@ export const ACP_PROBE_TIMEOUT_MS = 30_000
 export const ACP_IDLE_SWEEP_INTERVAL_MS = 60_000
 export const ACP_CAPACITY_WAIT_TIMEOUT_MS = 120_000
 
-export interface AcpModelOption {
-  /** Raw modelId reported by the upstream ACP agent. */
-  id: string
-  displayName?: string
-  /** Upstream configOption ID & supported values for thinking/reasoning level (populated by probe). */
-  thinkingOptionId?: string
-  supportedThinkingValues?: string[]
-  /** Effort-level to concrete upstream modelId mapping for aggregated effort-suffixed model families. */
-  effortModelIds?: Record<string, string>
-  /** Default effort level for an aggregated effort-suffixed model family. */
-  defaultEffort?: string
-  /** Recorded only when upstream explicitly reports a positive integer context window. */
-  contextWindow?: number
-}
-
-export interface AcpProbeSnapshot {
-  at: number
-  nodeId: string
-  ok: boolean
-  agentVersion?: string
-  resumable?: boolean
-  loadable?: boolean
-  supportsImages?: boolean
-  supportsMcpHttp?: boolean
-  availableModels?: AcpModelOption[]
-  error?: string
-}
-
-export interface AcpAgentConfig {
-  /** Agent ID matching `^[a-z0-9][a-z0-9_-]{0,31}$` (models addressed as `acp/<id>/<modelId>`). */
-  id: string
-  name: string
-  enabled: boolean
-  /** Default compute node ID (defaults to `'local'`; explicit `request.nodeId` takes precedence). */
-  defaultNodeId: string
-  /** Optional default working directory on `defaultNodeId` (absolute path; applies only when resolved node === `defaultNodeId`). */
-  defaultCwd?: string
-  /** Executable filename or absolute path. */
-  command: string
-  /** CLI arguments (defaults to `[]`). */
-  args: string[]
-  /** Non-sensitive environment variables. */
-  env: Record<string, string>
-  /** Sensitive env var names whose values live strictly in `ctx.host.secrets` (`env:<agentId>:<VAR>`). */
-  secretEnvKeys: string[]
-  /** Tool permission mode: `'auto'` auto-approves regular tool permissions / `'ask'` forwards to AskDoc. */
-  approvalMode: AcpApprovalMode
-  /** Warm idle process keep-alive in seconds (30..7200, default 600). */
-  idleTimeoutSec: number
-  /** Max concurrent live processes per agent (1..16, default 4). */
-  maxConcurrentSessions: number
-  /** Explicitly selected open model whitelist (defaults to `[]`). */
-  selectedModels: AcpModelOption[]
-  /** Default model ID (falls back to `selectedModels[0]?.id`). */
-  defaultModelId?: string
-  /** Default thinking level (omitted when unspecified). */
-  defaultThinkingLevel?: string
-  /** Last probe snapshot (UI aid only; never auto-enables models). */
-  lastProbe?: AcpProbeSnapshot
-}
-
-export interface AcpAgentSummary extends AcpAgentConfig {
-  activeExecutions: number
-  warmIdleProcesses: number
-}
-
-export interface AcpAgentsDoc {
-  version: 1
-  agents: AcpAgentConfig[]
-}
-
-export interface AcpAgentStatusCounts {
-  active: number
-  idle: number
-}
-
-export interface AcpStatusDoc {
-  byAgent: Record<string, AcpAgentStatusCounts>
-}
-
-export interface AcpUsage {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
-  thoughtTokens?: number
-  totalTokens: number
-}
-
-/**
- * Rolling upstream ACP session context occupancy (`sessionUpdate === 'usage_update'`).
- * Kept strictly separate from per-turn billable `AcpUsage` so multi-step cumulative billing
- * never inflates context percentage and agy soft-error detection (`usage.totalTokens > 0`) stays accurate.
- */
-export interface AcpContextOccupancy {
-  readonly used: number
-  readonly size?: number
-}
-
-export interface AcpToolCallRecord {
-  toolCallId: string
-  title?: string
-  kind?: string
-  status?: string
-  startedAt?: number
-  updatedAt?: number
-  inputPreview?: string
-  outputPreview?: string
-}
-
-export interface AcpProbeResult {
-  ok: boolean
-  nodeId: string
-  agentVersion?: string
-  resumable: boolean
-  loadable: boolean
-  supportsImages: boolean
-  supportsMcpHttp?: boolean
-  availableModels: AcpModelOption[]
-  diagnostics: string[]
-}
-
 // ---------------------------------------------------------------------------
-// JSON Schemas for 5 public ctx.actions
+// JSON Schemas & Single-Source Inferred Domain Types for 5 public ctx.actions
 // ---------------------------------------------------------------------------
 
 export const ACP_MODEL_OPTION_SCHEMA = s.object({
+  /** Raw modelId reported by the upstream ACP agent. */
   id: SCHEMA_PRIMITIVES.nonEmptyString,
   displayName: s.optional(s.string()),
+  /** Upstream configOption ID & supported values for thinking/reasoning level (populated by probe). */
   thinkingOptionId: s.optional(s.string()),
   supportedThinkingValues: s.optional(s.array(s.string())),
+  /** Effort-level to concrete upstream modelId mapping for aggregated effort-suffixed model families. */
   effortModelIds: s.optional(s.record(s.string())),
+  /** Default effort level for an aggregated effort-suffixed model family. */
   defaultEffort: s.optional(s.string()),
+  /** Recorded only when upstream explicitly reports a positive integer context window. */
   contextWindow: s.optional(s.integer({ minimum: 1 })),
 })
 
@@ -198,26 +81,43 @@ export const ACP_PROBE_SNAPSHOT_SCHEMA = s.object({
   error: s.optional(s.string()),
 })
 
-export const ACP_AGENT_SUMMARY_SCHEMA = s.object({
+const ACP_AGENT_CONFIG_SCHEMA = s.object({
+  /** Agent ID matching `^[a-z0-9][a-z0-9_-]{0,31}$` (models addressed as `acp/<id>/<modelId>`). */
   id: SCHEMA_PRIMITIVES.nonEmptyString,
   name: SCHEMA_PRIMITIVES.nonEmptyString,
   enabled: s.boolean(),
+  /** Default compute node ID (defaults to `'local'`; explicit `request.nodeId` takes precedence). */
   defaultNodeId: SCHEMA_PRIMITIVES.nonEmptyString,
+  /** Optional default working directory on `defaultNodeId` (absolute path; applies only when resolved node === `defaultNodeId`). */
   defaultCwd: s.optional(s.string()),
+  /** Executable filename or absolute path. */
   command: SCHEMA_PRIMITIVES.nonEmptyString,
+  /** CLI arguments (defaults to `[]`). */
   args: s.array(s.string()),
+  /** Non-sensitive environment variables. */
   env: s.record(s.string()),
+  /** Sensitive env var names whose values live strictly in `ctx.host.secrets` (`env:<agentId>:<VAR>`). */
   secretEnvKeys: s.array(s.string()),
+  /** Tool permission mode: `'auto'` auto-approves regular tool permissions / `'ask'` forwards to AskDoc. */
   approvalMode: s.enum(ACP_APPROVAL_MODES),
+  /** Warm idle process keep-alive in seconds (30..7200, default 600). */
   idleTimeoutSec: s.integer({ minimum: ACP_MIN_IDLE_TIMEOUT_SEC, maximum: ACP_MAX_IDLE_TIMEOUT_SEC }),
+  /** Max concurrent live processes per agent (1..16, default 4). */
   maxConcurrentSessions: s.integer({
     minimum: ACP_MIN_MAX_CONCURRENT_SESSIONS,
     maximum: ACP_MAX_MAX_CONCURRENT_SESSIONS,
   }),
+  /** Explicitly selected open model whitelist (defaults to `[]`). */
   selectedModels: s.array(ACP_MODEL_OPTION_SCHEMA),
+  /** Default model ID (falls back to `selectedModels[0]?.id`). */
   defaultModelId: s.optional(s.string()),
+  /** Default thinking level (omitted when unspecified). */
   defaultThinkingLevel: s.optional(s.string()),
+  /** Last probe snapshot (UI aid only; never auto-enables models). */
   lastProbe: s.optional(ACP_PROBE_SNAPSHOT_SCHEMA),
+})
+
+export const ACP_AGENT_SUMMARY_SCHEMA = s.extend(ACP_AGENT_CONFIG_SCHEMA, {
   activeExecutions: s.integer({ minimum: 0 }),
   warmIdleProcesses: s.integer({ minimum: 0 }),
 })
@@ -319,15 +219,62 @@ export const ACP_PARK_OUTPUT_SCHEMA = s.object({
   busySkipped: s.integer({ minimum: 0 }),
 })
 
+export type AcpModelOption = Infer<typeof ACP_MODEL_OPTION_SCHEMA>
+export type AcpProbeSnapshot = Infer<typeof ACP_PROBE_SNAPSHOT_SCHEMA>
+export type AcpAgentConfig = Infer<typeof ACP_AGENT_CONFIG_SCHEMA>
+export type AcpAgentSummary = Infer<typeof ACP_AGENT_SUMMARY_SCHEMA>
+export type AcpProbeResult = Infer<typeof ACP_PROBE_OUTPUT_SCHEMA>
 export type AcpListOutput = Infer<typeof ACP_LIST_OUTPUT_SCHEMA>
 export type AcpProbeInput = Infer<typeof ACP_PROBE_INPUT_SCHEMA>
-export type AcpProbeOutput = Infer<typeof ACP_PROBE_OUTPUT_SCHEMA>
+export type AcpProbeOutput = AcpProbeResult
 export type AcpSaveInput = Infer<typeof ACP_SAVE_INPUT_SCHEMA>
 export type AcpSaveOutput = Infer<typeof ACP_SAVE_OUTPUT_SCHEMA>
 export type AcpRemoveInput = Infer<typeof ACP_REMOVE_INPUT_SCHEMA>
 export type AcpRemoveOutput = Infer<typeof ACP_REMOVE_OUTPUT_SCHEMA>
 export type AcpParkInput = Infer<typeof ACP_PARK_INPUT_SCHEMA>
 export type AcpParkOutput = Infer<typeof ACP_PARK_OUTPUT_SCHEMA>
+
+export interface AcpAgentsDoc {
+  version: 1
+  agents: AcpAgentConfig[]
+}
+
+export interface AcpAgentStatusCounts {
+  active: number
+  idle: number
+}
+
+export interface AcpStatusDoc {
+  byAgent: Record<string, AcpAgentStatusCounts>
+}
+
+export interface AcpUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  thoughtTokens?: number
+  totalTokens: number
+}
+
+/**
+ * Rolling upstream ACP session context occupancy (`sessionUpdate === 'usage_update'`).
+ * Kept strictly separate from per-turn billable `AcpUsage`.
+ */
+export interface AcpContextOccupancy {
+  readonly used: number
+  readonly size?: number
+}
+export interface AcpToolCallRecord {
+  toolCallId: string
+  title?: string
+  kind?: string
+  status?: string
+  startedAt?: number
+  updatedAt?: number
+  inputPreview?: string
+  outputPreview?: string
+}
 
 // ---------------------------------------------------------------------------
 // Helpers & Validators

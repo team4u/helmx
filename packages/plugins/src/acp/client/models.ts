@@ -4,13 +4,24 @@
  */
 import type { HelmxLocale, HostNodesSlice, LocalizedText } from '@helmx/protocol/browser'
 import type { SelectOption, StatusLightTone } from '@helmx/ui'
+import type {
+  AcpAgentConfig,
+  AcpAgentStatusCounts,
+  AcpApprovalMode,
+  AcpModelOption,
+  AcpProbeResult,
+  AcpProbeSnapshot,
+} from '../contracts.js'
+
+export type { AcpAgentConfig, AcpApprovalMode, AcpModelOption, AcpProbeSnapshot }
+export type AcpStatusCounts = AcpAgentStatusCounts
+export type AcpProbeResultDto = AcpProbeResult
 
 export const ACP_PLUGIN_ID = 'builtin:acp'
 export const ACP_SCREEN_ID = 'acp'
 export const ACP_AGENTS_DOC = 'agents'
 export const ACP_STATUS_DOC = 'status'
 
-export type AcpApprovalMode = 'auto' | 'ask'
 export type AcpFilter = 'all' | 'enabled' | 'disabled'
 export type AcpAgentPresetId = 'claude' | 'codex' | 'agy' | 'grok'
 
@@ -101,53 +112,6 @@ export function allocateUniqueAgentId(baseId: string, existingIds: ReadonlyArray
   return baseId
 }
 
-export interface AcpModelOption {
-  id: string
-  displayName?: string
-  thinkingOptionId?: string
-  supportedThinkingValues?: string[]
-  effortModelIds?: Record<string, string>
-  defaultEffort?: string
-  contextWindow?: number
-}
-
-export interface AcpProbeSnapshot {
-  at: number
-  nodeId: string
-  ok: boolean
-  agentVersion?: string
-  resumable?: boolean
-  loadable?: boolean
-  supportsImages?: boolean
-  supportsMcpHttp?: boolean
-  availableModels?: AcpModelOption[]
-  error?: string
-}
-
-export interface AcpAgentConfig {
-  id: string
-  name: string
-  enabled: boolean
-  defaultNodeId: string
-  defaultCwd?: string
-  command: string
-  args: string[]
-  env: Record<string, string>
-  secretEnvKeys: string[]
-  approvalMode: AcpApprovalMode
-  idleTimeoutSec: number
-  maxConcurrentSessions: number
-  selectedModels: AcpModelOption[]
-  defaultModelId?: string
-  defaultThinkingLevel?: string
-  lastProbe?: AcpProbeSnapshot
-}
-
-export interface AcpStatusCounts {
-  active: number
-  idle: number
-}
-
 export interface AcpAgentRow extends AcpAgentConfig {
   activeExecutions: number
   warmIdleProcesses: number
@@ -180,18 +144,6 @@ export interface AcpAgentDraft {
   selectedModelIds: string[]
   defaultModelId: string
   defaultThinkingLevel: string
-}
-
-export interface AcpProbeResultDto {
-  ok: boolean
-  nodeId: string
-  agentVersion?: string
-  resumable: boolean
-  loadable: boolean
-  supportsImages: boolean
-  supportsMcpHttp?: boolean
-  availableModels: AcpModelOption[]
-  diagnostics: string[]
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>

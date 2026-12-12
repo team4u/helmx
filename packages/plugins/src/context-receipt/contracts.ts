@@ -204,29 +204,25 @@ const isNonNegativeFinite = (v: unknown): v is number =>
 const isSha256Hex = (v: unknown): v is string => typeof v === 'string' && SHA256_HEX_RE.test(v)
 const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.length > 0
 
+const TURN_CTX_POS_KEYS = ['conversationId', 'taskId', 'attempt'] as const
+const TURN_CTX_NON_NEG_KEYS = [
+  'baseSystemChars', 'sectionsChars', 'toolCount', 'toolsChars',
+  'historyMessageCount', 'historyChars', 'historyEstimatedTokens', 'totalEstimatedTokens',
+] as const
+const TURN_CTX_SHA_KEYS = ['baseSystemSha256', 'sectionsSha256', 'toolsSha256', 'prefixSha256'] as const
+
 /** Strictly parse an in-process `conversation.turn_context` event envelope; invalid payloads return `undefined`. */
 export function asConversationTurnContextEvent(payload: unknown): ConversationTurnContextEvent | undefined {
-  if (!isJsonObject(payload) || payload['type'] !== 'conversation.turn_context') return undefined
   if (
-    !isPositiveInt(payload['conversationId']) ||
-    !isPositiveInt(payload['taskId']) ||
-    !isPositiveInt(payload['attempt']) ||
+    !isJsonObject(payload) ||
+    payload['type'] !== 'conversation.turn_context' ||
     !isNonEmptyString(payload['model']) ||
     !isNonNegativeFinite(payload['at']) ||
-    !isNonNegativeInt(payload['baseSystemChars']) ||
-    !isSha256Hex(payload['baseSystemSha256']) ||
     !Array.isArray(payload['sections']) ||
-    !isNonNegativeInt(payload['sectionsChars']) ||
-    !isSha256Hex(payload['sectionsSha256']) ||
-    !isNonNegativeInt(payload['toolCount']) ||
     !Array.isArray(payload['toolNames']) ||
-    !isNonNegativeInt(payload['toolsChars']) ||
-    !isSha256Hex(payload['toolsSha256']) ||
-    !isSha256Hex(payload['prefixSha256']) ||
-    !isNonNegativeInt(payload['historyMessageCount']) ||
-    !isNonNegativeInt(payload['historyChars']) ||
-    !isNonNegativeInt(payload['historyEstimatedTokens']) ||
-    !isNonNegativeInt(payload['totalEstimatedTokens'])
+    TURN_CTX_POS_KEYS.some((k) => !isPositiveInt(payload[k])) ||
+    TURN_CTX_NON_NEG_KEYS.some((k) => !isNonNegativeInt(payload[k])) ||
+    TURN_CTX_SHA_KEYS.some((k) => !isSha256Hex(payload[k]))
   ) {
     return undefined
   }
@@ -234,15 +230,15 @@ export function asConversationTurnContextEvent(payload: unknown): ConversationTu
   const sections: ConversationTurnContextSection[] = []
   let sectionCharsSum = 0
   for (const rawSection of payload['sections']) {
-    if (!isJsonObject(rawSection)) return undefined
     if (
+      !isJsonObject(rawSection) ||
       !isNonEmptyString(rawSection['id']) ||
       !isNonNegativeInt(rawSection['chars']) ||
-      !isSha256Hex(rawSection['sha256'])
+      !isSha256Hex(rawSection['sha256']) ||
+      (rawSection['tone'] !== undefined && rawSection['tone'] !== 'warn')
     ) {
       return undefined
     }
-    if (rawSection['tone'] !== undefined && rawSection['tone'] !== 'warn') return undefined
     sectionCharsSum += rawSection['chars']
     sections.push({
       id: rawSection['id'],
@@ -253,34 +249,30 @@ export function asConversationTurnContextEvent(payload: unknown): ConversationTu
   }
   if (sectionCharsSum !== payload['sectionsChars']) return undefined
 
-  const toolNames: string[] = []
-  for (const rawTool of payload['toolNames']) {
-    if (!isNonEmptyString(rawTool)) return undefined
-    toolNames.push(rawTool)
-  }
-  if (toolNames.length !== payload['toolCount']) return undefined
+  const toolNames = payload['toolNames']
+  if (!toolNames.every(isNonEmptyString) || toolNames.length !== payload['toolCount']) return undefined
 
   return {
     type: 'conversation.turn_context',
-    conversationId: payload['conversationId'],
-    taskId: payload['taskId'],
-    attempt: payload['attempt'],
+    conversationId: payload['conversationId'] as number,
+    taskId: payload['taskId'] as number,
+    attempt: payload['attempt'] as number,
     model: payload['model'],
     at: payload['at'],
-    baseSystemChars: payload['baseSystemChars'],
-    baseSystemSha256: payload['baseSystemSha256'],
+    baseSystemChars: payload['baseSystemChars'] as number,
+    baseSystemSha256: payload['baseSystemSha256'] as string,
     sections,
-    sectionsChars: payload['sectionsChars'],
-    sectionsSha256: payload['sectionsSha256'],
-    toolCount: payload['toolCount'],
-    toolNames,
-    toolsChars: payload['toolsChars'],
-    toolsSha256: payload['toolsSha256'],
-    prefixSha256: payload['prefixSha256'],
-    historyMessageCount: payload['historyMessageCount'],
-    historyChars: payload['historyChars'],
-    historyEstimatedTokens: payload['historyEstimatedTokens'],
-    totalEstimatedTokens: payload['totalEstimatedTokens'],
+    sectionsChars: payload['sectionsChars'] as number,
+    sectionsSha256: payload['sectionsSha256'] as string,
+    toolCount: payload['toolCount'] as number,
+    toolNames: [...toolNames],
+    toolsChars: payload['toolsChars'] as number,
+    toolsSha256: payload['toolsSha256'] as string,
+    prefixSha256: payload['prefixSha256'] as string,
+    historyMessageCount: payload['historyMessageCount'] as number,
+    historyChars: payload['historyChars'] as number,
+    historyEstimatedTokens: payload['historyEstimatedTokens'] as number,
+    totalEstimatedTokens: payload['totalEstimatedTokens'] as number,
   }
 }
 

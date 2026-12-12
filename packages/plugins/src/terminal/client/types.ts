@@ -44,9 +44,11 @@ import type {
 import {
   asRecord,
   opt,
+  parseRecordList,
   readBool,
   readEnum,
   readFiniteNum,
+  readNonBlank,
   readNonNegInt,
   readOptBool,
   readOptEnum,
@@ -230,7 +232,13 @@ export function nextTerminalThemeMode(prev: TerminalThemeMode): TerminalThemeMod
 
 const VALID_PROCESS_STATES = new Set<TerminalProcessState>(['starting', 'running', 'exited', 'offline', 'error'])
 const VALID_SIGNAL_KINDS = new Set<TerminalAgentSignalKind>(['unknown', 'working', 'needs_attention', 'idle_hint'])
-const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>(['none', 'hook', 'osc_bell', 'tmux_meta', 'output_heuristic'])
+const VALID_SIGNAL_SOURCES = new Set<TerminalAgentSignalSource>([
+  'none',
+  'hook',
+  'osc_bell',
+  'tmux_meta',
+  'output_heuristic',
+])
 const VALID_SIGNAL_CONFIDENCES = new Set<TerminalAgentSignalConfidence>(['high', 'medium', 'low'])
 const VALID_STRATEGIES = new Set<TerminalStatusStrategy>(['shell', 'agent-hook', 'agent-heuristic'])
 
@@ -253,34 +261,26 @@ export function normalizeSignalKind(value: unknown): TerminalAgentSignalKind {
 export function parseAgentSignal(raw: unknown): TerminalAgentSignal {
   const rec = asRecord(raw)
   if (!rec) return defaultAgentSignal()
-  const rawSummary = readStr(rec, 'summary')
   return {
     kind: normalizeSignalKind(rec['kind']),
     source: readEnum(rec, 'source', VALID_SIGNAL_SOURCES, 'none'),
     confidence: readEnum(rec, 'confidence', VALID_SIGNAL_CONFIDENCES, 'low'),
-    ...opt('summary', rawSummary !== undefined && rawSummary.trim() !== '' ? rawSummary : undefined),
+    ...opt('summary', readNonBlank(rec, 'summary')),
     updatedAt: readFiniteNum(rec, 'updatedAt', 0),
   }
 }
 
 export function parseSessionsDoc(raw: unknown): TerminalSession[] {
-  const rec = asRecord(raw)
-  if (!rec || !Array.isArray(rec['items'])) return []
-  const out: TerminalSession[] = []
-  for (const entry of rec['items']) {
-    const item = asRecord(entry)
-    if (!item) continue
+  return parseRecordList(raw, 'items', (item) => {
     const id = readTrimmed(item, 'id')
     const nodeId = readTrimmed(item, 'nodeId')
-    if (!id || !nodeId) continue
-    const rawTitle = readStr(item, 'title')
-    const rawPreset = readStr(item, 'presetId')
-    out.push({
+    if (!id || !nodeId) return undefined
+    return {
       id,
       nodeId,
       cwd: readStr(item, 'cwd') ?? '',
-      title: rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : id,
-      presetId: rawPreset !== undefined && rawPreset.trim() !== '' ? rawPreset : 'shell',
+      title: readNonBlank(item, 'title') ?? id,
+      presetId: readNonBlank(item, 'presetId') ?? 'shell',
       tmuxSessionName: readStr(item, 'tmuxSessionName') ?? '',
       ownerId: readStr(item, 'ownerId') ?? '',
       generation: readFiniteNum(item, 'generation', 1),
@@ -289,9 +289,8 @@ export function parseSessionsDoc(raw: unknown): TerminalSession[] {
       createdAt: readFiniteNum(item, 'createdAt', 0),
       desiredState: item['desiredState'] === 'closing' ? 'closing' : 'open',
       ...opt('model', readTrimmed(item, 'model')),
-    })
-  }
-  return out
+    }
+  })
 }
 
 /** Live `summary` doc projection the browser consumes: the discrete per-terminal map plus the attention counter. */
@@ -740,31 +739,24 @@ const VALID_WORKSPACE_SOURCES = new Set<'terminal' | 'profile'>([
 ])
 
 export function parseRecentWorkspacesResult(raw: unknown): TerminalRecentWorkspaceItem[] {
-  const rec = asRecord(raw)
-  if (!rec || !Array.isArray(rec['items'])) return []
-  const items: TerminalRecentWorkspaceItem[] = []
-  for (const entry of rec['items']) {
-    const item = asRecord(entry)
-    if (!item) continue
+  return parseRecordList(raw, 'items', (item) => {
     const nodeId = readTrimmed(item, 'nodeId')
     const rawCwd = readStr(item, 'cwd')
     const cwd = rawCwd !== undefined ? normalizeClientWorkspaceCwd(rawCwd) : ''
-    if (!nodeId || cwd === '') continue
-    const rawSources = Array.isArray(item['sources']) ? item['sources'] : []
-    const sources = rawSources.filter(
+    if (!nodeId || cwd === '') return undefined
+    const sources = (Array.isArray(item['sources']) ? item['sources'] : []).filter(
       (s): s is 'terminal' | 'profile' =>
         typeof s === 'string' && VALID_WORKSPACE_SOURCES.has(s as 'terminal' | 'profile'),
     )
-    items.push({
+    return {
       nodeId,
       cwd,
       folder: readTrimmed(item, 'folder') ?? extractClientFolderName(cwd),
       sources: sources.length > 0 ? sources : ['terminal'],
       lastUsedAt: readFiniteNum(item, 'lastUsedAt', 0),
       activeTerminalCount: Math.max(0, readFiniteNum(item, 'activeTerminalCount', 0)),
-    })
-  }
-  return items
+    }
+  })
 }
 
 /**
@@ -980,38 +972,28 @@ export function sortTerminalsByRecentActivity(
 }
 
 export function parseTerminalListRuntimeDetails(raw: unknown): TerminalRuntimeDetail[] {
-  const rec = asRecord(raw)
-  if (!rec || !Array.isArray(rec['items'])) return []
-  const out: TerminalRuntimeDetail[] = []
-  for (const entryRaw of rec['items']) {
-    const entry = asRecord(entryRaw)
-    const id = entry ? readTrimmed(entry, 'id') : undefined
-    if (!entry || !id) continue
-    const rawFg = readStr(entry, 'foregroundCommand')
-    const rawActiveProc = readStr(entry, 'activeProcess')
-    const rawTitle = readStr(entry, 'paneTitle')
-    const rawErrMsg = readStr(entry, 'errorMessage')
+  return parseRecordList(raw, 'items', (entry) => {
+    const id = readTrimmed(entry, 'id')
+    if (!id) return undefined
     const rawClients = readOptFiniteNum(entry, 'attachedClients')
-    const exitCodeValid =
-      entry['exitCode'] === null || (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
-    out.push({
+    const exitCodeValid = entry['exitCode'] === null || (typeof entry['exitCode'] === 'number' && Number.isFinite(entry['exitCode']))
+    return {
       id,
       processState: normalizeProcessState(entry['processState']),
       ...(entry['agentSignal'] !== undefined ? { agentSignal: parseAgentSignal(entry['agentSignal']) } : {}),
       ...opt('unreadAttention', readOptBool(entry, 'unreadAttention')),
       ...opt('attachedClients', rawClients !== undefined ? Math.max(0, Math.floor(rawClients)) : undefined),
-      ...opt('foregroundCommand', rawFg !== undefined && rawFg.trim() !== '' ? rawFg : undefined),
-      ...opt('activeProcess', rawActiveProc !== undefined && rawActiveProc.trim() !== '' ? rawActiveProc : undefined),
-      ...opt('paneTitle', rawTitle !== undefined && rawTitle.trim() !== '' ? rawTitle : undefined),
+      ...opt('foregroundCommand', readNonBlank(entry, 'foregroundCommand')),
+      ...opt('activeProcess', readNonBlank(entry, 'activeProcess')),
+      ...opt('paneTitle', readNonBlank(entry, 'paneTitle')),
       ...opt('cols', readOptFiniteNum(entry, 'cols')),
       ...opt('rows', readOptFiniteNum(entry, 'rows')),
       ...(exitCodeValid ? { exitCode: entry['exitCode'] as number | null } : {}),
       ...opt('lastActivityAt', readOptFiniteNum(entry, 'lastActivityAt')),
-      ...opt('errorMessage', rawErrMsg !== undefined && rawErrMsg.trim() !== '' ? rawErrMsg : undefined),
+      ...opt('errorMessage', readNonBlank(entry, 'errorMessage')),
       ...opt('nodeOnline', readOptBool(entry, 'nodeOnline')),
-    })
-  }
-  return out
+    }
+  })
 }
 
 export function formatRelativeActivityTime(ts: number | undefined, locale: HelmxLocale, now = Date.now()): string {

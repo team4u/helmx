@@ -4,51 +4,43 @@
  * Zero Node imports, zero runtime `@helmx/protocol` imports, Fast Refresh safe.
  */
 import type { StatusLightTone } from '@helmx/ui'
+import type {
+  AcpBindingSummary,
+  AcpMcpStatus,
+  AcpProcessState,
+  AcpTurnStatus,
+  AcpTurnTrace as ServerAcpTurnTrace,
+  AcpTurnUsage,
+} from '../session-doc-types.js'
 
-export interface AcpTurnUsage {
-  inputTokens: number
-  outputTokens: number
-  cacheReadTokens?: number
-  cacheWriteTokens?: number
-  thoughtTokens?: number
-  totalTokens: number
-}
+export type { AcpMcpStatus, AcpProcessState, AcpTurnStatus, AcpTurnUsage }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function readOptionalNonEmptyString(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined
-  const trimmed = value.trim()
-  return trimmed !== '' ? trimmed : undefined
-}
-
-function readOptionalNonBlankRawString(value: unknown): string | undefined {
-  return typeof value === 'string' && value.trim() !== '' ? value : undefined
-}
-
-function readOptionalFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
-}
+const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v)
+const optTrim = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() !== '' ? v.trim() : undefined
+const optNonBlank = (v: unknown): string | undefined =>
+  typeof v === 'string' && v.trim() !== '' ? v : undefined
+const optNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+const optNonNegInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+const optPosInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : undefined
+const opt = <K extends string, V>(k: K, v: V | undefined): Partial<Record<K, V>> =>
+  v !== undefined ? ({ [k]: v } as Record<K, V>) : {}
 
 function parseAcpUsage(raw: unknown): AcpTurnUsage | undefined {
   if (!isPlainRecord(raw)) return undefined
-  const inputTokens = readOptionalFiniteNumber(raw['inputTokens'])
-  const outputTokens = readOptionalFiniteNumber(raw['outputTokens'])
-  const totalTokens = readOptionalFiniteNumber(raw['totalTokens'])
-  if (inputTokens === undefined || outputTokens === undefined || totalTokens === undefined) {
-    return undefined
-  }
-  const cacheReadTokens = readOptionalFiniteNumber(raw['cacheReadTokens'])
-  const cacheWriteTokens = readOptionalFiniteNumber(raw['cacheWriteTokens'])
-  const thoughtTokens = readOptionalFiniteNumber(raw['thoughtTokens'])
+  const inputTokens = optNum(raw['inputTokens'])
+  const outputTokens = optNum(raw['outputTokens'])
+  const totalTokens = optNum(raw['totalTokens'])
+  if (inputTokens === undefined || outputTokens === undefined || totalTokens === undefined) return undefined
   return {
     inputTokens,
     outputTokens,
-    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
-    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+    ...opt('cacheReadTokens', optNum(raw['cacheReadTokens'])),
+    ...opt('cacheWriteTokens', optNum(raw['cacheWriteTokens'])),
+    ...opt('thoughtTokens', optNum(raw['thoughtTokens'])),
     totalTokens,
   }
 }
@@ -58,61 +50,25 @@ export const ACP_RUNTIME_SESSION_DOC = 'acp_runtime'
 export const ACP_PROVIDER_PREFIX = 'acp/'
 export const TIER_PREFIX = 'tier/'
 
-export type AcpMcpStatus = 'mounted' | 'unsupported' | 'hub_url_missing'
-export type AcpProcessState = 'running' | 'awaiting_ask' | 'warm' | 'standby'
-export type AcpTurnStatus = 'running' | 'awaiting_ask' | 'completed' | 'failed' | 'aborted'
+export type AcpTurnTrace = Readonly<
+  Pick<
+    ServerAcpTurnTrace,
+    | 'turnId' | 'taskId' | 'attempt' | 'agentId' | 'agentName' | 'model' | 'upstreamModelId'
+    | 'thinkingLevel' | 'nodeId' | 'cwd' | 'status' | 'usage' | 'contextUsed' | 'contextSize'
+    | 'lastError' | 'mcpStatus' | 'assistantTimestamp' | 'startedAt' | 'updatedAt' | 'finishedAt'
+  > & { toolStepCount: number }
+>
 
-export interface AcpTurnTrace {
-  readonly turnId: string
-  readonly taskId: number
-  readonly attempt: number
-  readonly agentId: string
-  readonly agentName: string
-  readonly model: string
-  readonly upstreamModelId: string
-  readonly thinkingLevel?: string
-  readonly nodeId: string
-  readonly cwd: string
-  readonly status: AcpTurnStatus
-  readonly toolStepCount: number
-  readonly usage?: AcpTurnUsage
-  readonly contextUsed?: number
-  readonly contextSize?: number
-  readonly lastError?: string
-  readonly mcpStatus: AcpMcpStatus
-  readonly assistantTimestamp: number
-  readonly startedAt: number
-  readonly updatedAt: number
-  readonly finishedAt?: number
-}
-
-export interface AcpTurnsBindingSummary {
-  readonly agentId: string
-  readonly agentName: string
-  readonly nodeId: string
-  readonly cwd: string
-  readonly mcpStatus: AcpMcpStatus
-  readonly contextUsed?: number
-  readonly contextSize?: number
-  readonly updatedAt: number
-}
+export type AcpTurnsBindingSummary = Readonly<AcpBindingSummary>
 
 export interface AcpTurnsSessionDoc {
   readonly turns: readonly AcpTurnTrace[]
   readonly lastBinding?: AcpTurnsBindingSummary
 }
 
-export interface AcpRuntimeState {
-  readonly agentId: string
-  readonly agentName: string
-  readonly nodeId: string
-  readonly cwd: string
+export interface AcpRuntimeState extends AcpTurnsBindingSummary {
   readonly processState: AcpProcessState
-  readonly mcpStatus: AcpMcpStatus
-  readonly contextUsed?: number
-  readonly contextSize?: number
   readonly activeTurn: AcpTurnTrace | null
-  readonly updatedAt: number
 }
 
 export type AcpRuntimeSessionDoc = AcpRuntimeState | null
@@ -127,59 +83,35 @@ const VALID_MCP_STATUSES = new Set<AcpMcpStatus>(['mounted', 'unsupported', 'hub
 const VALID_PROCESS_STATES = new Set<AcpProcessState>(['running', 'awaiting_ask', 'warm', 'standby'])
 const VALID_TURN_STATUSES = new Set<AcpTurnStatus>(['running', 'awaiting_ask', 'completed', 'failed', 'aborted'])
 
-function readOptionalNonNegSafeInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
-
-function readOptionalPosSafeInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
-}
-
-function parseMcpStatus(raw: unknown): AcpMcpStatus | undefined {
-  return typeof raw === 'string' && VALID_MCP_STATUSES.has(raw as AcpMcpStatus)
-    ? (raw as AcpMcpStatus)
-    : undefined
-}
+const parseMcpStatus = (raw: unknown): AcpMcpStatus | undefined =>
+  typeof raw === 'string' && VALID_MCP_STATUSES.has(raw as AcpMcpStatus) ? (raw as AcpMcpStatus) : undefined
 
 function parseAcpBindingSummary(raw: unknown): AcpTurnsBindingSummary | undefined {
   if (!isPlainRecord(raw)) return undefined
-  const agentId = readOptionalNonEmptyString(raw['agentId'])
-  const agentName = readOptionalNonEmptyString(raw['agentName']) ?? agentId
-  const nodeId = readOptionalNonEmptyString(raw['nodeId']) ?? 'local'
-  const cwd = readOptionalNonEmptyString(raw['cwd']) ?? ''
+  const agentId = optTrim(raw['agentId'])
+  const agentName = optTrim(raw['agentName']) ?? agentId
   const mcpStatus = parseMcpStatus(raw['mcpStatus'])
   if (agentId === undefined || agentName === undefined || mcpStatus === undefined) return undefined
-  const contextUsed = readOptionalNonNegSafeInt(raw['contextUsed'])
-  const contextSize = readOptionalPosSafeInt(raw['contextSize'])
-  const updatedAt = readOptionalFiniteNumber(raw['updatedAt']) ?? 0
   return {
     agentId,
     agentName,
-    nodeId,
-    cwd,
+    nodeId: optTrim(raw['nodeId']) ?? 'local',
+    cwd: optTrim(raw['cwd']) ?? '',
     mcpStatus,
-    ...(contextUsed !== undefined ? { contextUsed } : {}),
-    ...(contextSize !== undefined ? { contextSize } : {}),
-    updatedAt,
+    ...opt('contextUsed', optNonNegInt(raw['contextUsed'])),
+    ...opt('contextSize', optPosInt(raw['contextSize'])),
+    updatedAt: optNum(raw['updatedAt']) ?? 0,
   }
 }
 
 export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
   if (!isPlainRecord(raw)) return undefined
-  const turnId = readOptionalNonEmptyString(raw['turnId'])
-  const taskId = readOptionalFiniteNumber(raw['taskId'])
-  const attempt = readOptionalFiniteNumber(raw['attempt']) ?? 1
-  const agentId = readOptionalNonEmptyString(raw['agentId'])
-  const agentName = readOptionalNonEmptyString(raw['agentName']) ?? agentId
-  const model = readOptionalNonEmptyString(raw['model'])
-  const upstreamModelId = readOptionalNonEmptyString(raw['upstreamModelId']) ?? ''
-  const nodeId = readOptionalNonEmptyString(raw['nodeId']) ?? 'local'
-  const cwd = readOptionalNonEmptyString(raw['cwd']) ?? ''
+  const turnId = optTrim(raw['turnId'])
+  const taskId = optNum(raw['taskId'])
+  const agentId = optTrim(raw['agentId'])
+  const agentName = optTrim(raw['agentName']) ?? agentId
+  const model = optTrim(raw['model'])
   const statusRaw = raw['status']
-  const mcpStatus = parseMcpStatus(raw['mcpStatus']) ?? 'unsupported'
-  const assistantTimestamp = readOptionalFiniteNumber(raw['assistantTimestamp']) ?? 0
-  const startedAt = readOptionalFiniteNumber(raw['startedAt']) ?? 0
-  const updatedAt = readOptionalFiniteNumber(raw['updatedAt']) ?? startedAt
   if (
     turnId === undefined ||
     taskId === undefined ||
@@ -191,36 +123,29 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
   ) {
     return undefined
   }
-  const toolStepCount = Array.isArray(raw['toolSteps']) ? raw['toolSteps'].length : 0
-  const thinkingLevel = readOptionalNonEmptyString(raw['thinkingLevel'])
-  const usage = parseAcpUsage(raw['usage'])
-  const contextUsed = readOptionalNonNegSafeInt(raw['contextUsed'])
-  const contextSize = readOptionalPosSafeInt(raw['contextSize'])
-  const lastError = readOptionalNonBlankRawString(raw['lastError'])
-  const finishedAt = readOptionalFiniteNumber(raw['finishedAt'])
-
+  const startedAt = optNum(raw['startedAt']) ?? 0
   return {
     turnId,
     taskId,
-    attempt,
+    attempt: optNum(raw['attempt']) ?? 1,
     agentId,
     agentName,
     model,
-    upstreamModelId,
-    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-    nodeId,
-    cwd,
+    upstreamModelId: optTrim(raw['upstreamModelId']) ?? '',
+    ...opt('thinkingLevel', optTrim(raw['thinkingLevel'])),
+    nodeId: optTrim(raw['nodeId']) ?? 'local',
+    cwd: optTrim(raw['cwd']) ?? '',
     status: statusRaw as AcpTurnStatus,
-    toolStepCount,
-    ...(usage !== undefined ? { usage } : {}),
-    ...(contextUsed !== undefined ? { contextUsed } : {}),
-    ...(contextSize !== undefined ? { contextSize } : {}),
-    ...(lastError !== undefined ? { lastError } : {}),
-    mcpStatus,
-    assistantTimestamp,
+    toolStepCount: Array.isArray(raw['toolSteps']) ? raw['toolSteps'].length : 0,
+    ...opt('usage', parseAcpUsage(raw['usage'])),
+    ...opt('contextUsed', optNonNegInt(raw['contextUsed'])),
+    ...opt('contextSize', optPosInt(raw['contextSize'])),
+    ...opt('lastError', optNonBlank(raw['lastError'])),
+    mcpStatus: parseMcpStatus(raw['mcpStatus']) ?? 'unsupported',
+    assistantTimestamp: optNum(raw['assistantTimestamp']) ?? 0,
     startedAt,
-    updatedAt,
-    ...(finishedAt !== undefined ? { finishedAt } : {}),
+    updatedAt: optNum(raw['updatedAt']) ?? startedAt,
+    ...opt('finishedAt', optNum(raw['finishedAt'])),
   }
 }
 

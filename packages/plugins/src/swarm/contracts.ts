@@ -220,21 +220,21 @@ export interface SwarmCoordinator {
 
 const nonEmptyStr = () => s.string({ minLength: 1, pattern: /\S/ })
 
-export const retainedWorktreeSchema = s.object({
+const worktreeIdentityProps = {
   memberName: s.string(),
   nodeId: nonEmptyStr(),
   worktreeId: s.string(),
   branch: s.string(),
   path: s.string(),
+}
+
+export const retainedWorktreeSchema = s.object({
+  ...worktreeIdentityProps,
   commitsAhead: s.integer({ minimum: 0 }),
 })
 
 export const uncleanedWorktreeSchema = s.object({
-  memberName: s.string(),
-  nodeId: nonEmptyStr(),
-  worktreeId: s.string(),
-  branch: s.string(),
-  path: s.string(),
+  ...worktreeIdentityProps,
   reason: s.enum(['usage_unverifiable'] as const),
 })
 
@@ -263,27 +263,20 @@ export const boardPostSchema = s.object({
   createdAt: s.number({ minimum: 0 }),
 })
 
-const inflightWakeupSchema = s.object({
+const inflightSeqRangeProps = {
   requestId: nonEmptyStr(),
   fromSeq: s.integer({ minimum: 1 }),
   toSeq: s.integer({ minimum: 1 }),
   baseCompletionSeq: s.integer({ minimum: 0 }),
   attempt: s.optional(s.integer({ minimum: 0 })),
-})
+}
 
+const inflightWakeupSchema = s.object(inflightSeqRangeProps)
+const inflightReportSchema = s.object({ ...inflightSeqRangeProps, hadActiveWorkers: s.boolean() })
 const inflightNudgeSchema = s.object({
   requestId: nonEmptyStr(),
   taskSeq: s.integer({ minimum: 1 }),
   baseCompletionSeq: s.integer({ minimum: 0 }),
-  attempt: s.optional(s.integer({ minimum: 0 })),
-})
-
-const inflightReportSchema = s.object({
-  requestId: nonEmptyStr(),
-  fromSeq: s.integer({ minimum: 1 }),
-  toSeq: s.integer({ minimum: 1 }),
-  baseCompletionSeq: s.integer({ minimum: 0 }),
-  hadActiveWorkers: s.boolean(),
   attempt: s.optional(s.integer({ minimum: 0 })),
 })
 

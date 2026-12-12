@@ -4,6 +4,7 @@
  */
 import type { ConversationScope } from '../conversation.js'
 import { FORWARD_ID_PATTERN } from '../core-input-rules.js'
+import { CORE_HTTP_ROUTES, type CoreHttpRouteKey } from '../core-rpc-routes.js'
 import type { ExecutionText } from '../locale.js'
 import type {
   JsonSchema,
@@ -205,6 +206,11 @@ export const CORE_SKILL_ID_SCHEMA: Schema<string> = s.string({ pattern: REQUEST_
 export const CORE_NODE_ID_SCHEMA: Schema<string> = SCHEMA_PRIMITIVES.nodeIdString
 export const CORE_FORWARD_ID_SCHEMA: Schema<string> = s.string({ pattern: FORWARD_ID_PATTERN })
 
+export const CORE_ID_INPUT_SCHEMA = s.object({ id: CORE_ID_SCHEMA })
+export const CORE_NODE_ID_INPUT_SCHEMA = s.object({ id: CORE_NODE_ID_SCHEMA })
+export const CORE_FORWARD_ID_INPUT_SCHEMA = s.object({ id: CORE_FORWARD_ID_SCHEMA })
+export const CORE_CONV_ID_INPUT_SCHEMA = s.object({ conversationId: SCHEMA_PRIMITIVES.safePositiveInt })
+
 /** Deep-clone a TypeBox / protocol schema into a plain symbol-free JSON Schema object. */
 export function cloneProtocolJsonSchema(schema: unknown): JsonSchema {
   return JSON.parse(JSON.stringify(schema)) as JsonSchema
@@ -231,3 +237,70 @@ export function extendCoreObjectSchema(
     ...(cloned.not !== undefined ? { not: cloned.not } : {}),
   }
 }
+
+type SplitRouteKey<K extends CoreHttpRouteKey> =
+  K extends `${infer D}.${infer I}` ? { readonly domain: D; readonly id: I } : never
+
+type CoreOpActionInput = CoreOperationActionSpec | false | undefined
+type ResolvedAction<A extends CoreOpActionInput> = A extends false ? false : CoreOperationActionSpec
+type ResolvedDelegate<D extends CoreOperationDelegate | undefined> =
+  D extends CoreOperationDelegate ? { readonly delegate: D } : unknown
+
+export interface DefineCoreOpInput<
+  TAction extends CoreOpActionInput = undefined,
+  TDelegate extends CoreOperationDelegate | undefined = undefined,
+> {
+  readonly description: ExecutionText
+  readonly inputSchema?: JsonSchema
+  readonly outputSchema?: JsonSchema
+  /** Extra HTTP overrides merged on top of `CORE_HTTP_ROUTES[key]`. */
+  readonly http?: Omit<CoreOperationHttpSpec, 'method' | 'path'>
+  readonly cli: CoreOperationCliSpec
+  /** Defaults to `{ exposeToPrompt: false }` unless `false` or custom fields are given. */
+  readonly action?: TAction
+  readonly delegate?: TDelegate
+}
+
+/**
+ * Declarative builder for a single `CoreOperationSpec`:
+ * derives `domain`/`id` from `key`, auto-spreads `CORE_HTTP_ROUTES[key]`, defaults
+ * `inputSchema` -> `CORE_EMPTY_INPUT_SCHEMA`, `outputSchema` -> `CORE_OBJECT_OUTPUT_SCHEMA`,
+ * and `action` -> `{ exposeToPrompt: false }`, while preserving exact literal types.
+ */
+export function defineCoreOp<
+  const K extends CoreHttpRouteKey,
+  const TAction extends CoreOpActionInput = undefined,
+  const TDelegate extends CoreOperationDelegate | undefined = undefined,
+>(
+  key: K,
+  spec: DefineCoreOpInput<TAction, TDelegate>,
+): CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {
+  readonly action: ResolvedAction<TAction>
+} & ResolvedDelegate<TDelegate> {
+  const dot = key.indexOf('.')
+  const domain = key.slice(0, dot)
+  const id = key.slice(dot + 1)
+  const action = spec.action === false ? false : { exposeToPrompt: false, ...spec.action }
+  return {
+    key,
+    domain,
+    id,
+    description: spec.description,
+    inputSchema: spec.inputSchema ?? CORE_EMPTY_INPUT_SCHEMA,
+    outputSchema: spec.outputSchema ?? CORE_OBJECT_OUTPUT_SCHEMA,
+    http: { ...CORE_HTTP_ROUTES[key], ...spec.http },
+    cli: spec.cli,
+    action,
+    ...(spec.delegate !== undefined ? { delegate: spec.delegate } : {}),
+  } as CoreOperationSpec<K, SplitRouteKey<K>['domain'], SplitRouteKey<K>['id']> & {
+    readonly action: ResolvedAction<TAction>
+  } & ResolvedDelegate<TDelegate>
+}
+
+export const reqPos = (field: string, label?: string): readonly CoreOperationPositionalSpec[] => [
+  label !== undefined ? { field, required: true, label } : { field, required: true },
+]
+
+export const optPos = (field: string, label?: string): readonly CoreOperationPositionalSpec[] => [
+  label !== undefined ? { field, required: false, label } : { field, required: false },
+]

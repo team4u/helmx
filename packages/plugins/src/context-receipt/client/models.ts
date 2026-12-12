@@ -20,7 +20,8 @@ const OUTCOMES = new Set<string>(['pending', 'ok', 'error', 'aborted', 'deferred
 const BASELINE_STATUSES = new Set<string>(['reset', 'stable', 'drifted'])
 const RESET_REASONS = new Set<string>(['initial', 'model_changed', 'context_boundary'])
 
-const isPlainRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v)
+const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v)
 const isNonNeg = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const isSignedInt = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v)
 const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((item) => typeof item === 'string')
@@ -28,6 +29,20 @@ const isStrArr = (v: unknown): v is string[] => Array.isArray(v) && v.every((ite
 const reqNum = (r: Record<string, unknown>, k: string, min = 0): number | null =>
   isNonNeg(r[k]) && r[k] >= min ? r[k] : null
 const reqStr = (r: Record<string, unknown>, k: string): string | null => (typeof r[k] === 'string' ? r[k] : null)
+
+function pickKeys<K extends string, V>(
+  raw: Record<string, unknown>,
+  keys: readonly K[],
+  read: (value: unknown) => V | null,
+): Record<K, V> | null {
+  const out = {} as Record<K, V>
+  for (const k of keys) {
+    const v = read(raw[k])
+    if (v === null) return null
+    out[k] = v
+  }
+  return out
+}
 
 export function parseMeasuredUsage(raw: unknown): ContextReceiptMeasuredUsage | null {
   if (!isPlainRecord(raw)) return null
@@ -60,7 +75,14 @@ export function parseReceiptSection(raw: unknown): ContextReceiptSection | null 
   const estimatedTokens = reqNum(raw, 'estimatedTokens')
   const sha256 = reqStr(raw, 'sha256')
   const diff = raw['diff']
-  if (id === null || chars === null || estimatedTokens === null || sha256 === null || typeof diff !== 'string' || !SECTION_DIFFS.has(diff)) {
+  if (
+    id === null ||
+    chars === null ||
+    estimatedTokens === null ||
+    sha256 === null ||
+    typeof diff !== 'string' ||
+    !SECTION_DIFFS.has(diff)
+  ) {
     return null
   }
   return {
@@ -73,54 +95,61 @@ export function parseReceiptSection(raw: unknown): ContextReceiptSection | null 
   }
 }
 
+const REQ_POS_KEYS = ['seq', 'conversationId', 'taskId', 'attempt'] as const
+const REQ_NON_NEG_KEYS = [
+  'boundaryEpoch',
+  'at',
+  'baseSystemChars',
+  'baseSystemEstimatedTokens',
+  'sectionsChars',
+  'sectionsEstimatedTokens',
+  'toolCount',
+  'toolsChars',
+  'toolsEstimatedTokens',
+  'historyMessageCount',
+  'historyChars',
+  'historyEstimatedTokens',
+  'totalEstimatedTokens',
+  'warnCount',
+] as const
+const REQ_STR_KEYS = ['model', 'baseSystemSha256', 'sectionsSha256', 'toolsSha256', 'prefixSha256'] as const
+const REQ_STR_ARR_KEYS = ['toolNames', 'removedSectionIds', 'addedToolNames', 'removedToolNames'] as const
+
 export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
   if (!isPlainRecord(raw)) return null
   const baselineStatus = raw['baselineStatus']
   const outcome = raw['outcome']
+  const prefixChanged = raw['prefixChanged']
+  const durationMs = raw['durationMs']
+  const estimatedTokensDelta = raw['estimatedTokensDelta']
+  const promptTokensDelta = raw['promptTokensDelta']
+  const rawError = raw['errorMessage']
+  const rawReset = raw['resetReason']
   if (
     typeof baselineStatus !== 'string' ||
     !BASELINE_STATUSES.has(baselineStatus) ||
     typeof outcome !== 'string' ||
-    !OUTCOMES.has(outcome)
+    !OUTCOMES.has(outcome) ||
+    typeof prefixChanged !== 'boolean' ||
+    !Array.isArray(raw['sections']) ||
+    (durationMs !== undefined && !isNonNeg(durationMs)) ||
+    (estimatedTokensDelta !== undefined && !isSignedInt(estimatedTokensDelta)) ||
+    (promptTokensDelta !== undefined && !isSignedInt(promptTokensDelta)) ||
+    (rawError !== undefined && typeof rawError !== 'string')
   ) {
     return null
   }
-  const reqPos = ['seq', 'conversationId', 'taskId', 'attempt'] as const
-  const reqNonNeg = [
-    'boundaryEpoch',
-    'at',
-    'baseSystemChars',
-    'baseSystemEstimatedTokens',
-    'sectionsChars',
-    'sectionsEstimatedTokens',
-    'toolCount',
-    'toolsChars',
-    'toolsEstimatedTokens',
-    'historyMessageCount',
-    'historyChars',
-    'historyEstimatedTokens',
-    'totalEstimatedTokens',
-    'warnCount',
-  ] as const
-  const reqStrs = ['model', 'baseSystemSha256', 'sectionsSha256', 'toolsSha256', 'prefixSha256'] as const
-  const reqStrArrs = ['toolNames', 'changedReasons', 'removedSectionIds', 'addedToolNames', 'removedToolNames'] as const
-  if (
-    reqPos.some((k) => reqNum(raw, k, 1) === null) ||
-    reqNonNeg.some((k) => reqNum(raw, k) === null) ||
-    reqStrs.some((k) => reqStr(raw, k) === null) ||
-    reqStrArrs.some((k) => !isStrArr(raw[k])) ||
-    typeof raw['prefixChanged'] !== 'boolean' ||
-    !Array.isArray(raw['sections'])
-  ) {
-    return null
-  }
+  const pos = pickKeys(raw, REQ_POS_KEYS, (v) => (isNonNeg(v) && v >= 1 ? v : null))
+  const nonNeg = pickKeys(raw, REQ_NON_NEG_KEYS, (v) => (isNonNeg(v) ? v : null))
+  const strs = pickKeys(raw, REQ_STR_KEYS, (v) => (typeof v === 'string' ? v : null))
+  const strArrs = pickKeys(raw, REQ_STR_ARR_KEYS, (v) => (isStrArr(v) ? v : null))
+  const changedReasons = isStrArr(raw['changedReasons'])
+    ? (raw['changedReasons'] as ContextReceiptChangeReason[])
+    : null
+  if (!pos || !nonNeg || !strs || !strArrs || !changedReasons) return null
 
-  if (raw['durationMs'] !== undefined && !isNonNeg(raw['durationMs'])) return null
   const measuredUsage = raw['measuredUsage'] !== undefined ? parseMeasuredUsage(raw['measuredUsage']) : undefined
   if (raw['measuredUsage'] !== undefined && measuredUsage === null) return null
-  if (raw['estimatedTokensDelta'] !== undefined && !isSignedInt(raw['estimatedTokensDelta'])) return null
-  if (raw['promptTokensDelta'] !== undefined && !isSignedInt(raw['promptTokensDelta'])) return null
-  if (raw['errorMessage'] !== undefined && typeof raw['errorMessage'] !== 'string') return null
 
   const sections: ContextReceiptSection[] = []
   for (const item of raw['sections']) {
@@ -130,51 +159,23 @@ export function parseReceiptRecord(raw: unknown): ContextReceiptRecord | null {
   }
 
   const resetReason =
-    typeof raw['resetReason'] === 'string' && RESET_REASONS.has(raw['resetReason'])
-      ? (raw['resetReason'] as ContextReceiptResetReason)
-      : undefined
-  const errorMessage =
-    typeof raw['errorMessage'] === 'string' && raw['errorMessage'].length > 0 ? raw['errorMessage'] : undefined
-
+    typeof rawReset === 'string' && RESET_REASONS.has(rawReset) ? (rawReset as ContextReceiptResetReason) : undefined
   return {
-    seq: raw['seq'] as number,
-    conversationId: raw['conversationId'] as number,
-    taskId: raw['taskId'] as number,
-    attempt: raw['attempt'] as number,
-    model: raw['model'] as string,
-    boundaryEpoch: raw['boundaryEpoch'] as number,
-    at: raw['at'] as number,
+    ...pos,
+    ...nonNeg,
+    ...strs,
+    ...strArrs,
+    changedReasons,
     outcome: outcome as ContextReceiptOutcome,
-    ...(raw['durationMs'] !== undefined ? { durationMs: raw['durationMs'] as number } : {}),
-    baseSystemChars: raw['baseSystemChars'] as number,
-    baseSystemEstimatedTokens: raw['baseSystemEstimatedTokens'] as number,
-    baseSystemSha256: raw['baseSystemSha256'] as string,
-    sections,
-    sectionsChars: raw['sectionsChars'] as number,
-    sectionsEstimatedTokens: raw['sectionsEstimatedTokens'] as number,
-    sectionsSha256: raw['sectionsSha256'] as string,
-    toolCount: raw['toolCount'] as number,
-    toolNames: raw['toolNames'] as string[],
-    toolsChars: raw['toolsChars'] as number,
-    toolsEstimatedTokens: raw['toolsEstimatedTokens'] as number,
-    toolsSha256: raw['toolsSha256'] as string,
-    prefixSha256: raw['prefixSha256'] as string,
-    historyMessageCount: raw['historyMessageCount'] as number,
-    historyChars: raw['historyChars'] as number,
-    historyEstimatedTokens: raw['historyEstimatedTokens'] as number,
-    totalEstimatedTokens: raw['totalEstimatedTokens'] as number,
-    ...(raw['estimatedTokensDelta'] !== undefined ? { estimatedTokensDelta: raw['estimatedTokensDelta'] as number } : {}),
-    ...(measuredUsage !== undefined && measuredUsage !== null ? { measuredUsage } : {}),
-    ...(raw['promptTokensDelta'] !== undefined ? { promptTokensDelta: raw['promptTokensDelta'] as number } : {}),
-    ...(errorMessage !== undefined ? { errorMessage } : {}),
     baselineStatus: baselineStatus as ContextReceiptBaselineStatus,
-    prefixChanged: raw['prefixChanged'] as boolean,
+    prefixChanged,
+    sections,
+    ...(durationMs !== undefined ? { durationMs } : {}),
+    ...(estimatedTokensDelta !== undefined ? { estimatedTokensDelta } : {}),
+    ...(measuredUsage !== undefined && measuredUsage !== null ? { measuredUsage } : {}),
+    ...(promptTokensDelta !== undefined ? { promptTokensDelta } : {}),
+    ...(typeof rawError === 'string' && rawError.length > 0 ? { errorMessage: rawError } : {}),
     ...(resetReason !== undefined ? { resetReason } : {}),
-    changedReasons: raw['changedReasons'] as ContextReceiptChangeReason[],
-    removedSectionIds: raw['removedSectionIds'] as string[],
-    addedToolNames: raw['addedToolNames'] as string[],
-    removedToolNames: raw['removedToolNames'] as string[],
-    warnCount: raw['warnCount'] as number,
   }
 }
 
@@ -186,7 +187,12 @@ export function parseReceiptSessionDoc(raw: unknown): ContextReceiptSessionDoc |
 }
 
 export function parseReceiptHistoryResult(raw: unknown): ContextReceiptHistoryResult | null {
-  if (!isPlainRecord(raw) || !isNonNeg(raw['conversationId']) || !Array.isArray(raw['receipts']) || !isNonNeg(raw['totalStored'])) {
+  if (
+    !isPlainRecord(raw) ||
+    !isNonNeg(raw['conversationId']) ||
+    !Array.isArray(raw['receipts']) ||
+    !isNonNeg(raw['totalStored'])
+  ) {
     return null
   }
   const receipts: ContextReceiptRecord[] = []

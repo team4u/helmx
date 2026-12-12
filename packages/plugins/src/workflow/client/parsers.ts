@@ -5,6 +5,7 @@
 import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/ui'
 import { extractSchemaFormFields, formatModelShortName } from '@helmx/plugin-client'
 import type { ConversationEntry, ConversationSummary, ToolViewProps } from '@helmx/protocol/browser'
+import type { SavedWorkflowDetail, SavedWorkflowSummary } from '../../contracts.js'
 import type {
   WorkflowPresetHealthStatus,
   WorkflowPresetLastRun,
@@ -399,21 +400,26 @@ export function subagentSteerPreview(view: SubagentSteerView, maxChars = 120): s
 // Workflow library & resume_failed parsers
 // ---------------------------------------------------------------------------
 
-export interface SavedWorkflowView {
-  name: string
-  path?: string
-  runtime?: 'workflow' | 'node'
-  updatedAt: number
-  size: number
-  metadataError?: string
-  description?: string
-  whenToUse?: string
-  phases?: Array<{ title: string; detail?: string; model?: string }>
-  inputSchema?: Record<string, unknown>
-}
+export type SavedWorkflowView = SavedWorkflowSummary
+export type SavedWorkflowDetailView = SavedWorkflowDetail
 
-export interface SavedWorkflowDetailView extends SavedWorkflowView {
-  script: string
+const opt = <K extends string, V>(k: K, v: V | undefined): Partial<Record<K, V>> =>
+  v !== undefined ? ({ [k]: v } as Record<K, V>) : {}
+
+function parseStrictFieldList<T>(
+  raw: unknown,
+  key: string,
+  parseItem: (item: unknown) => T | undefined,
+): T[] | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || !Array.isArray(rec[key])) return undefined
+  const out: T[] = []
+  for (const item of rec[key]) {
+    const parsed = parseItem(item)
+    if (parsed === undefined) return undefined
+    out.push(parsed)
+  }
+  return out
 }
 
 function nonNegativeInteger(value: unknown): value is number {
@@ -433,43 +439,29 @@ function parseSavedWorkflowEntry(item: unknown): SavedWorkflowView | undefined {
       const pr = asPlainRecord(p)
       const title = pr !== undefined ? inspectString(pr, 'title') : undefined
       if (pr === undefined || title === undefined) return undefined
-      const detail = inspectString(pr, 'detail')
-      const model = inspectString(pr, 'model')
-      list.push({ title, ...(detail !== undefined ? { detail } : {}), ...(model !== undefined ? { model } : {}) })
+      list.push({ title, ...opt('detail', inspectString(pr, 'detail')), ...opt('model', inspectString(pr, 'model')) })
     }
     if (list.length > 0) phases = list
   }
-  const path = inspectString(rec, 'path')
-  const runtime = rec['runtime'] === 'workflow' || rec['runtime'] === 'node' ? rec['runtime'] : undefined
-  const metadataError = inspectString(rec, 'metadataError')
-  const description = inspectString(rec, 'description')
-  const whenToUse = inspectString(rec, 'whenToUse')
-  const inputSchema = asPlainRecord(rec['inputSchema'])
+  const rawRuntime = rec['runtime']
+  const runtime: SavedWorkflowView['runtime'] =
+    rawRuntime === 'workflow' || rawRuntime === 'node' ? rawRuntime : undefined
   return {
     name,
     updatedAt: rec['updatedAt'],
     size: rec['size'],
-    ...(path !== undefined ? { path } : {}),
-    ...(runtime !== undefined ? { runtime } : {}),
-    ...(metadataError !== undefined ? { metadataError } : {}),
-    ...(description !== undefined ? { description } : {}),
-    ...(whenToUse !== undefined ? { whenToUse } : {}),
-    ...(phases !== undefined ? { phases } : {}),
-    ...(inputSchema !== undefined ? { inputSchema } : {}),
+    ...opt('path', inspectString(rec, 'path')),
+    ...opt('runtime', runtime),
+    ...opt('metadataError', inspectString(rec, 'metadataError')),
+    ...opt('description', inspectString(rec, 'description')),
+    ...opt('whenToUse', inspectString(rec, 'whenToUse')),
+    ...opt('phases', phases),
+    ...opt('inputSchema', asPlainRecord(rec['inputSchema'])),
   }
 }
 
-export function parseSavedWorkflowList(raw: unknown): SavedWorkflowView[] | undefined {
-  const rec = asPlainRecord(raw)
-  if (rec === undefined || !Array.isArray(rec['workflows'])) return undefined
-  const out: SavedWorkflowView[] = []
-  for (const item of rec['workflows']) {
-    const entry = parseSavedWorkflowEntry(item)
-    if (entry === undefined) return undefined
-    out.push(entry)
-  }
-  return out
-}
+export const parseSavedWorkflowList = (raw: unknown): SavedWorkflowView[] | undefined =>
+  parseStrictFieldList(raw, 'workflows', parseSavedWorkflowEntry)
 
 export function parseWorkflowDetail(raw: unknown): SavedWorkflowDetailView | undefined {
   const rec = asPlainRecord(raw)
@@ -562,17 +554,8 @@ export function parseWorkflowRunSummary(raw: unknown): WorkflowRunSummary | unde
   return rec as unknown as WorkflowRunSummary
 }
 
-export function parseWorkflowRunList(raw: unknown): WorkflowRunSummary[] | undefined {
-  const rec = asPlainRecord(raw)
-  if (rec === undefined || !Array.isArray(rec['runs'])) return undefined
-  const out: WorkflowRunSummary[] = []
-  for (const item of rec['runs']) {
-    const parsed = parseWorkflowRunSummary(item)
-    if (parsed === undefined) return undefined
-    out.push(parsed)
-  }
-  return out
-}
+export const parseWorkflowRunList = (raw: unknown): WorkflowRunSummary[] | undefined =>
+  parseStrictFieldList(raw, 'runs', parseWorkflowRunSummary)
 
 export function parseWorkflowRunResult(raw: unknown): WorkflowRunSummary | undefined {
   const rec = asPlainRecord(raw)
@@ -685,17 +668,8 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
   }
 }
 
-export function parseWorkflowPresetList(raw: unknown): WorkflowPresetView[] | undefined {
-  const rec = asPlainRecord(raw)
-  if (rec === undefined || !Array.isArray(rec['presets'])) return undefined
-  const out: WorkflowPresetView[] = []
-  for (const item of rec['presets']) {
-    const parsed = parseWorkflowPresetView(item)
-    if (parsed === undefined) return undefined
-    out.push(parsed)
-  }
-  return out
-}
+export const parseWorkflowPresetList = (raw: unknown): WorkflowPresetView[] | undefined =>
+  parseStrictFieldList(raw, 'presets', parseWorkflowPresetView)
 
 export function parseWorkflowPresetSaveResult(
   raw: unknown,

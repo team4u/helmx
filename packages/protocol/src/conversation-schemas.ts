@@ -23,128 +23,93 @@ import { Type, type Static } from 'typebox'
 import type { ConversationAttachmentRef } from './artifact.js'
 import { MAX_CONTEXT_REFERENCES_PER_INPUT, type ContextReference } from './context-reference.js'
 import { CONVERSATION_STATUSES, type ConversationInput, type ConversationSummary } from './conversation.js'
+import { TB, type AssertExact } from './typebox-primitives.js'
 
-const NonEmptyString = Type.String({ minLength: 1 })
-/** At least one non-whitespace character (attachment ids must not be blank). */
-const NonWhitespaceString = Type.String({ pattern: /\S/.source })
-const BoundedNonWhitespaceString = Type.String({ pattern: /\S/.source, maxLength: 256 })
-const SafePositiveInt = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
-const SafeNonNegativeInt = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
+const BoundedNonWhitespace = Type.String({ pattern: /\S/.source, maxLength: 256 })
 /** Non-empty trimmed single-line string with no ASCII control characters (0x00-0x1f, 0x7f). */
-const TrimmedSingleLineNoControlPattern = /^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$/
+const TrimmedNoControl = /^[^\s\x00-\x1f\x7f](?:[^\x00-\x1f\x7f]*[^\s\x00-\x1f\x7f])?$/
 /** String with no ASCII control characters (0x00-0x1f, 0x7f). */
-const NoControlCharsPattern = /^[^\x00-\x1f\x7f]*$/
-
-/** Status enum derived from the protocol's canonical `CONVERSATION_STATUSES` (never a second copy). */
-const CONVERSATION_STATUS_SCHEMA = Type.Enum(CONVERSATION_STATUSES)
-const CONVERSATION_OWNERSHIP_SCHEMA = Type.Enum(['human', 'helmx'] as const)
-const INPUT_ORIGIN_SCHEMA = Type.Enum(['human', 'agent', 'trigger'] as const)
-const WHEN_BUSY_SCHEMA = Type.Enum(['steer', 'followUp', 'reject'] as const)
-const WHEN_PENDING_ASK_SCHEMA = Type.Enum(['supersede', 'reject'] as const)
+const NoControlChars = /^[^\x00-\x1f\x7f]*$/
 
 const ConversationAttachmentRefSchema = Type.Object({
-  id: NonWhitespaceString,
-  name: NonEmptyString,
-  mimeType: NonEmptyString,
-  size: SafeNonNegativeInt,
+  id: TB.nonWhitespace,
+  name: TB.nonEmpty,
+  mimeType: TB.nonEmpty,
+  size: TB.safeNonNegInt,
 })
 
-const ContextReferenceSchema = Type.Object(
-  {
-    provider: Type.String({
-      minLength: 1,
-      maxLength: 128,
-      pattern: TrimmedSingleLineNoControlPattern.source,
-    }),
-    id: Type.String({
-      minLength: 1,
-      maxLength: 1024,
-      pattern: TrimmedSingleLineNoControlPattern.source,
-    }),
-    label: Type.String({
-      minLength: 1,
-      maxLength: 256,
-      pattern: TrimmedSingleLineNoControlPattern.source,
-    }),
-    hint: Type.Optional(Type.String({ maxLength: 512, pattern: NoControlCharsPattern.source })),
-    icon: Type.Optional(Type.String({ maxLength: 64, pattern: NoControlCharsPattern.source })),
-    target: Type.Optional(Type.String({ maxLength: 512, pattern: NoControlCharsPattern.source })),
-  },
-  { additionalProperties: false },
-)
+const ContextReferenceSchema = TB.strictObj({
+  provider: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 128 }),
+  id: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 1024 }),
+  label: TB.pattern(TrimmedNoControl, { minLength: 1, maxLength: 256 }),
+  hint: Type.Optional(TB.pattern(NoControlChars, { maxLength: 512 })),
+  icon: Type.Optional(TB.pattern(NoControlChars, { maxLength: 64 })),
+  target: Type.Optional(TB.pattern(NoControlChars, { maxLength: 512 })),
+})
 
-const ConversationInputChannelSchema = Type.Object(
-  {
-    pluginId: NonWhitespaceString,
-    externalMessageId: Type.Optional(BoundedNonWhitespaceString),
-    externalThreadId: Type.Optional(BoundedNonWhitespaceString),
-    senderName: Type.Optional(BoundedNonWhitespaceString),
-  },
-  { additionalProperties: false },
-)
+const ConversationInputChannelSchema = TB.strictObj({
+  pluginId: TB.nonWhitespace,
+  externalMessageId: Type.Optional(BoundedNonWhitespace),
+  externalThreadId: Type.Optional(BoundedNonWhitespace),
+  senderName: Type.Optional(BoundedNonWhitespace),
+})
 
 const ConversationInputDtoSchema = Type.Object({
-  id: NonEmptyString,
+  id: TB.nonEmpty,
   text: Type.String(),
-  origin: INPUT_ORIGIN_SCHEMA,
-  whenBusy: Type.Optional(WHEN_BUSY_SCHEMA),
-  whenPendingAsk: Type.Optional(WHEN_PENDING_ASK_SCHEMA),
-  createdAt: SafeNonNegativeInt,
+  origin: Type.Enum(['human', 'agent', 'trigger'] as const),
+  whenBusy: Type.Optional(Type.Enum(['steer', 'followUp', 'reject'] as const)),
+  whenPendingAsk: Type.Optional(Type.Enum(['supersede', 'reject'] as const)),
+  createdAt: TB.safeNonNegInt,
   meta: Type.Optional(Type.Record(Type.String(), Type.Unknown())),
   attachments: Type.Optional(Type.Array(ConversationAttachmentRefSchema)),
   references: Type.Optional(Type.Array(ContextReferenceSchema, { maxItems: MAX_CONTEXT_REFERENCES_PER_INPUT })),
   channel: Type.Optional(ConversationInputChannelSchema),
 })
 
-const CONVERSATION_CONTEXT_USAGE_SCHEMA = Type.Object(
-  {
-    tokens: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
-    contextWindow: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
-    compacting: Type.Optional(Type.Boolean()),
-  },
-  { additionalProperties: false },
-)
+const CONVERSATION_CONTEXT_USAGE_SCHEMA = TB.strictObj({
+  tokens: Type.Union([Type.Number({ minimum: 0 }), Type.Null()]),
+  contextWindow: Type.Optional(Type.Number({ exclusiveMinimum: 0 })),
+  compacting: Type.Optional(Type.Boolean()),
+})
 
-const ConversationForkSourceSchema = Type.Object(
-  {
-    conversationId: SafePositiveInt,
-    entryId: Type.Optional(SafePositiveInt),
-  },
-  { additionalProperties: false },
-)
+const ConversationForkSourceSchema = TB.strictObj({
+  conversationId: TB.safePosInt,
+  entryId: Type.Optional(TB.safePosInt),
+})
 
 const ConversationSummarySchema = Type.Object({
-  id: SafePositiveInt,
+  id: TB.safePosInt,
   title: Type.String(),
-  profileId: NonEmptyString,
+  profileId: TB.nonEmpty,
   tags: Type.Array(Type.String()),
-  parentConversationId: Type.Optional(SafePositiveInt),
+  parentConversationId: Type.Optional(TB.safePosInt),
   parentToolCallId: Type.Optional(Type.String()),
   forkedFrom: Type.Optional(ConversationForkSourceSchema),
-  ownedBy: Type.Optional(CONVERSATION_OWNERSHIP_SCHEMA),
+  ownedBy: Type.Optional(Type.Enum(['human', 'helmx'] as const)),
   nodeId: Type.Optional(Type.String()),
-  cwd: NonEmptyString,
+  cwd: TB.nonEmpty,
   model: Type.String(),
   modelOverride: Type.Optional(Type.String()),
   effectiveModelRef: Type.Optional(Type.String()),
   runtimeModelOverride: Type.Optional(Type.Boolean()),
   thinkingLevel: Type.String(),
   thinkingLevelOverride: Type.Optional(Type.String()),
-  status: CONVERSATION_STATUS_SCHEMA,
+  status: Type.Enum(CONVERSATION_STATUSES),
   doing: Type.Optional(Type.String()),
   lastError: Type.Optional(Type.String()),
-  stateChangeSeq: SafeNonNegativeInt,
-  completionSeq: SafeNonNegativeInt,
-  lastEntryId: Type.Optional(SafeNonNegativeInt),
+  stateChangeSeq: TB.safeNonNegInt,
+  completionSeq: TB.safeNonNegInt,
+  lastEntryId: Type.Optional(TB.safeNonNegInt),
   contextUsage: Type.Optional(CONVERSATION_CONTEXT_USAGE_SCHEMA),
   unread: Type.Boolean(),
   pinned: Type.Boolean(),
-  pendingAskCount: SafeNonNegativeInt,
-  runDurationMs: Type.Optional(SafeNonNegativeInt),
-  runStartedAt: Type.Optional(SafeNonNegativeInt),
-  pendingAskSince: Type.Optional(SafeNonNegativeInt),
-  createdAt: SafeNonNegativeInt,
-  updatedAt: SafeNonNegativeInt,
+  pendingAskCount: TB.safeNonNegInt,
+  runDurationMs: Type.Optional(TB.safeNonNegInt),
+  runStartedAt: Type.Optional(TB.safeNonNegInt),
+  pendingAskSince: Type.Optional(TB.safeNonNegInt),
+  createdAt: TB.safeNonNegInt,
+  updatedAt: TB.safeNonNegInt,
 })
 
 /** Validated runtime shapes of the conversation DTOs (distinct from `REQUEST_SCHEMAS`, the HTTP request bodies). */
@@ -155,9 +120,6 @@ export const CONVERSATION_DTO_SCHEMAS = Object.freeze({
   summary: ConversationSummarySchema,
 })
 
-type AssertExact<A, B> = [A] extends [B] ? ([B] extends [A] ? true : never) : never
-
-// Bi-directional compile-time lock: the DTO interfaces and their runtime schemas can never drift again.
 const _conversationDtoSchemaParityLocks: [
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.attachmentRef>, ConversationAttachmentRef>,
   AssertExact<Static<typeof CONVERSATION_DTO_SCHEMAS.contextReference>, ContextReference>,

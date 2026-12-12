@@ -1,5 +1,6 @@
 /** Pure state parsing, card synthesis, filtering, validation, and starter preset builders for builtin:tiers client. */
 import type { HelmxLocale, HostModelEntry, ModelTierSpec } from '@helmx/protocol/browser'
+import type { TierTemplate } from '../contracts.js'
 
 export const TIERS_PLUGIN_ID = 'builtin:tiers' as const
 export const TIERS_STATE_DOC = 'state' as const
@@ -9,14 +10,7 @@ const TIER_TEMPLATE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
 
 export type TiersManagerTab = 'tiers' | 'templates'
 export type TierAvailabilityStatus = 'available' | 'disabled' | 'unavailable'
-
-export interface TierTemplateView {
-  id: string
-  name: string
-  description?: string
-  tiers: Record<string, ModelTierSpec>
-  updatedAt: number
-}
+export type TierTemplateView = TierTemplate
 
 export interface TierItemView {
   id: string

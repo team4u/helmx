@@ -33,38 +33,11 @@ export interface PortForwardPluginConfig {
   allowPublicBind?: boolean
 }
 
-export interface PortForwardRule {
-  id: string
-  name: string
-  nodeId: string
-  listenHost: string
-  listenPort: number
-  targetHost: string
-  targetPort: number
-  enabled: boolean
-  createdAt: number
-  updatedAt: number
-}
+const LISTENER_STATE_SCHEMA = s.enum(['stopped', 'listening', 'error'] as const, {
+  description: 'Live Hub listener state',
+})
 
-export interface PortForwardRulesDoc {
-  items: PortForwardRule[]
-}
-
-export type PortForwardListenerState = 'stopped' | 'listening' | 'error'
-
-export interface PortForwardRuntimeEntry {
-  listenerState: PortForwardListenerState
-  activeConnections: number
-  totalConnections: number
-  lastError?: string
-  startedAt?: number
-}
-
-export interface PortForwardRuntimeDoc {
-  byId: Record<string, PortForwardRuntimeEntry>
-}
-
-export const MAPPING_VIEW_SCHEMA = s.object({
+const PORT_FORWARD_RULE_SCHEMA = s.object({
   id: s.string({ description: 'Unique rule identifier' }),
   name: s.string({ description: 'Human-readable rule label' }),
   nodeId: s.string({ description: 'Target compute node ID (e.g. local or remote nodeId)' }),
@@ -75,16 +48,35 @@ export const MAPPING_VIEW_SCHEMA = s.object({
   enabled: s.boolean({ description: 'Persisted desired enabled state' }),
   createdAt: s.number({ description: 'Creation timestamp in epoch milliseconds' }),
   updatedAt: s.number({ description: 'Last update timestamp in epoch milliseconds' }),
-  listenerState: s.enum(['stopped', 'listening', 'error'] as const, {
-    description: 'Live Hub listener state',
-  }),
+})
+
+const PORT_FORWARD_RUNTIME_PROPS = {
+  listenerState: LISTENER_STATE_SCHEMA,
   activeConnections: s.integer({ description: 'Number of currently open forwarded TCP connections' }),
   totalConnections: s.integer({ description: 'Cumulative accepted TCP connections since listener start' }),
   lastError: s.optional(s.string({ description: 'Most recent listen or tunnel error message if any' })),
   startedAt: s.optional(s.number({ description: 'Listener start timestamp in epoch milliseconds' })),
+}
+
+const PORT_FORWARD_RUNTIME_ENTRY_SCHEMA = s.object(PORT_FORWARD_RUNTIME_PROPS)
+
+export const MAPPING_VIEW_SCHEMA = s.extend(PORT_FORWARD_RULE_SCHEMA, {
+  ...PORT_FORWARD_RUNTIME_PROPS,
   nodeOnline: s.optional(s.boolean({ description: 'Current online status of the target node when known' })),
 })
+
+export type PortForwardListenerState = Infer<typeof LISTENER_STATE_SCHEMA>
+export type PortForwardRule = Infer<typeof PORT_FORWARD_RULE_SCHEMA>
+export type PortForwardRuntimeEntry = Infer<typeof PORT_FORWARD_RUNTIME_ENTRY_SCHEMA>
 export type PortForwardViewItem = Infer<typeof MAPPING_VIEW_SCHEMA>
+
+export interface PortForwardRulesDoc {
+  items: PortForwardRule[]
+}
+
+export interface PortForwardRuntimeDoc {
+  byId: Record<string, PortForwardRuntimeEntry>
+}
 
 export const LIST_OUTPUT_SCHEMA = s.object({
   items: s.array(MAPPING_VIEW_SCHEMA, {
