@@ -613,6 +613,45 @@ test('without frontend dependency declaration, install keeps original command (-
   assert.ok(installCall.args.includes('--omit=dev'))
   assert.equal(installCall.args.includes('--no-save'), false)
   assert.equal(installCall.args.some((a) => a.startsWith('leftmost')), false)
+
+  // Non-object top-level package.json ([], null, 42) fails install with 422 plugin_package_install_failed
+  // without starting npm, while invalid JSON and non-object helmx retain 500 plugin_manifest_invalid.
+  for (const [label, content] of [
+    ['array', '[]'],
+    ['null', 'null'],
+    ['number', '42'],
+  ] as const) {
+    const nonObjCalls: NpmCall[] = []
+    const nonObjMgr = makeTestPackageManager(useTempDir(t, `helmx-pkg-nonobj-${label}-`), async (cmd, args, opts) => {
+      nonObjCalls.push({ cmd, args, cwd: opts.cwd })
+      return { code: 0, stdout: '', stderr: '' }
+    })
+    const badSrc = join(workDir, `nonobj-${label}`)
+    mkdirSync(badSrc, { recursive: true })
+    writeJson(join(badSrc, 'plugin.json'), { id: `nonobj-${label}`, main: 'index.ts' })
+    writeFileSync(join(badSrc, 'index.ts'), `export default { id: 'nonobj-${label}', definePlugin() {} }\n`, 'utf8')
+    writeFileSync(join(badSrc, 'package.json'), content, 'utf8')
+    await assert.rejects(
+      nonObjMgr.install(badSrc),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'plugin_package_install_failed' &&
+        err.status === 422 &&
+        /expected JSON object/.test(err.message),
+    )
+    assert.equal(nonObjCalls.length, 0, `npm must not run for non-object package.json (${label})`)
+    throwsCode(() => resolvePluginClientBuildPlan(badSrc), 'invalid_plugin_manifest')
+  }
+
+  const badHelmxSrc = join(workDir, 'bad-helmx-install')
+  mkdirSync(badHelmxSrc, { recursive: true })
+  writeJson(join(badHelmxSrc, 'plugin.json'), { id: 'bad-helmx-install', main: 'index.ts' })
+  writeFileSync(join(badHelmxSrc, 'index.ts'), `export default { id: 'bad-helmx-install', definePlugin() {} }\n`, 'utf8')
+  writeJson(join(badHelmxSrc, 'package.json'), { name: 'bad-helmx-install', helmx: 'not-an-object' })
+  await assert.rejects(
+    makeTestPackageManager(useTempDir(t, 'helmx-pkg-bad-helmx-'), runner).install(badHelmxSrc),
+    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid' && err.status === 500,
+  )
 })
 
 test('managed install with valid prebuilt dist-client skips clientDependencies (both without and with backend dependencies)', async (t) => {

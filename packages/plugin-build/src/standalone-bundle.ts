@@ -114,6 +114,7 @@ const STANDALONE_MANIFEST_OPTIONS = {
   ioErrorStatus: 400,
   manifestErrorCode: 'plugin_manifest_invalid',
   manifestErrorStatus: 400,
+  allowNonObjectPackageJson: false,
 } as const;
 
 const STANDALONE_CONTAINMENT_OPTIONS: PluginContainmentErrorOptions = {

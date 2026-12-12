@@ -246,6 +246,14 @@ export async function installRuntimeDeps(
   const declaredClientSpecs = readLoaderManifestLists(inspected).clientDependencies;
   const prebuiltDir = verifyDeclaredPrebuiltDir(dir, inspected);
   const clientSpecs = prebuiltDir !== undefined ? [] : declaredClientSpecs;
+  if (inspected.packageJsonNonObject) {
+    throw new HelmxError(
+      `plugin_package_${stage}_failed`,
+      `invalid package.json in plugin staging directory (${dir}): expected JSON object`,
+      422,
+      { dir },
+    );
+  }
   const parsedPkg = inspected.packageJson;
   const ranges = new Map<string, string>();
   let hasBackendRuntimeDeps = false;

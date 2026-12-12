@@ -34,6 +34,7 @@ export interface InspectPluginDirManifestOptions {
   readonly manifestErrorCode?: ManifestErrorCode;
   readonly manifestErrorStatus?: number;
   readonly readPackageJson?: 'always' | 'when-no-plugin-json';
+  readonly allowNonObjectPackageJson?: boolean;
 }
 
 export interface InspectedPluginDirManifest {
@@ -45,6 +46,7 @@ export interface InspectedPluginDirManifest {
   readonly manifestErrorStatus: number;
   readonly pluginJson?: Record<string, unknown>;
   readonly packageJson?: Record<string, unknown>;
+  readonly packageJsonNonObject?: boolean;
   readonly helmxField?: Record<string, unknown>;
 }
 
@@ -80,6 +82,7 @@ interface ManifestReadPolicy {
   readonly ioErrorStatus: number;
   readonly manifestErrorCode: ManifestErrorCode;
   readonly manifestErrorStatus: number;
+  readonly allowNonObjectPackageJson: boolean;
 }
 
 type ManifestDirContext = Pick<InspectedPluginDirManifest, 'dirLabel' | 'dirAbs' | 'dirReal'>;
@@ -90,6 +93,7 @@ const DEFAULT_READ_POLICY: ManifestReadPolicy = {
   ioErrorStatus: 500,
   manifestErrorCode: 'plugin_manifest_invalid',
   manifestErrorStatus: 500,
+  allowNonObjectPackageJson: true,
 };
 
 const describeError = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -153,7 +157,7 @@ function readOptionalManifestJson(
   dir: ManifestDirContext,
   fileName: 'plugin.json' | 'package.json',
   policy: ManifestReadPolicy,
-): Record<string, unknown> | undefined {
+): { readonly obj?: Record<string, unknown>; readonly nonObject?: boolean } {
   const filePath = join(dir.dirAbs, fileName);
   const { dirDetailKey, ioErrorCode, ioErrorStatus, manifestErrorCode, manifestErrorStatus, pathDetailKey } = policy;
   const baseDetails = { [dirDetailKey]: dir.dirLabel, fileName };
@@ -169,7 +173,7 @@ function readOptionalManifestJson(
   try {
     lstatSync(filePath);
   } catch (err) {
-    if (isMissingErrno(err)) return undefined;
+    if (isMissingErrno(err)) return {};
     throw failIo('Cannot read external plugin', err);
   }
   try {
@@ -196,7 +200,7 @@ function readOptionalManifestJson(
     raw = readFileSync(filePath, 'utf8');
   } catch (err) {
     if (err instanceof HelmxError) throw err;
-    if (isMissingErrno(err)) return undefined;
+    if (isMissingErrno(err)) return {};
     throw failIo('Failed to read external plugin', err);
   }
   let parsed: unknown;
@@ -206,9 +210,10 @@ function readOptionalManifestJson(
     throw failManifest(`External plugin ${fileName} is not valid JSON: ${filePath} (${describeError(err)})`);
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (fileName === 'package.json' && policy.allowNonObjectPackageJson) return { nonObject: true };
     throw failManifest(`External plugin ${fileName} must be a JSON object: ${filePath}`);
   }
-  return parsed as Record<string, unknown>;
+  return { obj: parsed as Record<string, unknown> };
 }
 
 /**
@@ -229,6 +234,7 @@ export function inspectPluginDirManifest(
     ioErrorStatus: options.ioErrorStatus ?? DEFAULT_READ_POLICY.ioErrorStatus,
     manifestErrorCode: options.manifestErrorCode ?? DEFAULT_READ_POLICY.manifestErrorCode,
     manifestErrorStatus: options.manifestErrorStatus ?? DEFAULT_READ_POLICY.manifestErrorStatus,
+    allowNonObjectPackageJson: options.allowNonObjectPackageJson ?? DEFAULT_READ_POLICY.allowNonObjectPackageJson,
   };
   let dirReal: string;
   if (options.dirReal !== undefined) {
@@ -247,11 +253,12 @@ export function inspectPluginDirManifest(
     }
   }
   const dir: ManifestDirContext = { dirLabel, dirAbs, dirReal };
-  const pluginJson = readOptionalManifestJson(dir, 'plugin.json', policy);
-  const packageJson =
+  const pluginJson = readOptionalManifestJson(dir, 'plugin.json', policy).obj;
+  const pkgResult =
     options.readPackageJson === 'when-no-plugin-json' && pluginJson !== undefined
-      ? undefined
+      ? {}
       : readOptionalManifestJson(dir, 'package.json', policy);
+  const packageJson = pkgResult.obj;
 
   const helmxRaw = packageJson?.['helmx'];
   if (helmxRaw !== undefined && (typeof helmxRaw !== 'object' || helmxRaw === null || Array.isArray(helmxRaw))) {
@@ -271,6 +278,7 @@ export function inspectPluginDirManifest(
     manifestErrorStatus: policy.manifestErrorStatus,
     ...(pluginJson !== undefined ? { pluginJson } : {}),
     ...(packageJson !== undefined ? { packageJson } : {}),
+    ...(pkgResult.nonObject ? { packageJsonNonObject: true } : {}),
     ...(helmxField !== undefined ? { helmxField } : {}),
   };
 }
@@ -540,6 +548,7 @@ export function resolvePluginClientBuildPlan(
     ioErrorStatus: 400,
     manifestErrorCode: 'invalid_plugin_manifest',
     manifestErrorStatus: 400,
+    allowNonObjectPackageJson: false,
   });
 
   const rawId = manifest.pluginJson?.['id'] ?? manifest.helmxField?.['id'] ?? manifest.packageJson?.['name'];
@@ -591,7 +600,7 @@ export function readManifestMeta(
         { dirLabel: dirPath, dirAbs, dirReal: nativeRealpathOrFallback(dirAbs) },
         fileName,
         DEFAULT_READ_POLICY,
-      ) ?? {}
+      ).obj ?? {}
     );
   } catch {
     return {};
