@@ -64,6 +64,10 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     createParam: 'create',
     scope: props,
   })
+  const inspectDrawer = useScreenDrawer({
+    param: 'inspect',
+    scope: props,
+  })
 
   const creating = drawer.creating
   const editingId = drawer.itemId
@@ -135,12 +139,20 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
 
   const openCreateDrawer = (presetId?: AcpAgentPresetId): void => {
     setLocalPresetId(presetId)
-    drawer.openCreate({ preset: presetId })
+    drawer.openCreate({ preset: presetId, inspect: undefined })
   }
 
   const closeDrawer = (): void => {
     setLocalPresetId(undefined)
     drawer.close({ preset: undefined })
+  }
+
+  const openInspectDrawer = (executionId: string): void => {
+    inspectDrawer.openItem(executionId, { edit: undefined, create: undefined, preset: undefined })
+  }
+
+  const closeInspectDrawer = (): void => {
+    inspectDrawer.close()
   }
 
   const runProbe = async (): Promise<void> => {
@@ -258,9 +270,13 @@ export function useAcpAgentsModel(props: AcpAgentsScreenProps) {
     openCreateDrawer,
     openEditDrawer: (id: string) => {
       setLocalPresetId(undefined)
-      drawer.openItem(id, { preset: undefined })
+      drawer.openItem(id, { preset: undefined, inspect: undefined })
     },
     closeDrawer,
+    inspectDrawerOpen: inspectDrawer.open,
+    inspectExecutionId: inspectDrawer.itemId,
+    openInspectDrawer,
+    closeInspectDrawer,
     activePresetId,
     applyPreset,
     draft,

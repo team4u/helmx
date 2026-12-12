@@ -14,9 +14,7 @@
  * - Quiet Surface management screen (`acp`), settings summary panel, and composer/timeline/model-center slots.
  */
 import {
-  COMPOSER_DOCK_SLOT,
   COMPOSER_STATUS_SLOT,
-  CONVERSATION_TURN_AUX_SLOT,
   HelmxError,
   MODEL_PROVIDER_DETAIL_SECTION_SLOT,
   SCHEMA_PRIMITIVES,
@@ -105,7 +103,6 @@ import {
   type AcpProcessState,
   type AcpSessionRuntimeDoc,
   type AcpTurnStatus,
-  type AcpTurnToolCall,
   type AcpTurnTrace,
   type AcpTurnUsage,
   type AcpTurnsSessionDoc,
@@ -160,7 +157,6 @@ export {
   type AcpStatusDoc,
   type AcpToolCallRecord,
   type AcpTurnStatus,
-  type AcpTurnToolCall,
   type AcpTurnTrace,
   type AcpTurnUsage,
   type AcpTurnsSessionDoc,
@@ -181,11 +177,6 @@ export interface CreateAcpPluginOptions {
 }
 
 const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'codex', 'claude', '外部代理']
-const ACP_CONTEXT_INVALIDATION_ENTRY_KINDS: ReadonlySet<string> = new Set([
-  'pi.reset',
-  'pi.compaction',
-  'helmx.rewind',
-])
 
 export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinition {
   return {
@@ -275,6 +266,10 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         executionMode: 'agent_turn',
         disableAutoCompaction: true,
         statelessCompletionErrorCode: 'acp_stateless_completion_unsupported',
+        turnTrace: {
+          liveDoc: ACP_RUNTIME_DOC,
+          archiveDoc: ACP_TURNS_DOC,
+        },
       })
 
       const refreshAcpModelCatalog = async (): Promise<void> => {
@@ -413,9 +408,39 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           unsubEntry = ctx.host.onEvent('conversation.entry', (payload) => {
             const entry = asConversationEntryEvent(payload)
             if (!entry) return
-            if (ACP_CONTEXT_INVALIDATION_ENTRY_KINDS.has(entry.kind)) {
+            const rawEntry =
+              isJsonObject(payload) && isJsonObject(payload['entry']) ? payload['entry'] : undefined
+            if (entry.kind === 'pi.assistant' && rawEntry) {
+              const rawId = rawEntry['id']
+              const entryId =
+                typeof rawId === 'string' && rawId.trim() !== ''
+                  ? rawId.trim()
+                  : typeof rawId === 'number' && Number.isFinite(rawId)
+                    ? String(rawId)
+                    : undefined
+              const model0 =
+                Array.isArray(rawEntry['model']) && isJsonObject(rawEntry['model'][0])
+                  ? rawEntry['model'][0]
+                  : undefined
+              const responseId =
+                typeof model0?.['responseId'] === 'string' && model0['responseId'].trim() !== ''
+                  ? model0['responseId'].trim()
+                  : undefined
+              if (entryId !== undefined && responseId !== undefined) {
+                providerHandle?.attachAssistantEntryId(entry.conversationId, responseId, entryId)
+              }
+            } else if (entry.kind === 'pi.reset') {
+              providerHandle?.handleConversationReset(entry.conversationId)
+            } else if (entry.kind === 'helmx.rewind') {
+              const data = rawEntry && isJsonObject(rawEntry['data']) ? rawEntry['data'] : undefined
+              const rawOmitted = Array.isArray(data?.['omittedEntryIds']) ? data['omittedEntryIds'] : []
+              const omittedEntryIds = rawOmitted
+                .filter((id): id is string | number => typeof id === 'string' || typeof id === 'number')
+                .map((id) => String(id))
+              providerHandle?.handleConversationRewind(entry.conversationId, omittedEntryIds)
+            } else if (entry.kind === 'pi.compaction') {
               providerHandle?.invalidateConversationContextOccupancy(entry.conversationId, {
-                clearSize: entry.kind === 'pi.reset',
+                clearSize: false,
               })
             }
           })
@@ -897,13 +922,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       })
 
       ctx.ui.slot({
-        id: 'acp-active-tray',
-        target: COMPOSER_DOCK_SLOT,
-        order: 30,
-        client: { module: 'active-tray.tsx', export: 'AcpActiveTray' },
-      })
-
-      ctx.ui.slot({
         id: 'acp-composer-status',
         target: COMPOSER_STATUS_SLOT,
         order: 6,
@@ -915,13 +933,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         target: MODEL_PROVIDER_DETAIL_SECTION_SLOT,
         order: 20,
         client: { module: 'provider-detail-section.tsx', export: 'AcpProviderDetailSection' },
-      })
-
-      ctx.ui.slot({
-        id: 'acp-turn-trace',
-        target: CONVERSATION_TURN_AUX_SLOT,
-        order: 10,
-        client: { module: 'turn-trace-slot.tsx', export: 'AcpTurnTraceSlot' },
       })
     },
   }

@@ -64,6 +64,7 @@ import {
   resolveOptionalHubUrlForNode,
   type AcpMcpServerHttpSpec,
 } from './mcp-config.js'
+import type { AcpRawToolCallState } from './tool-normalize.js'
 
 export type { AcpMcpServerHttpSpec }
 
@@ -150,7 +151,12 @@ export interface AcpTurnRunOptions {
   onProgress?: (record: AcpExecutionRecord, doing?: string | null) => void
   onThinkingDelta?: (delta: string) => void
   onTextDelta?: (delta: string) => void
-  onToolCallUpdate?: (toolCalls: AcpToolCallRecord[], activeTool: string | undefined) => void
+  onToolCallUpdate?: (
+    toolCalls: AcpToolCallRecord[],
+    activeTool: string | undefined,
+    rawToolCalls?: readonly AcpRawToolCallState[],
+  ) => void
+  onPermissionToolCall?: (toolCallId: string) => void
   onUsageUpdate?: (usage: AcpUsage) => void
   onPromptDispatched?: () => void
   onAskStateChange?: (awaitingAsk: boolean) => void
@@ -160,6 +166,7 @@ export interface AcpTurnRunResult {
   text: string
   thoughtSummary?: string
   toolCalls: AcpToolCallRecord[]
+  rawToolCalls: AcpRawToolCallState[]
   usage?: AcpUsage
   stopReason?: string
 }
@@ -839,8 +846,10 @@ export class AcpProcessPool {
     let assistantText = ''
     let thoughtText = ''
     const toolCallsById = new Map<string, AcpToolCallRecord>()
+    const rawToolCallsById = new Map<string, AcpRawToolCallState>()
     for (const prev of record.toolCalls) {
       toolCallsById.set(prev.toolCallId, { ...prev })
+      rawToolCallsById.set(prev.toolCallId, { ...prev })
     }
     let settledUsage: AcpUsage | undefined
 
@@ -968,13 +977,19 @@ export class AcpProcessPool {
                 ? update['id']
                 : `tc_${toolCallsById.size + 1}`
           const prev = toolCallsById.get(toolCallId)
+          const prevRaw = rawToolCallsById.get(toolCallId)
           const now = Date.now()
           const nextTitle = typeof update['title'] === 'string' ? update['title'] : prev?.title
           const nextKind = typeof update['kind'] === 'string' ? update['kind'] : prev?.kind
+          const nextToolName = extractAcpToolName(update) ?? prevRaw?.toolName
           const nextStatus = typeof update['status'] === 'string' ? update['status'] : prev?.status ?? 'running'
-          const nextInputPreview = truncatePreview(update['rawInput'] ?? update['input']) ?? prev?.inputPreview
+          const rawInput = update['rawInput'] !== undefined ? update['rawInput'] : update['input']
+          const rawOutput = update['rawOutput'] !== undefined ? update['rawOutput'] : update['output']
+          const rawContent = update['content']
+          const rawLocations = update['locations']
+          const nextInputPreview = truncatePreview(rawInput) ?? prev?.inputPreview
           const nextOutputPreview =
-            truncatePreview(update['rawOutput'] ?? update['output'] ?? update['content']) ?? prev?.outputPreview
+            truncatePreview(rawOutput ?? rawContent) ?? prev?.outputPreview
           const next: AcpToolCallRecord = {
             toolCallId,
             ...(nextTitle !== undefined ? { title: nextTitle } : {}),
@@ -985,14 +1000,47 @@ export class AcpProcessPool {
             ...(nextInputPreview !== undefined ? { inputPreview: nextInputPreview } : {}),
             ...(nextOutputPreview !== undefined ? { outputPreview: nextOutputPreview } : {}),
           }
+          const nextRaw: AcpRawToolCallState = {
+            toolCallId,
+            ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+            ...(nextKind !== undefined ? { kind: nextKind } : {}),
+            ...(nextToolName !== undefined ? { toolName: nextToolName } : {}),
+            status: nextStatus,
+            startedAt: prevRaw?.startedAt ?? prev?.startedAt ?? now,
+            updatedAt: now,
+            ...(rawInput !== undefined
+              ? { rawInput }
+              : prevRaw?.rawInput !== undefined
+                ? { rawInput: prevRaw.rawInput }
+                : {}),
+            ...(rawOutput !== undefined
+              ? { rawOutput }
+              : prevRaw?.rawOutput !== undefined
+                ? { rawOutput: prevRaw.rawOutput }
+                : {}),
+            ...(rawContent !== undefined
+              ? { content: rawContent }
+              : prevRaw?.content !== undefined
+                ? { content: prevRaw.content }
+                : {}),
+            ...(rawLocations !== undefined
+              ? { locations: rawLocations }
+              : prevRaw?.locations !== undefined
+                ? { locations: prevRaw.locations }
+                : {}),
+            ...(nextInputPreview !== undefined ? { inputPreview: nextInputPreview } : {}),
+            ...(nextOutputPreview !== undefined ? { outputPreview: nextOutputPreview } : {}),
+          }
           toolCallsById.set(toolCallId, next)
+          rawToolCallsById.set(toolCallId, nextRaw)
           slot.lastActiveAt = now
           armWatchdog()
           const toolList = [...toolCallsById.values()]
+          const rawToolList = [...rawToolCallsById.values()]
           record.toolCalls = toolList
           record.updatedAt = now
           const activeLabel = next.title ?? next.kind ?? 'Running tool'
-          opts.onToolCallUpdate?.(toolList, activeLabel)
+          opts.onToolCallUpdate?.(toolList, activeLabel, rawToolList)
           opts.onProgress?.(record, activeLabel)
         } else if (kind === 'usage_update' || kind === 'usage') {
           const occupancy = parseAcpContextOccupancy(update)
@@ -1013,7 +1061,10 @@ export class AcpProcessPool {
           agentId: agent.id,
           parentConversationId: opts.parentConversationId,
           approvalMode: agent.approvalMode,
-          onEnterAsk: () => {
+          onEnterAsk: (permissionReq) => {
+            if (permissionReq && permissionReq.toolCallId !== '' && !permissionReq.toolCallId.startsWith('interaction_')) {
+              opts.onPermissionToolCall?.(permissionReq.toolCallId)
+            }
             watchdogPaused = true
             clearWatchdog()
             slot.status = 'awaiting_ask'
@@ -1039,8 +1090,10 @@ export class AcpProcessPool {
           onRecordAutoApproval: (req, optionId) => {
             const tcId = req.toolCallId || `perm_${toolCallsById.size + 1}`
             const existingTc = toolCallsById.get(tcId)
+            const existingRaw = rawToolCallsById.get(tcId)
             const now = Date.now()
             toolCallsById.set(tcId, {
+              ...existingTc,
               toolCallId: tcId,
               title: existingTc?.title ?? req.title,
               kind: existingTc?.kind ?? 'permission',
@@ -1048,9 +1101,19 @@ export class AcpProcessPool {
               startedAt: existingTc?.startedAt ?? now,
               updatedAt: now,
             })
+            rawToolCallsById.set(tcId, {
+              ...existingRaw,
+              toolCallId: tcId,
+              title: existingRaw?.title ?? existingTc?.title ?? req.title,
+              kind: existingRaw?.kind ?? existingTc?.kind ?? 'permission',
+              status: existingRaw?.status ?? existingTc?.status ?? `approved:${optionId}`,
+              startedAt: existingRaw?.startedAt ?? existingTc?.startedAt ?? now,
+              updatedAt: now,
+            })
             const toolList = [...toolCallsById.values()]
+            const rawToolList = [...rawToolCallsById.values()]
             record.toolCalls = toolList
-            opts.onToolCallUpdate?.(toolList, undefined)
+            opts.onToolCallUpdate?.(toolList, undefined, rawToolList)
             armWatchdog()
           },
         }),
@@ -1135,6 +1198,7 @@ export class AcpProcessPool {
         text: assistantText,
         ...(thoughtText !== '' ? { thoughtSummary: thoughtText } : {}),
         toolCalls: [...toolCallsById.values()],
+        rawToolCalls: [...rawToolCallsById.values()],
         ...(settledUsage !== undefined ? { usage: settledUsage } : {}),
         ...(typeof respObj['stopReason'] === 'string' ? { stopReason: respObj['stopReason'] } : {}),
       }
@@ -1722,6 +1786,26 @@ function applyProbedContextWindow(
       ? { ...m, contextWindow: probedContextSize }
       : m,
   )
+}
+
+function extractAcpToolName(update: Record<string, unknown>): string | undefined {
+  if (typeof update['toolName'] === 'string' && update['toolName'].trim() !== '') {
+    return update['toolName'].trim()
+  }
+  if (typeof update['name'] === 'string' && update['name'].trim() !== '') {
+    return update['name'].trim()
+  }
+  const meta = isJsonObject(update['_meta']) ? update['_meta'] : undefined
+  if (meta) {
+    if (typeof meta['toolName'] === 'string' && meta['toolName'].trim() !== '') {
+      return meta['toolName'].trim()
+    }
+    const claudeMeta = isJsonObject(meta['claudeCode']) ? meta['claudeCode'] : undefined
+    if (claudeMeta && typeof claudeMeta['toolName'] === 'string' && claudeMeta['toolName'].trim() !== '') {
+      return claudeMeta['toolName'].trim()
+    }
+  }
+  return undefined
 }
 
 function extractChunkText(update: Record<string, unknown>): string {

@@ -785,6 +785,80 @@ async function handleRequest(id, method, params) {
         return
       }
 
+      if (env['FAKE_ACP_INTERLEAVED_TIMELINE'] === '1') {
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'Checking git status...' },
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_interleaved_1',
+            title: 'Run git status',
+            kind: 'execute',
+            status: 'running',
+            rawInput: JSON.stringify({ CommandLine: 'git status --short' }),
+          },
+        })
+        await new Promise((r) => setTimeout(r, 10))
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc_interleaved_1',
+            status: 'completed',
+            rawOutput: JSON.stringify({
+              output: 'Command exited with code 0.\n\nCommand output:\nM src/app.ts\n',
+            }),
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Now reading the modified file.' },
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc_interleaved_2',
+            title: 'Read src/app.ts',
+            kind: 'read',
+            status: 'running',
+            rawInput: { Path: 'src/app.ts', StartLine: 1 },
+          },
+        })
+        await new Promise((r) => setTimeout(r, 10))
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc_interleaved_2',
+            status: 'completed',
+            content: [{ type: 'text', text: 'export const app = 1\n' }],
+          },
+        })
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'All done.' },
+          },
+        })
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: { stopReason: 'end_turn', usage: { inputTokens: 80, outputTokens: 40 } },
+        })
+        return
+      }
+
       if (env['FAKE_ACP_DELAY_MS']) {
         const ms = Number(env['FAKE_ACP_DELAY_MS'])
         await new Promise((r) => setTimeout(r, ms))

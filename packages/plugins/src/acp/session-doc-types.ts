@@ -4,6 +4,12 @@
  *
  * Strictly zero Node imports and zero runtime `@helmx/protocol` imports so plugin client bundles stay lightweight.
  */
+import type {
+  ExternalTurnArchiveDoc,
+  ExternalTurnLiveDoc,
+  ExternalTurnToolStep,
+  ExternalTurnTrace,
+} from '@helmx/protocol'
 
 export const ACP_SESSION_DOC = 'acp_session' as const
 export const ACP_TURNS_DOC = 'acp_turns' as const
@@ -16,17 +22,6 @@ export type AcpProcessState = 'running' | 'awaiting_ask' | 'warm' | 'standby'
 
 export type AcpTurnStatus = 'running' | 'awaiting_ask' | 'completed' | 'failed' | 'aborted'
 
-export interface AcpTurnToolCall {
-  toolCallId: string
-  title?: string
-  kind?: string
-  status?: string
-  startedAt?: number
-  updatedAt?: number
-  inputPreview?: string
-  outputPreview?: string
-}
-
 export interface AcpTurnUsage {
   inputTokens: number
   outputTokens: number
@@ -36,11 +31,17 @@ export interface AcpTurnUsage {
   totalTokens: number
 }
 
-export interface AcpTurnTrace {
-  /** Stable turn ID (also emitted as `AssistantMessage.responseId` and persisted in KV for `acp.inspect`). */
+export interface AcpTurnTrace extends ExternalTurnTrace {
+  /** Stable turn ID (also emitted as `AssistantMessage.responseId`). */
   turnId: string
   taskId: number
   attempt: number
+  /** Exact `AssistantMessage.timestamp` emitted by the ACP provider (for timeline correlation). */
+  assistantTimestamp: number
+  /** Committed `pi.assistant` entry ID stamped on `conversation.entry` (used for `helmx.rewind` pruning). */
+  assistantEntryId?: string
+  /** Normalized native-aligned tool steps spliced into the conversation timeline by `afterContentIndex`. */
+  toolSteps: ExternalTurnToolStep[]
   agentId: string
   agentName: string
   /** Canonical model ref (`acp/<agentId>/<modelId>`). */
@@ -51,21 +52,12 @@ export interface AcpTurnTrace {
   nodeId: string
   cwd: string
   status: AcpTurnStatus
-  /** Currently active tool title/kind while running; omitted once settled. */
-  currentTool?: string
-  /** Number of tool calls completed/settled so far in this turn. */
-  completedToolCount: number
-  toolCalls: AcpTurnToolCall[]
-  thoughtSummary?: string
-  outputPreview: string
   usage?: AcpTurnUsage
   /** Latest rolling upstream context occupancy (`usage_update.used` / `usage_update.size`) observed for this turn. */
   contextUsed?: number
   contextSize?: number
   lastError?: string
   mcpStatus: AcpMcpStatus
-  /** Exact `AssistantMessage.timestamp` emitted by the ACP provider (for timeline correlation). */
-  assistantTimestamp: number
   startedAt: number
   updatedAt: number
   finishedAt?: number
@@ -82,17 +74,23 @@ export interface AcpBindingSummary {
   updatedAt: number
 }
 
-/** Public durable sessionDoc (`acp_turns`, `{ public: true, durable: true }`). */
-export interface AcpTurnsSessionDoc {
-  activeTurn: AcpTurnTrace | null
+/**
+ * Public durable sessionDoc (`acp_turns`, `{ public: true, durable: true }`).
+ * Written only on turn settlement, reset/rewind invalidation, or idle occupancy updates on `lastBinding`
+ * (never mid-turn, keeping SQLite churn zero and `settledTimelinePrefix` strictly stable).
+ */
+export interface AcpTurnsSessionDoc extends ExternalTurnArchiveDoc {
   /** Archived turns in chronological order (newest last, capped at `ACP_TURNS_MAX_ARCHIVED = 50`). */
   turns: AcpTurnTrace[]
   /** Last known binding summary (persists across restarts so standby UI still displays honest `mcpStatus`). */
   lastBinding?: AcpBindingSummary
 }
 
-/** Public ephemeral sessionDoc (`acp_runtime`, `{ public: true, durable: false }`). */
-export interface AcpSessionRuntimeDoc {
+/**
+ * Public ephemeral sessionDoc (`acp_runtime`, `{ public: true, durable: false }`).
+ * Holds live process/MCP/occupancy state and the in-flight `activeTurn` (null when idle).
+ */
+export interface AcpSessionRuntimeDoc extends ExternalTurnLiveDoc {
   agentId: string
   agentName: string
   nodeId: string
@@ -101,6 +99,7 @@ export interface AcpSessionRuntimeDoc {
   mcpStatus: AcpMcpStatus
   contextUsed?: number
   contextSize?: number
+  activeTurn: AcpTurnTrace | null
   updatedAt: number
 }
 

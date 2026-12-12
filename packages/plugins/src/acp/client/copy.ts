@@ -111,7 +111,6 @@ export const ACP_EXEC_DRAWER_KV_EXECUTION: LocalizedText = { en: 'Execution ID',
 export const ACP_EXEC_DRAWER_KV_NODE: LocalizedText = { en: 'Node', 'zh-CN': '节点' }
 export const ACP_EXEC_DRAWER_KV_CWD: LocalizedText = { en: 'Working Dir', 'zh-CN': '工作目录' }
 export const ACP_EXEC_DRAWER_KV_MODEL: LocalizedText = { en: 'Model', 'zh-CN': '模型' }
-export const ACP_EXEC_DRAWER_KV_MCP: LocalizedText = { en: 'MCP', 'zh-CN': 'MCP 状态' }
 export const ACP_EXEC_DRAWER_KV_USAGE: LocalizedText = { en: 'Usage', 'zh-CN': '用量' }
 export const ACP_EXEC_DRAWER_KV_UPDATED: LocalizedText = { en: 'Updated', 'zh-CN': '更新时间' }
 export const ACP_EXEC_DRAWER_TOOLS_TITLE: LocalizedText = { en: 'Tool Calls', 'zh-CN': '工具调用' }
@@ -121,12 +120,6 @@ export const ACP_EXEC_DRAWER_TOOL_OUTPUT: LocalizedText = { en: 'Output', 'zh-CN
 export const ACP_EXEC_DRAWER_THOUGHT_TITLE: LocalizedText = { en: 'Thought Summary', 'zh-CN': '思考摘要' }
 export const ACP_EXEC_DRAWER_OUTPUT_TITLE: LocalizedText = { en: 'Output Preview', 'zh-CN': '输出预览' }
 export const ACP_EXEC_DRAWER_OUTPUT_EMPTY: LocalizedText = { en: 'No output recorded yet', 'zh-CN': '暂无输出预览' }
-
-export const ACP_BADGE_LABEL = 'ACP'
-export const ACP_TRAY_REGION_ARIA: LocalizedText = { en: 'Active ACP turn', 'zh-CN': '运行中的 ACP 回合' }
-export const ACP_TRAY_OPEN_DRAWER_HINT: LocalizedText = { en: 'Inspect live ACP execution details', 'zh-CN': '点击查看 ACP 实时执行轨迹' }
-export const ACP_TRAY_WORKING_FALLBACK: LocalizedText = { en: 'Running external agent...', 'zh-CN': '外部代理执行中...' }
-export const ACP_TRAY_AWAITING_APPROVAL: LocalizedText = { en: 'Awaiting approval', 'zh-CN': '等待审批确认' }
 
 export const ACP_PROVIDER_DRAWER_TITLE: LocalizedText = { en: 'External ACP Agents', 'zh-CN': '外部 ACP 代理' }
 export const ACP_PROVIDER_DRAWER_EMPTY: LocalizedText = {
@@ -163,7 +156,6 @@ export const ACP_CONTEXT_USAGE_THOUGHT: LocalizedText = { en: 'Thought', 'zh-CN'
 export const ACP_CONTEXT_RUNTIME_HEADING: LocalizedText = { en: 'Runtime & environment', 'zh-CN': '运行态与环境' }
 export const ACP_CONTEXT_NODE_LABEL: LocalizedText = { en: 'Node', 'zh-CN': '节点' }
 export const ACP_CONTEXT_CWD_LABEL: LocalizedText = { en: 'Working dir', 'zh-CN': '工作目录' }
-export const ACP_CONTEXT_INSPECT_TURN: LocalizedText = { en: 'Inspect execution trajectory', 'zh-CN': '查看执行轨迹' }
 
 export function acpContextPillAriaLabel(opts: {
   displayText: string
@@ -208,22 +200,6 @@ export function acpProcessStateLabel(
     case 'standby':
       return isZh ? '待启动' : 'Standby'
   }
-}
-
-export function acpTrayStepsLabel(completedCount: number, locale: HelmxLocale): string {
-  if (locale === 'zh-CN') return `${completedCount} 步`
-  return completedCount === 1 ? '1 step' : `${completedCount} steps`
-}
-
-export function acpTurnTraceTriggerLabel(toolCallCount: number, locale: HelmxLocale): string {
-  if (toolCallCount <= 0) {
-    return locale === 'zh-CN' ? 'ACP · 执行轨迹' : 'ACP · Trace'
-  }
-  return locale === 'zh-CN'
-    ? `ACP · ${toolCallCount} 次工具调用`
-    : toolCallCount === 1
-      ? 'ACP · 1 tool call'
-      : `ACP · ${toolCallCount} tool calls`
 }
 
 export function acpProviderAgentMeta(

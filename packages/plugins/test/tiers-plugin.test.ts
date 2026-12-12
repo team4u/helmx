@@ -639,6 +639,7 @@ test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executio
             executionMode: 'agent_turn',
             defaultNodeId: 'remote-box',
             defaultCwd: '/srv/work',
+            turnTrace: { pluginId: 'builtin:acp', liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' },
           },
           {
             provider: 'acp',
@@ -673,6 +674,11 @@ test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executio
     assert.equal(setRes.tier['executionMode'], 'agent_turn')
     assert.equal(setRes.tier['defaultNodeId'], 'remote-box')
     assert.equal(setRes.tier['defaultCwd'], '/srv/work')
+    assert.deepEqual(setRes.tier['turnTrace'], {
+      pluginId: 'builtin:acp',
+      liveDoc: 'acp_runtime',
+      archiveDoc: 'acp_turns',
+    })
     assert.deepEqual(setRes.tier['thinkingLevels'], ['off', 'low', 'high'])
 
     await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'default-acp', model: 'acp/fake/default' })
@@ -685,10 +691,16 @@ test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executio
     const defaultAcp = listed.tiers.find((t) => t['id'] === 'default-acp')
     const fast = listed.tiers.find((t) => t['id'] === 'fast')
     assert.equal(coding?.['executionMode'], 'agent_turn')
+    assert.deepEqual(coding?.['turnTrace'], {
+      pluginId: 'builtin:acp',
+      liveDoc: 'acp_runtime',
+      archiveDoc: 'acp_turns',
+    })
     assert.equal(defaultAcp?.['executionMode'], 'agent_turn')
     assert.equal(defaultAcp?.['available'], true)
     assert.equal(fast?.['available'], true)
     assert.equal(fast?.['executionMode'], undefined)
+    assert.equal(fast?.['turnTrace'], undefined)
   } finally {
     await host.dispose().catch(() => {})
     await cleanupDir(dataDir)

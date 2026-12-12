@@ -74,6 +74,11 @@ const TIER_SPEC_SCHEMA = s.object({
   thinkingLevel: s.optional(s.string()),
   description: s.optional(s.string({ maxLength: MODEL_TIER_DESCRIPTION_MAX_LENGTH })),
 })
+const TURN_TRACE_SOURCE_SCHEMA = s.object({
+  pluginId: SCHEMA_PRIMITIVES.nonEmptyString,
+  liveDoc: SCHEMA_PRIMITIVES.nonEmptyString,
+  archiveDoc: SCHEMA_PRIMITIVES.nonEmptyString,
+})
 const TIER_ENTRY_SCHEMA = s.object({
   id: s.string(),
   model: s.string(),
@@ -85,6 +90,7 @@ const TIER_ENTRY_SCHEMA = s.object({
   executionMode: s.optional(s.enum(MODEL_EXECUTION_MODES)),
   defaultNodeId: s.optional(s.string()),
   defaultCwd: s.optional(s.string()),
+  turnTrace: s.optional(TURN_TRACE_SOURCE_SCHEMA),
 })
 const TEMPLATE_SCHEMA = s.object({
   id: s.string(),

@@ -87,7 +87,7 @@ export interface HandleAcpInboundRequestContext {
   agentId: string
   parentConversationId: number
   approvalMode: AcpApprovalMode
-  onEnterAsk: () => void
+  onEnterAsk: (permissionReq?: AcpPermissionRequestParams) => void
   onLeaveAsk: () => void
   onRecordAutoApproval?: (req: AcpPermissionRequestParams, optionId: string) => void
 }
@@ -160,7 +160,7 @@ export async function handleAcpInboundRequest(
       fields,
     }
 
-    ctx.onEnterAsk()
+    ctx.onEnterAsk(req)
     try {
       const result = await ctx.host.createAsk(spec)
       if (result.status !== 'answered') {

@@ -3,7 +3,7 @@
  * Displays honest upstream ACP `usage_update` occupancy (`2.3%/1M` or `24.5k`) using the exact
  * `helmx-toolbar-pill` visual language, or a compact warning pill when `mcpStatus === 'hub_url_missing'`,
  * and returns `null` when silent and healthy. Clicking opens a Radix Popover with context occupancy,
- * latest turn token usage, runtime/MCP/node/cwd details, and an `<AcpExecutionDrawer>` trigger.
+ * latest turn token usage, and runtime/MCP/node/cwd details (zero drawers opened from chat).
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import './styles.css'
@@ -11,8 +11,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { ComposerStatusSlotProps } from '@helmx/protocol/browser'
 import {
   Badge,
-  Button,
-  HelmxIcon,
   IconButton,
   Popover,
   PopoverClose,
@@ -32,7 +30,6 @@ import {
 import {
   ACP_CONTEXT_CLOSE,
   ACP_CONTEXT_CWD_LABEL,
-  ACP_CONTEXT_INSPECT_TURN,
   ACP_CONTEXT_MCP_MISSING_PILL,
   ACP_CONTEXT_NODE_LABEL,
   ACP_CONTEXT_NO_WINDOW_NOTE,
@@ -51,7 +48,6 @@ import {
   acpMcpStatusLabel,
   acpProcessStateLabel,
 } from './copy.ts'
-import { AcpExecutionDrawer } from './execution-drawer.tsx'
 import { ACP_AGENTS_DOC, parseAgentsDoc } from './models.ts'
 import {
   ACP_RUNTIME_SESSION_DOC,
@@ -71,8 +67,6 @@ import {
 export interface AcpComposerStatusProps extends ComposerStatusSlotProps {
   /** Render popover content inline without portal (for isolated DOM tests). */
   inlinePopover?: boolean
-  /** Render execution drawer inline without portal (for isolated DOM tests). */
-  inlineDrawer?: boolean
 }
 
 export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
@@ -100,8 +94,6 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
   const agents = useMemo(() => parseAgentsDoc(rawAgents), [rawAgents])
 
   const [open, setOpen] = useState(false)
-  const [drawerOpen, setDrawerOpen] = useState(false)
-  const [everOpenedDrawer, setEverOpenedDrawer] = useState(false)
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const prevConversationIdRef = useRef(conversationId)
 
@@ -109,18 +101,16 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
     if (prevConversationIdRef.current === conversationId) return
     prevConversationIdRef.current = conversationId
     setOpen(false)
-    setDrawerOpen(false)
-    setEverOpenedDrawer(false)
   }, [conversationId])
 
   if (resolved === null) return null
 
   const matchingRuntime = runtime !== null && runtime.agentId === resolved.agentId ? runtime : null
   const matchingActiveTurn =
-    turnsDoc?.activeTurn !== null &&
-    turnsDoc?.activeTurn !== undefined &&
-    turnsDoc.activeTurn.agentId === resolved.agentId
-      ? turnsDoc.activeTurn
+    matchingRuntime?.activeTurn !== null &&
+    matchingRuntime?.activeTurn !== undefined &&
+    matchingRuntime.activeTurn.agentId === resolved.agentId
+      ? matchingRuntime.activeTurn
       : null
   const matchingBinding =
     turnsDoc?.lastBinding !== undefined && turnsDoc.lastBinding.agentId === resolved.agentId
@@ -160,7 +150,6 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
     resolved.agentId
   const nodeId = matchingRuntime?.nodeId ?? matchingActiveTurn?.nodeId ?? matchingBinding?.nodeId
   const cwd = matchingRuntime?.cwd || matchingActiveTurn?.cwd || matchingBinding?.cwd || undefined
-  const inspectableTurn = matchingActiveTurn ?? latestArchivedTurn
   const latestUsage = matchingActiveTurn?.usage ?? latestArchivedTurn?.usage
 
   const stateLabel = acpProcessStateLabel(processState, locale)
@@ -197,9 +186,8 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
     mcpStatus === 'mounted' ? 'ok' : mcpStatus === 'hub_url_missing' ? 'warn' : 'neutral'
 
   return (
-    <>
-      <Popover open={open} onOpenChange={setOpen}>
-        <PopoverTrigger asChild>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
           <button
             type="button"
             className={`helmx-toolbar-pill acp-context-trigger${pillToneClass}`}
@@ -320,33 +308,7 @@ export function AcpComposerStatus(props: AcpComposerStatusProps): ReactNode {
               </div>
             ) : null}
           </div>
-
-          {inspectableTurn !== null ? (
-            <div className="acp-context-popover-footer">
-              <Button
-                variant="secondary"
-                size="xs"
-                onClick={() => {
-                  setOpen(false)
-                  setEverOpenedDrawer(true)
-                  setDrawerOpen(true)
-                }}
-              >
-                <span>{t(ACP_CONTEXT_INSPECT_TURN)}</span>
-                <HelmxIcon name="chevron-right" size={12} />
-              </Button>
-            </div>
-          ) : null}
         </PopoverContent>
-      </Popover>
-      {everOpenedDrawer && inspectableTurn !== null ? (
-        <AcpExecutionDrawer
-          open={drawerOpen}
-          turn={inspectableTurn}
-          inline={props.inlineDrawer}
-          onClose={() => setDrawerOpen(false)}
-        />
-      ) : null}
-    </>
+    </Popover>
   )
 }

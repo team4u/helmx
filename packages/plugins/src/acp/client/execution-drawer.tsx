@@ -34,16 +34,11 @@ import {
   type AcpInspectDto,
 } from './execution-models.ts'
 import {
-  turnTraceToInspectDto,
-  type AcpTurnTrace,
-} from './turn-models.ts'
-import {
   ACP_EXEC_DRAWER_DEFAULT_TITLE,
   ACP_EXEC_DRAWER_ERROR,
   ACP_EXEC_DRAWER_ERROR_TITLE,
   ACP_EXEC_DRAWER_KV_CWD,
   ACP_EXEC_DRAWER_KV_EXECUTION,
-  ACP_EXEC_DRAWER_KV_MCP,
   ACP_EXEC_DRAWER_KV_MODEL,
   ACP_EXEC_DRAWER_KV_NODE,
   ACP_EXEC_DRAWER_KV_RUNTIME,
@@ -59,7 +54,6 @@ import {
   ACP_EXEC_DRAWER_TOOL_INPUT,
   ACP_EXEC_DRAWER_TOOL_OUTPUT,
   acpExecutionStatusLabel,
-  acpMcpStatusLabel,
   acpToolStatusLabel,
 } from './copy.ts'
 
@@ -68,8 +62,6 @@ const POLL_INTERVAL_MS = 2_000
 export interface AcpExecutionDrawerProps {
   open: boolean
   executionId?: string
-  /** Direct turn trace from `acp_turns` sessionDoc (bypasses `inspect` RPC & polling). */
-  turn?: AcpTurnTrace
   agentType?: string
   label?: string
   nodeId?: string
@@ -82,7 +74,6 @@ export interface AcpExecutionDrawerProps {
 export function AcpExecutionDrawer({
   open,
   executionId,
-  turn,
   agentType,
   label,
   nodeId,
@@ -94,22 +85,21 @@ export function AcpExecutionDrawer({
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
 
-  const isDirectTurn = turn !== undefined
-  const resolvedExecutionId = turn?.turnId ?? executionId ?? ''
+  const resolvedExecutionId = executionId?.trim() ?? ''
 
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | undefined>(undefined)
-  const [fetchedData, setFetchedData] = useState<AcpInspectDto | undefined>(undefined)
+  const [data, setData] = useState<AcpInspectDto | undefined>(undefined)
   const [fetchNonce, setFetchNonce] = useState(0)
 
   // Reset cached payload if the target executionId changes.
   useEffect(() => {
-    setFetchedData(undefined)
+    setData(undefined)
     setError(undefined)
-  }, [resolvedExecutionId, isDirectTurn])
+  }, [resolvedExecutionId])
 
   useEffect(() => {
-    if (!open || isDirectTurn || resolvedExecutionId === '') return
+    if (!open || resolvedExecutionId === '') return
     let cancelled = false
     setLoading(true)
     setError(undefined)
@@ -121,7 +111,7 @@ export function AcpExecutionDrawer({
         if (parsed === undefined) {
           setError(t(ACP_EXEC_DRAWER_ERROR))
         } else {
-          setFetchedData(parsed)
+          setData(parsed)
         }
       })
       .catch((err: unknown) => {
@@ -134,11 +124,10 @@ export function AcpExecutionDrawer({
     return () => {
       cancelled = true
     }
-  }, [ctx, open, isDirectTurn, resolvedExecutionId, fetchNonce])
+  }, [ctx, open, resolvedExecutionId, fetchNonce])
 
-  const data: AcpInspectDto | undefined = isDirectTurn ? turnTraceToInspectDto(turn) : fetchedData
   const effectiveStatus = data?.status ?? fallbackStatus
-  const shouldPoll = !isDirectTurn && open && !loading && error === undefined && isActiveAcpStatus(data?.status)
+  const shouldPoll = open && !loading && error === undefined && isActiveAcpStatus(data?.status)
 
   useEffect(() => {
     if (!shouldPoll) return
@@ -155,9 +144,7 @@ export function AcpExecutionDrawer({
   const drawerTitle =
     label && label.trim() !== ''
       ? label.trim()
-      : turn?.agentName && turn.agentName.trim() !== ''
-        ? turn.agentName.trim()
-        : t(ACP_EXEC_DRAWER_DEFAULT_TITLE)
+      : t(ACP_EXEC_DRAWER_DEFAULT_TITLE)
 
   const kvItems: Array<{ key: ReactNode; value: ReactNode }> = [
     ...(runtimeLabel ? [{ key: t(ACP_EXEC_DRAWER_KV_RUNTIME), value: <Badge tone="accent" mono>{runtimeLabel}</Badge> }] : []),
@@ -165,18 +152,6 @@ export function AcpExecutionDrawer({
     ...(effectiveNodeId ? [{ key: t(ACP_EXEC_DRAWER_KV_NODE), value: <span className="mono">{effectiveNodeId}</span> }] : []),
     ...(data?.cwd ? [{ key: t(ACP_EXEC_DRAWER_KV_CWD), value: <span className="mono break-word">{data.cwd}</span> }] : []),
     ...(data?.model ? [{ key: t(ACP_EXEC_DRAWER_KV_MODEL), value: <ModelBadge model={data.model} thinkingLevel={data.thinkingLevel} /> }] : []),
-    ...(turn !== undefined
-      ? [
-          {
-            key: t(ACP_EXEC_DRAWER_KV_MCP),
-            value: (
-              <Badge tone={turn.mcpStatus === 'mounted' ? 'ok' : turn.mcpStatus === 'hub_url_missing' ? 'warn' : 'neutral'}>
-                {acpMcpStatusLabel(turn.mcpStatus, locale)}
-              </Badge>
-            ),
-          },
-        ]
-      : []),
     ...(data?.usage ? [{ key: t(ACP_EXEC_DRAWER_KV_USAGE), value: <span className="mono tabular-nums">{formatAcpUsageText(data.usage)}</span> }] : []),
     ...(data?.updatedAt !== undefined && data.updatedAt > 0
       ? [{ key: t(ACP_EXEC_DRAWER_KV_UPDATED), value: <span className="tabular-nums">{formatCompactTimestamp(data.updatedAt)}</span> }]
@@ -202,17 +177,15 @@ export function AcpExecutionDrawer({
       }
       meta={resolvedExecutionId !== '' ? <MonoId value={resolvedExecutionId} /> : undefined}
       footer={
-        !isDirectTurn ? (
-          <Button
-            variant="secondary"
-            size="sm"
-            icon="rotate-cw"
-            pending={loading}
-            onClick={() => setFetchNonce((n) => n + 1)}
-          >
-            {t(ACP_EXEC_DRAWER_REFRESH)}
-          </Button>
-        ) : undefined
+        <Button
+          variant="secondary"
+          size="sm"
+          icon="rotate-cw"
+          pending={loading}
+          onClick={() => setFetchNonce((n) => n + 1)}
+        >
+          {t(ACP_EXEC_DRAWER_REFRESH)}
+        </Button>
       }
     >
       {loading && data === undefined ? (

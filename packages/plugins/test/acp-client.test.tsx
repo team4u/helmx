@@ -7,6 +7,7 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as React from 'react'
@@ -43,16 +44,13 @@ registerTerminalCssStub()
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
 const { AcpExecutionInspectSlot } = await import('../src/acp/client/execution-slot.tsx')
-const { AcpActiveTray } = await import('../src/acp/client/active-tray.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
-const { AcpTurnTraceSlot } = await import('../src/acp/client/turn-trace-slot.tsx')
 const { AcpProviderDetailSection } = await import('../src/acp/client/provider-detail-section.tsx')
 const { isAcpExternalExecution, parseAcpInspectOutput } = await import('../src/acp/client/execution-models.ts')
 const {
   ACP_RUNTIME_SESSION_DOC,
   ACP_TURNS_SESSION_DOC,
   formatAcpContextTokens,
-  matchAcpTurnForAssistant,
   parseAcpRuntimeDoc,
   parseAcpTurnTrace,
   parseAcpTurnsDoc,
@@ -280,7 +278,10 @@ describe('builtin:acp Web UI & bundle checks', () => {
     resetHappyDom()
   })
 
-  test('builds standalone plugin client bundle cleanly with @helmx/plugin-build (CSS policy + containment)', async () => {
+  test('builds standalone plugin client bundle cleanly with @helmx/plugin-build (CSS policy + containment) and verifies active-tray & turn-trace-slot are removed', async () => {
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'active-tray.tsx')), false, 'active-tray.tsx must be deleted')
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'turn-trace-slot.tsx')), false, 'turn-trace-slot.tsx must be deleted')
+
     const outDir = await makeTempDir('acp-client-bundle-')
     try {
       const built = await buildPluginClientBundleDir({
@@ -291,13 +292,11 @@ describe('builtin:acp Web UI & bundle checks', () => {
           'screen.tsx',
           'settings.tsx',
           'execution-slot.tsx',
-          'active-tray.tsx',
           'composer-status.tsx',
-          'turn-trace-slot.tsx',
           'provider-detail-section.tsx',
         ],
       })
-      assert.equal(Object.keys(built.manifest.modules).length, 7)
+      assert.equal(Object.keys(built.manifest.modules).length, 5)
     } finally {
       await cleanupDir(outDir)
     }
@@ -705,78 +704,82 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
   })
 
-  test('AcpActiveTray (COMPOSER_DOCK_SLOT): renders live activeTurn, opens AcpExecutionDrawer, collapses on settle', async () => {
-    const activeTurn = {
-      turnId: 'acp_turn_1',
-      taskId: 42,
-      attempt: 1,
-      agentId: 'codex',
-      agentName: 'Codex CLI',
-      model: 'acp/codex/o3',
-      upstreamModelId: 'o3',
-      nodeId: 'local',
-      cwd: '/srv/repo',
-      status: 'running',
-      currentTool: 'edit src/app.ts',
-      completedToolCount: 3,
-      toolCalls: [
-        {
-          toolCallId: 'tc_1',
-          title: 'read_file',
-          status: 'completed',
-          inputPreview: '{"path":"src/app.ts"}',
-          outputPreview: 'export const x = 1',
-        },
-        {
-          toolCallId: 'tc_2',
-          title: 'edit src/app.ts',
-          status: 'running',
-          inputPreview: '{"path":"src/app.ts","diff":"+2"}',
-        },
-      ],
-      outputPreview: 'Updating app.ts...',
-      usage: { inputTokens: 1200, outputTokens: 340, totalTokens: 1540 },
-      mcpStatus: 'mounted',
-      assistantTimestamp: 1700000001000,
-      startedAt: 1700000000000,
-      updatedAt: 1700000001000,
-    }
-
+  test('AcpAgentsScreen wires AcpExecutionDrawer via useScreenDrawer({ param: "inspect" }) with zero window.history calls', async () => {
+    let paramsState: Record<string, string> = { inspect: 'acp_exec_hash_1' }
+    const setParamsCalls: Array<{ patch: Record<string, string | undefined>; opts?: unknown }> = []
+    let inspectCalls = 0
     const harness = createAcpUiHarness({
       locale: 'zh-CN',
-      conversationId: 7,
-      sessionDocs: {
-        [`7:${ACP_TURNS_SESSION_DOC}`]: { activeTurn, turns: [] },
+      docs: {
+        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: {
+          version: 1,
+          agents: [
+            {
+              id: 'agy',
+              name: 'Antigravity CLI',
+              enabled: true,
+              defaultNodeId: 'local',
+              command: 'agy',
+              args: ['acp'],
+              env: {},
+              secretEnvKeys: [],
+              approvalMode: 'auto',
+              idleTimeoutSec: 600,
+              maxConcurrentSessions: 4,
+              selectedModels: [{ id: 'gemini-3-pro' }],
+            },
+          ],
+        },
+        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: { byAgent: {} },
+      },
+      onAction: async (actionId, input) => {
+        if (actionId === 'inspect') {
+          inspectCalls += 1
+          assert.deepEqual(input, { executionId: 'acp_exec_hash_1' })
+          return {
+            executionId: 'acp_exec_hash_1',
+            agentId: 'agy',
+            nodeId: 'local',
+            cwd: '/srv/repo',
+            model: 'gemini-3-pro',
+            status: 'completed',
+            toolCalls: [{ toolCallId: 'tc_h1', title: 'read', status: 'completed' }],
+            outputPreview: 'Inspected via URL hash param.',
+            updatedAt: 1_760_000_000_000,
+          }
+        }
+        return {}
       },
     })
 
     const mounted = mountUi(
-      React.createElement(AcpActiveTray, {
-        conversation: { id: 7 } as never,
+      React.createElement(AcpAgentsScreen, {
+        screenId: 'acp',
+        params: paramsState,
         inlineDrawer: true,
+        setParams: (patch: Record<string, string | undefined>, opts?: unknown) => {
+          setParamsCalls.push({ patch, opts })
+          const next = { ...paramsState }
+          for (const [k, v] of Object.entries(patch)) {
+            if (v === undefined) delete next[k]
+            else next[k] = v
+          }
+          paramsState = next
+        },
       }),
       harness,
     )
     try {
-      const trayBtn = mounted.container.querySelector<HTMLButtonElement>('.acp-active-tray-toggle')
-      assert.ok(trayBtn !== null, 'activeTurn non-null must render live tray button')
-      const text = trayBtn.textContent ?? ''
-      assert.ok(text.includes('Codex CLI'))
-      assert.ok(text.includes('edit src/app.ts'))
-      assert.ok(text.includes('3 步'))
-
-      // Clicking opens AcpExecutionDrawer with live tool calls & MCP status
       await act(async () => {
-        trayBtn.click()
+        await Promise.resolve()
+        await Promise.resolve()
       })
-      const drawerText = mounted.container.textContent ?? ''
-      assert.ok(drawerText.includes('read_file'))
-      assert.ok(drawerText.includes('MCP 已挂载'))
-      assert.ok(drawerText.includes('total 1,540'))
-      // Direct turn mode must not invoke inspect RPC
-      assert.equal(harness.actionCalls.length, 0)
+      assert.equal(inspectCalls, 1)
+      const text = mounted.container.textContent ?? ''
+      assert.ok(text.includes('acp_exec_hash_1'))
+      assert.ok(text.includes('Inspected via URL hash param.'))
 
-      // Close drawer, then settle activeTurn -> tray collapses to 0 DOM nodes
+      // Closing the execution drawer clears `?inspect` through setParams (single Hash Router)
       const closeBtn = [...mounted.container.querySelectorAll('button')].find(
         (b) => b.getAttribute('aria-label')?.includes('关闭') || b.getAttribute('aria-label')?.includes('Close'),
       )
@@ -784,19 +787,14 @@ describe('builtin:acp Web UI & bundle checks', () => {
       await act(async () => {
         closeBtn.click()
       })
-      await act(async () => {
-        harness.setSessionDoc(`7:${ACP_TURNS_SESSION_DOC}`, {
-          activeTurn: null,
-          turns: [{ ...activeTurn, status: 'completed', finishedAt: 1700000002000 }],
-        })
-      })
-      assert.ok(mounted.container.querySelector('.acp-active-tray') === null)
+      assert.equal(paramsState['inspect'], undefined)
+      assert.ok(setParamsCalls.some((c) => Object.hasOwn(c.patch, 'inspect') && c.patch['inspect'] === undefined))
     } finally {
       mounted.unmount()
     }
   })
 
-  test('AcpComposerStatus (COMPOSER_STATUS_SLOT): Quiet Surface occupancy pill, tones, null when silent & healthy, hub_url_missing warning, and Popover + Drawer', async () => {
+  test('AcpComposerStatus (COMPOSER_STATUS_SLOT): Quiet Surface occupancy pill, tones, null when silent & healthy, hub_url_missing warning, and Popover with zero drawer', async () => {
     assert.deepEqual(
       resolveEffectiveAcpModel('tier/coding', [{ id: 'coding', model: 'acp/codex/o3' }]),
       { agentId: 'codex', modelId: 'o3', canonicalModel: 'acp/codex/o3' },
@@ -1003,7 +1001,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
 
     // 5) Occupancy from lastBinding (after restart when runtimeDoc is null) + hub_url_missing warning dot
-    //    + Popover details (occupancy, latest turn usage, runtime/MCP/node/cwd) + AcpExecutionDrawer trigger
+    //    + Popover details (occupancy, latest turn usage, runtime/MCP/node/cwd) and ZERO execution drawer in chat
     const lastTurn = {
       turnId: 'acp_turn_pop_1',
       taskId: 55,
@@ -1015,11 +1013,9 @@ describe('builtin:acp Web UI & bundle checks', () => {
       nodeId: 'gpu-2',
       cwd: '/srv/project',
       status: 'completed',
-      completedToolCount: 1,
-      toolCalls: [
-        { toolCallId: 'tc_p1', title: 'grep_search', status: 'completed', inputPreview: 'usage_update', outputPreview: '3 matches' },
+      toolSteps: [
+        { callId: 'tc_p1', toolName: 'grep_search', status: 'done', input: { query: 'usage_update' }, resultText: '3 matches', afterContentIndex: 0 },
       ],
-      outputPreview: 'Inspection done.',
       usage: { inputTokens: 1200, cacheReadTokens: 400, outputTokens: 340, thoughtTokens: 120, totalTokens: 1940 },
       contextUsed: 24_500,
       contextSize: 1_000_000,
@@ -1034,7 +1030,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
       conversationId: 13,
       sessionDocs: {
         [`13:${ACP_TURNS_SESSION_DOC}`]: {
-          activeTurn: null,
           turns: [lastTurn],
           lastBinding: {
             agentId: 'agy',
@@ -1054,7 +1049,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
         conversation: { id: 13, model: 'acp/agy/gemini-3-pro' } as never,
         effectiveModel: 'acp/agy/gemini-3-pro',
         inlinePopover: true,
-        inlineDrawer: true,
       }),
       popHarness,
     )
@@ -1081,101 +1075,13 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.ok(popText.includes('gpu-2'))
       assert.ok(popText.includes('/srv/project'))
 
-      // Click Inspect execution trajectory button -> opens AcpExecutionDrawer with tool calls
+      // Zero execution drawer button in chat popover
       const inspectBtn = [...popMount.container.querySelectorAll('button')].find((b) =>
-        (b.textContent ?? '').includes('查看执行轨迹'),
+        (b.textContent ?? '').includes('查看执行轨迹') || (b.textContent ?? '').includes('Inspect execution'),
       )
-      assert.ok(inspectBtn !== undefined)
-      await act(async () => {
-        inspectBtn.click()
-      })
-      const drawerText = popMount.container.textContent ?? ''
-      assert.ok(drawerText.includes('grep_search'))
-      assert.ok(drawerText.includes('Inspection done.'))
+      assert.equal(inspectBtn, undefined, 'AcpComposerStatus must NOT render an execution drawer button in chat')
     } finally {
       popMount.unmount()
-    }
-  })
-
-  test('AcpTurnTraceSlot: shows collapsed trace trigger for archived turn and opens AcpExecutionDrawer', async () => {
-    const archivedTurn = {
-      turnId: 'acp_turn_99',
-      taskId: 88,
-      attempt: 1,
-      agentId: 'claude',
-      agentName: 'Claude Code',
-      model: 'acp/claude/sonnet',
-      upstreamModelId: 'sonnet',
-      nodeId: 'local',
-      cwd: '/srv/app',
-      status: 'completed',
-      completedToolCount: 2,
-      toolCalls: [
-        { toolCallId: 'c1', title: 'bash', status: 'completed', inputPreview: 'pnpm test', outputPreview: 'PASS' },
-        { toolCallId: 'c2', title: 'edit', status: 'completed', inputPreview: 'a.ts', outputPreview: 'ok' },
-      ],
-      outputPreview: 'All tests pass.',
-      usage: { inputTokens: 800, outputTokens: 200, totalTokens: 1000 },
-      mcpStatus: 'mounted',
-      assistantTimestamp: 1700000099000,
-      startedAt: 1700000090000,
-      updatedAt: 1700000099000,
-      finishedAt: 1700000099000,
-    }
-    assert.equal(
-      matchAcpTurnForAssistant([archivedTurn as never], { responseId: 'acp_turn_99' })?.turnId,
-      'acp_turn_99',
-    )
-    assert.equal(
-      matchAcpTurnForAssistant([archivedTurn as never], { taskId: 88 })?.turnId,
-      'acp_turn_99',
-    )
-
-    const harness = createAcpUiHarness({
-      locale: 'zh-CN',
-      conversationId: 12,
-      sessionDocs: {
-        [`12:${ACP_TURNS_SESSION_DOC}`]: { activeTurn: null, turns: [archivedTurn] },
-      },
-    })
-
-    // While live=true, trigger stays hidden (live tray owns in-flight state)
-    const liveMount = mountUi(
-      React.createElement(AcpTurnTraceSlot, {
-        conversationId: 12,
-        responseId: 'acp_turn_99',
-        live: true,
-        inlineDrawer: true,
-      }),
-      harness,
-    )
-    try {
-      assert.ok(liveMount.container.querySelector('.acp-turn-trace-trigger') === null)
-    } finally {
-      liveMount.unmount()
-    }
-
-    const settledMount = mountUi(
-      React.createElement(AcpTurnTraceSlot, {
-        conversationId: 12,
-        responseId: 'acp_turn_99',
-        live: false,
-        inlineDrawer: true,
-      }),
-      harness,
-    )
-    try {
-      const btn = settledMount.container.querySelector<HTMLButtonElement>('.acp-turn-trace-trigger')
-      assert.ok(btn !== null)
-      assert.ok((btn.textContent ?? '').includes('ACP · 2 次工具调用'))
-      await act(async () => {
-        btn.click()
-      })
-      const text = settledMount.container.textContent ?? ''
-      assert.ok(text.includes('pnpm test'))
-      assert.ok(text.includes('total 1,000'))
-    } finally {
-      settledMount.unmount()
     }
   })
 
@@ -1329,9 +1235,9 @@ describe('builtin:acp Web UI & bundle checks', () => {
       agentId: 'codex',
       model: 'acp/codex/o3',
       status: 'completed',
-      toolCalls: [
-        { toolCallId: 'tc_a', status: 'done' },
-        { toolCallId: 'tc_b', status: 'running' },
+      toolSteps: [
+        { callId: 'tc_a', toolName: 'read', status: 'done' },
+        { callId: 'tc_b', toolName: 'bash', status: 'running' },
       ],
       usage: { inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, thoughtTokens: Number.NaN, totalTokens: 5 },
       contextUsed: 0,
@@ -1342,14 +1248,13 @@ describe('builtin:acp Web UI & bundle checks', () => {
     assert.equal(turn.agentName, 'codex')
     assert.equal(turn.nodeId, 'local')
     assert.equal(turn.mcpStatus, 'unsupported')
-    assert.equal(turn.completedToolCount, 1)
+    assert.equal(turn.toolStepCount, 2)
     assert.deepEqual(turn.usage, { inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, totalTokens: 5 })
     assert.equal(turn.contextUsed, 0)
     assert.equal(turn.contextSize, undefined)
 
-    // Turns doc & runtime doc shared binding parsing + strict processState/mcpStatus validation
+    // Turns doc & runtime doc shared binding parsing + activeTurn in runtimeDoc only
     const turnsDoc = parseAcpTurnsDoc({
-      activeTurn: { invalid: true },
       turns: [
         { turnId: 't1', taskId: 1, agentId: 'codex', model: 'acp/codex/o3', status: 'running' },
         { turnId: '', taskId: 2, agentId: 'codex', model: 'acp/codex/o3', status: 'running' },
@@ -1362,7 +1267,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
       },
     })
     assert.ok(turnsDoc !== null)
-    assert.equal(turnsDoc.activeTurn, null)
     assert.equal(turnsDoc.turns.length, 1)
     assert.deepEqual(turnsDoc.lastBinding, {
       agentId: 'codex',
@@ -1381,6 +1285,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
         processState: 'warm',
         contextUsed: 42,
         contextSize: 200_000,
+        activeTurn: { invalid: true },
         updatedAt: 99,
       }),
       {
@@ -1392,6 +1297,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
         processState: 'warm',
         contextUsed: 42,
         contextSize: 200_000,
+        activeTurn: null,
         updatedAt: 99,
       },
     )

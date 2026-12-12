@@ -3337,10 +3337,8 @@
   ],
   "uiContributions": [
     "builtin:acp:commandPalette:acp-create",
-    "builtin:acp:plugin.slot:acp-active-tray",
     "builtin:acp:plugin.slot:acp-composer-status",
     "builtin:acp:plugin.slot:acp-provider-detail-section",
-    "builtin:acp:plugin.slot:acp-turn-trace",
     "builtin:acp:plugin.slot:workflow-external-execution-inspect",
     "builtin:acp:screen:acp",
     "builtin:acp:settings.panel:acp-settings",

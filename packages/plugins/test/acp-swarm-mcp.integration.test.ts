@@ -220,13 +220,12 @@ test('Phase 1 E2E: real Hub probe/save + subagent(model: acp/...) + real worktre
 
     // Inspect public `acp_turns` trace on child conversation
     const childTurnsDoc = kernel.plugins.getPublicSessionDoc('builtin:acp', 'acp_turns', childConv.id).value as {
-      activeTurn: unknown
-      turns: Array<{ cwd: string; toolCalls: unknown[]; usage?: { inputTokens?: number } }>
+      turns: Array<{ cwd: string; toolSteps: unknown[]; usage?: { inputTokens?: number } }>
     }
-    assert.equal(childTurnsDoc.activeTurn, null)
+    assert.equal('activeTurn' in childTurnsDoc, false)
     assert.equal(childTurnsDoc.turns.length, 1)
     assert.equal(childTurnsDoc.turns[0]!.cwd, worktreePath)
-    assert.ok(childTurnsDoc.turns[0]!.toolCalls.length >= 1)
+    assert.ok(childTurnsDoc.turns[0]!.toolSteps.length >= 1)
     assert.equal(childTurnsDoc.turns[0]!.usage?.inputTokens, 100)
 
     // 4. Warm resume on the same child conversation (reuses hot process + same worktree)

@@ -9,8 +9,9 @@
  * - Synchronizes non-system message cursors (`acp_session`), handles all 4 routing cases incl.
  *   32 KiB `<conversation_history_handoff>`, unresumable rebuild notices, and `inFlight` crash recovery;
  * - Guards against post-dispatch side-effect replay per `taskId` with non-retryable terminal errors;
- * - Emits pure `thinking_delta` + `text_delta` streams (`stopReason: 'stop'`) and projects dual-channel
- *   tool traces to public `acp_turns` and ephemeral `acp_runtime` sessionDocs.
+ * - Emits pure `thinking_delta` + `text_delta` streams (`stopReason: 'stop'`), splitting blocks at every
+ *   new tool call with exact `afterContentIndex` anchoring, and projects normalized tool traces to
+ *   ephemeral `acp_runtime.activeTurn` (live) and durable `acp_turns.turns` (settled-once).
  */
 import {
   createAssistantMessageEventStream,
@@ -30,6 +31,7 @@ import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import {
   HelmxError,
   errorMessageOf,
+  type ExternalTurnToolStep,
   type HelmxPluginContext,
   type PluginSessionDocHandle,
   type TurnRequestContext,
@@ -43,7 +45,6 @@ import {
   type AcpAgentConfig,
   type AcpContextOccupancy,
   type AcpExecutionRecord,
-  type AcpToolCallRecord,
   type AcpUsage,
 } from './contracts.js'
 import { ignoreConversationNotFound } from '../shared-helpers.js'
@@ -68,18 +69,18 @@ import {
   type AcpProcessState,
   type AcpSessionRuntimeDoc,
   type AcpTurnStatus,
-  type AcpTurnToolCall,
   type AcpTurnTrace,
   type AcpTurnsSessionDoc,
 } from './session-doc-types.js'
+import {
+  normalizeAcpToolCall,
+  type AcpRawToolCallState,
+} from './tool-normalize.js'
 
 const ACP_COMPAT_DEFAULT_CONTEXT_WINDOW = 128_000
 const ACP_COMPAT_DEFAULT_MAX_TOKENS = 16_384
 const MAX_DISPATCHED_TASK_IDS = 512
 const MAX_STORED_TOOL_CALLS_PER_TURN = 60
-const MAX_PREVIEW_CHARS = 512
-const MAX_OUTPUT_PREVIEW_CHARS = 4096
-const MAX_THOUGHT_PREVIEW_CHARS = 2048
 
 const PI_STANDARD_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
@@ -111,6 +112,9 @@ export interface AcpProviderHandle {
     conversationId: number,
     opts: { clearSize: boolean },
   ) => void
+  readonly attachAssistantEntryId: (conversationId: number, turnId: string, entryId: string) => void
+  readonly handleConversationReset: (conversationId: number) => void
+  readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly string[]) => void
   readonly buildBeforeTurnHandoffSection: (conversationId: number) => string | undefined
   readonly markLlmTurnSettled: (conversationId: number) => Promise<void>
   readonly resetDispatchedGuards: () => void
@@ -233,32 +237,6 @@ function mapAcpUsageToPiUsage(usage: AcpUsage | undefined): Usage {
   }
 }
 
-function isToolCallSettled(status: string | undefined): boolean {
-  const norm = status?.trim().toLowerCase() ?? ''
-  return norm !== '' && norm !== 'running' && norm !== 'pending' && norm !== 'in_progress' && norm !== 'working'
-}
-
-function trimPreview(text: string | undefined, maxLen: number): string | undefined {
-  if (text === undefined || text === '') return undefined
-  return text.length > maxLen ? `${text.slice(0, maxLen - 3)}...` : text
-}
-
-function sanitizeToolCallsForDoc(
-  toolCalls: readonly AcpToolCallRecord[],
-  redact: (s: string) => string,
-): AcpTurnToolCall[] {
-  return toolCalls.slice(-MAX_STORED_TOOL_CALLS_PER_TURN).map((tc) => ({
-    toolCallId: tc.toolCallId,
-    ...(tc.title !== undefined ? { title: trimPreview(redact(tc.title), 160) } : {}),
-    ...(tc.kind !== undefined ? { kind: tc.kind } : {}),
-    ...(tc.status !== undefined ? { status: tc.status } : {}),
-    ...(tc.startedAt !== undefined ? { startedAt: tc.startedAt } : {}),
-    ...(tc.updatedAt !== undefined ? { updatedAt: tc.updatedAt } : {}),
-    ...(tc.inputPreview !== undefined ? { inputPreview: trimPreview(redact(tc.inputPreview), MAX_PREVIEW_CHARS) } : {}),
-    ...(tc.outputPreview !== undefined ? { outputPreview: trimPreview(redact(tc.outputPreview), MAX_PREVIEW_CHARS) } : {}),
-  }))
-}
-
 /**
  * Guarantee that any post-dispatch failure produces an `AssistantMessage.errorMessage`
  * for which `pi-ai`'s `isRetryableAssistantError` returns `false`, so `GenerationTask`
@@ -336,6 +314,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       mcpStatus: AcpMcpStatus
       contextUsed?: number
       contextSize?: number
+      activeTurn: AcpTurnTrace | null
     },
   ): void => {
     try {
@@ -392,6 +371,138 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     }
   }
 
+  const attachAssistantEntryId = (conversationId: number, turnId: string, entryId: string): void => {
+    let needsFlush = false
+    ignoreConversationNotFound(() => {
+      const prevTurns = turnsDoc.get(conversationId)
+      if (!prevTurns || prevTurns.turns.length === 0) return
+      const idx = prevTurns.turns.findIndex((t) => t.turnId === turnId)
+      if (idx === -1) return
+      const target = prevTurns.turns[idx]!
+      if (target.assistantEntryId === entryId) return
+      const nextTurns = prevTurns.turns.map((t, i) =>
+        i === idx ? { ...t, assistantEntryId: entryId } : t,
+      )
+      turnsDoc.set(conversationId, {
+        ...prevTurns,
+        turns: nextTurns,
+      })
+      needsFlush = true
+    })
+    if (needsFlush) {
+      void turnsDoc.flush().catch(() => {})
+    }
+  }
+
+  const handleConversationReset = (conversationId: number): void => {
+    const slot = pool.getConversationSlot(conversationId)
+    if (slot) {
+      slot.contextOccupancy = undefined
+    }
+    clearStaleRuntimeOccupancy(conversationId, true)
+
+    let turnsFlush = false
+    ignoreConversationNotFound(() => {
+      const prevTurns = turnsDoc.get(conversationId)
+      if (!prevTurns) return
+      const nextBinding = prevTurns.lastBinding
+        ? {
+            ...stripBindingOccupancy(prevTurns.lastBinding, true),
+            updatedAt: Date.now(),
+          }
+        : undefined
+      const hadTurns = prevTurns.turns.length > 0
+      const hadOccupancy =
+        prevTurns.lastBinding?.contextUsed !== undefined ||
+        prevTurns.lastBinding?.contextSize !== undefined
+      if (!hadTurns && !hadOccupancy) return
+      turnsDoc.set(conversationId, {
+        turns: [],
+        ...(nextBinding !== undefined ? { lastBinding: nextBinding } : {}),
+      })
+      turnsFlush = true
+    })
+    if (turnsFlush) {
+      void turnsDoc.flush().catch(() => {})
+    }
+
+    let sessionFlush = false
+    ignoreConversationNotFound(() => {
+      const prevBinding = sessionDoc.get(conversationId)
+      if (!prevBinding || prevBinding.lastLlmSummarizedTurnId === undefined) return
+      const { lastLlmSummarizedTurnId: _dropped, ...rest } = prevBinding
+      sessionDoc.set(conversationId, rest)
+      sessionFlush = true
+    })
+    if (sessionFlush) {
+      void sessionDoc.flush().catch(() => {})
+    }
+  }
+
+  const handleConversationRewind = (
+    conversationId: number,
+    omittedEntryIds: readonly string[],
+  ): void => {
+    const slot = pool.getConversationSlot(conversationId)
+    if (slot) {
+      slot.contextOccupancy = undefined
+    }
+    clearStaleRuntimeOccupancy(conversationId, false)
+
+    const omittedSet = new Set(omittedEntryIds)
+    let turnsFlush = false
+    let survivingTurns: AcpTurnTrace[] | undefined
+    let prunedAny = false
+    ignoreConversationNotFound(() => {
+      const prevTurns = turnsDoc.get(conversationId)
+      if (!prevTurns) return
+      const nextTurns =
+        omittedSet.size > 0
+          ? prevTurns.turns.filter(
+              (t) => t.assistantEntryId === undefined || !omittedSet.has(t.assistantEntryId),
+            )
+          : prevTurns.turns
+      prunedAny = nextTurns.length !== prevTurns.turns.length
+      survivingTurns = nextTurns
+      const hadUsedOccupancy = prevTurns.lastBinding?.contextUsed !== undefined
+      if (!prunedAny && !hadUsedOccupancy) return
+      const nextBinding = prevTurns.lastBinding
+        ? {
+            ...stripBindingOccupancy(prevTurns.lastBinding, false),
+            updatedAt: Date.now(),
+          }
+        : undefined
+      turnsDoc.set(conversationId, {
+        turns: nextTurns,
+        ...(nextBinding !== undefined ? { lastBinding: nextBinding } : {}),
+      })
+      turnsFlush = true
+    })
+    if (turnsFlush) {
+      void turnsDoc.flush().catch(() => {})
+    }
+
+    if (prunedAny && survivingTurns !== undefined) {
+      let sessionFlush = false
+      ignoreConversationNotFound(() => {
+        const prevBinding = sessionDoc.get(conversationId)
+        if (!prevBinding || prevBinding.lastLlmSummarizedTurnId === undefined) return
+        const stillExists = survivingTurns!.some((t) => t.turnId === prevBinding.lastLlmSummarizedTurnId)
+        if (stillExists) return
+        const fallbackTurnId = survivingTurns![survivingTurns!.length - 1]?.turnId
+        const { lastLlmSummarizedTurnId: _dropped, ...rest } = prevBinding
+        sessionDoc.set(
+          conversationId,
+          fallbackTurnId !== undefined ? { ...rest, lastLlmSummarizedTurnId: fallbackTurnId } : rest,
+        )
+        sessionFlush = true
+      })
+      if (sessionFlush) {
+        void sessionDoc.flush().catch(() => {})
+      }
+    }
+  }
+
   const makeSlotOccupancyObserver = (
     conversationId: number,
     meta: {
@@ -406,6 +517,13 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   ): ((occupancy: AcpContextOccupancy) => void) => {
     return (occupancy: AcpContextOccupancy): void => {
       meta.onObserve?.(occupancy)
+
+      const activeHandler = activeTurnOccupancyHandlers.get(conversationId)
+      if (activeHandler) {
+        activeHandler(occupancy)
+        return
+      }
+
       const currentSlot = meta.getSlot()
       const processState: AcpProcessState = currentSlot
         ? currentSlot.transport.isClosed
@@ -424,13 +542,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         processState,
         mcpStatus,
         ...occupancyFields(occupancy),
+        activeTurn: null,
       })
-
-      const activeHandler = activeTurnOccupancyHandlers.get(conversationId)
-      if (activeHandler) {
-        activeHandler(occupancy)
-        return
-      }
 
       // Idle / between-turn / session-open updates keep `lastBinding` fresh across restarts/refreshes.
       let flushed = false
@@ -499,6 +612,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       mcpStatus: slot.mcpStatus ?? prev.mcpStatus,
       ...(contextUsed !== undefined ? { contextUsed } : {}),
       ...(contextSize !== undefined ? { contextSize } : {}),
+      activeTurn: null,
     })
   }
 
@@ -624,25 +738,43 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     let openedFreshSession = false
     let latestObservedOccupancy: AcpContextOccupancy | undefined
 
-    const updateActiveTurnDoc = (
-      trace: AcpTurnTrace,
-      opts?: { clearStaleBindingOccupancy?: boolean },
-    ): void => {
-      try {
-        const existing = turnsDoc.get(conversationId)
-        const nextLastBinding = existing?.lastBinding !== undefined
-          ? (opts?.clearStaleBindingOccupancy === true
-              ? stripBindingOccupancy(existing.lastBinding, true)
-              : existing.lastBinding)
-          : undefined
-        turnsDoc.set(conversationId, {
-          activeTurn: trace,
-          turns: existing?.turns ?? [],
-          ...(nextLastBinding !== undefined ? { lastBinding: nextLastBinding } : {}),
+    const toolAnchorById = new Map<string, number>()
+    let latestRawToolCalls: readonly AcpRawToolCallState[] = []
+
+    const anchorToolCall = (toolCallId: string): number => {
+      const existing = toolAnchorById.get(toolCallId)
+      if (existing !== undefined) return existing
+      closeThinkingBlock()
+      closeTextBlock()
+      const idx = partial.content.length
+      toolAnchorById.set(toolCallId, idx)
+      return idx
+    }
+
+    const buildNormalizedToolSteps = (
+      rawCalls: readonly AcpRawToolCallState[],
+      nodeId: string,
+      opts?: { markRunningAsError?: boolean },
+    ): ExternalTurnToolStep[] => {
+      const now = Date.now()
+      return rawCalls.slice(-MAX_STORED_TOOL_CALLS_PER_TURN).map((tc) => {
+        const afterContentIndex = anchorToolCall(tc.toolCallId)
+        const step = normalizeAcpToolCall(tc, {
+          afterContentIndex,
+          nodeId,
+          redact: (s) => ctx.host.redact(s),
         })
-      } catch {
-        // Ignore doc errors during shutdown/delete.
-      }
+        if (opts?.markRunningAsError === true && step.status === 'running') {
+          return {
+            ...step,
+            status: 'error',
+            isError: true,
+            endedAt: now,
+            ...(step.startedAt !== undefined ? { durationMs: Math.max(0, now - step.startedAt) } : {}),
+          }
+        }
+        return step
+      })
     }
 
     const archiveTurnDoc = async (
@@ -654,7 +786,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         const prevTurns = existing?.turns ?? []
         const nextTurns = [...prevTurns, trace].slice(-ACP_TURNS_MAX_ARCHIVED)
         turnsDoc.set(conversationId, {
-          activeTurn: null,
           turns: nextTurns,
           ...(bindingSummary !== undefined
             ? { lastBinding: bindingSummary }
@@ -988,7 +1119,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       await sessionDoc.flush()
       bindingWrittenInFlight = true
 
-      // Initialize public `acp_turns.activeTurn` and ephemeral `acp_runtime`.
+      // Initialize ephemeral `acp_runtime` (including live `activeTurn`).
+      // Durable `acp_turns` is intentionally NOT touched mid-turn (zero SQLite churn + stable settledTimelinePrefix).
       let initialOccupancy: AcpContextOccupancy | undefined = slot.contextOccupancy
       if (initialOccupancy === undefined && !openedFreshSession) {
         const prevBinding = turnsDoc.get(conversationId)?.lastBinding
@@ -1004,6 +1136,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         turnId,
         taskId: turnCtx.taskId,
         attempt: turnCtx.attempt,
+        assistantTimestamp: startedAt,
+        toolSteps: [],
         agentId: agent.id,
         agentName: agent.name,
         model: canonicalModelRef,
@@ -1012,27 +1146,31 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         nodeId,
         cwd,
         status: 'running',
-        completedToolCount: 0,
-        toolCalls: [],
-        outputPreview: '',
         ...occupancyFields(initialOccupancy),
         mcpStatus: resolvedMcpStatus,
-        assistantTimestamp: startedAt,
         startedAt,
         updatedAt: startedAt,
       }
-      updateActiveTurnDoc(activeTrace, {
-        clearStaleBindingOccupancy: openedFreshSession && initialOccupancy === undefined,
-      })
-      setRuntimeState(conversationId, {
-        agentId: agent.id,
-        agentName: agent.name,
-        nodeId,
-        cwd,
-        processState: 'running',
-        mcpStatus: resolvedMcpStatus,
-        ...occupancyFields(initialOccupancy),
-      })
+
+      const publishLiveRuntime = (
+        trace: AcpTurnTrace,
+        processState: AcpProcessState,
+        occupancy?: AcpContextOccupancy,
+      ): void => {
+        const occ = occupancy ?? slot.contextOccupancy ?? latestObservedOccupancy
+        setRuntimeState(conversationId, {
+          agentId: agent.id,
+          agentName: agent.name,
+          nodeId,
+          cwd,
+          processState,
+          mcpStatus: resolvedMcpStatus,
+          ...occupancyFields(occ),
+          activeTurn: trace,
+        })
+      }
+
+      publishLiveRuntime(activeTrace, 'running', initialOccupancy)
 
       activeTurnOccupancyHandlers.set(conversationId, (occupancy) => {
         latestObservedOccupancy = occupancy
@@ -1045,7 +1183,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         if (occupancy.size === undefined) {
           delete activeTrace.contextSize
         }
-        updateActiveTurnDoc(activeTrace)
+        publishLiveRuntime(
+          activeTrace,
+          slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
+          occupancy,
+        )
       })
 
       stream.push({ type: 'start', partial })
@@ -1084,46 +1226,28 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         },
         onThinkingDelta: (delta) => {
           pushThinkingDelta(delta)
-          if (activeTrace) {
-            activeTrace = {
-              ...activeTrace,
-              thoughtSummary: trimPreview(ctx.host.redact(turnRecord.thoughtSummary ?? ''), MAX_THOUGHT_PREVIEW_CHARS),
-              updatedAt: Date.now(),
-            }
-            updateActiveTurnDoc(activeTrace)
-          }
         },
         onTextDelta: (delta) => {
           sawTextChunks = true
           pushTextDelta(delta)
-          if (activeTrace) {
-            activeTrace = {
-              ...activeTrace,
-              outputPreview: trimPreview(ctx.host.redact(turnRecord.outputPreview), MAX_OUTPUT_PREVIEW_CHARS) ?? '',
-              updatedAt: Date.now(),
-            }
-            updateActiveTurnDoc(activeTrace)
-          }
         },
-        onToolCallUpdate: (toolCalls, activeTool) => {
+        onPermissionToolCall: (toolCallId) => {
+          anchorToolCall(toolCallId)
+        },
+        onToolCallUpdate: (_toolCalls, _activeTool, rawToolCalls) => {
           if (!activeTrace) return
-          const sanitizedCalls = sanitizeToolCallsForDoc(toolCalls, (s) => ctx.host.redact(s))
-          const completedToolCount = sanitizedCalls.filter((tc) => isToolCallSettled(tc.status)).length
-          const runningCall = [...sanitizedCalls].reverse().find((tc) => !isToolCallSettled(tc.status))
-          const currentTool = runningCall
-            ? (runningCall.title ?? runningCall.kind ?? activeTool)
-            : undefined
+          const rawList = rawToolCalls ?? []
+          latestRawToolCalls = rawList
+          const toolSteps = buildNormalizedToolSteps(rawList, nodeId)
           activeTrace = {
             ...activeTrace,
-            ...(currentTool !== undefined ? { currentTool } : {}),
-            completedToolCount,
-            toolCalls: sanitizedCalls,
+            toolSteps,
             updatedAt: Date.now(),
           }
-          if (currentTool === undefined) {
-            delete activeTrace.currentTool
-          }
-          updateActiveTurnDoc(activeTrace)
+          publishLiveRuntime(
+            activeTrace,
+            slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
+          )
         },
         onUsageUpdate: (usage) => {
           partial.usage = mapAcpUsageToPiUsage(usage)
@@ -1133,28 +1257,34 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
               usage,
               updatedAt: Date.now(),
             }
-            updateActiveTurnDoc(activeTrace)
+            publishLiveRuntime(
+              activeTrace,
+              slot.status === 'awaiting_ask' ? 'awaiting_ask' : 'running',
+            )
           }
         },
         onAskStateChange: (awaitingAsk) => {
           const nextStatus: AcpTurnStatus = awaitingAsk ? 'awaiting_ask' : 'running'
-          const currentOcc = slot.contextOccupancy ?? latestObservedOccupancy
-          setRuntimeState(conversationId, {
-            agentId: agent.id,
-            agentName: agent.name,
-            nodeId,
-            cwd,
-            processState: awaitingAsk ? 'awaiting_ask' : 'running',
-            mcpStatus: resolvedMcpStatus,
-            ...occupancyFields(currentOcc),
-          })
+          const nextProcessState: AcpProcessState = awaitingAsk ? 'awaiting_ask' : 'running'
           if (activeTrace) {
             activeTrace = {
               ...activeTrace,
               status: nextStatus,
               updatedAt: Date.now(),
             }
-            updateActiveTurnDoc(activeTrace)
+            publishLiveRuntime(activeTrace, nextProcessState)
+          } else {
+            const currentOcc = slot.contextOccupancy ?? latestObservedOccupancy
+            setRuntimeState(conversationId, {
+              agentId: agent.id,
+              agentName: agent.name,
+              nodeId,
+              cwd,
+              processState: nextProcessState,
+              mcpStatus: resolvedMcpStatus,
+              ...occupancyFields(currentOcc),
+              activeTurn: null,
+            })
           }
         },
       })
@@ -1193,22 +1323,16 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       bindingWrittenInFlight = false
 
       const finalOccupancy = slot.contextOccupancy ?? latestObservedOccupancy
-      const finalCalls = sanitizeToolCallsForDoc(result.toolCalls, (s) => ctx.host.redact(s))
+      const finalToolSteps = buildNormalizedToolSteps(result.rawToolCalls, nodeId)
       const archivedTrace: AcpTurnTrace = {
         ...activeTrace,
         status: 'completed',
-        completedToolCount: finalCalls.filter((tc) => isToolCallSettled(tc.status)).length,
-        toolCalls: finalCalls,
-        ...(result.thoughtSummary !== undefined
-          ? { thoughtSummary: trimPreview(ctx.host.redact(result.thoughtSummary), MAX_THOUGHT_PREVIEW_CHARS) }
-          : {}),
-        outputPreview: trimPreview(ctx.host.redact(result.text), MAX_OUTPUT_PREVIEW_CHARS) ?? '',
+        toolSteps: finalToolSteps,
         ...(result.usage !== undefined ? { usage: result.usage } : {}),
         ...occupancyFields(finalOccupancy),
         updatedAt: finishedAt,
         finishedAt,
       }
-      delete archivedTrace.currentTool
       if (finalOccupancy !== undefined && finalOccupancy.size === undefined) {
         delete archivedTrace.contextSize
       }
@@ -1232,6 +1356,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         processState: slot.transport.isClosed ? 'standby' : 'warm',
         mcpStatus: resolvedMcpStatus,
         ...occupancyFields(finalOccupancy),
+        activeTurn: null,
       })
 
       stream.push({ type: 'done', reason: 'stop', message: partial })
@@ -1267,20 +1392,23 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       const finalOccupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
       if (activeTrace) {
+        const finalToolSteps = buildNormalizedToolSteps(latestRawToolCalls, turnCtx.nodeId, {
+          markRunningAsError: true,
+        })
         const archivedTrace: AcpTurnTrace = {
           ...activeTrace,
           status: isAbort ? 'aborted' : 'failed',
+          toolSteps: finalToolSteps,
           ...occupancyFields(finalOccupancy),
           lastError: errorMessage,
           updatedAt: finishedAt,
           finishedAt,
         }
-        delete archivedTrace.currentTool
         if (finalOccupancy !== undefined && finalOccupancy.size === undefined) {
           delete archivedTrace.contextSize
         }
         const failureBindingSummary: AcpBindingSummary | undefined =
-          resolvedAgent && finalOccupancy !== undefined
+          resolvedAgent && (finalOccupancy !== undefined || openedFreshSession)
             ? {
                 agentId: resolvedAgent.id,
                 agentName: resolvedAgent.name,
@@ -1303,6 +1431,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           processState: activeSlot && !activeSlot.transport.isClosed ? 'warm' : 'standby',
           mcpStatus: resolvedMcpStatus,
           ...occupancyFields(finalOccupancy),
+          activeTurn: null,
         })
       }
 
@@ -1387,6 +1516,9 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     syncModels,
     handleSlotClosed,
     invalidateConversationContextOccupancy,
+    attachAssistantEntryId,
+    handleConversationReset,
+    handleConversationRewind,
     buildBeforeTurnHandoffSection,
     markLlmTurnSettled,
     resetDispatchedGuards: () => dispatchedTaskIds.clear(),

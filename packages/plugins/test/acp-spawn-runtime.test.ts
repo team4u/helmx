@@ -1130,7 +1130,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     await occupying
   })
 
-  test('live activeTurn trace in acp_turns redacts secrets during streaming and on failure', async () => {
+  test('live activeTurn trace lives in ephemeral acp_runtime (zero mid-turn acp_turns writes) and redacts secrets during streaming and on failure', async () => {
     const { host, tmp, runProviderTurn } = await setupHost()
     const gateFile = join(tmp, 'live-inspect-gate.txt')
     const secretVal = 'sk-live-secret-99887766'
@@ -1149,25 +1149,26 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
 
     try {
       await waitFor(() => {
-        const doc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
+        const rt = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
         return (
-          doc?.activeTurn?.status === 'running' &&
-          doc.activeTurn.toolCalls.length > 0 &&
-          doc.activeTurn.outputPreview.includes('Partial answer')
+          rt?.activeTurn?.status === 'running' &&
+          rt.activeTurn.toolSteps.length > 0
         )
       }, { timeoutMs: 5000 })
 
-      const liveDoc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc
-      const liveTurn = liveDoc.activeTurn!
+      // Durable `acp_turns` MUST NOT be written mid-turn
+      const midTurns = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
+      assert.equal(midTurns, null)
+
+      const liveRt = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc
+      const liveTurn = liveRt.activeTurn!
       assert.equal(liveTurn.status, 'running')
       assert.equal(liveTurn.thinkingLevel, 'high')
       assert.equal(JSON.stringify(liveTurn).includes(secretVal), false)
-      assert.ok(liveTurn.thoughtSummary?.includes('Live thinking'))
-      assert.ok(liveTurn.thoughtSummary?.includes('[REDACTED]'))
-      assert.ok(liveTurn.outputPreview.includes('[REDACTED]'))
-      assert.equal(liveTurn.toolCalls[0]!.toolCallId, 'tc_live_1')
-      assert.ok(liveTurn.toolCalls[0]!.inputPreview?.includes('src/index.ts'))
-      assert.ok(liveTurn.toolCalls[0]!.inputPreview?.includes('[REDACTED]'))
+      assert.equal(liveTurn.toolSteps[0]!.callId, 'tc_live_1')
+      assert.equal(liveTurn.toolSteps[0]!.toolName, 'read')
+      assert.equal(liveTurn.toolSteps[0]!.afterContentIndex, 1)
+      assert.deepEqual(liveTurn.toolSteps[0]!.input, { path: 'src/index.ts' })
 
       writeFileSync(gateFile, 'FAIL', 'utf8')
       settled = true
@@ -1175,10 +1176,15 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       assert.equal(failedMsg.stopReason, 'error')
       assert.equal(JSON.stringify(failedMsg).includes(secretVal), false)
 
+      const afterRt = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc
+      assert.equal(afterRt.activeTurn, null)
+
       const afterDoc = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc
-      assert.equal(afterDoc.activeTurn, null)
+      assert.equal('activeTurn' in afterDoc, false)
       assert.equal(afterDoc.turns.length, 1)
       assert.equal(afterDoc.turns[0]!.status, 'failed')
+      assert.equal(afterDoc.turns[0]!.toolSteps[0]!.status, 'error')
+      assert.equal(afterDoc.turns[0]!.toolSteps[0]!.isError, true)
       assert.ok(afterDoc.turns[0]!.lastError?.includes('Upstream boom'))
       assert.ok(afterDoc.turns[0]!.lastError?.includes('[REDACTED]'))
       assert.equal(JSON.stringify(afterDoc).includes(secretVal), false)

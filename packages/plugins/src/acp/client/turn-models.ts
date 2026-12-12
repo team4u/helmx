@@ -6,15 +6,11 @@
 import type { StatusLightTone } from '@helmx/ui'
 import {
   isPlainRecord,
-  parseAcpToolCalls,
   parseAcpUsage,
   readOptionalFiniteNumber,
   readOptionalNonBlankRawString,
   readOptionalNonEmptyString,
-  type AcpExecutionStatus,
-  type AcpExecutionToolCall,
   type AcpExecutionUsage,
-  type AcpInspectDto,
 } from './execution-models.ts'
 
 export const ACP_TURNS_SESSION_DOC = 'acp_turns'
@@ -25,8 +21,6 @@ export const TIER_PREFIX = 'tier/'
 export type AcpMcpStatus = 'mounted' | 'unsupported' | 'hub_url_missing'
 export type AcpProcessState = 'running' | 'awaiting_ask' | 'warm' | 'standby'
 export type AcpTurnStatus = 'running' | 'awaiting_ask' | 'completed' | 'failed' | 'aborted'
-
-export type AcpTurnToolCall = AcpExecutionToolCall
 
 export interface AcpTurnTrace {
   readonly turnId: string
@@ -40,11 +34,7 @@ export interface AcpTurnTrace {
   readonly nodeId: string
   readonly cwd: string
   readonly status: AcpTurnStatus
-  readonly currentTool?: string
-  readonly completedToolCount: number
-  readonly toolCalls: readonly AcpTurnToolCall[]
-  readonly thoughtSummary?: string
-  readonly outputPreview: string
+  readonly toolStepCount: number
   readonly usage?: AcpExecutionUsage
   readonly contextUsed?: number
   readonly contextSize?: number
@@ -68,7 +58,6 @@ export interface AcpTurnsBindingSummary {
 }
 
 export interface AcpTurnsSessionDoc {
-  readonly activeTurn: AcpTurnTrace | null
   readonly turns: readonly AcpTurnTrace[]
   readonly lastBinding?: AcpTurnsBindingSummary
 }
@@ -82,6 +71,7 @@ export interface AcpRuntimeState {
   readonly mcpStatus: AcpMcpStatus
   readonly contextUsed?: number
   readonly contextSize?: number
+  readonly activeTurn: AcpTurnTrace | null
   readonly updatedAt: number
 }
 
@@ -161,18 +151,8 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
   ) {
     return undefined
   }
-  const toolCalls = parseAcpToolCalls(raw['toolCalls'])
-  const completedToolCountRaw = readOptionalFiniteNumber(raw['completedToolCount'])
-  const completedToolCount = completedToolCountRaw !== undefined && completedToolCountRaw >= 0
-    ? Math.floor(completedToolCountRaw)
-    : toolCalls.filter((tc) => {
-        const norm = tc.status?.trim().toLowerCase() ?? ''
-        return norm === 'completed' || norm === 'done' || norm === 'ok'
-      }).length
+  const toolStepCount = Array.isArray(raw['toolSteps']) ? raw['toolSteps'].length : 0
   const thinkingLevel = readOptionalNonEmptyString(raw['thinkingLevel'])
-  const currentTool = readOptionalNonEmptyString(raw['currentTool'])
-  const thoughtSummary = readOptionalNonBlankRawString(raw['thoughtSummary'])
-  const outputPreview = typeof raw['outputPreview'] === 'string' ? raw['outputPreview'] : ''
   const usage = parseAcpUsage(raw['usage'])
   const contextUsed = readOptionalNonNegSafeInt(raw['contextUsed'])
   const contextSize = readOptionalPosSafeInt(raw['contextSize'])
@@ -191,11 +171,7 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
     nodeId,
     cwd,
     status: statusRaw as AcpTurnStatus,
-    ...(currentTool !== undefined ? { currentTool } : {}),
-    completedToolCount,
-    toolCalls,
-    ...(thoughtSummary !== undefined ? { thoughtSummary } : {}),
-    outputPreview,
+    toolStepCount,
     ...(usage !== undefined ? { usage } : {}),
     ...(contextUsed !== undefined ? { contextUsed } : {}),
     ...(contextSize !== undefined ? { contextSize } : {}),
@@ -210,9 +186,6 @@ export function parseAcpTurnTrace(raw: unknown): AcpTurnTrace | undefined {
 
 export function parseAcpTurnsDoc(raw: unknown): AcpTurnsSessionDoc | null {
   if (!isPlainRecord(raw)) return null
-  const activeTurn = raw['activeTurn'] !== null && raw['activeTurn'] !== undefined
-    ? (parseAcpTurnTrace(raw['activeTurn']) ?? null)
-    : null
   const turns: AcpTurnTrace[] = []
   if (Array.isArray(raw['turns'])) {
     for (const item of raw['turns']) {
@@ -222,7 +195,6 @@ export function parseAcpTurnsDoc(raw: unknown): AcpTurnsSessionDoc | null {
   }
   const lastBinding = parseAcpBindingSummary(raw['lastBinding'])
   return {
-    activeTurn,
     turns,
     ...(lastBinding !== undefined ? { lastBinding } : {}),
   }
@@ -239,9 +211,14 @@ export function parseAcpRuntimeDoc(raw: unknown): AcpRuntimeSessionDoc {
   ) {
     return null
   }
+  const activeTurn =
+    raw['activeTurn'] !== null && raw['activeTurn'] !== undefined
+      ? (parseAcpTurnTrace(raw['activeTurn']) ?? null)
+      : null
   return {
     ...binding,
     processState: processStateRaw as AcpProcessState,
+    activeTurn,
   }
 }
 
@@ -265,47 +242,6 @@ export function resolveEffectiveAcpModel(
   const agentId = rest.slice(0, slashIdx)
   const modelId = rest.slice(slashIdx + 1)
   return { agentId, modelId, canonicalModel: resolved }
-}
-
-export function matchAcpTurnForAssistant(
-  turns: readonly AcpTurnTrace[],
-  match: { responseId?: string; taskId?: number; assistantTimestamp?: number },
-): AcpTurnTrace | undefined {
-  if (turns.length === 0) return undefined
-  const responseId = match.responseId?.trim()
-  if (responseId) {
-    const byResponse = turns.find((t) => t.turnId === responseId)
-    if (byResponse !== undefined) return byResponse
-  }
-  if (typeof match.taskId === 'number' && Number.isFinite(match.taskId)) {
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (turns[i]!.taskId === match.taskId) return turns[i]
-    }
-  }
-  if (typeof match.assistantTimestamp === 'number' && Number.isFinite(match.assistantTimestamp) && match.assistantTimestamp > 0) {
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (turns[i]!.assistantTimestamp === match.assistantTimestamp) return turns[i]
-    }
-  }
-  return undefined
-}
-
-export function turnTraceToInspectDto(turn: AcpTurnTrace): AcpInspectDto {
-  return {
-    executionId: turn.turnId,
-    agentId: turn.agentId,
-    nodeId: turn.nodeId,
-    cwd: turn.cwd,
-    model: turn.model,
-    ...(turn.thinkingLevel !== undefined ? { thinkingLevel: turn.thinkingLevel } : {}),
-    status: turn.status as AcpExecutionStatus,
-    toolCalls: [...turn.toolCalls],
-    ...(turn.thoughtSummary !== undefined ? { thoughtSummary: turn.thoughtSummary } : {}),
-    outputPreview: turn.outputPreview,
-    ...(turn.usage !== undefined ? { usage: turn.usage } : {}),
-    ...(turn.lastError !== undefined ? { lastError: turn.lastError } : {}),
-    updatedAt: turn.updatedAt,
-  }
 }
 
 export function acpProcessStateTone(state: AcpProcessState): StatusLightTone {
@@ -356,7 +292,7 @@ export function toneForAcpContextPercent(percent: number): AcpContextPillTone {
 
 /**
  * Resolve ACP context occupancy with strict precedence:
- * live `acp_runtime` -> `acp_turns.activeTurn` -> `acp_turns.lastBinding`.
+ * live `acp_runtime` -> `acp_runtime.activeTurn` -> `acp_turns.lastBinding`.
  */
 export function resolveAcpContextOccupancy(
   runtime: AcpRuntimeState | null,

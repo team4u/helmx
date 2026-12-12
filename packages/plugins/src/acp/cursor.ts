@@ -392,6 +392,37 @@ export function decideAcpTurnRoute(input: AcpTurnRouteInput): AcpTurnRouteDecisi
   return { kind: 'unresumable_rebuild', prior, currentUsers }
 }
 
+function summarizeStepInput(input: unknown, redact: (text: string) => string): string {
+  if (input === undefined || input === null) return ''
+  let raw = ''
+  if (typeof input === 'string') {
+    raw = input
+  } else if (typeof input === 'object' && !Array.isArray(input)) {
+    const obj = input as Record<string, unknown>
+    for (const key of ['command', 'path', 'title', 'pattern', 'query', 'actionId']) {
+      if (typeof obj[key] === 'string' && obj[key] !== '') {
+        raw = obj[key] as string
+        break
+      }
+    }
+    if (raw === '') {
+      try {
+        raw = JSON.stringify(obj)
+      } catch {
+        raw = ''
+      }
+    }
+  } else {
+    try {
+      raw = JSON.stringify(input)
+    } catch {
+      raw = String(input)
+    }
+  }
+  const clean = redact(raw).replace(/\s+/g, ' ').trim().slice(0, 80)
+  return clean !== '' ? ` input=${clean}` : ''
+}
+
 /**
  * Build a concise <= 2 KiB read-only workspace change summary from unsynced archived `acp_turns`
  * when switching from an ACP model back to an ordinary LLM.
@@ -401,7 +432,7 @@ export function buildAcpWorkspaceHandoffSummary(
   redact: (text: string) => string,
   budgetBytes: number = ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES,
 ): string | undefined {
-  const relevant = unsyncedTurns.filter((t) => t.toolCalls.length > 0 || t.lastError !== undefined)
+  const relevant = unsyncedTurns.filter((t) => t.toolSteps.length > 0 || t.lastError !== undefined)
   if (relevant.length === 0) return undefined
 
   const openTag = '<acp_workspace_summary readonly="true">\nRecent external ACP agent tool activity in this conversation (read-only context):\n'
@@ -414,11 +445,13 @@ export function buildAcpWorkspaceHandoffSummary(
   for (const turn of relevant.slice(-6)) {
     const header = `- [${redact(turn.agentName)} (${turn.model}) @ ${turn.nodeId}:${redact(turn.cwd)} · ${turn.status}]`
     lines.push(header)
-    for (const tc of turn.toolCalls.slice(-12)) {
-      const label = redact(tc.title ?? tc.kind ?? tc.toolCallId).replace(/\s+/g, ' ').slice(0, 120)
-      const status = tc.status ?? 'done'
-      const inHint = tc.inputPreview ? ` input=${redact(tc.inputPreview).replace(/\s+/g, ' ').slice(0, 80)}` : ''
-      const outHint = tc.outputPreview ? ` output=${redact(tc.outputPreview).replace(/\s+/g, ' ').slice(0, 80)}` : ''
+    for (const step of turn.toolSteps.slice(-12)) {
+      const label = redact(step.toolName || step.callId).replace(/\s+/g, ' ').slice(0, 120)
+      const status = step.status
+      const inHint = summarizeStepInput(step.input, redact)
+      const outHint = step.resultText
+        ? ` output=${redact(step.resultText).replace(/\s+/g, ' ').slice(0, 80)}`
+        : ''
       lines.push(`  • ${label} (${status})${inHint}${outHint}`)
     }
     if (turn.lastError) {

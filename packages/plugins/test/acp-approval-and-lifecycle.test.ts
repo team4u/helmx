@@ -34,11 +34,13 @@ import {
   ACP_AGENTS_DOC,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
+  ACP_RUNTIME_DOC,
   ACP_TURNS_DOC,
   ACP_WORKSPACE_HANDOFF_SECTION_ID,
   SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   createAcpPlugin,
   type AcpExecutionRecord,
+  type AcpSessionRuntimeDoc,
   type AcpTurnsSessionDoc,
   type SwarmMemberDriverCapability,
 } from '../src/acp.js'
@@ -561,7 +563,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     const sec = llmTurn.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
     assert.ok(sec !== undefined)
     assert.ok(Buffer.byteLength(sec.text, 'utf8') <= 2048)
-    assert.ok(sec.text.includes('Read files'))
+    assert.ok(sec.text.includes('read') && sec.text.includes('README.md'))
   })
 
   test('capacity LRU idle eviction, 429 exhaustion, 409 acp_agent_busy, conversation.deleted & reconcile cleanup', async () => {
@@ -581,8 +583,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     const firstTurn = env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'slot 1' })
     await waitFor(
       () => {
-        const doc = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
-        return doc?.activeTurn?.status === 'running'
+        const rt = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
+        return rt?.activeTurn?.status === 'running'
       },
       { timeoutMs: 3000 },
     )

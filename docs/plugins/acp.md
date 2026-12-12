@@ -7,7 +7,7 @@
 - **统一模型寻址与档位路由**：外部 ACP 代理直接进入模型选择器、Profile 与 `builtin:tiers`（如 `tier/coding -> acp/codex/gpt-5.3-codex`），无需维护平行派工参数（旧 `agentType: 'acp:<id>'` 与 `<available_acp_agents>` 冗余提示词已移除）。
 - **单轨接入 `pi-durable` 与跨模型无缝互切**：主对话与原生子会话选用 `acp/*` 模型时继续走唯一 `pi-durable` `GenerationTask` 状态机，支持同一会话内普通 LLM 与 ACP 代理自由互切、非系统消息游标精确对齐、32 KiB 历史交接、崩溃中断恢复与切回 LLM 时的 `<= 2 KiB` 工作区变更摘要注入。
 - **主对话全量 `/api/mcp` 能力平权与严格权限边界**：顶层主会话的 ACP 代理保留自身原生编码工具，同时经统一受限 `hxr~` 令牌（绝不签发全路由 `hxp~`）按 `Profile.skills` 挂载 `/api/mcp`，可发现并调用 `core:*`、业务插件与编排动作（含 `builtin:workflow.subagent`、`builtin:workflow.run_graph`、`swarm`、`worktree`、`plan`、`steps`、`tiers`）；子代理会话继续维持防套娃收紧策略；严守 `409 self_mutation_forbidden` 与只读 Plan Mode `403` 拦截。
-- **界面诚实展示**：模型选择器将 `executionMode === 'agent_turn'` 单独分组并标 `ACP` 徽章、`cpu` 图标，上下文压缩模型选择器自动过滤此类模型；运行中经 `COMPOSER_DOCK_SLOT` 展示单行活动托盘，底部 `COMPOSER_STATUS_SLOT` 按 Quiet Surface `helmx-toolbar-pill` 样式仅在收到上游 ACP `usage_update` 时展示真实上下文占用（如 `2.3%/1M` 或 `24.5k`，`>70%` 警告、`>90%` 高压）或在 `hub_url_missing` 时展示告警胶囊（静默健康时返回 `null` 零噪音），点击打开 Popover 展示上游上下文占用、最近回合用量、进程态、MCP 状态、节点/目录与 `<AcpExecutionDrawer>` 入口；已回复消息提供默认折叠的 `<AcpExecutionDrawer>` 工具轨迹入口。
+- **原生时间线融合与界面诚实展示**：模型选择器将 `executionMode === 'agent_turn'` 单独分组并标 `ACP` 徽章、`cpu` 图标，上下文压缩模型选择器自动过滤此类模型；ACP 回合通过统一的 `turnTrace` 通道将归一化后的工具步骤（`bash` / `read` / `write` / `edit` / MCP 工具）与 `thinking` / `text` 按 `afterContentIndex` 原生交错渲染为 `<StepGroup>` + `<TraceRow>`（直接复用原生 `BashBody` / `ReadBody` / `WriteBody` / `EditBody` 与 `TurnTouchedFilesBar`），零平行对话抽屉与冗余托盘；底部 `COMPOSER_STATUS_SLOT` 按 Quiet Surface `helmx-toolbar-pill` 样式仅在收到上游 ACP `usage_update` 时展示真实上下文占用（如 `2.3%/1M` 或 `24.5k`，`>70%` 警告、`>90%` 高压）或在 `hub_url_missing` 时展示告警胶囊（静默健康时返回 `null` 零噪音），点击打开 Popover 展示上游上下文占用、最近回合用量、进程态、MCP 状态与节点/目录；管理页 `#/views/builtin:acp/acp` 的 `<AcpExecutionDrawer>` 经 `useScreenDrawer({ param: 'inspect' })` 接入唯一 URL Hash 路由（`?sp.inspect=<executionId>`）。
 - **严守合规与诚实边界**：仅使用标准 ACP JSON-RPC 2.0 与官方公开 CLI 参数；`initialize.clientInfo` 如实申报 `{ name: 'helmx', version }`，零二进制补丁、零伪造 IDE 身份、零私有数据库访问、零 `PATH` 劫持。
 
 ## 快速上手
@@ -64,7 +64,7 @@ helmx acp remove --id agy
 
 ### 1. 运行时 Provider 与无状态补全门禁
 
-- `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported' })` 注册单一供应商 `acp`。
+- `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported', turnTrace: { liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' } })` 注册单一供应商 `acp`。
 - `acp.probe` 会捕获探测期间上游发出的 `usage_update.size` 并回填至对应激活/唯一模型的 `contextWindow`；上游未上报真实窗口大小时，内部填占位正数并打标 `helmxContextWindowKnown: false`，对外 `ModelCatalogEntry` 省略 `contextWindow`，绝不伪造上下文百分比；同时透出 `helmxDefaultNodeId` / `helmxDefaultCwd` 供待命页无耦合初始化节点与目录。
 - `completeSimple` / `ctx.host.completeText` 等无状态补全入口（`ctx.host.resolveTurnRequest(signal)` 为 `undefined`）一律拒绝并返回 **`409 acp_stateless_completion_unsupported`**，绝不拉起子进程；`defaultCompactionModel` 拒绝 `agent_turn` 模型（`400 compaction_model_unsupported`），自动阈值压缩对 `acp/*` 动态关闭。
 - 若将全局 `defaultModel` 设为 `acp/*`，建议同时在设置中配置一个可用 LLM 作为 `defaultCompactionModel`（以及按需为 `builtin:title` / `builtin:btw` 配置独立 LLM）。
@@ -82,8 +82,8 @@ helmx acp remove --id agy
 
 ### 3. 纯净流式输出、轨迹双通道与切回 LLM 衔接
 
-- **纯净 `AssistantMessage`**：仅流式发出 `thinking_delta` + `text_delta`，回合以 `stopReason: 'stop'` 与真实 `usage` 结算，不写无配对的裸 `toolCall` 块，也不把机器日志摘要拼进助手正文。
-- **双通道轨迹与上下文占用持久化**：进行中工具进度实时写入公开持久 `ctx.sessionDoc('acp_turns')` 的 `activeTurn`（结算后归档至 `turns`，上限 50 轮），实时进程态写入非持久 `ctx.sessionDoc('acp_runtime')`（重启自动归零为 `standby`）；全生命周期捕获上游 `usage_update` `{ used, size }` 并与回合计费 `usage` 严格分离，实时写入 `acp_runtime` / `activeTurn` 并在结算或异常结束时持久化至 `acp_turns.lastBinding`，在 `pi.reset` / `helmx.rewind` 时自动失效清理。
+- **纯净 `AssistantMessage` 与精确块切分**：仅流式发出 `thinking_delta` + `text_delta`（回合以 `stopReason: 'stop'` 与真实 `usage` 结算，不写无配对的裸 `toolCall` 块，也不把机器日志摘要拼进助手正文）；每次出现新工具调用（`toolCallId` 首次出现或权限请求）时立即切分闭合当前 `thinking` / `text` 块并记录精确的 `afterContentIndex = partial.content.length`，供宿主时间线按原生顺序交错渲染。
+- **实时/归档分离的零抖动轨迹通道**：进行中的 `activeTurn` 仅写入内存态 `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })`（零回合中 SQLite 抖动、保持 `settledTimelinePrefix` 引用稳定）；回合结算时才一次性归档至持久 `ctx.sessionDoc('acp_turns', null, { public: true, durable: true })`（上限 50 轮，记录 `assistantEntryId` 与归一化 `toolSteps`）；`pi.reset` 自动清空 `acp_turns.turns` 与 `lastLlmSummarizedTurnId`，`helmx.rewind` 按 `omittedEntryIds` 精确裁剪被撤回的归档回合；全生命周期捕获上游 `usage_update` `{ used, size }` 并与回合计费 `usage` 严格分离，结算或异常结束时持久化至 `acp_turns.lastBinding`。
 - **按需工作区摘要**：仅在切回非 `acp/*` 模型且存在未被普通 LLM 吸收的 `acp_turns` 工具记录时，`onBeforeTurn` 注入 `<= 2 KiB` 只读 `<acp_workspace_summary>` 段落；连续 ACP 对话或无新轨迹时零注入。
 
 ### 4. 统一 `hxr~` 令牌、MCP 诚实状态与嵌套防自锁
@@ -112,8 +112,8 @@ helmx acp remove --id agy
 | 代理配置与模型白名单 | `ctx.doc('agents', ..., { public: true, durable: true })` | 低频配置（不含明文密钥），随 `save` / `remove` / `probe` 更新并刷新 `acp` 模型目录 |
 | 进程池计数摘要 | `ctx.doc('status', ..., { public: true, durable: false })` | 内存态，仅记录每代理 `{ active, idle }` 计数，不落盘 |
 | 会话绑定游标 | `ctx.sessionDoc('acp_session', null, { public: false, durable: true })` | 单会话私有持久化，随会话删除同事务级联清零 |
-| 工具轨迹与归档 | `ctx.sessionDoc('acp_turns', null, { public: true, durable: true })` | 单会话公开持久化（最多保留 50 轮归档），随会话删除同事务级联清零 |
-| 实时进程与 MCP 状态 | `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })` | 单会话内存态，进程回收/关闭或 Hub 重启自动回落 `standby` |
+| 工具轨迹归档与最后绑定 | `ctx.sessionDoc('acp_turns', null, { public: true, durable: true })` | 单会话公开持久化（仅存 `{ turns, lastBinding }`，最多保留 50 轮归档，回合结算时一次性落盘），随 `pi.reset` 清空、`helmx.rewind` 裁剪、会话删除同事务级联清零 |
+| 实时进程态、MCP 与在途轨迹 | `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })` | 单会话内存态（含 `activeTurn` 与实时归一化 `toolSteps`），零回合中 SQLite 写入，进程回收/关闭或 Hub 重启自动回落 `standby` |
 | 敏感环境变量 | `ctx.host.secrets`（`env:<agentId>:<VAR>`） | `0600` 凭据存储 + `SecretStash` 逐值脱敏；`remove`/`stop()` 释放句柄 |
 | Swarm 外部成员记录 | `ctx.kv('executions')` / `ctx.kv('swarm_members')` | `conversation.deleted` 增量清理 + `reconcile()` 全量对账淘汰（7 天 TTL / 上限 500 条） |
 

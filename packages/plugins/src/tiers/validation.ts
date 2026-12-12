@@ -214,6 +214,7 @@ export function projectTierEntries(tiers: Readonly<Record<string, ModelTierSpec>
       ...(entry?.executionMode === 'agent_turn' ? { executionMode: entry.executionMode } : {}),
       ...(entry?.defaultNodeId !== undefined ? { defaultNodeId: entry.defaultNodeId } : {}),
       ...(entry?.defaultCwd !== undefined ? { defaultCwd: entry.defaultCwd } : {}),
+      ...(entry?.turnTrace !== undefined ? { turnTrace: entry.turnTrace } : {}),
     }
   })
 }

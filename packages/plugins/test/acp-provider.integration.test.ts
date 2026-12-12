@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../../hub/src/app.js'
+import { buildTimelineItems, type AssistantTurn } from '../../web/src/conversation/timeline-model.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   HelmxError,
@@ -249,6 +250,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.ok(m1Entry !== undefined, 'acp/fake/m1 should be projected in ModelCatalog')
       assert.equal(m1Entry.available, true)
       assert.equal(m1Entry.executionMode, 'agent_turn')
+      assert.deepEqual(m1Entry.turnTrace, {
+        pluginId: ACP_PLUGIN_ID,
+        liveDoc: ACP_RUNTIME_DOC,
+        archiveDoc: ACP_TURNS_DOC,
+      })
       assert.equal(m1Entry.contextWindow, undefined, 'unprobed ACP contextWindow must be omitted')
       assert.equal(m1Entry.defaultNodeId, 'local')
       assert.equal(m1Entry.defaultCwd, otherDir)
@@ -369,14 +375,16 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       // Verify dual-channel public sessionDocs (`acp_turns` & `acp_runtime`)
       const turnsPub = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
       const turnsValue = turnsPub.value as AcpTurnsSessionDoc
-      assert.equal(turnsValue.activeTurn, null)
+      assert.equal('activeTurn' in turnsValue, false)
       assert.equal(turnsValue.turns.length, 2)
-      assert.equal(turnsValue.turns[0]!.toolCalls.length, 1)
-      assert.equal(turnsValue.turns[0]!.toolCalls[0]!.title, 'Read files')
+      assert.equal(turnsValue.turns[0]!.toolSteps.length, 1)
+      assert.equal(turnsValue.turns[0]!.toolSteps[0]!.toolName, 'read')
+      assert.ok(turnsValue.turns[0]!.assistantEntryId !== undefined, 'archived turn must stamp assistantEntryId')
 
       const runtimePub = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, rootConvId)
       const runtimeValue = runtimePub.value as AcpSessionRuntimeDoc
       assert.equal(runtimeValue.processState, 'warm')
+      assert.equal(runtimeValue.activeTurn, null)
       assert.equal(runtimeValue.agentId, 'fake')
     } finally {
       await stack.close()
@@ -448,7 +456,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       const turn4Sec = observedSections[3]!.sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)
       assert.ok(turn4Sec !== undefined, 'LLM turn immediately after ACP must receive workspace summary section')
       assert.ok(Buffer.byteLength(turn4Sec.text, 'utf8') <= 2048)
-      assert.ok(turn4Sec.text.includes('Read files'))
+      assert.ok(turn4Sec.text.includes('read') && turn4Sec.text.includes('README.md'))
 
       // Turn 5: ordinary LLM continues -> already absorbed, ZERO injection!
       await kernel.conversations.submitInput(rootConvId, 'llm-turn-5-next')
@@ -492,6 +500,11 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       const news = readStateEvents(stateFile).filter((e) => e['event'] === 'session/new')
       assert.equal(news.length, 2, 'rewind must invalidate cursor and open a fresh session/new')
       assert.notEqual(news[0]!['sessionId'], news[1]!['sessionId'])
+
+      // Rewound turn 2 must have been pruned from acp_turns (keeping turn 1 + new turn 2 = 2 total, not 3)
+      const afterRewindTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
+        .value as AcpTurnsSessionDoc
+      assert.equal(afterRewindTurns.turns.length, 2, 'helmx.rewind must prune rewound archived turn by assistantEntryId')
     } finally {
       await stack.close()
     }
@@ -593,16 +606,18 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       })
       await kernel.conversations.updateConversation(rootConvId, { model: 'acp/gated/fake-model-1' })
 
-      // Start turn 1 and wait until ACP is live in-flight (activeTurn populated)
+      // Start turn 1 and wait until ACP is live in-flight (activeTurn populated in ephemeral acp_runtime)
       await kernel.conversations.submitInput(rootConvId, 'turn-1-running')
       await waitFor(
         () => {
-          const doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId)
-            .value as AcpTurnsSessionDoc | null
-          return doc?.activeTurn?.status === 'running'
+          const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, rootConvId)
+            .value as AcpSessionRuntimeDoc | null
+          return rt?.activeTurn?.status === 'running'
         },
         { timeoutMs: 10_000 },
       )
+      // Verify zero mid-turn SQLite writes to durable `acp_turns`
+      assert.equal(readSessionDocRow(stack.dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, rootConvId), undefined)
 
       // Busy agent modification/removal MUST reject with 409 acp_agent_busy
       await assert.rejects(
@@ -755,9 +770,9 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       await kernel.conversations.submitInput(conv2.id, 'hold-slot-1')
       await waitFor(
         () => {
-          const doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv2.id)
-            .value as AcpTurnsSessionDoc | null
-          return doc?.activeTurn?.status === 'running'
+          const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv2.id)
+            .value as AcpSessionRuntimeDoc | null
+          return rt?.activeTurn?.status === 'running'
         },
         { timeoutMs: 10_000 },
       )
@@ -866,22 +881,21 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       })
       await kernel.conversations.submitInput(conv1.id, 'stream occupancy')
 
-      // Mid-turn usage_update (12000 / 1M) appears live on both acp_runtime and acp_turns.activeTurn
+      // Mid-turn usage_update (12000 / 1M) appears live on ephemeral acp_runtime (and activeTurn) with zero mid-turn acp_turns SQLite writes
       await waitFor(
         () => {
           const rt = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, conv1.id)
             .value as AcpSessionRuntimeDoc | null
-          const turns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id)
-            .value as AcpTurnsSessionDoc | null
           return (
             rt?.contextUsed === 12000 &&
             rt?.contextSize === 1_000_000 &&
-            turns?.activeTurn?.contextUsed === 12000 &&
-            turns?.activeTurn?.contextSize === 1_000_000
+            rt?.activeTurn?.contextUsed === 12000 &&
+            rt?.activeTurn?.contextSize === 1_000_000
           )
         },
         { timeoutMs: 10_000 },
       )
+      assert.equal(readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, conv1.id), undefined)
 
       // Release gate -> emits 34000 / 1M and settles
       writeFileSync(gateFile, 'OK', 'utf8')
@@ -941,6 +955,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.equal(afterResetRuntime?.contextSize, undefined)
       assert.equal(afterResetTurns?.lastBinding?.contextUsed, undefined)
       assert.equal(afterResetTurns?.lastBinding?.contextSize, undefined)
+      assert.deepEqual(afterResetTurns?.turns, [], 'pi.reset must clear archived acp_turns.turns')
 
       // 2) Idle usage_update after turn settlement + turn 2+ agy soft error STILL caught with usage_update.used > 0
       await saveFakeAcpAgent(kernel, {
@@ -1018,7 +1033,10 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.equal(afterLoadTurns?.lastBinding?.contextUsed, 18500)
       assert.equal(afterLoadTurns?.lastBinding?.contextSize, 1_000_000)
       const loadTurn2 = afterLoadTurns?.turns[afterLoadTurns.turns.length - 1]
-      assert.equal(loadTurn2?.outputPreview.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), false)
+      assert.ok(loadTurn2 !== undefined)
+      const loadDetail = await kernel.conversations.getConversationDetail(conv3.id)
+      const loadDetailText = JSON.stringify(loadDetail.entries)
+      assert.equal(loadDetailText.includes('REPLAYED_HISTORY_SHOULD_NOT_APPEAR'), false)
 
       // Switching to a fresh session/new on a silent agent clears stale contextUsed/contextSize
       await kernel.conversations.updateConversation(conv3.id, { model: 'acp/occ-silent/fake-model-1' })
@@ -1032,6 +1050,110 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.equal(afterSilentRuntime?.contextSize, undefined)
       assert.equal(afterSilentTurns?.lastBinding?.contextUsed, undefined)
       assert.equal(afterSilentTurns?.lastBinding?.contextSize, undefined)
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T15 E2E native timeline: interleaved [thinking -> execute -> text -> read -> text] splits blocks, anchors afterContentIndex, and renders native StepGroup + TraceRow in buildTimelineItems', async () => {
+    const stack = await openHubStack('helmx-acp-t15-')
+    try {
+      const { kernel } = stack
+      await saveFakeAcpAgent(kernel, {
+        id: 'interleaved',
+        name: 'Interleaved Agent',
+        env: { FAKE_ACP_INTERLEAVED_TIMELINE: '1' },
+      })
+      const conv = await kernel.conversations.createConversation({
+        title: 'interleaved-timeline',
+        model: 'acp/interleaved/fake-model-1',
+      })
+
+      await kernel.conversations.submitInput(conv.id, 'inspect repo and read app.ts')
+      const settled = await waitForConvIdle(kernel, conv.id, 1)
+      assert.equal(settled.status, 'done')
+
+      const detail = await kernel.conversations.getConversationDetail(conv.id)
+      const assistantEntries = detail.entries.filter((e) => e.kind === 'pi.assistant')
+      assert.equal(assistantEntries.length, 1)
+      const asstMsg = assistantEntries[0]!.model?.[0] as {
+        content?: Array<{ type: string; text?: string; thinking?: string }>
+        stopReason?: string
+      }
+      assert.equal(asstMsg.stopReason, 'stop')
+      assert.deepEqual(
+        asstMsg.content?.map((b) => b.type),
+        ['thinking', 'text', 'text'],
+        'provider must split blocks at tool boundaries while keeping pi.assistant 100% pure (zero toolCall)',
+      )
+      assert.equal(asstMsg.content?.[0]?.thinking, 'Checking git status...')
+      assert.equal(asstMsg.content?.[1]?.text, 'Now reading the modified file.')
+      assert.equal(asstMsg.content?.[2]?.text, 'All done.')
+
+      const turnsDoc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv.id)
+        .value as AcpTurnsSessionDoc
+      assert.equal(turnsDoc.turns.length, 1)
+      const archived = turnsDoc.turns[0]!
+      assert.equal(archived.assistantEntryId, String(assistantEntries[0]!.id))
+      assert.equal(archived.toolSteps.length, 2)
+      assert.equal(archived.toolSteps[0]!.toolName, 'bash')
+      assert.equal(archived.toolSteps[0]!.afterContentIndex, 1)
+      assert.deepEqual(archived.toolSteps[0]!.input, { command: 'git status --short' })
+      assert.equal(archived.toolSteps[0]!.resultText, 'M src/app.ts\n')
+      assert.deepEqual(archived.toolSteps[0]!.presentationMeta, { exitCode: 0 })
+      assert.equal(archived.toolSteps[1]!.toolName, 'read')
+      assert.equal(archived.toolSteps[1]!.afterContentIndex, 2)
+      assert.deepEqual(archived.toolSteps[1]!.input, { path: 'src/app.ts', offset: 1 })
+      assert.equal(archived.toolSteps[1]!.resultText, 'export const app = 1\n')
+
+      // Feed real persisted entries + settled external traces directly into Web's buildTimelineItems!
+      const timeline = buildTimelineItems(detail.entries, {
+        externalTraces: { settled: turnsDoc.turns },
+      })
+      const assistantTurn = timeline.find((item): item is AssistantTurn => item.kind === 'assistant')
+      assert.ok(assistantTurn !== undefined, 'Expected native AssistantTurn in timeline')
+      assert.equal(assistantTurn.segments.length, 4)
+
+      // Segment 0: StepGroup containing [thinking, bash]
+      const seg0 = assistantTurn.segments[0]!
+      assert.equal(seg0.kind, 'step-group')
+      if (seg0.kind === 'step-group') {
+        assert.equal(seg0.steps.length, 2)
+        assert.equal(seg0.steps[0]!.kind, 'thinking')
+        if (seg0.steps[0]!.kind === 'thinking') {
+          assert.equal(seg0.steps[0]!.thinking.text, 'Checking git status...')
+        }
+        assert.equal(seg0.steps[1]!.kind, 'tool')
+        if (seg0.steps[1]!.kind === 'tool') {
+          assert.equal(seg0.steps[1]!.tool.toolName, 'bash')
+          assert.deepEqual(seg0.steps[1]!.tool.input, { command: 'git status --short' })
+          assert.equal(seg0.steps[1]!.tool.resultText, 'M src/app.ts\n')
+          assert.deepEqual(seg0.steps[1]!.tool.presentationMeta, { exitCode: 0 })
+        }
+      }
+
+      // Segment 1: interleaved markdown text
+      const seg1 = assistantTurn.segments[1]!
+      assert.equal(seg1.kind, 'text')
+      if (seg1.kind === 'text') assert.equal(seg1.text, 'Now reading the modified file.')
+
+      // Segment 2: StepGroup containing [read]
+      const seg2 = assistantTurn.segments[2]!
+      assert.equal(seg2.kind, 'step-group')
+      if (seg2.kind === 'step-group') {
+        assert.equal(seg2.steps.length, 1)
+        assert.equal(seg2.steps[0]!.kind, 'tool')
+        if (seg2.steps[0]!.kind === 'tool') {
+          assert.equal(seg2.steps[0]!.tool.toolName, 'read')
+          assert.deepEqual(seg2.steps[0]!.tool.input, { path: 'src/app.ts', offset: 1 })
+          assert.equal(seg2.steps[0]!.tool.resultText, 'export const app = 1\n')
+        }
+      }
+
+      // Segment 3: final markdown text
+      const seg3 = assistantTurn.segments[3]!
+      assert.equal(seg3.kind, 'text')
+      if (seg3.kind === 'text') assert.equal(seg3.text, 'All done.')
     } finally {
       await stack.close()
     }
