@@ -566,7 +566,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(sec.text.includes('read') && sec.text.includes('README.md'))
   })
 
-  test('workspace hand-off is recorded before the summary leaves and sticks to the receiving run', async () => {
+  test('workspace hand-off is recorded before the summary leaves and is derived from the archive alone', async () => {
     const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'agy',
@@ -587,24 +587,31 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       const res = await env.host.runHook('before_turn', payload)
       return (res.action === 'transform' ? res.value : payload).sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)?.text
     }
-    const handedOver = (conversationId: number): boolean[] =>
+    /** The run that received each archived turn (`undefined` = not handed over yet), read from the durable archive. */
+    const handedTo = (conversationId: number): Array<number | undefined> =>
       (env.sessionDocs.getParsed<AcpTurnsSessionDoc>(ACP_PLUGIN_ID, ACP_TURNS_DOC, conversationId)?.turns ?? []).map(
-        (turn) => turn.llmHandedOver === true,
+        (turn) => turn.llmHandedOverAt,
       )
 
     await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'inspect repo' })
-    assert.deepEqual(handedOver(1), [false])
+    assert.deepEqual(handedTo(1), [undefined])
     const first = await handoffFor(1, 3)
     assert.ok(first !== undefined, 'the first LLM run after ACP receives the summary')
-    assert.deepEqual(handedOver(1), [true], 'recorded before the summary leaves, so no later run can repeat it')
+    assert.deepEqual(handedTo(1), [3], 'recorded before the summary leaves, so no later run can repeat it')
     assert.equal(await handoffFor(1, 3), first, 'the receiving run keeps the same summary on every model request')
     assert.equal(await handoffFor(1, 4), undefined, 'the next run, however soon it starts, gets nothing twice')
 
+    // Nothing is kept in memory: a reloaded plugin (or a restarted Hub) derives the same answers from the archive.
+    await env.host.disable(ACP_PLUGIN_ID)
+    await env.host.enable(ACP_PLUGIN_ID)
+    assert.equal(await handoffFor(1, 3), first, 'the run that received the summary keeps it after a reload')
+    assert.equal(await handoffFor(1, 4), undefined)
+
     // Only turns archived since are handed over; the first one is not repeated.
     await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'second look' })
-    assert.deepEqual(handedOver(1), [true, false])
+    assert.deepEqual(handedTo(1), [3, undefined])
     assert.ok((await handoffFor(1, 5)) !== undefined)
-    assert.deepEqual(handedOver(1), [true, true])
+    assert.deepEqual(handedTo(1), [3, 5])
 
     // A fork inherits the turns without any ACP binding and records its own hand-over the same way.
     const fork = env.conversations.get(2)!
@@ -612,9 +619,9 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       type: 'conversation.upsert',
       conversation: { ...fork, completionSeq: 0, forkedFrom: { conversationId: 1 } },
     })
-    assert.deepEqual(handedOver(2), [false, false], 'an inherited turn starts unannounced for the fork')
+    assert.deepEqual(handedTo(2), [undefined, undefined], 'an inherited turn starts unannounced for the fork')
     assert.ok((await handoffFor(2, 0)) !== undefined)
-    assert.deepEqual(handedOver(2), [true, true])
+    assert.deepEqual(handedTo(2), [0, 0])
     assert.equal(await handoffFor(2, 1), undefined)
   })
 

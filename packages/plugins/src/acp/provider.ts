@@ -354,11 +354,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   let cachedModels: PiAcpModel[] = projectAcpModels(getAgents())
   const dispatchedTaskIds = new Set<number>()
   const forkInheritedIds = new Set<number>()
-  /**
-   * Range of archived turns handed over by the LLM run that started at `atCompletionSeq` (the count only
-   * advances when a run settles), so that run keeps its summary on every one of its model requests.
-   */
-  const lastHandoff = new Map<number, { fromTurnId: string; throughTurnId: string; atCompletionSeq: number }>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -468,7 +463,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const handleConversationReset = (conversationId: number): void => {
     forkInheritedIds.add(conversationId)
-    lastHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -506,7 +500,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     conversationId: number,
     omittedEntryIds: readonly string[],
   ): void => {
-    lastHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -574,7 +567,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     if (eligible.length === 0) return
     // A fork has not seen the parent replies that absorbed those turns: every inherited turn starts unannounced.
     const clonedTurns = structuredClone(eligible.slice(-ACP_TURNS_MAX_ARCHIVED)).map((turn): AcpTurnTrace => {
-      const { llmHandedOver: _handedOver, ...rest } = turn
+      const { llmHandedOverAt: _handedAt, ...rest } = turn
       return rest
     })
     let wrote = false
@@ -589,7 +582,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const forgetConversation = (conversationId: number): void => {
     forkInheritedIds.delete(conversationId)
-    lastHandoff.delete(conversationId)
   }
 
   const makeSlotOccupancyObserver = (
@@ -1613,20 +1605,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       startTurnStream(model, context, options),
   }
 
-  const getUnsyncedTurnsForLlm = (conversationId: number): AcpTurnTrace[] => {
-    const doc = ignoreConversationNotFound(() => turnsDoc.get(conversationId))
-    return doc?.turns.filter((turn) => turn.llmHandedOver !== true) ?? []
-  }
-
-  const turnsWithin = (conversationId: number, fromTurnId: string, throughTurnId: string): AcpTurnTrace[] => {
-    const turns = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns ?? []
-    const from = turns.findIndex((turn) => turn.turnId === fromTurnId)
-    const through = turns.findIndex((turn) => turn.turnId === throughTurnId)
-    return from === -1 || through < from ? [] : turns.slice(from, through + 1)
-  }
-
-  /** Flags a contiguous range of archived turns; a full archive drops its oldest turn first (the existing cap policy). */
-  const markHandedOver = (conversationId: number, fromTurnId: string, throughTurnId: string): void => {
+  /** Flags a contiguous range of archived turns with the receiving run; a full archive drops its oldest turns until they fit. */
+  const markHandedOver = (conversationId: number, fromTurnId: string, throughTurnId: string, runSeq: number): void => {
     try {
       ignoreConversationNotFound(() => {
         const doc = turnsDoc.get(conversationId)
@@ -1634,42 +1614,41 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         const from = doc.turns.findIndex((turn) => turn.turnId === fromTurnId)
         const through = doc.turns.findIndex((turn) => turn.turnId === throughTurnId)
         if (from === -1 || through < from) return
-        const turns = doc.turns.map((turn, i): AcpTurnTrace =>
-          i >= from && i <= through && turn.llmHandedOver !== true ? { ...turn, llmHandedOver: true } : turn,
+        let turns = doc.turns.map((turn, i): AcpTurnTrace =>
+          i >= from && i <= through && turn.llmHandedOverAt === undefined ? { ...turn, llmHandedOverAt: runSeq } : turn,
         )
-        let next = { ...doc, turns }
-        try {
-          turnsDoc.set(conversationId, next)
-        } catch (error) {
-          if (!(error instanceof HelmxError && error.code === 'plugin_doc_too_large') || turns.length <= 1) throw error
-          next = { ...next, turns: turns.slice(1) }
-          turnsDoc.set(conversationId, next)
+        for (;;) {
+          try {
+            turnsDoc.set(conversationId, { ...doc, turns })
+            break
+          } catch (error) {
+            // The archive sits at its byte cap: drop the oldest turn (the existing cap policy) until the flags fit.
+            if (!(error instanceof HelmxError && error.code === 'plugin_doc_too_large') || turns.length <= 1) throw error
+            turns = turns.slice(1)
+          }
         }
         void turnsDoc.flush().catch(() => {})
       })
     } catch {
-      // The archive cannot record it (full, closing, ...): the summary still goes out and may repeat once more.
+      // The archive cannot record it: the summary still goes out and may repeat once more.
     }
   }
 
+  /** Derived from the archive and the conversation summary only, so a Hub restart or plugin reload changes nothing. */
   const buildBeforeTurnHandoffSection = (conversationId: number, conversation: ConversationSummary): string | undefined => {
-    const previous = lastHandoff.get(conversationId)
-    const sameRun = previous !== undefined && conversation.completionSeq === previous.atCompletionSeq
-    const carried = sameRun ? turnsWithin(conversationId, previous.fromTurnId, previous.throughTurnId) : []
-    const fresh = getUnsyncedTurnsForLlm(conversationId)
+    const turns = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns ?? []
+    // The receiving run is identified by the completion count it started at: that count only advances when
+    // a run settles, so the run's later model requests keep the summary while any later run gets nothing twice.
+    const carried = turns.filter((turn) => turn.llmHandedOverAt === conversation.completionSeq)
+    const fresh = turns.filter((turn) => turn.llmHandedOverAt === undefined)
     if (fresh.length > 0) {
-      // Recorded before the summary leaves: a later run, however soon it starts, sees these turns as handed over.
-      const throughTurnId = fresh[fresh.length - 1]!.turnId
-      markHandedOver(conversationId, fresh[0]!.turnId, throughTurnId)
-      lastHandoff.set(conversationId, {
-        fromTurnId: carried[0]?.turnId ?? fresh[0]!.turnId,
-        throughTurnId,
-        atCompletionSeq: conversation.completionSeq,
-      })
+      // Recorded before the summary leaves, whatever becomes of the run that receives it.
+      markHandedOver(conversationId, fresh[0]!.turnId, fresh[fresh.length - 1]!.turnId, conversation.completionSeq)
     }
-    const turns = [...carried, ...fresh]
-    return turns.length === 0 ? undefined : buildAcpWorkspaceHandoffSummary(turns, (s) => ctx.host.redact(s))
+    const handed = [...carried, ...fresh]
+    return handed.length === 0 ? undefined : buildAcpWorkspaceHandoffSummary(handed, (s) => ctx.host.redact(s))
   }
+
   return {
     provider,
     syncModels,
@@ -1684,7 +1663,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     resetDispatchedGuards: () => {
       dispatchedTaskIds.clear()
       forkInheritedIds.clear()
-      lastHandoff.clear()
     },
   }
 }

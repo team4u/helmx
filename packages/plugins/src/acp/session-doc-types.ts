@@ -61,8 +61,11 @@ export interface AcpTurnTrace extends ExternalTurnTrace {
   startedAt: number
   updatedAt: number
   finishedAt?: number
-  /** Set once this archived turn was handed over to an ordinary LLM run that then completed. */
-  llmHandedOver?: true
+  /**
+   * `completionSeq` of the ordinary LLM run that received this turn's workspace summary; written when the
+   * summary is injected, so that run keeps it on every model request and no later run receives it twice.
+   */
+  llmHandedOverAt?: number
 }
 
 export interface AcpBindingSummary {

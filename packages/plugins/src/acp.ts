@@ -570,7 +570,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       // inject a concise <= 2 KiB read-only workspace summary; zero injection otherwise. The hand-over is
       // recorded on the archived turns before the summary leaves, so no later run can receive them twice,
       // however soon it starts. The receiving run keeps the summary on each of its model requests
-      // (`completionSeq` only advances when a run settles); a failed or aborted run counts as handed over.
+      // (`completionSeq` only advances when a run settles), also across a Hub restart or plugin reload.
+      // Known limit: a run that fails before its model request goes out still counts as handed over.
       // -----------------------------------------------------------------------
 
       ctx.hook.onBeforeTurn(
