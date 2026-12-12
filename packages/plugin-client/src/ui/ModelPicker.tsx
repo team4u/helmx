@@ -309,11 +309,7 @@ export function ModelPickerControl({
               aria-label={resolvedTriggerAriaLabel}
               title={buttonTitle}
             >
-              {pending ? (
-                <HelmxIcon name="loader" size={12} className="spin-slow" />
-              ) : isTriggerAgentTurn ? (
-                <HelmxIcon name="cpu" size={12} className="composer-model-agent-icon" />
-              ) : null}
+              {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
               <span className={labelClassName}>{shortName}</span>
               {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
               {badgeText !== undefined ? (

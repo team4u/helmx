@@ -1100,7 +1100,7 @@ test('ModelPickerControl keyboard & ARIA: combobox/listbox roles, Home/End, Arro
   }
 })
 
-test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cpu trigger icon, and excludeAgentTurnModels', async () => {
+test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, no trigger cpu icon, and excludeAgentTurnModels', async () => {
   const mixedCatalog: HostModelsSlice = {
     models: [
       {
@@ -1144,7 +1144,7 @@ test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cp
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
   try {
-    // 1. Trigger shows cpu icon for agent_turn model and tier resolving to agent_turn; omits for LLM
+    // 1. Trigger sets data-execution-mode for agent_turn model and tier resolving to agent_turn, without rendering a cpu icon
     await act(async () => {
       root.render(
         e(
@@ -1160,7 +1160,9 @@ test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cp
     })
     const acpTrigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
     assert.equal(acpTrigger.getAttribute('data-execution-mode'), 'agent_turn')
-    assert.ok(acpTrigger.querySelector('.composer-model-agent-icon') !== null)
+    assert.ok(acpTrigger.querySelector('.composer-model-agent-icon') === null)
+    assert.ok(acpTrigger.querySelector('svg.lucide-cpu') === null)
+    assert.equal(acpTrigger.querySelectorAll('svg').length, 1)
 
     await act(async () => {
       root.render(
@@ -1177,9 +1179,11 @@ test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cp
     })
     const tierTrigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
     assert.equal(tierTrigger.getAttribute('data-execution-mode'), 'agent_turn')
-    assert.ok(tierTrigger.querySelector('.composer-model-agent-icon') !== null)
+    assert.ok(tierTrigger.querySelector('.composer-model-agent-icon') === null)
+    assert.ok(tierTrigger.querySelector('svg.lucide-cpu') === null)
+    assert.equal(tierTrigger.querySelectorAll('svg').length, 1)
 
-    // 2. LLM model omits cpu icon; open popover to inspect External agents group, ACP badge & tier subtitle
+    // 2. LLM model omits data-execution-mode and cpu icon; open popover to inspect External agents group, ACP badge & tier subtitle
     await act(async () => {
       root.render(
         e(
@@ -1196,6 +1200,8 @@ test('ModelPickerControl (T13): agent_turn grouping, ACP badge/tier subtitle, cp
     const trigger = container.querySelector<HTMLButtonElement>('button.composer-model-button')!
     assert.equal(trigger.getAttribute('data-execution-mode'), null)
     assert.ok(trigger.querySelector('.composer-model-agent-icon') === null)
+    assert.ok(trigger.querySelector('svg.lucide-cpu') === null)
+    assert.equal(trigger.querySelectorAll('svg').length, 1)
     await act(async () => {
       trigger.click()
     })
