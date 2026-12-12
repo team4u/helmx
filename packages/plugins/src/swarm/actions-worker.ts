@@ -1,24 +1,20 @@
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import {
-  HelmxError, agentTypeSyntaxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
-  type ConversationSummary, type HelmxPluginContext,
+  HelmxError, assertDirectoryOnEnv, assertProfileId, parseModelTierRef,
+  type ConversationSummary, type HelmxPluginContext, type ModelCatalog,
 } from '@helmx/protocol'
-import type { AcquireWorktreeResult, SwarmMemberDriverCapability } from '../contracts.js'
+import {
+  MODEL_MCP_READINESS_CAPABILITY_ID,
+  type AcquireWorktreeResult, type ModelMcpReadinessCapability,
+} from '../contracts.js'
 import { assertWorkerConversationId, assertWorkerCwd, assertWorkerNodeId, recentEntrySummaries } from '../entry-text.js'
 import {
   ARCHIVED_WORKER_TAG, SWARM_PLUGIN_ID, WORKER_TAG,
-  assertGroupId, assertMemberName, formatSwarmMemberPrincipal, groupClosedError, isExternalMember, memberDisplayRef,
-  normalizeThinkingLevel, parseSwarmMemberPrincipal, setConversationTags, swarmError,
+  assertGroupId, assertMemberName, groupClosedError, memberDisplayRef,
+  normalizeThinkingLevel, setConversationTags, swarmError,
   type CollabGroupRecord, type GroupMemberState, type MemberRuntimeSummary, type RetainedWorktreeInfo,
   type SwarmCoordinator, type UncleanedWorktreeInfo, type WorkerAccess, type WorkerIsolation,
 } from './contracts.js'
-import {
-  parseNamespacedAgentModelRef,
-  resolveExternalDriverForModel,
-  resolveTierModelRef,
-  synthesizeExternalAllowActions,
-} from './driver-bridge.js'
-import { activeSwarmGroupWorkerSection } from './hooks.js'
 import {
   abortAndWaitForWorkerSettled, archiveMemberDraft, assertCoordinatorAuthority, buildWorkerCapacity,
   computeActiveStallWatermark, createSwarmDispatchGuard, isWorkerBusy, resolveCoordinatorGroup,
@@ -33,6 +29,83 @@ import type {
 } from './action-schemas.js'
 
 export type { DispatchInput, InspectWorkerResult }
+
+interface ResolvedWorkerModel {
+  readonly canonicalModel: string
+  readonly tierThinkingLevel?: string
+  readonly defaultNodeId?: string
+  readonly defaultCwd?: string
+}
+
+async function tryListModels(ctx: Pick<HelmxPluginContext, 'host'>): Promise<ModelCatalog | undefined> {
+  if (typeof ctx.host.listModels !== 'function') return undefined
+  try {
+    return await ctx.host.listModels()
+  } catch (err) {
+    if (err instanceof HelmxError && err.status === 501 && (err.code === 'unsupported' || err.code === 'not_supported')) {
+      return undefined
+    }
+    throw err
+  }
+}
+
+async function resolveEffectiveWorkerModel(
+  ctx: Pick<HelmxPluginContext, 'host'>,
+  candidates: {
+    readonly explicitModel?: string
+    readonly profileModel?: string
+    readonly forkSourceModel?: string
+  },
+): Promise<ResolvedWorkerModel | undefined> {
+  const catalog = await tryListModels(ctx)
+  const rawModel =
+    candidates.explicitModel?.trim() ||
+    candidates.profileModel?.trim() ||
+    candidates.forkSourceModel?.trim() ||
+    catalog?.defaultModel?.trim() ||
+    undefined
+  if (rawModel === undefined) return undefined
+
+  let canonicalModel = rawModel
+  let tierThinkingLevel: string | undefined
+  let tierDefaultNodeId: string | undefined
+  let tierDefaultCwd: string | undefined
+
+  const tierId = parseModelTierRef(rawModel)
+  if (tierId !== undefined) {
+    const tier = catalog?.modelTiers?.find((entry) => entry.id === tierId)
+    if (tier !== undefined) {
+      canonicalModel = tier.model.trim()
+      tierThinkingLevel = tier.thinkingLevel?.trim() || undefined
+      tierDefaultNodeId = tier.defaultNodeId?.trim() || undefined
+      tierDefaultCwd = tier.defaultCwd?.trim() || undefined
+    }
+  }
+
+  const catalogEntry = catalog?.models.find((entry) => `${entry.provider}/${entry.modelId}` === canonicalModel)
+  const defaultNodeId = tierDefaultNodeId ?? (catalogEntry?.defaultNodeId?.trim() || undefined)
+  const defaultCwd = tierDefaultCwd ?? (catalogEntry?.defaultCwd?.trim() || undefined)
+
+  return {
+    canonicalModel,
+    ...(tierThinkingLevel !== undefined ? { tierThinkingLevel } : {}),
+    ...(defaultNodeId !== undefined ? { defaultNodeId } : {}),
+    ...(defaultCwd !== undefined ? { defaultCwd } : {}),
+  }
+}
+
+async function assertModelMcpReady(
+  ctx: Pick<HelmxPluginContext, 'consume'>,
+  modelRef: string | undefined,
+  nodeId: string,
+): Promise<void> {
+  if (!modelRef || typeof ctx.consume !== 'function') return
+  for (const entry of ctx.consume<ModelMcpReadinessCapability>(MODEL_MCP_READINESS_CAPABILITY_ID)) {
+    if (typeof entry.impl?.assertConversationMcpReady === 'function') {
+      await entry.impl.assertConversationMcpReady({ modelRef, nodeId })
+    }
+  }
+}
 
 function optNonEmptyStr(value: unknown, field: string): string | undefined {
   if (value === undefined) return undefined
@@ -55,24 +128,22 @@ export function createWorkerHandlers(
   coordinator: SwarmCoordinator,
   dispatchGuard: SwarmDispatchGuard = createSwarmDispatchGuard(),
 ) {
-  const { getConfig, readConversationOrUndefined, readMemberRuntime, drivers, reportError, enqueueDispatch, track, groups } = coordinator
+  const { getConfig, readConversationOrUndefined, readMemberRuntime, reportError, enqueueDispatch, track, groups } = coordinator
 
-  const ensureArchivedTag = async (id: number | undefined): Promise<void> => {
-    if (id === undefined) return
+  const ensureArchivedTag = async (id: number): Promise<void> => {
     const cur = readConversationOrUndefined(id)
     if (cur?.tags.includes(WORKER_TAG)) await setConversationTags(ctx, cur, ARCHIVED_WORKER_TAG, [WORKER_TAG])
   }
 
   const assertNotBusy = (
     groupId: string,
-    m: Pick<GroupMemberState, 'name' | 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+    m: Pick<GroupMemberState, 'name' | 'conversationId'>,
     s: MemberRuntimeSummary | undefined,
     msg: string,
   ): void => {
     if (s && isWorkerBusy(coordinator, m, s.status, groupId)) {
       throw swarmError('swarm_worker_busy', msg, 409, {
-        ...(m.conversationId !== undefined ? { workerConversationId: m.conversationId } : {}),
-        ...(m.executionId !== undefined ? { executionId: m.executionId } : {}),
+        workerConversationId: m.conversationId,
         name: m.name,
         status: s.status,
       })
@@ -83,29 +154,29 @@ export function createWorkerHandlers(
     input: { workerConversationId?: number; groupId?: string; name?: string },
     callerConvId: number | undefined,
     callerPrincipal?: string,
-  ): { group: CollabGroupRecord; member: GroupMemberState; workerConversationId?: number } => {
+  ): { group: CollabGroupRecord; member: GroupMemberState; workerConversationId: number } => {
+    if (callerConvId === undefined && callerPrincipal !== undefined) {
+      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权定位协作组成员`, 403, { callerPrincipal })
+    }
     const hasId = input.workerConversationId !== undefined
     const hasName = Boolean(input.name?.trim())
     if (!hasId && !hasName) throw new HelmxError('validation_error', '必须指定 workerConversationId 或成员名 name', 400, {})
-    const parsedPrincipal = callerPrincipal !== undefined ? parseSwarmMemberPrincipal(callerPrincipal) : undefined
     if (hasName) {
       const name = assertMemberName(input.name)
       const explicitGroupId = input.groupId?.trim() ? assertGroupId(input.groupId) : undefined
       const group = explicitGroupId
         ? groups.getGroup(explicitGroupId)
-        : parsedPrincipal !== undefined
-          ? groups.getGroup(parsedPrincipal.groupId)
-          : callerConvId !== undefined ? groups.findLatestGroupForConversation(callerConvId) : undefined
+        : callerConvId !== undefined ? groups.findLatestGroupForConversation(callerConvId) : undefined
       if (!group) throw swarmError('swarm_group_not_found', '未找到目标协作组', 404)
       const member = group.members.find((m) => m.name === name)
       if (!member) throw swarmError('swarm_unknown_target', `协作组 '${group.id}' 中不存在成员 '${name}'`, 404, { groupId: group.id, name })
       if (hasId) {
         const expectedId = assertWorkerConversationId(input.workerConversationId)
-        if (member.conversationId === undefined || expectedId !== member.conversationId) {
-          throw new HelmxError('validation_error', 'workerConversationId 与 name 指向不同成员或目标为外部成员', 400, {})
+        if (expectedId !== member.conversationId) {
+          throw new HelmxError('validation_error', 'workerConversationId 与 name 指向不同成员', 400, {})
         }
       }
-      return { group, member, ...(member.conversationId !== undefined ? { workerConversationId: member.conversationId } : {}) }
+      return { group, member, workerConversationId: member.conversationId }
     }
     const workerId = assertWorkerConversationId(input.workerConversationId)
     const targetGroupId = input.groupId?.trim() ? assertGroupId(input.groupId) : undefined
@@ -138,43 +209,12 @@ export function createWorkerHandlers(
       throw new HelmxError('validation_error', `isolation 非法（期望 inherit | worktree，收到：${String(isolation)}）`, 400, {})
     }
 
-    let rawAgentType: string | undefined
-    if (input.agentType !== undefined) {
-      if (typeof input.agentType !== 'string') {
-        throw new HelmxError('validation_error', `agentType 必须是字符串（收到：${typeof input.agentType}）`, 400, { agentType: input.agentType })
-      }
-      const trimmed = input.agentType.trim()
-      const syntaxErr = agentTypeSyntaxError(trimmed)
-      if (syntaxErr !== undefined) {
-        throw new HelmxError('validation_error', syntaxErr, 400, { agentType: input.agentType })
-      }
-      if (trimmed.startsWith('acp:')) {
-        throw new HelmxError(
-          'validation_error',
-          `agentType '${trimmed}' 已废弃；请改用 model: 'acp/${trimmed.slice(4)}/<modelId>' 或对应 'tier/<id>' 路由外部 ACP 成员`,
-          400,
-          { agentType: trimmed },
-        )
-      }
-      if (trimmed !== '') rawAgentType = trimmed
-    }
-    const explicitExternalAgentType = rawAgentType !== undefined && rawAgentType.includes(':') ? rawAgentType : undefined
-
     if (input.wake !== undefined && typeof input.wake !== 'boolean') {
       throw new HelmxError('validation_error', `wake 必须是布尔值（收到：${String(input.wake)}）`, 400, {})
     }
     const wake = input.wake ?? true
 
-    if (explicitExternalAgentType !== undefined) {
-      if (input.forkFrom !== undefined || input.forkEntryId !== undefined) {
-        throw swarmError(
-          'unsupported_runtime',
-          `外部运行时 '${explicitExternalAgentType}' 不支持跨引擎 forkFrom / forkEntryId 派工`,
-          400,
-          { agentType: explicitExternalAgentType },
-        )
-      }
-    } else if (input.forkEntryId !== undefined && input.forkFrom === undefined) {
+    if (input.forkEntryId !== undefined && input.forkFrom === undefined) {
       throw new HelmxError('validation_error', '指定 forkEntryId 时必须同时指定 forkFrom', 400, {})
     }
 
@@ -186,14 +226,6 @@ export function createWorkerHandlers(
       } else {
         const peer = group.members.find((m) => m.name === (token.startsWith('@') ? token.slice(1) : token))
         if (!peer) throw swarmError('swarm_unknown_target', `forkFrom 目标成员 '${token}' 不存在`, 404, { groupId: group.id, forkFrom: token })
-        if (isExternalMember(peer) || peer.conversationId === undefined) {
-          throw swarmError(
-            'unsupported_runtime',
-            `无法从外部运行时成员 '@${peer.name}' (${memberDisplayRef(peer)}) 分叉原生会话`,
-            400,
-            { groupId: group.id, forkFrom: token, ...(peer.agentType ? { agentType: peer.agentType } : {}) },
-          )
-        }
         sourceConvId = peer.conversationId
       }
     }
@@ -205,8 +237,6 @@ export function createWorkerHandlers(
       if (typeof input.profileId !== 'string') throw new HelmxError('validation_error', 'profileId 必须是字符串', 400, {})
       assertProfileId(input.profileId)
       targetProfile = input.profileId
-    } else if (explicitExternalAgentType === undefined && rawAgentType !== undefined) {
-      targetProfile = rawAgentType
     }
     const profileRecord = await ctx.host.profiles.get(targetProfile)
     if (!profileRecord) throw new HelmxError('validation_error', `Profile 不存在：${targetProfile}`, 400, { profileId: targetProfile })
@@ -216,34 +246,11 @@ export function createWorkerHandlers(
     const model = input.model?.trim() || undefined
     const effort = input.effort?.trim() || undefined
 
-    const modelDriverMatch =
-      explicitExternalAgentType === undefined
-        ? await resolveExternalDriverForModel(ctx, drivers, {
-            ...(model !== undefined ? { explicitModel: model } : {}),
-            ...(profileRecord.model !== undefined ? { profileModel: profileRecord.model } : {}),
-            ...(sourceSummary?.model !== undefined ? { forkSourceModel: sourceSummary.model } : {}),
-          })
-        : undefined
-    const effectiveExternalAgentType = explicitExternalAgentType ?? modelDriverMatch?.agentType
-    const isExternal = effectiveExternalAgentType !== undefined
-    if (isExternal && (input.forkFrom !== undefined || input.forkEntryId !== undefined)) {
-      throw swarmError(
-        'unsupported_runtime',
-        `外部运行时 '${effectiveExternalAgentType}' 不支持跨引擎 forkFrom / forkEntryId 派工`,
-        400,
-        {
-          agentType: effectiveExternalAgentType,
-          ...(modelDriverMatch !== undefined ? { model: modelDriverMatch.canonicalModel } : {}),
-        },
-      )
-    }
-    const externalDriver =
-      explicitExternalAgentType !== undefined
-        ? drivers.requireDriver(explicitExternalAgentType)
-        : modelDriverMatch?.driver
-    const externalSpawnModel =
-      modelDriverMatch !== undefined ? modelDriverMatch.driverModel : model
-    const externalSpawnEffort = effort ?? modelDriverMatch?.tierThinkingLevel
+    const resolvedModel = await resolveEffectiveWorkerModel(ctx, {
+      ...(model !== undefined ? { explicitModel: model } : {}),
+      ...(profileRecord.model !== undefined ? { profileModel: profileRecord.model } : {}),
+      ...(sourceSummary?.model !== undefined ? { forkSourceModel: sourceSummary.model } : {}),
+    })
 
     type Admission =
       | { kind: 'cached'; result: DispatchWorkerResult }
@@ -264,10 +271,7 @@ export function createWorkerHandlers(
           return {
             kind: 'cached',
             result: {
-              ...(existing.conversationId !== undefined ? { workerConversationId: existing.conversationId } : {}),
-              ...(existing.driver !== undefined ? { driver: existing.driver } : {}),
-              ...(existing.agentType !== undefined ? { agentType: existing.agentType } : {}),
-              ...(existing.executionId !== undefined ? { executionId: existing.executionId } : {}),
+              workerConversationId: existing.conversationId,
               groupId: fresh.id, name: existing.name,
               ...(existing.worktreeId ? { worktreeId: existing.worktreeId } : {}),
               postSeq, wake: briefPost?.wake ?? true,
@@ -309,37 +313,39 @@ export function createWorkerHandlers(
 
     return track(`dispatch-worker:${admission.groupId}:${memberName}`, async () => {
       let createdId: number | undefined
-      let spawnedExecutionId: string | undefined
-      let spawnedDriver: SwarmMemberDriverCapability | undefined
       let acquiredWorktreeId: string | undefined
       try {
         const baseConvId = sourceConvId ?? admission.coordinatorConversationId
         const isPeerFork = sourceConvId !== undefined && sourceConvId !== admission.coordinatorConversationId
         const activeCoord = readConversationOrUndefined(admission.coordinatorConversationId) ?? coordSummary
+        const activeBase = readConversationOrUndefined(baseConvId) ?? (sourceConvId !== undefined ? sourceSummary : coordSummary)
         const coordProfile = isPeerFork && activeCoord
           ? (activeCoord.profileId === targetProfile ? profileRecord : await ctx.host.profiles.get(activeCoord.profileId))
           : undefined
         const coordRestricted = coordProfile?.restrictToCwd === true
         const coordNodeId = activeCoord?.nodeId ?? 'local'
-        const externalDefaultTarget = isExternal ? externalDriver?.resolveDefaultTarget?.(effectiveExternalAgentType!) : undefined
-        const effectiveRequestedNodeId = requestedNodeId ?? externalDefaultTarget?.nodeId
-        const predictedExternalNodeId = effectiveRequestedNodeId ?? coordNodeId
-        const defaultTargetNodeId = externalDefaultTarget?.nodeId ?? 'local'
+
+        // Apply generic ModelCatalogEntry.{defaultNodeId, defaultCwd} when caller omits nodeId/cwd (same-node cwd guard).
+        const forkSameProfile = sourceConvId !== undefined && activeBase?.profileId === targetProfile
+        const effectiveRequestedNodeId = requestedNodeId ?? resolvedModel?.defaultNodeId
+        const predictedNodeId =
+          effectiveRequestedNodeId ??
+          (forkSameProfile
+            ? (activeBase?.nodeId ?? profileRecord.nodeId ?? 'local')
+            : (profileRecord.nodeId ?? activeBase?.nodeId ?? 'local'))
+        const modelDefaultNodeId = resolvedModel?.defaultNodeId ?? 'local'
         const effectiveRequestedCwd =
           requestedCwd ??
-          (externalDefaultTarget?.cwd !== undefined && predictedExternalNodeId === defaultTargetNodeId
-            ? externalDefaultTarget.cwd
+          (resolvedModel?.defaultCwd !== undefined && predictedNodeId === modelDefaultNodeId
+            ? resolvedModel.defaultCwd
             : undefined)
-        const resolveTargetProfileId = isExternal ? effectiveExternalAgentType! : targetProfile
 
         if (coordRestricted) {
-          const activeSource = readConversationOrUndefined(sourceConvId!) ?? sourceSummary
-          const predictedNode = effectiveRequestedNodeId ?? (activeSource?.profileId === targetProfile ? (activeSource?.nodeId ?? profileRecord.nodeId ?? 'local') : (profileRecord.nodeId ?? activeSource?.nodeId ?? 'local'))
-          assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, predictedNode, effectiveRequestedNodeId)
+          assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, predictedNodeId, effectiveRequestedNodeId)
         }
 
         const resolvedTarget = await ctx.host.resolveSpawnTarget({
-          parentConversationId: baseConvId, profileId: resolveTargetProfileId,
+          parentConversationId: baseConvId, profileId: targetProfile,
           ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
           ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
           ...(sourceConvId !== undefined ? { fork: true } : {}),
@@ -348,7 +354,7 @@ export function createWorkerHandlers(
           assertRestrictedNodeMatch(admission.coordinatorConversationId, coordNodeId, resolvedTarget.nodeId, effectiveRequestedNodeId)
           if (effectiveRequestedCwd) {
             await ctx.host.resolveSpawnTarget({
-              parentConversationId: admission.coordinatorConversationId, profileId: resolveTargetProfileId,
+              parentConversationId: admission.coordinatorConversationId, profileId: targetProfile,
               requestNodeId: resolvedTarget.nodeId, requestCwd: effectiveRequestedCwd,
             })
           }
@@ -359,6 +365,9 @@ export function createWorkerHandlers(
         if (finalNodeId !== 'local' && !ctx.host.nodeIpc.isOnline(finalNodeId)) {
           throw swarmError('node_offline', `目标节点 '${finalNodeId}' 离线或未注册，无法派工`, 409, { nodeId: finalNodeId })
         }
+
+        await assertModelMcpReady(ctx, resolvedModel?.canonicalModel, finalNodeId)
+
         await assertDirectoryOnEnv(
           ctx.host.executionEnv(finalNodeId, finalCwd), finalNodeId, finalCwd,
           signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT),
@@ -366,86 +375,6 @@ export function createWorkerHandlers(
         )
 
         const now = Date.now()
-        if (isExternal && externalDriver) {
-          if (isolation === 'worktree') {
-            const wt = (await ctx.host.invokeAction(
-              WORKTREE_PLUGIN_ID, 'acquire_worktree',
-              {
-                parentConversationId: baseConvId, profileId: resolveTargetProfileId,
-                ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
-                ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
-                hold: {
-                  holdId: `${admission.groupId}:${memberName}`,
-                  label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) external member @${memberName} (${effectiveExternalAgentType})`,
-                },
-              },
-              signal ? { signal } : undefined,
-            )) as AcquireWorktreeResult
-            acquiredWorktreeId = wt.worktreeId
-            finalCwd = wt.path
-            finalNodeId = wt.nodeId
-          }
-
-          const principal = formatSwarmMemberPrincipal(admission.groupId, memberName)
-          const allowActions = await synthesizeExternalAllowActions(ctx, profileRecord, admission.coordinatorConversationId)
-          const systemSection = activeSwarmGroupWorkerSection(admission.groupId, memberName, access, isolation, false)
-          const spawned = await externalDriver.spawn({
-            groupId: admission.groupId,
-            memberName,
-            agentType: effectiveExternalAgentType!,
-            parentConversationId: admission.coordinatorConversationId,
-            nodeId: finalNodeId,
-            cwd: finalCwd,
-            ...(externalSpawnModel ? { model: externalSpawnModel } : {}),
-            ...(externalSpawnEffort ? { effort: externalSpawnEffort } : {}),
-            principal,
-            allowActions,
-            systemSection,
-            ...(signal ? { signal } : {}),
-          })
-          spawnedExecutionId = spawned.executionId
-          spawnedDriver = externalDriver
-
-          const initialModel = spawned.model?.trim() || externalSpawnModel || modelDriverMatch?.canonicalModel || undefined
-          const initialThinkingLevel = normalizeThinkingLevel(spawned.thinkingLevel ?? externalSpawnEffort)
-          const { group: updatedGroup, post } = await groups.addMemberWithBrief(
-            admission.groupId,
-            {
-              name: memberName,
-              driver: 'external',
-              agentType: effectiveExternalAgentType!,
-              executionId: spawned.executionId,
-              profileId: targetProfile,
-              access,
-              isolation,
-              nodeId: spawned.nodeId,
-              cwd: spawned.cwd,
-              ...(initialModel ? { model: initialModel } : {}),
-              ...(initialThinkingLevel ? { thinkingLevel: initialThinkingLevel } : {}),
-              ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
-              lifecycle: 'active',
-              ...(idempotencyKey ? { dispatchKey: idempotencyKey } : {}),
-              createdAt: now,
-            },
-            input.prompt,
-            { wake },
-          )
-
-          const result: DispatchWorkerResult = {
-            driver: 'external',
-            agentType: effectiveExternalAgentType!,
-            executionId: spawned.executionId,
-            groupId: admission.groupId,
-            name: memberName,
-            ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
-            postSeq: post.seq,
-            wake: post.wake,
-            ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(admission.groupId))?.members, getConfig().maxWorkersPerGroup),
-          }
-          admission.resolveGate(result)
-          return result
-        }
-
         const workerTitle = (input.title?.trim() || `[${admission.groupTitle}] @${memberName}`).slice(0, 80)
         const created = sourceConvId !== undefined
           ? await ctx.host.forkConversation(sourceConvId, {
@@ -471,8 +400,8 @@ export function createWorkerHandlers(
             WORKTREE_PLUGIN_ID, 'acquire_worktree',
             {
               conversationId: created.id, parentConversationId: baseConvId, profileId: targetProfile,
-              ...(requestedNodeId ? { requestNodeId: requestedNodeId } : {}),
-              ...(requestedCwd ? { requestCwd: requestedCwd } : {}),
+              ...(effectiveRequestedNodeId ? { requestNodeId: effectiveRequestedNodeId } : {}),
+              ...(effectiveRequestedCwd ? { requestCwd: effectiveRequestedCwd } : {}),
               ...(sourceConvId !== undefined ? { fork: true } : {}),
               hold: { holdId: `${admission.groupId}:${memberName}`, label: `Swarm group "${admission.groupTitle}" (${admission.groupId}) member @${memberName} (#${created.id})` },
             },
@@ -485,12 +414,14 @@ export function createWorkerHandlers(
         }
 
         const initialSummary = readConversationOrUndefined(created.id)
-        const initialModel = initialSummary?.model?.trim() || created.model?.trim() || undefined
-        const initialThinkingLevel = normalizeThinkingLevel(initialSummary?.thinkingLevel ?? created.thinkingLevel)
+        const initialModel = initialSummary?.model?.trim() || created.model?.trim() || resolvedModel?.canonicalModel || undefined
+        const initialThinkingLevel = normalizeThinkingLevel(
+          initialSummary?.thinkingLevel ?? created.thinkingLevel ?? (effort ?? resolvedModel?.tierThinkingLevel),
+        )
         const { group: updatedGroup, post } = await groups.addMemberWithBrief(
           admission.groupId,
           {
-            name: memberName, driver: 'native', conversationId: created.id, profileId: targetProfile, access, isolation,
+            name: memberName, conversationId: created.id, profileId: targetProfile, access, isolation,
             nodeId: finalNodeId, cwd: finalCwd,
             ...(initialModel ? { model: initialModel } : {}),
             ...(initialThinkingLevel ? { thinkingLevel: initialThinkingLevel } : {}),
@@ -503,7 +434,7 @@ export function createWorkerHandlers(
         )
 
         const result: DispatchWorkerResult = {
-          workerConversationId: created.id, driver: 'native', groupId: admission.groupId, name: memberName,
+          workerConversationId: created.id, groupId: admission.groupId, name: memberName,
           ...(acquiredWorktreeId ? { worktreeId: acquiredWorktreeId } : {}),
           postSeq: post.seq, wake: post.wake,
           ...buildWorkerCapacity((updatedGroup ?? groups.getGroup(admission.groupId))?.members, getConfig().maxWorkersPerGroup),
@@ -511,10 +442,6 @@ export function createWorkerHandlers(
         admission.resolveGate(result)
         return result
       } catch (err) {
-        if (spawnedExecutionId !== undefined && spawnedDriver !== undefined) {
-          reportError(`协作组 ${admission.groupId} 外部成员 @${memberName} (${spawnedExecutionId}) 派工失败，执行回滚`, err)
-          await spawnedDriver.dispose(spawnedExecutionId).catch(() => {})
-        }
         if (createdId !== undefined) {
           reportError(`协作组 ${admission.groupId} 成员 @${memberName} (#${createdId}) 派工失败，执行回滚`, err)
           const freshConv = readConversationOrUndefined(createdId)
@@ -550,8 +477,7 @@ export function createWorkerHandlers(
     groups.syncCoordinatorProjection(group.coordinatorConversationId)
     return {
       aborted: attempt.aborted, settled,
-      ...(workerConversationId !== undefined ? { workerConversationId } : {}),
-      ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
+      workerConversationId,
       name: member.name,
       ...(pausedWakeupCount > 0 ? { pausedWakeupCount } : {}),
     }
@@ -570,6 +496,7 @@ export function createWorkerHandlers(
     if (input.restart !== undefined && typeof input.restart !== 'boolean') {
       throw new HelmxError('validation_error', 'restart 必须是 boolean', 400, { restart: input.restart })
     }
+    const requestedModel = input.model.trim()
     const effort = optNonEmptyStr(input.effort, 'effort')
     const prompt = optNonEmptyStr(input.prompt, 'prompt')
     const restart = input.restart === true
@@ -579,105 +506,6 @@ export function createWorkerHandlers(
     if (group.status !== 'active') throw groupClosedError(group.id, '已结单，无法切换模型')
     if (member.lifecycle !== 'active') {
       throw swarmError('swarm_unknown_target', `成员 @${member.name} 已归档，无法切换模型`, 409, { groupId: group.id, name: member.name })
-    }
-
-    if (isExternalMember(member) && member.executionId !== undefined) {
-      const driver = drivers.requireDriver(member.agentType!)
-      const summary = readMemberRuntime(member)
-      if (!summary) {
-        throw new HelmxError('not_found', `外部成员 @${member.name} (${memberDisplayRef(member)}) 运行态不存在`, 404, { executionId: member.executionId })
-      }
-      const makeExtRes = (m: string, thinking: string | undefined, appliedMode: 'live' | 'restarted' | 'idle', postSeq?: number): SwitchModelResult => ({
-        executionId: member.executionId,
-        model: m,
-        name: member.name,
-        ...(thinking !== undefined ? { effort: thinking } : {}),
-        appliedMode,
-        ...(postSeq !== undefined ? { postSeq } : {}),
-      })
-      if (idempotencyKey) {
-        const existing = groups.getPosts(group.id).find((p) => p.idempotencyKey === idempotencyKey)
-        if (existing) {
-          return makeExtRes(summary.model ?? member.model ?? input.model.trim(), normalizeThinkingLevel(summary.thinkingLevel ?? member.thinkingLevel), restart ? 'restarted' : 'idle', existing.seq)
-        }
-      }
-      const busy = isWorkerBusy(coordinator, member, summary.status, group.id) || summary.status === 'blocked'
-      let appliedMode: 'live' | 'restarted' | 'idle' = busy ? 'live' : 'idle'
-      if (restart && busy) {
-        const { settled } = await abortAndWaitForWorkerSettled(ctx, coordinator, group.id, member, signal)
-        if (!settled) {
-          throw swarmError(
-            'swarm_worker_busy',
-            `成员 @${member.name} (${memberDisplayRef(member)}) 刹停后尚未稳定（settled=false），无法立即重启切换模型；请稍后检查 swarm_board_status 重试`,
-            409,
-            { executionId: member.executionId, name: member.name },
-          )
-        }
-        appliedMode = 'restarted'
-      }
-      const rawRequestedModel = input.model.trim()
-      const tierRef = parseModelTierRef(rawRequestedModel)
-      const resolvedTier = await resolveTierModelRef(ctx, rawRequestedModel)
-      if (tierRef !== undefined && resolvedTier.canonicalModel === rawRequestedModel) {
-        throw new HelmxError(
-          'model_tier_not_found',
-          `Model tier '${rawRequestedModel}' not found`,
-          404,
-          { model: rawRequestedModel },
-        )
-      }
-      let targetDriverModel = resolvedTier.canonicalModel
-      const parsedModelRef = parseNamespacedAgentModelRef(resolvedTier.canonicalModel)
-      if (parsedModelRef !== undefined) {
-        const targetAgentType = `${parsedModelRef.provider}:${parsedModelRef.agentId}`
-        if (targetAgentType !== member.agentType) {
-          throw swarmError(
-            'unsupported_runtime',
-            `无法将外部成员 @${member.name} (${member.agentType}) 切换至不同外部运行时的模型 '${resolvedTier.canonicalModel}'`,
-            400,
-            { name: member.name, agentType: member.agentType, model: resolvedTier.canonicalModel },
-          )
-        }
-        targetDriverModel = parsedModelRef.modelId
-      } else if (member.agentType?.startsWith('acp:') && resolvedTier.canonicalModel.includes('/')) {
-        throw swarmError(
-          'unsupported_runtime',
-          `无法将外部 ACP 成员 @${member.name} (${member.agentType}) 切换至非 ACP 模型 '${resolvedTier.canonicalModel}'`,
-          400,
-          { name: member.name, agentType: member.agentType, model: resolvedTier.canonicalModel },
-        )
-      }
-      const targetDriverEffort = effort ?? resolvedTier.tierThinkingLevel
-      const switched = await driver.switchModel(member.executionId, {
-        model: targetDriverModel,
-        ...(targetDriverEffort ? { effort: targetDriverEffort } : {}),
-      })
-      const nextModel = switched.model.trim()
-      const nextThinkingLevel = normalizeThinkingLevel(switched.thinkingLevel)
-      await groups.mutateGroup(group.id, (draft) => {
-        const target = draft.members.find((m) => m.name === member.name)
-        if (target) {
-          if (nextModel) target.model = nextModel
-          if (nextThinkingLevel !== undefined) target.thinkingLevel = nextThinkingLevel
-          else delete target.thinkingLevel
-        }
-        return { group: draft, result: undefined }
-      })
-      const effectiveBrief =
-        prompt ??
-        (appliedMode === 'restarted'
-          ? `模型已切换至 ${nextModel}${nextThinkingLevel !== undefined ? `（思考等级 ${nextThinkingLevel}）` : ''}，请基于当前工作区与黑板状态继续未完成任务。`
-          : undefined)
-      if (effectiveBrief) {
-        const post = await groups.appendPost(group.id, {
-          from: 'coordinator', to: [member.name], resolvedTargets: [member.name],
-          wake: true, kind: 'brief', refs: [], body: effectiveBrief,
-          ...(idempotencyKey ? { idempotencyKey } : {}),
-        })
-        return makeExtRes(nextModel, nextThinkingLevel, appliedMode, post.seq)
-      }
-      groups.syncCoordinatorProjection(group.coordinatorConversationId)
-      return makeExtRes(nextModel, nextThinkingLevel, appliedMode)
     }
 
     const summary = readConversationOrUndefined(workerConversationId)
@@ -696,6 +524,11 @@ export function createWorkerHandlers(
       const existing = groups.getPosts(group.id).find((p) => p.idempotencyKey === idempotencyKey)
       if (existing) return makeRes(summary, restart ? 'restarted' : 'idle', existing.seq)
     }
+
+    // Dereference tier/* and pre-check MCP readiness BEFORE aborting or switching the worker.
+    const resolvedTargetModel = await resolveEffectiveWorkerModel(ctx, { explicitModel: requestedModel })
+    const targetNodeId = summary.nodeId || member.nodeId || 'local'
+    await assertModelMcpReady(ctx, resolvedTargetModel?.canonicalModel ?? requestedModel, targetNodeId)
 
     const busy =
       isWorkerBusy(coordinator, member, summary.status, group.id) ||
@@ -716,8 +549,8 @@ export function createWorkerHandlers(
     }
 
     const updated = await ctx.host.updateConversationGuarded(
-      workerConversationId!,
-      { model: input.model.trim(), ...(effort ? { thinkingLevel: effort } : {}) },
+      workerConversationId,
+      { model: requestedModel, ...(effort ? { thinkingLevel: effort } : {}) },
       { expectedOwnership: 'helmx', ...(appliedMode !== 'restarted' ? { rejectIfPendingAsk: true } : {}) },
     )
     const nextModel = updated.model?.trim()
@@ -754,25 +587,8 @@ export function createWorkerHandlers(
     conversationId: number | undefined,
     callerPrincipal?: string,
   ): Promise<InspectWorkerResult> => {
-    if (callerPrincipal !== undefined) {
-      const parsed = parseSwarmMemberPrincipal(callerPrincipal)
-      if (!parsed) {
-        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 无权检视协作组成员`, 403, { callerPrincipal })
-      }
-      if (input.groupId !== undefined && assertGroupId(input.groupId) !== parsed.groupId) {
-        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 无权检视协作组 '${input.groupId}' 成员`, 403, { callerPrincipal, groupId: input.groupId })
-      }
-    }
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
-    if (callerPrincipal !== undefined) {
-      const parsed = parseSwarmMemberPrincipal(callerPrincipal)!
-      if (
-        group.id !== parsed.groupId ||
-        !group.members.some((m) => m.name === parsed.memberName && m.lifecycle === 'active')
-      ) {
-        throw swarmError('conversation_scope_violation', `主体 '${callerPrincipal}' 无权检视协作组 '${group.id}' 成员`, 403, { callerPrincipal, groupId: group.id })
-      }
-    } else if (
+    if (
       conversationId !== undefined &&
       group.coordinatorConversationId !== conversationId &&
       !group.members.some((m) => m.conversationId === conversationId && m.lifecycle === 'active')
@@ -780,81 +596,12 @@ export function createWorkerHandlers(
       throw swarmError('conversation_scope_violation', `当前会话 #${conversationId} 无权检视协作组 '${group.id}' 成员`, 403, { conversationId, groupId: group.id })
     }
 
-    if (isExternalMember(member) && member.executionId !== undefined) {
-      const driver = member.agentType ? drivers.findDriver(member.agentType) : undefined
-      if (driver) {
-        try {
-          const info = await driver.inspect(member.executionId)
-          const recentEntries: Array<{ id: string; kind: string; text: string }> = [
-            ...info.toolCalls.slice(-15).map((tc) => ({
-              id: tc.id,
-              kind: `tool:${tc.status}`,
-              text: `${tc.name}${tc.title ? ` — ${tc.title}` : ''}${tc.detail ? `: ${tc.detail}` : ''}`,
-            })),
-            ...(info.outputPreview.trim() !== ''
-              ? [{ id: `${info.executionId}:output`, kind: 'assistant', text: info.outputPreview.trim() }]
-              : []),
-          ]
-          return {
-            driver: 'external',
-            agentType: info.agentType || member.agentType!,
-            executionId: info.executionId,
-            groupId: group.id,
-            name: member.name,
-            ...(member.worktreeId ? { worktreeId: member.worktreeId } : {}),
-            title: `[${group.title}] @${member.name}`,
-            profileId: member.profileId,
-            nodeId: info.nodeId,
-            cwd: info.cwd,
-            ...(info.model !== undefined ? { model: info.model } : member.model !== undefined ? { model: member.model } : {}),
-            ...(info.thinkingLevel !== undefined ? { thinkingLevel: info.thinkingLevel } : member.thinkingLevel !== undefined ? { thinkingLevel: member.thinkingLevel } : {}),
-            status: info.status,
-            doing: info.doing ?? null,
-            completionSeq: info.completionSeq,
-            artifacts: [],
-            recentEntries,
-            toolCalls: info.toolCalls,
-            ...(info.thoughtSummary !== undefined ? { thoughtSummary: info.thoughtSummary } : {}),
-            outputPreview: info.outputPreview,
-            ...(info.usage !== undefined ? { usage: info.usage } : {}),
-            ...(info.lastError !== undefined ? { lastError: info.lastError } : {}),
-            updatedAt: info.updatedAt,
-          }
-        } catch (err) {
-          if (member.lifecycle !== 'archived') throw err
-        }
-      } else if (member.lifecycle !== 'archived') {
-        throw swarmError('unsupported_runtime', `未找到支持外部运行时 '${member.agentType ?? 'unknown'}' 的 Swarm 成员驱动插件`, 400, { agentType: member.agentType })
-      }
-      return {
-        driver: 'external',
-        ...(member.agentType !== undefined ? { agentType: member.agentType } : {}),
-        executionId: member.executionId,
-        groupId: group.id,
-        name: member.name,
-        ...(member.worktreeId ? { worktreeId: member.worktreeId } : {}),
-        title: `[${group.title}] @${member.name}`,
-        profileId: member.profileId,
-        nodeId: member.nodeId,
-        cwd: member.cwd,
-        ...(member.model !== undefined ? { model: member.model } : {}),
-        ...(member.thinkingLevel !== undefined ? { thinkingLevel: member.thinkingLevel } : {}),
-        status: 'idle',
-        doing: null,
-        completionSeq: member.turnCount ?? 0,
-        artifacts: [],
-        recentEntries: [],
-        toolCalls: [],
-        outputPreview: '',
-      }
-    }
-
     const [detail, artifacts] = await Promise.all([
-      ctx.host.getConversationDetail(workerConversationId!, { limit: 20 }),
-      ctx.host.listArtifacts(workerConversationId!),
+      ctx.host.getConversationDetail(workerConversationId, { limit: 20 }),
+      ctx.host.listArtifacts(workerConversationId),
     ])
     return {
-      conversationId: detail.id, driver: 'native', groupId: group.id, name: member.name,
+      conversationId: detail.id, groupId: group.id, name: member.name,
       ...(member.worktreeId ? { worktreeId: member.worktreeId } : {}),
       title: detail.title, profileId: detail.profileId, status: detail.status, doing: detail.doing ?? null,
       completionSeq: detail.completionSeq,
@@ -869,18 +616,14 @@ export function createWorkerHandlers(
     signal?: AbortSignal,
     callerPrincipal?: string,
   ): Promise<{
-    archived: true; workerConversationId?: number; executionId?: string; name: string
+    archived: true; workerConversationId: number; name: string
     activeWorkerCount: number; maxWorkersPerGroup: number
     remainingWorkerSlots: number; uncleanedWorktree?: UncleanedWorktreeInfo
   }> => {
     const capacityOf = (groupId: string) => buildWorkerCapacity(groups.getGroup(groupId)?.members, getConfig().maxWorkersPerGroup)
     const { group, member, workerConversationId } = resolveTargetWorker(input, conversationId, callerPrincipal)
     assertCoordinatorAuthority(conversationId, group, callerPrincipal)
-    const idFields = {
-      ...(workerConversationId !== undefined ? { workerConversationId } : {}),
-      ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
-      name: member.name,
-    }
+    const idFields = { workerConversationId, name: member.name }
     if (member.lifecycle === 'archived') {
       await ensureArchivedTag(workerConversationId)
       return { archived: true, ...idFields, ...capacityOf(group.id) }
@@ -907,12 +650,6 @@ export function createWorkerHandlers(
           409,
           { groupId: group.id, memberName: freshMember.name, worktreeId: wt.worktreeId, branch, path: wt.inspected.record.path, dirtyCount: wt.inspected.summary.dirtyFileCount, commitsAhead: wt.unmergedCommits },
         )
-      }
-
-      if (isExternalMember(freshMember)) {
-        await drivers.disposeExternalMember(freshMember, (err) => {
-          reportError(`归档时销毁外部成员 @${freshMember.name} (${memberDisplayRef(freshMember)}) 失败`, err)
-        })
       }
 
       if (wt) {
@@ -943,10 +680,8 @@ export function createWorkerHandlers(
         return { group: draft, result: undefined }
       })
 
-      if (workerConversationId !== undefined) {
-        const freshSummary = readConversationOrUndefined(workerConversationId)
-        if (freshSummary) await setConversationTags(ctx, freshSummary, ARCHIVED_WORKER_TAG, [WORKER_TAG])
-      }
+      const freshSummary = readConversationOrUndefined(workerConversationId)
+      if (freshSummary) await setConversationTags(ctx, freshSummary, ARCHIVED_WORKER_TAG, [WORKER_TAG])
       await groups.afterMemberArchived(group.id)
       return { archived: true, ...idFields, ...capacityOf(group.id), ...(uncleanedWorktree !== undefined ? { uncleanedWorktree } : {}) }
     })

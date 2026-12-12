@@ -15,32 +15,26 @@ import { useElapsedNowMs } from './hooks.ts'
 import * as C from './copy.ts'
 
 function SwarmTrayLiveLine(props: {
-  conversationId: number | undefined; isBlocked: boolean; fallback?: string; emptyFallback?: string; inline?: boolean
+  conversationId: number; isBlocked: boolean; fallback?: string; emptyFallback?: string; inline?: boolean
 }): ReactNode {
   const locale = usePluginLocale()
   const conv = useConversation(props.conversationId, { includeDetail: false })
-  const snippet = props.conversationId !== undefined
-    ? resolveSwarmTrayLiveSnippet({
-        isBlocked: props.isBlocked,
-        ...(conv.summary ? { summary: conv.summary } : {}),
-        ...(conv.live ? { live: conv.live } : {}),
-        ...(conv.pendingAsks[0] ? { pendingAsk: conv.pendingAsks[0] } : {}),
-        ...(conv.loadError ? { detailError: conv.loadError } : {}),
-        ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
-      }, locale)
-    : resolveSwarmTrayLiveSnippet({
-        isBlocked: props.isBlocked,
-        ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
-      }, locale)
+  const snippet = resolveSwarmTrayLiveSnippet({
+    isBlocked: props.isBlocked,
+    ...(conv.summary ? { summary: conv.summary } : {}),
+    ...(conv.live ? { live: conv.live } : {}),
+    ...(conv.pendingAsks[0] ? { pendingAsk: conv.pendingAsks[0] } : {}),
+    ...(conv.loadError ? { detailError: conv.loadError } : {}),
+    ...(props.fallback ? { fallbackDoing: props.fallback } : {}),
+  }, locale)
   const text = snippet ?? props.emptyFallback
   if (!text?.trim()) return null
   return <span className={props.inline ? 'dock-tray-frontline sw-tray-frontline' : 'dock-tray-row-live sw-tray-row-live'} title={text}>{text}</span>
 }
 
-function SwarmTrayRow({ item, groupId, nowMs }: { item: SwarmTrayItem; groupId: string; nowMs: number | undefined }): ReactNode {
+function SwarmTrayRow({ item, nowMs }: { item: SwarmTrayItem; nowMs: number | undefined }): ReactNode {
   const ctx = usePluginContext(), locale = usePluginLocale()
   const rowTiming = resolveTrayMemberTimingView(item, nowMs, locale)
-  const isExternal = item.driver === 'external' || item.conversationId === undefined
   return (
     <DockTrayRow
       classPrefix="sw-tray" status={item.isBlocked ? 'blocked' : 'running'}
@@ -54,11 +48,8 @@ function SwarmTrayRow({ item, groupId, nowMs }: { item: SwarmTrayItem; groupId: 
         ) : undefined
       }
       live={<SwarmTrayLiveLine conversationId={item.conversationId} isBlocked={item.isBlocked} fallback={item.doing} />}
-      onOpen={() => {
-        if (isExternal) ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, { groupId, inspectMember: item.name })
-        else ctx.openConversationDrawer(item.conversationId!)
-      }}
-      openAriaLabel={`@${item.name} — ${isExternal ? C.panelExternalOpenLabel(item.name, locale) : C.trayRowOpenLabel(item.name, locale)}`}
+      onOpen={() => ctx.openConversationDrawer(item.conversationId)}
+      openAriaLabel={`@${item.name} — ${C.trayRowOpenLabel(item.name, locale)}`}
     />
   )
 }
@@ -111,7 +102,7 @@ function SwarmCoordinatorTray({ conversationId, groupId }: { conversationId: num
         </Button>
       }
     >
-      {summary.items.map((item) => <SwarmTrayRow key={item.key} item={item} groupId={board.group.id} nowMs={nowMs} />)}
+      {summary.items.map((item) => <SwarmTrayRow key={item.key} item={item} nowMs={nowMs} />)}
     </DockTray>
   )
 }

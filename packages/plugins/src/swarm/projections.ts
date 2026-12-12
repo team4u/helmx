@@ -104,7 +104,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       const slice: Record<string, BoardBadgeEntry> = {}
       if (coordConv !== undefined && !group.coordinatorDetached) slice[String(coordId)] = badge
       for (const m of group.members) {
-        if (m.lifecycle === 'active' && m.conversationId !== undefined && coord.readConversationOrUndefined(m.conversationId) !== undefined) {
+        if (m.lifecycle === 'active' && coord.readConversationOrUndefined(m.conversationId) !== undefined) {
           slice[String(m.conversationId)] = badge
         }
       }
@@ -128,7 +128,7 @@ export function createBoardProjections(ports: ProjectionPorts): BoardProjections
       .slice(0, MAX_INDEX_CLOSED_GROUPS)
     const workers: SwarmWorkerPointer[] = activeGroups.flatMap((g) =>
       g.members
-        .filter((m): m is GroupMemberState & { conversationId: number } => m.lifecycle === 'active' && m.conversationId !== undefined)
+        .filter((m) => m.lifecycle === 'active')
         .map((m) => ({
           conversationId: m.conversationId,
           coordinatorConversationId: g.coordinatorConversationId,

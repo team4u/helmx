@@ -13,7 +13,6 @@ import { useSwarmPanelController } from './useSwarmPanelController.ts'
 import {
   SwarmBoardPostsSection, SwarmCloseGroupDialog, SwarmMembersSection, SwarmRetainedWorktreesSection,
 } from './SwarmPanelSections.tsx'
-import { SwarmExternalMemberDrawer } from './SwarmExternalMemberDrawer.tsx'
 
 export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): ReactNode {
   const s = useSwarmPanelController(props)
@@ -134,7 +133,6 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
       <SwarmMembersSection
         locale={s.locale} effectiveBoard={effectiveBoard} model={model}
         nowMs={s.nowMs} onOpenConversation={s.ctx.openConversationDrawer}
-        onInspectExternalMember={(row) => s.openExternalDrawer(row.name)}
       />
 
       {model.retainedWorktrees?.length ? (
@@ -157,14 +155,6 @@ export function SwarmWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): React
         onRetryRead={s.readState.retry} onOpenPeek={s.handleOpenPeek} onPushPeekRef={s.pushPeekRef}
         onPopPeekRef={s.popPeekRef} onLocateFromPeek={s.handleLocateFromPeek}
         onRetryPeek={s.peekReadState.retry} onClosePeek={() => s.setPeekState(undefined)}
-      />
-
-      <SwarmExternalMemberDrawer
-        locale={s.locale}
-        groupId={effectiveBoard.group.id}
-        conversationId={currentConvId}
-        member={s.inspectedExternalMember}
-        onClose={s.closeExternalDrawer}
       />
 
       {isCoordinatorActive ? (

@@ -5,7 +5,7 @@ import { HelmxError, escapeXml, type LocalizedText } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
-  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isExternalMember, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
+  ACTIONABLE_WAKE_KINDS, COORDINATOR_ESCALATION_KINDS, isMemberStandby, isStandbyBriefPost, swarmError, toGroupSummary,
   type BoardBadgeEntry, type BoardPost, type BoardPostKind, type BoardReceiptPost, type BoardViewDoc, type BoardViewHeadline,
   type BoardViewMember, type CollabGroupRecord, type CollabGroupSummary, type GroupMemberState, type MemberLiveSnapshot,
   type WorkerAccess, type WorkerIsolation, type WorktreeHandoffSnapshot,
@@ -118,7 +118,7 @@ export function activeSwarmGroupWorkerSection(
   forked = false,
 ): string {
   const rules = [
-    '1. Always publish your task outcome via swarm_board_post (handoff / review / done / blocker, citing #seq in refs) before ending an actionable turn; never exit silently.',
+    '1. Always publish your task outcome via swarm_board_post (handoff / review / done / blocker, citing #seq in refs; if invoking via MCP helmx_action, pass actionId: "builtin:swarm.board_post") before ending an actionable turn; never exit silently.',
     '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
     '3. Reference prior board items by #seq instead of copying diffs or full reports.',
   ]
@@ -145,20 +145,13 @@ export const formatWorkerWakeupEnvelope = (input: { group: CollabGroupRecord; me
   const activePeers = input.group.members
     .filter((m) => m.lifecycle === 'active' && m.name !== input.member.name)
     .map((m) => `@${escapeXml(m.name)} (${m.access}, ${m.isolation})`)
-  const prefixLines = isExternalMember(input.member)
-    ? [
-        activeSwarmGroupWorkerSection(input.group.id, input.member.name, input.member.access, input.member.isolation, false),
-        '',
-      ]
-    : []
   return [
-    ...prefixLines,
     `<swarm_board_wakeup group="${escapeXml(input.group.id)}" worker="${escapeXml(input.member.name)}" seq="${input.fromSeq}..${input.toSeq}">`,
     ...groupHeaderLines(input.group),
     `Your role: @${escapeXml(input.member.name)} (access=${input.member.access}, isolation=${input.member.isolation})`,
     `Active peers: ${activePeers.length > 0 ? activePeers.join(', ') : '(none)'}`,
     '', ...input.posts.map(formatSinglePostBlock), '',
-    `Action rule: Complete the work requested of @${escapeXml(input.member.name)}, then publish your result via swarm_board_post (handoff / review / done / blocker, citing #seq in refs).`,
+    `Action rule: Complete the work requested of @${escapeXml(input.member.name)}, then publish your result via swarm_board_post (handoff / review / done / blocker, citing #seq in refs; if using MCP helmx_action, pass actionId: "builtin:swarm.board_post").`,
     ANTI_ECHO_RULE_FOOTER,
     '</swarm_board_wakeup>',
   ].join('\n')
@@ -372,7 +365,7 @@ export function synthesizeBoardView(input: {
     coordinatorDetached: Boolean(group.coordinatorDetached), retainedWorktrees: group.retainedWorktrees ?? [],
     closeSummary: group.closeSummary ?? '', closedAt: group.closedAt ?? 0, previewLimit, maxWorkersPerGroup: maxWorkersPerGroup ?? 0,
     members: members.map((m) => [
-      m.name, m.driver ?? 'native', m.agentType ?? '', m.executionId ?? '', m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '', m.doing ?? '',
+      m.name, m.conversationId, m.lifecycle, m.liveState, m.model ?? '', m.thinkingLevel ?? '', m.doing ?? '',
       m.access, m.isolation, m.worktreeId ?? '',
       m.readCursorSeq, m.pendingWakeupSeq, m.lastPostSeq ?? 0, m.lastWakeTaskSeq ?? 0, m.silentExitNudgeSeq ?? 0,
       m.runDurationMs ?? -1, m.runStartedAt ?? -1, m.pendingAskSince ?? -1, m.turnCount ?? -1,

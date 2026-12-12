@@ -20,10 +20,7 @@ export type SwarmPanelStatus = 'running' | 'attention' | 'completed'
 
 export interface SwarmPanelMemberRow {
   name: string
-  driver?: BoardMemberView['driver']
-  conversationId?: number
-  agentType?: string
-  executionId?: string
+  conversationId: number
   nodeId: string
   profileId: string
   access: BoardMemberView['access']
@@ -75,7 +72,7 @@ export function buildSwarmPanelModel(
   const summaryById = new Map(conversations.map((c) => [c.id, c]))
 
   const rows: SwarmPanelMemberRow[] = sortBoardMembersForDisplay(view.members).map((member) => {
-    const summary = member.conversationId !== undefined ? summaryById.get(member.conversationId) : undefined
+    const summary = summaryById.get(member.conversationId)
     const doing = summary?.doing?.trim() || (typeof member.doing === 'string' ? member.doing.trim() : '') || undefined
     const model = member.model?.trim() || summary?.model?.trim() || undefined
     const rawThinking =
@@ -88,10 +85,7 @@ export function buildSwarmPanelModel(
     const thinkingLevel = trimmedThinking && trimmedThinking !== 'off' ? trimmedThinking : undefined
     return {
       name: member.name,
-      ...(member.driver !== undefined ? { driver: member.driver } : {}),
-      ...(member.conversationId !== undefined ? { conversationId: member.conversationId } : {}),
-      ...(member.agentType !== undefined ? { agentType: member.agentType } : {}),
-      ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
+      conversationId: member.conversationId,
       nodeId: member.nodeId,
       profileId: member.profileId,
       access: member.access,

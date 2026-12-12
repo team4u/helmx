@@ -5,12 +5,11 @@ import type { HelmxPluginContext } from '@helmx/protocol'
 import { errorMessageOf, isConversationNotFoundError } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, MAX_STATE_SEQ_CONFLICT_RETRIES, MAX_UNANSWERED_RECOVERY_RETRIES, SILENT_EXIT_NUDGE_RENDERER,
-  formatSwarmMemberPrincipal, hasPendingDeliverableWakeup, isExternalMember, isIdleCatchupExhausted,
+  hasPendingDeliverableWakeup, isIdleCatchupExhausted,
   isLifecycleTeardownError, isStateSeqConflictError, memberDisplayRef, memberRuntimeKeyOf, withRetryAttemptSuffix,
   type AppendPostDraft, type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveState,
   type MemberRuntimeKey, type MemberTurnSettledInput, type SwarmCoordinator,
 } from './contracts.js'
-import { synthesizeExternalAllowActionsByProfileId } from './driver-bridge.js'
 import { computeStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
 import { countPausedUnreadWakeups, maxActionablePostSeq, selectPostsForMemberWakeup } from './board-router.js'
 import {
@@ -254,29 +253,14 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     }
   }
 
-  const classifyExternalInflightIntent = (
-    summary: ReturnType<SwarmCoordinator['readMemberRuntime']>,
-    intent: { baseCompletionSeq: number },
-  ): InflightIntentStatus | undefined => {
-    if (summary === undefined) return undefined
-    if (isActiveStatus(summary.status)) return 'active'
-    if (summary.completionSeq > intent.baseCompletionSeq) return 'settled'
-    return 'uncommitted'
-  }
-
   const reconcileMemberRecoveryState = async (groupId: string, m: GroupMemberState): Promise<void> => {
     const coord = ports.getCoordinator()
-    const external = isExternalMember(m)
-    const summary = external ? coord.readMemberRuntime(m) : coord.readConversationOrUndefined(m.conversationId)
+    const summary = coord.readConversationOrUndefined(m.conversationId)
     const wakeStatus = m.inflightWakeup
-      ? (external
-          ? classifyExternalInflightIntent(summary, m.inflightWakeup)
-          : await classifyInflightIntent(ports.ctx.host, m.conversationId!, coord.readConversationOrUndefined(m.conversationId), m.inflightWakeup))
+      ? await classifyInflightIntent(ports.ctx.host, m.conversationId, summary, m.inflightWakeup)
       : undefined
     const nudgeStatus = m.inflightNudge
-      ? (external
-          ? classifyExternalInflightIntent(summary, m.inflightNudge)
-          : await classifyInflightIntent(ports.ctx.host, m.conversationId!, coord.readConversationOrUndefined(m.conversationId), m.inflightNudge))
+      ? await classifyInflightIntent(ports.ctx.host, m.conversationId, summary, m.inflightNudge)
       : undefined
     const clearStale =
       !wakeStatus && !nudgeStatus && summary !== undefined && !isActiveStatus(summary.status) &&
@@ -385,31 +369,14 @@ export function createMemberHealing(ports: MemberHealingPorts) {
         t.inflightNudge = { requestId, taskSeq, baseCompletionSeq, ...(attempt > 0 ? { attempt } : {}) }
       })
       try {
-        if (isExternalMember(currentMember) && currentMember.executionId !== undefined) {
-          const driver = coord.drivers.requireDriver(currentMember.agentType!)
-          const principal = formatSwarmMemberPrincipal(input.groupId, input.memberName)
-          const allowActions = await synthesizeExternalAllowActionsByProfileId(
-            ports.ctx,
-            currentMember.profileId,
-            currentGroup.coordinatorConversationId,
-          )
-          await driver.deliverInput(currentMember.executionId, prompt, {
-            requestId,
-            ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
-            parentConversationId: currentGroup.coordinatorConversationId,
-            principal,
-            allowActions,
-          })
-        } else {
-          await ports.ctx.host.submitInputGuarded(
-            currentMember.conversationId!, prompt,
-            {
-              origin: 'agent', whenBusy: 'followUp', requestId,
-              meta: { renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}) },
-            },
-            { expectedOwnership: 'helmx', ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
-          )
-        }
+        await ports.ctx.host.submitInputGuarded(
+          currentMember.conversationId, prompt,
+          {
+            origin: 'agent', whenBusy: 'followUp', requestId,
+            meta: { renderer: SILENT_EXIT_NUDGE_RENDERER, groupId: input.groupId, workerName: input.memberName, taskSeq, ...(attempt > 0 ? { attempt } : {}) },
+          },
+          { expectedOwnership: 'helmx', ...(summary?.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
+        )
         await store.updateMember(input.groupId, input.memberName, (t) => {
           if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
           delete t.nudgeRecovery
@@ -454,17 +421,9 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const inf = member.inflightWakeup
     if (!inf) return member
     const coord = ports.getCoordinator()
-    let status: InflightIntentStatus | undefined
-    let liveCompletionSeq: number | undefined
-    if (isExternalMember(member)) {
-      const summary = coord.readMemberRuntime(member)
-      status = classifyExternalInflightIntent(summary, inf)
-      liveCompletionSeq = summary?.completionSeq
-    } else {
-      const summary = coord.readConversationOrUndefined(member.conversationId)
-      status = await classifyInflightIntent(ports.ctx.host, member.conversationId!, summary, inf)
-      liveCompletionSeq = summary?.completionSeq
-    }
+    const summary = coord.readConversationOrUndefined(member.conversationId)
+    const status = await classifyInflightIntent(ports.ctx.host, member.conversationId, summary, inf)
+    const liveCompletionSeq = summary?.completionSeq
     if (status !== 'settled') return member
     const groupPosts = store.getPosts(input.groupId)
     await store.updateMember(input.groupId, input.memberName, (t) => {
@@ -549,14 +508,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
 
   const resumePendingRecoveredMember = async (groupId: string, member: GroupMemberState): Promise<void> => {
     const coord = ports.getCoordinator()
-    if (isExternalMember(member)) {
-      const summary = coord.readMemberRuntime(member)
-      if (summary && !isActiveStatus(summary.status) && hasPendingDeliverableWakeup(member)) {
-        void dispatcher.deliverWorkerWakeup(groupId, member.name)
-      }
-      return
-    }
-    const convId = member.conversationId!
+    const convId = member.conversationId
     const summary = coord.readConversationOrUndefined(convId)
     const hasUnsettledRun =
       summary !== undefined && !isActiveStatus(summary.status) &&
@@ -624,7 +576,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     await reconcileInflightReportState(initialGroup)
     const coord = ports.getCoordinator()
     await forEachActiveMember(groupId, async (m) => {
-      if (!isExternalMember(m) && m.conversationId !== undefined && !coord.readConversationOrUndefined(m.conversationId)) {
+      if (!coord.readConversationOrUndefined(m.conversationId)) {
         await reconcileDeletedWorker(groupId, m.conversationId, { deferDelivery: true })
       }
     })

@@ -55,9 +55,6 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const requestedPostSeq =
     typeof props?.params?.['postSeq'] === 'number' && Number.isSafeInteger(props.params['postSeq']) && props.params['postSeq'] > 0
       ? props.params['postSeq'] : undefined
-  const requestedInspectMember =
-    typeof props?.params?.['inspectMember'] === 'string' && props.params['inspectMember'].trim() !== ''
-      ? props.params['inspectMember'].trim() : undefined
 
   const link = useMemo(() => resolveConversationBoardLink(conversationId, index), [conversationId, index])
 
@@ -75,14 +72,12 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const [closeKeepWorktree, setCloseKeepWorktree] = useState(false)
   const [closeAbortRunning, setCloseAbortRunning] = useState(false)
   const [closeError, setCloseError] = useState<string | undefined>(undefined)
-  const [inspectedExternalMemberName, setInspectedExternalMemberName] = useState<string | undefined>(requestedInspectMember)
 
   const resetOverlays = useCallback((): void => {
     setPeekState(undefined)
     setJumpBackStack([])
     setCloseDialogOpen(false)
     setCloseError(undefined)
-    setInspectedExternalMemberName(undefined)
   }, [])
 
   const lastSeenParamsRef = useRef<{ conversationId: number | undefined; params: unknown } | null>(null)
@@ -220,10 +215,7 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
       pendingFocusPostRef.current = { postSeq: requestedPostSeq }
       setHighlightedSeq(requestedPostSeq)
     }
-    if (paramsChanged && requestedInspectMember !== undefined) {
-      setInspectedExternalMemberName(requestedInspectMember)
-    }
-  }, [conversationId, props?.params, requestedGroupId, requestedPostSeq, requestedInspectMember, link?.groupId, workbenchState.selectedGroupId, workbenchState.historyExpanded, setWorkbenchState, resetOverlays])
+  }, [conversationId, props?.params, requestedGroupId, requestedPostSeq, link?.groupId, workbenchState.selectedGroupId, workbenchState.historyExpanded, setWorkbenchState, resetOverlays])
 
   useEffect(() => {
     const pending = pendingFocusPostRef.current
@@ -247,17 +239,10 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
   const memberConvByName = useMemo(() => {
     const map = new Map<string, number>()
     for (const m of effectiveBoard?.members ?? []) {
-      if (m.conversationId !== undefined) map.set(m.name, m.conversationId)
+      map.set(m.name, m.conversationId)
     }
     return map
   }, [effectiveBoard])
-
-  const inspectedExternalMember = useMemo(() => {
-    if (!inspectedExternalMemberName || !model) return undefined
-    const found = model.rows.find((r) => r.name === inspectedExternalMemberName)
-    if (!found) return undefined
-    return found.driver === 'external' || (found.conversationId === undefined && found.executionId !== undefined) ? found : undefined
-  }, [inspectedExternalMemberName, model])
 
   const isGuardValid = (targetConvId: number, epoch: number): boolean =>
     mountedRef.current && activeConvRef.current === targetConvId && sessionEpochRef.current === epoch
@@ -332,9 +317,6 @@ export function useSwarmPanelController(props?: Partial<WorkbenchPanelProps>) {
     historyExpanded, setHistoryExpanded, highlightedSeq, peekState, setPeekState, peekPost,
     jumpBackStack, setJumpBackStack, busyAction, closeDialogOpen, closeKeepWorktree, setCloseKeepWorktree,
     closeAbortRunning, setCloseAbortRunning, closeError, openCloseDialog, dismissCloseDialog, confirmCloseGroup,
-    inspectedExternalMember,
-    openExternalDrawer: (name: string) => setInspectedExternalMemberName(name),
-    closeExternalDrawer: () => setInspectedExternalMemberName(undefined),
     handleOpenPeek, handleLocateFromPeek, handleJumpBack,
     pushPeekRef: (seq: number) => setPeekState((prev) => (prev ? pushPostPeek(prev, seq) : prev)),
     popPeekRef: () => setPeekState((prev) => (prev ? popPostPeek(prev) : undefined)),

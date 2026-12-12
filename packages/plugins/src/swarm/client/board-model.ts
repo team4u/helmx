@@ -114,21 +114,10 @@ export function parseBoardReceiptPost(raw: unknown): BoardReceiptPost | undefine
   return base ? { ...base, ...(raw.bodyTruncated === true ? { bodyTruncated: true } : {}) } : undefined
 }
 
-export function isExternalMemberView(member: Pick<BoardMemberView, 'driver' | 'executionId'>): boolean {
-  return member.driver === 'external' || (member.driver === undefined && member.executionId !== undefined)
-}
-
 function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   if (!isPlainObject(m)) return undefined
   const liveState = readEnum(m.liveState, LIVE_STATES)
-  const driver = m.driver === 'native' || m.driver === 'external' ? m.driver : undefined
-  if (m.driver !== undefined && driver === undefined) return undefined
-  const isExternal = driver === 'external' || (driver === undefined && m.executionId !== undefined)
-  if (isExternal) {
-    if (!isNonEmptyStr(m.agentType) || !isNonEmptyStr(m.executionId) || m.conversationId !== undefined) return undefined
-  } else if (!isPosInt(m.conversationId)) {
-    return undefined
-  }
+  if (!isPosInt(m.conversationId)) return undefined
   if (
     !isNonEmptyStr(m.name) || !isNonEmptyStr(m.profileId) || !liveState ||
     (m.access !== 'readwrite' && m.access !== 'readonly') || (m.isolation !== 'worktree' && m.isolation !== 'inherit') ||
@@ -154,10 +143,7 @@ function parseMemberViewStrict(m: unknown): BoardMemberView | undefined {
   const turnCount = optNonNegInt(m.turnCount)
   return {
     name: m.name,
-    ...(driver !== undefined ? { driver } : {}),
-    ...(isPosInt(m.conversationId) ? { conversationId: m.conversationId } : {}),
-    ...(isNonEmptyStr(m.agentType) ? { agentType: m.agentType } : {}),
-    ...(isNonEmptyStr(m.executionId) ? { executionId: m.executionId } : {}),
+    conversationId: m.conversationId,
     profileId: m.profileId, access: m.access, isolation: m.isolation,
     nodeId: m.nodeId, cwd: m.cwd, lifecycle: m.lifecycle, readCursorSeq: m.readCursorSeq, pendingWakeupSeq: m.pendingWakeupSeq,
     createdAt: m.createdAt, liveState,

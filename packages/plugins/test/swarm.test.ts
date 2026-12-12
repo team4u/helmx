@@ -186,8 +186,7 @@ function makeFakeGroupCoordinator(
     isShutdown: () => false,
     getConfig: () => resolveSwarmConfig(opts.config ?? {}),
     readConversationOrUndefined: (id: number) => convs.get(id),
-    readMemberRuntime: (member: GroupMemberState) => (member.conversationId !== undefined ? convs.get(member.conversationId) : undefined),
-    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
+    readMemberRuntime: (member: GroupMemberState) => convs.get(member.conversationId),
     settlingWorkers: new Set<string>(),
     reportError: opts.reportError ?? (() => {}),
     enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
@@ -324,11 +323,9 @@ function makeMockCollabRuntime(
     track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
     readConversationOrUndefined: opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir)),
     readMemberRuntime: (member: GroupMemberState) => {
-      if (member.conversationId === undefined) return undefined
       const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
       return reader(member.conversationId)
     },
-    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
   } as never
   return { runtime: createCollabGroupRuntime(fakeCtx as never, () => fakeCoordinator), fakeCtx }
 }
@@ -2735,10 +2732,9 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
     readConversationOrUndefined: (id: number | undefined) =>
       id !== undefined && statusByConv.has(id) ? { id, status: statusByConv.get(id)! } : undefined,
     readMemberRuntime: (member: GroupMemberState) =>
-      member.conversationId !== undefined && statusByConv.has(member.conversationId)
+      statusByConv.has(member.conversationId)
         ? { status: statusByConv.get(member.conversationId)!, completionSeq: 0 }
         : undefined,
-    drivers: { hasDrivers: () => false, disposeExternalMember: async () => {} },
     groups: {
       listGroups: () => [activeGroup, closedGroup],
       hasInflightWakeup: (groupId: string, memberName: string) => groupId === 'grp_active_newest' && memberName === 'waking_peer',
@@ -4089,7 +4085,6 @@ test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes 
       enqueueDispatch: <T>(_k: string, fn: () => Promise<T>): Promise<T> => fn(),
       track: async <T>(_l: string, fn: () => T | Promise<T>): Promise<T> => await fn(),
       groups: {} as never,
-      drivers: { hasDrivers: () => false } as never,
       settlingWorkers: new Map(),
     },
   )

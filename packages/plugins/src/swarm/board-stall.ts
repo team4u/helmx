@@ -32,7 +32,7 @@ export function evaluateSilentExit(
       prompt: [
         `<swarm_silent_exit_nudge group="${escapeXml(group.id)}" worker="${escapeXml(member.name)}" taskSeq="${taskSeq}">`,
         `You finished your turn for board task #${taskSeq} without calling swarm_board_post.`,
-        `Peers and the coordinator only see what is posted to the board. Call swarm_board_post now to publish your outcome ('handoff', 'review', 'done', or 'blocker') with refs: [${taskSeq}].`,
+        `Peers and the coordinator only see what is posted to the board. Call swarm_board_post now (or MCP helmx_action with actionId: "builtin:swarm.board_post") to publish your outcome ('handoff', 'review', 'done', or 'blocker') with refs: [${taskSeq}].`,
         '</swarm_silent_exit_nudge>',
       ].join('\n'),
     }

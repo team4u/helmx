@@ -4,13 +4,12 @@
 import type { HelmxPluginContext } from '@helmx/protocol'
 import {
   BOARD_REPORT_RENDERER, BOARD_WAKEUP_RENDERER, MAX_STATE_SEQ_CONFLICT_RETRIES,
-  formatSwarmMemberPrincipal, hasPendingDeliverableWakeup, isExternalMember, isIdleCatchupExhausted,
+  hasPendingDeliverableWakeup, isIdleCatchupExhausted,
   isLifecycleTeardownError, isMemberStandby, isPendingReportExhausted, isStateSeqConflictError, memberRuntimeKeyOf,
   withRetryAttemptSuffix,
   type BoardPost, type CollabGroupRecord, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
-import { synthesizeExternalAllowActionsByProfileId } from './driver-bridge.js'
 import {
   buildReceiptPostSnapshots, findIdleCatchupAnchorPost, formatCoordinatorReportEnvelope,
   formatWorkerWakeupEnvelope, maxActionablePostSeq, selectPostsForCoordinatorReport,
@@ -100,35 +99,18 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     })
 
     try {
-      if (isExternalMember(member) && member.executionId !== undefined) {
-        const driver = coord.drivers.requireDriver(member.agentType!)
-        const principal = formatSwarmMemberPrincipal(groupId, memberName)
-        const allowActions = await synthesizeExternalAllowActionsByProfileId(
-          ports.ctx,
-          member.profileId,
-          group.coordinatorConversationId,
-        )
-        await driver.deliverInput(member.executionId, envelope, {
-          requestId,
-          ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}),
-          parentConversationId: group.coordinatorConversationId,
-          principal,
-          allowActions,
-        })
-      } else {
-        await ports.ctx.host.submitInputGuarded(
-          member.conversationId!, envelope,
-          {
-            origin: 'agent', whenBusy: 'followUp', requestId,
-            meta: {
-              renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq,
-              postCount: selected.length, posts: receipt.posts,
-              ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
-            },
+      await ports.ctx.host.submitInputGuarded(
+        member.conversationId, envelope,
+        {
+          origin: 'agent', whenBusy: 'followUp', requestId,
+          meta: {
+            renderer: BOARD_WAKEUP_RENDERER, groupId, workerName: memberName, fromSeq, toSeq,
+            postCount: selected.length, posts: receipt.posts,
+            ...(receipt.truncatedPostsCount > 0 ? { truncatedPostsCount: receipt.truncatedPostsCount } : {}),
           },
-          { expectedOwnership: 'helmx', ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
-        )
-      }
+        },
+        { expectedOwnership: 'helmx', ...(summary.stateChangeSeq !== undefined ? { expectedStateSeq: summary.stateChangeSeq } : {}) },
+      )
       const maxActionableSeq = maxActionablePostSeq(selected)
       await ports.updateMember(groupId, memberName, (t) => {
         t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)

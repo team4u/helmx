@@ -1261,14 +1261,13 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           status: entry.status, tags: [], createdAt: 1, updatedAt: 1, stateChangeSeq: 1, completionSeq: entry.completionSeq,
         }
       },
-      readMemberRuntime: (member: { conversationId?: number }) => {
-        const entry = member.conversationId !== undefined ? convs.get(member.conversationId) : undefined
+      readMemberRuntime: (member: { conversationId: number }) => {
+        const entry = convs.get(member.conversationId)
         if (!entry) return undefined
         return {
           status: entry.status, stateChangeSeq: 1, completionSeq: entry.completionSeq, model: 'faux/faux-1',
         }
       },
-      drivers: { disposeExternalMember: async () => {} },
     } as never
 
     const fixture: CollabGroupRecord = {

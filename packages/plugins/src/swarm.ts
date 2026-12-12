@@ -6,17 +6,18 @@ import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID, CONVERSATION_SPAWN_GUARD_CAPABILITY_ID, DISPATCH_TOOLS_CAPABILITY_ID,
-  PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
-  type ConversationDepthCapability, type ConversationSpawnGuardCapability, type PlanningOrchestrationToolsCapability,
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID,
+  WORKFLOW_PLUGIN_ID, WORKTREE_PLUGIN_ID,
+  type ConversationDepthCapability, type ConversationSpawnGuardCapability, type ExternalMcpExtraActionsCapability,
+  type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
   BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
-  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError, externalRuntimeKey, isExternalMember,
+  asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError,
   memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
   type BoardBadgesDoc, type BoardViewDoc, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type SwarmConfig, type SwarmCoordinator, type SwarmDocs, type SwarmIndexDoc, type WaitForWorkerSettledInput,
 } from './swarm/contracts.js'
-import { createSwarmDriverBridge } from './swarm/driver-bridge.js'
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
@@ -24,6 +25,12 @@ import { registerSwarmHooks } from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
 
 const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
+const SWARM_WORKER_EXTRA_MCP_ACTIONS = [
+  `${SWARM_PLUGIN_ID}.board_read`,
+  `${SWARM_PLUGIN_ID}.board_post`,
+  `${SWARM_PLUGIN_ID}.board_status`,
+  `${SWARM_PLUGIN_ID}.inspect_worker`,
+] as const
 
 export function createSwarmPlugin(): PluginDefinition {
   return {
@@ -93,53 +100,9 @@ export function createSwarmPlugin(): PluginDefinition {
       let coordinatorRef!: SwarmCoordinator
       const groupsRuntime = createCollabGroupRuntime(ctx, () => coordinatorRef)
 
-      const drivers = createSwarmDriverBridge(ctx, {
-        onSettled(event) {
-          if (!active || shutdown) return
-          const group = groupsRuntime.getGroup(event.groupId)
-          const member = group?.status === 'active'
-            ? group.members.find((m) => m.name === event.memberName && m.executionId === event.executionId && m.lifecycle === 'active')
-            : undefined
-          const memberKey = externalRuntimeKey(event.executionId)
-          if (!group || !member) {
-            noteTurnSettled(memberKey, event.completionSeq)
-            return
-          }
-          settlingWorkers.set(memberKey, (settlingWorkers.get(memberKey) ?? 0) + 1)
-          void track(`external-settle:${group.id}:${member.name}`, async () => {
-            try {
-              await groupsRuntime.onMemberTurnSettled({
-                groupId: group.id,
-                memberName: member.name,
-                memberKey,
-                executionId: event.executionId,
-                completionSeq: event.completionSeq,
-                outcome: event.outcome,
-                ...(event.error !== undefined ? { error: event.error } : {}),
-                lastReplySummary: event.lastReplySummary,
-              })
-            } finally {
-              const remaining = (settlingWorkers.get(memberKey) ?? 1) - 1
-              if (remaining === 0) settlingWorkers.delete(memberKey)
-              else settlingWorkers.set(memberKey, remaining)
-              noteTurnSettled(memberKey, event.completionSeq)
-              groupsRuntime.syncCoordinatorProjection(group.coordinatorConversationId)
-            }
-          }).catch((err) => {
-            if (!shutdown) reportError(`协作组 ${event.groupId} 外部成员 @${event.memberName} 回合结算异常`, err)
-          })
-        },
-        onSnapshotChange(snapshot) {
-          if (!active || shutdown) return
-          groupsRuntime.onExternalSnapshotChange(snapshot.executionId)
-          notifySettleWaiters(externalRuntimeKey(snapshot.executionId))
-        },
-      })
-
       const readMemberRuntime = (
-        member: Pick<GroupMemberState, 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+        member: Pick<GroupMemberState, 'conversationId'>,
       ): MemberRuntimeSummary | undefined => {
-        if (isExternalMember(member)) return drivers.readExternalRuntime(member)
         const s = readConversationOrUndefined(member.conversationId)
         if (!s) return undefined
         return {
@@ -202,7 +165,7 @@ export function createSwarmPlugin(): PluginDefinition {
 
       const coordinator: SwarmCoordinator = {
         isActive: () => active, isShutdown: () => shutdown, getConfig, getDocs: () => docs,
-        readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, drivers, reportError,
+        readIndex, writeIndex, readConversationOrUndefined, readMemberRuntime, reportError,
         enqueueDispatch: dispatchQueue.enqueue, track, noteTurnSettled, waitForWorkerSettled,
         groups: groupsRuntime, settlingWorkers,
       }
@@ -223,6 +186,13 @@ export function createSwarmPlugin(): PluginDefinition {
           if (!active) return
           const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(conversationId)
           if (activeCoordGroup) throw coordinatorActiveSpawnError(conversationId, activeCoordGroup.id)
+        },
+      })
+      ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {
+        resolveExtraActions({ conversationId }) {
+          if (!active) return []
+          const participant = groupsRuntime.findGroupByParticipant(conversationId)
+          return participant?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
         },
       })
       registerSwarmHooks(ctx, coordinator)
@@ -294,7 +264,6 @@ export function createSwarmPlugin(): PluginDefinition {
             }
           })
           active = true
-          drivers.syncSubscriptions()
           await groupsRuntime.loadAllFromDisk()
           await groupsRuntime.reconcileOrphansOnBoot()
         },
@@ -309,7 +278,6 @@ export function createSwarmPlugin(): PluginDefinition {
         async stop() {
           shutdown = true
           active = false
-          drivers.stop()
           upsertUnsub?.(); upsertUnsub = undefined
           deletedUnsub?.(); deletedUnsub = undefined
           await groupsRuntime.stopAndClear()
@@ -329,7 +297,7 @@ export {
   INDEX_DOC_NAME, BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME,
   resolveSwarmConfig, assertIndexDoc, assertCollabGroupRecord, assertBoardPost, assertMemberName, assertGroupId,
   isMemberStandby, isStandbyBriefPost,
-  type SwarmConfig, type WorkerAccess, type WorkerIsolation, type MemberDriverKind, type CollabGroupStatus, type BoardPostKind,
+  type SwarmConfig, type WorkerAccess, type WorkerIsolation, type CollabGroupStatus, type BoardPostKind,
   type SwarmWorkerPointer, type SwarmIndexDoc, type CollabGroupSummary, type GroupMemberState,
   type RetainedWorktreeInfo, type CollabGroupRecord, type WorktreeHandoffSnapshot, type BoardPost, type BoardReceiptPost,
   type BoardBadgeEntry, type BoardBadgesDoc, type BoardViewHeadline, type MemberLiveState, type BoardViewMember, type BoardViewDoc,

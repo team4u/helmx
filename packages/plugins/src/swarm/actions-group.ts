@@ -2,7 +2,7 @@ import { HelmxError, type ConversationSummary, type HelmxPluginContext } from '@
 import type { WorktreeInspectResult } from '../contracts.js'
 import {
   ARCHIVED_COORDINATOR_TAG, ARCHIVED_WORKER_TAG, COORDINATOR_TAG, WORKER_TAG,
-  assertGroupId, groupClosedError, groupNotFoundError, isExternalMember, isPosIntId, isStateSeqConflictError,
+  assertGroupId, groupClosedError, groupNotFoundError, isPosIntId, isStateSeqConflictError,
   memberDisplayRef, memberRuntimeKeyOf, normalizeThinkingLevel, setConversationTags, snapshotMemberTiming, swarmError,
   type BoardViewDoc, type CollabGroupRecord, type GroupMemberState, type MemberRuntimeKey, type MemberRuntimeSummary,
   type RetainedWorktreeInfo, type SwarmCoordinator, type UncleanedWorktreeInfo,
@@ -139,10 +139,10 @@ export function assertCoordinatorAuthority(
   group: CollabGroupRecord,
   callerPrincipal?: string,
 ): void {
-  if (callerPrincipal !== undefined) {
+  if (conversationId === undefined && callerPrincipal !== undefined) {
     throw swarmError(
       'conversation_scope_violation',
-      `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（受限主体 '${callerPrincipal}' 无权调用）`,
+      `该操作仅允许协作组 '${group.id}' 的主控会话 #${group.coordinatorConversationId} 执行（受限主体 '${callerPrincipal}' 未绑定会话，无权调用）`,
       403,
       { groupId: group.id, coordinatorConversationId: group.coordinatorConversationId, callerPrincipal },
     )
@@ -159,7 +159,7 @@ export function assertCoordinatorAuthority(
 
 export const isWorkerBusy = (
   coordinator: Pick<SwarmCoordinator, 'readMemberRuntime' | 'settlingWorkers' | 'groups'>,
-  member: Pick<GroupMemberState, 'name' | 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   status?: string,
   groupId?: string,
 ): boolean => {
@@ -185,10 +185,10 @@ export function resolveCoordinatorGroup(
     if (requireActive && group.status !== 'active') throw groupClosedError(group.id)
     return group
   }
-  if (callerPrincipal !== undefined) {
+  if (conversationId === undefined && callerPrincipal !== undefined) {
     throw swarmError(
       'conversation_scope_violation',
-      `受限主体 '${callerPrincipal}' 无权执行主控操作`,
+      `受限主体 '${callerPrincipal}' 未绑定会话，无权执行主控操作`,
       403,
       { callerPrincipal },
     )
@@ -296,23 +296,19 @@ export async function abortWorkerTurnWithCasRetry(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   groupId: string,
-  member: Pick<GroupMemberState, 'name' | 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   options?: { signal?: AbortSignal; skipPreDrain?: boolean },
 ): Promise<AbortAttemptResult> {
-  const { readMemberRuntime, settlingWorkers, groups, waitForWorkerSettled, drivers } = coordinator
+  const { readMemberRuntime, settlingWorkers, groups, waitForWorkerSettled } = coordinator
   const memberKey = memberRuntimeKeyOf(member)
   const requireSummary = (): MemberRuntimeSummary => {
     const s = readMemberRuntime(member)
     if (!s) {
       throw new HelmxError(
         'not_found',
-        isExternalMember(member)
-          ? `外部成员 @${member.name} (${memberDisplayRef(member)}) 运行态不存在`
-          : `会话 #${member.conversationId} 不存在`,
+        `会话 #${member.conversationId} 不存在`,
         404,
-        member.conversationId !== undefined
-          ? { workerConversationId: member.conversationId }
-          : { executionId: member.executionId },
+        { workerConversationId: member.conversationId },
       )
     }
     return s
@@ -327,8 +323,7 @@ export async function abortWorkerTurnWithCasRetry(
     if (waitForWorkerSettled) {
       await waitForWorkerSettled({
         groupId, memberName: member.name, memberKey,
-        ...(member.conversationId !== undefined ? { conversationId: member.conversationId } : {}),
-        ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
+        conversationId: member.conversationId,
         ...(options?.signal ? { signal: options.signal } : {}),
       })
     } else {
@@ -339,22 +334,14 @@ export async function abortWorkerTurnWithCasRetry(
 
   if (!isStatusActiveRun(summary.status)) return { aborted: false, beforeCompletionSeq: summary.completionSeq }
 
-  const externalDriver = isExternalMember(member) && member.agentType ? drivers.requireDriver(member.agentType) : undefined
   const beforeCompletionSeq = summary.completionSeq
   for (let attempt = 0; ; attempt += 1) {
     const attemptedSeq = summary.stateChangeSeq
     try {
-      if (externalDriver && member.executionId !== undefined) {
-        await externalDriver.abort(member.executionId, {
-          ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
-          ...(options?.signal ? { signal: options.signal } : {}),
-        })
-      } else {
-        await ctx.host.abortConversationGuarded(member.conversationId!, {
-          expectedOwnership: 'helmx',
-          ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
-        })
-      }
+      await ctx.host.abortConversationGuarded(member.conversationId, {
+        expectedOwnership: 'helmx',
+        ...(attemptedSeq !== undefined ? { expectedStateSeq: attemptedSeq } : {}),
+      })
       return { aborted: true, beforeCompletionSeq }
     } catch (err) {
       if (!isStateSeqConflictError(err)) throw err
@@ -375,7 +362,7 @@ export async function abortAndWaitForWorkerSettled(
   ctx: HelmxPluginContext,
   coordinator: SwarmCoordinator,
   groupId: string,
-  member: Pick<GroupMemberState, 'name' | 'driver' | 'conversationId' | 'agentType' | 'executionId'>,
+  member: Pick<GroupMemberState, 'name' | 'conversationId'>,
   signal?: AbortSignal,
 ): Promise<{ attempt: AbortAttemptResult; settled: boolean }> {
   const attempt = await abortWorkerTurnWithCasRetry(ctx, coordinator, groupId, member, signal ? { signal } : undefined)
@@ -389,8 +376,7 @@ export async function abortAndWaitForWorkerSettled(
     coordinator.waitForWorkerSettled && (minCompletionSeq !== undefined || busy)
       ? await coordinator.waitForWorkerSettled({
           groupId, memberName: member.name, memberKey,
-          ...(member.conversationId !== undefined ? { conversationId: member.conversationId } : {}),
-          ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
+          conversationId: member.conversationId,
           ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
           ...(signal ? { signal } : {}),
         })
@@ -405,8 +391,7 @@ function busyMemberError(freshGroup: CollabGroupRecord, m: GroupMemberState, msg
     409,
     {
       groupId: freshGroup.id, memberName: m.name,
-      ...(m.conversationId !== undefined ? { workerConversationId: m.conversationId } : {}),
-      ...(m.executionId !== undefined ? { executionId: m.executionId } : {}),
+      workerConversationId: m.conversationId,
       ...extra,
     },
   )
@@ -458,8 +443,7 @@ async function abortOrRejectBusyMembers(
       toWait.map(({ member, minCompletionSeq }) =>
         waitForWorkerSettled({
           groupId: freshGroup.id, memberName: member.name, memberKey: memberRuntimeKeyOf(member),
-          ...(member.conversationId !== undefined ? { conversationId: member.conversationId } : {}),
-          ...(member.executionId !== undefined ? { executionId: member.executionId } : {}),
+          conversationId: member.conversationId,
           ...(minCompletionSeq !== undefined ? { minCompletionSeq } : {}),
           timeoutMs: Math.max(0, deadline - Date.now()),
           ...(closing.signal ? { signal: closing.signal } : {}),
@@ -519,7 +503,7 @@ export function createGroupHandlers(
   coordinator: SwarmCoordinator,
   dispatchGuard: SwarmDispatchGuard = createSwarmDispatchGuard(),
 ) {
-  const { enqueueDispatch, groups, readConversationOrUndefined, readMemberRuntime, drivers, reportError } = coordinator
+  const { enqueueDispatch, groups, readConversationOrUndefined, readMemberRuntime } = coordinator
 
   const createGroup = async (
     input: CreateGroupInput,
@@ -527,8 +511,8 @@ export function createGroupHandlers(
     idempotencyKey?: string,
     callerPrincipal?: string,
   ): Promise<{ groupId: string; group: BoardViewDoc['group']; maxWorkersPerGroup: number }> => {
-    if (callerPrincipal !== undefined) {
-      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 无权创建协作组`, 403, { callerPrincipal })
+    if (contextConvId === undefined && callerPrincipal !== undefined) {
+      throw swarmError('conversation_scope_violation', `受限主体 '${callerPrincipal}' 未绑定会话，无权创建协作组`, 403, { callerPrincipal })
     }
     if (typeof input.title !== 'string' || !input.title.trim()) throw new HelmxError('validation_error', 'create_group 需要非空 title', 400, {})
     if (input.conversationId !== undefined && contextConvId !== undefined && input.conversationId !== contextConvId) {
@@ -597,15 +581,6 @@ export function createGroupHandlers(
         }
         assertNoUnmergedWorktrees(closing, freshGroup, worktreeChecks)
 
-        // Dispose external member runtimes & revoke scoped tokens before cleaning up worktree directories
-        // so warm idle external processes do not hold directory handles open during cleanup.
-        for (const m of activeMembers) {
-          if (!isExternalMember(m)) continue
-          await drivers.disposeExternalMember(m, (err) => {
-            reportError(`结单时销毁外部成员 @${m.name} (${memberDisplayRef(m)}) 失败`, err)
-          })
-        }
-
         const retainedById = new Map<string, RetainedWorktreeInfo>()
         for (const prev of freshGroup.retainedWorktrees ?? []) {
           const stillRetained = await inspectRetainedWorktree(closing, prev)
@@ -636,7 +611,6 @@ export function createGroupHandlers(
           return { group: draft, result: undefined }
         })
         for (const m of activeMembers) {
-          if (m.conversationId === undefined) continue
           const s = readConversationOrUndefined(m.conversationId)
           if (s) await setConversationTags(ctx, s, ARCHIVED_WORKER_TAG, [WORKER_TAG])
         }

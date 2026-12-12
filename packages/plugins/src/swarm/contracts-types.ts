@@ -8,7 +8,6 @@ export type MemberLiveState = (typeof MEMBER_LIVE_STATES)[number]
 
 export type WorkerAccess = 'readwrite' | 'readonly'
 export type WorkerIsolation = 'inherit' | 'worktree'
-export type MemberDriverKind = 'native' | 'external'
 export type CollabGroupStatus = 'active' | 'closed'
 export interface SwarmWorkerPointer { conversationId: number; coordinatorConversationId: number; profileId: string; groupId: string; name: string; createdAt: number }
 export interface CollabGroupSummary {
@@ -21,8 +20,7 @@ export interface InflightNudgeIntent { requestId: string; taskSeq: number; baseC
 export interface InflightReportIntent { requestId: string; fromSeq: number; toSeq: number; baseCompletionSeq: number; hadActiveWorkers: boolean; attempt?: number }
 export interface UnansweredRecoveryState { toSeq: number; nextAttempt: number; exhausted?: boolean }
 export interface GroupMemberState {
-  name: string; driver?: MemberDriverKind; conversationId?: number; agentType?: string; executionId?: string
-  profileId: string; access: WorkerAccess; isolation: WorkerIsolation
+  name: string; conversationId: number; profileId: string; access: WorkerAccess; isolation: WorkerIsolation
   nodeId: string; cwd: string; model?: string; thinkingLevel?: string; worktreeId?: string; forked?: boolean; lifecycle: 'active' | 'archived'
   readCursorSeq: number; pendingWakeupSeq: number; lastPostSeq?: number; lastWakeTaskSeq?: number
   silentExitNudgeSeq?: number; lastWakeCompletionSeq?: number

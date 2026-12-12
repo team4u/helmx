@@ -12,7 +12,7 @@ import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIONABLE_WAKE_KINDS, COORDINATOR_BATCH_WINDOW_MS, COORDINATOR_ESCALATION_KINDS,
   assertBoardPost, assertCollabGroupRecord, assertGroupId, groupClosedError, groupNotFoundError,
-  hasPendingDeliverableWakeup, isEnoent, isExternalMember, isLifecycleTeardownError, isPendingReportExhausted,
+  hasPendingDeliverableWakeup, isEnoent, isLifecycleTeardownError, isPendingReportExhausted,
   memberRuntimeKeyOf, normalizeThinkingLevel, swarmError,
   type AppendPostDraft, type BoardPost, type BoardViewDoc, type CollabGroupRecord,
   type CollabGroupRuntime, type GroupMemberState, type MemberLiveSnapshot, type MemberRuntimeKey,
@@ -97,7 +97,7 @@ function createManagedWorkerRegistry(ctx: HelmxPluginContext, getCoordinator: ()
     const acquired: number[] = []
     try {
       for (const m of record.members) {
-        if (m.lifecycle !== 'active' || m.conversationId === undefined || releases.has(m.conversationId)) continue
+        if (m.lifecycle !== 'active' || releases.has(m.conversationId)) continue
         ensureWorkerManaged(m.conversationId)
         if (releases.has(m.conversationId)) acquired.push(m.conversationId)
       }
@@ -113,10 +113,10 @@ function createManagedWorkerRegistry(ctx: HelmxPluginContext, getCoordinator: ()
     if (isStopping() || !getCoordinator().isActive()) return
     if (record.status !== 'active') {
       onClosedGroup(record.id)
-      for (const m of record.members) if (m.conversationId !== undefined) releaseManagedWorker(m.conversationId)
+      for (const m of record.members) releaseManagedWorker(m.conversationId)
       return
     }
-    for (const m of record.members) if (m.lifecycle !== 'active' && m.conversationId !== undefined) releaseManagedWorker(m.conversationId)
+    for (const m of record.members) if (m.lifecycle !== 'active') releaseManagedWorker(m.conversationId)
   }
 
   return {
@@ -411,7 +411,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
   const isGroupOrphaned = (group: CollabGroupRecord): boolean => {
     const coord = getCoordinator()
     if (coord.readConversationOrUndefined(group.coordinatorConversationId) !== undefined) return false
-    return group.members.every((m) => m.conversationId === undefined || coord.readConversationOrUndefined(m.conversationId) === undefined)
+    return group.members.every((m) => coord.readConversationOrUndefined(m.conversationId) === undefined)
   }
 
   const purgeOrphanGroupIfEligible = async (groupId: string): Promise<boolean> => {
@@ -423,15 +423,10 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       if (!current || !isGroupOrphaned(current)) return false
       if (current.members.some((m) => dispatcher.hasInflightWakeup(groupId, m.name))) return false
 
-      // Release external member runtimes & worktree holds before deleting the group directory; log retained unmerged branch hints.
+      // Release worker protections & worktree holds before deleting the group directory; log retained unmerged branch hints.
       if (current.status === 'active') {
         for (const m of current.members) {
-          if (m.conversationId !== undefined) workerHolds.releaseManagedWorker(m.conversationId)
-          if (isExternalMember(m)) {
-            await getCoordinator().drivers.disposeExternalMember(m, (err) => {
-              logDiagnostic(`回收孤儿协作组 '${current.id}' 时销毁外部成员 @${m.name} 失败：${errorMessageOf(err)}`)
-            })
-          }
+          workerHolds.releaseManagedWorker(m.conversationId)
           if (m.worktreeId === undefined) continue
           try {
             await releaseWorktreeHold(ctx, current.id, m.name, m.worktreeId)
@@ -484,7 +479,7 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       for (const g of groupsById.values()) {
         if (g.status !== 'active') continue
         for (const m of g.members) {
-          if (m.lifecycle === 'active' && m.conversationId !== undefined && getCoordinator().readConversationOrUndefined(m.conversationId)) {
+          if (m.lifecycle === 'active' && getCoordinator().readConversationOrUndefined(m.conversationId)) {
             workerHolds.ensureWorkerManaged(m.conversationId)
           }
         }
@@ -558,15 +553,6 @@ export function createCollabGroupRuntime(ctx: HelmxPluginContext, getCoordinator
       const affected = new Set<number>()
       for (const g of groupsById.values()) {
         if (g.coordinatorConversationId === id || g.members.some((m) => m.conversationId === id)) affected.add(g.coordinatorConversationId)
-      }
-      for (const coordId of affected) syncCoordinatorProjectionSafely(coordId)
-    },
-
-    onExternalSnapshotChange(executionId: string) {
-      if (stopping) return
-      const affected = new Set<number>()
-      for (const g of groupsById.values()) {
-        if (g.members.some((m) => m.executionId === executionId)) affected.add(g.coordinatorConversationId)
       }
       for (const coordId of affected) syncCoordinatorProjectionSafely(coordId)
     },

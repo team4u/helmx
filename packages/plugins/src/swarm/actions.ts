@@ -91,17 +91,11 @@ function formatBoardStatusSummary(view: BoardViewDoc): string {
 }
 
 function formatInspectWorkerSummary(res: InspectWorkerResult): string {
-  const ref = res.conversationId !== undefined ? `#${res.conversationId}` : `${res.agentType ?? 'external'}:${res.executionId ?? '?'}`
-  const header = `Member @${res.name} (${ref}, group=${res.groupId}, profile=${res.profileId}, status=${res.status}${res.model !== undefined ? `, model=${res.model}` : ''}${res.worktreeId !== undefined ? `, worktree=${res.worktreeId}` : ''}${res.doing !== null ? `, doing="${res.doing}"` : ''}, artifacts=${res.artifacts.length})`
+  const header = `Member @${res.name} (#${res.conversationId}, group=${res.groupId}, profile=${res.profileId}, status=${res.status}${res.worktreeId !== undefined ? `, worktree=${res.worktreeId}` : ''}${res.doing !== null ? `, doing="${res.doing}"` : ''}, artifacts=${res.artifacts.length})`
   if (res.recentEntries.length === 0) return header
   const entries = res.recentEntries.slice(-5).map((e) => `- [${e.kind}] ${e.text}`)
   return `${header}\nRecent timeline (${entries.length}/${res.recentEntries.length}):\n${entries.join('\n')}`
 }
-
-const workerRefText = (r: { workerConversationId?: number; agentType?: string; executionId?: string }): string =>
-  r.workerConversationId !== undefined
-    ? `#${r.workerConversationId}`
-    : `${r.agentType ?? 'external'}:${r.executionId ?? '?'}`
 
 const groupMeta = (groupId: string, title: string): Record<string, unknown> => {
   const groupTitle = boundedText(title, 120)
@@ -169,17 +163,15 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     id: 'dispatch_worker', cli: ['dispatch-worker', 'Recruit a named swarm peer worker'],
     description: 'Recruit a named peer worker role into an active swarm collaboration group (bounded by maxWorkersPerGroup, default 12 concurrent active workers; archive finished idle workers to free slots).',
     toolDescription:
-      'Recruit a named peer role into the active swarm collaboration group with optional external agentType, worktree isolation, clean-anchor conversation forking, and optional wake: false standby recruitment (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). By default starts the worker asynchronously in the background and returns immediately; with wake: false, records the brief on the board without starting a turn so its first peer handoff or coordinator wakeup delivers both together.',
+      'Recruit a named peer role into the active swarm collaboration group with optional worktree isolation, clean-anchor conversation forking, model/effort override, and optional wake: false standby recruitment (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). By default starts the worker asynchronously in the background and returns immediately; with wake: false, records the brief on the board without starting a turn so its first peer handoff or coordinator wakeup delivers both together.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
     formatOutput: (_i, r) =>
-      `Dispatched @${r.name} (${workerRefText(r)})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
+      `Dispatched @${r.name} (#${r.workerConversationId})${r.wake ? '' : ' [standby, wake=false]'} in group ${r.groupId}${r.worktreeId ? `, worktree=${r.worktreeId}` : ''}, brief=#${r.postSeq} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`,
     projectPresentationMeta: (_i, r) => ({
       groupId: r.groupId,
       memberName: r.name,
-      ...(r.workerConversationId !== undefined ? { workerConversationId: r.workerConversationId } : {}),
-      ...(r.agentType !== undefined ? { agentType: r.agentType } : {}),
-      ...(r.executionId !== undefined ? { executionId: r.executionId } : {}),
+      workerConversationId: r.workerConversationId,
       seq: r.postSeq,
       wake: r.wake,
     }),
@@ -234,7 +226,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.workerIdInputSchema, outputSchema: Schemas.abortWorkerOutputSchema,
     handler: (input, c) => abortWorker(input, c.conversationId, c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
-      const ref = workerRefText(r)
+      const ref = `#${r.workerConversationId}`
       if (r.aborted && r.settled) {
         const pausedCount = r.pausedWakeupCount ?? 0
         return pausedCount > 0
@@ -250,8 +242,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       return `Member @${r.name} (${ref}) was not aborted (finished previous turn or entered a new turn and is still busy); inspect via swarm_board_status or call swarm_abort_worker again.`
     },
     projectPresentationMeta: (_i, r) => ({
-      ...(r.workerConversationId !== undefined ? { workerConversationId: r.workerConversationId } : {}),
-      ...(r.executionId !== undefined ? { executionId: r.executionId } : {}),
+      workerConversationId: r.workerConversationId,
       memberName: r.name,
       aborted: r.aborted,
     }),
@@ -270,14 +261,13 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
           : r.appliedMode === 'restarted'
             ? ' (aborted in-flight turn and restarted on new model)'
             : ''
-      return `Switched @${r.name} (${workerRefText(r)}) model to ${r.model}${r.effort ? ` (effort=${r.effort})` : ''}${modeNote}${r.postSeq !== undefined ? ` and posted brief #${r.postSeq}` : ''}.`
+      return `Switched @${r.name} (#${r.workerConversationId}) model to ${r.model}${r.effort ? ` (effort=${r.effort})` : ''}${modeNote}${r.postSeq !== undefined ? ` and posted brief #${r.postSeq}` : ''}.`
     },
     projectPresentationMeta: (_i, r) => {
       const model = boundedText(r.model, 200)
       const effort = r.effort ? boundedText(r.effort, 32) : undefined
       return {
-        ...(r.workerConversationId !== undefined ? { workerConversationId: r.workerConversationId } : {}),
-        ...(r.executionId !== undefined ? { executionId: r.executionId } : {}),
+        workerConversationId: r.workerConversationId,
         memberName: r.name,
         appliedMode: r.appliedMode,
         ...(model ? { model } : {}),
@@ -295,9 +285,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     formatOutput: (_i, r) => formatInspectWorkerSummary(r),
     projectPresentationMeta: (_i, r) => ({
       groupId: r.groupId,
-      ...(r.conversationId !== undefined ? { workerConversationId: r.conversationId } : {}),
-      ...(r.agentType !== undefined ? { agentType: r.agentType } : {}),
-      ...(r.executionId !== undefined ? { executionId: r.executionId } : {}),
+      workerConversationId: r.conversationId,
       memberName: r.name,
     }),
   })
@@ -309,19 +297,15 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.archiveWorkerInputSchema, outputSchema: Schemas.archiveWorkerOutputSchema,
     handler: (input, c) => archiveWorker(input, c.conversationId, c.signal, readCallerPrincipal(c)),
     formatOutput: (_i, r) => {
-      const ref = r.name ? `@${r.name} (${workerRefText(r)})` : workerRefText(r)
+      const ref = r.name ? `@${r.name} (#${r.workerConversationId})` : `#${r.workerConversationId}`
       return r.uncleanedWorktree === undefined
         ? `Archived worker ${ref} (activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}).`
         : `Archived worker ${ref} (hold released; activeWorkers=${r.activeWorkerCount}/${r.maxWorkersPerGroup}, remaining=${r.remainingWorkerSlots}); directory for @${r.uncleanedWorktree.memberName} (${r.uncleanedWorktree.worktreeId}, branch=${r.uncleanedWorktree.branch}) was kept because the node does not support process occupancy scanning. After verifying no process uses it, run cleanup_worktree({ worktreeId: ${JSON.stringify(r.uncleanedWorktree.worktreeId)}, deleteBranch: true, allowUnverifiedUsage: true }) or "helmx worktrees cleanup --worktree-id ${r.uncleanedWorktree.worktreeId} --delete-branch --allow-unverified-usage".`
     },
-    projectPresentationMeta: (_i, r) =>
-      r.workerConversationId !== undefined
-        ? { workerConversationId: r.workerConversationId, archived: r.archived }
-        : {
-            ...(r.executionId !== undefined ? { executionId: r.executionId } : {}),
-            ...(r.name !== undefined ? { memberName: r.name } : {}),
-            archived: r.archived,
-          },
+    projectPresentationMeta: (_i, r) => ({
+      workerConversationId: r.workerConversationId,
+      archived: r.archived,
+    }),
   })
 
   registerTool({

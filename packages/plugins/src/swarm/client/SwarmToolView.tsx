@@ -111,19 +111,9 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
   const navigation = clickTarget !== undefined ? {
     label: [title, displaySummary, seqBadge, clickTarget.kind === 'member' && facts.memberName
       ? C.traceOpenMemberLabel(facts.memberName, locale)
-      : clickTarget.kind === 'external-member'
-        ? C.panelExternalOpenLabel(clickTarget.memberName, locale)
-        : C.traceOpenWorkbenchLabel(locale)].filter(Boolean).join(' · '),
+      : C.traceOpenWorkbenchLabel(locale)].filter(Boolean).join(' · '),
     onClick: () => {
       if (clickTarget.kind === 'member') { ctx.openConversationDrawer(clickTarget.conversationId); return }
-      if (clickTarget.kind === 'external-member') {
-        const focusParams: Record<string, unknown> = {
-          ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}),
-          inspectMember: clickTarget.memberName,
-        }
-        ctx.openWorkbench(SWARM_WORKBENCH_PANEL_ID, focusParams)
-        return
-      }
       const focusParams: Record<string, unknown> = {
         ...(targetGroupId !== undefined ? { groupId: targetGroupId } : {}),
         ...(facts.seq !== undefined ? { postSeq: facts.seq } : {}),
@@ -132,8 +122,6 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
     },
   } : undefined
 
-  const externalRuntimeBadge = facts.agentType?.includes(':') ? facts.agentType : undefined
-
   return (
     <TimelineRow
       title={title} icon={facts.toolName === 'swarm_dispatch_worker' ? 'bot' : 'network'}
@@ -141,14 +129,7 @@ export function SwarmToolView(props: ToolViewProps): ReactNode {
       error={isError} badges={dispatchStandbyBadge} summary={displaySummary}
       secondary={facts.model !== undefined ? <ModelBadge model={facts.model} thinkingLevel={facts.thinkingLevel} /> : undefined}
       disclosure={props.disclosure} navigation={navigation}
-      status={
-        externalRuntimeBadge || seqBadge ? (
-          <>
-            {externalRuntimeBadge ? <Badge tone="accent" mono>{externalRuntimeBadge}</Badge> : null}
-            {seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : null}
-          </>
-        ) : undefined
-      }
+      status={seqBadge ? <Badge tone="neutral" mono>{seqBadge}</Badge> : undefined}
       statusLight={<StatusLight tone={lightTone} label={lightLabel} />}
       trailing={elapsedMs !== undefined ? formatDurationMs(elapsedMs) : undefined}
     />

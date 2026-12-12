@@ -125,8 +125,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const fakeCoordinator = {
     getConfig: () => ({ maxWorkersPerGroup: 8, boardPreviewLimit: 60, maxPeerHopsWithoutCoordinator: 4 }),
     readConversationOrUndefined: (id: number) => convs.get(id),
-    readMemberRuntime: (m: GroupMemberState) => (m.conversationId !== undefined ? convs.get(m.conversationId) : undefined),
-    drivers: { disposeExternalMember: async () => {} },
+    readMemberRuntime: (m: GroupMemberState) => convs.get(m.conversationId),
     settlingWorkers: new Set((options.settlingWorkers ?? []).map((id) => nativeRuntimeKey(id))),
     reportError: () => {},
     enqueueDispatch: async <T>(_key: string, fn: () => Promise<T>) => fn(),
