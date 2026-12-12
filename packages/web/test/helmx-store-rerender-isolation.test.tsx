@@ -1,12 +1,14 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 import { type LocalizedText } from '@helmx/ui'
 import { PluginClientContext, useConversation, usePluginContext } from '@helmx/plugin-client'
 import type { ConversationLive, ConversationSummary, HelmxSnapshot } from '@helmx/protocol/browser'
+import { mountDomRoot, waitForCondition, withMountedRoot } from './helpers/dom-harness.js'
+import { jsonOk, stubFetchJson, withFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeConversation, makePlugin, makeSnapshot as makeBaseSnapshot } from './helpers/fixtures.js'
 import { controlledEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { HelmxStoreProvider } from '../src/lib/HelmxStoreProvider.js'
 import { HelmxExternalStore } from '../src/lib/helmx-store.js'
@@ -17,14 +19,10 @@ import {
   useConversationDetail,
   useConversationLive,
   useConversationSummary,
-  useLocationTargets,
-  useModels,
 } from '../src/lib/store-context.js'
 import { PluginClientHostBridge } from '../src/lib/plugin-host-bridge.js'
 import { PluginUiView } from '../src/ui/PluginUiView.js'
-import { useWebLocale } from '../src/i18n/use-web-locale.js'
-import { applySnapshot, applyTransientLiveFrame, emptyLiveState } from '../src/lib/live-state.js'
-import type { HelmxStoreValue } from '../src/lib/types.js'
+import { applySnapshot, applyTransientLiveFrame } from '../src/lib/live-state.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
@@ -36,185 +34,102 @@ import { ProfileCenter } from '../src/profiles/ProfileCenter.js'
 import { Sidebar } from '../src/shell/Sidebar.js'
 import { SkillCenter } from '../src/skills/SkillCenter.js'
 
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
+const makeConv = (id: number, title: string, status: ConversationSummary['status'] = 'idle'): ConversationSummary =>
+  makeConversation(id, {
+    title,
+    cwd: '/tmp/ws',
+    model: 'anthropic/claude-sonnet-4-5',
+    thinkingLevel: 'off',
+    status,
+    completionSeq: 0,
+    createdAt: 100,
+    updatedAt: 100 + id,
+  })
 
-const makeConv = (id: number, title: string, status: ConversationSummary['status'] = 'idle'): ConversationSummary => ({
-  id,
-  title,
-  profileId: 'assistant',
-  tags: [],
-  cwd: '/tmp/ws',
-  model: 'anthropic/claude-sonnet-4-5',
-  thinkingLevel: 'off',
-  status,
-  stateChangeSeq: 1,
-  completionSeq: 0,
-  unread: false,
-  pinned: false,
-  pendingAskCount: 0,
-  createdAt: 100,
-  updatedAt: 100 + id,
-})
+const makeSnapshot = (): HelmxSnapshot =>
+  makeBaseSnapshot({
+    bootId: 'boot-rerender-test',
+    conversations: [
+      makeConv(1, 'Streaming Conv', 'working'),
+      makeConv(2, 'Inactive Split Conv', 'idle'),
+    ],
+    plugins: [
+      makePlugin({ id: 'builtin:mentions', name: 'Role Mentions' }),
+      makePlugin({ id: 'test:plugin', name: 'Test Plugin' }),
+    ],
+    nodes: [
+      { id: 'local', kind: 'local', online: true, hostname: 'local', connectedAt: 100, lastSeenAt: 100 },
+    ],
+  })
 
-const makeSnapshot = (): HelmxSnapshot => ({
-  bootId: 'boot-rerender-test',
-  seq: 1,
-  conversations: [
-    makeConv(1, 'Streaming Conv', 'working'),
-    makeConv(2, 'Inactive Split Conv', 'idle'),
-  ],
-  conversationLives: [],
-  pendingAsks: [],
-  plugins: [
-    {
-      id: 'builtin:mentions',
-      name: 'Role Mentions',
-      enabled: true,
-      hooks: [],
-      actions: [],
-      tools: [],
-    },
-    {
-      id: 'test:plugin',
-      name: 'Test Plugin',
-      enabled: true,
-      hooks: [],
-      actions: [],
-      tools: [],
-    },
-  ],
-  ui: [],
-  pluginDocs: [],
-  nodes: [
-    {
-      id: 'local',
-      kind: 'local',
-      online: true,
-      hostname: 'local',
-      connectedAt: 100,
-      lastSeenAt: 100,
-    },
-  ],
-})
+const makeStore = () =>
+  new HelmxExternalStore({
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+    rightFrame: null,
+    activeModal: null,
+  })
 
 const snapshotSse = (payload: object): string => `event: snapshot\ndata: ${JSON.stringify(payload)}\n\n`
 const liveSse = (live: ConversationLive): string => `event: conversation.live\ndata: ${JSON.stringify({ live })}\n\n`
 
 const mountedCleanups: Array<() => Promise<void> | void> = []
-describe("helmx-store-rerender-isolation", () => {
 
+describe('helmx-store-rerender-isolation', () => {
   afterEach(async () => {
-    while (mountedCleanups.length > 0) {
-      const fn = mountedCleanups.pop()
-      await fn?.()
-    }
+    while (mountedCleanups.length > 0) await mountedCleanups.pop()?.()
   })
-
-  async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
-    const deadline = Date.now() + timeoutMs
-    while (!predicate()) {
-      if (Date.now() > deadline) throw new Error(`waitUntil timeout: ${label}`)
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 15))
-      })
-    }
-  }
 
   test('conversation.live 流式增量只重渲染订阅对应会话的子树，不级联重渲染静态面板、Sidebar 与其他分屏会话', async () => {
     window.history.replaceState(null, '', '#/c/1')
-    const originalFetch = globalThis.fetch
     let sseStream: ControlledEventStream | undefined
     let resolvedEventsCount = 0
 
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === '/api/auth/status') {
-        return new Response(JSON.stringify({ configured: true, authenticated: true }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      }
-      if (url === '/api/events' || url.startsWith('/api/events?')) {
-        const s = controlledEventStream(init?.signal ?? null)
-        sseStream = s
-        resolvedEventsCount++
-        s.send(snapshotSse(makeSnapshot()))
-        return new Response(s.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-      }
-      if (url === '/api/profiles') {
-        return new Response(
-          JSON.stringify([{ id: 'assistant', name: 'Assistant', model: 'anthropic/claude-sonnet-4-5', isDefault: true, skills: [] }]),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url === '/api/providers') {
-        return new Response(
-          JSON.stringify([{ id: 'anthropic', name: 'Anthropic', custom: false, models: [] }]),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url === '/api/credentials') {
-        return new Response(
-          JSON.stringify([{ id: 'anthropic', configured: true, source: 'env' }]),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url === '/api/models') {
-        return new Response(
-          JSON.stringify({
+    const { restore } = stubFetchJson(
+      [
+        { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
+        {
+          match: (c) => c.pathname === '/api/events',
+          respond: (c: RecordedFetchCall) => {
+            const s = controlledEventStream(c.signal ?? null)
+            sseStream = s
+            resolvedEventsCount++
+            s.send(snapshotSse(makeSnapshot()))
+            return new Response(s.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+          },
+        },
+        {
+          match: '/api/profiles',
+          respond: [{ id: 'assistant', name: 'Assistant', model: 'anthropic/claude-sonnet-4-5', isDefault: true,
+            skills: [] }],
+        },
+        { match: '/api/providers', respond: [{ id: 'anthropic', name: 'Anthropic', custom: false, models: [] }] },
+        { match: '/api/credentials', respond: [{ id: 'anthropic', configured: true, source: 'env' }] },
+        {
+          match: '/api/models',
+          respond: {
             models: [{ provider: 'anthropic', modelId: 'claude-sonnet-4-5', available: true }],
             thinkingLevels: { 'anthropic/claude-sonnet-4-5': ['off', 'medium'] },
             defaultModel: 'anthropic/claude-sonnet-4-5',
             defaultThinkingLevel: 'off',
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url === '/api/models/providers') {
-        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (url === '/api/skills') {
-        return new Response(
-          JSON.stringify([{ id: 'skill-a', name: 'Skill A', description: 'Skill A desc', source: 'builtin' }]),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url === '/api/actions') {
-        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (url === '/api/nodes') {
-        return new Response(JSON.stringify(makeSnapshot().nodes), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      }
-      if (url.startsWith('/api/conversations/1/artifacts') || url.startsWith('/api/conversations/2/artifacts')) {
-        return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (url.startsWith('/api/conversations/1')) {
-        return new Response(
-          JSON.stringify({
-            ...makeConv(1, 'Streaming Conv', 'working'),
-            entries: [],
-            lastEntryId: null,
-            hasMore: false,
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      if (url.startsWith('/api/conversations/2')) {
-        return new Response(
-          JSON.stringify({
-            ...makeConv(2, 'Inactive Split Conv', 'idle'),
-            entries: [],
-            lastEntryId: null,
-            hasMore: false,
-          }),
-          { status: 200, headers: { 'content-type': 'application/json' } },
-        )
-      }
-      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
-    }) as typeof fetch
+          },
+        },
+        { match: '/api/skills',
+          respond: [{ id: 'skill-a', name: 'Skill A', description: 'Skill A desc', source: 'builtin' }] },
+        { match: '/api/nodes', respond: () => makeSnapshot().nodes },
+        { match: /^\/api\/conversations\/[12]\/artifacts/, respond: [] },
+        {
+          match: '/api/conversations/1',
+          respond: () =>
+            ({ ...makeConv(1, 'Streaming Conv', 'working'), entries: [], lastEntryId: null, hasMore: false }),
+        },
+        {
+          match: '/api/conversations/2',
+          respond: () =>
+            ({ ...makeConv(2, 'Inactive Split Conv', 'idle'), entries: [], lastEntryId: null, hasMore: false }),
+        },
+      ],
+      { fallback: () => [] },
+    )
 
     const commitCounts: Record<string, number> = {
       sidebar: 0,
@@ -230,8 +145,11 @@ describe("helmx-store-rerender-isolation", () => {
       hookProbe1: 0,
       sdkProbe1: 0,
     }
-    const bump = (key: keyof typeof commitCounts): void => {
+    const bump = (key: string): void => {
       commitCounts[key] = (commitCounts[key] ?? 0) + 1
+    }
+    const resetCounts = (): void => {
+      for (const k of Object.keys(commitCounts)) commitCounts[k] = 0
     }
 
     let observedConv1DetailLoaded = false
@@ -254,11 +172,10 @@ describe("helmx-store-rerender-isolation", () => {
       const summary = useConversationSummary(2)
       const detail = useConversationDetail(2)
       const live = useConversationLive(2)
-      const artifacts = useConversationArtifacts(2)
+      void useConversationArtifacts(2)
       bump('hookProbe2')
       observedConv2SummaryReady = summary !== undefined
       latestProbe2Text = live?.text ?? ''
-      void artifacts
       if (!summary) return null
       return (
         <ConversationTimeline
@@ -273,7 +190,9 @@ describe("helmx-store-rerender-isolation", () => {
     const pluginStubCtx: NonNullable<React.ContextType<typeof PluginClientContext>> = {
       pluginId: 'test:plugin',
       callAction: async () => undefined,
-      fetchRoute: async () => { throw new Error('fetchRoute not implemented in test stub') },
+      fetchRoute: async () => {
+        throw new Error('fetchRoute not implemented in test stub')
+      },
       openScreen: () => {},
       openConversationDrawer: () => {},
       openSplitScreen: () => {},
@@ -300,131 +219,83 @@ describe("helmx-store-rerender-isolation", () => {
     }
 
     const noop = (): void => {}
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    let root: Root | undefined
-
-    mountedCleanups.push(async () => {
-      const r = root
-      if (r !== undefined) await act(async () => { r.unmount() })
+    mountedCleanups.push(() => {
       sseStream?.end()
-      host.remove()
-      globalThis.fetch = originalFetch
+      restore()
       localStorage.removeItem('helmx:token')
       window.history.replaceState(null, '', '#/')
       resetPluginClientCache()
     })
 
-    await act(async () => {
-      root = createRoot(host)
-      root.render(
-        <HelmxStoreProvider>
-          <React.Profiler id="sidebar" onRender={() => bump('sidebar')}>
-            <Sidebar />
-          </React.Profiler>
-          <React.Profiler id="model-center" onRender={() => bump('modelCenter')}>
-            <ModelCenter />
-          </React.Profiler>
-          <React.Profiler id="skill-center" onRender={() => bump('skillCenter')}>
-            <SkillCenter />
-          </React.Profiler>
-          <React.Profiler id="plugin-center" onRender={() => bump('pluginCenter')}>
-            <PluginCenter />
-          </React.Profiler>
-          <React.Profiler id="profile-center" onRender={() => bump('profileCenter')}>
-            <ProfileCenter />
-          </React.Profiler>
-          <React.Profiler id="node-center" onRender={() => bump('nodeCenter')}>
-            <NodeCenter />
-          </React.Profiler>
-          <React.Profiler id="command-palette" onRender={() => bump('commandPalette')}>
-            <OmniboxModal onClose={noop} />
-          </React.Profiler>
-          <React.Profiler id="pane-1" onRender={() => bump('pane1')}>
-            <ConversationPane conversationId={1} isSplit={false} />
-          </React.Profiler>
-          <React.Profiler id="timeline-2" onRender={() => bump('timeline2')}>
-            <InactiveConvSubtree />
-          </React.Profiler>
-          <LiveProbe1 />
-          <PluginClientContext.Provider value={pluginStubCtx}>
-            <SdkProbe1 />
-          </PluginClientContext.Provider>
-        </HelmxStoreProvider>,
-      )
-    })
-
-    await waitUntil(
-      () => resolvedEventsCount > 0 && sseStream !== undefined && observedConv1DetailLoaded && observedConv2SummaryReady,
-      'initial snapshot, assets, and conversation details settled',
-    )
-    // 让 mount 后的异步加载尾巴彻底落定
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 40))
-    })
-
-    // 重置基准计数：验证此后 10 帧 conversation.live(1) 推送的重渲染边界
-    for (const key of Object.keys(commitCounts)) commitCounts[key] = 0
-
-    for (let i = 1; i <= 10; i++) {
-      const tokenText = `streaming token #${i}`
-      await act(async () => {
-        sseStream!.send(
-          liveSse({
-            conversationId: 1,
-            text: tokenText,
-            tools: [],
-            updatedAt: 1000 + i,
-          }),
+    await withMountedRoot(
+      <HelmxStoreProvider>
+        <React.Profiler id="sidebar" onRender={() => bump('sidebar')}><Sidebar /></React.Profiler>
+        <React.Profiler id="model-center" onRender={() => bump('modelCenter')}><ModelCenter /></React.Profiler>
+        <React.Profiler id="skill-center" onRender={() => bump('skillCenter')}><SkillCenter /></React.Profiler>
+        <React.Profiler id="plugin-center" onRender={() => bump('pluginCenter')}><PluginCenter /></React.Profiler>
+        <React.Profiler id="profile-center" onRender={() => bump('profileCenter')}><ProfileCenter /></React.Profiler>
+        <React.Profiler id="node-center" onRender={() => bump('nodeCenter')}><NodeCenter /></React.Profiler>
+        <React.Profiler id="command-palette" onRender={() => bump('commandPalette')}>
+          <OmniboxModal onClose={noop} />
+        </React.Profiler>
+        <React.Profiler id="pane-1" onRender={() => bump('pane1')}>
+          <ConversationPane conversationId={1} isSplit={false} />
+        </React.Profiler>
+        <React.Profiler id="timeline-2" onRender={() => bump('timeline2')}>
+          <InactiveConvSubtree />
+        </React.Profiler>
+        <LiveProbe1 />
+        <PluginClientContext.Provider value={pluginStubCtx}><SdkProbe1 /></PluginClientContext.Provider>
+      </HelmxStoreProvider>,
+      async ({ host }) => {
+        await waitForCondition(
+          () => resolvedEventsCount > 0 && sseStream !== undefined && observedConv1DetailLoaded &&
+            observedConv2SummaryReady,
         )
-      })
-    }
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 40))
+        })
 
-    await waitUntil(
-      () => latestProbe1Text === 'streaming token #10' && latestSdk1Text === 'streaming token #10',
-      'conversation #1 live probes observe frame #10',
+        resetCounts()
+        for (let i = 1; i <= 10; i++) {
+          await act(async () => {
+            sseStream!.send(liveSse({ conversationId: 1, text: `streaming token #${i}`, tools: [],
+              updatedAt: 1000 + i }))
+          })
+        }
+        await waitForCondition(() => latestProbe1Text === 'streaming token #10' &&
+          latestSdk1Text === 'streaming token #10')
+
+        assert.ok(host.textContent?.includes('streaming token #10'))
+        assert.equal(latestSdk1Text, 'streaming token #10')
+        assert.equal(latestSdkLocale, 'en')
+        for (const k of ['pane1', 'hookProbe1', 'sdkProbe1']) assert.ok((commitCounts[k] ?? 0) >= 1, k)
+        for (const k of [
+          'sidebar',
+          'modelCenter',
+          'skillCenter',
+          'pluginCenter',
+          'profileCenter',
+          'nodeCenter',
+          'commandPalette',
+          'timeline2',
+          'hookProbe2',
+        ]) {
+          assert.equal(commitCounts[k], 0, k)
+        }
+
+        resetCounts()
+        await act(async () => {
+          sseStream!.send(liveSse({ conversationId: 2, text: 'conv 2 streaming frame', tools: [], updatedAt: 2000 }))
+        })
+        await waitForCondition(() => latestProbe2Text === 'conv 2 streaming frame')
+        assert.ok((commitCounts.hookProbe2 ?? 0) >= 1)
+        assert.ok((commitCounts.timeline2 ?? 0) >= 1)
+        for (const k of ['hookProbe1', 'sidebar', 'modelCenter', 'skillCenter', 'pluginCenter']) {
+          assert.equal(commitCounts[k], 0, k)
+        }
+      },
     )
-
-    // 1) 正向断言：目标活跃会话 DOM、Host live hook 与 @helmx/plugin-client useConversation(1) / usePluginContext 全部实时更新
-    assert.ok(host.textContent?.includes('streaming token #10'), 'ConversationPane(1) DOM 应实时显示最新流式文本')
-    assert.equal(latestSdk1Text, 'streaming token #10', '@helmx/plugin-client useConversation(1) 应实时更新')
-    assert.equal(latestSdkLocale, 'en', '@helmx/plugin-client usePluginContext() 应可用且 locale 正确')
-    assert.ok((commitCounts.pane1 ?? 0) >= 1, '活跃会话 ConversationPane(1) 应响应 live 更新')
-    assert.ok((commitCounts.hookProbe1 ?? 0) >= 1, 'useConversationLive(1) 订阅者应重渲染')
-    assert.ok((commitCounts.sdkProbe1 ?? 0) >= 1, 'SDK useConversation(1) 订阅者应实时更新')
-
-    // 2) 负向隔离断言：无关静态面板、Sidebar、CommandPalette 及未活跃分屏会话 0 次多余重渲染
-    assert.equal(commitCounts.sidebar, 0, 'Sidebar 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.modelCenter, 0, 'ModelCenter 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.skillCenter, 0, 'SkillCenter 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.pluginCenter, 0, 'PluginCenter 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.profileCenter, 0, 'ProfileCenter 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.nodeCenter, 0, 'NodeCenter 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.commandPalette, 0, 'CommandPaletteModal 不应因 conversation.live(1) 重渲染')
-    assert.equal(commitCounts.timeline2, 0, '未活跃会话 #2 ConversationTimeline 不应因 #1 流式更新而重渲染')
-    assert.equal(commitCounts.hookProbe2, 0, '未活跃会话 #2 的 live/detail/summary/artifacts hooks 不应因 #1 帧触发重渲染')
-
-    // 3) 精准靶向验证：向 #2 推送一帧 conversation.live(2)，只有 #2 与 #1 以外不相关面板仍保持 0 次重渲染
-    for (const key of Object.keys(commitCounts)) commitCounts[key] = 0
-    await act(async () => {
-      sseStream!.send(
-        liveSse({
-          conversationId: 2,
-          text: 'conv 2 streaming frame',
-          tools: [],
-          updatedAt: 2000,
-        }),
-      )
-    })
-
-    await waitUntil(() => latestProbe2Text === 'conv 2 streaming frame', 'conversation #2 receives its own live frame')
-    assert.ok((commitCounts.hookProbe2 ?? 0) >= 1, '#2 收到自己的 live 帧时应精准更新')
-    assert.ok((commitCounts.timeline2 ?? 0) >= 1, '#2 ConversationTimeline 应响应 #2 的 live 帧')
-    assert.equal(commitCounts.hookProbe1, 0, '#1 订阅者不应因 #2 的 live 帧触发重渲染')
-    assert.equal(commitCounts.sidebar, 0, 'Sidebar 不应因 #2 的 live 帧重渲染')
-    assert.equal(commitCounts.modelCenter, 0, 'ModelCenter 不应因 #2 的 live 帧重渲染')
-    assert.equal(commitCounts.skillCenter, 0, 'SkillCenter 不应因 #2 的 live 帧重渲染')
-    assert.equal(commitCounts.pluginCenter, 0, 'PluginCenter 不应因 #2 的 live 帧重渲染')
   })
 
   test('StoreRequestManager 并发去重、epoch 取消、不可见会话中止与 dispose 清理契约', async () => {
@@ -435,8 +306,8 @@ describe("helmx-store-rerender-isolation", () => {
       key: 'conversation:10',
       exec: () => {
         executions++
-        return new Promise<string>((resolve) => {
-          resolveFirst = resolve
+        return new Promise<string>((r) => {
+          resolveFirst = r
         })
       },
     })
@@ -447,12 +318,11 @@ describe("helmx-store-rerender-isolation", () => {
         return Promise.resolve('duplicate')
       },
     })
-    assert.equal(p1, p2, '同一 key 并发请求必须共享同一个 in-flight Promise')
-    assert.equal(executions, 1, '同一 key 去重后底层 exec 只调用一次')
+    assert.equal(p1, p2)
+    assert.equal(executions, 1)
     resolveFirst('ok-10')
     assert.equal(await p1, 'ok-10')
 
-    // 切换可见会话应取消不再可见的会话请求，保留仍可见的会话请求
     let abortedConv2 = false
     let abortedConv1 = false
     let staleAfterAbort = false
@@ -481,88 +351,58 @@ describe("helmx-store-rerender-isolation", () => {
 
     manager.syncVisibleConversations(new Set([1, 2]))
     manager.syncVisibleConversations(new Set([1]))
-    assert.equal(abortedConv2, true, '会话 2 移出可见集合时应中止其进行中请求')
-    assert.equal(staleAfterAbort, true, '被中止请求的 isStale() 应立刻变为 true')
-    assert.equal(await req2, undefined, 'stale 请求应被舍弃并返回 undefined')
-    assert.equal(abortedConv1, false, '仍可见的会话 1 不得被中止')
+    assert.equal(abortedConv2, true)
+    assert.equal(staleAfterAbort, true)
+    assert.equal(await req2, undefined)
+    assert.equal(abortedConv1, false)
     assert.equal(await req1, 'kept-1')
 
-    // delay + dispose 应取消未触发定时器
     let timerFired = false
     manager.delay(() => {
       timerFired = true
     }, 50)
     manager.dispose()
-    await new Promise((resolve) => setTimeout(resolve, 75))
-    assert.equal(timerFired, false, 'dispose() 应清理所有挂起 delay 定时器')
+    await new Promise((r) => setTimeout(r, 75))
+    assert.equal(timerFired, false)
   })
 
   test('HelmxExternalStore 领域隔离、reportLoad 幂等空操作与缺 Provider 显式抛错契约', async () => {
-    const store = new HelmxExternalStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightFrame: null,
-      activeModal: null,
-    })
-    let live1Notifications = 0
-    let live2Notifications = 0
-    let catalogNotifications = 0
-    let conversationsNotifications = 0
-    let loadErrorsNotifications = 0
-
-    const unsub1 = store.subscribeConversationLive(1, () => { live1Notifications++ })
-    const unsub2 = store.subscribeConversationLive(2, () => { live2Notifications++ })
-    const unsubCat = store.zustand.subscribe((s) => s.catalog, () => { catalogNotifications++ })
-    const unsubConvs = store.zustand.subscribe((s) => s.live.conversations, () => { conversationsNotifications++ })
-    const unsubErr = store.zustand.subscribe((s) => s.loadErrors, () => { loadErrorsNotifications++ })
+    const store = makeStore()
+    let live1 = 0
+    let live2 = 0
+    let catalog = 0
+    let convs = 0
+    let loadErrs = 0
+    const unsubs = [
+      store.subscribeConversationLive(1, () => { live1++ }),
+      store.subscribeConversationLive(2, () => { live2++ }),
+      store.zustand.subscribe((s) => s.catalog, () => { catalog++ }),
+      store.zustand.subscribe((s) => s.live.conversations, () => { convs++ }),
+      store.zustand.subscribe((s) => s.loadErrors, () => { loadErrs++ }),
+    ]
 
     store.reportLoad('assets:profiles', undefined)
-    assert.equal(loadErrorsNotifications, 0, '缺失错误键时清除错误应为空操作，不触发通知')
+    assert.equal(loadErrs, 0)
 
     store.updateLive((prev) => applySnapshot(prev, makeSnapshot()))
-    live1Notifications = 0
-    live2Notifications = 0
-    catalogNotifications = 0
-    conversationsNotifications = 0
-
-    store.updateLive((prev) => applyTransientLiveFrame(prev, {
-      live: { conversationId: 1, text: 'hello', tools: [], updatedAt: 500 },
-    }))
-    assert.equal(live1Notifications, 1, '仅 conversation 1 live 订阅者应收到通知')
-    assert.equal(live2Notifications, 0, 'conversation 2 live 订阅者不得收到 #1 更新通知')
-    assert.equal(catalogNotifications, 0, 'catalog 领域不得收到 #1 live 更新通知')
-    assert.equal(conversationsNotifications, 0, 'conversations 列表领域不得收到 #1 live 增量通知')
-
-    unsub1()
-    unsub2()
-    unsubCat()
-    unsubConvs()
-    unsubErr()
+    live1 = live2 = catalog = convs = 0
+    store.updateLive((prev) =>
+      applyTransientLiveFrame(prev, { live: { conversationId: 1, text: 'hello', tools: [], updatedAt: 500 } }),
+    )
+    assert.deepEqual([live1, live2, catalog, convs], [1, 0, 0, 0])
+    for (const u of unsubs) u()
     store.dispose()
 
-    // 单轨供给契约：不在 HelmxExternalStoreContext.Provider 内时切片 hooks 显式抛错（绝不静默回退）
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    let root: Root | undefined
-    mountedCleanups.push(async () => {
-      const r = root
-      if (r !== undefined) await act(async () => { r.unmount() })
-      host.remove()
-    })
-
-    // Hook 无条件调用、渲染路径恒定；错误经错误边界如实捕获（Rules of Hooks 友好）
     let observedError: unknown = null
-    class CaptureBoundary extends React.Component<
-      { children: React.ReactNode },
-      { hasError: boolean }
-    > {
+    class CaptureBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
       override state = { hasError: false }
-      static getDerivedStateFromError(): { hasError: boolean } {
+      static getDerivedStateFromError() {
         return { hasError: true }
       }
-      override componentDidCatch(error: unknown): void {
+      override componentDidCatch(error: unknown) {
         observedError = error
       }
-      override render(): React.ReactNode {
+      override render() {
         return this.state.hasError ? null : this.props.children
       }
     }
@@ -570,96 +410,67 @@ describe("helmx-store-rerender-isolation", () => {
       const live = useConversationLive(1)
       return live === undefined ? null : React.createElement('div', null, live.text)
     }
-    await act(async () => {
-      root = createRoot(host)
-      root.render(
-        <CaptureBoundary>
-          <OutsideProviderProbe />
-        </CaptureBoundary>,
-      )
+    await withMountedRoot(<CaptureBoundary><OutsideProviderProbe /></CaptureBoundary>, () => {
+      assert.ok(observedError instanceof Error)
+      assert.match(observedError.message, /must be called inside/)
     })
-    assert.ok(observedError instanceof Error, '缺 Provider 时 keyed 切片 hook 必须显式抛错')
-    assert.match(observedError.message, /must be called inside/)
   })
 
   test('failedDocs 仅在冷却窗口内抑制重复请求，冷却到期或 retryPluginDoc 可立即重试恢复', async () => {
-    const originalFetch = globalThis.fetch
-    let calls = 0
-    let shouldFail = true
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input)
-      if (url === '/api/plugins/test%3Aplugin/docs/state') {
-        calls++
-        if (shouldFail) {
-          return new Response(JSON.stringify({ error: 'temporary outage' }), {
-            status: 503,
-            headers: { 'content-type': 'application/json' },
-          })
-        }
-        return new Response(JSON.stringify({ value: { ok: true, attempt: calls } }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        })
-      }
-      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
-    }) as typeof fetch
-
-    const store = new HelmxExternalStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightFrame: null,
-      activeModal: null,
-    })
+    const store = makeStore()
     store.requests.failedDocRetryCooldownMs = 40
     store.updateLive((prev) => applySnapshot(prev, makeSnapshot()))
 
     try {
-      // 1. 首次失败后，冷却期内立即重试被抑制，防止渲染抖动打爆请求
-      assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'state'), undefined)
-      assert.equal(calls, 1)
-      assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'state'), undefined)
-      assert.equal(calls, 1, '冷却期内重复 ensurePluginDoc 应继续抑制')
+      let calls = 0
+      let shouldFail = true
+      await withFetchJson(
+        [
+          {
+            match: '/api/plugins/test%3Aplugin/docs/state',
+            respond: () => {
+              calls++
+              return shouldFail ? jsonOk({ error: 'temporary outage' }, 503) : { value: { ok: true, attempt: calls } }
+            },
+          },
+          {
+            match: '/api/plugins/test%3Aplugin/docs/later',
+            respond: () => {
+              calls++
+              return shouldFail ? new Response('err', { status: 503 }) : { value: 'recovered-after-cooldown' }
+            },
+          },
+        ],
+        async () => {
+          assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'state'), undefined)
+          assert.equal(calls, 1)
+          assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'state'), undefined)
+          assert.equal(calls, 1)
 
-      // 2. 显式 retryPluginDoc 绕过冷却立刻重试并恢复
-      shouldFail = false
-      const recovered = await store.actions.retryPluginDoc('test:plugin', 'state')
-      assert.deepEqual(recovered, { ok: true, attempt: 2 })
-      assert.equal(calls, 2)
-      assert.deepEqual(store.getPluginDoc('test:plugin/state'), { ok: true, attempt: 2 })
-      assert.equal(store.getLoadError('doc:test:plugin/state'), undefined, '重试成功后旧 loadError 应清除')
+          shouldFail = false
+          assert.deepEqual(await store.actions.retryPluginDoc('test:plugin', 'state'), { ok: true, attempt: 2 })
+          assert.equal(calls, 2)
+          assert.deepEqual(store.getPluginDoc('test:plugin/state'), { ok: true, attempt: 2 })
+          assert.equal(store.getLoadError('doc:test:plugin/state'), undefined)
 
-      // 3. 另一份文档失败后等待冷却到期，ensurePluginDoc 自动重新放行
-      shouldFail = true
-      let calls2 = 0
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
-        if (String(input) === '/api/plugins/test%3Aplugin/docs/later') {
-          calls2++
-          if (shouldFail) return new Response('err', { status: 503 })
-          return new Response(JSON.stringify({ value: 'recovered-after-cooldown' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })
-        }
-        return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
-      }) as typeof fetch
-
-      assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'later'), undefined)
-      assert.equal(calls2, 1)
-      shouldFail = false
-      await new Promise((resolve) => setTimeout(resolve, 55))
-      assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'later'), 'recovered-after-cooldown')
-      assert.equal(calls2, 2, '冷却窗口到期后 ensurePluginDoc 应自动允许重试而非永久封锁')
+          shouldFail = true
+          calls = 0
+          assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'later'), undefined)
+          assert.equal(calls, 1)
+          shouldFail = false
+          await new Promise((r) => setTimeout(r, 55))
+          assert.equal(await store.actions.ensurePluginDoc('test:plugin', 'later'), 'recovered-after-cooldown')
+          assert.equal(calls, 2)
+        },
+        { fallback: () => ({}) },
+      )
     } finally {
       store.dispose()
-      globalThis.fetch = originalFetch
     }
   })
 
   test('PluginUiView 按 pluginId 精准订阅且 memoize PluginClientContext：无关插件更新零级联重渲染', async () => {
-    const store = new HelmxExternalStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightFrame: null,
-      activeModal: null,
-    })
+    const store = makeStore()
     const snap = makeSnapshot()
     snap.plugins = snap.plugins.map((p) =>
       p.id === 'test:plugin' ? { ...p, clientHashes: { 'ctx-probe.tsx': 'seeded' } } : p,
@@ -668,32 +479,28 @@ describe("helmx-store-rerender-isolation", () => {
 
     let pluginARenders = 0
     let pluginBRenders = 0
+    let uiViewRenders = 0
     const seenContexts: unknown[] = []
 
     const usePluginSummaryProbe = (pluginId: string) => {
-      const external = React.useContext(HelmxExternalStoreContext)
-      if (!external) throw new Error('missing HelmxExternalStoreContext')
+      const external = React.useContext(HelmxExternalStoreContext)!
       const subscribe = React.useCallback(
         (listener: () => void) => external.zustand.subscribe((s) => s.pluginById.get(pluginId), () => listener()),
         [external, pluginId],
       )
-      return React.useSyncExternalStore(
-        subscribe,
-        () => external.zustand.getState().pluginById.get(pluginId),
-        () => external.zustand.getState().pluginById.get(pluginId),
-      )
+      const snapVal = () => external.zustand.getState().pluginById.get(pluginId)
+      return React.useSyncExternalStore(subscribe, snapVal, snapVal)
     }
     const PluginAProbe = (): React.ReactNode => {
-      const summary = usePluginSummaryProbe('test:plugin')
+      const s = usePluginSummaryProbe('test:plugin')
       pluginARenders++
-      return <div data-testid="plugin-a-summary">{typeof summary?.name === 'string' ? summary.name : ''}</div>
+      return <div data-testid="plugin-a-summary">{typeof s?.name === 'string' ? s.name : ''}</div>
     }
     const PluginBProbe = (): React.ReactNode => {
-      const summary = usePluginSummaryProbe('builtin:mentions')
+      const s = usePluginSummaryProbe('builtin:mentions')
       pluginBRenders++
-      return <div data-testid="plugin-b-summary">{typeof summary?.name === 'string' ? summary.name : ''}</div>
+      return <div data-testid="plugin-b-summary">{typeof s?.name === 'string' ? s.name : ''}</div>
     }
-
     const CtxCapture = ({ bump }: { bump?: number }): React.ReactNode => {
       const ctx = usePluginContext()
       seenContexts.push(ctx)
@@ -701,21 +508,8 @@ describe("helmx-store-rerender-isolation", () => {
     }
     seedPluginClientModule('test:plugin', 'ctx-probe.tsx', { CtxCapture })
 
-    // 验证 PluginUiView 不会因无关插件变化而重渲染，且在重渲染时保持 PluginClientContext 引用稳定
-    let uiViewRenders = 0
     const spec = { client: { module: 'ctx-probe.tsx', export: 'CtxCapture' } }
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    let root: Root | undefined
-    mountedCleanups.push(async () => {
-      const r = root
-      if (r !== undefined) await act(async () => { r.unmount() })
-      resetPluginClientCache()
-      store.dispose()
-      host.remove()
-    })
-
-    const renderTree = (bump: number): React.JSX.Element => (
+    const renderTree = (bump: number) => (
       <HelmxExternalStoreContext.Provider value={store}>
         <PluginClientHostBridge store={store}>
           <PluginAProbe />
@@ -727,52 +521,36 @@ describe("helmx-store-rerender-isolation", () => {
       </HelmxExternalStoreContext.Provider>
     )
 
-    await act(async () => {
-      root = createRoot(host)
-      root.render(renderTree(1))
+    const mounted = await mountDomRoot(renderTree(1))
+    mountedCleanups.push(() => {
+      mounted.unmount()
+      resetPluginClientCache()
+      store.dispose()
     })
 
-    assert.equal(seenContexts.length, 1, '首次挂载应捕获一次 PluginClientContext')
-    pluginARenders = 0
-    pluginBRenders = 0
-    uiViewRenders = 0
-
-    // 更新无关插件 builtin:mentions：仅 PluginBProbe 重渲染，PluginAProbe 与 PluginUiView('test:plugin') 零重渲染
-    await act(async () => {
-      store.updateLive((prev) => ({
-        ...prev,
-        plugins: prev.plugins.map((p) =>
-          p.id === 'builtin:mentions' ? { ...p, name: 'Mentions Updated' } : p,
-        ),
-      }))
-    })
-    assert.equal(pluginBRenders, 1, '目标变更插件订阅者应重渲染')
-    assert.equal(pluginARenders, 0, '无关插件订阅者不得因其他插件更新而重渲染')
-    assert.equal(uiViewRenders, 0, 'PluginUiView 不得因无关插件更新而级联重渲染')
-    assert.equal(seenContexts.length, 1, '无关插件更新不得触发目标插件视图重新渲染')
-
-    // 更新 test:plugin 自身非 hash 元数据：PluginAProbe 精准响应；PluginUiView 仅订阅 expectedHash，hash 未变则零重渲染
-    await act(async () => {
-      store.updateLive((prev) => ({
-        ...prev,
-        plugins: prev.plugins.map((p) =>
-          p.id === 'test:plugin' ? { ...p, name: 'Test Plugin v2' } : p,
-        ),
-      }))
-    })
-    assert.equal(pluginARenders, 1)
-    assert.equal(pluginBRenders, 1, '反向隔离：builtin:mentions 不应因 test:plugin 更新而重渲染')
-    assert.equal(uiViewRenders, 0, '同插件仅元信息变化且 expectedHash 未变时，PluginUiView 保持零重渲染')
     assert.equal(seenContexts.length, 1)
+    pluginARenders = pluginBRenders = uiViewRenders = 0
 
-    // 父组件变更 slotProps 重渲染 PluginUiView：子插件视图重渲染且 memoized PluginClientContext 引用恒定
     await act(async () => {
-      root!.render(renderTree(2))
+      store.updateLive((prev) => ({
+        ...prev,
+        plugins: prev.plugins.map((p) => (p.id === 'builtin:mentions' ? { ...p, name: 'Mentions Updated' } : p)),
+      }))
     })
-    assert.equal(seenContexts.length, 2, '父级 slotProps 变更后子插件视图重新渲染')
-    assert.ok(seenContexts[0] === seenContexts[1], 'PluginUiView 重渲染时必须复用同一个 memoized PluginClientContext')
+    assert.deepEqual([pluginBRenders, pluginARenders, uiViewRenders, seenContexts.length], [1, 0, 0, 1])
 
-    // 同一插件 clientHashes 实际变化：PluginUiView 精准响应新 hash 并加载新版本组件
+    await act(async () => {
+      store.updateLive((prev) => ({
+        ...prev,
+        plugins: prev.plugins.map((p) => (p.id === 'test:plugin' ? { ...p, name: 'Test Plugin v2' } : p)),
+      }))
+    })
+    assert.deepEqual([pluginARenders, pluginBRenders, uiViewRenders, seenContexts.length], [1, 1, 0, 1])
+
+    await mounted.rerender(renderTree(2))
+    assert.equal(seenContexts.length, 2)
+    assert.ok(seenContexts[0] === seenContexts[1])
+
     seedPluginClientModule('test:plugin', 'ctx-probe.tsx', { CtxCapture }, 'seeded-v2')
     uiViewRenders = 0
     await act(async () => {
@@ -783,22 +561,16 @@ describe("helmx-store-rerender-isolation", () => {
         ),
       }))
     })
-    assert.ok(uiViewRenders >= 1, '目标模块 expectedHash 变化时 PluginUiView 必须响应更新')
+    assert.ok(uiViewRenders >= 1)
     assert.equal(seenContexts.length, 3)
-    assert.ok(seenContexts[0] === seenContexts[2], '同 pluginId 换 hash 期间 memoized PluginClientContext 引用保持稳定')
+    assert.ok(seenContexts[0] === seenContexts[2])
   })
 
   test('useConversationLive(id, active=false) 在隐藏保活期间冻结快照零重渲染，恢复 active=true 后立即对齐最新流式帧', async () => {
-    const store = new HelmxExternalStore({
-      primaryTarget: { kind: 'conversation', conversationId: 1 },
-      rightFrame: null,
-      activeModal: null,
-    })
+    const store = makeStore()
     store.updateLive((prev) => applySnapshot(prev, makeSnapshot()))
     store.updateLive((prev) =>
-      applyTransientLiveFrame(prev, {
-        live: { conversationId: 1, text: 'frame-1', tools: [], updatedAt: 100 },
-      }),
+      applyTransientLiveFrame(prev, { live: { conversationId: 1, text: 'frame-1', tools: [], updatedAt: 100 } }),
     )
 
     let renderCount = 0
@@ -809,62 +581,40 @@ describe("helmx-store-rerender-isolation", () => {
       observedText = live?.text ?? ''
       return <div data-testid="frozen-live">{observedText}</div>
     }
-
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    let root: Root | undefined
-    mountedCleanups.push(async () => {
-      const r = root
-      if (r !== undefined) await act(async () => { r.unmount() })
-      store.dispose()
-      host.remove()
-    })
-
-    const renderWithActive = (active: boolean): React.JSX.Element => (
-      <HelmxExternalStoreContext.Provider value={store}>
-        <Probe active={active} />
-      </HelmxExternalStoreContext.Provider>
+    const renderWithActive = (active: boolean) => (
+      <HelmxExternalStoreContext.Provider value={store}><Probe active={active} /></HelmxExternalStoreContext.Provider>
     )
 
-    // 1. 活跃挂载读取 frame-1
-    await act(async () => {
-      root = createRoot(host)
-      root.render(renderWithActive(true))
+    const mounted = await mountDomRoot(renderWithActive(true))
+    mountedCleanups.push(() => {
+      mounted.unmount()
+      store.dispose()
     })
-    assert.equal(observedText, 'frame-1')
 
-    // 2. 切为隐藏保活（active = false）：保留 frame-1（不坍塌 DOM），后续 5 帧推送产生 0 次重渲染
-    await act(async () => {
-      root!.render(renderWithActive(false))
-    })
-    assert.equal(observedText, 'frame-1', '切入隐藏态时保留最后可见 live 快照不坍塌')
+    assert.equal(observedText, 'frame-1')
+    await mounted.rerender(renderWithActive(false))
+    assert.equal(observedText, 'frame-1')
     renderCount = 0
 
     for (let i = 2; i <= 6; i++) {
       await act(async () => {
         store.updateLive((prev) =>
-          applyTransientLiveFrame(prev, {
-            live: { conversationId: 1, text: `frame-${i}`, tools: [], updatedAt: 100 * i },
-          }),
+          applyTransientLiveFrame(prev,
+            { live: { conversationId: 1, text: `frame-${i}`, tools: [], updatedAt: 100 * i } }),
         )
       })
     }
-    assert.equal(renderCount, 0, 'active=false 隐藏态下收到 live 推送必须 0 次重渲染')
+    assert.equal(renderCount, 0)
     assert.equal(observedText, 'frame-1')
 
-    // 3. 恢复可见（active = true）：立即追平到 frame-6，且恢复实时订阅
-    await act(async () => {
-      root!.render(renderWithActive(true))
-    })
-    assert.equal(observedText, 'frame-6', '恢复 active=true 后立即对齐最新 live 快照')
+    await mounted.rerender(renderWithActive(true))
+    assert.equal(observedText, 'frame-6')
 
     await act(async () => {
       store.updateLive((prev) =>
-        applyTransientLiveFrame(prev, {
-          live: { conversationId: 1, text: 'frame-7', tools: [], updatedAt: 700 },
-        }),
+        applyTransientLiveFrame(prev, { live: { conversationId: 1, text: 'frame-7', tools: [], updatedAt: 700 } }),
       )
     })
-    assert.equal(observedText, 'frame-7', '恢复 active=true 后继续响应后续 live 推送')
+    assert.equal(observedText, 'frame-7')
   })
 })

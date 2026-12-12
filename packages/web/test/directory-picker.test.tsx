@@ -6,17 +6,19 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
 import type { NodeDirectoryListing, NodeInfo, Profile } from '@helmx/protocol/browser'
 import {
+  actClick,
+  actKey,
+  actType,
   ensureHappyDom,
   flushMicrotasks,
   mountDomRoot,
   resetHappyDom,
-  typeIntoControl,
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore } from './helpers/store.js'
 import { ApiClientError } from '../src/lib/api.js'
 import {
@@ -60,19 +62,10 @@ describe('directory-picker-model (pure)', () => {
   })
 
   test('ancestorPathsOf collects up to maxDepth parent directories', () => {
-    assert.deepEqual(ancestorPathsOf('/a/b/c/d/e', 'posix', 4), [
-      '/a/b/c/d',
-      '/a/b/c',
-      '/a/b',
-      '/a',
-    ])
+    assert.deepEqual(ancestorPathsOf('/a/b/c/d/e', 'posix', 4), ['/a/b/c/d', '/a/b/c', '/a/b', '/a'])
     assert.deepEqual(ancestorPathsOf('/a', 'posix', 4), ['/'])
     assert.deepEqual(ancestorPathsOf('/', 'posix', 4), [])
-    assert.deepEqual(ancestorPathsOf('C:\\Users\\alice\\repo', 'win32', 4), [
-      'C:\\Users\\alice',
-      'C:\\Users',
-      'C:\\',
-    ])
+    assert.deepEqual(ancestorPathsOf('C:\\Users\\alice\\repo', 'win32', 4), ['C:\\Users\\alice', 'C:\\Users', 'C:\\'])
     assert.deepEqual(ancestorPathsOf('relative/path'), [])
   })
 
@@ -86,12 +79,10 @@ describe('directory-picker-model (pure)', () => {
     const defaultFiltered = filterDirectoryEntries(entries, { query: '', showHidden: false })
     assert.equal(defaultFiltered.hiddenCount, 2)
     assert.deepEqual(defaultFiltered.visible.map((x) => x.name), ['alpha', 'beta'])
-
-    const dotQueryFiltered = filterDirectoryEntries(entries, { query: '.he', showHidden: false })
-    assert.deepEqual(dotQueryFiltered.visible.map((x) => x.name), ['.helmx'])
-
-    const showAllFiltered = filterDirectoryEntries(entries, { query: 'alp', showHidden: true })
-    assert.deepEqual(showAllFiltered.visible.map((x) => x.name), ['alpha'])
+    assert.deepEqual(filterDirectoryEntries(entries, { query: '.he', showHidden: false }).visible.map((x) => x.name),
+      ['.helmx'])
+    assert.deepEqual(filterDirectoryEntries(entries, { query: 'alp', showHidden: true }).visible.map((x) => x.name),
+      ['alpha'])
   })
 
   test('resolveBrowseNodeTarget and isMissingDirectoryError', () => {
@@ -114,95 +105,80 @@ describe('directory-picker-model (pure)', () => {
 })
 
 describe('DirectoryPickerModal & host integrations (DOM)', () => {
-  const originalFetch = globalThis.fetch
   const mounts: MountedDomRoot[] = []
+  const restores: Array<() => void> = []
 
-  afterEach(async () => {
-    for (const mounted of mounts.splice(0)) {
-      mounted.unmount()
-    }
-    globalThis.fetch = originalFetch
+  afterEach(() => {
+    for (const mounted of mounts.splice(0)) mounted.unmount()
+    for (const restore of restores.splice(0)) restore()
     resetHappyDom()
   })
 
-  function installFetchMock(
-    handler: (url: URL, init?: RequestInit) => Promise<Response> | Response,
-  ): void {
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
-      return handler(new URL(rawUrl, 'http://localhost'), init)
-    }) as typeof fetch
+  function installFetchMock(handler: (url: URL, init?: RequestInit) => Promise<Response> | Response): void {
+    restores.push(
+      stubFetch(async (input, init) => {
+        const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+        return handler(new URL(rawUrl, 'http://localhost'), init)
+      }),
+    )
   }
 
-  function jsonResponse(body: unknown, status = 200): Response {
-    return new Response(JSON.stringify(body), {
-      status,
-      headers: { 'content-type': 'application/json' },
-    })
+  async function mountTracked(element: React.ReactElement): Promise<MountedDomRoot> {
+    const mounted = await mountDomRoot(element)
+    mounts.push(mounted)
+    return mounted
   }
+
+  const makeListing = (
+    path: string,
+    entries: NodeDirectoryListing['entries'],
+    overrides: Partial<NodeDirectoryListing> = {},
+  ): NodeDirectoryListing => ({
+    nodeId: 'local',
+    platform: 'posix',
+    path,
+    parent: '/',
+    home: '/root',
+    entries,
+    truncated: false,
+    ...overrides,
+  })
+
+  const waitForFooterPath = (scope: ParentNode, expected: string) =>
+    waitForCondition(() => (scope.querySelector('.dir-picker-footer-path')?.textContent ?? '') === expected)
 
   test('ProfileDetailDrawer opens DirectoryPickerModal, navigates, filters, toggles hidden, selects dir, and keeps drawer open on Escape', async () => {
     const listings: Record<string, NodeDirectoryListing> = {
-      '/root': {
-        nodeId: 'local',
-        platform: 'posix',
-        path: '/root',
-        parent: '/',
-        home: '/root',
-        entries: [
-          { name: 'code', path: '/root/code' },
-          { name: 'docs', path: '/root/docs' },
-          { name: '.helmx', path: '/root/.helmx' },
-        ],
-        truncated: false,
-      },
-      '/root/code': {
-        nodeId: 'local',
-        platform: 'posix',
-        path: '/root/code',
-        parent: '/root',
-        home: '/root',
-        entries: [
-          { name: 'helm', path: '/root/code/helm' },
-          { name: 'linked', path: '/root/code/linked', isSymlink: true },
-          { name: '.cache', path: '/root/code/.cache' },
-        ],
-        truncated: false,
-      },
+      '/root': makeListing('/root', [
+        { name: 'code', path: '/root/code' },
+        { name: 'docs', path: '/root/docs' },
+        { name: '.helmx', path: '/root/.helmx' },
+      ]),
+      '/root/code': makeListing('/root/code', [
+        { name: 'helm', path: '/root/code/helm' },
+        { name: 'linked', path: '/root/code/linked', isSymlink: true },
+        { name: '.cache', path: '/root/code/.cache' },
+      ], { parent: '/root' }),
     }
-
-    const coderProfile: Profile = {
-      id: 'coder',
-      name: 'Coder',
-      nodeId: 'local',
-      cwd: '/root',
-      system: 'Be concise.',
-    }
+    const coderProfile: Profile = { id: 'coder', name: 'Coder', nodeId: 'local', cwd: '/root', system: 'Be concise.' }
 
     installFetchMock((url) => {
-      if (url.pathname === '/api/profiles/coder') {
-        return jsonResponse(coderProfile)
-      }
+      if (url.pathname === '/api/profiles/coder') return jsonOk(coderProfile)
       if (url.pathname === '/api/nodes/local/dirs') {
         const reqPath = url.searchParams.get('path') ?? '/root'
-        const found = listings[reqPath]
-        if (!found) {
-          return jsonResponse({ error: { code: 'not_found', message: `missing: ${reqPath}` } }, 404)
-        }
-        return jsonResponse(found)
+        return listings[reqPath]
+          ? jsonOk(listings[reqPath])
+          : jsonOk({ error: { code: 'not_found', message: `missing: ${reqPath}` } }, 404)
       }
-      return jsonResponse({ error: { code: 'not_found', message: url.pathname } }, 404)
+      return jsonOk({ error: { code: 'not_found', message: url.pathname } }, 404)
     })
 
     const store = makeTestStore({
       profiles: [coderProfile],
-      nodes: [
-        { id: 'local', kind: 'local', online: true },
-        { id: 'gpu-off', kind: 'byom', online: false },
-      ],
+      nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }],
     })
     let drawerClosed = false
-    const mounted = await mountDomRoot(
+    const { host } = await mountTracked(
       e(
         HostStoreProviders,
         { value: store },
@@ -217,86 +193,51 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
         }),
       ),
     )
-    mounts.push(mounted)
 
     await flushMicrotasks()
-    const cwdInput = mounted.host.querySelector<HTMLInputElement>('#profile-form-cwd')!
-    assert.ok(cwdInput !== null)
+    const cwdInput = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
+    const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
     assert.equal(cwdInput.value, '/root')
-
-    const browseBtn = mounted.host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
-    assert.ok(browseBtn !== null)
     assert.equal(browseBtn.disabled, false)
 
-    // Open picker modal
-    await act(async () => {
-      browseBtn.click()
-    })
-    await waitForCondition(() => mounted.host.querySelector('.dir-picker-modal') !== null)
-    await waitForCondition(() =>
-      (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '').includes('/root'),
-    )
+    await actClick(browseBtn)
+    await waitForCondition(() => host.querySelector('.dir-picker-modal') !== null)
+    await waitForFooterPath(host, '/root')
 
-    // Filter box hides .helmx initially, shows 'code' and 'docs'
-    assert.doesNotMatch(mounted.host.querySelector('.dir-picker-body')?.textContent ?? '', /\.helmx/)
-    assert.match(mounted.host.querySelector('.dir-picker-body')?.textContent ?? '', /code/)
+    const bodyText = () => host.querySelector('.dir-picker-body')?.textContent ?? ''
+    assert.doesNotMatch(bodyText(), /\.helmx/)
+    assert.match(bodyText(), /code/)
 
-    // Toggle hidden directories reveals .helmx
-    const hiddenBtn = mounted.host.querySelector<HTMLButtonElement>('button.dir-picker-hidden-toggle')!
-    await act(async () => {
-      hiddenBtn.click()
-    })
-    assert.match(mounted.host.querySelector('.dir-picker-body')?.textContent ?? '', /\.helmx/)
+    await actClick(host.querySelector<HTMLButtonElement>('button.dir-picker-hidden-toggle')!)
+    assert.match(bodyText(), /\.helmx/)
 
-    // Type filter query -> Escape clears filter first without closing modal or drawer
-    const filterInput = mounted.host.querySelector<HTMLInputElement>('.dir-picker-search input')!
-    await act(async () => {
-      typeIntoControl(filterInput, 'helm')
-    })
+    const filterInput = host.querySelector<HTMLInputElement>('.dir-picker-search input')!
+    await actType(filterInput, 'helm')
     assert.equal(filterInput.value, 'helm')
-
-    await act(async () => {
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
+    await actKey(filterInput, 'Escape')
     assert.equal(filterInput.value, '')
-    assert.ok(mounted.host.querySelector('.dir-picker-modal') !== null, 'first Escape only clears filter')
+    assert.ok(host.querySelector('.dir-picker-modal') !== null)
     assert.equal(drawerClosed, false)
 
-    // Click into 'code' directory
-    const codeTrigger = [...mounted.host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger')]
-      .find((btn) => btn.textContent?.includes('code'))!
-    assert.ok(codeTrigger !== null)
-    await act(async () => {
-      codeTrigger.click()
-    })
-    await waitForCondition(() =>
-      (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root/code',
-    )
-    assert.match(mounted.host.querySelector('.dir-picker-body')?.textContent ?? '', /Symlink/)
+    const codeTrigger = [...host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger')].find((b) =>
+      b.textContent?.includes('code'),
+    )!
+    await actClick(codeTrigger)
+    await waitForFooterPath(host, '/root/code')
+    assert.match(bodyText(), /Symlink/)
 
-    // Confirm via primary footer button -> updates #profile-form-cwd and closes picker
-    const confirmBtn = mounted.host.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!
-    await act(async () => {
-      confirmBtn.click()
-    })
-    await waitForCondition(() => mounted.host.querySelector('.dir-picker-modal') === null)
+    await actClick(host.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!)
+    await waitForCondition(() => host.querySelector('.dir-picker-modal') === null)
     assert.equal(cwdInput.value, '/root/code')
     assert.equal(drawerClosed, false)
 
-    // Re-open picker and test quick-pick "Use" action on a row
-    await act(async () => {
-      browseBtn.click()
-    })
-    await waitForCondition(() =>
-      (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root/code',
-    )
-    const helmRow = [...mounted.host.querySelectorAll<HTMLElement>('.helmx-list-row')]
-      .find((row) => row.textContent?.includes('helm'))!
-    const useRowBtn = helmRow.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!
-    await act(async () => {
-      useRowBtn.click()
-    })
-    await waitForCondition(() => mounted.host.querySelector('.dir-picker-modal') === null)
+    await actClick(browseBtn)
+    await waitForFooterPath(host, '/root/code')
+    const helmRow = [...host.querySelectorAll<HTMLElement>('.helmx-list-row')].find((r) =>
+      r.textContent?.includes('helm'),
+    )!
+    await actClick(helmRow.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!)
+    await waitForCondition(() => host.querySelector('.dir-picker-modal') === null)
     assert.equal(cwdInput.value, '/root/code/helm')
     assert.equal(drawerClosed, false)
   })
@@ -305,26 +246,15 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
     installFetchMock((url) => {
       if (url.pathname === '/api/nodes/local/dirs') {
         const reqPath = url.searchParams.get('path')
-        if (reqPath === '/root/missing/nested') {
-          return jsonResponse({ error: { code: 'not_found', message: 'not found' } }, 404)
+        if (reqPath === '/root/missing/nested' || reqPath === '/root/missing') {
+          return jsonOk({ error: { code: 'not_found', message: 'not found' } }, 404)
         }
-        if (reqPath === '/root/missing') {
-          return jsonResponse({ error: { code: 'not_found', message: 'not found' } }, 404)
-        }
-        return jsonResponse({
-          nodeId: 'local',
-          platform: 'posix',
-          path: '/root',
-          parent: '/',
-          home: '/root',
-          entries: [{ name: 'work', path: '/root/work' }],
-          truncated: false,
-        } satisfies NodeDirectoryListing)
+        return jsonOk(makeListing('/root', [{ name: 'work', path: '/root/work' }]))
       }
-      return jsonResponse({}, 404)
+      return jsonOk({}, 404)
     })
 
-    const mounted = await mountDomRoot(
+    const { host } = await mountTracked(
       e(
         HostStoreProviders,
         { value: makeTestStore() },
@@ -338,86 +268,53 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
         }),
       ),
     )
-    mounts.push(mounted)
 
-    await waitForCondition(() =>
-      (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root',
-    )
-    assert.match(
-      mounted.host.querySelector('.callout-warn')?.textContent ?? '',
-      /\/root\/missing\/nested.*\/root/,
-    )
+    await waitForFooterPath(host, '/root')
+    assert.match(host.querySelector('.callout-warn')?.textContent ?? '', /\/root\/missing\/nested.*\/root/)
   })
 
   test('offline remote node disables browse buttons while keeping cwd input editable', async () => {
-    const offlineProfile: Profile = {
-      id: 'remote-coder',
-      name: 'Remote Coder',
-      nodeId: 'gpu-off',
-      cwd: '/srv/app',
-    }
-
-    installFetchMock((url) => {
-      if (url.pathname === '/api/profiles/remote-coder') return jsonResponse(offlineProfile)
-      return jsonResponse({}, 404)
-    })
+    const offlineProfile: Profile = { id: 'remote-coder', name: 'Remote Coder', nodeId: 'gpu-off', cwd: '/srv/app' }
+    installFetchMock((url) => (url.pathname === '/api/profiles/remote-coder' ? jsonOk(offlineProfile) : jsonOk({},
+      404)))
 
     const store = makeTestStore({
       profiles: [offlineProfile],
-      nodes: [
-        { id: 'local', kind: 'local', online: true },
-        { id: 'gpu-off', kind: 'byom', online: false },
-      ],
+      nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-off', kind: 'byom', online: false }],
     })
-    const mounted = await mountDomRoot(
+    const { host } = await mountTracked(
       e(
         HostStoreProviders,
         { value: store },
-        e(ProfileDetailDrawer, {
-          profile: offlineProfile,
-          isNew: false,
-          open: true,
-          inline: true,
-          onClose: () => {},
-        }),
+        e(ProfileDetailDrawer, { profile: offlineProfile, isNew: false, open: true, inline: true, onClose: () => {} }),
       ),
     )
-    mounts.push(mounted)
 
     await flushMicrotasks()
-    const cwdInput = mounted.host.querySelector<HTMLInputElement>('#profile-form-cwd')!
-    const browseBtn = mounted.host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
+    const cwdInput = host.querySelector<HTMLInputElement>('#profile-form-cwd')!
+    const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
     assert.equal(browseBtn.disabled, true)
     assert.equal(cwdInput.disabled, false)
-    act(() => {
-      typeIntoControl(cwdInput, '/srv/manual-path')
-    })
+    await actType(cwdInput, '/srv/manual-path')
     assert.equal(cwdInput.value, '/srv/manual-path')
   })
 
   test('ComposerEnvFields keeps input.composer-env-cwd-input intact and supports browsing', async () => {
-    installFetchMock((url) => {
-      if (url.pathname === '/api/nodes/gpu-1/dirs') {
-        return jsonResponse({
-          nodeId: 'gpu-1',
-          platform: 'posix',
-          path: '/home/dev/project',
-          parent: '/home/dev',
-          home: '/home/dev',
-          entries: [{ name: 'api', path: '/home/dev/project/api' }],
-          truncated: false,
-        } satisfies NodeDirectoryListing)
-      }
-      return jsonResponse({}, 404)
-    })
+    installFetchMock((url) =>
+      url.pathname === '/api/nodes/gpu-1/dirs'
+        ? jsonOk(
+            makeListing('/home/dev/project', [{ name: 'api', path: '/home/dev/project/api' }], {
+              nodeId: 'gpu-1',
+              parent: '/home/dev',
+              home: '/home/dev',
+            }),
+          )
+        : jsonOk({}, 404),
+    )
 
     const store = makeTestStore({
-      nodes: [
-        { id: 'local', kind: 'local', online: true },
-        { id: 'gpu-1', kind: 'byom', online: true },
-      ],
+      nodes: [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: true }],
     })
-
     let currentCwd = '/home/dev'
     const Harness = () => {
       const [cwdVal, setCwdVal] = React.useState(currentCwd)
@@ -436,29 +333,16 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       })
     }
 
-    const mounted = await mountDomRoot(
-      e(HostStoreProviders, { value: store }, e(Harness)),
-    )
-    mounts.push(mounted)
+    const { host } = await mountTracked(e(HostStoreProviders, { value: store }, e(Harness)))
+    const inputEl = host.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
+    const browseBtn = host.querySelector<HTMLButtonElement>('button.composer-env-cwd-browse')!
+    assert.ok(inputEl !== null && browseBtn !== null && !browseBtn.disabled)
 
-    const inputEl = mounted.host.querySelector<HTMLInputElement>('input.composer-env-cwd-input')!
-    assert.ok(inputEl !== null, 'input.composer-env-cwd-input selector must stay intact')
-    const browseBtn = mounted.host.querySelector<HTMLButtonElement>('button.composer-env-cwd-browse')!
-    assert.ok(browseBtn !== null)
-    assert.equal(browseBtn.disabled, false)
-
-    await act(async () => {
-      browseBtn.click()
-    })
+    await actClick(browseBtn)
     await waitForCondition(() => document.querySelector('.dir-picker-modal') !== null)
-    await waitForCondition(() =>
-      (document.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/home/dev/project',
-    )
+    await waitForFooterPath(document, '/home/dev/project')
 
-    const confirmBtn = document.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!
-    await act(async () => {
-      confirmBtn.click()
-    })
+    await actClick(document.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!)
     await waitForCondition(() => document.querySelector('.dir-picker-modal') === null)
     assert.equal(currentCwd, '/home/dev/project')
     assert.equal(inputEl.value, '/home/dev/project')
@@ -470,33 +354,14 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
       return { name, path: `/root/${name}` }
     })
     const listings: Record<string, NodeDirectoryListing> = {
-      '/root': {
-        nodeId: 'local',
-        platform: 'posix',
-        path: '/root',
-        parent: '/',
-        home: '/root',
-        entries,
-        truncated: false,
-      },
-      '/root/dir-30': {
-        nodeId: 'local',
-        platform: 'posix',
-        path: '/root/dir-30',
-        parent: '/root',
-        home: '/root',
-        entries: [{ name: 'nested', path: '/root/dir-30/nested' }],
-        truncated: false,
-      },
+      '/root': makeListing('/root', entries),
+      '/root/dir-30': makeListing('/root/dir-30', [{ name: 'nested', path: '/root/dir-30/nested' }],
+        { parent: '/root' }),
     }
-
     installFetchMock((url) => {
-      if (url.pathname === '/api/nodes/local/dirs') {
-        const reqPath = url.searchParams.get('path') ?? '/root'
-        const found = listings[reqPath]
-        if (found) return jsonResponse(found)
-      }
-      return jsonResponse({ error: { code: 'not_found', message: 'missing' } }, 404)
+      const found = url.pathname === '/api/nodes/local/dirs' ? listings[
+        url.searchParams.get('path') ?? '/root'] : undefined
+      return found ? jsonOk(found) : jsonOk({ error: { code: 'not_found', message: 'missing' } }, 404)
     })
 
     const originalMatchMedia = window.matchMedia
@@ -514,7 +379,7 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
         dispatchEvent: () => false,
       })) as typeof window.matchMedia
 
-      const mounted = await mountDomRoot(
+      const { host } = await mountTracked(
         e(
           HostStoreProviders,
           { value: makeTestStore() },
@@ -528,51 +393,28 @@ describe('DirectoryPickerModal & host integrations (DOM)', () => {
           }),
         ),
       )
-      mounts.push(mounted)
 
-      await waitForCondition(() =>
-        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root',
-      )
+      await waitForFooterPath(host, '/root')
+      const bodyEl = host.querySelector<HTMLElement>('.dir-picker-body')!
+      assert.equal(bodyEl.querySelectorAll(':scope > .helmx-list .helmx-list-row').length, 30)
 
-      const bodyEl = mounted.host.querySelector<HTMLElement>('.dir-picker-body')!
-      const listEl = bodyEl.querySelector<HTMLElement>(':scope > .helmx-list')!
-      assert.ok(listEl !== null)
-      const rows = listEl.querySelectorAll('.helmx-list-row')
-      assert.equal(rows.length, 30)
-
-      const filterInput = mounted.host.querySelector<HTMLInputElement>('.dir-picker-search input')!
-      const modalEl = mounted.host.querySelector<HTMLElement>('.dir-picker-modal')!
-      assert.ok(document.activeElement !== filterInput, 'mobile open must not focus filter input')
-      assert.ok(document.activeElement === modalEl, 'mobile open should focus dialog container')
+      const filterInput = host.querySelector<HTMLInputElement>('.dir-picker-search input')!
+      const modalEl = host.querySelector<HTMLElement>('.dir-picker-modal')!
+      assert.ok(document.activeElement !== filterInput)
+      assert.ok(document.activeElement === modalEl)
 
       bodyEl.scrollTop = 240
-      assert.equal(bodyEl.scrollTop, 240)
-
-      const shellEl = mounted.host.querySelector<HTMLElement>('.dir-picker-shell')!
-      await act(async () => {
-        shellEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
-      })
-      await act(async () => {
-        shellEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-      })
-
-      await waitForCondition(() =>
-        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root/dir-30',
-      )
-      assert.equal(bodyEl.scrollTop, 0, 'entering child directory resets scrollTop')
+      const shellEl = host.querySelector<HTMLElement>('.dir-picker-shell')!
+      await actKey(shellEl, 'End')
+      await actKey(shellEl, 'Enter')
+      await waitForFooterPath(host, '/root/dir-30')
+      assert.equal(bodyEl.scrollTop, 0)
 
       bodyEl.scrollTop = 180
-      assert.equal(bodyEl.scrollTop, 180)
-      const upBtn = mounted.host.querySelectorAll<HTMLButtonElement>('.dir-picker-nav button')[0]!
-      await act(async () => {
-        upBtn.click()
-      })
-
-      await waitForCondition(() =>
-        (mounted.host.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root',
-      )
-      assert.equal(bodyEl.scrollTop, 0, 'navigating to parent directory resets scrollTop')
-      assert.equal(mounted.host.querySelectorAll('.dir-picker-body > .helmx-list .helmx-list-row').length, 30)
+      await actClick(host.querySelectorAll<HTMLButtonElement>('.dir-picker-nav button')[0]!)
+      await waitForFooterPath(host, '/root')
+      assert.equal(bodyEl.scrollTop, 0)
+      assert.equal(host.querySelectorAll('.dir-picker-body > .helmx-list .helmx-list-row').length, 30)
     } finally {
       window.matchMedia = originalMatchMedia
       Object.defineProperty(window, 'innerWidth', { value: originalWidth, configurable: true, writable: true })

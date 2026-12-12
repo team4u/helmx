@@ -1,9 +1,16 @@
 import * as React from 'react'
 import { act } from 'react'
-import type { Root } from 'react-dom/client'
 import type { ConversationSummary } from '@helmx/protocol'
 import { resetOverviewSearchDebounceMs } from '../../src/overview/overview-timing.js'
-import { flushMicrotasks, resetHappyDom } from './dom-harness.js'
+import {
+  flushMicrotasks,
+  mountDomRoot,
+  resetHappyDom,
+  withMountedRoot,
+  type MountedDomRoot,
+} from './dom-harness.js'
+import { stubFetchJson, type RecordedFetchCall } from './fetch-stub.js'
+import { makeConversation } from './fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './store.js'
 import type { HelmxExternalStore } from '../../src/lib/helmx-store.js'
 
@@ -17,31 +24,22 @@ export const BASE_PROFILES = [
 const createdStores: HelmxExternalStore[] = []
 
 export function disposeOverviewTestEnv(): void {
-  while (createdStores.length > 0) {
-    createdStores.pop()!.dispose()
-  }
+  while (createdStores.length > 0) createdStores.pop()!.dispose()
   resetOverviewSearchDebounceMs()
   resetHappyDom()
 }
 
 export function conv(partial: Partial<ConversationSummary> & { id: number }): ConversationSummary {
-  return {
+  return makeConversation(partial.id, {
     title: `会话 ${partial.id}`,
-    profileId: 'assistant',
-    tags: [],
     cwd: '/tmp',
     model: 'zhipu/glm-4.6',
     thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
     completionSeq: 1,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: partial.id * 1000,
     updatedAt: partial.id * 1000,
     ...partial,
-  }
+  })
 }
 
 export function overviewStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
@@ -55,7 +53,8 @@ export function overviewScenarioStore(): HelmxExternalStore {
     conversations: [
       conv({ id: 1, title: '出错的重构', profileId: 'assistant', createdAt: 9000, updatedAt: 9000 }),
       conv({ id: 11, parentConversationId: 1, title: '待审批子任务', status: 'blocked', createdAt: 9100, updatedAt: 9200 }),
-      conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', doing: '正在检索文档', createdAt: 8000, updatedAt: 8000 }),
+      conv({ id: 2, title: '在跑的调研', profileId: 'coder', status: 'working', doing: '正在检索文档', createdAt: 8000,
+        updatedAt: 8000 }),
       conv({ id: 3, title: '安静会话', profileId: 'coder', status: 'idle', createdAt: 7000, updatedAt: 7000 }),
     ],
     primaryTarget: { kind: 'overview' },
@@ -74,36 +73,43 @@ export function batchScenarioStore(): HelmxExternalStore {
   })
 }
 
-export async function mountOverview(store: HelmxExternalStore): Promise<{
-  container: HTMLElement
-  unmount: () => Promise<void>
-}> {
-  const [{ createRoot }, { ConversationOverview }, { HostStoreProviders }] = await Promise.all([
-    import('react-dom/client'),
+async function overviewElement(store: HelmxExternalStore, isSplit?: boolean): Promise<React.ReactElement> {
+  const [{ ConversationOverview }, { HostStoreProviders }] = await Promise.all([
     import('../../src/overview/ConversationOverview.js'),
     import('./host-store.js'),
   ])
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  let root: Root | undefined
-  await act(async () => {
-    root = createRoot(container)
-    root.render(e(HostStoreProviders, { value: store }, e(ConversationOverview)))
-  })
-  return {
-    container,
-    unmount: async () => {
-      await act(async () => {
-        root?.unmount()
-      })
-      container.remove()
-    },
-  }
+  return e(
+    HostStoreProviders,
+    { value: store },
+    e(ConversationOverview, isSplit !== undefined ? { isSplit } : undefined),
+  )
 }
 
-export async function overviewSettle(): Promise<void> {
-  await flushMicrotasks()
+export async function mountOverview(store: HelmxExternalStore, isSplit?: boolean): Promise<MountedDomRoot> {
+  return mountDomRoot(await overviewElement(store, isSplit))
 }
+
+export async function withOverview<T>(
+  store: HelmxExternalStore,
+  fn: (mounted: MountedDomRoot) => Promise<T> | T,
+  isSplit?: boolean,
+): Promise<T> {
+  return withMountedRoot(await overviewElement(store, isSplit), fn)
+}
+
+export async function openDropdownTrigger(trigger: HTMLElement): Promise<void> {
+  await act(async () => {
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  })
+}
+
+export function dropdownMenuItems(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(
+    (el) => el.closest('.helmx-dropdown-content') !== null,
+  )
+}
+
+export const overviewSettle = flushMicrotasks
 
 export function cardById(container: HTMLElement, id: number): HTMLElement | undefined {
   return [...container.querySelectorAll<HTMLElement>('.overview-card')].find((card) =>
@@ -118,36 +124,40 @@ export function installConversationMutationStub(): {
   bulkDeletes: number[][]
   restore: () => void
 } {
-  const original = globalThis.fetch
   const patches: Array<{ id: number; tags?: string[] }> = []
   const deletes: number[] = []
   const bulkDeletes: number[][] = []
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input)
-    const match = /^\/api\/conversations\/(\d+)$/.exec(url)
-    const method = init?.method ?? 'GET'
-    if (match !== null && method === 'PATCH') {
-      const body = init?.body === undefined ? {} : (JSON.parse(String(init.body)) as { tags?: string[] })
-      patches.push({ id: Number(match[1]), tags: body.tags })
-      return new Response(JSON.stringify({ id: Number(match[1]), tags: body.tags ?? [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    }
-    if (match !== null && method === 'DELETE') {
-      deletes.push(Number(match[1]))
-      return new Response(JSON.stringify({ ok: true }), { status: 200 })
-    }
-    if (url === '/api/conversations/bulk-delete' && method === 'POST') {
-      const body = init?.body === undefined ? {} : (JSON.parse(String(init.body)) as { ids?: number[] })
-      const ids = body.ids ?? []
-      bulkDeletes.push(ids)
-      return new Response(JSON.stringify({ deleted: ids, failures: [] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
-    }
-    return new Response(JSON.stringify({}), { status: 200 })
-  })
-  return { patches, deletes, bulkDeletes, restore: () => { globalThis.fetch = original } }
+  const { restore } = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          const body = (call.json ?? {}) as { tags?: string[] }
+          patches.push({ id, tags: body.tags })
+          return { id, tags: body.tags ?? [] }
+        },
+      },
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'DELETE',
+        respond: (call: RecordedFetchCall) => {
+          deletes.push(Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1]))
+          return { ok: true }
+        },
+      },
+      {
+        match: '/api/conversations/bulk-delete',
+        method: 'POST',
+        respond: (call: RecordedFetchCall) => {
+          const ids = ((call.json ?? {}) as { ids?: number[] }).ids ?? []
+          bulkDeletes.push(ids)
+          return { deleted: ids, failures: [] }
+        },
+      },
+    ],
+    { fallback: () => ({}) },
+  )
+  return { patches, deletes, bulkDeletes, restore }
 }

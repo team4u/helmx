@@ -2,41 +2,39 @@
  * 版本感知装配 hook 测试（use-version-watcher.ts）：
  * bootId 首次/变化触发、clean 自动刷新与 dirty 挂起/补刷、visibility/focus
  * 5s 节流、hidden/visible 轮询行为、vite:preloadError 兜底、WebView-safe
- * 刷新导航阶梯（同址 replace → cache-buster 升级重试、手动不被自动闸门短路、
- * 同入口跨页防环）、卸载后 listener/timer 清理，以及 HelmxStoreProvider 对
- * kernelBootId 的快照暴露。
+ * 刷新导航阶梯、卸载后 listener/timer 清理、HelmxStoreProvider / App / DetailDrawer 集成。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { Root } from 'react-dom/client'
-import { jsonResponse } from '@helmx/test-kit'
 import {
+  actClick,
   ensureHappyDom,
   flushMacrotask,
+  mountDomRoot,
   waitForCondition,
+  withMountedRoot,
+  type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { jsonOk, stubFetch, withFetchStub } from './helpers/fetch-stub.js'
+import { deferred, makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
 
 ensureHappyDom()
-const { createRoot } = await import('react-dom/client')
 
 import { makeTestStore, HelmxExternalStoreContext } from './helpers/store.js'
 import { controlledEventStream, hangingEventStream, type ControlledEventStream } from './helpers/sse-stream.js'
 import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
 import type { HelmxStoreValue } from '../src/lib/types.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import {
-  useVersionWatcher,
-  type VersionWatcherView,
-} from '../src/shell/use-version-watcher.js'
-import { versionWatchTimings } from '../src/shell/version-watch-model.js'
+import { useVersionWatcher, type VersionWatcherView } from '../src/shell/use-version-watcher.js'
 import {
   FINGERPRINT_RELOAD_GUARD_KEY,
   patchVersionWatchTimings,
   RELOAD_CACHE_BUSTER_PARAM,
   resetVersionWatchTimings,
+  versionWatchTimings,
   type VersionReloadLocation,
 } from '../src/shell/version-watch-model.js'
 import {
@@ -48,7 +46,6 @@ import {
 } from '../src/conversation/composer-dirty.js'
 import { resetRightStageDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import { useComposerSend, type ComposerSendApi } from '../src/conversation/composer-send.js'
-import type { ConversationSummary } from '@helmx/protocol'
 import {
   clearStandbyDraft,
   resetStandbyDrafts,
@@ -59,45 +56,57 @@ import {
 const CURRENT_ENTRY = '/assets/index-current.js'
 const NEW_ENTRY = '/assets/index-newhash.js'
 
-/** 与 Vite 构建产物同构的 index.html 正文。 */
 const builtIndexHtml = (src: string): string =>
   `<!doctype html><html lang="zh-CN"><head><title>Helmx</title>` +
-  `<script type="module" crossorigin src="${src}"></script></head>` +
-  `<body><div id="root"></div></body></html>`
+  `<script type="module" crossorigin src="${src}"></script></head><body><div id="root"></div></body></html>`
 
-/** 在当前（happy-dom）document 注入生产入口 module script；返回清理函数。 */
-function installProductionEntry(src: string): () => void {
+const htmlOf = (entry: string): Response =>
+  new Response(builtIndexHtml(entry), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+
+const installProductionEntry = (src: string): (() => void) => {
   document.head.innerHTML = `<script type="module" crossorigin src="${src}"></script>`
   return () => {
     document.head.innerHTML = ''
   }
 }
 
-function setVisible(visible: boolean): void {
+const setVisible = (visible: boolean): void => {
   Object.defineProperty(document, 'hidden', { value: !visible, configurable: true })
   Object.defineProperty(document, 'visibilityState', { value: visible ? 'visible' : 'hidden', configurable: true })
 }
 
-function dispatchVisibility(visible: boolean): void {
+const dispatchVisibility = (visible: boolean): void => {
   setVisible(visible)
   document.dispatchEvent(new Event('visibilitychange'))
 }
 
-const CLEAN_COMPOSER: ComposerDirtySnapshot = { hasDraftText: false, editingEntry: false, hasAttachments: false, busy: false }
+const dispatchPreloadError = (): Event => {
+  const ev = new Event('vite:preloadError', { cancelable: true })
+  act(() => { window.dispatchEvent(ev) })
+  return ev
+}
+
+const CLEAN_COMPOSER: ComposerDirtySnapshot = {
+  hasDraftText: false,
+  editingEntry: false,
+  hasAttachments: false,
+  busy: false,
+}
 
 interface Harness {
-  renderStore: (bootId: string | null, overrides?: { activeModal?: HelmxStoreValue['activeModal']; rightStage?: HelmxStoreValue['rightStage'] }) => void
+  renderStore: (
+    bootId: string | null,
+    overrides?: { activeModal?: HelmxStoreValue['activeModal']; rightStage?: HelmxStoreValue['rightStage'] },
+  ) => void
   store: () => HelmxExternalStore
   view: () => VersionWatcherView
   fetchCalls: Array<{ url: string; init: RequestInit }>
   reloads: () => number
   respond: (builder: () => Response | Promise<Response>) => void
-  /** location 注入模式下记录的 replace 导航 URL（reload 注入模式为空数组）。 */
   replaceUrls: () => string[]
   unmount: () => void
 }
 
-/** 可变 location 替身：replace 只记录不导航（模拟 WebView 吞掉导航、页面仍存活）。 */
 function makeStubLocation(base: { pathname?: string; search?: string; hash?: string }): {
   location: VersionReloadLocation
   replaceUrls: string[]
@@ -108,17 +117,13 @@ function makeStubLocation(base: { pathname?: string; search?: string; hash?: str
       pathname: base.pathname ?? '/',
       search: base.search ?? '',
       hash: base.hash ?? '',
-      replace: (url: string) => {
-        replaceUrls.push(url)
-      },
+      replace: (url: string) => { replaceUrls.push(url) },
     },
     replaceUrls,
   }
 }
 
-/** 挂载 hook（经 makeTestStore 提供上下文）；/index.html 响应体可运行时切换。
- *  缺省注入计数 reload；传 nav.location 时改用 location.replace 阶梯（观察真实导航 URL）。 */
-function mountWatcher(
+async function mountWatcher(
   initialHtml = builtIndexHtml(CURRENT_ENTRY),
   nav: {
     location?: VersionReloadLocation
@@ -127,37 +132,35 @@ function mountWatcher(
     plugins?: HelmxStoreValue['plugins']
     uiContributions?: HelmxStoreValue['uiContributions']
   } = {},
-): Harness {
+): Promise<Harness> {
   const fetchCalls: Array<{ url: string; init: RequestInit }> = []
   let buildResponse = (): Response | Promise<Response> =>
     new Response(initialHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const restoreFetch = stubFetch(async (input, init) => {
     fetchCalls.push({ url: String(input), init: init ?? {} })
     return buildResponse()
-  }) as typeof fetch
+  })
 
   let reloadCount = 0
   const replaceCalls: string[] = []
-  // location 注入模式：包装 replace 记录导航 URL（替身本身不导航，页面持续存活，
-  // 恰好模拟 WebView 吞掉导航的真实处境）。
-  const navLocation: VersionReloadLocation | undefined = nav.location
-  const wrappedLocation: VersionReloadLocation | undefined = navLocation === undefined ? undefined : {
-    pathname: navLocation.pathname,
-    search: navLocation.search,
-    hash: navLocation.hash,
-    replace: (url: string) => {
-      replaceCalls.push(url)
-      navLocation.replace(url)
-    },
-  }
+  const navLocation = nav.location
+  const wrappedLocation: VersionReloadLocation | undefined =
+    navLocation === undefined
+      ? undefined
+      : {
+          pathname: navLocation.pathname,
+          search: navLocation.search,
+          hash: navLocation.hash,
+          replace: (url: string) => {
+            replaceCalls.push(url)
+            navLocation.replace(url)
+          },
+        }
   let currentView: VersionWatcherView | null = null
   const WatcherProbe = (): React.ReactNode => {
     currentView = useVersionWatcher({
       ...(nav.initialEntry !== undefined ? { initialEntry: nav.initialEntry } : {}),
-      ...(wrappedLocation !== undefined
-        ? { location: wrappedLocation }
-        : { reload: () => { reloadCount += 1 } }),
+      ...(wrappedLocation !== undefined ? { location: wrappedLocation } : { reload: () => { reloadCount += 1 } }),
     })
     return null
   }
@@ -167,21 +170,13 @@ function mountWatcher(
     ...(nav.plugins !== undefined ? { plugins: nav.plugins } : {}),
     ...(nav.uiContributions !== undefined ? { uiContributions: nav.uiContributions } : {}),
   })
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root: Root = createRoot(host)
-  act(() => {
-    root.render(
-      <HelmxExternalStoreContext.Provider value={store}>
-        <WatcherProbe />
-      </HelmxExternalStoreContext.Provider>,
-    )
-  })
-  // kernelBootId 经真实 setter 推进（auth 领域订阅通知）；其余覆写按用例一次性水合。
-  const renderStore = (
-    bootId: string | null,
-    overrides: { activeModal?: HelmxStoreValue['activeModal']; rightStage?: HelmxStoreValue['rightStage'] } = {},
-  ): void => {
+  const mounted: MountedDomRoot = await mountDomRoot(
+    <HelmxExternalStoreContext.Provider value={store}>
+      <WatcherProbe />
+    </HelmxExternalStoreContext.Provider>,
+  )
+
+  const renderStore: Harness['renderStore'] = (bootId, overrides = {}) => {
     const { activeModal, rightStage } = overrides
     act(() => {
       store.setKernelBootId(bootId)
@@ -189,61 +184,85 @@ function mountWatcher(
       if (rightStage !== undefined) {
         store.actions.closeRightStage()
         for (const frame of rightStage.tabs) {
-          if (frame.kind === 'conversation') {
-            store.actions.openRightConversation(frame.conversationId)
-          } else if (frame.kind === 'workbench') {
-            store.actions.openRightWorkbench({ tab: frame.tab, conversationId: frame.conversationId })
-          } else if (frame.kind === 'file') {
-            store.actions.openFilePreview(frame)
-          } else if (frame.kind === 'artifact') {
-            store.actions.openArtifactPreview(frame)
-          } else {
-            store.actions.openTarget(frame, { split: true })
-          }
+          if (frame.kind === 'conversation') store.actions.openRightConversation(frame.conversationId)
+          else if (frame.kind === 'workbench') store.actions.openRightWorkbench({ tab: frame.tab,
+            conversationId: frame.conversationId })
+          else if (frame.kind === 'file') store.actions.openFilePreview(frame)
+          else if (frame.kind === 'artifact') store.actions.openArtifactPreview(frame)
+          else store.actions.openTarget(frame, { split: true })
         }
-        if (rightStage.activeKey !== '') {
-          store.actions.activateRightTab(rightStage.activeKey)
-        }
+        if (rightStage.activeKey !== '') store.actions.activateRightTab(rightStage.activeKey)
       }
     })
   }
+
   return {
     renderStore,
     store: () => store,
     view: () => currentView!,
     fetchCalls,
     reloads: () => (wrappedLocation !== undefined ? replaceCalls.length : reloadCount),
-    respond: (builder) => {
-      buildResponse = builder
-    },
+    respond: (builder) => { buildResponse = builder },
     replaceUrls: () => [...replaceCalls],
     unmount: () => {
-      act(() => {
-        root.unmount()
-      })
-      globalThis.fetch = originalFetch
-      host.remove()
+      mounted.unmount()
+      restoreFetch()
     },
   }
 }
 
-/** 等待探测 Promise 落定并让 React 提交期间的状态更新进入 act 环境。 */
-const flush = async (ms = 0): Promise<void> => {
-  await flushMacrotask(ms)
-}
+const flush = (ms = 0): Promise<void> => flushMacrotask(ms)
 
-function withTimings<T>(patch: Partial<typeof versionWatchTimings>, fn: () => Promise<T>): Promise<T> {
+const withTimings = <T,>(patch: Partial<typeof versionWatchTimings>, fn: () => Promise<T>): Promise<T> => {
   const original = { ...versionWatchTimings }
   patchVersionWatchTimings(patch)
-  return fn().finally(() => {
-    patchVersionWatchTimings(original)
+  return fn().finally(() => patchVersionWatchTimings(original))
+}
+
+async function withThrowingSessionStorage(fn: () => Promise<void>): Promise<void> {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    get() {
+      throw new DOMException('Storage disabled', 'SecurityError')
+    },
   })
+  try {
+    await fn()
+  } finally {
+    if (descriptor !== undefined) Object.defineProperty(globalThis, 'sessionStorage', descriptor)
+    else delete (globalThis as { sessionStorage?: unknown }).sessionStorage
+  }
+}
+
+function mockMatchMedia(matchesFn: (query: string) => boolean): () => void {
+  const orig = window.matchMedia
+  window.matchMedia = ((query: string) => ({
+    matches: matchesFn(query),
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => { window.matchMedia = orig }
 }
 
 let harness: Harness | undefined
 let entryCleanup: (() => void) | undefined
-describe("use-version-watcher", () => {
 
+async function startProdWatcher(
+  initialHtml = builtIndexHtml(CURRENT_ENTRY),
+  nav: Parameters<typeof mountWatcher>[1] = {},
+): Promise<Harness> {
+  entryCleanup = installProductionEntry(CURRENT_ENTRY)
+  harness = await mountWatcher(initialHtml, nav)
+  return harness
+}
+
+describe('use-version-watcher', () => {
   afterEach(() => {
     harness?.unmount()
     harness = undefined
@@ -254,62 +273,50 @@ describe("use-version-watcher", () => {
     resetStandbyDrafts()
     setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
     clearComposerDirty('watch-composer-instance')
-    try {
-      sessionStorage.removeItem(FINGERPRINT_RELOAD_GUARD_KEY)
-    } catch {
-      /* happy-dom 环境恒可用；防御性兜底 */
-    }
+    try { sessionStorage.removeItem(FINGERPRINT_RELOAD_GUARD_KEY) } catch { /* noop */ }
     ;(document.activeElement as HTMLElement | null)?.blur?.()
     document.body.innerHTML = ''
     document.head.innerHTML = ''
     setVisible(true)
   })
 
-  // ---------------------------------------------------------------------------
-  // bootId 触发与 clean 刷新
-  // ---------------------------------------------------------------------------
-
   test('bootId 首次快照只建基线不探测；之后变化立即探测且指纹未变不刷新', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     await flush()
-    assert.equal(h.fetchCalls.length, 0, '挂载本身不探测')
+    assert.equal(h.fetchCalls.length, 0)
 
     h.renderStore('boot-1')
     await flush()
-    assert.equal(h.fetchCalls.length, 0, '首次 snapshot 不视为更新，不触发探测')
+    assert.equal(h.fetchCalls.length, 0)
 
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.fetchCalls.length, 1)
-    assert.match(h.fetchCalls[0]!.url, /^\/index\.html\?helmxv=/, '探测 URL 携带防缓存唯一参数')
+    assert.match(h.fetchCalls[0]!.url, /^\/index\.html\?helmxv=/)
     assert.equal(h.fetchCalls[0]!.init.cache, 'no-store')
-    assert.equal(h.view().updateAvailable, false, '入口指纹未变不算新版本')
+    assert.equal(h.view().updateAvailable, false)
     assert.equal(h.reloads(), 0)
   })
 
   test('bootId 变化后探测到新入口：clean 状态自动 reload 一次，后续探测不重复刷新', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
 
-    h.respond(() => new Response(builtIndexHtml(NEW_ENTRY), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }))
+    h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.reloads(), 1, 'clean 检测到新版本立即 reload')
+    assert.equal(h.reloads(), 1)
 
     h.renderStore('boot-3')
     await flush()
     assert.equal(h.fetchCalls.length, 2)
-    assert.equal(h.reloads(), 1, 'reload 已触发过，不重复')
+    assert.equal(h.reloads(), 1)
   })
 
   test('dev 入口（无 /assets/ module script）整体休眠：任何触发都不探测不刷新', async () => {
-    harness = mountWatcher()
+    harness = await mountWatcher()
     const h = harness
     h.renderStore('boot-1')
     await flush()
@@ -326,76 +333,53 @@ describe("use-version-watcher", () => {
     assert.equal(h.reloads(), 0)
   })
 
-  // ---------------------------------------------------------------------------
-  // dirty 挂起与 clean 补刷
-  // ---------------------------------------------------------------------------
-
   test('会话 Composer 有本地草稿时不自动 reload：挂起提示 + 立即刷新动作；dirty 转清后自动补刷一次', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
-    act(() => {
-      setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true })
-    })
+    const h = await startProdWatcher()
+    act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true }))
     h.renderStore('boot-1')
     await flush()
 
-    h.respond(() => new Response(builtIndexHtml(NEW_ENTRY), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }))
+    h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2')
     await flush()
-    assert.equal(h.view().updateAvailable, true, '新版本已探测到')
-    assert.equal(h.view().deferReason, 'draft', '本地草稿挂起')
-    assert.equal(h.reloads(), 0, 'dirty 时不自动 reload')
+    assert.equal(h.view().updateAvailable, true)
+    assert.equal(h.view().deferReason, 'draft')
+    assert.equal(h.reloads(), 0)
 
-    // dirty 快照翻转（仍在输入）不重复触发刷新，也不堆积提示状态
-    act(() => {
-      setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true, editingEntry: true })
-    })
+    act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true, editingEntry: true }))
     await flush()
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
-    })
+    act(() => setComposerDirty('watch-test-composer', CLEAN_COMPOSER))
     await flush()
-    assert.equal(h.reloads(), 1, 'dirty 转清自动补刷')
+    assert.equal(h.reloads(), 1)
   })
 
   test('待命草稿（任意坐标非空正文）挂起，并区分当前可见与后台草稿；草稿清空后补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const key = standbyDraftKey({ panel: 'primary', profileId: 'p1' })
-    act(() => {
-      updateStandbyDraft(key, { text: '未发送的首条消息' })
-    })
+    act(() => updateStandbyDraft(key, { text: '未发送的首条消息' }))
     h.renderStore('boot-1')
     await flush()
 
-    h.respond(() => new Response(builtIndexHtml(NEW_ENTRY), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }))
+    h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2')
     await flush()
-    assert.equal(h.view().deferReason, 'background-draft', '当前在其他页面时标识为后台草稿')
+    assert.equal(h.view().deferReason, 'background-draft')
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      h.store().actions.openTarget({ kind: 'agent', profileId: 'p1' })
-    })
+    act(() => h.store().actions.openTarget({ kind: 'agent', profileId: 'p1' }))
     await flush()
-    assert.equal(h.view().deferReason, 'draft', '切到该待命页后标识为当前输入内容')
+    assert.equal(h.view().deferReason, 'draft')
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      clearStandbyDraft(key)
-    })
+    act(() => clearStandbyDraft(key))
     await flush()
     assert.equal(h.reloads(), 1)
   })
 
   test('探测失败不误判：dirty 现场保持原状，不产生待刷新提示', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
 
@@ -403,89 +387,54 @@ describe("use-version-watcher", () => {
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.fetchCalls.length, 1)
-    assert.equal(h.view().updateAvailable, false, 'HTTP 错误不当作版本变更')
+    assert.equal(h.view().updateAvailable, false)
     assert.equal(h.reloads(), 0)
   })
 
-  // ---------------------------------------------------------------------------
-  // 异步探测竞态与卸载守卫
-  // ---------------------------------------------------------------------------
-
-  /** 受控延迟响应：测试持有 release 决定第一次探测何时返回。 */
-  function deferredResponse(): { promise: Promise<Response>; release: (response: Response) => void } {
-    let release!: (response: Response) => void
-    const promise = new Promise<Response>((resolve) => {
-      release = resolve
-    })
-    return { promise, release }
-  }
-
-  const htmlOf = (entry: string): Response =>
-    new Response(builtIndexHtml(entry), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
-
   test('在途探测期间 bootId 变化不吞快速触发：完成后立刻补探并采用最新结果', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
 
-    const first = deferredResponse()
+    const first = deferred<Response>()
     let call = 0
     h.respond(() => (call++ === 0 ? first.promise : Promise.resolve(htmlOf(NEW_ENTRY))))
     await withTimings({ visibilityThrottleMs: 0, pollIntervalMs: 60_000 }, async () => {
-      act(() => {
-        dispatchVisibility(true)
-      })
+      act(() => dispatchVisibility(true))
       await flush()
-      assert.equal(h.fetchCalls.length, 1, '第一次探测在途')
+      assert.equal(h.fetchCalls.length, 1)
 
-      // 在途期间内核换代：快速触发进入补探队列，而不是被丢弃
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.fetchCalls.length, 1, '在途期间不并发探测')
+      assert.equal(h.fetchCalls.length, 1)
 
-      act(() => {
-        first.release(htmlOf(CURRENT_ENTRY))
-      })
+      act(() => first.resolve(htmlOf(CURRENT_ENTRY)))
       await flush()
-      assert.equal(h.fetchCalls.length, 2, '在途完成后立刻补探')
-      assert.equal(h.view().updateAvailable, true, '补探采用最新入口')
-      assert.equal(h.reloads(), 1, 'clean 检测到新版本补刷')
+      assert.equal(h.fetchCalls.length, 2)
+      assert.equal(h.view().updateAvailable, true)
+      assert.equal(h.reloads(), 1)
     })
   })
 
   test('卸载时在途探测回包被丢弃：不推进状态、不触发 reload', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
-    const first = deferredResponse()
+    const h = await startProdWatcher()
+    const first = deferred<Response>()
     h.respond(() => first.promise)
     await withTimings({ visibilityThrottleMs: 0, pollIntervalMs: 60_000 }, async () => {
-      act(() => {
-        dispatchVisibility(true)
-      })
+      act(() => dispatchVisibility(true))
       await flush()
-      assert.equal(h.fetchCalls.length, 1, '探测在途')
+      assert.equal(h.fetchCalls.length, 1)
 
       h.unmount()
-      act(() => {
-        first.release(htmlOf(NEW_ENTRY))
-      })
+      act(() => first.resolve(htmlOf(NEW_ENTRY)))
       await flush()
-      assert.equal(h.reloads(), 0, '卸载后的回包不触发 reload')
-      assert.equal(h.view().updateAvailable, false, '卸载后不推进状态')
+      assert.equal(h.reloads(), 0)
+      assert.equal(h.view().updateAvailable, false)
     })
   })
 
-  // ---------------------------------------------------------------------------
-  // 弹窗与焦点保护（保守挂起条件）
-  // ---------------------------------------------------------------------------
-
   test('任意 activeModal（含只读 artifact-preview）挂起自动刷新；关闭后自动补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
@@ -493,23 +442,18 @@ describe("use-version-watcher", () => {
     h.renderStore('boot-2', { activeModal: { kind: 'artifact-preview', artifactId: 'art-1', conversationId: 1 } })
     await flush()
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.view().deferReason, 'modal', '只读弹窗同样保守挂起')
+    assert.equal(h.view().deferReason, 'modal')
     assert.equal(h.reloads(), 0)
 
-    // 同 bootId 仅关闭弹窗：不靠新探测，挂起解除即补刷
     h.renderStore('boot-2', { activeModal: null })
     await flush()
     assert.equal(h.view().deferReason, null)
-    assert.equal(h.reloads(), 1, '弹窗关闭自动补刷')
+    assert.equal(h.reloads(), 1)
   })
 
   test('草稿 + 弹窗同时在场：deferReason 如实组合，两者都解除后才补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
-    act(() => {
-      setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true })
-    })
+    const h = await startProdWatcher()
+    act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true }))
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
@@ -519,24 +463,18 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().deferReason, 'draft-and-modal')
     assert.equal(h.reloads(), 0)
 
-    // 先关弹窗：仍有草稿，不刷
     h.renderStore('boot-2', { activeModal: null })
     await flush()
     assert.equal(h.view().deferReason, 'draft')
     assert.equal(h.reloads(), 0)
 
-    // 再清草稿：补刷
-    act(() => {
-      setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
-    })
+    act(() => setComposerDirty('watch-test-composer', CLEAN_COMPOSER))
     await flush()
     assert.equal(h.reloads(), 1)
   })
 
   test('空输入框或未改动预填值聚焦不误拦；实际编辑挂起，删回原值或失焦后自动补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const input = document.createElement('input')
     input.value = 'preset'
     document.body.appendChild(input)
@@ -544,41 +482,34 @@ describe("use-version-watcher", () => {
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
 
-    // 仅聚焦未改字（含已有默认值的表单字段）：不误判为未提交输入
-    act(() => {
-      input.focus()
-    })
+    act(() => input.focus())
     await flush()
-    assert.equal(h.view().deferReason, null, '聚焦但未修改值不挂起')
+    assert.equal(h.view().deferReason, null)
 
-    // 用户实际修改内容：立即进入 draft 挂起，发版不强刷
     act(() => {
       input.value = 'preset edited'
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await flush()
-    assert.equal(h.view().deferReason, 'draft', '实际修改输入内容后挂起')
+    assert.equal(h.view().deferReason, 'draft')
 
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.reloads(), 0, '编辑过程中不自动刷新')
+    assert.equal(h.reloads(), 0)
 
-    // 删回原值后恢复干净，立即补刷
     act(() => {
       input.value = 'preset'
       input.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await flush()
     assert.equal(h.view().deferReason, null)
-    assert.equal(h.reloads(), 1, '改回原值后恢复干净并自动补刷')
+    assert.equal(h.reloads(), 1)
     input.remove()
   })
 
   test('聚焦中的脏输入框被直接卸载或 display:none 隐藏时，无 focusout 也自愈并补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const wrap = document.createElement('div')
     const input = document.createElement('input')
     wrap.appendChild(input)
@@ -598,19 +529,14 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().deferReason, 'draft')
     assert.equal(h.reloads(), 0)
 
-    // 场景 A：父容器变为 display:none（如 <Activity mode="hidden">），浏览器不触发 focusout
-    act(() => {
-      wrap.style.display = 'none'
-    })
+    act(() => { wrap.style.display = 'none' })
     await waitForCondition(() => h.view().deferReason === null)
-    assert.equal(h.reloads(), 1, '容器隐藏后自愈解除挂起并补刷')
+    assert.equal(h.reloads(), 1)
     wrap.remove()
   })
 
   test('聚焦中的脏输入框从 DOM 移除（如 AuthGate/重命名卸载）时自动自愈补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const input = document.createElement('input')
     document.body.appendChild(input)
     h.renderStore('boot-1')
@@ -627,17 +553,13 @@ describe("use-version-watcher", () => {
     await flush()
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      input.remove()
-    })
+    act(() => input.remove())
     await waitForCondition(() => h.view().deferReason === null)
-    assert.equal(h.reloads(), 1, 'DOM 移除后自动解除挂起并补刷')
+    assert.equal(h.reloads(), 1)
   })
 
   test('受管 Composer 空 textarea 聚焦不误拦，仅 IME 组合输入期间保护', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const textarea = document.createElement('textarea')
     textarea.setAttribute('data-composer-draft-managed', 'true')
     document.body.appendChild(textarea)
@@ -645,35 +567,27 @@ describe("use-version-watcher", () => {
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
 
-    act(() => {
-      textarea.focus()
-    })
+    act(() => textarea.focus())
     await flush()
-    assert.equal(h.view().deferReason, null, '发完消息光标留在空受管框内不拦截自动刷新')
+    assert.equal(h.view().deferReason, null)
 
-    act(() => {
-      textarea.dispatchEvent(new Event('compositionstart', { bubbles: true }))
-    })
+    act(() => textarea.dispatchEvent(new Event('compositionstart', { bubbles: true })))
     await flush()
-    assert.equal(h.view().deferReason, 'draft', 'IME 组合输入期间受保护')
+    assert.equal(h.view().deferReason, 'draft')
 
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      textarea.dispatchEvent(new Event('compositionend', { bubbles: true }))
-    })
+    act(() => textarea.dispatchEvent(new Event('compositionend', { bubbles: true })))
     await flush()
     assert.equal(h.view().deferReason, null)
-    assert.equal(h.reloads(), 1, 'IME 结束且草稿为空后自动补刷')
+    assert.equal(h.reloads(), 1)
     textarea.remove()
   })
 
   test('非受管 contenteditable（如 Notes/Profile WYSIWYG）输入改动时保护，受管 WYSIWYG 空框聚焦不误拦', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     const managedCe = document.createElement('div')
     managedCe.setAttribute('contenteditable', 'true')
     managedCe.setAttribute('data-composer-draft-managed', 'true')
@@ -682,39 +596,32 @@ describe("use-version-watcher", () => {
     unmanagedCe.setAttribute('contenteditable', 'true')
     unmanagedCe.tabIndex = 0
     unmanagedCe.textContent = 'initial'
-    document.body.appendChild(managedCe)
-    document.body.appendChild(unmanagedCe)
+    document.body.append(managedCe, unmanagedCe)
 
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
 
-    act(() => {
-      managedCe.focus()
-    })
+    act(() => managedCe.focus())
     await flush()
-    assert.equal(h.view().deferReason, null, '受管 WYSIWYG 空框聚焦不阻塞刷新')
+    assert.equal(h.view().deferReason, null)
 
-    act(() => {
-      unmanagedCe.focus()
-    })
+    act(() => unmanagedCe.focus())
     await flush()
-    assert.equal(h.view().deferReason, null, '非受管 contenteditable 聚焦但未修改时不阻塞')
+    assert.equal(h.view().deferReason, null)
 
     act(() => {
       unmanagedCe.textContent = 'initial edited'
       unmanagedCe.dispatchEvent(new Event('input', { bubbles: true }))
     })
     await flush()
-    assert.equal(h.view().deferReason, 'draft', '非受管 contenteditable 编辑改动期间挂起自动刷新')
+    assert.equal(h.view().deferReason, 'draft')
 
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      unmanagedCe.blur()
-    })
+    act(() => unmanagedCe.blur())
     await flush()
     assert.equal(h.view().deferReason, null)
     assert.equal(h.reloads(), 1)
@@ -723,89 +630,53 @@ describe("use-version-watcher", () => {
   })
 
   test('分屏与抽屉内的会话草稿计为当前可见，其余隐藏会话计为后台草稿', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
-    act(() => {
-      setComposerDirty('watch-composer-instance', { ...CLEAN_COMPOSER, hasDraftText: true }, 9)
-    })
+    const h = await startProdWatcher()
+    act(() => setComposerDirty('watch-composer-instance', { ...CLEAN_COMPOSER, hasDraftText: true }, 9))
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2', { activeModal: { kind: 'command-palette' } })
     await flush()
-    assert.equal(h.view().deferReason, 'background-draft-and-modal', '后台草稿 + 打开窗口精确组合')
+    assert.equal(h.view().deferReason, 'background-draft-and-modal')
 
-    const origMatchMedia = window.matchMedia
-    const mockWidth = (inline: boolean): void => {
-      window.matchMedia = ((query: string) => ({
-        matches: inline ? query === '(min-width: 1024px)' : false,
-        media: query,
-        onchange: null,
-        addEventListener() {},
-        removeEventListener() {},
-        addListener() {},
-        removeListener() {},
-        dispatchEvent() { return false },
-      })) as typeof window.matchMedia
-    }
+    let inline = false
+    const restoreMm = mockMatchMedia((q) => (inline ? q === '(min-width: 1024px)' : false))
     try {
-      // 窄屏覆盖右舞台（< 1024px）中打开会话 #9 -> 可见草稿 + 覆盖 modal 阻塞
-      mockWidth(false)
       h.renderStore('boot-2', {
         activeModal: null,
         rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
       })
       await flush()
-      assert.equal(h.view().deferReason, 'draft-and-modal', '窄屏右舞台内会话草稿属于当前可见现场且计为覆盖态')
+      assert.equal(h.view().deferReason, 'draft-and-modal')
 
-      // 切到桌面内联流右舞台（>= 1024px）打开会话 #9 -> 无 modal 阻断，仅 draft
-      mockWidth(true)
+      inline = true
       h.renderStore('boot-2', {
         activeModal: null,
         rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
       })
       await flush()
-      assert.equal(h.view().deferReason, 'draft', '宽屏内联右舞台内会话草稿属于当前可见现场')
+      assert.equal(h.view().deferReason, 'draft')
     } finally {
-      window.matchMedia = origMatchMedia
+      restoreMm()
     }
 
-    act(() => {
-      clearComposerDirty('watch-composer-instance')
-    })
+    act(() => clearComposerDirty('watch-composer-instance'))
     await flush()
     assert.equal(h.reloads(), 1)
   })
 
-  // ---------------------------------------------------------------------------
-  // Composer 实例脏状态上报生命周期（桥接端到端）
-  // ---------------------------------------------------------------------------
-
-  const HOST_CONVERSATION: ConversationSummary = {
-    id: 7,
+  const HOST_CONVERSATION = makeConversation(7, {
     title: '桥接测试会话',
-    profileId: 'assistant',
-    tags: [],
     cwd: '/tmp',
     model: 'faux/faux-1',
     thinkingLevel: 'off',
-    status: 'idle',
-    stateChangeSeq: 1,
     completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 1,
     updatedAt: 1,
-  }
+  })
 
   test('Composer 实例上报与卸载清报：旧实例残留不阻塞刷新', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
-
-    // 独立渲染一个真实 useComposerSend 宿主（与 watcher 共享模块级桥接 store）
+    const h = await startProdWatcher()
     let sendApi: ComposerSendApi | null = null
     const ComposerSendHost = (): React.ReactNode => {
       const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
@@ -820,29 +691,21 @@ describe("use-version-watcher", () => {
       })
       return null
     }
-    const composerHost = document.createElement('div')
-    document.body.appendChild(composerHost)
-    const composerRoot = createRoot(composerHost)
-    act(() => {
-      composerRoot.render(
-        <HelmxExternalStoreContext.Provider value={makeTestStore({})}>
-          <ComposerSendHost />
-        </HelmxExternalStoreContext.Provider>,
-      )
-    })
-    assert.equal(h.view().deferReason, null, '空草稿不挂起')
 
-    act(() => {
-      sendApi!.setDraftState('未发送的草稿')
-    })
-    await flush()
-    assert.equal(h.view().deferReason, 'background-draft', '当前看会话 1 时，会话 7 上报为后台草稿')
+    const composerMounted = await mountDomRoot(
+      <HelmxExternalStoreContext.Provider value={makeTestStore({})}>
+        <ComposerSendHost />
+      </HelmxExternalStoreContext.Provider>,
+    )
+    assert.equal(h.view().deferReason, null)
 
-    act(() => {
-      h.store().actions.openTarget({ kind: 'conversation', conversationId: HOST_CONVERSATION.id })
-    })
+    act(() => sendApi!.setDraftState('未发送的草稿'))
     await flush()
-    assert.equal(h.view().deferReason, 'draft', '切到会话 7 后识别为当前输入内容')
+    assert.equal(h.view().deferReason, 'background-draft')
+
+    act(() => h.store().actions.openTarget({ kind: 'conversation', conversationId: HOST_CONVERSATION.id }))
+    await flush()
+    assert.equal(h.view().deferReason, 'draft')
 
     h.renderStore('boot-1')
     await flush()
@@ -850,35 +713,21 @@ describe("use-version-watcher", () => {
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.reloads(), 0, '草稿在场不刷新')
+    assert.equal(h.reloads(), 0)
 
-    // 卸载 Composer 实例：上报随 effect cleanup 清除，聚合转清自动补刷
-    act(() => {
-      composerRoot.unmount()
-    })
+    composerMounted.unmount()
     await flush()
-    assert.equal(h.reloads(), 1, '实例卸载清报后补刷，不残留阻塞')
-    composerHost.remove()
+    assert.equal(h.reloads(), 1)
   })
 
-  // ---------------------------------------------------------------------------
-  // visibility / focus 节流与轮询
-  // ---------------------------------------------------------------------------
-
   test('visibilitychange 变 visible 与 focus 立即探测，5s 节流窗口内不重复', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     await withTimings({ visibilityThrottleMs: 30, pollIntervalMs: 60_000 }, async () => {
-      act(() => {
-        dispatchVisibility(false)
-      })
+      act(() => dispatchVisibility(false))
       await flush()
-      assert.equal(h.fetchCalls.length, 0, 'hidden 的 visibilitychange 不探测')
+      assert.equal(h.fetchCalls.length, 0)
 
-      act(() => {
-        dispatchVisibility(true)
-      })
+      act(() => dispatchVisibility(true))
       await flush()
       assert.equal(h.fetchCalls.length, 1)
 
@@ -887,340 +736,235 @@ describe("use-version-watcher", () => {
         window.dispatchEvent(new Event('focus'))
       })
       await flush()
-      assert.equal(h.fetchCalls.length, 1, '节流窗口内 visibility/focus 不重复探测')
+      assert.equal(h.fetchCalls.length, 1)
 
       await flush(45)
-      act(() => {
-        window.dispatchEvent(new Event('focus'))
-      })
+      act(() => window.dispatchEvent(new Event('focus')))
       await flush()
-      assert.equal(h.fetchCalls.length, 2, '窗口过后放行')
+      assert.equal(h.fetchCalls.length, 2)
     })
   })
 
   test('visible 期间按周期轮询；hidden 暂停；恢复 visible 后继续', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
     await withTimings({ pollIntervalMs: 15, visibilityThrottleMs: 0 }, async () => {
-      harness = mountWatcher()
-      const h = harness
+      const h = await startProdWatcher()
       await waitForCondition(() => h.fetchCalls.length >= 2)
 
       const beforeHidden = h.fetchCalls.length
-      act(() => {
-        dispatchVisibility(false)
-      })
+      act(() => dispatchVisibility(false))
       await flush(45)
-      assert.equal(h.fetchCalls.length, beforeHidden, 'hidden 期间不轮询')
+      assert.equal(h.fetchCalls.length, beforeHidden)
 
-      act(() => {
-        dispatchVisibility(true)
-      })
+      act(() => dispatchVisibility(true))
       await waitForCondition(() => h.fetchCalls.length > beforeHidden)
-      assert.ok(h.fetchCalls.length > beforeHidden, '恢复 visible 后继续轮询')
+      assert.ok(h.fetchCalls.length > beforeHidden)
     })
   })
 
-  // ---------------------------------------------------------------------------
-  // vite:preloadError 弱网安全守卫
-  // ---------------------------------------------------------------------------
-
   test('vite:preloadError：/index.html 指纹未变时不强刷整页，暴露可恢复 preloadError 状态并推送通知', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY))
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(CURRENT_ENTRY))
     h.renderStore('boot-1')
     await flush()
 
-    const event = new Event('vite:preloadError', { cancelable: true })
-    act(() => {
-      window.dispatchEvent(event)
-    })
+    const event = dispatchPreloadError()
     await flush()
+    assert.equal(event.defaultPrevented, true)
+    assert.equal(h.fetchCalls.length, 1)
+    assert.equal(h.reloads(), 0)
+    assert.equal(h.view().updateAvailable, false)
+    assert.equal(h.view().preloadError, true)
+    assert.equal(h.store().getNotices().length, 1)
+    assert.equal(h.store().getNotices()[0]?.level, 'warning')
 
-    assert.equal(event.defaultPrevented, true, 'handler 恒接管并取消默认重抛')
-    assert.equal(h.fetchCalls.length, 1, '触发 /index.html 入口指纹探测')
-    assert.equal(h.reloads(), 0, '指纹未变时绝不强刷整页导致会话/草稿丢失')
-    assert.equal(h.view().updateAvailable, false, '指纹未变时不误报新版本')
-    assert.equal(h.view().preloadError, true, '暴露可恢复 preloadError 状态供重试')
-    const notices = h.store().getNotices()
-    assert.equal(notices.length, 1)
-    assert.equal(notices[0]?.level, 'warning')
-
-    act(() => {
-      h.view().clearPreloadError()
-    })
+    act(() => h.view().clearPreloadError())
     await flush()
-    assert.equal(h.view().preloadError, false, '重试后可复位 preloadError 状态')
+    assert.equal(h.view().preloadError, false)
   })
 
   test('vite:preloadError：探测失败（500 / 离线）同样不强刷整页，保留草稿并暴露可恢复状态', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.respond(() => new Response('offline', { status: 503 }))
     await flush()
 
-    act(() => {
-      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    })
+    dispatchPreloadError()
     await flush()
-
     assert.equal(h.fetchCalls.length, 1)
-    assert.equal(h.reloads(), 0, '探测失败不盲目强刷整页')
+    assert.equal(h.reloads(), 0)
     assert.equal(h.view().updateAvailable, false)
     assert.equal(h.view().preloadError, true)
   })
 
   test('vite:preloadError：探测到 /index.html 指纹确已变更时升级重载（clean 立即刷新、dirty 挂起转清补刷）', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher(builtIndexHtml(NEW_ENTRY))
-    const h = harness
-    act(() => {
-      setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasAttachments: true })
-    })
+    const h = await startProdWatcher(builtIndexHtml(NEW_ENTRY))
+    act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasAttachments: true }))
     await flush()
 
-    act(() => {
-      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    })
+    dispatchPreloadError()
     await flush()
-
     assert.equal(h.fetchCalls.length, 1)
-    assert.equal(h.view().updateAvailable, true, '确认新版本已发布，置 updateAvailable')
-    assert.equal(h.view().deferReason, 'draft', '有草稿时保守挂起不强刷')
-    assert.equal(h.view().preloadError, false, '已确认新版本时不留弱网重试态')
+    assert.equal(h.view().updateAvailable, true)
+    assert.equal(h.view().deferReason, 'draft')
+    assert.equal(h.view().preloadError, false)
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
-    })
+    act(() => setComposerDirty('watch-test-composer', CLEAN_COMPOSER))
     await flush()
-    assert.equal(h.reloads(), 1, '草稿转清后自动补刷一次')
+    assert.equal(h.reloads(), 1)
 
-    // 重复事件不再二次刷新
-    act(() => {
-      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    })
+    dispatchPreloadError()
     await flush()
-    assert.equal(h.reloads(), 1, '防重复刷新')
+    assert.equal(h.reloads(), 1)
   })
 
   test('vite:preloadError：先弱网失败后服务端发版，再次探测确认指纹变更后升级刷新', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY))
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(CURRENT_ENTRY))
     await flush()
 
-    act(() => {
-      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    })
+    dispatchPreloadError()
     await flush()
     assert.equal(h.reloads(), 0)
     assert.equal(h.view().preloadError, true)
 
     h.respond(() => htmlOf(NEW_ENTRY))
-    act(() => {
-      window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-    })
+    dispatchPreloadError()
     await flush()
     assert.equal(h.view().preloadError, false)
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.reloads(), 1, '指纹变化后按版本更新逻辑刷新')
+    assert.equal(h.reloads(), 1)
   })
 
   test('vite:preloadError 命中新指纹但 storage 不可用：fail-closed 保留横幅与手动刷新', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher(builtIndexHtml(NEW_ENTRY))
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(NEW_ENTRY))
     await flush()
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
-    Object.defineProperty(globalThis, 'sessionStorage', {
-      configurable: true,
-      get() {
-        throw new DOMException('Storage disabled', 'SecurityError')
-      },
-    })
-    try {
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
+    await withThrowingSessionStorage(async () => {
+      dispatchPreloadError()
       await flush()
-      assert.equal(h.reloads(), 0, 'storage 不可用拒绝自动刷新，绝不跨页循环')
+      assert.equal(h.reloads(), 0)
       assert.equal(h.view().updateAvailable, true)
-    } finally {
-      if (descriptor !== undefined) Object.defineProperty(globalThis, 'sessionStorage', descriptor)
-      else delete (globalThis as { sessionStorage?: unknown }).sessionStorage
-    }
+    })
   })
 
-  // ---------------------------------------------------------------------------
-  // WebView-safe 刷新：导航阶梯、手动不短路、升级重试与跨页防环
-  // ---------------------------------------------------------------------------
-
   test('手动「立即刷新」不被一次性闸门短路：自动刷新已尝试（页面未真正导航）后仍可再触发', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2')
     await flush()
     assert.equal(h.view().updateAvailable, true)
-    assert.equal(h.reloads(), 1, 'clean 自动刷新已尝试一次（注入 reload 不卸载页面，模拟导航被吞）')
+    assert.equal(h.reloads(), 1)
 
-    act(() => {
-      h.view().reloadNow()
-    })
+    act(() => h.view().reloadNow())
     await flush()
-    assert.equal(h.reloads(), 2, '再次手动点击必须仍能发起刷新（旧行为被 reloadTriggeredRef 短路）')
+    assert.equal(h.reloads(), 2)
 
-    act(() => {
-      h.view().reloadNow()
-    })
+    act(() => h.view().reloadNow())
     await flush()
-    assert.equal(h.reloads(), 3, '手动动作可重复触发，不受自动闸门/名额约束')
+    assert.equal(h.reloads(), 3)
   })
 
   test('WebView 吞掉同址导航时自动升级 cache-buster：URL 保留 pathname/query/hash 且不累积', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ pathname: '/', search: '?x=1', hash: '#/c/7' })
-    harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     await withTimings({ reloadEscalateMs: 20 }, async () => {
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.reloads(), 1, 'clean 自动刷新第一次尝试')
-      assert.deepEqual(h.replaceUrls(), ['/?x=1#/c/7'], '首次是干净同址导航：保留 query/hash、不加任何参数')
+      assert.equal(h.reloads(), 1)
+      assert.deepEqual(h.replaceUrls(), ['/?x=1#/c/7'])
 
-      // 替身 replace 不卸载页面 = 导航被容器吞掉：升级重试自动发生
       await waitForCondition(() => h.reloads() === 2)
-      assert.equal(h.reloads(), 2, '页面仍存活 → 升级为 cache-buster 导航重试一次')
       const escalated = h.replaceUrls()[1]!
-      assert.match(escalated, new RegExp(`[?]x=1&${RELOAD_CACHE_BUSTER_PARAM}=`), '既有 query 参数保留，buster 追加其后')
-      assert.ok(escalated.endsWith('#/c/7'), 'hash 路由原样保留')
+      assert.match(escalated, new RegExp(`[?]x=1&${RELOAD_CACHE_BUSTER_PARAM}=`))
+      assert.ok(escalated.endsWith('#/c/7'))
 
-      // 升级重试后不再自动升级（防循环）；手动动作仍可用且直接进入带 buster 的尝试
       await flush(45)
-      assert.equal(h.reloads(), 2, '自动升级至多一次，不循环')
-      act(() => {
-        h.view().reloadNow()
-      })
+      assert.equal(h.reloads(), 2)
+      act(() => h.view().reloadNow())
       await flush()
-      assert.equal(h.reloads(), 3, '手动刷新在自动尝试/升级之后仍可发起')
+      assert.equal(h.reloads(), 3)
       const manual = h.replaceUrls()[2]!
-      assert.equal(manual.match(new RegExp(`${RELOAD_CACHE_BUSTER_PARAM}=`, 'g'))?.length, 1, '地址中至多一个 buster（新值替换旧值）')
-      assert.ok(manual.endsWith('#/c/7'), 'hash 保留')
+      assert.equal(manual.match(new RegExp(`${RELOAD_CACHE_BUSTER_PARAM}=`, 'g'))?.length, 1)
+      assert.ok(manual.endsWith('#/c/7'))
     })
   })
 
   test('升级 timer 被后续手动导航取代：待决窗口内手动点击只发一次导航，不追加自动升级', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ hash: '#/c/3' })
-    harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     await withTimings({ reloadEscalateMs: 40 }, async () => {
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.reloads(), 1, '自动刷新第一次尝试（升级 timer 待决）')
+      assert.equal(h.reloads(), 1)
 
-      // 升级窗口内用户手动点击：新导航取代旧尝试，旧 timer 必须作废
-      act(() => {
-        h.view().reloadNow()
-      })
+      act(() => h.view().reloadNow())
       await flush()
-      assert.equal(h.reloads(), 2, '手动点击发出一条导航')
-      assert.match(h.replaceUrls()[1]!, new RegExp(`${RELOAD_CACHE_BUSTER_PARAM}=`), '手动点击直接进入带 buster 的尝试')
+      assert.equal(h.reloads(), 2)
+      assert.match(h.replaceUrls()[1]!, new RegExp(`${RELOAD_CACHE_BUSTER_PARAM}=`))
 
-      // 越过原升级期限后不再有追加的自动导航（旧行为会在这里多发一条）
       await flush(70)
-      assert.equal(h.reloads(), 2, '一次用户操作只对应一次导航，不追加自动升级')
-      assert.equal(h.view().updateAvailable, true, '页面未卸载（替身不导航）：提示保留')
+      assert.equal(h.reloads(), 2)
+      assert.equal(h.view().updateAvailable, true)
     })
   })
 
   test('升级窗口内出现本地输入现场：放弃自动升级；转清后自动路径也不再重复导航，手动仍可用', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
     const stub = makeStubLocation({ hash: '#/c/9' })
-    harness = mountWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
-    const h = harness
+    const h = await startProdWatcher(builtIndexHtml(CURRENT_ENTRY), { location: stub.location })
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     await withTimings({ reloadEscalateMs: 25 }, async () => {
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.reloads(), 1, '自动刷新第一次尝试')
+      assert.equal(h.reloads(), 1)
 
-      // 用户在升级窗口内开始输入：升级重试让位（保守保护未提交内容）
-      act(() => {
-        setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true })
-      })
+      act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true }))
       await flush(50)
-      assert.equal(h.reloads(), 1, '升级窗口内出现草稿：不自动升级')
+      assert.equal(h.reloads(), 1)
 
-      act(() => {
-        setComposerDirty('watch-test-composer', CLEAN_COMPOSER)
-      })
+      act(() => setComposerDirty('watch-test-composer', CLEAN_COMPOSER))
       await flush()
-      assert.equal(h.reloads(), 1, '自动路径一次性闸门：转清补刷不重复自动导航（防循环）')
+      assert.equal(h.reloads(), 1)
 
-      act(() => {
-        h.view().reloadNow()
-      })
+      act(() => h.view().reloadNow())
       await flush()
-      assert.equal(h.reloads(), 2, '手动「立即刷新」始终可用')
+      assert.equal(h.reloads(), 2)
     })
   })
 
   test('同目标入口的自动刷新跨页仅一次：上一页未落地不再自动刷，横幅与手动动作保留', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    // 模拟上一页已对同一新入口自动发起过刷新（WebView 回吐旧缓存、未真正落地）
     sessionStorage.setItem(FINGERPRINT_RELOAD_GUARD_KEY, NEW_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
     h.renderStore('boot-2')
     await flush()
-    assert.equal(h.view().updateAvailable, true, '待刷新提示保留')
-    assert.equal(h.reloads(), 0, '同入口自动刷新不再重复发起（跨页防环）')
+    assert.equal(h.view().updateAvailable, true)
+    assert.equal(h.reloads(), 0)
 
-    act(() => {
-      h.view().reloadNow()
-    })
+    act(() => h.view().reloadNow())
     await flush()
-    assert.equal(h.reloads(), 1, '手动刷新不受跨页防环约束')
+    assert.equal(h.reloads(), 1)
   })
 
   test('storage 不可用：指纹驱动的自动刷新同样拒绝（fail-closed 防跨页无限刷新），保留横幅与手动', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     h.renderStore('boot-1')
     await flush()
     h.respond(() => htmlOf(NEW_ENTRY))
-    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
-    Object.defineProperty(globalThis, 'sessionStorage', {
-      configurable: true,
-      get() {
-        throw new DOMException('Storage disabled', 'SecurityError')
-      },
-    })
-    try {
+    await withThrowingSessionStorage(async () => {
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.view().updateAvailable, true, '待刷新提示保留')
-      assert.equal(h.reloads(), 0, 'storage 不可用拒绝自动刷新（禁 storage 的 WebView + 回吐旧缓存 = 无限循环）')
+      assert.equal(h.view().updateAvailable, true)
+      assert.equal(h.reloads(), 0)
 
-      // 挂起条件反复变化（实际输入并失焦）也不得绕过 fail-closed 自动刷新
       const input = document.createElement('input')
       document.body.appendChild(input)
       act(() => {
@@ -1228,35 +972,21 @@ describe("use-version-watcher", () => {
         input.value = 'dirty'
         input.dispatchEvent(new Event('input', { bubbles: true }))
       })
-      act(() => {
-        input.blur()
-      })
+      act(() => input.blur())
       await flush()
       assert.equal(h.reloads(), 0)
       input.remove()
 
-      act(() => {
-        h.view().reloadNow()
-      })
+      act(() => h.view().reloadNow())
       await flush()
-      assert.equal(h.reloads(), 1, '手动「立即刷新」不受影响')
-    } finally {
-      if (descriptor !== undefined) Object.defineProperty(globalThis, 'sessionStorage', descriptor)
-      else delete (globalThis as { sessionStorage?: unknown }).sessionStorage
-    }
+      assert.equal(h.reloads(), 1)
+    })
   })
 
-  // ---------------------------------------------------------------------------
-  // 卸载清理
-  // ---------------------------------------------------------------------------
-
   test('卸载后清理 listener 与轮询 timer：事件不再探测，周期不再触发', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
     await withTimings({ pollIntervalMs: 15, visibilityThrottleMs: 0 }, async () => {
-      harness = mountWatcher()
-      const h = harness
+      const h = await startProdWatcher()
       await waitForCondition(() => h.fetchCalls.length >= 1)
-      assert.ok(h.fetchCalls.length >= 1, '卸载前轮询已产生探测')
       h.unmount()
 
       const frozen = h.fetchCalls.length
@@ -1267,206 +997,126 @@ describe("use-version-watcher", () => {
         window.dispatchEvent(new Event('vite:preloadError'))
       })
       await flush(25)
-      assert.equal(h.fetchCalls.length, frozen, '卸载后不再探测')
-      assert.equal(h.reloads(), 0, '卸载后 preloadError 不刷新')
+      assert.equal(h.fetchCalls.length, frozen)
+      assert.equal(h.reloads(), 0)
     })
   })
 
-  // ---------------------------------------------------------------------------
-  // Provider 集成：SSE snapshot 的 bootId 暴露为 store.kernelBootId
-  // ---------------------------------------------------------------------------
-
   test('HelmxStoreProvider：snapshot 把 bootId 暴露到 store.kernelBootId，重连换代后推进', async () => {
-    const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
-    const { useHelmxStore } = await import('../src/lib/store-context.js')
+    const [{ HelmxStoreProvider }, { useHelmxStore }] = await Promise.all([
+      import('../src/lib/HelmxStoreProvider.js'),
+      import('../src/lib/store-context.js'),
+    ])
+    const snap = (bootId: string): string =>
+      makeSnapshotFrame({ bootId, seq: 1,
+        conversations: [makeConversation(1,
+          { title: 'c1', cwd: '/tmp', model: 'm', completionSeq: 0, createdAt: 1, updatedAt: 1 })] })
 
-    const conv = (id: number) => ({
-      id,
-      title: `c${id}`,
-      profileId: 'assistant',
-      tags: [],
-      cwd: '/tmp',
-      model: 'm',
-      thinkingLevel: '',
-      status: 'idle',
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      unread: false,
-      pinned: false,
-      pendingAskCount: 0,
-      createdAt: 1,
-      updatedAt: 1,
-    })
-    const snapshotOf = (bootId: string): string =>
-      `event: snapshot\ndata: ${JSON.stringify({ bootId, seq: 1, conversations: [conv(1)], pendingAsks: [], plugins: [], ui: [] })}\n\n`
-
-    // 连接请求先到而工厂未注册时挂起（与 sse-resume.test.tsx 同约定的确定性队列）。
     type StreamFactory = (signal: AbortSignal | null) => ControlledEventStream
     const factories: StreamFactory[] = []
-    const waiting: Array<{ signal: AbortSignal | null; resolve: (handle: ControlledEventStream) => void }> = []
+    const waiting: Array<{ signal: AbortSignal | null; resolve: (h: ControlledEventStream) => void }> = []
     const liveHandles: ControlledEventStream[] = []
-    const takeHandle = (signal: AbortSignal | null): Promise<ControlledEventStream> => {
-      const factory = factories.shift()
-      if (factory !== undefined) return Promise.resolve(factory(signal))
-      return new Promise((resolve) => {
-        waiting.push({ signal, resolve })
-      })
+    const takeHandle = (sig: AbortSignal | null) => {
+      const f = factories.shift()
+      return f !== undefined ? Promise.resolve(
+        f(sig)) : new Promise<ControlledEventStream>((resolve) => waiting.push({ signal: sig, resolve }))
     }
-    const nextEvents = (factory: StreamFactory): void => {
-      const pending = waiting.shift()
-      if (pending !== undefined) {
-        pending.resolve(factory(pending.signal))
-        return
-      }
-      factories.push(factory)
+    const nextEvents = (f: StreamFactory) => {
+      const p = waiting.shift()
+      if (p !== undefined) p.resolve(f(p.signal))
+      else factories.push(f)
     }
 
-    patchSseClientTimings({
-      reconnectBaseMs: 15,
-      reconnectCapMs: 60,
-      reconnectJitterMs: 5,
-    })
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input)
-      if (path === '/api/auth/status') {
-        return new Response(JSON.stringify({ configured: true, authenticated: true }), { status: 200, headers: { 'content-type': 'application/json' } })
-      }
-      if (path === '/api/events' || path.startsWith('/api/events?')) {
-        const handle = await takeHandle(init?.signal ?? null)
-        liveHandles.push(handle)
-        return new Response(handle.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
-      }
-      return new Response('[]', { status: 200, headers: { 'content-type': 'application/json' } })
-    }) as typeof fetch
-
+    patchSseClientTimings({ reconnectBaseMs: 15, reconnectCapMs: 60, reconnectJitterMs: 5 })
     let observedBootId: string | null = null
-    const Probe = (): React.ReactNode => {
-      const store = useHelmxStore()
-      observedBootId = store.kernelBootId ?? null
+    const Probe = () => {
+      observedBootId = useHelmxStore().kernelBootId ?? null
       return null
     }
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
-    const waitFor = async (expected: string): Promise<void> => {
-      await waitForCondition(() => observedBootId === expected, 15_000, 2)
-    }
     try {
-      // 第一条连接（先注册工厂再挂载，避免连接先到挂起）：boot-1 快照
-      nextEvents((signal) => {
-        const handle = controlledEventStream(signal)
-        handle.send(snapshotOf('boot-1'))
-        return handle
-      })
-      await act(async () => {
-        root.render(
-          <HelmxStoreProvider>
-            <Probe />
-          </HelmxStoreProvider>,
-        )
-      })
-      await waitFor('boot-1')
-
-      // 断开第一条连接，重连（指数退避）后 boot-2 快照 → kernelBootId 推进
-      const first = liveHandles[0]
-      assert.ok(first !== undefined)
-      nextEvents((signal) => {
-        const handle = controlledEventStream(signal)
-        handle.send(snapshotOf('boot-2'))
-        return handle
-      })
-      await act(async () => {
-        first.end()
-      })
-      await waitFor('boot-2')
+      await withFetchStub(
+        async (input, init) => {
+          const path = String(input)
+          if (path === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+          if (path === '/api/events' || path.startsWith('/api/events?')) {
+            const handle = await takeHandle(init?.signal ?? null)
+            liveHandles.push(handle)
+            return new Response(handle.stream, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+          }
+          return jsonOk([])
+        },
+        async () => {
+          nextEvents((sig) => {
+            const h = controlledEventStream(sig)
+            h.send(snap('boot-1'))
+            return h
+          })
+          await withMountedRoot(<HelmxStoreProvider><Probe /></HelmxStoreProvider>, async () => {
+            await waitForCondition(() => observedBootId === 'boot-1', 15_000, 2)
+            nextEvents((sig) => {
+              const h = controlledEventStream(sig)
+              h.send(snap('boot-2'))
+              return h
+            })
+            await act(async () => liveHandles[0]!.end())
+            await waitForCondition(() => observedBootId === 'boot-2', 15_000, 2)
+          })
+        },
+      )
     } finally {
-      await act(async () => {
-        root.unmount()
-      })
-      for (const handle of liveHandles) handle.end()
+      for (const h of liveHandles) h.end()
       resetSseClientTimings()
-      globalThis.fetch = originalFetch
-      host.remove()
     }
   })
 
   test('App 版本横幅集成：渲染显式 type=button 立即刷新按钮并直连 reloadNow 触发导航', async () => {
     const { App } = await import('../src/App.js')
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    const originalFetch = globalThis.fetch
     const originalReplace = window.location.replace.bind(window.location)
     const replacedUrls: string[] = []
     Object.defineProperty(window.location, 'replace', {
       configurable: true,
-      value: (url: string) => {
-        replacedUrls.push(String(url))
-      },
+      value: (url: string) => replacedUrls.push(String(url)),
     })
     let indexHtml = builtIndexHtml(CURRENT_ENTRY)
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === '/api/auth/status') return jsonResponse({ configured: true, authenticated: true })
-      if (url.startsWith('/index.html')) {
-        return new Response(indexHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
-      }
-      if (url === '/api/events' || url.startsWith('/api/events?')) {
-        return new Response(
-          hangingEventStream((send) => {
-            send(new TextEncoder().encode(
-              `event: snapshot\ndata: ${JSON.stringify({ bootId: 'boot-1', seq: 1, conversations: [], pendingAsks: [], plugins: [], ui: [] })}\n\n`,
-            ))
-          }, { signal: init?.signal }),
-          { status: 200, headers: { 'content-type': 'text/event-stream' } },
-        )
-      }
-      return jsonResponse([])
-    }) as typeof fetch
-
-    const appHost = document.createElement('div')
-    document.body.appendChild(appHost)
-    const appRoot = createRoot(appHost)
     try {
-      act(() => {
-        setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true })
-      })
-      await act(async () => {
-        appRoot.render(<App />)
-      })
-      await waitForCondition(() => appHost.querySelector('.helmx-shell') !== null)
-      // 弱网失败（指纹未变）：不弹版本横幅、不强刷，改为提示可恢复错误
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
-      await waitForCondition(() => appHost.querySelector('.toast-overlay') !== null)
-      assert.ok(appHost.querySelector('.version-banner[role="status"]') === null, '指纹未变不弹 version-banner')
-      assert.equal(replacedUrls.length, 0, '指纹未变不触发刷新')
+      await withFetchStub(
+        async (input, init) => {
+          const url = String(input)
+          if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+          if (url.startsWith('/index.html')) return new Response(indexHtml,
+            { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })
+          if (url === '/api/events' || url.startsWith('/api/events?')) {
+            return new Response(
+              hangingEventStream((send) => send(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'boot-1',
+                seq: 1 }))), { signal: init?.signal }),
+              { status: 200, headers: { 'content-type': 'text/event-stream' } },
+            )
+          }
+          return jsonOk([])
+        },
+        async () => {
+          act(() => setComposerDirty('watch-test-composer', { ...CLEAN_COMPOSER, hasDraftText: true }))
+          await withMountedRoot(<App />, async ({ host: appHost }) => {
+            await waitForCondition(() => appHost.querySelector('.helmx-shell') !== null)
+            dispatchPreloadError()
+            await waitForCondition(() => appHost.querySelector('.toast-overlay') !== null)
+            assert.ok(appHost.querySelector('.version-banner[role="status"]') === null)
+            assert.equal(replacedUrls.length, 0)
 
-      // 服务端发版后再次触发：探测到 NEW_ENTRY，渲染 version-banner 并可立即刷新
-      indexHtml = builtIndexHtml(NEW_ENTRY)
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
-      await waitForCondition(() => appHost.querySelector('.version-banner[role="status"]') !== null)
-      const banner = appHost.querySelector<HTMLElement>('.version-banner[role="status"]')
-      assert.ok(banner, '挂起更新时渲染 version-banner')
-      const btn = banner!.querySelector<HTMLButtonElement>('button[type="button"]')
-      assert.ok(btn && btn.textContent?.includes('Refresh now'), '「立即刷新」是真实 type=button')
-      act(() => {
-        btn!.click()
-      })
-      await flush()
-      assert.equal(replacedUrls.length, 1, '点击「立即刷新」直连 reloadNow 发起顶层导航')
+            indexHtml = builtIndexHtml(NEW_ENTRY)
+            dispatchPreloadError()
+            await waitForCondition(() => appHost.querySelector('.version-banner[role="status"]') !== null)
+            const btn = appHost.querySelector<HTMLButtonElement>('.version-banner[role="status"] button[type="button"]')
+            assert.ok(btn?.textContent?.includes('Refresh now'))
+            await actClick(btn)
+            await flush()
+            assert.equal(replacedUrls.length, 1)
+          })
+        },
+      )
     } finally {
-      await act(async () => {
-        appRoot.unmount()
-      })
-      Object.defineProperty(window.location, 'replace', {
-        configurable: true,
-        value: originalReplace,
-      })
-      globalThis.fetch = originalFetch
-      appHost.remove()
+      Object.defineProperty(window.location, 'replace', { configurable: true, value: originalReplace })
     }
   })
 
@@ -1474,156 +1124,102 @@ describe("use-version-watcher", () => {
     const { DetailDrawer } = await import('@helmx/ui')
     entryCleanup = installProductionEntry(CURRENT_ENTRY)
     let html = builtIndexHtml(CURRENT_ENTRY)
-    const originalFetch = globalThis.fetch
-    globalThis.fetch = (async () =>
-      new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } })) as typeof fetch
-
     let reloadCount = 0
     const latestViewRef: { current: VersionWatcherView | null } = { current: null }
     const store = makeTestStore({ kernelBootId: 'boot-1', locale: 'en' })
-    const host = document.createElement('div')
-    document.body.appendChild(host)
-    const root = createRoot(host)
 
     let addPreloadListeners = 0
-    const origAddEventListener = window.addEventListener.bind(window)
-    window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
+    const origAdd = window.addEventListener.bind(window)
+    window.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions) => {
       if (type === 'vite:preloadError') addPreloadListeners += 1
-      return origAddEventListener(type, listener, options)
+      return origAdd(type, listener, options)
     }) as typeof window.addEventListener
 
-    function DrawerProbe({ drawerOpen }: { drawerOpen: boolean }) {
-      latestViewRef.current = useVersionWatcher({
-        reload: () => {
-          reloadCount += 1
-        },
-      })
+    const DrawerProbe = ({ drawerOpen }: { drawerOpen: boolean }) => {
+      latestViewRef.current = useVersionWatcher({ reload: () => { reloadCount += 1 } })
       return (
         <DetailDrawer open={drawerOpen} onClose={() => {}} title="Settings Drawer">
           <span>Drawer form</span>
         </DetailDrawer>
       )
     }
-
-    const renderWithDrawer = async (drawerOpen: boolean) => {
-      await act(async () => {
-        root.render(
-          React.createElement(
-            HelmxExternalStoreContext.Provider,
-            { value: store },
-            React.createElement(DrawerProbe, { drawerOpen }),
-          ),
-        )
-      })
-    }
+    const renderTree = (drawerOpen: boolean) => (
+      <HelmxExternalStoreContext.Provider value={store}>
+        <DrawerProbe drawerOpen={drawerOpen} />
+      </HelmxExternalStoreContext.Provider>
+    )
 
     try {
-      await renderWithDrawer(false)
-      assert.equal(addPreloadListeners, 1)
+      await withFetchStub(
+        async () => new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } }),
+        async () => {
+          await withMountedRoot(renderTree(false), async ({ rerender }) => {
+            assert.equal(addPreloadListeners, 1)
 
-      // 1. P3-3: 英文弱网 preloadError 通知 + 切换 zh-CN 不重新注册监听且发中文通知
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
-      await waitForCondition(() => store.getNotices().length === 1)
-      assert.equal(store.getNotices()[0]!.title, 'Failed to load view module')
-      assert.ok(store.getNotices()[0]!.body?.includes('Network connection interrupted'))
+            dispatchPreloadError()
+            await waitForCondition(() => store.getNotices().length === 1)
+            assert.equal(store.getNotices()[0]!.title, 'Failed to load view module')
+            assert.ok(store.getNotices()[0]!.body?.includes('Network connection interrupted'))
 
-      act(() => {
-        store.setLocale('zh-CN')
-      })
-      await flushMacrotask()
-      assert.equal(addPreloadListeners, 1, '切换语言不得重新注册 vite:preloadError 监听')
+            act(() => store.setLocale('zh-CN'))
+            await flush()
+            assert.equal(addPreloadListeners, 1)
 
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
-      await waitForCondition(() => store.getNotices().length === 2)
-      assert.equal(store.getNotices()[1]!.title, '视图模块加载失败')
-      assert.ok(store.getNotices()[1]!.body?.includes('当前会话已保留'))
+            dispatchPreloadError()
+            await waitForCondition(() => store.getNotices().length === 2)
+            assert.equal(store.getNotices()[1]!.title, '视图模块加载失败')
+            assert.ok(store.getNotices()[1]!.body?.includes('当前会话已保留'))
 
-      // 2. P0-4: 打开 DetailDrawer 时检测到新版本必须挂起自动刷新（deferReason === 'modal'）
-      await renderWithDrawer(true)
-      html = builtIndexHtml(NEW_ENTRY)
-      act(() => {
-        window.dispatchEvent(new Event('vite:preloadError', { cancelable: true }))
-      })
-      await waitForCondition(() => latestViewRef.current?.updateAvailable === true)
-      assert.equal(latestViewRef.current?.deferReason, 'modal', 'DetailDrawer 打开期间应按 modal 挂起自动刷新')
-      assert.equal(reloadCount, 0)
+            await rerender(renderTree(true))
+            html = builtIndexHtml(NEW_ENTRY)
+            dispatchPreloadError()
+            await waitForCondition(() => latestViewRef.current?.updateAvailable === true)
+            assert.equal(latestViewRef.current?.deferReason, 'modal')
+            assert.equal(reloadCount, 0)
 
-      // 3. 关闭 DetailDrawer 后阻塞解除，自动补刷立即触发
-      await renderWithDrawer(false)
-      await waitForCondition(() => reloadCount === 1)
-      assert.equal(latestViewRef.current?.deferReason, null)
+            await rerender(renderTree(false))
+            await waitForCondition(() => reloadCount === 1)
+            assert.equal(latestViewRef.current?.deferReason, null)
+          })
+        },
+      )
     } finally {
-      window.addEventListener = origAddEventListener
-      await act(async () => {
-        root.unmount()
-      })
-      globalThis.fetch = originalFetch
-      host.remove()
+      window.addEventListener = origAdd
     }
   })
 
   test('窄屏收起右舞台（rightOpen=false 但保留 rightStage.tabs）不再误判 modalOpen，可正常自动刷新', async () => {
-    const origMatchMedia = window.matchMedia
-    window.matchMedia = ((query: string) => ({
-      matches: false,
-      media: query,
-      onchange: null,
-      addEventListener() {},
-      removeEventListener() {},
-      addListener() {},
-      removeListener() {},
-      dispatchEvent() { return false },
-    })) as typeof window.matchMedia
+    const restoreMm = mockMatchMedia(() => false)
     try {
-      entryCleanup = installProductionEntry(CURRENT_ENTRY)
-      harness = mountWatcher()
-      const h = harness
+      const h = await startProdWatcher()
       h.renderStore('boot-1', {
         rightStage: { tabs: [{ kind: 'conversation', conversationId: 9 }], activeKey: 'c:9', mru: ['c:9'] },
       })
       await flush()
 
-      // 窄屏下展开右舞台：确实处于 modal 覆盖态
       h.respond(() => htmlOf(NEW_ENTRY))
       h.renderStore('boot-2')
       await flush()
       assert.equal(h.view().updateAvailable, true)
-      assert.equal(h.view().deferReason, 'modal', '窄屏展开右舞台应按 modal 挂起')
+      assert.equal(h.view().deferReason, 'modal')
       assert.equal(h.reloads(), 0)
 
-      // 收起右舞台（rightStage.tabs 仍非空，但 rightOpen 变为 false）：立即解除挂起并自动补刷
-      act(() => {
-        h.store().actions.collapseRightStage()
-      })
+      act(() => h.store().actions.collapseRightStage())
       await flush()
-      assert.equal(h.store().getRightStage().tabs.length, 1, 'tabs 仍保留以便随时展开')
+      assert.equal(h.store().getRightStage().tabs.length, 1)
       assert.equal(h.store().getRightOpen(), false)
-      assert.equal(h.view().deferReason, null, '收起后不再误判为打开窗口')
-      assert.equal(h.reloads(), 1, '收起右舞台后立即补刷')
+      assert.equal(h.view().deferReason, null)
+      assert.equal(h.reloads(), 1)
     } finally {
-      window.matchMedia = origMatchMedia
+      restoreMm()
     }
   })
 
   test('主舞台多文档脏标签与右舞台脏标签（含收起保活与右舞台最大化）均能挂起并在清除后自动补刷', async () => {
-    const origMatchMedia = window.matchMedia
-    window.matchMedia = ((query: string) => ({
-      matches: query === '(min-width: 1024px)',
-      media: query,
-      onchange: null,
-      addEventListener() {},
-      removeEventListener() {},
-      addListener() {},
-      removeListener() {},
-      dispatchEvent() { return false },
-    })) as typeof window.matchMedia
+    const restoreMm = mockMatchMedia((q) => q === '(min-width: 1024px)')
     try {
-      entryCleanup = installProductionEntry(CURRENT_ENTRY)
-      harness = mountWatcher(undefined, {
+      const h = await startProdWatcher(undefined, {
         authenticated: true,
         plugins: [{ id: 'notes', name: 'Notes', version: '1.0.0', enabled: true, status: 'active' } as never],
         uiContributions: [
@@ -1639,114 +1235,85 @@ describe("use-version-watcher", () => {
           },
         ],
       })
-      const h = harness
-      act(() => {
-        h.store().actions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'notes', params: { path: 'a.md' } })
-      })
+      act(() => h.store().actions.openTarget({ kind: 'screen', pluginId: 'notes', screenId: 'notes',
+        params: { path: 'a.md' } }))
       const primaryTabKey = h.store().getWorkspaceTabs().strip.activeKey
-      assert.ok(primaryTabKey !== '', 'expected active primary workspace tab key')
-      act(() => {
-        h.store().setWorkspaceTabDynamicMeta(primaryTabKey, { dirty: true })
-      })
+      assert.ok(primaryTabKey !== '')
+      act(() => h.store().setWorkspaceTabDynamicMeta(primaryTabKey, { dirty: true }))
 
       h.renderStore('boot-1')
       await flush()
       h.respond(() => htmlOf(NEW_ENTRY))
       h.renderStore('boot-2')
       await flush()
-      assert.equal(h.view().deferReason, 'draft', '前台脏标签挂起自动刷新')
+      assert.equal(h.view().deferReason, 'draft')
       assert.equal(h.reloads(), 0)
 
-      // 打开宽屏右舞台并最大化 -> 主舞台被隐藏，原前台脏标签转为后台脏标签提示
       act(() => {
         h.store().actions.openRightWorkbench({ tab: 'plugin:plan/plan', conversationId: 1 })
         h.store().actions.toggleRightMaximized()
       })
       await flush()
-      assert.equal(h.view().deferReason, 'background-draft', '右舞台最大化时主舞台脏标签归类为后台')
+      assert.equal(h.view().deferReason, 'background-draft')
 
-      // 同时右舞台激活标签自身置脏 -> 归类回前台 draft
       const rightTabKey = h.store().getRightStage().activeKey
-      act(() => {
-        setRightStageTabDirty(rightTabKey, true)
-      })
+      act(() => setRightStageTabDirty(rightTabKey, true))
       await flush()
-      assert.equal(h.view().deferReason, 'draft', '右舞台激活脏标签归类为前台')
+      assert.equal(h.view().deferReason, 'draft')
 
-      // 清掉主舞台脏标签，并收起右舞台（右舞台帧内脏态仍在） -> 归类为后台 draft，仍不刷新
       act(() => {
         h.store().setWorkspaceTabDynamicMeta(primaryTabKey, { dirty: false })
         h.store().actions.collapseRightStage()
       })
       await flush()
-      assert.equal(h.view().deferReason, 'background-draft', '收起的右舞台脏标签继续挂起并归类为后台')
+      assert.equal(h.view().deferReason, 'background-draft')
       assert.equal(h.reloads(), 0)
 
-      // 清掉右舞台脏标签 -> 全部干净，立即自动补刷
-      act(() => {
-        resetRightStageDirty()
-      })
+      act(() => resetRightStageDirty())
       await flush()
       assert.equal(h.view().deferReason, null)
       assert.equal(h.reloads(), 1)
     } finally {
       resetRightStageDirty()
-      window.matchMedia = origMatchMedia
+      restoreMm()
     }
   })
 
   test('纯 CSS 变更与 pre-captured initialEntry：运行期动态注入 link 不误报，CSS hash 变更触发刷新', async () => {
-    const initialHtml =
-      `<!doctype html><html><head>` +
-      `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
-      `<link rel="stylesheet" crossorigin href="/assets/index-css-v1.css">` +
-      `</head><body></body></html>`
-    const cssUpgradedHtml =
-      `<!doctype html><html><head>` +
-      `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
-      `<link rel="stylesheet" crossorigin href="/assets/index-css-v2.css">` +
-      `</head><body></body></html>`
+    const cssHtml = (css: string) =>
+      `<!doctype html><html><head><script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
+      `<link rel="stylesheet" crossorigin href="${css}"></head><body></body></html>`
 
     document.head.innerHTML =
       `<script type="module" crossorigin src="${CURRENT_ENTRY}"></script>` +
       `<link rel="stylesheet" crossorigin href="/assets/index-css-v1.css">`
-    entryCleanup = () => {
-      document.head.innerHTML = ''
-    }
+    entryCleanup = () => { document.head.innerHTML = '' }
     const preCaptured = `${CURRENT_ENTRY}|/assets/index-css-v1.css`
-    // 模拟 preloadWebLocale / lazy chunk 在 App 挂载前动态插入的 <link>
     const runtimeLink = document.createElement('link')
     runtimeLink.setAttribute('rel', 'stylesheet')
     runtimeLink.setAttribute('href', '/assets/LazyChunk-999.css')
     document.head.appendChild(runtimeLink)
 
-    harness = mountWatcher(initialHtml, { initialEntry: preCaptured })
+    harness = await mountWatcher(cssHtml('/assets/index-css-v1.css'), { initialEntry: preCaptured })
     const h = harness
     h.renderStore('boot-1')
     await flush()
 
-    // 探测返回原始 /index.html（无运行期 LazyChunk link）：因使用 preCaptured，不误报升级
-    act(() => {
-      h.view().probeNow()
-    })
+    act(() => h.view().probeNow())
     await flush()
-    assert.equal(h.view().updateAvailable, false, '动态注入的运行期 link 不引发误报')
+    assert.equal(h.view().updateAvailable, false)
     assert.equal(h.reloads(), 0)
 
-    // 仅 CSS hash 变化（主入口 JS 完全不变）：probeNow 立即识别并自动刷新
-    h.respond(() => new Response(cssUpgradedHtml, { status: 200, headers: { 'content-type': 'text/html' } }))
-    act(() => {
-      h.view().probeNow()
-    })
+    h.respond(() => new Response(cssHtml('/assets/index-css-v2.css'),
+      { status: 200, headers: { 'content-type': 'text/html' } }))
+    act(() => h.view().probeNow())
     await flush()
-    assert.equal(h.view().updateAvailable, true, '纯 CSS 变更必须识别为新版本')
-    assert.equal(h.reloads(), 1, 'clean 状态下纯 CSS 升级立即自动刷新')
+    assert.equal(h.view().updateAvailable, true)
+    assert.equal(h.reloads(), 1)
   })
 
   test('会话内非 Composer 表单脏态（如 AskCard 未提交草稿）在失焦后仍挂起，清空后补刷', async () => {
-    entryCleanup = installProductionEntry(CURRENT_ENTRY)
-    harness = mountWatcher()
-    const h = harness
+    const h = await startProdWatcher()
     act(() => {
       h.store().actions.openTarget({ kind: 'conversation', conversationId: 5 })
       setConversationFormDirty('ask-card:conv-5', true, 5)
@@ -1759,9 +1326,7 @@ describe("use-version-watcher", () => {
     assert.equal(h.view().deferReason, 'draft')
     assert.equal(h.reloads(), 0)
 
-    act(() => {
-      clearConversationFormDirty('ask-card:conv-5')
-    })
+    act(() => clearConversationFormDirty('ask-card:conv-5'))
     await flush()
     assert.equal(h.view().deferReason, null)
     assert.equal(h.reloads(), 1)

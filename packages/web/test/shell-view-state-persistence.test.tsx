@@ -16,19 +16,17 @@ import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary, NodeInfo, PluginSummary, Profile, SkillSummary } from '@helmx/protocol'
+import { UiStateProvider, UiStateScope, UiStateStore, type UiStateStorageLike } from '@helmx/ui'
 import {
-  UiStateProvider,
-  UiStateScope,
-  UiStateStore,
-  type UiStateStorageLike,
-} from '@helmx/ui'
-import {
+  actClick,
+  actType,
+  createMemoryStorage,
   ensureHappyDom,
   mountDomRoot,
   resetHappyDom,
-  typeIntoControl,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { makeConversation } from './helpers/fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import {
   parsePositiveIntArray,
@@ -51,52 +49,16 @@ const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
 const e = React.createElement
 
-interface MemoryStorage extends UiStateStorageLike {
-  readonly data: Map<string, string>
-}
-
-function createMemoryStorage(): MemoryStorage {
-  const data = new Map<string, string>()
-  return {
-    data,
-    get length() {
-      return data.size
-    },
-    key(index: number): string | null {
-      return [...data.keys()][index] ?? null
-    },
-    getItem(key: string): string | null {
-      return data.get(key) ?? null
-    },
-    setItem(key: string, value: string): void {
-      data.set(key, value)
-    },
-    removeItem(key: string): void {
-      data.delete(key)
-    },
-  }
-}
-
-function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
-    id,
+const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}) =>
+  makeConversation(id, {
     title: `Conversation ${id}`,
-    profileId: 'assistant',
-    tags: [],
-    cwd: '/workspace',
     model: 'openai/gpt-5',
     thinkingLevel: 'off',
-    status: 'idle',
-    stateChangeSeq: 1,
     completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 1_000 + id,
     updatedAt: 2_000 + id,
     ...overrides,
-  }
-}
+  })
 
 const createdMounts: MountedDomRoot[] = []
 const createdAppStores: Array<ReturnType<typeof makeTestStore>> = []
@@ -106,20 +68,13 @@ function makeUiStore(
   local: UiStateStorageLike = createMemoryStorage(),
   session: UiStateStorageLike = createMemoryStorage(),
 ): UiStateStore {
-  const store = new UiStateStore({
-    localStorage: local,
-    sessionStorage: session,
-    autoBindUnload: false,
-  })
+  const store = new UiStateStore({ localStorage: local, sessionStorage: session, autoBindUnload: false })
   createdUiStores.push(store)
   return store
 }
 
 function makeTrackedAppStore(overrides: TestStoreOverrides = {}) {
-  const store = makeTestStore({
-    locale: 'en',
-    ...overrides,
-  })
+  const store = makeTestStore({ locale: 'en', ...overrides })
   createdAppStores.push(store)
   return store
 }
@@ -131,22 +86,70 @@ async function mountTracked(element: React.ReactElement): Promise<MountedDomRoot
 }
 
 function cleanup(): void {
-  while (createdMounts.length > 0) {
-    createdMounts.pop()!.unmount()
-  }
-  while (createdAppStores.length > 0) {
-    createdAppStores.pop()!.dispose()
-  }
-  while (createdUiStores.length > 0) {
-    createdUiStores.pop()!.dispose()
-  }
+  while (createdMounts.length > 0) createdMounts.pop()!.unmount()
+  while (createdAppStores.length > 0) createdAppStores.pop()!.dispose()
+  while (createdUiStores.length > 0) createdUiStores.pop()!.dispose()
   resetHappyDom()
 }
 
-function clickRadixTab(el: HTMLElement): void {
-  el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
-  el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
-  el.click()
+async function clickRadixTab(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+    el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+    el.click()
+  })
+}
+
+const activeTabText = (host: HTMLElement) =>
+  host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent ?? ''
+
+const searchInputValue = (host: HTMLElement) => host.querySelector<HTMLInputElement>('input[type="text"]')?.value
+
+async function selectPillAndSearch(host: HTMLElement, pillLabel: string, query: string): Promise<void> {
+  const tab = [...host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((t) =>
+    t.textContent?.includes(pillLabel),
+  )
+  assert.ok(tab !== undefined, `${pillLabel} tab exists`)
+  await clickRadixTab(tab)
+  assert.equal(tab.getAttribute('aria-selected'), 'true')
+  const input = host.querySelector<HTMLInputElement>('input[type="text"]')
+  assert.ok(input !== null)
+  await actType(input, query)
+  assert.equal(input.value, query)
+}
+
+async function assertCenterPersistence(opts: {
+  render: (uiStore: UiStateStore, isSplit: boolean) => React.ReactElement
+  pillLabel: string
+  query: string
+}): Promise<{ local: UiStateStorageLike; session: UiStateStorageLike }> {
+  const local = createMemoryStorage()
+  const session = createMemoryStorage()
+  const uiStore1 = makeUiStore(local, session)
+
+  const m1 = await mountTracked(opts.render(uiStore1, false))
+  await selectPillAndSearch(m1.host, opts.pillLabel, opts.query)
+  m1.unmount()
+
+  // Split stays isolated
+  const mSplit = await mountTracked(opts.render(uiStore1, true))
+  assert.ok(activeTabText(mSplit.host).includes('All'))
+  assert.equal(searchInputValue(mSplit.host), '')
+  mSplit.unmount()
+
+  // F5 refresh keeps both
+  const mRefresh = await mountTracked(opts.render(makeUiStore(local, session), false))
+  assert.ok(activeTabText(mRefresh.host).includes(opts.pillLabel))
+  assert.equal(searchInputValue(mRefresh.host), opts.query)
+  mRefresh.unmount()
+
+  // Cold boot keeps filter pill (local), clears query (session)
+  const mCold = await mountTracked(opts.render(makeUiStore(local, createMemoryStorage()), false))
+  assert.ok(activeTabText(mCold.host).includes(opts.pillLabel))
+  assert.equal(searchInputValue(mCold.host), '')
+  mCold.unmount()
+
+  return { local, session }
 }
 
 // ---------------------------------------------------------------------------
@@ -159,11 +162,9 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
   test('parsePositiveIntArray validates strictly and deduplicates valid positive safe integers', () => {
     assert.deepEqual(parsePositiveIntArray([1, 2, 1, 5]), [1, 2, 5])
     assert.deepEqual(parsePositiveIntArray([]), [])
-    assert.equal(parsePositiveIntArray('not-array'), undefined)
-    assert.equal(parsePositiveIntArray([0]), undefined)
-    assert.equal(parsePositiveIntArray([-3]), undefined)
-    assert.equal(parsePositiveIntArray([1.5]), undefined)
-    assert.equal(parsePositiveIntArray(['1']), undefined)
+    for (const bad of ['not-array', [0], [-3], [1.5], ['1']]) {
+      assert.equal(parsePositiveIntArray(bad), undefined)
+    }
   })
 
   test('useCollapsibleGroups persists when persistKey provided and stays local when omitted', async () => {
@@ -178,14 +179,10 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
       return e('span', { 'data-scope': scopeKey })
     }
 
-    const mounted = await mountTracked(
-      e(
-        UiStateProvider,
-        { store: uiStore1 },
-        e(UiStateScope, { scopeKey: 's1' }, e(Probe, { query: '', scopeKey: 's1' })),
-      ),
-    )
+    const wrap = (store: UiStateStore, scopeKey: string, query: string) =>
+      e(UiStateProvider, { store }, e(UiStateScope, { scopeKey }, e(Probe, { query, scopeKey })))
 
+    const mounted = await mountTracked(wrap(uiStore1, 's1', ''))
     act(() => {
       latestPersisted!.toggleGroupCollapsed('running')
       latestLocal!.toggleGroupCollapsed('quiet')
@@ -194,35 +191,16 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
     assert.equal(latestLocal!.activeCollapsedKeys.has('quiet'), true)
 
     // Active search temporarily expands without losing persisted collapsed keys
-    await mounted.rerender(
-      e(
-        UiStateProvider,
-        { store: uiStore1 },
-        e(UiStateScope, { scopeKey: 's1' }, e(Probe, { query: 'needle', scopeKey: 's1' })),
-      ),
-    )
+    await mounted.rerender(wrap(uiStore1, 's1', 'needle'))
     assert.equal(latestPersisted!.activeCollapsedKeys.has('running'), false)
 
     // Ancestor UiStateScope change must NOT reset unpersisted local state
-    await mounted.rerender(
-      e(
-        UiStateProvider,
-        { store: uiStore1 },
-        e(UiStateScope, { scopeKey: 's2' }, e(Probe, { query: '', scopeKey: 's2' })),
-      ),
-    )
+    await mounted.rerender(wrap(uiStore1, 's2', ''))
     assert.equal(latestLocal!.activeCollapsedKeys.has('quiet'), true, 'unpersisted groups unaffected by UiStateScope')
     mounted.unmount()
 
     // Fresh store on same localStorage restores persisted collapsed groups for scope s1
-    const uiStore2 = makeUiStore(local)
-    await mountTracked(
-      e(
-        UiStateProvider,
-        { store: uiStore2 },
-        e(UiStateScope, { scopeKey: 's1' }, e(Probe, { query: '', scopeKey: 's1' })),
-      ),
-    )
+    await mountTracked(wrap(makeUiStore(local), 's1', ''))
     assert.equal(latestPersisted!.activeCollapsedKeys.has('running'), true)
     assert.equal(latestLocal!.activeCollapsedKeys.has('quiet'), false)
   })
@@ -266,64 +244,43 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
         ),
       )
 
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderSidebar(uiStore1))
+    const descToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')
+    const sectionToggle = (h: HTMLElement) => h.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
 
-    // Expand tree root #10 to show quiet descendants
-    const subToggle = m1.host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')
-    assert.ok(subToggle !== null, 'descendant toggle button exists')
-    assert.equal(subToggle.getAttribute('aria-expanded'), 'false')
-    await act(async () => {
-      subToggle.click()
-    })
-    assert.equal(
-      m1.host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')?.getAttribute('aria-expanded'),
-      'true',
-    )
+    const m1 = await mountTracked(renderSidebar(makeUiStore(local, session)))
+    assert.ok(descToggle(m1.host) !== null, 'descendant toggle button exists')
+    assert.equal(descToggle(m1.host)!.getAttribute('aria-expanded'), 'false')
+    await actClick(descToggle(m1.host)!)
+    assert.equal(descToggle(m1.host)?.getAttribute('aria-expanded'), 'true')
 
-    // Collapse the group section
-    const sectionToggle = m1.host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
-    assert.ok(sectionToggle !== null, 'section collapse button exists')
-    assert.equal(sectionToggle.getAttribute('aria-expanded'), 'true')
-    await act(async () => {
-      sectionToggle.click()
-    })
-    assert.equal(
-      m1.host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')?.getAttribute('aria-expanded'),
-      'false',
-    )
+    assert.ok(sectionToggle(m1.host) !== null, 'section collapse button exists')
+    assert.equal(sectionToggle(m1.host)!.getAttribute('aria-expanded'), 'true')
+    await actClick(sectionToggle(m1.host)!)
+    assert.equal(sectionToggle(m1.host)?.getAttribute('aria-expanded'), 'false')
     m1.unmount()
 
-    // F5 refresh: new UiStateStore sharing SAME session + local -> BOTH group collapse and expanded tree survive
-    const uiStoreRefresh = makeUiStore(local, session)
-    const m2 = await mountTracked(renderSidebar(uiStoreRefresh))
-    const sectionToggle2 = m2.host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
-    assert.ok(sectionToggle2 !== null)
-    assert.equal(sectionToggle2.getAttribute('aria-expanded'), 'false', 'collapsed group restored after F5')
-    await act(async () => {
-      sectionToggle2.click()
-    })
+    // F5 refresh: same session + local -> both group collapse and expanded tree survive
+    const m2 = await mountTracked(renderSidebar(makeUiStore(local, session)))
+    assert.equal(sectionToggle(m2.host)?.getAttribute('aria-expanded'), 'false', 'collapsed group restored after F5')
+    await actClick(sectionToggle(m2.host)!)
     assert.equal(
-      m2.host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')?.getAttribute('aria-expanded'),
+      descToggle(m2.host)?.getAttribute('aria-expanded'),
       'true',
       'expanded tree restored from sessionStorage after F5',
     )
-    await act(async () => {
-      m2.host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!.click()
-    })
+    await actClick(sectionToggle(m2.host)!)
     m2.unmount()
 
-    // Cold boot: SAME localStorage, FRESH sessionStorage -> group collapse persists (local), tree expansion resets (session)
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const m3 = await mountTracked(renderSidebar(uiStoreCold))
-    const sectionToggle3 = m3.host.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
-    assert.ok(sectionToggle3 !== null)
-    assert.equal(sectionToggle3.getAttribute('aria-expanded'), 'false', 'collapsed group persists across cold boot')
-    await act(async () => {
-      sectionToggle3.click()
-    })
+    // Cold boot: same local, fresh session -> group collapse persists, tree expansion resets
+    const m3 = await mountTracked(renderSidebar(makeUiStore(local, createMemoryStorage())))
     assert.equal(
-      m3.host.querySelector<HTMLButtonElement>('.sidebar-overview-desc-toggle')?.getAttribute('aria-expanded'),
+      sectionToggle(m3.host)?.getAttribute('aria-expanded'),
+      'false',
+      'collapsed group persists across cold boot',
+    )
+    await actClick(sectionToggle(m3.host)!)
+    assert.equal(
+      descToggle(m3.host)?.getAttribute('aria-expanded'),
       'false',
       'expanded tree resets on fresh sessionStorage',
     )
@@ -333,15 +290,13 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
   test('ConversationOverview persists collapsed groups (local) and expanded cards (session) with primary/split isolation', async () => {
     const local = createMemoryStorage()
     const session = createMemoryStorage()
-    const profiles: Profile[] = [{ id: 'assistant', name: 'Assistant' }]
-    const conversations: ConversationSummary[] = [
-      makeConv(20, { title: 'Running Root', status: 'working', updatedAt: 6000 }),
-      makeConv(30, { title: 'Quiet Root', status: 'idle', updatedAt: 5000 }),
-      makeConv(31, { title: 'Quiet Child', parentConversationId: 30, status: 'idle', updatedAt: 5100 }),
-    ]
     const appStore = makeTrackedAppStore({
-      profiles,
-      conversations,
+      profiles: [{ id: 'assistant', name: 'Assistant' }],
+      conversations: [
+        makeConv(20, { title: 'Running Root', status: 'working', updatedAt: 6000 }),
+        makeConv(30, { title: 'Quiet Root', status: 'idle', updatedAt: 5000 }),
+        makeConv(31, { title: 'Quiet Child', parentConversationId: 30, status: 'idle', updatedAt: 5100 }),
+      ],
       primaryTarget: { kind: 'overview' },
       rightTarget: { kind: 'overview' },
     })
@@ -352,76 +307,41 @@ describe('Sidebar & Overview collapse and tree expansion persistence', () => {
         { value: appStore },
         e(UiStateProvider, { store: uiStore }, e(ConversationOverview, { isSplit })),
       )
+    const runToggle = (h: HTMLElement) =>
+      h.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')
+    const cardExpanded = (h: HTMLElement) =>
+      h.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')?.getAttribute('aria-expanded')
 
     const uiStore1 = makeUiStore(local, session)
     const mPrimary = await mountTracked(renderOverview(uiStore1, false))
-
-    // Expand quiet card #30's descendants
     const expandBtn = mPrimary.host.querySelector<HTMLButtonElement>('.overview-card-quiet .overview-chip-more')
     assert.ok(expandBtn !== null, 'overview quiet card descendant toggle exists')
-    await act(async () => {
-      expandBtn.click()
-    })
-    assert.ok(
-      mPrimary.host.querySelector('.overview-card-quiet .overview-chip-more[aria-expanded="true"]') !== null,
-      'overview card descendants expanded',
-    )
+    await actClick(expandBtn)
+    assert.equal(cardExpanded(mPrimary.host), 'true', 'overview card descendants expanded')
 
-    // Collapse the running section in primary overview
-    const runningToggle = mPrimary.host.querySelector<HTMLButtonElement>(
-      '.overview-section-running .screen-section-toggle',
-    )
-    assert.ok(runningToggle !== null, 'running section toggle exists')
-    assert.equal(runningToggle.getAttribute('aria-expanded'), 'true')
-    await act(async () => {
-      runningToggle.click()
-    })
-    assert.equal(
-      mPrimary.host.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')?.getAttribute('aria-expanded'),
-      'false',
-    )
+    assert.ok(runToggle(mPrimary.host) !== null, 'running section toggle exists')
+    assert.equal(runToggle(mPrimary.host)!.getAttribute('aria-expanded'), 'true')
+    await actClick(runToggle(mPrimary.host)!)
+    assert.equal(runToggle(mPrimary.host)?.getAttribute('aria-expanded'), 'false')
     mPrimary.unmount()
 
     // Split overview stays completely isolated from primary overview
     const mSplit = await mountTracked(renderOverview(uiStore1, true))
-    assert.equal(
-      mSplit.host.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')?.getAttribute('aria-expanded'),
-      'true',
-      'split overview running section remains expanded',
-    )
-    assert.ok(
-      mSplit.host.querySelector('.overview-card-quiet .overview-chip-more[aria-expanded="false"]') !== null,
-      'split overview card remains collapsed',
-    )
+    assert.equal(runToggle(mSplit.host)?.getAttribute('aria-expanded'), 'true', 'split running section stays expanded')
+    assert.equal(cardExpanded(mSplit.host), 'false', 'split overview card remains collapsed')
     mSplit.unmount()
 
     // F5 refresh on primary overview: both collapsed section and expanded card survive
-    const uiStoreRefresh = makeUiStore(local, session)
-    const mPrimaryRefresh = await mountTracked(renderOverview(uiStoreRefresh, false))
-    assert.equal(
-      mPrimaryRefresh.host.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')?.getAttribute('aria-expanded'),
-      'false',
-      'primary overview collapsed group restored after F5',
-    )
-    assert.ok(
-      mPrimaryRefresh.host.querySelector('.overview-card-quiet .overview-chip-more[aria-expanded="true"]') !== null,
-      'primary overview expanded card restored from sessionStorage after F5',
-    )
-    mPrimaryRefresh.unmount()
+    const mRefresh = await mountTracked(renderOverview(makeUiStore(local, session), false))
+    assert.equal(runToggle(mRefresh.host)?.getAttribute('aria-expanded'), 'false', 'collapsed group restored after F5')
+    assert.equal(cardExpanded(mRefresh.host), 'true', 'expanded card restored from sessionStorage after F5')
+    mRefresh.unmount()
 
-    // Cold boot (fresh sessionStorage, same localStorage): collapsed group stays, expanded card resets
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mPrimaryCold = await mountTracked(renderOverview(uiStoreCold, false))
-    assert.equal(
-      mPrimaryCold.host.querySelector<HTMLButtonElement>('.overview-section-running .screen-section-toggle')?.getAttribute('aria-expanded'),
-      'false',
-      'primary overview collapsed group survives cold boot',
-    )
-    assert.ok(
-      mPrimaryCold.host.querySelector('.overview-card-quiet .overview-chip-more[aria-expanded="false"]') !== null,
-      'primary overview expanded card resets on fresh sessionStorage',
-    )
-    mPrimaryCold.unmount()
+    // Cold boot: collapsed group stays, expanded card resets
+    const mCold = await mountTracked(renderOverview(makeUiStore(local, createMemoryStorage()), false))
+    assert.equal(runToggle(mCold.host)?.getAttribute('aria-expanded'), 'false', 'collapsed group survives cold boot')
+    assert.equal(cardExpanded(mCold.host), 'false', 'expanded card resets on fresh sessionStorage')
+    mCold.unmount()
   })
 })
 
@@ -449,276 +369,116 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
       primaryTarget: { kind: 'profiles' },
       rightTarget: { kind: 'profiles' },
     })
-
-    const renderCenter = (uiStore: UiStateStore, isSplit = false) =>
-      e(
-        HostStoreProviders,
-        { value: appStore },
-        e(UiStateProvider, { store: uiStore }, e(ProfileCenter, { isSplit, inlineDrawer: true })),
-      )
-
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderCenter(uiStore1, false))
-
-    // Select "Custom" category pill & enter profile query
-    const tabs = [...m1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')]
-    const customTab = tabs.find((tab) => tab.textContent?.includes('Custom'))
-    assert.ok(customTab !== undefined, 'Custom category tab exists')
-    await act(async () => {
-      clickRadixTab(customTab)
-    })
-    assert.equal(customTab.getAttribute('aria-selected'), 'true')
-
-    const searchInput = m1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(searchInput !== null)
-    await act(async () => {
-      typeIntoControl(searchInput, 'Builder')
-    })
-    assert.equal(searchInput.value, 'Builder')
-    m1.unmount()
-
-    // Switch to templates tab and set templateQuery
     const appStoreTemplates = makeTrackedAppStore({
       profiles,
       templates,
       primaryTarget: { kind: 'profiles', tab: 'templates' },
     })
-    const mTpl = await mountTracked(
+    const renderCenter = (uiStore: UiStateStore, isSplit = false, store = appStore) =>
       e(
         HostStoreProviders,
-        { value: appStoreTemplates },
-        e(UiStateProvider, { store: uiStore1 }, e(ProfileCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
+        { value: store },
+        e(UiStateProvider, { store: uiStore }, e(ProfileCenter, { isSplit, inlineDrawer: true })),
+      )
+
+    const uiStore1 = makeUiStore(local, session)
+    const m1 = await mountTracked(renderCenter(uiStore1, false))
+    await selectPillAndSearch(m1.host, 'Custom', 'Builder')
+    m1.unmount()
+
+    const mTpl = await mountTracked(renderCenter(uiStore1, false, appStoreTemplates))
     const tplInput = mTpl.host.querySelector<HTMLInputElement>('input[type="text"]')
     assert.ok(tplInput !== null)
-    await act(async () => {
-      typeIntoControl(tplInput, 'Changelog')
-    })
+    await actType(tplInput, 'Changelog')
     assert.equal(tplInput.value, 'Changelog')
     mTpl.unmount()
 
     // Split ProfileCenter is completely isolated
     const mSplit = await mountTracked(renderCenter(uiStore1, true))
-    const splitSelectedTab = mSplit.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')
-    assert.ok(splitSelectedTab !== null)
-    assert.ok(splitSelectedTab.textContent?.includes('All'), 'split center keeps default All tab')
-    assert.equal(mSplit.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '', 'split center keeps empty query')
+    assert.ok(activeTabText(mSplit.host).includes('All'), 'split center keeps default All tab')
+    assert.equal(searchInputValue(mSplit.host), '', 'split center keeps empty query')
     mSplit.unmount()
 
-    // F5 refresh (same session + local): both filter pill and queries restore
+    // F5 refresh restores filter pill and both queries
     const uiStoreRefresh = makeUiStore(local, session)
     const mRefresh = await mountTracked(renderCenter(uiStoreRefresh, false))
-    const selectedAfterRefresh = mRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')
-    assert.ok(selectedAfterRefresh?.textContent?.includes('Custom'), 'category tab restored on F5')
-    assert.equal(mRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'Builder', 'query restored on F5')
+    assert.ok(activeTabText(mRefresh.host).includes('Custom'), 'category tab restored on F5')
+    assert.equal(searchInputValue(mRefresh.host), 'Builder', 'query restored on F5')
     mRefresh.unmount()
 
-    const mTplRefresh = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStoreTemplates },
-        e(UiStateProvider, { store: uiStoreRefresh }, e(ProfileCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    assert.equal(mTplRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'Changelog', 'templateQuery restored on F5')
+    const mTplRefresh = await mountTracked(renderCenter(uiStoreRefresh, false, appStoreTemplates))
+    assert.equal(searchInputValue(mTplRefresh.host), 'Changelog', 'templateQuery restored on F5')
     mTplRefresh.unmount()
 
-    // Cold boot (fresh session, same local): category pill persists, queries clear!
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mCold = await mountTracked(renderCenter(uiStoreCold, false))
-    const selectedCold = mCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')
-    assert.ok(selectedCold?.textContent?.includes('Custom'), 'category tab persists in localStorage across cold boot')
-    assert.equal(mCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '', 'search query clears on fresh sessionStorage')
+    // Cold boot persists category pill, clears search query
+    const mCold = await mountTracked(renderCenter(makeUiStore(local, createMemoryStorage()), false))
+    assert.ok(activeTabText(mCold.host).includes('Custom'), 'category tab persists across cold boot')
+    assert.equal(searchInputValue(mCold.host), '', 'search query clears on fresh sessionStorage')
     mCold.unmount()
 
     // Corrupted localStorage tab value safely falls back to 'all'
     const badLocal = createMemoryStorage()
     const badStore = makeUiStore(badLocal, createMemoryStorage())
     badStore.set({ owner: 'host', key: 'profiles-category-tab', scopeKey: 'primary' }, 'invalid-tab', { tier: 'local' })
-    const badStoreReload = makeUiStore(badLocal, createMemoryStorage())
-    const mBad = await mountTracked(renderCenter(badStoreReload, false))
-    assert.ok(
-      mBad.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('All'),
-      'corrupted category tab falls back to All',
-    )
+    const mBad = await mountTracked(renderCenter(makeUiStore(badLocal, createMemoryStorage()), false))
+    assert.ok(activeTabText(mBad.host).includes('All'), 'corrupted category tab falls back to All')
     mBad.unmount()
   })
 
   test('ModelCenter persists statusTab (local) and query (session) with primary/split isolation', async () => {
-    const local = createMemoryStorage()
-    const session = createMemoryStorage()
-    const customProviders = [
+    const providers = [
       { id: 'openai', name: 'OpenAI', configured: true, modelsCount: 2 },
       { id: 'anthropic', name: 'Anthropic', configured: false, modelsCount: 0 },
     ]
-    const appStore = makeTrackedAppStore({
-      primaryTarget: { kind: 'models' },
-      rightTarget: { kind: 'models' },
-    })
-    const renderCenter = (uiStore: UiStateStore, isSplit = false) =>
-      e(
-        HostStoreProviders,
-        { value: appStore },
+    const appStore = makeTrackedAppStore({ primaryTarget: { kind: 'models' }, rightTarget: { kind: 'models' } })
+    await assertCenterPersistence({
+      render: (uiStore, isSplit) =>
         e(
-          UiStateProvider,
-          { store: uiStore },
-          e(ModelCenter, { isSplit, inlineDrawer: true, providers: customProviders }),
+          HostStoreProviders,
+          { value: appStore },
+          e(UiStateProvider, { store: uiStore }, e(ModelCenter, { isSplit, inlineDrawer: true, providers })),
         ),
-      )
-
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderCenter(uiStore1, false))
-    const configuredTab = [...m1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((tab) =>
-      tab.textContent?.includes('Configured'),
-    )
-    assert.ok(configuredTab !== undefined)
-    await act(async () => {
-      clickRadixTab(configuredTab)
+      pillLabel: 'Configured',
+      query: 'OpenAI',
     })
-    const input = m1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(input !== null)
-    await act(async () => {
-      typeIntoControl(input, 'OpenAI')
-    })
-    m1.unmount()
-
-    // Split stays isolated
-    const mSplit = await mountTracked(renderCenter(uiStore1, true))
-    assert.ok(mSplit.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('All'))
-    assert.equal(mSplit.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mSplit.unmount()
-
-    // F5 refresh keeps both
-    const uiStoreRefresh = makeUiStore(local, session)
-    const mRefresh = await mountTracked(renderCenter(uiStoreRefresh, false))
-    assert.ok(mRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Configured'))
-    assert.equal(mRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'OpenAI')
-    mRefresh.unmount()
-
-    // Cold boot keeps statusTab, clears query
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mCold = await mountTracked(renderCenter(uiStoreCold, false))
-    assert.ok(mCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Configured'))
-    assert.equal(mCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mCold.unmount()
   })
 
   test('SkillCenter persists activeTab (local) and query (session) with primary/split isolation', async () => {
-    const local = createMemoryStorage()
-    const session = createMemoryStorage()
     const skills: SkillSummary[] = [
       { id: 'builtin-skill', name: 'Builtin Skill', description: 'Built-in helper', source: 'data', references: [] },
-      { id: 'core-skill', name: 'Core Skill', description: 'Core tool', managedByPlugin: 'core:conversation', references: [] },
+      { id: 'core-skill', name: 'Core Skill', description: 'Core tool', managedByPlugin: 'core:conversation',
+        references: [] },
     ]
-    const appStore = makeTrackedAppStore({
-      skills,
-      primaryTarget: { kind: 'skills' },
-      rightTarget: { kind: 'skills' },
-    })
+    const appStore = makeTrackedAppStore({ skills, primaryTarget: { kind: 'skills' }, rightTarget: { kind: 'skills' } })
     const kitsTransport = { listKits: async () => ({ kits: [] }) }
-    const renderCenter = (uiStore: UiStateStore, isSplit = false) =>
-      e(
-        HostStoreProviders,
-        { value: appStore },
+    await assertCenterPersistence({
+      render: (uiStore, isSplit) =>
         e(
-          UiStateProvider,
-          { store: uiStore },
-          e(SkillCenter, { isSplit, inlineDrawer: true, kitsTransport }),
+          HostStoreProviders,
+          { value: appStore },
+          e(UiStateProvider, { store: uiStore }, e(SkillCenter, { isSplit, inlineDrawer: true, kitsTransport })),
         ),
-      )
-
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderCenter(uiStore1, false))
-    const builtinTab = [...m1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((tab) =>
-      tab.textContent?.includes('Built-in'),
-    )
-    assert.ok(builtinTab !== undefined)
-    await act(async () => {
-      clickRadixTab(builtinTab)
+      pillLabel: 'Built-in',
+      query: 'helper',
     })
-    const input = m1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(input !== null)
-    await act(async () => {
-      typeIntoControl(input, 'helper')
-    })
-    m1.unmount()
-
-    // Split stays isolated
-    const mSplit = await mountTracked(renderCenter(uiStore1, true))
-    assert.ok(mSplit.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('All'))
-    assert.equal(mSplit.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mSplit.unmount()
-
-    // F5 refresh keeps both
-    const uiStoreRefresh = makeUiStore(local, session)
-    const mRefresh = await mountTracked(renderCenter(uiStoreRefresh, false))
-    assert.ok(mRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Built-in'))
-    assert.equal(mRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'helper')
-    mRefresh.unmount()
-
-    // Cold boot keeps activeTab, clears query
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mCold = await mountTracked(renderCenter(uiStoreCold, false))
-    assert.ok(mCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Built-in'))
-    assert.equal(mCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mCold.unmount()
   })
 
   test('NodeCenter persists activeTab (local) and query (session) with primary/split isolation', async () => {
-    const local = createMemoryStorage()
-    const session = createMemoryStorage()
     const nodes: NodeInfo[] = [
       { id: 'local', kind: 'local', online: true },
       { id: 'gpu-1', kind: 'byom', online: false },
     ]
-    const appStore = makeTrackedAppStore({
-      nodes,
-      primaryTarget: { kind: 'nodes' },
-      rightTarget: { kind: 'nodes' },
+    const appStore = makeTrackedAppStore({ nodes, primaryTarget: { kind: 'nodes' }, rightTarget: { kind: 'nodes' } })
+    await assertCenterPersistence({
+      render: (uiStore, isSplit) =>
+        e(
+          HostStoreProviders,
+          { value: appStore },
+          e(UiStateProvider, { store: uiStore }, e(NodeCenter, { isSplit, inlineDrawer: true })),
+        ),
+      pillLabel: 'Remote',
+      query: 'gpu',
     })
-    const renderCenter = (uiStore: UiStateStore, isSplit = false) =>
-      e(
-        HostStoreProviders,
-        { value: appStore },
-        e(UiStateProvider, { store: uiStore }, e(NodeCenter, { isSplit, inlineDrawer: true })),
-      )
-
-    const uiStore1 = makeUiStore(local, session)
-    const m1 = await mountTracked(renderCenter(uiStore1, false))
-    const remoteTab = [...m1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((tab) =>
-      tab.textContent?.includes('Remote'),
-    )
-    assert.ok(remoteTab !== undefined)
-    await act(async () => {
-      clickRadixTab(remoteTab)
-    })
-    const input = m1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(input !== null)
-    await act(async () => {
-      typeIntoControl(input, 'gpu')
-    })
-    m1.unmount()
-
-    // Split stays isolated
-    const mSplit = await mountTracked(renderCenter(uiStore1, true))
-    assert.ok(mSplit.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('All'))
-    assert.equal(mSplit.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mSplit.unmount()
-
-    // F5 refresh keeps both
-    const uiStoreRefresh = makeUiStore(local, session)
-    const mRefresh = await mountTracked(renderCenter(uiStoreRefresh, false))
-    assert.ok(mRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Remote'))
-    assert.equal(mRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'gpu')
-    mRefresh.unmount()
-
-    // Cold boot keeps activeTab, clears query
-    const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mCold = await mountTracked(renderCenter(uiStoreCold, false))
-    assert.ok(mCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Remote'))
-    assert.equal(mCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mCold.unmount()
   })
 
   test('PluginCenter persists statusFilter & coreFilter (local) and query & coreQuery (session) with primary/split isolation', async () => {
@@ -738,111 +498,47 @@ describe('Five Settings Centers filter (local) and search (session) persistence'
       primaryTarget: { kind: 'plugins', tab: 'core' },
       rightTarget: { kind: 'plugins', tab: 'core' },
     })
+    const renderCenter = (uiStore: UiStateStore, store = appStorePlugins, isSplit = false) =>
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(UiStateProvider, { store: uiStore }, e(PluginCenter, { isSplit, inlineDrawer: true })),
+      )
 
     const uiStore1 = makeUiStore(local, session)
-
-    // 1) Plugins tab: statusFilter='disabled', query='Demo'
-    const m1 = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStorePlugins },
-        e(UiStateProvider, { store: uiStore1 }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    const disabledTab = [...m1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((tab) =>
-      tab.textContent?.includes('Disabled'),
-    )
-    assert.ok(disabledTab !== undefined)
-    await act(async () => {
-      clickRadixTab(disabledTab)
-    })
-    const input = m1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(input !== null)
-    await act(async () => {
-      typeIntoControl(input, 'Demo')
-    })
+    const m1 = await mountTracked(renderCenter(uiStore1, appStorePlugins))
+    await selectPillAndSearch(m1.host, 'Disabled', 'Demo')
     m1.unmount()
 
-    // 2) Core tab: coreFilter='skills', coreQuery='core-search'
-    const mCore1 = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStoreCore },
-        e(UiStateProvider, { store: uiStore1 }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    const skillsFilterTab = [...mCore1.host.querySelectorAll<HTMLButtonElement>('.helmx-tabs-pills [role="tab"]')].find((tab) =>
-      tab.textContent?.includes('Managed skills'),
-    )
-    assert.ok(skillsFilterTab !== undefined)
-    await act(async () => {
-      clickRadixTab(skillsFilterTab)
-    })
-    const coreInput = mCore1.host.querySelector<HTMLInputElement>('input[type="text"]')
-    assert.ok(coreInput !== null)
-    await act(async () => {
-      typeIntoControl(coreInput, 'core-search')
-    })
+    const mCore1 = await mountTracked(renderCenter(uiStore1, appStoreCore))
+    await selectPillAndSearch(mCore1.host, 'Managed skills', 'core-search')
     mCore1.unmount()
 
-    // Split stays isolated on both tabs
-    const mSplit = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStorePlugins },
-        e(UiStateProvider, { store: uiStore1 }, e(PluginCenter, { isSplit: true, inlineDrawer: true })),
-      ),
-    )
-    assert.ok(mSplit.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('All'))
-    assert.equal(mSplit.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
+    const mSplit = await mountTracked(renderCenter(uiStore1, appStorePlugins, true))
+    assert.ok(activeTabText(mSplit.host).includes('All'))
+    assert.equal(searchInputValue(mSplit.host), '')
     mSplit.unmount()
 
-    // F5 refresh restores both filter pills and both queries
     const uiStoreRefresh = makeUiStore(local, session)
-    const mRefresh = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStorePlugins },
-        e(UiStateProvider, { store: uiStoreRefresh }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    assert.ok(mRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Disabled'))
-    assert.equal(mRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'Demo')
-    mRefresh.unmount()
+    for (const [store, pill, query] of [
+      [appStorePlugins, 'Disabled', 'Demo'],
+      [appStoreCore, 'Managed skills', 'core-search'],
+    ] as const) {
+      const m = await mountTracked(renderCenter(uiStoreRefresh, store))
+      assert.ok(activeTabText(m.host).includes(pill))
+      assert.equal(searchInputValue(m.host), query)
+      m.unmount()
+    }
 
-    const mCoreRefresh = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStoreCore },
-        e(UiStateProvider, { store: uiStoreRefresh }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    assert.ok(mCoreRefresh.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Managed skills'))
-    assert.equal(mCoreRefresh.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, 'core-search')
-    mCoreRefresh.unmount()
-
-    // Cold boot keeps statusFilter & coreFilter (local), clears query & coreQuery (session)
     const uiStoreCold = makeUiStore(local, createMemoryStorage())
-    const mCold = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStorePlugins },
-        e(UiStateProvider, { store: uiStoreCold }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    assert.ok(mCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Disabled'))
-    assert.equal(mCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mCold.unmount()
-
-    const mCoreCold = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: appStoreCore },
-        e(UiStateProvider, { store: uiStoreCold }, e(PluginCenter, { isSplit: false, inlineDrawer: true })),
-      ),
-    )
-    assert.ok(mCoreCold.host.querySelector<HTMLButtonElement>('.helmx-tabs-pills [role="tab"][aria-selected="true"]')?.textContent?.includes('Managed skills'))
-    assert.equal(mCoreCold.host.querySelector<HTMLInputElement>('input[type="text"]')?.value, '')
-    mCoreCold.unmount()
+    for (const [store, pill] of [
+      [appStorePlugins, 'Disabled'],
+      [appStoreCore, 'Managed skills'],
+    ] as const) {
+      const m = await mountTracked(renderCenter(uiStoreCold, store))
+      assert.ok(activeTabText(m.host).includes(pill))
+      assert.equal(searchInputValue(m.host), '')
+      m.unmount()
+    }
   })
 })

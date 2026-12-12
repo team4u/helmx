@@ -16,6 +16,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
+import { act } from 'react'
 import { UiStateStore } from '@helmx/ui'
 import type { ConversationSummary, PluginUiContribution } from '@helmx/protocol/browser'
 import {
@@ -25,12 +26,18 @@ import {
 } from '../src/lib/workspace-scene-model.js'
 import { parseLocationHash } from '../src/lib/url-hash-model.js'
 import { createMemoryUiStateStorage, makeTestStore } from './helpers/store.js'
-import { flushMicrotasks, waitForCondition } from './helpers/dom-harness.js'
+import {
+  actClick,
+  actKey,
+  actType,
+  flushMicrotasks,
+  mountDomRoot,
+  waitForCondition,
+  type MountedDomRoot,
+} from './helpers/dom-harness.js'
+import { makeConversation } from './helpers/fixtures.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
-const { act } = await import('react')
-const { createRoot } = await import('react-dom/client')
-;(globalThis as Record<string, unknown>).React = React
+
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
@@ -39,32 +46,12 @@ const { useGlobalShortcuts } = await import('../src/lib/use-global-shortcuts.js'
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
 const e = React.createElement
+const TERMINAL_TARGET = { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' } as const
+const TRIGGERS_TARGET = { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' } as const
 
 const SAMPLE_CONVERSATIONS: ConversationSummary[] = [
-  {
-    id: 1,
-    title: 'Alpha Task',
-    profileId: 'coder',
-    ownedBy: 'human',
-    state: 'idle',
-    cwd: '/repo',
-    tags: [],
-    createdAt: '2026-01-01T00:00:00Z',
-    updatedAt: '2026-01-01T00:01:00Z',
-    entryCount: 2,
-  } as unknown as ConversationSummary,
-  {
-    id: 2,
-    title: 'Beta Task',
-    profileId: 'coder',
-    ownedBy: 'human',
-    state: 'idle',
-    cwd: '/repo',
-    tags: [],
-    createdAt: '2026-01-01T00:02:00Z',
-    updatedAt: '2026-01-01T00:03:00Z',
-    entryCount: 2,
-  } as unknown as ConversationSummary,
+  makeConversation(1, { title: 'Alpha Task', profileId: 'coder', cwd: '/repo' }),
+  makeConversation(2, { title: 'Beta Task', profileId: 'coder', cwd: '/repo' }),
 ]
 
 const SAMPLE_UI: PluginUiContribution[] = [
@@ -103,73 +90,19 @@ const SAMPLE_UI: PluginUiContribution[] = [
   },
 ]
 
-let root: ReturnType<typeof createRoot> | null = null
+let mounted: MountedDomRoot | null = null
 let activeStore: HelmxExternalStore | null = null
 
-afterEach(async () => {
-  if (root !== null) {
-    await act(async () => {
-      root?.unmount()
-    })
-    root = null
-  }
+afterEach(() => {
+  mounted?.unmount()
+  mounted = null
   activeStore?.dispose()
   activeStore = null
   document.body.innerHTML = ''
 })
 
-test('rightLocked keeps right stage across primary switches, auto-collapses on duplicate primary & restores, and persists lockedRight in WorkspaceScene', () => {
-  const sessionStorage = createMemoryUiStateStorage()
-  const localStorage = createMemoryUiStateStorage()
-  const uiState = new UiStateStore({ sessionStorage, localStorage, autoBindUnload: false })
-
-  const store = makeTestStore({
-    uiState,
-    conversations: SAMPLE_CONVERSATIONS,
-    uiContributions: SAMPLE_UI,
-    primaryTarget: { kind: 'conversation', conversationId: 1 },
-  })
-  activeStore = store
-
-  // Open Terminal in right stage while on Conversation #1, then lock the right stage
-  store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' }, { split: true })
-  assert.equal(store.getRightOpen(), true)
-  assert.equal(store.getNavSlice().rightLocked, false)
-
-  store.actions.setRightLocked(true)
-  assert.equal(store.getNavSlice().rightLocked, true)
-
-  // Switch primary to Conversation #2: locked Terminal stays open & visible!
-  store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
-  assert.equal(store.getRightOpen(), true)
-  assert.equal(store.getNavSlice().rightLocked, true)
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-
-  // Switch primary to Terminal itself (duplicate of locked right stage): auto-collapses without destroying locked frame
-  store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-  assert.equal(store.getRightOpen(), false, 'duplicate primary auto-collapses locked right stage')
-  assert.equal(store.getNavSlice().rightLocked, true, 'lock remains enabled while auto-collapsed')
-  assert.equal(store.getRightStage().tabs.length, 1, 'locked frame is preserved non-destructively')
-
-  // Leave Terminal back to Conversation #1: locked Terminal auto-restores!
-  store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
-  assert.equal(store.getRightOpen(), true, 'leaving duplicate primary restores locked right stage')
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-
-  // Persisted WorkspaceScene carries lockedRight and hydrates cleanly on reload / home landing
-  const snapshot = loadWorkspaceScene(uiState)
-  assert.ok(snapshot !== undefined)
-  assert.ok(snapshot.lockedRight !== undefined, 'lockedRight is serialized in WorkspaceSceneSnapshot')
-  const boot = resolveBootSceneFromUrl(
-    parseLocationHash('#/c/2?right=views%2Fbuiltin%3Aterminal%2Fworkspace'),
-    snapshot,
-    { inlineDesktop: true },
-  )
-  assert.equal(boot.rightLocked, true)
-  assert.equal(boot.rightStage.tabs.length, 1)
-
-  const home = resolveHomeLandingFromScene(
+function resolveHomeFrom(snapshot: NonNullable<ReturnType<typeof loadWorkspaceScene>>, store: HelmxExternalStore) {
+  return resolveHomeLandingFromScene(
     snapshot,
     {
       conversations: SAMPLE_CONVERSATIONS,
@@ -192,11 +125,71 @@ test('rightLocked keeps right stage across primary switches, auto-collapses on d
     },
     { inlineDesktop: true },
   )
-  assert.ok(home !== null)
-  assert.equal(home.rightLocked, true)
-  assert.equal(home.rightStage.tabs.length, 1)
+}
 
-  // Closing the right stage automatically clears rightLocked
+async function openSplitMenuAndPick(triggerBtn: HTMLElement, label: string): Promise<void> {
+  await act(async () => {
+    triggerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  })
+  await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
+  const item = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) =>
+    el.textContent?.includes(label),
+  )
+  assert.ok(item !== undefined, `SplitOpenMenu lists ${label}`)
+  await actClick(item)
+}
+
+test('rightLocked keeps right stage across primary switches, auto-collapses on duplicate primary & restores, and persists lockedRight in WorkspaceScene', () => {
+  const uiState = new UiStateStore({
+    sessionStorage: createMemoryUiStateStorage(),
+    localStorage: createMemoryUiStateStorage(),
+    autoBindUnload: false,
+  })
+  const store = makeTestStore({
+    uiState,
+    conversations: SAMPLE_CONVERSATIONS,
+    uiContributions: SAMPLE_UI,
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+  })
+  activeStore = store
+
+  store.actions.openTarget(TERMINAL_TARGET, { split: true })
+  assert.equal(store.getRightOpen(), true)
+  assert.equal(store.getNavSlice().rightLocked, false)
+
+  store.actions.setRightLocked(true)
+  assert.equal(store.getNavSlice().rightLocked, true)
+
+  store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
+  assert.equal(store.getRightOpen(), true)
+  assert.equal(store.getNavSlice().rightLocked, true)
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
+
+  // Duplicate primary auto-collapses without destroying locked frame
+  store.actions.openTarget(TERMINAL_TARGET)
+  assert.equal(store.getRightOpen(), false)
+  assert.equal(store.getNavSlice().rightLocked, true)
+  assert.equal(store.getRightStage().tabs.length, 1)
+
+  // Leaving duplicate primary restores locked right stage
+  store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+  assert.equal(store.getRightOpen(), true)
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
+
+  const snapshot = loadWorkspaceScene(uiState)
+  assert.ok(snapshot?.lockedRight !== undefined)
+  const boot = resolveBootSceneFromUrl(
+    parseLocationHash('#/c/2?right=views%2Fbuiltin%3Aterminal%2Fworkspace'),
+    snapshot,
+    { inlineDesktop: true },
+  )
+  assert.equal(boot.rightLocked, true)
+  assert.equal(boot.rightStage.tabs.length, 1)
+
+  const home = resolveHomeFrom(snapshot, store)
+  assert.ok(home !== null && home.rightLocked === true && home.rightStage.tabs.length === 1)
+
   store.actions.closeRightStage()
   assert.equal(store.getNavSlice().rightLocked, false)
 })
@@ -209,41 +202,25 @@ test('moveWorkspaceTabToRightStage moves active tab to right with MRU primary fa
   })
   activeStore = store
 
-  // Open Terminal as second primary tab (Conv #1 is now MRU #2)
-  store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  store.actions.openTarget(TERMINAL_TARGET)
+  assert.deepEqual(store.getPrimaryTarget(), TERMINAL_TARGET)
   assert.equal(store.getWorkspaceTabs().strip.tabs.length, 2)
 
-  // Move active Terminal tab to right split -> Conv #1 restores on left, Terminal opens on right!
   store.actions.moveWorkspaceTabToRightStage()
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
   assert.equal(store.getRightOpen(), true)
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
   assert.equal(store.getWorkspaceTabs().strip.tabs.length, 1)
-  assert.equal(
-    store.getWorkspaceTabs().recentlyClosed.length,
-    0,
-    'moving active tab to right split must NOT pollute recentlyClosed',
-  )
+  assert.equal(store.getWorkspaceTabs().recentlyClosed.length, 0)
 
-  // Open Conv #2 as primary, then move background Conv #1 into right stage while staying on Conv #2
   store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
   store.actions.moveWorkspaceTabToRightStage('c/1')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
   assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
-  assert.equal(
-    store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === 'c/1'),
-    false,
-    'moved background tab is detached from primary strip',
-  )
-  assert.equal(
-    store.getWorkspaceTabs().recentlyClosed.length,
-    0,
-    'moving background tab to right split must NOT pollute recentlyClosed',
-  )
+  assert.equal(store.getWorkspaceTabs().strip.tabs.some((tab) => tab.key === 'c/1'), false)
+  assert.equal(store.getWorkspaceTabs().recentlyClosed.length, 0)
 
-  // Sole remaining tab cannot be moved out of primary (would leave primary empty)
+  // Sole remaining tab cannot be moved out of primary
   assert.equal(store.getWorkspaceTabs().strip.tabs.length, 1)
   store.actions.moveWorkspaceTabToRightStage()
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 2 })
@@ -257,59 +234,41 @@ test('Sidebar outer split entries: Activity Rail Shift+Click & Mod+Enter, rail-b
     primaryTarget: { kind: 'conversation', conversationId: 1 },
   })
   activeStore = store
+  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(Sidebar)))
+  const { container } = mounted
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
-  await act(async () => {
-    root!.render(e(HostStoreProviders, { value: store }, e(Sidebar)))
-  })
-
-  // 1. Activity Rail quickEntry Terminal: Shift+Click opens in right split without switching primary
-  const termRailBtn = container.querySelector<HTMLButtonElement>('.activity-rail-quick .rail-quick-btn[aria-label="终端"]')!
-  assert.ok(termRailBtn !== null)
+  const termRailBtn = container.querySelector<HTMLButtonElement>(
+    '.activity-rail-quick .rail-quick-btn[aria-label="终端"]')!
   await act(async () => {
     termRailBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
   })
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 1 })
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-  assert.equal(termRailBtn.classList.contains('rail-btn-split'), true, 'split-open quickEntry shows .rail-btn-split')
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
+  assert.equal(termRailBtn.classList.contains('rail-btn-split'), true)
 
-  // 2. Activity Rail quickEntry Mod+Enter also opens in right split
   await act(async () => {
     store.actions.closeRightStage()
   })
-  await act(async () => {
-    termRailBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
-  })
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  await actKey(termRailBtn, 'Enter', { ctrlKey: true })
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
-  // 3. ViewNavGroup renders pinned views section with split button
   await act(async () => {
     store.actions.closeRightStage()
-    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' })
+    store.actions.openTarget(TRIGGERS_TARGET)
   })
   await flushMicrotasks()
-  const pinnedSplitBtn = container.querySelector<HTMLButtonElement>(
-    '[data-testid="sidebar-pinned-views-section"] .sidebar-split-btn',
-  )
-  assert.ok(pinnedSplitBtn !== null, 'pinned views section exposes split button for Terminal')
-  await act(async () => {
-    pinnedSplitBtn.click()
-  })
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  await actClick(
+    container.querySelector<HTMLButtonElement>('[data-testid="sidebar-pinned-views-section"] .sidebar-split-btn')!)
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
-  // 4. SettingsNavGroup exposes split button on every setting center row
   await act(async () => {
     store.actions.closeRightStage()
     store.actions.openTarget({ kind: 'profiles' })
   })
   await flushMicrotasks()
   const settingsSplitBtns = container.querySelectorAll<HTMLButtonElement>('.settings-nav .sidebar-split-btn')
-  assert.equal(settingsSplitBtns.length, 5, 'all 5 settings centers expose hover split button')
-  await act(async () => {
-    settingsSplitBtns[1]!.click() // Models center
-  })
+  assert.equal(settingsSplitBtns.length, 5)
+  await actClick(settingsSplitBtns[1]!)
   assert.deepEqual(store.getRightTarget(), { kind: 'models' })
 })
 
@@ -318,7 +277,7 @@ test('WorkspaceTabBar SplitOpenMenu (empty -> open Terminal in split; collapsed 
     locale: 'en',
     conversations: SAMPLE_CONVERSATIONS,
     uiContributions: SAMPLE_UI,
-    primaryTarget: { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' },
+    primaryTarget: TRIGGERS_TARGET,
   })
   activeStore = store
 
@@ -336,95 +295,54 @@ test('WorkspaceTabBar SplitOpenMenu (empty -> open Terminal in split; collapsed 
     )
   }
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
-  await act(async () => {
-    root!.render(e(HostStoreProviders, { value: store }, e(ShortcutHarness)))
-  })
+  mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ShortcutHarness)))
+  const { container } = mounted
 
-  // 1. Empty right stage on non-conversation screen: WorkspaceTabBar renders SplitOpenMenu trigger
-  const barPickerBtn = container.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-split-picker-btn"]')
-  assert.ok(barPickerBtn !== null, 'WorkspaceTabBar renders split picker when right stage is empty')
-  await act(async () => {
-    barPickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  })
-  await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
-  const termMenuItem = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) =>
-    el.textContent?.includes('Terminals'),
-  )
-  assert.ok(termMenuItem !== undefined, 'SplitOpenMenu lists pinned Terminal view')
-  await act(async () => {
-    termMenuItem.click()
-  })
+  await openSplitMenuAndPick(
+    container.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-split-picker-btn"]')!, 'Terminals')
   assert.equal(store.getRightOpen(), true)
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+  assert.deepEqual(store.getRightTarget(), TERMINAL_TARGET)
 
-  // 2. RightStageShell renders LockRightStageButton and toggles rightLocked
-  const lockBtn = container.querySelector<HTMLButtonElement>('.right-stage-lock-btn')
-  assert.ok(lockBtn !== null)
+  const lockBtn = container.querySelector<HTMLButtonElement>('.right-stage-lock-btn')!
   assert.equal(lockBtn.getAttribute('aria-pressed'), 'false')
-  await act(async () => {
-    lockBtn.click()
-  })
+  await actClick(lockBtn)
   assert.equal(store.getNavSlice().rightLocked, true)
   assert.equal(lockBtn.getAttribute('aria-pressed'), 'true')
 
-  // 3. Collapse right stage -> WorkspaceTabBar renders expand button -> clicking expands right stage
   await act(async () => {
     store.actions.collapseRightStage()
   })
-  const expandBtn = container.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]')
-  assert.ok(expandBtn !== null, 'collapsed right stage shows expand trigger in WorkspaceTabBar')
-  await act(async () => {
-    expandBtn.click()
-  })
+  await actClick(container.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-split-expand-btn"]')!)
   assert.equal(store.getRightOpen(), true)
 
-  // 4. Close right stage -> Mod+J on non-conversation screen opens split-mode Omnibox
   await act(async () => {
     store.actions.closeRightStage()
   })
-  await act(async () => {
-    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true }))
-  })
+  await actKey(window, 'j', { ctrlKey: true })
   assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', splitMode: true })
 
-  // 5. OmniboxModal with splitMode=true shows badge and opens selected item in right split on plain Enter
-  await act(async () => {
-    root!.render(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(OmniboxModal, { onClose: () => store.actions.setActiveModal(null), splitMode: true }),
-      ),
-    )
-  })
+  await mounted.rerender(
+    e(HostStoreProviders, { value: store },
+      e(OmniboxModal, { onClose: () => store.actions.setActiveModal(null), splitMode: true })),
+  )
   await waitForCondition(() => document.querySelector('[data-testid="omnibox-split-mode-badge"]') !== null)
   const searchInput = document.querySelector<HTMLInputElement>('.palette-modal input')!
-  assert.ok(searchInput !== null)
-  await act(async () => {
-    searchInput.focus()
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    setter.call(searchInput, 'Alpha Task')
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }))
-  })
+  searchInput.focus()
+  await actType(searchInput, 'Alpha Task')
   await waitForCondition(() =>
-    [...document.querySelectorAll<HTMLElement>('.omnibox-row')].some((row) =>
-      row.textContent?.includes('Alpha Task'),
-    ),
+    [...document.querySelectorAll<HTMLElement>('.omnibox-row')].some((r) => r.textContent?.includes('Alpha Task')),
   )
-  await act(async () => {
-    searchInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-  })
+  await actKey(searchInput, 'Enter')
   assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 1 })
-  assert.deepEqual(store.getPrimaryTarget(), { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' })
+  assert.deepEqual(store.getPrimaryTarget(), TRIGGERS_TARGET)
 })
 
 test('review regressions: SplitOpenMenu preserves right ssp.* params, lockedRight survives duplicate cold-boot & manual collapse override, and RightStage compact switcher lists unopened views', async () => {
-  const sessionStorage = createMemoryUiStateStorage()
-  const localStorage = createMemoryUiStateStorage()
-  const uiState = new UiStateStore({ sessionStorage, localStorage, autoBindUnload: false })
+  const uiState = new UiStateStore({
+    sessionStorage: createMemoryUiStateStorage(),
+    localStorage: createMemoryUiStateStorage(),
+    autoBindUnload: false,
+  })
   const store = makeTestStore({
     locale: 'en',
     uiState,
@@ -434,110 +352,48 @@ test('review regressions: SplitOpenMenu preserves right ssp.* params, lockedRigh
   })
   activeStore = store
 
-  // 1. Open parameterized Terminal in right split, switch to Conv #2 in right split, then pick Terminals from SplitOpenMenu -> ssp.id=term-2 MUST be preserved!
-  store.actions.openTarget(
-    { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-2' } },
-    { split: true },
-  )
+  store.actions.openTarget({ ...TERMINAL_TARGET, params: { id: 'term-2' } }, { split: true })
   store.actions.openRightConversation(2)
   assert.deepEqual(store.getRightTarget(), { kind: 'conversation', conversationId: 2 })
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
-  await act(async () => {
-    root!.render(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(RightStageShell, {
-          inline: true,
-          activeConversationId: 1,
-          renderTargetPane: () => e('div', null, 'split'),
-        }),
-      ),
-    )
-  })
-
-  const pickerBtn = container.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!
-  assert.ok(pickerBtn !== null)
-  await act(async () => {
-    pickerBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-  })
-  await waitForCondition(() => document.querySelector('.pane-more-popover [role="menuitem"]') !== null)
-  const termItem = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) =>
-    el.textContent?.includes('Terminals'),
-  )!
-  assert.ok(termItem !== undefined)
-  await act(async () => {
-    termItem.click()
-  })
-  assert.deepEqual(
-    store.getRightTarget(),
-    { kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace', params: { id: 'term-2' } },
-    'selecting an already-open view in SplitOpenMenu must activate it without wiping ssp.* params',
+  mounted = await mountDomRoot(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(RightStageShell, { inline: true, activeConversationId: 1, renderTargetPane: () => e('div', null, 'split') }),
+    ),
   )
+  const { container } = mounted
 
-  // 2. RightStage compact switcher includes unopened Views section (Triggers)
-  const compactTrigger = container.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!
-  await act(async () => {
-    compactTrigger.click()
-  })
+  await openSplitMenuAndPick(container.querySelector<HTMLButtonElement>('.right-stage-wb-picker-btn')!, 'Terminals')
+  assert.deepEqual(store.getRightTarget(), { ...TERMINAL_TARGET, params: { id: 'term-2' } })
+
+  await actClick(container.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-compact-trigger')!)
   await waitForCondition(() => document.querySelector('.helmx-tab-switcher[role="dialog"]') !== null)
-  const triggersRow = document.querySelector<HTMLElement>('[data-section-item-key="view:builtin:triggers/triggers"]')
-  assert.ok(triggersRow !== null, 'RightStage compact switcher lists unopened plugin views')
-  await act(async () => {
-    triggersRow.querySelector<HTMLButtonElement>('.helmx-tab-switcher-item')!.click()
-  })
-  assert.deepEqual(store.getRightTarget(), { kind: 'screen', pluginId: 'builtin:triggers', screenId: 'triggers' })
+  const triggersRow = document.querySelector<HTMLElement>('[data-section-item-key="view:builtin:triggers/triggers"]')!
+  assert.ok(triggersRow !== null)
+  await actClick(triggersRow.querySelector<HTMLButtonElement>('.helmx-tab-switcher-item')!)
+  assert.deepEqual(store.getRightTarget(), TRIGGERS_TARGET)
 
-  // 3. rightLocked duplicate cold-boot preservation & manual collapse override
   await act(async () => {
     store.actions.closeRightStage()
-    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' }, { split: true })
+    store.actions.openTarget(TERMINAL_TARGET, { split: true })
     store.actions.setRightLocked(true)
-    // Switch primary to duplicate Terminal -> auto-collapses without destroying locked stage
-    store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
+    store.actions.openTarget(TERMINAL_TARGET)
   })
   assert.equal(store.getRightOpen(), false)
   assert.equal(store.getNavSlice().rightLocked, true)
 
-  // Cold-boot home landing while landing on duplicate Terminal must preserve lockedRight collapsed (not wipe it!)
   const snapshot = loadWorkspaceScene(uiState)
   assert.ok(snapshot?.lockedRight !== undefined)
-  const homeOnDup = resolveHomeLandingFromScene(
-    snapshot,
-    {
-      conversations: SAMPLE_CONVERSATIONS,
-      conversationsLoaded: true,
-      background: new Map(),
-      plugins: [],
-      pluginsLoaded: false,
-      groupedUi: store.getGroupedUi(),
-      profiles: [],
-      profilesReady: true,
-      locale: 'en',
-      t: (k) => k,
-    },
-    {
-      conversations: SAMPLE_CONVERSATIONS,
-      profiles: [],
-      plugins: [],
-      assetsLoaded: true,
-      grouped: store.getGroupedUi(),
-    },
-    { inlineDesktop: true },
-  )
-  assert.ok(homeOnDup !== null)
-  assert.equal(homeOnDup.rightLocked, true, 'cold boot on duplicate primary must preserve rightLocked')
-  assert.equal(homeOnDup.rightCollapsed, true, 'cold boot on duplicate primary stays collapsed without duplicate render')
-  assert.equal(homeOnDup.rightStage.tabs.length, 1, 'cold boot on duplicate primary preserves locked frame')
+  const homeOnDup = resolveHomeFrom(snapshot, store)
+  assert.ok(homeOnDup !== null && homeOnDup.rightLocked && homeOnDup.rightCollapsed &&
+    homeOnDup.rightStage.tabs.length === 1)
 
-  // Manual expand + manual collapse on duplicate primary overrides lockedAutoCollapsed so leaving stays collapsed
   await act(async () => {
     store.actions.openTarget({ kind: 'overview' }, { split: true })
     store.actions.collapseRightStage()
     store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
   })
-  assert.equal(store.getRightOpen(), false, 'manual collapse must not be overridden when leaving duplicate primary')
+  assert.equal(store.getRightOpen(), false)
 })

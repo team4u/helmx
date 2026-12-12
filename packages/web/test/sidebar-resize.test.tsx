@@ -1,19 +1,7 @@
 /**
  * Desktop navigation sidebar resizable width tests:
- * - Pure model (`sidebar-width-model.ts`): bounds clamping, viewport safety cap,
- *   keyboard stepping, untrusted storage validation, and active-mode predicate;
- * - Desktop `<Sidebar />` interaction: pointer drag (delta tracking, clamping,
- *   pointerup commit, pointercancel/lostpointercapture, zero-move click guard),
- *   double-click reset to 296px, keyboard navigation (`ArrowLeft`/`ArrowRight`/
- *   `Home`/`End`/`Enter`/`0` + modifier passthrough), and i18n ARIA copy;
- * - Persistence via `@helmx/ui` `usePersistedState` (`tier: 'local'`), reload
- *   restoration, corrupted storage recovery, and viewport shrink convergence
- *   preserving wider persisted preference;
- * - Responsive & collapsed safety boundaries: collapsed desktop, rail-only
- *   quickEntry desktop, and mobile drawer (`drawerMode=true`) hide the resizer
- *   and never leak custom width styles;
- * - `<App />` shell integration: `.helmx-shell.is-resizing-sidebar` toggles
- *   during drag and clears cleanly on finish or collapse.
+ * pure width model, pointer/keyboard interactions, persistence, responsive/collapsed
+ * boundaries, and `<App />` `.is-resizing-sidebar` shell integration.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -37,28 +25,26 @@ import {
   stepSidebarWidth,
 } from '../src/shell/sidebar-width-model.js'
 import {
+  actKey,
   ensureHappyDom,
   mountDomRoot,
   resetHappyDom,
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
-import {
-  clearWindowUiStateStorage,
-  createMemoryUiStateStorage,
-  makeTestStore,
-  type TestStoreOverrides,
-} from './helpers/store.js'
+import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
+import { clearWindowUiStateStorage, createMemoryUiStateStorage, type TestStoreOverrides } from './helpers/store.js'
 import { hangingEventStream } from './helpers/sse-stream.js'
 
 ensureHappyDom()
-
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { Sidebar } = await import('../src/shell/Sidebar.js')
 const { App } = await import('../src/App.js')
 
 const SidebarComp: React.ComponentType<SidebarProps> = Sidebar
 const e = React.createElement
+const encoder = new TextEncoder()
 
 const createdMounts: MountedDomRoot[] = []
 const createdStores: Array<ReturnType<typeof makeTestStore>> = []
@@ -66,41 +52,18 @@ const createdUiStores: UiStateStore[] = []
 let savedInnerWidthDesc: PropertyDescriptor | undefined
 
 function setViewportWidth(width: number): void {
-  if (savedInnerWidthDesc === undefined) {
-    savedInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth')
-  }
-  Object.defineProperty(window, 'innerWidth', {
-    value: width,
-    configurable: true,
-    writable: true,
-  })
-}
-
-function restoreViewportWidth(): void {
-  if (savedInnerWidthDesc !== undefined) {
-    Object.defineProperty(window, 'innerWidth', savedInnerWidthDesc)
-    savedInnerWidthDesc = undefined
-  }
+  if (savedInnerWidthDesc === undefined) savedInnerWidthDesc = Object.getOwnPropertyDescriptor(window, 'innerWidth')
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
 }
 
 function makeTrackedStore(overrides: TestStoreOverrides = {}) {
-  const store = makeTestStore({
-    locale: 'en',
-    ...overrides,
-  })
+  const store = makeTestStore({ locale: 'en', ...overrides })
   createdStores.push(store)
   return store
 }
 
-function makeUiStore(
-  local = createMemoryUiStateStorage(),
-  session = createMemoryUiStateStorage(),
-): UiStateStore {
-  const uiState = new UiStateStore({
-    localStorage: local,
-    sessionStorage: session,
-    autoBindUnload: false,
-  })
+function makeUiStore(local = createMemoryUiStateStorage(), session = createMemoryUiStateStorage()): UiStateStore {
+  const uiState = new UiStateStore({ localStorage: local, sessionStorage: session, autoBindUnload: false })
   createdUiStores.push(uiState)
   return uiState
 }
@@ -112,16 +75,13 @@ async function mountTracked(element: React.ReactElement): Promise<MountedDomRoot
 }
 
 function cleanup(): void {
-  while (createdMounts.length > 0) {
-    createdMounts.pop()!.unmount()
+  while (createdMounts.length > 0) createdMounts.pop()!.unmount()
+  while (createdStores.length > 0) createdStores.pop()!.dispose()
+  while (createdUiStores.length > 0) createdUiStores.pop()!.dispose()
+  if (savedInnerWidthDesc !== undefined) {
+    Object.defineProperty(window, 'innerWidth', savedInnerWidthDesc)
+    savedInnerWidthDesc = undefined
   }
-  while (createdStores.length > 0) {
-    createdStores.pop()!.dispose()
-  }
-  while (createdUiStores.length > 0) {
-    createdUiStores.pop()!.dispose()
-  }
-  restoreViewportWidth()
   clearWindowUiStateStorage()
   resetHappyDom()
 }
@@ -142,36 +102,17 @@ function dispatchPointer(
   )
 }
 
-function dispatchKey(
-  el: HTMLElement,
-  key: string,
-  mods: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean } = {},
-): void {
-  el.dispatchEvent(
-    new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key,
-      ...mods,
-    }),
-  )
-}
-
-// ---------------------------------------------------------------------------
-// 1. Pure width model
-// ---------------------------------------------------------------------------
+const widthOf = (el: HTMLElement) => el.style.getPropertyValue('--helmx-sidebar-width')
 
 describe('sidebar-width-model pure helpers', () => {
   test('computeSidebarMaxWidth caps safely by viewport width without inverting below MIN_SIDEBAR_WIDTH', () => {
-    assert.equal(computeSidebarMaxWidth(), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(null), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(Number.NaN), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(0), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(1440), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(MAX_SIDEBAR_WIDTH + MIN_MAIN_STAGE_WIDTH), MAX_SIDEBAR_WIDTH)
-    assert.equal(computeSidebarMaxWidth(880), 880 - MIN_MAIN_STAGE_WIDTH)
-    assert.equal(computeSidebarMaxWidth(861), 861 - MIN_MAIN_STAGE_WIDTH)
-    assert.equal(computeSidebarMaxWidth(600), MIN_SIDEBAR_WIDTH)
+    for (const [input, expected] of [
+      [undefined, MAX_SIDEBAR_WIDTH], [null, MAX_SIDEBAR_WIDTH], [Number.NaN, MAX_SIDEBAR_WIDTH],
+      [0, MAX_SIDEBAR_WIDTH], [1440, MAX_SIDEBAR_WIDTH], [MAX_SIDEBAR_WIDTH + MIN_MAIN_STAGE_WIDTH, MAX_SIDEBAR_WIDTH],
+      [880, 880 - MIN_MAIN_STAGE_WIDTH], [861, 861 - MIN_MAIN_STAGE_WIDTH], [600, MIN_SIDEBAR_WIDTH],
+    ] as const) {
+      assert.equal(computeSidebarMaxWidth(input), expected)
+    }
   })
 
   test('clampSidebarWidth and stepSidebarWidth enforce bounds, rounding, and non-finite fallback', () => {
@@ -195,26 +136,23 @@ describe('sidebar-width-model pure helpers', () => {
     assert.equal(parsePersistedSidebarWidth(340), 340)
     assert.equal(parsePersistedSidebarWidth(180), MIN_SIDEBAR_WIDTH)
     assert.equal(parsePersistedSidebarWidth(999), MAX_SIDEBAR_WIDTH)
-    assert.equal(parsePersistedSidebarWidth('340'), undefined)
-    assert.equal(parsePersistedSidebarWidth(null), undefined)
-    assert.equal(parsePersistedSidebarWidth(undefined), undefined)
-    assert.equal(parsePersistedSidebarWidth(Number.NaN), undefined)
-    assert.equal(parsePersistedSidebarWidth(Number.POSITIVE_INFINITY), undefined)
-    assert.equal(parsePersistedSidebarWidth({ width: 320 }), undefined)
+    for (const bad of ['340', null, undefined, Number.NaN, Number.POSITIVE_INFINITY, { width: 320 }]) {
+      assert.equal(parsePersistedSidebarWidth(bad), undefined)
+    }
   })
 
   test('resolveSidebarResizeActive is true strictly in desktop expanded non-rail-only mode', () => {
     assert.equal(resolveSidebarResizeActive({ drawerMode: false, sidebarCollapsed: false, railOnly: false }), true)
-    assert.equal(resolveSidebarResizeActive({ drawerMode: true, sidebarCollapsed: false, railOnly: false }), false)
-    assert.equal(resolveSidebarResizeActive({ drawerMode: false, sidebarCollapsed: true, railOnly: false }), false)
-    assert.equal(resolveSidebarResizeActive({ drawerMode: false, sidebarCollapsed: false, railOnly: true }), false)
-    assert.equal(resolveSidebarResizeActive({ drawerMode: true, sidebarCollapsed: true, railOnly: true }), false)
+    for (const flags of [
+      { drawerMode: true, sidebarCollapsed: false, railOnly: false },
+      { drawerMode: false, sidebarCollapsed: true, railOnly: false },
+      { drawerMode: false, sidebarCollapsed: false, railOnly: true },
+      { drawerMode: true, sidebarCollapsed: true, railOnly: true },
+    ]) {
+      assert.equal(resolveSidebarResizeActive(flags), false)
+    }
   })
 })
-
-// ---------------------------------------------------------------------------
-// 2. Sidebar resize interactions, keyboard a11y, persistence & boundaries
-// ---------------------------------------------------------------------------
 
 describe('Sidebar resizable width interactions and boundaries', () => {
   afterEach(cleanup)
@@ -224,315 +162,187 @@ describe('Sidebar resizable width interactions and boundaries', () => {
     const resizingEvents: boolean[] = []
     const store = makeTrackedStore({ locale: 'en' })
     const mounted = await mountTracked(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(SidebarComp, { onResizingChange: (dragging) => resizingEvents.push(dragging) }),
-      ),
+      e(HostStoreProviders, { value: store }, e(SidebarComp, { onResizingChange: (d) => resizingEvents.push(d) })),
     )
 
     const aside = mounted.host.querySelector<HTMLElement>('aside.helmx-sidebar')!
     const handle = mounted.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
-    assert.ok(aside !== null, 'sidebar renders')
-    assert.ok(handle !== null, 'desktop expanded sidebar renders resize handle')
-    assert.equal(aside.classList.contains('has-resizer'), true)
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), '296px')
-    assert.equal(handle.getAttribute('role'), 'separator')
-    assert.equal(handle.getAttribute('aria-orientation'), 'vertical')
+    assert.ok(aside.classList.contains('has-resizer') && widthOf(aside) === '296px')
+    assert.ok(handle.getAttribute('role') === 'separator' && handle.getAttribute('aria-orientation') === 'vertical')
     assert.equal(handle.getAttribute('aria-valuemin'), String(MIN_SIDEBAR_WIDTH))
     assert.equal(handle.getAttribute('aria-valuemax'), String(MAX_SIDEBAR_WIDTH))
-    assert.equal(handle.getAttribute('aria-valuenow'), '296')
-    assert.equal(handle.getAttribute('aria-valuetext'), '296px')
+    assert.ok(handle.getAttribute('aria-valuenow') === '296' && handle.getAttribute('aria-valuetext') === '296px')
     assert.equal(handle.getAttribute('aria-label'), 'Resize navigation sidebar')
     assert.equal(handle.getAttribute('title'), 'Drag to resize sidebar (double-click to reset)')
 
-    // Right-click (button=2) does not start drag
-    await act(async () => {
-      dispatchPointer(handle, 'pointerdown', { clientX: 296, button: 2 })
-    })
+    await act(async () => dispatchPointer(handle, 'pointerdown', { clientX: 296, button: 2 }))
     assert.equal(handle.getAttribute('data-dragging'), null)
 
-    // Primary drag right +74px -> 370px
-    await act(async () => {
-      dispatchPointer(handle, 'pointerdown', { clientX: 296, pointerId: 7 })
-    })
-    assert.equal(handle.getAttribute('data-dragging'), 'true')
-    assert.equal(aside.getAttribute('data-resizing'), 'true')
-    assert.equal(resizingEvents.at(-1), true)
+    await act(async () => dispatchPointer(handle, 'pointerdown', { clientX: 296, pointerId: 7 }))
+    assert.ok(handle.getAttribute('data-dragging') === 'true' && aside.getAttribute('data-resizing') === 'true' &&
+      resizingEvents.at(-1) === true)
 
-    await act(async () => {
-      dispatchPointer(handle, 'pointermove', { clientX: 370, pointerId: 7 })
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), '370px')
-    assert.equal(handle.getAttribute('aria-valuenow'), '370')
+    await act(async () => dispatchPointer(handle, 'pointermove', { clientX: 370, pointerId: 7 }))
+    assert.ok(widthOf(aside) === '370px' && handle.getAttribute('aria-valuenow') === '370')
 
-    // Drag beyond max clamps to 440px, then back to 360px before pointerup
-    await act(async () => {
-      dispatchPointer(handle, 'pointermove', { clientX: 900, pointerId: 7 })
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MAX_SIDEBAR_WIDTH}px`)
+    await act(async () => dispatchPointer(handle, 'pointermove', { clientX: 900, pointerId: 7 }))
+    assert.equal(widthOf(aside), `${MAX_SIDEBAR_WIDTH}px`)
     await act(async () => {
       dispatchPointer(handle, 'pointermove', { clientX: 360, pointerId: 7 })
       dispatchPointer(handle, 'pointerup', { clientX: 360, pointerId: 7 })
     })
-    assert.equal(handle.getAttribute('data-dragging'), null)
-    assert.equal(aside.getAttribute('data-resizing'), null)
-    assert.equal(resizingEvents.at(-1), false)
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), '360px')
+    assert.ok(handle.getAttribute('data-dragging') === null && aside.getAttribute('data-resizing') === null &&
+      resizingEvents.at(-1) === false && widthOf(aside) === '360px')
 
-    // Drag far left clamps to MIN_SIDEBAR_WIDTH and pointercancel commits cleanly
     await act(async () => {
       dispatchPointer(handle, 'pointerdown', { clientX: 360, pointerId: 8 })
       dispatchPointer(handle, 'pointermove', { clientX: 100, pointerId: 8 })
       dispatchPointer(handle, 'pointercancel', { clientX: 100, pointerId: 8 })
     })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MIN_SIDEBAR_WIDTH}px`)
-    assert.equal(handle.getAttribute('data-dragging'), null)
+    assert.ok(widthOf(aside) === `${MIN_SIDEBAR_WIDTH}px` && handle.getAttribute('data-dragging') === null)
 
-    // Double-click resets width back to 296px
-    await act(async () => {
-      handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${DEFAULT_SIDEBAR_WIDTH}px`)
-    assert.equal(handle.getAttribute('aria-valuenow'), String(DEFAULT_SIDEBAR_WIDTH))
+    await act(async () => handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true })))
+    assert.ok(widthOf(aside) === `${DEFAULT_SIDEBAR_WIDTH}px` &&
+      handle.getAttribute('aria-valuenow') === String(DEFAULT_SIDEBAR_WIDTH))
   })
 
   test('keyboard accessibility steps by 16px, jumps to Home/End, resets on Enter/0, ignores modified keys, and switches zh-CN copy', async () => {
     setViewportWidth(1280)
-    const store = makeTrackedStore({ locale: 'zh-CN' })
-    const mounted = await mountTracked(e(HostStoreProviders, { value: store }, e(Sidebar)))
-
+    const mounted = await mountTracked(e(HostStoreProviders, { value: makeTrackedStore({ locale: 'zh-CN' }) },
+      e(Sidebar)))
     const aside = mounted.host.querySelector<HTMLElement>('aside.helmx-sidebar')!
     const handle = mounted.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
     assert.equal(handle.getAttribute('aria-label'), '调整左侧导航栏宽度')
     assert.equal(handle.getAttribute('title'), '拖拽调整导航栏宽度（双击恢复默认）')
 
-    await act(async () => {
-      dispatchKey(handle, 'ArrowRight')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP}px`)
-    assert.equal(handle.getAttribute('aria-valuenow'), String(DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP))
+    await actKey(handle, 'ArrowRight')
+    assert.ok(widthOf(aside) === `${DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP}px` &&
+      handle.getAttribute('aria-valuenow') === String(DEFAULT_SIDEBAR_WIDTH + SIDEBAR_WIDTH_STEP))
 
-    await act(async () => {
-      dispatchKey(handle, 'ArrowLeft')
-      dispatchKey(handle, 'ArrowLeft')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${DEFAULT_SIDEBAR_WIDTH - SIDEBAR_WIDTH_STEP}px`)
+    await actKey(handle, 'ArrowLeft')
+    await actKey(handle, 'ArrowLeft')
+    assert.equal(widthOf(aside), `${DEFAULT_SIDEBAR_WIDTH - SIDEBAR_WIDTH_STEP}px`)
 
-    await act(async () => {
-      dispatchKey(handle, 'End')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MAX_SIDEBAR_WIDTH}px`)
+    await actKey(handle, 'End')
+    assert.equal(widthOf(aside), `${MAX_SIDEBAR_WIDTH}px`)
+    await actKey(handle, 'Home')
+    assert.equal(widthOf(aside), `${MIN_SIDEBAR_WIDTH}px`)
 
-    await act(async () => {
-      dispatchKey(handle, 'Home')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MIN_SIDEBAR_WIDTH}px`)
+    await actKey(handle, 'ArrowRight', { ctrlKey: true })
+    await actKey(handle, '0', { metaKey: true })
+    assert.equal(widthOf(aside), `${MIN_SIDEBAR_WIDTH}px`)
 
-    // Modified shortcuts (Ctrl+ArrowRight / Meta+0) must not be intercepted
-    await act(async () => {
-      dispatchKey(handle, 'ArrowRight', { ctrlKey: true })
-      dispatchKey(handle, '0', { metaKey: true })
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MIN_SIDEBAR_WIDTH}px`)
-
-    // Enter resets to default 296px
-    await act(async () => {
-      dispatchKey(handle, 'Enter')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${DEFAULT_SIDEBAR_WIDTH}px`)
-
-    // Move away and verify '0' also resets to default 296px
-    await act(async () => {
-      dispatchKey(handle, 'End')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${MAX_SIDEBAR_WIDTH}px`)
-    await act(async () => {
-      dispatchKey(handle, '0')
-    })
-    assert.equal(aside.style.getPropertyValue('--helmx-sidebar-width'), `${DEFAULT_SIDEBAR_WIDTH}px`)
+    await actKey(handle, 'Enter')
+    assert.equal(widthOf(aside), `${DEFAULT_SIDEBAR_WIDTH}px`)
+    await actKey(handle, 'End')
+    assert.equal(widthOf(aside), `${MAX_SIDEBAR_WIDTH}px`)
+    await actKey(handle, '0')
+    assert.equal(widthOf(aside), `${DEFAULT_SIDEBAR_WIDTH}px`)
   })
 
   test('persists custom width via usePersistedState (local tier), recovers from corrupted values, and converges safely on narrow desktop viewports', async () => {
     setViewportWidth(1280)
     const local = createMemoryUiStateStorage()
-    const uiState1 = makeUiStore(local)
-    const store1 = makeTrackedStore({ uiState: uiState1 })
-
-    const m1 = await mountTracked(e(HostStoreProviders, { value: store1 }, e(Sidebar)))
+    const m1 = await mountTracked(e(HostStoreProviders, { value: makeTrackedStore({ uiState: makeUiStore(local) }) },
+      e(Sidebar)))
     const handle1 = m1.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
     await act(async () => {
       dispatchPointer(handle1, 'pointerdown', { clientX: 296, pointerId: 1 })
       dispatchPointer(handle1, 'pointermove', { clientX: 420, pointerId: 1 })
       dispatchPointer(handle1, 'pointerup', { clientX: 420, pointerId: 1 })
     })
-    assert.equal(m1.host.querySelector<HTMLElement>('aside.helmx-sidebar')!.style.getPropertyValue('--helmx-sidebar-width'), '420px')
+    assert.equal(widthOf(m1.host.querySelector<HTMLElement>('aside.helmx-sidebar')!), '420px')
     m1.unmount()
 
-    // Cold reload with fresh UiStateStore sharing same localStorage restores 420px
-    const uiState2 = makeUiStore(local)
-    const store2 = makeTrackedStore({ uiState: uiState2 })
-    const m2 = await mountTracked(e(HostStoreProviders, { value: store2 }, e(Sidebar)))
+    const m2 = await mountTracked(e(HostStoreProviders, { value: makeTrackedStore({ uiState: makeUiStore(local) }) },
+      e(Sidebar)))
     const aside2 = m2.host.querySelector<HTMLElement>('aside.helmx-sidebar')!
     const handle2 = m2.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
-    assert.equal(aside2.style.getPropertyValue('--helmx-sidebar-width'), '420px')
-    assert.equal(handle2.getAttribute('aria-valuenow'), '420')
+    assert.ok(widthOf(aside2) === '420px' && handle2.getAttribute('aria-valuenow') === '420')
 
-    // Shrinking desktop window to 880px safely caps effective width & aria-valuemax to 400px
     setViewportWidth(880)
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    assert.equal(aside2.style.getPropertyValue('--helmx-sidebar-width'), '400px')
-    assert.equal(handle2.getAttribute('aria-valuemax'), '400')
-    assert.equal(handle2.getAttribute('aria-valuenow'), '400')
+    await act(async () => window.dispatchEvent(new Event('resize')))
+    assert.ok(widthOf(aside2) === '400px' && handle2.getAttribute('aria-valuemax') === '400' &&
+      handle2.getAttribute('aria-valuenow') === '400')
 
-    // Zero-movement click on resizer while viewport-clamped must NOT overwrite the persisted 420px preference
+    // Zero-movement click must NOT overwrite persisted 420px preference
     await act(async () => {
       dispatchPointer(handle2, 'pointerdown', { clientX: 400, pointerId: 2 })
       dispatchPointer(handle2, 'pointerup', { clientX: 400, pointerId: 2 })
     })
-
-    // Widening window back to 1280px restores persisted 420px preference
     setViewportWidth(1280)
-    await act(async () => {
-      window.dispatchEvent(new Event('resize'))
-    })
-    assert.equal(aside2.style.getPropertyValue('--helmx-sidebar-width'), '420px')
+    await act(async () => window.dispatchEvent(new Event('resize')))
+    assert.equal(widthOf(aside2), '420px')
     m2.unmount()
 
     // Corrupted persisted storage falls back safely to 296px
     const badLocal = createMemoryUiStateStorage()
-    const badUi = makeUiStore(badLocal)
-    badUi.set({ owner: 'host', key: SIDEBAR_WIDTH_STATE_KEY }, 'not-a-width', { tier: 'local' })
-    const badReloadUi = makeUiStore(badLocal)
-    const badStore = makeTrackedStore({ uiState: badReloadUi })
-    const mBad = await mountTracked(e(HostStoreProviders, { value: badStore }, e(Sidebar)))
-    assert.equal(
-      mBad.host.querySelector<HTMLElement>('aside.helmx-sidebar')!.style.getPropertyValue('--helmx-sidebar-width'),
-      `${DEFAULT_SIDEBAR_WIDTH}px`,
-    )
+    makeUiStore(badLocal).set({ owner: 'host', key: SIDEBAR_WIDTH_STATE_KEY }, 'not-a-width', { tier: 'local' })
+    const mBad = await mountTracked(e(HostStoreProviders,
+      { value: makeTrackedStore({ uiState: makeUiStore(badLocal) }) }, e(Sidebar)))
+    assert.equal(widthOf(mBad.host.querySelector<HTMLElement>('aside.helmx-sidebar')!), `${DEFAULT_SIDEBAR_WIDTH}px`)
   })
 
   test('hides resizer and removes custom width when collapsed, in rail-only mode, or in mobile drawer mode', async () => {
     setViewportWidth(1280)
     const quickEntryUi: PluginUiContribution[] = [
-      {
-        pluginId: 'builtin:terminal',
-        surface: 'screen',
-        spec: { id: 'workspace', label: 'Terminals', icon: 'terminal' },
-      },
-      {
-        pluginId: 'builtin:terminal',
-        surface: 'sidebar.item',
-        spec: {
-          id: 'terminal-workspace',
-          label: 'Terminals',
-          icon: 'terminal',
-          target: 'screen:builtin:terminal/workspace',
-          quickEntry: true,
-        },
-      },
+      { pluginId: 'builtin:terminal', surface: 'screen',
+        spec: { id: 'workspace', label: 'Terminals', icon: 'terminal' } },
+      { pluginId: 'builtin:terminal', surface: 'sidebar.item',
+        spec: { id: 'terminal-workspace', label: 'Terminals', icon: 'terminal',
+          target: 'screen:builtin:terminal/workspace', quickEntry: true } },
     ]
-    const local = createMemoryUiStateStorage()
-    const uiState = makeUiStore(local)
+    const uiState = makeUiStore()
     uiState.set({ owner: 'host', key: SIDEBAR_WIDTH_STATE_KEY }, 380, { tier: 'local' })
-
-    const store = makeTrackedStore({
-      uiState,
-      uiContributions: quickEntryUi,
-      primaryTarget: { kind: 'profiles' },
-    })
+    const store = makeTrackedStore({ uiState, uiContributions: quickEntryUi, primaryTarget: { kind: 'profiles' } })
     const mounted = await mountTracked(e(HostStoreProviders, { value: store }, e(Sidebar)))
-
-    // 1) Desktop expanded -> resizer mounted and 380px applied
     const aside = () => mounted.host.querySelector<HTMLElement>('aside.helmx-sidebar')!
-    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') !== null)
-    assert.equal(aside().style.getPropertyValue('--helmx-sidebar-width'), '380px')
-    assert.equal(aside().classList.contains('has-resizer'), true)
 
-    // 2) Collapsed desktop -> resizer hidden and inline width removed
-    await act(async () => {
-      store.actions.setSidebarCollapsed(true)
-    })
-    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') === null)
-    assert.equal(aside().style.getPropertyValue('--helmx-sidebar-width'), '')
-    assert.equal(aside().classList.contains('has-resizer'), false)
+    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') !== null && widthOf(aside()) === '380px' &&
+      aside().classList.contains('has-resizer'))
 
-    // Expand again -> custom 380px restored
-    await act(async () => {
-      store.actions.setSidebarCollapsed(false)
-    })
-    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') !== null)
-    assert.equal(aside().style.getPropertyValue('--helmx-sidebar-width'), '380px')
+    await act(async () => store.actions.setSidebarCollapsed(true))
+    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') === null && widthOf(aside()) === '' &&
+      !aside().classList.contains('has-resizer'))
 
-    // 3) Rail-only quickEntry without plugin sidebar claim -> resizer hidden and inline width removed
-    await act(async () => {
-      store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal', screenId: 'workspace' })
-    })
-    assert.equal(aside().classList.contains('helmx-sidebar-rail-only'), true)
-    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') === null)
-    assert.equal(aside().style.getPropertyValue('--helmx-sidebar-width'), '')
-    assert.equal(aside().classList.contains('has-resizer'), false)
+    await act(async () => store.actions.setSidebarCollapsed(false))
+    assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') !== null && widthOf(aside()) === '380px')
 
-    // Return to settings -> resizer & 380px back
-    await act(async () => {
-      store.actions.openTarget({ kind: 'profiles' })
-    })
+    await act(async () => store.actions.openTarget({ kind: 'screen', pluginId: 'builtin:terminal',
+      screenId: 'workspace' }))
+    assert.ok(aside().classList.contains('helmx-sidebar-rail-only') &&
+      mounted.host.querySelector('.helmx-sidebar-resizer') === null && widthOf(aside()) === '' &&
+        !aside().classList.contains('has-resizer'))
+
+    await act(async () => store.actions.openTarget({ kind: 'profiles' }))
     assert.ok(mounted.host.querySelector('.helmx-sidebar-resizer') !== null)
 
-    // 4) Mobile drawer mode -> resizer hidden and no inline width applied to drawer
-    await mounted.rerender(
-      e(HostStoreProviders, { value: store }, e(SidebarComp, { drawerMode: true, drawerOpen: true })),
-    )
-    assert.ok(document.querySelector('.helmx-sidebar-resizer') === null)
+    await mounted.rerender(e(HostStoreProviders, { value: store },
+      e(SidebarComp, { drawerMode: true, drawerOpen: true })))
     const drawerAside = document.querySelector<HTMLElement>('aside.helmx-sidebar')!
-    assert.ok(drawerAside !== null)
-    assert.equal(drawerAside.style.getPropertyValue('--helmx-sidebar-width'), '')
-    assert.equal(drawerAside.classList.contains('has-resizer'), false)
+    assert.ok(document.querySelector('.helmx-sidebar-resizer') === null && widthOf(drawerAside) === '' &&
+      !drawerAside.classList.contains('has-resizer'))
   })
 
   test('App shell wires .is-resizing-sidebar during desktop drag and clears on pointerup', async (t) => {
     setViewportWidth(1280)
-    const originalFetch = globalThis.fetch
-    const encoder = new TextEncoder()
-    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input)
-      if (path === '/api/auth/status') {
-        return new Response(JSON.stringify({ configured: true, authenticated: true }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      if (path === '/api/events') {
-        return new Response(
-          hangingEventStream(
-            (send) => {
-              send(
-                encoder.encode(
-                  `event: snapshot\ndata: ${JSON.stringify({ bootId: 'test', seq: 1, conversations: [], pendingAsks: [], plugins: [], ui: [] })}\n\n`,
-                ),
-              )
-            },
-            { signal: init?.signal },
-          ),
-          { status: 200 },
-        )
-      }
-      if (path === '/api/profiles') {
-        return new Response(JSON.stringify([{ id: 'assistant', name: 'Assistant' }]), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        })
-      }
-      return new Response(JSON.stringify([]), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-    }) as typeof fetch
-    t.onTestFinished(() => {
-      globalThis.fetch = originalFetch
-    })
+    const fetchStub = stubFetchJson(
+      [
+        { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
+        {
+          match: '/api/events',
+          respond: ({ signal }: RecordedFetchCall) =>
+            new Response(
+              hangingEventStream((send) => { send(encoder.encode(makeSnapshotFrame({ bootId: 'test', seq: 1 }))) },
+                { signal }),
+              { status: 200 },
+            ),
+        },
+        { match: '/api/profiles', respond: [{ id: 'assistant', name: 'Assistant' }] },
+      ],
+      { fallback: [] },
+    )
+    t.onTestFinished(() => fetchStub.restore())
 
     window.history.replaceState(null, '', '#/settings/profiles')
     const mounted = await mountTracked(e(App))
@@ -542,9 +352,7 @@ describe('Sidebar resizable width interactions and boundaries', () => {
     const handle = mounted.host.querySelector<HTMLDivElement>('.helmx-sidebar-resizer')!
     assert.equal(shell.classList.contains('is-resizing-sidebar'), false)
 
-    await act(async () => {
-      dispatchPointer(handle, 'pointerdown', { clientX: 296, pointerId: 1 })
-    })
+    await act(async () => dispatchPointer(handle, 'pointerdown', { clientX: 296, pointerId: 1 }))
     assert.equal(shell.classList.contains('is-resizing-sidebar'), true)
 
     await act(async () => {
@@ -552,9 +360,6 @@ describe('Sidebar resizable width interactions and boundaries', () => {
       dispatchPointer(handle, 'pointerup', { clientX: 344, pointerId: 1 })
     })
     assert.equal(shell.classList.contains('is-resizing-sidebar'), false)
-    assert.equal(
-      mounted.host.querySelector<HTMLElement>('aside.helmx-sidebar')!.style.getPropertyValue('--helmx-sidebar-width'),
-      '344px',
-    )
+    assert.equal(widthOf(mounted.host.querySelector<HTMLElement>('aside.helmx-sidebar')!), '344px')
   })
 })
