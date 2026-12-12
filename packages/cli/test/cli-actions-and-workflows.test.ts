@@ -411,6 +411,15 @@ test('conversations entry: parses and validates [id] <entryId> and --current', a
   const getBadExtra = await runCliCaptured(['conversations', 'get', 'bad', 'extra', '--json'], env)
   assert.equal(getBadExtra.code, 1)
   assert.equal(parseCliError(getBadExtra).code, 'invalid_id')
+
+  // conversations file keeps its exact original missing-positional guidance copy.
+  const fileNoArgs = await runCliCaptured(['conversations', 'file', '--json'], env)
+  assert.equal(fileNoArgs.code, 1)
+  assert.equal(parseCliError(fileNoArgs).code, 'missing_positional')
+  assert.equal(
+    parseCliError(fileNoArgs).message,
+    'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
+  )
 })
 
 test('conversations grep: parses [id] <pattern> with --current shift, preserves literal --limit rules, and renders human/json output', async (t) => {

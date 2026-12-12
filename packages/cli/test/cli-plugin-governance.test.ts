@@ -622,5 +622,13 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
     assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)
   }
+  const convBeforeParams = await runCliCaptured(
+    ['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad', '--json'],
+    env,
+  )
+  assert.equal(convBeforeParams.code, 1)
+  const convBeforeParamsErr = JSON.parse(convBeforeParams.err) as { error?: { code?: string; message?: string } }
+  assert.equal(convBeforeParamsErr.error?.code, 'invalid_flag_value')
+  assert.equal(convBeforeParamsErr.error?.message, '--conversation must be a positive integer conversation ID')
   assert.equal(hub.recorded.hits.length, hitsBeforeBad)
 })

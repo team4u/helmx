@@ -110,15 +110,13 @@ const GREP_FLAG_HELP: Readonly<Record<string, string>> = {
 function parseOptionalConvAndRequiredArg(
   ctx: CommandContext,
   label: string,
+  missingMessage = `missing <${label}> positional argument ([id] <${label}>; use --current for target conversation)`,
 ): { conversationId: number; arg: string } {
   const first = ctx.positionals[0]
   const second = ctx.positionals[1]
   assertNoExtraPositionals(ctx.positionals, 2)
   if (first === undefined) {
-    throw new CliError(
-      `missing <${label}> positional argument ([id] <${label}>; use --current for target conversation)`,
-      'missing_positional',
-    )
+    throw new CliError(missingMessage, 'missing_positional')
   }
   return {
     conversationId: resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env),
@@ -151,7 +149,11 @@ const CONVERSATIONS_FILE_COMMAND: CommandSpec = {
   ],
   positional: '[id] <path>',
   async run(ctx: CommandContext) {
-    const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(ctx, 'path')
+    const { conversationId: id, arg: filePath } = parseOptionalConvAndRequiredArg(
+      ctx,
+      'path',
+      'missing <path> positional argument ([id] <path>, or pass --current for the conversation target)',
+    )
     if (filePath.trim() === '') {
       throw new CliError('workspace file path cannot be empty', 'invalid_path')
     }

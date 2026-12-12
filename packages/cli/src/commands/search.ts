@@ -173,7 +173,12 @@ function validateOmniboxContextInput(
     throw new CliError('--conversation and --current are mutually exclusive', 'conflicting_flags')
   }
   const next: Record<string, unknown> = { ...input }
-  if (hasCurrent) {
+  if (hasConversation) {
+    const cid = next['conversationId']
+    if (typeof cid !== 'number' || !Number.isSafeInteger(cid) || cid <= 0) {
+      throw new CliError('--conversation must be a positive integer conversation ID', 'invalid_flag_value')
+    }
+  } else if (hasCurrent) {
     next['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
   }
   for (const [field, flagName] of OMNIBOX_CONTEXT_ID_FIELDS) {
