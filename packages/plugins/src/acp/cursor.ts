@@ -7,7 +7,7 @@ import type { AssistantMessage, ImageContent, Message, TextContent, ThinkingCont
 import type { AcpConversationBinding, AcpTurnTrace } from './session-doc-types.js'
 
 export const ACP_HANDOFF_BUDGET_BYTES = 32 * 1024
-export const ACP_SESSION_CONTEXT_BUDGET_BYTES = 8 * 1024
+export const ACP_SESSION_CONTEXT_BUDGET_BYTES = 10 * 1024
 export const ACP_HANDOFF_TOOL_RESULT_MAX_BYTES = 1536
 export const ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES = 300
 export const ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES = 2 * 1024
@@ -222,6 +222,41 @@ function extractPureMemoryTopics(raw: string): string | undefined {
   return `<memory_topics>\n${bullets.join('\n')}\n</memory_topics>`
 }
 
+const EXCLUDED_SESSION_CONTEXT_SECTION_IDS = new Set([
+  'profile.system',
+  'memory',
+  'memory.content',
+  'memory.topics',
+  'memory.guide',
+  'prompt.actions',
+  'profile.skills',
+  'acp.workspace_handoff',
+  'plan',
+])
+
+function isExcludedSessionContextSectionId(id: string): boolean {
+  return (
+    EXCLUDED_SESSION_CONTEXT_SECTION_IDS.has(id) ||
+    id.startsWith('prompt.tools') ||
+    id.startsWith('plan.')
+  )
+}
+
+function extractActiveSwarmGroupContent(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (trimmed === '') return undefined
+  const startIdx = trimmed.indexOf('<active_swarm_group')
+  if (startIdx === -1) return undefined
+  const endTag = '</active_swarm_group>'
+  const endIdx = trimmed.lastIndexOf(endTag)
+  if (endIdx !== -1 && endIdx > startIdx) {
+    const slice = trimmed.slice(startIdx, endIdx + endTag.length).trim()
+    return slice !== '' ? slice : undefined
+  }
+  const rest = trimmed.slice(startIdx).trim()
+  return rest !== '' ? rest : undefined
+}
+
 export interface BuildAcpSessionContextOptions {
   readonly profileSystemPrompt?: string
   readonly systemSections?: ReadonlyMap<string, string>
@@ -230,16 +265,17 @@ export interface BuildAcpSessionContextOptions {
 }
 
 /**
- * Build a strictly whitelisted, `<= 8 KiB` `<helmx_session_context>` prefix injected ONLY on a
+ * Build a strictly whitelisted, `<= 10 KiB` `<helmx_session_context>` prefix injected ONLY on a
  * fresh `session/new` open (never on warm incremental turns or cold resume).
  *
  * Whitelisted sources:
  * - Profile system prompt (`profileSystemPrompt` or `sections['profile.system']`);
  * - Pure long-term memory knowledge (`sections['memory.content']` / `sections['memory']`,
- *   stripping host LLM tool instructions, plus pure topic bullets from `sections['memory.topics']`).
+ *   stripping host LLM tool instructions, plus pure topic bullets from `sections['memory.topics']`);
+ * - Active Swarm group collaboration rules (any non-excluded section containing `<active_swarm_group`).
  *
  * Strictly excludes `prompt.tools.*`, `prompt.actions` / `<available_actions>`, `profile.skills` /
- * `load_skill`, `ask_user`, `acp.workspace_handoff`, and any other host LLM tool instructions.
+ * `load_skill`, `ask_user`, `memory.guide`, `acp.workspace_handoff`, and any other host LLM tool instructions.
  */
 export function buildAcpSessionContextPrefix(
   opts: BuildAcpSessionContextOptions,
@@ -279,6 +315,14 @@ export function buildAcpSessionContextPrefix(
       const pureTopics = extractPureMemoryTopics(redact(rawTopics))
       if (pureTopics !== undefined) {
         parts.push(pureTopics)
+      }
+    }
+    for (const [id, text] of sections) {
+      if (isExcludedSessionContextSectionId(id)) continue
+      if (!text.includes('<active_swarm_group')) continue
+      const swarmRules = extractActiveSwarmGroupContent(redact(text))
+      if (swarmRules !== undefined) {
+        parts.push(swarmRules)
       }
     }
   }

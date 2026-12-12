@@ -8,8 +8,8 @@
  * - `before_turn`: ZERO `<available_acp_agents>` catalog injection; injects `<= 2 KiB` `<acp_workspace_summary>` ONLY when switching to a non-ACP LLM with unsynced `acp_turns`;
  * - `service.liveTasks()` blocks `PluginHost.disable` with `409 plugin_has_live_tasks`, warm idle allows clean disable & cleanup;
  * - `409 acp_agent_busy` blocks `remove` / `save` during active execution;
- * - `maxConcurrentSessions` LRU idle eviction & `429 acp_agent_capacity_exhausted`;
- * - `conversation.deleted` incremental cleanup + `reconcile()` orphan/TTL/deleted-agent cleanup on `ctx.kv('executions')`.
+ * - `maxConcurrentSessions` LRU idle eviction, FIFO waiter queue timeout (`429 acp_pool_capacity_timeout`),
+ *   `conversation.deleted` slot cleanup, and idle slot park on `swarm-worker-archived` upsert.
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -32,19 +32,14 @@ import {
 } from '@helmx/protocol'
 import {
   ACP_AGENTS_DOC,
-  ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_RUNTIME_DOC,
   ACP_TURNS_DOC,
   ACP_WORKSPACE_HANDOFF_SECTION_ID,
-  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
   createAcpPlugin,
-  type AcpExecutionRecord,
   type AcpSessionRuntimeDoc,
   type AcpTurnsSessionDoc,
-  type SwarmMemberDriverCapability,
 } from '../src/acp.js'
-import { ACP_EXECUTION_MAX_ENTRIES } from '../src/acp/contracts.js'
 import {
   MemoryConfigStore,
   MemoryDocStore,
@@ -665,20 +660,20 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(await handoffFor(2, 1), undefined)
   })
 
-  test('capacity LRU idle eviction, 429 exhaustion, 409 acp_agent_busy, conversation.deleted & reconcile cleanup', async () => {
-    const env = await setup()
+  test('capacity LRU idle eviction, 429 waiter timeout, 409 acp_agent_busy, conversation.deleted cleanup, and archive park', async () => {
+    const env = await setup({ pluginOpts: { capacityWaitTimeoutMs: 120 } })
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'cap1',
       name: 'Cap 1',
       enabled: true,
       command: process.execPath,
       args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_DELAY_MS: '250' },
+      env: { FAKE_ACP_DELAY_MS: '350' },
       maxConcurrentSessions: 1,
       selectedModels: [{ id: 'fake-model-1' }],
     })
 
-    // Start one active turn on conv 1 -> 2nd concurrent on conv 2 fails with 429, remove & save fail with 409 acp_agent_busy
+    // Start one active turn on conv 1 -> 2nd concurrent on conv 2 times out waiting with 429, remove & save fail with 409 acp_agent_busy
     const firstTurn = env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'slot 1' })
     await waitFor(
       () => {
@@ -687,6 +682,14 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       },
       { timeoutMs: 3000 },
     )
+
+    // Archiving upsert while slot is running MUST NOT interrupt the in-flight turn
+    await env.emitHostEvent('conversation.upsert', {
+      type: 'conversation.upsert',
+      conversation: { ...env.conversations.get(1)!, tags: ['swarm-worker-archived'] },
+    })
+    const rtWhileBusy = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
+    assert.equal(rtWhileBusy?.activeTurn?.status, 'running')
 
     const secondDuringBusy = await env.runProviderTurn({ conversationId: 2, agentId: 'cap1', prompt: 'slot 2' })
     assert.equal(secondDuringBusy.stopReason, 'error')
@@ -720,118 +723,33 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     })
     assert.equal(secondAfterIdle.stopReason, 'stop')
 
+    // Now slot 2 is warm idle -> archiving upsert immediately parks the idle warm slot!
+    const rtBeforeArchive = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 2).value as AcpSessionRuntimeDoc
+    assert.equal(rtBeforeArchive.processState, 'warm')
+    await env.emitHostEvent('conversation.upsert', {
+      type: 'conversation.upsert',
+      conversation: { ...env.conversations.get(2)!, completionSeq: 1, tags: ['swarm-worker-archived'] },
+    })
+    const rtAfterArchive = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 2).value as AcpSessionRuntimeDoc
+    assert.equal(rtAfterArchive.processState, 'standby')
+    const listedAfterArchive = (await env.host.invokeAction(ACP_PLUGIN_ID, 'list', {})) as {
+      warmIdleProcesses: number
+    }
+    assert.equal(listedAfterArchive.warmIdleProcesses, 0)
+
+    // conversation.deleted also cleans up any live warm slot
+    const thirdTurn = await env.runProviderTurn({ conversationId: 2, agentId: 'cap1', prompt: 'slot 2 warm again' })
+    assert.equal(thirdTurn.stopReason, 'stop')
+    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 2 })
+    const listedAfterDelete = (await env.host.invokeAction(ACP_PLUGIN_ID, 'list', {})) as {
+      warmIdleProcesses: number
+    }
+    assert.equal(listedAfterDelete.warmIdleProcesses, 0)
+
     // Warm idle processes do NOT block plugin disable!
+    const fourthTurn = await env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'warm before disable' })
+    assert.equal(fourthTurn.stopReason, 'stop')
     await env.host.disable(ACP_PLUGIN_ID)
     assert.equal(env.host.list().find((p) => p.id === ACP_PLUGIN_ID)?.enabled, false)
-
-    // Re-enable and verify reconcile cleans orphan/TTL/deleted-agent records in executions KV
-    await env.host.enable(ACP_PLUGIN_ID)
-    const now = Date.now()
-    const makeRec = (overrides: Partial<AcpExecutionRecord>): AcpExecutionRecord => ({
-      executionId: 'acp_rec',
-      agentId: 'cap1',
-      parentConversationId: 2,
-      nodeId: 'local',
-      cwd: env.tmp,
-      model: 'fake-model-1',
-      status: 'completed',
-      toolCalls: [],
-      outputPreview: '',
-      createdAt: now,
-      updatedAt: now,
-      ...overrides,
-    })
-
-    // Seed KV directly to simulate pre-restart persisted state:
-    // 1) deleted conversation, 2) deleted agent, 3) expired TTL (>7d), 4) surviving 'running' -> converted to 'idle'
-    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_conv', JSON.stringify(makeRec({ executionId: 'acp_orphan_conv', parentConversationId: 999 })))
-    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_agent', JSON.stringify(makeRec({ executionId: 'acp_orphan_agent', agentId: 'removed-agent' })))
-    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired', JSON.stringify(makeRec({ executionId: 'acp_expired', updatedAt: now - 8 * 24 * 60 * 60 * 1000 })))
-    env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_crashed_run', JSON.stringify(makeRec({ executionId: 'acp_crashed_run', status: 'running' })))
-
-    // Restart plugin to re-hydrate KV and run reconcile()
-    await env.host.disable(ACP_PLUGIN_ID)
-    await env.host.enable(ACP_PLUGIN_ID)
-
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_conv'), undefined)
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_orphan_agent'), undefined)
-    assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, 'acp_expired'), undefined)
-    const crashedInspected = (await env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', {
-      executionId: 'acp_crashed_run',
-    })) as { status: string }
-    assert.equal(crashedInspected.status, 'idle')
-
-    // conversation.deleted incrementally removes KV records for conversation 2
-    await env.emitHostEvent('conversation.deleted', { type: 'conversation.deleted', conversationId: 2 })
-    await assert.rejects(
-      env.host.invokeAction(ACP_PLUGIN_ID, 'inspect', { executionId: 'acp_crashed_run' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-    )
-
-    // Verify Swarm driver active turn ALSO blocks disable via liveTasks()
-    const swarmCap = env.host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)[0]!.impl
-    const spawned = await swarmCap.spawn({
-      groupId: 'grp-lc',
-      memberName: 'w1',
-      agentType: 'acp:cap1',
-      parentConversationId: 1,
-      nodeId: 'local',
-      cwd: env.tmp,
-      model: 'fake-model-1',
-      principal: 'plugin:builtin:swarm:grp-lc:w1',
-      allowActions: ['builtin:swarm.board_read'],
-    })
-    const settled = deferred<void>()
-    swarmCap.onSettled(() => settled.resolve())
-    await swarmCap.deliverInput(spawned.executionId, 'swarm work', { requestId: 'req-lc-1' })
-    await assert.rejects(
-      env.host.disable(ACP_PLUGIN_ID),
-      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks',
-    )
-    await settled.promise
-    await swarmCap.dispose(spawned.executionId)
-    await env.host.disable(ACP_PLUGIN_ID)
-  })
-
-  test('reconcile bounds executions KV to ACP_EXECUTION_MAX_ENTRIES by dropping the stalest records first', async () => {
-    const env = await setup()
-    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'cap-ovf',
-      name: 'Cap Overflow',
-      enabled: true,
-      command: process.execPath,
-      args: [FAKE_CLI_PATH],
-      selectedModels: [{ id: 'fake-model-1' }],
-    })
-
-    const now = Date.now()
-    const total = ACP_EXECUTION_MAX_ENTRIES + 5
-    for (let i = 0; i < total; i += 1) {
-      const id = `acp_ovf_${String(i).padStart(4, '0')}`
-      const rec: AcpExecutionRecord = {
-        executionId: id,
-        agentId: 'cap-ovf',
-        parentConversationId: 1,
-        nodeId: 'local',
-        cwd: env.tmp,
-        model: 'fake-model-1',
-        status: 'completed',
-        toolCalls: [],
-        outputPreview: '',
-        createdAt: now - (total - i) * 1000,
-        updatedAt: now - (total - i) * 1000,
-      }
-      env.kvStore.put(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, id, JSON.stringify(rec))
-    }
-
-    await env.host.disable(ACP_PLUGIN_ID)
-    await env.host.enable(ACP_PLUGIN_ID)
-
-    const remaining = env.kvStore.list(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV).items
-    assert.equal(remaining.length, ACP_EXECUTION_MAX_ENTRIES)
-    for (let i = 0; i < 5; i += 1) {
-      assert.equal(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, `acp_ovf_${String(i).padStart(4, '0')}`), undefined)
-    }
-    assert.ok(env.kvStore.get(ACP_PLUGIN_ID, ACP_EXECUTIONS_KV, `acp_ovf_${String(total - 1).padStart(4, '0')}`) !== undefined)
   })
 })

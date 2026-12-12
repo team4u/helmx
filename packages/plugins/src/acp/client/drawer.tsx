@@ -284,7 +284,7 @@ export function AcpAgentDrawer({
             {creating && onApplyPreset && (
               <Card variant="subtle">
                 <div className="acp-preset-bar">
-                  <span className="acp-exec-section-title">{t(ACP_PRESETS_LABEL)}</span>
+                  <span className="acp-section-title">{t(ACP_PRESETS_LABEL)}</span>
                   <div className="acp-preset-buttons">
                     {ACP_AGENT_PRESETS.map((preset) => (
                       <Button

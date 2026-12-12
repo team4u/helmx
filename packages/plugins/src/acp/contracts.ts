@@ -1,7 +1,6 @@
 /**
  * Pure contracts, constants, JSON schemas, and validation helpers for `builtin:acp`.
  */
-import { randomBytes } from 'node:crypto'
 import {
   DEFAULT_NODE_ID,
   HelmxError,
@@ -20,7 +19,6 @@ export const ACP_SCREEN_ID = 'acp' as const
 export const ACP_SKILL_ID = 'acp' as const
 export const ACP_AGENTS_DOC = 'agents' as const
 export const ACP_STATUS_DOC = 'status' as const
-export const ACP_EXECUTIONS_KV = 'executions' as const
 export const ACP_WORKSPACE_HANDOFF_SECTION_ID = 'acp.workspace_handoff' as const
 export const ACP_CLIENT_NAME = 'helmx' as const
 export const ACP_CLIENT_VERSION = '0.1.0' as const
@@ -49,10 +47,7 @@ export const ACP_CANCEL_DRAIN_MS = 1_500
 export const ACP_PIPE_OPEN_TIMEOUT_MS = 30_000
 export const ACP_PROBE_TIMEOUT_MS = 30_000
 export const ACP_IDLE_SWEEP_INTERVAL_MS = 60_000
-
-export const ACP_EXECUTION_TTL_MS = 7 * 24 * 60 * 60 * 1000
-export const ACP_EXECUTION_MAX_ENTRIES = 500
-export const ACP_EXECUTION_MAX_BYTES = 64 * 1024
+export const ACP_CAPACITY_WAIT_TIMEOUT_MS = 120_000
 
 export interface AcpModelOption {
   /** Raw modelId reported by the upstream ACP agent. */
@@ -164,35 +159,6 @@ export interface AcpToolCallRecord {
   outputPreview?: string
 }
 
-export type AcpExecutionStatus =
-  | 'running'
-  | 'awaiting_ask'
-  | 'idle'
-  | 'completed'
-  | 'failed'
-  | 'aborted'
-
-export interface AcpExecutionRecord {
-  executionId: string
-  agentId: string
-  parentConversationId: number
-  nodeId: string
-  cwd: string
-  model: string
-  thinkingLevel?: string
-  acpSessionId?: string
-  status: AcpExecutionStatus
-  toolCalls: AcpToolCallRecord[]
-  thoughtSummary?: string
-  outputPreview: string
-  usage?: AcpUsage
-  lastError?: string
-  resumable?: boolean
-  loadable?: boolean
-  createdAt: number
-  updatedAt: number
-}
-
 export interface AcpProbeResult {
   ok: boolean
   nodeId: string
@@ -206,7 +172,7 @@ export interface AcpProbeResult {
 }
 
 // ---------------------------------------------------------------------------
-// JSON Schemas for 6 public ctx.actions
+// JSON Schemas for 5 public ctx.actions
 // ---------------------------------------------------------------------------
 
 export const ACP_MODEL_OPTION_SCHEMA = s.object({
@@ -353,46 +319,6 @@ export const ACP_PARK_OUTPUT_SCHEMA = s.object({
   busySkipped: s.integer({ minimum: 0 }),
 })
 
-export const ACP_INSPECT_INPUT_SCHEMA = s.object({
-  executionId: s.string({ minLength: 1, description: 'ACP execution ID (e.g. acp_...)' }),
-})
-
-export const ACP_USAGE_SCHEMA = s.object({
-  inputTokens: s.integer({ minimum: 0 }),
-  outputTokens: s.integer({ minimum: 0 }),
-  cacheReadTokens: s.optional(s.integer({ minimum: 0 })),
-  cacheWriteTokens: s.optional(s.integer({ minimum: 0 })),
-  thoughtTokens: s.optional(s.integer({ minimum: 0 })),
-  totalTokens: s.integer({ minimum: 0 }),
-})
-
-export const ACP_TOOL_CALL_SCHEMA = s.object({
-  toolCallId: s.string(),
-  title: s.optional(s.string()),
-  kind: s.optional(s.string()),
-  status: s.optional(s.string()),
-  startedAt: s.optional(s.number()),
-  updatedAt: s.optional(s.number()),
-  inputPreview: s.optional(s.string()),
-  outputPreview: s.optional(s.string()),
-})
-
-export const ACP_INSPECT_OUTPUT_SCHEMA = s.object({
-  executionId: SCHEMA_PRIMITIVES.nonEmptyString,
-  agentId: SCHEMA_PRIMITIVES.nonEmptyString,
-  nodeId: SCHEMA_PRIMITIVES.nonEmptyString,
-  cwd: SCHEMA_PRIMITIVES.nonEmptyString,
-  model: SCHEMA_PRIMITIVES.nonEmptyString,
-  thinkingLevel: s.optional(s.string()),
-  status: s.enum(['running', 'awaiting_ask', 'idle', 'completed', 'failed', 'aborted']),
-  toolCalls: s.array(ACP_TOOL_CALL_SCHEMA),
-  thoughtSummary: s.optional(s.string()),
-  outputPreview: s.string(),
-  usage: s.optional(ACP_USAGE_SCHEMA),
-  lastError: s.optional(s.string()),
-  updatedAt: s.number(),
-})
-
 export type AcpListOutput = Infer<typeof ACP_LIST_OUTPUT_SCHEMA>
 export type AcpProbeInput = Infer<typeof ACP_PROBE_INPUT_SCHEMA>
 export type AcpProbeOutput = Infer<typeof ACP_PROBE_OUTPUT_SCHEMA>
@@ -402,8 +328,6 @@ export type AcpRemoveInput = Infer<typeof ACP_REMOVE_INPUT_SCHEMA>
 export type AcpRemoveOutput = Infer<typeof ACP_REMOVE_OUTPUT_SCHEMA>
 export type AcpParkInput = Infer<typeof ACP_PARK_INPUT_SCHEMA>
 export type AcpParkOutput = Infer<typeof ACP_PARK_OUTPUT_SCHEMA>
-export type AcpInspectInput = Infer<typeof ACP_INSPECT_INPUT_SCHEMA>
-export type AcpInspectOutput = Infer<typeof ACP_INSPECT_OUTPUT_SCHEMA>
 
 // ---------------------------------------------------------------------------
 // Helpers & Validators
@@ -411,13 +335,6 @@ export type AcpInspectOutput = Infer<typeof ACP_INSPECT_OUTPUT_SCHEMA>
 
 export function secretEnvKey(agentId: string, varName: string): string {
   return `env:${agentId}:${varName}`
-}
-
-export function generateExecutionId(): string {
-  // Crockford-like sortable timestamp + random suffix (matches `acp_<ulid>` ergonomics without extra deps).
-  const ts = Date.now().toString(36).padStart(10, '0')
-  const rand = randomBytes(10).toString('hex').slice(0, 16)
-  return `acp_${ts}${rand}`
 }
 
 export function assertValidAgentId(id: string): string {
@@ -886,46 +803,4 @@ function sanitizeProbeSnapshot(raw: unknown): AcpProbeSnapshot | undefined {
     ...(availableModels !== undefined ? { availableModels } : {}),
     ...(typeof rec['error'] === 'string' ? { error: rec['error'] } : {}),
   }
-}
-
-export function boundExecutionRecord(record: AcpExecutionRecord): AcpExecutionRecord {
-  const clone: AcpExecutionRecord = {
-    ...record,
-    toolCalls: record.toolCalls.map((tc) => ({ ...tc })),
-  }
-  const measure = (): number => Buffer.byteLength(JSON.stringify(clone), 'utf8')
-  if (measure() <= ACP_EXECUTION_MAX_BYTES) return clone
-
-  // Step 1: Trim long previews on toolCalls and outputPreview.
-  for (const tc of clone.toolCalls) {
-    if (tc.inputPreview && tc.inputPreview.length > 256) tc.inputPreview = `${tc.inputPreview.slice(0, 253)}...`
-    if (tc.outputPreview && tc.outputPreview.length > 256) tc.outputPreview = `${tc.outputPreview.slice(0, 253)}...`
-  }
-  if (clone.outputPreview.length > 8192) {
-    clone.outputPreview = `${clone.outputPreview.slice(0, 8189)}...`
-  }
-  if (clone.thoughtSummary && clone.thoughtSummary.length > 4096) {
-    clone.thoughtSummary = `${clone.thoughtSummary.slice(0, 4093)}...`
-  }
-  if (measure() <= ACP_EXECUTION_MAX_BYTES) return clone
-
-  // Step 2: Keep most recent toolCalls only.
-  while (clone.toolCalls.length > 20 && measure() > ACP_EXECUTION_MAX_BYTES) {
-    clone.toolCalls.shift()
-  }
-  // Step 3: Truncate outputPreview / thoughtSummary further if still above cap.
-  if (measure() > ACP_EXECUTION_MAX_BYTES) {
-    clone.toolCalls = clone.toolCalls.slice(-10).map((tc) => ({
-      toolCallId: tc.toolCallId,
-      ...(tc.title ? { title: tc.title.slice(0, 120) } : {}),
-      ...(tc.status ? { status: tc.status } : {}),
-    }))
-    if (clone.thoughtSummary && clone.thoughtSummary.length > 512) {
-      clone.thoughtSummary = `${clone.thoughtSummary.slice(0, 509)}...`
-    }
-    if (clone.outputPreview.length > 2048) {
-      clone.outputPreview = `${clone.outputPreview.slice(0, 2045)}...`
-    }
-  }
-  return clone
 }

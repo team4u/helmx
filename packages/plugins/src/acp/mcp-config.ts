@@ -1,8 +1,7 @@
 /**
- * Shared Hub URL & Streamable HTTP MCP server descriptor helpers for `builtin:acp`
- * (consumed by both Phase 1 `AcpProcessPool` subagents and Phase 2 `AcpSwarmMemberDriver`).
+ * Shared Hub URL & Streamable HTTP MCP server descriptor helpers for `builtin:acp`.
  */
-import { DEFAULT_NODE_ID, HelmxError, type HelmxPluginContext } from '@helmx/protocol'
+import { DEFAULT_NODE_ID, type HelmxPluginContext } from '@helmx/protocol'
 
 export interface AcpMcpServerHttpSpec {
   type: 'http'
@@ -42,24 +41,6 @@ export function resolveOptionalHubUrlForNode(
   const envPort = process.env['HELMX_PORT']
   const port = envPort && /^\d+$/.test(envPort) ? envPort : '3202'
   return `http://127.0.0.1:${port}`
-}
-
-/**
- * Require a reachable Hub URL for `nodeId`; rejects remote nodes without a reported `hubUrl`
- * with `409 acp_remote_hub_url_unconfigured` (never falling back to `127.0.0.1`).
- */
-export function requireHubUrlForNode(
-  ctx: Pick<HelmxPluginContext, 'host'>,
-  nodeId: string,
-): string {
-  const url = resolveOptionalHubUrlForNode(ctx, nodeId)
-  if (url !== undefined) return url
-  throw new HelmxError(
-    'acp_remote_hub_url_unconfigured',
-    `Remote compute node '${nodeId}' has no reachable Hub URL reported; cannot inject /api/mcp for external ACP Swarm member (never falling back to 127.0.0.1)`,
-    409,
-    { nodeId },
-  )
 }
 
 export function buildMcpHttpSpec(hubUrl: string, token: string): AcpMcpServerHttpSpec {

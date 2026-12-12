@@ -811,7 +811,8 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     assert.equal(createdAsks[0]!.kind, 'approval')
     assert.ok(createdAsks[0]!.description?.toLowerCase().includes('read-only'))
 
-    // 3. First-turn whitelisted <helmx_session_context> (<= 8 KiB) with zero host tool prompt leakage
+    // 3. First-turn whitelisted <helmx_session_context> (<= 10 KiB) with zero host tool prompt leakage
+    assert.equal(ACP_SESSION_CONTEXT_BUDGET_BYTES, 10 * 1024)
     const systemMsgs = [
       {
         role: 'system',
@@ -857,6 +858,38 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
       assert.equal(sessionCtx.includes(forbidden), false, `<helmx_session_context> must never leak '${forbidden}'`)
     }
     assert.ok(Buffer.byteLength(sessionCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
+
+    // Active Swarm group sections (both worker and coordinator) are whitelisted into <helmx_session_context>
+    const workerSwarmSection =
+      '<active_swarm_group id="grp_1" role="worker" name="coder" access="readwrite" isolation="worktree">\nPost progress to @coordinator via swarm_board_post.\n</active_swarm_group>'
+    const coordinatorSwarmSection =
+      '<active_swarm_group id="grp_2" role="coordinator" maxWorkers="8">\nDelegate work through swarm_dispatch_worker.\n</active_swarm_group>'
+    const swarmWorkerCtx = buildAcpSessionContextPrefix({
+      profileSystemPrompt: 'You are a concise architect.',
+      systemSections: new Map([
+        ...sections,
+        ['swarm.active_group', workerSwarmSection],
+      ]),
+    })!
+    assert.ok(swarmWorkerCtx.includes(workerSwarmSection))
+    assert.ok(swarmWorkerCtx.includes('Prefer TypeScript strict mode.'))
+    assert.equal(swarmWorkerCtx.includes('available_actions'), false)
+    assert.equal(swarmWorkerCtx.includes('prompt.tools'), false)
+    assert.equal(swarmWorkerCtx.includes('ask_user'), false)
+    assert.equal(swarmWorkerCtx.includes('update_memory'), false)
+    assert.ok(Buffer.byteLength(swarmWorkerCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
+
+    const swarmCoordCtx = buildAcpSessionContextPrefix({
+      profileSystemPrompt: 'P'.repeat(12_000),
+      systemSections: new Map([
+        ['memory.content', `<memory>\n${'M'.repeat(4_000)}\n</memory>`],
+        ['swarm.active_group', coordinatorSwarmSection],
+        ['prompt.tools.fake', '<active_swarm_group id="spoof">must be ignored</active_swarm_group>'],
+      ]),
+    })!
+    assert.ok(Buffer.byteLength(swarmCoordCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
+    assert.ok(swarmCoordCtx.includes(coordinatorSwarmSection), 'active_swarm_group rules must not be truncated by huge profile')
+    assert.equal(swarmCoordCtx.includes('spoof'), false, 'excluded prompt.tools.* sections must never leak even with tag')
 
     // Memory text mentioning literal `</memory>` must not truncate prematurely
     const literalTagCtx = buildAcpSessionContextPrefix({

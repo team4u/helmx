@@ -9,9 +9,9 @@
  *   and dual-channel tool trace projection (`acp_turns`, `acp_runtime`) + <=2 KiB LLM switchback summary;
  * - `onAgentSpawn` `priority: 250` model-inheritance target alignment (`defaultNodeId`/`defaultCwd`) &
  *   same-agent nested synchronous pool capacity guard (`429 acp_nested_capacity_risk`);
- * - 6 public `ctx.action` endpoints (`list`, `probe`, `save`, `remove`, `park`, `inspect`);
- * - `helmx.swarm-member-driver` provider for heterogeneous external Swarm members via `/api/mcp`;
- * - Quiet Surface management screen (`acp`), settings summary panel, and composer/timeline/model-center slots.
+ * - 5 public `ctx.action` endpoints (`list`, `probe`, `save`, `remove`, `park`);
+ * - `helmx.model-mcp-readiness` capability pre-checking HTTP MCP & remote Hub URL readiness;
+ * - Quiet Surface management screen (`acp`), settings summary panel, and composer/model-center slots.
  */
 import {
   COMPOSER_STATUS_SLOT,
@@ -37,9 +37,6 @@ import {
   ACP_DEFAULT_IDLE_TIMEOUT_SEC,
   ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
   ACP_EFFORT_ORDER,
-  ACP_EXECUTIONS_KV,
-  ACP_INSPECT_INPUT_SCHEMA,
-  ACP_INSPECT_OUTPUT_SCHEMA,
   ACP_LIST_OUTPUT_SCHEMA,
   ACP_MAX_AGENTS,
   ACP_PARK_INPUT_SCHEMA,
@@ -72,9 +69,6 @@ import {
   type AcpApprovalMode,
   type AcpContextOccupancy,
   type AcpEffortLevel,
-  type AcpExecutionRecord,
-  type AcpInspectInput,
-  type AcpInspectOutput,
   type AcpListOutput,
   type AcpModelOption,
   type AcpParkInput,
@@ -90,6 +84,7 @@ import {
   type AcpUsage,
 } from './acp/contracts.js'
 import { isAgentConfigDirtyForPool } from './acp/dialects.js'
+import { resolveOptionalHubUrlForNode } from './acp/mcp-config.js'
 import { AcpProcessPool } from './acp/pool.js'
 import {
   createAcpProvider,
@@ -110,20 +105,14 @@ import {
   type AcpTurnsSessionDoc,
 } from './acp/session-doc-types.js'
 import {
-  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  MODEL_MCP_READINESS_CAPABILITY_ID,
   WORKFLOW_PLUGIN_ID,
-  type SwarmMemberDriverCapability,
-  type SwarmMemberDriverDefaultTarget,
+  type ModelMcpReadinessCapability,
 } from './contracts.js'
-import {
-  AcpSwarmMemberDriver,
-  type PersistedSwarmMemberState,
-} from './acp/swarm-driver.js'
 
 export {
   ACP_AGENTS_DOC,
   ACP_EFFORT_ORDER,
-  ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_PROVIDER_ID,
   ACP_RUNTIME_DOC,
@@ -133,7 +122,7 @@ export {
   ACP_STATUS_DOC,
   ACP_TURNS_DOC,
   ACP_WORKSPACE_HANDOFF_SECTION_ID,
-  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
+  MODEL_MCP_READINESS_CAPABILITY_ID,
   type AcpAgentConfig,
   type AcpAgentSummary,
   type AcpAgentsDoc,
@@ -142,9 +131,6 @@ export {
   type AcpContextOccupancy,
   type AcpConversationBinding,
   type AcpEffortLevel,
-  type AcpExecutionRecord,
-  type AcpInspectInput,
-  type AcpInspectOutput,
   type AcpListOutput,
   type AcpMcpStatus,
   type AcpModelOption,
@@ -165,8 +151,7 @@ export {
   type AcpTurnUsage,
   type AcpTurnsSessionDoc,
   type AcpUsage,
-  type SwarmMemberDriverCapability,
-  type SwarmMemberDriverDefaultTarget,
+  type ModelMcpReadinessCapability,
 }
 
 export interface CreateAcpPluginOptions {
@@ -178,6 +163,8 @@ export interface CreateAcpPluginOptions {
   idleSweepIntervalMs?: number
   /** Override probe timeout (ms) (default 30_000). */
   probeTimeoutMs?: number
+  /** Override FIFO capacity waiter timeout (ms) for deterministic testing (default 120_000). */
+  capacityWaitTimeoutMs?: number
 }
 
 const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'codex', 'claude', '外部代理']
@@ -196,8 +183,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
     definePlugin(ctx) {
       const agentsDoc = ctx.doc<AcpAgentsDoc>(ACP_AGENTS_DOC, { version: 1, agents: [] }, { public: true, durable: true })
       const statusDoc = ctx.doc<AcpStatusDoc>(ACP_STATUS_DOC, { byAgent: {} }, { public: true, durable: false })
-      const executionsKv = ctx.kv<AcpExecutionRecord>(ACP_EXECUTIONS_KV)
-      const swarmMembersKv = ctx.kv<PersistedSwarmMemberState>('swarm_members')
 
       const sessionDoc = ctx.sessionDoc<AcpConversationBinding | null>(ACP_SESSION_DOC, null, {
         public: false,
@@ -240,19 +225,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         getAgents: readAgents,
         getAgent,
         statusDoc,
-        executionsKv,
         onSlotClosed: (slot) => providerHandle?.handleSlotClosed(slot),
         ...(options?.inactivityTimeoutMs !== undefined ? { inactivityTimeoutMs: options.inactivityTimeoutMs } : {}),
         ...(options?.cancelDrainMs !== undefined ? { cancelDrainMs: options.cancelDrainMs } : {}),
         ...(options?.idleSweepIntervalMs !== undefined ? { idleSweepIntervalMs: options.idleSweepIntervalMs } : {}),
         ...(options?.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
-      })
-
-      const swarmDriver = new AcpSwarmMemberDriver({
-        ctx,
-        pool,
-        getAgent,
-        swarmMembersKv,
+        ...(options?.capacityWaitTimeoutMs !== undefined ? { capacityWaitTimeoutMs: options.capacityWaitTimeoutMs } : {}),
       })
 
       providerHandle = createAcpProvider({
@@ -407,13 +385,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             await persistAgents(sanitizedDoc.agents)
           }
           providerHandle?.syncModels()
-          swarmDriver.start()
           await pool.start()
           unsubDeleted = ctx.host.onEvent('conversation.deleted', async (payload) => {
             const convId = asDeletedConversationId(payload)
             if (convId !== undefined) {
               providerHandle?.forgetConversation(convId)
-              await swarmDriver.handleConversationDeleted(convId)
               await pool.handleConversationDeleted(convId)
             }
           })
@@ -421,8 +397,25 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             if (!isJsonObject(payload) || payload['type'] !== 'conversation.upsert') return
             const conv = isJsonObject(payload['conversation']) ? payload['conversation'] : undefined
             if (!conv) return
-            const childId = conv['id']
-            if (typeof childId !== 'number' || !Number.isSafeInteger(childId) || childId < 1) return
+            const convId = conv['id']
+            if (typeof convId !== 'number' || !Number.isSafeInteger(convId) || convId < 1) return
+
+            // Gracefully park any idle warm ACP slot when a worker archives or loses extra MCP actions.
+            const existingSlot = pool.getConversationSlot(convId)
+            if (existingSlot && existingSlot.status === 'idle') {
+              const tags = Array.isArray(conv['tags'])
+                ? conv['tags'].filter((tag): tag is string => typeof tag === 'string')
+                : []
+              const archivedWorker =
+                tags.includes('swarm-worker-archived') && !tags.includes('swarm-worker')
+              const lostExtraMcpActions =
+                existingSlot.hadExtraMcpActions === true &&
+                !pool.hasExtraMcpActionsForConversation(convId)
+              if (archivedWorker || lostExtraMcpActions) {
+                pool.parkConversationIfIdle(convId)
+              }
+            }
+
             const completionSeq = typeof conv['completionSeq'] === 'number' ? conv['completionSeq'] : 0
             if (completionSeq > 0) return
             const forkedFrom = isJsonObject(conv['forkedFrom']) ? conv['forkedFrom'] : undefined
@@ -432,7 +425,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             const rawEntryId = forkedFrom['entryId']
             const forkEntryId =
               typeof rawEntryId === 'number' && Number.isFinite(rawEntryId) ? rawEntryId : undefined
-            await providerHandle?.inheritForkedTurns(childId, sourceId, forkEntryId)
+            await providerHandle?.inheritForkedTurns(convId, sourceId, forkEntryId)
           })
           unsubEntry = ctx.host.onEvent('conversation.entry', (payload) => {
             const entry = asConversationEntryEvent(payload)
@@ -482,10 +475,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
             }),
           )
         },
-        async reconcile() {
-          await pool.reconcile()
-          await swarmDriver.reconcile()
-        },
         async stop() {
           unsubUpsert?.()
           unsubUpsert = undefined
@@ -493,13 +482,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           unsubEntry = undefined
           unsubDeleted?.()
           unsubDeleted = undefined
-          await swarmDriver.stop()
           await pool.stop()
           providerHandle?.resetDispatchedGuards()
           await writeQueue.drain()
           cachedAgents = undefined
         },
-        liveTasks: () => [...pool.liveTasks(), ...swarmDriver.liveTasks()],
+        liveTasks: () => pool.liveTasks(),
         nodeBusyReason: (nodeId) => pool.nodeBusyReason(nodeId),
       })
 
@@ -614,13 +602,53 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       )
 
       // -----------------------------------------------------------------------
-      // Swarm Member Driver Capability (`helmx.swarm-member-driver`)
+      // Model MCP Readiness Capability (`helmx.model-mcp-readiness`)
       // -----------------------------------------------------------------------
 
-      ctx.provide<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID, swarmDriver.capability)
+      ctx.provide<ModelMcpReadinessCapability>(MODEL_MCP_READINESS_CAPABILITY_ID, {
+        assertConversationMcpReady: async ({ modelRef, nodeId }) => {
+          const concrete = await resolveConcreteModelRef(modelRef)
+          if (concrete === undefined) return
+          const parsed = parseAcpCanonicalModelRef(concrete)
+          if (!parsed) return
+          const agent = getAgent(parsed.agentId)
+          if (!agent) {
+            throw new HelmxError(
+              'acp_agent_not_found',
+              `ACP agent '${parsed.agentId}' is not configured`,
+              404,
+              { agentId: parsed.agentId },
+            )
+          }
+          if (!agent.enabled) {
+            throw new HelmxError(
+              'acp_agent_disabled',
+              `ACP agent '${parsed.agentId}' is disabled`,
+              409,
+              { agentId: parsed.agentId },
+            )
+          }
+          if (agent.lastProbe?.supportsMcpHttp === false) {
+            throw new HelmxError(
+              'acp_mcp_http_unsupported',
+              `ACP agent '${agent.id}' does not support Streamable HTTP MCP required for blackboard collaboration`,
+              409,
+              { agentId: agent.id },
+            )
+          }
+          if (resolveOptionalHubUrlForNode(ctx, nodeId) === undefined) {
+            throw new HelmxError(
+              'acp_remote_hub_url_missing',
+              `Remote compute node '${nodeId}' has no reachable Hub URL reported; cannot mount /api/mcp for ACP agent '${agent.id}'`,
+              409,
+              { agentId: agent.id, nodeId },
+            )
+          }
+        },
+      })
 
       // -----------------------------------------------------------------------
-      // 6 Public `ctx.action` Endpoints
+      // 5 Public `ctx.action` Endpoints
       // -----------------------------------------------------------------------
 
       ctx.action<Infer<typeof SCHEMA_PRIMITIVES.emptyObject>, AcpListOutput>({
@@ -895,16 +923,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         handler: (input) => pool.park({ agentId: input.agentId, nodeId: input.nodeId }),
       })
 
-      ctx.action<AcpInspectInput, AcpInspectOutput>({
-        id: 'inspect',
-        description: 'Inspect an ACP execution trajectory, tool calls, output, and usage',
-        exposeToPrompt: false,
-        idempotent: true,
-        inputSchema: ACP_INSPECT_INPUT_SCHEMA,
-        outputSchema: ACP_INSPECT_OUTPUT_SCHEMA,
-        handler: (input) => pool.inspectExecution(input.executionId.trim()),
-      })
-
       // -----------------------------------------------------------------------
       // UI Contributions (Quiet Surface)
       // -----------------------------------------------------------------------
@@ -953,13 +971,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         icon: 'cpu',
         target: `screen:${ACP_PLUGIN_ID}/${ACP_SCREEN_ID}?create=1`,
         keywords: [...ACP_SEARCH_KEYWORDS, 'create', 'new', '新建'],
-      })
-
-      ctx.ui.slot({
-        id: 'workflow-external-execution-inspect',
-        target: `${WORKFLOW_PLUGIN_ID}/external-execution-inspect`,
-        priority: 100,
-        client: { module: 'execution-slot.tsx', export: 'AcpExecutionInspectSlot' },
       })
 
       ctx.ui.slot({

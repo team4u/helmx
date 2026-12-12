@@ -50,7 +50,6 @@ import {
   resolveAgentModelAndThinking,
   type AcpAgentConfig,
   type AcpContextOccupancy,
-  type AcpExecutionRecord,
   type AcpUsage,
 } from './contracts.js'
 import { ignoreConversationNotFound, isConversationNotFoundError } from '../shared-helpers.js'
@@ -1034,11 +1033,9 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           dedicated: false,
           mcpServers: minted.mcpServers,
           hubUrlMissing: mcpPlan.hubUrlMissing,
-          ...(turnCtx.parentConversationId !== undefined
-            ? { nestedFromParentConversationId: turnCtx.parentConversationId }
-            : {}),
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
+          hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
           onContextOccupancyUpdate,
           signal: options?.signal,
         })
@@ -1066,38 +1063,23 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           },
         })
         const minted = pool.mintConversationMcpSpec(conversationId, nodeId, mcpPlan)
-        const syntheticRecord: AcpExecutionRecord = {
+        const opened = await pool.openColdResumedSlot({
+          agent,
           executionId: slotExecId,
-          agentId: agent.id,
+          conversationId,
           parentConversationId: conversationId,
           nodeId,
           cwd,
-          model: modelOption.id,
-          ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
           acpSessionId: binding.acpSessionId,
-          status: 'idle',
-          toolCalls: [],
-          outputPreview: '',
-          resumable: binding.resumable,
-          loadable: binding.loadable,
-          createdAt: startedAt,
-          updatedAt: startedAt,
-        }
-        const opened = await pool.openColdResumedSlot({
-          agent,
-          record: syntheticRecord,
-          conversationId,
           modelOption,
           thinkingLevel,
           isSyntheticDefault,
           dedicated: false,
           mcpServers: minted.mcpServers,
           hubUrlMissing: mcpPlan.hubUrlMissing,
-          ...(turnCtx.parentConversationId !== undefined
-            ? { nestedFromParentConversationId: turnCtx.parentConversationId }
-            : {}),
           ...(minted.tokenHandle !== undefined ? { tokenHandle: minted.tokenHandle } : {}),
           allowActionsKey: mcpAllowKey,
+          hadExtraMcpActions: mcpPlan.hadExtraMcpActions,
           onContextOccupancyUpdate,
           signal: options?.signal,
         })
@@ -1110,6 +1092,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       if (route.kind === 'incremental_warm') {
         slot = existingSlot!
+        activeSlot = slot
+        pool.claimWarmSlot(slot)
         const warmSlot = slot
         warmSlot.onContextOccupancyUpdate = makeSlotOccupancyObserver(conversationId, {
           agentId: agent.id,
@@ -1225,10 +1209,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
       }
 
+      activeSlot = slot
+
       // Layer 1 (protocol mode): switch ACP session mode in-place when entering/leaving read-only mode.
       await pool.syncReadOnlyMode(slot, readOnlyActive, options?.signal)
 
-      activeSlot = slot
       resolvedMcpStatus = slot.mcpStatus ?? (mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported')
 
       const keptCount =
@@ -1331,24 +1316,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       stream.push({ type: 'start', partial })
 
-      const turnRecord: AcpExecutionRecord = {
-        executionId: turnId,
-        agentId: agent.id,
-        parentConversationId: conversationId,
-        nodeId,
-        cwd,
-        model: modelOption.id,
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
-        acpSessionId: slot.acpSessionId,
-        status: 'running',
-        toolCalls: [],
-        outputPreview: '',
-        resumable: slot.initInfo.resumable,
-        loadable: slot.initInfo.loadable,
-        createdAt: startedAt,
-        updatedAt: startedAt,
-      }
-
       let sawTextChunks = false
 
       const result = await pool.runSessionPrompt({
@@ -1356,9 +1323,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         agent,
         promptBlocks,
         parentConversationId: conversationId,
-        record: turnRecord,
         signal: options?.signal,
-        skipPersistExecutionRecord: true,
         isReadOnly: () => isConversationReadOnly(ctx, conversationId),
         onPromptDispatched: () => {
           promptDispatched = true
@@ -1506,6 +1471,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const isAbort =
         Boolean(options?.signal?.aborted) ||
         (err instanceof HelmxError && err.code === 'aborted')
+
+      if (activeSlot && !activeSlot.transport.isClosed && activeSlot.status === 'running') {
+        pool.markSlotIdle(activeSlot)
+      }
 
       if (bindingWrittenInFlight) {
         const prevBinding = sessionDoc.get(conversationId)

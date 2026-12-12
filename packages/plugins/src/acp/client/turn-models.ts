@@ -4,14 +4,54 @@
  * Zero Node imports, zero runtime `@helmx/protocol` imports, Fast Refresh safe.
  */
 import type { StatusLightTone } from '@helmx/ui'
-import {
-  isPlainRecord,
-  parseAcpUsage,
-  readOptionalFiniteNumber,
-  readOptionalNonBlankRawString,
-  readOptionalNonEmptyString,
-  type AcpExecutionUsage,
-} from './execution-models.ts'
+
+export interface AcpTurnUsage {
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens?: number
+  cacheWriteTokens?: number
+  thoughtTokens?: number
+  totalTokens: number
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function readOptionalNonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed !== '' ? trimmed : undefined
+}
+
+function readOptionalNonBlankRawString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim() !== '' ? value : undefined
+}
+
+function readOptionalFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined
+}
+
+function parseAcpUsage(raw: unknown): AcpTurnUsage | undefined {
+  if (!isPlainRecord(raw)) return undefined
+  const inputTokens = readOptionalFiniteNumber(raw['inputTokens'])
+  const outputTokens = readOptionalFiniteNumber(raw['outputTokens'])
+  const totalTokens = readOptionalFiniteNumber(raw['totalTokens'])
+  if (inputTokens === undefined || outputTokens === undefined || totalTokens === undefined) {
+    return undefined
+  }
+  const cacheReadTokens = readOptionalFiniteNumber(raw['cacheReadTokens'])
+  const cacheWriteTokens = readOptionalFiniteNumber(raw['cacheWriteTokens'])
+  const thoughtTokens = readOptionalFiniteNumber(raw['thoughtTokens'])
+  return {
+    inputTokens,
+    outputTokens,
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+    totalTokens,
+  }
+}
 
 export const ACP_TURNS_SESSION_DOC = 'acp_turns'
 export const ACP_RUNTIME_SESSION_DOC = 'acp_runtime'
@@ -35,7 +75,7 @@ export interface AcpTurnTrace {
   readonly cwd: string
   readonly status: AcpTurnStatus
   readonly toolStepCount: number
-  readonly usage?: AcpExecutionUsage
+  readonly usage?: AcpTurnUsage
   readonly contextUsed?: number
   readonly contextSize?: number
   readonly lastError?: string

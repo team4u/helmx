@@ -21,7 +21,6 @@ import {
 import { usePluginTranslator } from '@helmx/plugin-client'
 import type { AcpFilter } from './models.ts'
 import { AcpAgentDrawer } from './drawer.tsx'
-import { AcpExecutionDrawer } from './execution-drawer.tsx'
 import { AcpAgentList } from './list.tsx'
 import { useAcpAgentsModel, type AcpAgentsScreenProps } from './useAcpAgentsModel.ts'
 import {
@@ -167,15 +166,6 @@ export function AcpAgentsScreen(props: AcpAgentsScreenProps): ReactNode {
         }}
         onClose={model.closeDrawer}
       />
-
-      {model.inspectDrawerOpen && model.inspectExecutionId !== undefined ? (
-        <AcpExecutionDrawer
-          open={model.inspectDrawerOpen}
-          executionId={model.inspectExecutionId}
-          inline={props.inlineDrawer}
-          onClose={model.closeInspectDrawer}
-        />
-      ) : null}
 
       <ConfirmDialog
         open={model.pendingDelete !== null}

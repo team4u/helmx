@@ -43,10 +43,8 @@ registerTerminalCssStub()
 
 const { AcpAgentsScreen } = await import('../src/acp/client/screen.tsx')
 const { AcpSettingsPanel } = await import('../src/acp/client/settings.tsx')
-const { AcpExecutionInspectSlot } = await import('../src/acp/client/execution-slot.tsx')
 const { AcpComposerStatus } = await import('../src/acp/client/composer-status.tsx')
 const { AcpProviderDetailSection } = await import('../src/acp/client/provider-detail-section.tsx')
-const { isAcpExternalExecution, parseAcpInspectOutput } = await import('../src/acp/client/execution-models.ts')
 const {
   ACP_RUNTIME_SESSION_DOC,
   ACP_TURNS_SESSION_DOC,
@@ -282,9 +280,12 @@ describe('builtin:acp Web UI & bundle checks', () => {
     resetHappyDom()
   })
 
-  test('builds standalone plugin client bundle cleanly with @helmx/plugin-build (CSS policy + containment) and verifies active-tray & turn-trace-slot are removed', async () => {
+  test('builds standalone plugin client bundle cleanly with @helmx/plugin-build (CSS policy + containment) and verifies dead execution files are removed', async () => {
     assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'active-tray.tsx')), false, 'active-tray.tsx must be deleted')
     assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'turn-trace-slot.tsx')), false, 'turn-trace-slot.tsx must be deleted')
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'execution-slot.tsx')), false, 'execution-slot.tsx must be deleted')
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'execution-drawer.tsx')), false, 'execution-drawer.tsx must be deleted')
+    assert.equal(existsSync(resolve(ACP_CLIENT_DIR, 'execution-models.ts')), false, 'execution-models.ts must be deleted')
 
     const outDir = await makeTempDir('acp-client-bundle-')
     try {
@@ -295,12 +296,11 @@ describe('builtin:acp Web UI & bundle checks', () => {
         modules: [
           'screen.tsx',
           'settings.tsx',
-          'execution-slot.tsx',
           'composer-status.tsx',
           'provider-detail-section.tsx',
         ],
       })
-      assert.equal(Object.keys(built.manifest.modules).length, 5)
+      assert.equal(Object.keys(built.manifest.modules).length, 4)
     } finally {
       await cleanupDir(outDir)
     }
@@ -482,123 +482,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
   })
 
-  test('AcpExecutionInspectSlot claims only ACP executions, lazy-mounts drawer, and renders full trajectory', async () => {
-    assert.equal(isAcpExternalExecution('acp:agy', 'acp_123'), true)
-    assert.equal(isAcpExternalExecution(undefined, 'acp_456'), true)
-    assert.equal(isAcpExternalExecution('other:runner', 'other_1'), false)
-    assert.equal(isAcpExternalExecution('other:runner', 'acp_999'), false)
-    assert.equal(isAcpExternalExecution('acp:agy', ''), false)
-
-    // Non-ACP execution renders nothing
-    const ignoredHarness = createAcpUiHarness()
-    const ignored = mountUi(
-      React.createElement(AcpExecutionInspectSlot, {
-        executionId: 'ext_1',
-        agentType: 'other:runner',
-        inlineDrawer: true,
-      }),
-      ignoredHarness,
-    )
-    try {
-      assert.equal(ignored.container.querySelectorAll('button').length, 0)
-    } finally {
-      ignored.unmount()
-    }
-
-    // ACP execution lazy-mounts drawer on click, calls inspect, and renders all trajectory sections
-    let inspectCalls = 0
-    const harness = createAcpUiHarness({
-      onAction: async (actionId, input) => {
-        if (actionId === 'inspect') {
-          inspectCalls += 1
-          assert.deepEqual(input, { executionId: 'acp_exec_42' })
-          return {
-            executionId: 'acp_exec_42',
-            agentId: 'agy',
-            nodeId: 'gpu-1',
-            cwd: '/srv/repo',
-            model: 'gemini-3-pro',
-            thinkingLevel: 'high',
-            status: 'completed',
-            toolCalls: [
-              {
-                toolCallId: 'tc_1',
-                title: 'Read package.json',
-                kind: 'read',
-                status: 'completed',
-                inputPreview: '{"path":"package.json"}',
-                outputPreview: '{"name":"helmx"}',
-              },
-            ],
-            thoughtSummary: 'Checked dependencies before patching.',
-            outputPreview: 'Applied fix cleanly.',
-            usage: { inputTokens: 120, outputTokens: 45, cacheReadTokens: 30, totalTokens: 195 },
-            lastError: 'Non-fatal diagnostic warning',
-            updatedAt: 1_760_000_000_000,
-          }
-        }
-        return {}
-      },
-    })
-
-    const mounted = mountUi(
-      React.createElement(AcpExecutionInspectSlot, {
-        executionId: 'acp_exec_42',
-        agentType: 'acp:agy',
-        label: 'Fix build',
-        nodeId: 'gpu-1',
-        surface: 'card',
-        inlineDrawer: true,
-      }),
-      harness,
-    )
-
-    try {
-      // Before click: drawer is NOT mounted and inspect has NOT been called
-      assert.equal(inspectCalls, 0)
-      assert.equal(mounted.container.textContent?.includes('Checked dependencies'), false)
-
-      const triggerBtn = mounted.container.querySelector('button')
-      assert.ok(triggerBtn !== null)
-      assert.ok(triggerBtn.classList.contains('acp-compact-slot-btn'))
-
-      await act(async () => {
-        triggerBtn.click()
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-
-      assert.equal(inspectCalls, 1)
-      const text = mounted.container.textContent ?? ''
-      assert.ok(text.includes('Fix build'))
-      assert.ok(text.includes('acp:agy'))
-      assert.ok(text.includes('acp_exec_42'))
-      assert.ok(text.includes('/srv/repo'))
-      assert.ok(text.includes('gemini-3-pro'))
-      assert.ok(text.includes('high'))
-      assert.ok(text.includes('Read package.json'))
-      assert.ok(text.includes('package.json'))
-      assert.ok(text.includes('helmx'))
-      assert.ok(text.includes('Checked dependencies before patching.'))
-      assert.ok(text.includes('Applied fix cleanly.'))
-      assert.ok(text.includes('Non-fatal diagnostic warning'))
-      assert.ok(text.includes('in 120'))
-
-      // Refresh button triggers a second inspect call
-      const refreshBtn = [...mounted.container.querySelectorAll('button')].find(
-        (b) => (b.textContent ?? '').includes('Refresh'),
-      )
-      assert.ok(refreshBtn !== undefined)
-      await act(async () => {
-        refreshBtn.click()
-        await Promise.resolve()
-      })
-      assert.equal(inspectCalls, 2)
-    } finally {
-      mounted.unmount()
-    }
-  })
-
   test('quick presets: EmptyState offers Claude Code & Codex shortcuts, drawer prefill preserves node/cwd and skips blank secret keys', async () => {
     // Pure model checks: unique ID allocation + node/cwd preservation + blank secret omission
     assert.equal(allocateUniqueAgentId('claude', []), 'claude')
@@ -705,96 +588,6 @@ describe('builtin:acp Web UI & bundle checks', () => {
       assert.ok(afterInputs.some((i) => i.value === 'NO_BROWSER'))
     } finally {
       drawerMounted.unmount()
-    }
-  })
-
-  test('AcpAgentsScreen wires AcpExecutionDrawer via useScreenDrawer({ param: "inspect" }) with zero window.history calls', async () => {
-    let paramsState: Record<string, string> = { inspect: 'acp_exec_hash_1' }
-    const setParamsCalls: Array<{ patch: Record<string, string | undefined>; opts?: unknown }> = []
-    let inspectCalls = 0
-    const harness = createAcpUiHarness({
-      locale: 'zh-CN',
-      docs: {
-        [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: {
-          version: 1,
-          agents: [
-            {
-              id: 'agy',
-              name: 'Antigravity CLI',
-              enabled: true,
-              defaultNodeId: 'local',
-              command: 'agy',
-              args: ['acp'],
-              env: {},
-              secretEnvKeys: [],
-              approvalMode: 'auto',
-              idleTimeoutSec: 600,
-              maxConcurrentSessions: 4,
-              selectedModels: [{ id: 'gemini-3-pro' }],
-            },
-          ],
-        },
-        [`${ACP_PLUGIN_ID}/${ACP_STATUS_DOC}`]: { byAgent: {} },
-      },
-      onAction: async (actionId, input) => {
-        if (actionId === 'inspect') {
-          inspectCalls += 1
-          assert.deepEqual(input, { executionId: 'acp_exec_hash_1' })
-          return {
-            executionId: 'acp_exec_hash_1',
-            agentId: 'agy',
-            nodeId: 'local',
-            cwd: '/srv/repo',
-            model: 'gemini-3-pro',
-            status: 'completed',
-            toolCalls: [{ toolCallId: 'tc_h1', title: 'read', status: 'completed' }],
-            outputPreview: 'Inspected via URL hash param.',
-            updatedAt: 1_760_000_000_000,
-          }
-        }
-        return {}
-      },
-    })
-
-    const mounted = mountUi(
-      React.createElement(AcpAgentsScreen, {
-        screenId: 'acp',
-        params: paramsState,
-        inlineDrawer: true,
-        setParams: (patch: Record<string, string | undefined>, opts?: unknown) => {
-          setParamsCalls.push({ patch, opts })
-          const next = { ...paramsState }
-          for (const [k, v] of Object.entries(patch)) {
-            if (v === undefined) delete next[k]
-            else next[k] = v
-          }
-          paramsState = next
-        },
-      }),
-      harness,
-    )
-    try {
-      await act(async () => {
-        await Promise.resolve()
-        await Promise.resolve()
-      })
-      assert.equal(inspectCalls, 1)
-      const text = mounted.container.textContent ?? ''
-      assert.ok(text.includes('acp_exec_hash_1'))
-      assert.ok(text.includes('Inspected via URL hash param.'))
-
-      // Closing the execution drawer clears `?inspect` through setParams (single Hash Router)
-      const closeBtn = [...mounted.container.querySelectorAll('button')].find(
-        (b) => b.getAttribute('aria-label')?.includes('关闭') || b.getAttribute('aria-label')?.includes('Close'),
-      )
-      assert.ok(closeBtn !== undefined)
-      await act(async () => {
-        closeBtn.click()
-      })
-      assert.equal(paramsState['inspect'], undefined)
-      assert.ok(setParamsCalls.some((c) => Object.hasOwn(c.patch, 'inspect') && c.patch['inspect'] === undefined))
-    } finally {
-      mounted.unmount()
     }
   })
 
@@ -1177,61 +970,7 @@ describe('builtin:acp Web UI & bundle checks', () => {
     }
   })
 
-  test('ACP execution & turn parsers preserve strict/lenient rules, unknown-field ignoring, raw strings, and numeric bounds', () => {
-    // Strict required fields & invalid status/number rejection
-    assert.equal(parseAcpInspectOutput(null), undefined)
-    assert.equal(
-      parseAcpInspectOutput({
-        executionId: 'acp_1',
-        agentId: 'codex',
-        nodeId: 'local',
-        cwd: '/repo',
-        model: 'acp/codex/o3',
-        status: 'bogus',
-        updatedAt: 100,
-      }),
-      undefined,
-    )
-    assert.equal(
-      parseAcpInspectOutput({
-        executionId: 'acp_1',
-        agentId: 'codex',
-        nodeId: 'local',
-        cwd: '/repo',
-        model: 'acp/codex/o3',
-        status: 'completed',
-        updatedAt: Number.NaN,
-      }),
-      undefined,
-    )
-
-    // Unknown fields ignored; whitespace-only inputPreview kept; untrimmed thoughtSummary/lastError kept; non-finite usage dropped
-    const parsedInspect = parseAcpInspectOutput({
-      executionId: ' acp_1 ',
-      agentId: 'codex',
-      nodeId: 'local',
-      cwd: '/repo',
-      model: 'acp/codex/o3',
-      status: 'completed',
-      updatedAt: 0,
-      extraUnknown: { nested: true },
-      thoughtSummary: '  indented thought  ',
-      lastError: '  raw err  ',
-      toolCalls: [
-        'not-an-object',
-        { title: 'missing-id' },
-        { toolCallId: ' tc_1 ', title: ' read ', inputPreview: ' ', outputPreview: '', startedAt: Number.NaN },
-      ],
-      usage: { inputTokens: 10, outputTokens: Number.POSITIVE_INFINITY, totalTokens: 10 },
-    })
-    assert.ok(parsedInspect !== undefined)
-    assert.equal(parsedInspect.executionId, 'acp_1')
-    assert.equal(parsedInspect.thoughtSummary, '  indented thought  ')
-    assert.equal(parsedInspect.lastError, '  raw err  ')
-    assert.equal(parsedInspect.usage, undefined)
-    assert.deepEqual(parsedInspect.toolCalls, [{ toolCallId: 'tc_1', title: 'read', inputPreview: ' ' }])
-    assert.equal('extraUnknown' in parsedInspect, false)
-
+  test('ACP turn parsers preserve strict/lenient rules, unknown-field ignoring, raw strings, and numeric bounds', () => {
     // Turn trace: defaults, usage finite bounds, contextUsed>=0 safe int, contextSize>0 safe int
     const turn = parseAcpTurnTrace({
       turnId: 't1',

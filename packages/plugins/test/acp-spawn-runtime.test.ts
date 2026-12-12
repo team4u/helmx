@@ -1,7 +1,8 @@
 /**
  * Runtime tests for `builtin:acp` provider, `priority: 250` model-inheritance target alignment,
- * `probe`, MCP `hxr~` token lifecycle, slot failure cleanup, live `acp_turns` trace redaction,
- * and `helmx.swarm-member-driver` using a real child-process Fake ACP CLI (`acp-fake-cli.mjs`).
+ * `probe`, MCP `hxr~` token lifecycle, `MODEL_MCP_READINESS_CAPABILITY_ID`, cancellable FIFO
+ * capacity queue, idle slot park on archive, slot failure cleanup, and live `acp_turns` trace
+ * redaction using a real child-process Fake ACP CLI (`acp-fake-cli.mjs`).
  */
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -23,9 +24,10 @@ import {
   type TurnRequestContext,
 } from '@helmx/protocol'
 import {
-  SWARM_MEMBER_DRIVER_CAPABILITY_ID,
-  type SwarmMemberDriverCapability,
-  type SwarmMemberDriverSettledEvent,
+  EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID,
+  MODEL_MCP_READINESS_CAPABILITY_ID,
+  type ExternalMcpExtraActionsCapability,
+  type ModelMcpReadinessCapability,
 } from '../src/contracts.js'
 import {
   ACP_PLUGIN_ID,
@@ -132,7 +134,7 @@ function assistantTextOf(msg: AssistantMessage): string {
     .join('')
 }
 
-describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver', () => {
+describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness & FIFO queue', () => {
   const cleanups: Array<() => Promise<void> | void> = []
 
   afterEach(async () => {
@@ -179,6 +181,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     let registeredProvider: Provider | undefined
     const turnCtxBySignal = new WeakMap<AbortSignal, TurnRequestContext>()
     const emittedEvents: Array<{ type: string; payload: unknown }> = []
+    const eventListeners = new Map<string, Set<(payload: unknown) => Promise<void> | void>>()
 
     const redact = (text: string): string => {
       let out = text
@@ -329,10 +332,26 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
           { id: 'remote-1', kind: 'byom' as const, online: true, ...(overrides?.remoteHubUrl ? { hubUrl: overrides.remoteHubUrl } : {}) },
         ],
       },
-      onEvent: () => () => {},
+      onEvent: (type: string, listener: (payload: unknown) => Promise<void> | void) => {
+        let set = eventListeners.get(type)
+        if (!set) {
+          set = new Set()
+          eventListeners.set(type, set)
+        }
+        set.add(listener)
+        return () => {
+          set?.delete(listener)
+        }
+      },
       emitEvent: (type: string, payload: unknown) => {
         emittedEvents.push({ type, payload })
       },
+    }
+
+    const emitHostEvent = async (type: string, payload: unknown): Promise<void> => {
+      for (const listener of [...(eventListeners.get(type) ?? [])]) {
+        await listener(payload)
+      }
     }
 
     const host = new PluginHost({
@@ -480,6 +499,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       docStore,
       profileMap,
       emittedEvents,
+      emitHostEvent,
       runProviderTurn,
     }
   }
@@ -746,151 +766,215 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     assert.ok(softErrMsg.errorMessage?.includes('custom upstream fault detail'))
   })
 
-  test('Phase 2 SwarmMemberDriverCapability: MCP HTTP injection, remote hubUrl guard, CAS, onSettled, cold-resume token rotation, and default model', async () => {
-    const { host, tmp, issuedTokens } = await setupHost()
-    const traceFile = join(tmp, 'swarm-trace.json')
-    await saveFakeAgent(host, 'swarm-worker', {
-      env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_RESUMABLE: '1' },
+  test('MODEL_MCP_READINESS_CAPABILITY_ID validates acp/* & tier/* models, supportsMcpHttp, and remote hubUrl', async () => {
+    const { host } = await setupHost({
+      modelTiers: [
+        { id: 'coding', model: 'acp/no-mcp-http/fake-model-1', available: true },
+        { id: 'chat', model: 'faux/faux-1', available: true },
+        { id: 'acp-ok', model: 'acp/mcp-ok/fake-model-1', available: true },
+      ],
     })
+    await saveFakeAgent(host, 'mcp-ok', {
+      env: { FAKE_ACP_MCP_HTTP: '1' },
+    })
+    await host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'mcp-ok' })
+
     await saveFakeAgent(host, 'no-mcp-http', {
       env: { FAKE_ACP_MCP_HTTP: '0' },
     })
-    await saveFakeAgent(host, 'default-only-swarm', {
-      env: { FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_NO_MODELS: '1' },
-      selectedModels: [],
+    await host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'no-mcp-http' })
+
+    await host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'disabled-agent',
+      name: 'Disabled Agent',
+      enabled: false,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      selectedModels: [{ id: 'fake-model-1' }],
     })
 
-    const provided = host.consumeCapability<SwarmMemberDriverCapability>(SWARM_MEMBER_DRIVER_CAPABILITY_ID)
+    const provided = host.consumeCapability<ModelMcpReadinessCapability>(MODEL_MCP_READINESS_CAPABILITY_ID)
     assert.equal(provided.length, 1)
-    const driver = provided[0]!.impl
-    assert.equal(driver.supportsAgentType('acp:swarm-worker'), true)
-    assert.equal(driver.supportsAgentType('native-profile'), false)
-    assert.deepEqual(driver.resolveDefaultTarget?.('acp:swarm-worker'), { nodeId: 'local' })
+    const readiness = provided[0]!.impl
 
-    // Synthetic default model works cleanly when selectedModels is empty
-    const defSpawn = await driver.spawn({
-      groupId: 'grp-def',
-      memberName: 'min',
-      agentType: 'acp:default-only-swarm',
-      parentConversationId: 1,
-      nodeId: 'local',
-      cwd: tmp,
-      principal: 'plugin:builtin:swarm:grp-def:min',
-      allowActions: ['builtin:swarm.board_read'],
-    })
-    assert.equal(defSpawn.model, 'default')
-    await driver.dispose(defSpawn.executionId)
+    // Non-ACP models (direct & tier/*) pass through immediately
+    await readiness.assertConversationMcpReady({ modelRef: 'faux/faux-1', nodeId: 'remote-1' })
+    await readiness.assertConversationMcpReady({ modelRef: 'tier/chat', nodeId: 'remote-1' })
 
-    // Remote node without hubUrl -> 409 acp_remote_hub_url_unconfigured (never falls back to 127.0.0.1!)
+    // Missing agent -> 404 acp_agent_not_found
     await assert.rejects(
-      driver.spawn({
-        groupId: 'grp-1',
-        memberName: 'coder',
-        agentType: 'acp:swarm-worker',
-        parentConversationId: 1,
-        nodeId: 'remote-1',
-        cwd: tmp,
-        principal: 'plugin:builtin:swarm:grp-1:coder',
-        allowActions: ['builtin:swarm.board_read', 'builtin:swarm.board_post'],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_remote_hub_url_unconfigured',
+      async () => readiness.assertConversationMcpReady({ modelRef: 'acp/ghost/m1', nodeId: 'local' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'acp_agent_not_found',
     )
 
-    // Agent without mcpCapabilities.http -> 400 acp_mcp_http_unsupported
+    // Disabled agent -> 409 acp_agent_disabled
     await assert.rejects(
-      driver.spawn({
-        groupId: 'grp-1',
-        memberName: 'coder',
-        agentType: 'acp:no-mcp-http',
-        parentConversationId: 1,
-        nodeId: 'local',
-        cwd: tmp,
-        principal: 'plugin:builtin:swarm:grp-1:coder',
-        allowActions: ['builtin:swarm.board_read'],
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_mcp_http_unsupported',
-    )
-    assert.equal(issuedTokens[issuedTokens.length - 1]!.disposed, true)
-
-    // Valid local spawn
-    const spawned = await driver.spawn({
-      groupId: 'grp-1',
-      memberName: 'coder',
-      agentType: 'acp:swarm-worker',
-      parentConversationId: 1,
-      nodeId: 'local',
-      cwd: tmp,
-      principal: 'plugin:builtin:swarm:grp-1:coder',
-      allowActions: ['builtin:swarm.board_read', 'builtin:swarm.board_post'],
-      systemSection: '<active_swarm_group>rules</active_swarm_group>',
-    })
-
-    const initialSnap = driver.getLiveSnapshot(spawned.executionId)
-    assert.equal(initialSnap?.status, 'idle')
-    assert.equal(initialSnap?.stateChangeSeq, 0)
-    assert.equal(initialSnap?.completionSeq, 0)
-
-    const traceAfterSpawn = readTrace(traceFile)
-    const newEvt = traceAfterSpawn.find((e) => e['event'] === 'session/new')!
-    const mcpServers = newEvt['mcpServers'] as Array<Record<string, unknown>>
-    assert.equal(mcpServers.length, 1)
-    assert.equal(mcpServers[0]!['type'], 'http')
-    assert.equal(mcpServers[0]!['url'], 'http://127.0.0.1:3202/api/mcp')
-    const firstToken = issuedTokens[issuedTokens.length - 1]!.token
-
-    // CAS mismatch on deliverInput -> 409 state_seq_conflict
-    await assert.rejects(
-      driver.deliverInput(spawned.executionId, 'stale', { requestId: 'req-0', expectedStateSeq: 99 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'state_seq_conflict',
+      async () => readiness.assertConversationMcpReady({ modelRef: 'acp/disabled-agent/fake-model-1', nodeId: 'local' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_agent_disabled',
     )
 
-    const settledEvents: SwarmMemberDriverSettledEvent[] = []
-    const unsub = driver.onSettled((ev) => settledEvents.push(ev))
-    await driver.deliverInput(spawned.executionId, 'implement feature X', {
-      requestId: 'req-1',
-      expectedStateSeq: 0,
+    // lastProbe.supportsMcpHttp === false -> 409 acp_mcp_http_unsupported (direct & tier/*)
+    await assert.rejects(
+      async () => readiness.assertConversationMcpReady({ modelRef: 'acp/no-mcp-http/fake-model-1', nodeId: 'local' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_mcp_http_unsupported',
+    )
+    await assert.rejects(
+      async () => readiness.assertConversationMcpReady({ modelRef: 'tier/coding', nodeId: 'local' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_mcp_http_unsupported',
+    )
+
+    // Remote node without hubUrl -> 409 acp_remote_hub_url_missing (direct & tier/*)
+    await assert.rejects(
+      async () => readiness.assertConversationMcpReady({ modelRef: 'acp/mcp-ok/fake-model-1', nodeId: 'remote-1' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_remote_hub_url_missing',
+    )
+    await assert.rejects(
+      async () => readiness.assertConversationMcpReady({ modelRef: 'tier/acp-ok', nodeId: 'remote-1' }),
+      (err: unknown) => err instanceof HelmxError && err.status === 409 && err.code === 'acp_remote_hub_url_missing',
+    )
+
+    // Valid local node passes cleanly
+    await readiness.assertConversationMcpReady({ modelRef: 'acp/mcp-ok/fake-model-1', nodeId: 'local' })
+    await readiness.assertConversationMcpReady({ modelRef: 'tier/acp-ok', nodeId: 'local' })
+
+    // Remote node WITH reachable hubUrl passes cleanly
+    const withRemoteHub = await setupHost({ remoteHubUrl: 'https://hub.example.test' })
+    await saveFakeAgent(withRemoteHub.host, 'mcp-remote-ok', {
+      env: { FAKE_ACP_MCP_HTTP: '1' },
     })
+    await withRemoteHub.host.invokeAction(ACP_PLUGIN_ID, 'probe', { id: 'mcp-remote-ok' })
+    const remoteReadiness = withRemoteHub.host.consumeCapability<ModelMcpReadinessCapability>(
+      MODEL_MCP_READINESS_CAPABILITY_ID,
+    )[0]!.impl
+    await remoteReadiness.assertConversationMcpReady({
+      modelRef: 'acp/mcp-remote-ok/fake-model-1',
+      nodeId: 'remote-1',
+    })
+  })
 
-    await waitFor(() => settledEvents.length === 1, { timeoutMs: 5000 })
-    assert.equal(settledEvents[0]!.outcome, 'completed')
-    assert.equal(settledEvents[0]!.completionSeq, 1)
-    assert.equal(settledEvents[0]!.stateChangeSeq, 2)
-    assert.ok(settledEvents[0]!.lastReplySummary.includes('active_swarm_group'))
-
-    const switched = await driver.switchModel(spawned.executionId, { model: 'fake-model-2', effort: 'high' })
-    assert.equal(switched.model, 'fake-model-2')
-    assert.equal(switched.thinkingLevel, 'high')
-    const snapAfterSwitch = driver.getLiveSnapshot(spawned.executionId)!
-    assert.equal(snapAfterSwitch.stateChangeSeq, 3)
-
-    // Park idle process -> cold resume rotates a brand-new hxr~ token into session/resume.mcpServers
-    await host.invokeAction(ACP_PLUGIN_ID, 'park', {})
-    await driver.deliverInput(
-      spawned.executionId,
-      '<active_swarm_group>rules</active_swarm_group>\n\nfollow-up after restart',
-      {
-        requestId: 'req-2',
-        expectedStateSeq: snapAfterSwitch.stateChangeSeq,
+  test('cancellable FIFO capacity waiter queue serves concurrent async/child conversations in order, cancels on abort, and parks idle slots on archive', async () => {
+    const { host, tmp, issuedTokens, emitHostEvent, runProviderTurn } = await setupHost({
+      parentProfile: { id: 'assistant', name: 'Assistant' },
+      pluginOpts: { capacityWaitTimeoutMs: 10_000 },
+    })
+    const traceFile = join(tmp, 'fifo-trace.json')
+    const gateFile = join(tmp, 'fifo-gate.txt')
+    await saveFakeAgent(host, 'fifo-agent', {
+      maxConcurrentSessions: 1,
+      env: {
+        FAKE_ACP_STATE_FILE: traceFile,
+        FAKE_ACP_MCP_HTTP: '1',
+        FAKE_ACP_LIVE_GATE_FILE: gateFile,
       },
+    })
+
+    // 1. Conv 1 holds the only slot (maxConcurrentSessions = 1)
+    const turn1 = runProviderTurn({
+      conversationId: 1,
+      agentId: 'fifo-agent',
+      prompt: 'first-in-slot',
+    })
+    await waitFor(
+      () => readTrace(traceFile).some((e) => e['event'] === 'session/prompt' && e['promptText'] === 'first-in-slot'),
+      { timeoutMs: 5000 },
     )
-    await waitFor(() => settledEvents.length === 2, { timeoutMs: 5000 })
-    const sectionOccurrences = settledEvents[1]!.lastReplySummary.split('<active_swarm_group>rules</active_swarm_group>').length - 1
-    assert.equal(sectionOccurrences, 1)
-    const secondToken = issuedTokens[issuedTokens.length - 1]!.token
-    assert.notEqual(secondToken, firstToken)
-    const resumeEvt = readTrace(traceFile).find((e) => e['event'] === 'session/resume')!
-    const resumedServers = resumeEvt['mcpServers'] as Array<{ headers: Array<{ value: string }> }>
-    assert.equal(resumedServers[0]!.headers[0]!.value, `Bearer ${secondToken}`)
 
-    const inspected = await driver.inspect(spawned.executionId)
-    assert.equal(inspected.agentType, 'acp:swarm-worker')
-    assert.equal(inspected.completionSeq, 2)
-    assert.ok(inspected.toolCalls.length >= 1)
+    // 2. Conv 2 & Conv 3 (both async child conversations with parentConversationId: 1, like Swarm workers!)
+    //    must queue in FIFO order instead of failing with 429 acp_nested_capacity_risk!
+    const completionOrder: number[] = []
+    const turn2 = runProviderTurn({
+      conversationId: 2,
+      parentConversationId: 1,
+      agentId: 'fifo-agent',
+      prompt: 'fifo-waiter-2',
+    }).then((msg) => {
+      completionOrder.push(2)
+      return msg
+    })
+    // Yield a tick so waiter 2 registers ahead of waiter 3 and waiter 4
+    await new Promise((r) => setTimeout(r, 20))
 
-    unsub()
-    await driver.dispose(spawned.executionId)
-    assert.equal(driver.getLiveSnapshot(spawned.executionId), undefined)
-    assert.equal(issuedTokens[issuedTokens.length - 1]!.disposed, true)
+    const abortCtrl4 = new AbortController()
+    const turn4 = runProviderTurn({
+      conversationId: 4,
+      parentConversationId: 1,
+      agentId: 'fifo-agent',
+      prompt: 'fifo-aborted-4',
+      signal: abortCtrl4.signal,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+
+    const turn3 = runProviderTurn({
+      conversationId: 3,
+      parentConversationId: 1,
+      agentId: 'fifo-agent',
+      prompt: 'fifo-waiter-3',
+    }).then((msg) => {
+      completionOrder.push(3)
+      return msg
+    })
+    await new Promise((r) => setTimeout(r, 20))
+
+    // Abort waiter 4 while queued -> immediately settles aborted & disposes its hxr~ token without stalling waiter 2/3
+    abortCtrl4.abort()
+    const msg4 = await turn4
+    assert.equal(msg4.stopReason, 'aborted')
+
+    // Release gate so conv 1 finishes -> conv 2 runs, then conv 3 runs (strict FIFO)
+    writeFileSync(gateFile, 'OK', 'utf8')
+    const [msg1, msg2, msg3] = await Promise.all([turn1, turn2, turn3])
+    assert.equal(msg1.stopReason, 'stop')
+    assert.equal(msg2.stopReason, 'stop')
+    assert.equal(msg3.stopReason, 'stop')
+    assert.deepEqual(completionOrder, [2, 3], 'queued async conversations must execute in strict FIFO order')
+
+    const prompts = readTrace(traceFile)
+      .filter((e) => e['event'] === 'session/prompt')
+      .map((e) => e['promptText'])
+    assert.deepEqual(prompts, ['first-in-slot', 'fifo-waiter-2', 'fifo-waiter-3'])
+
+    // 3. Generic EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID loss on conversation.upsert parks idle slot & revokes hxr~ token
+    let extraActive = true
+    await host.register({
+      id: 'test:extra-mcp-actions',
+      definePlugin(ctx) {
+        ctx.provide<ExternalMcpExtraActionsCapability>(EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID, {
+          resolveExtraActions: ({ conversationId }) =>
+            extraActive && conversationId === 30 ? ['builtin:notes.list_vaults'] : [],
+        })
+      },
+    })
+    await saveFakeAgent(host, 'archive-agent', {
+      env: { FAKE_ACP_MCP_HTTP: '1' },
+    })
+    const tokensBefore = issuedTokens.length
+    const m30 = await runProviderTurn({
+      conversationId: 30,
+      parentConversationId: 1,
+      agentId: 'archive-agent',
+      prompt: 'active extra mcp worker',
+    })
+    assert.equal(m30.stopReason, 'stop')
+    assert.equal(issuedTokens.length, tokensBefore + 1)
+    const workerToken = issuedTokens[issuedTokens.length - 1]!
+    assert.equal(workerToken.disposed, false)
+
+    // Still holds extra actions -> unrelated conversation.upsert keeps warm slot alive
+    await emitHostEvent('conversation.upsert', {
+      type: 'conversation.upsert',
+      conversation: makeConversationSummary({ id: 30, completionSeq: 1, tags: ['swarm-worker'] }),
+    })
+    assert.equal(workerToken.disposed, false)
+
+    // Extra MCP actions revoked -> conversation.upsert gracefully parks idle slot and revokes hxr~ token
+    extraActive = false
+    await emitHostEvent('conversation.upsert', {
+      type: 'conversation.upsert',
+      conversation: makeConversationSummary({ id: 30, completionSeq: 1, tags: [] }),
+    })
+    assert.equal(workerToken.disposed, true)
+    const rt30 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 30).value as AcpSessionRuntimeDoc
+    assert.equal(rt30.processState, 'standby')
   })
 
   test('probe discovers _meta.modelState with on-demand authenticate and skips authenticate when already authenticated (honest helmx clientInfo)', async () => {
@@ -1197,9 +1281,10 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     )
   })
 
-  test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, 429', async () => {
+  test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, 429 timeout', async () => {
     const { host, tmp, issuedTokens, secretFailures, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
+      pluginOpts: { capacityWaitTimeoutMs: 120 },
     })
     const traceFile = join(tmp, 'open-failure.json')
     const env = { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1' }

@@ -412,7 +412,7 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
     assert.ok(reportText.includes('@acp-coder'), `Report should identify @acp-coder: ${reportText}`)
     assert.ok(reportText.includes('ACP MCP turn 1 complete'), `Report should carry MCP post body: ${reportText}`)
 
-    // 6. Verify board_status & inspect_worker on the real Swarm group
+    // 6. Verify board_status & inspect_worker on the real Swarm group (single-track standard conversation!)
     const status = (await kernel.plugins.invokeAction(
       'builtin:swarm',
       'board_status',
@@ -420,15 +420,23 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
       { conversationId: rootConvId },
     )) as {
       group: { id: string }
-      members: Array<{ name: string; driver?: string; agentType?: string; executionId?: string; worktreeId?: string }>
+      members: Array<{
+        name: string
+        conversationId?: number
+        driver?: string
+        agentType?: string
+        executionId?: string
+        worktreeId?: string
+      }>
       posts: Array<{ from: string; kind: string; body: string }>
     }
     const coderMember = status.members.find((m) => m.name === 'acp-coder')
     assert.ok(coderMember !== undefined)
-    assert.equal(coderMember.driver, 'external')
-    assert.equal(coderMember.agentType, 'acp:fake-swarm')
-    assert.ok(coderMember.executionId?.startsWith('acp_'))
-    assert.ok(coderMember.worktreeId !== undefined, 'External Swarm member should have an acquired worktree')
+    assert.equal(typeof coderMember.conversationId, 'number')
+    assert.equal(coderMember.driver, undefined)
+    assert.equal(coderMember.agentType, undefined)
+    assert.equal(coderMember.executionId, undefined)
+    assert.ok(coderMember.worktreeId !== undefined, 'ACP Swarm member should have an acquired worktree')
     assert.ok(
       status.posts.some((p) => p.from === 'acp-coder' && p.kind === 'done' && p.body.includes('ACP MCP turn 1 complete')),
       'Board must contain done post attributed to @acp-coder via unforgeable callerPrincipal',
@@ -439,10 +447,17 @@ test('Phase 2 E2E: real Hub /api/mcp + hxr~ scoped token + Swarm external ACP me
       'inspect_worker',
       { groupId: status.group.id, name: 'acp-coder' },
       { conversationId: rootConvId },
-    )) as { driver?: string; agentType?: string; executionId?: string; recentEntries: Array<{ text: string }> }
-    assert.equal(inspected.driver, 'external')
-    assert.equal(inspected.agentType, 'acp:fake-swarm')
-    assert.equal(inspected.executionId, coderMember.executionId)
+    )) as {
+      conversationId?: number
+      driver?: string
+      agentType?: string
+      executionId?: string
+      recentEntries: Array<{ text: string }>
+    }
+    assert.equal(inspected.conversationId, coderMember.conversationId)
+    assert.equal(inspected.driver, undefined)
+    assert.equal(inspected.agentType, undefined)
+    assert.equal(inspected.executionId, undefined)
 
     // Verify captured hxr~ token works BEFORE archive (sanity check)
     const preArchivePing = await fetch(`${hub.url}/api/mcp`, {
@@ -802,9 +817,10 @@ test('T11 E2E: tier/coding -> acp/... drives default-model inherited subagent(wo
         prompt: 'Report back via swarm_board_post.',
       },
       { conversationId: rootConvId },
-    )) as { driver?: string; agentType?: string; worktreeId?: string }
-    assert.equal(dispatched.driver, 'external')
-    assert.equal(dispatched.agentType, 'acp:fake-t11')
+    )) as { conversationId?: number; driver?: string; agentType?: string; worktreeId?: string }
+    assert.equal(typeof dispatched.conversationId, 'number')
+    assert.equal(dispatched.driver, undefined)
+    assert.equal(dispatched.agentType, undefined)
     assert.ok(dispatched.worktreeId !== undefined)
 
     await waitFor(() => capturedWakeups.length >= 2, { timeoutMs: 25_000, label: 'T11 Swarm tier wakeup' })

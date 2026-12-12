@@ -101,26 +101,6 @@ export const ACP_SETTINGS_NOTE: LocalizedText = {
 }
 export const ACP_OPEN_MANAGER: LocalizedText = { en: 'Manage ACP Agents', 'zh-CN': '管理 ACP 代理' }
 
-export const ACP_EXEC_DRAWER_DEFAULT_TITLE: LocalizedText = { en: 'ACP Execution Trajectory', 'zh-CN': 'ACP 执行轨迹' }
-export const ACP_EXEC_DRAWER_LOADING: LocalizedText = { en: 'Loading execution trajectory...', 'zh-CN': '正在加载执行轨迹...' }
-export const ACP_EXEC_DRAWER_ERROR: LocalizedText = { en: 'Failed to load execution trajectory', 'zh-CN': '加载执行轨迹失败' }
-export const ACP_EXEC_DRAWER_ERROR_TITLE: LocalizedText = { en: 'Execution Error', 'zh-CN': '执行异常' }
-export const ACP_EXEC_DRAWER_REFRESH: LocalizedText = { en: 'Refresh', 'zh-CN': '刷新' }
-export const ACP_EXEC_DRAWER_KV_RUNTIME: LocalizedText = { en: 'Runtime', 'zh-CN': '运行时' }
-export const ACP_EXEC_DRAWER_KV_EXECUTION: LocalizedText = { en: 'Execution ID', 'zh-CN': '执行 ID' }
-export const ACP_EXEC_DRAWER_KV_NODE: LocalizedText = { en: 'Node', 'zh-CN': '节点' }
-export const ACP_EXEC_DRAWER_KV_CWD: LocalizedText = { en: 'Working Dir', 'zh-CN': '工作目录' }
-export const ACP_EXEC_DRAWER_KV_MODEL: LocalizedText = { en: 'Model', 'zh-CN': '模型' }
-export const ACP_EXEC_DRAWER_KV_USAGE: LocalizedText = { en: 'Usage', 'zh-CN': '用量' }
-export const ACP_EXEC_DRAWER_KV_UPDATED: LocalizedText = { en: 'Updated', 'zh-CN': '更新时间' }
-export const ACP_EXEC_DRAWER_TOOLS_TITLE: LocalizedText = { en: 'Tool Calls', 'zh-CN': '工具调用' }
-export const ACP_EXEC_DRAWER_TOOLS_EMPTY: LocalizedText = { en: 'No tool calls recorded', 'zh-CN': '暂无工具调用记录' }
-export const ACP_EXEC_DRAWER_TOOL_INPUT: LocalizedText = { en: 'Input', 'zh-CN': '入参' }
-export const ACP_EXEC_DRAWER_TOOL_OUTPUT: LocalizedText = { en: 'Output', 'zh-CN': '输出' }
-export const ACP_EXEC_DRAWER_THOUGHT_TITLE: LocalizedText = { en: 'Thought Summary', 'zh-CN': '思考摘要' }
-export const ACP_EXEC_DRAWER_OUTPUT_TITLE: LocalizedText = { en: 'Output Preview', 'zh-CN': '输出预览' }
-export const ACP_EXEC_DRAWER_OUTPUT_EMPTY: LocalizedText = { en: 'No output recorded yet', 'zh-CN': '暂无输出预览' }
-
 export const ACP_PROVIDER_DRAWER_TITLE: LocalizedText = { en: 'External ACP Agents', 'zh-CN': '外部 ACP 代理' }
 export const ACP_PROVIDER_DRAWER_EMPTY: LocalizedText = {
   en: 'No external ACP agents enabled yet. Open ACP Agents to configure and probe a CLI.',
@@ -217,44 +197,4 @@ export function acpProviderAgentMeta(
   if (active > 0) parts.push(isZh ? `${active} 运行中` : `${active} active`)
   else if (idle > 0) parts.push(isZh ? `${idle} 热保活` : `${idle} warm`)
   return parts.join(' · ')
-}
-
-export function acpInspectExecutionTitle(target: string, locale: HelmxLocale): string {
-  return locale === 'zh-CN' ? `查看 ACP 执行轨迹：${target}` : `Inspect ACP trajectory: ${target}`
-}
-
-export function acpExecutionStatusLabel(status: string, locale: HelmxLocale): string {
-  const isZh = locale === 'zh-CN'
-  switch (status) {
-    case 'running':
-    case 'working':
-      return isZh ? '运行中' : 'Running'
-    case 'awaiting_ask':
-    case 'blocked':
-      return isZh ? '等待确认' : 'Awaiting approval'
-    case 'idle':
-      return isZh ? '热保活空闲' : 'Warm idle'
-    case 'completed':
-    case 'done':
-      return isZh ? '已完成' : 'Completed'
-    case 'failed':
-    case 'error':
-      return isZh ? '失败' : 'Failed'
-    case 'aborted':
-      return isZh ? '已中止' : 'Aborted'
-    default:
-      return status
-  }
-}
-
-export function acpToolStatusLabel(status: string | undefined, locale: HelmxLocale): string {
-  const isZh = locale === 'zh-CN'
-  const norm = status?.trim().toLowerCase() ?? ''
-  if (norm === '' || norm === 'pending') return isZh ? '等待中' : 'Pending'
-  if (norm === 'running' || norm === 'in_progress' || norm === 'working') return isZh ? '执行中' : 'Running'
-  if (norm === 'completed' || norm === 'done' || norm === 'ok') return isZh ? '已完成' : 'Done'
-  if (norm === 'failed' || norm === 'error') return isZh ? '失败' : 'Failed'
-  if (norm === 'aborted' || norm === 'cancelled' || norm === 'canceled') return isZh ? '已中止' : 'Aborted'
-  if (norm.startsWith('approved')) return isZh ? '已放行' : 'Approved'
-  return status ?? (isZh ? '未知' : 'Unknown')
 }
