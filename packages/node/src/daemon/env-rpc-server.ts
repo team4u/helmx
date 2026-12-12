@@ -170,7 +170,6 @@ export function createNodeEnvRpcServer(options: NodeEnvRpcServerOptions): NodeEn
   const execs = createExecManager({
     leaseEnv,
     onExecOutput,
-    shellEnv,
     maxOutputChunkChars,
     abortDrainGraceMs,
   });

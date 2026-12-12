@@ -15,16 +15,12 @@
  * - delegating pre-command shell resolution to `resolveHostShellConfig` in `@helmx/env-io` (discovers Winget /
  *   Scoop / non-standard Git Bash installs, skips WSL launchers, returns explicit `shell_unavailable`).
  */
-import { homedir } from 'node:os'
-import { isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import type { Context } from '@earendil-works/chord/context'
 import {
   ExecutionError,
   FileError,
   err,
   ok,
-  toError,
   type DirReader,
   type ExecutionEnv,
   type FileInfo,
@@ -34,68 +30,18 @@ import {
 } from '@earendil-works/pi-durable/env'
 import { NodeExecutionEnv, type NodeWatchOptions } from '@earendil-works/pi-durable/env/node'
 import {
-  atomicWriteFile,
   ensureNodeExecDirInPath,
   findEnvKey,
   getEnvEntry,
   openDirScanner,
   resolveHostShellConfig,
   scanDirectory,
+  writeHostFileAtomically,
   type DirScanFailure,
   type DirScanIo,
   type DirScanner,
   type ShellProbeIo,
 } from '@helmx/env-io'
-
-/** Align local path resolution with `NodeExecutionEnv` (`~`, `file://`, absolute/relative against `cwd`). */
-function resolveLocalPath(cwd: string, targetPath: string): string {
-  let normalized = targetPath
-  if (normalized === '~') {
-    normalized = homedir()
-  } else if (
-    normalized.startsWith('~/') ||
-    (process.platform === 'win32' && normalized.startsWith('~\\'))
-  ) {
-    normalized = join(homedir(), normalized.slice(2))
-  } else if (normalized.startsWith('file://')) {
-    try {
-      normalized = fileURLToPath(normalized)
-    } catch {
-      // Preserve malformed URLs as literal paths so OS errors map cleanly via `toLocalFileError`.
-    }
-  }
-  return isAbsolute(normalized) ? resolve(normalized) : resolve(cwd, normalized)
-}
-
-function toLocalFileError(error: unknown, fallbackPath: string): FileError {
-  if (error instanceof FileError) return error
-  const cause = toError(error)
-  const nodeError =
-    error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException) : undefined
-  const path = typeof nodeError?.path === 'string' ? nodeError.path : fallbackPath
-  if ((error as { name?: string } | null)?.name === 'AbortError') {
-    return new FileError('aborted', cause.message, path, cause)
-  }
-  if (nodeError !== undefined) {
-    switch (nodeError.code) {
-      case 'ABORT_ERR':
-        return new FileError('aborted', nodeError.message, path, cause)
-      case 'ENOENT':
-        return new FileError('not_found', nodeError.message, path, cause)
-      case 'EACCES':
-      case 'EPERM':
-        return new FileError('permission_denied', nodeError.message, path, cause)
-      case 'ENOTDIR':
-        return new FileError('not_directory', nodeError.message, path, cause)
-      case 'EISDIR':
-        return new FileError('is_directory', nodeError.message, path, cause)
-      case 'EINVAL':
-      case 'ELOOP':
-        return new FileError('invalid', nodeError.message, path, cause)
-    }
-  }
-  return new FileError('unknown', cause.message, path, cause)
-}
 
 interface LocalHostExecutionEnvOptions {
   cwd: string
@@ -199,20 +145,14 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
     content: string | Uint8Array,
     context: Context,
   ): Promise<Result<void, FileError>> {
-    const resolved = resolveLocalPath(this.cwd, path)
-    if (context.abortSignal?.aborted) {
-      return err(new FileError('aborted', 'Operation aborted', resolved))
-    }
-    try {
-      await atomicWriteFile(resolved, content, {
-        mode: 'preserve',
-        followSymlinks: true,
-        ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
-      })
-      return ok(undefined)
-    } catch (error) {
-      return err(toLocalFileError(error, resolved))
-    }
+    const resolved = await super.absolutePath(path, context)
+    if (!resolved.ok) return resolved
+    const written = await writeHostFileAtomically(resolved.value, content, {
+      ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+      abortedMessage: 'Operation aborted',
+      includeAbortName: true,
+    })
+    return written.ok ? ok(undefined) : err(toFileError(written.error))
   }
 
   override async exec(

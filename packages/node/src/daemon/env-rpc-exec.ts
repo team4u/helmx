@@ -1,12 +1,11 @@
 /**
  * Remote command execution manager for `NodeEnvRpcServer`: manages per-exec `AbortController`s,
- * UTF-16 surrogate-safe output chunking, abort/timeout stdio drain grace, and managed env stripping.
+ * UTF-16 surrogate-safe output chunking, and abort/timeout stdio drain grace.
  */
 
-import { ensureNodeExecDirInPath } from '@helmx/env-io';
 import type { EnvExecInput, EnvExecOk, EnvExecOutputEvent, RpcResult } from '@helmx/protocol';
 import { invalidInput, rpcFail } from './env-rpc-shared.js';
-import { getShellEnv, type LocalExecutionEnv } from './local-env.js';
+import type { LocalExecutionEnv } from './local-env.js';
 
 /**
  * Split UTF-16 output chunks on code-point boundaries so surrogate pairs are never torn across
@@ -23,21 +22,6 @@ const safeChunkEnd = (text: string, offset: number, limit: number): number => {
   return desired;
 };
 
-/**
- * Build child env via the shared `getShellEnv` (host env minus daemon credentials `HELMX_TOKEN` /
- * `HELMX_EXECUTION_SCOPE`, then daemon `shellEnv`, then explicit `input.env`), with inheritance disabled
- * on the SDK runner because the merged map already is the complete environment.
- */
-const buildExecEnv = (
-  input: { env?: Record<string, string>; inheritEnv?: boolean },
-  shellEnv: Record<string, string | undefined> | undefined,
-): { env: Record<string, string>; inheritEnv: false } => {
-  const inherit = input.inheritEnv !== false;
-  const merged = getShellEnv(shellEnv, input.env, inherit);
-  const env = inherit ? (ensureNodeExecDirInPath(merged) as Record<string, string>) : merged;
-  return { env, inheritEnv: false };
-};
-
 export interface EnvLease {
   env: LocalExecutionEnv;
   release(): void;
@@ -46,7 +30,6 @@ export interface EnvLease {
 export interface ExecManagerOptions {
   leaseEnv: (cwd?: string) => EnvLease;
   onExecOutput?: (event: EnvExecOutputEvent) => void;
-  shellEnv?: Record<string, string | undefined>;
   maxOutputChunkChars: number;
   abortDrainGraceMs: number;
 }
@@ -63,7 +46,7 @@ export interface ExecManager {
 
 /** Create per-connection execution controller and in-flight command tracker. */
 export function createExecManager(options: ExecManagerOptions): ExecManager {
-  const { leaseEnv, onExecOutput, shellEnv, maxOutputChunkChars, abortDrainGraceMs } = options;
+  const { leaseEnv, onExecOutput, maxOutputChunkChars, abortDrainGraceMs } = options;
   const running = new Map<string, { controller: AbortController }>();
   const execWaiters = new Set<Promise<unknown>>();
 
@@ -123,7 +106,8 @@ export function createExecManager(options: ExecManagerOptions): ExecManager {
         settleForce = () => resolve(forced!);
         void lease.env.exec(command, {
           ...(cwd === undefined ? {} : { cwd }),
-          ...buildExecEnv(input, shellEnv),
+          ...(input.env === undefined ? {} : { env: input.env }),
+          ...(input.inheritEnv === undefined ? {} : { inheritEnv: input.inheritEnv }),
           ...(timeout === undefined ? {} : { timeout }),
           ...(spill === undefined ? {} : { spill }),
           ...(window === undefined ? {} : { window }),

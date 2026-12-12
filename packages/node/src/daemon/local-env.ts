@@ -4,7 +4,8 @@
  * Delegates file I/O, streaming line/binary/directory readers, `StreamDecoder`, `LineScanner`,
  * error types, command execution, spill files, and timeout/signal handling to `NodeExecutionEnv`,
  * while preserving `@helmx/node`-specific guarantees:
- * - `AbortSignal`-based API surface (bridged to `@earendil-works/chord/context`);
+ * - `AbortSignal`-based hardened API surface (bridged to `@earendil-works/chord/context`), with
+ *   standard path ops routed through `withResolvedPath` and SDK reader handles returned directly;
  * - deterministic target-platform path resolution via `resolveTargetPath`;
  * - host shell probing via `@helmx/env-io` (`resolveHostShellConfig`), preventing Windows hosts
  *   from implicitly falling back into WSL;
@@ -17,32 +18,30 @@
 
 import { constants } from 'node:fs';
 import { access, lstat, realpath } from 'node:fs/promises';
-import { join } from 'node:path';
 import { BACKGROUND_CONTEXT, withAbortSignal, type Context } from '@earendil-works/chord/context';
 import {
   ExecutionError,
   FileError,
-  err as sdkErr,
-  ok as sdkOk,
+  err,
+  ok,
   toError,
-  type BinaryReader as SdkBinaryReader,
+  type BinaryReader,
+  type DirReader,
   type FileInfo,
-  type LineScan,
-  type Result as SdkResult,
+  type Result,
   type ShellExecOptions as SdkShellExecOptions,
   type ShellExecResult,
   type ShellOutputInfo,
-  type TextLine,
-  type TextLineReader as SdkTextLineReader,
 } from '@earendil-works/pi-durable/env';
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node';
 import {
-  atomicWriteFile,
-  openDirScanner,
+  classifyFileIoError,
   ensureNodeExecDirInPath,
+  openDirScanner,
   resolveHostShellConfig,
   scanDirectory,
   setEnvEntry,
+  writeHostFileAtomically,
   type DirScanFailure,
   type DirScanIo,
   type DirScanner,
@@ -52,81 +51,40 @@ import {
 import { targetPlatformOf, type TargetPlatform } from '@helmx/protocol';
 import { resolveTargetPath } from './target-path.js';
 
-export type Result<T> = SdkResult<T, FileError | ExecutionError>;
-
-export const ok = <T>(value: T): Result<T> => sdkOk(value);
-export const err = <T = never>(error: FileError | ExecutionError): Result<T> => sdkErr(error);
-
-export interface TextLineReader {
-  readLine(signal?: AbortSignal): Promise<Result<TextLine | undefined>>;
-  close(): Promise<void>;
-}
-
-export interface BinaryReader {
-  info(signal?: AbortSignal): Promise<Result<FileInfo>>;
-  read(offset: number, length: number, signal?: AbortSignal): Promise<Result<Uint8Array>>;
-  scanLines(options: { startLine: number; endLine?: number }, signal?: AbortSignal): Promise<Result<LineScan>>;
-  close(): Promise<void>;
-}
-
-export interface DirReader {
-  next(maxEntries: number, signal?: AbortSignal): Promise<Result<{ entries: FileInfo[]; done: boolean }>>;
-  close(): Promise<void>;
-}
-
 export type ShellExecOptions = Omit<SdkShellExecOptions, 'onOutput'> & {
   onOutput?: (text: string, info: ShellOutputInfo) => void;
 };
 
+/**
+ * Standard `NodeExecutionEnv` file operations that require no node-daemon hardening beyond
+ * `resolveTargetPath` (unlike `writeFile`, `openBinaryReader`, `listDir`, `openDirReader`,
+ * `renameFile`, and `exec`, which live as hardened methods on `LocalExecutionEnv`).
+ */
+export type StandardPathFileOps = Pick<
+  NodeExecutionEnv,
+  | 'openTextLineReader'
+  | 'readTextFile'
+  | 'readTextLines'
+  | 'appendFile'
+  | 'truncateFile'
+  | 'flushFile'
+  | 'flushDir'
+  | 'fileInfo'
+  | 'canonicalPath'
+  | 'exists'
+  | 'createDir'
+  | 'remove'
+>;
+
 const toContext = (signal?: AbortSignal): Context =>
   signal === undefined ? BACKGROUND_CONTEXT : withAbortSignal(signal, BACKGROUND_CONTEXT);
-
-function toNodeFileError(error: unknown, fallbackPath: string): FileError {
-  if (error instanceof FileError) return error;
-  const cause = toError(error);
-  const nodeError = error instanceof Error && 'code' in error
-    ? (error as NodeJS.ErrnoException)
-    : undefined;
-  const path = typeof nodeError?.path === 'string' ? nodeError.path : fallbackPath;
-  if (nodeError !== undefined) {
-    switch (nodeError.code) {
-      case 'ABORT_ERR':
-        return new FileError('aborted', nodeError.message, path, cause);
-      case 'ENOENT':
-        return new FileError('not_found', nodeError.message, path, cause);
-      case 'EACCES':
-      case 'EPERM':
-        return new FileError('permission_denied', nodeError.message, path, cause);
-      case 'ENOTDIR':
-        return new FileError('not_directory', nodeError.message, path, cause);
-      case 'EISDIR':
-        return new FileError('is_directory', nodeError.message, path, cause);
-      case 'EINVAL':
-      case 'ELOOP':
-        return new FileError('invalid', nodeError.message, path, cause);
-    }
-  }
-  return new FileError('unknown', cause.message, path, cause);
-}
-
-const wrapTextLineReader = (reader: SdkTextLineReader): TextLineReader => ({
-  readLine: (signal) => reader.readLine(toContext(signal)),
-  close: () => reader.close(BACKGROUND_CONTEXT),
-});
-
-const wrapBinaryReader = (reader: SdkBinaryReader): BinaryReader => ({
-  info: (signal) => reader.info(toContext(signal)),
-  read: (offset, length, signal) => reader.read(offset, length, toContext(signal)),
-  scanLines: (options, signal) => reader.scanLines(options, toContext(signal)),
-  close: () => reader.close(BACKGROUND_CONTEXT),
-});
 
 const toFileError = (failure: DirScanFailure): FileError =>
   new FileError(failure.code, failure.message, failure.path, failure.cause);
 
 const wrapDirScanner = (scanner: DirScanner): DirReader => ({
-  next: async (maxEntries, signal) => {
-    const page = await scanner.next(maxEntries, signal);
+  next: async (maxEntries, context) => {
+    const page = await scanner.next(maxEntries, context.abortSignal);
     return page.ok ? ok(page.value) : err(toFileError(page.error));
   },
   close: () => scanner.close(),
@@ -136,7 +94,7 @@ const wrapDirScanner = (scanner: DirScanner): DirReader => ({
 export async function getShellConfig(
   customShellPath: string | undefined,
   io?: ShellProbeIo,
-): Promise<Result<ResolvedShellConfig>> {
+): Promise<Result<ResolvedShellConfig, ExecutionError>> {
   const resolved = await resolveHostShellConfig(customShellPath, io);
   return resolved.ok ? ok(resolved.value) : err(new ExecutionError('shell_unavailable', resolved.message));
 }
@@ -222,32 +180,29 @@ export class LocalExecutionEnv {
     });
   }
 
-  #resolvePath(path: string): Result<string> {
+  #resolvePath(path: string): Result<string, FileError> {
     return resolveTargetPath(this.cwd, path, this.#platform);
   }
 
-  async #withResolvedPath<T>(
+  /** Resolve `path` via `resolveTargetPath` before delegating to a standard non-hardened `NodeExecutionEnv` op. */
+  async withResolvedPath<T>(
     path: string,
-    fn: (resolved: string) => Promise<Result<T>>,
-  ): Promise<Result<T>> {
+    fn: (resolved: string, ops: StandardPathFileOps) => Promise<Result<T, FileError>>,
+  ): Promise<Result<T, FileError>> {
     const resolution = this.#resolvePath(path);
     if (!resolution.ok) return resolution;
-    return fn(resolution.value);
+    return fn(resolution.value, this.#inner);
   }
 
-  async absolutePath(path: string): Promise<Result<string>> {
+  async absolutePath(path: string): Promise<Result<string, FileError>> {
     return this.#resolvePath(path);
-  }
-
-  async joinPath(parts: string[]): Promise<Result<string>> {
-    return ok(join(...parts));
   }
 
   async exec(
     command: string | readonly string[],
     options: ShellExecOptions | undefined,
     signal?: AbortSignal,
-  ): Promise<Result<ShellExecResult>> {
+  ): Promise<Result<ShellExecResult, ExecutionError>> {
     if (signal?.aborted) return err(new ExecutionError('aborted', 'aborted'));
 
     let cwd: string;
@@ -337,38 +292,12 @@ export class LocalExecutionEnv {
     }
   }
 
-  async openTextLineReader(path: string, signal?: AbortSignal): Promise<Result<TextLineReader>> {
-    return this.#withResolvedPath(path, async (resolved) => {
-      const result = await this.#inner.openTextLineReader(resolved, toContext(signal));
-      return result.ok ? ok(wrapTextLineReader(result.value)) : result;
-    });
-  }
-
-  async readTextFile(path: string, signal?: AbortSignal): Promise<Result<string>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.readTextFile(resolved, toContext(signal)));
-  }
-
-  async readTextLines(
-    path: string,
-    options: { maxLines?: number } | undefined,
-    signal?: AbortSignal,
-  ): Promise<Result<string[]>> {
-    if (options?.maxLines !== undefined && options.maxLines <= 0) return ok([]);
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.readTextLines(resolved, options, toContext(signal)),
-    );
-  }
-
-  async readBinaryFile(path: string, signal?: AbortSignal): Promise<Result<Uint8Array>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.readBinaryFile(resolved, toContext(signal)));
-  }
-
   async openBinaryReader(
     path: string,
     options: { noFollow?: boolean } | undefined,
     signal?: AbortSignal,
-  ): Promise<Result<BinaryReader>> {
-    return this.#withResolvedPath(path, async (resolved) => {
+  ): Promise<Result<BinaryReader, FileError>> {
+    return this.withResolvedPath(path, async (resolved) => {
       if (options?.noFollow === true) {
         let preLst: Awaited<ReturnType<typeof lstat>> | undefined;
         let preReal: string | undefined;
@@ -403,52 +332,30 @@ export class LocalExecutionEnv {
           }
         } catch (verifyError) {
           await result.value.close(BACKGROUND_CONTEXT).catch(() => undefined);
-          return err(toNodeFileError(verifyError, resolved));
+          return err(
+            verifyError instanceof FileError
+              ? verifyError
+              : toFileError(classifyFileIoError(verifyError, resolved, { includeEloop: true })),
+          );
         }
-        return ok(wrapBinaryReader(result.value));
+        return result;
       }
-      const result = await this.#inner.openBinaryReader(resolved, options, toContext(signal));
-      return result.ok ? ok(wrapBinaryReader(result.value)) : result;
+      return this.#inner.openBinaryReader(resolved, options, toContext(signal));
     });
   }
 
-  async writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, async (resolved) => {
-      if (signal?.aborted) return err(new FileError('aborted', 'aborted', resolved));
-      try {
-        await atomicWriteFile(resolved, content, {
-          mode: 'preserve',
-          followSymlinks: true,
-          ...(signal === undefined ? {} : { signal }),
-        });
-        return ok(undefined);
-      } catch (error) {
-        return err(toNodeFileError(error, resolved));
-      }
+  async writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void, FileError>> {
+    return this.withResolvedPath(path, async (resolved) => {
+      const written = await writeHostFileAtomically(
+        resolved,
+        content,
+        signal === undefined ? undefined : { signal },
+      );
+      return written.ok ? ok(undefined) : err(toFileError(written.error));
     });
   }
 
-  async appendFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.appendFile(resolved, content, toContext(signal)),
-    );
-  }
-
-  async truncateFile(path: string, size: number, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.truncateFile(resolved, size, toContext(signal)),
-    );
-  }
-
-  async flushFile(path: string, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.flushFile(resolved, toContext(signal)));
-  }
-
-  async flushDir(path: string, signal?: AbortSignal): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.flushDir(resolved, toContext(signal)));
-  }
-
-  async renameFile(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<Result<void>> {
+  async renameFile(sourcePath: string, destinationPath: string, signal?: AbortSignal): Promise<Result<void, FileError>> {
     const src = this.#resolvePath(sourcePath);
     if (!src.ok) return src;
     const dst = this.#resolvePath(destinationPath);
@@ -456,60 +363,28 @@ export class LocalExecutionEnv {
     return this.#inner.renameFile(src.value, dst.value, toContext(signal));
   }
 
-  async fileInfo(path: string, signal?: AbortSignal): Promise<Result<FileInfo>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.fileInfo(resolved, toContext(signal)));
-  }
-
-  async listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[]>> {
-    return this.#withResolvedPath(path, async (resolved) => {
+  async listDir(path: string, signal?: AbortSignal): Promise<Result<FileInfo[], FileError>> {
+    return this.withResolvedPath(path, async (resolved) => {
       const scanned = await scanDirectory(resolved, signal, this.#dirScanIo);
       return scanned.ok ? ok(scanned.value) : err(toFileError(scanned.error));
     });
   }
 
-  async openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader>> {
-    return this.#withResolvedPath(path, async (resolved) => {
+  async openDirReader(path: string, signal?: AbortSignal): Promise<Result<DirReader, FileError>> {
+    return this.withResolvedPath(path, async (resolved) => {
       const opened = await openDirScanner(resolved, signal, this.#dirScanIo);
       return opened.ok ? ok(wrapDirScanner(opened.value)) : err(toFileError(opened.error));
     });
   }
 
-  async canonicalPath(path: string, signal?: AbortSignal): Promise<Result<string>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.canonicalPath(resolved, toContext(signal)));
-  }
-
-  async exists(path: string, signal?: AbortSignal): Promise<Result<boolean>> {
-    return this.#withResolvedPath(path, (resolved) => this.#inner.exists(resolved, toContext(signal)));
-  }
-
-  async createDir(
-    path: string,
-    options: { recursive?: boolean } | undefined,
-    signal?: AbortSignal,
-  ): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.createDir(resolved, options, toContext(signal)),
-    );
-  }
-
-  async remove(
-    path: string,
-    options: { recursive?: boolean; force?: boolean } | undefined,
-    signal?: AbortSignal,
-  ): Promise<Result<void>> {
-    return this.#withResolvedPath(path, (resolved) =>
-      this.#inner.remove(resolved, options, toContext(signal)),
-    );
-  }
-
-  async createTempDir(prefix: string | undefined, signal?: AbortSignal): Promise<Result<string>> {
+  async createTempDir(prefix: string | undefined, signal?: AbortSignal): Promise<Result<string, FileError>> {
     return this.#inner.createTempDir(prefix, toContext(signal));
   }
 
   async createTempFile(
     options: { prefix?: string; suffix?: string } | undefined,
     signal?: AbortSignal,
-  ): Promise<Result<string>> {
+  ): Promise<Result<string, FileError>> {
     return this.#inner.createTempFile(options, toContext(signal));
   }
 

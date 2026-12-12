@@ -2,6 +2,15 @@
  * Filesystem, streaming reader, and `/proc` path-usage RPC handlers for `NodeEnvRpcServer`.
  */
 
+import { join } from 'node:path';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type {
+  BinaryReader,
+  DirReader,
+  FileError,
+  Result as SdkResult,
+  TextLineReader,
+} from '@earendil-works/pi-durable/env';
 import { createNodePathUsageIo, scanLocalDirectoryTree, scanPathUsage, validateScanTreeOptions } from '@helmx/env-io';
 import type {
   EnvScanTreeResult,
@@ -11,7 +20,7 @@ import type {
 } from '@helmx/protocol';
 import { invalidInput, isRecord, rpcFail } from './env-rpc-shared.js';
 import type { ReaderRegistry } from './env-rpc-readers.js';
-import type { BinaryReader, DirReader, LocalExecutionEnv, TextLineReader } from './local-env.js';
+import type { LocalExecutionEnv, StandardPathFileOps } from './local-env.js';
 
 /** Binary transfer payload limit (64 MiB). */
 export const MAX_BINARY_TRANSFER_BYTES = 64 * 1024 * 1024;
@@ -128,49 +137,54 @@ export interface FileRpcDeps {
 /** Build file, directory, reader, and path-usage RPC handlers backed by `envFor` and `readers`. */
 export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods {
   const { envFor, readers, pathUsage } = deps;
+  const onPath = <T, R = T extends void ? null : T>(
+    cwd: string | undefined,
+    target: string,
+    fn: (resolved: string, ops: StandardPathFileOps) => Promise<SdkResult<T, FileError>>,
+  ): Promise<RpcResult<R>> => unwrap(envFor(cwd).withResolvedPath(target, fn));
 
   return {
     async envAbsolutePath({ path: target, cwd }) {
       return unwrap(envFor(cwd).absolutePath(target));
     },
-    async envJoinPath({ parts, cwd }) {
-      return unwrap(envFor(cwd).joinPath(parts));
+    async envJoinPath({ parts }) {
+      return { ok: true, value: join(...parts) };
     },
 
     async envReadTextFile({ path: target, cwd }) {
+      const limitMessage = `readTextFile result exceeds the ${MAX_BINARY_TRANSFER_BYTES} byte transfer limit`;
       const env = envFor(cwd);
-      const info = await env.fileInfo(target);
-      if (info.ok && info.value.size > MAX_BINARY_TRANSFER_BYTES) {
-        return invalidInput(`readTextFile result exceeds the ${MAX_BINARY_TRANSFER_BYTES} byte transfer limit`);
-      }
-      const result = await env.readTextFile(target);
+      const info = await env.withResolvedPath(target, (resolved, ops) => ops.fileInfo(resolved, BACKGROUND_CONTEXT));
+      if (info.ok && info.value.size > MAX_BINARY_TRANSFER_BYTES) return invalidInput(limitMessage);
+      const result = await env.withResolvedPath(target, (resolved, ops) => ops.readTextFile(resolved, BACKGROUND_CONTEXT));
       if (!result.ok) return rpcFail(result.error);
-      if (Buffer.byteLength(result.value, 'utf8') > MAX_BINARY_TRANSFER_BYTES) {
-        return invalidInput(`readTextFile result exceeds the ${MAX_BINARY_TRANSFER_BYTES} byte transfer limit`);
-      }
+      if (Buffer.byteLength(result.value, 'utf8') > MAX_BINARY_TRANSFER_BYTES) return invalidInput(limitMessage);
       return { ok: true, value: result.value };
     },
     async envReadTextLines({ path: target, maxLines, cwd }) {
-      return unwrap(envFor(cwd).readTextLines(target, { maxLines }));
+      if (maxLines !== undefined && maxLines <= 0) return { ok: true, value: [] };
+      return onPath(cwd, target, (resolved, ops) =>
+        ops.readTextLines(resolved, { maxLines }, BACKGROUND_CONTEXT),
+      );
     },
     async envReadBinaryFile({ path: target, cwd }) {
       const opened = await envFor(cwd).openBinaryReader(target, {});
       if (!opened.ok) return rpcFail(opened.error);
       const reader = opened.value;
       try {
-        const info = await reader.info();
+        const info = await reader.info(BACKGROUND_CONTEXT);
         if (!info.ok) return rpcFail(info.error);
         if (info.value.size > MAX_BINARY_TRANSFER_BYTES) {
           return invalidInput(`readBinaryFile result exceeds the ${MAX_BINARY_TRANSFER_BYTES} byte transfer limit`);
         }
-        const result = await reader.read(0, MAX_BINARY_TRANSFER_BYTES + 1);
+        const result = await reader.read(0, MAX_BINARY_TRANSFER_BYTES + 1, BACKGROUND_CONTEXT);
         if (!result.ok) return rpcFail(result.error);
         if (result.value.byteLength > MAX_BINARY_TRANSFER_BYTES) {
           return invalidInput(`readBinaryFile result exceeds the ${MAX_BINARY_TRANSFER_BYTES} byte transfer limit`);
         }
         return { ok: true, value: { base64: Buffer.from(result.value).toString('base64') } };
       } finally {
-        await reader.close();
+        await reader.close(BACKGROUND_CONTEXT);
       }
     },
 
@@ -182,23 +196,23 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     async envAppendFile({ path: target, content, encoding, cwd }) {
       const decoded = decodeTransferPayload(content, encoding);
       if (!decoded.ok) return decoded;
-      return unwrap(envFor(cwd).appendFile(target, decoded.value));
+      return onPath(cwd, target, (resolved, ops) => ops.appendFile(resolved, decoded.value, BACKGROUND_CONTEXT));
     },
     async envFlushFile({ path: target, cwd }) {
-      return unwrap(envFor(cwd).flushFile(target));
+      return onPath(cwd, target, (resolved, ops) => ops.flushFile(resolved, BACKGROUND_CONTEXT));
     },
     async envFlushDir({ path: target, cwd }) {
-      return unwrap(envFor(cwd).flushDir(target));
+      return onPath(cwd, target, (resolved, ops) => ops.flushDir(resolved, BACKGROUND_CONTEXT));
     },
     async envTruncateFile({ path: target, size, cwd }) {
-      return unwrap(envFor(cwd).truncateFile(target, size));
+      return onPath(cwd, target, (resolved, ops) => ops.truncateFile(resolved, size, BACKGROUND_CONTEXT));
     },
     async envRenameFile({ sourcePath, destinationPath, cwd }) {
       return unwrap(envFor(cwd).renameFile(sourcePath, destinationPath));
     },
 
     async envFileInfo({ path: target, cwd }) {
-      return unwrap(envFor(cwd).fileInfo(target));
+      return onPath(cwd, target, (resolved, ops) => ops.fileInfo(resolved, BACKGROUND_CONTEXT));
     },
     async envListDir({ path: target, cwd }) {
       return unwrap(envFor(cwd).listDir(target));
@@ -234,10 +248,10 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
       return { ok: false, error: { code: scanned.error.code, message: scanned.error.message } };
     },
     async envCanonicalPath({ path: target, cwd }) {
-      return unwrap(envFor(cwd).canonicalPath(target));
+      return onPath(cwd, target, (resolved, ops) => ops.canonicalPath(resolved, BACKGROUND_CONTEXT));
     },
     async envExists({ path: target, cwd }) {
-      return unwrap(envFor(cwd).exists(target));
+      return onPath(cwd, target, (resolved, ops) => ops.exists(resolved, BACKGROUND_CONTEXT));
     },
 
     /** Scan `/proc` via `@helmx/env-io` to report processes referencing `path` (read-only). */
@@ -266,10 +280,10 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     },
 
     async envCreateDir({ path: target, recursive, cwd }) {
-      return unwrap(envFor(cwd).createDir(target, { recursive }));
+      return onPath(cwd, target, (resolved, ops) => ops.createDir(resolved, { recursive }, BACKGROUND_CONTEXT));
     },
     async envRemove({ path: target, recursive, force, cwd }) {
-      return unwrap(envFor(cwd).remove(target, { recursive, force }));
+      return onPath(cwd, target, (resolved, ops) => ops.remove(resolved, { recursive, force }, BACKGROUND_CONTEXT));
     },
     async envCreateTempDir({ prefix, cwd }) {
       return unwrap(envFor(cwd).createTempDir(prefix));
@@ -279,14 +293,16 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     },
 
     async envOpenTextLineReader({ path: target, cwd }) {
-      const result = await envFor(cwd).openTextLineReader(target);
+      const result = await envFor(cwd).withResolvedPath(target, (resolved, ops) =>
+        ops.openTextLineReader(resolved, BACKGROUND_CONTEXT),
+      );
       if (!result.ok) return rpcFail(result.error);
       return { ok: true, value: { readerId: await readers.putReader({ kind: 'text', reader: result.value }) } };
     },
     async envTextReaderRead({ readerId }) {
       const reader = readers.getReader<TextLineReader>(readerId, 'text');
       if (reader === undefined) return readerNotFound(readerId);
-      const result = await reader.readLine();
+      const result = await reader.readLine(BACKGROUND_CONTEXT);
       if (!result.ok) return rpcFail(result.error);
       return { ok: true, value: result.value ?? null };
     },
@@ -303,7 +319,7 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     async envBinaryReaderInfo({ readerId }) {
       const reader = readers.getReader<BinaryReader>(readerId, 'binary');
       if (reader === undefined) return readerNotFound(readerId);
-      return unwrap(reader.info());
+      return unwrap(reader.info(BACKGROUND_CONTEXT));
     },
     async envBinaryReaderRead({ readerId, offset, length }) {
       const reader = readers.getReader<BinaryReader>(readerId, 'binary');
@@ -313,7 +329,7 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
           `length must be a safe integer no greater than ${MAX_BINARY_TRANSFER_BYTES}`,
         );
       }
-      const result = await reader.read(offset, length);
+      const result = await reader.read(offset, length, BACKGROUND_CONTEXT);
       if (!result.ok) return rpcFail(result.error);
       if (result.value.byteLength > MAX_BINARY_TRANSFER_BYTES) {
         return invalidInput(
@@ -328,7 +344,7 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     async envBinaryReaderScanLines({ readerId, startLine, endLine }) {
       const reader = readers.getReader<BinaryReader>(readerId, 'binary');
       if (reader === undefined) return readerNotFound(readerId);
-      return unwrap(reader.scanLines({ startLine, ...(endLine === undefined ? {} : { endLine }) }));
+      return unwrap(reader.scanLines({ startLine, ...(endLine === undefined ? {} : { endLine }) }, BACKGROUND_CONTEXT));
     },
     async envBinaryReaderClose({ readerId }) {
       await readers.closeReader(readerId);
@@ -343,7 +359,7 @@ export function createFileRpcMethods(deps: FileRpcDeps): FileAndReaderRpcMethods
     async envDirReaderNext({ readerId, maxEntries }) {
       const reader = readers.getReader<DirReader>(readerId, 'dir');
       if (reader === undefined) return readerNotFound(readerId);
-      return unwrap(reader.next(maxEntries));
+      return unwrap(reader.next(maxEntries, BACKGROUND_CONTEXT));
     },
     async envDirReaderClose({ readerId }) {
       await readers.closeReader(readerId);

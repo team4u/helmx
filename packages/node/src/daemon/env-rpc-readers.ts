@@ -2,7 +2,8 @@
  * Bounded, idle-TTL-swept reader handle registry for `NodeEnvRpcServer` (`text`, `binary`, `dir`).
  */
 
-import type { BinaryReader, DirReader, TextLineReader } from './local-env.js';
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
+import type { BinaryReader, DirReader, TextLineReader } from '@earendil-works/pi-durable/env';
 
 export type ReaderHandle =
   | { kind: 'text'; reader: TextLineReader }
@@ -52,7 +53,7 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
     for (const [id, entry] of [...readers.entries()]) {
       if (now - entry.lastUsedAt < readerIdleTtlMs) continue;
       readers.delete(id);
-      void entry.handle.reader.close().catch(() => undefined);
+      void entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
     }
     stopSweeperIfEmpty();
   };
@@ -67,13 +68,13 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
   return {
     async putReader(handle: ReaderHandle): Promise<string> {
       if (isDisposed()) {
-        await handle.reader.close();
+        await handle.reader.close(BACKGROUND_CONTEXT);
         throw Object.assign(new Error('server disposed'), { code: 'aborted' });
       }
       const now = Date.now();
       sweepExpiredReaders(now);
       if (readers.size >= maxOpenReaders) {
-        await handle.reader.close().catch(() => undefined);
+        await handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
         throw Object.assign(
           new Error(`Too many open readers on node (limit: ${maxOpenReaders})`),
           { code: 'invalid' },
@@ -95,7 +96,7 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       if (now - entry.lastUsedAt >= readerIdleTtlMs) {
         readers.delete(readerId);
         stopSweeperIfEmpty();
-        void entry.handle.reader.close().catch(() => undefined);
+        void entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
         return undefined;
       }
       if (entry.handle.kind !== kind) return undefined;
@@ -108,7 +109,7 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       if (entry === undefined) return;
       readers.delete(readerId);
       stopSweeperIfEmpty();
-      await entry.handle.reader.close().catch(() => undefined);
+      await entry.handle.reader.close(BACKGROUND_CONTEXT).catch(() => undefined);
     },
 
     sweepExpiredReaders,
@@ -121,7 +122,7 @@ export function createReaderRegistry(options: ReaderRegistryOptions): ReaderRegi
       stopSweeper();
       const entries = [...readers.values()];
       readers.clear();
-      return await Promise.allSettled(entries.map((entry) => entry.handle.reader.close()));
+      return await Promise.allSettled(entries.map((entry) => entry.handle.reader.close(BACKGROUND_CONTEXT)));
     },
   };
 }

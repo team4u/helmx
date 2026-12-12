@@ -16,7 +16,14 @@ import { lstat, mkdir, opendir, readdir, symlink, writeFile } from 'node:fs/prom
 import path from 'node:path'
 import { test } from 'vitest'
 import { useTempDir } from '@helmx/test-kit/node'
-import { openDirScanner, scanDirectory, type DirScanHandle, type DirScanIo } from '../src/dir-scan.js'
+import {
+  classifyFileIoError,
+  openDirScanner,
+  scanDirectory,
+  toDirScanFailure,
+  type DirScanHandle,
+  type DirScanIo,
+} from '../src/dir-scan.js'
 
 const errno = (code: string | null, target: string): NodeJS.ErrnoException =>
   Object.assign(new Error(code === null ? `no errno for ${target}` : `${code}: stat ${target}`), code === null ? {} : { code })
@@ -326,4 +333,54 @@ test('aborts: before open nothing is touched, while opening the handle is closed
   assert.ok(!inFlightPage.ok)
   assert.equal(inFlightPage.error.code, 'aborted')
   await inFlightOpened.value.close()
+})
+
+test('classifyFileIoError: maps errno table, optional AbortError name and ELOOP, path preference, and ignores prototype keys', async (t) => {
+  const cases: Array<[string, string]> = [
+    ['ABORT_ERR', 'aborted'],
+    ['ENOENT', 'not_found'],
+    ['EACCES', 'permission_denied'],
+    ['EPERM', 'permission_denied'],
+    ['ENOTDIR', 'not_directory'],
+    ['EISDIR', 'is_directory'],
+    ['EINVAL', 'invalid'],
+    ['EIO', 'unknown'],
+    ['toString', 'unknown'],
+  ]
+  for (const [errnoCode, expected] of cases) {
+    const err = Object.assign(new Error(`${errnoCode}: boom`), { code: errnoCode, path: '/from-err' })
+    const failure = classifyFileIoError(err, '/fallback')
+    assert.equal(failure.code, expected, `errno=${errnoCode}`)
+    assert.equal(failure.path, '/from-err')
+    assert.equal(failure.cause, err)
+  }
+
+  const eloop = Object.assign(new Error('ELOOP: symlink cycle'), { code: 'ELOOP', path: '/loop' })
+  assert.equal(toDirScanFailure(eloop, '/fallback').code, 'unknown')
+  assert.equal(classifyFileIoError(eloop, '/fallback', { includeEloop: true }).code, 'invalid')
+
+  const domAbort = new DOMException('upstream read abandoned', 'AbortError')
+  assert.equal(toDirScanFailure(domAbort, '/fallback').code, 'unknown')
+  assert.equal(classifyFileIoError(domAbort, '/fallback').code, 'unknown')
+  const abortFailure = classifyFileIoError(domAbort, '/fallback', { includeAbortName: true })
+  assert.equal(abortFailure.code, 'aborted')
+  assert.equal(abortFailure.path, '/fallback')
+  assert.equal(abortFailure.cause, domAbort)
+
+  // Directory scanning strictly follows SDK errno mapping: name-only DOMException('AbortError') without ABORT_ERR stays 'unknown'.
+  const root = useTempDir(t, 'helmx-dir-scan-abort-name-')
+  const scanned = await scanDirectory(root, undefined, {
+    opendir: (target) => opendir(target),
+    readdir: async () => {
+      throw domAbort
+    },
+    lstat: (target) => lstat(target),
+  })
+  assert.ok(!scanned.ok)
+  assert.equal(scanned.error.code, 'unknown')
+
+  const strFailure = classifyFileIoError('plain string', '/fallback')
+  assert.equal(strFailure.code, 'unknown')
+  assert.equal(strFailure.message, 'plain string')
+  assert.equal(strFailure.path, '/fallback')
 })

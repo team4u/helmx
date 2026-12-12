@@ -98,17 +98,52 @@ const DEFAULT_IO: DirScanIo = {
   lstat: (path) => lstat(path),
 }
 
-/** Map an unexpected I/O error to a `DirScanFailure` (errno table above; `path` prefers the errno's own path). */
-export function toDirScanFailure(error: unknown, fallbackPath: string): DirScanFailure {
+export interface ClassifyFileIoErrorOptions {
+  /** Map `ELOOP` (symlink cycle) to `'invalid'` (used by symlink-following writes and `noFollow` checks). */
+  includeEloop?: boolean
+  /** Map name-only `AbortError` (`name === 'AbortError'` without `code === 'ABORT_ERR'`) to `'aborted'`. */
+  includeAbortName?: boolean
+}
+
+/**
+ * Map an unexpected I/O error to a structured failure (Node errno table, with optional `ELOOP -> 'invalid'`
+ * and name-only `AbortError -> 'aborted'` opt-ins; `path` prefers the errno error's own `path`).
+ */
+export function classifyFileIoError(
+  error: unknown,
+  fallbackPath: string,
+  options?: ClassifyFileIoErrorOptions,
+): DirScanFailure {
   const cause = error instanceof Error ? error : new Error(String(error))
-  const errnoError = 'code' in cause ? (cause as NodeJS.ErrnoException) : undefined
+  const errnoError =
+    error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException) : undefined
+  const path = typeof errnoError?.path === 'string' ? errnoError.path : fallbackPath
+  if (
+    options?.includeAbortName === true &&
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { name?: unknown }).name === 'AbortError'
+  ) {
+    return { code: 'aborted', message: cause.message, path, cause }
+  }
   const errno = errnoError?.code
+  const code: DirScanErrorCode =
+    errno !== undefined && Object.hasOwn(FAILURE_CODE_BY_ERRNO, errno)
+      ? FAILURE_CODE_BY_ERRNO[errno]!
+      : options?.includeEloop === true && errno === 'ELOOP'
+        ? 'invalid'
+        : 'unknown'
   return {
-    code: errno !== undefined && errno in FAILURE_CODE_BY_ERRNO ? FAILURE_CODE_BY_ERRNO[errno]! : 'unknown',
-    message: errnoError !== undefined ? errnoError.message : cause.message,
-    path: typeof errnoError?.path === 'string' ? errnoError.path : fallbackPath,
+    code,
+    message: cause.message,
+    path,
     cause,
   }
+}
+
+/** Map an unexpected I/O error to a `DirScanFailure` (errno table above; `path` prefers the errno's own path). */
+export function toDirScanFailure(error: unknown, fallbackPath: string): DirScanFailure {
+  return classifyFileIoError(error, fallbackPath)
 }
 
 /** Structured `aborted` failure for a scan cancelled before or during enumeration. */

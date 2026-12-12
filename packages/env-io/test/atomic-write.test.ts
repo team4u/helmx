@@ -12,6 +12,7 @@ import {
   atomicWriteFileSync,
   atomicWriteJson,
   swapDirectoryAtomically,
+  writeHostFileAtomically,
 } from '../src/index.js'
 
 const isPosix = process.platform !== 'win32'
@@ -462,6 +463,72 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
         new RegExp(`custom: commit failed \\| restore failed \\| ${backup3.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
       )
       assert.equal(await fsp.readFile(join(backup3, 'v.txt'), 'utf8'), 'v2')
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    }
+  })
+
+  it('writeHostFileAtomically: preserves mode, follows symlinks, maps EISDIR/ELOOP/aborted cleanly', async () => {
+    const dir = makeTempDir()
+    try {
+      const nested = join(dir, 'sub', 'new.txt')
+      const okRes = await writeHostFileAtomically(nested, 'hello')
+      assert.deepEqual(okRes, { ok: true, value: undefined })
+      assert.equal(await fsp.readFile(nested, 'utf8'), 'hello')
+
+      if (isPosix) {
+        const script = join(dir, 'tool.sh')
+        await fsp.writeFile(script, '#!/bin/sh\necho 1\n')
+        await fsp.chmod(script, 0o755)
+        const modeRes = await writeHostFileAtomically(script, '#!/bin/sh\necho 2\n')
+        assert.deepEqual(modeRes, { ok: true, value: undefined })
+        assert.equal((await fsp.stat(script)).mode & 0o777, 0o755)
+
+        const target = join(dir, 'real.txt')
+        const link = join(dir, 'link.txt')
+        await fsp.symlink(target, link)
+        const linkRes = await writeHostFileAtomically(link, 'through')
+        assert.deepEqual(linkRes, { ok: true, value: undefined })
+        assert.equal((await fsp.lstat(link)).isSymbolicLink(), true)
+        assert.equal(await fsp.readFile(target, 'utf8'), 'through')
+
+        const loopA = join(dir, 'loop-a')
+        const loopB = join(dir, 'loop-b')
+        await fsp.symlink(loopB, loopA)
+        await fsp.symlink(loopA, loopB)
+        const loopRes = await writeHostFileAtomically(loopA, 'cycle')
+        assert.equal(loopRes.ok, false)
+        if (!loopRes.ok) assert.equal(loopRes.error.code, 'invalid')
+      }
+
+      const subdir = join(dir, 'as-dir')
+      await fsp.mkdir(subdir)
+      const dirRes = await writeHostFileAtomically(subdir, 'nope')
+      assert.equal(dirRes.ok, false)
+      if (!dirRes.ok) assert.equal(dirRes.error.code, 'is_directory')
+
+      const ac = new AbortController()
+      ac.abort()
+      const abortedPath = join(dir, 'aborted.txt')
+      const abortRes = await writeHostFileAtomically(abortedPath, 'nope', { signal: ac.signal })
+      assert.equal(abortRes.ok, false)
+      if (!abortRes.ok) {
+        assert.equal(abortRes.error.code, 'aborted')
+        assert.equal(abortRes.error.message, 'aborted')
+        assert.equal(abortRes.error.path, abortedPath)
+      }
+      const customAbortRes = await writeHostFileAtomically(abortedPath, 'nope', {
+        signal: ac.signal,
+        abortedMessage: 'Operation aborted',
+        includeAbortName: true,
+      })
+      assert.equal(customAbortRes.ok, false)
+      if (!customAbortRes.ok) {
+        assert.equal(customAbortRes.error.code, 'aborted')
+        assert.equal(customAbortRes.error.message, 'Operation aborted')
+        assert.equal(customAbortRes.error.path, abortedPath)
+      }
+      assert.equal(fs.existsSync(abortedPath), false)
     } finally {
       await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
     }

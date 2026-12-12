@@ -27,6 +27,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { useTempDir } from '@helmx/test-kit/node';
 
+import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context';
 import { type DirScanIo, getBashShellConfig, isLegacyWslBashPath, type ShellProbeIo } from '@helmx/env-io';
 import { LineScanner, StreamDecoder } from '@earendil-works/pi-durable/env';
 import { LocalExecutionEnv, getShellConfig, getShellEnv } from '../src/daemon/local-env.js';
@@ -397,12 +398,12 @@ test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (E
   const names: string[] = [];
   let done = false;
   while (!done) {
-    const page = await opened.value.next(1);
+    const page = await opened.value.next(1, BACKGROUND_CONTEXT);
     assert.ok(page.ok);
     names.push(...page.value.entries.map((e) => e.name));
     done = page.value.done;
   }
-  await opened.value.close();
+  await opened.value.close(BACKGROUND_CONTEXT);
   assert.deepEqual(names, ['alpha']);
 
   // Only the directory itself can fail the listing, with the SDK error codes preserved.
@@ -421,10 +422,63 @@ test('LocalExecutionEnv: listDir/openDirReader skip entries whose lstat fails (E
   assert.equal(abortedOpen.error.code, 'aborted');
   const reopened = await env.openDirReader(dir);
   assert.ok(reopened.ok);
-  const abortedPage = await reopened.value.next(1, aborted.signal);
+  const abortedPage = await reopened.value.next(1, withAbortSignal(aborted.signal, BACKGROUND_CONTEXT));
   assert.ok(!abortedPage.ok);
   assert.equal(abortedPage.error.code, 'aborted');
-  await reopened.value.close();
+  await reopened.value.close(BACKGROUND_CONTEXT);
+});
+
+test('LocalExecutionEnv: writeFile preserves mode, follows symlinks, maps EISDIR/ELOOP/aborted; openBinaryReader enforces noFollow', async (t) => {
+  const dir = useTempDir(t, 'helmx-local-env-write-');
+  const env = new LocalExecutionEnv({ cwd: dir });
+
+  const created = await env.writeFile('nested/out.txt', 'v1');
+  assert.equal(created.ok, true);
+  assert.equal(await fs.readFile(path.join(dir, 'nested', 'out.txt'), 'utf8'), 'v1');
+
+  if (process.platform !== 'win32') {
+    const script = path.join(dir, 'run.sh');
+    await fs.writeFile(script, '#!/bin/sh\necho 1\n', 'utf8');
+    await fs.chmod(script, 0o755);
+    const updated = await env.writeFile('run.sh', '#!/bin/sh\necho 2\n');
+    assert.equal(updated.ok, true);
+    assert.equal((await fs.stat(script)).mode & 0o777, 0o755);
+
+    const target = path.join(dir, 'dangling-target.txt');
+    const link = path.join(dir, 'dangling-link.txt');
+    await fs.symlink(target, link);
+    const throughLink = await env.writeFile('dangling-link.txt', 'via-link');
+    assert.equal(throughLink.ok, true);
+    assert.equal((await fs.lstat(link)).isSymbolicLink(), true);
+    assert.equal(await fs.readFile(target, 'utf8'), 'via-link');
+
+    const refused = await env.openBinaryReader('dangling-link.txt', { noFollow: true });
+    assert.equal(refused.ok, false);
+    if (!refused.ok) assert.equal(refused.error.code, 'invalid');
+
+    const loopA = path.join(dir, 'loop-a');
+    const loopB = path.join(dir, 'loop-b');
+    await fs.symlink(loopB, loopA);
+    await fs.symlink(loopA, loopB);
+    const loopWrite = await env.writeFile('loop-a', 'cycle');
+    assert.equal(loopWrite.ok, false);
+    if (!loopWrite.ok) assert.equal(loopWrite.error.code, 'invalid');
+  }
+
+  await fs.mkdir(path.join(dir, 'as-dir'));
+  const dirWrite = await env.writeFile('as-dir', 'nope');
+  assert.equal(dirWrite.ok, false);
+  if (!dirWrite.ok) assert.equal(dirWrite.error.code, 'is_directory');
+
+  const aborted = new AbortController();
+  aborted.abort();
+  const abortedWrite = await env.writeFile('aborted.txt', 'nope', aborted.signal);
+  assert.equal(abortedWrite.ok, false);
+  if (!abortedWrite.ok) {
+    assert.equal(abortedWrite.error.code, 'aborted');
+    assert.equal(abortedWrite.error.message, 'aborted');
+  }
+  assert.equal(existsSync(path.join(dir, 'aborted.txt')), false);
 });
 
 test('getShellEnv(win32): overriding baseEnv/extraEnv never creates duplicate Path and PATH keys', () => {
