@@ -357,7 +357,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   /**
    * Turns whose hand-over could not be written to a full archive (`413`), keyed by turn: they count as handed
    * over for this plugin instance only, so the summary repeats at most once more after a reload or restart.
-   * Entries are read only for turns still present in the archive, so a rewind needs no cleanup.
+   * Entries are pruned whenever the archive is read, so they never outlive their turns.
    */
   const volatileHandover = new Map<number, Map<string, number>>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
@@ -1616,10 +1616,20 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const handedTo = (conversationId: number, turn: AcpTurnTrace): number | undefined =>
     turn.llmHandedOverAt ?? volatileHandover.get(conversationId)?.get(turn.turnId)
 
+  /** Drops in-memory hand-overs of turns that have left the archive (rewind or the 50-turn cap). */
+  const pruneVolatileHandover = (conversationId: number, turns: readonly AcpTurnTrace[]): void => {
+    const volatile = volatileHandover.get(conversationId)
+    if (volatile === undefined) return
+    const archived = new Set(turns.map((turn) => turn.turnId))
+    for (const turnId of volatile.keys()) if (!archived.has(turnId)) volatile.delete(turnId)
+    if (volatile.size === 0) volatileHandover.delete(conversationId)
+  }
+
   /**
    * Records the hand-over on the archived turns before the summary leaves, whatever becomes of the run that
-   * receives it. Only a full archive (`413`) falls back to this plugin instance's memory; any other write
-   * failure is reported and leaves the turns unrecorded, so the summary may repeat once more.
+   * receives it. Only a full archive (`413`) falls back to this plugin instance's memory. Any other write
+   * failure leaves the turns unrecorded (the summary may repeat until a record succeeds) and is reported as a
+   * notification; when the store itself is failing the kernel already reports that fault.
    */
   const recordHandover = (conversationId: number, turns: readonly AcpTurnTrace[], runSeq: number): void => {
     let full = false
@@ -1657,6 +1667,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   /** Derived from the archive and the conversation summary, so a Hub restart or plugin reload changes nothing. */
   const buildBeforeTurnHandoffSection = (conversationId: number, conversation: ConversationSummary): string | undefined => {
     const turns = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns ?? []
+    pruneVolatileHandover(conversationId, turns)
     // The receiving run is identified by the completion count it started at: that count only advances when
     // a run settles, so the run's later model requests keep the summary while any later run gets nothing twice.
     const carried = turns.filter((turn) => handedTo(conversationId, turn) === conversation.completionSeq)
