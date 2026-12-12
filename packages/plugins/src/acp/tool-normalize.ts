@@ -584,9 +584,6 @@ function createToolDiffBuilder(redact: (s: string) => string) {
       if (kind !== 'add') oldLine += 1
       if (kind !== 'remove') newLine += 1
     },
-    isBudgetExhausted(): boolean {
-      return budgetExhausted || rows.length >= TOOL_DIFF_MAX_ROWS
-    },
     markTruncated(): void {
       truncated = true
     },
@@ -649,7 +646,7 @@ function buildEditDiffFromPairs(
     let usedDiff = false
     if (midOldLen > 0 && midNewLen > 0) {
       const cells = midOldLen * midNewLen
-      if (!diff.isBudgetExhausted() && cells <= remainingDiffCells) {
+      if (cells <= remainingDiffCells) {
         remainingDiffCells -= cells
         const changes = diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
           maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,

@@ -621,8 +621,8 @@ describe('ACP tool-call semantic normalization', () => {
       assert.equal(bigValid.value.diff.truncated, true)
     }
 
-    // Once pair 1 exhausts the 160-row display budget, pair 2 bypasses Myers diff and falls back to
-    // linear middle counting while still trimming its common prefix/suffix and keeping truncated=true.
+    // Display budget caps emitted rows without disabling Myers counting for subsequent small pairs
+    // while cross-pair cell budget remains available (keeps total +/- counts accurate on truncated diffs).
     const postDisplayBudget = normalizeAcpToolCall(
       {
         toolCallId: 'tc_edit_post_display_budget',
@@ -651,9 +651,9 @@ describe('ACP tool-call semantic normalization', () => {
     if (tailValid.ok) {
       assert.equal(tailValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
       assert.equal(tailValid.value.diff.truncated, true)
-      // Linear fallback trims commonPrefix/commonSuffix, counting middle 3 lines (`a, mid, b` -> `x, mid, y`).
-      assert.equal(tailValid.value.diff.addedLines, TOOL_DIFF_MAX_ROWS + 3)
-      assert.equal(tailValid.value.diff.removedLines, 3)
+      // Myers matches unchanged `mid` inside the trailing pair, yielding exact +162/-2 totals.
+      assert.equal(tailValid.value.diff.addedLines, TOOL_DIFF_MAX_ROWS + 2)
+      assert.equal(tailValid.value.diff.removedLines, 2)
     }
   })
 })
