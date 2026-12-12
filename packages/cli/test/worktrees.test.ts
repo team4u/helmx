@@ -15,14 +15,15 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import {
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
   startMockHub,
-  useTempDir,
   type CleanupRegistrar,
   type MockHttpHit,
   type MockHubHandle,
   type MockRouteResult,
+  useTempDir,
 } from './helpers/cli-harness.js'
 
 const CLEANUP_OK = { worktreeId: 'local:/wt/a', removed: true, path: '/wt/a', branch: 'helmx/spawn-x', nodeId: 'local', branchDeleted: false }
@@ -282,28 +283,23 @@ const ATTACH_DETACH_MANIFESTS = [
 ]
 
 test('worktrees attach|detach: --current injects conversationId context, detach flags pass through, attach takes no positionals or conversation selector', async (t) => {
-  const dir = useTempDir(t, 'helmx-worktrees-cli-')
   const attachOk = { worktreeId: 'local:/repo/.helmx-worktrees/r-1', path: '/repo/.helmx-worktrees/r-1', branch: 'helmx/spawn-r1', baseCommit: 'abc', nodeId: 'local', reused: false, switched: true, previous: { nodeId: 'local', cwd: '/repo' } }
   const detachOk = { worktreeId: 'local:/repo/.helmx-worktrees/r-1', path: '/repo/.helmx-worktrees/r-1', branch: 'helmx/spawn-r1', nodeId: 'local', restoredNodeId: 'local', restoredCwd: '/repo', cwdRestored: true, worktreeRetained: false, branchDeleted: true }
-  const hub = await startMockHub(
-    {
+  const { dir, hub, run } = await openMockHubCli(t, {
       // 真实服务端语义：没有会话上下文时 attach 显式 400，CLI 不得猜测会话。
       'POST /api/actions/builtin%3Aworktree/worktree_attach_current': (body) =>
         (body as { conversationId?: unknown }).conversationId === 9
           ? { body: attachOk }
           : { status: 400, body: { error: { code: 'validation_error', message: 'Missing conversation target: run inside a conversation (--current)' } } },
       'POST /api/actions/builtin%3Aworktree/worktree_detach_current': () => ({ body: detachOk }),
-    },
-    { defaultActions: ATTACH_DETACH_MANIFESTS, autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
+    }, { env: { HELMX_CONVERSATION_ID: '9' }, hub: { defaultActions: ATTACH_DETACH_MANIFESTS } })
 
-  const attach = await runCliCaptured(['worktrees', 'attach', '--current', '--json'], env)
+  const attach = await run(['worktrees', 'attach', '--current', '--json'])
   assert.equal(attach.code, 0, attach.err)
   assert.deepEqual(hub.hits.at(-1)!.body, { input: {}, conversationId: 9 })
   assert.deepEqual(JSON.parse(attach.out), attachOk)
 
-  const detach = await runCliCaptured(['worktrees', 'detach', '--current', '--cleanup', '--delete-branch', '--json'], env)
+  const detach = await run(['worktrees', 'detach', '--current', '--cleanup', '--delete-branch', '--json'])
   assert.equal(detach.code, 0, detach.err)
   assert.deepEqual(inputOf(hub.hits.at(-1)), { cleanup: true, deleteBranch: true })
   assert.deepEqual(contextOf(hub.hits.at(-1)), { conversationId: 9 })
@@ -317,20 +313,20 @@ test('worktrees attach|detach: --current injects conversationId context, detach 
   // attach accepts no positionals and no conversation selector (client-side rejection before contacting the Hub).
   const actionHits = (): number => hub.hits.filter((h) => h.path !== '/api/actions').length
   const before = actionHits()
-  const stray = await runCliCaptured(['worktrees', 'attach', 'stray', '--json'], env)
+  const stray = await run(['worktrees', 'attach', 'stray', '--json'])
   assert.equal(stray.code, 1)
   assert.equal(parseCliError(stray).code, 'unexpected_positional')
-  const selector = await runCliCaptured(['worktrees', 'attach', '--conversation-id', '7', '--json'], env)
+  const selector = await run(['worktrees', 'attach', '--conversation-id', '7', '--json'])
   assert.equal(selector.code, 1)
   assert.equal(parseCliError(selector).code, 'unknown_flag')
   assert.equal(actionHits(), before)
 
   // Top-level help lists both dynamic commands; command help shows --current and the detach flags.
-  const help = await runCliCaptured(['--help'], env)
+  const help = await run(['--help'])
   assert.equal(help.code, 0)
   assert.match(help.out, /worktrees attach/)
   assert.match(help.out, /worktrees detach/)
-  const detachHelp = await runCliCaptured(['worktrees', 'detach', '--help'], env)
+  const detachHelp = await run(['worktrees', 'detach', '--help'])
   assert.equal(detachHelp.code, 0)
   assert.match(detachHelp.out, /--current/)
   assert.match(detachHelp.out, /--cleanup/)

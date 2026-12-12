@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'vitest'
 import { HelmxError, validatePromptTemplate, type ProfileChangedEvent, type ProviderConfig, type TemplatesChangedEvent } from '@helmx/protocol'
 import { FileNotFoundError, isPrivateMode, JsonConfigFile, withFileLock } from '@helmx/env-io'
-import { assertRejectedWriteLeavesDirUnchanged, cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
+import { assertRejectedWriteLeavesDirUnchanged, snapshotFiles, useTempDir } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import {
   AccountService,
@@ -30,6 +30,7 @@ import {
   type PlatformWriteOptions,
 } from '../src/index.js'
 import { bootstrapCleanupError } from '../src/profile-service.js'
+import { guardRejectingOnCall, guardUntilHostCloses, isHelmx, makeRedactionTracker } from './helpers/platform-fixtures.js'
 
 type PlatformChangeEvent = ProfileChangedEvent | TemplatesChangedEvent
 type Platform = ReturnType<typeof createPlatform>
@@ -55,8 +56,7 @@ function harness(dataDir: string): Harness {
 }
 
 test('createPlatform assembles one service per port, all bound to the kernel data directory', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-')
   const { platform } = harness(dataDir)
   assert.ok(platform.profiles instanceof ProfileService)
   assert.ok(platform.templates instanceof TemplateService)
@@ -97,8 +97,7 @@ test('createPlatform assembles one service per port, all bound to the kernel dat
 })
 
 test('catalog mutations publish change events through the host port exactly once per successful write', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-events-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-events-')
   const h = harness(dataDir)
   const saved = await h.platform.profiles.save({ id: 'writer', name: 'Writer', system: 'custom system' })
   assert.equal(await h.platform.profiles.getSystem('writer'), 'custom system')
@@ -142,13 +141,12 @@ function writeEntries(platform: Platform): Array<[string, () => Promise<unknown>
   ]
 }
 
-const isRuntimeClosed = (err: unknown) => err instanceof HelmxError && err.code === 'runtime_closed' && err.status === 503
+const isRuntimeClosed = isHelmx('runtime_closed', 503)
 
 const sha256hex = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
 
 test('every default platform write entry consults the host guard exactly once and rejects before touching disk (per-entry snapshot)', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-guard-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-guard-')
   // The host guard rejects from the very first call: nothing can be seeded, so every write entry is proven
   // against an empty directory and must leave it byte-identical.
   let guardCalls = 0
@@ -172,8 +170,7 @@ test('every default platform write entry consults the host guard exactly once an
 })
 
 test('ensureDefault: concurrent bootstrap under the real profile.json lock writes exactly once and consults the guard right before writing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-')
   let guardCalls = 0
   const profiles = new ProfileService(dataDir, undefined, {
     assertWritable: () => {
@@ -208,28 +205,13 @@ test('ensureDefault: concurrent bootstrap under the real profile.json lock write
   assert.ok((await stat(lockPath)).isFile())
 })
 
-/**
- * Queued-write races: every write re-checks the host guard under its queue / file lock, right before the
- * atomic write, so a host that turns closed/fatal *after* the pre-check but *before* the lock is acquired
- * never lands on disk. Barriers are deterministic (microtask-ordered instance queues, real file locks, deferreds).
- */
-function flipGuard(): { options: PlatformWriteOptions; lock: () => void } {
-  let writable = true
-  return {
-    options: {
-      assertWritable: () => {
-        if (!writable) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-    lock: () => {
-      writable = false
-    },
-  }
+const flipGuard = () => {
+  const g = guardUntilHostCloses()
+  return { options: g.options, lock: g.close }
 }
 
 test('queued-write race on instance queues (providers/templates): locking the host after the pre-check rejects under the queue and writes nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-queue-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-queue-race-')
   const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
   for (const [entry, start] of [
     ['gateways.save', (guard: PlatformWriteOptions) => new ProviderService(dataDir, guard).save([gateway])],
@@ -254,8 +236,7 @@ test('queued-write race on instance queues (providers/templates): locking the ho
 })
 
 test('queued-write race on the config.json file lock (node tokens): locking the host while the mutation waits for the lock is vetoed by beforeRename right before the commit and writes nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-node-token-lock-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-node-token-lock-race-')
   const guard = flipGuard()
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
   // Observable: once `updateBy` is entered the entry / queue-turn / WriteGuard.run checks have all passed while the
@@ -268,19 +249,8 @@ test('queued-write race on the config.json file lock (node tokens): locking the 
       return file.updateBy(mutate, options)
     },
   }
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(
-    config,
-    {
-      addRedaction: (secret) => {
-        live.add(secret)
-        return () => {
-          live.delete(secret)
-        }
-      },
-    },
-    guard.options,
-  )
+  const { live, addRedaction } = makeRedactionTracker()
+  const tokens = new NodeTokenService(config, { addRedaction }, guard.options)
   const seeded = await tokens.issueToken('seeded-node', (x) => x)
   // Hold config.json from the test so the queued mutation parks on the in-process file lock.
   const lockHeld = deferred<void>()
@@ -307,22 +277,10 @@ test('queued-write race on the config.json file lock (node tokens): locking the 
 })
 
 test('queued-write race on the node token mutation queue: locking the host after the pre-check rejects on the queue turn and changes nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-node-token-queue-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-node-token-queue-race-')
   const guard = flipGuard()
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(
-    new JsonConfigFile(join(dataDir, 'config.json')),
-    {
-      addRedaction: (secret) => {
-        live.add(secret)
-        return () => {
-          live.delete(secret)
-        }
-      },
-    },
-    guard.options,
-  )
+  const { live, addRedaction } = makeRedactionTracker()
+  const tokens = new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), { addRedaction }, guard.options)
   await tokens.issueToken('seeded-node', () => undefined)
   const digestBefore = tokens.digestOf('seeded-node')
   assert.equal(live.size, 2, 'the seeded token and its secret are registered for redaction')
@@ -354,8 +312,7 @@ test('queued-write race on the node token mutation queue: locking the host after
 })
 
 test('queued-write race on file locks (provider keys, plugin secrets, default Profile): locking the host while the write waits for the lock rejects under the lock and writes nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-lock-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-lock-race-')
   const lockHeld = deferred<void>()
   const release = deferred<void>()
   // Hold the credentials.json lock (provider keys + plugin secrets) and the profile.json lock (default bootstrap).
@@ -395,8 +352,7 @@ test('queued-write race on file locks (provider keys, plugin secrets, default Pr
 })
 
 test('queued-write race on the per-skill lock (skills.saveCustomSkill / deleteCustomSkill): locking the host while the write waits for the lock rejects under the lock, changes nothing and never starts a second guarded commit', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-skill-lock-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-skill-lock-race-')
   // Seed an existing bundle through a permissive store so the race proves the bundle stays byte-identical.
   await new SkillService(dataDir).saveCustomSkill('racy-skill', {
     skillMd: '---\nname: racy\ndescription: before\n---\nbefore\n',
@@ -452,19 +408,6 @@ test('queued-write race on the per-skill lock (skills.saveCustomSkill / deleteCu
  * its Nth call pins the exact guard sequence of each entry and proves the final check is the one that stops
  * the write with nothing on disk changed.
  */
-function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions; calls: () => number } {
-  let calls = 0
-  return {
-    calls: () => calls,
-    options: {
-      assertWritable: () => {
-        calls += 1
-        if (calls >= rejectAt) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-  }
-}
-
 async function expectFinalGuardRejection(
   dataDir: string,
   label: string,
@@ -483,8 +426,7 @@ async function expectFinalGuardRejection(
 }
 
 test('final-write guard: every persist path re-checks the live guard after its awaits and right before the atomic write/removal', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-final-guard-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-final-guard-')
   const gateway: ProviderConfig = { id: 'gw', protocol: 'openai', baseUrl: 'https://gw.example/v1', models: ['m1'], enabled: true }
   // Seed through permissive stores so delete paths reach their final guard instead of failing on a missing record.
   await new ProviderService(dataDir).save([gateway])
@@ -557,8 +499,7 @@ async function readAccountTokens(accountDir: string): Promise<Record<string, unk
 }
 
 test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking the host while the write waits for the lock rejects under the lock and writes nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-system-lock-race-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-system-lock-race-')
   await new ProfileService(dataDir).save({ id: 'writer', name: 'Writer' })
   const systemPath = join(dataDir, 'profiles', 'writer', 'SYSTEM.md')
   const lockHeld = deferred<void>()
@@ -584,8 +525,7 @@ test('queued-write race on the SYSTEM.md lock (profiles.updateSystem): locking t
 })
 
 test('ensureDefault first-commit window: a host that turns closed while the stages are being written commits nothing and cleans the stages', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-precommit-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-precommit-')
   // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window after both
   // stages are complete (3) -> second-file window (4). Rejecting on #3 pins the window right before the first
   // rename: at that call both stage files exist and no target has been committed yet (asserted inside the guard,
@@ -611,8 +551,7 @@ test('ensureDefault first-commit window: a host that turns closed while the stag
 })
 
 test('ensureDefault second-file window: a host that turns closed between the two commits aborts and rolls back to the pre-call snapshot', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-window-')
   // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
   const guard = guardRejectingOnCall(4)
   const profiles = new ProfileService(dataDir, undefined, guard.options)
@@ -628,8 +567,7 @@ test('ensureDefault second-file window: a host that turns closed between the two
 })
 
 test('ensureDefault second-file window, fatal state: a fatal guard between the two commits rolls back and propagates the fatal error with the directory byte-identical', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-window-fatal-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-window-fatal-')
   const fatal = new HelmxError('storage_failed', 'Fatal storage fault (harness): simulated', 500)
   // Guard sequence for a writing bootstrap: pre-lock (1) -> decision point (2) -> pre-commit window (3) -> second-file window (4).
   let calls = 0
@@ -651,8 +589,7 @@ test('ensureDefault second-file window, fatal state: a fatal guard between the t
 })
 
 test('ensureDefault rollback restores a pre-existing SYSTEM.md and never leaves profile.json behind', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-prior-system-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-prior-system-')
   // A leftover SYSTEM.md without profile.json is the pre-call snapshot that must survive a rejected commit.
   const systemPath = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
   await mkdir(dirname(systemPath), { recursive: true })
@@ -665,12 +602,9 @@ test('ensureDefault rollback restores a pre-existing SYSTEM.md and never leaves 
 })
 
 test('ensureDefault stage cleanup failure is reported, never swallowed: a failed commit plus a failed cleanup surfaces both errors', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-cleanup-')
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-cleanup-')
   const dir = join(dataDir, 'profiles', 'assistant')
-  t.onTestFinished(async () => {
-    await rm(dir, { recursive: true, force: true })
-    await cleanupDir(dataDir)
-  })
+  t.onTestFinished(() => rm(dir, { recursive: true, force: true }))
   // At the pre-commit guard (call #3) both stage files exist: replace them with non-empty directories so the
   // non-recursive cleanup rm fails (ERR_FS_EISDIR, root-independent), then reject the commit.
   let calls = 0
@@ -713,8 +647,7 @@ test('bootstrapCleanupError reports a cleanup failure after a successful commit 
 })
 
 test('ensureDefault commit failure after the first rename rolls back profile.json so the directory equals its pre-call snapshot', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-ensure-default-commit-fail-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-ensure-default-commit-fail-')
   // Make the SYSTEM.md commit fail deterministically: a directory sits where the file must be renamed to.
   const systemDir = join(dataDir, 'profiles', 'assistant', 'SYSTEM.md')
   await mkdir(systemDir, { recursive: true })
@@ -727,8 +660,7 @@ test('ensureDefault commit failure after the first rename rolls back profile.jso
 })
 
 test('guarded Profile and Template operations keep their honest failure modes behind the ports', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-guards-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-guards-')
   const { platform } = harness(dataDir)
   await platform.profiles.ensureDefault()
   // Default profile is protected and plugin-managed profiles cannot be spoofed or deleted.
@@ -792,8 +724,7 @@ test('guarded Profile and Template operations keep their honest failure modes be
 })
 
 test('credential store isolates plugin secrets from provider keys and snapshots buckets without aliasing', async (t) => {
-  const dataDir = await makeTempDir('helmx-platform-secrets-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-platform-secrets-')
   const { platform } = harness(dataDir)
   await platform.pluginSecrets.setPluginSecret('test:plugin', 'token', 's3cret')
   await platform.providerKeys.set('gw', 'sk-gw')

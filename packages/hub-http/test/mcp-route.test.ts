@@ -20,99 +20,24 @@ import {
   type PluginActionContext,
   type PluginDefinition,
 } from '@helmx/protocol'
-import {
-  PluginHost,
-  ProcessTokenAuthority,
-  SecretStash,
-} from '@helmx/kernel'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-import {
-  createHubHandler,
-  MCP_DIRECT_TOOL_LIMIT,
-  MCP_META_TOOL_NAME,
-  type KernelHttpTarget,
-} from '../src/index.js'
+import { PluginHost } from '@helmx/kernel'
+import { createHubHandler, MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME, type KernelHttpTarget } from '../src/index.js'
+import { createPluginHostHarness, type PluginHostHttpHarness } from './helpers/mock-kernel.js'
 
 const ANY_OBJ = { type: 'object', additionalProperties: true } as const
 const EMPTY_OBJ = { type: 'object', properties: {}, additionalProperties: false } as const
 
-interface McpTestHarness {
-  readonly dataDir: string
-  readonly host: PluginHost
-  readonly processTokens: ProcessTokenAuthority
-  readonly stash: SecretStash
-  readonly handle: (req: Request) => Promise<Response>
-  postMcp(body: unknown, opts?: { token?: string; origin?: string; host?: string; rawBody?: string }): Promise<Response>
-  close(): Promise<void>
-}
-
-async function makeMcpHarness(plugins: PluginDefinition[], extraCoreActions?: (host: PluginHost) => void): Promise<McpTestHarness> {
-  const dataDir = await makeTempDir('helmx-mcp-route-')
-  const processTokens = new ProcessTokenAuthority(dataDir)
-  const stash = new SecretStash()
-  const host = new PluginHost({
-    dataDir,
-    docs: new MemoryDocStore(),
-    host: {
-      ...createPluginHostBackendFixture(),
-      emitEvent: () => {},
-      redact: (text) => stash.redact(text),
-      issueScopedProcessToken: (scope) => processTokens.createScopedProcessToken(scope),
-    },
+function makeMcpHarness(
+  plugins: PluginDefinition[],
+  extraCoreActions?: (host: PluginHost) => void,
+): Promise<PluginHostHttpHarness> {
+  return createPluginHostHarness(undefined, plugins, {
+    prefix: 'helmx-mcp-route-',
+    token: 'user-token',
+    extraCoreActions,
+    productRoutes: async (req) =>
+      new URL(req.url).pathname === '/api/product-secret' ? Response.json({ product: true }) : undefined,
   })
-
-  for (const def of plugins) {
-    await host.register(def, { enabled: true })
-  }
-  extraCoreActions?.(host)
-
-  const kernelStub = {
-    dataDir,
-    auth: {
-      verifyToken: async (token: string) => token === 'user-token',
-    },
-    processTokens,
-    plugins: host,
-    stash,
-  } as unknown as KernelHttpTarget
-
-  const handle = createHubHandler({
-    kernel: kernelStub,
-    productRoutes: async (req) => {
-      if (new URL(req.url).pathname === '/api/product-secret') {
-        return Response.json({ product: true })
-      }
-      return undefined
-    },
-  })
-
-  return {
-    dataDir,
-    host,
-    processTokens,
-    stash,
-    handle,
-    postMcp(body, opts = {}) {
-      const headers = new Headers({ 'content-type': 'application/json' })
-      if (opts.token !== '') {
-        headers.set('authorization', `Bearer ${opts.token ?? 'user-token'}`)
-      }
-      if (opts.origin !== undefined) headers.set('origin', opts.origin)
-      if (opts.host !== undefined) headers.set('host', opts.host)
-      return handle(
-        new Request('http://127.0.0.1:3202/api/mcp', {
-          method: 'POST',
-          headers,
-          body: opts.rawBody ?? JSON.stringify(body),
-        }),
-      )
-    },
-    async close() {
-      await host.dispose().catch(() => {})
-      await cleanupDir(dataDir)
-    },
-  }
 }
 
 test('/api/mcp: GET returns 405, auth required, Origin guard allows absent/same-origin and rejects cross-origin 403', async () => {
@@ -339,7 +264,7 @@ test('/api/mcp & /api/actions: scoped hxr~ enforcement, direct named tools (<=12
     },
   )
 
-  env.stash.addRedaction(secretValue)
+  env.stash!.addRedaction(secretValue)
 
   try {
     // 1. User token tools/list sees all public non-excluded actions (<=12 -> direct mode)

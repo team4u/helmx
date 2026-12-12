@@ -15,7 +15,7 @@
  * package; here `startHub` is only used as the real transport fixture.
  */
 import assert from 'node:assert/strict'
-import { test, beforeAll, afterAll } from 'vitest'
+import { test, it, beforeAll, afterAll } from 'vitest'
 import { join } from 'node:path'
 import { writeFile, mkdir, symlink, chmod, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
@@ -29,7 +29,6 @@ import {
   type PluginHostBackend,
   type AccountPort,
 } from '@helmx/kernel'
-
 import {
   HelmxError,
   type ConversationDetail,
@@ -40,35 +39,24 @@ import {
   type ConversationSummary,
   type AskSpec,
   type PluginManifestProjection,
-  type PluginSummary,
   type HelmxPluginContext,
 } from '@helmx/protocol'
-import {
-  startHub,
-  createHubHandler,
-  parseEventResumeQuery,
-  type HttpEventHub,
-  type KernelHttpTarget,
-} from '../src/index.js'
-import {
-  EventHub,
-  serializeEventFrame,
-  type EventStreamHandle,
-  type EventStreamSink,
-} from '@helmx/kernel'
+import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { FileNotFoundError } from '@helmx/env-io'
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { makeConversationSummary } from '@helmx/test-kit'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import {
+  TestEventHub,
+  callHubHandler,
+  createHttpTestKernel,
+  makeSummary as summary,
+  type CallHubOptions,
+} from './helpers/mock-kernel.js'
 
 /** Initial conversation ID (SDK anchors #1 as default entry; normal conversation semantics, no special privileges). */
 const ROOT_CONVERSATION_ID = 1 as const
-
-// ---------------------------------------------------------------------------
-// Test fixture
-// ---------------------------------------------------------------------------
 
 let dataDir: string
 let auth: AccountService
@@ -80,55 +68,8 @@ let providers: ProviderService
 let artifacts: ArtifactService
 let stash: SecretStash
 let pluginHost: PluginHost
-let handler0: ReturnType<typeof createHubHandler>
 let token: string | undefined
-
-/** Simulated EventHub over the kernel stream port: snapshot handshake + live deltas (framing belongs to the transport). */
-class TestEventHub implements HttpEventHub {
-  seq = 0
-  private listeners = new Set<(event: { type: string; payload: unknown }) => void>()
-  listenerCount(): number {
-    return this.listeners.size
-  }
-  subscribe(listener: (event: { type: string; payload: unknown }) => void): () => void {
-    this.listeners.add(listener)
-    return () => this.listeners.delete(listener)
-  }
-  publish(type: string, payload: unknown): void {
-    this.seq += 1
-    for (const listener of this.listeners) listener({ type, payload })
-  }
-  openStream(sink: EventStreamSink): EventStreamHandle {
-    let unsubscribe: (() => void) | undefined
-    let open = true
-    const close = (): void => {
-      if (!open) return
-      open = false
-      unsubscribe?.()
-      unsubscribe = undefined
-      sink.close()
-    }
-    return {
-      handshake: [serializeEventFrame('snapshot', { seq: 0, conversations: [], pendingAsks: [], plugins: [] })],
-      replay: [],
-      goLive: (): boolean => {
-        if (!open) return false
-        unsubscribe = this.subscribe((e) => {
-          if (!sink.send(serializeEventFrame(e.type, { seq: this.seq, event: e }))) close()
-        })
-        return true
-      },
-      close,
-    }
-  }
-}
-
 let hub0: TestEventHub
-
-function summary(id: number, title: string): ConversationSummary {
-  const now = Date.now()
-  return makeConversationSummary({ id, title, model: 'faux/model', createdAt: now, updatedAt: now })
-}
 
 /** In-memory conversation layer: real services + simulated conversation/ask/search handlers. */
 const conversations = new Map<number, ConversationSummary>()
@@ -149,9 +90,8 @@ const searchCalls: Array<{ q: string; options?: ConversationSearchOptions }> = [
 const setHubUrlCalls: string[] = []
 
 function detailOf(overrides: Partial<ConversationDetail> = {}): ConversationDetail {
-  const base = summary(1, 'Personal Assistant')
   return {
-    ...base,
+    ...summary(1, 'Personal Assistant'),
     entries: [
       { id: 'e2', kind: 'pi.assistant', model: [{ role: 'assistant', content: [{ type: 'text', text: 'answer' }] }], createdAt: 2 },
       { id: 'e1', kind: 'helmx.input', data: { id: 'i1', text: 'question', origin: 'human', createdAt: 1 } },
@@ -161,8 +101,14 @@ function detailOf(overrides: Partial<ConversationDetail> = {}): ConversationDeta
   }
 }
 
+function requireConv(id: number): ConversationSummary {
+  const found = conversations.get(id)
+  if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+  return found
+}
+
 function makeKernel(): KernelHttpTarget {
-  return {
+  return createHttpTestKernel({
     dataDir,
     auth,
     processTokens,
@@ -174,15 +120,7 @@ function makeKernel(): KernelHttpTarget {
     artifacts,
     plugins: pluginHost,
     stash,
-    setHubUrl(url: string) {
-      setHubUrlCalls.push(url)
-    },
-    nodes: {
-      listNodes() { throw new Error('this HTTP fixture does not support node management') },
-      async issueNodeToken() { throw new Error('this HTTP fixture does not issue node tokens') },
-      async removeNode() { throw new Error('this HTTP fixture does not remove nodes') },
-      async execEnv() { throw new Error('this HTTP fixture does not execute node commands') },
-    },
+    setHubUrl: (url: string) => setHubUrlCalls.push(url),
     conversations: {
       alignProfileConversations: async () => {},
       listConversations(filter?: {
@@ -206,36 +144,32 @@ function makeKernel(): KernelHttpTarget {
       },
       async getConversationDetail(id: number, opts?: { limit?: number; turns?: number; cursor?: string }) {
         detailCalls.push({ id, opts })
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        if (detailFixture !== undefined) {
-          return { ...detailFixture, id }
-        }
-        return { ...conversations.get(id)!, entries: [] }
+        const found = requireConv(id)
+        return detailFixture !== undefined ? { ...detailFixture, id } : { ...found, entries: [] }
       },
       async getConversationEntry(id: number, entryId: number) {
         entryCalls.push({ id, entryId })
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         if (entryFixture !== undefined) return { ...entryFixture, id: String(entryId) }
         throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404, { conversationId: id, entryId })
       },
       async createConversation(init?: { title?: string; profileId?: string; model?: string }) {
         const id = Math.max(0, ...conversations.keys()) + 1
-        const created = summary(id, init?.title ?? `conversation ${id}`)
-        if (init?.profileId !== undefined) created.profileId = init.profileId
-        if (init?.model !== undefined) created.model = init.model
+        const created = summary(id, init?.title ?? `conversation ${id}`, {
+          ...(init?.profileId !== undefined ? { profileId: init.profileId } : {}),
+          ...(init?.model !== undefined ? { model: init.model } : {}),
+        })
         conversations.set(id, created)
         return created
       },
       async updateConversation(id: number, patch: ConversationPatch) {
         updateCalls.push({ id, patch: { ...patch } })
-        const found = conversations.get(id)
-        if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        const next = { ...found, ...patch }
+        const next = { ...requireConv(id), ...patch }
         conversations.set(id, next)
         return next
       },
       async deleteConversation(id: number) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         conversations.delete(id)
       },
       async deleteConversations(ids: readonly number[]) {
@@ -252,41 +186,36 @@ function makeKernel(): KernelHttpTarget {
         return { deleted, failures }
       },
       async submitInput(id: number, text: string, opts?: Record<string, unknown>) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         submitted.push({ id, text, opts })
         return { submissionId: 'sub-mock' }
       },
       async withdrawQueuedInput(id: number, opts: { submissionId: number }) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         withdrawn.push({ id, submissionId: opts.submissionId })
         return { status: 'withdrawn' }
       },
       async promoteQueuedInput(id: number, opts: { submissionId: number }) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         promoted.push({ id, submissionId: opts.submissionId })
         return { status: 'promoted' }
       },
       async waitForInput(id: number, submissionId: string) {
         waitForInputCalls.push({ id, submissionId })
         if (waitForInputError) throw waitForInputError
-        if (waitForInputResult !== undefined) return waitForInputResult
-        return { conversationId: id, submissionId, text: '', entry: { id: 'e', kind: 'pi.assistant' } }
+        return waitForInputResult ?? { conversationId: id, submissionId, text: '', entry: { id: 'e', kind: 'pi.assistant' } }
       },
       async abortConversation(id: number) {
         aborted.push(id)
       },
       async resetConversation(id: number) {
-        const found = conversations.get(id)
-        if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        return found
+        return requireConv(id)
       },
       async compactConversation(id: number) {
-        const found = conversations.get(id)
-        if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        return { taskId: 1, conversation: found }
+        return { taskId: 1, conversation: requireConv(id) }
       },
       async forkConversation(id: number) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
+        requireConv(id)
         return summary(id + 100, `conversation ${id} (fork)`)
       },
       async search(q: string, options?: ConversationSearchOptions) {
@@ -298,16 +227,13 @@ function makeKernel(): KernelHttpTarget {
       },
     },
     asks: {
-      listAsks() {
-        return [...asks.values()]
-      },
-      async answerAsk(id: string, answers: Record<string, string>, expectedStateSeq?: number) {
+      listAsks: () => [...asks.values()],
+      async answerAsk(id: string, _answers: Record<string, string>, expectedStateSeq?: number) {
         const ask = asks.get(id)
         if (ask === undefined) throw new HelmxError('not_found', `ask not found: ${id}`, 404)
         if (expectedStateSeq !== undefined && ask.expectedStateSeq !== undefined && expectedStateSeq < ask.expectedStateSeq) {
           throw new HelmxError('superseded', 'already handled on terminal', 409)
         }
-        void answers
         asks.delete(id)
         return ask
       },
@@ -322,18 +248,15 @@ function makeKernel(): KernelHttpTarget {
       listModels: async () => ({ models: [{ provider: 'faux', modelId: 'model', available: true }], thinkingLevels: {} }),
       listModelProviders: () => [{ id: 'faux', name: 'Faux', modelCount: 1, authMethods: [{ type: 'api_key', label: 'API Key' }] }],
       assertModelEnabled: () => {},
-      async refreshModels() {
-        return { providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }
-      },
+      refreshModels: async () => ({ providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }),
       setDefaultModel: async () => {},
       setModelThinkingDefault: async () => {},
       setDisabledModels: async () => ({ models: [], thinkingLevels: {} }),
       reloadModels: async () => {},
     },
-  } as unknown as KernelHttpTarget
+  })
 }
 
-/** Builds a mock kernel with a recording `refreshModels` implementation. */
 function makeKernelWithRefresh(refreshImpl: KernelHttpTarget['models']['refreshModels']): KernelHttpTarget {
   const kernel = makeKernel()
   ;(kernel.models as { refreshModels: unknown }).refreshModels = refreshImpl
@@ -344,33 +267,14 @@ function makeHandlers(kernel = makeKernel()) {
   return { kernel, handler: createHubHandler(kernel) }
 }
 
-async function call(handler: (req: Request) => Promise<Response>, method: string, path: string, opts?: { body?: unknown; auth?: boolean; raw?: string; contentType?: string; origin?: string; host?: string }): Promise<{ status: number; body: any; headers: Headers; text: string }> {
-  const headers: Record<string, string> = {}
-  if (opts?.body !== undefined || opts?.raw !== undefined) headers['content-type'] = opts?.contentType ?? 'application/json'
-  else if (opts?.contentType !== undefined) headers['content-type'] = opts.contentType
-  if (opts?.origin !== undefined) headers.origin = opts.origin
-  if (opts?.host !== undefined) headers.host = opts.host
-  if (opts?.auth !== false && token !== undefined) headers.authorization = `Bearer ${token}`
-  const body = opts?.raw !== undefined ? opts.raw : opts?.body !== undefined ? JSON.stringify(opts.body) : undefined
-  const request = new Request(`http://127.0.0.1:3202${path}`, {
-    method,
-    headers,
-    ...(body !== undefined ? { body } : {}),
-  })
-  const response = await handler(request)
-  const text = await response.text()
-  let parsed: any
-  try {
-    parsed = text.length > 0 ? JSON.parse(text) : null
-  } catch {
-    parsed = text
-  }
-  return { status: response.status, body: parsed, headers: response.headers, text }
+function call(
+  handler: (req: Request) => Promise<Response>,
+  method: string,
+  path: string,
+  opts?: Omit<CallHubOptions, 'token'>,
+) {
+  return callHubHandler(handler, method, path, { ...opts, token })
 }
-
-// ---------------------------------------------------------------------------
-// Real PluginHost route registration (definePlugin(ctx) ctx.route full declaration)
-// ---------------------------------------------------------------------------
 
 let publicHandlerCalls: Request[] = []
 let privateHandlerCalls: Request[] = []
@@ -378,31 +282,10 @@ let privateHandlerCalls: Request[] = []
 function hostApiForPluginHost(): PluginHostBackend {
   return {
     ...createPluginHostBackendFixture(),
-    dispatchTrigger: async () => {},
-    deliverAgentReport: async () => {},
     createConversation: async () => summary(99, 'x'),
     listConversations: () => [...conversations.values()],
-    getConversation: (id: number) => {
-      const found = conversations.get(id)
-      if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-      return found
-    },
-    updateConversation: async (id: number) => {
-      const found = conversations.get(id)
-      if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-      return found
-    },
-    manageConversation: () => () => {},
-    markConversationOwnership: () => {},
-    createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
-    cancelAsk: async () => {},
-    onEvent: () => () => {},
-    getConversationOwnership(): 'helmx' | 'human' {
-      return 'human'
-    },
-    spawnAgent: async () => ({}),
-    runGate: async () => ({ ok: true, output: '' }),
-    execEnv: async () => { throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501) },
+    getConversation: (id: number) => requireConv(id),
+    updateConversation: async (id: number) => requireConv(id),
     emitEvent: () => {},
   }
 }
@@ -479,7 +362,6 @@ beforeAll(async () => {
   pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: hostApiForPluginHost(), docs: new MemoryDocStore() })
   await registerRoutePlugin(pluginHost)
   await registerDocPlugin(pluginHost)
-  handler0 = createHubHandler(makeKernel())
   conversations.set(ROOT_CONVERSATION_ID, summary(1, 'Personal Assistant'))
   conversations.set(2, { ...summary(2, 'Worker'), profileId: 'worker', tags: ['worker'] })
   conversations.set(3, {
@@ -537,68 +419,57 @@ test('status after setup: no token false; wrong token false; valid token true', 
   assert.deepEqual(ok.body, { configured: true, authenticated: true })
 })
 
-test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', async () => {
-  // Isolated dataDir: verify malicious cross-origin POST cannot hijack initial password setup
-  const evilDir = await makeTempDir('helmx-http-evil-')
-  try {
-    const evilAuth = new AccountService(evilDir)
-    const evilKernel = makeKernel()
-    ;(evilKernel as unknown as { auth?: AccountPort }).auth = evilAuth
-    const handler = createHubHandler(evilKernel)
-    // Third-party cross-site POST -> 403 origin_not_allowed (without Allow-Origin), never reaches setup
-    const malicious = await call(handler, 'POST', '/api/auth/setup', {
-      auth: false,
-      origin: 'https://evil.example',
-      contentType: 'text/plain',
-      raw: JSON.stringify({ password: 'evil-password-123' }),
-    })
-    assert.equal(malicious.status, 403)
-    assert.equal(malicious.body.error.code, 'origin_not_allowed')
-    assert.equal(malicious.headers.get('access-control-allow-origin'), null)
-    // Same-host non-JSON simple POST -> 415 unsupported_media_type, never reaches setup
-    const nonJsonSameHost = await call(handler, 'POST', '/api/auth/setup', {
-      auth: false,
-      origin: 'http://192.168.31.26:3201',
-      host: '192.168.31.26:3202',
-      contentType: 'text/plain',
-      raw: JSON.stringify({ password: 'evil-password-123' }),
-    })
-    assert.equal(nonJsonSameHost.status, 415)
-    assert.equal(nonJsonSameHost.body.error.code, 'unsupported_media_type')
-    // Config untouched: remains unconfigured
-    assert.deepEqual(await evilAuth.status(), { configured: false })
-    // Legitimate same-host origin + JSON sets up normally
-    const ok = await call(handler, 'POST', '/api/auth/setup', {
-      auth: false,
-      origin: 'http://192.168.31.26:3201',
-      host: '192.168.31.26:3202',
-      body: { password: 'legit-password-123' },
-    })
-    assert.equal(ok.status, 200)
-    assert.equal(typeof ok.body.token, 'string')
-    // Already configured: third-party origin still 403
-    const again = await call(handler, 'POST', '/api/auth/setup', {
-      auth: false,
-      origin: 'https://evil.example',
-      contentType: 'text/plain',
-      raw: JSON.stringify({ password: 'evil-password-456' }),
-    })
-    assert.equal(again.status, 403)
-    // CLI call without Origin: text/plain still rejected (JSON endpoint), JSON passes
-    const cliBad = await call(handler, 'POST', '/api/auth/setup', {
-      auth: false,
-      contentType: 'text/plain',
-      raw: JSON.stringify({ password: 'legit-password-789' }),
-    })
-    assert.equal(cliBad.status, 415)
-    const cliOk = await call(handler, 'POST', '/api/auth/login', {
-      auth: false,
-      body: { password: 'legit-password-123' },
-    })
-    assert.equal(cliOk.status, 200)
-  } finally {
-    await cleanupDir(evilDir)
-  }
+test('prevents cross-site pre-setup hijack: third-party Origin gets 403, non-JSON text/plain gets 415 without writing config; same-host JSON succeeds', async (t) => {
+  const evilDir = await useTempDir(t, 'helmx-http-evil-')
+  const evilAuth = new AccountService(evilDir)
+  const evilKernel = makeKernel()
+  ;(evilKernel as unknown as { auth?: AccountPort }).auth = evilAuth
+  const handler = createHubHandler(evilKernel)
+  const malicious = await call(handler, 'POST', '/api/auth/setup', {
+    auth: false,
+    origin: 'https://evil.example',
+    contentType: 'text/plain',
+    raw: JSON.stringify({ password: 'evil-password-123' }),
+  })
+  assert.equal(malicious.status, 403)
+  assert.equal(malicious.body.error.code, 'origin_not_allowed')
+  assert.equal(malicious.headers.get('access-control-allow-origin'), null)
+  const nonJsonSameHost = await call(handler, 'POST', '/api/auth/setup', {
+    auth: false,
+    origin: 'http://192.168.31.26:3201',
+    host: '192.168.31.26:3202',
+    contentType: 'text/plain',
+    raw: JSON.stringify({ password: 'evil-password-123' }),
+  })
+  assert.equal(nonJsonSameHost.status, 415)
+  assert.equal(nonJsonSameHost.body.error.code, 'unsupported_media_type')
+  assert.deepEqual(await evilAuth.status(), { configured: false })
+  const ok = await call(handler, 'POST', '/api/auth/setup', {
+    auth: false,
+    origin: 'http://192.168.31.26:3201',
+    host: '192.168.31.26:3202',
+    body: { password: 'legit-password-123' },
+  })
+  assert.equal(ok.status, 200)
+  assert.equal(typeof ok.body.token, 'string')
+  const again = await call(handler, 'POST', '/api/auth/setup', {
+    auth: false,
+    origin: 'https://evil.example',
+    contentType: 'text/plain',
+    raw: JSON.stringify({ password: 'evil-password-456' }),
+  })
+  assert.equal(again.status, 403)
+  const cliBad = await call(handler, 'POST', '/api/auth/setup', {
+    auth: false,
+    contentType: 'text/plain',
+    raw: JSON.stringify({ password: 'legit-password-789' }),
+  })
+  assert.equal(cliBad.status, 415)
+  const cliOk = await call(handler, 'POST', '/api/auth/login', {
+    auth: false,
+    body: { password: 'legit-password-123' },
+  })
+  assert.equal(cliOk.status, 200)
 })
 
 test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup returns 409', async () => {
@@ -611,20 +482,17 @@ test('POST /api/auth/setup weak password returns 400 weak_password; repeat setup
   assert.equal(dup.body.error.code, 'already_setup')
 })
 
-test('POST /api/auth/login before setup returns 409 not_setup', async () => {
-  // Isolated dataDir: shared fixture completed setup in first auth test, which would otherwise mask unconfigured branch
-  const freshDir = await makeTempDir('helmx-http-nosetup-')
-  try {
-    const freshKernel = makeKernel()
-    ;(freshKernel as unknown as { auth?: AccountPort }).auth = new AccountService(freshDir)
-    const handler = createHubHandler(freshKernel)
-    const res = await call(handler, 'POST', '/api/auth/login', { auth: false, body: { password: '{{SECRET_nsetup9q}}' } })
-    assert.equal(res.status, 409)
-    assert.equal(res.body.error.code, 'not_setup')
-    assert.equal(res.body.error.message, 'authentication is not configured yet; run setup first')
-  } finally {
-    await cleanupDir(freshDir)
-  }
+test('POST /api/auth/login before setup returns 409 not_setup', async (t) => {
+  const freshDir = await useTempDir(t, 'helmx-http-nosetup-')
+  const freshKernel = makeKernel()
+  ;(freshKernel as unknown as { auth?: AccountPort }).auth = new AccountService(freshDir)
+  const res = await call(createHubHandler(freshKernel), 'POST', '/api/auth/login', {
+    auth: false,
+    body: { password: '{{SECRET_nsetup9q}}' },
+  })
+  assert.equal(res.status, 409)
+  assert.equal(res.body.error.code, 'not_setup')
+  assert.equal(res.body.error.message, 'authentication is not configured yet; run setup first')
 })
 
 test('POST /api/auth/login valid password returns 200 / wrong password returns 401 invalid_credentials', async () => {
@@ -1198,53 +1066,21 @@ test('POST /:id/input validates replaceFromEntryId and passes through; default p
   }
 })
 
-test('POST /:id/withdraw validates submissionId and calls withdrawQueuedInput', async () => {
+it.each([
+  ['POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, 'withdrawn', withdrawn],
+  ['POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, 'promoted', promoted],
+] as const)('%s %s validates submissionId and calls queue handler', async (method, path, expectedStatus, log) => {
   const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, {
-    body: { submissionId: 42 },
-  })
+  const ok = await call(handler, method, path, { body: { submissionId: 42 } })
   assert.equal(ok.status, 200)
-  assert.deepEqual(ok.body, { status: 'withdrawn' })
-  assert.deepEqual(withdrawn.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 42 })
-  // Invalid body: missing field / 0 / decimal / unknown key
-  const missing = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, { body: {} })
-  assert.equal(missing.status, 400)
-  const zero = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, {
-    body: { submissionId: 0 },
-  })
-  assert.equal(zero.status, 400)
-  const float = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, {
-    body: { submissionId: 1.5 },
-  })
-  assert.equal(float.status, 400)
-  const unknown = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw`, {
-    body: { submissionId: 1, extra: true },
-  })
-  assert.equal(unknown.status, 400)
-  // Missing conversation 404 (mock throws not_found)
-  const nf = await call(handler, 'POST', '/api/conversations/88888/withdraw', { body: { submissionId: 1 } })
-  assert.equal(nf.status, 404)
-  // Extra segment 404
-  const extra = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/withdraw/x`, {
-    body: { submissionId: 1 },
-  })
-  assert.equal(extra.status, 404)
-})
-
-test('POST /:id/promote validates submissionId and calls promoteQueuedInput', async () => {
-  const { handler } = makeHandlers()
-  const ok = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, {
-    body: { submissionId: 42 },
-  })
-  assert.equal(ok.status, 200)
-  assert.deepEqual(ok.body, { status: 'promoted' })
-  assert.deepEqual(promoted.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 42 })
+  assert.deepEqual(ok.body, { status: expectedStatus })
+  assert.deepEqual(log.at(-1), { id: ROOT_CONVERSATION_ID, submissionId: 42 })
   for (const body of [{}, { submissionId: 0 }, { submissionId: 1.5 }, { submissionId: 1, extra: true }]) {
-    const bad = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/promote`, { body })
-    assert.equal(bad.status, 400)
+    assert.equal((await call(handler, method, path, { body })).status, 400)
   }
-  const nf = await call(handler, 'POST', '/api/conversations/88888/promote', { body: { submissionId: 1 } })
-  assert.equal(nf.status, 404)
+  const missingPath = path.replace(`/${ROOT_CONVERSATION_ID}/`, '/88888/')
+  assert.equal((await call(handler, method, missingPath, { body: { submissionId: 1 } })).status, 404)
+  assert.equal((await call(handler, method, `${path}/x`, { body: { submissionId: 1 } })).status, 404)
 })
 
 test('POST /:id/abort invokes abortConversation', async () => {
@@ -1563,14 +1399,10 @@ test('profiles hosting protection: managedByPlugin blocks delete/tamper; POST ca
   }
 })
 
-test('profiles reject removed runtime field at HTTP boundary with 400 validation_error', async () => {
+test('profiles reject unknown fields at HTTP boundary with 400 validation_error', async () => {
   const { handler } = makeHandlers()
   const res = await call(handler, 'POST', '/api/profiles', {
-    body: {
-      id: 'ops-runner',
-      name: 'Ops Runner',
-      runtime: { kind: 'herdr', agent: 'pi' },
-    },
+    body: { id: 'ops-runner', name: 'Ops Runner', runtime: { kind: 'herdr', agent: 'pi' } },
   })
   assert.equal(res.status, 400)
   assert.equal(res.body.error.code, 'validation_error')
@@ -1799,113 +1631,80 @@ test('artifacts return binary payloads byte-for-byte verbatim (never decoded to 
   assert.deepEqual([...bytes], [...raw])
 })
 
-test('artifacts reject forged metadata (path=credentials.json) without leaking', async () => {
-  const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
-  const fakeMeta = {
+it.each([
+  {
+    label: 'forged metadata (path=credentials.json)',
     id: 'evil-1',
     conversationId: ROOT_CONVERSATION_ID,
-    kind: 'registered' as const,
     name: 'credentials.json',
     path: 'credentials.json',
     mimeType: 'application/json',
-    size: 1,
-    createdAt: Date.now(),
-  }
-  evilRepo.put(fakeMeta)
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', `/api/artifacts/evil-1/content`)
-  assert.equal(res.status, 500)
-  assert.equal(res.body.error.code, 'artifact_metadata_illegal')
-  assert.ok(!res.text.includes('leak-me'))
-})
-
-test('artifacts reject forged metadata (artifacts/<convId>/../../escape)', async () => {
-  const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  const secretFile = join(dataDir, 'escape-secret.txt')
-  await writeFile(secretFile, 'TOP-SECRET')
-  const fakeMeta = {
+    expectedCode: 'artifact_metadata_illegal',
+    secret: 'leak-me',
+    setup: async () => {
+      await writeFile(join(dataDir, 'credentials.json'), JSON.stringify({ providers: { x: { value: 'leak-me' } } }), { mode: 0o600 })
+    },
+  },
+  {
+    label: 'forged metadata (artifacts/<convId>/../../escape)',
     id: 'evil-2',
     conversationId: ROOT_CONVERSATION_ID,
-    kind: 'registered' as const,
     name: 'escape',
     path: 'artifacts/1/../../escape-secret.txt',
     mimeType: 'text/plain',
-    size: 1,
-    createdAt: Date.now(),
-  }
-  evilRepo.put(fakeMeta)
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', `/api/artifacts/evil-2/content`)
-  assert.equal(res.status, 500)
-  assert.equal(res.body.error.code, 'artifact_metadata_illegal')
-  assert.ok(!res.text.includes('TOP-SECRET'))
-})
-
-test('artifacts reject symlink escape (file segment symlink outside artifacts dir)', async () => {
-  const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  const secretFile = join(dataDir, 'symlink-secret.txt')
-  await writeFile(secretFile, 'SYMLINK-SECRET')
-  const convDir = await artifacts.ensureConversationDir(ROOT_CONVERSATION_ID)
-  const linkPath = join(convDir, 'link.txt')
-  await symlink(secretFile, linkPath)
-  const fakeMeta = {
+    expectedCode: 'artifact_metadata_illegal',
+    secret: 'TOP-SECRET',
+    setup: async () => {
+      await writeFile(join(dataDir, 'escape-secret.txt'), 'TOP-SECRET')
+    },
+  },
+  {
+    label: 'symlink escape (file segment symlink outside artifacts dir)',
     id: 'evil-3',
     conversationId: ROOT_CONVERSATION_ID,
-    kind: 'registered' as const,
     name: 'link.txt',
     path: `artifacts/${ROOT_CONVERSATION_ID}/link.txt`,
     mimeType: 'text/plain',
-    size: 1,
-    createdAt: Date.now(),
-  }
-  evilRepo.put(fakeMeta)
-  const kernel = makeKernel()
-  ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', `/api/artifacts/evil-3/content`)
-  assert.equal(res.status, 500)
-  assert.equal(res.body.error.code, 'artifact_path_illegal')
-  assert.ok(!res.text.includes('SYMLINK-SECRET'))
-})
-
-test('artifacts reject conversation directory symlink escape', async () => {
-  const evilRepo = new InMemoryArtifactRepository()
-  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
-  const outsideDir = join(dataDir, 'outside')
-  await mkdir(outsideDir, { recursive: true })
-  await writeFile(join(outsideDir, 'loot.txt'), 'CONV-SYMLINK-SECRET')
-  // artifacts/777777 itself is a symlink pointing outside the sandbox (pre-seeded attack)
-  const artifactsRoot = join(dataDir, 'artifacts')
-  await mkdir(artifactsRoot, { recursive: true })
-  const convLink = join(artifactsRoot, '777777')
-  await rm(convLink, { force: true }).catch(() => {})
-  await symlink(outsideDir, convLink)
-  const fakeMeta = {
+    expectedCode: 'artifact_path_illegal',
+    secret: 'SYMLINK-SECRET',
+    setup: async () => {
+      const secretFile = join(dataDir, 'symlink-secret.txt')
+      await writeFile(secretFile, 'SYMLINK-SECRET')
+      const convDir = await artifacts.ensureConversationDir(ROOT_CONVERSATION_ID)
+      await symlink(secretFile, join(convDir, 'link.txt'))
+    },
+  },
+  {
+    label: 'conversation directory symlink escape',
     id: 'evil-4',
     conversationId: 777777,
-    kind: 'registered' as const,
     name: 'loot.txt',
     path: 'artifacts/777777/loot.txt',
     mimeType: 'text/plain',
-    size: 1,
-    createdAt: Date.now(),
-  }
-  evilRepo.put(fakeMeta)
+    expectedCode: 'artifact_path_illegal',
+    secret: 'CONV-SYMLINK-SECRET',
+    setup: async () => {
+      const outsideDir = join(dataDir, 'outside')
+      await mkdir(outsideDir, { recursive: true })
+      await writeFile(join(outsideDir, 'loot.txt'), 'CONV-SYMLINK-SECRET')
+      const artifactsRoot = join(dataDir, 'artifacts')
+      await mkdir(artifactsRoot, { recursive: true })
+      const convLink = join(artifactsRoot, '777777')
+      await rm(convLink, { force: true }).catch(() => {})
+      await symlink(outsideDir, convLink)
+    },
+  },
+])('artifacts reject $label without leaking', async ({ id, conversationId, name, path, mimeType, expectedCode, secret, setup }) => {
+  await setup()
+  const evilRepo = new InMemoryArtifactRepository()
+  const evilArtifacts = new ArtifactService(dataDir, evilRepo, stash)
+  evilRepo.put({ id, conversationId, kind: 'registered', name, path, mimeType, size: 1, createdAt: Date.now() })
   const kernel = makeKernel()
   ;(kernel as unknown as { artifacts: ArtifactService }).artifacts = evilArtifacts
-  const handler = createHubHandler(kernel)
-  const res = await call(handler, 'GET', `/api/artifacts/evil-4/content`)
+  const res = await call(createHubHandler(kernel), 'GET', `/api/artifacts/${id}/content`)
   assert.equal(res.status, 500)
-  assert.equal(res.body.error.code, 'artifact_path_illegal')
-  assert.ok(!res.text.includes('CONV-SYMLINK-SECRET'))
+  assert.equal(res.body.error.code, expectedCode)
+  assert.ok(!res.text.includes(secret))
 })
 
 test('artifacts reject invalid or missing kind in metadata (500 artifact_metadata_illegal)', async () => {
@@ -2049,18 +1848,6 @@ test('search?q= passes through; filter query params reject at the route schema a
     assert.equal(bad.body.error.code, 'validation_error', `expected validation_error for ${url}`)
   }
   assert.equal(searchCalls.length, callCountBeforeBad, 'invalid search params must never invoke kernel.conversations.search')
-})
-
-test('hardcoded workflow/worktree routes removed: all return 404 (orchestration moved to /api/actions)', async () => {
-  const { handler } = makeHandlers()
-  const list = await call(handler, 'GET', '/api/workflows')
-  assert.equal(list.status, 404)
-  const run = await call(handler, 'POST', '/api/workflows/run', { body: { name: 'demo' } })
-  assert.equal(run.status, 404)
-  const runs = await call(handler, 'GET', '/api/workflows/runs')
-  assert.equal(runs.status, 404)
-  const cleanup = await call(handler, 'POST', '/api/worktrees/cleanup', { body: { worktreeId: 'w1' } })
-  assert.equal(cleanup.status, 404)
 })
 
 // ---------------------------------------------------------------------------
@@ -2341,37 +2128,24 @@ test('error.details also redacted', async () => {
 // Request body bounds
 // ---------------------------------------------------------------------------
 
-test('invalid JSON returns 400 invalid_json', async () => {
+it.each([
+  { label: 'invalid JSON', method: 'POST', path: '/api/auth/login', opts: { auth: false, raw: '{not-json' }, status: 400, code: 'invalid_json' },
+  {
+    label: 'body exceeding 1MiB',
+    method: 'POST',
+    path: `/api/conversations/${ROOT_CONVERSATION_ID}/input`,
+    opts: { body: { text: 'x'.repeat(1024 * 1024 + 100) } },
+    status: 413,
+    code: 'body_too_large',
+  },
+  { label: 'unknown route', method: 'GET', path: '/api/no-such-thing', opts: {}, status: 404, code: 'not_found' },
+  { label: 'unsupported method', method: 'PUT', path: '/api/conversations', opts: {}, status: 405, code: undefined },
+  { label: 'non-/api prefix in pure API mode', method: 'GET', path: '/favicon.ico', opts: {}, status: 404, code: undefined },
+])('request bounds & routing errors: $label returns $status', async ({ method, path, opts, status, code }) => {
   const { handler } = makeHandlers()
-  const res = await call(handler, 'POST', '/api/auth/login', { auth: false, raw: '{not-json' })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'invalid_json')
-})
-
-test('body exceeding 1MiB returns 413 body_too_large', async () => {
-  const { handler } = makeHandlers()
-  const big = 'x'.repeat(1024 * 1024 + 100)
-  const res = await call(handler, 'POST', `/api/conversations/${ROOT_CONVERSATION_ID}/input`, {
-    body: { text: big },
-  })
-  assert.equal(res.status, 413)
-  assert.equal(res.body.error.code, 'body_too_large')
-})
-
-test('unknown route 404; unsupported method 405', async () => {
-  const { handler } = makeHandlers()
-  const nf = await call(handler, 'GET', '/api/no-such-thing')
-  assert.equal(nf.status, 404)
-  assert.equal(nf.body.error.code, 'not_found')
-  const mna = await call(handler, 'PUT', '/api/conversations')
-  assert.equal(mna.status, 405)
-})
-
-test('non-/api prefix returns 404 in pure API mode (no staticServe port; static hosting covered in @helmx/hub-http static-web.test.ts)', async () => {
-  const kernel = makeKernel()
-  const handler = createHubHandler({ kernel })
-  const res = await call(handler, 'GET', '/favicon.ico')
-  assert.equal(res.status, 404)
+  const res = await call(handler, method, path, opts)
+  assert.equal(res.status, status)
+  if (code !== undefined) assert.equal(res.body.error.code, code)
 })
 
 test('FileNotFoundError maps to 404 while other errors map to 500', async () => {

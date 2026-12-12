@@ -15,66 +15,46 @@
  *   an ancestor workspace `package.json`).
  */
 import assert from 'node:assert/strict'
-import { afterAll, describe, test } from 'vitest'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { afterAll, describe, test, type TestContext } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
+import { useTempDir } from '@helmx/test-kit/node'
 import {
   clearClientCompilerMemoryCache,
   compilePluginClientModule,
   findPackageDirOf,
 } from '../src/client-compiler.js'
+import { evalBundle, writeFakePkg, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
+
+const makeDir = useTempDir
 
 afterAll(() => {
   clearClientCompilerMemoryCache()
 })
 
-function withWorkDir(fn: (workDir: string) => Promise<void> | void): () => Promise<void> {
-  return async () => {
-    const workDir = realpathSync(mkdtempSync(join(tmpdir(), 'helmx-client-containment-')))
-    try {
-      await fn(workDir)
-    } finally {
-      rmSync(workDir, { recursive: true, force: true })
-    }
-  }
-}
+const realWorkDir = (t: TestContext): string => realpathSync(makeDir(t, 'helmx-client-containment-'))
 
-function writeJson(filePath: string, value: unknown): void {
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-}
-
-function writeFakePkg(
-  nodeModulesDir: string,
-  name: string,
-  files: Record<string, string>,
-  pkgJsonExtra: Record<string, unknown> = {},
-): string {
-  const pkgDir = join(nodeModulesDir, ...name.split('/'))
-  mkdirSync(pkgDir, { recursive: true })
-  writeJson(join(pkgDir, 'package.json'), {
-    name,
-    version: '1.0.0',
-    type: 'module',
-    main: './index.js',
-    ...pkgJsonExtra,
-  })
-  for (const [rel, content] of Object.entries(files)) {
-    const full = join(pkgDir, rel)
-    mkdirSync(join(full, '..'), { recursive: true })
-    writeFileSync(full, content, 'utf8')
-  }
-  return pkgDir
-}
-
-async function evalBundle(code: string): Promise<Record<string, unknown>> {
-  const url = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}#${Math.random()}`
-  return (await import(url)) as Record<string, unknown>
+async function assertCompileFails(
+  pluginId: string,
+  clientRoot: string,
+  entry: string,
+  cacheDir: string,
+  expectPattern: RegExp,
+  npmRoots?: Array<{ packageRoot: string; specifiers: string[] }>,
+  msg?: string,
+): Promise<void> {
+  await assert.rejects(
+    compilePluginClientModule(pluginId, clientRoot, entry, cacheDir, npmRoots ? { npmRoots } : undefined),
+    (err: unknown) =>
+      err instanceof HelmxError && err.code === 'client_compile_failed' && expectPattern.test(err.message),
+    msg,
+  )
 }
 
 describe('client-containment security boundaries', { concurrent: true }, () => {
-test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-root, node_modules, dynamic import, and CSS @import', withWorkDir(async (workDir) => {
+test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-root, node_modules, dynamic import, and CSS @import', async (t) => {
+  const workDir = realWorkDir(t)
   const outsideDir = join(workDir, 'outside')
   const outsideNmDir = join(outsideDir, 'node_modules')
   mkdirSync(outsideDir, { recursive: true })
@@ -158,46 +138,30 @@ test('unauthorized absolute imports are rejected across POSIX, Windows/UNC, in-r
   await Promise.all(
     cases.map(async (tc) => {
       const clientRoot = join(workDir, `abs-case-${tc.name}`)
-      mkdirSync(clientRoot, { recursive: true })
-      if (tc.extraFiles) {
-        for (const [rel, content] of Object.entries(tc.extraFiles)) {
-          writeFileSync(join(clientRoot, rel), content, 'utf8')
-        }
-      }
-      writeFileSync(join(clientRoot, 'index.tsx'), tc.source, 'utf8')
-      await assert.rejects(
-        compilePluginClientModule(`test:abs-${tc.name}`, clientRoot, 'index.tsx', join(workDir, 'cache'), {
-          npmRoots: tc.roots ?? [],
-        }),
-        (err: unknown) =>
-          err instanceof HelmxError &&
-          err.code === 'client_compile_failed' &&
-          tc.expectPattern.test(err.message),
+      writeFiles(clientRoot, { ...(tc.extraFiles ?? {}), 'index.tsx': tc.source })
+      await assertCompileFails(
+        `test:abs-${tc.name}`,
+        clientRoot,
+        'index.tsx',
+        join(workDir, 'cache'),
+        tc.expectPattern,
+        tc.roots ?? [],
         `case ${tc.name} must be explicitly rejected`,
       )
     }),
   )
 
-  // Absolute path even when pointing inside clientRoot itself must also be rejected (portable relative imports only).
   const inRootClient = join(workDir, 'abs-case-in-root')
-  mkdirSync(inRootClient, { recursive: true })
   const localHelper = join(inRootClient, 'helper.ts')
-  writeFileSync(localHelper, 'export const n = 1\n', 'utf8')
-  writeFileSync(
-    join(inRootClient, 'index.tsx'),
-    `import { n } from ${JSON.stringify(localHelper)}\nexport const v = n\n`,
-    'utf8',
-  )
-  await assert.rejects(
-    compilePluginClientModule('test:abs-in-root', inRootClient, 'index.tsx', join(workDir, 'cache')),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'client_compile_failed' &&
-      /unauthorized absolute/i.test(err.message),
-  )
-}))
+  writeFiles(inRootClient, {
+    'helper.ts': 'export const n = 1\n',
+    'index.tsx': `import { n } from ${JSON.stringify(localHelper)}\nexport const v = n\n`,
+  })
+  await assertCompileFails('test:abs-in-root', inRootClient, 'index.tsx', join(workDir, 'cache'), /unauthorized absolute/i)
+})
 
-test('empty npmRoots forbids all node_modules access (bare, relative, extensionless, nested ./node_modules, symlink, absolute)', withWorkDir(async (workDir) => {
+test('empty npmRoots forbids all node_modules access (bare, relative, extensionless, nested ./node_modules, symlink, absolute)', async (t) => {
+  const workDir = realWorkDir(t)
   const pluginDir = join(workDir, 'empty-roots-plugin')
   const clientRoot = join(pluginDir, 'client')
   mkdirSync(clientRoot, { recursive: true })
@@ -256,21 +220,21 @@ test('empty npmRoots forbids all node_modules access (bare, relative, extensionl
     vectors.map(async (vec) => {
       const entryName = `entry-${vec.name}.tsx`
       writeFileSync(join(clientRoot, entryName), vec.source, 'utf8')
-      await assert.rejects(
-        compilePluginClientModule(`test:empty-roots-${vec.name}`, clientRoot, entryName, join(workDir, 'cache'), {
-          npmRoots: [],
-        }),
-        (err: unknown) =>
-          err instanceof HelmxError &&
-          err.code === 'client_compile_failed' &&
-          vec.expectPattern.test(err.message),
+      await assertCompileFails(
+        `test:empty-roots-${vec.name}`,
+        clientRoot,
+        entryName,
+        join(workDir, 'cache'),
+        vec.expectPattern,
+        [],
         `empty npmRoots vector ${vec.name} must be rejected without auto-authorizing node_modules`,
       )
     }),
   )
-}))
+})
 
-test('symlink boundaries: rejects escapes from clientRoot, into declared npm, inside declared npm, and via package.json main; permits valid internal and pnpm-style symlinks', withWorkDir(async (workDir) => {
+test('symlink boundaries: rejects escapes from clientRoot, into declared npm, inside declared npm, and via package.json main; permits valid internal and pnpm-style symlinks', async (t) => {
+  const workDir = realWorkDir(t)
   const outsideDir = join(workDir, 'sym-outside')
   mkdirSync(outsideDir, { recursive: true })
   const outsideFile = join(outsideDir, 'secret.ts')
@@ -315,25 +279,15 @@ test('symlink boundaries: rejects escapes from clientRoot, into declared npm, in
   writeFileSync(join(clientRoot, 'bad-file-sym.tsx'), `import { secret } from './escape-file'\nexport const v = secret\n`, 'utf8')
   writeFileSync(join(clientRoot, 'bad-dir-sym.tsx'), `import { secret } from './escape-dir/secret'\nexport const v = secret\n`, 'utf8')
   for (const modName of ['bad-file-sym.tsx', 'bad-dir-sym.tsx']) {
-    await assert.rejects(
-      compilePluginClientModule(`test:sym-${modName}`, clientRoot, modName, join(workDir, 'cache')),
-      (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-    )
+    await assertCompileFails(`test:sym-${modName}`, clientRoot, modName, join(workDir, 'cache'), /out of bounds/)
   }
 
   // 2. Symlink inside clientRoot pointing into an otherwise declared npm package must still be rejected.
   symlinkSync(join(storePkgDir, 'index.js'), join(clientRoot, 'sym-into-declared.js'))
-  writeFileSync(
-    join(clientRoot, 'bad-into-declared.tsx'),
-    `import { pkgVal } from './sym-into-declared'\nexport const v = pkgVal\n`,
-    'utf8',
-  )
-  await assert.rejects(
-    compilePluginClientModule('test:sym-into-declared', clientRoot, 'bad-into-declared.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['good-pkg'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
+  writeFileSync(join(clientRoot, 'bad-into-declared.tsx'), `import { pkgVal } from './sym-into-declared'\nexport const v = pkgVal\n`, 'utf8')
+  await assertCompileFails('test:sym-into-declared', clientRoot, 'bad-into-declared.tsx', join(workDir, 'cache'), /out of bounds/, [
+    { packageRoot: pluginDir, specifiers: ['good-pkg'] },
+  ])
 
   // 3. Declared npm package with internal relative symlink escaping outside package dir.
   const escapingPkgDir = writeFakePkg(nmDir, 'escaping-pkg', {
@@ -341,33 +295,26 @@ test('symlink boundaries: rejects escapes from clientRoot, into declared npm, in
   })
   symlinkSync(outsideFile, join(escapingPkgDir, 'escape.ts'))
   writeFileSync(join(clientRoot, 'bad-pkg-sym.tsx'), `import { v } from 'escaping-pkg'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:sym-pkg-escape', clientRoot, 'bad-pkg-sym.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['escaping-pkg'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
+  await assertCompileFails('test:sym-pkg-escape', clientRoot, 'bad-pkg-sym.tsx', join(workDir, 'cache'), /out of bounds/, [
+    { packageRoot: pluginDir, specifiers: ['escaping-pkg'] },
+  ])
 
   // 4. Declared npm package whose package.json main escapes pkgDir via symlink or ../.
-  const badMainDir = join(nmDir, 'bad-main-pkg')
-  mkdirSync(badMainDir, { recursive: true })
-  writeJson(join(badMainDir, 'package.json'), {
-    name: 'bad-main-pkg',
-    version: '1.0.0',
-    type: 'module',
-    main: './index.js',
-  })
+  const badMainDir = writeFakePkg(nmDir, 'bad-main-pkg', {})
   symlinkSync(outsideFile, join(badMainDir, 'index.js'))
   writeFileSync(join(clientRoot, 'bad-main.tsx'), `import { secret } from 'bad-main-pkg'\nexport const out = secret\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:sym-bad-main', clientRoot, 'bad-main.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['bad-main-pkg'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /cannot parse declared frontend dependency/.test(err.message),
+  await assertCompileFails(
+    'test:sym-bad-main',
+    clientRoot,
+    'bad-main.tsx',
+    join(workDir, 'cache'),
+    /cannot parse declared frontend dependency/,
+    [{ packageRoot: pluginDir, specifiers: ['bad-main-pkg'] }],
   )
-}))
+})
 
-test('transitive dependencies: allows declared package transitive chains (multi-hop, scoped, pnpm symlink, #imports) while blocking direct undeclared imports, sibling traversal, symlink escapes, and orphan dirs', withWorkDir(async (workDir) => {
+test('transitive dependencies: allows declared package transitive chains (multi-hop, scoped, pnpm symlink, #imports) while blocking direct undeclared imports, sibling traversal, symlink escapes, and orphan dirs', async (t) => {
+  const workDir = realWorkDir(t)
   const outsideDir = join(workDir, 'trans-outside')
   mkdirSync(outsideDir, { recursive: true })
   const outsideSecret = join(outsideDir, 'secret.js')
@@ -427,116 +374,58 @@ test('transitive dependencies: allows declared package transitive chains (multi-
   const mod = await evalBundle(ok.code)
   assert.equal(mod.result, 'a-local:inner-b:leaf-c')
 
+  const cacheDir = join(workDir, 'cache')
   // 2. Direct import of transitive `pkg-b` from clientRoot MUST still be rejected even when `pkg-a` is also imported.
-  writeFileSync(
-    join(clientRoot, 'direct-trans.tsx'),
-    `import { aVal } from 'pkg-a'\nimport { bVal } from 'pkg-b'\nexport const result = aVal + bVal\n`,
-    'utf8',
-  )
-  await assert.rejects(
-    compilePluginClientModule('test:trans-direct', clientRoot, 'direct-trans.tsx', join(workDir, 'cache'), { npmRoots }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /reject bare dependency "pkg-b"/.test(err.message),
-  )
+  writeFileSync(join(clientRoot, 'direct-trans.tsx'), `import { aVal } from 'pkg-a'\nimport { bVal } from 'pkg-b'\nexport const result = aVal + bVal\n`, 'utf8')
+  await assertCompileFails('test:trans-direct', clientRoot, 'direct-trans.tsx', cacheDir, /reject bare dependency "pkg-b"/, npmRoots)
 
-  // 3. Authorized package attempting relative ../ escape into an undeclared sibling package must be rejected.
-  writeFakePkg(nmDir, 'pkg-rel-escape', {
-    'index.js': 'import { sib } from "../undeclared-sibling/index.js"\nexport const v = sib\n',
-  })
-  writeFileSync(join(clientRoot, 'rel-escape.tsx'), `import { v } from 'pkg-rel-escape'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-rel-escape', clientRoot, 'rel-escape.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-rel-escape'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
-
-  // 4. Authorized package attempting absolute path import must be rejected.
-  writeFakePkg(nmDir, 'pkg-abs-escape', {
-    'index.js': `import { secret } from ${JSON.stringify(outsideSecret)}\nexport const v = secret\n`,
-  })
-  writeFileSync(join(clientRoot, 'abs-escape.tsx'), `import { v } from 'pkg-abs-escape'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-abs-escape', clientRoot, 'abs-escape.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-abs-escape'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /unauthorized absolute/i.test(err.message),
-  )
-
-  // 5. Transitive package whose entry file is a symlink escaping outside that transitive package must be rejected.
-  const badTransDir = join(nmDir, 'bad-trans-sym')
-  mkdirSync(badTransDir, { recursive: true })
-  writeJson(join(badTransDir, 'package.json'), { name: 'bad-trans-sym', version: '1.0.0', type: 'module', main: './index.js' })
+  // 3-6. Escapes & unauthorized transitive deps.
+  const badTransDir = writeFakePkg(nmDir, 'bad-trans-sym', {})
   symlinkSync(outsideSecret, join(badTransDir, 'index.js'))
-  writeFakePkg(nmDir, 'pkg-uses-bad-sym', {
-    'index.js': 'import { secret } from "bad-trans-sym"\nexport const v = secret\n',
-  })
-  writeFileSync(join(clientRoot, 'bad-trans-sym.tsx'), `import { v } from 'pkg-uses-bad-sym'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-bad-sym', clientRoot, 'bad-trans-sym.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-uses-bad-sym'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /unauthorized transitive dependency/.test(err.message),
-  )
+  writeFiles(join(nmDir, 'orphan-no-manifest'), { 'index.js': 'export const orphan = "no-pkg-json"\n' })
+  writeFakePkg(nmDir, 'pkg-rel-escape', { 'index.js': 'import { sib } from "../undeclared-sibling/index.js"\nexport const v = sib\n' })
+  writeFakePkg(nmDir, 'pkg-abs-escape', { 'index.js': `import { secret } from ${JSON.stringify(outsideSecret)}\nexport const v = secret\n` })
+  writeFakePkg(nmDir, 'pkg-uses-bad-sym', { 'index.js': 'import { secret } from "bad-trans-sym"\nexport const v = secret\n' })
+  writeFakePkg(nmDir, 'pkg-uses-orphan', { 'index.js': 'import { orphan } from "orphan-no-manifest"\nexport const v = orphan\n' })
+  for (const [id, entry, pkg, pattern] of [
+    ['test:trans-rel-escape', 'rel-escape.tsx', 'pkg-rel-escape', /out of bounds/],
+    ['test:trans-abs-escape', 'abs-escape.tsx', 'pkg-abs-escape', /unauthorized absolute/i],
+    ['test:trans-bad-sym', 'bad-trans-sym.tsx', 'pkg-uses-bad-sym', /unauthorized transitive dependency/],
+    ['test:trans-orphan', 'orphan-trans.tsx', 'pkg-uses-orphan', /unauthorized transitive dependency/],
+  ] as const) {
+    writeFileSync(join(clientRoot, entry), `import { v } from '${pkg}'\nexport const out = v\n`, 'utf8')
+    await assertCompileFails(id, clientRoot, entry, cacheDir, pattern, [{ packageRoot: pluginDir, specifiers: [pkg] }])
+  }
 
-  // 6. Transitive import resolving into an orphan node_modules directory without package.json must be rejected
-  //    (even though pluginDir/package.json exists right above node_modules).
-  const orphanDir = join(nmDir, 'orphan-no-manifest')
-  mkdirSync(orphanDir, { recursive: true })
-  writeFileSync(join(orphanDir, 'index.js'), 'export const orphan = "no-pkg-json"\n', 'utf8')
-  writeFakePkg(nmDir, 'pkg-uses-orphan', {
-    'index.js': 'import { orphan } from "orphan-no-manifest"\nexport const v = orphan\n',
+  // 7. Workspace/`npm link` transitive package symlink pointing outside any `node_modules` directory.
+  const linkedStorePkg = writeFakePkg(join(workDir, 'workspace-pkgs'), 'linked-trans', {
+    'index.js': 'export const linkedVal = "workspace-link-ok"\n',
   })
-  writeFileSync(join(clientRoot, 'orphan-trans.tsx'), `import { v } from 'pkg-uses-orphan'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-orphan', clientRoot, 'orphan-trans.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-uses-orphan'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /unauthorized transitive dependency/.test(err.message),
-  )
-
-  // 7. Workspace/`npm link` transitive package symlink pointing outside any `node_modules` directory:
-  //    permitted when the symlinked package directory owns a regular `package.json`, rejected otherwise.
-  const linkedStorePkg = join(workDir, 'workspace-pkgs', 'linked-trans')
-  mkdirSync(linkedStorePkg, { recursive: true })
-  writeJson(join(linkedStorePkg, 'package.json'), { name: 'linked-trans', version: '1.0.0', type: 'module', main: './index.js' })
-  writeFileSync(join(linkedStorePkg, 'index.js'), 'export const linkedVal = "workspace-link-ok"\n', 'utf8')
   symlinkSync(linkedStorePkg, join(nmDir, 'linked-trans'), 'dir')
-  writeFakePkg(nmDir, 'pkg-uses-linked', {
-    'index.js': 'import { linkedVal } from "linked-trans"\nexport const v = linkedVal\n',
-  })
+  writeFakePkg(nmDir, 'pkg-uses-linked', { 'index.js': 'import { linkedVal } from "linked-trans"\nexport const v = linkedVal\n' })
   writeFileSync(join(clientRoot, 'linked-trans.tsx'), `import { v } from 'pkg-uses-linked'\nexport const out = v\n`, 'utf8')
-  const linkedBundle = await compilePluginClientModule('test:trans-linked-ok', clientRoot, 'linked-trans.tsx', join(workDir, 'cache'), {
+  const linkedBundle = await compilePluginClientModule('test:trans-linked-ok', clientRoot, 'linked-trans.tsx', cacheDir, {
     npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-uses-linked'] }],
   })
-  const linkedMod = await evalBundle(linkedBundle.code)
-  assert.equal(linkedMod.out, 'workspace-link-ok')
+  assert.equal((await evalBundle(linkedBundle.code)).out, 'workspace-link-ok')
 
   const linkedNoManifest = join(workDir, 'workspace-pkgs', 'linked-orphan')
-  mkdirSync(linkedNoManifest, { recursive: true })
-  writeFileSync(join(linkedNoManifest, 'index.js'), 'export const bad = "no-manifest"\n', 'utf8')
+  writeFiles(linkedNoManifest, { 'index.js': 'export const bad = "no-manifest"\n' })
   symlinkSync(linkedNoManifest, join(nmDir, 'linked-orphan'), 'dir')
-  writeFakePkg(nmDir, 'pkg-uses-linked-orphan', {
-    'index.js': 'import { bad } from "linked-orphan"\nexport const v = bad\n',
-  })
+  writeFakePkg(nmDir, 'pkg-uses-linked-orphan', { 'index.js': 'import { bad } from "linked-orphan"\nexport const v = bad\n' })
   writeFileSync(join(clientRoot, 'linked-orphan.tsx'), `import { v } from 'pkg-uses-linked-orphan'\nexport const out = v\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-linked-orphan', clientRoot, 'linked-orphan.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['pkg-uses-linked-orphan'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /unauthorized transitive dependency/.test(err.message),
-  )
+  await assertCompileFails('test:trans-linked-orphan', clientRoot, 'linked-orphan.tsx', cacheDir, /unauthorized transitive dependency/, [
+    { packageRoot: pluginDir, specifiers: ['pkg-uses-linked-orphan'] },
+  ])
 
-  // 8. Nested `node_modules` inside an authorized package: valid nested transitive package works,
-  //    nested package cannot relative-escape into parent package, and nested orphan without package.json is rejected.
+  // 8. Nested `node_modules` inside an authorized package.
   const nestedHostDir = writeFakePkg(nmDir, 'nested-host', {
     'index.js': 'import { inner } from "nested-child"\nexport const out = inner\n',
     'secret.js': 'export const hostSecret = "parent-pkg-secret"\n',
   })
-  writeFakePkg(join(nestedHostDir, 'node_modules'), 'nested-child', {
-    'index.js': 'export const inner = "nested-ok"\n',
-  })
+  writeFakePkg(join(nestedHostDir, 'node_modules'), 'nested-child', { 'index.js': 'export const inner = "nested-ok"\n' })
   writeFileSync(join(clientRoot, 'nested-ok.tsx'), `import { out } from 'nested-host'\nexport const v = out\n`, 'utf8')
-  const nestedBundle = await compilePluginClientModule('test:trans-nested-ok', clientRoot, 'nested-ok.tsx', join(workDir, 'cache'), {
+  const nestedBundle = await compilePluginClientModule('test:trans-nested-ok', clientRoot, 'nested-ok.tsx', cacheDir, {
     npmRoots: [{ packageRoot: pluginDir, specifiers: ['nested-host'] }],
   })
   assert.equal((await evalBundle(nestedBundle.code)).v, 'nested-ok')
@@ -549,71 +438,47 @@ test('transitive dependencies: allows declared package transitive chains (multi-
     'index.js': 'import { hostSecret } from "../../secret.js"\nexport const leaked = hostSecret\n',
   })
   writeFileSync(join(clientRoot, 'nested-escape.tsx'), `import { out } from 'nested-escape-host'\nexport const v = out\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-nested-escape', clientRoot, 'nested-escape.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['nested-escape-host'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
+  await assertCompileFails('test:trans-nested-escape', clientRoot, 'nested-escape.tsx', cacheDir, /out of bounds/, [
+    { packageRoot: pluginDir, specifiers: ['nested-escape-host'] },
+  ])
 
   const nestedOrphanHost = writeFakePkg(nmDir, 'nested-orphan-host', {
     'index.js': 'import { x } from "./node_modules/nested-orphan/index.js"\nexport const out = x\n',
   })
-  mkdirSync(join(nestedOrphanHost, 'node_modules', 'nested-orphan'), { recursive: true })
-  writeFileSync(join(nestedOrphanHost, 'node_modules', 'nested-orphan', 'index.js'), 'export const x = "bad"\n', 'utf8')
+  writeFiles(join(nestedOrphanHost, 'node_modules', 'nested-orphan'), { 'index.js': 'export const x = "bad"\n' })
   writeFileSync(join(clientRoot, 'nested-orphan.tsx'), `import { out } from 'nested-orphan-host'\nexport const v = out\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:trans-nested-orphan', clientRoot, 'nested-orphan.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['nested-orphan-host'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
+  await assertCompileFails('test:trans-nested-orphan', clientRoot, 'nested-orphan.tsx', cacheDir, /out of bounds/, [
+    { packageRoot: pluginDir, specifiers: ['nested-orphan-host'] },
+  ])
 
   // 9. tsconfig.json `paths` escape attempt from clientRoot must be rejected as an undeclared bare dependency.
   const tsClient = join(workDir, 'tsconfig-escape-client')
-  mkdirSync(tsClient, { recursive: true })
   writeJson(join(tsClient, 'tsconfig.json'), {
-    compilerOptions: {
-      baseUrl: '.',
-      paths: {
-        'secret-alias': ['../trans-outside/secret.js'],
-      },
-    },
+    compilerOptions: { baseUrl: '.', paths: { 'secret-alias': ['../trans-outside/secret.js'] } },
   })
   writeFileSync(join(tsClient, 'index.tsx'), `import { secret } from 'secret-alias'\nexport const v = secret\n`, 'utf8')
-  await assert.rejects(
-    compilePluginClientModule('test:tsconfig-paths-escape', tsClient, 'index.tsx', join(workDir, 'cache')),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /reject bare dependency "secret-alias"/.test(err.message),
-  )
-}))
+  await assertCompileFails('test:tsconfig-paths-escape', tsClient, 'index.tsx', cacheDir, /reject bare dependency "secret-alias"/)
+})
 
-test('symlink-free fast-path safety: authorized package containing a relative symlink escape still rejects out of bounds', withWorkDir(async (workDir) => {
-  const outsideDir = join(workDir, 'pkg-rel-sym-outside')
-  mkdirSync(outsideDir, { recursive: true })
-  const outsideSecret = join(outsideDir, 'secret.js')
-  writeFileSync(outsideSecret, 'export const secret = "pkg-rel-sym-leaked"\n', 'utf8')
-
+test('symlink-free fast-path safety: authorized package containing a relative symlink escape still rejects out of bounds', async (t) => {
+  const workDir = realWorkDir(t)
+  const outsideSecret = join(workDir, 'pkg-rel-sym-outside', 'secret.js')
+  writeFiles(join(workDir, 'pkg-rel-sym-outside'), { 'secret.js': 'export const secret = "pkg-rel-sym-leaked"\n' })
   const pluginDir = join(workDir, 'pkg-rel-sym-plugin')
   const clientRoot = join(pluginDir, 'client')
-  const nmDir = join(pluginDir, 'node_modules')
-  mkdirSync(clientRoot, { recursive: true })
-  mkdirSync(nmDir, { recursive: true })
-
-  const pkgDir = writeFakePkg(nmDir, 'sym-rel-pkg', {
+  const pkgDir = writeFakePkg(join(pluginDir, 'node_modules'), 'sym-rel-pkg', {
     'index.js': 'import { secret } from "./escaped.js"\nexport const out = secret\n',
   })
   symlinkSync(outsideSecret, join(pkgDir, 'escaped.js'))
-  writeFileSync(join(clientRoot, 'index.tsx'), `import { out } from 'sym-rel-pkg'\nexport const v = out\n`, 'utf8')
+  writeFiles(clientRoot, { 'index.tsx': `import { out } from 'sym-rel-pkg'\nexport const v = out\n` })
 
-  await assert.rejects(
-    compilePluginClientModule('test:pkg-rel-symlink-escape', clientRoot, 'index.tsx', join(workDir, 'cache'), {
-      npmRoots: [{ packageRoot: pluginDir, specifiers: ['sym-rel-pkg'] }],
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-  )
-}))
+  await assertCompileFails('test:pkg-rel-symlink-escape', clientRoot, 'index.tsx', join(workDir, 'cache'), /out of bounds/, [
+    { packageRoot: pluginDir, specifiers: ['sym-rel-pkg'] },
+  ])
+})
 
-test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-package.json layouts and returns null instead of fileReal or climbing past node_modules', withWorkDir((workDir) => {
+test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-package.json layouts and returns null instead of fileReal or climbing past node_modules', (t) => {
+  const workDir = realWorkDir(t)
   const repoDir = join(workDir, 'repo')
   const nmDir = join(repoDir, 'node_modules')
   mkdirSync(nmDir, { recursive: true })
@@ -674,9 +539,10 @@ test('findPackageDirOf: resolves package root across normal/scoped/pnpm/sub-pack
   const found = findPackageDirOf(noPkgFile)
   assert.notEqual(found, noPkgFile, 'findPackageDirOf must never return the input file path itself')
   assert.equal(found, null)
-}))
+})
 
-test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserves non-ENOENT errors', withWorkDir(async (workDir) => {
+test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserves non-ENOENT errors', async (t) => {
+  const workDir = realWorkDir(t)
   const { assertEntryInsideRoot, realpathOrNull } = await import('../src/client-paths.js')
   const pluginDir = join(workDir, 'entry-nm')
   mkdirSync(join(pluginDir, 'node_modules', 'pkg'), { recursive: true })
@@ -701,5 +567,5 @@ test('assertEntryInsideRoot rejects nested node_modules entrypoints and preserve
       (err: unknown) => (err as NodeJS.ErrnoException).code === 'ELOOP',
     )
   }
-}))
+})
 })

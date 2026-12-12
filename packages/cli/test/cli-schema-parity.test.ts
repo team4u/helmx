@@ -11,6 +11,7 @@ import { coreCommands, type CommandSpec } from '../src/commands/index.js'
 import {
   makeCliEnv,
   makePluginSummary,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
   startMockHub,
@@ -514,30 +515,19 @@ test('coerceTags invalid JSON, profiles --system-file cwd resolution, and extra 
 })
 
 test('profiles create/update --tags: accepts CSV and JSON arrays, preserves fields on GET-merge PUT, and rejects malformed JSON client-side', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-profile-tags-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/profiles': (body) => ({ status: 201, body }),
       'GET /api/profiles/worker': () => ({
         body: { id: 'worker', name: 'Worker', nodeId: 'gpu-box', tags: ['old'], system: '# system' },
       }),
       'PUT /api/profiles/worker': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
 
-  const createdCsv = await runCliCaptured(
-    ['profiles', 'create', 'tagged', '--tags', 'alpha, beta', '--json'],
-    env,
-  )
+  const createdCsv = await run(['profiles', 'create', 'tagged', '--tags', 'alpha, beta', '--json'])
   assert.equal(createdCsv.code, 0, createdCsv.err)
   assert.deepEqual(JSON.parse(createdCsv.out), { id: 'tagged', tags: ['alpha', 'beta'] })
 
-  const updatedJson = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--tags', '["ops","canary"]', '--json'],
-    env,
-  )
+  const updatedJson = await run(['profiles', 'update', 'worker', '--tags', '["ops","canary"]', '--json'])
   assert.equal(updatedJson.code, 0, updatedJson.err)
   assert.deepEqual(JSON.parse(updatedJson.out), {
     id: 'worker',
@@ -546,67 +536,48 @@ test('profiles create/update --tags: accepts CSV and JSON arrays, preserves fiel
     tags: ['ops', 'canary'],
   })
 
-  const clearedTags = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--tags', '', '--json'],
-    env,
-  )
+  const clearedTags = await run(['profiles', 'update', 'worker', '--tags', '', '--json'])
   assert.equal(clearedTags.code, 0, clearedTags.err)
   assert.deepEqual((JSON.parse(clearedTags.out) as { tags?: string[] }).tags, [])
 
   const hitsBeforeBad = hub.recorded.hits.length
-  const badTags = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--tags', '[bad-json', '--json'],
-    env,
-  )
+  const badTags = await run(['profiles', 'update', 'worker', '--tags', '[bad-json', '--json'])
   assert.equal(badTags.code, 1)
   assert.equal(parseCliError(badTags).code, 'invalid_flag_value')
   assert.equal(hub.recorded.hits.length, hitsBeforeBad, 'invalid --tags must reject before contacting Hub')
 })
 
 test('plugins enable & plugins config optional --input parity', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-plugin-enable-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/ext%3Ademo/enable': () => ({
         body: [makePluginSummary({ id: 'ext:demo', name: 'Demo', enabled: true })],
       }),
       'GET /api/plugins/ext%3Ademo/config': () => ({
         body: { values: { mode: 'fast' }, schema: {} },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const en = await runCliCaptured(['plugins', 'enable', 'ext:demo', '--json'], env)
+  const en = await run(['plugins', 'enable', 'ext:demo', '--json'])
   assert.equal(en.code, 0, en.err)
   assert.equal(hub.recorded.hits[0]?.method, 'POST')
   assert.equal(hub.recorded.hits[0]?.path, '/api/plugins/ext%3Ademo/enable')
   assert.equal(hub.recorded.hits[0]?.body, undefined)
 
   // Shared `plugins config` read mode works without `--input`
-  const cfgRead = await runCliCaptured(['plugins', 'config', 'ext:demo', '--json'], env)
+  const cfgRead = await run(['plugins', 'config', 'ext:demo', '--json'])
   assert.equal(cfgRead.code, 0, cfgRead.err)
   assert.deepEqual(JSON.parse(cfgRead.out), { values: { mode: 'fast' }, schema: {} })
   assert.equal(hub.recorded.hits[1]?.method, 'GET')
 })
 
 test('conversations runtime-model CLI: forwards set/clear payloads, supports --current, and rejects conflicting/missing flags client-side', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-runtime-model-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/conversations/7/runtime-model': (body) => ({
         body: { id: 7, model: (body as { model?: string }).model ?? 'faux/base', runtimeModelOverride: !(body as { clear?: boolean }).clear },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
+    }, { env: { HELMX_CONVERSATION_ID: '7' } })
 
-  const setRes = await runCliCaptured(
-    ['conversations', 'runtime-model', '7', '--model', 'tier/deep', '--thinking', 'high', '--reset-on-run-end', '--json'],
-    env,
-  )
+  const setRes = await run(['conversations', 'runtime-model', '7', '--model', 'tier/deep', '--thinking', 'high', '--reset-on-run-end', '--json'])
   assert.equal(setRes.code, 0, setRes.err)
   assert.deepEqual(hub.recorded.hits[0]?.body, {
     model: 'tier/deep',
@@ -614,7 +585,7 @@ test('conversations runtime-model CLI: forwards set/clear payloads, supports --c
     resetOnRunEnd: true,
   })
 
-  const clearRes = await runCliCaptured(['conversations', 'runtime-model', '--current', '--clear', '--json'], env)
+  const clearRes = await run(['conversations', 'runtime-model', '--current', '--clear', '--json'])
   assert.equal(clearRes.code, 0, clearRes.err)
   assert.deepEqual(hub.recorded.hits[1]?.body, { clear: true })
 
@@ -628,7 +599,7 @@ test('conversations runtime-model CLI: forwards set/clear payloads, supports --c
     { argv: ['conversations', 'runtime-model', '7', '--current', '--clear'], code: 'conflicting_flags' },
   ]
   for (const tc of badCases) {
-    const res = await runCliCaptured([...tc.argv, '--json'], env)
+    const res = await run([...tc.argv, '--json'])
     assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
     assert.equal(parseCliError(res).code, tc.code, `wrong error code for ${tc.argv.join(' ')}`)
   }

@@ -8,10 +8,9 @@ import assert from 'node:assert/strict'
 import {
   makeCliEnv,
   makePluginSummary,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
-  startMockHub,
-  useTempDir,
 } from './helpers/cli-harness.js'
 
 /** 409 plugin_in_use error envelope (with details.usages resource list). */
@@ -27,16 +26,12 @@ const inUseResponse = (usages: Array<{ kind: string; id: string; label: string }
 })
 
 test('plugins disable: without --force sends no request body', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/builtin%3Atriggers/disable': () => ({
         body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })],
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['plugins', 'disable', 'builtin:triggers', '--json'], makeCliEnv(hub.url, dir))
+    })
+  const r = await run(['plugins', 'disable', 'builtin:triggers', '--json'])
   assert.equal(r.code, 0, r.err)
   // Key regression guard: omitting --force sends no body field (preserves bodyless call semantics)
   assert.equal(hub.hits[0]!.method, 'POST')
@@ -45,44 +40,35 @@ test('plugins disable: without --force sends no request body', async (t) => {
 })
 
 test('plugins disable --force: sends { force: true } in request body', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   let sawForce: unknown
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
         sawForce = (body as { force?: boolean } | undefined)?.force
         return {
           body: [makePluginSummary({ id: 'builtin:triggers', name: 'Triggers', enabled: false })],
         }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['plugins', 'disable', 'builtin:triggers', '--force', '--json'], makeCliEnv(hub.url, dir))
+    })
+  const r = await run(['plugins', 'disable', 'builtin:triggers', '--force', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.deepEqual(hub.hits[0]!.body, { force: true })
   assert.equal(sawForce, true)
 })
 
 test('plugins disable: 409 plugin_in_use prints usage list and --force hint in human mode; --json keeps raw envelope', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const usages = [
     { kind: 'cron_job', id: 'rule-1', label: 'Daily check (cron 0 9 * * *)' },
     { kind: 'profile_runtime', id: 'watchdog', label: 'Profile watchdog runtime depends on this plugin' },
   ]
   let forceSeen = false
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'POST /api/plugins/builtin%3Atriggers/disable': (body) => {
         forceSeen = (body as { force?: boolean } | undefined)?.force === true
         return inUseResponse(usages)
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
   // Human mode: error message includes occupied resources and --force hint, exits non-zero
-  const r = await runCliCaptured(['plugins', 'disable', 'builtin:triggers'], env)
+  const r = await run(['plugins', 'disable', 'builtin:triggers'])
   assert.equal(r.code, 1)
   assert.equal(forceSeen, false)
   assert.ok(r.err.includes('plugin has associated'), r.err)
@@ -91,7 +77,7 @@ test('plugins disable: 409 plugin_in_use prints usage list and --force hint in h
   assert.ok(r.err.includes('--force'), r.err)
 
   // --json: error envelope preserves original code and details (machine-consumable)
-  const rj = await runCliCaptured(['plugins', 'disable', 'builtin:triggers', '--json'], env)
+  const rj = await run(['plugins', 'disable', 'builtin:triggers', '--json'])
   assert.equal(rj.code, 1)
   const err = parseCliError<{ usages: unknown[] }>(rj)
   assert.equal(err.code, 'plugin_in_use')
@@ -99,50 +85,35 @@ test('plugins disable: 409 plugin_in_use prints usage list and --force hint in h
 })
 
 test('plugins config --unset: PUT sends { values: { [key]: null } } and combines with --set', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   let lastBody: unknown
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
         lastBody = body
         return { body: { ok: true } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const r = await runCliCaptured(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath', '--json'], env)
+    })
+  const r = await run(['plugins', 'config', 'builtin:herdr', '--unset', 'socketPath', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.deepEqual(hub.hits[0]!.body, { values: { socketPath: null } })
   assert.deepEqual(lastBody, { values: { socketPath: null } })
 
   // Combine with --set: set takes effect, unset key becomes null
-  const r2 = await runCliCaptured(
-    [
+  const r2 = await run([
       'plugins', 'config', 'builtin:herdr',
       '--set', 'retries=5',
       '--unset', 'socketPath',
       '--unset', 'verbose',
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(r2.code, 0, r2.err)
   assert.deepEqual(hub.hits[1]!.body, { values: { retries: 5, socketPath: null, verbose: null } })
 })
 
 test('plugins config: same key in --set and --unset rejects with conflicting_flags', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/plugins/builtin%3Aherdr/config': () => ({ body: { ok: true } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--set', 'verbose=true', '--unset', 'verbose', '--json'],
-    makeCliEnv(hub.url, dir),
-  )
+    })
+  const r = await run(['plugins', 'config', 'builtin:herdr', '--set', 'verbose=true', '--unset', 'verbose', '--json'])
   assert.equal(r.code, 1)
   const err = parseCliError(r)
   assert.equal(err.code, 'conflicting_flags')
@@ -152,41 +123,27 @@ test('plugins config: same key in --set and --unset rejects with conflicting_fla
 })
 
 test('plugins config: prototype-chain & __proto__ keys can be set/unset safely without false conflicts', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const rawBodies: string[] = []
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/plugins/builtin%3Aherdr/config': (body) => {
         rawBodies.push(JSON.stringify(body))
         return { body: { ok: true } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // --unset constructor alone must not collide with Object.prototype.constructor
-  const unsetCtor = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--unset', 'constructor', '--json'],
-    env,
-  )
+  const unsetCtor = await run(['plugins', 'config', 'builtin:herdr', '--unset', 'constructor', '--json'])
   assert.equal(unsetCtor.code, 0, unsetCtor.err)
   assert.equal(Object.hasOwn((hub.hits[0]!.body as { values: Record<string, unknown> }).values, 'constructor'), true)
   assert.equal((hub.hits[0]!.body as { values: Record<string, unknown> }).values['constructor'], null)
 
   // Explicit --set constructor + --unset constructor still reports conflicting_flags
-  const conflictCtor = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--set', 'constructor=ok', '--unset', 'constructor', '--json'],
-    env,
-  )
+  const conflictCtor = await run(['plugins', 'config', 'builtin:herdr', '--set', 'constructor=ok', '--unset', 'constructor', '--json'])
   assert.equal(conflictCtor.code, 1)
   assert.equal(parseCliError(conflictCtor).code, 'conflicting_flags')
 
   // --set __proto__=safe & --unset toString serialize as own keys cleanly
-  const protoSet = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--set', '__proto__=safe', '--unset', 'toString', '--json'],
-    env,
-  )
+  const protoSet = await run(['plugins', 'config', 'builtin:herdr', '--set', '__proto__=safe', '--unset', 'toString', '--json'])
   assert.equal(protoSet.code, 0, protoSet.err)
   const parsedValues = (hub.hits[1]!.body as { values: Record<string, unknown> }).values
   assert.equal(Object.hasOwn(parsedValues, '__proto__'), true)
@@ -196,15 +153,13 @@ test('plugins config: prototype-chain & __proto__ keys can be set/unset safely w
 })
 
 test('plugins config --unset: rejects empty key or key containing = (invalid_flag_value)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
-  const hub = await startMockHub({}, { autoRegisterCleanup: t })
-  const bad = await runCliCaptured(['plugins', 'config', 'p1', '--unset', 'a=b', '--json'], makeCliEnv(hub.url, dir))
+  const { run } = await openMockHubCli(t, {})
+  const bad = await run(['plugins', 'config', 'p1', '--unset', 'a=b', '--json'])
   assert.equal(bad.code, 1)
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
 })
 
 test('plugins list: passes through PluginSummary with status/error', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const summary = [
     makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions', status: 'active' }),
     makePluginSummary({
@@ -214,21 +169,19 @@ test('plugins list: passes through PluginSummary with status/error', async (t) =
       error: { code: 'plugin_load_failed', message: 'missing default export', stage: 'load' },
     }),
   ]
-  const hub = await startMockHub({ 'GET /api/plugins': () => ({ body: summary }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, { 'GET /api/plugins': () => ({ body: summary }) })
 
-  const r = await runCliCaptured(['plugins', 'list', '--json'], env)
+  const r = await run(['plugins', 'list', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.deepEqual(JSON.parse(r.out), summary)
   // Human mode: table renders status and error info without failing
-  const rh = await runCliCaptured(['plugins', 'list'], env)
+  const rh = await run(['plugins', 'list'])
   assert.equal(rh.code, 0, rh.err)
   assert.ok(rh.out.includes('failed'))
   assert.ok(rh.out.includes('plugin_load_failed'))
 })
 
 test('plugins list: human table resolves LocalizedText display copy; --json keeps raw maps', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const summary = [
     makePluginSummary({
       id: 'demo:board',
@@ -236,17 +189,16 @@ test('plugins list: human table resolves LocalizedText display copy; --json keep
       description: { 'zh-CN': '仅中文描述' },
     }),
   ]
-  const hub = await startMockHub({ 'GET /api/plugins': () => ({ body: summary }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, { 'GET /api/plugins': () => ({ body: summary }) })
 
   // --json: contract passthrough keeps the raw localized shape untouched
-  const rj = await runCliCaptured(['plugins', 'list', '--json'], env)
+  const rj = await run(['plugins', 'list', '--json'])
   assert.equal(rj.code, 0, rj.err)
   assert.deepEqual(JSON.parse(rj.out), summary)
 
   // human table: display copy resolves with the default locale ('en'); a map
   // without an 'en' entry falls back to the first declared locale entry
-  const rh = await runCliCaptured(['plugins', 'list'], env)
+  const rh = await run(['plugins', 'list'])
   assert.equal(rh.code, 0, rh.err)
   assert.ok(rh.out.includes('Dashboard Plugin'), rh.out)
   assert.ok(rh.out.includes('仅中文描述'), rh.out)
@@ -254,7 +206,6 @@ test('plugins list: human table resolves LocalizedText display copy; --json keep
 })
 
 test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json passthrough, and human display copy resolution', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const projection = {
     id: 'builtin:triggers',
     name: { en: 'Triggers', 'zh-CN': '触发器' },
@@ -273,33 +224,28 @@ test('plugins manifest: GET /api/plugins/:id/manifest with URI encoding, --json 
     services: [],
     clientModules: [],
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/plugins/builtin%3Atriggers/manifest': () => ({ body: projection }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const rj = await runCliCaptured(['plugins', 'manifest', 'builtin:triggers', '--json'], env)
+  const rj = await run(['plugins', 'manifest', 'builtin:triggers', '--json'])
   assert.equal(rj.code, 0, rj.err)
   assert.deepEqual(JSON.parse(rj.out), projection)
   assert.equal(hub.hits[0]!.path, '/api/plugins/builtin%3Atriggers/manifest')
 
-  const rh = await runCliCaptured(['plugins', 'manifest', 'builtin:triggers'], env)
+  const rh = await run(['plugins', 'manifest', 'builtin:triggers'])
   assert.equal(rh.code, 0, rh.err)
   assert.ok(rh.out.includes('Triggers'), rh.out)
   assert.ok(rh.out.includes('定时与回调'), rh.out)
   assert.ok(!rh.out.includes('"zh-CN"'), `raw localized map must not leak into human output:\n${rh.out}`)
 
-  const missing = await runCliCaptured(['plugins', 'manifest', '--json'], env)
+  const missing = await run(['plugins', 'manifest', '--json'])
   assert.notEqual(missing.code, 0)
-  const extra = await runCliCaptured(['plugins', 'manifest', 'builtin:triggers', 'extra', '--json'], env)
+  const extra = await run(['plugins', 'manifest', 'builtin:triggers', 'extra', '--json'])
   assert.notEqual(extra.code, 0)
 })
 
 test('plugins list and manifest surface humanChannel metadata with LocalizedText resolution', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-hc-')
   const summary = [
     makePluginSummary({
       id: 'ext:wechat',
@@ -334,25 +280,21 @@ test('plugins list and manifest surface humanChannel metadata with LocalizedText
     services: [],
     clientModules: [],
   }
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/plugins': () => ({ body: summary }),
       'GET /api/plugins/ext%3Awechat/manifest': () => ({ body: manifest }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const lj = await runCliCaptured(['plugins', 'list', '--json'], env)
+  const lj = await run(['plugins', 'list', '--json'])
   assert.equal(lj.code, 0, lj.err)
   assert.deepEqual(JSON.parse(lj.out), summary)
 
-  const lh = await runCliCaptured(['plugins', 'list'], env)
+  const lh = await run(['plugins', 'list'])
   assert.equal(lh.code, 0, lh.err)
   assert.ok(lh.out.includes('channel'), lh.out)
   assert.ok(lh.out.includes('WeChat'), lh.out)
 
-  const mh = await runCliCaptured(['plugins', 'manifest', 'ext:wechat'], env)
+  const mh = await run(['plugins', 'manifest', 'ext:wechat'])
   assert.equal(mh.code, 0, mh.err)
   assert.ok(mh.out.includes('humanChannel'), mh.out)
   assert.ok(mh.out.includes('WeChat'), mh.out)
@@ -360,7 +302,6 @@ test('plugins list and manifest surface humanChannel metadata with LocalizedText
 })
 
 test('plugins config-catalog: GET /api/plugins/config-catalog with --json passthrough and human table formatting', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const catalog = [
     {
       pluginId: 'builtin:triggers',
@@ -373,20 +314,16 @@ test('plugins config-catalog: GET /api/plugins/config-catalog with --json passth
       ],
     },
   ]
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/plugins/config-catalog': () => ({ body: catalog }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const rj = await runCliCaptured(['plugins', 'config-catalog', '--json'], env)
+  const rj = await run(['plugins', 'config-catalog', '--json'])
   assert.equal(rj.code, 0, rj.err)
   assert.deepEqual(JSON.parse(rj.out), catalog)
   assert.equal(hub.hits[0]!.path, '/api/plugins/config-catalog')
 
-  const rh = await runCliCaptured(['plugins', 'config-catalog'], env)
+  const rh = await run(['plugins', 'config-catalog'])
   assert.equal(rh.code, 0, rh.err)
   assert.ok(rh.out.includes('builtin:triggers'), rh.out)
   assert.ok(rh.out.includes('Triggers'), rh.out)
@@ -395,7 +332,6 @@ test('plugins config-catalog: GET /api/plugins/config-catalog with --json passth
 })
 
 test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conversation/--current/--json and surfaces degraded warnings', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-gov-')
   const response = {
     query: 'nebula deploy',
     messages: [{ conversationId: 4, title: 'Nebula Ops', snippet: 'nebula deploy finished' }],
@@ -413,19 +349,12 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
     messagesUnavailable: true,
     failedPlugins: ['ext:slow'],
   }
-  const hub = await startMockHub(
-    {
+  const { env, run } = await openMockHubCli(t, {
       'GET /api/omnibox/search?q=nebula+deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
       'GET /api/omnibox/search?q=nebula+deploy&conversationId=12': () => ({ body: response }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const rj = await runCliCaptured(
-    ['omnibox', 'search', 'nebula', 'deploy', '--limit', '6', '--locale', 'zh-CN', '--conversation', '9', '--json'],
-    env,
-  )
+  const rj = await run(['omnibox', 'search', 'nebula', 'deploy', '--limit', '6', '--locale', 'zh-CN', '--conversation', '9', '--json'])
   assert.equal(rj.code, 0, rj.err)
   assert.deepEqual(JSON.parse(rj.out), response)
 
@@ -449,7 +378,6 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
 })
 
 test('omnibox search context flags & omnibox suggest: forwards surface context, validates client-side, and renders human/json output', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-omnibox-ctx-')
   const searchResponse = {
     query: 'alpha',
     messages: [],
@@ -491,8 +419,7 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     failedPlugins: ['ext:flaky'],
   }
   const encodedParams = encodeURIComponent('{"folder":"work"}')
-  const hub = await startMockHub(
-    {
+  const { dir, hub, env, run } = await openMockHubCli(t, {
       [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=true`]: () => ({
         body: searchResponse,
       }),
@@ -502,13 +429,9 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
       'GET /api/omnibox/suggest?surface=models': () => ({
         body: { surface: { kind: 'models' }, items: [] },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '12' })
+    }, { env: { HELMX_CONVERSATION_ID: '12' } })
 
-  const searchCtx = await runCliCaptured(
-    [
+  const searchCtx = await run([
       'omnibox',
       'search',
       'alpha',
@@ -532,14 +455,11 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
       '--conversation',
       '7',
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(searchCtx.code, 0, searchCtx.err)
   assert.deepEqual(JSON.parse(searchCtx.out), searchResponse)
 
-  const suggestJson = await runCliCaptured(
-    [
+  const suggestJson = await run([
       'omnibox',
       'suggest',
       '--surface',
@@ -560,14 +480,11 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
       'zh-CN',
       '--current',
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(suggestJson.code, 0, suggestJson.err)
   assert.deepEqual(JSON.parse(suggestJson.out), suggestResponse)
 
-  const suggestHuman = await runCliCaptured(
-    [
+  const suggestHuman = await run([
       'omnibox',
       'suggest',
       '--surface',
@@ -587,15 +504,13 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
       '--locale',
       'zh-CN',
       '--current',
-    ],
-    env,
-  )
+    ])
   assert.equal(suggestHuman.code, 0, suggestHuman.err)
   assert.ok(suggestHuman.out.includes('Recent Work Note'), suggestHuman.out)
   assert.ok(suggestHuman.out.includes('primary'), suggestHuman.out)
   assert.ok(suggestHuman.err.includes('ext:flaky'), suggestHuman.err)
 
-  const minimalSuggest = await runCliCaptured(['omnibox', 'suggest', '--surface', 'models', '--json'], env)
+  const minimalSuggest = await run(['omnibox', 'suggest', '--surface', 'models', '--json'])
   assert.equal(minimalSuggest.code, 0, minimalSuggest.err)
   assert.deepEqual(JSON.parse(minimalSuggest.out), { surface: { kind: 'models' }, items: [] })
 
@@ -622,10 +537,7 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     const errPayload = JSON.parse(res.err) as { error?: { code?: string } }
     assert.equal(errPayload.error?.code, tc.expectedCode, `wrong error code for ${tc.argv.join(' ')}`)
   }
-  const convBeforeParams = await runCliCaptured(
-    ['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad', '--json'],
-    env,
-  )
+  const convBeforeParams = await run(['omnibox', 'search', 'alpha', '--conversation', '0', '--surface-params', 'bad', '--json'])
   assert.equal(convBeforeParams.code, 1)
   const convBeforeParamsErr = JSON.parse(convBeforeParams.err) as { error?: { code?: string; message?: string } }
   assert.equal(convBeforeParamsErr.error?.code, 'invalid_flag_value')

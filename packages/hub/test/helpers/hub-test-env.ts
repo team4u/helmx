@@ -26,8 +26,20 @@ import {
 import { JsonConfigFile } from '@helmx/env-io'
 import { createHubHandler, startHub } from '@helmx/hub-http'
 import { sha256hex } from '@helmx/envfabric'
-import type { PluginManagementPort } from '@helmx/protocol'
+import type { HubActivityCounts, PluginManagementPort } from '@helmx/protocol'
 import { createHelmx, type HelmxOptions } from '../../src/app.js'
+
+export function emptyCounts(): HubActivityCounts {
+  return { activeConversations: 0, activeCompactions: 0, queuedConversations: 0, settlingConversations: 0 }
+}
+
+export function makeApply(body?: Record<string, unknown>): Request {
+  return new Request('http://x/api/hub-update/apply', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  })
+}
 
 export {
   cleanupDir,

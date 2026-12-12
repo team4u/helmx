@@ -13,18 +13,17 @@
  * - cache version invalidation (an old v3 manifest is not reused, forcing recompilation).
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, describe, test } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { readdirSync } from 'node:fs'
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
-import { readFile, writeFile as writeFileCb } from 'node:fs'
-import { promisify } from 'node:util'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, test } from 'vitest'
+import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
+import { useTempDir } from '@helmx/test-kit/node'
 import { compilePluginClientModule } from '../src/index.js'
 import { DEPS_LIST_VERSION } from '../src/client-cache.js'
-import { HelmxError, PLUGIN_CLIENT_CSS_EXPORT } from '@helmx/protocol'
-
-const writeFileP = promisify(writeFileCb)
-const readFileP = promisify(readFile)
+import { evalBundle, writeFiles } from './helpers/plugin-fixtures.js'
 
 let dataDir: string
 
@@ -37,24 +36,9 @@ afterAll(async () => {
 })
 
 /** Writes a minimal plugin source: index.tsx imports the given CSS and local component dependencies in order. */
-async function writePluginSource(
-  root: string,
-  files: Record<string, string>,
-  entryImports: string[],
-): Promise<void> {
-  await mkdir(root, { recursive: true })
-  for (const [name, content] of Object.entries(files)) {
-    await mkdir(dirname(join(root, name)), { recursive: true })
-    await writeFile(join(root, name), content)
-  }
+function writePluginSource(root: string, files: Record<string, string>, entryImports: string[]): void {
   const importLines = entryImports.map((spec) => `import '${spec.slice(1, -1)}'`).join('\n')
-  await writeFile(join(root, 'index.tsx'), `${importLines}\nexport function Widget() { return 'w' }\n`)
-}
-
-/** Really executes the compiled artifact (data: URL dynamic import) and returns the module namespace. */
-async function evalModule(code: string): Promise<Record<string, unknown>> {
-  const url = `data:text/javascript;base64,${Buffer.from(code, 'utf8').toString('base64')}`
-  return (await import(url)) as Record<string, unknown>
+  writeFiles(root, { ...files, 'index.tsx': `${importLines}\nexport function Widget() { return 'w' }\n` })
 }
 
 describe('plugin-client-css compiler tests', { concurrent: true }, () => {
@@ -70,7 +54,7 @@ test('two CSS dependencies merge in order: the first import\'s rules appear firs
     ["'./first.css'", "'./dep'"],
   )
   const result = await compilePluginClientModule('test:css-order', root, 'index.tsx', dataDir)
-  const mod = await evalModule(result.code)
+  const mod = await evalBundle(result.code)
   const css = mod[PLUGIN_CLIENT_CSS_EXPORT]
   assert.equal(typeof css, 'string', 'must export the merged CSS string')
   const text = css as string
@@ -102,8 +86,8 @@ test('build-time CSS scoping isolates @media, @keyframes, :root, and contentHash
   const beta = await compilePluginClientModule('ext:beta', root, 'index.tsx', dataDir)
   assert.notEqual(alpha.contentHash, beta.contentHash, 'distinct pluginIds with CSS must produce distinct contentHashes')
 
-  const alphaCss = (await evalModule(alpha.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
-  const betaCss = (await evalModule(beta.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
+  const alphaCss = (await evalBundle(alpha.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
+  const betaCss = (await evalBundle(beta.code))[PLUGIN_CLIENT_CSS_EXPORT] as string
   assert.match(alphaCss, /^@layer plugin-ui \{[\s\S]*\}$/)
   assert.match(betaCss, /^@layer plugin-ui \{[\s\S]*\}$/)
   assert.ok(alphaCss.includes(':where([data-plugin-id="ext:alpha"]) {'))
@@ -131,13 +115,13 @@ test('local @import joins the dependency hash: the hash changes after an importe
     ["'./main.css'"],
   )
   const before = await compilePluginClientModule('test:css-import-hash', root, 'index.tsx', dataDir)
-  const modBefore = await evalModule(before.code)
+  const modBefore = await evalBundle(before.code)
   assert.match(modBefore[PLUGIN_CLIENT_CSS_EXPORT] as string, /\.base/)
 
   await writeFile(join(root, 'base.css'), '.base { color: green }')
   const after = await compilePluginClientModule('test:css-import-hash', root, 'index.tsx', dataDir)
   assert.notEqual(before.contentHash, after.contentHash, 'local @import dependencies must join the hash')
-  const modAfter = await evalModule(after.code)
+  const modAfter = await evalBundle(after.code)
   assert.match(modAfter[PLUGIN_CLIENT_CSS_EXPORT] as string, /green/)
 })
 
@@ -155,7 +139,7 @@ test('@import / url() inside CSS comments are no longer falsely killed by regex'
     ["'./styles.css'"],
   )
   const result = await compilePluginClientModule('test:css-comment', root, 'index.tsx', dataDir)
-  const mod = await evalModule(result.code)
+  const mod = await evalBundle(result.code)
   const css = mod[PLUGIN_CLIENT_CSS_EXPORT] as string
   assert.match(css, /\.commented/, 'comments are not syntactic references; the style body must be preserved')
 })
@@ -174,7 +158,7 @@ test('data: / https: / protocol-relative asset URLs are preserved verbatim', asy
     ["'./styles.css'"],
   )
   const result = await compilePluginClientModule('test:css-asset-url', root, 'index.tsx', dataDir)
-  const mod = await evalModule(result.code)
+  const mod = await evalBundle(result.code)
   const css = mod[PLUGIN_CLIENT_CSS_EXPORT] as string
   assert.match(css, /url\(data:image\/svg\+xml;base64,AAA\)/)
   assert.match(css, /url\(https:\/\/example\.com\/i\.png\)/)
@@ -216,22 +200,18 @@ test('nested @import in inline CSS also passes through the asset boundary and ca
   )
 })
 
-test('CSS symlink escape rejected: an in-root symlink pointing at an out-of-root stylesheet', async () => {
-  const outsideDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-css-outside-'))
-  try {
-    await writeFile(join(outsideDir, 'evil.css'), '.evil { color: red }')
-    const root = join(dataDir, 'symlink-src')
-    await writePluginSource(root, {}, [])
-    await symlink(join(outsideDir, 'evil.css'), join(root, 'linked.css'))
-    await writeFile(join(root, 'index.tsx'), "import './linked.css'\nexport function Widget() { return 'w' }\n")
-    await assert.rejects(
-      () => compilePluginClientModule('test:css-symlink', root, 'index.tsx', dataDir),
-      (err: unknown) =>
-        err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
-    )
-  } finally {
-    await rm(outsideDir, { recursive: true, force: true })
-  }
+test('CSS symlink escape rejected: an in-root symlink pointing at an out-of-root stylesheet', async (t) => {
+  const outsideDir = useTempDir(t, 'helmx-plugin-css-outside-')
+  await writeFile(join(outsideDir, 'evil.css'), '.evil { color: red }')
+  const root = join(dataDir, 'symlink-src')
+  await writePluginSource(root, {}, [])
+  await symlink(join(outsideDir, 'evil.css'), join(root, 'linked.css'))
+  await writeFile(join(root, 'index.tsx'), "import './linked.css'\nexport function Widget() { return 'w' }\n")
+  await assert.rejects(
+    () => compilePluginClientModule('test:css-symlink', root, 'index.tsx', dataDir),
+    (err: unknown) =>
+      err instanceof HelmxError && err.code === 'client_compile_failed' && /out of bounds/.test(err.message),
+  )
 })
 
 test('CSS @import out-of-root rejected: ../ referencing a stylesheet outside the root', async () => {
@@ -254,7 +234,7 @@ test('no reserved export is wrongly produced when there is no CSS', async () => 
   const root = join(dataDir, 'no-css-src')
   await writePluginSource(root, { 'dep.ts': 'export const v = 1' }, ["'./dep'"])
   const result = await compilePluginClientModule('test:css-none', root, 'index.tsx', dataDir)
-  const mod = await evalModule(result.code)
+  const mod = await evalBundle(result.code)
   assert.equal(mod[PLUGIN_CLIENT_CSS_EXPORT], undefined, 'the reserved name must not be exported without CSS (the loader treats it as empty)')
   assert.equal(typeof mod.Widget, 'function')
 })
@@ -313,7 +293,7 @@ test('an unexported same-named local variable does not collide: const __helmxCli
   )
   const result = await compilePluginClientModule('test:css-shadow', root, 'index.tsx', dataDir)
   // the artifact must stay executable (a name collision would be an immediate SyntaxError)
-  const mod = await evalModule(result.code)
+  const mod = await evalBundle(result.code)
   assert.equal(typeof mod.Widget, 'function')
   assert.equal((mod.Widget as () => string)(), 'string:plugin-local-value', 'local variable semantics are unaffected')
   assert.equal((mod.__helmxCssText as unknown), 'also-local')
@@ -332,29 +312,27 @@ test('cache version invalidation: an old v5 manifest is not reused, forcing reco
   // Tamper the on-disk dependency manifest into the old v5 format (simulating a historical cache): it
   // must be recognized as invalid and recompiled. The staging directory name carries a safeDirName hash
   // suffix, so scan directly to locate deps.json and the artifact.
-  const { createHash } = await import('node:crypto')
   const safe = 'test_css-cache-version'.replace(/[^A-Za-z0-9_-]/g, '_')
   const suffix = createHash('sha1').update('test:css-cache-version').digest('hex').slice(0, 6)
   const stagingDir = join(dataDir, 'plugin-staging', `${safe}-${suffix}`)
-  const { readdirSync } = await import('node:fs')
   const depsFile = readdirSync(stagingDir).find((f) => f.endsWith('.deps.json'))
   assert.ok(depsFile, 'the dependency manifest must already be on disk')
   const realListPath = join(stagingDir, depsFile as string)
-  const list = JSON.parse(await readFileP(realListPath, 'utf8')) as { version: number; contentHash: string }
+  const list = JSON.parse(await readFile(realListPath, 'utf8')) as { version: number; contentHash: string }
   assert.equal(list.version, DEPS_LIST_VERSION, `the current cache manifest version is v${DEPS_LIST_VERSION}`)
-  await writeFileP(realListPath, `${JSON.stringify({ ...list, version: 5 })}\n`)
+  await writeFile(realListPath, `${JSON.stringify({ ...list, version: 5 })}\n`)
 
   // then poison the artifact into an "old-format pill": reusing the v5 manifest would return the pill
   // verbatim; the version check must force a recompile
   const artifactDir = join(stagingDir, depsFile!.slice(0, -'.deps.json'.length))
   const codeFile = readdirSync(artifactDir).find((f) => f.endsWith('.mjs'))
   assert.ok(codeFile)
-  await writeFileP(join(artifactDir, codeFile as string), 'export const POISON = 1\n')
+  await writeFile(join(artifactDir, codeFile as string), 'export const POISON = 1\n')
 
   const after = await compilePluginClientModule('test:css-cache-version', root, 'index.tsx', dataDir)
   assert.equal(after.contentHash, fresh.contentHash)
   assert.equal(after.code, fresh.code, 'an old-version manifest must be invalidated; never reuse the old poisoned artifact')
-  const mod = await evalModule(after.code)
+  const mod = await evalBundle(after.code)
   assert.match(mod[PLUGIN_CLIENT_CSS_EXPORT] as string, /\.v3/)
 })
 })

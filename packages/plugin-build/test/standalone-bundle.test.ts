@@ -31,12 +31,14 @@ import {
   PREBUILT_CLIENT_MANIFEST_FILE,
   assertPrebuiltClientManifest,
 } from '@helmx/protocol'
+import { assertRejectsCode } from '@helmx/test-kit/node'
 import {
   STANDALONE_BUNDLE_SIZE_WARNING_BYTES,
   buildPluginClientBundleDir,
   buildPluginStandaloneBundle,
   createPluginBuildProvider,
 } from '../src/index.js'
+import { readJson, writeFakePkg, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
 
 let workDir: string
 
@@ -64,67 +66,27 @@ function listFilesRecursive(root: string, prefix = ''): string[] {
 test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + plaintext dist-client and strips clientRoot/npmDependencies', async () => {
   const pluginDir = join(workDir, 'rich-plugin')
   const outDir = join(workDir, 'rich-bundle')
-  mkdirSync(join(pluginDir, 'client'), { recursive: true })
-  mkdirSync(join(pluginDir, 'node_modules', 'tiny-esm-dep'), { recursive: true })
-  mkdirSync(join(pluginDir, 'node_modules', 'tiny-cjs-dep'), { recursive: true })
-  mkdirSync(join(pluginDir, 'node_modules', 'tiny-ui-dep'), { recursive: true })
-
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-esm-dep', 'package.json'),
-    JSON.stringify({ name: 'tiny-esm-dep', type: 'module', main: 'index.js' }),
-  )
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-esm-dep', 'index.js'),
-    'export function formatGreeting(name) { return `hello:${name}` }\n',
-  )
-
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-cjs-dep', 'package.json'),
-    JSON.stringify({ name: 'tiny-cjs-dep', main: 'index.js' }),
-  )
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-cjs-dep', 'index.js'),
-    'const path = require("node:path"); module.exports = { joinSegments: (a, b) => path.posix.join(a, b) };\n',
-  )
-
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-ui-dep', 'package.json'),
-    JSON.stringify({ name: 'tiny-ui-dep', type: 'module', main: 'index.js' }),
-  )
-  writeFileSync(
-    join(pluginDir, 'node_modules', 'tiny-ui-dep', 'index.js'),
-    'export const uiBadgeLabel = "bundled-ui-dep-ok";\n',
-  )
-
-  writeFileSync(
-    join(pluginDir, 'plugin.json'),
-    JSON.stringify(
-      {
-        id: 'rich-plugin',
-        name: { en: 'Rich Plugin', 'zh-CN': '富插件' },
-        description: 'Demo standalone bundle',
-        version: '1.2.3',
-        main: 'index.ts',
-        clientRoot: './client',
-        clientDependencies: ['tiny-ui-dep'],
-        dependencies: ['builtin:notes'],
-      },
-      null,
-      2,
-    ),
-  )
-  writeFileSync(
-    join(pluginDir, 'package.json'),
-    JSON.stringify({
-      name: 'rich-plugin',
-      version: '1.2.3',
-      dependencies: {
-        'tiny-esm-dep': '^1.0.0',
-        'tiny-cjs-dep': '^1.0.0',
-        'tiny-ui-dep': '^1.0.0',
-      },
-    }),
-  )
+  const nm = join(pluginDir, 'node_modules')
+  writeFakePkg(nm, 'tiny-esm-dep', { 'index.js': 'export function formatGreeting(name) { return `hello:${name}` }\n' }, { main: 'index.js' })
+  writeFakePkg(nm, 'tiny-cjs-dep', {
+    'index.js': 'const path = require("node:path"); module.exports = { joinSegments: (a, b) => path.posix.join(a, b) };\n',
+  }, { type: undefined, main: 'index.js' })
+  writeFakePkg(nm, 'tiny-ui-dep', { 'index.js': 'export const uiBadgeLabel = "bundled-ui-dep-ok";\n' }, { main: 'index.js' })
+  writeJson(join(pluginDir, 'plugin.json'), {
+    id: 'rich-plugin',
+    name: { en: 'Rich Plugin', 'zh-CN': '富插件' },
+    description: 'Demo standalone bundle',
+    version: '1.2.3',
+    main: 'index.ts',
+    clientRoot: './client',
+    clientDependencies: ['tiny-ui-dep'],
+    dependencies: ['builtin:notes'],
+  })
+  writeJson(join(pluginDir, 'package.json'), {
+    name: 'rich-plugin',
+    version: '1.2.3',
+    dependencies: { 'tiny-esm-dep': '^1.0.0', 'tiny-cjs-dep': '^1.0.0', 'tiny-ui-dep': '^1.0.0' },
+  })
   writeFileSync(
     join(pluginDir, 'index.ts'),
     [
@@ -158,18 +120,14 @@ test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + p
       '} satisfies PluginDefinition',
     ].join('\n'),
   )
-  writeFileSync(
-    join(pluginDir, 'client', 'styles.css'),
-    '@media (hover: hover) { .rich-card:hover { opacity: 0.9; } }\n',
-  )
-  writeFileSync(
-    join(pluginDir, 'client', 'index.tsx'),
-    [
+  writeFiles(join(pluginDir, 'client'), {
+    'styles.css': '@media (hover: hover) { .rich-card:hover { opacity: 0.9; } }\n',
+    'index.tsx': [
       "import { uiBadgeLabel } from 'tiny-ui-dep'",
       "import './styles.css'",
       'export function RichPanel() { return uiBadgeLabel }',
     ].join('\n'),
-  )
+  })
 
   const provider = createPluginBuildProvider()
   assert.equal(typeof provider.buildPluginStandaloneBundle, 'function')
@@ -186,7 +144,7 @@ test('buildPluginStandaloneBundle: bundles TS backend + pure-JS ESM/CJS deps + p
   assert.equal(existsSync(join(outDir, 'package.json')), false, 'standalone bundle must not emit package.json')
   assert.equal(existsSync(join(outDir, 'node_modules')), false, 'standalone bundle must not emit node_modules')
 
-  const slimManifest = JSON.parse(readFileSync(join(outDir, 'plugin.json'), 'utf8')) as Record<string, unknown>
+  const slimManifest = readJson(join(outDir, 'plugin.json'))
   assert.deepEqual(slimManifest, {
     id: 'rich-plugin',
     name: { en: 'Rich Plugin', 'zh-CN': '富插件' },
@@ -338,69 +296,41 @@ test('buildPluginStandaloneBundle: supports backend-only plugins and cleanly cop
 })
 
 test('buildPluginStandaloneBundle: rejects .node native binaries, dynamic native loaders, and private @helmx/* with 422 plugin_bundle_unsupported', async () => {
-  // 1. Direct .node import
-  const directNativeDir = join(workDir, 'native-direct')
-  mkdirSync(directNativeDir, { recursive: true })
-  writeFileSync(join(directNativeDir, 'plugin.json'), JSON.stringify({ id: 'native-direct', main: 'index.ts' }))
-  writeFileSync(join(directNativeDir, 'addon.node'), 'ELF-fake-binary')
-  writeFileSync(
-    join(directNativeDir, 'index.ts'),
-    'import addon from "./addon.node"\nexport default { id: "native-direct", definePlugin() { void addon } }\n',
-  )
-  const nativeOut = join(workDir, 'native-direct-out')
-  await assert.rejects(
-    buildPluginStandaloneBundle({ pluginDir: directNativeDir, outDir: nativeOut }),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'plugin_bundle_unsupported' &&
-      err.status === 422 &&
-      err.message.includes('addon.node'),
-  )
-  assert.equal(existsSync(nativeOut), false)
-
-  // 2. Indirect .node via third-party package main
-  const pkgNativeDir = join(workDir, 'native-pkg')
-  mkdirSync(join(pkgNativeDir, 'node_modules', 'fake-sqlite'), { recursive: true })
-  writeFileSync(
-    join(pkgNativeDir, 'node_modules', 'fake-sqlite', 'package.json'),
-    JSON.stringify({ name: 'fake-sqlite', main: 'binding.node' }),
-  )
-  writeFileSync(join(pkgNativeDir, 'node_modules', 'fake-sqlite', 'binding.node'), 'fake-binary')
-  writeFileSync(join(pkgNativeDir, 'plugin.json'), JSON.stringify({ id: 'native-pkg', main: 'index.ts' }))
-  writeFileSync(
-    join(pkgNativeDir, 'index.ts'),
-    'import sqlite from "fake-sqlite"\nexport default { id: "native-pkg", definePlugin() { void sqlite } }\n',
-  )
-  await assert.rejects(
-    buildPluginStandaloneBundle({ pluginDir: pkgNativeDir, outDir: join(workDir, 'native-pkg-out') }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_bundle_unsupported' && err.status === 422,
-  )
-
-  // 3. Dynamic native addon loader package (`bindings`)
-  const bindingsDir = join(workDir, 'native-bindings')
-  mkdirSync(bindingsDir, { recursive: true })
-  writeFileSync(join(bindingsDir, 'plugin.json'), JSON.stringify({ id: 'native-bindings', main: 'index.ts' }))
-  writeFileSync(
-    join(bindingsDir, 'index.ts'),
-    'import bindings from "bindings"\nexport default { id: "native-bindings", definePlugin() { void bindings } }\n',
-  )
-  await assert.rejects(
-    buildPluginStandaloneBundle({ pluginDir: bindingsDir, outDir: join(workDir, 'native-bindings-out') }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_bundle_unsupported' && err.status === 422,
-  )
-
-  // 4. Private host package (`@helmx/kernel`)
-  const privatePkgDir = join(workDir, 'private-helmx')
-  mkdirSync(privatePkgDir, { recursive: true })
-  writeFileSync(join(privatePkgDir, 'plugin.json'), JSON.stringify({ id: 'private-helmx', main: 'index.ts' }))
-  writeFileSync(
-    join(privatePkgDir, 'index.ts'),
-    'import { KernelRuntime } from "@helmx/kernel"\nexport default { id: "private-helmx", definePlugin() { void KernelRuntime } }\n',
-  )
-  await assert.rejects(
-    buildPluginStandaloneBundle({ pluginDir: privatePkgDir, outDir: join(workDir, 'private-helmx-out') }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_bundle_unsupported' && err.status === 422,
-  )
+  const unsupportedCases: Array<{ id: string; source: string; setup?: (dir: string) => void; expectMsg?: string }> = [
+    {
+      id: 'native-direct',
+      source: 'import addon from "./addon.node"\nexport default { id: "native-direct", definePlugin() { void addon } }\n',
+      setup: (dir) => writeFileSync(join(dir, 'addon.node'), 'ELF-fake-binary'),
+      expectMsg: 'addon.node',
+    },
+    {
+      id: 'native-pkg',
+      source: 'import sqlite from "fake-sqlite"\nexport default { id: "native-pkg", definePlugin() { void sqlite } }\n',
+      setup: (dir) => writeFakePkg(join(dir, 'node_modules'), 'fake-sqlite', { 'binding.node': 'fake-binary' }, { main: 'binding.node' }),
+    },
+    {
+      id: 'native-bindings',
+      source: 'import bindings from "bindings"\nexport default { id: "native-bindings", definePlugin() { void bindings } }\n',
+    },
+    {
+      id: 'private-helmx',
+      source: 'import { KernelRuntime } from "@helmx/kernel"\nexport default { id: "private-helmx", definePlugin() { void KernelRuntime } }\n',
+    },
+  ]
+  for (const tc of unsupportedCases) {
+    const dir = join(workDir, tc.id)
+    const outDir = join(workDir, `${tc.id}-out`)
+    writeJson(join(dir, 'plugin.json'), { id: tc.id, main: 'index.ts' })
+    writeFileSync(join(dir, 'index.ts'), tc.source)
+    tc.setup?.(dir)
+    const err = (await assertRejectsCode(
+      () => buildPluginStandaloneBundle({ pluginDir: dir, outDir }),
+      'plugin_bundle_unsupported',
+      422,
+    )) as HelmxError
+    if (tc.expectMsg) assert.ok(err.message.includes(tc.expectMsg))
+    assert.equal(existsSync(outDir), false)
+  }
 })
 
 test('buildPluginStandaloneBundle: emits sizeWarning when bundle exceeds 512 KiB', async () => {

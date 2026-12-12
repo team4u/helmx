@@ -13,6 +13,7 @@ import path from 'node:path'
 import {
   makeCliEnv,
   makePluginSummary,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
   startMockHub,
@@ -30,9 +31,7 @@ const DOCTOR_REPORT = {
 }
 
 test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/doctor': (body) => {
         if ((body as { id?: string }).id !== undefined) {
           assert.deepEqual(body, { id: 'my-pl' })
@@ -41,28 +40,25 @@ test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', as
         assert.deepEqual(body, { path: '/abs/plugin' })
         return { body: DOCTOR_REPORT }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
 
   // --path (canonical option name)
-  const r2 = await runCliCaptured(['plugins', 'doctor', '--path', '/abs/plugin', '--json'], env)
+  const r2 = await run(['plugins', 'doctor', '--path', '/abs/plugin', '--json'])
   assert.equal(r2.code, 0, r2.err)
   assert.deepEqual(JSON.parse(r2.out), DOCTOR_REPORT)
 
   // Positional absolute path -> path target
-  const r3 = await runCliCaptured(['plugins', 'doctor', '/abs/plugin', '--json'], env)
+  const r3 = await run(['plugins', 'doctor', '/abs/plugin', '--json'])
   assert.equal(r3.code, 0, r3.err)
   assert.deepEqual(JSON.parse(r3.out), DOCTOR_REPORT)
 
   // Positional plugin ID -> id target (doctor [<id>])
-  const r4 = await runCliCaptured(['plugins', 'doctor', 'my-pl', '--json'], env)
+  const r4 = await run(['plugins', 'doctor', 'my-pl', '--json'])
   assert.equal(r4.code, 0, r4.err)
   assert.deepEqual(JSON.parse(r4.out), { ...DOCTOR_REPORT, requestedId: 'my-pl' })
 
   // --id explicit flag
-  const r5 = await runCliCaptured(['plugins', 'doctor', '--id', 'my-pl', '--json'], env)
+  const r5 = await run(['plugins', 'doctor', '--id', 'my-pl', '--json'])
   assert.equal(r5.code, 0, r5.err)
   assert.deepEqual(JSON.parse(r5.out), { ...DOCTOR_REPORT, requestedId: 'my-pl' })
 
@@ -71,18 +67,17 @@ test('plugins doctor: POST /api/plugins/doctor accepts --path/positional/id', as
   assert.deepEqual(hub.hits[3]!.body, { id: 'my-pl' })
 
   // Missing target errors explicitly without contacting Hub
-  const r6 = await runCliCaptured(['plugins', 'doctor', '--json'], env)
+  const r6 = await run(['plugins', 'doctor', '--json'])
   assert.notEqual(r6.code, 0)
   assert.equal(hub.hits.length, 4, 'missing argument must not send request')
 
   // id and path are mutually exclusive
-  const r7 = await runCliCaptured(['plugins', 'doctor', 'my-pl', '--path', '/abs/plugin'], env)
+  const r7 = await run(['plugins', 'doctor', 'my-pl', '--path', '/abs/plugin'])
   assert.notEqual(r7.code, 0)
   assert.equal(hub.hits.length, 4)
 })
 
 test('plugins doctor: human mode prints check results and exits non-zero on failure', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const failing = {
     dir: '/abs/bad',
     pluginId: 'bad',
@@ -96,8 +91,8 @@ test('plugins doctor: human mode prints check results and exits non-zero on fail
       },
     ],
   }
-  const hub = await startMockHub({ 'POST /api/plugins/doctor': () => ({ body: failing }) }, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(['plugins', 'doctor', '--path', '/abs/bad'], makeCliEnv(hub.url, dataDir))
+  const { run } = await openMockHubCli(t, { 'POST /api/plugins/doctor': () => ({ body: failing }) })
+  const r = await run(['plugins', 'doctor', '--path', '/abs/bad'])
   assert.notEqual(r.code, 0, 'ok=false should exit non-zero')
   assert.ok(r.out.includes('[ok] manifest'))
   assert.ok(r.out.includes('[!!] backend'))
@@ -106,9 +101,7 @@ test('plugins doctor: human mode prints check results and exits non-zero on fail
 })
 
 test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/my%3Apl/reload': () => ({
         body: {
           pluginId: 'my:pl',
@@ -117,10 +110,8 @@ test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', async (
           summary: makePluginSummary({ id: 'my:pl', actions: ['a'] }),
         },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['plugins', 'reload', 'my:pl', '--json'], makeCliEnv(hub.url, dataDir))
+    })
+  const r = await run(['plugins', 'reload', 'my:pl', '--json'])
   assert.equal(r.code, 0, r.err)
   const body = JSON.parse(r.out) as { pluginId: string; generation: number }
   assert.equal(body.pluginId, 'my:pl')
@@ -130,9 +121,7 @@ test('plugins reload: POST /api/plugins/:id/reload (with URI encoding)', async (
 })
 
 test('plugins rescan:POST /api/plugins/rescan', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/rescan': () => ({
         body: {
           registered: ['new-one'],
@@ -140,10 +129,8 @@ test('plugins rescan:POST /api/plugins/rescan', async (t) => {
           plugins: [makePluginSummary({ id: 'new-one', name: 'x', enabled: false })],
         },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['plugins', 'rescan', '--json'], makeCliEnv(hub.url, dataDir))
+    })
+  const r = await run(['plugins', 'rescan', '--json'])
   assert.equal(r.code, 0, r.err)
   const body = JSON.parse(r.out) as { registered: string[]; skipped: number }
   assert.deepEqual(body.registered, ['new-one'])
@@ -151,7 +138,6 @@ test('plugins rescan:POST /api/plugins/rescan', async (t) => {
 })
 
 test('plugins install: passes source, sets enable in --enable body, checks human output, rejects empty source', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const npmSource = 'npm:helmx-plugin-foo@^1.2.0'
   const installBody = {
     record: {
@@ -169,26 +155,22 @@ test('plugins install: passes source, sets enable in --enable body, checks human
       managed: { installId: 'inst-1', installedVersion: '1.2.0', installedAt: 1_700_000_000_000, source: { kind: 'npm', raw: npmSource, spec: 'helmx-plugin-foo@^1.2.0' } },
     }),
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/install': (body) => {
         const enable = (body as { enable?: boolean }).enable === true
         return { body: { ...installBody, summary: { ...installBody.summary, enabled: enable } } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
 
   // --enable: request body passes enable:true, human output shows enabled
-  const r1 = await runCliCaptured(['plugins', 'install', npmSource, '--enable'], env)
+  const r1 = await run(['plugins', 'install', npmSource, '--enable'])
   assert.equal(r1.code, 0, r1.err)
   assert.deepEqual(hub.hits[0]!.body, { source: npmSource, enable: true })
   assert.ok(r1.out.includes('helmx-plugin-foo 1.2.0'))
   assert.ok(r1.out.includes('enabled'))
 
   // Default: request body contains only source, prints disabled status and enable hint
-  const r2 = await runCliCaptured(['plugins', 'install', npmSource, '--json'], env)
+  const r2 = await run(['plugins', 'install', npmSource, '--json'])
   assert.equal(r2.code, 0, r2.err)
   assert.deepEqual(hub.hits[1]!.body, { source: npmSource })
   const install = JSON.parse(r2.out) as { record: { id: string }; summary: { managed?: { installId: string } } }
@@ -196,16 +178,14 @@ test('plugins install: passes source, sets enable in --enable body, checks human
   assert.equal(install.summary.managed?.installId, 'inst-1')
 
   // Empty source rejected explicitly without contacting Hub
-  const empty = await runCliCaptured(['plugins', 'install', '   '], env)
+  const empty = await run(['plugins', 'install', '   '])
   assert.notEqual(empty.code, 0)
   assert.ok(empty.err.includes('source'))
   assert.equal(hub.hits.length, 2)
 })
 
 test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source, and human output', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/my%3Apl/update': (body) => {
         const src = (body as { source?: string }).source
         return {
@@ -225,11 +205,8 @@ test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source
           },
         }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
-  const r = await runCliCaptured(['plugins', 'update', 'my:pl'], env)
+    })
+  const r = await run(['plugins', 'update', 'my:pl'])
   assert.equal(r.code, 0, r.err)
   assert.equal(hub.hits[0]!.path, '/api/plugins/my%3Apl/update')
   assert.equal(hub.hits[0]!.method, 'POST')
@@ -237,29 +214,28 @@ test('plugins update: POST /api/plugins/:id/update (with URI encoding), --source
   assert.ok(r.out.includes('my:pl'))
   assert.ok(r.out.includes('1.2.0 -> 1.3.0'))
 
-  const rSrc = await runCliCaptured(['plugins', 'update', 'my:pl', '--source', 'npm:my-pl@2.0.0', '--json'], env)
+  const rSrc = await run(['plugins', 'update', 'my:pl', '--source', 'npm:my-pl@2.0.0', '--json'])
   assert.equal(rSrc.code, 0, rSrc.err)
   assert.deepEqual(hub.hits[1]!.body, { source: 'npm:my-pl@2.0.0' })
   assert.equal((JSON.parse(rSrc.out) as { record: { version: string } }).record.version, '2.0.0')
 
   // Validation guards without contacting Hub
-  const missing = await runCliCaptured(['plugins', 'update', '--json'], env)
+  const missing = await run(['plugins', 'update', '--json'])
   assert.notEqual(missing.code, 0)
   assert.equal(parseCliError(missing).code, 'missing_id')
-  const conflictId = await runCliCaptured(['plugins', 'update', 'my:pl', '--all', '--json'], env)
+  const conflictId = await run(['plugins', 'update', 'my:pl', '--all', '--json'])
   assert.notEqual(conflictId.code, 0)
   assert.equal(parseCliError(conflictId).code, 'conflicting_flags')
-  const conflictSrc = await runCliCaptured(['plugins', 'update', '--all', '--source', 'npm:x', '--json'], env)
+  const conflictSrc = await run(['plugins', 'update', '--all', '--source', 'npm:x', '--json'])
   assert.notEqual(conflictSrc.code, 0)
   assert.equal(parseCliError(conflictSrc).code, 'conflicting_flags')
-  const emptySrc = await runCliCaptured(['plugins', 'update', 'my:pl', '--source', '   ', '--json'], env)
+  const emptySrc = await run(['plugins', 'update', 'my:pl', '--source', '   ', '--json'])
   assert.notEqual(emptySrc.code, 0)
   assert.equal(parseCliError(emptySrc).code, 'invalid_flag_value')
   assert.equal(hub.hits.length, 2, 'validation failures must not hit Hub')
 })
 
 test('plugins update --all: updates only managed plugins sequentially, handles mixed results and empty managed list', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const managedMeta = (id: string, version: string) => ({
     installId: `inst-${id}`,
     installedVersion: version,
@@ -273,8 +249,7 @@ test('plugins update --all: updates only managed plugins sequentially, handles m
     makePluginSummary({ id: 'pl-same', version: '1.0.0', managed: managedMeta('pl-same', '1.0.0') }),
     makePluginSummary({ id: 'pl-fail', version: '1.0.0', managed: managedMeta('pl-fail', '1.0.0') }),
   ]
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/plugins': () => ({ body: pluginsList }),
       'POST /api/plugins/pl-up/update': () => ({
         body: {
@@ -296,13 +271,10 @@ test('plugins update --all: updates only managed plugins sequentially, handles m
         status: 409,
         body: { error: { code: 'plugin_has_live_tasks', message: 'plugin pl-fail has active tasks' } },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
 
   // Mixed outcome: human mode prints per-plugin progress and exits non-zero
-  const mixedHuman = await runCliCaptured(['plugins', 'update', '--all'], env)
+  const mixedHuman = await run(['plugins', 'update', '--all'])
   assert.notEqual(mixedHuman.code, 0)
   assert.match(mixedHuman.out, /\[1\/3\] Updated pl-up: 1\.0\.0 -> 2\.0\.0/)
   assert.match(mixedHuman.out, /\[2\/3\] Unchanged pl-same \(1\.0\.0\)/)
@@ -310,7 +282,7 @@ test('plugins update --all: updates only managed plugins sequentially, handles m
   assert.match(mixedHuman.out, /Summary: 1 updated, 1 unchanged, 1 failed \(3 total\)/)
 
   // Mixed outcome: --json prints full structured summary and exits non-zero
-  const mixedJson = await runCliCaptured(['plugins', 'update', '--all', '--json'], env)
+  const mixedJson = await run(['plugins', 'update', '--all', '--json'])
   assert.notEqual(mixedJson.code, 0)
   const parsed = JSON.parse(mixedJson.out) as { total: number; updated: number; unchanged: number; failed: number; results: Array<{ pluginId: string; status: string }> }
   assert.equal(parsed.total, 3)
@@ -328,34 +300,29 @@ test('plugins update --all: updates only managed plugins sequentially, handles m
     makePluginSummary({ id: 'pl-up', version: '1.0.0', managed: managedMeta('pl-up', '1.0.0') }),
     makePluginSummary({ id: 'pl-same', version: '1.0.0', managed: managedMeta('pl-same', '1.0.0') }),
   ]
-  const okAll = await runCliCaptured(['plugins', 'update', '--all', '--json'], env)
+  const okAll = await run(['plugins', 'update', '--all', '--json'])
   assert.equal(okAll.code, 0, okAll.err)
   assert.equal((JSON.parse(okAll.out) as { failed: number }).failed, 0)
 
   // Empty managed plugins -> exits 0 cleanly
   pluginsList = [makePluginSummary({ id: 'builtin:mentions' })]
-  const emptyHuman = await runCliCaptured(['plugins', 'update', '--all'], env)
+  const emptyHuman = await run(['plugins', 'update', '--all'])
   assert.equal(emptyHuman.code, 0, emptyHuman.err)
   assert.match(emptyHuman.out, /No managed external plugins installed/)
-  const emptyJson = await runCliCaptured(['plugins', 'update', '--all', '--json'], env)
+  const emptyJson = await run(['plugins', 'update', '--all', '--json'])
   assert.equal(emptyJson.code, 0, emptyJson.err)
   assert.deepEqual(JSON.parse(emptyJson.out), { total: 0, updated: 0, unchanged: 0, failed: 0, results: [] })
 })
 
 test('plugins remove: --json non-interactive, --yes bypass, and non-interactive without --yes confirmation check', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/plugins/my%3Apl/remove': () => ({
         body: { pluginId: 'my:pl', installPath: '/data/plugins/my:pl', wasEnabled: true, installId: 'inst-2' },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
 
   // --json: machine mode is non-interactive (CLI skips prompt) and sends request directly
-  const r1 = await runCliCaptured(['plugins', 'remove', 'my:pl', '--json'], env)
+  const r1 = await run(['plugins', 'remove', 'my:pl', '--json'])
   assert.equal(r1.code, 0, r1.err)
   assert.equal(hub.hits[0]!.path, '/api/plugins/my%3Apl/remove')
   const remove = JSON.parse(r1.out) as { pluginId: string; wasEnabled: boolean }
@@ -363,14 +330,14 @@ test('plugins remove: --json non-interactive, --yes bypass, and non-interactive 
   assert.equal(remove.wasEnabled, true)
 
   // Human mode with --yes: skips prompt, prints removed message and install directory
-  const r2 = await runCliCaptured(['plugins', 'remove', 'my:pl', '--yes'], env)
+  const r2 = await run(['plugins', 'remove', 'my:pl', '--yes'])
   assert.equal(r2.code, 0, r2.err)
   assert.equal(hub.hits[1]!.path, '/api/plugins/my%3Apl/remove')
   assert.ok(r2.out.includes('Removed my:pl'))
   assert.ok(r2.out.includes('/data/plugins/my:pl'))
 
   // Human mode without --yes: ensure non-TTY rejection via injected stdin (avoids global process.stdin mutation)
-  const r3 = await runCliCaptured(['plugins', 'remove', 'my:pl'], env, {
+  const r3 = await run(['plugins', 'remove', 'my:pl'], {
     stdin: { isTTY: false, readAll: async () => '', readLine: async () => '' },
   })
   assert.notEqual(r3.code, 0)
@@ -379,15 +346,14 @@ test('plugins remove: --json non-interactive, --yes bypass, and non-interactive 
   assert.equal(hub.hits.length, 2, 'must not call Hub without confirmation')
 
   // Missing and extra positional arguments rejected without contacting Hub
-  const miss = await runCliCaptured(['plugins', 'remove'], env)
+  const miss = await run(['plugins', 'remove'])
   assert.notEqual(miss.code, 0)
-  const extra = await runCliCaptured(['plugins', 'update', 'a', 'b'], env)
+  const extra = await run(['plugins', 'update', 'a', 'b'])
   assert.notEqual(extra.code, 0)
   assert.equal(hub.hits.length, 2)
 })
 
 test('plugins install/update/remove: forwards all 4 source kinds and Hub error envelopes', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-dx-')
   const sources = [
     'npm:helmx-plugin-foo@^1.2.0',
     'git:https://github.com/user/helmx-plugin-foo.git@v1.2.0',
@@ -396,8 +362,7 @@ test('plugins install/update/remove: forwards all 4 source kinds and Hub error e
     './relative-plugin',
   ]
   const seen: string[] = []
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'POST /api/plugins/install': (body) => {
         seen.push((body as { source: string }).source)
         return { status: 201, body: { ok: true } }
@@ -406,18 +371,15 @@ test('plugins install/update/remove: forwards all 4 source kinds and Hub error e
         status: 404,
         body: { error: { code: 'plugin_not_managed', message: 'plugin is not a managed installation' } },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dataDir)
+    })
   for (const source of sources) {
-    const r = await runCliCaptured(['plugins', 'install', source, '--json'], env)
+    const r = await run(['plugins', 'install', source, '--json'])
     assert.equal(r.code, 0, `source=${source}: ${r.err}`)
   }
   assert.deepEqual(seen, sources)
 
   // Hub structured error propagated verbatim (preserving code/message)
-  const err = await runCliCaptured(['plugins', 'remove', 'bad:pl', '--yes', '--json'], env)
+  const err = await run(['plugins', 'remove', 'bad:pl', '--yes', '--json'])
   assert.notEqual(err.code, 0)
   assert.equal(parseCliError(err).code, 'plugin_not_managed')
 })

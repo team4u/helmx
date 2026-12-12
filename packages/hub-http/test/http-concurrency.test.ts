@@ -30,6 +30,7 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { hostBackendStub, MemoryDocStore } from '@helmx/kernel/testing'
 import { makeConversationSummary, sleep as delay } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { createMockRoutesKernel, makeSummary as summaryOf } from './helpers/mock-kernel.js'
 
 let dataDir: string
 let host: PluginHost
@@ -197,13 +198,7 @@ function forwardKernel(over: ForwardFixture): CoreRoutesTarget {
     totalConnections: 0,
   }
   over.sessions.set(session.forwardId, session)
-  return {
-    nodes: {
-      listNodes: async () => [],
-      async issueNodeToken() { throw new Error('unused') },
-      async removeNode() { throw new Error('unused') },
-      async execEnv() { throw new Error('unused') },
-    },
+  return createMockRoutesKernel(undefined, {
     nodeForward: {
       start: async () => { throw new Error('unused') },
       stop: async () => {},
@@ -221,7 +216,7 @@ function forwardKernel(over: ForwardFixture): CoreRoutesTarget {
         }
       },
     },
-  } as unknown as CoreRoutesTarget
+  } as unknown as Partial<CoreRoutesTarget>)
 }
 
 const FORWARD_EVENTS_PATH = '/api/nodes/forward/fwd-11111111-2222-3333-4444-555555555555/events'
@@ -415,10 +410,3 @@ test('POST /api/conversations/:id/artifacts TOCTOU: conversation deleted after e
     await cleanupDir(dir)
   }
 })
-
-// ---------------------------------------------------------------------------
-
-function summaryOf(id: number): ConversationSummary {
-  const now = Date.now()
-  return makeConversationSummary({ id, model: 'faux/model', createdAt: now, updatedAt: now })
-}

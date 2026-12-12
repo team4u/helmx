@@ -21,30 +21,22 @@ import { join } from 'node:path'
 import { test, vi } from 'vitest'
 import { HelmxError } from '@helmx/protocol'
 import { getJsonConfigGeneration, JsonConfigFile } from '@helmx/env-io'
-import { cleanupDir, makeTempDir, snapshotFiles } from '@helmx/test-kit/node'
+import { snapshotFiles, useTempDir } from '@helmx/test-kit/node'
 import { deferred } from '@helmx/test-kit'
 import { NodeTokenService, type NodeTokenConfigPort, type PlatformWriteOptions } from '../src/index.js'
+import { errnoError, guardUntilHostCloses, isHelmx, makeRedactionTracker } from './helpers/platform-fixtures.js'
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex')
 
-function harness(dataDir: string) {
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(new JsonConfigFile(join(dataDir, 'config.json')), {
-    addRedaction: (secret) => {
-      live.add(secret)
-      return () => {
-        live.delete(secret)
-      }
-    },
-  })
-  return { tokens, live, config: new JsonConfigFile(join(dataDir, 'config.json')) }
+function harness(dataDir: string, writeOptions?: PlatformWriteOptions) {
+  const { live, addRedaction } = makeRedactionTracker()
+  const config = new JsonConfigFile(join(dataDir, 'config.json'))
+  const tokens = new NodeTokenService(config, { addRedaction }, writeOptions)
+  return { tokens, live, config }
 }
 
-const isHelmx = (code: string, status: number) => (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
-
 test('issueToken: nodeId:secret format, only the sha256 digest lands in config.json.nodes (other keys preserved), plaintext registered for redaction', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-issue-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-issue-')
   // Another config.json consumer (model defaults / account setup) already owns keys in the same file.
   await new JsonConfigFile(join(dataDir, 'config.json')).update({ model: 'faux/faux-1', auth: { setup: true }, nested: { a: 1 } })
   const { tokens, live, config } = harness(dataDir)
@@ -75,8 +67,7 @@ test('issueToken: nodeId:secret format, only the sha256 digest lands in config.j
 })
 
 test('load: a fresh instance reads the persisted table (restart semantics); missing table is empty; malformed tables fail explicitly', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-load-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-load-')
   const first = harness(dataDir)
   const issued = await first.tokens.issueToken('restart-node', (x) => x)
   await first.tokens.dispose()
@@ -87,8 +78,7 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
   assert.equal(second.tokens.digestOf('restart-node'), sha256(issued.token), 'the digest table survives a restart')
   assert.equal(second.live.size, 0, 'loading digests registers no plaintext (none exists anymore)')
 
-  const emptyDir = await makeTempDir('helmx-node-token-empty-')
-  t.onTestFinished(() => cleanupDir(emptyDir))
+  const emptyDir = useTempDir(t, 'helmx-node-token-empty-')
   const empty = harness(emptyDir)
   await empty.tokens.load()
   assert.deepEqual([...empty.tokens.nodeIds()], [])
@@ -99,8 +89,7 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
     ['non-string digest', { 'gpu-box': 42 }],
     ['empty digest', { 'gpu-box': '' }],
   ] as const) {
-    const dir = await makeTempDir(`helmx-node-token-corrupt-${label.replace(/\s+/g, '-')}-`)
-    t.onTestFinished(() => cleanupDir(dir))
+    const dir = useTempDir(t, `helmx-node-token-corrupt-${label.replace(/\s+/g, '-')}-`)
     await new JsonConfigFile(join(dir, 'config.json')).update({ nodes } as Record<string, unknown>)
     const { tokens } = harness(dir)
     await assert.rejects(() => tokens.load(), isHelmx('config_corrupt', 500), `${label}: must fail explicitly instead of silently dropping`)
@@ -109,8 +98,7 @@ test('load: a fresh instance reads the persisted table (restart semantics); miss
 })
 
 test('assertIssuableNodeId: local cannot be issued, malformed nodeIds are validation errors', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-nodeid-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-nodeid-')
   const { tokens } = harness(dataDir)
   assert.throws(() => tokens.assertIssuableNodeId('local'), isHelmx('cannot_issue_local', 400))
   for (const invalid of ['', '_lead', '-lead', 'has space', 'a'.repeat(129), 'bad/id']) {
@@ -122,8 +110,7 @@ test('assertIssuableNodeId: local cannot be issued, malformed nodeIds are valida
 })
 
 test('removeToken: persists removal before the hooks, releases redactions; unknown -> 404, local -> 400', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-remove-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-remove-')
   const { tokens, live, config } = harness(dataDir)
   const issued = await tokens.issueToken('gpu-box', (x) => x)
   await tokens.issueToken('keep-box', () => undefined)
@@ -151,8 +138,7 @@ test('removeToken: persists removal before the hooks, releases redactions; unkno
 })
 
 test('rotation: a re-issued token replaces the digest and swaps the plaintext redactions', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-rotate-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-rotate-')
   const { tokens, live, config } = harness(dataDir)
   const first = await tokens.issueToken('gpu-box', (x) => x)
   const second = await tokens.issueToken('gpu-box', (x) => x)
@@ -165,22 +151,14 @@ test('rotation: a re-issued token replaces the digest and swaps the plaintext re
 })
 
 test('persist-before-commit: a failed config.json write commits nothing (memory, redactions, hooks); concurrent issues serialize', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-atomic-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-atomic-')
   const file = new JsonConfigFile(join(dataDir, 'config.json'))
   const config: NodeTokenConfigPort = {
     get: () => file.get(),
     updateBy: (mutate, options) => file.updateBy(mutate, options),
   }
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(config, {
-    addRedaction: (secret) => {
-      live.add(secret)
-      return () => {
-        live.delete(secret)
-      }
-    },
-  })
+  const { live, addRedaction } = makeRedactionTracker()
+  const tokens = new NodeTokenService(config, { addRedaction })
   const issued = await tokens.issueToken('rotate-target', (x) => x)
   const before = await snapshotFiles(dataDir)
 
@@ -241,8 +219,7 @@ const nodesOf = async (dataDir: string): Promise<Record<string, string>> =>
   (await new JsonConfigFile(join(dataDir, 'config.json')).get())['nodes'] as Record<string, string>
 
 test('in-lock node-level mutation: two independently loaded instances interleave issue/remove without losing the other node digests or any root field', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-two-instances-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-two-instances-')
   // Another config.json consumer owns root keys, and a previously registered node is already on disk.
   const root = { model: 'faux/faux-1', auth: { setup: true, tokens: { t1: 'digest-1' } } }
   await new JsonConfigFile(join(dataDir, 'config.json')).update({ ...root, nodes: { 'seed-node': sha256('seed-node:old') } })
@@ -300,8 +277,7 @@ test('in-lock node-level mutation: two independently loaded instances interleave
 })
 
 test('in-lock node-level mutation: a table corrupted by another writer after load fails explicitly and commits nothing', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-corrupt-on-write-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-corrupt-on-write-')
   const { tokens, live } = harness(dataDir)
   const issued = await tokens.issueToken('seed-node', (x) => x)
   // An external writer corrupts the shared table after this instance loaded it.
@@ -323,28 +299,6 @@ function isAtomicWriteTemp(path: string): boolean {
   return /\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/.test(path)
 }
 
-function errnoError(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(`simulated system error (${code})`), { code, errno: -4048, syscall: 'rename' })
-}
-
-/** Guard that stays permissive until the test flips `closed`; every consultation after that rejects with 503. */
-function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void; checks(): number } {
-  let closed = false
-  let checks = 0
-  return {
-    options: {
-      assertWritable: () => {
-        checks += 1
-        if (closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-    close: () => {
-      closed = true
-    },
-    checks: () => checks,
-  }
-}
-
 /** Process-wide fact the veto must leave untouched: write generation of the canonical config path. */
 async function observeConfigFacts(file: JsonConfigFile): Promise<{ generation(): number }> {
   const canonical = await file.getCanonicalPath()
@@ -354,8 +308,7 @@ async function observeConfigFacts(file: JsonConfigFile): Promise<{ generation():
 }
 
 test('rename window: a host that turns non-writable as the temp file closes is vetoed before any rename attempt; bytes, generation, memory, redactions and hooks stay untouched', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-rename-window-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-rename-window-')
   // Seed through a permissive instance so the guarded instance also has a registered node to remove.
   const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
   let hostClosed = false
@@ -364,20 +317,7 @@ test('rename window: a host that turns non-writable as the temp file closes is v
       if (hostClosed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
     },
   }
-  const file = new JsonConfigFile(join(dataDir, 'config.json'))
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(
-    file,
-    {
-      addRedaction: (secret) => {
-        live.add(secret)
-        return () => {
-          live.delete(secret)
-        }
-      },
-    },
-    lateGuard,
-  )
+  const { tokens, live, config: file } = harness(dataDir, lateGuard)
   await tokens.load()
   const facts = await observeConfigFacts(file)
   const generationBefore = facts.generation()
@@ -435,24 +375,10 @@ test('rename window: a host that turns non-writable as the temp file closes is v
 })
 
 test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', async (t) => {
-  const dataDir = await makeTempDir('helmx-node-token-rename-retry-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-node-token-rename-retry-')
   const seeded = await harness(dataDir).tokens.issueToken('seeded-node', (x) => x)
   const guard = guardUntilHostCloses()
-  const file = new JsonConfigFile(join(dataDir, 'config.json'))
-  const live = new Set<string>()
-  const tokens = new NodeTokenService(
-    file,
-    {
-      addRedaction: (secret) => {
-        live.add(secret)
-        return () => {
-          live.delete(secret)
-        }
-      },
-    },
-    guard.options,
-  )
+  const { tokens, live, config: file } = harness(dataDir, guard.options)
   await tokens.load()
   const facts = await observeConfigFacts(file)
   const generationBefore = facts.generation()

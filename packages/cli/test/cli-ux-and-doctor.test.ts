@@ -25,6 +25,7 @@ import type { StdinSource } from '../src/options.js'
 import { resolveCliServiceEntry, runHubServiceAction } from '../src/commands/service.js'
 import {
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
   startMockHub,
@@ -108,82 +109,59 @@ test('resolveCliServiceEntry resolves bundled/dist index.js and rejects unbuilt 
 })
 
 test('helmx doctor: read-only diagnostics cover healthy, unconfigured, missing default model, offline node, and unreachable Hub', async (t) => {
-  const dir = useTempDir(t, 'helmx-doctor-test-')
+  let warnMode = false
+  const { dir, run } = await openMockHubCli(t, {
+    'GET /api/auth/status': () => ({ body: { configured: true, authenticated: true } }),
+    'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt-4o', available: true }] } }),
+    'GET /api/models/default': () => ({ body: { defaultModel: warnMode ? '' : 'openai/gpt-4o' } }),
+    'GET /api/nodes': () => ({
+      body: warnMode
+        ? [{ id: 'local', kind: 'local', online: true }, { id: 'gpu-1', kind: 'byom', online: false }]
+        : [{ id: 'local', kind: 'local', online: true }],
+    }),
+  })
   const installRoot = path.join(dir, 'absent-install')
-  const dataDir = path.join(dir, 'data')
-  await fsp.mkdir(dataDir, { recursive: true })
+  const extraEnv = { HELMX_HUB_INSTALL_ROOT: installRoot }
 
-  // 1. Healthy Hub with models, default, and online nodes.
-  const healthyHub = await startMockHub(
-    {
-      'GET /api/auth/status': () => ({ body: { configured: true, authenticated: true } }),
-      'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt-4o', available: true }] } }),
-      'GET /api/models/default': () => ({ body: { defaultModel: 'openai/gpt-4o' } }),
-      'GET /api/nodes': () => ({ body: [{ id: 'local', kind: 'local', online: true }] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const okRes = await runCliCaptured(['doctor', '--json'], makeCliEnv(healthyHub.url, dataDir, { HELMX_HUB_INSTALL_ROOT: installRoot }))
+  const okRes = await run(['doctor', '--json'], { extraEnv })
   assert.equal(okRes.code, 0, okRes.err)
   const okReport = JSON.parse(okRes.out) as { ok: boolean; checks: Array<{ id: string; status: string }> }
   assert.equal(okReport.ok, true)
-  assert.equal(okReport.checks.find((c) => c.id === 'hub')?.status, 'ok')
-  assert.equal(okReport.checks.find((c) => c.id === 'models')?.status, 'ok')
-  assert.equal(okReport.checks.find((c) => c.id === 'nodes')?.status, 'ok')
+  for (const id of ['hub', 'models', 'nodes']) assert.equal(okReport.checks.find((c) => c.id === id)?.status, 'ok')
 
-  const okHuman = await runCliCaptured(['doctor'], makeCliEnv(healthyHub.url, dataDir, { HELMX_HUB_INSTALL_ROOT: installRoot }))
+  const okHuman = await run(['doctor'], { extraEnv })
   assert.equal(okHuman.code, 0)
   assert.match(okHuman.out, /\[OK\s+\] hub:/)
   assert.match(okHuman.out, /all checks passed/)
 
-  // 2. Warn when default model is missing or a remote node is offline (still exits 0 — no errors).
-  const warnHub = await startMockHub(
-    {
-      'GET /api/auth/status': () => ({ body: { configured: true, authenticated: true } }),
-      'GET /api/models': () => ({ body: { models: [{ provider: 'openai', modelId: 'gpt-4o', available: true }] } }),
-      'GET /api/models/default': () => ({ body: { defaultModel: '' } }),
-      'GET /api/nodes': () => ({
-        body: [
-          { id: 'local', kind: 'local', online: true },
-          { id: 'gpu-1', kind: 'byom', online: false },
-        ],
-      }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const warnRes = await runCliCaptured(['doctor'], makeCliEnv(warnHub.url, dataDir, { HELMX_HUB_INSTALL_ROOT: installRoot }))
+  warnMode = true
+  const warnRes = await run(['doctor'], { extraEnv })
   assert.equal(warnRes.code, 0)
   assert.match(warnRes.out, /\[WARN\] models:/)
   assert.match(warnRes.out, /\[WARN\] nodes:.*gpu-1/)
 
-  // 3. Unreachable Hub fails with exit 1 and actionable hint.
-  const downRes = await runCliCaptured(['doctor'], makeCliEnv('http://127.0.0.1:1', dataDir, { HELMX_HUB_INSTALL_ROOT: installRoot }))
+  const downRes = await runCliCaptured(['doctor'], makeCliEnv('http://127.0.0.1:1', dir, extraEnv))
   assert.equal(downRes.code, 1)
   assert.match(downRes.out, /\[FAIL\] hub:/)
   assert.match(downRes.out, /helmx start/)
 })
 
 test('secret hygiene: login, setup, and credentials set support masked TTY prompt and piped stdin without argv secrets', async (t) => {
-  const dir = useTempDir(t, 'helmx-secret-prompt-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/auth/setup': () => ({ body: { token: 'tok-setup' } }),
       'POST /api/auth/login': () => ({ body: { token: 'tok-login' } }),
       'PUT /api/credentials/openai': () => ({ body: { ok: true } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // TTY masked prompt on login
   const prompts: string[] = []
-  const loginTty = await runCliCaptured(['login', '--json'], env, { stdin: ttySecretStdin('tty-pass-1', prompts) })
+  const loginTty = await run(['login', '--json'], { stdin: ttySecretStdin('tty-pass-1', prompts) })
   assert.equal(loginTty.code, 0, loginTty.err)
   assert.equal(prompts[0], 'Password: ')
   assert.deepEqual(hub.hits.at(-1)?.body, { password: 'tty-pass-1' })
 
   // Piped stdin on credentials set (preserving trailing spaces, stripping only newline)
-  const credPipe = await runCliCaptured(['credentials', 'set', 'openai', '--json'], env, {
+  const credPipe = await run(['credentials', 'set', 'openai', '--json'], {
     stdin: pipedStdin('sk-from-stdin \nignored-second-line'),
   })
   assert.equal(credPipe.code, 0, credPipe.err)
@@ -191,7 +169,7 @@ test('secret hygiene: login, setup, and credentials set support masked TTY promp
 
   // TTY masked prompt on credentials set
   const credPrompts: string[] = []
-  const credTty = await runCliCaptured(['credentials', 'set', 'openai', '--json'], env, {
+  const credTty = await run(['credentials', 'set', 'openai', '--json'], {
     stdin: ttySecretStdin('sk-from-tty', credPrompts),
   })
   assert.equal(credTty.code, 0, credTty.err)
@@ -199,7 +177,7 @@ test('secret hygiene: login, setup, and credentials set support masked TTY promp
   assert.deepEqual(hub.hits.at(-1)?.body, { value: 'sk-from-tty' })
 
   // Empty stdin fails cleanly
-  const empty = await runCliCaptured(['credentials', 'set', 'openai', '--json'], env, { stdin: pipedStdin('') })
+  const empty = await run(['credentials', 'set', 'openai', '--json'], { stdin: pipedStdin('') })
   assert.equal(empty.code, 1)
   assert.equal(parseCliError(empty).code, 'missing_required_flag')
 })
@@ -297,9 +275,7 @@ test('help overhaul and human error diagnostics: offline group help, schema flag
 })
 
 test('C9 behavioral fixes: ask --node, positional + --current rejection, and curated human tables', async (t) => {
-  const dir = useTempDir(t, 'helmx-c9-fixes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/conversations': () => ({ status: 201, body: { id: 12, title: 't', profileId: 'default', tags: [] } }),
       'POST /api/conversations/12/input?wait=1': () => ({
         body: { conversationId: 12, submissionId: 's1', text: 'ok', entry: { id: 'e1', kind: 'pi.assistant' } },
@@ -325,28 +301,25 @@ test('C9 behavioral fixes: ask --node, positional + --current rejection, and cur
           },
         ],
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
+    }, { env: { HELMX_CONVERSATION_ID: '7' } })
 
   // ask --node forwards nodeId
-  const ask = await runCliCaptured(['ask', 'hi', '--node', 'gpu-1', '--json'], env, { stdin: ttySecretStdin('') })
+  const ask = await run(['ask', 'hi', '--node', 'gpu-1', '--json'], { stdin: ttySecretStdin('') })
   assert.equal(ask.code, 0, ask.err)
   const createHit = hub.hits.find((h) => h.path === '/api/conversations')!
   assert.equal((createHit.body as { nodeId?: string }).nodeId, 'gpu-1')
 
   // positional <id> + --current rejected uniformly
-  const getConflict = await runCliCaptured(['conversations', 'get', '7', '--current', '--json'], env)
+  const getConflict = await run(['conversations', 'get', '7', '--current', '--json'])
   assert.equal(getConflict.code, 1)
   assert.equal(parseCliError(getConflict).code, 'conflicting_flags')
 
-  const sendConflict = await runCliCaptured(['send', '7', '--current', 'hello', '--json'], env)
+  const sendConflict = await run(['send', '7', '--current', 'hello', '--json'])
   assert.equal(sendConflict.code, 1)
   assert.equal(parseCliError(sendConflict).code, 'conflicting_flags')
 
   // nodes list shows compact health summary column
-  const nodesHuman = await runCliCaptured(['nodes', 'list'], env)
+  const nodesHuman = await run(['nodes', 'list'])
   assert.equal(nodesHuman.code, 0, nodesHuman.err)
   assert.match(nodesHuman.out, /health/)
   assert.match(nodesHuman.out, /load 1\.25 \| mem 24G\/32G \| disk 400G\/500G/)

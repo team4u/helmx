@@ -1,11 +1,253 @@
 /**
- * Shared mock `CoreRoutesTarget` + `CallLog` + HTTP dispatch helpers for `@helmx/hub-http` schema & routing tests.
- * Service ports the real runtime always wires (`ConversationService.getConversation`, `ModelRegistry.reloadModels`,
- * `SecretStash`, ...) are stubbed here too: the routes execute the kernel command tables, which expect them.
+ * Shared mock `CoreRoutesTarget` / `KernelHttpTarget`, EventHub stubs, HTTP call helpers, SSE parser,
+ * and PluginHost test harness for `@helmx/hub-http` test suites.
  */
 import assert from 'node:assert/strict'
-import { HelmxError } from '@helmx/protocol'
-import { handleApi, type CoreRoutesTarget } from '../../src/index.js'
+import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
+import {
+  PluginHost,
+  ProcessTokenAuthority,
+  SecretStash,
+  serializeEventFrame,
+  type EventStreamHandle,
+  type EventStreamSink,
+  type PluginHostBackend,
+} from '@helmx/kernel'
+import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
+import { makeConversationSummary } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+import {
+  createHubHandler,
+  handleApi,
+  type CoreRoutesTarget,
+  type HttpEventHub,
+  type KernelHttpTarget,
+  type ProductRouteHandler,
+} from '../../src/index.js'
+
+export class NoopEventHub implements HttpEventHub {
+  openStream(): never {
+    throw new HelmxError('not_implemented', 'global event stream is not wired in this test kernel', 501)
+  }
+}
+
+export class TestEventHub implements HttpEventHub {
+  seq = 0
+  live = 0
+  private listeners = new Set<(event: { type: string; payload: unknown }) => void>()
+  listenerCount(): number {
+    return this.listeners.size
+  }
+  subscribe(listener: (event: { type: string; payload: unknown }) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+  publish(type: string, payload: unknown): void {
+    this.seq += 1
+    for (const listener of this.listeners) listener({ type, payload })
+  }
+  openStream(sink: EventStreamSink): EventStreamHandle {
+    this.live += 1
+    let unsubscribe: (() => void) | undefined
+    let open = true
+    const close = (): void => {
+      if (!open) return
+      open = false
+      this.live -= 1
+      unsubscribe?.()
+      unsubscribe = undefined
+      sink.close()
+    }
+    return {
+      handshake: [serializeEventFrame('snapshot', { seq: 0, conversations: [], pendingAsks: [], plugins: [] })],
+      replay: [],
+      goLive: (): boolean => {
+        if (!open) return false
+        unsubscribe = this.subscribe((e) => {
+          if (!sink.send(serializeEventFrame(e.type, { seq: this.seq, event: e }))) close()
+        })
+        return true
+      },
+      close,
+    }
+  }
+}
+
+export function makeSummary(
+  id: number,
+  title = `conversation ${id}`,
+  overrides: Partial<ConversationSummary> = {},
+): ConversationSummary {
+  const now = Date.now()
+  return makeConversationSummary({ id, title, model: 'faux/model', createdAt: now, updatedAt: now, ...overrides })
+}
+
+export function createHttpTestKernel(
+  overrides: Record<string, unknown> = {},
+  calls: MockCallLog = newMockCallLog(),
+): KernelHttpTarget {
+  const base = createMockRoutesKernel(calls) as unknown as Record<string, unknown>
+  return {
+    ...base,
+    events: new NoopEventHub(),
+    ...overrides,
+  } as unknown as KernelHttpTarget
+}
+
+export interface CallHubOptions {
+  body?: unknown
+  raw?: string
+  rawBody?: BodyInit
+  auth?: boolean
+  token?: string
+  contentType?: string
+  headers?: Record<string, string>
+  origin?: string
+  host?: string
+  baseUrl?: string
+}
+
+export async function callHubHandler(
+  handler: (req: Request) => Promise<Response>,
+  method: string,
+  path: string,
+  opts?: CallHubOptions,
+): Promise<{ status: number; body: any; headers: Headers; text: string }> {
+  const headers: Record<string, string> = { ...(opts?.headers ?? {}) }
+  if (opts?.body !== undefined || opts?.raw !== undefined) {
+    headers['content-type'] = opts?.contentType ?? headers['content-type'] ?? 'application/json'
+  } else if (opts?.contentType !== undefined) {
+    headers['content-type'] = opts.contentType
+  }
+  if (opts?.origin !== undefined) headers.origin = opts.origin
+  if (opts?.host !== undefined) headers.host = opts.host
+  if (opts?.auth !== false && opts?.token !== undefined) headers.authorization = `Bearer ${opts.token}`
+  const body: BodyInit | undefined =
+    opts?.rawBody !== undefined
+      ? opts.rawBody
+      : opts?.raw !== undefined
+        ? opts.raw
+        : opts?.body !== undefined
+          ? JSON.stringify(opts.body)
+          : undefined
+  const response = await handler(
+    new Request(`${opts?.baseUrl ?? 'http://127.0.0.1:3202'}${path}`, {
+      method,
+      headers,
+      ...(body !== undefined ? { body } : {}),
+    }),
+  )
+  const text = await response.text()
+  let parsed: any
+  try {
+    parsed = text.length > 0 ? JSON.parse(text) : null
+  } catch {
+    parsed = text
+  }
+  return { status: response.status, body: parsed, headers: response.headers, text }
+}
+
+/** Parse accumulated SSE text into `{ event, data }` frames (keepalive comment lines yield `null` data). */
+export function parseSseBlocks(text: string): Array<{ event: string; data: unknown }> {
+  const frames: Array<{ event: string; data: unknown }> = []
+  for (const block of text.split('\n\n')) {
+    if (block === '') continue
+    let event = 'message'
+    let data = ''
+    for (const line of block.split('\n')) {
+      if (line.startsWith('event: ')) event = line.slice('event: '.length)
+      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
+    }
+    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
+  }
+  return frames
+}
+
+export interface PluginHostHttpHarness {
+  readonly dataDir: string
+  readonly host: PluginHost
+  readonly processTokens: ProcessTokenAuthority
+  readonly stash: SecretStash | undefined
+  readonly handle: (req: Request) => Promise<Response>
+  req(path: string, init?: RequestInit): Promise<Response>
+  postMcp(body: unknown, opts?: { token?: string; origin?: string; host?: string; rawBody?: string }): Promise<Response>
+  close(): Promise<void>
+}
+
+export async function createPluginHostHarness(
+  t: CleanupRegistrar | undefined,
+  plugins: readonly PluginDefinition[],
+  opts: {
+    prefix?: string
+    token?: string
+    stash?: SecretStash | null
+    extraCoreActions?: (host: PluginHost) => void
+    productRoutes?: ProductRouteHandler
+    hostOverrides?: Partial<PluginHostBackend>
+  } = {},
+): Promise<PluginHostHttpHarness> {
+  const dataDir = await makeTempDir(opts.prefix ?? 'helmx-plugin-http-')
+  const processTokens = new ProcessTokenAuthority(dataDir)
+  const stash = opts.stash === null ? undefined : (opts.stash ?? new SecretStash())
+  const expectedToken = opts.token ?? 'valid-token'
+  const host = new PluginHost({
+    dataDir,
+    docs: new MemoryDocStore(),
+    host: {
+      ...createPluginHostBackendFixture(),
+      emitEvent: () => {},
+      redact: (text) => (stash ? stash.redact(text) : text),
+      issueScopedProcessToken: (scope) => processTokens.createScopedProcessToken(scope),
+      ...opts.hostOverrides,
+    },
+  })
+  for (const def of plugins) {
+    await host.register(def, { enabled: true })
+  }
+  opts.extraCoreActions?.(host)
+  const kernelStub = createHttpTestKernel({
+    dataDir,
+    auth: { verifyToken: async (tok: string) => tok === expectedToken },
+    processTokens,
+    plugins: host,
+    stash,
+  })
+  const handle = createHubHandler({
+    kernel: kernelStub,
+    ...(opts.productRoutes !== undefined ? { productRoutes: opts.productRoutes } : {}),
+  })
+  const close = async (): Promise<void> => {
+    await host.dispose().catch(() => {})
+    await cleanupDir(dataDir)
+  }
+  t?.onTestFinished(close)
+  return {
+    dataDir,
+    host,
+    processTokens,
+    stash,
+    handle,
+    req(path: string, init: RequestInit = {}) {
+      const headers = new Headers(init.headers)
+      if (!headers.has('authorization')) headers.set('authorization', `Bearer ${expectedToken}`)
+      return handle(new Request(`http://hub.local${path}`, { ...init, headers }))
+    },
+    postMcp(body, mcpOpts = {}) {
+      const headers = new Headers({ 'content-type': 'application/json' })
+      if (mcpOpts.token !== '') headers.set('authorization', `Bearer ${mcpOpts.token ?? expectedToken}`)
+      if (mcpOpts.origin !== undefined) headers.set('origin', mcpOpts.origin)
+      if (mcpOpts.host !== undefined) headers.set('host', mcpOpts.host)
+      return handle(
+        new Request('http://127.0.0.1:3202/api/mcp', {
+          method: 'POST',
+          headers,
+          body: mcpOpts.rawBody ?? JSON.stringify(body),
+        }),
+      )
+    },
+    close,
+  }
+}
 
 export type MockCallLog = Record<string, unknown[]>
 

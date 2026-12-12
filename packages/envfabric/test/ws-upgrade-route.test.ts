@@ -15,14 +15,7 @@ import type { Duplex } from 'node:stream'
 import type { IncomingMessage } from 'node:http'
 import type { WebSocket, WebSocketServer } from 'ws'
 import { attachWsUpgradeRoute } from '../src/ws-upgrade-route.js'
-
-class FakeSocket extends EventEmitter {
-  destroyed = false
-  destroy(): this {
-    this.destroyed = true
-    return this
-  }
-}
+import { FakeSocket } from './helpers/envfabric-fixtures.js'
 
 const fakeWs = { readyState: 1 } as unknown as WebSocket
 

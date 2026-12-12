@@ -50,6 +50,7 @@ import {
 } from '../src/plugin-manifest.js'
 import { doctorPluginDir } from '../src/plugin-doctor.js'
 import { createJsonConfigPort, makeStubDoctorHost } from './helpers/management-host-stub.js'
+import { writeFakePkg, writeFiles, writeJson } from './helpers/plugin-fixtures.js'
 
 let workDir: string
 
@@ -61,14 +62,9 @@ afterEach(async () => {
   await cleanupDir(workDir)
 })
 
-function writeJson(path: string, value: unknown): void {
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf8')
-}
-
-/** Scaffolds a realistic external plugin directory with frontend dependencies (unique dir name keeps parallel fixtures isolated). */
+/** Scaffolds a realistic external plugin directory with frontend dependencies. */
 function makePluginDir(options: { name?: string; clientDeps?: string[]; installLib?: boolean } = {}): string {
   const dir = join(workDir, options.name ?? 'chart-plugin')
-  mkdirSync(join(dir, 'client'), { recursive: true })
   writeJson(join(dir, 'plugin.json'), {
     id: 'chart-plugin',
     version: '1.0.0',
@@ -76,51 +72,22 @@ function makePluginDir(options: { name?: string; clientDeps?: string[]; installL
     clientRoot: './client',
     ...(options.clientDeps !== undefined ? { clientDependencies: options.clientDeps } : {}),
   })
-  writeFileSync(
-    join(dir, 'index.ts'),
-    `export default {
+  writeFiles(dir, {
+    'index.ts': `export default {
   id: 'chart-plugin',
   version: '1.0.0',
   definePlugin(ctx) {
-    ctx.ui.workbenchPanel({
-      id: 'chart-panel',
-      label: 'Chart Panel',
-      client: { module: 'index.tsx', export: 'ChartPanel' },
-    })
+    ctx.ui.workbenchPanel({ id: 'chart-panel', label: 'Chart Panel', client: { module: 'index.tsx', export: 'ChartPanel' } })
   },
-}
-`,
-    'utf8',
-  )
-  writeFileSync(
-    join(dir, 'client', 'index.tsx'),
-    `import { makeLabel } from 'fake-chart-lib'
-export function ChartPanel() {
-  return makeLabel('panel')
-}
-`,
-    'utf8',
-  )
-  if (options.installLib !== false) installFakeLib(dir)
-  return dir
-}
-
-/** Installs fake npm package `fake-chart-lib` (ESM entry) inside the plugin's node_modules. */
-function installFakeLib(dir: string): void {
-  const libDir = join(dir, 'node_modules', 'fake-chart-lib')
-  mkdirSync(libDir, { recursive: true })
-  writeJson(join(libDir, 'package.json'), {
-    name: 'fake-chart-lib',
-    version: '9.9.9',
-    main: 'index.js',
-    type: 'module',
+}\n`,
+    'client/index.tsx': `import { makeLabel } from 'fake-chart-lib'\nexport function ChartPanel() {\n  return makeLabel('panel')\n}\n`,
   })
-  writeFileSync(
-    join(libDir, 'index.js'),
-    `export function makeLabel(x) { return 'fake-chart:' + x }
-`,
-    'utf8',
-  )
+  if (options.installLib !== false) {
+    writeFakePkg(join(dir, 'node_modules'), 'fake-chart-lib', {
+      'index.js': "export function makeLabel(x) { return 'fake-chart:' + x }\n",
+    }, { version: '9.9.9', main: 'index.js' })
+  }
+  return dir
 }
 
 async function importNormalized(dir: string) {
@@ -153,19 +120,12 @@ test('plugin.json and package.json helmx.clientDependencies merge and deduplicat
   })
   assert.deepEqual(readManifestClientDependencies(inspectPluginDirManifest(dir)), ['fake-chart-lib', 'other-lib'])
 
-  const bad = makePluginDir({ clientDeps: ['../escape'] })
-  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(bad)), 'plugin_manifest_invalid')
-  const badAbs = makePluginDir({ clientDeps: ['/abs/path'] })
-  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badAbs)), 'plugin_manifest_invalid')
-  const badSpace = makePluginDir({ clientDeps: [' fake-chart-lib '] })
-  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badSpace)), 'plugin_manifest_invalid')
-
+  for (const badSpec of ['../escape', '/abs/path', ' fake-chart-lib ', 'foo:bar']) {
+    throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(makePluginDir({ clientDeps: [badSpec] }))), 'plugin_manifest_invalid')
+  }
   const badPkg = makePluginDir()
   writeJson(join(badPkg, 'package.json'), { name: 'x', helmx: { clientDependencies: [42] } })
   throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badPkg)), 'plugin_manifest_invalid')
-
-  const badName = makePluginDir({ clientDeps: ['foo:bar'] })
-  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badName)), 'plugin_manifest_invalid')
 })
 
 test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink containment, stage-scoped diagnostics, helmx.main js->ts preference, and CLI build-plan policy', async () => {
@@ -526,6 +486,22 @@ interface NpmCall {
   cwd: string
 }
 
+function makeRecordingRunner(): { calls: NpmCall[]; runner: PackageRunner } {
+  const calls: NpmCall[] = []
+  const runner: PackageRunner = async (cmd, args, opts) => {
+    calls.push({ cmd, args, cwd: opts.cwd })
+    return { code: 0, stdout: '', stderr: '' }
+  }
+  return { calls, runner }
+}
+
+function writeMinimalTsPlugin(parentDir: string, id: string, extraFiles: Record<string, string> = {}): string {
+  const dir = join(parentDir, id)
+  writeJson(join(dir, 'plugin.json'), { id, main: 'index.ts' })
+  writeFiles(dir, { 'index.ts': `export default { id: '${id}', definePlugin() {} }\n`, ...extraFiles })
+  return dir
+}
+
 function makeTestPackageManager(dataDir: string, runner: PackageRunner): PluginPackageManager {
   const registered = new Map<string, ReturnType<typeof makePluginSummary>>()
   const host: PluginManagementHost = {
@@ -560,21 +536,9 @@ function makeTestPackageManager(dataDir: string, runner: PackageRunner): PluginP
 }
 
 test('managed install installs declared frontend deps with --no-save using package.json ranges; preserves default cmd otherwise', async (t) => {
-  const calls: NpmCall[] = []
-  const runner: PackageRunner = async (cmd, args, opts) => {
-    calls.push({ cmd, args, cwd: opts.cwd })
-    return { code: 0, stdout: '', stderr: '' }
-  }
+  const { calls, runner } = makeRecordingRunner()
   const dataDir = useTempDir(t, 'helmx-pkg-client-deps-')
-  const srcDir = join(workDir, 'src-plugin')
-  mkdirSync(srcDir)
-  writeJson(join(srcDir, 'plugin.json'), { id: 'managed-client-dep', main: 'index.ts' })
-  writeFileSync(
-    join(srcDir, 'index.ts'),
-    `export default { id: 'managed-client-dep', definePlugin() {} }
-`,
-    'utf8',
-  )
+  const srcDir = writeMinimalTsPlugin(workDir, 'managed-client-dep')
   writeJson(join(srcDir, 'package.json'), {
     name: 'managed-client-dep',
     version: '1.0.0',
@@ -583,8 +547,7 @@ test('managed install installs declared frontend deps with --no-save using packa
     helmx: { clientDependencies: ['client-chart', 'client-extra/subpath'] },
   })
 
-  const manager = makeTestPackageManager(dataDir, runner)
-  const result = await manager.install(srcDir)
+  const result = await makeTestPackageManager(dataDir, runner).install(srcDir)
   assert.equal(result.record.pluginId, 'managed-client-dep')
   const installCall = calls.find((c) => c.args[0] === 'install')
   assert.ok(installCall, 'should invoke npm install')
@@ -594,43 +557,26 @@ test('managed install installs declared frontend deps with --no-save using packa
 })
 
 test('without frontend dependency declaration, install keeps original command (--omit=dev, no --no-save/specifiers)', async (t) => {
-  const calls: NpmCall[] = []
-  const runner: PackageRunner = async (cmd, args, opts) => {
-    calls.push({ cmd, args, cwd: opts.cwd })
-    return { code: 0, stdout: '', stderr: '' }
-  }
+  const { calls, runner } = makeRecordingRunner()
   const dataDir = useTempDir(t, 'helmx-pkg-plain-')
-  const srcDir = join(workDir, 'plain-plugin')
-  mkdirSync(srcDir)
-  writeJson(join(srcDir, 'plugin.json'), { id: 'plain-plugin', main: 'index.ts' })
-  writeFileSync(join(srcDir, 'index.ts'), `export default { id: 'plain-plugin', definePlugin() {} }\n`, 'utf8')
+  const srcDir = writeMinimalTsPlugin(workDir, 'plain-plugin')
   writeJson(join(srcDir, 'package.json'), { name: 'plain-plugin', dependencies: { leftmost: '^1.0.0' } })
 
-  const manager = makeTestPackageManager(dataDir, runner)
-  await manager.install(srcDir)
+  await makeTestPackageManager(dataDir, runner).install(srcDir)
   const installCall = calls.find((c) => c.args[0] === 'install')
   assert.ok(installCall)
   assert.ok(installCall.args.includes('--omit=dev'))
   assert.equal(installCall.args.includes('--no-save'), false)
   assert.equal(installCall.args.some((a) => a.startsWith('leftmost')), false)
 
-  // Non-object top-level package.json ([], null, 42) fails install with 422 plugin_package_install_failed
-  // without starting npm, while invalid JSON and non-object helmx retain 500 plugin_manifest_invalid.
   for (const [label, content] of [
     ['array', '[]'],
     ['null', 'null'],
     ['number', '42'],
   ] as const) {
-    const nonObjCalls: NpmCall[] = []
-    const nonObjMgr = makeTestPackageManager(useTempDir(t, `helmx-pkg-nonobj-${label}-`), async (cmd, args, opts) => {
-      nonObjCalls.push({ cmd, args, cwd: opts.cwd })
-      return { code: 0, stdout: '', stderr: '' }
-    })
-    const badSrc = join(workDir, `nonobj-${label}`)
-    mkdirSync(badSrc, { recursive: true })
-    writeJson(join(badSrc, 'plugin.json'), { id: `nonobj-${label}`, main: 'index.ts' })
-    writeFileSync(join(badSrc, 'index.ts'), `export default { id: 'nonobj-${label}', definePlugin() {} }\n`, 'utf8')
-    writeFileSync(join(badSrc, 'package.json'), content, 'utf8')
+    const rec = makeRecordingRunner()
+    const nonObjMgr = makeTestPackageManager(useTempDir(t, `helmx-pkg-nonobj-${label}-`), rec.runner)
+    const badSrc = writeMinimalTsPlugin(workDir, `nonobj-${label}`, { 'package.json': content })
     await assert.rejects(
       nonObjMgr.install(badSrc),
       (err: unknown) =>
@@ -639,14 +585,11 @@ test('without frontend dependency declaration, install keeps original command (-
         err.status === 422 &&
         /expected JSON object/.test(err.message),
     )
-    assert.equal(nonObjCalls.length, 0, `npm must not run for non-object package.json (${label})`)
+    assert.equal(rec.calls.length, 0, `npm must not run for non-object package.json (${label})`)
     throwsCode(() => resolvePluginClientBuildPlan(badSrc), 'invalid_plugin_manifest')
   }
 
-  const badHelmxSrc = join(workDir, 'bad-helmx-install')
-  mkdirSync(badHelmxSrc, { recursive: true })
-  writeJson(join(badHelmxSrc, 'plugin.json'), { id: 'bad-helmx-install', main: 'index.ts' })
-  writeFileSync(join(badHelmxSrc, 'index.ts'), `export default { id: 'bad-helmx-install', definePlugin() {} }\n`, 'utf8')
+  const badHelmxSrc = writeMinimalTsPlugin(workDir, 'bad-helmx-install')
   writeJson(join(badHelmxSrc, 'package.json'), { name: 'bad-helmx-install', helmx: 'not-an-object' })
   await assert.rejects(
     makeTestPackageManager(useTempDir(t, 'helmx-pkg-bad-helmx-'), runner).install(badHelmxSrc),
@@ -657,7 +600,6 @@ test('without frontend dependency declaration, install keeps original command (-
 test('managed install with valid prebuilt dist-client skips clientDependencies (both without and with backend dependencies)', async (t) => {
   const buildPluginWithPrebuilt = async (name: string, backendDeps?: Record<string, string>): Promise<string> => {
     const srcDir = join(workDir, name)
-    mkdirSync(join(srcDir, 'client'), { recursive: true })
     writeJson(join(srcDir, 'plugin.json'), {
       id: name,
       main: 'index.ts',
@@ -670,18 +612,15 @@ test('managed install with valid prebuilt dist-client skips clientDependencies (
       devDependencies: { 'heavy-chart': '^12.0.0' },
       helmx: { clientDependencies: ['heavy-chart', 'extra-widget/subpath'] },
     })
-    writeFileSync(
-      join(srcDir, 'index.ts'),
-      `export default {
+    writeFiles(srcDir, {
+      'index.ts': `export default {
   id: '${name}',
   definePlugin(ctx) {
     ctx.ui.screen({ id: 'home', title: 'Home', client: { module: 'index.tsx', export: 'HomeScreen' } })
   },
-}
-`,
-      'utf8',
-    )
-    writeFileSync(join(srcDir, 'client', 'index.tsx'), `export function HomeScreen() { return null }\n`, 'utf8')
+}\n`,
+      'client/index.tsx': 'export function HomeScreen() { return null }\n',
+    })
     await buildPluginClientBundleDir({
       pluginId: name,
       clientRoot: join(srcDir, 'client'),
@@ -691,59 +630,38 @@ test('managed install with valid prebuilt dist-client skips clientDependencies (
   }
 
   // 1. Prebuilt + devDependencies/clientDependencies only (no backend runtime dependencies): skips npm install completely.
-  {
-    const calls: NpmCall[] = []
-    const runner: PackageRunner = async (cmd, args, opts) => {
-      calls.push({ cmd, args, cwd: opts.cwd })
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    const dataDir = useTempDir(t, 'helmx-pkg-prebuilt-only-')
-    const srcDir = await buildPluginWithPrebuilt('prebuilt-frontend-only')
-    const manager = makeTestPackageManager(dataDir, runner)
-    const result = await manager.install(srcDir)
-    assert.equal(result.record.pluginId, 'prebuilt-frontend-only')
-    assert.equal(calls.length, 0, 'prebuilt plugin with no backend runtime deps must not invoke npm install')
-  }
+  const onlyRec = makeRecordingRunner()
+  const onlyRes = await makeTestPackageManager(useTempDir(t, 'helmx-pkg-prebuilt-only-'), onlyRec.runner).install(
+    await buildPluginWithPrebuilt('prebuilt-frontend-only'),
+  )
+  assert.equal(onlyRes.record.pluginId, 'prebuilt-frontend-only')
+  assert.equal(onlyRec.calls.length, 0, 'prebuilt plugin with no backend runtime deps must not invoke npm install')
 
   // 2. Prebuilt + backend dependencies: runs npm --omit=dev only, skipping clientDependencies (--no-save / specifiers).
-  {
-    const calls: NpmCall[] = []
-    const runner: PackageRunner = async (cmd, args, opts) => {
-      calls.push({ cmd, args, cwd: opts.cwd })
-      return { code: 0, stdout: '', stderr: '' }
-    }
-    const dataDir = useTempDir(t, 'helmx-pkg-prebuilt-backend-')
-    const srcDir = await buildPluginWithPrebuilt('prebuilt-with-backend-deps', { 'backend-sdk': '^2.0.0' })
-    const manager = makeTestPackageManager(dataDir, runner)
-    const result = await manager.install(srcDir)
-    assert.equal(result.record.pluginId, 'prebuilt-with-backend-deps')
-    assert.equal(calls.length, 1, 'should invoke npm install once for backend runtime dependencies')
-    assert.ok(calls[0]!.args.includes('--omit=dev'))
-    assert.equal(calls[0]!.args.includes('--no-save'), false)
-    assert.equal(calls[0]!.args.some((a) => a.includes('heavy-chart') || a.includes('extra-widget')), false)
-  }
+  const beRec = makeRecordingRunner()
+  const beRes = await makeTestPackageManager(useTempDir(t, 'helmx-pkg-prebuilt-backend-'), beRec.runner).install(
+    await buildPluginWithPrebuilt('prebuilt-with-backend-deps', { 'backend-sdk': '^2.0.0' }),
+  )
+  assert.equal(beRes.record.pluginId, 'prebuilt-with-backend-deps')
+  assert.equal(beRec.calls.length, 1, 'should invoke npm install once for backend runtime dependencies')
+  assert.ok(beRec.calls[0]!.args.includes('--omit=dev'))
+  assert.equal(beRec.calls[0]!.args.includes('--no-save'), false)
+  assert.equal(beRec.calls[0]!.args.some((a) => a.includes('heavy-chart') || a.includes('extra-widget')), false)
 })
 
 test('managed install rejects corrupt prebuilt dist-client explicitly without silently falling back to clientDependencies', async (t) => {
-  const calls: NpmCall[] = []
-  const runner: PackageRunner = async (cmd, args, opts) => {
-    calls.push({ cmd, args, cwd: opts.cwd })
-    return { code: 0, stdout: '', stderr: '' }
-  }
+  const { calls, runner } = makeRecordingRunner()
   const dataDir = useTempDir(t, 'helmx-pkg-prebuilt-corrupt-')
-  const srcDir = join(workDir, 'corrupt-prebuilt-plugin')
+  const srcDir = writeMinimalTsPlugin(workDir, 'corrupt-prebuilt-plugin')
   mkdirSync(join(srcDir, 'dist-client'), { recursive: true })
   writeJson(join(srcDir, 'plugin.json'), {
     id: 'corrupt-prebuilt-plugin',
     main: 'index.ts',
     clientDependencies: ['heavy-chart'],
   })
-  writeFileSync(join(srcDir, 'index.ts'), `export default { id: 'corrupt-prebuilt-plugin', definePlugin() {} }\n`, 'utf8')
-  // Intentionally leave dist-client/ without manifest.json
 
-  const manager = makeTestPackageManager(dataDir, runner)
   await assert.rejects(
-    manager.install(srcDir),
+    makeTestPackageManager(dataDir, runner).install(srcDir),
     (err: unknown) => err instanceof HelmxError && err.code === 'prebuilt_client_invalid',
   )
   assert.equal(calls.length, 0, 'corrupt prebuilt bundle must reject before invoking npm install')
@@ -755,27 +673,22 @@ test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8
   mkdirSync(realRoot, { recursive: true })
   symlinkSync(realRoot, aliasRoot, 'junction')
 
-  // 1. plugin.json main + clientRoot + dist-client accessed via aliasRoot
   const aliasPluginDir = join(aliasRoot, 'alias-prebuilt-plugin')
-  mkdirSync(join(aliasPluginDir, 'client'), { recursive: true })
   writeJson(join(aliasPluginDir, 'plugin.json'), {
     id: 'alias-prebuilt-plugin',
     main: 'index.ts',
     clientRoot: './client',
     clientDependencies: ['heavy-chart'],
   })
-  writeFileSync(
-    join(aliasPluginDir, 'index.ts'),
-    `export default {
+  writeFiles(aliasPluginDir, {
+    'index.ts': `export default {
   id: 'alias-prebuilt-plugin',
   definePlugin(ctx) {
     ctx.ui.screen({ id: 'home', title: 'Home', client: { module: 'index.tsx', export: 'Home' } })
   },
-}
-`,
-    'utf8',
-  )
-  writeFileSync(join(aliasPluginDir, 'client', 'index.tsx'), 'export function Home() { return null }\n', 'utf8')
+}\n`,
+    'client/index.tsx': 'export function Home() { return null }\n',
+  })
   await buildPluginClientBundleDir({
     pluginId: 'alias-prebuilt-plugin',
     clientRoot: join(aliasPluginDir, 'client'),
@@ -789,20 +702,13 @@ test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8
   assert.equal(normalized.clientRoot, join(aliasPluginDir, 'client'))
   assert.equal(normalized.prebuiltClientDir, realpathSync(join(aliasPluginDir, 'dist-client')))
 
-  // 2. Managed install when dataDir itself traverses a symlinked/alias parent path
   const aliasDataDir = join(aliasRoot, 'alias-data-dir')
   mkdirSync(aliasDataDir, { recursive: true })
-  const calls: NpmCall[] = []
-  const runner: PackageRunner = async (cmd, args, opts) => {
-    calls.push({ cmd, args, cwd: opts.cwd })
-    return { code: 0, stdout: '', stderr: '' }
-  }
-  const manager = makeTestPackageManager(aliasDataDir, runner)
-  const installed = await manager.install(aliasPluginDir)
+  const { calls, runner } = makeRecordingRunner()
+  const installed = await makeTestPackageManager(aliasDataDir, runner).install(aliasPluginDir)
   assert.equal(installed.record.pluginId, 'alias-prebuilt-plugin')
   assert.equal(calls.length, 0)
 
-  // 3. Nested symlink escape under a non-existent clientRoot segment still rejects
   const outsideDir = useTempDir(t, 'helmx-ext-outside-')
   symlinkSync(outsideDir, join(aliasPluginDir, 'sym-out'), 'junction')
   writeJson(join(aliasPluginDir, 'plugin.json'), {

@@ -6,24 +6,15 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  makeCliEnv,
-  runCliCaptured,
-  startMockHub,
-  useTempDir,
-} from './helpers/cli-harness.js'
+import { openMockHubCli } from './helpers/cli-harness.js'
 
 test('profiles create --starters: writes array to body and prints JSON', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-starters-')
-  const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(
-    [
+  const { hub, run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
+  const r = await run([
       'profiles', 'create', 'helper', '--name', 'Assistant',
       '--starters', '[{"label":"Daily report","prompt":"Please write today\'s daily report"}]',
       '--json',
-    ],
-    makeCliEnv(hub.url, dir),
-  )
+    ])
   assert.equal(r.code, 0, r.err)
   const posted = hub.hits.find((h) => h.method === 'POST')?.body as Record<string, unknown>
   assert.deepEqual(posted.starters, [{ label: 'Daily report', prompt: "Please write today's daily report" }])
@@ -31,7 +22,6 @@ test('profiles create --starters: writes array to body and prints JSON', async (
 })
 
 test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; [] clears explicitly', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-starters-')
   const existing = {
     id: 'worker',
     name: 'Worker',
@@ -42,19 +32,12 @@ test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; 
     runtime: { kind: 'herdr', agent: 'agy' },
     starters: [{ label: 'Old starter', prompt: 'Old prompt' }],
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/profiles/worker': () => ({ body: existing }),
       'PUT /api/profiles/worker': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
   // Semantic flag path: GET-merge before PUT, replaces starters and preserves runtime/nodeId/tags
-  const r = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--starters', '[{"label":"New starter","prompt":"New prompt"}]', '--json'],
-    env,
-  )
+  const r = await run(['profiles', 'update', 'worker', '--starters', '[{"label":"New starter","prompt":"New prompt"}]', '--json'])
   assert.equal(r.code, 0, r.err)
   const put = hub.hits.find((h) => h.method === 'PUT')?.body as Record<string, unknown>
   assert.deepEqual(put.starters, [{ label: 'New starter', prompt: 'New prompt' }])
@@ -64,7 +47,7 @@ test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; 
 
   // [] clears starters: explicitly writes empty array (neither deletes key nor keeps old value)
   hub.hits.length = 0
-  const clear = await runCliCaptured(['profiles', 'update', 'worker', '--starters', '[]', '--json'], env)
+  const clear = await run(['profiles', 'update', 'worker', '--starters', '[]', '--json'])
   assert.equal(clear.code, 0, clear.err)
   const putClear = hub.hits.find((h) => h.method === 'PUT')?.body as Record<string, unknown>
   assert.deepEqual(putClear.starters, [])
@@ -72,7 +55,7 @@ test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; 
 
   // Other flags preserve existing starters via GET merge
   hub.hits.length = 0
-  const rename = await runCliCaptured(['profiles', 'update', 'worker', '--name', 'New Name', '--json'], env)
+  const rename = await run(['profiles', 'update', 'worker', '--name', 'New Name', '--json'])
   assert.equal(rename.code, 0, rename.err)
   const putRename = hub.hits.find((h) => h.method === 'PUT')?.body as Record<string, unknown>
   assert.deepEqual(putRename.starters, [{ label: 'Old starter', prompt: 'Old prompt' }])
@@ -80,16 +63,11 @@ test('profiles update --starters: GET-merges while keeping runtime/nodeId/tags; 
 })
 
 test('profiles --starters: invalid values reject locally before any HTTP calls', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-starters-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/profiles/worker': () => ({ body: { id: 'worker' } }),
       'PUT /api/profiles/worker': (body) => ({ body }),
       'POST /api/profiles': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
   const bad: Array<[string[], RegExp]> = [
     [['profiles', 'create', 'w', '--starters', '{"label":"x","prompt":"y"}'], /--starters must be a JSON array/],
     [['profiles', 'create', 'w', '--starters', '[{"label":"x"}]'], /--starters\[0\]\.prompt must be a string/],
@@ -112,7 +90,7 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
     [['profiles', 'create', 'w', '--starters', '[{"label":"x","prompt":"y","modelScope":"session"}]'], /modelScope requires model or thinkingLevel/],
   ]
   for (const [argv, pattern] of bad) {
-    const r = await runCliCaptured(argv, env)
+    const r = await run(argv)
     assert.notEqual(r.code, 0, `expected non-zero exit: ${argv.join(' ')}`)
     assert.match(r.err, pattern)
   }
@@ -121,39 +99,29 @@ test('profiles --starters: invalid values reject locally before any HTTP calls',
 })
 
 test('profiles --starters: body carries the normalized starters the Hub would persist (trimmed label, empty presets dropped)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-starters-normalize-')
-  const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
-  const r = await runCliCaptured(
-    [
+  const { hub, run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
+  const r = await run([
       'profiles', 'create', 'w',
       '--starters', JSON.stringify([{ label: '  Padded  ', prompt: 'Do it', model: '', thinkingLevel: '', pinToEmpty: false, autoSend: true }]),
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(r.code, 0, r.err)
   const posted = hub.hits.find((h) => h.method === 'POST')?.body as { starters: unknown[] }
   assert.deepEqual(posted.starters, [{ label: 'Padded', prompt: 'Do it', pinToEmpty: false, autoSend: true }])
 })
 
 test('profiles create --starters supports pinToEmpty, model, thinkingLevel, modelScope and up to 20 items; helmx templates list/save/delete work end-to-end', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-templates-')
   const savedTemplates = [
     { id: 'code-review', label: 'Code Review', prompt: 'Review {{目录@directory}}', model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' },
     { id: 'quick-temp', label: 'Quick Temp', prompt: 'Check once', model: 'openai/gpt-4o' },
     { id: 'plain-tpl', label: 'Plain', prompt: 'No model preset' },
   ]
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/profiles': (body) => ({ body }),
       'GET /api/templates': () => ({ body: savedTemplates }),
       'PUT /api/templates/code-review': (body) => ({ body: { id: 'code-review', ...(body as Record<string, unknown>) } }),
       'DELETE /api/templates/code-review': () => ({ body: { ok: true } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Up to 20 starters with optional pinToEmpty / model / thinkingLevel / modelScope accepted
   const starters20 = Array.from({ length: 20 }, (_, i) => ({
@@ -161,10 +129,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel, mode
     prompt: `Run task ${i + 1}`,
     ...(i === 0 ? { pinToEmpty: false, model: 'tier/reviewer', thinkingLevel: 'high', modelScope: 'session' } : {}),
   }))
-  const created = await runCliCaptured(
-    ['profiles', 'create', 'helper20', '--starters', JSON.stringify(starters20), '--json'],
-    env,
-  )
+  const created = await run(['profiles', 'create', 'helper20', '--starters', JSON.stringify(starters20), '--json'])
   assert.equal(created.code, 0, created.err)
   const postBody = hub.hits.find((h) => h.method === 'POST')?.body as { starters: unknown[] }
   assert.equal(postBody.starters.length, 20)
@@ -178,11 +143,11 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel, mode
   })
 
   // helmx templates list (JSON & human table with scope column)
-  const listed = await runCliCaptured(['templates', 'list', '--json'], env)
+  const listed = await run(['templates', 'list', '--json'])
   assert.equal(listed.code, 0, listed.err)
   assert.deepEqual(JSON.parse(listed.out), savedTemplates)
 
-  const listedHuman = await runCliCaptured(['templates', 'list'], env)
+  const listedHuman = await run(['templates', 'list'])
   assert.equal(listedHuman.code, 0, listedHuman.err)
   assert.match(listedHuman.out, /code-review/)
   assert.match(listedHuman.out, /Code Review/)
@@ -191,8 +156,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel, mode
   assert.match(listedHuman.out, /\bnextTurn\b/)
 
   // helmx templates save with --model-scope session
-  const saved = await runCliCaptured(
-    [
+  const saved = await run([
       'templates', 'save', 'code-review',
       '--label', 'Code Review',
       '--prompt', 'Review {{目录@directory}}',
@@ -200,9 +164,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel, mode
       '--thinking', 'high',
       '--model-scope', 'session',
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(saved.code, 0, saved.err)
   const putHit = hub.hits.find((h) => h.method === 'PUT' && h.path === '/api/templates/code-review')
   assert.ok(putHit !== undefined)
@@ -215,7 +177,7 @@ test('profiles create --starters supports pinToEmpty, model, thinkingLevel, mode
   })
 
   // helmx templates delete
-  const deleted = await runCliCaptured(['templates', 'delete', 'code-review', '--json'], env)
+  const deleted = await run(['templates', 'delete', 'code-review', '--json'])
   assert.equal(deleted.code, 0, deleted.err)
   assert.deepEqual(JSON.parse(deleted.out), { ok: true })
   assert.ok(hub.hits.some((h) => h.method === 'DELETE' && h.path === '/api/templates/code-review'))

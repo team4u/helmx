@@ -11,12 +11,13 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
 import { reloadExternalPlugin, type ReloadablePluginHost } from '../src/external-loader.js'
 import { makePluginSummary } from '@helmx/test-kit'
-import { assertRejectsCode, cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { assertRejectsCode, useTempDir } from '@helmx/test-kit/node'
+import { writeFiles } from './helpers/plugin-fixtures.js'
 
 const PLUGIN_ID = 'ext-reload-swap'
 const PLUGIN_SOURCE = `export default { id: '${PLUGIN_ID}', name: 'Ext Reload Swap', definePlugin() {} }\n`
@@ -60,9 +61,10 @@ function makeReloadHost(options: {
 /** Minimal external plugin source directory (`<dataDir>/installed-plugins/ext-reload-swap`, plain ESM entry). */
 function writePluginSource(dataDir: string): string {
   const dir = join(dataDir, 'installed-plugins', PLUGIN_ID)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: PLUGIN_ID, main: 'index.mjs' }))
-  writeFileSync(join(dir, 'index.mjs'), PLUGIN_SOURCE)
+  writeFiles(dir, {
+    'plugin.json': JSON.stringify({ id: PLUGIN_ID, main: 'index.mjs' }),
+    'index.mjs': PLUGIN_SOURCE,
+  })
   return dir
 }
 
@@ -77,8 +79,7 @@ function registeredExactly(calls: HostCall[], count: number): HostCall[] {
 }
 
 test('reloadExternalPlugin swaps unregister -> fresh normalized register with the preserved enabled state and advanced generation', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
   const sourceDir = writePluginSource(dataDir)
   const { host, calls } = makeReloadHost({ enabled: true })
 
@@ -96,8 +97,7 @@ test('reloadExternalPlugin swaps unregister -> fresh normalized register with th
 })
 
 test('reloadExternalPlugin rolls back to the pre-reload definition when the swap fails (rolledBack=true, root cause kept)', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
   const sourceDir = writePluginSource(dataDir)
   const { host, calls } = makeReloadHost({
     enabled: false,
@@ -137,8 +137,7 @@ test('reloadExternalPlugin rolls back to the pre-reload definition when the swap
 })
 
 test('reloadExternalPlugin reports a failing rollback honestly (rolledBack=false + rollbackError) without masking the root cause', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
   writePluginSource(dataDir)
   const { host, calls } = makeReloadHost({
     enabled: true,
@@ -163,8 +162,7 @@ test('reloadExternalPlugin reports a failing rollback honestly (rolledBack=false
 })
 
 test('reloadExternalPlugin aborts before unregistering when the plugin id changed between preflight and swap (409)', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
   const sourceDir = writePluginSource(dataDir)
   const { host, calls } = makeReloadHost({ enabled: true })
 
@@ -189,8 +187,7 @@ test('reloadExternalPlugin aborts before unregistering when the plugin id change
 })
 
 test('reloadExternalPlugin rejects explicitly when the plugin is missing from the host list after the swap (500)', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
   writePluginSource(dataDir)
   const { host, calls } = makeReloadHost({ enabled: true, hideAfterLists: 1 })
 
@@ -203,8 +200,7 @@ test('reloadExternalPlugin rejects explicitly when the plugin is missing from th
 })
 
 test('reloadExternalPlugin rejects builtin (403 plugin_locked), unregistered (404 unknown_plugin) and source-less (404 plugin_source_missing) targets without touching the host', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-')
 
   const builtin = makeReloadHost({ enabled: true })
   await assertRejectsCode(() => reloadExternalPlugin(dataDir, 'builtin:mentions', builtin.host), 'plugin_locked', 403)
@@ -225,8 +221,7 @@ test('reloadExternalPlugin rejects builtin (403 plugin_locked), unregistered (40
 })
 
 test('reloadExternalPlugin passes skipInUse:true to unregister and rolls back iff plugin is no longer listed on unregister error', async (t) => {
-  const dataDir = await makeTempDir('helmx-ext-reload-unreg-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-ext-reload-unreg-')
   writePluginSource(dataDir)
 
   // Case 1: unregister rejects before removing plugin from host list -> must NOT invoke duplicate rollback register().

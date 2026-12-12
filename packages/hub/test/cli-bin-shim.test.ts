@@ -21,28 +21,22 @@
  * spawns the script directly on POSIX and as `sh <script>` through the Git for Windows (MSYS) `sh.exe` on Windows —
  * the shim's real Windows caller (WSL / Git Bash) — and skips with an explicit reason when no POSIX shell exists.
  */
-import { test } from 'vitest'
+import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access, chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { access, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { CliBinDirectoryPort } from '@helmx/kernel'
 import { resolveHostShellConfig } from '@helmx/env-io'
+import { useTempDir } from '@helmx/test-kit/node'
 import { installCliBinDir } from '../src/cli-bin-installer.js'
 import { buildPosixHostShim, buildWindowsCmdWrapper, buildWindowsPosixShim, shQuote, type CliShimPlan } from '../src/cli-shim.js'
 
+const makeDir = useTempDir
 const run = promisify(execFile)
 const isWindows = process.platform === 'win32'
-
-let rootDir: string
-
-test('setup: create temporary directory', () => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-cli-shim-'))
-})
 
 // ---------------------------------------------------------------------------
 // POSIX shell for live execution
@@ -165,8 +159,8 @@ const FAKE_NODE_BODY = [
 ].join('\n')
 
 /** Generates shims for a simulated win32 host and returns relevant paths. */
-async function prepareWin32Shim(execPath: string): Promise<{ dir: string; helmx: string; plan: CliShimPlan }> {
-  const dir = await mkdtemp(join(rootDir, 'shim-'))
+async function prepareWin32Shim(t: TestContext, execPath: string): Promise<{ dir: string; helmx: string; plan: CliShimPlan }> {
+  const dir = makeDir(t, 'helmx-cli-shim-')
   const installed = await install(dir, { platform: 'win32', execPath })
   assert.equal(installed.dir, join(dir, 'bin'))
   return { dir, helmx: join(dir, 'bin', 'helmx'), plan: currentRepoPlan({ execPath }) }
@@ -176,131 +170,83 @@ async function readLines(path: string): Promise<string[]> {
   return (await readFile(path, 'utf8')).split('\n')
 }
 
-// ---------------------------------------------------------------------------
-// 1. POSIX host generation
-// ---------------------------------------------------------------------------
-
-test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) with no helmx.cmd', async () => {
-  const dir = await mkdtemp(join(rootDir, 'posix-'))
-  try {
-    // Host platform is injected: on Windows runners the real host would (correctly) emit the Windows shim instead.
-    const installed = await install(dir, { platform: 'linux' })
-    const plan = currentRepoPlan()
-    // The expected plan points at real files: the generated shim must exec an entry that actually exists.
-    for (const entry of plan.entryArgs) await access(entry)
-    const content = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
-    // Byte-for-byte lock: matches legacy format (exec + single-quoted paths + "$@" passthrough).
-    const expected = `#!/bin/sh\nexec ${[plan.execPath, ...plan.entryArgs].map(shQuote).join(' ')} "$@"\n`
-    assert.equal(content, expected)
-    assert.equal(content, buildPosixHostShim(plan))
-    await assertExecutable(join(dir, 'bin', 'helmx'))
-    assert.equal(installed.dir, join(dir, 'bin'))
-    assert.deepEqual(installed.warnings, [], 'a successful install reports no warning')
-    // No helmx.cmd emitted on POSIX hosts.
-    await assert.rejects(readFile(join(dir, 'bin', 'helmx.cmd')))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+test('POSIX host: helmx is a direct exec shim (byte-identical to legacy, 0o755) with no helmx.cmd', async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-posix-')
+  const installed = await install(dir, { platform: 'linux' })
+  const plan = currentRepoPlan()
+  for (const entry of plan.entryArgs) await access(entry)
+  const content = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
+  const expected = `#!/bin/sh\nexec ${[plan.execPath, ...plan.entryArgs].map(shQuote).join(' ')} "$@"\n`
+  assert.equal(content, expected)
+  assert.equal(content, buildPosixHostShim(plan))
+  await assertExecutable(join(dir, 'bin', 'helmx'))
+  assert.equal(installed.dir, join(dir, 'bin'))
+  assert.deepEqual(installed.warnings, [], 'a successful install reports no warning')
+  await assert.rejects(readFile(join(dir, 'bin', 'helmx.cmd')))
 })
 
-// ---------------------------------------------------------------------------
-// 2. Simulated win32 host generation
-// ---------------------------------------------------------------------------
-
-test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths for entry); helmx.cmd matches legacy byte-for-byte', async () => {
+test('simulated win32 host: helmx resolves runtime node.exe (keeps host paths for entry); helmx.cmd matches legacy byte-for-byte', async (t) => {
   const execPath = 'C:\\Program Files\\helmx space\\node.exe'
-  const dir = await mkdtemp(join(rootDir, 'win32-'))
-  try {
-    await install(dir, { platform: 'win32', execPath })
-    const plan = currentRepoPlan({ execPath })
-    const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
-    assert.equal(helmx, buildWindowsPosixShim(plan))
-    assert.ok(helmx.startsWith('#!/bin/sh\n'), 'must be a POSIX sh script')
-    // Windows node path single-quoted safely (spaces never split tokens).
-    assert.ok(helmx.includes(`helmx_node_win=${shQuote(execPath)}`))
-    // Prefers wslpath with cygpath fallback; converts node path only.
-    assert.ok(helmx.includes('wslpath -u "$helmx_node_win"'))
-    assert.ok(helmx.includes('cygpath -u "$helmx_node_win"'))
-    // exec uses converted binary; entry args and user args pass through untouched; failure exits 127.
-    assert.ok(helmx.includes('exec "$helmx_node"'))
-    assert.ok(helmx.includes('"$@"'))
-    assert.ok(helmx.includes('exit 127'))
-    for (const arg of plan.entryArgs) {
-      assert.ok(helmx.includes(shQuote(arg)), `entry argument must be embedded verbatim: ${arg}`)
-    }
-    // Never falls back to Linux node (no bare `node` or `/usr/bin/env node`).
-    assert.ok(!helmx.includes('\nexec node '))
-    assert.ok(!helmx.includes('exec /usr/bin/env node'))
-    await assertExecutable(join(dir, 'bin', 'helmx'))
-    // helmx.cmd: byte-identical to legacy format (quoted spaced paths).
-    const cmd = await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8')
-    const cmdArgs = [execPath, ...plan.entryArgs]
-      .map((value) => `"${value.replaceAll('%', '%%')}"`)
-      .join(' ')
-    assert.equal(cmd, `@echo off\r\n${cmdArgs} %*\r\n`)
-    assert.equal(cmd, buildWindowsCmdWrapper(plan))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+  const dir = useTempDir(t, 'helmx-cli-win32-')
+  await install(dir, { platform: 'win32', execPath })
+  const plan = currentRepoPlan({ execPath })
+  const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
+  assert.equal(helmx, buildWindowsPosixShim(plan))
+  assert.ok(helmx.startsWith('#!/bin/sh\n'), 'must be a POSIX sh script')
+  assert.ok(helmx.includes(`helmx_node_win=${shQuote(execPath)}`))
+  assert.ok(helmx.includes('wslpath -u "$helmx_node_win"'))
+  assert.ok(helmx.includes('cygpath -u "$helmx_node_win"'))
+  assert.ok(helmx.includes('exec "$helmx_node"'))
+  assert.ok(helmx.includes('"$@"'))
+  assert.ok(helmx.includes('exit 127'))
+  for (const arg of plan.entryArgs) {
+    assert.ok(helmx.includes(shQuote(arg)), `entry argument must be embedded verbatim: ${arg}`)
   }
+  assert.ok(!helmx.includes('\nexec node '))
+  assert.ok(!helmx.includes('exec /usr/bin/env node'))
+  await assertExecutable(join(dir, 'bin', 'helmx'))
+  const cmd = await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8')
+  const cmdArgs = [execPath, ...plan.entryArgs].map((v) => `"${v.replaceAll('%', '%%')}"`).join(' ')
+  assert.equal(cmd, `@echo off\r\n${cmdArgs} %*\r\n`)
+  assert.equal(cmd, buildWindowsCmdWrapper(plan))
 })
 
-test('simulated win32 host: % doubling escape in helmx.cmd never regresses', async () => {
+test('simulated win32 host: % doubling escape in helmx.cmd never regresses', async (t) => {
   const execPath = 'C:\\tools 100%\\node.exe'
-  const dir = await mkdtemp(join(rootDir, 'cmd-escape-'))
-  try {
-    await install(dir, { platform: 'win32', execPath })
-    const cmd = await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8')
-    assert.ok(cmd.includes('"C:\\tools 100%%\\node.exe"'), '% must be doubled as %%')
-    assert.equal(cmd, buildWindowsCmdWrapper(currentRepoPlan({ execPath })))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const dir = useTempDir(t, 'helmx-cli-cmd-escape-')
+  await install(dir, { platform: 'win32', execPath })
+  const cmd = await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8')
+  assert.ok(cmd.includes('"C:\\tools 100%%\\node.exe"'), '% must be doubled as %%')
+  assert.equal(cmd, buildWindowsCmdWrapper(currentRepoPlan({ execPath })))
 })
 
-// ---------------------------------------------------------------------------
-// 3. Stale script overwrite and idempotence
-// ---------------------------------------------------------------------------
-
-test('stale script overwrite: unconditionally replaces stale helmx (including legacy buggy Windows exec script) and helmx.cmd; idempotent', async () => {
+test('stale script overwrite: unconditionally replaces stale helmx (including legacy buggy Windows exec script) and helmx.cmd; idempotent', async (t) => {
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
-  const dir = await mkdtemp(join(rootDir, 'rewrite-'))
-  try {
-    await mkdir(join(dir, 'bin'), { recursive: true })
-    // Legacy buggy version: win32 Hub previously wrote raw Windows path directly into #!/bin/sh.
-    await writeFile(
-      join(dir, 'bin', 'helmx'),
-      `#!/bin/sh\nexec 'C:\\\\Old Node\\node.exe' 'C:\\\\Old\\cli\\index.js' "$@"\n`,
-      'utf8',
-    )
-    await writeFile(join(dir, 'bin', 'helmx.cmd'), '@echo off\r\nstale\r\n', 'utf8')
+  const dir = useTempDir(t, 'helmx-cli-rewrite-')
+  await mkdir(join(dir, 'bin'), { recursive: true })
+  await writeFile(
+    join(dir, 'bin', 'helmx'),
+    `#!/bin/sh\nexec 'C:\\\\Old Node\\node.exe' 'C:\\\\Old\\cli\\index.js' "$@"\n`,
+    'utf8',
+  )
+  await writeFile(join(dir, 'bin', 'helmx.cmd'), '@echo off\r\nstale\r\n', 'utf8')
+  await install(dir, { platform: 'win32', execPath })
+  const plan = currentRepoPlan({ execPath })
+  const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
+  assert.equal(helmx, buildWindowsPosixShim(plan), 'stale buggy script must be completely replaced by new shim')
+  assert.ok(!helmx.includes('Old Node'), 'no legacy content should remain')
+  assert.equal(await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8'), buildWindowsCmdWrapper(plan))
+  await assertExecutable(join(dir, 'bin', 'helmx'))
+  await install(dir, { platform: 'win32', execPath })
+  assert.equal(await readFile(join(dir, 'bin', 'helmx'), 'utf8'), buildWindowsPosixShim(plan))
 
-    await install(dir, { platform: 'win32', execPath })
-    const plan = currentRepoPlan({ execPath })
-    const helmx = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
-    assert.equal(helmx, buildWindowsPosixShim(plan), 'stale buggy script must be completely replaced by new shim')
-    assert.ok(!helmx.includes('Old Node'), 'no legacy content should remain')
-    assert.equal(await readFile(join(dir, 'bin', 'helmx.cmd'), 'utf8'), buildWindowsCmdWrapper(plan))
-    await assertExecutable(join(dir, 'bin', 'helmx'))
-
-    // Idempotent: re-generating leaves file identical.
-    await install(dir, { platform: 'win32', execPath })
-    assert.equal(await readFile(join(dir, 'bin', 'helmx'), 'utf8'), buildWindowsPosixShim(plan))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-
-  // POSIX branch also overwrites stale scripts and restores executable bit.
-  const posixDir = await mkdtemp(join(rootDir, 'rewrite-posix-'))
-  try {
-    await mkdir(join(posixDir, 'bin'), { recursive: true })
-    await writeFile(join(posixDir, 'bin', 'helmx'), '#!/bin/sh\nexec /stale/helmx "$@"\n', 'utf8')
-    await chmod(join(posixDir, 'bin', 'helmx'), 0o644)
-    await install(posixDir, { platform: 'linux' })
-    assert.equal(await readFile(join(posixDir, 'bin', 'helmx'), 'utf8'), buildPosixHostShim(currentRepoPlan()))
-    await assertExecutable(join(posixDir, 'bin', 'helmx'))
-  } finally {
-    await rm(posixDir, { recursive: true, force: true })
-  }
+  const posixDir = useTempDir(t, 'helmx-cli-rewrite-posix-')
+  await mkdir(join(posixDir, 'bin'), { recursive: true })
+  await writeFile(join(posixDir, 'bin', 'helmx'), '#!/bin/sh\nexec /stale/helmx "$@"\n', 'utf8')
+  await chmod(join(posixDir, 'bin', 'helmx'), 0o644)
+  await install(posixDir, { platform: 'linux' })
+  assert.equal(await readFile(join(posixDir, 'bin', 'helmx'), 'utf8'), buildPosixHostShim(currentRepoPlan()))
+  await assertExecutable(join(posixDir, 'bin', 'helmx'))
 })
 
 // ---------------------------------------------------------------------------
@@ -320,24 +266,14 @@ test('shQuote: round-trips verbatim through sh (spaces / single quotes / double 
     'line1\nline2',
     '100%',
   ]
-  // The quoted word is fed as a script file rather than `-c` argv: Windows command-line quoting would mangle
-  // embedded newlines/backslashes before the shell ever sees them, POSIX and MSYS sh parse files identically.
-  const dir = await mkdtemp(join(rootDir, 'quote-'))
-  try {
-    const script = join(dir, 'roundtrip.sh')
-    for (const value of samples) {
-      await writeFile(script, `printf '%s\\n' ${shQuote(value)}\n`, 'utf8')
-      const { stdout } = await run(sh, [script])
-      assert.equal(stdout, `${value}\n`, `shQuote output must round-trip verbatim through sh: ${JSON.stringify(value)}`)
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+  const dir = useTempDir(t, 'helmx-cli-quote-')
+  const script = join(dir, 'roundtrip.sh')
+  for (const value of samples) {
+    await writeFile(script, `printf '%s\\n' ${shQuote(value)}\n`, 'utf8')
+    const { stdout } = await run(sh, [script])
+    assert.equal(stdout, `${value}\n`, `shQuote output must round-trip verbatim through sh: ${JSON.stringify(value)}`)
   }
 })
-
-// ---------------------------------------------------------------------------
-// 5. Real execution of generated win32 helmx shim (host POSIX sh + fake tools)
-// ---------------------------------------------------------------------------
 
 /** The fake node must be exec'd with `$0` exactly as the converter emitted it (Git Bash hands a Win32 exec path through verbatim too). */
 function assertExecTarget(lines: string[], expected: string): void {
@@ -347,54 +283,42 @@ function assertExecTarget(lines: string[], expected: string): void {
 test('win32 helmx shim execution: executes wslpath result cleanly; node path and entry/user args pass through verbatim', async (t) => {
   if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\helmx space\\node.exe'
-  const { dir, helmx, plan } = await prepareWin32Shim(execPath)
-  try {
-    const toolsDir = join(dir, 'tools')
-    await mkdir(toolsDir, { recursive: true })
-    const fakeNode = join(dir, 'fake-node')
-    await writeTool(dir, 'fake-node', FAKE_NODE_BODY)
-    await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath', fakeNode))
-    const record = join(dir, 'record.log')
-    await runShScript(helmx, ['--version', 'arg with space'], scriptEnv(toolsDir, record))
-    const lines = await readLines(record)
-    // wslpath receives full Windows node path (spaces preserved without splitting, backslashes verbatim).
-    assert.ok(lines.includes('tool wslpath'))
-    assert.ok(lines.includes(`recv-tool ${execPath}`), `wslpath argument must be complete Windows path: ${execPath}`)
-    // exec uses converted target (fake node); entry args and user args pass through untouched.
-    assertExecTarget(lines, fakeNode)
-    assert.ok(lines.includes(`recv-node ${plan.entryArgs[0]}`), 'entry argument 1 passed verbatim')
-    assert.ok(lines.includes(`recv-node ${plan.entryArgs[1]}`), 'entry argument 2 passed verbatim')
-    assert.ok(lines.includes('recv-node --version'))
-    assert.ok(lines.includes('recv-node arg with space'))
-    // Skips cygpath once wslpath succeeds.
-    assert.ok(!lines.includes('tool cygpath'))
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const { dir, helmx, plan } = await prepareWin32Shim(t, execPath)
+  const toolsDir = join(dir, 'tools')
+  await mkdir(toolsDir, { recursive: true })
+  const fakeNode = join(dir, 'fake-node')
+  await writeTool(dir, 'fake-node', FAKE_NODE_BODY)
+  await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath', fakeNode))
+  const record = join(dir, 'record.log')
+  await runShScript(helmx, ['--version', 'arg with space'], scriptEnv(toolsDir, record))
+  const lines = await readLines(record)
+  assert.ok(lines.includes('tool wslpath'))
+  assert.ok(lines.includes(`recv-tool ${execPath}`), `wslpath argument must be complete Windows path: ${execPath}`)
+  assertExecTarget(lines, fakeNode)
+  assert.ok(lines.includes(`recv-node ${plan.entryArgs[0]}`), 'entry argument 1 passed verbatim')
+  assert.ok(lines.includes(`recv-node ${plan.entryArgs[1]}`), 'entry argument 2 passed verbatim')
+  assert.ok(lines.includes('recv-node --version'))
+  assert.ok(lines.includes('recv-node arg with space'))
+  assert.ok(!lines.includes('tool cygpath'))
 })
 
 test('win32 helmx shim execution: falls back to cygpath cleanly when wslpath is unavailable', async (t) => {
   if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
-  const { dir, helmx } = await prepareWin32Shim(execPath)
-  try {
-    const toolsDir = join(dir, 'tools')
-    await mkdir(toolsDir, { recursive: true })
-    const fakeNode = join(dir, 'fake-node')
-    await writeTool(dir, 'fake-node', FAKE_NODE_BODY)
-    await writeTool(toolsDir, 'cygpath', pathToolBody('cygpath', fakeNode))
-    const record = join(dir, 'record.log')
-    await runShScript(helmx, ['--version'], scriptEnv(toolsDir, record))
-    const lines = await readLines(record)
-    assert.ok(lines.includes('tool cygpath'))
-    assertExecTarget(lines, fakeNode)
-    assert.ok(!lines.includes('tool wslpath'), 'must not invoke wslpath when absent from PATH')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const { dir, helmx } = await prepareWin32Shim(t, execPath)
+  const toolsDir = join(dir, 'tools')
+  await mkdir(toolsDir, { recursive: true })
+  const fakeNode = join(dir, 'fake-node')
+  await writeTool(dir, 'fake-node', FAKE_NODE_BODY)
+  await writeTool(toolsDir, 'cygpath', pathToolBody('cygpath', fakeNode))
+  const record = join(dir, 'record.log')
+  await runShScript(helmx, ['--version'], scriptEnv(toolsDir, record))
+  const lines = await readLines(record)
+  assert.ok(lines.includes('tool cygpath'))
+  assertExecTarget(lines, fakeNode)
+  assert.ok(!lines.includes('tool wslpath'), 'must not invoke wslpath when absent from PATH')
 })
 
-/** Exit code 127 of a failed shim run (promisified execFile rejects with the child's error). */
 async function runExpectingExit(script: string, args: readonly string[], env: Record<string, string>): Promise<{ code: number | string; stderr: string }> {
   try {
     await runShScript(script, args, env)
@@ -408,52 +332,38 @@ async function runExpectingExit(script: string, args: readonly string[], env: Re
 test('win32 helmx shim execution: exits 127 with readable diagnostics when both wslpath and cygpath are missing', async (t) => {
   if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
-  const { dir, helmx } = await prepareWin32Shim(execPath)
-  try {
-    const emptyDir = join(dir, 'empty-path')
-    await mkdir(emptyDir, { recursive: true })
-    const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(emptyDir))
-    assert.equal(code, 127, `exit code must be 127; stderr:\n${stderr}`)
-    assert.ok(stderr.includes(execPath), `diagnostics must include Windows node path; stderr:\n${stderr}`)
-    assert.ok(stderr.includes('wslpath') && stderr.includes('cygpath'), `diagnostics must list attempted converters; stderr:\n${stderr}`)
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
+  const { dir, helmx } = await prepareWin32Shim(t, execPath)
+  const emptyDir = join(dir, 'empty-path')
+  await mkdir(emptyDir, { recursive: true })
+  const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(emptyDir))
+  assert.equal(code, 127, `exit code must be 127; stderr:\n${stderr}`)
+  assert.ok(stderr.includes(execPath), `diagnostics must include Windows node path; stderr:\n${stderr}`)
+  assert.ok(stderr.includes('wslpath') && stderr.includes('cygpath'), `diagnostics must list attempted converters; stderr:\n${stderr}`)
 })
 
 test('win32 helmx shim execution: rejects untrusted converter outputs (empty stdout or non-executable file) with exit 127', async (t) => {
   if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
   const execPath = 'C:\\Program Files\\nodejs\\node.exe'
-  // Case A: wslpath exits zero with empty stdout, cygpath missing.
   {
-    const { dir, helmx } = await prepareWin32Shim(execPath)
-    try {
-      const toolsDir = join(dir, 'tools')
-      await mkdir(toolsDir, { recursive: true })
-      await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath'))
-      const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(toolsDir, join(dir, 'record.log')))
-      assert.equal(code, 127, `empty output must abort execution; stderr:\n${stderr}`)
-      assert.ok(stderr.length > 0, 'must print diagnostics')
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+    const { dir, helmx } = await prepareWin32Shim(t, execPath)
+    const toolsDir = join(dir, 'tools')
+    await mkdir(toolsDir, { recursive: true })
+    await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath'))
+    const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(toolsDir, join(dir, 'record.log')))
+    assert.equal(code, 127, `empty output must abort execution; stderr:\n${stderr}`)
+    assert.ok(stderr.length > 0, 'must print diagnostics')
   }
-  // Case B: wslpath returns an existing non-executable plain file path.
   {
-    const { dir, helmx } = await prepareWin32Shim(execPath)
-    try {
-      const toolsDir = join(dir, 'tools')
-      await mkdir(toolsDir, { recursive: true })
-      const plain = join(toolsDir, 'plain.txt')
-      await writeFile(plain, 'not executable\n', 'utf8')
-      await chmod(plain, 0o644)
-      await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath', plain))
-      const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(toolsDir, join(dir, 'record.log')))
-      assert.equal(code, 127, `non-executable result must abort execution; stderr:\n${stderr}`)
-      assert.ok(stderr.includes('plain.txt'), `diagnostics must include resolved path; stderr:\n${stderr}`)
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
+    const { dir, helmx } = await prepareWin32Shim(t, execPath)
+    const toolsDir = join(dir, 'tools')
+    await mkdir(toolsDir, { recursive: true })
+    const plain = join(toolsDir, 'plain.txt')
+    await writeFile(plain, 'not executable\n', 'utf8')
+    await chmod(plain, 0o644)
+    await writeTool(toolsDir, 'wslpath', pathToolBody('wslpath', plain))
+    const { code, stderr } = await runExpectingExit(helmx, ['--version'], scriptEnv(toolsDir, join(dir, 'record.log')))
+    assert.equal(code, 127, `non-executable result must abort execution; stderr:\n${stderr}`)
+    assert.ok(stderr.includes('plain.txt'), `diagnostics must include resolved path; stderr:\n${stderr}`)
   }
 })
 
@@ -489,35 +399,27 @@ test('env injection: all three wrappers inject ELECTRON_RUN_AS_NODE=1 via env/se
 
 test('env injection live execution: POSIX shim takes effect via sh (child sees ELECTRON_RUN_AS_NODE=1)', async (t) => {
   if (posixSh === undefined) t.skip('no POSIX sh on this Windows host (Git for Windows / MSYS2 not installed): executing a sh shim needs one')
-  const dir = await mkdtemp(join(rootDir, 'env-real-'))
-  try {
-    // Use node binary itself as stand-in "Electron": shim runs env ELECTRON_RUN_AS_NODE=1 node -e 'print env'
-    const plan: CliShimPlan = {
-      execPath: process.execPath,
-      entryArgs: ['-e', 'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "<unset>")'],
-      env: { ELECTRON_RUN_AS_NODE: '1' },
-    }
-    const shim = join(dir, 'helmx')
-    await writeFile(shim, buildPosixHostShim(plan), 'utf8')
-    await chmod(shim, 0o755)
-    // Launch from a deliberately polluted environment to verify shim overrides rather than inherits it.
-    const { stdout } = await runShScript(shim, [], { ...process.env, ELECTRON_RUN_AS_NODE: 'polluted' } as Record<string, string>)
-    assert.equal(stdout, '1', 'shim must inject ELECTRON_RUN_AS_NODE=1 into CLI child process')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
+  const dir = useTempDir(t, 'helmx-cli-env-real-')
+  const plan: CliShimPlan = {
+    execPath: process.execPath,
+    entryArgs: ['-e', 'process.stdout.write(process.env.ELECTRON_RUN_AS_NODE ?? "<unset>")'],
+    env: { ELECTRON_RUN_AS_NODE: '1' },
   }
+  const shim = join(dir, 'helmx')
+  await writeFile(shim, buildPosixHostShim(plan), 'utf8')
+  await chmod(shim, 0o755)
+  const { stdout } = await runShScript(shim, [], { ...process.env, ELECTRON_RUN_AS_NODE: 'polluted' } as Record<string, string>)
+  assert.equal(stdout, '1', 'shim must inject ELECTRON_RUN_AS_NODE=1 into CLI child process')
 })
 
-test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without probing repo tree; preserves default when unset', async () => {
-  const dir = await mkdtemp(join(rootDir, 'explicit-entry-'))
+test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without probing repo tree; preserves default when unset', async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-explicit-entry-')
   const entry = '/opt/helmx-release/cli/dist/index.js'
   const prev = process.env.HELMX_CLI_ENTRY
   try {
     process.env.HELMX_CLI_ENTRY = entry
-    // Host platform injected so the entry-resolution contract (not the host's shim dialect) is what gets locked.
     await install(dir, { platform: 'linux' })
     const content = await readFile(join(dir, 'bin', 'helmx'), 'utf8')
-    // entryArgs contains the explicit path alone, free of repo tsx/source probes.
     assert.ok(content.includes(shQuote(entry)), 'shim must point to HELMX_CLI_ENTRY')
     assert.ok(!content.includes('tsx'), 'explicit entrypoint must not probe repo tsx')
     assert.ok(!content.includes('src/index.ts'), 'explicit entrypoint must not probe repo CLI sources')
@@ -525,35 +427,19 @@ test('HELMX_CLI_ENTRY: generates shim directly from explicit entrypoint without 
   } finally {
     if (prev === undefined) delete process.env.HELMX_CLI_ENTRY
     else process.env.HELMX_CLI_ENTRY = prev
-    await rm(dir, { recursive: true, force: true })
   }
 })
 
-// ---------------------------------------------------------------------------
-// 7. Kernel port contract: CliBinDirectoryPort shape and explicit failure state
-// ---------------------------------------------------------------------------
-
-// Compile-time lock: the Hub installer must satisfy the kernel's narrow port with nothing beyond the
-// kernel-provided host facts (`dataDir` + `onWarning`); the platform / execPath seams stay optional.
 const cliBinPort: CliBinDirectoryPort = installCliBinDir
 assert.equal(typeof cliBinPort, 'function')
 
-test('write failure: reports exactly one warning with the OS diagnosis and resolves undefined (no throw, no fabricated dir)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'write-fail-'))
-  try {
-    // A regular file at the bin path makes mkdir fail (EEXIST); nothing below it can be written.
-    await writeFile(join(dir, 'bin'), 'not a directory', 'utf8')
-    const installed = await install(dir, { platform: 'linux' })
-    assert.equal(installed.dir, undefined, 'a failed install must not return a directory')
-    assert.equal(installed.warnings.length, 1, 'the failure is reported exactly once')
-    assert.equal(installed.warnings[0]?.title, 'Failed to generate helmx CLI wrapper script')
-    assert.ok(installed.warnings[0]?.body.includes(join(dir, 'bin')), `warning body carries the OS diagnosis (offending path); got: ${installed.warnings[0]?.body}`)
-    assert.equal(await readFile(join(dir, 'bin'), 'utf8'), 'not a directory', 'the blocking file is left untouched')
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
-test('teardown: clean up temporary directory', () => {
-  rmSync(rootDir, { recursive: true, force: true })
+test('write failure: reports exactly one warning with the OS diagnosis and resolves undefined (no throw, no fabricated dir)', async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-write-fail-')
+  await writeFile(join(dir, 'bin'), 'not a directory', 'utf8')
+  const installed = await install(dir, { platform: 'linux' })
+  assert.equal(installed.dir, undefined, 'a failed install must not return a directory')
+  assert.equal(installed.warnings.length, 1, 'the failure is reported exactly once')
+  assert.equal(installed.warnings[0]?.title, 'Failed to generate helmx CLI wrapper script')
+  assert.ok(installed.warnings[0]?.body.includes(join(dir, 'bin')), `warning body carries the OS diagnosis (offending path); got: ${installed.warnings[0]?.body}`)
+  assert.equal(await readFile(join(dir, 'bin'), 'utf8'), 'not a directory', 'the blocking file is left untouched')
 })

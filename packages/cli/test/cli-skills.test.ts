@@ -15,6 +15,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import {
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
   startMockHub,
@@ -35,16 +36,11 @@ const CATALOG_OK = {
 }
 
 test('skills list without scope flags keeps Hub global GET semantics', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/skills': () => ({ body: [{ id: 'helmx-cli', name: 'Helmx CLI', references: [] }] }),
-    },
-    { autoRegisterCleanup: t },
-  )
+    }, { env: { HELMX_CONVERSATION_ID: '7' } })
   // HELMX_CONVERSATION_ID present must NOT reroute an unflagged call
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
-  const r = await runCliCaptured(['skills', 'list', '--json'], env)
+  const r = await run(['skills', 'list', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/skills/scoped/catalog')).length, 0)
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)
@@ -52,16 +48,11 @@ test('skills list without scope flags keeps Hub global GET semantics', async (t)
 })
 
 test('skills list --current resolves conversation coordinates and requests scoped catalog explicitly', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
       'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: CATALOG_OK }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--json'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'list', '--current', '--json'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.hits.find((h) => h.method === 'GET' && h.path.startsWith('/api/skills/scoped/catalog?'))
   assert.ok(hit, 'GET /api/skills/scoped/catalog must be called')
@@ -72,16 +63,11 @@ test('skills list --current resolves conversation coordinates and requests scope
 })
 
 test('skills list --current defaults a missing conversation nodeId to local', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/conversations/5?limit=1': () => ({ body: { id: 5, title: 'local chat', cwd: '/home/me/proj' } }),
       'GET /api/skills/scoped/catalog?nodeId=local&cwd=%2Fhome%2Fme%2Fproj': () => ({ body: CATALOG_OK }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '5' })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--json'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '5' } })
+  const r = await run(['skills', 'list', '--current', '--json'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
   const params = new URL(`http://hub${hit.path}`).searchParams
@@ -90,40 +76,29 @@ test('skills list --current defaults a missing conversation nodeId to local', as
 })
 
 test('skills list --current fails explicitly when the conversation has no bound cwd', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/conversations/7?limit=1': () => ({ body: { id: 7, title: 'bare', cwd: '' } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--json'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '7' } })
+  const r = await run(['skills', 'list', '--current', '--json'])
   assert.notEqual(r.code, 0)
   assert.equal(parseCliError(r).code, 'conversation_without_cwd')
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/skills/')).length, 0)
 })
 
 test('skills list --current without HELMX_CONVERSATION_ID fails explicitly', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub({}, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--json'], makeCliEnv(hub.url, dir))
+  const { hub, run } = await openMockHubCli(t, {})
+  const r = await run(['skills', 'list', '--current', '--json'])
   assert.notEqual(r.code, 0)
   assert.equal(parseCliError(r).code, 'current_conversation_missing')
   assert.equal(hub.hits.length, 0)
 })
 
 test('skills list --node+--cwd sends explicit query coordinates without conversationId', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: CATALOG_OK }),
-    },
-    { autoRegisterCleanup: t },
-  )
+    }, { env: { HELMX_CONVERSATION_ID: '9' } })
   // Even inside a managed turn, explicit coordinates never attach conversation context
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
-  const r = await runCliCaptured(['skills', 'list', '--node', 'node-a', '--cwd', '/srv/work', '--json'], env)
+  const r = await run(['skills', 'list', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
   const params = new URL(`http://hub${hit.path}`).searchParams
@@ -133,20 +108,15 @@ test('skills list --node+--cwd sends explicit query coordinates without conversa
 })
 
 test('skills list --node works standalone without --cwd; --cwd alone without --node fails explicitly', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
   const catalogNodeOnly = {
     nodeId: 'node-a',
     skills: [{ id: 'node-shared', name: 'Node Shared', references: [], source: 'node' }],
     shadowedNodeSkillIds: [],
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/skills/scoped/catalog?nodeId=node-a': () => ({ body: catalogNodeOnly }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const onlyNode = await runCliCaptured(['skills', 'list', '--node', 'node-a', '--json'], env)
+    })
+  const onlyNode = await run(['skills', 'list', '--node', 'node-a', '--json'])
   assert.equal(onlyNode.code, 0, onlyNode.err)
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/scoped/catalog?'))!
   const params = new URL(`http://hub${hit.path}`).searchParams
@@ -154,23 +124,18 @@ test('skills list --node works standalone without --cwd; --cwd alone without --n
   assert.equal(params.get('cwd'), null)
   assert.deepEqual(JSON.parse(onlyNode.out), catalogNodeOnly)
 
-  const humanNode = await runCliCaptured(['skills', 'list', '--node', 'node-a'], env)
+  const humanNode = await run(['skills', 'list', '--node', 'node-a'])
   assert.equal(humanNode.code, 0, humanNode.err)
   assert.ok(humanNode.out.includes('scope: node=node-a\n'), humanNode.out)
 
-  const onlyCwd = await runCliCaptured(['skills', 'list', '--cwd', '/srv/work', '--json'], env)
+  const onlyCwd = await run(['skills', 'list', '--cwd', '/srv/work', '--json'])
   assert.equal(parseCliError(onlyCwd).code, 'missing_required_flag')
   assert.equal(hub.hits.length, 2, '--cwd without --node never hits the server')
 })
 
 test('skills read --node works standalone without --cwd', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    { 'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }) },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const r = await runCliCaptured(['skills', 'read', 'node-shared', '--node', 'node-a'], env)
+  const { hub, run } = await openMockHubCli(t, { 'GET /api/skills/node-shared?nodeId=node-a': () => ({ body: { text: '# node machine manual' } }) })
+  const r = await run(['skills', 'read', 'node-shared', '--node', 'node-a'])
   assert.equal(r.code, 0, r.err)
   assert.ok(r.out.startsWith('# node machine manual'))
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/node-shared'))!
@@ -180,36 +145,27 @@ test('skills read --node works standalone without --cwd', async (t) => {
 })
 
 test('skills list --current conflicts with explicit --node/--cwd', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub({}, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--node', 'node-a', '--cwd', '/srv/work', '--json'], env)
+  const { hub, run } = await openMockHubCli(t, {}, { env: { HELMX_CONVERSATION_ID: '7' } })
+  const r = await run(['skills', 'list', '--current', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
   assert.equal(parseCliError(r).code, 'conflicting_flags')
   assert.equal(hub.hits.length, 0)
 })
 
 test('skills list rejects empty --node/--cwd values locally', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub({}, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
-  const r = await runCliCaptured(['skills', 'list', '--node', '  ', '--cwd', '/srv/work', '--json'], env)
+  const { hub, run } = await openMockHubCli(t, {})
+  const r = await run(['skills', 'list', '--node', '  ', '--cwd', '/srv/work', '--json'])
   assert.equal(parseCliError(r).code, 'invalid_flag_value')
   assert.equal(hub.hits.length, 0)
 })
 
 test('skills list human output renders scope, shadowed ids, and nodeUnavailable diagnostics', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
       'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
         body: { ...CATALOG_OK, nodeUnavailable: 'node node-a is offline' },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'list', '--current'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'list', '--current'])
   assert.equal(r.code, 0, r.err)
   assert.ok(r.out.includes('scope: node=local cwd=/srv/work'), r.out)
   assert.ok(r.out.includes('deploy'), 'merged skill table must list node skills')
@@ -218,33 +174,23 @@ test('skills list human output renders scope, shadowed ids, and nodeUnavailable 
 })
 
 test('skills list fails explicitly on malformed scoped catalog responses', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
       'GET /api/skills/scoped/catalog?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
         body: { nodeId: 'local', cwd: '/w', skills: 'nope', shadowedNodeSkillIds: [] },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'list', '--current', '--json'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'list', '--current', '--json'])
   assert.notEqual(r.code, 0)
   assert.equal(parseCliError(r).code, 'invalid_response')
 })
 
 test('skills read --current requests GET /api/skills/:id with resolved coordinates and prints text', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/conversations/42?limit=1': () => ({ body: { id: 42, title: 'work', nodeId: 'node-a', cwd: '/srv/work' } }),
       'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: '# node skill manual' } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'read', 'deploy', '--current'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'read', 'deploy', '--current'])
   assert.equal(r.code, 0, r.err)
   assert.ok(r.out.startsWith('# node skill manual'))
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/deploy'))!
@@ -254,20 +200,12 @@ test('skills read --current requests GET /api/skills/:id with resolved coordinat
 })
 
 test('skills read --node+--cwd passes path in query params; --json echoes {text}', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/skills/deploy?path=refs%2Frunbook.md&nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({
         body: { text: 'runbook content' },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const r = await runCliCaptured(
-    ['skills', 'read', 'deploy', '--path', 'refs/runbook.md', '--node', 'node-a', '--cwd', '/srv/work', '--json'],
-    env,
-  )
+    })
+  const r = await run(['skills', 'read', 'deploy', '--path', 'refs/runbook.md', '--node', 'node-a', '--cwd', '/srv/work', '--json'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.hits.find((h) => h.path.startsWith('/api/skills/deploy'))!
   const params = new URL(`http://hub${hit.path}`).searchParams
@@ -278,30 +216,20 @@ test('skills read --node+--cwd passes path in query params; --json echoes {text}
 })
 
 test('skills read scoped fails explicitly on malformed responses', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       [CONVERSATION_42]: () => ({ body: CONVERSATION_42_BODY }),
       'GET /api/skills/deploy?nodeId=node-a&cwd=%2Fsrv%2Fwork': () => ({ body: { text: 42 } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'read', 'deploy', '--current', '--json'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'read', 'deploy', '--current', '--json'])
   assert.notEqual(r.code, 0)
   assert.equal(parseCliError(r).code, 'invalid_response')
 })
 
 test('skills read stays on GET /api/skills/:id when no scope flags are passed', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-skills-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/skills/demo': () => ({ body: { text: 'hub skill' } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '42' })
-  const r = await runCliCaptured(['skills', 'read', 'demo'], env)
+    }, { env: { HELMX_CONVERSATION_ID: '42' } })
+  const r = await run(['skills', 'read', 'demo'])
   assert.equal(r.code, 0, r.err)
   assert.ok(r.out.startsWith('hub skill'))
   assert.equal(hub.hits.filter((h) => h.path.includes('/api/actions/')).length, 0)

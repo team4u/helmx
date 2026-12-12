@@ -23,12 +23,10 @@ import { AccountService } from '@helmx/platform'
 import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { makeConversationSummary } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
+import { createHttpTestKernel, makeSummary, parseSseBlocks } from './helpers/mock-kernel.js'
 
-function makeConversation(id: number) {
-  return makeConversationSummary({ id, profileId: 'default' })
-}
+const makeConversation = (id: number) => makeSummary(id, `conversation ${id}`, { profileId: 'default' })
 
 let dataDir: string
 let pluginHost: PluginHost
@@ -43,8 +41,6 @@ let globalFrames: HelmxEventFrame[] = []
 
 const backend: PluginHostBackend = {
   ...createPluginHostBackendFixture(),
-  dispatchTrigger: async () => {},
-  deliverAgentReport: async () => {},
   createConversation: async () => makeConversation(42),
   listConversations: () => [...existing].map(makeConversation),
   getConversation: (id) => {
@@ -52,19 +48,6 @@ const backend: PluginHostBackend = {
     return makeConversation(id)
   },
   updateConversation: async (id) => makeConversation(id),
-  manageConversation: () => () => {},
-  markConversationOwnership: () => {},
-  createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
-  cancelAsk: async () => {},
-  onEvent: () => () => {},
-  getConversationOwnership(): 'helmx' | 'human' {
-    return 'human'
-  },
-  spawnAgent: async () => ({}),
-  runGate: async () => ({ ok: true, output: '' }),
-  execEnv: async () => {
-    throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501)
-  },
   emitEvent(type: string, payload: unknown) {
     if (type === 'plugin.session_doc.updated') {
       sessionDocHub.dispatch(payload)
@@ -84,9 +67,9 @@ beforeEach(async () => {
   memorySessionStore.clear()
   const auth = new AccountService(dataDir)
   const processTokens = new ProcessTokenAuthority(dataDir)
-  const setup = await auth.setup('test-password-123')
-  token = setup.token
-  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(),
+  token = (await auth.setup('test-password-123')).token
+  pluginHost = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
     dataDir,
     host: backend,
     docs: new MemoryDocStore(),
@@ -100,7 +83,8 @@ beforeEach(async () => {
           if (k.startsWith(prefix)) memorySessionStore.delete(k)
         }
       },
-      listConversationIds: (p, n) => [...memorySessionStore.keys()].filter((k) => k.startsWith(`${p}\0${n}\0`)).map((k) => Number(k.split('\0')[2])),
+      listConversationIds: (p, n) =>
+        [...memorySessionStore.keys()].filter((k) => k.startsWith(`${p}\0${n}\0`)).map((k) => Number(k.split('\0')[2])),
       flush: async () => {},
     },
   })
@@ -112,21 +96,11 @@ beforeEach(async () => {
       ctx.doc('global', { g: 1 }, { public: true })
     },
   })
-  const kernel = {
+  const kernel = createHttpTestKernel({
     dataDir,
     auth,
     processTokens,
-    events: {
-      openStream: (): never => {
-        throw new HelmxError('not_implemented', 'global event stream is not wired in this fixture', 501)
-      },
-    },
     sessionDocEvents: sessionDocHub,
-    profiles: new Proxy({}, { get: () => async () => [] }) as never,
-    skills: new Proxy({}, { get: () => async () => [] }) as never,
-    credentials: new Proxy({}, { get: () => async () => [] }) as never,
-    providers: new Proxy({}, { get: () => async () => [] }) as never,
-    artifacts: new Proxy({}, { get: () => { throw new HelmxError('not_found', 'x', 404) } }) as never,
     plugins: pluginHost,
     conversations: {
       listConversations: () => [...existing].map(makeConversation),
@@ -138,36 +112,8 @@ beforeEach(async () => {
         if (!existing.has(id)) throw new HelmxError('not_found', `conversation missing: ${id}`, 404)
         throw new HelmxError('not_found', `entry ${entryId} missing in conversation ${id}`, 404)
       },
-      createConversation: async () => makeConversation(3),
-      updateConversation: async (id: number) => makeConversation(id),
-      deleteConversation: async () => {},
-      deleteConversations: async (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
-      submitInput: async () => ({ submissionId: 's' }),
-      waitForInput: async (id: number) => ({ conversationId: id, submissionId: 's', text: '', entry: { id: 'e', kind: 'user' } }) as never,
-      abortConversation: async () => {},
-      resetConversation: async (id: number) => makeConversation(id),
-      compactConversation: async (id: number) => ({ taskId: 1, conversation: makeConversation(id) }) as never,
-      forkConversation: async (id: number) => makeConversation(id + 100),
-      search: async () => [],
     },
-    asks: {
-      listAsks: () => [],
-      answerAsk: async () => ({ id: 'x' } as never),
-      cancelAsk: async () => ({ id: 'x' } as never),
-    },
-    models: {
-      listModels: async () => ({ models: [], thinkingLevels: {} }),
-      listModelProviders: () => [],
-    },
-    nodes: {
-      listNodes: async () => [],
-      issueNodeToken: async () => ({ nodeId: 'local', token: 't', createdAt: 0 }),
-      removeNode: async () => {},
-      execEnv: async () => {
-        throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501)
-      },
-    },
-  } as unknown as KernelHttpTarget
+  })
   testKernel = kernel
   const handle = await startHub({ kernel, port: 0 })
   hubUrl = handle.url
@@ -264,20 +210,7 @@ test('dedicated SSE returns 404 when plugin disabled or conversation deleted (ba
 // GET /api/session-docs/events: multiplexed SessionDoc SSE endpoint
 // ---------------------------------------------------------------------------
 
-function parseMultiplexBlocks(text: string): Array<{ event: string; data: unknown }> {
-  const frames: Array<{ event: string; data: unknown }> = []
-  for (const block of text.split('\n\n')) {
-    if (block.trim() === '' || block.trimStart().startsWith(':')) continue
-    let event = 'message'
-    let data = ''
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event: ')) event = line.slice('event: '.length)
-      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-    }
-    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
-  }
-  return frames
-}
+const parseMultiplexBlocks = (text: string) => parseSseBlocks(text).filter((f) => f.data !== null)
 
 test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, doc/plugin 404/400, and routing parity', async () => {
   // 1. Unauthenticated -> 401

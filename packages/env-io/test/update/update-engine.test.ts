@@ -10,7 +10,7 @@
  * Uses injected stageExtractor / layout fixtures and mocked fetch; the only real
  * subprocess is the runNpm group-kill regression (POSIX only).
  */
-import { test, describe } from 'vitest';
+import { test, it, describe } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import rawFs from 'node:fs';
@@ -19,7 +19,7 @@ import process from 'node:process';
 import { createHash } from 'node:crypto';
 import * as tar from 'tar';
 import { sleep as delay } from '@helmx/test-kit';
-import { makeTempDir as tempDir } from '@helmx/test-kit/node';
+import { useTempDir } from '@helmx/test-kit/node';
 import {
   atomicWriteJson,
   controlEndpoint,
@@ -218,8 +218,8 @@ test('normalizeTargetVersion: trims whitespace, strips single v prefix, and vali
 // 2. State records: current.json / update-blocked.json
 // ---------------------------------------------------------------------------
 
-test('record read/write: ENOENT returns null, atomic 0600 writes, idempotent delete/clear', async () => {
-  const dir = await tempDir('helmx-update-');
+test('record read/write: ENOENT returns null, atomic 0600 writes, idempotent delete/clear', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   assert.equal(await readCurrentRelease(dir), null);
   assert.equal(await readBlockedRelease(dir), null);
 
@@ -246,13 +246,11 @@ test('record read/write: ENOENT returns null, atomic 0600 writes, idempotent del
   await clearBlockedRelease(dir);
   assert.equal(await readCurrentRelease(dir), null);
   assert.equal(await readBlockedRelease(dir), null);
-  await deleteCurrentRelease(dir); // idempotent
-  await fs.rm(dir, { recursive: true, force: true });
+  await deleteCurrentRelease(dir);
 });
 
-test('record corruption: non-JSON, missing fields, and bad entries throw explicitly rather than returning null', async () => {
-  const dir = await tempDir('helmx-update-');
-  await fs.mkdir(dir, { recursive: true });
+test('record corruption: non-JSON, missing fields, and bad entries throw explicitly rather than returning null', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await fs.writeFile(path.join(dir, 'current.json'), '{ not json', 'utf8');
   await assert.rejects(() => readCurrentRelease(dir), /corrupt/);
   await fs.writeFile(path.join(dir, 'current.json'), JSON.stringify({ version: '1.0.0' }), 'utf8');
@@ -267,7 +265,6 @@ test('record corruption: non-JSON, missing fields, and bad entries throw explici
   await assert.rejects(() => readCurrentRelease(dir), /entries\.entryPath/);
   await fs.writeFile(path.join(dir, 'update-blocked.json'), '[]', 'utf8');
   await assert.rejects(() => readBlockedRelease(dir), /corrupt/);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -295,8 +292,8 @@ test('filterRpcRegistryUrl: allows only official npm and HELMX_NPM_REGISTRY, rej
 // ---------------------------------------------------------------------------
 
 describe('update-engine', { concurrent: true }, () => {
-test('checkForUpdate: queries the spec package latest, compares semver, and passes through blocked record', async () => {
-  const dir = await tempDir('helmx-update-');
+test('checkForUpdate: queries the spec package latest, compares semver, and passes through blocked record', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   await writeBlockedRelease(dir, { version: '1.5.0', reason: 'boom', at: new Date().toISOString() });
   const { fetchFn, urls } = makeRegistryFetch('1.2.0');
   const result = await checkForUpdate(dir, NODE_SPEC, { currentVersion: '1.0.0', fetchFn });
@@ -312,7 +309,7 @@ test('checkForUpdate: queries the spec package latest, compares semver, and pass
   assert.equal(fromState.currentVersion, '1.1.0');
 
   // getFallbackVersion is consulted only when state and explicit input are both absent
-  const dir2 = await tempDir('helmx-update-');
+  const dir2 = useTempDir(t, 'helmx-update-')
   const withFallback = await checkForUpdate(dir2, { ...NODE_SPEC, getFallbackVersion: () => '0.0.1' }, { fetchFn: makeRegistryFetch('0.0.1').fetchFn });
   assert.equal(withFallback.currentVersion, '0.0.1');
   assert.equal(withFallback.updateAvailable, false);
@@ -323,12 +320,10 @@ test('checkForUpdate: queries the spec package latest, compares semver, and pass
   // Invalid version returned by the registry must fail explicitly
   const bad = makeRegistryFetch('not-semver');
   await assert.rejects(() => checkForUpdate(dir, NODE_SPEC, { currentVersion: '1.0.0', fetchFn: bad.fetchFn }), /invalid SemVer/);
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.rm(dir2, { recursive: true, force: true });
 });
 
-test('checkForUpdate: HTTP errors and timeouts throw explicitly', async () => {
-  const dir = await tempDir('helmx-update-');
+test('checkForUpdate: HTTP errors and timeouts throw explicitly', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const fail: typeof fetch = async () => new Response('nope', { status: 404, statusText: 'Not Found' });
   await assert.rejects(() => checkForUpdate(dir, NODE_SPEC, { currentVersion: '1.0.0', fetchFn: fail }), /404/);
   const timeout_: typeof fetch = async () => {
@@ -340,7 +335,6 @@ test('checkForUpdate: HTTP errors and timeouts throw explicitly', async () => {
     () => checkForUpdate(dir, NODE_SPEC, { currentVersion: '1.0.0', registryUrl: 'http://127.0.0.1:1', fetchFn: timeout_ }),
     /failed to query latest version.*request timed out/,
   );
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
@@ -388,8 +382,8 @@ test('fetchLatestVersion: default tag queries /latest; tag parameter queries the
   await assert.rejects(() => fetchLatestVersion(registry, NODE_PACKAGE, latest.fetchFn, '1.2.3'), /not a dist-tag/);
 });
 
-test('checkForUpdate/performUpdate: tag option threads through to the dist-tag URL', async () => {
-  const dir = await tempDir('helmx-update-');
+test('checkForUpdate/performUpdate: tag option threads through to the dist-tag URL', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const beta = makeVerifiedRegistryFetch({ version: '2.0.0-beta.1' });
   const check = await checkForUpdate(dir, { ...NODE_SPEC, getFallbackVersion: () => '1.0.0' }, { fetchFn: beta.fetchFn, tag: 'beta' });
   assert.equal(check.latestVersion, '2.0.0-beta.1');
@@ -407,11 +401,10 @@ test('checkForUpdate/performUpdate: tag option threads through to the dist-tag U
   });
   assert.equal(result.targetVersion, '2.0.0-beta.1');
   assert.equal((await readCurrentRelease(dir))?.version, '2.0.0-beta.1');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('downloadVerifiedTarball: fetches manifest, downloads, and verifies SHA-512 integrity', async () => {
-  const dir = await tempDir('helmx-update-');
+test('downloadVerifiedTarball: fetches manifest, downloads, and verifies SHA-512 integrity', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const dest = path.join(dir, 'pkg-1.0.0.tgz');
   const good = makeVerifiedRegistryFetch({ version: '1.0.0' });
   await downloadVerifiedTarball('https://registry.example.com', NODE_PACKAGE, '1.0.0', dest, good.fetchFn);
@@ -443,15 +436,14 @@ test('downloadVerifiedTarball: fetches manifest, downloads, and verifies SHA-512
     () => downloadVerifiedTarball('https://registry.example.com', NODE_PACKAGE, '1.0.0', dest, wrongName),
     /package name mismatch/,
   );
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
 // 5. stageRelease: extractor channel, layout validation, .complete cache
 // ---------------------------------------------------------------------------
 
-test('stageRelease: stageExtractor builds immutable candidate dir and writes .complete; subsequent call reuses cache', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: stageExtractor builds immutable candidate dir and writes .complete; subsequent call reuses cache', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const staged = await stageRelease(dir, '1.2.3', undefined, { stageExtractor: fakeExtractor });
   assert.equal(staged.version, '1.2.3');
   assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', '1.2.3') + path.sep));
@@ -466,11 +458,10 @@ test('stageRelease: stageExtractor builds immutable candidate dir and writes .co
   assert.equal(staged2.releaseDir, staged.releaseDir); // reuses cached candidate without creating a new one
   assert.equal(staged2.reused, true, 'a revalidated .complete hit is reported as reused');
   await assert.rejects(() => stageRelease(dir, 'bad-version', undefined, { stageExtractor: fakeExtractor }), UpgradeRejectedError);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: rejects escaping or absolute stageExtractor paths without leaving staging dirs behind', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: rejects escaping or absolute stageExtractor paths without leaving staging dirs behind', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   await assert.rejects(
     () =>
       stageRelease(dir, '1.0.0', undefined, {
@@ -487,11 +478,10 @@ test('stageRelease: rejects escaping or absolute stageExtractor paths without le
   );
   const entries = await fs.readdir(path.join(dir, 'releases', '1.0.0'));
   assert.ok(entries.every((e) => e === '.complete' || !e.startsWith('.staging')), 'must not leave .staging directories behind on failure');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: layout resolveEntries is held to the same relative-inside-root contract', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: layout resolveEntries is held to the same relative-inside-root contract', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   // A valid npm-origin cache plus a layout whose resolveEntries escapes the release dir:
   // revalidation resolves entries through the layout and must reject the escape.
   await makeNpmReleaseCache(dir, '4.3.0');
@@ -503,17 +493,15 @@ test('stageRelease: layout resolveEntries is held to the same relative-inside-ro
     () => stageRelease(dir, '4.3.0', escapingLayout, { fetchFn: offlineFetch }),
     /escapes staging directory/,
   );
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: rejects calls with neither a layout nor a stageExtractor', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: rejects calls with neither a layout nor a stageExtractor', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   await assert.rejects(() => stageRelease(dir, '1.0.0', undefined, {}), UpgradeRejectedError);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease (npm path): rejects metadata name mismatch, tampered integrity, missing integrity, and version mismatch', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease (npm path): rejects metadata name mismatch, tampered integrity, missing integrity, and version mismatch', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
 
   // a) Metadata package name mismatch
   const wrongMeta: typeof fetch = async (input) => {
@@ -555,11 +543,10 @@ test('stageRelease (npm path): rejects metadata name mismatch, tampered integrit
   };
   await assert.rejects(() => stageRelease(dir, '1.0.0', NODE_LAYOUT, { fetchFn: versionMismatch }), /version mismatch/);
 
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: force bypasses cache and creates a new candidate while preserving the previous one', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: force bypasses cache and creates a new candidate while preserving the previous one', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const first = await stageRelease(dir, '2.0.0', undefined, { stageExtractor: fakeExtractor });
   let extractorRuns = 0;
   const countingExtractor: typeof fakeExtractor = async (stagingDir, version) => {
@@ -585,11 +572,10 @@ test('stageRelease: force bypasses cache and creates a new candidate while prese
   assert.equal(again.releaseDir, forced.releaseDir);
   assert.equal(again.reused, true);
   assert.equal(extractorRuns, 1);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: a .complete whose version disagrees with the target is not reused — a fresh candidate is staged and reported as such', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: a .complete whose version disagrees with the target is not reused — a fresh candidate is staged and reported as such', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const first = await stageRelease(dir, '6.0.0', undefined, { stageExtractor: fakeExtractor });
   assert.equal(first.reused, false);
   // Tamper the marker version: the candidate on disk still matches the target, but the marker
@@ -614,11 +600,10 @@ test('stageRelease: a .complete whose version disagrees with the target is not r
   assert.equal(cached.releaseDir, fresh.releaseDir);
   assert.equal(cached.reused, true);
   assert.equal(extractorRuns, 1);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: rejects .complete paths escaping version or candidate dir without deleting old candidate', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: rejects .complete paths escaping version or candidate dir without deleting old candidate', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
   const staged = await stageRelease(dir, '3.0.0', undefined, { stageExtractor: fakeExtractor });
   const completePath = path.join(dir, 'releases', '3.0.0', '.complete');
   const outside = JSON.parse(await fs.readFile(completePath, 'utf8'));
@@ -640,55 +625,31 @@ test('stageRelease: rejects .complete paths escaping version or candidate dir wi
   await fs.rm(staged.entries['entryPath']!);
   await assert.rejects(() => stageRelease(dir, '3.0.0', undefined, { stageExtractor: fakeExtractor }), /missing entry file/);
   assert.ok(await fs.access(path.dirname(staged.entries['entryPath']!)).then(() => true, () => false));
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: npm-origin cache reuse revalidates installed packages without touching the network', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: npm-origin cache reuse revalidates installed packages without touching the network', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   const fixture = await makeNpmReleaseCache(dir, '4.0.0');
   const staged = await stageRelease(dir, '4.0.0', NODE_LAYOUT, { fetchFn: offlineFetch });
   assert.equal(staged.releaseDir, fixture.candidateDir);
   assert.equal(staged.reused, true, 'an npm-origin cache hit is reported as reused');
   assert.equal(staged.entries['entryPath'], path.join(fixture.nodePkgDir, 'dist', 'cli.js'));
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease: npm cache revalidation checks installed package.json versions of every layout package', async () => {
-  const dir = await tempDir('helmx-update-');
-  // @helmx/cli package.json carries a mismatched version -> reuse rejected
-  await makeNpmReleaseCache(dir, '4.0.0', { cliVersion: '3.9.9' });
-  await assert.rejects(
-    () => stageRelease(dir, '4.0.0', NODE_LAYOUT, { stageExtractor: fakeExtractor }),
-    /installed package name\/version mismatch.*@helmx\/cli/,
-  );
-  await fs.rm(dir, { recursive: true, force: true });
+it.for([
+  { label: 'mismatched layout package version', version: '4.0.0', opts: { cliVersion: '3.9.9' }, stageOpts: { stageExtractor: fakeExtractor }, match: /installed package name\/version mismatch.*@helmx\/cli/ },
+  { label: 'missing requiredFiles', version: '4.1.0', opts: { omitCliEntry: true }, stageOpts: { fetchFn: offlineFetch }, match: /required file dist\/index\.js/ },
+  { label: 'missing bin declaration', version: '4.1.0', opts: { cliBin: null }, stageOpts: { fetchFn: offlineFetch }, match: /missing bin declaration for "helmx"/ },
+  { label: 'missing bin target file', version: '4.1.0', opts: { cliBin: { helmx: './dist/missing.js' } }, stageOpts: { fetchFn: offlineFetch }, match: /bin target file missing/ },
+] as const)('stageRelease: npm cache revalidation rejects $label', async ({ version, opts, stageOpts, match }, t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  await makeNpmReleaseCache(dir, version, opts);
+  await assert.rejects(() => stageRelease(dir, version, NODE_LAYOUT, stageOpts), match);
 });
 
-test('stageRelease: npm cache revalidation enforces requiredFiles and requiredBins from the layout', async () => {
-  const dir = await tempDir('helmx-update-');
-  // a) required file missing (@helmx/cli dist/index.js)
-  await makeNpmReleaseCache(dir, '4.1.0', { omitCliEntry: true });
-  await assert.rejects(() => stageRelease(dir, '4.1.0', NODE_LAYOUT, { fetchFn: offlineFetch }), /required file dist\/index\.js/);
-  await fs.rm(dir, { recursive: true, force: true });
-
-  // b) bin declaration missing entirely
-  const dir2 = await tempDir('helmx-update-');
-  await makeNpmReleaseCache(dir2, '4.1.0', { cliBin: null });
-  await assert.rejects(() => stageRelease(dir2, '4.1.0', NODE_LAYOUT, { fetchFn: offlineFetch }), /missing bin declaration for "helmx"/);
-  await fs.rm(dir2, { recursive: true, force: true });
-
-  // c) bin declared but target file missing
-  const dir3 = await tempDir('helmx-update-');
-  await makeNpmReleaseCache(dir3, '4.1.0', { cliBin: { helmx: './dist/missing.js' } });
-  await assert.rejects(() => stageRelease(dir3, '4.1.0', NODE_LAYOUT, { fetchFn: offlineFetch }), /bin target file missing/);
-  await fs.rm(dir3, { recursive: true, force: true });
-});
-
-test('stageRelease: npm cache reuse rejects marker entries that disagree with layout resolution', async () => {
-  const dir = await tempDir('helmx-update-');
+test('stageRelease: npm cache reuse rejects marker entries that disagree with layout resolution', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   const candidateDir = path.join(dir, 'releases', '4.2.0', '11111111-2222-3333-4444-555555555555');
-  // Record an entry pointing at a different (existing) file inside the candidate dir:
-  // disk checks pass, but the fresh layout resolution disagrees with the marker.
   const decoyEntry = path.join(candidateDir, 'node_modules', '@helmx', 'other', 'dist', 'cli.js');
   await makeNpmReleaseCache(dir, '4.2.0', {
     markerEntries: { entryPath: decoyEntry, cliBinDir: path.join(candidateDir, 'node_modules', '.bin') },
@@ -696,93 +657,87 @@ test('stageRelease: npm cache reuse rejects marker entries that disagree with la
   await fs.mkdir(path.dirname(decoyEntry), { recursive: true });
   await fs.writeFile(decoyEntry, '#!/usr/bin/env node\n', 'utf8');
   await assert.rejects(() => stageRelease(dir, '4.2.0', NODE_LAYOUT, { fetchFn: offlineFetch }), /disagrees with layout resolution/);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('stageRelease (npm path): downloads verified tarballs, runs npm install, resolves relative entries, and reuses .complete cache', async () => {
-  const dir = await tempDir('helmx-update-');
-  const pkgSrcRoot = await tempDir('helmx-pkg-src-');
-  try {
-    const targetVersion = '3.4.5';
-    const tarballs = new Map<string, { bytes: Buffer; integrity: string }>();
+test('stageRelease (npm path): downloads verified tarballs, runs npm install, resolves relative entries, and reuses .complete cache', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-')
+  const pkgSrcRoot = useTempDir(t, 'helmx-pkg-src-')
+  const targetVersion = '3.4.5';
+  const tarballs = new Map<string, { bytes: Buffer; integrity: string }>();
 
-    const packTarball = async (pkgName: string, files: Record<string, string>) => {
-      const safeDir = path.join(pkgSrcRoot, pkgName.replace('/', '+'));
-      const pkgDir = path.join(safeDir, 'package');
-      for (const [rel, content] of Object.entries(files)) {
-        const dest = path.join(pkgDir, rel);
-        await fs.mkdir(path.dirname(dest), { recursive: true });
-        await fs.writeFile(dest, content, 'utf8');
+  const packTarball = async (pkgName: string, files: Record<string, string>) => {
+    const safeDir = path.join(pkgSrcRoot, pkgName.replace('/', '+'));
+    const pkgDir = path.join(safeDir, 'package');
+    for (const [rel, content] of Object.entries(files)) {
+      const dest = path.join(pkgDir, rel);
+      await fs.mkdir(path.dirname(dest), { recursive: true });
+      await fs.writeFile(dest, content, 'utf8');
+    }
+    const tgzPath = path.join(safeDir, 'pkg.tgz');
+    await tar.create({ gzip: true, file: tgzPath, cwd: safeDir }, ['package']);
+    const bytes = await fs.readFile(tgzPath);
+    const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
+    tarballs.set(pkgName, { bytes, integrity });
+  };
+
+  await packTarball(NODE_PACKAGE, {
+    'package.json': JSON.stringify({ name: NODE_PACKAGE, version: targetVersion }, null, 2),
+    'dist/cli.js': '#!/usr/bin/env node\nconsole.log("node");\n',
+  });
+  await packTarball(CLI_PACKAGE, {
+    'package.json': JSON.stringify({ name: CLI_PACKAGE, version: targetVersion, bin: { helmx: './dist/index.js' } }, null, 2),
+    'dist/index.js': '#!/usr/bin/env node\nconsole.log("cli");\n',
+  });
+
+  const registryUrl = 'https://registry.example.test';
+  const fetchFn: typeof fetch = async (input) => {
+    const url = typeof input === 'string' ? input : String(input);
+    for (const pkgName of [NODE_PACKAGE, CLI_PACKAGE]) {
+      if (url === `${registryUrl}/${pkgName}/${targetVersion}`) {
+        const entry = tarballs.get(pkgName)!;
+        return new Response(
+          JSON.stringify({
+            name: pkgName,
+            version: targetVersion,
+            dist: {
+              integrity: entry.integrity,
+              tarball: `${registryUrl}/${pkgName}/-/${pkgName.split('/').pop()}-${targetVersion}.tgz`,
+            },
+          }),
+          { status: 200 },
+        );
       }
-      const tgzPath = path.join(safeDir, 'pkg.tgz');
-      await tar.create({ gzip: true, file: tgzPath, cwd: safeDir }, ['package']);
-      const bytes = await fs.readFile(tgzPath);
-      const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
-      tarballs.set(pkgName, { bytes, integrity });
-    };
-
-    await packTarball(NODE_PACKAGE, {
-      'package.json': JSON.stringify({ name: NODE_PACKAGE, version: targetVersion }, null, 2),
-      'dist/cli.js': '#!/usr/bin/env node\nconsole.log("node");\n',
-    });
-    await packTarball(CLI_PACKAGE, {
-      'package.json': JSON.stringify({ name: CLI_PACKAGE, version: targetVersion, bin: { helmx: './dist/index.js' } }, null, 2),
-      'dist/index.js': '#!/usr/bin/env node\nconsole.log("cli");\n',
-    });
-
-    const registryUrl = 'https://registry.example.test';
-    const fetchFn: typeof fetch = async (input) => {
-      const url = typeof input === 'string' ? input : String(input);
-      for (const pkgName of [NODE_PACKAGE, CLI_PACKAGE]) {
-        if (url === `${registryUrl}/${pkgName}/${targetVersion}`) {
-          const entry = tarballs.get(pkgName)!;
-          return new Response(
-            JSON.stringify({
-              name: pkgName,
-              version: targetVersion,
-              dist: {
-                integrity: entry.integrity,
-                tarball: `${registryUrl}/${pkgName}/-/${pkgName.split('/').pop()}-${targetVersion}.tgz`,
-              },
-            }),
-            { status: 200 },
-          );
-        }
-        if (url === `${registryUrl}/${pkgName}/-/${pkgName.split('/').pop()}-${targetVersion}.tgz`) {
-          return new Response(new Uint8Array(tarballs.get(pkgName)!.bytes), { status: 200 });
-        }
+      if (url === `${registryUrl}/${pkgName}/-/${pkgName.split('/').pop()}-${targetVersion}.tgz`) {
+        return new Response(new Uint8Array(tarballs.get(pkgName)!.bytes), { status: 200 });
       }
-      return new Response('not found', { status: 404, statusText: 'Not Found' });
-    };
+    }
+    return new Response('not found', { status: 404, statusText: 'Not Found' });
+  };
 
-    const staged = await stageRelease(dir, targetVersion, NODE_LAYOUT, {
-      registryUrl,
-      fetchFn,
-      npmInstallArgs: ['--offline'],
-    });
+  const staged = await stageRelease(dir, targetVersion, NODE_LAYOUT, {
+    registryUrl,
+    fetchFn,
+    npmInstallArgs: ['--offline'],
+  });
 
-    assert.equal(staged.version, targetVersion);
-    assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', targetVersion) + path.sep));
-    const expectedEntry = path.join(staged.releaseDir, 'node_modules', '@helmx', 'node', 'dist', 'cli.js');
-    const expectedBinDir = path.join(staged.releaseDir, 'node_modules', '.bin');
-    assert.equal(staged.entries['entryPath'], expectedEntry);
-    assert.equal(staged.entries['cliBinDir'], expectedBinDir);
-    assert.ok(await fs.access(expectedEntry).then(() => true, () => false), 'staged entryPath must exist on disk');
+  assert.equal(staged.version, targetVersion);
+  assert.ok(staged.releaseDir.startsWith(path.join(dir, 'releases', targetVersion) + path.sep));
+  const expectedEntry = path.join(staged.releaseDir, 'node_modules', '@helmx', 'node', 'dist', 'cli.js');
+  const expectedBinDir = path.join(staged.releaseDir, 'node_modules', '.bin');
+  assert.equal(staged.entries['entryPath'], expectedEntry);
+  assert.equal(staged.entries['cliBinDir'], expectedBinDir);
+  assert.ok(await fs.access(expectedEntry).then(() => true, () => false), 'staged entryPath must exist on disk');
 
-    const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', targetVersion, '.complete'), 'utf8'));
-    assert.equal(marker.origin, 'npm');
-    assert.equal(marker.entries.entryPath, expectedEntry);
-    assert.equal(staged.reused, false);
+  const marker = JSON.parse(await fs.readFile(path.join(dir, 'releases', targetVersion, '.complete'), 'utf8'));
+  assert.equal(marker.origin, 'npm');
+  assert.equal(marker.entries.entryPath, expectedEntry);
+  assert.equal(staged.reused, false);
 
-    // Subsequent call reuses the verified .complete cache without touching network or npm.
-    const cached = await stageRelease(dir, targetVersion, NODE_LAYOUT, { fetchFn: offlineFetch });
-    assert.equal(cached.releaseDir, staged.releaseDir);
-    assert.deepEqual(cached.entries, staged.entries);
-    assert.equal(cached.reused, true);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.rm(pkgSrcRoot, { recursive: true, force: true });
-  }
+  // Subsequent call reuses the verified .complete cache without touching network or npm.
+  const cached = await stageRelease(dir, targetVersion, NODE_LAYOUT, { fetchFn: offlineFetch });
+  assert.equal(cached.releaseDir, staged.releaseDir);
+  assert.deepEqual(cached.entries, staged.entries);
+  assert.equal(cached.reused, true);
 });
 
 // ---------------------------------------------------------------------------
@@ -795,6 +750,10 @@ interface UpgradeLog {
   shutdownPids: number[];
 }
 
+function makeLog(execCount = 0): UpgradeLog {
+  return { draining: [], execCount: { value: execCount }, shutdownPids: [] };
+}
+
 function makeHooks(log: UpgradeLog) {
   return {
     setDraining: (v: boolean) => log.draining.push(v),
@@ -803,24 +762,34 @@ function makeHooks(log: UpgradeLog) {
   };
 }
 
-test('performUpdate: rejects explicitly when prepareReplacement is omitted (never fabricates a PID)', async () => {
-  const dir = await tempDir('helmx-update-');
+function runNodeUpdate(
+  dir: string,
+  opts: Partial<Parameters<typeof performUpdate>[2]> & { pid?: number } = {},
+) {
+  const { pid = 1, ...rest } = opts;
+  return performUpdate(dir, NODE_SPEC, {
+    currentVersion: '1.0.0',
+    stageExtractor: fakeExtractor,
+    prepareReplacement: async () => makeReplacement(pid).replacement,
+    ...rest,
+  });
+}
+
+test('performUpdate: rejects explicitly when prepareReplacement is omitted (never fabricates a PID)', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await assert.rejects(() => performUpdate(dir, NODE_SPEC, {}), /prepareReplacement/);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: success path runs prepare -> commit -> onScheduleShutdown(pid), updates current, clears blocked', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: success path runs prepare -> commit -> onScheduleShutdown(pid), updates current, clears blocked', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await writeBlockedRelease(dir, { version: '2.0.0', reason: 'old failed', at: new Date().toISOString() });
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+  const log = makeLog();
   const { replacement, calls } = makeReplacement(4242);
   const contexts: Array<{ attemptId: string; previousVersion: string; targetVersion: string }> = [];
   const releases: StagedRelease[] = [];
 
-  const result = await performUpdate(dir, NODE_SPEC, {
+  const result = await runNodeUpdate(dir, {
     targetVersion: '1.2.3',
-    currentVersion: '1.0.0',
-    stageExtractor: fakeExtractor,
     prepareReplacement: async (release, context) => {
       releases.push(release);
       contexts.push(context);
@@ -830,149 +799,77 @@ test('performUpdate: success path runs prepare -> commit -> onScheduleShutdown(p
   });
 
   assert.deepEqual(result, { ok: true, previousVersion: '1.0.0', targetVersion: '1.2.3', upgraded: true, pid: 4242 });
-  assert.deepEqual(calls, ['commit:4242']); // commit exactly once; never abort on success path
+  assert.deepEqual(calls, ['commit:4242']);
   assert.equal(releases[0]?.version, '1.2.3');
   assert.ok(contexts[0]?.attemptId);
   assert.equal(contexts[0]?.previousVersion, '1.0.0');
   assert.equal(contexts[0]?.targetVersion, '1.2.3');
   assert.deepEqual(log.shutdownPids, [4242]);
-  assert.deepEqual(log.draining, [true]); // keep draining after success (previous process is exiting)
+  assert.deepEqual(log.draining, [true]);
   const current = await readCurrentRelease(dir);
   assert.equal(current?.version, '1.2.3');
   assert.equal(current?.entries['entryPath'], releases[0]?.entries['entryPath']);
   assert.equal(current?.entries['cliBinDir'], releases[0]?.entries['cliBinDir']);
   assert.equal(await readBlockedRelease(dir), null);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: normalizes targetVersion (v prefix/whitespace) for directory names and results', async () => {
-  const dir = await tempDir('helmx-update-');
-  const { replacement } = makeReplacement(100);
-  const result = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: ' v2.0.1 ',
-    currentVersion: '1.0.0',
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => replacement,
-  });
+test('performUpdate: normalizes targetVersion (v prefix/whitespace) for directory names and results', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const result = await runNodeUpdate(dir, { targetVersion: ' v2.0.1 ', pid: 100 });
   assert.equal(result.targetVersion, '2.0.1');
   assert.ok(result.upgraded);
   assert.equal((await readCurrentRelease(dir))?.version, '2.0.1');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: no-op on same version unless force is set (no staging or draining)', async () => {
-  const dir = await tempDir('helmx-update-');
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+test('performUpdate: no-op on same version unless force is set (no staging or draining)', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const log = makeLog();
   let staged = 0;
-  const result = await performUpdate(dir, NODE_SPEC, {
+  const result = await runNodeUpdate(dir, {
     targetVersion: '1.0.0',
-    currentVersion: '1.0.0',
     stageExtractor: async (s, v) => {
       staged += 1;
       return fakeExtractor(s, v);
     },
-    prepareReplacement: async () => makeReplacement(1).replacement,
     ...makeHooks(log),
   });
   assert.deepEqual(result, { ok: true, previousVersion: '1.0.0', targetVersion: '1.0.0', upgraded: false });
   assert.equal(staged, 0);
   assert.equal(log.draining.length, 0);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: rejects downgrades unless force=true', async () => {
-  const dir = await tempDir('helmx-update-');
-  await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '0.9.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
-      }),
-    UpgradeRejectedError,
-  );
-  // force=true permits downgrade
-  const result = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: '0.9.0',
-    currentVersion: '1.0.0',
-    force: true,
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(7).replacement,
-  });
+test('performUpdate: rejects downgrades unless force=true', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  await assert.rejects(() => runNodeUpdate(dir, { targetVersion: '0.9.0' }), UpgradeRejectedError);
+  const result = await runNodeUpdate(dir, { targetVersion: '0.9.0', force: true, pid: 7 });
   assert.equal(result.upgraded, true);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: rejects failed version during cooldown unless force=true or cooldown expired', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: rejects failed version during cooldown unless force=true or cooldown expired', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await writeBlockedRelease(dir, { version: '1.5.0', reason: 'canary crashed', at: new Date().toISOString() });
-  await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '1.5.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
-      }),
-    /cooldown/,
-  );
-  // Retry permitted with force=true
-  const result = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: '1.5.0',
-    currentVersion: '1.0.0',
-    force: true,
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(8).replacement,
-  });
-  assert.equal(result.upgraded, true);
+  await assert.rejects(() => runNodeUpdate(dir, { targetVersion: '1.5.0' }), /cooldown/);
+  assert.equal((await runNodeUpdate(dir, { targetVersion: '1.5.0', force: true, pid: 8 })).upgraded, true);
 
-  // Once cooldown expires (record older than 31 minutes), retry succeeds without force
-  const dir2 = await tempDir('helmx-update-');
-  await writeBlockedRelease(dir2, {
-    version: '1.5.0',
-    reason: 'old failure',
-    at: new Date(Date.now() - 31 * 60 * 1000).toISOString(),
-  });
-  const result2 = await performUpdate(dir2, NODE_SPEC, {
-    targetVersion: '1.5.0',
-    currentVersion: '1.0.0',
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(9).replacement,
-  });
-  assert.equal(result2.upgraded, true);
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.rm(dir2, { recursive: true, force: true });
+  const dir2 = useTempDir(t, 'helmx-update-');
+  await writeBlockedRelease(dir2, { version: '1.5.0', reason: 'old failure', at: new Date(Date.now() - 31 * 60 * 1000).toISOString() });
+  assert.equal((await runNodeUpdate(dir2, { targetVersion: '1.5.0', pid: 9 })).upgraded, true);
 });
 
-test('performUpdate: drain gate allows upgrade once in-flight exec count drops to zero before timeout', async () => {
-  const dir = await tempDir('helmx-update-');
-  const log: UpgradeLog = { draining: [], execCount: { value: 2 }, shutdownPids: [] };
-  setTimeout(() => {
-    log.execCount.value = 0;
-  }, 100).unref();
-  const result = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: '1.1.0',
-    currentVersion: '1.0.0',
-    drainTimeoutMs: 10_000,
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(55).replacement,
-    ...makeHooks(log),
-  });
+test('performUpdate: drain gate allows upgrade once in-flight exec count drops to zero before timeout', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const log = makeLog(2);
+  setTimeout(() => { log.execCount.value = 0; }, 100).unref();
+  const result = await runNodeUpdate(dir, { targetVersion: '1.1.0', drainTimeoutMs: 10_000, pid: 55, ...makeHooks(log) });
   assert.equal(result.upgraded, true);
   assert.equal(log.draining[0], true);
   assert.equal(log.shutdownPids.length, 1);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: drain timeout aborts upgrade, releases drain gate, and leaves state untouched', async () => {
-  const dir = await tempDir('helmx-update-');
-  await writeCurrentRelease(dir, {
-    version: '1.0.0',
-    updatedAt: new Date().toISOString(),
-    entries: { entryPath: '/old/dist/cli.js' },
-  });
-  const log: UpgradeLog = { draining: [], execCount: { value: 3 }, shutdownPids: [] };
+test('performUpdate: drain timeout aborts upgrade, releases drain gate, and leaves state untouched', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  await writeCurrentRelease(dir, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: '/old/dist/cli.js' } });
+  const log = makeLog(3);
   let prepared = 0;
   await assert.rejects(
     () =>
@@ -992,29 +889,21 @@ test('performUpdate: drain timeout aborts upgrade, releases drain gate, and leav
   assert.deepEqual(log.draining, [true, false], 'drain gate must be released');
   assert.deepEqual(log.shutdownPids, []);
   assert.equal((await readCurrentRelease(dir))?.version, '1.0.0');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: commit failure aborts replacement, restores current, writes blocked, and releases drain gate', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: commit failure aborts replacement, restores current, writes blocked, and releases drain gate', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   const originalCurrent = {
     version: '1.0.0',
     updatedAt: '2026-01-01T00:00:00.000Z',
     entries: { entryPath: '/old/dist/cli.js', cliBinDir: '/old/node_modules/.bin' },
   };
   await writeCurrentRelease(dir, originalCurrent);
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+  const log = makeLog();
   const { replacement, calls } = makeReplacement(321, { commitError: new Error('activate handshake timeout') });
 
   await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '1.4.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => replacement,
-        ...makeHooks(log),
-      }),
+    () => runNodeUpdate(dir, { targetVersion: '1.4.0', prepareReplacement: async () => replacement, ...makeHooks(log) }),
     /rolled back[\s\S]*activate handshake timeout/,
   );
   assert.deepEqual(calls, ['commit:321', 'abort:321'], 'commit failure must abort replacement');
@@ -1024,117 +913,67 @@ test('performUpdate: commit failure aborts replacement, restores current, writes
   assert.match(blocked?.reason ?? '', /activate handshake timeout/);
   assert.deepEqual(log.draining, [true, false], 'drain gate must be released on failure');
   assert.deepEqual(log.shutdownPids, []);
-
-  // Immediate retry of blocked version is rejected by cooldown
-  await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '1.4.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
-      }),
-    /cooldown/,
-  );
-  await fs.rm(dir, { recursive: true, force: true });
+  await assert.rejects(() => runNodeUpdate(dir, { targetVersion: '1.4.0' }), /cooldown/);
 });
 
-test('performUpdate: when prepareReplacement throws, current remains unchanged, blocked is written, and drain gate is released', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: when prepareReplacement throws, current remains unchanged, blocked is written, and drain gate is released', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await writeCurrentRelease(dir, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: '/old/dist/cli.js' } });
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+  const log = makeLog();
   await assert.rejects(
     () =>
-      performUpdate(dir, NODE_SPEC, {
+      runNodeUpdate(dir, {
         targetVersion: '2.0.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => {
-          throw new Error('replacement daemon register failed');
-        },
+        prepareReplacement: async () => { throw new Error('replacement daemon register failed'); },
         ...makeHooks(log),
       }),
     /replacement daemon register failed/,
   );
   assert.equal((await readCurrentRelease(dir))?.version, '1.0.0');
-  const blocked = await readBlockedRelease(dir);
-  assert.equal(blocked?.version, '2.0.0');
+  assert.equal((await readBlockedRelease(dir))?.version, '2.0.0');
   assert.deepEqual(log.draining, [true, false]);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: defaults target version to latest when omitted', async () => {
-  const dir = await tempDir('helmx-update-');
-  const { fetchFn } = makeRegistryFetch('1.9.0');
-  const result = await performUpdate(dir, NODE_SPEC, {
-    currentVersion: '1.0.0',
-    fetchFn,
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(77).replacement,
-  });
+test('performUpdate: defaults target version to latest when omitted', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const result = await runNodeUpdate(dir, { fetchFn: makeRegistryFetch('1.9.0').fetchFn, pid: 77 });
   assert.equal(result.targetVersion, '1.9.0');
   assert.equal(result.upgraded, true);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: enforces cross-process upgrade lock exclusion', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: enforces cross-process upgrade lock exclusion', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   let unblock: (() => void) | undefined;
-  const gate = new Promise<void>((resolve) => {
-    unblock = resolve;
-  });
+  const gate = new Promise<void>((resolve) => { unblock = resolve; });
   let enteredPrepare = 0;
-  const first = performUpdate(dir, NODE_SPEC, {
+  const first = runNodeUpdate(dir, {
     targetVersion: '1.2.0',
-    currentVersion: '1.0.0',
-    stageExtractor: fakeExtractor,
     prepareReplacement: async () => {
       enteredPrepare += 1;
-      await gate; // hold lock until released externally
+      await gate;
       return makeReplacement(11).replacement;
     },
   });
   const deadline = Date.now() + 5_000;
   while (enteredPrepare === 0 && Date.now() < deadline) await delay(20);
   assert.equal(enteredPrepare, 1, 'first upgrade should have entered lock-protected prepare phase');
-  await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '1.3.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
-      }),
-    /upgrade already in progress/,
-  );
+  await assert.rejects(() => runNodeUpdate(dir, { targetVersion: '1.3.0' }), /upgrade already in progress/);
   unblock?.();
-  const firstResult = await first;
-  assert.equal(firstResult.upgraded, true);
-  // Lock released; second upgrade can proceed
-  const second = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: '1.3.0',
-    currentVersion: '1.2.0',
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => makeReplacement(12).replacement,
-  });
-  assert.equal(second.upgraded, true);
-  await fs.rm(dir, { recursive: true, force: true });
+  assert.equal((await first).upgraded, true);
+  assert.equal((await runNodeUpdate(dir, { targetVersion: '1.3.0', currentVersion: '1.2.0', pid: 12 })).upgraded, true);
 });
 
-test('performUpdate: failure in clearBlockedRelease before commit aborts without calling commit and releases drain gate', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: failure in clearBlockedRelease before commit aborts without calling commit and releases drain gate', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await writeCurrentRelease(dir, { version: '1.0.0', updatedAt: new Date().toISOString(), entries: { entryPath: '/old/dist/cli.js' } });
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+  const log = makeLog();
   const { replacement, calls } = makeReplacement(888);
 
   await assert.rejects(
     () =>
-      performUpdate(dir, NODE_SPEC, {
+      runNodeUpdate(dir, {
         targetVersion: '1.6.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
         prepareReplacement: async () => {
-          // Real filesystem fault: make update-blocked.json a directory so rm(force) fails with EISDIR
           await fs.mkdir(path.join(dir, 'update-blocked.json'), { recursive: true });
           return replacement;
         },
@@ -1151,82 +990,54 @@ test('performUpdate: failure in clearBlockedRelease before commit aborts without
   assert.equal((await readCurrentRelease(dir))?.version, '1.0.0', 'current.json must be restored');
   assert.deepEqual(log.draining, [true, false], 'drain gate must be released on failure');
   assert.deepEqual(log.shutdownPids, [], 'must not schedule shutdown');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: no fallible fs operations after commit succeed so blocked cleanup never causes false failures', async () => {
-  const dir = await tempDir('helmx-update-');
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+test('performUpdate: no fallible fs operations after commit succeed so blocked cleanup never causes false failures', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const log = makeLog();
   const { replacement, calls } = makeReplacement(889);
-  const result = await performUpdate(dir, NODE_SPEC, {
-    targetVersion: '1.6.0',
-    currentVersion: '1.0.0',
-    stageExtractor: fakeExtractor,
-    prepareReplacement: async () => replacement,
-    ...makeHooks(log),
-  });
+  const result = await runNodeUpdate(dir, { targetVersion: '1.6.0', prepareReplacement: async () => replacement, ...makeHooks(log) });
   assert.equal(result.upgraded, true);
   assert.equal(result.pid, 889);
   assert.deepEqual(calls, ['commit:889']);
   assert.deepEqual(log.shutdownPids, [889]);
   assert.equal(await readBlockedRelease(dir), null, 'blocked record should be cleared before commit');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: corrupt current.json throws explicitly and never triggers draining or fakes success', async () => {
-  const dir = await tempDir('helmx-update-');
-  await fs.mkdir(dir, { recursive: true });
+test('performUpdate: corrupt current.json throws explicitly and never triggers draining or fakes success', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   await fs.writeFile(path.join(dir, 'current.json'), '{corrupted', 'utf8');
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+  const log = makeLog();
   await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '1.6.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
-        ...makeHooks(log),
-      }),
+    () => performUpdate(dir, NODE_SPEC, { targetVersion: '1.6.0', stageExtractor: fakeExtractor, prepareReplacement: async () => makeReplacement(1).replacement, ...makeHooks(log) }),
     /current\.json is corrupt/,
   );
   assert.equal(log.draining.length, 0, 'snapshot read precedes draining; must not enter draining state');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: always releases drain gate in finally even if getActiveExecCount throws', async () => {
-  const dir = await tempDir('helmx-update-');
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+test('performUpdate: always releases drain gate in finally even if getActiveExecCount throws', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const log = makeLog();
   await assert.rejects(
     () =>
-      performUpdate(dir, NODE_SPEC, {
+      runNodeUpdate(dir, {
         targetVersion: '1.6.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => makeReplacement(1).replacement,
         ...makeHooks(log),
-        getActiveExecCount: () => {
-          throw new Error('counter crash');
-        },
+        getActiveExecCount: () => { throw new Error('counter crash'); },
       }),
-    (error: unknown) => {
-      assert.match(error instanceof Error ? error.message : String(error), /counter crash/);
-      return true;
-    },
+    /counter crash/,
   );
   assert.deepEqual(log.draining, [true, false], 'drain gate must be released even when callback throws');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: surfaces both prepare failure and blocked-write failure together', async () => {
-  const dir = await tempDir('helmx-update-');
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
+test('performUpdate: surfaces both prepare failure and blocked-write failure together', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  const log = makeLog();
   await assert.rejects(
     () =>
-      performUpdate(dir, NODE_SPEC, {
+      runNodeUpdate(dir, {
         targetVersion: '1.6.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
         prepareReplacement: async () => {
-          // Make update-blocked.json a directory so writeBlockedRelease fails with a real EISDIR fault
           await fs.mkdir(path.join(dir, 'update-blocked.json'), { recursive: true });
           throw new Error('replacement daemon register failed');
         },
@@ -1240,219 +1051,196 @@ test('performUpdate: surfaces both prepare failure and blocked-write failure tog
     },
   );
   assert.deepEqual(log.draining, [true, false]);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: propagates force to staging so same-version update reinstalls', async () => {
-  const dir = await tempDir('helmx-update-');
+test('performUpdate: propagates force to staging so same-version update reinstalls', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-');
   const first = await stageRelease(dir, '1.0.0', undefined, { stageExtractor: fakeExtractor });
   let extractorRuns = 0;
-  const result = await performUpdate(dir, NODE_SPEC, {
+  const result = await runNodeUpdate(dir, {
     targetVersion: '1.0.0',
-    currentVersion: '1.0.0',
     force: true,
     stageExtractor: async (stagingDir, version) => {
       extractorRuns += 1;
       return fakeExtractor(stagingDir, version);
     },
-    prepareReplacement: async () => makeReplacement(66).replacement,
+    pid: 66,
   });
   assert.equal(result.upgraded, true, 'forced same-version update should reinstall and upgrade');
   assert.equal(extractorRuns, 1, 'force must bypass .complete cache');
   const current = await readCurrentRelease(dir);
   assert.equal(current?.version, '1.0.0');
   assert.notEqual(current?.entries['entryPath'], first.entries['entryPath'], 'current.json should point to new candidate entry');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performUpdate: UpgradeCommitUnconfirmedError skips abort/rollback/blocked and leaves current and drain gate active', async () => {
-  const dir = await tempDir('helmx-update-');
-  const oldCurrent = { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/old/dist/cli.js' } };
-  await writeCurrentRelease(dir, oldCurrent);
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
-  const unconfirmed = new UpgradeCommitUnconfirmedError('activate ACK timeout (candidate may already be committed upstream)');
-  const { replacement, calls } = makeReplacement(990, { commitError: unconfirmed });
+it.for([
+  {
+    label: 'UpgradeCommitUnconfirmedError skips abort/rollback/blocked and leaves current and drain gate active',
+    pid: 990,
+    unconfirmed: true,
+    expectedCalls: ['commit:990'],
+    expectedCurrent: '2.5.0',
+    expectedBlocked: null,
+    expectedDraining: [true],
+    expectedShutdown: [990],
+  },
+  {
+    label: 'ordinary commit error still performs full rollback',
+    pid: 991,
+    unconfirmed: false,
+    expectedCalls: ['commit:991', 'abort:991'],
+    expectedCurrent: '1.0.0',
+    expectedBlocked: '2.5.0',
+    expectedDraining: [true, false],
+    expectedShutdown: [],
+  },
+])('performUpdate: $label', async ({ pid, unconfirmed, expectedCalls, expectedCurrent, expectedBlocked, expectedDraining, expectedShutdown }, t) => {
+  const dir = useTempDir(t, 'helmx-update-');
+  await writeCurrentRelease(dir, { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/old/dist/cli.js' } });
+  const log = makeLog();
+  const commitError = unconfirmed
+    ? new UpgradeCommitUnconfirmedError('activate ACK timeout (candidate may already be committed upstream)')
+    : new Error('activate handshake timeout');
+  const { replacement, calls } = makeReplacement(pid, { commitError });
 
   await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '2.5.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => replacement,
-        ...makeHooks(log),
-      }),
+    () => runNodeUpdate(dir, { targetVersion: '2.5.0', prepareReplacement: async () => replacement, ...makeHooks(log) }),
     (error: unknown) => {
       const err = error as Error & { cause?: unknown };
-      const msg = err.message;
-      assert.match(msg, /replacement was activated, but confirmation was unconfirmed/);
-      assert.doesNotMatch(msg, /rollback to 1\.0\.0|rolled back/);
-      assert.equal(err.cause, unconfirmed, 'original unconfirmed error should be preserved as cause');
+      if (unconfirmed) {
+        assert.match(err.message, /replacement was activated, but confirmation was unconfirmed/);
+        assert.doesNotMatch(err.message, /rollback to 1\.0\.0|rolled back/);
+        assert.equal(err.cause, commitError, 'original unconfirmed error should be preserved as cause');
+      } else {
+        assert.match(err.message, /commit failed and rolled back to 1\.0\.0/);
+      }
       return true;
     },
   );
-  assert.deepEqual(calls, ['commit:990'], 'must not invoke abort');
-  // New current.json keeps pointing to target version without rollback
-  assert.equal((await readCurrentRelease(dir))?.version, '2.5.0');
-  // Must not record failure in update-blocked.json
-  assert.equal(await readBlockedRelease(dir), null);
-  // Drain gate stays active while the previous process exits and the candidate may take over
-  assert.deepEqual(log.draining, [true]);
-  assert.deepEqual(log.shutdownPids, [990]);
-  await fs.rm(dir, { recursive: true, force: true });
-});
-
-test('performUpdate: ordinary commit error still performs full rollback (contrast with unconfirmed branch)', async () => {
-  const dir = await tempDir('helmx-update-');
-  const oldCurrent = { version: '1.0.0', updatedAt: '2026-01-01T00:00:00.000Z', entries: { entryPath: '/old/dist/cli.js' } };
-  await writeCurrentRelease(dir, oldCurrent);
-  const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
-  const { replacement, calls } = makeReplacement(991, { commitError: new Error('activate handshake timeout') });
-
-  await assert.rejects(
-    () =>
-      performUpdate(dir, NODE_SPEC, {
-        targetVersion: '2.5.0',
-        currentVersion: '1.0.0',
-        stageExtractor: fakeExtractor,
-        prepareReplacement: async () => replacement,
-        ...makeHooks(log),
-      }),
-    /commit failed and rolled back to 1\.0\.0/,
-  );
-  assert.deepEqual(calls, ['commit:991', 'abort:991']);
-  assert.equal((await readCurrentRelease(dir))?.version, '1.0.0');
-  assert.equal((await readBlockedRelease(dir))?.version, '2.5.0');
-  assert.deepEqual(log.draining, [true, false]);
-  assert.deepEqual(log.shutdownPids, []);
-  await fs.rm(dir, { recursive: true, force: true });
+  assert.deepEqual(calls, expectedCalls);
+  assert.equal((await readCurrentRelease(dir))?.version, expectedCurrent);
+  assert.equal((await readBlockedRelease(dir))?.version ?? null, expectedBlocked);
+  assert.deepEqual(log.draining, expectedDraining);
+  assert.deepEqual(log.shutdownPids, expectedShutdown);
 });
 
 // ---------------------------------------------------------------------------
 // 6b. withUpdateLock stale-PID recovery & shared cooldown / dist-tag / hub-switch
 // ---------------------------------------------------------------------------
 
-test('withUpdateLock: recovers confirmed-dead stale PID locks, rejects live locks, and preserves corrupt locks', async () => {
-  const dir = await tempDir('helmx-update-lock-');
+test('withUpdateLock: recovers confirmed-dead stale PID locks, rejects live locks, and preserves corrupt locks', async (t) => {
+  const dir = useTempDir(t, 'helmx-update-lock-');
   const lockPath = path.join(dir, 'upgrade.lock');
-  try {
-    // 1. Stale lock left behind by a SIGKILLed process (dead PID): auto-recovered instead of deadlocking forever.
-    await fs.writeFile(lockPath, '999999999 dead-owner-uuid\n', 'utf8');
-    let ran = false;
-    await withUpdateLock(
-      dir,
-      async () => {
-        ran = true;
-      },
-      { isAlive: (pid) => pid === process.pid },
-    );
-    assert.equal(ran, true, 'dead-PID stale upgrade.lock must be recovered');
-    assert.equal(rawFs.existsSync(lockPath), false, 'lock must be removed after normal release');
+  // 1. Stale lock left behind by a SIGKILLed process (dead PID): auto-recovered instead of deadlocking forever.
+  await fs.writeFile(lockPath, '999999999 dead-owner-uuid\n', 'utf8');
+  let ran = false;
+  await withUpdateLock(
+    dir,
+    async () => {
+      ran = true;
+    },
+    { isAlive: (pid) => pid === process.pid },
+  );
+  assert.equal(ran, true, 'dead-PID stale upgrade.lock must be recovered');
+  assert.equal(rawFs.existsSync(lockPath), false, 'lock must be removed after normal release');
 
-    // 2. Live PID holding the lock: rejected with UpgradeRejectedError and preserved untouched.
-    const liveContent = `${process.pid} live-owner-uuid\n`;
-    await fs.writeFile(lockPath, liveContent, 'utf8');
-    await assert.rejects(
-      () => withUpdateLock(dir, async () => undefined),
-      (error: unknown) => error instanceof UpgradeRejectedError && /upgrade already in progress/.test(error.message),
-    );
-    assert.equal(await fs.readFile(lockPath, 'utf8'), liveContent, 'live lock file must stay untouched');
-    await fs.rm(lockPath, { force: true });
+  // 2. Live PID holding the lock: rejected with UpgradeRejectedError and preserved untouched.
+  const liveContent = `${process.pid} live-owner-uuid\n`;
+  await fs.writeFile(lockPath, liveContent, 'utf8');
+  await assert.rejects(
+    () => withUpdateLock(dir, async () => undefined),
+    (error: unknown) => error instanceof UpgradeRejectedError && /upgrade already in progress/.test(error.message),
+  );
+  assert.equal(await fs.readFile(lockPath, 'utf8'), liveContent, 'live lock file must stay untouched');
+  await fs.rm(lockPath, { force: true });
 
-    // 3. Empty/corrupt lock file: rejected fail-closed with UpgradeRejectedError and preserved untouched.
-    await fs.writeFile(lockPath, '', 'utf8');
-    await assert.rejects(
-      () => withUpdateLock(dir, async () => undefined),
-      (error: unknown) => error instanceof UpgradeRejectedError && /upgrade already in progress/.test(error.message),
-    );
-    assert.equal(rawFs.existsSync(lockPath), true, 'corrupt/empty lock must not be silently deleted');
-    await fs.rm(lockPath, { force: true });
+  // 3. Empty/corrupt lock file: rejected fail-closed with UpgradeRejectedError and preserved untouched.
+  await fs.writeFile(lockPath, '', 'utf8');
+  await assert.rejects(
+    () => withUpdateLock(dir, async () => undefined),
+    (error: unknown) => error instanceof UpgradeRejectedError && /upgrade already in progress/.test(error.message),
+  );
+  assert.equal(rawFs.existsSync(lockPath), true, 'corrupt/empty lock must not be silently deleted');
+  await fs.rm(lockPath, { force: true });
 
-    // 4. `onError` keeps the errno code and the full core diagnostic (here: which break marker to remove
-    //    by hand when the stale lock was cleared but its marker could not be deleted).
-    await fs.writeFile(lockPath, '999999999 dead-owner-uuid\n', 'utf8');
-    const realRm = fs.rm;
-    fs.rm = (async (file: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) => {
-      if (String(file).endsWith('.stale')) throw Object.assign(new Error('EBUSY: stubbed unlink failure'), { code: 'EBUSY' });
-      await realRm(file, options);
-    }) as typeof fs.rm;
-    try {
-      await assert.rejects(
-        () => withUpdateLock(dir, async () => undefined, { isAlive: (pid) => pid === process.pid }),
-        (error: unknown) => {
-          assert.ok(error instanceof Error);
-          assert.match(
-            error.message,
-            new RegExp(
-              `^failed to create upgrade lock \\(.*upgrade\\.lock\\): EBUSY: stubbed unlink failure .*; stale lock removed but the break marker cannot be deleted \\(.*upgrade\\.lock\\.\\d+\\.[0-9a-f-]+\\.stale\\); ` +
-                `acquirers will keep waiting for it while pid ${process.pid} is alive; remove it manually$`,
-            ),
-          );
-          return true;
-        },
-      );
-      assert.equal(rawFs.existsSync(lockPath), false, 'stale lock was removed before the marker cleanup failed');
-    } finally {
-      fs.rm = realRm;
-      for (const name of await fs.readdir(dir)) {
-        if (name.endsWith('.stale')) await fs.rm(path.join(dir, name), { force: true });
-      }
+  // 4. `onError` keeps the errno code and the full core diagnostic (here: which break marker to remove
+  //    by hand when the stale lock was cleared but its marker could not be deleted).
+  await fs.writeFile(lockPath, '999999999 dead-owner-uuid\n', 'utf8');
+  const realRm = fs.rm;
+  fs.rm = (async (file: Parameters<typeof fs.rm>[0], options?: Parameters<typeof fs.rm>[1]) => {
+    if (String(file).endsWith('.stale')) throw Object.assign(new Error('EBUSY: stubbed unlink failure'), { code: 'EBUSY' });
+    await realRm(file, options);
+  }) as typeof fs.rm;
+  t.onTestFinished(async () => {
+    fs.rm = realRm;
+    for (const name of await fs.readdir(dir)) {
+      if (name.endsWith('.stale')) await fs.rm(path.join(dir, name), { force: true });
     }
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  });
+  await assert.rejects(
+    () => withUpdateLock(dir, async () => undefined, { isAlive: (pid) => pid === process.pid }),
+    (error: unknown) => {
+      assert.ok(error instanceof Error);
+      assert.match(
+        error.message,
+        new RegExp(
+          `^failed to create upgrade lock \\(.*upgrade\\.lock\\): EBUSY: stubbed unlink failure .*; ` +
+            `stale lock removed but the break marker cannot be deleted \\(.*upgrade\\.lock\\.\\d+\\.[0-9a-f-]+\\.stale\\); ` +
+            `acquirers will keep waiting for it while pid ${process.pid} is alive; remove it manually$`,
+        ),
+      );
+      return true;
+    },
+  );
+  assert.equal(rawFs.existsSync(lockPath), false, 'stale lock was removed before the marker cleanup failed');
 });
 
-test('isBlockedVersionActive, remainingBlockedCooldownMs, resolveBlockedCooldownMs, and assertDistTag enforce shared policy boundaries', async () => {
+test('isBlockedVersionActive, remainingBlockedCooldownMs, resolveBlockedCooldownMs, and assertDistTag enforce shared policy boundaries', async (t) => {
   const now = new Date('2026-11-20T12:00:00Z');
   const blocked = { version: '1.2.0', at: '2026-11-20T11:50:00Z' };
-  assert.equal(isBlockedVersionActive(blocked, '1.2.0', now), true);
-  assert.equal(remainingBlockedCooldownMs(blocked, '1.2.0', now), 20 * 60_000);
-  assert.equal(isBlockedVersionActive(blocked, '1.3.0', now), false);
-  assert.equal(remainingBlockedCooldownMs(blocked, '1.3.0', now), 0);
-  assert.equal(isBlockedVersionActive({ ...blocked, at: '2026-11-20T11:30:00Z' }, '1.2.0', now), false);
-  assert.equal(remainingBlockedCooldownMs({ ...blocked, at: '2026-11-20T11:30:00Z' }, '1.2.0', now), 0);
-  assert.equal(isBlockedVersionActive({ ...blocked, at: 'not-a-date' }, '1.2.0', now), true);
-  assert.equal(remainingBlockedCooldownMs({ ...blocked, at: 'not-a-date' }, '1.2.0', now), 30 * 60_000);
-  // Future clock skew caps at cooldownMs rather than locking out beyond cooldown.
-  assert.equal(remainingBlockedCooldownMs({ version: '1.2.0', at: '2026-11-20T14:00:00Z' }, '1.2.0', now), 30 * 60_000);
-  assert.equal(isBlockedVersionActive(null, '1.2.0', now), false);
-  assert.equal(remainingBlockedCooldownMs(null, '1.2.0', now), 0);
-
-  const cooldownDir = await tempDir('helmx-cooldown-err-');
-  try {
-    await writeBlockedRelease(cooldownDir, { version: '1.2.0', reason: 'canary crashed', at: new Date().toISOString() });
-    await assert.rejects(
-      () =>
-        performUpdate(cooldownDir, NODE_SPEC, {
-          currentVersion: '1.0.0',
-          targetVersion: '1.2.0',
-          stageExtractor: fakeExtractor,
-          prepareReplacement: async () => makeReplacement(1234).replacement,
-        }),
-      (error: unknown) =>
-        error instanceof UpgradeCooldownError &&
-        error instanceof UpgradeRejectedError &&
-        error.version === '1.2.0' &&
-        error.retryAfterMs > 0 &&
-        error.retryAfterMs <= 30 * 60_000,
-    );
-  } finally {
-    await fs.rm(cooldownDir, { recursive: true, force: true });
+  const cooldownCases: Array<[{ version: string; at: string } | null, string, boolean, number]> = [
+    [blocked, '1.2.0', true, 20 * 60_000],
+    [blocked, '1.3.0', false, 0],
+    [{ ...blocked, at: '2026-11-20T11:30:00Z' }, '1.2.0', false, 0],
+    [{ ...blocked, at: 'not-a-date' }, '1.2.0', true, 30 * 60_000],
+    // Future clock skew caps at cooldownMs rather than locking out beyond cooldown.
+    [{ version: '1.2.0', at: '2026-11-20T14:00:00Z' }, '1.2.0', true, 30 * 60_000],
+    [null, '1.2.0', false, 0],
+  ];
+  for (const [rec, ver, active, remain] of cooldownCases) {
+    assert.equal(isBlockedVersionActive(rec, ver, now), active);
+    assert.equal(remainingBlockedCooldownMs(rec, ver, now), remain);
   }
+
+  const cooldownDir = useTempDir(t, 'helmx-cooldown-err-');
+  await writeBlockedRelease(cooldownDir, { version: '1.2.0', reason: 'canary crashed', at: new Date().toISOString() });
+  await assert.rejects(
+    () =>
+      performUpdate(cooldownDir, NODE_SPEC, {
+        currentVersion: '1.0.0',
+        targetVersion: '1.2.0',
+        stageExtractor: fakeExtractor,
+        prepareReplacement: async () => makeReplacement(1234).replacement,
+      }),
+    (error: unknown) =>
+      error instanceof UpgradeCooldownError &&
+      error instanceof UpgradeRejectedError &&
+      error.version === '1.2.0' &&
+      error.retryAfterMs > 0 &&
+      error.retryAfterMs <= 30 * 60_000,
+  );
 
   assert.equal(resolveBlockedCooldownMs({}), 30 * 60_000);
   assert.equal(resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '5000' }), 5000);
-  assert.throws(() => resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '0' }), /invalid HELMX_UPGRADE_BLOCK_COOLDOWN_MS/);
-  assert.throws(() => resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: '-1' }), /invalid HELMX_UPGRADE_BLOCK_COOLDOWN_MS/);
-
+  for (const bad of ['0', '-1']) {
+    assert.throws(() => resolveBlockedCooldownMs({ HELMX_UPGRADE_BLOCK_COOLDOWN_MS: bad }), /invalid HELMX_UPGRADE_BLOCK_COOLDOWN_MS/);
+  }
   assert.equal(assertDistTag('latest'), 'latest');
   assert.equal(assertDistTag('beta-1.0'), 'beta-1.0');
-  assert.throws(() => assertDistTag('1.2.3'), UpgradeRejectedError);
-  assert.throws(() => assertDistTag('../evil'), UpgradeRejectedError);
+  for (const bad of ['1.2.3', '../evil']) assert.throws(() => assertDistTag(bad), UpgradeRejectedError);
 });
 
-test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity and rollback-before-restart order', async () => {
+test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity and rollback-before-restart order', async (t) => {
   assertListenUrlMatches('http://127.0.0.1:3202', { host: '127.0.0.1', port: 3202 });
   assertListenUrlMatches('http://127.0.0.1:3202', { host: '0.0.0.0', port: 3202 });
   assertListenUrlMatches('http://127.0.0.1:3202', { host: '::', port: 3202 });
@@ -1462,118 +1250,95 @@ test('assertListenUrlMatches and commitAndSwitchHubRelease enforce URL parity an
   assert.throws(() => assertListenUrlMatches('ftp://127.0.0.1:3202', { host: '127.0.0.1', port: 3202 }), /not http\(s\)/);
   assert.throws(() => assertListenUrlMatches('not-a-url', { host: '127.0.0.1', port: 3202 }), /not parseable/);
 
-  const dir = await tempDir('helmx-hub-switch-');
-  try {
-    const previous: CurrentReleaseRecord = {
-      version: '1.0.0',
-      updatedAt: '2026-01-01T00:00:00.000Z',
-      entries: { entryPath: '/releases/1.0.0/start.mjs' },
-    };
-    await writeCurrentRelease(dir, previous);
-    const seenVersionsAtStart: string[] = [];
+  const dir = useTempDir(t, 'helmx-hub-switch-')
+  const previous: CurrentReleaseRecord = {
+    version: '1.0.0',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    entries: { entryPath: '/releases/1.0.0/start.mjs' },
+  };
+  await writeCurrentRelease(dir, previous);
+  const seenVersionsAtStart: string[] = [];
 
-    await assert.rejects(
-      () =>
-        commitAndSwitchHubRelease({
-          root: dir,
-          targetVersion: '1.1.0',
-          targetEntryPath: '/releases/1.1.0/start.mjs',
-          previousRecord: previous,
-          shouldStart: true,
-          restartPreviousOnRollback: true,
-          startRelease: async ({ version }) => {
-            const onDisk = await readCurrentRelease(dir);
-            seenVersionsAtStart.push(`${version}@disk:${onDisk?.version ?? 'none'}`);
-            if (version === '1.1.0') throw new Error('listen URL mismatch');
-            return { pid: 9001 };
-          },
-          formatRestored: (started, prev) => `rolled back to ${prev.version} (pid ${started.pid})`,
-        }),
-      /rolled back to 1\.0\.0 \(pid 9001\)/,
-    );
-    // Target ran with 1.1.0 committed; rollback restored 1.0.0 BEFORE restarting previous release.
-    assert.deepEqual(seenVersionsAtStart, ['1.1.0@disk:1.1.0', '1.0.0@disk:1.0.0']);
-    assert.deepEqual(await readCurrentRelease(dir), previous);
-    assert.equal((await readBlockedRelease(dir))?.version, '1.1.0');
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('commitAndSwitchHubRelease: clearBlockedRelease failure after target startup warns without rolling back, and catch clearBlockedRelease failure never masks startError', async () => {
-  // 1. After startRelease succeeds, failing clearBlockedRelease logs a warning and keeps the started release.
-  {
-    const dir = await tempDir('helmx-hub-switch-clearwarn-');
-    try {
-      const previous: CurrentReleaseRecord = {
-        version: '1.0.0',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-        entries: { entryPath: '/releases/1.0.0/start.mjs' },
-      };
-      await writeCurrentRelease(dir, previous);
-      // Force fs.rm(update-blocked.json, { force: true }) without recursive:true to throw EISDIR.
-      await fs.mkdir(path.join(dir, 'update-blocked.json', 'lock-dir'), { recursive: true });
-      const phases: string[] = [];
-      const logs: string[] = [];
-
-      const outcome = await commitAndSwitchHubRelease({
+  await assert.rejects(
+    () =>
+      commitAndSwitchHubRelease({
         root: dir,
         targetVersion: '1.1.0',
         targetEntryPath: '/releases/1.1.0/start.mjs',
         previousRecord: previous,
         shouldStart: true,
         restartPreviousOnRollback: true,
-        onLog: (msg) => logs.push(msg),
-        startRelease: async ({ phase }) => {
-          phases.push(phase);
-          return { pid: 7777 };
+        startRelease: async ({ version }) => {
+          const onDisk = await readCurrentRelease(dir);
+          seenVersionsAtStart.push(`${version}@disk:${onDisk?.version ?? 'none'}`);
+          if (version === '1.1.0') throw new Error('listen URL mismatch');
+          return { pid: 9001 };
         },
-      });
-      assert.deepEqual(outcome.started, { pid: 7777 });
-      assert.deepEqual(phases, ['target'], 'must NOT attempt rollback restart after target started');
-      assert.equal((await readCurrentRelease(dir))?.version, '1.1.0', 'current.json must stay at target');
-      assert.ok(logs.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  }
+        formatRestored: (started, prev) => `rolled back to ${prev.version} (pid ${started.pid})`,
+      }),
+    /rolled back to 1\.0\.0 \(pid 9001\)/,
+  );
+  // Target ran with 1.1.0 committed; rollback restored 1.0.0 BEFORE restarting previous release.
+  assert.deepEqual(seenVersionsAtStart, ['1.1.0@disk:1.1.0', '1.0.0@disk:1.0.0']);
+  assert.deepEqual(await readCurrentRelease(dir), previous);
+  assert.equal((await readBlockedRelease(dir))?.version, '1.1.0');
+});
+
+test('commitAndSwitchHubRelease: clearBlockedRelease failure after target startup warns without rolling back, and catch clearBlockedRelease failure never masks startError', async (t) => {
+  const previous: CurrentReleaseRecord = {
+    version: '1.0.0',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    entries: { entryPath: '/releases/1.0.0/start.mjs' },
+  };
+  const baseOpts = {
+    targetVersion: '1.1.0',
+    targetEntryPath: '/releases/1.1.0/start.mjs',
+    previousRecord: previous,
+    shouldStart: true,
+    restartPreviousOnRollback: true,
+  };
+
+  // 1. After startRelease succeeds, failing clearBlockedRelease logs a warning and keeps the started release.
+  const dir1 = useTempDir(t, 'helmx-hub-switch-clearwarn-');
+  await writeCurrentRelease(dir1, previous);
+  // Force fs.rm(update-blocked.json, { force: true }) without recursive:true to throw EISDIR.
+  await fs.mkdir(path.join(dir1, 'update-blocked.json', 'lock-dir'), { recursive: true });
+  const phases: string[] = [];
+  const logs1: string[] = [];
+  const outcome = await commitAndSwitchHubRelease({
+    ...baseOpts,
+    root: dir1,
+    onLog: (msg) => logs1.push(msg),
+    startRelease: async ({ phase }) => {
+      phases.push(phase);
+      return { pid: 7777 };
+    },
+  });
+  assert.deepEqual(outcome.started, { pid: 7777 });
+  assert.deepEqual(phases, ['target'], 'must NOT attempt rollback restart after target started');
+  assert.equal((await readCurrentRelease(dir1))?.version, '1.1.0', 'current.json must stay at target');
+  assert.ok(logs1.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
 
   // 2. Inside catch(startError), when onStartError returns keep_committed/Error, failing clearBlockedRelease must NOT mask startError.
-  {
-    const dir = await tempDir('helmx-hub-switch-mask-');
-    try {
-      const previous: CurrentReleaseRecord = {
-        version: '1.0.0',
-        updatedAt: '2026-01-01T00:00:00.000Z',
-        entries: { entryPath: '/releases/1.0.0/start.mjs' },
-      };
-      await fs.mkdir(path.join(dir, 'update-blocked.json', 'lock-dir'), { recursive: true });
-      const logs: string[] = [];
-      const raceErr = new Error('concurrent hub already running');
-
-      await assert.rejects(
-        () =>
-          commitAndSwitchHubRelease({
-            root: dir,
-            targetVersion: '1.1.0',
-            targetEntryPath: '/releases/1.1.0/start.mjs',
-            previousRecord: previous,
-            shouldStart: true,
-            restartPreviousOnRollback: true,
-            onLog: (msg) => logs.push(msg),
-            startRelease: async () => {
-              throw new Error('original start error');
-            },
-            onStartError: () => raceErr,
-          }),
-        (err: unknown) => err === raceErr,
-      );
-      assert.equal((await readCurrentRelease(dir))?.version, '1.1.0');
-      assert.ok(logs.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
-    } finally {
-      await fs.rm(dir, { recursive: true, force: true });
-    }
-  }
+  const dir2 = useTempDir(t, 'helmx-hub-switch-mask-');
+  await fs.mkdir(path.join(dir2, 'update-blocked.json', 'lock-dir'), { recursive: true });
+  const logs2: string[] = [];
+  const raceErr = new Error('concurrent hub already running');
+  await assert.rejects(
+    () =>
+      commitAndSwitchHubRelease({
+        ...baseOpts,
+        root: dir2,
+        onLog: (msg) => logs2.push(msg),
+        startRelease: async () => {
+          throw new Error('original start error');
+        },
+        onStartError: () => raceErr,
+      }),
+    (err: unknown) => err === raceErr,
+  );
+  assert.equal((await readCurrentRelease(dir2))?.version, '1.1.0');
+  assert.ok(logs2.some((l) => l.includes('warning:') && l.includes('update-blocked.json')));
 });
 
 // ---------------------------------------------------------------------------
@@ -1608,42 +1373,38 @@ test('isPathInside / resolveRelativeInside / resolveInsideRelease: component-bou
   assert.throws(() => resolveInsideRelease(root, '/etc/passwd', 'payload entry path'), /payload entry path escapes the release directory/);
 });
 
-test('assertInstallIsolation: nesting in either direction is rejected while prefix siblings are separate trees', async () => {
-  const base = await tempDir('helmx-isolation-');
-  try {
-    const root = path.join(base, 'helmx-root');
-    assert.doesNotThrow(() => assertInstallIsolation(root, path.join(base, 'helmx-root-data'), {}), 'a string-prefix sibling is not nested');
-    assert.doesNotThrow(() => assertInstallIsolation(root, undefined, {}), 'a default data dir outside the root is fine');
-    assert.throws(() => assertInstallIsolation(root, path.join(root, 'data'), {}), /must not overlap/);
-    assert.throws(() => assertInstallIsolation(path.join(base, 'helmx-root-data', 'releases'), base, {}), /must not overlap/);
+test('assertInstallIsolation: nesting in either direction is rejected while prefix siblings are separate trees', async (t) => {
+  const base = useTempDir(t, 'helmx-isolation-')
+  const root = path.join(base, 'helmx-root');
+  assert.doesNotThrow(() => assertInstallIsolation(root, path.join(base, 'helmx-root-data'), {}), 'a string-prefix sibling is not nested');
+  assert.doesNotThrow(() => assertInstallIsolation(root, undefined, {}), 'a default data dir outside the root is fine');
+  assert.throws(() => assertInstallIsolation(root, path.join(root, 'data'), {}), /must not overlap/);
+  assert.throws(() => assertInstallIsolation(path.join(base, 'helmx-root-data', 'releases'), base, {}), /must not overlap/);
 
-    // Filesystem root overlaps everything.
-    assert.throws(() => assertInstallIsolation(path.parse(base).root, path.join(base, 'data'), {}), /must not overlap/);
+  // Filesystem root overlaps everything.
+  assert.throws(() => assertInstallIsolation(path.parse(base).root, path.join(base, 'data'), {}), /must not overlap/);
 
-    // Symlink / junction into the other tree must be rejected even when nested subdirs do not exist yet.
-    const realData = path.join(base, 'real-data');
-    await fs.mkdir(realData, { recursive: true });
-    const linkToData = path.join(base, 'link-to-data');
-    await fs.symlink(realData, linkToData, 'junction');
-    assert.throws(() => assertInstallIsolation(path.join(linkToData, 'install-sub'), realData, {}), /must not overlap/);
+  // Symlink / junction into the other tree must be rejected even when nested subdirs do not exist yet.
+  const realData = path.join(base, 'real-data');
+  await fs.mkdir(realData, { recursive: true });
+  const linkToData = path.join(base, 'link-to-data');
+  await fs.symlink(realData, linkToData, 'junction');
+  assert.throws(() => assertInstallIsolation(path.join(linkToData, 'install-sub'), realData, {}), /must not overlap/);
 
-    // Dangling symlink pointing into the other tree must also be resolved and rejected.
-    const danglingIntoData = path.join(base, 'dangling-into-data');
-    await fs.symlink(path.join(realData, 'not-created-yet'), danglingIntoData, 'junction');
-    assert.throws(() => assertInstallIsolation(path.join(danglingIntoData, 'releases'), realData, {}), /must not overlap/);
+  // Dangling symlink pointing into the other tree must also be resolved and rejected.
+  const danglingIntoData = path.join(base, 'dangling-into-data');
+  await fs.symlink(path.join(realData, 'not-created-yet'), danglingIntoData, 'junction');
+  assert.throws(() => assertInstallIsolation(path.join(danglingIntoData, 'releases'), realData, {}), /must not overlap/);
 
-    // Symlink loop must fail explicitly rather than hanging or masking containment.
-    const loopA = path.join(base, 'loop-a');
-    const loopB = path.join(base, 'loop-b');
-    await fs.symlink(loopB, loopA, 'junction');
-    await fs.symlink(loopA, loopB, 'junction');
-    assert.throws(() => assertInstallIsolation(path.join(loopA, 'releases'), realData, {}), /symlink/);
-  } finally {
-    await fs.rm(base, { recursive: true, force: true });
-  }
+  // Symlink loop must fail explicitly rather than hanging or masking containment.
+  const loopA = path.join(base, 'loop-a');
+  const loopB = path.join(base, 'loop-b');
+  await fs.symlink(loopB, loopA, 'junction');
+  await fs.symlink(loopA, loopB, 'junction');
+  assert.throws(() => assertInstallIsolation(path.join(loopA, 'releases'), realData, {}), /symlink/);
 });
 
-test('every env-io version boundary rejects through assertStrictSemver (staging input, Hub payload, hub.pid, update-ready.json)', async () => {
+test('every env-io version boundary rejects through assertStrictSemver (staging input, Hub payload, hub.pid, update-ready.json)', async (t) => {
   const invalid = (error: unknown): boolean => error instanceof UpgradeRejectedError && /invalid SemVer version \(version\): "1\.0"/.test(error.message);
   await assert.rejects(
     () => stageHubRelease({ root: '/nonexistent-root', pkgName: '@fake/hub-payload', version: '1.0', dataDir: '/nonexistent-data' }),
@@ -1651,24 +1412,20 @@ test('every env-io version boundary rejects through assertStrictSemver (staging 
     'stageHubRelease validates its target version before touching the filesystem',
   );
 
-  const dir = await tempDir('helmx-semver-gate-');
-  try {
-    const pidRecord = { pid: 4242, version: '1.0.0', entryPath: '/releases/1.0.0/start.mjs', port: 3202, startedAt: '2026-01-01T00:00:00.000Z' };
-    await assert.rejects(() => writeHubPidRecord(dir, { ...pidRecord, version: '1.0' }), invalid);
-    await assert.rejects(
-      () => writeUpdateReady(dir, { version: '1.0', entryPath: 'start.mjs', releaseDir: '/releases/1.0/uuid', tag: 'latest', stagedAt: '2026-01-01T00:00:00.000Z' }),
-      invalid,
-    );
-    // On disk, the same rejection surfaces as record corruption (never as "absent").
-    await fs.writeFile(hubPidPath(dir), JSON.stringify({ ...pidRecord, version: 'v1.0.0' }), 'utf8');
-    await assert.rejects(() => readHubPidRecord(dir), (error: Error) => /hub\.pid is corrupt/.test(error.message) && /invalid SemVer version/.test(error.message));
-    await fs.writeFile(updateReadyPath(dir), JSON.stringify({ version: 'latest', entryPath: 'start.mjs', releaseDir: '/r', tag: 'latest', stagedAt: 'x' }), 'utf8');
-    await assert.rejects(() => readUpdateReady(dir), /update-ready\.json is corrupt/);
-    await writeHubPidRecord(dir, pidRecord);
-    assert.deepEqual(await readHubPidRecord(dir), pidRecord);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  const dir = useTempDir(t, 'helmx-semver-gate-')
+  const pidRecord = { pid: 4242, version: '1.0.0', entryPath: '/releases/1.0.0/start.mjs', port: 3202, startedAt: '2026-01-01T00:00:00.000Z' };
+  await assert.rejects(() => writeHubPidRecord(dir, { ...pidRecord, version: '1.0' }), invalid);
+  await assert.rejects(
+    () => writeUpdateReady(dir, { version: '1.0', entryPath: 'start.mjs', releaseDir: '/releases/1.0/uuid', tag: 'latest', stagedAt: '2026-01-01T00:00:00.000Z' }),
+    invalid,
+  );
+  // On disk, the same rejection surfaces as record corruption (never as "absent").
+  await fs.writeFile(hubPidPath(dir), JSON.stringify({ ...pidRecord, version: 'v1.0.0' }), 'utf8');
+  await assert.rejects(() => readHubPidRecord(dir), (error: Error) => /hub\.pid is corrupt/.test(error.message) && /invalid SemVer version/.test(error.message));
+  await fs.writeFile(updateReadyPath(dir), JSON.stringify({ version: 'latest', entryPath: 'start.mjs', releaseDir: '/r', tag: 'latest', stagedAt: 'x' }), 'utf8');
+  await assert.rejects(() => readUpdateReady(dir), /update-ready\.json is corrupt/);
+  await writeHubPidRecord(dir, pidRecord);
+  assert.deepEqual(await readHubPidRecord(dir), pidRecord);
 });
 
 // ---------------------------------------------------------------------------
@@ -1677,7 +1434,7 @@ test('every env-io version boundary rejects through assertStrictSemver (staging 
 
 test('runNpm timeout kills entire process group so descendant processes cannot keep writing to staging', async (t) => {
   if (process.platform === 'win32') return; // POSIX process group semantics; win32 relies on taskkill /T
-  const dir = await tempDir('npm-group-kill-');
+  const dir = useTempDir(t, 'npm-group-kill-');
   const heartbeat = path.join(dir, 'beat.txt');
   const grandPidFile = path.join(dir, 'grand.pid');
   const runnerScript = path.join(dir, 'runner.cjs');
@@ -1707,9 +1464,8 @@ test('runNpm timeout kills entire process group so descendant processes cannot k
     }),
     'utf8',
   );
-  const cleanup = async (): Promise<void> => {
-    const raw = await fs.readFile(grandPidFile, 'utf8').catch(() => '');
-    const pid = Number(raw.trim());
+  t.onTestFinished(async () => {
+    const pid = Number((await fs.readFile(grandPidFile, 'utf8').catch(() => '')).trim());
     if (Number.isInteger(pid) && pid > 0) {
       try {
         process.kill(pid, 'SIGKILL');
@@ -1717,10 +1473,6 @@ test('runNpm timeout kills entire process group so descendant processes cannot k
         // already dead
       }
     }
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  };
-  t.onTestFinished(async () => {
-    await cleanup();
   });
 
   const npmPromise = runNpm(['run', 'hold'], dir, 1_500);
@@ -1756,148 +1508,127 @@ test('runNpm timeout kills entire process group so descendant processes cannot k
 });
 
 test('resolveNpmCommand: POSIX honors PATH first and falls back beside execPath/realpath; win32 locates npm-cli.js beside execPath without shell fallback', () => {
-  // 1. POSIX with npm present on PATH -> honors PATH precedence.
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'linux',
-      env: { PATH: '/custom/bin:/usr/bin:/bin' },
-      existsSync: (p) => p === '/custom/bin/npm',
-    }),
-    { command: 'npm', args: [] },
-  );
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'darwin',
-      env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
-      existsSync: (p) => p === '/opt/homebrew/bin/npm',
-    }),
-    { command: 'npm', args: [] },
-  );
-
-  // 2. POSIX minimal PATH (e.g. launchd): sibling npm symlink resolving to npm-cli.js executes via execPath.
   const darwinSymlinkTarget = '/opt/homebrew/Cellar/node/24.12.0/libexec/lib/node_modules/npm/bin/npm-cli.js';
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'darwin',
-      execPath: '/opt/homebrew/bin/node',
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
-      existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === darwinSymlinkTarget,
-      realpathSync: (p) => (p === '/opt/homebrew/bin/npm' ? darwinSymlinkTarget : p),
-    }),
-    { command: '/opt/homebrew/bin/node', args: [darwinSymlinkTarget] },
-  );
-
-  // 3. POSIX minimal PATH: falls back to ../lib/node_modules/npm/bin/npm-cli.js beside execPath.
   const stdCliJs = '/usr/local/lib/node_modules/npm/bin/npm-cli.js';
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'linux',
-      execPath: '/usr/local/bin/node',
-      env: { PATH: '/usr/bin:/bin' },
-      existsSync: (p) => p === stdCliJs,
-      realpathSync: (p) => p,
-    }),
-    { command: '/usr/local/bin/node', args: [stdCliJs] },
-  );
-
-  // 4. POSIX minimal PATH: non-JS sibling wrapper script is skipped and realpath(execPath) Homebrew libexec npm-cli.js wins.
   const cellarRealNode = '/opt/homebrew/Cellar/node/24.12.0/bin/node';
   const cellarLibexecCliJs = '/opt/homebrew/Cellar/node/24.12.0/libexec/lib/node_modules/npm/bin/npm-cli.js';
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'darwin',
-      execPath: '/opt/homebrew/bin/node',
-      env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
-      existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === cellarLibexecCliJs,
-      realpathSync: (p) => (p === '/opt/homebrew/bin/node' ? cellarRealNode : p),
-    }),
-    { command: '/opt/homebrew/bin/node', args: [cellarLibexecCliJs] },
-  );
-
-  // 5. POSIX when neither PATH nor execPath siblings match -> falls back to bare npm (surfaces honest ENOENT on spawn).
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'linux',
-      execPath: '/missing/bin/node',
-      env: { PATH: '/usr/bin:/bin' },
-      existsSync: () => false,
-      realpathSync: (p) => p,
-    }),
-    { command: 'npm', args: [] },
-  );
-
   const siblingHit = 'C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js';
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'win32',
-      execPath: 'C:\\Program Files\\nodejs\\node.exe',
-      existsSync: (p) => p === siblingHit,
-    }),
-    { command: 'C:\\Program Files\\nodejs\\node.exe', args: [siblingHit] },
-  );
-
   const parentHit = 'C:\\tools\\node_modules\\npm\\bin\\npm-cli.js';
-  assert.deepEqual(
-    resolveNpmCommand({
-      platform: 'win32',
-      execPath: 'C:\\tools\\bin\\node.exe',
-      existsSync: (p) => p === parentHit,
-    }),
-    { command: 'C:\\tools\\bin\\node.exe', args: [parentHit] },
-  );
 
-  assert.throws(
-    () =>
-      resolveNpmCommand({
-        platform: 'win32',
-        execPath: 'C:\\missing\\node.exe',
+  const cases: Array<[Parameters<typeof resolveNpmCommand>[0], ReturnType<typeof resolveNpmCommand>]> = [
+    // 1. POSIX with npm present on PATH -> honors PATH precedence.
+    [
+      { platform: 'linux', env: { PATH: '/custom/bin:/usr/bin:/bin' }, existsSync: (p) => p === '/custom/bin/npm' },
+      { command: 'npm', args: [] },
+    ],
+    [
+      {
+        platform: 'darwin',
+        env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' },
+        existsSync: (p) => p === '/opt/homebrew/bin/npm',
+      },
+      { command: 'npm', args: [] },
+    ],
+    // 2. POSIX minimal PATH (e.g. launchd): sibling npm symlink resolving to npm-cli.js executes via execPath.
+    [
+      {
+        platform: 'darwin',
+        execPath: '/opt/homebrew/bin/node',
+        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+        existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === darwinSymlinkTarget,
+        realpathSync: (p) => (p === '/opt/homebrew/bin/npm' ? darwinSymlinkTarget : p),
+      },
+      { command: '/opt/homebrew/bin/node', args: [darwinSymlinkTarget] },
+    ],
+    // 3. POSIX minimal PATH: falls back to ../lib/node_modules/npm/bin/npm-cli.js beside execPath.
+    [
+      {
+        platform: 'linux',
+        execPath: '/usr/local/bin/node',
+        env: { PATH: '/usr/bin:/bin' },
+        existsSync: (p) => p === stdCliJs,
+        realpathSync: (p) => p,
+      },
+      { command: '/usr/local/bin/node', args: [stdCliJs] },
+    ],
+    // 4. POSIX minimal PATH: non-JS sibling wrapper script skipped and realpath(execPath) libexec wins.
+    [
+      {
+        platform: 'darwin',
+        execPath: '/opt/homebrew/bin/node',
+        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin' },
+        existsSync: (p) => p === '/opt/homebrew/bin/npm' || p === cellarLibexecCliJs,
+        realpathSync: (p) => (p === '/opt/homebrew/bin/node' ? cellarRealNode : p),
+      },
+      { command: '/opt/homebrew/bin/node', args: [cellarLibexecCliJs] },
+    ],
+    // 5. POSIX when neither PATH nor execPath siblings match -> falls back to bare npm.
+    [
+      {
+        platform: 'linux',
+        execPath: '/missing/bin/node',
+        env: { PATH: '/usr/bin:/bin' },
         existsSync: () => false,
-      }),
+        realpathSync: (p) => p,
+      },
+      { command: 'npm', args: [] },
+    ],
+    [
+      { platform: 'win32', execPath: 'C:\\Program Files\\nodejs\\node.exe', existsSync: (p) => p === siblingHit },
+      { command: 'C:\\Program Files\\nodejs\\node.exe', args: [siblingHit] },
+    ],
+    [
+      { platform: 'win32', execPath: 'C:\\tools\\bin\\node.exe', existsSync: (p) => p === parentHit },
+      { command: 'C:\\tools\\bin\\node.exe', args: [parentHit] },
+    ],
+  ];
+  for (const [opts, expected] of cases) assert.deepEqual(resolveNpmCommand(opts), expected);
+  assert.throws(
+    () => resolveNpmCommand({ platform: 'win32', execPath: 'C:\\missing\\node.exe', existsSync: () => false }),
     /npm-cli\.js/,
   );
 });
 
 test('ensureNodeExecDirInPath: appends dirname(execPath) when missing, avoids duplicates, and preserves Windows Path casing', () => {
-  // POSIX: appends missing execDir preserving existing PATH prefix order.
-  const posixAdded = ensureNodeExecDirInPath(
-    { PATH: '/usr/bin:/bin', FOO: 'bar' },
-    { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
-  );
-  assert.equal(posixAdded['PATH'], '/usr/bin:/bin:/opt/homebrew/bin');
-  assert.equal(posixAdded['FOO'], 'bar');
-
-  // POSIX: avoids duplicate when already present (even with trailing slash).
-  const posixDeduped = ensureNodeExecDirInPath(
-    { PATH: '/usr/bin:/opt/homebrew/bin/:/bin' },
-    { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
-  );
-  assert.equal(posixDeduped['PATH'], '/usr/bin:/opt/homebrew/bin/:/bin');
-
-  // POSIX: empty PATH -> sets PATH to execDir alone.
-  const posixEmpty = ensureNodeExecDirInPath({}, { platform: 'linux', execPath: '/usr/local/bin/node' });
-  assert.equal(posixEmpty['PATH'], '/usr/local/bin');
-
-  // Windows: preserves existing Path casing without creating a duplicate PATH key.
-  const winAdded = ensureNodeExecDirInPath(
-    { Path: 'C:\\Windows\\System32' },
-    { platform: 'win32', execPath: 'C:\\Program Files\\nodejs\\node.exe' },
-  );
-  assert.equal(winAdded['Path'], 'C:\\Windows\\System32;C:\\Program Files\\nodejs');
-  assert.equal(Object.hasOwn(winAdded, 'PATH'), false);
-
-  // Windows: case-insensitive deduplication with trailing backslash.
-  const winDeduped = ensureNodeExecDirInPath(
-    { Path: 'C:\\Program Files\\nodejs\\;C:\\Windows\\System32' },
-    { platform: 'win32', execPath: 'c:\\program files\\nodejs\\node.exe' },
-  );
-  assert.equal(winDeduped['Path'], 'C:\\Program Files\\nodejs\\;C:\\Windows\\System32');
+  type Case = [Record<string, string>, { platform: NodeJS.Platform; execPath: string }, string, string, boolean?];
+  const cases: Case[] = [
+    [
+      { PATH: '/usr/bin:/bin', FOO: 'bar' },
+      { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
+      'PATH',
+      '/usr/bin:/bin:/opt/homebrew/bin',
+    ],
+    [
+      { PATH: '/usr/bin:/opt/homebrew/bin/:/bin' },
+      { platform: 'darwin', execPath: '/opt/homebrew/bin/node' },
+      'PATH',
+      '/usr/bin:/opt/homebrew/bin/:/bin',
+    ],
+    [{}, { platform: 'linux', execPath: '/usr/local/bin/node' }, 'PATH', '/usr/local/bin'],
+    [
+      { Path: 'C:\\Windows\\System32' },
+      { platform: 'win32', execPath: 'C:\\Program Files\\nodejs\\node.exe' },
+      'Path',
+      'C:\\Windows\\System32;C:\\Program Files\\nodejs',
+      true,
+    ],
+    [
+      { Path: 'C:\\Program Files\\nodejs\\;C:\\Windows\\System32' },
+      { platform: 'win32', execPath: 'c:\\program files\\nodejs\\node.exe' },
+      'Path',
+      'C:\\Program Files\\nodejs\\;C:\\Windows\\System32',
+    ],
+  ];
+  for (const [env, opts, key, expected, forbidUpperPath] of cases) {
+    const out = ensureNodeExecDirInPath(env, opts);
+    assert.equal(out[key], expected);
+    if (env['FOO']) assert.equal(out['FOO'], env['FOO']);
+    if (forbidUpperPath) assert.equal(Object.hasOwn(out, 'PATH'), false);
+  }
 });
 
 test('runControlledProcess: enforces per-stream tail-retaining output cap and kills full process tree on timeout', async (t) => {
-  const dir = await tempDir('controlled-proc-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  const dir = useTempDir(t, 'controlled-proc-');
 
   // 1. Per-stream output cap retains exact trailing diagnostic bytes without unbounded buffering.
   const noisy = await runControlledProcess(
@@ -1979,10 +1710,7 @@ test('runControlledProcess: enforces per-stream tail-retaining output cap and ki
 });
 
 test('stopHubViaControlChannel returns no_control_record on ENOENT and throws on corrupt hub-control.json', async (t) => {
-  const dir = await tempDir('hub-switch-control-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
+  const dir = useTempDir(t, 'hub-switch-control-');
 
   const missing = await stopHubViaControlChannel({ dataDir: dir });
   assert.equal(missing.stopped, false);
@@ -1993,132 +1721,89 @@ test('stopHubViaControlChannel returns no_control_record on ENOENT and throws on
 });
 
 test('stopHubViaControlChannel validates wrapper/control PID relationship and refuses unverified killProcessTree escalation', async (t) => {
-  const dir = await tempDir('hub-switch-ctrl-verify-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined);
-  });
-
-  const instanceId = '7'.repeat(32);
-  const endpoint = controlEndpoint(dir, instanceId, HUB_CONTROL_PRODUCT);
   const controlPid = 55_501;
   const wrapperPid = 55_500;
+  const openControl = async (dir: string, instanceId: string, onStop: () => Promise<void> = async () => {}) => {
+    const endpoint = controlEndpoint(dir, instanceId, HUB_CONTROL_PRODUCT);
+    const server = createControlServer({
+      endpoint,
+      instanceId,
+      onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
+      onStop,
+    });
+    await server.listening;
+    t.onTestFinished(() => server.close());
+    await atomicWriteJson(
+      hubControlRecordPath(dir),
+      { instanceId, endpoint, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
+      { mode: 0o600 },
+    );
+  };
+
+  const dir = useTempDir(t, 'hub-switch-ctrl-verify-');
   let stopInvoked = 0;
-  let alive = true;
-  const server = createControlServer({
-    endpoint,
-    instanceId,
-    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
-    onStop: async () => {
-      stopInvoked += 1;
-    },
+  await openControl(dir, '7'.repeat(32), async () => {
+    stopInvoked += 1;
   });
-  await server.listening;
-  t.onTestFinished(() => server.close());
-  await atomicWriteJson(
-    hubControlRecordPath(dir),
-    { instanceId, endpoint, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
-    { mode: 0o600 },
-  );
 
   // 1. Mismatched options.pid (neither controlPid nor its direct parent) is rejected before sending stop.
   const mismatch = await stopHubViaControlChannel({
     dataDir: dir,
     pid: 99_999,
     readParentPid: async () => 1,
-    isAlive: () => alive,
+    isAlive: () => true,
   });
   assert.equal(mismatch.stopped, false);
   if (!mismatch.stopped) assert.equal(mismatch.reason, 'control_rejected');
   assert.equal(stopInvoked, 0, 'mismatched pid must not send stop to unrelated control endpoint');
 
   // 2. Two-level wrapper (ppid === options.pid) passes, times out, and fails closed if expectedStartTime is missing or mismatched.
-  let killedPids: number[] = [];
+  const killedPids: number[] = [];
+  const baseEscalation = {
+    pid: wrapperPid,
+    stopTimeoutMs: 50,
+    escalationWaitMs: 50,
+    escalateOnTimeout: true,
+    readParentPid: async (p: number) => (p === controlPid ? wrapperPid : null),
+    killTree: (p: number) => {
+      killedPids.push(p);
+    },
+  };
   await assert.rejects(
-    () =>
-      stopHubViaControlChannel({
-        dataDir: dir,
-        pid: wrapperPid,
-        stopTimeoutMs: 50,
-        escalationWaitMs: 50,
-        escalateOnTimeout: true,
-        isAlive: () => alive,
-        readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
-        killTree: (p) => {
-          killedPids.push(p);
-        },
-      }),
+    () => stopHubViaControlChannel({ ...baseEscalation, dataDir: dir, isAlive: () => true }),
     /no \/proc start-time proof/,
   );
   assert.deepEqual(killedPids, [] as number[], 'must not call killProcessTree without expectedStartTime proof');
   assert.equal(stopInvoked, 1);
 
   // Re-open server for startTime mismatch (PID reuse) and valid match checks.
-  const dir2 = await tempDir('hub-switch-ctrl-verify2-');
-  t.onTestFinished(async () => {
-    await fs.rm(dir2, { recursive: true, force: true }).catch(() => undefined);
-  });
-  const endpoint2 = controlEndpoint(dir2, instanceId, HUB_CONTROL_PRODUCT);
-  const server2 = createControlServer({
-    endpoint: endpoint2,
-    instanceId,
-    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
-    onStop: async () => {},
-  });
-  await server2.listening;
-  t.onTestFinished(() => server2.close());
-  await atomicWriteJson(
-    hubControlRecordPath(dir2),
-    { instanceId, endpoint: endpoint2, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
-    { mode: 0o600 },
-  );
+  const dir2 = useTempDir(t, 'hub-switch-ctrl-verify2-');
+  await openControl(dir2, '7'.repeat(32));
 
   // PID reused between initial check (returns 100) and timeout escalation check (returns 200).
   let checks = 0;
   await assert.rejects(
     () =>
       stopHubViaControlChannel({
+        ...baseEscalation,
         dataDir: dir2,
-        pid: wrapperPid,
         expectedStartTime: 100,
-        stopTimeoutMs: 50,
-        escalationWaitMs: 50,
-        escalateOnTimeout: true,
-        isAlive: () => alive,
-        readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
+        isAlive: () => true,
         readStartTime: async () => (++checks === 1 ? 100 : 200),
-        killTree: (p) => {
-          killedPids.push(p);
-        },
       }),
     /pid was likely reused/,
   );
   assert.deepEqual(killedPids, [] as number[], 'must not call killProcessTree when startTime changes before escalation');
 
   // Matching startTime on escalation calls killTree(wrapperPid) and settles.
-  const endpoint3 = controlEndpoint(dir2, '8'.repeat(32), HUB_CONTROL_PRODUCT);
-  const server3 = createControlServer({
-    endpoint: endpoint3,
-    instanceId: '8'.repeat(32),
-    onStatus: () => ({ pid: controlPid, state: 'serving', version: '1.0.0' }),
-    onStop: async () => {},
-  });
-  await server3.listening;
-  t.onTestFinished(() => server3.close());
-  await atomicWriteJson(
-    hubControlRecordPath(dir2),
-    { instanceId: '8'.repeat(32), endpoint: endpoint3, pid: controlPid, version: '1.0.0', port: 3202, startedAt: new Date().toISOString() },
-    { mode: 0o600 },
-  );
+  await openControl(dir2, '8'.repeat(32));
   let alive3 = true;
   const escalatedRes = await stopHubViaControlChannel({
+    ...baseEscalation,
     dataDir: dir2,
-    pid: wrapperPid,
     expectedStartTime: 100,
-    stopTimeoutMs: 50,
     escalationWaitMs: 200,
-    escalateOnTimeout: true,
     isAlive: () => alive3,
-    readParentPid: async (p) => (p === controlPid ? wrapperPid : null),
     readStartTime: async () => 100,
     killTree: (p) => {
       killedPids.push(p);
@@ -2130,10 +1815,7 @@ test('stopHubViaControlChannel validates wrapper/control PID relationship and re
 });
 
 test('waitForHubListenLine: a dead Hub exit detail that lands after the death observation is reported, an absent one stays absent within the bound', async (t) => {
-  const root = await tempDir('hub-listen-exit-detail-');
-  t.onTestFinished(async () => {
-    await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
-  });
+  const root = useTempDir(t, 'hub-listen-exit-detail-');
   const logFile = hubLogPath(root);
   await fs.mkdir(path.dirname(logFile), { recursive: true });
   await fs.writeFile(logFile, '[fake-payload] crashing on start\n', 'utf8');

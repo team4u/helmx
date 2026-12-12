@@ -21,6 +21,7 @@ import process from 'node:process'
 import { dynamicCommandOf, flagsFromSchema, type SkippedActionWarning } from '../src/actions.js'
 import {
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   parseCliStderrLines,
   runCliCaptured,
@@ -48,9 +49,21 @@ async function startActionsHub(
   )
 }
 
-// ---------------------------------------------------------------------------
-// Manifest validation (rejects malformed external input at CLI boundary)
-// ---------------------------------------------------------------------------
+function openActionsCli(
+  t: CleanupRegistrar,
+  manifests: readonly unknown[],
+  extraRoutes: Record<string, MockRouteHandler> = {},
+) {
+  return openMockHubCli(
+    t,
+    {
+      'POST /api/actions/builtin%3Agadget/deploy': (body) => ({ body: { received: body } }),
+      'POST /api/actions/builtin%3Areporter/render': (body) => ({ body: { received: body } }),
+      ...extraRoutes,
+    },
+    { hub: { defaultActions: manifests } },
+  )
+}
 
 /** Constructs a minimal action manifest (with overridable cli metadata). */
 function action(cli: unknown, properties: Record<string, unknown> = {}, required: string[] = []): unknown {
@@ -64,10 +77,20 @@ function action(cli: unknown, properties: Record<string, unknown> = {}, required
   }
 }
 
+async function openMutableManifestCli(t: CleanupRegistrar) {
+  let manifests: unknown[] = []
+  const env = await openActionsCli(t, [], { 'GET /api/actions': () => ({ body: manifests }) })
+  return {
+    ...env,
+    setManifests: (next: unknown[]) => { manifests = next },
+  }
+}
+
 test('manifest validation: positional field must exist in inputSchema.properties', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-dyn-')
-  const hub = await startActionsHub([action({ command: ['gadget', 'deploy'], positional: [{ field: 'ghost' }] })], {}, t)
-  const r = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hub.url, dir))
+  const { run } = await openActionsCli(t, [
+    action({ command: ['gadget', 'deploy'], positional: [{ field: 'ghost' }] }),
+  ])
+  const r = await run(['gadget', 'deploy', 'x', '--json'])
   assert.equal(r.code, 1)
   const err = parseCliError(r)
   assert.equal(err.code, 'invalid_action_manifest')
@@ -75,61 +98,57 @@ test('manifest validation: positional field must exist in inputSchema.properties
 })
 
 test('manifest validation: readFileInto target must exist and be type: string; duplicate fields/targets rejected', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-dyn-')
+  const { run, setManifests } = await openMutableManifestCli(t)
   const cases: Array<{ cli: unknown; properties: Record<string, unknown>; match: RegExp }> = [
     {
-      // Missing target field
       cli: { command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'missing' }] },
       properties: { src: { type: 'string' } },
       match: /missing.*does not exist in inputSchema\.properties/,
     },
     {
-      // Non-string target field (object)
       cli: { command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'payload' }] },
       properties: { src: { type: 'string' }, payload: { type: 'object' } },
       match: /must be a type: string property/,
     },
     {
-      // Enum-only property (treated as string by flagTypeOf): readFileInto target requires explicit type: 'string'
       cli: { command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'mode' }] },
       properties: { src: { type: 'string' }, mode: { enum: ['a', 'b'] } },
       match: /must be a type: string property/,
     },
     {
-      // Duplicate field
       cli: { command: ['gadget', 'deploy'], positional: [{ field: 'src' }, { field: 'src' }] },
       properties: { src: { type: 'string' } },
       match: /writes duplicate field "src"/,
     },
     {
-      // readFileInto target collides with another positional field
-      cli: { command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: 'payload' }, { field: 'payload' }] },
+      cli: {
+        command: ['gadget', 'deploy'],
+        positional: [{ field: 'src', readFileInto: 'payload' }, { field: 'payload' }],
+      },
       properties: { src: { type: 'string' }, payload: { type: 'string' } },
       match: /writes duplicate field "payload"/,
     },
     {
-      // Two positionals writing the same target
-      cli: { command: ['gadget', 'deploy'], positional: [{ field: 'a', readFileInto: 'payload' }, { field: 'b', readFileInto: 'payload' }] },
+      cli: {
+        command: ['gadget', 'deploy'],
+        positional: [{ field: 'a', readFileInto: 'payload' }, { field: 'b', readFileInto: 'payload' }],
+      },
       properties: { a: { type: 'string' }, b: { type: 'string' }, payload: { type: 'string' } },
       match: /writes duplicate field "payload"/,
     },
   ]
   for (const c of cases) {
-    const hub = await startActionsHub([action(c.cli, c.properties)], {}, t)
-    try {
-      const r = await runCliCaptured(['gadget', 'deploy', 'a', 'b', '--json'], makeCliEnv(hub.url, dir))
-      assert.equal(r.code, 1)
-      const err = parseCliError(r)
-      assert.equal(err.code, 'invalid_action_manifest')
-      assert.match(err.message, c.match)
-    } finally {
-      await hub.close()
-    }
+    setManifests([action(c.cli, c.properties)])
+    const r = await run(['gadget', 'deploy', 'a', 'b', '--json'])
+    assert.equal(r.code, 1)
+    const err = parseCliError(r)
+    assert.equal(err.code, 'invalid_action_manifest')
+    assert.match(err.message, c.match)
   }
 })
 
 test('manifest validation: required positional cannot follow an optional positional; timeoutMs validation', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-dyn-')
+  const { run, setManifests } = await openMutableManifestCli(t)
   const cases: Array<{ cli: unknown; match: RegExp }> = [
     {
       cli: { command: ['gadget', 'deploy'], positional: [{ field: 'opt' }, { field: 'req', required: true }] },
@@ -140,38 +159,25 @@ test('manifest validation: required positional cannot follow an optional positio
     { cli: { command: ['gadget', 'deploy'], timeoutMs: 'fast' }, match: /timeoutMs/ },
   ]
   for (const c of cases) {
-    const hub = await startActionsHub([action(c.cli, { opt: { type: 'string' }, req: { type: 'string' } })], {}, t)
-    try {
-      const r = await runCliCaptured(['gadget', 'deploy', 'a', '--json'], makeCliEnv(hub.url, dir))
-      assert.equal(r.code, 1)
-      const err = parseCliError(r)
-      assert.equal(err.code, 'invalid_action_manifest')
-      assert.match(err.message, c.match)
-    } finally {
-      await hub.close()
-    }
+    setManifests([action(c.cli, { opt: { type: 'string' }, req: { type: 'string' } })])
+    const r = await run(['gadget', 'deploy', 'a', '--json'])
+    assert.equal(r.code, 1)
+    const err = parseCliError(r)
+    assert.equal(err.code, 'invalid_action_manifest')
+    assert.match(err.message, c.match)
   }
-
-  // Valid shapes: timeoutMs=0 (no timeout) and positive finite integers are accepted
   for (const timeoutMs of [0, 30_000]) {
-    const hub = await startActionsHub([action({ command: ['gadget', 'deploy'], timeoutMs }, { note: { type: 'string' } })], {}, t)
-    try {
-      const r = await runCliCaptured(['gadget', 'deploy', '--note', 'x', '--json'], makeCliEnv(hub.url, dir))
-      assert.equal(r.code, 0, r.err)
-    } finally {
-      await hub.close()
-    }
+    setManifests([action({ command: ['gadget', 'deploy'], timeoutMs }, { note: { type: 'string' } })])
+    const r = await run(['gadget', 'deploy', '--note', 'x', '--json'])
+    assert.equal(r.code, 0, r.err)
   }
 })
 
 test('manifest validation: positional field colliding with reserved flag name (input/current) is rejected', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-dyn-')
-  const hub = await startActionsHub(
-    [action({ command: ['gadget', 'deploy'], positional: [{ field: 'current' }] }, { current: { type: 'string' } })],
-    {},
-    t,
-  )
-  const r = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hub.url, dir))
+  const { run } = await openActionsCli(t, [
+    action({ command: ['gadget', 'deploy'], positional: [{ field: 'current' }] }, { current: { type: 'string' } }),
+  ])
+  const r = await run(['gadget', 'deploy', 'x', '--json'])
   assert.equal(r.code, 1)
   const err = parseCliError(r)
   assert.equal(err.code, 'invalid_action_manifest')
@@ -179,54 +185,35 @@ test('manifest validation: positional field colliding with reserved flag name (i
 })
 
 test('manifest validation: rejects unknown keys and prototype-polluting names; checks Object.hasOwn instead of prototype chain', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-dyn-')
-  // Field name `toString`: `in` checks pass via prototype chain, whereas Object.hasOwn rejects
-  const hubToString = await startActionsHub(
-    [action({ command: ['gadget', 'deploy'], positional: [{ field: 'toString' }] }, {})],
-    {},
-    t,
-  )
-  const rToString = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hubToString.url, dir))
+  const { run, setManifests } = await openMutableManifestCli(t)
+
+  setManifests([action({ command: ['gadget', 'deploy'], positional: [{ field: 'toString' }] }, {})])
+  const rToString = await run(['gadget', 'deploy', 'x', '--json'])
   assert.equal(rToString.code, 1)
   const errToString = parseCliError(rToString)
   assert.equal(errToString.code, 'invalid_action_manifest')
   assert.match(errToString.message, /toString.*does not exist in inputSchema\.properties/)
-  await hubToString.close()
 
-  // JSON payloads can declare own `__proto__` keys: plain object assignment would mutate or lose prototype, so must reject
   for (const bad of ['__proto__', 'constructor', 'prototype']) {
-    const hub = await startActionsHub([action({ command: ['gadget', 'deploy'], positional: [{ field: bad }] }, {})], {}, t)
-    try {
-      const r = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hub.url, dir))
-      assert.equal(r.code, 1, bad)
-      const err = parseCliError(r)
-      assert.equal(err.code, 'invalid_action_manifest', bad)
-      assert.match(err.message, /prototype-polluting key/, bad)
-    } finally {
-      await hub.close()
-    }
-    // Also reject for readFileInto targets
-    const hub2 = await startActionsHub(
-      [action({ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: bad }] }, { src: { type: 'string' } })],
-      {},
-      t,
-    )
-    try {
-      const r = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hub2.url, dir))
-      assert.equal(r.code, 1, bad)
-      assert.equal(parseCliError(r).code, 'invalid_action_manifest', bad)
-    } finally {
-      await hub2.close()
-    }
+    setManifests([action({ command: ['gadget', 'deploy'], positional: [{ field: bad }] }, {})])
+    const r = await run(['gadget', 'deploy', 'x', '--json'])
+    assert.equal(r.code, 1, bad)
+    const err = parseCliError(r)
+    assert.equal(err.code, 'invalid_action_manifest', bad)
+    assert.match(err.message, /prototype-polluting key/, bad)
+
+    setManifests([
+      action({ command: ['gadget', 'deploy'], positional: [{ field: 'src', readFileInto: bad }] }, { src: { type: 'string' } }),
+    ])
+    const r2 = await run(['gadget', 'deploy', 'x', '--json'])
+    assert.equal(r2.code, 1, bad)
+    assert.equal(parseCliError(r2).code, 'invalid_action_manifest', bad)
   }
 
-  // Unknown keys (e.g. typos): rejected rather than silently ignored
-  const hubUnknown = await startActionsHub(
-    [action({ command: ['gadget', 'deploy'], positional: [{ field: 'src', dest: 'payload' }] }, { src: { type: 'string' } })],
-    {},
-    t,
-  )
-  const rUnknown = await runCliCaptured(['gadget', 'deploy', 'x', '--json'], makeCliEnv(hubUnknown.url, dir))
+  setManifests([
+    action({ command: ['gadget', 'deploy'], positional: [{ field: 'src', dest: 'payload' }] }, { src: { type: 'string' } }),
+  ])
+  const rUnknown = await run(['gadget', 'deploy', 'x', '--json'])
   assert.equal(rUnknown.code, 1)
   const errUnknown = parseCliError(rUnknown)
   assert.equal(errUnknown.code, 'invalid_action_manifest')

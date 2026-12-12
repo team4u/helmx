@@ -35,24 +35,30 @@ import { createPlatform } from '@helmx/platform'
 import { createWorkflowPlugin } from '@helmx/plugins/workflow'
 import { withWorkflowSpawnMeta } from '@helmx/plugins/contracts'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { createHelmx } from '../src/app.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { makeFauxProvider, type FauxProviderHandle } from './helpers/hub-test-env.js'
+import {
+  cleanupDir,
+  createHubTestApp,
+  makeFauxProvider,
+  makeTempDir,
+  useTempDir,
+  waitFor,
+  type FauxProviderHandle,
+  type HubTestApp,
+} from './helpers/hub-test-env.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let rootDir: string
 
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-subagent-depth-test-'))
+beforeAll(async () => {
+  rootDir = await makeTempDir('helmx-subagent-depth-test-')
 })
 
-afterAll(() => {
-  rmSync(rootDir, { recursive: true, force: true })
+afterAll(async () => {
+  await cleanupDir(rootDir)
 })
 
 /** Reads the persisted private depth KV namespace directly from `state.sqlite` after flushing. */
@@ -138,14 +144,12 @@ function captureModelRequest(messages: readonly unknown[]): {
   }
 }
 
-async function waitUntil(predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for: ${label}`)
-    }
-    await new Promise((r) => setTimeout(r, 15))
-  }
+const waitUntil = (predicate: () => boolean, label: string, timeoutMs = 10_000): Promise<void> =>
+  waitFor(predicate, { timeoutMs, intervalMs: 15, message: label })
+
+async function openDepthApp(dir: string, faux = makeFauxProvider()): Promise<{ app: HubTestApp; faux: FauxProviderHandle }> {
+  const { app } = await createHubTestApp({ dataDir: dir, cwd: dir, providers: [faux.provider] })
+  return { app, faux }
 }
 
 /** Opens minimal 1-plugin runtime (`workflow`) for corrupt-KV persistence tests. */
@@ -175,7 +179,7 @@ async function openMinimalDepthRuntime(dataDir: string, provider: ReturnType<typ
  * each entry in `parents` acts as parent for the next spawned child; returns created child IDs.
  */
 async function spawnChain(
-  app: Awaited<ReturnType<typeof createHelmx>>,
+  app: HubTestApp,
   faux: FauxProviderHandle,
   parents: number[],
   firstMeta?: Record<string, Record<string, unknown>>,
@@ -200,24 +204,15 @@ async function spawnChain(
 }
 
 describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
-  const sharedDir = join(tmpdir(), `helmx-subagent-depth-shared-${process.pid}-${Date.now()}`)
+  let sharedDir: string
   let sharedFaux: FauxProviderHandle
-  let sharedApp: Awaited<ReturnType<typeof createHelmx>>
+  let sharedApp: HubTestApp
   const observedToolsByConvId = new Map<number, string[]>()
   const observedSectionsByConvId = new Map<number, Record<string, string>>()
 
   beforeAll(async () => {
-    sharedFaux = makeFauxProvider()
-    sharedApp = await createHelmx({
-      buildProvider: createPluginBuildProvider(),
-      dataDir: sharedDir,
-      cwd: sharedDir,
-      model: 'faux/faux-1',
-      providers: [sharedFaux.provider],
-    })
-    if (sharedApp.kernel.plugins.get('builtin:title')?.enabled) {
-      await sharedApp.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-    }
+    sharedDir = await makeTempDir('helmx-subagent-depth-shared-')
+    ;({ app: sharedApp, faux: sharedFaux } = await openDepthApp(sharedDir))
     await sharedApp.kernel.services.profiles.save({ id: 'reviewer', name: '评审专家' })
     await sharedApp.kernel.plugins.register({
       id: 'test:depth-observer',
@@ -240,7 +235,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
 
   afterAll(async () => {
     await sharedApp?.close().catch(() => {})
-    rmSync(sharedDir, { recursive: true, force: true })
+    if (sharedDir) await cleanupDir(sharedDir)
   })
 
   async function createSharedRoot(title: string): Promise<number> {
@@ -506,8 +501,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
     let grantedChild1Id = 0
     let grantedChild2Id = 0
     {
-      const faux = makeFauxProvider()
-      const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+      const { app, faux } = await openDepthApp(dir)
       try {
         defaultChildId = (await spawnChain(app, faux, [1]))[0]!
         ;[grantedChild1Id, grantedChild2Id] = await spawnChain(
@@ -525,8 +519,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
       }
     }
     {
-      const faux = makeFauxProvider()
-      const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+      const { app, faux } = await openDepthApp(dir)
       try {
         await assert.rejects(
           () => app.kernel.agentSpawn.spawnAgent({ parentConversationId: defaultChildId, prompt: 'after restart default leaf' }),
@@ -666,8 +659,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
   test('plugin config builtin:workflow.maxSubagentDepth defaults to 1, persists across restarts, and rejects invalid values', async () => {
     const dir = join(rootDir, 'depth-wf-config')
     {
-      const faux = makeFauxProvider()
-      const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+      const { app, faux } = await openDepthApp(dir)
       try {
         assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 1)
         for (const invalid of [0, 99, 2.5, Number.NaN]) {
@@ -689,8 +681,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
         await app.close()
       }
     }
-    const faux = makeFauxProvider()
-    const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+    const { app, faux } = await openDepthApp(dir)
     try {
       assert.equal(app.kernel.plugins.getConfig('builtin:workflow').maxSubagentDepth, 2)
       const child1 = (await spawnChain(app, faux, [1]))[0]!
@@ -768,11 +759,8 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
     {
       const faux = makeFauxProvider()
       faux.setResponses(Array.from({ length: 16 }, () => step))
-      const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+      const { app } = await openDepthApp(dir, faux)
       try {
-        if (app.kernel.plugins.get('builtin:title')?.enabled) {
-          await app.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
-        }
         await app.kernel.plugins.setConfig('builtin:workflow', { maxSubagentDepth: 2 })
         await app.kernel.services.profiles.save({ id: 'coder', name: '编码专家' })
 
@@ -837,7 +825,7 @@ describe('workflow & swarm subagent depth contract (default ceiling 1)', () => {
     {
       const faux = makeFauxProvider()
       faux.setResponses(Array.from({ length: 8 }, () => step))
-      const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [faux.provider] })
+      const { app } = await openDepthApp(dir, faux)
       try {
         const entry = registryEntry(dir, persistedChildId)
         assert.equal(entry['depth'], 1)

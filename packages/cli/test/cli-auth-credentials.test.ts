@@ -16,9 +16,9 @@ import { withTimeout } from '@helmx/test-kit'
 import {
   deferred,
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
-  startMockHub,
   useTempDir,
 } from './helpers/cli-harness.js'
 
@@ -42,49 +42,40 @@ function resolveTsxCli(): string {
 }
 
 test('setup/login exchanges token and writes 0600 cli-token without modifying providers/pluginSecrets', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
+  const { dir, hub, run } = await openMockHubCli(t, {
+    'POST /api/auth/login': (body) => {
+      assert.deepEqual(body, { password: 'pw' })
+      return { body: { token: 'tok-1' } }
+    },
+    'GET /api/conversations': () => ({ body: [] }),
+  })
   const credFile = path.join(dir, 'credentials.json')
   const tokenFile = path.join(dir, 'cli-token')
   // Pre-seed server-side structure + extra unknown keys (no legacy cli key): login must not touch this file
   const legacyBefore = `${JSON.stringify({ providers: { openai: 'sk-x' }, pluginSecrets: { herdr: 's' }, futureKey: 1 }, null, 2)}\n`
   await fsp.writeFile(credFile, legacyBefore)
-  const hub = await startMockHub(
-    {
-      'POST /api/auth/login': (body) => {
-        assert.deepEqual(body, { password: 'pw' })
-        return { body: { token: 'tok-1' } }
-      },
-      'GET /api/conversations': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['login', '--password', 'pw', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: undefined }))
+  const r = await run(['login', '--password', 'pw', '--json'], { extraEnv: { HELMX_TOKEN: undefined } })
   assert.equal(r.code, 0, r.err)
   assert.equal(JSON.parse(r.out).token, 'tok-1')
   // Login state lives in standalone cli-token (0600); credentials.json remains untouched
   await assertPrivateCredentialFile(tokenFile)
-  const saved = JSON.parse(await fsp.readFile(tokenFile, 'utf8')) as Record<string, unknown>
-  assert.deepEqual(saved, { hubUrl: hub.url, token: 'tok-1' })
+  assert.deepEqual(JSON.parse(await fsp.readFile(tokenFile, 'utf8')), { hubUrl: hub.url, token: 'tok-1' })
   assert.equal(await fsp.readFile(credFile, 'utf8'), legacyBefore)
   // HELMX_TOKEN env var takes precedence over credentials file
-  const r2 = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: 'env-tok' }))
+  const r2 = await run(['conversations', 'list', '--json'], { extraEnv: { HELMX_TOKEN: 'env-tok' } })
   assert.equal(r2.code, 0, r2.err)
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer env-tok')
 })
 
 test('hub unreachable and 401 suggest login', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
+  const { dir, run } = await openMockHubCli(t, {
+    'GET /api/conversations': () => ({ status: 401, body: { error: { code: 'unauthorized', message: 'token invalid' } } }),
+  })
   const unreachable = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv('http://127.0.0.1:1', dir, { HELMX_TOKEN: 'x' }))
   assert.equal(unreachable.code, 1)
   assert.equal(parseCliError(unreachable).code, 'hub_unreachable')
 
-  const hub = await startMockHub(
-    {
-      'GET /api/conversations': () => ({ status: 401, body: { error: { code: 'unauthorized', message: 'token invalid' } } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const unauth = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir))
+  const unauth = await run(['conversations', 'list', '--json'])
   assert.equal(unauth.code, 1)
   const err = parseCliError(unauth)
   assert.equal(err.code, 'unauthorized')
@@ -92,43 +83,36 @@ test('hub unreachable and 401 suggest login', async (t) => {
 })
 
 test('fails explicitly without a token (no silent unauthenticated fallback); --json outputs valid error JSON', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: undefined }))
+  const { run } = await openMockHubCli(t, { 'GET /api/conversations': () => ({ body: [] }) })
+  const r = await run(['conversations', 'list', '--json'], { extraEnv: { HELMX_TOKEN: undefined } })
   assert.equal(r.code, 1)
   assert.equal(parseCliError(r).code, 'unauthorized')
 })
 
 test('unknown and missing commands return dedicated error codes', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub({}, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, {})
 
-  const unknown = await runCliCaptured(['bogus', 'cmd', '--json'], env)
+  const unknown = await run(['bogus', 'cmd', '--json'])
   assert.equal(unknown.code, 1)
   assert.equal(parseCliError(unknown).code, 'unknown_command')
 
-  const empty = await runCliCaptured(['--json'], env)
+  const empty = await run(['--json'])
   assert.equal(empty.code, 1)
   assert.equal(parseCliError(empty).code, 'missing_command')
 
-  const partial = await runCliCaptured(['conversations', '--json'], env)
+  const partial = await run(['conversations', '--json'])
   assert.equal(partial.code, 1)
   assert.equal(parseCliError(partial).code, 'unknown_command')
 })
 
 test('setup --password end-to-end; --help works even when Hub is offline', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub(
-    {
+  const { dir, hub, run } = await openMockHubCli(t, {
       'POST /api/auth/setup': (body) => {
         assert.deepEqual(body, { password: 'stdin-pw' })
         return { body: { token: 'tok-2' } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const viaFlag = await runCliCaptured(['setup', '--password', 'stdin-pw', '--json'], makeCliEnv(hub.url, dir))
+    })
+  const viaFlag = await run(['setup', '--password', 'stdin-pw', '--json'])
   assert.equal(viaFlag.code, 0, viaFlag.err)
   assert.equal(JSON.parse(viaFlag.out).token, 'tok-2')
   const saved = JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as Record<string, unknown>
@@ -141,83 +125,65 @@ test('setup --password end-to-end; --help works even when Hub is offline', async
 })
 
 test('corrupt cli-token does not fall back to unauthenticated; core commands fail explicitly, --help still renders with diagnostic', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  // Corrupt token file: reads must error instead of pretending the user is simply logged out
+  const { dir, run } = await openMockHubCli(t, { 'GET /api/conversations': () => ({ body: [] }) })
   await fsp.writeFile(path.join(dir, 'cli-token'), '{ broken json !!', 'utf8')
-  const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
+  const noTok = { extraEnv: { HELMX_TOKEN: '' } }
 
   // Without env token: core command reads corrupt file and fails explicitly (never falls back silently)
-  const r = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' }))
+  const r = await run(['conversations', 'list', '--json'], noTok)
   assert.equal(r.code, 1)
   assert.equal(parseCliError(r).code, 'credentials_unreadable')
 
   // Env token short-circuits disk reads: corrupt file is left untouched and command runs normally
-  const bypass = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir))
+  const bypass = await run(['conversations', 'list', '--json'])
   assert.equal(bypass.code, 0, bypass.err)
   assert.equal(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8'), '{ broken json !!')
 
   // --help: core help still prints, credential error goes to stderr (without env token), and avoids misleading "no dynamic actions" text
-  const help = await runCliCaptured(['--help'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' }))
+  const help = await run(['--help'], noTok)
   assert.equal(help.code, 0)
   assert.match(help.out, /Core commands/)
   assert.match(help.err, /CLI credentials file is corrupt/)
   assert.doesNotMatch(help.out, /Hub provided no plugin action commands/)
 
   // Human mode surfaces the exact credential error
-  const human = await runCliCaptured(['conversations', 'list'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' }))
+  const human = await run(['conversations', 'list'], noTok)
   assert.equal(human.code, 1)
   assert.match(human.err, /CLI credentials file is corrupt/)
 })
 
 test('status works without a token and attaches token when present to report real authentication state', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  // Without stored token: status must not fail with unauthorized
-  const hub = await startMockHub(
-    {
-      'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const noTokenEnv = makeCliEnv(hub.url, dir, { HELMX_TOKEN: undefined })
-
-  const noToken = await runCliCaptured(['status', '--json'], noTokenEnv)
+  const { dir, hub, run } = await openMockHubCli(t, {
+    'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
+  })
+  const noToken = await run(['status', '--json'], { extraEnv: { HELMX_TOKEN: undefined } })
   assert.equal(noToken.code, 0, noToken.err)
-  assert.equal(JSON.parse(noToken.out).configured, true)
-  assert.equal(JSON.parse(noToken.out).authenticated, false)
+  assert.deepEqual(JSON.parse(noToken.out), { configured: true, authenticated: false })
   assert.equal(hub.recorded.hits.at(-1)?.authorization, undefined)
 
   // With stored token in cli-token: status attaches Authorization and reports authenticated: true
-  await fsp.writeFile(
-    path.join(dir, 'cli-token'),
-    JSON.stringify({ hubUrl: hub.url, token: 'tok-status' }),
-    { mode: 0o600 },
-  )
-  const withToken = await runCliCaptured(['status', '--json'], noTokenEnv)
+  await fsp.writeFile(path.join(dir, 'cli-token'), JSON.stringify({ hubUrl: hub.url, token: 'tok-status' }), { mode: 0o600 })
+  const withToken = await run(['status', '--json'], { extraEnv: { HELMX_TOKEN: undefined } })
   assert.equal(withToken.code, 0, withToken.err)
   assert.deepEqual(JSON.parse(withToken.out), { configured: true, authenticated: true })
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer tok-status')
 
   // setup/login always send unauthenticated requests (strip Authorization header)
-  const hub2 = await startMockHub(
-    {
-      'POST /api/auth/setup': (_body, req) => {
-        assert.equal(req.headers['authorization'], undefined, 'setup must be unauthenticated')
-        return { body: { token: 'tok-new' } }
-      },
+  const { run: run2 } = await openMockHubCli(t, {
+    'POST /api/auth/setup': (_body, req) => {
+      assert.equal(req.headers['authorization'], undefined, 'setup must be unauthenticated')
+      return { body: { token: 'tok-new' } }
     },
-    { autoRegisterCleanup: t },
-  )
-  const setup = await runCliCaptured(['setup', '--password', 'pw', '--json'], makeCliEnv(hub2.url, dir, { HELMX_TOKEN: 'ignored-env' }))
+  })
+  const setup = await run2(['setup', '--password', 'pw', '--json'], { extraEnv: { HELMX_TOKEN: 'ignored-env' } })
   assert.equal(setup.code, 0, setup.err)
 })
 
 test('send honors -- separator: --json after -- is sent as message text rather than parsed globally', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub({ 'POST /api/conversations/1/input': () => ({ body: { ok: true } }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { hub, run } = await openMockHubCli(t, { 'POST /api/conversations/1/input': () => ({ body: { ok: true } }) })
 
   // --json after -- belongs to the message text; --json before -- enables global JSON output
-  const r = await runCliCaptured(['send', '1', '--json', '--', '--json'], env)
+  const r = await run(['send', '1', '--json', '--', '--json'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.recorded.hits.find((h) => h.path === '/api/conversations/1/input')!
   assert.deepEqual((hit.body as { text: string }).text, '--json')
@@ -225,47 +191,32 @@ test('send honors -- separator: --json after -- is sent as message text rather t
   assert.deepEqual(JSON.parse(r.out), { ok: true })
 
   // Composing flags works normally
-  const normal = await runCliCaptured(['send', '1', 'plain text', '--origin', 'agent', '--json'], env)
+  const normal = await run(['send', '1', 'plain text', '--origin', 'agent', '--json'])
   assert.equal(normal.code, 0, normal.err)
   assert.deepEqual((hub.recorded.hits.at(-1)?.body as { text: string; origin: string }), { text: 'plain text', origin: 'agent' })
 })
 
 test('cross-Hub isolation: ignores stored token when HELMX_HUB_URL points to a different Hub', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  // Old Hub: credentials file stores its hubUrl and token
-  const oldHub = await startMockHub(
-    {
-      'POST /api/auth/login': () => ({ body: { token: 'tok-old-hub' } }),
-      'GET /api/conversations': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const newHub = await startMockHub(
-    {
-      'GET /api/auth/status': (_body, req) => ({
-        body: { configured: true, authenticated: req.headers['authorization'] !== undefined },
-      }),
-      'GET /api/conversations': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
+  const { dir, hub: oldHub, run: runOld } = await openMockHubCli(t, {
+    'POST /api/auth/login': () => ({ body: { token: 'tok-old-hub' } }),
+    'GET /api/conversations': () => ({ body: [] }),
+  })
+  const { hub: newHub } = await openMockHubCli(t, {
+    'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
+    'GET /api/conversations': () => ({ body: [] }),
+  })
 
-  const login = await runCliCaptured(['login', '--password', 'pw', '--json'], makeCliEnv(oldHub.url, dir, { HELMX_TOKEN: undefined }))
+  const login = await runOld(['login', '--password', 'pw', '--json'], { extraEnv: { HELMX_TOKEN: undefined } })
   assert.equal(login.code, 0, login.err)
-  const saved = JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as { hubUrl: string; token: string }
-  assert.equal(saved.hubUrl, oldHub.url)
-  assert.equal(saved.token, 'tok-old-hub')
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')), { hubUrl: oldHub.url, token: 'tok-old-hub' })
 
   // When HELMX_HUB_URL points to newHub: old token is not sent across Hubs
   const newEnvNoToken = makeCliEnv(newHub.url, dir, { HELMX_TOKEN: undefined })
   const probe = await runCliCaptured(['status', '--json'], newEnvNoToken)
   assert.equal(probe.code, 0, probe.err)
-  assert.equal(JSON.parse(probe.out).configured, true, 'new Hub must not receive old Hub token')
-  assert.equal(JSON.parse(probe.out).authenticated, false, 'new Hub must not receive old Hub token')
-  const leakHit = newHub.recorded.hits.find((h) => h.path === '/api/auth/status')!
-  assert.equal(leakHit.authorization, undefined, 'must not leak old Hub token to new Hub')
+  assert.deepEqual(JSON.parse(probe.out), { configured: true, authenticated: false })
+  assert.equal(newHub.recorded.hits.find((h) => h.path === '/api/auth/status')!.authorization, undefined)
 
-  // Authenticated routes fail explicitly with unauthorized (no unauthenticated fallback or stale token reuse)
   const leaked = await runCliCaptured(['conversations', 'list', '--json'], newEnvNoToken)
   assert.equal(leaked.code, 1)
   assert.equal(parseCliError(leaked).code, 'unauthorized')
@@ -282,21 +233,16 @@ test('cross-Hub isolation: ignores stored token when HELMX_HUB_URL points to a d
 })
 
 test('setup persists credentials even when data directory does not exist yet (creates dir before acquiring lock)', async (t) => {
-  const parentDir = useTempDir(t, 'helmx-cli-fresh-')
-  const dir = path.join(parentDir, 'nested-data') // Directory does not exist yet
-  const hub = await startMockHub({ 'POST /api/auth/setup': () => ({ body: { token: 'tok-fresh' } }) }, { autoRegisterCleanup: t })
+  const { dir: parentDir, hub } = await openMockHubCli(t, { 'POST /api/auth/setup': () => ({ body: { token: 'tok-fresh' } }) })
+  const dir = path.join(parentDir, 'nested-data')
   const r = await runCliCaptured(['setup', '--password', 'pw', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: undefined }))
   assert.equal(r.code, 0, r.err)
-  const saved = JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as { token: string }
-  assert.equal(saved.token, 'tok-fresh')
+  assert.equal((JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as { token: string }).token, 'tok-fresh')
   await assertPrivateCredentialFile(path.join(dir, 'cli-token'))
-  // No leftover lock or temp files
-  const leftovers = (await fsp.readdir(dir)).filter((f) => f.includes('.lock') || f.includes('.tmp'))
-  assert.deepEqual(leftovers, [])
+  assert.deepEqual((await fsp.readdir(dir)).filter((f) => f.includes('.lock') || f.includes('.tmp')), [])
 })
 
 test('cross-process concurrency: child CLI cli-token writes and Hub credentials.json writes do not interfere when login responses are released together', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-cli-race-')
   const contenders = 4
   const arrived = deferred()
   const release = deferred()
@@ -310,16 +256,13 @@ test('cross-process concurrency: child CLI cli-token writes and Hub credentials.
     : [resolveTsxCli(), path.join(repoRoot, 'packages', 'cli', 'src', 'index.ts')]
 
   // Synchronize real CLI processes at the point just before they persist cli-token.
-  const hub = await startMockHub(
-    {
+  const { dir: dataDir, hub } = await openMockHubCli(t, {
       'POST /api/auth/login': async (body) => {
         if (++loginsInFlight === contenders) arrived.resolve()
         await release.promise
         return { body: { token: `tok-cli-${(body as { password: string }).password}` } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
+    })
   const runCliChild = (dataDir: string, password: string): Promise<{ code: number | null; err: string }> =>
     new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [...cliArgsPrefix, 'login', '--password', password, '--json'], {
@@ -371,113 +314,94 @@ test('cross-process concurrency: child CLI cli-token writes and Hub credentials.
 })
 
 test('origin binding: cli-token only authenticates the matching Hub and omits token when targeting another Hub', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub(
-    {
-      'POST /api/auth/login': () => ({ body: { token: 'tok-origin' } }),
-      'GET /api/conversations': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const login = await runCliCaptured(['login', '--password', 'pw', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' }))
+  const { dir, hub, run } = await openMockHubCli(t, {
+    'POST /api/auth/login': () => ({ body: { token: 'tok-origin' } }),
+    'GET /api/conversations': () => ({ body: [] }),
+  })
+  const login = await run(['login', '--password', 'pw', '--json'], { extraEnv: { HELMX_TOKEN: '' } })
   assert.equal(login.code, 0, login.err)
-  const tokenFile = JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')) as Record<string, unknown>
-  assert.deepEqual(tokenFile, { hubUrl: hub.url, token: 'tok-origin' })
+  assert.deepEqual(JSON.parse(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8')), { hubUrl: hub.url, token: 'tok-origin' })
   await assertPrivateCredentialFile(path.join(dir, 'cli-token'))
-  // Matching origin carries token
   const same = await runCliCaptured(['conversations', 'list', '--json'], { HELMX_DATA_DIR: dir, HELMX_TOKEN: '' })
   assert.equal(same.code, 0, same.err)
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer tok-origin')
 
-  // Origin binding: omits stored token when HELMX_HUB_URL points to a different Hub
-  const otherHub = await startMockHub(
-    {
-      'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
-    },
-    { autoRegisterCleanup: t },
-  )
+  const { hub: otherHub } = await openMockHubCli(t, {
+    'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
+  })
   const probe = await runCliCaptured(['status', '--json'], makeCliEnv(otherHub.url, dir, { HELMX_TOKEN: '' }))
   assert.equal(probe.code, 0, probe.err)
-  assert.equal(JSON.parse(probe.out).configured, true, 'new Hub must not receive old Hub token')
-  assert.equal(JSON.parse(probe.out).authenticated, false, 'new Hub must not receive old Hub token')
+  assert.deepEqual(JSON.parse(probe.out), { configured: true, authenticated: false })
 })
 
 test('origin binding: missing or blank hubUrl in stored credentials never forwards token to any Hub', async (t) => {
-  // Direct unit boundary checks on resolveEndpoint
-  assert.deepEqual(
-    resolveEndpoint({ HELMX_HUB_URL: 'https://arbitrary.example:3202' }, { token: 'tok-unbound' }),
-    { baseUrl: 'https://arbitrary.example:3202', token: undefined },
-  )
-  assert.deepEqual(
-    resolveEndpoint({ HELMX_HUB_URL: DEFAULT_HUB_URL }, { token: 'tok-unbound' }),
-    { baseUrl: DEFAULT_HUB_URL, token: undefined },
-  )
-  assert.deepEqual(
-    resolveEndpoint({}, { token: 'tok-unbound' }),
-    { baseUrl: DEFAULT_HUB_URL, token: undefined },
-  )
-  assert.deepEqual(
-    resolveEndpoint({ HELMX_HUB_URL: 'https://arbitrary.example:3202' }, { hubUrl: '   ', token: 'tok-unbound' }),
-    { baseUrl: 'https://arbitrary.example:3202', token: undefined },
-  )
-  assert.deepEqual(
-    resolveEndpoint({}, { hubUrl: '   ', token: 'tok-unbound' }),
-    { baseUrl: DEFAULT_HUB_URL, token: undefined },
-  )
-  // Trailing slash normalization matches same Hub; explicit HELMX_TOKEN still takes precedence
-  assert.deepEqual(
-    resolveEndpoint({ HELMX_HUB_URL: 'http://127.0.0.1:4100/' }, { hubUrl: 'http://127.0.0.1:4100', token: 'tok-bound' }),
-    { baseUrl: 'http://127.0.0.1:4100', token: 'tok-bound' },
-  )
-  assert.deepEqual(
-    resolveEndpoint({ HELMX_HUB_URL: 'https://arbitrary.example:3202', HELMX_TOKEN: 'tok-explicit' }, { token: 'tok-unbound' }),
-    { baseUrl: 'https://arbitrary.example:3202', token: 'tok-explicit' },
-  )
+  type EndpointCase = [
+    Record<string, string | undefined>,
+    { hubUrl?: string; token: string },
+    { baseUrl: string; token: string | undefined },
+  ]
+  const endpointCases: EndpointCase[] = [
+    [
+      { HELMX_HUB_URL: 'https://arbitrary.example:3202' },
+      { token: 'tok-unbound' },
+      { baseUrl: 'https://arbitrary.example:3202', token: undefined },
+    ],
+    [{ HELMX_HUB_URL: DEFAULT_HUB_URL }, { token: 'tok-unbound' }, { baseUrl: DEFAULT_HUB_URL, token: undefined }],
+    [{}, { token: 'tok-unbound' }, { baseUrl: DEFAULT_HUB_URL, token: undefined }],
+    [
+      { HELMX_HUB_URL: 'https://arbitrary.example:3202' },
+      { hubUrl: '   ', token: 'tok-unbound' },
+      { baseUrl: 'https://arbitrary.example:3202', token: undefined },
+    ],
+    [{}, { hubUrl: '   ', token: 'tok-unbound' }, { baseUrl: DEFAULT_HUB_URL, token: undefined }],
+    [
+      { HELMX_HUB_URL: 'http://127.0.0.1:4100/' },
+      { hubUrl: 'http://127.0.0.1:4100', token: 'tok-bound' },
+      { baseUrl: 'http://127.0.0.1:4100', token: 'tok-bound' },
+    ],
+    [
+      { HELMX_HUB_URL: 'https://arbitrary.example:3202', HELMX_TOKEN: 'tok-explicit' },
+      { token: 'tok-unbound' },
+      { baseUrl: 'https://arbitrary.example:3202', token: 'tok-explicit' },
+    ],
+  ]
+  for (const [envIn, stored, expected] of endpointCases) assert.deepEqual(resolveEndpoint(envIn, stored), expected)
 
   // End-to-end: on-disk cli-token without hubUrl must not leak Authorization to HELMX_HUB_URL
-  const dir = useTempDir(t, 'helmx-cli-no-huburl-')
+  const { dir, hub, run } = await openMockHubCli(t, {
+    'GET /api/auth/status': (_body, req) => ({ body: { configured: true, authenticated: req.headers['authorization'] !== undefined } }),
+    'GET /api/conversations': () => ({ body: [] }),
+  })
   await fsp.writeFile(path.join(dir, 'cli-token'), JSON.stringify({ token: 'tok-unbound' }), { mode: 0o600 })
-  const hub = await startMockHub(
-    {
-      'GET /api/auth/status': (_body, req) => ({
-        body: { configured: true, authenticated: req.headers['authorization'] !== undefined },
-      }),
-      'GET /api/conversations': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' })
 
-  const probe = await runCliCaptured(['status', '--json'], env)
+  const probe = await run(['status', '--json'], { extraEnv: { HELMX_TOKEN: '' } })
   assert.equal(probe.code, 0, probe.err)
   assert.equal(JSON.parse(probe.out).authenticated, false, 'missing hubUrl must not attach stored token')
   assert.equal(hub.recorded.hits.find((h) => h.path === '/api/auth/status')?.authorization, undefined)
 
-  const list = await runCliCaptured(['conversations', 'list', '--json'], env)
+  const list = await run(['conversations', 'list', '--json'], { extraEnv: { HELMX_TOKEN: '' } })
   assert.equal(list.code, 1)
   assert.equal(parseCliError(list).code, 'unauthorized')
 })
 
 test('corrupt cli-token errors explicitly; HELMX_TOKEN env var bypasses disk reads', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
-  const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
+  const { dir, hub, run } = await openMockHubCli(t, { 'GET /api/conversations': () => ({ body: [] }) })
   await fsp.writeFile(path.join(dir, 'cli-token'), '{ broken !!', { mode: 0o600 })
 
   // Without env token: corrupt file errors explicitly instead of falling back to unauthenticated
-  const broken = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: '' }))
+  const broken = await run(['conversations', 'list', '--json'], { extraEnv: { HELMX_TOKEN: '' } })
   assert.equal(broken.code, 1)
   assert.equal(parseCliError(broken).code, 'credentials_unreadable')
 
   // Env token takes precedence: skips disk reads so corrupt file is untouched and command runs normally
-  const bypass = await runCliCaptured(['conversations', 'list', '--json'], makeCliEnv(hub.url, dir, { HELMX_TOKEN: 'env-tok' }))
+  const bypass = await run(['conversations', 'list', '--json'], { extraEnv: { HELMX_TOKEN: 'env-tok' } })
   assert.equal(bypass.code, 0, bypass.err)
   assert.equal(hub.recorded.hits.at(-1)?.authorization, 'Bearer env-tok')
   assert.equal(await fsp.readFile(path.join(dir, 'cli-token'), 'utf8'), '{ broken !!')
 })
 
 test('HELMX_TOKEN without HELMX_HUB_URL fails inside HELMX_ENV=1 and otherwise respects stored remote hubUrl', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-env-endpoint-')
-  const hub = await startMockHub({ 'GET /api/conversations': () => ({ body: [] }) }, { autoRegisterCleanup: t })
+  const { dir, hub } = await openMockHubCli(t, { 'GET /api/conversations': () => ({ body: [] }) })
   await updateCliCredentials(dir, { hubUrl: hub.url, token: 'stored-tok' })
 
   const managedMissingUrl = await runCliCaptured(

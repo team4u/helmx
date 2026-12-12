@@ -203,81 +203,55 @@ describe('envPathUsage: fixture procRoot and boundaries', () => {
 })
 
 describe('managed env var stripping (HELMX_TOKEN / HELMX_EXECUTION_SCOPE)', () => {
-  /** Probe child process env using Node itself (shell-independent, cross-platform). */
   const probeEnvCommand = (): string[] => [
     process.execPath,
     '-e',
     "console.log(JSON.stringify({t: process.env.HELMX_TOKEN ?? '', s: process.env.HELMX_EXECUTION_SCOPE ?? ''}))",
   ]
-
-  it('envExec strips daemon host managed env vars while applying explicit caller injections', async () => {
+  const withPoisonedHostEnv = (t: { onTestFinished: (fn: () => void) => void }) => {
     const prevToken = process.env.HELMX_TOKEN
     const prevScope = process.env.HELMX_EXECUTION_SCOPE
     process.env.HELMX_TOKEN = 'daemon-own-secret'
     process.env.HELMX_EXECUTION_SCOPE = 'stale-daemon-scope'
-    const chunks: string[] = []
-    const echoServer = createNodeEnvRpcServer({
-      defaultCwd: rootDir,
-      onExecOutput: (e) => chunks.push(e.text),
-    })
-    try {
-      const r = await echoServer.envExec({
-        execId: 'strip-1',
-        command: probeEnvCommand(),
-      })
-      assert.equal(r.ok, true, r.ok ? '' : r.error.message)
-      const parsed = JSON.parse(chunks.join('').trim()) as { t?: string; s?: string }
-      assert.equal(parsed.t, '', `HELMX_TOKEN must not be inherited (got ${parsed.t})`)
-      assert.equal(parsed.s, '', `HELMX_EXECUTION_SCOPE must not be inherited (got ${parsed.s})`)
-
-      // Caller-supplied explicit overrides (synthesized per call by Hub) apply per call.
-      const chunks2: string[] = []
-      const echoServer2 = createNodeEnvRpcServer({
-        defaultCwd: rootDir,
-        onExecOutput: (e) => chunks2.push(e.text),
-      })
-      try {
-        const r2 = await echoServer2.envExec({
-          execId: 'strip-2',
-          command: probeEnvCommand(),
-          env: { HELMX_EXECUTION_SCOPE: 'worktree:node-x:/wt' },
-        })
-        assert.equal(r2.ok, true)
-        const parsed2 = JSON.parse(chunks2.join('').trim()) as { s?: string }
-        assert.equal(parsed2.s, 'worktree:node-x:/wt', 'explicit injected value must take effect per call')
-      } finally {
-        await echoServer2.dispose().catch(() => undefined)
-      }
-    } finally {
-      await echoServer.dispose().catch(() => undefined)
+    t.onTestFinished(() => {
       if (prevToken === undefined) delete process.env.HELMX_TOKEN
       else process.env.HELMX_TOKEN = prevToken
       if (prevScope === undefined) delete process.env.HELMX_EXECUTION_SCOPE
       else process.env.HELMX_EXECUTION_SCOPE = prevScope
-    }
+    })
+  }
+
+  it('envExec strips daemon host managed env vars while applying explicit caller injections', async (t) => {
+    withPoisonedHostEnv(t)
+    const chunks: string[] = []
+    const echoServer = createNodeEnvRpcServer({ defaultCwd: rootDir, onExecOutput: (e) => chunks.push(e.text) })
+    t.onTestFinished(() => echoServer.dispose().catch(() => undefined))
+    const r = await echoServer.envExec({ execId: 'strip-1', command: probeEnvCommand() })
+    assert.equal(r.ok, true, r.ok ? '' : r.error.message)
+    const parsed = JSON.parse(chunks.join('').trim()) as { t?: string; s?: string }
+    assert.equal(parsed.t, '', `HELMX_TOKEN must not be inherited (got ${parsed.t})`)
+    assert.equal(parsed.s, '', `HELMX_EXECUTION_SCOPE must not be inherited (got ${parsed.s})`)
+
+    const chunks2: string[] = []
+    const echoServer2 = createNodeEnvRpcServer({ defaultCwd: rootDir, onExecOutput: (e) => chunks2.push(e.text) })
+    t.onTestFinished(() => echoServer2.dispose().catch(() => undefined))
+    const r2 = await echoServer2.envExec({
+      execId: 'strip-2',
+      command: probeEnvCommand(),
+      env: { HELMX_EXECUTION_SCOPE: 'worktree:node-x:/wt' },
+    })
+    assert.equal(r2.ok, true)
+    assert.equal((JSON.parse(chunks2.join('').trim()) as { s?: string }).s, 'worktree:node-x:/wt')
   })
 
-  it('direct LocalExecutionEnv.exec (inheritEnv enabled by default) also strips managed vars from baseline', async () => {
-    const prevToken = process.env.HELMX_TOKEN
-    const prevScope = process.env.HELMX_EXECUTION_SCOPE
-    process.env.HELMX_TOKEN = 'daemon-own-secret'
-    process.env.HELMX_EXECUTION_SCOPE = 'stale-daemon-scope'
+  it('direct LocalExecutionEnv.exec (inheritEnv enabled by default) also strips managed vars from baseline', async (t) => {
+    withPoisonedHostEnv(t)
     const env = new LocalExecutionEnv({ cwd: rootDir })
     let out = ''
-    try {
-      const r = await env.exec(
-        probeEnvCommand(),
-        { onOutput: (text) => { out += text } },
-      )
-      assert.equal(r.ok, true, r.ok ? '' : r.error.message)
-      const parsed = JSON.parse(out.trim()) as { t?: string; s?: string }
-      assert.equal(parsed.t, '', `HELMX_TOKEN must not be inherited (got ${parsed.t})`)
-      assert.equal(parsed.s, '', `HELMX_EXECUTION_SCOPE must not be inherited (got ${parsed.s})`)
-    } finally {
-      if (prevToken === undefined) delete process.env.HELMX_TOKEN
-      else process.env.HELMX_TOKEN = prevToken
-      if (prevScope === undefined) delete process.env.HELMX_EXECUTION_SCOPE
-      else process.env.HELMX_EXECUTION_SCOPE = prevScope
-    }
+    const r = await env.exec(probeEnvCommand(), { onOutput: (text) => { out += text } })
+    assert.equal(r.ok, true, r.ok ? '' : r.error.message)
+    const parsed = JSON.parse(out.trim()) as { t?: string; s?: string }
+    assert.equal(parsed.t, '', `HELMX_TOKEN must not be inherited (got ${parsed.t})`)
+    assert.equal(parsed.s, '', `HELMX_EXECUTION_SCOPE must not be inherited (got ${parsed.s})`)
   })
 })

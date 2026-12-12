@@ -10,7 +10,7 @@ import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { deferred, withTimeout } from '@helmx/test-kit';
 import { isProcessAlive } from '@helmx/env-io';
-import { makeTempDir as tempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, waitFor as kitWaitFor, useTempDir } from '@helmx/test-kit/node';
 import {
   createNodeEnvRpcServer,
 } from '../src/daemon/env-rpc-server.js';
@@ -23,8 +23,8 @@ const waitFor = (condition: () => boolean | Promise<boolean>, timeoutMs: number,
 // 1. envFlushFile (required protocol primitive): real file / missing / post-dispose
 // ---------------------------------------------------------------------------
 
-test('envFlushFile returns ok for real file, not_found when missing, and aborted after dispose', async () => {
-  const dir = await tempDir('flush-');
+test('envFlushFile returns ok for real file, not_found when missing, and aborted after dispose', async (t) => {
+  const dir = useTempDir(t, 'flush-')
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
     await fs.writeFile(path.join(dir, 'f.txt'), 'data');
@@ -49,15 +49,14 @@ test('envFlushFile returns ok for real file, not_found when missing, and aborted
   const after = await server.envFlushFile({ path: 'f.txt' });
   assert.equal(after.ok, false);
   assert.equal(!after.ok && after.error.code, 'aborted');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
 // 1b. envFlushDir (pi-durable 1.8 `ExecutionEnv.flushDir` primitive): real dir / file / missing / post-dispose
 // ---------------------------------------------------------------------------
 
-test('envFlushDir returns ok for real directory, not_directory for a file, not_found when missing, and aborted after dispose', async () => {
-  const dir = await tempDir('flushdir-');
+test('envFlushDir returns ok for real directory, not_directory for a file, not_found when missing, and aborted after dispose', async (t) => {
+  const dir = useTempDir(t, 'flushdir-')
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   try {
     await fs.mkdir(path.join(dir, 'd'));
@@ -82,11 +81,10 @@ test('envFlushDir returns ok for real directory, not_directory for a file, not_f
   const after = await server.envFlushDir({ path: 'd' });
   assert.equal(after.ok, false);
   assert.equal(!after.ok && after.error.code, 'aborted');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('dispose is terminal: file RPCs return structured aborted without recreating env or readers', async () => {
-  const dir = await tempDir('dispose-final-');
+test('dispose is terminal: file RPCs return structured aborted without recreating env or readers', async (t) => {
+  const dir = useTempDir(t, 'dispose-final-')
   await fs.writeFile(path.join(dir, 'a.txt'), 'x');
   const server = createNodeEnvRpcServer({ defaultCwd: dir });
   const opened = await server.envOpenTextLineReader({ path: 'a.txt' });
@@ -101,7 +99,6 @@ test('dispose is terminal: file RPCs return structured aborted without recreatin
   const reader = await server.envOpenTextLineReader({ path: 'a.txt' });
   assert.equal(reader.ok, false);
   assert.equal(!reader.ok && reader.error.code, 'aborted');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 test('boundary wrapper turns null inputs and unknown readers into structured errors without throwing', async () => {

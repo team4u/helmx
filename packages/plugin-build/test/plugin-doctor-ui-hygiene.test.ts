@@ -3,30 +3,27 @@
  * keeping `checks.map(c => c.id)` equal to `['manifest', 'backend', 'register', 'client']` and failing
  * with structured error code `plugin_client_ui_hygiene_failed` plus exact `file:line:rule` details).
  */
-import { test } from 'vitest';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { transformSync } from 'esbuild';
+import { test } from 'vitest';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
+import { useTempDir } from '@helmx/test-kit/node';
 import { collectSourceCssFiles, collectSourceUiFiles } from '../../../scripts/lib/test-hygiene.mjs';
 import { doctorPluginDir } from '../src/plugin-doctor.js';
 import { scanPluginCssUiHygiene, scanPluginTsxUiHygiene } from '../src/plugin-ui-hygiene.js';
 import { makeStubDoctorHost } from './helpers/management-host-stub.js';
+import { writeFiles, writeJson } from './helpers/plugin-fixtures.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const rulesOf = (vs: ReadonlyArray<{ line: number; rule: string }>) =>
+  vs.map((v) => [v.line, v.rule] as const);
 
 interface UiHygieneDetails {
   pluginId: string;
-  violations: Array<{
-    file: string;
-    line: number;
-    rule: string;
-    message: string;
-    location: string;
-  }>;
+  violations: Array<{ file: string; line: number; rule: string; message: string; location: string }>;
 }
 
 function writeExternalClientPlugin(
@@ -35,14 +32,15 @@ function writeExternalClientPlugin(
   files: { tsx: string; css?: string; extraFiles?: Record<string, string> },
 ): string {
   const dir = join(baseDir, id);
-  mkdirSync(join(dir, 'client'), { recursive: true });
-  writeFileSync(
-    join(dir, 'plugin.json'),
-    JSON.stringify({ id, name: `${id} Plugin`, version: '0.1.0', main: 'index.ts', clientRoot: './client' }, null, 2),
-  );
-  writeFileSync(
-    join(dir, 'index.ts'),
-    `export default {
+  writeJson(join(dir, 'plugin.json'), {
+    id,
+    name: `${id} Plugin`,
+    version: '0.1.0',
+    main: 'index.ts',
+    clientRoot: './client',
+  });
+  writeFiles(dir, {
+    'index.ts': `export default {
   id: '${id}',
   name: '${id} Plugin',
   version: '0.1.0',
@@ -51,22 +49,15 @@ function writeExternalClientPlugin(
     ctx.ui.screen({ id: 'main', label: 'Main', client: { module: 'index.tsx', export: 'MainScreen' } });
   },
 };\n`,
-  );
-  writeFileSync(join(dir, 'client', 'index.tsx'), files.tsx);
-  if (files.css !== undefined) {
-    writeFileSync(join(dir, 'client', 'styles.css'), files.css);
-  }
-  for (const [rel, content] of Object.entries(files.extraFiles ?? {})) {
-    const abs = join(dir, 'client', rel);
-    mkdirSync(join(abs, '..'), { recursive: true });
-    writeFileSync(abs, content);
-  }
+    'client/index.tsx': files.tsx,
+    ...(files.css !== undefined ? { 'client/styles.css': files.css } : {}),
+  });
+  if (files.extraFiles) writeFiles(join(dir, 'client'), files.extraFiles);
   return dir;
 }
 
 test('doctorPluginDir: clean external plugin (SDK primitives, gated :hover, comments with Emoji, hyphenated classes, typography) passes 4-stage check', async (t) => {
-  const baseDir = await makeTempDir('helmx-doctor-ui-clean-');
-  t.onTestFinished(() => cleanupDir(baseDir));
+  const baseDir = useTempDir(t, 'helmx-doctor-ui-clean-');
   const buildProvider = createPluginBuildProvider();
 
   const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-clean', {
@@ -126,8 +117,7 @@ export function MainScreen() {
 });
 
 test('doctorPluginDir: each UI/CSS hygiene violation fails the client check with plugin_client_ui_hygiene_failed and exact file:line:rule details', async (t) => {
-  const baseDir = await makeTempDir('helmx-doctor-ui-fail-');
-  t.onTestFinished(() => cleanupDir(baseDir));
+  const baseDir = useTempDir(t, 'helmx-doctor-ui-fail-');
   const buildProvider = createPluginBuildProvider();
 
   const cases: ReadonlyArray<{
@@ -420,14 +410,11 @@ export function Nested({ active, prefix, variant }: { active: boolean; prefix: s
 `,
   );
 
-  assert.deepEqual(
-    tsxViolations.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 6, rule: 'no-raw-control-class' },
-      { line: 8, rule: 'no-ui-emoji' },
-      { line: 10, rule: 'no-raw-control-class' },
-    ],
-  );
+  assert.deepEqual(rulesOf(tsxViolations), [
+    [6, 'no-raw-control-class'],
+    [8, 'no-ui-emoji'],
+    [10, 'no-raw-control-class'],
+  ]);
 
   const cssViolations = scanPluginCssUiHygiene(
     'client/styles.css',
@@ -442,13 +429,10 @@ export function Nested({ active, prefix, variant }: { active: boolean; prefix: s
 }
 `,
   );
-  assert.deepEqual(
-    cssViolations.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 2, rule: 'hover-media-gate' },
-      { line: 5, rule: 'hover-media-gate' },
-    ],
-  );
+  assert.deepEqual(rulesOf(cssViolations), [
+    [2, 'hover-media-gate'],
+    [5, 'hover-media-gate'],
+  ]);
 });
 
 test('plugin-ui-hygiene TSX scanner enforces legacy container/modal/tab/kbd edge cases, empty files, and passes all repo UI files', () => {
@@ -491,13 +475,9 @@ export function EdgeCorpus({ active, variant, suffix }: { active: boolean; varia
 }
 `;
 
-  const zeroDepEdge = scanPluginTsxUiHygiene('client/edge.tsx', edgeCorpus);
   assert.deepEqual(
-    zeroDepEdge.map((v) => ({ line: v.line, rule: v.rule })),
-    [4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((line) => ({
-      line,
-      rule: 'no-raw-control-class',
-    })),
+    rulesOf(scanPluginTsxUiHygiene('client/edge.tsx', edgeCorpus)),
+    [4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21].map((line) => [line, 'no-raw-control-class']),
   );
 
   const repoFiles = collectSourceUiFiles(repoRoot);
@@ -541,24 +521,20 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 }
 `;
 
-  const zeroDepKb = scanPluginTsxUiHygiene('client/kb.tsx', kbCorpus);
-  assert.deepEqual(
-    zeroDepKb.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 3, rule: 'no-raw-global-keydown-in-plugin' },
-      { line: 4, rule: 'no-raw-global-keydown-in-plugin' },
-      { line: 5, rule: 'no-raw-global-keydown-in-plugin' },
-      { line: 7, rule: 'no-raw-global-keydown-in-plugin' },
-      { line: 13, rule: 'no-nested-interactive' },
-      { line: 14, rule: 'no-positive-tabindex' },
-      { line: 14, rule: 'no-unconditional-keydown-stop' },
-      { line: 15, rule: 'no-positive-tabindex' },
-      { line: 15, rule: 'no-unconditional-keydown-stop' },
-      { line: 16, rule: 'no-positive-tabindex' },
-      { line: 16, rule: 'no-unconditional-keydown-stop' },
-      { line: 21, rule: 'no-nested-interactive' },
-    ],
-  );
+  assert.deepEqual(rulesOf(scanPluginTsxUiHygiene('client/kb.tsx', kbCorpus)), [
+    [3, 'no-raw-global-keydown-in-plugin'],
+    [4, 'no-raw-global-keydown-in-plugin'],
+    [5, 'no-raw-global-keydown-in-plugin'],
+    [7, 'no-raw-global-keydown-in-plugin'],
+    [13, 'no-nested-interactive'],
+    [14, 'no-positive-tabindex'],
+    [14, 'no-unconditional-keydown-stop'],
+    [15, 'no-positive-tabindex'],
+    [15, 'no-unconditional-keydown-stop'],
+    [16, 'no-positive-tabindex'],
+    [16, 'no-unconditional-keydown-stop'],
+    [21, 'no-nested-interactive'],
+  ]);
 
   const cssCorpus = `.bad-a:focus-visible { outline: none; box-shadow: none; }
 .bad-b:focus-visible { outline: 0; background: var(--bg-hover); box-shadow: none !important; }
@@ -571,15 +547,11 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 .resizer:focus-visible::after { opacity: 1; background: var(--accent); }
 .ungated:hover { color: red; }
 `;
-  const zeroDepCss = scanPluginCssUiHygiene('client/kb.css', cssCorpus);
-  assert.deepEqual(
-    zeroDepCss.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 1, rule: 'focus-ring-erasure' },
-      { line: 2, rule: 'focus-ring-erasure' },
-      { line: 10, rule: 'hover-media-gate' },
-    ],
-  );
+  assert.deepEqual(rulesOf(scanPluginCssUiHygiene('client/kb.css', cssCorpus)), [
+    [1, 'focus-ring-erasure'],
+    [2, 'focus-ring-erasure'],
+    [10, 'hover-media-gate'],
+  ]);
 
   const repoCssFiles = collectSourceCssFiles(repoRoot);
   assert.ok(repoCssFiles.length > 0, 'expected repo CSS files');
@@ -638,25 +610,22 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
 `,
   );
 
-  assert.deepEqual(
-    tsxViolations.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 4, rule: 'no-ui-emoji' },
-      { line: 6, rule: 'no-ui-emoji' },
-      { line: 7, rule: 'no-ui-emoji' },
-      { line: 12, rule: 'no-raw-global-keydown-in-plugin' },
-      { line: 15, rule: 'no-raw-control-class' },
-      { line: 16, rule: 'no-positive-tabindex' },
-      { line: 17, rule: 'no-unconditional-keydown-stop' },
-      { line: 20, rule: 'no-raw-control-class' },
-      { line: 21, rule: 'no-positive-tabindex' },
-      { line: 22, rule: 'no-unconditional-keydown-stop' },
-      { line: 25, rule: 'no-raw-control-class' },
-      { line: 26, rule: 'no-positive-tabindex' },
-      { line: 27, rule: 'no-unconditional-keydown-stop' },
-      { line: 30, rule: 'no-positive-tabindex' },
-    ],
-  );
+  assert.deepEqual(rulesOf(tsxViolations), [
+    [4, 'no-ui-emoji'],
+    [6, 'no-ui-emoji'],
+    [7, 'no-ui-emoji'],
+    [12, 'no-raw-global-keydown-in-plugin'],
+    [15, 'no-raw-control-class'],
+    [16, 'no-positive-tabindex'],
+    [17, 'no-unconditional-keydown-stop'],
+    [20, 'no-raw-control-class'],
+    [21, 'no-positive-tabindex'],
+    [22, 'no-unconditional-keydown-stop'],
+    [25, 'no-raw-control-class'],
+    [26, 'no-positive-tabindex'],
+    [27, 'no-unconditional-keydown-stop'],
+    [30, 'no-positive-tabindex'],
+  ]);
 
   const cssViolations = scanPluginCssUiHygiene(
     'client/ast-edges.css',
@@ -673,13 +642,10 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
 }
 `,
   );
-  assert.deepEqual(
-    cssViolations.map((v) => ({ line: v.line, rule: v.rule })),
-    [
-      { line: 2, rule: 'hover-media-gate' },
-      { line: 5, rule: 'hover-media-gate' },
-    ],
-  );
+  assert.deepEqual(rulesOf(cssViolations), [
+    [2, 'hover-media-gate'],
+    [5, 'hover-media-gate'],
+  ]);
 
   assert.throws(() => scanPluginTsxUiHygiene('client/broken.tsx', 'export function Broken() { return <div }'));
   assert.throws(() => scanPluginTsxUiHygiene('client/broken-dec.tsx', '@ class Broken {}'));
@@ -699,8 +665,7 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
 });
 
 test('doctorPluginDir: external plugin combining export @dec class, experimentalDecorators parameter decorator, and type-only export passes real esbuild compile + hygiene check', async (t) => {
-  const baseDir = await makeTempDir('helmx-doctor-ui-exp-dec-');
-  t.onTestFinished(() => cleanupDir(baseDir));
+  const baseDir = useTempDir(t, 'helmx-doctor-ui-exp-dec-');
   const buildProvider = createPluginBuildProvider();
 
   const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-exp-dec', {
@@ -775,11 +740,8 @@ export class BadParamModel {
     'esbuild TSX loader with experimentalDecorators must accept parameter decorator fixture',
   );
   assert.deepEqual(
-    scanPluginTsxUiHygiene('client/param-decorators-bad.tsx', paramDecoratorViolationSource).map((v) => ({
-      line: v.line,
-      rule: v.rule,
-    })),
-    [{ line: 5, rule: 'no-native-select' }],
+    rulesOf(scanPluginTsxUiHygiene('client/param-decorators-bad.tsx', paramDecoratorViolationSource)),
+    [[5, 'no-native-select']],
   );
 
   const decoratedViolationSource = `const dec = (..._args: unknown[]) => {}
@@ -792,11 +754,8 @@ export class BadModel {
 }
 `;
   assert.deepEqual(
-    scanPluginTsxUiHygiene('client/decorators-bad.tsx', decoratedViolationSource).map((v) => ({
-      line: v.line,
-      rule: v.rule,
-    })),
-    [{ line: 6, rule: 'no-native-select' }],
+    rulesOf(scanPluginTsxUiHygiene('client/decorators-bad.tsx', decoratedViolationSource)),
+    [[6, 'no-native-select']],
   );
 
   const keydownDeclSource = `export function KeydownDecl() {
@@ -813,22 +772,13 @@ export class BadModel {
 }
 `;
   assert.deepEqual(
-    scanPluginTsxUiHygiene('client/keydown-decl.tsx', keydownDeclSource).map((v) => ({
-      line: v.line,
-      rule: v.rule,
-    })),
-    [
-      { line: 4, rule: 'no-unconditional-keydown-stop' },
-      { line: 5, rule: 'no-unconditional-keydown-stop' },
-      { line: 6, rule: 'no-unconditional-keydown-stop' },
-    ],
+    rulesOf(scanPluginTsxUiHygiene('client/keydown-decl.tsx', keydownDeclSource)),
+    [4, 5, 6].map((line) => [line, 'no-unconditional-keydown-stop']),
   );
 
   assert.deepEqual(
-    scanPluginTsxUiHygiene('client/jsx-entity-single-line.tsx', 'export const View = () => <div>&#10;🚀</div>').map(
-      (v) => ({ line: v.line, rule: v.rule }),
-    ),
-    [{ line: 1, rule: 'no-ui-emoji' }],
+    rulesOf(scanPluginTsxUiHygiene('client/jsx-entity-single-line.tsx', 'export const View = () => <div>&#10;🚀</div>')),
+    [[1, 'no-ui-emoji']],
   );
 
   const entityAndEscapeLinesSource = `export function EntityAndEscapeLines() {
@@ -858,19 +808,7 @@ line2 🔥\`
 }
 `;
   assert.deepEqual(
-    scanPluginTsxUiHygiene('client/entity-escape-lines.tsx', entityAndEscapeLinesSource).map((v) => ({
-      line: v.line,
-      rule: v.rule,
-    })),
-    [
-      { line: 4, rule: 'no-ui-emoji' },
-      { line: 7, rule: 'no-ui-emoji' },
-      { line: 9, rule: 'no-ui-emoji' },
-      { line: 11, rule: 'no-ui-emoji' },
-      { line: 13, rule: 'no-ui-emoji' },
-      { line: 15, rule: 'no-ui-emoji' },
-      { line: 18, rule: 'no-ui-emoji' },
-      { line: 21, rule: 'no-ui-emoji' },
-    ],
+    rulesOf(scanPluginTsxUiHygiene('client/entity-escape-lines.tsx', entityAndEscapeLinesSource)),
+    [4, 7, 9, 11, 13, 15, 18, 21].map((line) => [line, 'no-ui-emoji']),
   );
 });

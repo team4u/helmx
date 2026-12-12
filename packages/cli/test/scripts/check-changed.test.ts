@@ -11,6 +11,7 @@
  *
  * Runner: vitest (global 60s test/hook/teardown timeout enforced by vitest.config.ts).
  */
+import { useTempDir } from '@helmx/test-kit/node'
 import { afterAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
@@ -1290,30 +1291,26 @@ test('css-hygiene: rules gated by (hover: hover)/(hover: none) in every OR branc
   assert.deepEqual(violations, [])
 })
 
-test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.css, sorted, and tolerates a missing root', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'helmx-css-hygiene-'))
-  try {
-    write(root, 'packages/web/src/a.css', '')
-    write(root, 'packages/web/src/deep/b.css', '')
-    write(root, 'packages/web/dist/x.css', '')
-    write(root, 'packages/web/test/fixtures/x.css', '')
-    write(root, 'packages/ui/src/tokens.css', '')
-    write(root, 'packages/ui/src/primitives/Button.css', '')
-    write(root, 'packages/plugins/src/client/styles.css', '')
-    write(root, 'packages/kernel/package.json', '{}')
-    write(root, 'packages/not-a-dir.css', '')
-    write(root, 'docs/x.css', '')
-    assert.deepEqual(collectSourceCssFiles(root), [
-      'packages/plugins/src/client/styles.css',
-      'packages/ui/src/primitives/Button.css',
-      'packages/ui/src/tokens.css',
-      'packages/web/src/a.css',
-      'packages/web/src/deep/b.css',
-    ])
-    assert.deepEqual(collectSourceCssFiles(path.join(root, 'missing')), [])
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+test('css-hygiene: collectSourceCssFiles returns only packages/<pkg>/src/**/*.css, sorted, and tolerates a missing root', (t) => {
+  const root = useTempDir(t, 'helmx-css-hygiene-')
+  write(root, 'packages/web/src/a.css', '')
+  write(root, 'packages/web/src/deep/b.css', '')
+  write(root, 'packages/web/dist/x.css', '')
+  write(root, 'packages/web/test/fixtures/x.css', '')
+  write(root, 'packages/ui/src/tokens.css', '')
+  write(root, 'packages/ui/src/primitives/Button.css', '')
+  write(root, 'packages/plugins/src/client/styles.css', '')
+  write(root, 'packages/kernel/package.json', '{}')
+  write(root, 'packages/not-a-dir.css', '')
+  write(root, 'docs/x.css', '')
+  assert.deepEqual(collectSourceCssFiles(root), [
+    'packages/plugins/src/client/styles.css',
+    'packages/ui/src/primitives/Button.css',
+    'packages/ui/src/tokens.css',
+    'packages/web/src/a.css',
+    'packages/web/src/deep/b.css',
+  ])
+  assert.deepEqual(collectSourceCssFiles(path.join(root, 'missing')), [])
 })
 
 // ---------------------------------------------------------------- UI TSX hygiene gate (@helmx/plugin-build)
@@ -1634,31 +1631,27 @@ export function CleanKeyboard({ active, refEl }: { active: boolean; refEl: HTMLE
   assert.deepEqual(hostWeb, [])
 })
 
-test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', () => {
-  const root = mkdtempSync(path.join(tmpdir(), 'helmx-ui-hygiene-'))
-  try {
-    write(root, 'packages/web/src/App.tsx', '')
-    write(root, 'packages/web/src/ui/Panel.tsx', '')
-    write(root, 'packages/web/src/model.ts', '')
-    write(root, 'packages/web/test/App.test.tsx', '')
-    write(root, 'packages/web/dist/App.tsx', '')
-    write(root, 'packages/ui/src/primitives/Button.tsx', '')
-    write(root, 'packages/plugin-client/src/ui/ModelPicker.tsx', '')
-    write(root, 'packages/plugins/src/tiers/client/manager.tsx', '')
-    write(root, 'packages/plugins/src/tiers/client/sub/Row.tsx', '')
-    write(root, 'packages/plugins/src/tiers/client/models.ts', '')
-    write(root, 'packages/plugins/src/tiers/index.ts', '')
-    write(root, 'packages/plugins/test/tiers.test.tsx', '')
-    assert.deepEqual(collectSourceUiFiles(root), [
-      'packages/plugins/src/tiers/client/manager.tsx',
-      'packages/plugins/src/tiers/client/sub/Row.tsx',
-      'packages/web/src/App.tsx',
-      'packages/web/src/ui/Panel.tsx',
-    ])
-    assert.deepEqual(collectSourceUiFiles(path.join(root, 'missing')), [])
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+test('ui-hygiene: collectSourceUiFiles returns only packages/web/src/**/*.tsx and packages/plugins/src/*/client/**/*.tsx, sorted', (t) => {
+  const root = useTempDir(t, 'helmx-ui-hygiene-')
+  write(root, 'packages/web/src/App.tsx', '')
+  write(root, 'packages/web/src/ui/Panel.tsx', '')
+  write(root, 'packages/web/src/model.ts', '')
+  write(root, 'packages/web/test/App.test.tsx', '')
+  write(root, 'packages/web/dist/App.tsx', '')
+  write(root, 'packages/ui/src/primitives/Button.tsx', '')
+  write(root, 'packages/plugin-client/src/ui/ModelPicker.tsx', '')
+  write(root, 'packages/plugins/src/tiers/client/manager.tsx', '')
+  write(root, 'packages/plugins/src/tiers/client/sub/Row.tsx', '')
+  write(root, 'packages/plugins/src/tiers/client/models.ts', '')
+  write(root, 'packages/plugins/src/tiers/index.ts', '')
+  write(root, 'packages/plugins/test/tiers.test.tsx', '')
+  assert.deepEqual(collectSourceUiFiles(root), [
+    'packages/plugins/src/tiers/client/manager.tsx',
+    'packages/plugins/src/tiers/client/sub/Row.tsx',
+    'packages/web/src/App.tsx',
+    'packages/web/src/ui/Panel.tsx',
+  ])
+  assert.deepEqual(collectSourceUiFiles(path.join(root, 'missing')), [])
 })
 
 // ---------------------------------------------------------------- unsafe-dom-assert / safe-test-assert / SIGKILL watchdog

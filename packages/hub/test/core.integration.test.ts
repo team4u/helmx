@@ -1176,3 +1176,60 @@ test('跨重启持久闭环：helmx-cli 受管技能篡改恢复与只读门禁�
   }
 })
 })
+
+describe('helmx ask 真实 CLI -> HTTP -> SDK 回合契约', () => {
+  let askEnv: HubHttpTestEnv
+  beforeAll(async () => {
+    askEnv = await openHubHttpEnv({ prefix: 'helmx-cli-ask-' })
+  })
+  afterAll(async () => {
+    await askEnv?.close()
+  })
+  async function ask(args: string[], stdinText?: string) {
+    let out = ''
+    let err = ''
+    const code = await runCli(['ask', ...args, '--json'], {
+      env: { HELMX_HUB_URL: askEnv.hubUrl, HELMX_TOKEN: askEnv.token, HELMX_DATA_DIR: askEnv.dataDir },
+      stdout: (text) => { out += text },
+      stderr: (text) => { err += text },
+      stdin: { isTTY: stdinText === undefined, readAll: async () => stdinText ?? '' },
+    })
+    return { code, out, err }
+  }
+
+  test('helmx ask 真实回合：回答与持久条目同源，管道内容写入本次输入', async () => {
+    askEnv.faux.setResponses([fauxAssistantMessage('real question answer result')])
+    const result = await ask(['analyze or fewer content'], 'log fragment')
+    assert.equal(result.code, 0, result.err)
+    const value = JSON.parse(result.out)
+    assert.equal(value.answer, 'real question answer result')
+    assert.equal(value.deleted, false)
+    const detail = await askEnv.kernel.conversations.getConversationDetail(value.conversationId)
+    assert.ok(detail.entries.some((entry) => entry.id === value.entryId))
+    assert.match(JSON.stringify(detail.entries), /analyze or fewer content\\n\\nlog fragment/)
+  })
+
+  test('helmx ask --delete-on-success 真实删除本次会话并保留其他会话', async () => {
+    const beforeIds = askEnv.kernel.conversations.listConversations().map((c) => c.id)
+    askEnv.faux.setResponses([fauxAssistantMessage('can clean up result')])
+    const result = await ask(['mention question', '--delete-on-success'])
+    assert.equal(result.code, 0, result.err)
+    const value = JSON.parse(result.out)
+    assert.equal(value.answer, 'can clean up result')
+    assert.equal(value.deleted, true)
+    assert.ok(!askEnv.kernel.conversations.listConversations().some((c) => c.id === value.conversationId))
+    assert.deepEqual(askEnv.kernel.conversations.listConversations().map((c) => c.id), beforeIds)
+  })
+
+  test('helmx ask 真实模型失败：非零退出并保留可排查会话', async () => {
+    askEnv.faux.setResponses([fauxAssistantMessage('failed', { errorMessage: 'ask integration failure', stopReason: 'error' })])
+    const result = await ask(['mention question', '--delete-on-success'])
+    assert.notEqual(result.code, 0)
+    assert.equal(result.out, '')
+    const error = JSON.parse(result.err).error
+    assert.equal(error.code, 'turn_failed')
+    const conversationId = error.details.conversationId
+    assert.ok(Number.isSafeInteger(conversationId))
+    assert.equal(askEnv.kernel.conversations.getConversation(conversationId).status, 'error')
+  })
+})

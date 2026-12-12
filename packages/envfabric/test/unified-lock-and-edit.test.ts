@@ -29,6 +29,12 @@ import {
   localWithFileMutationQueue,
 } from '../src/index.js'
 import { fileMutationQueueSize, onFileMutationEnqueue } from '../src/testing.js'
+import { isHelmx } from './helpers/envfabric-fixtures.js'
+
+const detailsOf = (e: unknown): Record<string, unknown> =>
+  e instanceof HelmxError && typeof e.details === 'object' && e.details !== null
+    ? (e.details as Record<string, unknown>)
+    : {}
 
 function makeRemoteMockEnv(
   nodeId: string,
@@ -314,7 +320,6 @@ describe('unified file mutation & target lock', () => {
     })
     const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
 
-    // 1. envWithFileMutationQueue -> ScopedNodeFs.editText on same file -> 409 lock_reentrant
     await assert.rejects(
       () =>
         envWithFileMutationQueue(
@@ -325,20 +330,17 @@ describe('unified file mutation & target lock', () => {
           },
           BACKGROUND_CONTEXT,
         ),
-      (e: unknown) => e instanceof HelmxError && e.code === 'lock_reentrant' && e.status === 409,
+      isHelmx('lock_reentrant', 409),
     )
 
-    // 2. withTargetLock -> envWithFileMutationQueue on same file -> 409 lock_reentrant (with file_mutation_queue_reentrant message)
+    // 2. withTargetLock -> envWithFileMutationQueue on same file -> 409 lock_reentrant
     await assert.rejects(
       () =>
         fabric.execution.withTargetLock({ nodeId: 'local', path: file }, async () => {
           await envWithFileMutationQueue(env, file, async () => 'nope', BACKGROUND_CONTEXT)
         }),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'lock_reentrant' &&
-        e.status === 409 &&
-        e.message.includes('file_mutation_queue_reentrant'),
+        isHelmx('lock_reentrant', 409)(e) && (e as HelmxError).message.includes('file_mutation_queue_reentrant'),
     )
     assert.equal(fileMutationQueueSize(), 0)
   })
@@ -387,13 +389,8 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     await writeFile(path.join(outside, 'secret.md'), 'outside\n', 'utf8')
 
     const fabric = createEnvFabric({})
-    t.onTestFinished(async () => {
-      await fabric.dispose()
-    })
+    t.onTestFinished(() => fabric.dispose())
     const fs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: vault })
-
-    const detailsOf = (e: HelmxError): Record<string, unknown> =>
-      typeof e.details === 'object' && e.details !== null ? (e.details as Record<string, unknown>) : {}
 
     // 1. BOM + CRLF preservation & CAS matching
     await fs.createExclusive('notes/doc.md', '\uFEFFline1\r\n“smart”\r\nline3\r\n', { mkdirParents: true })
@@ -402,24 +399,18 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     // Stale CAS -> 409 conflict
     await assert.rejects(
       () => fs.editText('notes/doc.md', [{ oldText: 'line1', newText: 'L1' }], { expectedSha256: '0'.repeat(64) }),
-      (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'conflict' &&
-        e.status === 409 &&
-        detailsOf(e)['actualSha256'] === initial.sha256,
+      (e: unknown) => isHelmx('conflict', 409)(e) && detailsOf(e)['actualSha256'] === initial.sha256,
     )
 
     // Default fuzzy: false rejects smart quotes (400 edit_not_found, relative path only, never leaks vault absPath)
     await assert.rejects(
       () => fs.editText('notes/doc.md', [{ oldText: '"smart"', newText: '"plain"' }]),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'edit_not_found' &&
-        e.status === 400 &&
+        isHelmx('edit_not_found', 400)(e) &&
         detailsOf(e)['path'] === 'notes/doc.md' &&
         detailsOf(e)['editIndex'] === 0 &&
-        e.message.includes('notes/doc.md') &&
-        !e.message.includes(vault),
+        (e as HelmxError).message.includes('notes/doc.md') &&
+        !(e as HelmxError).message.includes(vault),
     )
 
     // Explicit fuzzy: true matches smart quote, preserves BOM & CRLF
@@ -448,14 +439,14 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     await assert.rejects(
       () => fs.editText('notes/dup.md', [{ oldText: `${secret} dup`, newText: 'once' }], { redact }),
       (e: unknown) => {
-        if (!(e instanceof HelmxError) || e.code !== 'edit_ambiguous' || e.status !== 409) return false
+        if (!isHelmx('edit_ambiguous', 409)(e)) return false
         const details = detailsOf(e)
         return (
           details['matchCount'] === 2 &&
           Array.isArray(details['lines']) &&
           (details['lines'] as number[]).join(',') === '2,4' &&
-          !e.message.includes(secret) &&
-          !e.message.includes(vault)
+          !(e as HelmxError).message.includes(secret) &&
+          !(e as HelmxError).message.includes(vault)
         )
       },
     )
@@ -469,9 +460,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
           { oldText: 'beta gamma', newText: 'B' },
         ]),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'edit_overlap' &&
-        e.status === 409 &&
+        isHelmx('edit_overlap', 409)(e) &&
         detailsOf(e)['editIndex'] === 0 &&
         detailsOf(e)['conflictingEditIndex'] === 1,
     )
@@ -480,11 +469,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     await fs.createExclusive('notes/ident.md', 'Context and createContext\n')
     await assert.rejects(
       () => fs.editText('notes/ident.md', [{ oldText: 'Context', newText: 'Ctx', replaceAll: true }]),
-      (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'edit_embedded_match' &&
-        e.status === 409 &&
-        detailsOf(e)['surroundingToken'] === 'createContext',
+      (e: unknown) => isHelmx('edit_embedded_match', 409)(e) && detailsOf(e)['surroundingToken'] === 'createContext',
     )
 
     // 5. transformContent (e.g. secret redaction before disk write) + maxBytes (413)
@@ -498,14 +483,14 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
 
     await assert.rejects(
       () => fs.editText('notes/overlap.md', [{ oldText: 'alpha', newText: 'x'.repeat(100) }], { maxBytes: 32 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
+      isHelmx('payload_too_large', 413),
     )
 
     // 6. updateTextCas: CAS conflict, maxBytes, unchanged skip
     const curOverlap = await fs.readText('notes/overlap.md')
     await assert.rejects(
       () => fs.updateTextCas('notes/overlap.md', ({ content }) => `${content}x`, { expectedSha256: 'f'.repeat(64) }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'conflict' && e.status === 409,
+      isHelmx('conflict', 409),
     )
     const sameRes = await fs.updateTextCas('notes/overlap.md', ({ content }) => content, {
       expectedSha256: curOverlap.sha256,
@@ -514,7 +499,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
 
     await assert.rejects(
       () => fs.updateTextCas('notes/overlap.md', () => 'z'.repeat(64), { maxBytes: 32 }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
+      isHelmx('payload_too_large', 413),
     )
 
     // 7. Strict UTF-8 rejection (400 invalid_utf8) without corrupting file
@@ -522,11 +507,11 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     await writeFile(path.join(vault, 'corrupt.bin'), badBytes)
     await assert.rejects(
       () => fs.editText('corrupt.bin', [{ oldText: 'hi', newText: 'bye' }]),
-      (e: unknown) => e instanceof HelmxError && e.code === 'invalid_utf8' && e.status === 400,
+      isHelmx('invalid_utf8', 400),
     )
     await assert.rejects(
       () => fs.updateTextCas('corrupt.bin', ({ content }) => content),
-      (e: unknown) => e instanceof HelmxError && e.code === 'invalid_utf8' && e.status === 400,
+      isHelmx('invalid_utf8', 400),
     )
     assert.deepEqual(await readFile(path.join(vault, 'corrupt.bin')), badBytes)
 
@@ -539,10 +524,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
       () => fs.updateTextCas('escape.md', ({ content }) => content),
       () => fs.updateTextCas('dangling.md', ({ content }) => content),
     ]) {
-      await assert.rejects(
-        op,
-        (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
-      )
+      await assert.rejects(op, isHelmx('path_escape', 403))
     }
     assert.equal(await readFile(path.join(outside, 'secret.md'), 'utf8'), 'outside\n')
     assert.equal(fileMutationQueueSize(), 0)
@@ -563,12 +545,9 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
       () =>
         localFs.editText('a.md', [{ oldText: 'world', newText: 'x'.repeat(64) }], {
           maxBytes: 24,
-          transformContent: (next) => {
-            transformCalled = true
-            return next
-          },
+          transformContent: (next) => { transformCalled = true; return next },
         }),
-      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
+      isHelmx('payload_too_large', 413),
     )
     assert.equal(transformCalled, false)
 
@@ -578,38 +557,25 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
           transformContent: (() => Promise.resolve('async-nope')) as unknown as (content: string) => string,
         }),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'validation_error' &&
-        e.status === 400 &&
-        e.message === 'transformContent must return a string',
+        isHelmx('validation_error', 400)(e) && (e as HelmxError).message === 'transformContent must return a string',
     )
 
     // 2. createExclusive / writeBinary maxBytes enforcement
     await assert.rejects(
       () => localFs.createExclusive('big.txt', '123456789', { maxBytes: 4 }),
-      (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'payload_too_large' &&
-        e.status === 413 &&
-        e.message.includes("content for 'big.txt'"),
+      (e: unknown) => isHelmx('payload_too_large', 413)(e) && (e as HelmxError).message.includes("content for 'big.txt'"),
     )
     await assert.rejects(
       () => localFs.writeBinary('big.bin', new Uint8Array([1, 2, 3, 4, 5]), { maxBytes: 4 }),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'payload_too_large' &&
-        e.status === 413 &&
-        e.message.includes("binary payload for 'big.bin'"),
+        isHelmx('payload_too_large', 413)(e) && (e as HelmxError).message.includes("binary payload for 'big.bin'"),
     )
 
     // 3. renameDir descendant check fails before acquiring canonRoot lock (no lock_reentrant)
     await localFs.createDir('parent/child', { recursive: true })
     const canonRoot = await localFs.canonicalRoot()
     await fabric.execution.withTargetLock({ nodeId: 'local', path: canonRoot }, async () => {
-      await assert.rejects(
-        () => localFs.renameDir('parent', 'parent/child/nested'),
-        (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
-      )
+      await assert.rejects(() => localFs.renameDir('parent', 'parent/child/nested'), isHelmx('validation_error', 400))
     })
 
     // 4. Remote mock: queued waiter sees node_offline after lock release; text-only CAS & disappeared file;
@@ -662,36 +628,26 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     )
 
     // 4a. writeTextCas without readBinaryFile: missing file, disappeared file, mismatch, then match
-    const detailsOf = (e: HelmxError): Record<string, unknown> =>
-      typeof e.details === 'object' && e.details !== null ? (e.details as Record<string, unknown>) : {}
     const docSnap = await remoteFs.readText('doc.md')
     await assert.rejects(
       () => remoteFs.writeTextCas('missing.md', 'x', { expectedSha256: docSnap.sha256 }),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'conflict' &&
-        e.status === 409 &&
+        isHelmx('conflict', 409)(e) &&
         detailsOf(e)['actualSha256'] === null &&
-        e.message.includes('does not exist'),
+        (e as HelmxError).message.includes('does not exist'),
     )
     disappearOnRead = true
     await assert.rejects(
       () => remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: docSnap.sha256 }),
       (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'conflict' &&
-        e.status === 409 &&
+        isHelmx('conflict', 409)(e) &&
         detailsOf(e)['actualSha256'] === null &&
-        e.message.includes('file disappeared before write'),
+        (e as HelmxError).message.includes('file disappeared before write'),
     )
     disappearOnRead = false
     await assert.rejects(
       () => remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: '0'.repeat(64) }),
-      (e: unknown) =>
-        e instanceof HelmxError &&
-        e.code === 'conflict' &&
-        e.status === 409 &&
-        detailsOf(e)['actualSha256'] === docSnap.sha256,
+      (e: unknown) => isHelmx('conflict', 409)(e) && detailsOf(e)['actualSha256'] === docSnap.sha256,
     )
     const casOk = await remoteFs.writeTextCas('doc.md', 'v2', { expectedSha256: docSnap.sha256 })
     assert.equal(casOk.size, 2)
@@ -715,10 +671,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     online = false
     gate.resolve()
     await holder
-    await assert.rejects(
-      () => waiter,
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-    )
+    await assert.rejects(() => waiter, isHelmx('node_offline', 409))
     assert.equal(writeCount, 1)
     online = true
 
@@ -728,10 +681,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     const first = await overReader.read()
     assert.equal(first.done, false)
     assert.equal(first.value?.byteLength, 4096)
-    await assert.rejects(
-      () => overReader.read(),
-      (e: unknown) => e instanceof HelmxError && e.code === 'payload_too_large' && e.status === 413,
-    )
+    await assert.rejects(() => overReader.read(), isHelmx('payload_too_large', 413))
     assert.equal(readerClosedCount, 1)
 
     // 4d. openBinaryStream mid-stream abort closes reader and errors 499
@@ -740,10 +690,7 @@ describe('ScopedNodeFs.editText and ScopedNodeFs.updateTextCas', () => {
     const abortReader = abortStream.stream.getReader()
     await abortReader.read()
     ac.abort()
-    await assert.rejects(
-      () => abortReader.read(),
-      (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
-    )
+    await assert.rejects(() => abortReader.read(), isHelmx('aborted', 499))
     assert.equal(readerClosedCount, 2)
     assert.equal(fileMutationQueueSize(), 0)
   })

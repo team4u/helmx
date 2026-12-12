@@ -15,8 +15,9 @@ import { HelmxError, type HelmxEventFrame, type HelmxResumedFrame, type HelmxSna
 import { EventHub, type SnapshotProvider } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
 import { createHubHandler, handleApi, type KernelHttpTarget } from '../src/index.js'
-import { makeConversationSummary } from '@helmx/test-kit'
+import { makeConversationSummary, waitFor as waitForCondition } from '@helmx/test-kit'
 import { makeTempDir, cleanupDir } from '@helmx/test-kit/node'
+import { createHttpTestKernel, parseSseBlocks as parseSse } from './helpers/mock-kernel.js'
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -67,23 +68,6 @@ function publishNotes(hub: EventHub, count: number, opts?: { bodyLength?: number
   }
 }
 
-/** Parse accumulated SSE text into { event, data } frames (keepalive comment lines yield `null` data). */
-function parseSse(text: string): Array<{ event: string; data: unknown }> {
-  const frames: Array<{ event: string; data: unknown }> = []
-  for (const block of text.split('\n\n')) {
-    if (block === '') continue
-    let event = 'message'
-    let data = ''
-    for (const line of block.split('\n')) {
-      if (line.startsWith('event: ')) event = line.slice('event: '.length)
-      else if (line.startsWith('data: ')) data += line.slice('data: '.length)
-    }
-    frames.push({ event, data: data === '' ? null : (JSON.parse(data) as unknown) })
-  }
-  return frames
-}
-
-/** Bounded single read with deadline so missed heartbeats fail promptly instead of stalling tests. */
 async function readWithDeadline(reader: ReadableStreamDefaultReader<Uint8Array>, ms = 2000): Promise<ReadableStreamReadResult<Uint8Array>> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -108,13 +92,8 @@ async function readToDone(reader: ReadableStreamDefaultReader<Uint8Array>): Prom
   }
 }
 
-async function waitFor(predicate: () => boolean, message: string, ms = 2000): Promise<void> {
-  const deadline = Date.now() + ms
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${message}`)
-    await new Promise((r) => setTimeout(r, 5))
-  }
-}
+const waitFor = (predicate: () => boolean, message: string, ms = 2000) =>
+  waitForCondition(predicate, { timeoutMs: ms, intervalMs: 5, message })
 
 let dataDir: string
 let token: string
@@ -123,17 +102,17 @@ let openReaders: Array<{ cancel: () => Promise<void> }>
 
 /** Real bearer gate + CORS + error mapping around `handleApi`, with SSE budgets tunable per test. */
 function makeHandler(hub: EventHub, sse?: { keepaliveMs?: number; maxPendingBytes?: number }) {
-  const kernel = {
+  const kernel = createHttpTestKernel({
     dataDir,
     auth: { verifyToken: (t: string) => Promise.resolve(t === token) },
     events: hub,
-  } as unknown as KernelHttpTarget
+  })
   return createHubHandler({ kernel, ...(sse !== undefined ? { sse } : {}) })
 }
 
 /** Unauthenticated direct `handleApi` (same dispatcher; errors surface as thrown HelmxError). */
 function directApi(hub: EventHub, sse?: { keepaliveMs?: number; maxPendingBytes?: number }) {
-  const kernel = { events: hub } as unknown as KernelHttpTarget
+  const kernel = createHttpTestKernel({ events: hub })
   return (request: Request) => handleApi(request, kernel, undefined, sse !== undefined ? { sse } : undefined)
 }
 

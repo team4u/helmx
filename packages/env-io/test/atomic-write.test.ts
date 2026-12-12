@@ -1,3 +1,4 @@
+import { useTempDir } from '@helmx/test-kit/node'
 import { describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -31,69 +32,53 @@ async function assertNoTmpLeftovers(dir: string): Promise<void> {
 }
 
 describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + bounded rename retry)', () => {
-  it('atomicWriteFile writes content, defaults to 0600, creates missing directories, and leaves no tmp files', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'deep', 'nested', 'target.txt')
-      await atomicWriteFile(target, 'hello 世界')
-      assert.equal(await fsp.readFile(target, 'utf8'), 'hello 世界')
-      if (isPosix) {
-        const mode = (await fsp.stat(target)).mode & 0o777
-        assert.equal(mode, 0o600, `default mode must be 0600, got ${mode.toString(8)}`)
-      }
-      // Overwrite in place: the rename flip replaces the previous content atomically.
-      await atomicWriteFile(target, 'second')
-      assert.equal(await fsp.readFile(target, 'utf8'), 'second')
-      await assertNoTmpLeftovers(join(dir, 'deep', 'nested'))
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+  it('atomicWriteFile writes content, defaults to 0600, creates missing directories, and leaves no tmp files', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'deep', 'nested', 'target.txt')
+    await atomicWriteFile(target, 'hello 世界')
+    assert.equal(await fsp.readFile(target, 'utf8'), 'hello 世界')
+    if (isPosix) {
+      const mode = (await fsp.stat(target)).mode & 0o777
+      assert.equal(mode, 0o600, `default mode must be 0600, got ${mode.toString(8)}`)
+    }
+    // Overwrite in place: the rename flip replaces the previous content atomically.
+    await atomicWriteFile(target, 'second')
+    assert.equal(await fsp.readFile(target, 'utf8'), 'second')
+    await assertNoTmpLeftovers(join(dir, 'deep', 'nested'))
+  })
+
+  it('atomicWriteFile honors an explicit mode override', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'shared.txt')
+    await atomicWriteFile(target, 'shared', { mode: 0o644 })
+    assert.equal(await fsp.readFile(target, 'utf8'), 'shared')
+    if (isPosix) {
+      assert.equal((await fsp.stat(target)).mode & 0o777, 0o644)
     }
   })
 
-  it('atomicWriteFile honors an explicit mode override', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'shared.txt')
-      await atomicWriteFile(target, 'shared', { mode: 0o644 })
-      assert.equal(await fsp.readFile(target, 'utf8'), 'shared')
-      if (isPosix) {
-        assert.equal((await fsp.stat(target)).mode & 0o777, 0o644)
-      }
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
+  it('atomicWriteJson persists deterministic 2-space JSON with a trailing newline', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'record.json')
+    await atomicWriteJson(target, { b: 1, a: 'x' })
+    assert.equal(await fsp.readFile(target, 'utf8'), '{\n  "b": 1,\n  "a": "x"\n}\n')
+    await assertNoTmpLeftovers(dir)
   })
 
-  it('atomicWriteJson persists deterministic 2-space JSON with a trailing newline', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'record.json')
-      await atomicWriteJson(target, { b: 1, a: 'x' })
-      assert.equal(await fsp.readFile(target, 'utf8'), '{\n  "b": 1,\n  "a": "x"\n}\n')
-      await assertNoTmpLeftovers(dir)
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+  it('atomicWriteFileSync (compiler hot path) handles strings and binaries with 0600 default and no tmp leftovers', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'artifact.mjs')
+    atomicWriteFileSync(target, 'export const x = 1;\n')
+    assert.equal(await fsp.readFile(target, 'utf8'), 'export const x = 1;\n')
+    if (isPosix) {
+      assert.equal((await fsp.stat(target)).mode & 0o777, 0o600)
     }
-  })
-
-  it('atomicWriteFileSync (compiler hot path) handles strings and binaries with 0600 default and no tmp leftovers', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'artifact.mjs')
-      atomicWriteFileSync(target, 'export const x = 1;\n')
-      assert.equal(await fsp.readFile(target, 'utf8'), 'export const x = 1;\n')
-      if (isPosix) {
-        assert.equal((await fsp.stat(target)).mode & 0o777, 0o600)
-      }
-      const bin = join(dir, 'artifact.mjs.gz')
-      atomicWriteFileSync(bin, new Uint8Array([1, 2, 3, 0xff]))
-      assert.deepEqual(new Uint8Array(await fsp.readFile(bin)), new Uint8Array([1, 2, 3, 0xff]))
-      atomicWriteFileSync(target, 'replaced')
-      assert.equal(await fsp.readFile(target, 'utf8'), 'replaced')
-      await assertNoTmpLeftovers(dir)
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
+    const bin = join(dir, 'artifact.mjs.gz')
+    atomicWriteFileSync(bin, new Uint8Array([1, 2, 3, 0xff]))
+    assert.deepEqual(new Uint8Array(await fsp.readFile(bin)), new Uint8Array([1, 2, 3, 0xff]))
+    atomicWriteFileSync(target, 'replaced')
+    assert.equal(await fsp.readFile(target, 'utf8'), 'replaced')
+    await assertNoTmpLeftovers(dir)
   })
 
   it('atomicWriteFile retries transient EPERM/EACCES/EBUSY rename locks and commits cleanly', async () => {
@@ -202,17 +187,13 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('atomicWriteFileSync honours beforeRename the same way: a throwing guard keeps the target and removes the temp', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'config.json')
-      await fsp.writeFile(target, 'old\n', 'utf8')
-      assert.throws(() => atomicWriteFileSync(target, 'new\n', { beforeRename: () => { throw new Error('sync veto') } }), /sync veto/)
-      assert.equal(await fsp.readFile(target, 'utf8'), 'old\n')
-      await assertNoTmpLeftovers(dir)
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
+  it('atomicWriteFileSync honours beforeRename the same way: a throwing guard keeps the target and removes the temp', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'config.json')
+    await fsp.writeFile(target, 'old\n', 'utf8')
+    assert.throws(() => atomicWriteFileSync(target, 'new\n', { beforeRename: () => { throw new Error('sync veto') } }), /sync veto/)
+    assert.equal(await fsp.readFile(target, 'utf8'), 'old\n')
+    await assertNoTmpLeftovers(dir)
   })
 
   it('atomicWriteFile bounded exhaustion on persistent EPERM: preserves code, attaches diagnostics, cleans tmp, keeps old value intact', async () => {
@@ -327,210 +308,194 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
     }
   })
 
-  it('mode preserve keeps existing file permissions and uses OS umask for new files, while default stays 0600', async () => {
-    const dir = makeTempDir()
-    try {
-      const existing = join(dir, 'script.sh')
-      await fsp.writeFile(existing, '#!/bin/sh\necho old\n', { mode: 0o755 })
-      if (isPosix) {
-        await fsp.chmod(existing, 0o755)
-      }
-      await atomicWriteFile(existing, '#!/bin/sh\necho new\n', { mode: 'preserve' })
-      assert.equal(await fsp.readFile(existing, 'utf8'), '#!/bin/sh\necho new\n')
-      if (isPosix) {
-        const mode = (await fsp.stat(existing)).mode & 0o777
-        assert.equal(mode, 0o755, `preserve mode must retain 0755, got ${mode.toString(8)}`)
-      }
+  it('mode preserve keeps existing file permissions and uses OS umask for new files, while default stays 0600', async (t) => {
+    const dir = useTempDir(t)
+    const existing = join(dir, 'script.sh')
+    await fsp.writeFile(existing, '#!/bin/sh\necho old\n', { mode: 0o755 })
+    if (isPosix) {
+      await fsp.chmod(existing, 0o755)
+    }
+    await atomicWriteFile(existing, '#!/bin/sh\necho new\n', { mode: 'preserve' })
+    assert.equal(await fsp.readFile(existing, 'utf8'), '#!/bin/sh\necho new\n')
+    if (isPosix) {
+      const mode = (await fsp.stat(existing)).mode & 0o777
+      assert.equal(mode, 0o755, `preserve mode must retain 0755, got ${mode.toString(8)}`)
+    }
 
-      const freshDefault = join(dir, 'secret.json')
-      await atomicWriteFile(freshDefault, '{"k":"v"}')
-      if (isPosix) {
-        const mode = (await fsp.stat(freshDefault)).mode & 0o777
-        assert.equal(mode, 0o600, `default mode must remain 0600, got ${mode.toString(8)}`)
-      }
+    const freshDefault = join(dir, 'secret.json')
+    await atomicWriteFile(freshDefault, '{"k":"v"}')
+    if (isPosix) {
+      const mode = (await fsp.stat(freshDefault)).mode & 0o777
+      assert.equal(mode, 0o600, `default mode must remain 0600, got ${mode.toString(8)}`)
+    }
 
-      const freshWorkspace = join(dir, 'workspace-new.txt')
-      const probe = join(dir, 'umask-probe.txt')
-      await fsp.writeFile(probe, 'x', { mode: 0o666 })
-      await atomicWriteFile(freshWorkspace, 'hello', { mode: 'preserve' })
-      if (isPosix) {
-        const expectedMode = (await fsp.stat(probe)).mode & 0o777
-        const actualMode = (await fsp.stat(freshWorkspace)).mode & 0o777
-        assert.equal(actualMode, expectedMode, `preserve on new file should follow OS umask (${expectedMode.toString(8)}), got ${actualMode.toString(8)}`)
-      }
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+    const freshWorkspace = join(dir, 'workspace-new.txt')
+    const probe = join(dir, 'umask-probe.txt')
+    await fsp.writeFile(probe, 'x', { mode: 0o666 })
+    await atomicWriteFile(freshWorkspace, 'hello', { mode: 'preserve' })
+    if (isPosix) {
+      const expectedMode = (await fsp.stat(probe)).mode & 0o777
+      const actualMode = (await fsp.stat(freshWorkspace)).mode & 0o777
+      assert.equal(actualMode, expectedMode, `preserve on new file should follow OS umask (${expectedMode.toString(8)}), got ${actualMode.toString(8)}`)
     }
   })
 
-  it('followSymlinks writes through existing and dangling symlinks without replacing the symlink entry', async () => {
-    const dir = makeTempDir()
-    try {
-      const realTarget = join(dir, 'real-target.txt')
-      await fsp.writeFile(realTarget, 'before')
-      const existingLink = join(dir, 'link-existing.txt')
-      await fsp.symlink(realTarget, existingLink)
-      await atomicWriteFile(existingLink, 'after-async', { mode: 'preserve', followSymlinks: true })
-      assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true, 'existing symlink itself must remain a symlink')
-      assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-async')
+  it('followSymlinks writes through existing and dangling symlinks without replacing the symlink entry', async (t) => {
+    const dir = useTempDir(t)
+    const realTarget = join(dir, 'real-target.txt')
+    await fsp.writeFile(realTarget, 'before')
+    const existingLink = join(dir, 'link-existing.txt')
+    await fsp.symlink(realTarget, existingLink)
+    await atomicWriteFile(existingLink, 'after-async', { mode: 'preserve', followSymlinks: true })
+    assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true, 'existing symlink itself must remain a symlink')
+    assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-async')
 
-      const danglingDest = join(dir, 'nested', 'created-via-dangling.txt')
-      const danglingLink = join(dir, 'link-dangling.txt')
-      await fsp.symlink(danglingDest, danglingLink)
-      await atomicWriteFile(danglingLink, 'dangling-content', { mode: 'preserve', followSymlinks: true })
-      assert.equal((await fsp.lstat(danglingLink)).isSymbolicLink(), true, 'dangling symlink itself must remain a symlink')
-      assert.equal(await fsp.readFile(danglingDest, 'utf8'), 'dangling-content')
+    const danglingDest = join(dir, 'nested', 'created-via-dangling.txt')
+    const danglingLink = join(dir, 'link-dangling.txt')
+    await fsp.symlink(danglingDest, danglingLink)
+    await atomicWriteFile(danglingLink, 'dangling-content', { mode: 'preserve', followSymlinks: true })
+    assert.equal((await fsp.lstat(danglingLink)).isSymbolicLink(), true, 'dangling symlink itself must remain a symlink')
+    assert.equal(await fsp.readFile(danglingDest, 'utf8'), 'dangling-content')
 
-      // Sync variant with followSymlinks + preserve
-      atomicWriteFileSync(existingLink, 'after-sync', { mode: 'preserve', followSymlinks: true })
-      assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
-      assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
+    // Sync variant with followSymlinks + preserve
+    atomicWriteFileSync(existingLink, 'after-sync', { mode: 'preserve', followSymlinks: true })
+    assert.equal((await fsp.lstat(existingLink)).isSymbolicLink(), true)
+    assert.equal(await fsp.readFile(realTarget, 'utf8'), 'after-sync')
 
-      await assertNoTmpLeftovers(dir)
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
-    }
+    await assertNoTmpLeftovers(dir)
   })
 
-  it('swapDirectoryAtomically swaps fresh/existing trees with rename retry, restores on failure, and honors formatRestoreError', async () => {
-    const dir = makeTempDir()
-    try {
-      const target = join(dir, 'target')
-      const staging1 = join(dir, 'staging-1')
-      const backup1 = join(dir, 'backup-1')
-      await fsp.mkdir(staging1)
-      await fsp.writeFile(join(staging1, 'v.txt'), 'v1')
+  it('swapDirectoryAtomically swaps fresh/existing trees with rename retry, restores on failure, and honors formatRestoreError', async (t) => {
+    const dir = useTempDir(t)
+    const target = join(dir, 'target')
+    const staging1 = join(dir, 'staging-1')
+    const backup1 = join(dir, 'backup-1')
+    await fsp.mkdir(staging1)
+    await fsp.writeFile(join(staging1, 'v.txt'), 'v1')
 
-      // 1. Fresh swap (no existing target)
-      await swapDirectoryAtomically(staging1, target, backup1)
-      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v1')
-      assert.equal(fs.existsSync(backup1), false)
+    // 1. Fresh swap (no existing target)
+    await swapDirectoryAtomically(staging1, target, backup1)
+    assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v1')
+    assert.equal(fs.existsSync(backup1), false)
 
-      // 2. Replace existing target with transient EPERM on rename -> retries via renameAtomically and removes backup
-      const staging2 = join(dir, 'staging-2')
-      const backup2 = join(dir, 'backup-2')
-      await fsp.mkdir(staging2)
-      await fsp.writeFile(join(staging2, 'v.txt'), 'v2')
-      const realRename = fsp.rename.bind(fsp)
-      let epermInjected = false
-      const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
-        if (!epermInjected) {
-          epermInjected = true
-          throw errnoError('EPERM')
-        }
-        return realRename(...args)
-      })
-      try {
-        await swapDirectoryAtomically(staging2, target, backup2)
-      } finally {
-        stub.mockRestore()
+    // 2. Replace existing target with transient EPERM on rename -> retries via renameAtomically and removes backup
+    const staging2 = join(dir, 'staging-2')
+    const backup2 = join(dir, 'backup-2')
+    await fsp.mkdir(staging2)
+    await fsp.writeFile(join(staging2, 'v.txt'), 'v2')
+    const realRename = fsp.rename.bind(fsp)
+    let epermInjected = false
+    const stub = vi.spyOn(fsp, 'rename').mockImplementation(async (...args: Parameters<typeof fsp.rename>) => {
+      if (!epermInjected) {
+        epermInjected = true
+        throw errnoError('EPERM')
       }
-      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
-      assert.equal(fs.existsSync(backup2), false)
-
-      // 3. Swap failure restores previous target and rethrows original error
-      const staging3 = join(dir, 'staging-3')
-      const backup3 = join(dir, 'backup-3')
-      await fsp.mkdir(staging3)
-      await fsp.writeFile(join(staging3, 'v.txt'), 'v3')
-      let call = 0
-      await assert.rejects(
-        swapDirectoryAtomically(staging3, target, backup3, {
-          async rename(src, dest) {
-            call += 1
-            if (call === 2) throw new Error('swap boom')
-            await realRename(src, dest)
-          },
-        }),
-        /swap boom/,
-      )
-      assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
-      assert.equal(fs.existsSync(backup3), false)
-
-      // 4. Both swap and restore fail -> invokes formatRestoreError with both errors & backupDir
-      let call4 = 0
-      await assert.rejects(
-        swapDirectoryAtomically(staging3, target, backup3, {
-          async rename(src, dest) {
-            call4 += 1
-            if (call4 === 2) throw new Error('commit failed')
-            if (call4 === 3) throw new Error('restore failed')
-            await realRename(src, dest)
-          },
-          formatRestoreError: ({ swapError, restoreError, backupDir }) =>
-            new Error(`custom: ${(swapError as Error).message} | ${(restoreError as Error).message} | ${backupDir}`),
-        }),
-        new RegExp(`custom: commit failed \\| restore failed \\| ${backup3.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
-      )
-      assert.equal(await fsp.readFile(join(backup3, 'v.txt'), 'utf8'), 'v2')
+      return realRename(...args)
+    })
+    try {
+      await swapDirectoryAtomically(staging2, target, backup2)
     } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+      stub.mockRestore()
     }
+    assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
+    assert.equal(fs.existsSync(backup2), false)
+
+    // 3. Swap failure restores previous target and rethrows original error
+    const staging3 = join(dir, 'staging-3')
+    const backup3 = join(dir, 'backup-3')
+    await fsp.mkdir(staging3)
+    await fsp.writeFile(join(staging3, 'v.txt'), 'v3')
+    let call = 0
+    await assert.rejects(
+      swapDirectoryAtomically(staging3, target, backup3, {
+        async rename(src, dest) {
+          call += 1
+          if (call === 2) throw new Error('swap boom')
+          await realRename(src, dest)
+        },
+      }),
+      /swap boom/,
+    )
+    assert.equal(await fsp.readFile(join(target, 'v.txt'), 'utf8'), 'v2')
+    assert.equal(fs.existsSync(backup3), false)
+
+    // 4. Both swap and restore fail -> invokes formatRestoreError with both errors & backupDir
+    let call4 = 0
+    await assert.rejects(
+      swapDirectoryAtomically(staging3, target, backup3, {
+        async rename(src, dest) {
+          call4 += 1
+          if (call4 === 2) throw new Error('commit failed')
+          if (call4 === 3) throw new Error('restore failed')
+          await realRename(src, dest)
+        },
+        formatRestoreError: ({ swapError, restoreError, backupDir }) =>
+          new Error(`custom: ${(swapError as Error).message} | ${(restoreError as Error).message} | ${backupDir}`),
+      }),
+      new RegExp(`custom: commit failed \\| restore failed \\| ${backup3.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`),
+    )
+    assert.equal(await fsp.readFile(join(backup3, 'v.txt'), 'utf8'), 'v2')
   })
 
-  it('writeHostFileAtomically: preserves mode, follows symlinks, maps EISDIR/ELOOP/aborted cleanly', async () => {
-    const dir = makeTempDir()
-    try {
-      const nested = join(dir, 'sub', 'new.txt')
-      const okRes = await writeHostFileAtomically(nested, 'hello')
-      assert.deepEqual(okRes, { ok: true, value: undefined })
-      assert.equal(await fsp.readFile(nested, 'utf8'), 'hello')
+  it('writeHostFileAtomically: preserves mode, follows symlinks, maps EISDIR/ELOOP/aborted cleanly', async (t) => {
+    const dir = useTempDir(t)
+    const nested = join(dir, 'sub', 'new.txt')
+    const okRes = await writeHostFileAtomically(nested, 'hello')
+    assert.deepEqual(okRes, { ok: true, value: undefined })
+    assert.equal(await fsp.readFile(nested, 'utf8'), 'hello')
 
-      if (isPosix) {
-        const script = join(dir, 'tool.sh')
-        await fsp.writeFile(script, '#!/bin/sh\necho 1\n')
-        await fsp.chmod(script, 0o755)
-        const modeRes = await writeHostFileAtomically(script, '#!/bin/sh\necho 2\n')
-        assert.deepEqual(modeRes, { ok: true, value: undefined })
-        assert.equal((await fsp.stat(script)).mode & 0o777, 0o755)
+    if (isPosix) {
+      const script = join(dir, 'tool.sh')
+      await fsp.writeFile(script, '#!/bin/sh\necho 1\n')
+      await fsp.chmod(script, 0o755)
+      const modeRes = await writeHostFileAtomically(script, '#!/bin/sh\necho 2\n')
+      assert.deepEqual(modeRes, { ok: true, value: undefined })
+      assert.equal((await fsp.stat(script)).mode & 0o777, 0o755)
 
-        const target = join(dir, 'real.txt')
-        const link = join(dir, 'link.txt')
-        await fsp.symlink(target, link)
-        const linkRes = await writeHostFileAtomically(link, 'through')
-        assert.deepEqual(linkRes, { ok: true, value: undefined })
-        assert.equal((await fsp.lstat(link)).isSymbolicLink(), true)
-        assert.equal(await fsp.readFile(target, 'utf8'), 'through')
+      const target = join(dir, 'real.txt')
+      const link = join(dir, 'link.txt')
+      await fsp.symlink(target, link)
+      const linkRes = await writeHostFileAtomically(link, 'through')
+      assert.deepEqual(linkRes, { ok: true, value: undefined })
+      assert.equal((await fsp.lstat(link)).isSymbolicLink(), true)
+      assert.equal(await fsp.readFile(target, 'utf8'), 'through')
 
-        const loopA = join(dir, 'loop-a')
-        const loopB = join(dir, 'loop-b')
-        await fsp.symlink(loopB, loopA)
-        await fsp.symlink(loopA, loopB)
-        const loopRes = await writeHostFileAtomically(loopA, 'cycle')
-        assert.equal(loopRes.ok, false)
-        if (!loopRes.ok) assert.equal(loopRes.error.code, 'invalid')
-      }
-
-      const subdir = join(dir, 'as-dir')
-      await fsp.mkdir(subdir)
-      const dirRes = await writeHostFileAtomically(subdir, 'nope')
-      assert.equal(dirRes.ok, false)
-      if (!dirRes.ok) assert.equal(dirRes.error.code, 'is_directory')
-
-      const ac = new AbortController()
-      ac.abort()
-      const abortedPath = join(dir, 'aborted.txt')
-      const abortRes = await writeHostFileAtomically(abortedPath, 'nope', { signal: ac.signal })
-      assert.equal(abortRes.ok, false)
-      if (!abortRes.ok) {
-        assert.equal(abortRes.error.code, 'aborted')
-        assert.equal(abortRes.error.message, 'aborted')
-        assert.equal(abortRes.error.path, abortedPath)
-      }
-      const customAbortRes = await writeHostFileAtomically(abortedPath, 'nope', {
-        signal: ac.signal,
-        abortedMessage: 'Operation aborted',
-        includeAbortName: true,
-      })
-      assert.equal(customAbortRes.ok, false)
-      if (!customAbortRes.ok) {
-        assert.equal(customAbortRes.error.code, 'aborted')
-        assert.equal(customAbortRes.error.message, 'Operation aborted')
-        assert.equal(customAbortRes.error.path, abortedPath)
-      }
-      assert.equal(fs.existsSync(abortedPath), false)
-    } finally {
-      await fsp.rm(dir, { recursive: true, force: true }).catch(() => {})
+      const loopA = join(dir, 'loop-a')
+      const loopB = join(dir, 'loop-b')
+      await fsp.symlink(loopB, loopA)
+      await fsp.symlink(loopA, loopB)
+      const loopRes = await writeHostFileAtomically(loopA, 'cycle')
+      assert.equal(loopRes.ok, false)
+      if (!loopRes.ok) assert.equal(loopRes.error.code, 'invalid')
     }
+
+    const subdir = join(dir, 'as-dir')
+    await fsp.mkdir(subdir)
+    const dirRes = await writeHostFileAtomically(subdir, 'nope')
+    assert.equal(dirRes.ok, false)
+    if (!dirRes.ok) assert.equal(dirRes.error.code, 'is_directory')
+
+    const ac = new AbortController()
+    ac.abort()
+    const abortedPath = join(dir, 'aborted.txt')
+    const abortRes = await writeHostFileAtomically(abortedPath, 'nope', { signal: ac.signal })
+    assert.equal(abortRes.ok, false)
+    if (!abortRes.ok) {
+      assert.equal(abortRes.error.code, 'aborted')
+      assert.equal(abortRes.error.message, 'aborted')
+      assert.equal(abortRes.error.path, abortedPath)
+    }
+    const customAbortRes = await writeHostFileAtomically(abortedPath, 'nope', {
+      signal: ac.signal,
+      abortedMessage: 'Operation aborted',
+      includeAbortName: true,
+    })
+    assert.equal(customAbortRes.ok, false)
+    if (!customAbortRes.ok) {
+      assert.equal(customAbortRes.error.code, 'aborted')
+      assert.equal(customAbortRes.error.message, 'Operation aborted')
+      assert.equal(customAbortRes.error.path, abortedPath)
+    }
+    assert.equal(fs.existsSync(abortedPath), false)
   })
 })

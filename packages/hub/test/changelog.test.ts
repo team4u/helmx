@@ -13,7 +13,7 @@ import { useTempDir } from '@helmx/test-kit/node';
 import { loadHubChangelog, parseChangelog, sliceChangelog } from '../src/changelog.js';
 import { readLastRunVersion, recordRunVersion } from '../src/run-version.js';
 import { createHubUpdateRoutes } from '../src/updater-routes.js';
-import { emptyCounts, makeApply } from './updater-helpers.js';
+import { emptyCounts, makeApply } from './helpers/hub-test-env.js';
 
 const SAMPLE = `# Changelog
 

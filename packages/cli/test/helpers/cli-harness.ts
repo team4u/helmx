@@ -6,6 +6,16 @@
 
 import { runCli } from '../../src/index.js'
 import type { StdinSource } from '../../src/options.js'
+import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
+import {
+  startMockHub,
+  type MockHttpHit,
+  type MockHubHandle,
+  type MockRouteHandler,
+  type StartMockHubOptions,
+} from '@helmx/test-kit/http'
+
+const makeDir = useTempDir
 
 export {
   deferred,
@@ -120,4 +130,53 @@ export function parseCliStderrLines<T = Record<string, unknown>>(result: { err: 
     .split('\n')
     .filter((line) => line.trim() !== '')
     .map((line) => JSON.parse(line) as T)
+}
+
+export interface MockHubCliFixture {
+  readonly dir: string
+  readonly hub: MockHubHandle
+  readonly hits: MockHttpHit[]
+  readonly url: string
+  readonly env: NodeJS.ProcessEnv
+  run(
+    argv: readonly string[],
+    options?: RunCliCapturedOptions & { env?: NodeJS.ProcessEnv; extraEnv?: NodeJS.ProcessEnv },
+  ): Promise<CliCapturedResult>
+}
+
+export interface OpenMockHubCliOptions {
+  prefix?: string
+  env?: NodeJS.ProcessEnv
+  hub?: Omit<StartMockHubOptions, 'autoRegisterCleanup'>
+  defaultRunOptions?: RunCliCapturedOptions
+}
+
+/**
+ * Allocate an auto-cleaned temp `HELMX_DATA_DIR`, start a mock Hub with auto-cleanup registered on `t`,
+ * and bind a preconfigured `run(argv)` helper so CLI tests avoid repeating `useTempDir + startMockHub + makeCliEnv`.
+ */
+export async function openMockHubCli(
+  t: CleanupRegistrar,
+  routes: Record<string, MockRouteHandler>,
+  options: OpenMockHubCliOptions = {},
+): Promise<MockHubCliFixture> {
+  const dir = makeDir(t, options.prefix ?? 'helmx-cli-')
+  const hub = await startMockHub(routes, { ...options.hub, autoRegisterCleanup: t })
+  const env = makeCliEnv(hub.url, dir, options.env)
+  return {
+    dir,
+    hub,
+    hits: hub.hits,
+    url: hub.url,
+    env,
+    run(argv, runOpts) {
+      const mergedEnv =
+        runOpts?.env ?? (runOpts?.extraEnv !== undefined ? makeCliEnv(hub.url, dir, { ...options.env, ...runOpts.extraEnv }) : env)
+      const mergedRunOpts: RunCliCapturedOptions = {
+        ...options.defaultRunOptions,
+        ...runOpts,
+      }
+      return runCliCaptured(argv, mergedEnv, mergedRunOpts)
+    },
+  }
 }

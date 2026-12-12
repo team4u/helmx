@@ -26,7 +26,7 @@ import {
 } from '@helmx/protocol'
 import { createNodeDaemon, type NodeDaemon, type NodeIdentity } from '@helmx/node'
 import { deferred } from '@helmx/test-kit'
-import { useTempDir } from '@helmx/test-kit/node'
+import { useTempDir, type CleanupRegistrar } from '@helmx/test-kit/node'
 import {
   attachNodeWsGateway,
   createEnvFabric,
@@ -39,31 +39,40 @@ import {
 import * as envfabricPublic from '../src/index.js'
 import { NodeTransportClosedError } from '../src/ws-gateway.js'
 import { testRegistryOf } from '../src/testing.js'
+import { isHelmx, startFabricHub } from './helpers/envfabric-fixtures.js'
 
-async function startTestHub(expectedNodeId: string, expectedSecret: string) {
-  const fabric = createEnvFabric({
+const startTestHub = async (t: CleanupRegistrar, expectedNodeId: string, expectedSecret: string) => {
+  const hub = await startFabricHub({
+    t,
     authenticate: (nodeId, token) => nodeId === expectedNodeId && token === `${expectedNodeId}:${expectedSecret}`,
-    heartbeatIntervalMs: 60_000,
-    heartbeatTimeoutMs: 60_000,
   })
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404)
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const addr = server.address()
-  assert.ok(addr !== null && typeof addr === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-  return {
-    baseUrl: `http://127.0.0.1:${addr.port}`,
-    wsUrl: `ws://127.0.0.1:${addr.port}/ws/node`,
-    fabric,
-    close: async () => {
-      await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-      await fabric.dispose()
-    },
-  }
+  return { ...hub, wsUrl: `${hub.baseUrl.replace(/^http/, 'ws')}/ws/node` }
+}
+
+function trackUnhandled(t: CleanupRegistrar): unknown[] {
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
+  process.on('unhandledRejection', onUnhandled)
+  t.onTestFinished(() => { process.off('unhandledRejection', onUnhandled) })
+  return unhandled
+}
+
+type SendCb = (err?: Error) => void
+const sendCbOf = (a?: unknown, b?: unknown): SendCb | undefined =>
+  (typeof a === 'function' ? a : b) as SendCb | undefined
+
+function enterClosingWindow(
+  peer: { ws: WebSocket },
+  conn: { socket: WebSocket; rpc: unknown },
+  reason: string,
+): { pause(): void; resume(): void } {
+  const tcp = (peer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
+  assert.ok(tcp !== undefined, 'ws client should expose underlying TCP socket')
+  tcp.pause()
+  conn.socket.close(1000, reason)
+  assert.equal(conn.socket.readyState, WebSocket.CLOSING)
+  assert.equal((conn.rpc as { readonly $closed?: boolean }).$closed, false)
+  return tcp
 }
 
 async function readStreamAll(stream: ReadableStream<Uint8Array>): Promise<{ chunks: Uint8Array[]; bytes: Uint8Array }> {
@@ -99,17 +108,11 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
   await writeFile(path.join(root, 'node_modules', 'ignore.md'), 'ignored', 'utf8')
   await symlink(path.join(root, 'a.md'), path.join(root, 'sym.md'))
 
-  const hub = await startTestHub('node-scan', 'secret-scan')
-  t.onTestFinished(async () => {
-    await hub.close()
-  })
+  const hub = await startTestHub(t, 'node-scan', 'secret-scan')
 
   // 1. Offline node fails fast in 0ms (never waits 30s).
   const t0 = Date.now()
-  await assert.rejects(
-    () => hub.fabric.execution.scanTree('node-scan', root),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
+  await assert.rejects(() => hub.fabric.execution.scanTree('node-scan', root), isHelmx('node_offline', 409))
   assert.ok(Date.now() - t0 < 2000, 'offline scanTree must fail fast without waiting for reconnect')
 
   // 2. Real remote @helmx/node daemon serves single-RPC envScanTree.
@@ -125,9 +128,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
     reconnectMaxDelayMs: 200,
     log: () => undefined,
   })
-  t.onTestFinished(async () => {
-    await daemon.close()
-  })
+  t.onTestFinished(() => daemon.close())
 
   assert.ok(await daemon.waitUntilRegistered(), 'daemon should register successfully')
 
@@ -136,19 +137,13 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node
     extensions: ['.md'],
   })
   assert.equal(remoteTree.truncated, false)
-  assert.deepEqual(
-    remoteTree.entries.map((e) => e.relPath),
-    ['a.md', 'sub/deep/b.md'],
-  )
+  assert.deepEqual(remoteTree.entries.map((e) => e.relPath), ['a.md', 'sub/deep/b.md'])
 
   await daemon.close()
 
   // 3. Connected daemon that omits `capabilities.envScanTree` over real WS fails pre-RPC with 501
   //    without sending a single RPC frame or calling `envListDir`.
-  const legacyHub = await startTestHub('node-legacy', 'secret-legacy')
-  t.onTestFinished(async () => {
-    await legacyHub.close()
-  })
+  const legacyHub = await startTestHub(t, 'node-legacy', 'secret-legacy')
 
   const listDirCalls: string[] = []
   const legacyFramesReceived: unknown[] = []
@@ -266,10 +261,7 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   assert.equal(created.size, Buffer.byteLength('version 1', 'utf8'))
   assert.ok(created.sha256.length === 64)
 
-  await assert.rejects(
-    () => fs.createExclusive('notes/hello.md', 'duplicate'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
-  )
+  await assert.rejects(() => fs.createExclusive('notes/hello.md', 'duplicate'), isHelmx('already_exists', 409))
 
   // readText + maxBytes 413
   const read1 = await fs.readText('notes/hello.md')
@@ -284,7 +276,7 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   // writeTextCas: stale sha256 -> 409 conflict; matching sha256 -> succeeds
   await assert.rejects(
     () => fs.writeTextCas('notes/hello.md', 'version 2', { expectedSha256: '0'.repeat(64) }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'conflict' && e.status === 409,
+    isHelmx('conflict', 409),
   )
   const updated = await fs.writeTextCas('notes/hello.md', 'version 2', { expectedSha256: read1.sha256 })
   assert.notEqual(updated.sha256, read1.sha256)
@@ -292,10 +284,7 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
 
   // renameFile: move to new folder, duplicate 409 already_exists, then rename back
   await fs.createExclusive('notes/occupied.md', 'taken')
-  await assert.rejects(
-    () => fs.renameFile('notes/hello.md', 'notes/occupied.md'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
-  )
+  await assert.rejects(() => fs.renameFile('notes/hello.md', 'notes/occupied.md'), isHelmx('already_exists', 409))
   const renamed = await fs.renameFile('notes/hello.md', 'archive/renamed.md', { mkdirParents: true })
   assert.equal(renamed.size, Buffer.byteLength('version 2', 'utf8'))
   assert.equal((await fs.readText('archive/renamed.md')).content, 'version 2')
@@ -305,10 +294,7 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   // createDir / renameDir / removeDir + scanTree({ includeDirs: true })
   await fs.createDir('folders/empty-a', { recursive: true })
   await fs.createDir('folders/empty-a', { recursive: true }) // idempotent when recursive
-  await assert.rejects(
-    () => fs.createDir('folders/empty-a', { recursive: false }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
-  )
+  await assert.rejects(() => fs.createDir('folders/empty-a', { recursive: false }), isHelmx('already_exists', 409))
   await fs.createDir('folders/empty-b')
   const withDirs = await fs.scanTree({ includeDirs: true, extensions: ['.md'] })
   assert.ok(withDirs.dirs?.includes('folders'))
@@ -316,21 +302,12 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
   assert.ok(withDirs.dirs?.includes('folders/empty-b'))
 
   // Descendant cycle rejected (400), collision rejected (409), non-empty removeDir rejected (409)
-  await assert.rejects(
-    () => fs.renameDir('folders', 'folders/empty-a/nested'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
-  )
-  await assert.rejects(
-    () => fs.renameDir('folders/empty-a', 'folders/empty-b'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'already_exists' && e.status === 409,
-  )
+  await assert.rejects(() => fs.renameDir('folders', 'folders/empty-a/nested'), isHelmx('validation_error', 400))
+  await assert.rejects(() => fs.renameDir('folders/empty-a', 'folders/empty-b'), isHelmx('already_exists', 409))
   await fs.createExclusive('folders/empty-a/inside.md', 'inside')
   await fs.renameDir('folders/empty-a', 'folders/moved-a')
   assert.equal((await fs.readText('folders/moved-a/inside.md')).content, 'inside')
-  await assert.rejects(
-    () => fs.removeDir('folders/moved-a', { recursive: false }),
-    (e: unknown) => e instanceof HelmxError && e.code === 'directory_not_empty' && e.status === 409,
-  )
+  await assert.rejects(() => fs.removeDir('folders/moved-a', { recursive: false }), isHelmx('directory_not_empty', 409))
   await fs.removeDir('folders/empty-b', { recursive: false })
   await fs.removeDir('folders', { recursive: true })
   await fs.removeDir('archive', { recursive: false })
@@ -382,34 +359,22 @@ test('ScopedNodeFs (local): CRUD, CAS conflict, exclusive create, chunked binary
     () => fs.renameDir('escape-dir', 'escaped-renamed'),
     () => fs.removeDir('escape-dir'),
   ]) {
-    await assert.rejects(
-      op,
-      (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
-    )
+    await assert.rejects(op, isHelmx('path_escape', 403))
   }
 
   // Invalid relative paths -> 400 validation_error
   for (const bad of ['../secret.txt', '/etc/passwd', 'a\\b.md', 'C:foo.md', 'a//b.md', 'a\u0000b']) {
-    await assert.rejects(
-      () => fs.readText(bad),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
-    )
+    await assert.rejects(() => fs.readText(bad), isHelmx('validation_error', 400))
   }
 
   // listDir + scanTree + removeFile
   const rootEntries = await fs.listDir('')
   assert.ok(rootEntries.some((e) => e.relPath === 'notes' && e.kind === 'directory'))
   const tree = await fs.scanTree({ extensions: ['.md'] })
-  assert.deepEqual(
-    tree.entries.map((e) => e.relPath),
-    ['notes/hello.md'],
-  )
+  assert.deepEqual(tree.entries.map((e) => e.relPath), ['notes/hello.md'])
 
   await fs.removeFile('notes/hello.md')
-  await assert.rejects(
-    () => fs.stat('notes/hello.md'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'not_found' && e.status === 404,
-  )
+  await assert.rejects(() => fs.stat('notes/hello.md'), isHelmx('not_found', 404))
 })
 
 test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async () => {
@@ -497,10 +462,7 @@ test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async 
     () => fs.listDir(''),
     () => fs.scanTree(),
   ]) {
-    await assert.rejects(
-      op,
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-    )
+    await assert.rejects(op, isHelmx('node_offline', 409))
   }
 
   // Bring online -> Windows paths & case-insensitive containment work seamlessly from Linux Hub!
@@ -510,10 +472,7 @@ test('ScopedNodeFs (mocked remote Windows D:\\Docs + offline fail-fast)', async 
   assert.equal(read.content, 'hello windows')
 
   // Windows symlink escape to C:\Windows\win.ini -> 403 path_escape
-  await assert.rejects(
-    () => fs.readText('escape.txt'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
-  )
+  await assert.rejects(() => fs.readText('escape.txt'), isHelmx('path_escape', 403))
 
   // Write binary and stream back on Windows target
   const pdfBytes = new TextEncoder().encode('%PDF-1.7\nwindows-pdf')
@@ -543,10 +502,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   const git = fabric.execution.readOnlyGitHistory
 
   // Offline remote fails fast in 0ms
-  await assert.rejects(
-    () => git.detectRepo('offline-node', '/vault'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
+  await assert.rejects(() => git.detectRepo('offline-node', '/vault'), isHelmx('node_offline', 409))
 
   // Before git init: canInitGit === true, commitPaths refuses with 409 git_not_own_repo
   const beforeInit = await git.detectRepo('local', repoDir)
@@ -555,10 +511,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   assert.equal(beforeInit.canInitGit, true)
 
   await writeFile(path.join(repoDir, 'note.md'), 'v1\n', 'utf8')
-  await assert.rejects(
-    () => git.commitPaths('local', repoDir, ['note.md'], 'should fail'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'git_not_own_repo' && e.status === 409,
-  )
+  await assert.rejects(() => git.commitPaths('local', repoDir, ['note.md'], 'should fail'), isHelmx('git_not_own_repo', 409))
 
   // initRepo succeeds once, then refuses duplicate with 409
   const initRes = await git.initRepo('local', repoDir)
@@ -568,10 +521,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   assert.equal(afterInit.isOwnRepo, true)
   assert.equal(afterInit.canInitGit, false)
 
-  await assert.rejects(
-    () => git.initRepo('local', repoDir),
-    (e: unknown) => e instanceof HelmxError && e.code === 'git_already_initialized' && e.status === 409,
-  )
+  await assert.rejects(() => git.initRepo('local', repoDir), isHelmx('git_already_initialized', 409))
 
   // Nested subdir inside outer repo has isOwnRepo: false, canInitGit: false, and commitPaths MUST refuse 409 git_not_own_repo
   const nestedInfo = await git.detectRepo('local', nestedSubdir)
@@ -580,7 +530,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
   await writeFile(path.join(nestedSubdir, 'child.md'), 'child', 'utf8')
   await assert.rejects(
     () => git.commitPaths('local', nestedSubdir, ['child.md'], 'must not pollute parent repo'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'git_not_own_repo' && e.status === 409,
+    isHelmx('git_not_own_repo', 409),
   )
 
   // commitPaths on own repo: commits v1, no-op returns { committed: false }, commits v2
@@ -625,10 +575,7 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
 
   // Strict hex SHA validation rejects refs/flags/short strings/uppercase
   for (const badRev of ['HEAD', 'main', 'abc123', 'ABCDEF1', '--help', '1234567..890abcd']) {
-    await assert.rejects(
-      () => git.readFileRevision('local', repoDir, 'note.md', badRev),
-      (e: unknown) => e instanceof HelmxError && e.code === 'validation_error' && e.status === 400,
-    )
+    await assert.rejects(() => git.readFileRevision('local', repoDir, 'note.md', badRev), isHelmx('validation_error', 400))
   }
 
   // maxBytes overflow -> 413
@@ -639,14 +586,8 @@ test('readOnlyGitHistory: detectRepo, initRepo, commitPaths (own-repo only + no-
 
   // Symlink escape -> 403 path_escape
   await symlink(path.join(outsideDir, 'outside.md'), path.join(repoDir, 'escape.md'))
-  await assert.rejects(
-    () => git.listFileHistory('local', repoDir, 'escape.md'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
-  )
-  await assert.rejects(
-    () => git.commitPaths('local', repoDir, ['escape.md'], 'escape'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'path_escape' && e.status === 403,
-  )
+  await assert.rejects(() => git.listFileHistory('local', repoDir, 'escape.md'), isHelmx('path_escape', 403))
+  await assert.rejects(() => git.commitPaths('local', repoDir, ['escape.md'], 'escape'), isHelmx('path_escape', 403))
 })
 
 test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes, and rejects malformed snapshots with 502 node_scan_tree_failed', async () => {
@@ -685,10 +626,7 @@ test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes,
     { entries: [{ relPath: 'a.md', size: 1, mtimeMs: Number.POSITIVE_INFINITY }], truncated: false },
     { entries: 'not-an-array', truncated: false },
   ]) {
-    await assert.rejects(
-      () => scanNodeTree(makeDeps(invalid), 'node-a', '/repo'),
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
-    )
+    await assert.rejects(() => scanNodeTree(makeDeps(invalid), 'node-a', '/repo'), isHelmx('node_scan_tree_failed', 502))
   }
 })
 
@@ -754,19 +692,8 @@ async function connectFakeScanNode(
 }
 
 test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409, online send failure 502, valid not_supported 501, bad envelopes 502, 504 deadline, and 499 abort', async (t) => {
-  const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown): void => {
-    unhandled.push(reason)
-  }
-  process.on('unhandledRejection', onUnhandled)
-  t.onTestFinished(() => {
-    process.off('unhandledRejection', onUnhandled)
-  })
-
-  const hub = await startTestHub('node-ws', 'secret-ws')
-  t.onTestFinished(async () => {
-    await hub.close()
-  })
+  const unhandled = trackUnhandled(t)
+  const hub = await startTestHub(t, 'node-ws', 'secret-ws')
 
   // 1. Invalid `capabilities.envScanTree` type is rejected at registration (never coerced).
   const badCapPeer = await connectFakeScanNode(hub.wsUrl, {
@@ -851,13 +778,8 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
   )
 
   // 3b. Remote unhandled throw over real WS while online (birpc sends JSON `{}`) -> 502 (never swallowed to undefined or guessed as 501).
-  nextHandler = async () => {
-    throw new Error('unexpected remote crash')
-  }
-  await assert.rejects(
-    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
-  )
+  nextHandler = async () => { throw new Error('unexpected remote crash') }
+  await assert.rejects(() => hub.fabric.execution.scanTree('node-ws', '/repo'), isHelmx('node_scan_tree_failed', 502))
 
   // 3c. Valid `{ ok: false, error: { code: 'not_supported', message } }` -> 501 node_capability_unsupported with cause.
   nextHandler = async () => ({
@@ -867,12 +789,10 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
   await assert.rejects(
     () => hub.fabric.execution.scanTree('node-ws', '/repo'),
     (e: unknown) =>
-      e instanceof HelmxError &&
-      e.code === 'node_capability_unsupported' &&
-      e.status === 501 &&
-      (e.details as { nodeId?: string; capability?: string; cause?: string } | undefined)?.nodeId === 'node-ws' &&
-      (e.details as { capability?: string } | undefined)?.capability === 'envScanTree' &&
-      (e.details as { cause?: string } | undefined)?.cause === 'envScanTree disabled on daemon',
+      isHelmx('node_capability_unsupported', 501)(e) &&
+      (e as HelmxError & { details?: { nodeId?: string; capability?: string; cause?: string } }).details?.nodeId === 'node-ws' &&
+      (e as HelmxError & { details?: { capability?: string } }).details?.capability === 'envScanTree' &&
+      (e as HelmxError & { details?: { cause?: string } }).details?.cause === 'envScanTree disabled on daemon',
   )
 
   // 3d. Valid business `RpcResult` errors preserve exact protocol status/code mapping.
@@ -883,36 +803,20 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
     ['invalid', 'validation_error', 400],
     ['aborted', 'aborted', 499],
   ] as const) {
-    nextHandler = async () => ({
-      ok: false,
-      error: { code: rpcCode, message: `business ${rpcCode}` },
-    })
-    await assert.rejects(
-      () => hub.fabric.execution.scanTree('node-ws', '/repo'),
-      (e: unknown) => e instanceof HelmxError && e.code === expectedCode && e.status === expectedStatus,
-    )
+    nextHandler = async () => ({ ok: false, error: { code: rpcCode, message: `business ${rpcCode}` } })
+    await assert.rejects(() => hub.fabric.execution.scanTree('node-ws', '/repo'), isHelmx(expectedCode, expectedStatus))
   }
 
-  // 3e. Malformed envelopes (including `undefined`, `null`, array, non-boolean `ok`, and invalid `ok:false` error objects
-  //     such as `{ ok: false, error: { code: 'not_supported' } }` without message) all map strictly to 502, never 501.
+  // 3e. Malformed envelopes map strictly to 502, never 501.
   for (const badEnvelope of [
-    undefined,
-    null,
-    'garbage',
-    [1, 2],
-    { ok: 'yes' },
-    { ok: false },
-    { ok: false, error: null },
-    { ok: false, error: 'text' },
-    { ok: false, error: [] },
-    { ok: false, error: { code: 'not_supported' } },
-    { ok: false, error: { code: 'not_supported', message: '   ' } },
-    { ok: false, error: { code: '', message: 'missing code' } },
+    undefined, null, 'garbage', [1, 2], { ok: 'yes' }, { ok: false }, { ok: false, error: null },
+    { ok: false, error: 'text' }, { ok: false, error: [] }, { ok: false, error: { code: 'not_supported' } },
+    { ok: false, error: { code: 'not_supported', message: '   ' } }, { ok: false, error: { code: '', message: 'missing code' } },
   ]) {
     nextHandler = async () => badEnvelope
     await assert.rejects(
       () => hub.fabric.execution.scanTree('node-ws', '/repo'),
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+      isHelmx('node_scan_tree_failed', 502),
       `bad envelope ${JSON.stringify(badEnvelope)} must map to 502 node_scan_tree_failed`,
     )
   }
@@ -956,29 +860,21 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
   const abortedCall = hub.fabric.execution.scanTree('node-ws', '/repo', undefined, ac.signal)
   await abortStarted.promise
   ac.abort()
-  await assert.rejects(
-    () => abortedCall,
-    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
-  )
+  await assert.rejects(() => abortedCall, isHelmx('aborted', 499))
   abortGate.resolve({ ok: true, value: { entries: [], truncated: false } })
 
   // 4. Real WS mid-call disconnect (`ws.close()` while RPC is in-flight) -> 409 node_offline (never 501 / 502).
   const midCloseGate = deferred<unknown>()
   const midCloseStarted = deferred<void>()
-  nextHandler = () => {
-    midCloseStarted.resolve()
-    return midCloseGate.promise
-  }
+  nextHandler = () => { midCloseStarted.resolve(); return midCloseGate.promise }
   const inflightClose = hub.fabric.execution.scanTree('node-ws', '/repo')
   await midCloseStarted.promise
   peer.ws.close(1000, 'mid-call close')
   await assert.rejects(
     () => inflightClose,
     (e: unknown) =>
-      e instanceof HelmxError &&
-      e.code === 'node_offline' &&
-      e.status === 409 &&
-      (e.details as { nodeId?: string } | undefined)?.nodeId === 'node-ws',
+      isHelmx('node_offline', 409)(e) &&
+      (e as HelmxError & { details?: { nodeId?: string } }).details?.nodeId === 'node-ws',
   )
   midCloseGate.resolve({ ok: true, value: { entries: [], truncated: false } })
 
@@ -989,24 +885,17 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
     nodeId: 'node-ws',
     secret: 'secret-ws',
     capabilities: { upgrades: true, envScanTree: true },
-    envScanTree: () => {
-      dropStarted.resolve()
-      return dropGate.promise
-    },
+    envScanTree: () => { dropStarted.resolve(); return dropGate.promise },
   })
   t.onTestFinished(() => dropPeer.close())
   assert.equal(dropPeer.reg.ok, true)
   const inflightDrop = hub.fabric.execution.scanTree('node-ws', '/repo')
   await dropStarted.promise
   dropPeer.ws.terminate()
-  await assert.rejects(
-    () => inflightDrop,
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
+  await assert.rejects(() => inflightDrop, isHelmx('node_offline', 409))
   dropGate.resolve({ ok: true, value: { entries: [], truncated: false } })
 
   // 6. Real WS `CLOSING` window BEFORE `close` event fires (`readyState === CLOSING`, still in registry, `$closed === false`):
-  //    both pre-call `scanTree` AND racing outbound gateway `post` reject with 409 `node_offline` (never swallowed to `undefined` or 501).
   const closingPeer = await connectFakeScanNode(hub.wsUrl, {
     nodeId: 'node-ws',
     secret: 'secret-ws',
@@ -1018,119 +907,51 @@ test('scanTree over real WS: handshake capability gating, CLOSING/disconnect 409
 
   const closingConn = registry.get('node-ws')
   assert.ok(closingConn !== undefined)
-  // Pause client TCP socket so the peer does not echo the CLOSE frame yet, holding server WS deterministically in CLOSING.
-  const rawClientSocket = (closingPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
-  assert.ok(rawClientSocket !== undefined, 'ws client should expose underlying TCP socket')
-  rawClientSocket.pause()
-  closingConn.socket.close(1000, 'entering-closing-window')
-  assert.equal(closingConn.socket.readyState, WebSocket.CLOSING)
+  const rawClientSocket = enterClosingWindow(closingPeer, closingConn, 'entering-closing-window')
   assert.ok(registry.get('node-ws') !== undefined, 'node remains registered until close event fires')
-  assert.equal((closingConn.rpc as { readonly $closed?: boolean }).$closed, false, 'birpc is not $closed during CLOSING window')
 
-  // 6a. High-level `fabric.execution.scanTree` sees non-OPEN WS -> 409 node_offline immediately.
-  await assert.rejects(
-    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
+  await assert.rejects(() => hub.fabric.execution.scanTree('node-ws', '/repo'), isHelmx('node_offline', 409))
 
-  // 6b. Even if calls race past pre-check into `ws-gateway` `post` while `readyState === CLOSING`,
-  //     `ws-gateway` throws `NodeTransportClosedError` (never swallowed to `undefined`) and `scanNodeTree` maps it to 409.
-  assert.equal(closingConn.socket.readyState, WebSocket.CLOSING)
-  assert.equal((closingConn.rpc as { readonly $closed?: boolean }).$closed, false)
+  const mockScanDeps = (getRpc: () => unknown) => ({
+    isOnline: () => true,
+    supportsEnvScanTree: () => true,
+    nodePlatformOf: () => 'linux',
+    envFor: () => { throw new Error('envFor must not be called') },
+    getNodeEnvRpc: () => getRpc() as never,
+  })
   const rawClosingCall = closingConn.rpc.envScanTree({ path: '/repo' })
-  const scanClosingRace = scanNodeTree(
-    {
-      isOnline: () => true,
-      supportsEnvScanTree: () => true,
-      nodePlatformOf: () => 'linux',
-      envFor: () => {
-        throw new Error('envFor must not be called for remote scanTree')
-      },
-      getNodeEnvRpc: () => closingConn.rpc,
-    },
-    'node-ws',
-    '/repo',
-  )
+  const scanClosingRace = scanNodeTree(mockScanDeps(() => closingConn.rpc), 'node-ws', '/repo')
   await assert.rejects(
     () => rawClosingCall,
     (e: unknown) => e instanceof NodeTransportClosedError && e.readyState === WebSocket.CLOSING,
   )
-  await assert.rejects(
-    () => scanClosingRace,
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
+  await assert.rejects(() => scanClosingRace, isHelmx('node_offline', 409))
   rawClientSocket.resume()
   closingPeer.close()
 
-  // 7. Declared `capabilities.envScanTree: true` over real WS, yet remote omits the handler (lying handshake):
-  //    never guessed as 501 from `{}` or `undefined` — surfaces as 502 `node_scan_tree_failed`.
+  // 7. Declared `capabilities.envScanTree: true` over real WS, yet remote omits the handler (lying handshake) -> 502.
   const lyingPeer = await connectFakeScanNode(hub.wsUrl, {
     nodeId: 'node-ws',
     secret: 'secret-ws',
     capabilities: { upgrades: true, envScanTree: true },
-    // Deliberately omit `envScanTree` handler despite advertising the capability.
   })
   t.onTestFinished(() => lyingPeer.close())
   assert.equal(lyingPeer.reg.ok, true)
-  await assert.rejects(
-    () => hub.fabric.execution.scanTree('node-ws', '/repo'),
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
-  )
+  await assert.rejects(() => hub.fabric.execution.scanTree('node-ws', '/repo'), isHelmx('node_scan_tree_failed', 502))
   lyingPeer.close()
 
-  // 8. Never infer missing method from RPC rejection error text or `undefined` rejection when capability is declared:
-  //    both map strictly to 502 `node_scan_tree_failed`; birpc timeout maps to 504 `timeout`.
-  for (const rejection of [
-    new Error('[birpc] function "envScanTree" not found'),
-    undefined,
-  ]) {
+  // 8. Never infer missing method from RPC rejection error text or `undefined` rejection; birpc timeout -> 504.
+  for (const [rejection, expectedCode, expectedStatus] of [
+    [new Error('[birpc] function "envScanTree" not found'), 'node_scan_tree_failed', 502],
+    [undefined, 'node_scan_tree_failed', 502],
+    [new Error('[birpc] timeout on calling "envScanTree"'), 'timeout', 504],
+  ] as const) {
     await assert.rejects(
-      () =>
-        scanNodeTree(
-          {
-            isOnline: () => true,
-            supportsEnvScanTree: () => true,
-            nodePlatformOf: () => 'linux',
-            envFor: () => {
-              throw new Error('envFor must not be called')
-            },
-            getNodeEnvRpc: () =>
-              ({
-                envScanTree: async () => {
-                  throw rejection
-                },
-              }) as never,
-          },
-          'node-a',
-          '/repo',
-        ),
-      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+      () => scanNodeTree(mockScanDeps(() => ({ envScanTree: async () => { throw rejection } })), 'node-a', '/repo'),
+      isHelmx(expectedCode, expectedStatus),
     )
   }
-  await assert.rejects(
-    () =>
-      scanNodeTree(
-        {
-          isOnline: () => true,
-          supportsEnvScanTree: () => true,
-          nodePlatformOf: () => 'linux',
-          envFor: () => {
-            throw new Error('envFor must not be called')
-          },
-          getNodeEnvRpc: () =>
-            ({
-              envScanTree: async () => {
-                throw new Error('[birpc] timeout on calling "envScanTree"')
-              },
-            }) as never,
-        },
-        'node-a',
-        '/repo',
-      ),
-    (e: unknown) => e instanceof HelmxError && e.code === 'timeout' && e.status === 504,
-  )
 
-  // Allow microtasks from deferred ws.terminate() to settle and verify zero unhandled rejections.
   await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(unhandled, [], 'no unhandled rejections may leak from WS close/closing/timeout paths')
 })
@@ -1142,14 +963,7 @@ test('ws-gateway: NodeTransportClosedError stays package-internal and closed inb
     'NodeTransportClosedError must not be exported on @helmx/envfabric public barrel',
   )
 
-  const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown): void => {
-    unhandled.push(reason)
-  }
-  process.on('unhandledRejection', onUnhandled)
-  t.onTestFinished(() => {
-    process.off('unhandledRejection', onUnhandled)
-  })
+  const unhandled = trackUnhandled(t)
 
   const authGate = deferred<boolean>()
   const authStarted = deferred<void>()
@@ -1257,19 +1071,8 @@ test('ws-gateway: NodeTransportClosedError stays package-internal and closed inb
 })
 
 test('ws-gateway & scanTree: async ws.send callback failures propagate immediately (502 online / 409 closing / safe after close or abort) and in-flight CLOSING window yields 409 at deadline while abort stays 499', async (t) => {
-  const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown): void => {
-    unhandled.push(reason)
-  }
-  process.on('unhandledRejection', onUnhandled)
-  t.onTestFinished(() => {
-    process.off('unhandledRejection', onUnhandled)
-  })
-
-  const hub = await startTestHub('node-async-io', 'secret-async-io')
-  t.onTestFinished(async () => {
-    await hub.close()
-  })
+  const unhandled = trackUnhandled(t)
+  const hub = await startTestHub(t, 'node-async-io', 'secret-async-io')
   const registry = testRegistryOf(hub.fabric)
 
   const makeScanDeps = (remoteTimeoutMs: number) => ({
@@ -1309,8 +1112,8 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
     ['timer', (cb: (err?: Error) => void) => setTimeout(() => cb(new Error('EPIPE timer write failure')), 5)],
     ['sync-cb', (cb: (err?: Error) => void) => cb(new Error('EPIPE sync-cb write failure'))],
   ] as const) {
-    conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-      const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+    conn.socket.send = ((_data: unknown, a?: unknown, b?: unknown) => {
+      const cb = sendCbOf(a, b)
       assert.equal(typeof cb, 'function', `ws-gateway must pass write completion callback to ws.send (${label})`)
       scheduleCb(cb!)
     }) as typeof conn.socket.send
@@ -1318,10 +1121,8 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
       await assert.rejects(
         () => scanNodeTree(makeScanDeps(55), 'node-async-io', '/repo'),
         (e: unknown) =>
-          e instanceof HelmxError &&
-          e.code === 'node_scan_tree_failed' &&
-          e.status === 502 &&
-          String((e.details as { cause?: string } | undefined)?.cause).includes(`EPIPE ${label} write failure`),
+          isHelmx('node_scan_tree_failed', 502)(e) &&
+          String((e as HelmxError & { details?: { cause?: string } }).details?.cause).includes(`EPIPE ${label} write failure`),
         `async ws.send callback failure (${label}) must map immediately to 502, never 504 timeout`,
       )
     } finally {
@@ -1332,28 +1133,20 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
 
   // Confirm connection still works normally after transient online send errors.
   const healthySnap = await hub.fabric.execution.scanTree('node-async-io', '/repo')
-  assert.deepEqual(
-    healthySnap.entries.map((entry) => entry.relPath),
-    ['alive.md'],
-  )
+  assert.deepEqual(healthySnap.entries.map((entry) => entry.relPath), ['alive.md'])
 
-  // 1b. Concurrent isolation: two simultaneous `envScanTree` calls on the same connection where only the
-  //     first fails its async `ws.send` callback -> first rejects 502, second still completes normally.
+  // 1b. Concurrent isolation: first fails async ws.send -> 502, second completes normally.
   const secondCallGate = deferred<unknown>()
   nextHandler = async (input) => {
-    const req = input as { path?: string }
-    if (req.path === '/repo-ok') return await secondCallGate.promise
+    if ((input as { path?: string }).path === '/repo-ok') return await secondCallGate.promise
     return { ok: true, value: { entries: [{ relPath: 'unexpected.md', size: 1, mtimeMs: 1 }], truncated: false } }
   }
   let sendOrdinal = 0
-  let firstWriteCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+  let firstWriteCb: SendCb | undefined
+  conn.socket.send = ((data: unknown, a?: unknown, b?: unknown) => {
     sendOrdinal += 1
-    const cb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-    if (sendOrdinal === 1) {
-      firstWriteCb = cb
-      return
-    }
+    const cb = sendCbOf(a, b)
+    if (sendOrdinal === 1) { firstWriteCb = cb; return }
     originalSend(data as never, cb as never)
   }) as typeof conn.socket.send
   const concurrentFail = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo-fail')
@@ -1364,114 +1157,76 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
   await assert.rejects(
     () => concurrentFail,
     (e: unknown) =>
-      e instanceof HelmxError &&
-      e.code === 'node_scan_tree_failed' &&
-      e.status === 502 &&
-      String((e.details as { cause?: string } | undefined)?.cause).includes('EPIPE concurrent call 1'),
+      isHelmx('node_scan_tree_failed', 502)(e) &&
+      String((e as HelmxError & { details?: { cause?: string } }).details?.cause).includes('EPIPE concurrent call 1'),
   )
   secondCallGate.resolve({
     ok: true,
     value: { entries: [{ relPath: 'second-ok.md', size: 9, mtimeMs: 2 }], truncated: false },
   })
-  const secondSnap = await concurrentOk
-  assert.deepEqual(
-    secondSnap.entries.map((entry) => entry.relPath),
-    ['second-ok.md'],
-  )
+  assert.deepEqual((await concurrentOk).entries.map((entry) => entry.relPath), ['second-ok.md'])
 
-  // 1c. Same-turn ordering between real WS `message` reply and `ws.send` error callback:
-  //     - reply processed first (gateway's `message` listener runs before trailing listener) -> 200 snapshot wins;
-  //     - write error fires first (`prependOnceListener` runs before gateway's `message` listener) -> 502 wins;
-  //     - post-await delayed write error -> ignored with zero unhandledRejection.
+  // 1c. Same-turn ordering between real WS `message` reply and `ws.send` error callback.
   nextHandler = async () => ({
     ok: true,
     value: { entries: [{ relPath: 'same-turn-reply.md', size: 4, mtimeMs: 3 }], truncated: false },
   })
-  let sameTurnAfterReplyCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    sameTurnAfterReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-    originalSend(data as never)
-  }) as typeof conn.socket.send
-  conn.socket.once('message', () => {
-    sameTurnAfterReplyCb?.(new Error('same-turn EPIPE after reply'))
-  })
+  let capturedCb: SendCb | undefined
+  const interceptSend = (forward: boolean) => {
+    capturedCb = undefined
+    conn.socket.send = ((data: unknown, a?: unknown, b?: unknown) => {
+      capturedCb = sendCbOf(a, b)
+      if (forward) originalSend(data as never)
+    }) as typeof conn.socket.send
+  }
+
+  interceptSend(true)
+  conn.socket.once('message', () => { capturedCb?.(new Error('same-turn EPIPE after reply')) })
   const sameTurnReplySnap = await hub.fabric.execution.scanTree('node-async-io', '/repo-same-turn-reply')
   conn.socket.send = originalSend
-  assert.equal(typeof sameTurnAfterReplyCb, 'function')
-  assert.deepEqual(
-    sameTurnReplySnap.entries.map((entry) => entry.relPath),
-    ['same-turn-reply.md'],
-  )
+  assert.equal(typeof capturedCb, 'function')
+  assert.deepEqual(sameTurnReplySnap.entries.map((entry) => entry.relPath), ['same-turn-reply.md'])
 
-  let sameTurnBeforeReplyCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    sameTurnBeforeReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-    originalSend(data as never)
-  }) as typeof conn.socket.send
-  conn.socket.prependOnceListener('message', () => {
-    sameTurnBeforeReplyCb?.(new Error('same-turn EPIPE before reply'))
-  })
+  interceptSend(true)
+  conn.socket.prependOnceListener('message', () => { capturedCb?.(new Error('same-turn EPIPE before reply')) })
   await assert.rejects(
     () => hub.fabric.execution.scanTree('node-async-io', '/repo-same-turn-write-first'),
     (e: unknown) =>
-      e instanceof HelmxError &&
-      e.code === 'node_scan_tree_failed' &&
-      e.status === 502 &&
-      String((e.details as { cause?: string } | undefined)?.cause).includes('same-turn EPIPE before reply'),
+      isHelmx('node_scan_tree_failed', 502)(e) &&
+      String((e as HelmxError & { details?: { cause?: string } }).details?.cause).includes('same-turn EPIPE before reply'),
   )
   conn.socket.send = originalSend
   assert.equal(conn.socket.readyState, WebSocket.OPEN)
 
-  let delayedReplyCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    delayedReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-    originalSend(data as never)
-  }) as typeof conn.socket.send
+  interceptSend(true)
   const fastSnap = await hub.fabric.execution.scanTree('node-async-io', '/repo-fast')
   conn.socket.send = originalSend
-  assert.deepEqual(
-    fastSnap.entries.map((entry) => entry.relPath),
-    ['same-turn-reply.md'],
-  )
-  assert.equal(typeof delayedReplyCb, 'function')
-  delayedReplyCb!(new Error('late EPIPE after reply'))
+  assert.deepEqual(fastSnap.entries.map((entry) => entry.relPath), ['same-turn-reply.md'])
+  assert.equal(typeof capturedCb, 'function')
+  capturedCb!(new Error('late EPIPE after reply'))
   await new Promise((r) => setTimeout(r, 15))
 
-  // 2. P1 race: explicit abort (499) settles BEFORE delayed `ws.send` error callback fires -> 499 and 0 unhandledRejections.
-  let lateAbortCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    lateAbortCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-  }) as typeof conn.socket.send
+  // 2. P1 race: explicit abort (499) settles BEFORE delayed `ws.send` error callback fires.
+  interceptSend(false)
   const abortController = new AbortController()
   const abortedDuringWrite = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo', undefined, abortController.signal)
-  assert.equal(typeof lateAbortCb, 'function')
+  assert.equal(typeof capturedCb, 'function')
   abortController.abort()
-  await assert.rejects(
-    () => abortedDuringWrite,
-    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
-  )
+  await assert.rejects(() => abortedDuringWrite, isHelmx('aborted', 499))
   conn.socket.send = originalSend
-  // Now deliver the late write failure after the call was already aborted and cleaned up.
-  lateAbortCb!(new Error('late EPIPE after abort'))
+  capturedCb!(new Error('late EPIPE after abort'))
   await new Promise((r) => setTimeout(r, 15))
 
-  // 3. P1 race: socket `close` / `$close()` arrives BEFORE delayed `ws.send` error callback fires -> 409 and 0 unhandledRejections.
-  let lateCloseCb: ((err?: Error) => void) | undefined
-  conn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    lateCloseCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-  }) as typeof conn.socket.send
+  // 3. P1 race: socket `close` / `$close()` arrives BEFORE delayed `ws.send` error callback fires.
+  interceptSend(false)
   const inflightBeforeClose = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo')
-  assert.equal(typeof lateCloseCb, 'function')
+  assert.equal(typeof capturedCb, 'function')
   peer.ws.terminate()
-  await assert.rejects(
-    () => inflightBeforeClose,
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-  )
-  // Deliver delayed write error AFTER `$close()` already cleared pending calls.
-  lateCloseCb!(new Error('late EPIPE after close'))
+  await assert.rejects(() => inflightBeforeClose, isHelmx('node_offline', 409))
+  capturedCb!(new Error('late EPIPE after close'))
   await new Promise((r) => setTimeout(r, 20))
 
-  // 3b. P1 race: async `ws.send` error callback fires while socket is in CLOSING (before `close` event / `$closed=false`) -> 409 node_offline.
+  // 3b. P1 race: async `ws.send` error callback fires while socket is in CLOSING -> 409 node_offline.
   const closingCbPeer = await connectFakeScanNode(hub.wsUrl, {
     nodeId: 'node-async-io',
     secret: 'secret-async-io',
@@ -1480,110 +1235,66 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
   })
   t.onTestFinished(() => closingCbPeer.close())
   assert.equal(closingCbPeer.reg.ok, true)
-  const closingCbConn = registry.get('node-async-io')
-  assert.ok(closingCbConn !== undefined)
-  const closingCbTcp = (closingCbPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
-  assert.ok(closingCbTcp !== undefined)
-  let pendingClosingCb: ((err?: Error) => void) | undefined
-  closingCbConn.socket.send = ((_data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
-    pendingClosingCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+  const closingCbConn = registry.get('node-async-io')!
+  let pendingClosingCb: SendCb | undefined
+  closingCbConn.socket.send = ((_data: unknown, a?: unknown, b?: unknown) => {
+    pendingClosingCb = sendCbOf(a, b)
   }) as typeof closingCbConn.socket.send
   const closingCbCall = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo')
   assert.equal(typeof pendingClosingCb, 'function')
-  closingCbTcp.pause()
-  closingCbConn.socket.close(1000, 'closing-during-write')
-  assert.equal(closingCbConn.socket.readyState, WebSocket.CLOSING)
-  assert.equal((closingCbConn.rpc as { readonly $closed?: boolean }).$closed, false)
+  const closingCbTcp = enterClosingWindow(closingCbPeer, closingCbConn, 'closing-during-write')
   pendingClosingCb!(new Error('EPIPE while closing'))
-  await assert.rejects(
-    () => closingCbCall,
-    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
-    'async ws.send error while socket is CLOSING must report 409 node_offline immediately',
-  )
+  await assert.rejects(() => closingCbCall, isHelmx('node_offline', 409))
   closingCbTcp.resume()
   closingCbPeer.close()
   await new Promise((r) => setTimeout(r, 20))
 
-  // 4. P2: In-flight RPC already received by daemon, peer pauses TCP read stream, Hub calls `ws.close()` entering
-  //    pure CLOSING window (`readyState=2`, `$closed=false`), and injected 55ms deadline expires -> 409 node_offline (NOT 504).
+  // 4. P2: In-flight RPC enters CLOSING window before deadline -> 409 node_offline (NOT 504).
   const receivedInflight = deferred<void>()
   const stalledInflight = deferred<unknown>()
   const closingInflightPeer = await connectFakeScanNode(hub.wsUrl, {
     nodeId: 'node-async-io',
     secret: 'secret-async-io',
     capabilities: { upgrades: true, envScanTree: true },
-    envScanTree: () => {
-      receivedInflight.resolve()
-      return stalledInflight.promise
-    },
+    envScanTree: () => { receivedInflight.resolve(); return stalledInflight.promise },
   })
   t.onTestFinished(() => closingInflightPeer.close())
   assert.equal(closingInflightPeer.reg.ok, true)
-
-  const closingInflightConn = registry.get('node-async-io')
-  assert.ok(closingInflightConn !== undefined)
+  const closingInflightConn = registry.get('node-async-io')!
   const inflightClosingCall = scanNodeTree(makeScanDeps(55), 'node-async-io', '/repo')
   await receivedInflight.promise
-
-  const closingClientTcp = (closingInflightPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
-  assert.ok(closingClientTcp !== undefined)
-  closingClientTcp.pause()
-  closingInflightConn.socket.close(1000, 'inflight-closing-window')
-  assert.equal(closingInflightConn.socket.readyState, WebSocket.CLOSING)
-  assert.equal((closingInflightConn.rpc as { readonly $closed?: boolean }).$closed, false)
-
+  const closingClientTcp = enterClosingWindow(closingInflightPeer, closingInflightConn, 'inflight-closing-window')
   await assert.rejects(
     () => inflightClosingCall,
     (e: unknown) =>
-      e instanceof HelmxError &&
-      e.code === 'node_offline' &&
-      e.status === 409 &&
-      (e.details as { nodeId?: string } | undefined)?.nodeId === 'node-async-io',
-    'in-flight RPC whose connection entered CLOSING before deadline must report 409 node_offline, never 504 timeout',
+      isHelmx('node_offline', 409)(e) &&
+      (e as HelmxError & { details?: { nodeId?: string } }).details?.nodeId === 'node-async-io',
   )
   assert.equal(closingInflightConn.socket.readyState, WebSocket.CLOSING)
   assert.equal((closingInflightConn.rpc as { readonly $closed?: boolean }).$closed, false)
-
-  // Resume and close cleanly before testing explicit abort inside CLOSING window.
   closingClientTcp.resume()
   stalledInflight.resolve({ ok: true, value: { entries: [], truncated: false } })
   closingInflightPeer.close()
   await new Promise((r) => setTimeout(r, 20))
 
-  // 5. P2 companion: explicit AbortSignal during in-flight CLOSING window still reports 499 aborted (never 409 or 504).
+  // 5. P2 companion: explicit AbortSignal during in-flight CLOSING window still reports 499 aborted.
   const receivedAbortClosing = deferred<void>()
   const stalledAbortClosing = deferred<unknown>()
   const abortClosingPeer = await connectFakeScanNode(hub.wsUrl, {
     nodeId: 'node-async-io',
     secret: 'secret-async-io',
     capabilities: { upgrades: true, envScanTree: true },
-    envScanTree: () => {
-      receivedAbortClosing.resolve()
-      return stalledAbortClosing.promise
-    },
+    envScanTree: () => { receivedAbortClosing.resolve(); return stalledAbortClosing.promise },
   })
   t.onTestFinished(() => abortClosingPeer.close())
   assert.equal(abortClosingPeer.reg.ok, true)
-
-  const abortClosingConn = registry.get('node-async-io')
-  assert.ok(abortClosingConn !== undefined)
+  const abortClosingConn = registry.get('node-async-io')!
   const acClosing = new AbortController()
   const inflightAbortClosing = scanNodeTree(makeScanDeps(500), 'node-async-io', '/repo', undefined, acClosing.signal)
   await receivedAbortClosing.promise
-
-  const abortClientTcp = (abortClosingPeer.ws as unknown as { _socket?: { pause(): void; resume(): void } })._socket
-  assert.ok(abortClientTcp !== undefined)
-  abortClientTcp.pause()
-  abortClosingConn.socket.close(1000, 'closing-then-abort')
-  assert.equal(abortClosingConn.socket.readyState, WebSocket.CLOSING)
-  assert.equal((abortClosingConn.rpc as { readonly $closed?: boolean }).$closed, false)
-
+  const abortClientTcp = enterClosingWindow(abortClosingPeer, abortClosingConn, 'closing-then-abort')
   acClosing.abort()
-  await assert.rejects(
-    () => inflightAbortClosing,
-    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
-    'explicit AbortSignal during in-flight CLOSING window must preserve 499 aborted',
-  )
+  await assert.rejects(() => inflightAbortClosing, isHelmx('aborted', 499))
   abortClientTcp.resume()
   stalledAbortClosing.resolve({ ok: true, value: { entries: [], truncated: false } })
   abortClosingPeer.close()

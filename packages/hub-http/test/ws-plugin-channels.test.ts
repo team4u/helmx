@@ -22,6 +22,7 @@ import {
   startHub,
   type NodeServerKernelTarget,
 } from '../src/index.js'
+import { createHttpTestKernel } from './helpers/mock-kernel.js'
 
 interface WsTestClient {
   readonly ws: WebSocket
@@ -139,15 +140,13 @@ async function createChannelHubHarness(options: {
   for (const def of options.plugins) {
     await host.register(def, { enabled: true })
   }
-  const kernelStub = {
+  const kernelStub = createHttpTestKernel({
     dataDir,
-    auth: {
-      verifyToken: async (token: string) => token === 'user-bearer-token',
-    },
+    auth: { verifyToken: async (token: string) => token === 'user-bearer-token' },
     processTokens,
     plugins: host,
     stash,
-  } as unknown as NodeServerKernelTarget
+  }) as unknown as NodeServerKernelTarget
 
   const hub = await startHub({
     kernel: kernelStub,

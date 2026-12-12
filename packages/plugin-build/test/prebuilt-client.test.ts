@@ -22,6 +22,7 @@ import {
   assertPrebuiltClientManifest,
   prebuiltChunkFileName,
 } from '@helmx/protocol'
+import { assertRejectsCode } from '@helmx/test-kit/node'
 import {
   assertContainedInPluginDir,
   assertOutDirDoesNotEncloseRoot,
@@ -30,6 +31,25 @@ import {
   resolveOutDirReal,
 } from '../src/index.js'
 import { writePrebuiltModuleArtifacts } from '../src/client-artifacts.js'
+import { evalBundle, writeFakePkg, writeFiles } from './helpers/plugin-fixtures.js'
+
+async function withChunkBridge(dirs: string[], fn: () => Promise<void>, resetShare = false): Promise<void> {
+  const g = globalThis as Record<string, unknown>
+  const prev = {
+    bridge: g.__helmx_import_chunk,
+    lookup: g.__helmx_node_chunk_lookup,
+    share: g.__helmx_chunk_share,
+  }
+  try {
+    if (resetShare) g.__helmx_chunk_share = {}
+    installNodeChunkBridge(dirs)
+    await fn()
+  } finally {
+    if (resetShare) g.__helmx_chunk_share = prev.share
+    g.__helmx_import_chunk = prev.bridge
+    g.__helmx_node_chunk_lookup = prev.lookup
+  }
+}
 
 let workDir: string
 
@@ -108,22 +128,18 @@ test('buildPluginClientBundleDir: supports explicit modules, controlled npmRoots
   const pluginDir = join(workDir, 'chart-plugin')
   const clientRoot = join(pluginDir, 'client')
   const outDir = join(pluginDir, 'dist-client')
-  const depDir = join(pluginDir, 'node_modules', 'tiny-chart')
-  mkdirSync(clientRoot, { recursive: true })
-  mkdirSync(depDir, { recursive: true })
-  writeFileSync(join(depDir, 'package.json'), JSON.stringify({ name: 'tiny-chart', main: 'index.js', type: 'module' }))
-  writeFileSync(join(depDir, 'index.js'), 'export function drawChart(label) { return "chart:" + label }\n')
-
-  writeFileSync(join(clientRoot, 'ignored.ts'), 'export const ignored = true\n')
-  writeFileSync(
-    join(clientRoot, 'index.tsx'),
-    [
+  writeFakePkg(join(pluginDir, 'node_modules'), 'tiny-chart', {
+    'index.js': 'export function drawChart(label) { return "chart:" + label }\n',
+  }, { main: 'index.js' })
+  writeFiles(clientRoot, {
+    'ignored.ts': 'export const ignored = true\n',
+    'index.tsx': [
       'export async function renderAsync() {',
       '  const mod = await import("tiny-chart")',
       '  return mod.drawChart("prebuilt")',
       '}',
     ].join('\n'),
-  )
+  })
 
   const result = await buildPluginClientBundleDir({
     pluginId: 'test:prebuilt-chunks',
@@ -143,116 +159,66 @@ test('buildPluginClientBundleDir: supports explicit modules, controlled npmRoots
     assert.equal(gunzipSync(chunkGz).toString('utf8'), chunkJs)
   }
 
-  const g = globalThis as Record<string, unknown>
-  const prevBridge = g.__helmx_import_chunk
-  const prevLookup = g.__helmx_node_chunk_lookup
-  try {
-    installNodeChunkBridge([outDir])
-    const entryJs = readFileSync(join(outDir, entry.entryFile), 'utf8')
-    const mod = (await import(`data:text/javascript;base64,${Buffer.from(entryJs, 'utf8').toString('base64')}`)) as {
+  await withChunkBridge([outDir], async () => {
+    const mod = (await evalBundle(readFileSync(join(outDir, entry.entryFile), 'utf8'))) as {
       renderAsync: () => Promise<string>
     }
     assert.equal(await mod.renderAsync(), 'chart:prebuilt')
-  } finally {
-    g.__helmx_import_chunk = prevBridge
-    g.__helmx_node_chunk_lookup = prevLookup
-  }
+  })
 })
 
 test('buildPluginClientBundleDir: rejects empty modules, missing clientRoot, and syntax errors without writing partial outDir', async () => {
   const clientRoot = join(workDir, 'bad-client')
   const outDir = join(workDir, 'bad-out')
-  mkdirSync(clientRoot, { recursive: true })
-  writeFileSync(join(clientRoot, 'index.tsx'), 'export const Broken = (((\n')
+  writeFiles(clientRoot, { 'index.tsx': 'export const Broken = (((\n' })
 
-  await assert.rejects(
-    buildPluginClientBundleDir({ pluginId: 'test:empty', clientRoot, outDir, modules: [] }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
-  )
-  await assert.rejects(
-    buildPluginClientBundleDir({ pluginId: 'test:missing', clientRoot: join(workDir, 'nope'), outDir }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_root_invalid',
-  )
-  await assert.rejects(
-    buildPluginClientBundleDir({ pluginId: 'test:syntax', clientRoot, outDir }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_compile_failed',
-  )
+  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:empty', clientRoot, outDir, modules: [] }), 'invalid_client_module')
+  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:missing', clientRoot: join(workDir, 'nope'), outDir }), 'client_root_invalid')
+  await assertRejectsCode(() => buildPluginClientBundleDir({ pluginId: 'test:syntax', clientRoot, outDir }), 'client_compile_failed')
   assert.equal(existsSync(outDir), false, 'failed prebuild must not leave partial outDir on disk')
 })
 
 test('node-chunk-bridge does not permanently cache rejections; bundler avoids {} fallback & literal string corruption; module discovery uses code-unit order', async () => {
-  // 1. Discovery sorts by UTF-16 code unit ('Z.tsx' before 'a.tsx') and prebuild manifest keeps deterministic key order.
   const sortRoot = join(workDir, 'sort-client')
-  const sortOut = join(workDir, 'sort-out')
-  mkdirSync(sortRoot, { recursive: true })
-  writeFileSync(join(sortRoot, 'a.tsx'), 'export const a = 1\n')
-  writeFileSync(join(sortRoot, 'Z.tsx'), 'export const z = 2\n')
-  const builtSort = await buildPluginClientBundleDir({ pluginId: 'test:sort', clientRoot: sortRoot, outDir: sortOut })
+  writeFiles(sortRoot, { 'a.tsx': 'export const a = 1\n', 'Z.tsx': 'export const z = 2\n' })
+  const builtSort = await buildPluginClientBundleDir({ pluginId: 'test:sort', clientRoot: sortRoot, outDir: join(workDir, 'sort-out') })
   assert.deepEqual(Object.keys(builtSort.manifest.modules), ['Z.tsx', 'a.tsx'])
 
-  // 2. node-chunk-bridge retries cleanly after an initial missing-chunk rejection.
   const bridgeRoot = join(workDir, 'bridge-retry')
   const bridgeOut = join(workDir, 'bridge-out')
   const emptyDir = join(workDir, 'bridge-empty')
-  mkdirSync(bridgeRoot, { recursive: true })
   mkdirSync(emptyDir, { recursive: true })
-  writeFileSync(join(bridgeRoot, 'lazy.ts'), 'export const val = "recovered"\n')
-  writeFileSync(
-    join(bridgeRoot, 'index.tsx'),
-    'export const literalMarker = "import(\\"__HELMX_DYN_IMPORT__:lazy.js\\")"\n' +
-    'export const run = async () => (await import("./lazy.ts")).val\n',
-  )
+  writeFiles(bridgeRoot, {
+    'lazy.ts': 'export const val = "recovered"\n',
+    'index.tsx': 'export const literalMarker = "import(\\"__HELMX_DYN_IMPORT__:lazy.js\\")"\nexport const run = async () => (await import("./lazy.ts")).val\n',
+  })
   const built = await buildPluginClientBundleDir({ pluginId: 'test:bridge-retry', clientRoot: bridgeRoot, outDir: bridgeOut })
   const entry = built.manifest.modules['index.tsx']!
-  const g = globalThis as Record<string, unknown>
-  const prevBridge = g.__helmx_import_chunk
-  const prevLookup = g.__helmx_node_chunk_lookup
-  try {
-    installNodeChunkBridge([emptyDir])
-    const entryJs = readFileSync(join(bridgeOut, entry.entryFile), 'utf8')
-    const mod = (await import(`data:text/javascript;base64,${Buffer.from(entryJs, 'utf8').toString('base64')}`)) as {
+  await withChunkBridge([emptyDir], async () => {
+    const mod = (await evalBundle(readFileSync(join(bridgeOut, entry.entryFile), 'utf8'))) as {
       literalMarker: string
       run: () => Promise<string>
     }
     assert.equal(mod.literalMarker, 'import("__HELMX_DYN_IMPORT__:lazy.js")', 'user string literal must not be corrupted by dynamic-import rewriting')
-    await assert.rejects(
-      () => mod.run(),
-      (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_not_found',
-    )
-    // Copy chunk files into emptyDir so subsequent attempt succeeds (no permanent rejection caching).
-    for (const f of readdirSync(bridgeOut)) {
-      writeFileSync(join(emptyDir, f), readFileSync(join(bridgeOut, f)))
-    }
+    await assertRejectsCode(() => mod.run(), 'client_chunk_not_found')
+    for (const f of readdirSync(bridgeOut)) writeFileSync(join(emptyDir, f), readFileSync(join(bridgeOut, f)))
     assert.equal(await mod.run(), 'recovered')
-  } finally {
-    g.__helmx_import_chunk = prevBridge
-    g.__helmx_node_chunk_lookup = prevLookup
-  }
+  })
 
-  // 3. Missing __helmx_chunk_share namespace throws explicitly instead of silently returning {} bindings.
   const shareRoot = join(workDir, 'missing-share')
   const shareOut = join(workDir, 'missing-share-out')
-  mkdirSync(shareRoot, { recursive: true })
-  writeFileSync(join(shareRoot, 'shared.ts'), 'export const token = "shared-secret"\n')
-  writeFileSync(join(shareRoot, 'lazy.ts'), 'import { token } from "./shared"\nexport const readToken = () => token\n')
-  writeFileSync(join(shareRoot, 'index.tsx'), 'import { token } from "./shared"\nexport const main = token\nexport const load = async () => (await import("./lazy")).readToken()\n')
+  writeFiles(shareRoot, {
+    'shared.ts': 'export const token = "shared-secret"\n',
+    'lazy.ts': 'import { token } from "./shared"\nexport const readToken = () => token\n',
+    'index.tsx': 'import { token } from "./shared"\nexport const main = token\nexport const load = async () => (await import("./lazy")).readToken()\n',
+  })
   const builtShare = await buildPluginClientBundleDir({ pluginId: 'test:missing-share', clientRoot: shareRoot, outDir: shareOut })
   const shareEntry = builtShare.manifest.modules['index.tsx']!
-  const prevShare = g.__helmx_chunk_share
-  try {
-    g.__helmx_chunk_share = {}
-    installNodeChunkBridge([shareOut])
+  await withChunkBridge([shareOut], async () => {
     const lazyChunkName = shareEntry.chunks!.find((c) => c.includes('lazy'))!
     const lazyCode = readFileSync(join(shareOut, prebuiltChunkFileName(shareEntry.entryFile, lazyChunkName)), 'utf8')
-    await assert.rejects(
-      import(`data:text/javascript;base64,${Buffer.from(lazyCode, 'utf8').toString('base64')}`),
-      /Missing shared plugin chunk namespace/,
-    )
-  } finally {
-    g.__helmx_chunk_share = prevShare
-    g.__helmx_import_chunk = prevBridge
-    g.__helmx_node_chunk_lookup = prevLookup
-  }
+    await assert.rejects(evalBundle(lazyCode), /Missing shared plugin chunk namespace/)
+  }, true)
 })
 
 test('buildPluginClientBundleDir: allows nested outDir inside clientRoot while rejecting enclosing, symlink, dangling, and non-prebuilt targets', async () => {

@@ -3,6 +3,7 @@
  */
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
+import { HubClient } from '../src/hub-client.js'
 import {
   formatAskWaiting,
   formatConversationTiming,
@@ -14,15 +15,14 @@ import {
 import {
   makeCliEnv,
   makeConversationSummary,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
-  startMockHub,
   useTempDir,
   waitFor,
 } from './helpers/cli-harness.js'
 
 test('events watch: SSE snapshot + deltas, --json emits one line per event', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
   const snapshot = {
     bootId: '00000000-0000-0000-0000-000000000001',
     seq: 5,
@@ -30,8 +30,7 @@ test('events watch: SSE snapshot + deltas, --json emits one line per event', asy
     pendingAsks: [],
     plugins: [],
   }
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/events': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         // Split across chunk and CRLF/LF boundaries to verify parser robustness
@@ -42,18 +41,15 @@ test('events watch: SSE snapshot + deltas, --json emits one line per event', asy
         res.end()
         return null
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
-  const json = await runCliCaptured(['events', 'watch', '--json'], env)
+    })
+  const json = await run(['events', 'watch', '--json'])
   assert.equal(json.code, 0, json.err)
   const lines = json.out.trim().split('\n').map((l) => JSON.parse(l) as { seq?: number })
   assert.equal(lines[0]?.seq, 5)
   assert.equal(lines[1]?.seq, 6)
   assert.equal(lines[2]?.seq, 7)
 
-  const human = await runCliCaptured(['events', 'watch'], env)
+  const human = await run(['events', 'watch'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /snapshot seq=5/)
   assert.match(human.out, /conversation\.upsert/)
@@ -61,12 +57,10 @@ test('events watch: SSE snapshot + deltas, --json emits one line per event', asy
 })
 
 test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quiet prints only the final line', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 7, title: 'deploy', status: 'working' })
   const upsert = (seq: number, patch: Record<string, unknown>) =>
     `event: conversation.upsert\ndata: ${JSON.stringify({ seq, event: { type: 'conversation.upsert', conversation: { ...conv, ...patch } } })}\n\n`
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/events': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`)
@@ -76,12 +70,9 @@ test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quie
         res.end()
         return null
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const human = await runCliCaptured(['conversations', 'watch', '7'], env)
+  const human = await run(['conversations', 'watch', '7'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /watching #7 deploy \(working\)/)
   assert.match(human.out, /doing: bash: pnpm test/)
@@ -89,7 +80,7 @@ test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quie
   assert.match(human.out, /status: blocked -> done/)
   assert.match(human.out, /settled: done/)
 
-  const json = await runCliCaptured(['conversations', 'watch', '7', '--json'], env)
+  const json = await run(['conversations', 'watch', '7', '--json'])
   assert.equal(json.code, 0, json.err)
   const lines = json.out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
   assert.equal(lines[0]?.['type'], 'watch')
@@ -100,167 +91,117 @@ test('conversations watch: settles via SSE upserts; --json NDJSON frames; --quie
   assert.equal(result['type'], 'result')
   assert.equal(result['status'], 'done')
 
-  const quiet = await runCliCaptured(['conversations', 'watch', '7', '--quiet'], env)
+  const quiet = await run(['conversations', 'watch', '7', '--quiet'])
   assert.equal(quiet.code, 0, quiet.err)
   assert.equal(quiet.out.trim().split('\n').length, 1)
   assert.match(quiet.out, /settled: done/)
 })
 
 test('conversations watch: error settle exits 1, not-found, stream_closed, --timeout exits 124, and the self-watch guard', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 9, title: 'boom', status: 'working' })
   const snapshot = `event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`
-  const hub = await startMockHub(
-    {
-      'GET /api/events': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(snapshot)
+  let mode: 'error' | 'closed' | 'stalled' = 'error'
+  const { run } = await openMockHubCli(t, {
+    'GET /api/events': (_body, _req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.on('error', () => {})
+      res.write(snapshot)
+      if (mode === 'error') {
         res.write(`event: conversation.upsert\ndata: ${JSON.stringify({ seq: 6, event: { type: 'conversation.upsert', conversation: { ...conv, status: 'error', lastError: 'model_error: boom' } } })}\n\n`)
         res.end()
-        return null
-      },
+      } else if (mode === 'closed') {
+        res.end()
+      } else {
+        const endTimer = setTimeout(() => res.end(), 5_000)
+        endTimer.unref?.()
+      }
+      return null
     },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+  })
 
-  const failed = await runCliCaptured(['conversations', 'watch', '9'], env)
+  const failed = await run(['conversations', 'watch', '9'])
   assert.equal(failed.code, 1)
   assert.match(failed.out, /settled: error — model_error: boom/)
 
-  const jsonFailed = await runCliCaptured(['conversations', 'watch', '9', '--json', '--quiet'], env)
+  const jsonFailed = await run(['conversations', 'watch', '9', '--json', '--quiet'])
   assert.equal(jsonFailed.code, 1)
   const result = JSON.parse(jsonFailed.out.trim()) as Record<string, unknown>
   assert.equal(result['type'], 'result')
   assert.equal(result['status'], 'error')
   assert.equal(result['lastError'], 'model_error: boom')
 
-  // Missing from the snapshot: explicit not-found, never fabricate a wait.
-  const missing = await runCliCaptured(['conversations', 'watch', '404', '--json'], env)
+  const missing = await run(['conversations', 'watch', '404', '--json'])
   assert.equal(missing.code, 1)
   assert.equal(parseCliError(missing).code, 'conversation_not_found')
 
-  // Stream ends mid-turn without settle: explicit stream_closed.
-  const closed = await startMockHub(
-    {
-      'GET /api/events': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(snapshot)
-        res.end()
-        return null
-      },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const cut = await runCliCaptured(['conversations', 'watch', '9', '--json'], makeCliEnv(closed.url, dir))
+  mode = 'closed'
+  const cut = await run(['conversations', 'watch', '9', '--json'])
   assert.equal(cut.code, 1)
   assert.equal(parseCliError(cut).code, 'stream_closed')
 
-  // --timeout with a stream that never settles: give up with exit 124 (coreutils convention).
-  const stalled = await startMockHub(
-    {
-      'GET /api/events': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.on('error', () => {})
-        res.write(snapshot)
-        // Bounded safety end: the CLI aborts at its --timeout well before this fires; ending the
-        // response also guarantees server.close() completes in cleanup.
-        const endTimer = setTimeout(() => res.end(), 5_000)
-        endTimer.unref?.()
-        return null
-      },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const timed = await runCliCaptured(['conversations', 'watch', '9', '--timeout', '150', '--json'], makeCliEnv(stalled.url, dir))
+  mode = 'stalled'
+  const timed = await run(['conversations', 'watch', '9', '--timeout', '150', '--json'])
   assert.equal(timed.code, 124)
   assert.equal(parseCliError(timed).code, 'watch_timeout')
 
-  // Invalid --timeout is rejected client-side.
-  const badTimeout = await runCliCaptured(['conversations', 'watch', '9', '--timeout', '0', '--json'], env)
-  assert.equal(badTimeout.code, 1)
-  assert.equal(parseCliError(badTimeout).code, 'invalid_flag_value')
+  mode = 'error'
+  for (const [argv, code] of [
+    [['conversations', 'watch', '9', '--timeout', '0', '--json'], 'invalid_flag_value'],
+    [['conversations', 'watch', '9', '--current', '--json'], 'unknown_flag'],
+    [['conversations', 'watch', '--json'], 'missing_conversation_target'],
+  ] as const) {
+    const r = await run([...argv])
+    assert.equal(r.code, 1)
+    assert.equal(parseCliError(r).code, code)
+  }
 
-  // --current is intentionally not offered (watching the executing conversation is a circular wait).
-  const withCurrent = await runCliCaptured(['conversations', 'watch', '9', '--current', '--json'], env)
-  assert.equal(withCurrent.code, 1)
-  assert.equal(parseCliError(withCurrent).code, 'unknown_flag')
-
-  // Missing id: explicit target error.
-  const noId = await runCliCaptured(['conversations', 'watch', '--json'], env)
-  assert.equal(noId.code, 1)
-  assert.equal(parseCliError(noId).code, 'missing_conversation_target')
-
-  // Self-watch inside a managed turn (HELMX_ENV=1 + matching HELMX_CONVERSATION_ID): fail fast
-  // instead of deadlocking on a turn that can never settle while this tool call is blocked.
-  const selfEnv = makeCliEnv(hub.url, dir, { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '9' })
-  const self = await runCliCaptured(['conversations', 'watch', '9', '--json'], selfEnv)
+  const self = await run(['conversations', 'watch', '9', '--json'], { extraEnv: { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '9' } })
   assert.equal(self.code, 1)
   assert.equal(parseCliError(self).code, 'self_watch_forbidden')
 
-  // Managed env but a different conversation id: no false positive (agent watching a subagent run).
-  const otherEnv = makeCliEnv(hub.url, dir, { HELMX_ENV: '1', HELMX_CONVERSATION_ID: '8' })
-  const other = await runCliCaptured(['conversations', 'watch', '9'], otherEnv)
-  assert.equal(other.code, 1)
-  assert.match(other.out, /settled: error/)
-
-  // Human terminal (no HELMX_ENV anchor) with a manually exported id: guard does not apply.
-  const humanEnv = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
-  const human = await runCliCaptured(['conversations', 'watch', '9'], humanEnv)
-  assert.equal(human.code, 1)
-  assert.match(human.out, /settled: error/)
+  for (const extraEnv of [{ HELMX_ENV: '1', HELMX_CONVERSATION_ID: '8' }, { HELMX_CONVERSATION_ID: '9' }]) {
+    const res = await run(['conversations', 'watch', '9'], { extraEnv })
+    assert.equal(res.code, 1)
+    assert.match(res.out, /settled: error/)
+  }
 })
 
 test('conversations watch: a status outside the protocol enum is never accepted (upsert ignored; snapshot entry treated as absent)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 13, title: 'odd', status: 'working' })
   const upsert = (seq: number, conversation: Record<string, unknown>) =>
     `event: conversation.upsert\ndata: ${JSON.stringify({ seq, event: { type: 'conversation.upsert', conversation } })}\n\n`
-  const hub = await startMockHub(
-    {
-      'GET /api/events': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [conv], pendingAsks: [], plugins: [] })}\n\n`)
+  let unknownSnap = false
+  const { run } = await openMockHubCli(t, {
+    'GET /api/events': (_body, _req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [unknownSnap ? { ...conv, status: 'paused' } : conv], pendingAsks: [], plugins: [] })}\n\n`)
+      if (!unknownSnap) {
         res.write(upsert(6, { ...conv, status: 'paused' }))
         res.write(upsert(7, { ...conv, status: 'done' }))
-        res.end()
-        return null
-      },
+      }
+      res.end()
+      return null
     },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+  })
 
-  const human = await runCliCaptured(['conversations', 'watch', '13'], env)
+  const human = await run(['conversations', 'watch', '13'])
   assert.equal(human.code, 0, human.err)
   assert.doesNotMatch(human.out, /paused/)
   assert.match(human.out, /status: working -> done/)
   assert.match(human.out, /settled: done/)
 
-  const unknownSnapshot = await startMockHub(
-    {
-      'GET /api/events': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.write(`event: snapshot\ndata: ${JSON.stringify({ bootId: 'b1', seq: 5, conversations: [{ ...conv, status: 'paused' }], pendingAsks: [], plugins: [] })}\n\n`)
-        res.end()
-        return null
-      },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const rejected = await runCliCaptured(['conversations', 'watch', '13', '--json'], makeCliEnv(unknownSnapshot.url, dir))
+  unknownSnap = true
+  const rejected = await run(['conversations', 'watch', '13', '--json'])
   assert.equal(rejected.code, 1)
   assert.equal(parseCliError(rejected).code, 'conversation_not_found')
 })
 
 test('conversations watch: settles while the SSE connection stays open (no res.end), and the client disconnects', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-test-')
   const conv = makeConversationSummary({ id: 11, title: 'deploy', status: 'working' })
   const upsert = (seq: number, patch: Record<string, unknown>) =>
     `event: conversation.upsert\ndata: ${JSON.stringify({ seq, event: { type: 'conversation.upsert', conversation: { ...conv, ...patch } } })}\n\n`
   let clientDisconnected = false
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/events': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         // The mock hub consumes the request body before dispatching, so req 'close' is already
@@ -276,12 +217,9 @@ test('conversations watch: settles while the SSE connection stays open (no res.e
         t.onTestFinished(() => { res.end() })
         return null
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const human = await runCliCaptured(['conversations', 'watch', '11'], env)
+  const human = await run(['conversations', 'watch', '11'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /watching #11 deploy \(working\)/)
   assert.match(human.out, /status: working -> done/)
@@ -448,7 +386,6 @@ test('CLI timing helpers: deterministic duration/stopwatch formatting, honest co
 })
 
 test('conversations list and get: human timing observability without fabricating 0s, and verbatim --json passthrough', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-timing-')
   const baseNow = Date.now()
   const blockedWaitOnly = makeConversationSummary({
     id: 1,
@@ -510,20 +447,16 @@ test('conversations list and get: human timing observability without fabricating
     workingNoAnchor,
   ]
 
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/conversations': () => ({ body: listPayload }),
       'GET /api/conversations/1': () => ({ body: { ...blockedWaitOnly, entries: [] } }),
       'GET /api/conversations/4': () => ({ body: { ...workingWithHistory, entries: [], nextCursor: 'cur-4' } }),
       'GET /api/conversations/5': () => ({ body: { ...doneWithHistory, entries: [] } }),
       'GET /api/conversations/6': () => ({ body: { ...idleEmpty, entries: [] } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // 1. conversations list (human)
-  const listHuman = await runCliCaptured(['conversations', 'list'], env)
+  const listHuman = await run(['conversations', 'list'])
   assert.equal(listHuman.code, 0, listHuman.err)
   const listLines = listHuman.out.trim().split('\n')
   assert.match(listLines[0]!, /^id\s+status\s+timing\s+profile\s+node\s+title/)
@@ -545,7 +478,7 @@ test('conversations list and get: human timing observability without fabricating
   }
 
   // 2. conversations list (--json) preserves all new timing fields verbatim
-  const listJson = await runCliCaptured(['conversations', 'list', '--json'], env)
+  const listJson = await run(['conversations', 'list', '--json'])
   assert.equal(listJson.code, 0, listJson.err)
   const parsedList = JSON.parse(listJson.out) as Array<Record<string, unknown>>
   assert.equal(parsedList[0]?.['pendingAskSince'], blockedWaitOnly.pendingAskSince)
@@ -557,35 +490,35 @@ test('conversations list and get: human timing observability without fabricating
   assert.equal(parsedList[3]?.['runDurationMs'], 200_000)
 
   // 3. conversations get (human & --json)
-  const getBlocked = await runCliCaptured(['conversations', 'get', '1'], env)
+  const getBlocked = await run(['conversations', 'get', '1'])
   assert.equal(getBlocked.code, 0, getBlocked.err)
   assert.match(getBlocked.out, /timing\s+waiting 2m\d\ds/)
   assert.doesNotMatch(getBlocked.out, /^pendingAskSince\b/m)
   assert.doesNotMatch(getBlocked.out, /^runDurationMs\b/m)
 
-  const getWorking = await runCliCaptured(['conversations', 'get', '4'], env)
+  const getWorking = await run(['conversations', 'get', '4'])
   assert.equal(getWorking.code, 0, getWorking.err)
   assert.match(getWorking.out, /timing\s+running (?:2\ds|3\ds) \(total 3m[45]\ds\)/)
   assert.doesNotMatch(getWorking.out, /^runStartedAt\b/m)
 
-  const getDone = await runCliCaptured(['conversations', 'get', '5'], env)
+  const getDone = await run(['conversations', 'get', '5'])
   assert.equal(getDone.code, 0, getDone.err)
   assert.match(getDone.out, /timing\s+total 2m15s/)
 
-  const getIdle = await runCliCaptured(['conversations', 'get', '6'], env)
+  const getIdle = await run(['conversations', 'get', '6'])
   assert.equal(getIdle.code, 0, getIdle.err)
   assert.doesNotMatch(getIdle.out, /^timing\b/m)
   assert.doesNotMatch(getIdle.out, /^runDurationMs\b/m)
   assert.doesNotMatch(getIdle.out, /\b0s\b/)
 
-  const getWorkingJson = await runCliCaptured(['conversations', 'get', '4', '--json'], env)
+  const getWorkingJson = await run(['conversations', 'get', '4', '--json'])
   assert.equal(getWorkingJson.code, 0, getWorkingJson.err)
   const parsedDetail = JSON.parse(getWorkingJson.out) as Record<string, unknown>
   assert.equal(parsedDetail['runStartedAt'], workingWithHistory.runStartedAt)
   assert.equal(parsedDetail['runDurationMs'], 200_000)
   assert.equal(parsedDetail['nextCursor'], 'cur-4')
 
-  const getBlockedJson = await runCliCaptured(['conversations', 'get', '1', '--json'], env)
+  const getBlockedJson = await run(['conversations', 'get', '1', '--json'])
   assert.equal(getBlockedJson.code, 0, getBlockedJson.err)
   const parsedBlocked = JSON.parse(getBlockedJson.out) as Record<string, unknown>
   assert.equal(parsedBlocked['pendingAskSince'], blockedWaitOnly.pendingAskSince)
@@ -593,7 +526,6 @@ test('conversations list and get: human timing observability without fabricating
 })
 
 test('conversations watch and asks list: surface timing honestly in human mode and keep --json intact', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-watch-asks-timing-')
   const baseNow = Date.now()
   const activeConv = makeConversationSummary({
     id: 21,
@@ -603,8 +535,7 @@ test('conversations watch and asks list: surface timing honestly in human mode a
     runDurationMs: 120_000,
   })
   const settledConv = { ...activeConv, status: 'done' as const, runStartedAt: undefined, runDurationMs: 155_000 }
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'GET /api/events': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
         res.write(
@@ -629,19 +560,16 @@ test('conversations watch and asks list: surface timing honestly in human mode a
           { id: 'ask-2', conversationId: 22, title: 'Legacy ask without time', fields: [], status: 'pending', createdAt: 0 },
         ],
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // conversations watch (human) surfaces initial live timing and final settled total
-  const watchHuman = await runCliCaptured(['conversations', 'watch', '21'], env)
+  const watchHuman = await run(['conversations', 'watch', '21'])
   assert.equal(watchHuman.code, 0, watchHuman.err)
   assert.match(watchHuman.out, /watching #21 release \(working\) — running (?:3\ds|4\ds) \(total 2m\d\ds\)/)
   assert.match(watchHuman.out, /settled: done \(in [^,]+, total 2m35s\)/)
 
   // conversations watch (--json) preserves timing fields on watch.conversation and result.runDurationMs
-  const watchJson = await runCliCaptured(['conversations', 'watch', '21', '--json'], env)
+  const watchJson = await run(['conversations', 'watch', '21', '--json'])
   assert.equal(watchJson.code, 0, watchJson.err)
   const watchFrames = watchJson.out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
   const initialConv = watchFrames[0]?.['conversation'] as Record<string, unknown>
@@ -652,12 +580,12 @@ test('conversations watch and asks list: surface timing honestly in human mode a
   assert.equal(finalFrame['runDurationMs'], 155_000)
 
   // events watch (human) appends timing on conversation.upsert when present
-  const eventsHuman = await runCliCaptured(['events', 'watch'], env)
+  const eventsHuman = await run(['events', 'watch'])
   assert.equal(eventsHuman.code, 0, eventsHuman.err)
   assert.match(eventsHuman.out, /conversation\.upsert\s+#21 release \(done\) — total 2m35s/)
 
   // asks list (human & --json)
-  const asksHuman = await runCliCaptured(['asks', 'list'], env)
+  const asksHuman = await run(['asks', 'list'])
   assert.equal(asksHuman.code, 0, asksHuman.err)
   const askLines = asksHuman.out.trim().split('\n')
   assert.match(askLines[0]!, /^id\s+conversation\s+status\s+waiting\s+title/)
@@ -666,10 +594,53 @@ test('conversations watch and asks list: surface timing honestly in human mode a
   const ask2Row = askLines.find((l) => l.includes('ask-2'))!
   assert.doesNotMatch(ask2Row, /\b0s\b/, `missing createdAt must omit waiting time: ${ask2Row}`)
 
-  const asksJson = await runCliCaptured(['asks', 'list', '--json'], env)
+  const asksJson = await run(['asks', 'list', '--json'])
   assert.equal(asksJson.code, 0, asksJson.err)
   const parsedAsks = JSON.parse(asksJson.out) as Array<Record<string, unknown>>
   assert.equal(parsedAsks.length, 2)
   assert.deepEqual(parsedAsks[0]?.['title'], { en: 'Confirm prod deploy', 'zh-CN': '确认生产发布' })
   assert.equal(parsedAsks[0]?.['createdAt'], baseNow - 75_000)
+})
+
+// ---------------------------------------------------------------------------
+// HubClient.streamSse CR/CRLF cross-chunk framing contract
+// ---------------------------------------------------------------------------
+
+async function collectSseChunks(chunks: string[]): Promise<Array<{ event: string; data: string }>> {
+  const encoder = new TextEncoder()
+  const encoded = chunks.map((chunk) => encoder.encode(chunk))
+  const client = new HubClient(
+    { baseUrl: 'http://127.0.0.1:3202', token: 'tok' },
+    {
+      env: {},
+      out: () => {},
+      err: () => {},
+      stdin: { isTTY: false, readAll: async () => '' },
+      fetchImpl: (async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of encoded) controller.enqueue(chunk)
+              controller.close()
+            },
+          }),
+          { headers: { 'content-type': 'text/event-stream' } },
+        )) as typeof fetch,
+    },
+    5_000,
+  )
+  const frames: Array<{ event: string; data: string }> = []
+  await client.streamSse('/api/events', { onFrame: (frame) => frames.push(frame) })
+  return frames
+}
+
+test('streamSse holds a chunk-trailing CR until the next chunk: CRLF split anywhere never splits or duplicates a frame', async () => {
+  assert.deepEqual(await collectSseChunks(['data: one\r', '\n', '\n']), [{ event: 'message', data: 'one' }])
+  assert.deepEqual(await collectSseChunks(['\r', '\n\r', '\ndata: two\r\n\r\n']), [{ event: 'message', data: 'two' }])
+  assert.deepEqual(await collectSseChunks(['event: tick\r', '\ndata: a\r\n\r\n']), [{ event: 'tick', data: 'a' }])
+})
+
+test('streamSse end of stream: a held CR is emitted as-is and an unterminated final frame is discarded (SSE semantics)', async () => {
+  assert.deepEqual(await collectSseChunks(['data: three\n\ndata: tail\r']), [{ event: 'message', data: 'three' }])
+  assert.deepEqual(await collectSseChunks(['data: x\n\n\r']), [{ event: 'message', data: 'x' }])
 })

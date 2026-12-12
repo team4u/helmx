@@ -11,50 +11,12 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { brotliCompressSync, deflateSync, gunzipSync, gzipSync } from 'node:zlib'
 import { HelmxError, type PluginDefinition } from '@helmx/protocol'
-import { createHubHandler, type KernelHttpTarget, PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
-import { PluginHost, SecretStash } from '@helmx/kernel'
-import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { PLUGIN_ROUTE_JSON_REDACT_MAX_BYTES } from '../src/index.js'
+import { SecretStash } from '@helmx/kernel'
+import { createPluginHostHarness } from './helpers/mock-kernel.js'
 
-async function makeRouteHarness(plugins: PluginDefinition[], stash: SecretStash | undefined = new SecretStash()) {
-  const dataDir = await makeTempDir('helmx-routes-upgrade-')
-  const host = new PluginHost({
-    dataDir,
-    host: {
-      ...createPluginHostBackendFixture(),
-      emitEvent: () => {},
-      redact: (text) => (stash ? stash.redact(text) : text),
-    },
-    docs: new MemoryDocStore(),
-  })
-  for (const def of plugins) {
-    await host.register(def, { enabled: true })
-  }
-  const kernelStub = {
-    dataDir,
-    auth: {
-      verifyToken: async (token: string) => token === 'valid-token',
-    },
-    plugins: host,
-    ...(stash !== undefined ? { stash } : {}),
-  } as unknown as KernelHttpTarget
-  const handle = createHubHandler(kernelStub)
-  const req = (path: string, init: RequestInit = {}) => {
-    const headers = new Headers(init.headers)
-    if (!headers.has('authorization')) headers.set('authorization', 'Bearer valid-token')
-    return handle(new Request(`http://hub.local${path}`, { ...init, headers }))
-  }
-  return {
-    host,
-    stash,
-    handle,
-    req,
-    async close() {
-      await host.dispose().catch(() => {})
-      await cleanupDir(dataDir)
-    },
-  }
-}
+const makeRouteHarness = (plugins: PluginDefinition[], stash: SecretStash | undefined = new SecretStash()) =>
+  createPluginHostHarness(undefined, plugins, { prefix: 'helmx-routes-upgrade-', stash: stash ?? null })
 
 test('ctx.route: supports PATCH & HEAD, extracts decoded :param segments, prefers static over param, and preserves 1-arg handlers', async () => {
   const env = await makeRouteHarness([

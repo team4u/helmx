@@ -20,9 +20,9 @@ import { updateCliCredentials } from '../src/credentials.js'
 import { CliError } from '../src/errors.js'
 import {
   makeCliEnv,
+  openMockHubCli,
   parseCliError,
   runCliCaptured,
-  startMockHub,
   useTempDir,
   waitFor,
 } from './helpers/cli-harness.js'
@@ -65,17 +65,15 @@ const NODE_LIST = [
 // ---------------------------------------------------------------------------
 
 test('nodes list: GET /api/nodes; --json raw array, human-readable tabular output', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: NODE_LIST }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { hub, run } = await openMockHubCli(t, { 'GET /api/nodes': () => ({ body: NODE_LIST }) })
 
-  const json = await runCliCaptured(['nodes', 'list', '--json'], env)
+  const json = await run(['nodes', 'list', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), NODE_LIST)
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes')
   assert.equal(hub.hits.at(-1)?.method, 'GET')
 
-  const human = await runCliCaptured(['nodes', 'list'], env)
+  const human = await run(['nodes', 'list'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /gpu-box/)
   assert.match(human.out, /byom/)
@@ -85,9 +83,8 @@ test('nodes list: GET /api/nodes; --json raw array, human-readable tabular outpu
 })
 
 test('nodes list --json: passes through node health snapshots (local and online BYOM; no health key when offline)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: NODE_LIST }) }, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(['nodes', 'list', '--json'], makeCliEnv(hub.url, dir))
+  const { run } = await openMockHubCli(t, { 'GET /api/nodes': () => ({ body: NODE_LIST }) })
+  const r = await run(['nodes', 'list', '--json'])
   assert.equal(r.code, 0, r.err)
   const nodes = JSON.parse(r.out) as Array<{ id: string; health?: Record<string, unknown> }>
   // Local node: passes through full health snapshot verbatim.
@@ -104,22 +101,21 @@ test('nodes list --json: passes through node health snapshots (local and online 
 })
 
 test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, human mode renders connectGuide', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
   const issued = {
     nodeId: 'dev-1',
     token: 'dev-1:sec-abc',
     createdAt: 123,
     connectGuide: buildNodeConnectGuide('http://127.0.0.1:3202', { nodeId: 'dev-1', token: 'dev-1:sec-abc' }),
   }
-  const hub = await startMockHub({ 'POST /api/nodes/issue': () => ({ body: issued }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  let reply: unknown = issued
+  const { hub, run } = await openMockHubCli(t, { 'POST /api/nodes/issue': () => ({ body: reply }) })
 
-  const json = await runCliCaptured(['nodes', 'issue', 'dev-1', '--json'], env)
+  const json = await run(['nodes', 'issue', 'dev-1', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), issued)
   assert.deepEqual(hub.hits.at(-1)?.body, { nodeId: 'dev-1' })
 
-  const human = await runCliCaptured(['nodes', 'issue', 'dev-1'], env)
+  const human = await run(['nodes', 'issue', 'dev-1'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /dev-1:sec-abc/)
   assert.match(human.out, /npm install -g @helmx\/node/)
@@ -128,40 +124,29 @@ test('nodes issue: POST /api/nodes/issue {nodeId}; --json prints full object, hu
   assert.match(human.out, /helmx-node start -d --hub http:\/\/127\.0\.0\.1:3202 --token dev-1:sec-abc/)
   assert.match(human.out, /loopback address/i)
 
-  // --hub forwards optional hubUrl override and renders quoted IPv6 command cleanly
-  const ipv6Issued = {
+  reply = {
     nodeId: 'dev-1',
     token: 'dev-1:sec-v6',
     createdAt: 124,
     connectGuide: buildNodeConnectGuide('http://[::1]:3202', { nodeId: 'dev-1', token: 'dev-1:sec-v6' }),
   }
-  const ipv6Hub = await startMockHub({ 'POST /api/nodes/issue': () => ({ body: ipv6Issued }) }, { autoRegisterCleanup: t })
-  const withHub = await runCliCaptured(
-    ['nodes', 'issue', 'dev-1', '--hub', 'http://[::1]:3202'],
-    makeCliEnv(ipv6Hub.url, dir),
-  )
+  const withHub = await run(['nodes', 'issue', 'dev-1', '--hub', 'http://[::1]:3202'])
   assert.equal(withHub.code, 0, withHub.err)
-  assert.deepEqual(ipv6Hub.hits.at(-1)?.body, { nodeId: 'dev-1', hubUrl: 'http://[::1]:3202' })
+  assert.deepEqual(hub.hits.at(-1)?.body, { nodeId: 'dev-1', hubUrl: 'http://[::1]:3202' })
   assert.match(withHub.out, /helmx-node service install --hub 'http:\/\/\[::1\]:3202' --token dev-1:sec-v6/)
   assert.match(withHub.out, /helmx-node start -d --hub 'http:\/\/\[::1\]:3202' --token dev-1:sec-v6/)
 
-  // Missing connectGuide in human mode fails explicitly rather than fabricating fallback commands
-  const missingGuideHub = await startMockHub(
-    { 'POST /api/nodes/issue': () => ({ body: { nodeId: 'dev-1', token: 'dev-1:sec-noguide', createdAt: 125 } }) },
-    { autoRegisterCleanup: t },
-  )
-  const missingGuide = await runCliCaptured(['nodes', 'issue', 'dev-1'], makeCliEnv(missingGuideHub.url, dir))
+  reply = { nodeId: 'dev-1', token: 'dev-1:sec-noguide', createdAt: 125 }
+  const missingGuide = await run(['nodes', 'issue', 'dev-1'])
   assert.equal(missingGuide.code, 1)
   assert.match(missingGuide.err, /invalid_response/)
 
-  // Missing positional argument fails explicitly
-  const missing = await runCliCaptured(['nodes', 'issue', '--json'], env)
+  const missing = await run(['nodes', 'issue', '--json'])
   assert.equal(missing.code, 1)
   assert.equal(parseCliError(missing).code, 'missing_id')
 })
 
 test('nodes issue with hubAccess: chooses reachable primary URL, lists alternative IPs/hostname, and suppresses false loopback warning', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-access-')
   const wildcardIssued = {
     nodeId: 'gpu-1',
     token: 'gpu-1:sec-xyz',
@@ -182,15 +167,14 @@ test('nodes issue with hubAccess: chooses reachable primary URL, lists alternati
     connectGuide: buildNodeConnectGuide('http://192.168.1.10:3202', { nodeId: 'gpu-1', token: 'gpu-1:sec-xyz' }),
   }
   let currentResponse: unknown = wildcardIssued
-  const hub = await startMockHub({ 'POST /api/nodes/issue': () => ({ body: currentResponse }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, { 'POST /api/nodes/issue': () => ({ body: currentResponse }) })
 
   // 1. Wildcard 0.0.0.0: renders server connectGuide with unquoted primary LAN IP and lists alternatives
-  const json = await runCliCaptured(['nodes', 'issue', 'gpu-1', '--json'], env)
+  const json = await run(['nodes', 'issue', 'gpu-1', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), wildcardIssued)
 
-  const human = await runCliCaptured(['nodes', 'issue', 'gpu-1'], env)
+  const human = await run(['nodes', 'issue', 'gpu-1'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /helmx-node service install --hub http:\/\/192\.168\.1\.10:3202 --token gpu-1:sec-xyz/)
   assert.match(human.out, /helmx-node start -d --hub http:\/\/192\.168\.1\.10:3202 --token gpu-1:sec-xyz/)
@@ -218,7 +202,7 @@ test('nodes issue with hubAccess: chooses reachable primary URL, lists alternati
     },
     connectGuide: buildNodeConnectGuide('http://192.168.1.10:3202', { nodeId: 'gpu-1', token: 'gpu-1:sec-spec' }),
   }
-  const specificHuman = await runCliCaptured(['nodes', 'issue', 'gpu-1'], env)
+  const specificHuman = await run(['nodes', 'issue', 'gpu-1'])
   assert.equal(specificHuman.code, 0, specificHuman.err)
   assert.match(specificHuman.out, /helmx-node start -d --hub http:\/\/192\.168\.1\.10:3202 --token gpu-1:sec-spec/)
   assert.match(specificHuman.out, /Other reachable Hub URLs \(listening on 192\.168\.1\.10:3202\):/)
@@ -241,14 +225,13 @@ test('nodes issue with hubAccess: chooses reachable primary URL, lists alternati
     },
     connectGuide: buildNodeConnectGuide('http://127.0.0.1:3202', { nodeId: 'gpu-1', token: 'gpu-1:sec-lo' }),
   }
-  const loopbackHuman = await runCliCaptured(['nodes', 'issue', 'gpu-1'], env)
+  const loopbackHuman = await run(['nodes', 'issue', 'gpu-1'])
   assert.equal(loopbackHuman.code, 0, loopbackHuman.err)
   assert.doesNotMatch(loopbackHuman.out, /Other reachable Hub URLs/)
   assert.match(loopbackHuman.out, /loopback address/i)
 })
 
 test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpoint table', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-endpoints-')
   const info = {
     listenHost: '0.0.0.0',
     listenPort: 3202,
@@ -259,27 +242,25 @@ test('nodes endpoints: GET /api/nodes/endpoints outputs listen summary and endpo
       { url: 'http://127.0.0.1:3202', host: '127.0.0.1', kind: 'loopback' },
     ],
   }
-  const hub = await startMockHub({ 'GET /api/nodes/endpoints': () => ({ body: info }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, { 'GET /api/nodes/endpoints': () => ({ body: info }) })
 
-  const json = await runCliCaptured(['nodes', 'endpoints', '--json'], env)
+  const json = await run(['nodes', 'endpoints', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), info)
 
-  const human = await runCliCaptured(['nodes', 'endpoints'], env)
+  const human = await run(['nodes', 'endpoints'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /Listening on 0\.0\.0\.0:3202/)
   assert.match(human.out, /http:\/\/192\.168\.1\.10:3202/)
   assert.match(human.out, /eth0/)
   assert.match(human.out, /127\.0\.0\.1/)
 
-  const badExtra = await runCliCaptured(['nodes', 'endpoints', 'extra', '--json'], env)
+  const badExtra = await run(['nodes', 'endpoints', 'extra', '--json'])
   assert.equal(badExtra.code, 1)
   assert.equal(parseCliError(badExtra).code, 'unexpected_positional')
 })
 
 test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human formats', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-dirs-')
   const listing = {
     nodeId: 'local',
     platform: 'posix',
@@ -292,20 +273,16 @@ test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human
     ],
     truncated: false,
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/nodes/local/dirs?path=%2Fwork': () => ({ body: listing }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const json = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--json'], env)
+  const json = await run(['nodes', 'dirs', 'local', '--path', '/work', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), listing)
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes/local/dirs?path=%2Fwork')
 
-  const human = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work'], env)
+  const human = await run(['nodes', 'dirs', 'local', '--path', '/work'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /local:\/work/)
   assert.match(human.out, /repo\//)
@@ -313,7 +290,6 @@ test('nodes dirs: GET /api/nodes/:id/dirs lists subdirectories in JSON and human
 })
 
 test('nodes dirs --include-files: forwards includeFiles=true and omits trailing slash for file entries', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-dirs-files-')
   const listing = {
     nodeId: 'local',
     platform: 'posix' as const,
@@ -327,23 +303,19 @@ test('nodes dirs --include-files: forwards includeFiles=true and omits trailing 
       { name: 'link.env', path: '/work/link.env', kind: 'file' as const, isSymlink: true },
     ],
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/nodes/local/dirs?path=%2Fwork&includeFiles=true': () => ({ body: listing }),
       'GET /api/nodes/local/dirs?path=%2Fempty&includeFiles=true': () => ({
         body: { ...listing, path: '/empty', entries: [] },
       }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const json = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--include-files', '--json'], env)
+  const json = await run(['nodes', 'dirs', 'local', '--path', '/work', '--include-files', '--json'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), listing)
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes/local/dirs?path=%2Fwork&includeFiles=true')
 
-  const human = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/work', '--include-files'], env)
+  const human = await run(['nodes', 'dirs', 'local', '--path', '/work', '--include-files'])
   assert.equal(human.code, 0, human.err)
   assert.match(human.out, /local:\/work/)
   assert.match(human.out, /repo\//)
@@ -352,13 +324,12 @@ test('nodes dirs --include-files: forwards includeFiles=true and omits trailing 
   assert.match(human.out, /link\.env @/)
   assert.doesNotMatch(human.out, /link\.env\//)
 
-  const emptyHuman = await runCliCaptured(['nodes', 'dirs', 'local', '--path', '/empty', '--include-files'], env)
+  const emptyHuman = await run(['nodes', 'dirs', 'local', '--path', '/empty', '--include-files'])
   assert.equal(emptyHuman.code, 0, emptyHuman.err)
   assert.match(emptyHuman.out, /\(empty\)/)
 })
 
 test('commandsFromOperations: deduplicates extraFlags overrides, applies help-only flagHelp, interpolates queryAliases, and supports coercePositionals', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-from-ops-')
   const ops = [
     {
       key: 'items.create',
@@ -430,8 +401,7 @@ test('commandsFromOperations: deduplicates extraFlags overrides, applies help-on
     (err: unknown) => err instanceof CliError && err.code === 'command_table_conflict' && /flagHelp/.test(err.message),
   )
 
-  const hub = await startMockHub({ 'POST /api/items/42?parent=7': () => ({ body: { ok: true } }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { dir, hub, env } = await openMockHubCli(t, { 'POST /api/items/42?parent=7': () => ({ body: { ok: true } }) })
   const parsedOk = parseFlags(cmd.flags!, ['42', '--parent', '7', '--tags', 'alpha,beta'])
   const out: string[] = []
   const io: Io = {
@@ -477,17 +447,15 @@ test('commandsFromOperations: deduplicates extraFlags overrides, applies help-on
 })
 
 test('nodes remove: DELETE /api/nodes/:id; rejects extra positional arguments', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub({ 'DELETE /api/nodes/gpu-box': () => ({ status: 204 }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { hub, run } = await openMockHubCli(t, { 'DELETE /api/nodes/gpu-box': () => ({ status: 204 }) })
 
-  const r = await runCliCaptured(['nodes', 'remove', 'gpu-box', '--json'], env)
+  const r = await run(['nodes', 'remove', 'gpu-box', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.equal(hub.hits.at(-1)?.method, 'DELETE')
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes/gpu-box')
   assert.equal(hub.hits.at(-1)?.body, undefined)
 
-  const stray = await runCliCaptured(['nodes', 'remove', 'gpu-box', 'extra', '--json'], env)
+  const stray = await run(['nodes', 'remove', 'gpu-box', 'extra', '--json'])
   assert.equal(stray.code, 1)
   assert.equal(parseCliError(stray).code, 'unexpected_positional')
 })
@@ -497,17 +465,10 @@ test('nodes remove: DELETE /api/nodes/:id; rejects extra positional arguments', 
 // ---------------------------------------------------------------------------
 
 test('env exec: maps --node/--cwd/--timeout/--current to body; exits 0 on success', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/env/exec': () => ({ body: { ok: true, exitCode: 0, output: '3 passed\n', timedOut: false } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(
-    ['env', 'exec', '--node', 'gpu-box', '--cwd', '/workspace', '--timeout', '5000', '--current', '--', 'pytest', '-q'],
-    makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' }),
-  )
+    })
+  const r = await run(['env', 'exec', '--node', 'gpu-box', '--cwd', '/workspace', '--timeout', '5000', '--current', '--', 'pytest', '-q'], { extraEnv: { HELMX_CONVERSATION_ID: '9' } })
   assert.equal(r.code, 0, r.err)
   assert.equal(r.out, '3 passed\n')
   const hit = hub.hits.find((h) => h.path === '/api/env/exec')!
@@ -521,73 +482,63 @@ test('env exec: maps --node/--cwd/--timeout/--current to body; exits 0 on succes
   })
 
   // --json prints the full JSON response (--json must precede --; tokens after -- belong to the command)
-  const json = await runCliCaptured(['env', 'exec', '--json', '--', 'true'], makeCliEnv(hub.url, dir))
+  const json = await run(['env', 'exec', '--json', '--', 'true'])
   assert.equal(json.code, 0, json.err)
   assert.deepEqual(JSON.parse(json.out), { ok: true, exitCode: 0, output: '3 passed\n', timedOut: false })
 })
 
 test('env exec: failed command (exitCode !== 0) propagates non-zero exit code; timeout / ok=false also fail', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'POST /api/env/exec': (body) => {
         const cmd = (body as { command: string[] }).command
         if (cmd[0] === 'failing') return { body: { ok: true, exitCode: 2, output: 'boom\n', timedOut: false } }
         if (cmd[0] === 'timeout-cmd') return { body: { ok: false, exitCode: null, output: '', timedOut: true } }
         return { body: { ok: true, exitCode: 0, output: 'fine\n', timedOut: false } }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const failed = await runCliCaptured(['env', 'exec', '--', 'failing', 'x'], env)
+  const failed = await run(['env', 'exec', '--', 'failing', 'x'])
   assert.equal(failed.code, 2)
   assert.equal(failed.out, 'boom\n')
   assert.match(failed.err, /exitCode=2/)
 
-  const failedJson = await runCliCaptured(['env', 'exec', '--json', '--', 'failing'], env)
+  const failedJson = await run(['env', 'exec', '--json', '--', 'failing'])
   assert.equal(failedJson.code, 2)
   assert.equal(JSON.parse(failedJson.out).exitCode, 2)
   assert.equal(parseCliError(failedJson).code, 'env_exec_failed')
 
-  const timedOut = await runCliCaptured(['env', 'exec', '--', 'timeout-cmd'], env)
+  const timedOut = await run(['env', 'exec', '--', 'timeout-cmd'])
   assert.equal(timedOut.code, 1)
   assert.match(timedOut.err, /timeout/)
 
-  const ok = await runCliCaptured(['env', 'exec', '--', 'true'], env)
+  const ok = await run(['env', 'exec', '--', 'true'])
   assert.equal(ok.code, 0)
 })
 
 test('env exec: passes through single command string (with spaces); rejects missing command or invalid timeout', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/env/exec': () => ({ body: { ok: true, exitCode: 0, output: '', timedOut: false } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const shell = await runCliCaptured(['env', 'exec', '--', 'echo hello && echo world'], env)
+  const shell = await run(['env', 'exec', '--', 'echo hello && echo world'])
   assert.equal(shell.code, 0, shell.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { command: 'echo hello && echo world' })
 
   // Tokens after -- (including flag-like ones such as --json) belong to the command, not global flags
-  const literal = await runCliCaptured(['env', 'exec', '--', 'echo', '--json'], env)
+  const literal = await run(['env', 'exec', '--', 'echo', '--json'])
   assert.equal(literal.code, 0, literal.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', '--json'] })
 
-  const missing = await runCliCaptured(['env', 'exec', '--json'], env)
+  const missing = await run(['env', 'exec', '--json'])
   assert.equal(missing.code, 1)
   assert.equal(parseCliError(missing).code, 'missing_command_target')
 
-  const badTimeout = await runCliCaptured(['env', 'exec', '--json', '--timeout', '-5', '--', 'true'], env)
+  const badTimeout = await run(['env', 'exec', '--json', '--timeout', '-5', '--', 'true'])
   assert.equal(badTimeout.code, 1)
   assert.equal(parseCliError(badTimeout).code, 'invalid_flag_value')
 
   // Values above the 1800000 ms cap (aligned with POST /api/env/exec) are rejected client-side with validation_error (exit code 2)
-  const overTimeout = await runCliCaptured(['env', 'exec', '--json', '--timeout', '1800001', '--', 'true'], env)
+  const overTimeout = await run(['env', 'exec', '--json', '--timeout', '1800001', '--', 'true'])
   assert.equal(overTimeout.code, 2)
   assert.equal(parseCliError(overTimeout).code, 'validation_error')
   assert.match(overTimeout.err, /1800000/)
@@ -595,23 +546,18 @@ test('env exec: passes through single command string (with spaces); rejects miss
   assert.ok(!hub.hits.some((h) => h.path === '/api/env/exec' && (h.body as { timeoutMs?: number } | undefined)?.timeoutMs === 1800001))
 
   // Exactly 1800000 is allowed (inclusive upper bound)
-  const boundary = await runCliCaptured(['env', 'exec', '--json', '--timeout', '1800000', '--', 'true'], env)
+  const boundary = await run(['env', 'exec', '--json', '--timeout', '1800000', '--', 'true'])
   assert.equal(boundary.code, 0, boundary.err)
   assert.equal((hub.hits.filter((h) => h.path === '/api/env/exec').at(-1)?.body as { timeoutMs?: number }).timeoutMs, 1800000)
 })
 
 test('env exec --current: omits nodeId when --node is unset so Hub resolves the conversation binding', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { dir, hub, run } = await openMockHubCli(t, {
       'POST /api/env/exec': () => ({ body: { ok: true, exitCode: 0, output: 'ok\n', timedOut: false } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const envWithConv = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '12' })
+    }, { env: { HELMX_CONVERSATION_ID: '12' } })
 
   // With --current and without --node: body includes only command and conversationId (never forces nodeId:'local')
-  const r = await runCliCaptured(['env', 'exec', '--current', '--', 'git', 'status'], envWithConv)
+  const r = await run(['env', 'exec', '--current', '--', 'git', 'status'])
   assert.equal(r.code, 0, r.err)
   const hit = hub.hits.find((h) => h.path === '/api/env/exec')!
   assert.deepEqual(hit.body, { command: ['git', 'status'], conversationId: 12 })
@@ -619,7 +565,7 @@ test('env exec --current: omits nodeId when --node is unset so Hub resolves the 
   assert.ok(!('cwd' in (hit.body as Record<string, unknown>)), 'must not override conversation cwd when --cwd is omitted')
 
   // Explicit --node still takes precedence over conversation binding
-  const explicit = await runCliCaptured(['env', 'exec', '--current', '--node', 'gpu-box', '--', 'nvidia-smi'], envWithConv)
+  const explicit = await run(['env', 'exec', '--current', '--node', 'gpu-box', '--', 'nvidia-smi'])
   assert.equal(explicit.code, 0, explicit.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['nvidia-smi'], nodeId: 'gpu-box', conversationId: 12 })
 
@@ -630,53 +576,39 @@ test('env exec --current: omits nodeId when --node is unset so Hub resolves the 
 })
 
 test('env exec --stream: consumes NDJSON chunk by chunk without buffering the full response; propagates exitCode on failure', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  // Stream multiple chunks over the socket to verify the CLI does not wait for the entire response before printing
-  const hub = await startMockHub(
-    {
-      'POST /api/env/exec': (body, _req, res) => {
-        assert.equal((body as { stream?: boolean }).stream, true)
-        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-        res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'line1\n' })}\n`)
-        res.write(`${JSON.stringify({ type: 'output', stream: 'stderr', text: 'warn\n' })}\n`)
-        setTimeout(() => {
-          res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'line2\n' })}\n`)
-          res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 0, timedOut: false })}\n`)
-        }, 25)
+  let failStream = false
+  const { hub, run } = await openMockHubCli(t, {
+    'POST /api/env/exec': (body, _req, res) => {
+      assert.equal((body as { stream?: boolean }).stream, true)
+      res.writeHead(200, { 'content-type': 'application/x-ndjson' })
+      if (failStream) {
+        res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 3, timedOut: false })}\n`)
         return null
-      },
+      }
+      res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'line1\n' })}\n`)
+      res.write(`${JSON.stringify({ type: 'output', stream: 'stderr', text: 'warn\n' })}\n`)
+      setTimeout(() => {
+        res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'line2\n' })}\n`)
+        res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 0, timedOut: false })}\n`)
+      }, 25)
+      return null
     },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['env', 'exec', '--stream', '--node', 'gpu-box', '--', 'build'], makeCliEnv(hub.url, dir))
+  })
+  const r = await run(['env', 'exec', '--stream', '--node', 'gpu-box', '--', 'build'])
   assert.equal(r.code, 0, r.err)
   assert.equal(r.out, 'line1\nline2\n')
   assert.equal(r.err, 'warn\n')
-  const hit = hub.hits.find((h) => h.path === '/api/env/exec')!
-  assert.deepEqual(hit.body, { command: ['build'], nodeId: 'gpu-box', stream: true })
-  await hub.close()
+  assert.deepEqual(hub.hits.find((h) => h.path === '/api/env/exec')!.body, { command: ['build'], nodeId: 'gpu-box', stream: true })
 
-  // Propagates non-zero exitCode from the terminal exit frame
-  const hub2 = await startMockHub(
-    {
-      'POST /api/env/exec': (_body, _req, res) => {
-        res.writeHead(200, { 'content-type': 'application/x-ndjson' })
-        res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 3, timedOut: false })}\n`)
-        return null
-      },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const failed = await runCliCaptured(['env', 'exec', '--stream', '--', 'failing'], makeCliEnv(hub2.url, dir))
+  failStream = true
+  const failed = await run(['env', 'exec', '--stream', '--', 'failing'])
   assert.equal(failed.code, 3)
   assert.equal(failed.out, '')
   assert.match(failed.err, /exitCode=3/)
 })
 
 test('env exec --stream --json: emits one JSON line per frame including terminal exit frame', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/env/exec': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'application/x-ndjson' })
         res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'step1\n' })}\n`)
@@ -684,10 +616,8 @@ test('env exec --stream --json: emits one JSON line per frame including terminal
         res.end(`${JSON.stringify({ type: 'exit', ok: true, exitCode: 0, timedOut: false })}\n`)
         return null
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const r = await runCliCaptured(['env', 'exec', '--stream', '--json', '--', 'build'], makeCliEnv(hub.url, dir))
+    })
+  const r = await run(['env', 'exec', '--stream', '--json', '--', 'build'])
   assert.equal(r.code, 0, r.err)
   assert.equal(r.err, '')
   const lines = r.out.trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>)
@@ -699,9 +629,7 @@ test('env exec --stream --json: emits one JSON line per frame including terminal
 })
 
 test('env exec -- boundary, boolean help rendering, missing_value for --, and positional boolean grammar preservation', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-env-bool-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/env/exec': (body, _req, res) => {
         if ((body as { stream?: boolean }).stream === true) {
           res.writeHead(200, { 'content-type': 'application/x-ndjson' })
@@ -712,13 +640,10 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
         return { body: { ok: true, exitCode: 0, output: 'buffered\n', timedOut: false } }
       },
       'POST /api/conversations/7/input': (body) => ({ body: { ok: true, echo: body } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '7' })
+    }, { env: { HELMX_CONVERSATION_ID: '7' } })
 
   // 1. Help renders [=true|false] for booleans instead of misleading <boolean>
-  const help = await runCliCaptured(['env', 'exec', '--help'], env)
+  const help = await run(['env', 'exec', '--help'])
   assert.equal(help.code, 0, help.err)
   assert.match(help.out, /--stream\[=true\|false\]/)
   assert.match(help.out, /--current\[=true\|false\]/)
@@ -730,7 +655,7 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
     ['env', 'exec', '--json', '--stream', 'true', '--', 'echo', 'hi'],
     ['env', 'exec', '--json', '--stream', 'false', '--', 'echo', 'hi'],
   ]) {
-    const res = await runCliCaptured(argv, env)
+    const res = await run(argv)
     assert.equal(res.code, 1, argv.join(' '))
     const err = parseCliError(res)
     assert.equal(err.code, 'unexpected_positional')
@@ -738,7 +663,7 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
     assert.match(err.message, /--flag=true\|false/)
   }
 
-  const strayBeforeDash = await runCliCaptured(['env', 'exec', '--json', 'gpu-1', '--', 'echo', 'hi'], env)
+  const strayBeforeDash = await run(['env', 'exec', '--json', 'gpu-1', '--', 'echo', 'hi'])
   assert.equal(strayBeforeDash.code, 1)
   assert.equal(parseCliError(strayBeforeDash).code, 'unexpected_positional')
   assert.match(parseCliError(strayBeforeDash).message, /before "--"/)
@@ -747,23 +672,23 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
     ['env', 'exec', 'echo', 'hi'],
     ['env', 'exec', '--stream', 'true'],
   ]) {
-    const res = await runCliCaptured([...argv, '--json'], env)
+    const res = await run([...argv, '--json'])
     assert.equal(res.code, 1, argv.join(' '))
     const err = parseCliError(res)
     assert.equal(err.code, 'unexpected_positional')
     assert.match(err.message, /missing "--" separator/)
   }
 
-  const emptyAfterDash = await runCliCaptured(['env', 'exec', '--stream', '--json', '--'], env)
+  const emptyAfterDash = await run(['env', 'exec', '--stream', '--json', '--'])
   assert.equal(emptyAfterDash.code, 1)
   assert.equal(parseCliError(emptyAfterDash).code, 'missing_command_target')
 
-  const missingNodeVal = await runCliCaptured(['env', 'exec', '--json', '--node', '--', 'echo', 'hi'], env)
+  const missingNodeVal = await run(['env', 'exec', '--json', '--node', '--', 'echo', 'hi'])
   assert.equal(missingNodeVal.code, 1)
   assert.equal(parseCliError(missingNodeVal).code, 'missing_value')
   assert.match(parseCliError(missingNodeVal).message, /--node is missing a value/)
 
-  const listFalse = await runCliCaptured(['conversations', 'list', '--top-level', 'false', '--json'], env)
+  const listFalse = await run(['conversations', 'list', '--top-level', 'false', '--json'])
   assert.equal(listFalse.code, 1)
   assert.equal(parseCliError(listFalse).code, 'unexpected_positional')
   assert.match(parseCliError(listFalse).message, /--flag=true\|false/)
@@ -771,22 +696,22 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
   assert.equal(hub.hits.length, hitsBeforeRejections, 'CLI boundary rejections must make zero Hub requests')
 
   // 3. Inline --stream=true / --stream=false and literal --node=-- work cleanly
-  const streamed = await runCliCaptured(['env', 'exec', '--stream=true', '--', 'echo', 'hi'], env)
+  const streamed = await run(['env', 'exec', '--stream=true', '--', 'echo', 'hi'])
   assert.equal(streamed.code, 0, streamed.err)
   assert.equal(streamed.out, 'streamed\n')
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'], stream: true })
 
-  const nonStreamed = await runCliCaptured(['env', 'exec', '--stream=false', '--', 'echo', 'hi'], env)
+  const nonStreamed = await run(['env', 'exec', '--stream=false', '--', 'echo', 'hi'])
   assert.equal(nonStreamed.code, 0, nonStreamed.err)
   assert.equal(nonStreamed.out, 'buffered\n')
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'] })
 
-  const literalNode = await runCliCaptured(['env', 'exec', '--node=--', '--', 'echo', 'hi'], env)
+  const literalNode = await run(['env', 'exec', '--node=--', '--', 'echo', 'hi'])
   assert.equal(literalNode.code, 0, literalNode.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { command: ['echo', 'hi'], nodeId: '--' })
 
   // 4. Boolean flags remain non-greedy in commands with positionals (e.g. `send --current true`)
-  const sendTrue = await runCliCaptured(['send', '--current', 'true', '--json'], env)
+  const sendTrue = await run(['send', '--current', 'true', '--json'])
   assert.equal(sendTrue.code, 0, sendTrue.err)
   assert.equal(hub.hits.at(-1)?.path, '/api/conversations/7/input')
   assert.deepEqual(hub.hits.at(-1)?.body, { text: 'true' })
@@ -797,20 +722,12 @@ test('env exec -- boundary, boolean help rendering, missing_value for --, and po
 // ---------------------------------------------------------------------------
 
 test('conversations create/update: --node maps to body.nodeId while preserving existing flags', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'POST /api/conversations': (body) => ({ body: { id: 7, ...(body as object) } }),
       'PATCH /api/conversations/7': (body) => ({ body: { id: 7, ...(body as object) } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const created = await runCliCaptured(
-    ['conversations', 'create', '--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train', '--json'],
-    env,
-  )
+  const created = await run(['conversations', 'create', '--node', 'gpu-box', '--cwd', '/workspace', '--title', 'train', '--json'])
   assert.equal(created.code, 0, created.err)
   assert.deepEqual(hub.hits.find((h) => h.path === '/api/conversations')?.body, {
     nodeId: 'gpu-box',
@@ -819,19 +736,16 @@ test('conversations create/update: --node maps to body.nodeId while preserving e
   })
 
   // Existing flags preserve their semantics (--tags/--model/--profile-id)
-  const full = await runCliCaptured(
-    ['conversations', 'create', '--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b', '--json'],
-    env,
-  )
+  const full = await run(['conversations', 'create', '--profile-id', 'worker', '--model', 'openai/gpt', '--tags', 'a,b', '--json'])
   assert.equal(full.code, 0, full.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { profileId: 'worker', model: 'openai/gpt', tags: ['a', 'b'] })
 
-  const updated = await runCliCaptured(['conversations', 'update', '7', '--node', 'gpu-box', '--json'], env)
+  const updated = await run(['conversations', 'update', '7', '--node', 'gpu-box', '--json'])
   assert.equal(updated.code, 0, updated.err)
   assert.deepEqual(hub.hits.find((h) => h.method === 'PATCH')?.body, { nodeId: 'gpu-box' })
 
   // update --node combines cleanly with other fields
-  const combo = await runCliCaptured(['conversations', 'update', '7', '--node', 'laptop', '--cwd', '/x', '--pinned', '--json'], env)
+  const combo = await run(['conversations', 'update', '7', '--node', 'laptop', '--cwd', '/x', '--pinned', '--json'])
   assert.equal(combo.code, 0, combo.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { nodeId: 'laptop', cwd: '/x', pinned: true })
 })
@@ -841,12 +755,8 @@ test('conversations create/update: --node maps to body.nodeId while preserving e
 // ---------------------------------------------------------------------------
 
 test('profiles create: semantic flags (--name/--model/--node/--cwd) construct Profile directly', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
-  const r = await runCliCaptured(
-    ['profiles', 'create', 'worker', '--name', 'Worker', '--model', 'openai/gpt-4o', '--node', 'gpu-box', '--cwd', '/workspace', '--json'],
-    makeCliEnv(hub.url, dir),
-  )
+  const { run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
+  const r = await run(['profiles', 'create', 'worker', '--name', 'Worker', '--model', 'openai/gpt-4o', '--node', 'gpu-box', '--cwd', '/workspace', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.deepEqual(JSON.parse(r.out), {
     id: 'worker',
@@ -858,27 +768,21 @@ test('profiles create: semantic flags (--name/--model/--node/--cwd) construct Pr
 })
 
 test('profiles create: --system-file reads content into body; semantic flags override matching fields in --input', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
+  const { dir, run } = await openMockHubCli(t, { 'POST /api/profiles': (body) => ({ body }) })
   const systemFile = path.join(dir, 'SYSTEM.md')
   await fsp.writeFile(systemFile, '# system\nYou are a worker.')
-  const hub = await startMockHub({ 'POST /api/profiles': (body) => ({ body }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
 
-  const r = await runCliCaptured(['profiles', 'create', 'worker', '--system-file', systemFile, '--json'], env)
+  const r = await run(['profiles', 'create', 'worker', '--system-file', systemFile, '--json'])
   assert.equal(r.code, 0, r.err)
-  const body = JSON.parse(r.out) as Record<string, unknown>
-  assert.equal(body['system'], '# system\nYou are a worker.')
+  assert.equal((JSON.parse(r.out) as Record<string, unknown>)['system'], '# system\nYou are a worker.')
 
   // --input acts as base object; semantic flags override matching fields while preserving others (e.g., cwd)
-  const merged = await runCliCaptured(
-    [
-      'profiles', 'create',
-      '--input', '{"id":"x","name":"base","model":"old/m","cwd":"/base","extra":1}',
-      '--name', 'override name', '--model', 'new/m',
-      '--json',
-    ],
-    env,
-  )
+  const merged = await run([
+    'profiles', 'create',
+    '--input', '{"id":"x","name":"base","model":"old/m","cwd":"/base","extra":1}',
+    '--name', 'override name', '--model', 'new/m',
+    '--json',
+  ])
   assert.equal(merged.code, 0, merged.err)
   assert.deepEqual(JSON.parse(merged.out), {
     id: 'x',
@@ -889,13 +793,12 @@ test('profiles create: --system-file reads content into body; semantic flags ove
   })
 
   // Missing all fields rejects explicitly
-  const none = await runCliCaptured(['profiles', 'create', '--json'], env)
+  const none = await run(['profiles', 'create', '--json'])
   assert.equal(none.code, 1)
   assert.equal(parseCliError(none).code, 'missing_update_fields')
 })
 
 test('profiles update: semantic flags GET existing profile then merge into PUT (prevents dropping fields on full replace)', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
   // Existing profile config: includes nodeId/cwd/tags/runtime bindings plus full system text
   const existing = {
     id: 'worker',
@@ -908,20 +811,16 @@ test('profiles update: semantic flags GET existing profile then merge into PUT (
     system: '# full system prompt',
   }
   let putBody: unknown
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/profiles/worker': () => ({ body: existing }),
       'PUT /api/profiles/worker': (body) => {
         putBody = body
         return { body }
       },
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Only updating --model: GET before PUT ensures PUT retains all binding fields (nodeId/cwd/tags/runtime)
-  const r = await runCliCaptured(['profiles', 'update', 'worker', '--model', 'anthropic/sonnet', '--json'], env)
+  const r = await run(['profiles', 'update', 'worker', '--model', 'anthropic/sonnet', '--json'])
   assert.equal(r.code, 0, r.err)
   const getHit = hub.hits.find((h) => h.method === 'GET' && h.path === '/api/profiles/worker')
   const putHit = hub.hits.find((h) => h.method === 'PUT' && h.path === '/api/profiles/worker')
@@ -941,7 +840,7 @@ test('profiles update: semantic flags GET existing profile then merge into PUT (
   assert.ok(!('system' in (putBody as Record<string, unknown>)))
 
   // Renaming only --name must likewise preserve nodeId (prevents conversations from falling back to local)
-  const rename = await runCliCaptured(['profiles', 'update', 'worker', '--name', 'new name', '--json'], env)
+  const rename = await run(['profiles', 'update', 'worker', '--name', 'new name', '--json'])
   assert.equal(rename.code, 0, rename.err)
   const lastPut = hub.hits.filter((h) => h.method === 'PUT').at(-1)!.body as Record<string, unknown>
   assert.equal(lastPut['name'], 'new name')
@@ -951,7 +850,6 @@ test('profiles update: semantic flags GET existing profile then merge into PUT (
 })
 
 test('profiles update: explicit --system enters body; --input and semantic flags merge deterministically', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
   const existing = {
     id: 'worker',
     name: 'base name',
@@ -960,20 +858,13 @@ test('profiles update: explicit --system enters body; --input and semantic flags
     cwd: '/workspace',
     system: 'old system prompt',
   }
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/profiles/worker': () => ({ body: existing }),
       'PUT /api/profiles/worker': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Explicit --system override (MEMORY.md is managed by builtin:memory, not via Profile)
-  const r = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--system', 'new system prompt', '--node', 'laptop', '--json'],
-    env,
-  )
+  const r = await run(['profiles', 'update', 'worker', '--system', 'new system prompt', '--node', 'laptop', '--json'])
   assert.equal(r.code, 0, r.err)
   const body = hub.hits.filter((h) => h.method === 'PUT').at(-1)!.body as Record<string, unknown>
   assert.equal(body['system'], 'new system prompt')
@@ -981,15 +872,12 @@ test('profiles update: explicit --system enters body; --input and semantic flags
   assert.equal(body['name'], 'base name')
 
   // Combining --input + semantic flags: layers GET base -> --input overrides -> semantic flag overrides without dropping fields
-  const merged = await runCliCaptured(
-    [
+  const merged = await run([
       'profiles', 'update', 'worker',
       '--input', '{"name":"custom name","cwd":"/new-cwd"}',
       '--model', 'new/m',
       '--json',
-    ],
-    env,
-  )
+    ])
   assert.equal(merged.code, 0, merged.err)
   const body2 = hub.hits.filter((h) => h.method === 'PUT').at(-1)!.body as Record<string, unknown>
   assert.deepEqual(body2, {
@@ -1002,32 +890,24 @@ test('profiles update: explicit --system enters body; --input and semantic flags
 })
 
 test('profiles update --input standalone: full-replace semantics (skips GET); rethrows GET 404 verbatim', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/profiles/worker': (body) => ({ body }),
       'GET /api/profiles/ghost': () => ({ status: 404, body: { error: { code: 'not_found', message: 'profile not found' } } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Standalone --input = explicit full replace: no GET; body is --input + id
-  const whole = await runCliCaptured(
-    ['profiles', 'update', 'worker', '--input', '{"name":"full replace","model":"m"}', '--json'],
-    env,
-  )
+  const whole = await run(['profiles', 'update', 'worker', '--input', '{"name":"full replace","model":"m"}', '--json'])
   assert.equal(whole.code, 0, whole.err)
   assert.ok(!hub.hits.some((h) => h.method === 'GET' && h.path === '/api/profiles/worker'), 'standalone --input must not GET')
   assert.deepEqual(hub.hits.at(-1)?.body, { name: 'full replace', model: 'm', id: 'worker' })
 
   // Missing target with semantic flags: rethrows GET 404 verbatim without fabricating a base object
-  const ghost = await runCliCaptured(['profiles', 'update', 'ghost', '--name', 'x', '--json'], env)
+  const ghost = await run(['profiles', 'update', 'ghost', '--name', 'x', '--json'])
   assert.equal(ghost.code, 1)
   assert.equal(parseCliError(ghost).code, 'not_found')
 
   // Rejects when no fields are given
-  const none = await runCliCaptured(['profiles', 'update', 'worker', '--json'], env)
+  const none = await run(['profiles', 'update', 'worker', '--json'])
   assert.equal(none.code, 1)
   assert.equal(parseCliError(none).code, 'missing_update_fields')
 })
@@ -1037,20 +917,12 @@ test('profiles update --input standalone: full-replace semantics (skips GET); re
 // ---------------------------------------------------------------------------
 
 test('plugins config --set: allows repeated key=value pairs with scalar parsing and overrides matching keys in --input', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/plugins/builtin%3Aherdr/config': () => ({ body: { values: { retries: 3 }, schema: {} } }),
       'PUT /api/plugins/builtin%3Aherdr/config': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const r = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--set', 'verbose=true', '--set', 'label=herdr host', '--json'],
-    env,
-  )
+  const r = await run(['plugins', 'config', 'builtin:herdr', '--set', 'retries=5', '--set', 'verbose=true', '--set', 'label=herdr host', '--json'])
   assert.equal(r.code, 0, r.err)
   assert.equal(hub.hits.at(-1)?.method, 'PUT')
   assert.deepEqual(hub.hits.at(-1)?.body, {
@@ -1058,21 +930,18 @@ test('plugins config --set: allows repeated key=value pairs with scalar parsing 
   })
 
   // --set overrides matching keys from --input while preserving the rest
-  const merged = await runCliCaptured(
-    ['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1', '--json'],
-    env,
-  )
+  const merged = await run(['plugins', 'config', 'builtin:herdr', '--input', '{"retries":9,"other":"keep"}', '--set', 'retries=1', '--json'])
   assert.equal(merged.code, 0, merged.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { values: { retries: 1, other: 'keep' } })
 
   // Without --set or --input: keeps GET semantics
-  const get = await runCliCaptured(['plugins', 'config', 'builtin:herdr', '--json'], env)
+  const get = await run(['plugins', 'config', 'builtin:herdr', '--json'])
   assert.equal(get.code, 0, get.err)
   assert.equal(hub.hits.at(-1)?.method, 'GET')
   assert.deepEqual(JSON.parse(get.out), { values: { retries: 3 }, schema: {} })
 
   // Invalid --set (missing =) fails explicitly
-  const bad = await runCliCaptured(['plugins', 'config', 'builtin:herdr', '--set', 'novalue', '--json'], env)
+  const bad = await run(['plugins', 'config', 'builtin:herdr', '--set', 'novalue', '--json'])
   assert.equal(bad.code, 1)
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
 })
@@ -1082,58 +951,45 @@ test('plugins config --set: allows repeated key=value pairs with scalar parsing 
 // ---------------------------------------------------------------------------
 
 test('api GET: case-insensitive method, auto-prepends leading / on path, builds POST body from --field', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'GET /api/nodes': () => ({ body: NODE_LIST }),
       'POST /api/nodes/issue': () => ({ body: { nodeId: 'dev-1', token: 'dev-1:s', createdAt: 1 } }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Lowercase method + path with leading /
-  const list = await runCliCaptured(['api', 'get', '/api/nodes', '--json'], env)
+  const list = await run(['api', 'get', '/api/nodes', '--json'])
   assert.equal(list.code, 0, list.err)
   assert.deepEqual(JSON.parse(list.out), NODE_LIST)
 
   // Mixed-case method + path without leading /
-  const list2 = await runCliCaptured(['api', 'Get', 'api/nodes', '--json'], env)
+  const list2 = await run(['api', 'Get', 'api/nodes', '--json'])
   assert.equal(list2.code, 0, list2.err)
   assert.equal(hub.hits.at(-1)?.method, 'GET')
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes')
 
-  const issue = await runCliCaptured(['api', 'POST', '/api/nodes/issue', '--field', 'nodeId=dev-1', '--json'], env)
+  const issue = await run(['api', 'POST', '/api/nodes/issue', '--field', 'nodeId=dev-1', '--json'])
   assert.equal(issue.code, 0, issue.err)
   assert.equal(hub.hits.at(-1)?.method, 'POST')
   assert.equal(hub.hits.at(-1)?.path, '/api/nodes/issue')
   assert.deepEqual(hub.hits.at(-1)?.body, { nodeId: 'dev-1' })
 
   // Invalid HTTP method fails explicitly
-  const bad = await runCliCaptured(['api', 'TRACE', '/api/nodes', '--json'], env)
+  const bad = await run(['api', 'TRACE', '/api/nodes', '--json'])
   assert.equal(bad.code, 1)
   assert.equal(parseCliError(bad).code, 'invalid_flag_value')
 })
 
 test('api PUT: parses --field scalars (number/boolean/string) and passes through whole --input body', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       'PUT /api/profiles/p1': (body) => ({ body }),
       'PUT /api/providers': (body) => ({ body }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
-  const fields = await runCliCaptured(
-    ['api', 'put', 'api/profiles/p1', '--field', 'n=42', '--field', 'ok=false', '--field', 's=plain text', '--json'],
-    env,
-  )
+  const fields = await run(['api', 'put', 'api/profiles/p1', '--field', 'n=42', '--field', 'ok=false', '--field', 's=plain text', '--json'])
   assert.equal(fields.code, 0, fields.err)
   assert.deepEqual(hub.hits.at(-1)?.body, { n: 42, ok: false, s: 'plain text' })
 
-  const whole = await runCliCaptured(['api', 'PUT', '/api/providers', '--input', '[{"id":"g"}]', '--json'], env)
+  const whole = await run(['api', 'PUT', '/api/providers', '--input', '[{"id":"g"}]', '--json'])
   assert.equal(whole.code, 0, whole.err)
   assert.deepEqual(hub.hits.at(-1)?.body, [{ id: 'g' }])
 })
@@ -1143,9 +999,7 @@ test('api PUT: parses --field scalars (number/boolean/string) and passes through
 // ---------------------------------------------------------------------------
 
 test('dynamic-action fault isolation: core commands (nodes/env/plugins) work normally when GET /api/actions returns 500', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub(
-    {
+  const { hub, run } = await openMockHubCli(t, {
       // Manifest endpoint fails (simulating a broken plugin dragging down all actions)
       'GET /api/actions': () => ({ status: 500, body: { error: { code: 'internal_error', message: 'broken plugin manifest' } } }),
       'GET /api/nodes': () => ({ body: NODE_LIST }),
@@ -1153,47 +1007,42 @@ test('dynamic-action fault isolation: core commands (nodes/env/plugins) work nor
       'POST /api/plugins/builtin%3Aevil/disable': () => ({ body: { ok: true } }),
       'GET /api/conversations': () => ({ body: [] }),
       'GET /api/profiles': () => ({ body: [] }),
-    },
-    { autoRegisterCleanup: t },
-  )
-  const env = makeCliEnv(hub.url, dir)
+    })
 
   // Core commands match and execute directly without touching /api/actions
-  const nodes = await runCliCaptured(['nodes', 'list', '--json'], env)
+  const nodes = await run(['nodes', 'list', '--json'])
   assert.equal(nodes.code, 0, nodes.err)
   assert.deepEqual(JSON.parse(nodes.out), NODE_LIST)
 
-  const exec = await runCliCaptured(['env', 'exec', '--', 'echo', 'hi'], env)
+  const exec = await run(['env', 'exec', '--', 'echo', 'hi'])
   assert.equal(exec.code, 0, exec.err)
   assert.equal(exec.out, 'ok\n')
 
-  const disable = await runCliCaptured(['plugins', 'disable', 'builtin:evil', '--json'], env)
+  const disable = await run(['plugins', 'disable', 'builtin:evil', '--json'])
   assert.equal(disable.code, 0, disable.err)
   assert.equal(hub.hits.at(-1)?.path, '/api/plugins/builtin%3Aevil/disable')
 
-  const convs = await runCliCaptured(['conversations', 'list', '--json'], env)
+  const convs = await run(['conversations', 'list', '--json'])
   assert.equal(convs.code, 0, convs.err)
   assert.deepEqual(JSON.parse(convs.out), [])
 
-  const profiles = await runCliCaptured(['profiles', 'list', '--json'], env)
+  const profiles = await run(['profiles', 'list', '--json'])
   assert.equal(profiles.code, 0, profiles.err)
 
   // api escape hatch is likewise unaffected
-  const api = await runCliCaptured(['api', 'GET', '/api/nodes', '--json'], env)
+  const api = await run(['api', 'GET', '/api/nodes', '--json'])
   assert.equal(api.code, 0, api.err)
 
   // Only genuine dynamic command paths fetch /api/actions and pass through the 500 error
-  const dynamic = await runCliCaptured(['some', 'plugin', 'action', '--json'], env)
+  const dynamic = await run(['some', 'plugin', 'action', '--json'])
   assert.equal(dynamic.code, 1)
   assert.equal(parseCliError(dynamic).code, 'internal_error')
 })
 
 test('env exec --stream: abort propagates immediately — arrived frames consumed, non-zero exit, server detects disconnect immediately', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
   const seenDisconnect = { value: false }
   // NDJSON endpoint stalls after sending one frame; triggers close on abort (verifying CLI closes stream immediately without reading further)
-  const hub = await startMockHub(
-    {
+  const { run } = await openMockHubCli(t, {
       'POST /api/env/exec': (_body, _req, res) => {
         res.writeHead(200, { 'content-type': 'application/x-ndjson' })
         res.write(`${JSON.stringify({ type: 'output', stream: 'stdout', text: 'frame-1\n' })}\n`)
@@ -1202,12 +1051,10 @@ test('env exec --stream: abort propagates immediately — arrived frames consume
         })
         return null // Never closes proactively: only closed when client aborts
       },
-    },
-    { autoRegisterCleanup: t },
-  )
+    })
   const ac = new AbortController()
   // Inject AbortSignal via fetch wrapper and abort immediately after consuming the first frame (equivalent to SIGINT abort path)
-  const r = await runCliCaptured(['env', 'exec', '--stream', '--', 'sleep', '10'], makeCliEnv(hub.url, dir), {
+  const r = await run(['env', 'exec', '--stream', '--', 'sleep', '10'], {
     onStdout: (chunk) => {
       if (chunk.includes('frame-1')) queueMicrotask(() => ac.abort())
     },
@@ -1224,11 +1071,9 @@ test('env exec --stream: abort propagates immediately — arrived frames consume
 })
 
 test('help text describes nodes/env/api commands; nodes subcommands do not collide with dynamic commands', async (t) => {
-  const dir = useTempDir(t, 'helmx-cli-nodes-')
-  const hub = await startMockHub({ 'GET /api/nodes': () => ({ body: [] }) }, { autoRegisterCleanup: t })
-  const env = makeCliEnv(hub.url, dir)
+  const { run } = await openMockHubCli(t, { 'GET /api/nodes': () => ({ body: [] }) })
 
-  const help = await runCliCaptured(['--help'], env)
+  const help = await run(['--help'])
   assert.equal(help.code, 0)
   assert.match(help.out, /nodes list/)
   assert.match(help.out, /nodes issue/)
@@ -1237,7 +1082,7 @@ test('help text describes nodes/env/api commands; nodes subcommands do not colli
   assert.match(help.out, /api <method> <path>/)
 
   // nodes list executes through core dispatch even if a dynamic manifest shares the same path (also covered by fault isolation test)
-  const nodes = await runCliCaptured(['nodes', 'list'], env)
+  const nodes = await run(['nodes', 'list'])
   assert.equal(nodes.code, 0, nodes.err)
   assert.match(nodes.out, /\(empty\)/)
 })

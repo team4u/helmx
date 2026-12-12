@@ -364,4 +364,4 @@ test('hub-update routes: allow process tokens unless guarded (e.g. Plan Mode) an
   await clearUpdateReady(root);
 });
 
-import { emptyCounts, makeApply } from './updater-helpers.js';
+import { emptyCounts, makeApply } from './helpers/hub-test-env.js';

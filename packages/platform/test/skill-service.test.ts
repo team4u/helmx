@@ -15,6 +15,7 @@ import { HelmxError, MAX_SKILL_FILE_BYTES } from '@helmx/protocol'
 import { readTextFile } from '@helmx/env-io'
 import { cleanupDir, snapshotFiles } from '@helmx/test-kit/node'
 import { SkillService } from '../src/index.js'
+import { seedSkill } from './helpers/platform-fixtures.js'
 
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-platform-skills-'))
 let scratchSeq = 0
@@ -27,20 +28,6 @@ async function freshDataDir(): Promise<string> {
   const dir = join(scratchRoot, String(scratchSeq))
   await mkdir(dir, { recursive: true })
   return dir
-}
-
-async function seedSkill(dataDir: string, id: string, refs: string[] = []): Promise<void> {
-  const dir = join(dataDir, 'skills', id)
-  await mkdir(join(dir, 'references'), { recursive: true })
-  await writeFile(
-    join(dir, 'SKILL.md'),
-    `---\nname: ${id} skill\ndescription: used to test ${id}\n---\n\nbody text content.\n`,
-  )
-  for (const rel of refs) {
-    const full = join(dir, rel)
-    await mkdir(dirname(full), { recursive: true })
-    await writeFile(full, `# ${rel}\nsee content.\n`)
-  }
 }
 
 test('skills: list returns references paths; readFile defaults to SKILL.md and reads nested files', async () => {

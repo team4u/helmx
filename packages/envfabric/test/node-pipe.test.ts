@@ -15,33 +15,34 @@ import http from 'node:http'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { WebSocket } from 'ws'
-import { HelmxError, NODE_PIPE_HELLO_MAX_BYTES, type NodePipeOpenInput } from '@helmx/protocol'
+import {
+  HelmxError,
+  NODE_PIPE_FRAME,
+  NODE_PIPE_FRAME_HEADER_BYTES,
+  NODE_PIPE_HELLO_MAX_BYTES,
+  NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES,
+  type NodePipeOpenInput,
+} from '@helmx/protocol'
 import { createNodeDaemon } from '@helmx/node'
 import { deferred, waitFor } from '@helmx/test-kit'
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
 import {
   attachNodePipeGateway,
   createEnvFabric,
+  encodePipeFrame,
+  encodePipeFramesChunked,
+  isValidPipeFrameType,
   NodeRegistry,
-  type NodeSideFunctions,
+  PipeFrameDecoder,
 } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
-
-class FakeSocket extends EventEmitter {
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  close() {
-    this.readyState = 3
-    this.emit('close')
-  }
-}
+import { FakeSocket, registerFakeNode as registerSharedFakeNode } from './helpers/envfabric-fixtures.js'
 
 type PipeOpenFn = (
   input: NodePipeOpenInput,
 ) => Promise<{ ok: true; value: null } | { ok: false; error: { code: string; message: string } }>
 
-async function registerFakeNode(
+function registerFakeNode(
   registry: NodeRegistry,
   nodeId: string,
   options: {
@@ -50,27 +51,13 @@ async function registerFakeNode(
     nodePipeAbort?: (pipeId: string) => Promise<void>
   } = {},
 ): Promise<FakeSocket> {
-  const socket = new FakeSocket()
-  const rpc: Record<string, unknown> = {
-    $close() {},
-    ...(options.nodePipeOpen !== undefined ? { nodePipeOpen: options.nodePipeOpen } : {}),
-    ...(options.nodePipeAbort !== undefined ? { nodePipeAbort: options.nodePipeAbort } : {}),
-  }
-  const outcome = await registry.register(
-    socket as unknown as import('ws').WebSocket,
-    {
-      nodeId,
-      token: `${nodeId}:secret`,
-      hostname: 'h',
-      platform: 'linux',
-      ...(options.pipeProcess !== undefined
-        ? { capabilities: { upgrades: true, pipeProcess: options.pipeProcess } }
-        : { capabilities: { upgrades: true } }),
+  return registerSharedFakeNode(registry, nodeId, {
+    rpc: {
+      ...(options.nodePipeOpen !== undefined ? { nodePipeOpen: options.nodePipeOpen } : {}),
+      ...(options.nodePipeAbort !== undefined ? { nodePipeAbort: options.nodePipeAbort } : {}),
     },
-    () => rpc as unknown as import('birpc').BirpcReturn<NodeSideFunctions, import('../src/index.js').HubConnectionLocal>,
-  )
-  assert.equal(outcome.accepted, true)
-  return socket
+    capabilities: options.pipeProcess !== undefined ? { upgrades: true, pipeProcess: options.pipeProcess } : { upgrades: true },
+  })
 }
 
 async function readAll(stream: NodeJS.ReadableStream): Promise<Buffer> {
@@ -555,4 +542,43 @@ test('createRemotePipeHandle: detaching stdout error listener inside stdin error
   } finally {
     process.off('uncaughtException', onUncaught)
   }
+})
+
+test('envfabric public pipe framing re-exports: roundtrip 6 frame types, 256 KiB chunking, and protocol violation rejections', () => {
+  const isProtocolError = (err: unknown): boolean => err instanceof HelmxError && err.code === 'node_pipe_protocol_error'
+  const inputs = [
+    { type: NODE_PIPE_FRAME.STDIN, payload: Buffer.from('hello 中文\x00world', 'utf8') },
+    { type: NODE_PIPE_FRAME.STDIN_EOF, payload: Buffer.alloc(0) },
+    { type: NODE_PIPE_FRAME.STDOUT, payload: Buffer.from([0x00, 0x01, 0xfe, 0xff]) },
+    { type: NODE_PIPE_FRAME.STDERR, payload: Buffer.from('stderr line\n', 'utf8') },
+    { type: NODE_PIPE_FRAME.KILL, payload: Buffer.from(JSON.stringify({ signal: 'SIGTERM' }), 'utf8') },
+    { type: NODE_PIPE_FRAME.EXIT, payload: Buffer.from(JSON.stringify({ exitCode: 0, signal: null }), 'utf8') },
+  ] as const
+  for (const item of inputs) assert.equal(isValidPipeFrameType(item.type), true)
+  assert.equal(isValidPipeFrameType(0x7f), false)
+
+  const decoder = new PipeFrameDecoder()
+  const decoded = decoder.push(Buffer.concat(inputs.map((item) => encodePipeFrame(item.type, item.payload))))
+  assert.equal(decoder.hasIncompleteFrame(), false)
+  assert.equal(decoded.length, inputs.length)
+  for (let i = 0; i < inputs.length; i++) {
+    assert.equal(decoded[i]!.type, inputs[i]!.type)
+    assert.deepEqual(decoded[i]!.payload, inputs[i]!.payload)
+  }
+
+  const totalBytes = NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES * 2 + 123
+  const data = Buffer.allocUnsafe(totalBytes)
+  for (let i = 0; i < totalBytes; i++) data[i] = i & 0xff
+  const frames = encodePipeFramesChunked(NODE_PIPE_FRAME.STDOUT, data)
+  assert.equal(frames.length, 3)
+  assert.equal(frames[0]!.length, NODE_PIPE_FRAME_HEADER_BYTES + NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES)
+  assert.equal(frames[2]!.length, NODE_PIPE_FRAME_HEADER_BYTES + 123)
+  assert.deepEqual(Buffer.concat(new PipeFrameDecoder().push(Buffer.concat(frames)).map((f) => f.payload)), data)
+
+  assert.throws(() => encodePipeFrame(NODE_PIPE_FRAME.STDIN, Buffer.alloc(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1)), isProtocolError)
+  assert.throws(() => encodePipeFrame(0x09 as never, Buffer.alloc(0)), isProtocolError)
+  assert.throws(() => encodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF, Buffer.from('x')), isProtocolError)
+  const badHeader = Buffer.from([NODE_PIPE_FRAME.STDOUT, 0, 0, 0, 0])
+  badHeader.writeUInt32BE(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1, 1)
+  assert.throws(() => new PipeFrameDecoder().push(badHeader), isProtocolError)
 })

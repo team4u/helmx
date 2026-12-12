@@ -12,16 +12,13 @@
  * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport;
  * the Hub side (`openHubApp`, `provisionNode`) is composed from `createHelmx` + `startHub`.
  */
-import { afterAll, beforeAll, describe, test } from 'vitest'
+import { describe, test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
-import { rmSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
+import { useTempDir, waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
 import {
+  HelmxError,
   resolveLocalizedText,
   type HelmxEvent,
   type LocalizedText,
@@ -37,7 +34,7 @@ import {
 import { hubVersion } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
 import { fauxAssistantMessage, fauxProvider } from '@earendil-works/pi-ai/providers/faux'
-import { createHelmx } from '../src/app.js'
+import { createFastTestUserToken, createHubTestApp, type HubTestApp } from './helpers/hub-test-env.js'
 import {
   DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS,
   DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS,
@@ -46,24 +43,37 @@ import {
   type NodeAutoUpgradeRetryPolicy,
 } from '../src/node-auto-upgrade.js'
 
+const makeDir = useTempDir
 const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> =>
   kitWaitFor(cond, { timeoutMs, intervalMs: 10, message: `wait timed out: ${what}` })
 
-/**
- * Tolerance when comparing a `Date.now()` sample against a published `nextRetryAt`: the retry timer runs on a
- * monotonic clock and may fire a hair early, while wall-clock samples can lag by one coarse system clock tick.
- */
 const BACKOFF_DEADLINE_SLACK_MS = 25
 
-let rootDir: string
+type CoordinatorOptions = ConstructorParameters<typeof NodeAutoUpgradeCoordinator>[0]
 
-beforeAll(async () => {
-  rootDir = await mkdtemp(join(tmpdir(), 'helmx-node-auto-upgrade-'))
-})
-
-afterAll(async () => {
-  if (rootDir) rmSync(rootDir, { recursive: true, force: true })
-})
+function createTestCoordinator(
+  t: TestContext,
+  overrides: Partial<CoordinatorOptions> & { policy?: NodeAutoUpgradeRetryPolicy } = {},
+): NodeAutoUpgradeCoordinator {
+  const coord = new NodeAutoUpgradeCoordinator({
+    isEnabled: () => true,
+    isHubReady: () => true,
+    getTargetVersion: () => '0.2.0',
+    getOnlineNode: () => undefined,
+    listOnlineNodeIds: () => [],
+    hasNode: () => true,
+    hasUpgradeInFlight: () => false,
+    describeNodeBusy: () => undefined,
+    runUpgrade: async () => ({ ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }),
+    publishNodeChanged: () => {},
+    publishNotification: () => {},
+    log: () => {},
+    ...overrides,
+    policy: { busyPollMs: 10, connectDwellMs: 0, reconnectDwellMs: 0, ...overrides.policy },
+  })
+  t.onTestFinished(() => coord.dispose())
+  return coord
+}
 
 interface FixturePlan {
   rpcResult: RpcResult<NodeUpgradeResult>
@@ -205,27 +215,29 @@ async function connectCandidate(
 }
 
 async function openHubApp(
-  dir: string,
+  t: TestContext,
   options: {
     autoStart?: boolean
     autoUpgradeNodes?: boolean
     nodeAutoUpgradePolicy?: NodeAutoUpgradeRetryPolicy
     nodeUpgradeTimeoutMs?: number
     faux?: ReturnType<typeof fauxProvider>
+    prefix?: string
   } = {},
 ): Promise<{
-  kernel: Awaited<ReturnType<typeof createHelmx>>['kernel']
+  dir: string
+  kernel: HubTestApp['kernel']
   autoUpgrade: NodeAutoUpgradeCoordinator
   hub: Awaited<ReturnType<typeof startHub>>
   token: string
   faux: ReturnType<typeof fauxProvider>
   close(): Promise<void>
 }> {
+  const dir = makeDir(t, options.prefix ?? 'helmx-auto-upg-')
   const faux = options.faux ?? fauxProvider()
-  const helmxApp = await createHelmx({
+  const { app: helmxApp } = await createHubTestApp({
     dataDir: dir,
     cwd: dir,
-    model: 'faux/faux-1',
     providers: [faux.provider],
     externalSkillRoots: [],
     nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 600,
@@ -237,28 +249,17 @@ async function openHubApp(
       ...(options.nodeAutoUpgradePolicy ?? {}),
     },
   })
-  if (helmxApp.kernel.plugins.get('builtin:title')?.enabled) {
-    await helmxApp.kernel.plugins.setConfig('builtin:title', { autoTitle: false })
+  const hub = await startHub({ kernel: helmxApp.kernel as never, port: 0 })
+  const token = await createFastTestUserToken(dir)
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    await hub.close().catch(() => undefined)
+    await helmxApp.close().catch(() => undefined)
   }
-  const hub = await startHub({
-    kernel: helmxApp.kernel as never,
-    port: 0,
-  })
-  const authStatus = await helmxApp.kernel.auth.status()
-  const { token } = authStatus.configured
-    ? await helmxApp.kernel.auth.login('node-auto-upgrade-pass-12345')
-    : await helmxApp.kernel.auth.setup('node-auto-upgrade-pass-12345')
-  return {
-    kernel: helmxApp.kernel,
-    autoUpgrade: helmxApp.autoUpgrade,
-    hub,
-    token,
-    faux,
-    close: async () => {
-      await hub.close()
-      await helmxApp.close()
-    },
-  }
+  t.onTestFinished(close)
+  return { dir, kernel: helmxApp.kernel, autoUpgrade: helmxApp.autoUpgrade, hub, token, faux, close }
 }
 
 async function provisionNode(
@@ -299,90 +300,65 @@ test('resolveAutoUpgradeNodesEnabled: enabled by default; 0/false/off/no disable
   assert.equal(resolveAutoUpgradeNodesEnabled({ HELMX_AUTO_UPGRADE_NODES: 'no' }), false)
 })
 
-test('auto-upgrade enabled by default: pins Hub version (never npm latest) and converges NodeInfo; disable switch stops it', async () => {
-  const [dirOn, dirOptOff] = await Promise.all([
-    mkdtemp(join(rootDir, 'auto-default-on-')),
-    mkdtemp(join(rootDir, 'auto-opt-off-')),
-  ])
-  // Run default-on and explicit `autoUpgradeNodes: false` apps concurrently (neither mutates process.env).
+test('auto-upgrade enabled by default: pins Hub version (never npm latest) and converges NodeInfo; disable switch stops it', async (t) => {
   const [appOn, appOptOff] = await Promise.all([
-    openHubApp(dirOn),
-    openHubApp(dirOptOff, { autoUpgradeNodes: false }),
+    openHubApp(t, { prefix: 'auto-default-on-' }),
+    openHubApp(t, { prefix: 'auto-opt-off-', autoUpgradeNodes: false }),
   ])
-  try {
-    const events: HelmxEvent[] = []
-    const off = appOn.kernel.events.subscribe((frame) => events.push(frame.event))
-    try {
-      await Promise.all([
-        (async () => {
-          // Node fixture reports registry latest=9.9.9 in nodeCheckUpgrade, but Hub auto-follow must pin hubVersion().
-          const node = await provisionNode(appOn.hub.url, appOn.token, 'auto-default-node', '0.0.1', {
-            installMode: 'release',
-            initialPlan: {
-              rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-              reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-            },
-          })
-          await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'default auto-upgrade call')
-          assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion(), 'auto-upgrade target must be pinned to Hub version, never npm latest')
-          assert.equal(node.checkCalls, 0, 'auto-upgrade must not query registry latest')
+  const events: HelmxEvent[] = []
+  const off = appOn.kernel.events.subscribe((frame) => events.push(frame.event))
+  t.onTestFinished(off)
+  await Promise.all([
+    (async () => {
+      const node = await provisionNode(appOn.hub.url, appOn.token, 'auto-default-node', '0.0.1', {
+        installMode: 'release',
+        initialPlan: {
+          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+        },
+      })
+      await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'default auto-upgrade call')
+      assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion(), 'auto-upgrade target must be pinned to Hub version, never npm latest')
+      assert.equal(node.checkCalls, 0, 'auto-upgrade must not query registry latest')
 
-          // Wait until candidate commit completes and autoUpgrade clears on NodeInfo.
-          await waitFor(
-            () => {
-              const info = appOn.kernel.nodes.listNodesSync().find((n) => n.id === 'auto-default-node')
-              return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
-            },
-            10_000,
-            'node converges to Hub version and clears autoUpgrade state',
-          )
-          assert.ok(
-            events.some(
-              (e) =>
-                e.type === 'node.changed' &&
-                'node' in e &&
-                e.node.id === 'auto-default-node' &&
-                e.node.autoUpgrade?.status === 'upgrading',
-            ),
-            'node.changed should expose upgrading phase',
-          )
+      await waitFor(
+        () => {
+          const info = appOn.kernel.nodes.listNodesSync().find((n) => n.id === 'auto-default-node')
+          return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+        },
+        10_000,
+        'node converges to Hub version and clears autoUpgrade state',
+      )
+      assert.ok(
+        events.some((e) => e.type === 'node.changed' && 'node' in e && e.node.id === 'auto-default-node' && e.node.autoUpgrade?.status === 'upgrading'),
+        'node.changed should expose upgrading phase',
+      )
 
-          // Equal or newer node must never trigger upgrade or auto-downgrade.
-          const [equalNode, newerNode] = await Promise.all([
-            provisionNode(appOn.hub.url, appOn.token, 'auto-eq-node', hubVersion(), { installMode: 'release' }),
-            provisionNode(appOn.hub.url, appOn.token, 'auto-newer-node', '9.9.9', { installMode: 'release' }),
-          ])
-          assert.equal(appOn.autoUpgrade.statusOf('auto-eq-node'), undefined)
-          assert.equal(appOn.autoUpgrade.statusOf('auto-newer-node'), undefined)
-          await delay(40)
-          assert.equal(equalNode.upgradeCalls.length, 0, 'equal version must not auto-upgrade')
-          assert.equal(newerNode.upgradeCalls.length, 0, 'newer node must not auto-downgrade')
-          node.close()
-          equalNode.close()
-          newerNode.close()
-        })(),
-        (async () => {
-          // Explicit option disable switch (`autoUpgradeNodes: false`) suppresses auto-upgrade.
-          const node = await provisionNode(appOptOff.hub.url, appOptOff.token, 'auto-opt-off-node', '0.0.1', { installMode: 'release' })
-          assert.equal(appOptOff.autoUpgrade.statusOf('auto-opt-off-node'), undefined)
-          await delay(40)
-          assert.equal(node.upgradeCalls.length, 0, 'autoUpgradeNodes: false must disable auto-upgrade')
-          node.close()
-        })(),
+      const [equalNode, newerNode] = await Promise.all([
+        provisionNode(appOn.hub.url, appOn.token, 'auto-eq-node', hubVersion(), { installMode: 'release' }),
+        provisionNode(appOn.hub.url, appOn.token, 'auto-newer-node', '9.9.9', { installMode: 'release' }),
       ])
-    } finally {
-      off()
-    }
-  } finally {
-    await Promise.allSettled([appOn.close(), appOptOff.close()])
-  }
+      assert.equal(appOn.autoUpgrade.statusOf('auto-eq-node'), undefined)
+      assert.equal(appOn.autoUpgrade.statusOf('auto-newer-node'), undefined)
+      await delay(40)
+      assert.equal(equalNode.upgradeCalls.length, 0, 'equal version must not auto-upgrade')
+      assert.equal(newerNode.upgradeCalls.length, 0, 'newer node must not auto-downgrade')
+      node.close()
+      equalNode.close()
+      newerNode.close()
+    })(),
+    (async () => {
+      const node = await provisionNode(appOptOff.hub.url, appOptOff.token, 'auto-opt-off-node', '0.0.1', { installMode: 'release' })
+      assert.equal(appOptOff.autoUpgrade.statusOf('auto-opt-off-node'), undefined)
+      await delay(40)
+      assert.equal(node.upgradeCalls.length, 0, 'autoUpgradeNodes: false must disable auto-upgrade')
+      node.close()
+    })(),
+  ])
 
-  // Explicit env disable switch (`HELMX_AUTO_UPGRADE_NODES=0`) suppresses auto-upgrade.
-  const dirOff = await mkdtemp(join(rootDir, 'auto-env-off-'))
   process.env['HELMX_AUTO_UPGRADE_NODES'] = '0'
-  let appOff: Awaited<ReturnType<typeof openHubApp>> | undefined
   try {
-    appOff = await openHubApp(dirOff)
+    const appOff = await openHubApp(t, { prefix: 'auto-env-off-' })
     const node = await provisionNode(appOff.hub.url, appOff.token, 'auto-off-node', '0.0.1', { installMode: 'release' })
     assert.equal(appOff.autoUpgrade.statusOf('auto-off-node'), undefined)
     await delay(40)
@@ -390,197 +366,139 @@ test('auto-upgrade enabled by default: pins Hub version (never npm latest) and c
     node.close()
   } finally {
     delete process.env['HELMX_AUTO_UPGRADE_NODES']
-    await appOff?.close().catch(() => undefined)
   }
 })
 
 describe('node-auto-upgrade (concurrent)', { concurrent: true }, () => {
-test('auto-upgrade skips source/link nodes unconditionally and exposes source_skipped on NodeInfo, node.changed, and notification', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-src-skip-'))
-  const app = await openHubApp(dir)
-  try {
-    const events: HelmxEvent[] = []
-    const off = app.kernel.events.subscribe((frame) => events.push(frame.event))
-    try {
-      const node = await provisionNode(app.hub.url, app.token, 'src-dev-node', '0.0.1', { installMode: 'source' })
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'src-dev-node')?.autoUpgrade?.status === 'source_skipped',
-        5_000,
-        'src-dev-node enters source_skipped',
-      )
-      await delay(30)
-      assert.equal(node.upgradeCalls.length, 0, 'source/link node must never receive auto nodeUpgrade RPC')
+test('auto-upgrade skips source/link nodes unconditionally and exposes source_skipped on NodeInfo, node.changed, and notification', async (t) => {
+  const app = await openHubApp(t, { prefix: 'auto-src-skip-' })
+  const events: HelmxEvent[] = []
+  t.onTestFinished(app.kernel.events.subscribe((frame) => events.push(frame.event)))
+  const node = await provisionNode(app.hub.url, app.token, 'src-dev-node', '0.0.1', { installMode: 'source' })
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'src-dev-node')?.autoUpgrade?.status === 'source_skipped',
+    5_000,
+    'src-dev-node enters source_skipped',
+  )
+  await delay(30)
+  assert.equal(node.upgradeCalls.length, 0, 'source/link node must never receive auto nodeUpgrade RPC')
 
-      const listRes = await fetch(`${app.hub.url}/api/nodes`, { headers: authHeaders(app.token) })
-      assert.equal(listRes.status, 200)
-      const nodes = (await listRes.json()) as NodeInfo[]
-      const entry = nodes.find((n) => n.id === 'src-dev-node')
-      assert.equal(entry?.installMode, 'source')
-      assert.equal(entry?.autoUpgrade?.status, 'source_skipped')
-      assert.equal(entry?.autoUpgrade?.targetVersion, hubVersion())
-      assert.match(entry?.autoUpgrade?.reason ?? '', /source_mode/)
-
-      assert.ok(
-        events.some(
-          (e) =>
-            e.type === 'node.changed' &&
-            'node' in e &&
-            e.node.id === 'src-dev-node' &&
-            e.node.autoUpgrade?.status === 'source_skipped',
-        ),
-        'node.changed must expose source_skipped',
-      )
-      assert.equal(
-        events.some((e) => e.type === 'notification'),
-        false,
-        'source_skipped must stay silent on global toast notifications',
-      )
-      node.close()
-    } finally {
-      off()
-    }
-  } finally {
-    await app.close().catch(() => undefined)
-  }
+  const listRes = await fetch(`${app.hub.url}/api/nodes`, { headers: authHeaders(app.token) })
+  assert.equal(listRes.status, 200)
+  const entry = ((await listRes.json()) as NodeInfo[]).find((n) => n.id === 'src-dev-node')
+  assert.equal(entry?.installMode, 'source')
+  assert.equal(entry?.autoUpgrade?.status, 'source_skipped')
+  assert.equal(entry?.autoUpgrade?.targetVersion, hubVersion())
+  assert.match(entry?.autoUpgrade?.reason ?? '', /source_mode/)
+  assert.ok(
+    events.some((e) => e.type === 'node.changed' && 'node' in e && e.node.id === 'src-dev-node' && e.node.autoUpgrade?.status === 'source_skipped'),
+    'node.changed must expose source_skipped',
+  )
+  assert.equal(events.some((e) => e.type === 'notification'), false, 'source_skipped must stay silent on global toast notifications')
+  node.close()
 })
 
-test('auto-upgrade startup gate: defers older node during two-phase boot (autoStart: false -> startHub -> kernel.start()) until kernel.start() finishes recovery', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-startup-gate-'))
-  // Two-phase boot matching hub/main.ts: open listener before kernel.start().
-  const app = await openHubApp(dir, { autoStart: false })
-  try {
-    assert.equal(app.kernel.started, false)
-    const issued = await app.kernel.nodes.issueNodeToken('boot-node')
-    const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'boot-node', issued.token, '0.0.1', {
-      installMode: 'release',
-      initialPlan: {
-        rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-        reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-      },
-    })
-    await waitFor(
-      () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')?.autoUpgrade?.status === 'pending',
-      5_000,
-      'boot-node enters pending during startup gate',
-    )
-    await delay(30)
-    assert.equal(node.upgradeCalls.length, 0, 'must not trigger auto-upgrade before Hub startup/recovery completes')
-    const pendingInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')
-    assert.equal(pendingInfo?.autoUpgrade?.status, 'pending')
-    assert.match(pendingInfo?.autoUpgrade?.reason ?? '', /startup|recovery/i)
-
-    // Complete Hub startup + recovery -> pending node wakes up via kernel.onStarted() and upgrades to Hub version.
-    await app.kernel.start()
-    await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'auto-upgrade wakes after kernel.start()')
-    assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion())
-    await waitFor(
-      () => {
-        const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')
-        return info?.version === hubVersion() && info.autoUpgrade === undefined
-      },
-      10_000,
-      'boot-node converges to Hub version',
-    )
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
-
-test('auto-upgrade busy gate: defers while bound conversation has an active turn and upgrades after turn settles via bounded retry', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-busy-gate-'))
-  let enteredTurn!: () => void
-  const turnStarted = new Promise<void>((resolve) => {
-    enteredTurn = resolve
-  })
-  let releaseTurn!: (msg: ReturnType<typeof fauxAssistantMessage>) => void
-  const heldResponse = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => {
-    releaseTurn = resolve
-  })
-  const faux = fauxProvider()
-  faux.setResponses([
-    async () => {
-      enteredTurn()
-      return heldResponse
+test('auto-upgrade startup gate: defers older node during two-phase boot (autoStart: false -> startHub -> kernel.start()) until kernel.start() finishes recovery', async (t) => {
+  const app = await openHubApp(t, { prefix: 'auto-startup-gate-', autoStart: false })
+  assert.equal(app.kernel.started, false)
+  const issued = await app.kernel.nodes.issueNodeToken('boot-node')
+  const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'boot-node', issued.token, '0.0.1', {
+    installMode: 'release',
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
     },
-  ])
-  const app = await openHubApp(dir, {
+  })
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')?.autoUpgrade?.status === 'pending',
+    5_000,
+    'boot-node enters pending during startup gate',
+  )
+  await delay(30)
+  assert.equal(node.upgradeCalls.length, 0, 'must not trigger auto-upgrade before Hub startup/recovery completes')
+  const pendingInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')
+  assert.equal(pendingInfo?.autoUpgrade?.status, 'pending')
+  assert.match(pendingInfo?.autoUpgrade?.reason ?? '', /startup|recovery/i)
+
+  await app.kernel.start()
+  await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'auto-upgrade wakes after kernel.start()')
+  assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion())
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'boot-node')
+      return info?.version === hubVersion() && info.autoUpgrade === undefined
+    },
+    10_000,
+    'boot-node converges to Hub version',
+  )
+  node.close()
+})
+
+test('auto-upgrade busy gate: defers while bound conversation has an active turn and upgrades after turn settles via bounded retry', async (t) => {
+  let enteredTurn!: () => void
+  const turnStarted = new Promise<void>((resolve) => { enteredTurn = resolve })
+  let releaseTurn!: (msg: ReturnType<typeof fauxAssistantMessage>) => void
+  const heldResponse = new Promise<ReturnType<typeof fauxAssistantMessage>>((resolve) => { releaseTurn = resolve })
+  const faux = fauxProvider()
+  faux.setResponses([async () => { enteredTurn(); return heldResponse }])
+  const app = await openHubApp(t, {
+    prefix: 'auto-busy-gate-',
     faux,
     nodeAutoUpgradePolicy: { busyPollMs: 25, retryBaseMs: 40, retryMaxMs: 100 },
   })
-  try {
-    // Issue token and bind a conversation to busy-node, then start an active turn before connecting the older node.
-    const issued = await app.kernel.nodes.issueNodeToken('busy-node')
-    const conv = await app.kernel.conversations.createConversation({
-      title: 'Remote work',
-      nodeId: 'busy-node',
-      cwd: dir,
-    })
-    await app.kernel.conversations.submitInput(conv.id, 'hold active turn on busy-node')
-    await turnStarted
-    assert.ok(app.kernel.describeNodeBusy('busy-node'), 'bound active turn must mark node busy')
+  t.onTestFinished(() => releaseTurn(fauxAssistantMessage('cleanup')))
+  const issued = await app.kernel.nodes.issueNodeToken('busy-node')
+  const conv = await app.kernel.conversations.createConversation({ title: 'Remote work', nodeId: 'busy-node', cwd: app.dir })
+  await app.kernel.conversations.submitInput(conv.id, 'hold active turn on busy-node')
+  await turnStarted
+  assert.ok(app.kernel.describeNodeBusy('busy-node'), 'bound active turn must mark node busy')
 
-    const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'busy-node', issued.token, '0.0.1', {
-      installMode: 'release',
-      initialPlan: {
-        rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-        reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-      },
-    })
+  const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'busy-node', issued.token, '0.0.1', {
+    installMode: 'release',
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+    },
+  })
+  await waitFor(() => app.autoUpgrade.statusOf('busy-node')?.status === 'pending', 5_000, 'busy-node enters pending while turn active')
+  const firstNextRetryAt = app.autoUpgrade.statusOf('busy-node')?.nextRetryAt
+  assert.equal(typeof firstNextRetryAt, 'number')
+  await waitFor(
+    () => (app.autoUpgrade.statusOf('busy-node')?.nextRetryAt ?? 0) > firstNextRetryAt!,
+    5_000,
+    'busy poll timer fires and reschedules while turn is active',
+  )
+  assert.equal(node.upgradeCalls.length, 0, 'busy node with active conversation turn must not be interrupted')
+  const duringBusy = app.kernel.nodes.listNodesSync().find((n) => n.id === 'busy-node')
+  assert.equal(duringBusy?.autoUpgrade?.status, 'pending')
+  assert.match(duringBusy?.autoUpgrade?.reason ?? '', /active conversation/)
+  assert.equal(typeof duringBusy?.autoUpgrade?.nextRetryAt, 'number')
 
-    // Deterministically observe at least one busyPollMs tick re-checking and rescheduling while turn stays active.
-    await waitFor(
-      () => app.autoUpgrade.statusOf('busy-node')?.status === 'pending',
-      5_000,
-      'busy-node enters pending while turn active',
-    )
-    const firstNextRetryAt = app.autoUpgrade.statusOf('busy-node')?.nextRetryAt
-    assert.equal(typeof firstNextRetryAt, 'number')
-    await waitFor(
-      () => (app.autoUpgrade.statusOf('busy-node')?.nextRetryAt ?? 0) > firstNextRetryAt!,
-      5_000,
-      'busy poll timer fires and reschedules while turn is active',
-    )
-    assert.equal(node.upgradeCalls.length, 0, 'busy node with active conversation turn must not be interrupted')
-    const duringBusy = app.kernel.nodes.listNodesSync().find((n) => n.id === 'busy-node')
-    assert.equal(duringBusy?.autoUpgrade?.status, 'pending')
-    assert.match(duringBusy?.autoUpgrade?.reason ?? '', /active conversation/)
-    assert.equal(typeof duringBusy?.autoUpgrade?.nextRetryAt, 'number')
-
-    // Finish the turn cleanly -> bounded poll detects idle and completes the upgrade.
-    releaseTurn(fauxAssistantMessage('completed cleanly'))
-    await waitFor(() => app.kernel.describeNodeBusy('busy-node') === undefined, 10_000, 'busy-node becomes idle')
-    await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'deferred auto-upgrade runs once idle')
-    assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion())
-    await waitFor(
-      () => {
-        const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'busy-node')
-        return info?.version === hubVersion() && info.autoUpgrade === undefined
-      },
-      10_000,
-      'busy-node converges after idle upgrade',
-    )
-    node.close()
-  } finally {
-    releaseTurn(fauxAssistantMessage('cleanup'))
-    await app.close().catch(() => undefined)
-  }
+  releaseTurn(fauxAssistantMessage('completed cleanly'))
+  await waitFor(() => app.kernel.describeNodeBusy('busy-node') === undefined, 10_000, 'busy-node becomes idle')
+  await waitFor(() => node.upgradeCalls.length === 1, 10_000, 'deferred auto-upgrade runs once idle')
+  assert.equal(node.upgradeCalls[0]!.targetVersion, hubVersion())
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'busy-node')
+      return info?.version === hubVersion() && info.autoUpgrade === undefined
+    },
+    10_000,
+    'busy-node converges after idle upgrade',
+  )
+  node.close()
 })
 
-test('auto-upgrade retry and terminal skips: recovers after backoff and reconnect, skips terminal not_supported, and deduplicates concurrent triggers', async () => {
-  const [dir, dirReconn] = await Promise.all([
-    mkdtemp(join(rootDir, 'auto-retry-')),
-    mkdtemp(join(rootDir, 'auto-reconn-')),
-  ])
+test('auto-upgrade retry and terminal skips: recovers after backoff and reconnect, skips terminal not_supported, and deduplicates concurrent triggers', async (t) => {
   let reconnNow = 1_700_000_000_000
   const [app, appReconn] = await Promise.all([
-    openHubApp(dir, {
+    openHubApp(t, {
+      prefix: 'auto-retry-',
       nodeUpgradeTimeoutMs: 1_500,
       nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 140, retryMaxMs: 300 },
     }),
-    openHubApp(dirReconn, {
-      // The injected clock drives `backoffUntil`; a 10s base keeps the real-time timer re-armed on reconnect
-      // far longer than any event-loop stall, so the "no retry before expiry" check below cannot race it.
+    openHubApp(t, {
+      prefix: 'auto-reconn-',
       nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 10_000, retryMaxMs: 10_000, now: () => reconnNow },
     }),
   ])
@@ -825,223 +743,164 @@ test('auto-upgrade retry and terminal skips: recovers after backoff and reconnec
   }
 })
 
-test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mode): never auto-upgrades, sets no retry timer, emits no failure alert, allows manual upgrade and release recovery', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-unknown-mode-'))
-  const app = await openHubApp(dir, {
+test('auto-upgrade fails closed for legacy nodes missing installMode (unknown_mode): never auto-upgrades, sets no retry timer, emits no failure alert, allows manual upgrade and release recovery', async (t) => {
+  const app = await openHubApp(t, {
+    prefix: 'auto-unknown-mode-',
     nodeUpgradeTimeoutMs: 1_500,
     nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 30, retryMaxMs: 60 },
   })
-  try {
-    const wsUrl = app.hub.url.replace(/^http/, 'ws')
-    const events: HelmxEvent[] = []
-    const off = app.kernel.events.subscribe((frame) => events.push(frame.event))
-    try {
-      // 1. Legacy daemon (like an older source checkout) registers with older version and omits installMode.
-      const legacy1 = await provisionNode(app.hub.url, app.token, 'legacy-code2', '0.0.1', {
-        initialPlan: {
-          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-        },
-      })
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')?.autoUpgrade?.status === 'unknown_mode',
-        10_000,
-        'legacy node enters unknown_mode',
-      )
+  const wsUrl = app.hub.url.replace(/^http/, 'ws')
+  const events: HelmxEvent[] = []
+  t.onTestFinished(app.kernel.events.subscribe((frame) => events.push(frame.event)))
+  const legacy1 = await provisionNode(app.hub.url, app.token, 'legacy-code2', '0.0.1', {
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+    },
+  })
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')?.autoUpgrade?.status === 'unknown_mode',
+    10_000,
+    'legacy node enters unknown_mode',
+  )
+  app.autoUpgrade.onHubReady()
+  await delay(80)
+  assert.equal(legacy1.upgradeCalls.length, 0, 'legacy node without installMode must never trigger auto-upgrade')
 
-      // Trigger Hub ready re-evaluation and wait across multiple busy/retry intervals -> still zero auto-upgrade calls.
-      app.autoUpgrade.onHubReady()
-      await delay(80)
-      assert.equal(legacy1.upgradeCalls.length, 0, 'legacy node without installMode must never trigger auto-upgrade')
+  const listRes = await fetch(`${app.hub.url}/api/nodes`, { headers: authHeaders(app.token) })
+  assert.equal(listRes.status, 200)
+  const entry = ((await listRes.json()) as NodeInfo[]).find((n) => n.id === 'legacy-code2')
+  assert.equal(entry?.installMode, undefined)
+  assert.equal(entry?.autoUpgrade?.status, 'unknown_mode')
+  assert.equal(entry?.autoUpgrade?.targetVersion, hubVersion())
+  assert.equal(entry?.autoUpgrade?.attempts, 0)
+  assert.equal(entry?.autoUpgrade?.nextRetryAt, undefined, 'unknown_mode must not arm any retry timer')
+  assert.match(entry?.autoUpgrade?.reason ?? '', /unknown_mode/)
+  assert.match(entry?.autoUpgrade?.reason ?? '', /installMode/)
+  assert.match(entry?.autoUpgrade?.reason ?? '', /manually/)
+  assert.ok(
+    events.some(
+      (e) => e.type === 'node.changed' && 'node' in e && e.node.id === 'legacy-code2' && e.node.installMode === undefined && e.node.autoUpgrade?.status === 'unknown_mode',
+    ),
+    'SSE node.changed must expose unknown_mode cleanly for legacy nodes',
+  )
 
-      const listRes = await fetch(`${app.hub.url}/api/nodes`, { headers: authHeaders(app.token) })
-      assert.equal(listRes.status, 200)
-      const nodes = (await listRes.json()) as NodeInfo[]
-      const entry = nodes.find((n) => n.id === 'legacy-code2')
-      assert.equal(entry?.installMode, undefined)
-      assert.equal(entry?.autoUpgrade?.status, 'unknown_mode')
-      assert.equal(entry?.autoUpgrade?.targetVersion, hubVersion())
-      assert.equal(entry?.autoUpgrade?.attempts, 0)
-      assert.equal(entry?.autoUpgrade?.nextRetryAt, undefined, 'unknown_mode must not arm any retry timer')
-      assert.match(entry?.autoUpgrade?.reason ?? '', /unknown_mode/)
-      assert.match(entry?.autoUpgrade?.reason ?? '', /installMode/)
-      assert.match(entry?.autoUpgrade?.reason ?? '', /manually/)
+  legacy1.close()
+  await waitFor(() => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')?.online === false, 10_000, 'legacy-code2 goes offline')
+  const legacy2 = await connectFixtureNode(wsUrl, 'legacy-code2', legacy1.nodeToken, '0.0.1', {
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+    },
+  })
+  await delay(60)
+  assert.equal(legacy2.upgradeCalls.length, 0, 'reconnecting legacy node without installMode must remain fail-closed')
+  assert.equal(events.filter((e) => e.type === 'notification').length, 0, 'unknown_mode must not emit global toast notifications')
 
-      assert.ok(
-        events.some(
-          (e) =>
-            e.type === 'node.changed' &&
-            'node' in e &&
-            e.node.id === 'legacy-code2' &&
-            e.node.installMode === undefined &&
-            e.node.autoUpgrade?.status === 'unknown_mode',
-        ),
-        'SSE node.changed must expose unknown_mode cleanly for legacy nodes',
-      )
+  const manualRes = await fetch(`${app.hub.url}/api/nodes/legacy-code2/upgrade`, {
+    method: 'POST',
+    headers: authHeaders(app.token),
+    body: JSON.stringify({ targetVersion: hubVersion() }),
+  })
+  assert.equal(manualRes.status, 200, 'manual POST upgrade on legacy node must keep existing semantics')
+  const manualBody = (await manualRes.json()) as NodeUpgradeResult
+  assert.equal(manualBody.ok, true)
+  assert.equal(manualBody.upgraded, true)
+  assert.equal(manualBody.targetVersion, hubVersion())
+  assert.equal(legacy2.upgradeCalls.length, 1)
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')
+      return info?.online === true && info.version === hubVersion() && info.installMode === 'release' && info.autoUpgrade === undefined
+    },
+    10_000,
+    'manual upgrade of legacy node converges and clears unknown_mode',
+  )
+  legacy2.close()
 
-      // Disconnect and reconnect still omitting installMode -> still never calls upgradeNode and never re-notifies.
-      legacy1.close()
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')?.online === false,
-        10_000,
-        'legacy-code2 goes offline',
-      )
-      const legacy2 = await connectFixtureNode(wsUrl, 'legacy-code2', legacy1.nodeToken, '0.0.1', {
-        initialPlan: {
-          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-        },
-      })
-      await delay(60)
-      assert.equal(legacy2.upgradeCalls.length, 0, 'reconnecting legacy node without installMode must remain fail-closed')
-
-      // Passive unknown_mode skip stays completely silent on global toast notifications across reconnects.
-      const legacyNotifications = events.filter(
-        (e): e is Extract<HelmxEvent, { type: 'notification' }> => e.type === 'notification',
-      )
-      assert.equal(legacyNotifications.length, 0, 'unknown_mode must not emit global toast notifications')
-
-      // 2. Manual POST /api/nodes/:id/upgrade still allows operators to explicitly upgrade a legacy node;
-      //    once the upgraded candidate commits at Hub version with installMode=release, unknown_mode clears.
-      const manualRes = await fetch(`${app.hub.url}/api/nodes/legacy-code2/upgrade`, {
-        method: 'POST',
-        headers: authHeaders(app.token),
-        body: JSON.stringify({ targetVersion: hubVersion() }),
-      })
-      assert.equal(manualRes.status, 200, 'manual POST upgrade on legacy node must keep existing semantics')
-      const manualBody = (await manualRes.json()) as NodeUpgradeResult
-      assert.equal(manualBody.ok, true)
-      assert.equal(manualBody.upgraded, true)
-      assert.equal(manualBody.targetVersion, hubVersion())
-      assert.equal(legacy2.upgradeCalls.length, 1)
-      await waitFor(
-        () => {
-          const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-code2')
-          return info?.online === true && info.version === hubVersion() && info.installMode === 'release' && info.autoUpgrade === undefined
-        },
-        10_000,
-        'manual upgrade of legacy node converges and clears unknown_mode',
-      )
-      legacy2.close()
-
-      // 3. Recovery without manual upgrade: a legacy node (unknown_mode) that restarts into an older release daemon
-      //    reporting installMode=release clears unknown_mode and auto-upgrades cleanly.
-      const recoveryLegacy = await provisionNode(app.hub.url, app.token, 'legacy-to-release', '0.0.1')
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')?.autoUpgrade?.status === 'unknown_mode',
-        10_000,
-        'legacy-to-release initially enters unknown_mode',
-      )
-      assert.equal(recoveryLegacy.upgradeCalls.length, 0)
-      recoveryLegacy.close()
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')?.online === false,
-        10_000,
-        'legacy-to-release offline before release reconnect',
-      )
-      const releaseConn = await connectFixtureNode(wsUrl, 'legacy-to-release', recoveryLegacy.nodeToken, '0.0.1', {
-        installMode: 'release',
-        initialPlan: {
-          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-        },
-      })
-      await waitFor(() => releaseConn.upgradeCalls.length === 1, 10_000, 'explicit release reconnect clears unknown_mode and auto-upgrades')
-      await waitFor(
-        () => {
-          const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')
-          return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
-        },
-        10_000,
-        'legacy-to-release converges after release reconnect',
-      )
-      releaseConn.close()
-    } finally {
-      off()
-    }
-  } finally {
-    await app.close().catch(() => undefined)
-  }
+  const recoveryLegacy = await provisionNode(app.hub.url, app.token, 'legacy-to-release', '0.0.1')
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')?.autoUpgrade?.status === 'unknown_mode',
+    10_000,
+    'legacy-to-release initially enters unknown_mode',
+  )
+  assert.equal(recoveryLegacy.upgradeCalls.length, 0)
+  recoveryLegacy.close()
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')?.online === false,
+    10_000,
+    'legacy-to-release offline before release reconnect',
+  )
+  const releaseConn = await connectFixtureNode(wsUrl, 'legacy-to-release', recoveryLegacy.nodeToken, '0.0.1', {
+    installMode: 'release',
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+    },
+  })
+  await waitFor(() => releaseConn.upgradeCalls.length === 1, 10_000, 'explicit release reconnect clears unknown_mode and auto-upgrades')
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'legacy-to-release')
+      return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+    },
+    10_000,
+    'legacy-to-release converges after release reconnect',
+  )
+  releaseConn.close()
 })
 
-test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime installMode, transitions cleanly to source or release, and disposes cleanly', async () => {
+test('NodeAutoUpgradeCoordinator: fails closed for undefined or unknown runtime installMode, transitions cleanly to source or release, and disposes cleanly', async (t) => {
   let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0' }
   let upgradeCalls = 0
   const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: LocalizedText; body?: LocalizedText }> = []
-  const changedCount = { count: 0 }
-
-  const coord = new NodeAutoUpgradeCoordinator({
-    isEnabled: () => true,
-    isHubReady: () => true,
-    getTargetVersion: () => '0.2.0',
+  const coord = createTestCoordinator(t, {
     getOnlineNode: (id) => (id === 'n1' ? onlineNode : undefined),
     listOnlineNodeIds: () => (onlineNode !== undefined ? ['n1'] : []),
     hasNode: (id) => id === 'n1',
-    hasUpgradeInFlight: () => false,
-    describeNodeBusy: () => undefined,
     runUpgrade: async () => {
       upgradeCalls += 1
       return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
     },
-    publishNodeChanged: () => {
-      changedCount.count += 1
-    },
-    publishNotification: (payload) => {
-      notifications.push(payload)
-    },
-    log: () => {},
-    policy: { busyPollMs: 10, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
+    publishNotification: (payload) => notifications.push(payload),
+    policy: { retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
   })
-  try {
-    // 1. Missing installMode -> unknown_mode, no upgrade, no timer, no warning/error.
-    coord.onNodeOnline('n1')
-    assert.equal(upgradeCalls, 0)
-    assert.equal(coord.statusOf('n1')?.status, 'unknown_mode')
-    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    assert.equal(coord.statusOf('n1')?.attempts, 0)
-    assert.match(coord.statusOf('n1')?.reason ?? '', /did not report installMode/)
+  coord.onNodeOnline('n1')
+  assert.equal(upgradeCalls, 0)
+  assert.equal(coord.statusOf('n1')?.status, 'unknown_mode')
+  assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+  assert.equal(coord.statusOf('n1')?.attempts, 0)
+  assert.match(coord.statusOf('n1')?.reason ?? '', /did not report installMode/)
 
-    // 2. Defensive unknown runtime value -> stays fail-closed in unknown_mode, never upgrades.
-    onlineNode = { version: '0.1.0', installMode: 'custom_unknown' as unknown as NodeInstallMode }
-    coord.onNodeOnline('n1')
-    await delay(30)
-    assert.equal(upgradeCalls, 0, 'unknown runtime installMode must never trigger runUpgrade or arm timers')
-    assert.equal(coord.statusOf('n1')?.status, 'unknown_mode')
-    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    assert.match(coord.statusOf('n1')?.reason ?? '', /custom_unknown/)
+  onlineNode = { version: '0.1.0', installMode: 'custom_unknown' as unknown as NodeInstallMode }
+  coord.onNodeOnline('n1')
+  await delay(30)
+  assert.equal(upgradeCalls, 0, 'unknown runtime installMode must never trigger runUpgrade or arm timers')
+  assert.equal(coord.statusOf('n1')?.status, 'unknown_mode')
+  assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+  assert.match(coord.statusOf('n1')?.reason ?? '', /custom_unknown/)
 
-    // 3. Reconnecting as source -> transitions cleanly to source_skipped without calling runUpgrade.
-    onlineNode = { version: '0.1.0', installMode: 'source' }
-    coord.onNodeOnline('n1')
-    assert.equal(upgradeCalls, 0)
-    assert.equal(coord.statusOf('n1')?.status, 'source_skipped')
-    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    assert.equal(
-      notifications.filter((n) => n.level !== 'info').length,
-      0,
-      'neither unknown_mode nor source_skipped may emit warning/error notifications',
-    )
+  onlineNode = { version: '0.1.0', installMode: 'source' }
+  coord.onNodeOnline('n1')
+  assert.equal(upgradeCalls, 0)
+  assert.equal(coord.statusOf('n1')?.status, 'source_skipped')
+  assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+  assert.equal(notifications.filter((n) => n.level !== 'info').length, 0, 'neither unknown_mode nor source_skipped may emit warning/error notifications')
 
-    // 4. Reconnecting as explicit release -> clears skip and executes upgrade.
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    coord.onNodeOnline('n1')
-    await waitFor(() => upgradeCalls === 1, 5_000, 'explicit release triggers runUpgrade')
-    await waitFor(() => coord.statusOf('n1') === undefined, 5_000, 'status clears on upgrade completion')
-  } finally {
-    coord.dispose()
-  }
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  coord.onNodeOnline('n1')
+  await waitFor(() => upgradeCalls === 1, 5_000, 'explicit release triggers runUpgrade')
+  await waitFor(() => coord.statusOf('n1') === undefined, 5_000, 'status clears on upgrade completion')
+  coord.dispose()
   assert.equal(coord.statusOf('n1'), undefined)
   coord.onNodeOnline('n1')
   assert.equal(upgradeCalls, 1, 'disposed coordinator ignores late callbacks')
 })
 
-test('createHelmx app.close() disposes coordinator and clears kernel autoUpgradeStatusProvider', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-dispose-'))
-  const app = await openHubApp(dir, { autoStart: false })
+test('createHelmx app.close() disposes coordinator and clears kernel autoUpgradeStatusProvider', async (t) => {
+  const app = await openHubApp(t, { prefix: 'auto-dispose-', autoStart: false })
   const issued = await app.kernel.nodes.issueNodeToken('dispose-node')
-  const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'dispose-node', issued.token, '0.0.1', {
-    installMode: 'release',
-  })
+  const node = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), 'dispose-node', issued.token, '0.0.1', { installMode: 'release' })
   await waitFor(
     () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'dispose-node')?.autoUpgrade?.status === 'pending',
     5_000,
@@ -1052,123 +911,95 @@ test('createHelmx app.close() disposes coordinator and clears kernel autoUpgrade
   assert.equal(app.autoUpgrade.statusOf('dispose-node'), undefined, 'close() must dispose coordinator entries and timers')
 })
 
-test('auto-upgrade bounded retries: stays silent on intermediate failures, notifies once on exhaustion with nodes:<id> view, stops across reconnects, and recovers on manual upgrade', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-max-attempts-'))
-  const app = await openHubApp(dir, {
+test('auto-upgrade bounded retries: stays silent on intermediate failures, notifies once on exhaustion with nodes:<id> view, stops across reconnects, and recovers on manual upgrade', async (t) => {
+  const app = await openHubApp(t, {
+    prefix: 'auto-max-attempts-',
     nodeUpgradeTimeoutMs: 1_500,
     nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 30, retryMaxMs: 60, maxAttempts: 3 },
   })
+  const wsUrl = app.hub.url.replace(/^http/, 'ws')
+  const events: HelmxEvent[] = []
+  t.onTestFinished(app.kernel.events.subscribe((frame) => events.push(frame.event)))
+  const node1 = await provisionNode(app.hub.url, app.token, 'exhaust-node', '0.0.1', {
+    installMode: 'release',
+    initialPlan: { rpcResult: { ok: false, error: { code: 'unknown', message: 'npm install failed to start: spawn npm ENOENT' } } },
+  })
   try {
-    const wsUrl = app.hub.url.replace(/^http/, 'ws')
-    const events: HelmxEvent[] = []
-    const off = app.kernel.events.subscribe((frame) => events.push(frame.event))
-    try {
-      const node1 = await provisionNode(app.hub.url, app.token, 'exhaust-node', '0.0.1', {
-        installMode: 'release',
-        initialPlan: {
-          rpcResult: { ok: false, error: { code: 'unknown', message: 'npm install failed to start: spawn npm ENOENT' } },
-        },
-      })
-      try {
-        await waitFor(
-          () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.autoUpgrade?.exhausted === true,
-          10_000,
-          'exhaust-node stops automatic retries after maxAttempts',
-        )
-      } finally {
-        node1.close()
-      }
-
-      const exhaustedInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
-      assert.equal(node1.upgradeCalls.length, 3, 'must execute exactly maxAttempts (3) auto-upgrade attempts')
-      assert.equal(exhaustedInfo?.autoUpgrade?.status, 'failed')
-      assert.equal(exhaustedInfo?.autoUpgrade?.attempts, 3)
-      assert.equal(exhaustedInfo?.autoUpgrade?.exhausted, true)
-      assert.equal(exhaustedInfo?.autoUpgrade?.nextRetryAt, undefined, 'exhausted entry must not arm retry timer')
-
-      // Intermediate failures (attempts 1 and 2) emitted zero notifications; exhaustion emits one localized warning with view.
-      const exhaustWarnings = events.filter(
-        (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
-          e.type === 'notification' &&
-          'level' in e &&
-          'title' in e &&
-          e.level === 'warning' &&
-          /exhaust-node/.test(resolveLocalizedText(e.title, 'en')),
-      )
-      assert.equal(exhaustWarnings.length, 1, 'must emit exactly one warning notification upon exhaustion')
-      assert.equal(exhaustWarnings[0]?.view, 'nodes:exhaust-node')
-      assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'en'), 'Auto-upgrade failed for node exhaust-node')
-      assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'zh-CN'), '节点 exhaust-node 自动升级失败')
-      assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /stopped after 3 failed attempts/i)
-      assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'zh-CN'), /连续失败 3 次/)
-      assert.doesNotMatch(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /ENOENT/)
-      assert.match(exhaustedInfo?.autoUpgrade?.reason ?? '', /ENOENT/, 'raw diagnostics remain in NodeInfo.autoUpgrade.reason')
-
-      // Waiting past retryMaxMs and reconnecting still must NOT trigger another automatic upgrade attempt.
-      await waitFor(
-        () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.online === false,
-        10_000,
-        'exhaust-node offline before reconnect check',
-      )
-      const node2 = await connectFixtureNode(wsUrl, 'exhaust-node', node1.nodeToken, '0.0.1', {
-        installMode: 'release',
-        initialPlan: {
-          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-        },
-      })
-      try {
-        await delay(100)
-        assert.equal(node2.upgradeCalls.length, 0, 'exhausted node must not auto-retry on reconnect or timer')
-        assert.equal(app.autoUpgrade.statusOf('exhaust-node')?.exhausted, true)
-
-        // Manual upgrade after exhaustion remains allowed and clears exhausted autoUpgrade state upon convergence.
-        const manualRes = await fetch(`${app.hub.url}/api/nodes/exhaust-node/upgrade`, {
-          method: 'POST',
-          headers: authHeaders(app.token),
-          body: JSON.stringify({ targetVersion: hubVersion() }),
-        })
-        assert.equal(manualRes.status, 200)
-        await waitFor(
-          () => {
-            const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
-            return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
-          },
-          10_000,
-          'manual upgrade after exhaustion clears autoUpgrade status on convergence',
-        )
-      } finally {
-        node2.close()
-      }
-    } finally {
-      off()
-    }
+    await waitFor(
+      () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.autoUpgrade?.exhausted === true,
+      10_000,
+      'exhaust-node stops automatic retries after maxAttempts',
+    )
   } finally {
-    await app.close().catch(() => undefined)
+    node1.close()
   }
+
+  const exhaustedInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
+  assert.equal(node1.upgradeCalls.length, 3, 'must execute exactly maxAttempts (3) auto-upgrade attempts')
+  assert.equal(exhaustedInfo?.autoUpgrade?.status, 'failed')
+  assert.equal(exhaustedInfo?.autoUpgrade?.attempts, 3)
+  assert.equal(exhaustedInfo?.autoUpgrade?.exhausted, true)
+  assert.equal(exhaustedInfo?.autoUpgrade?.nextRetryAt, undefined, 'exhausted entry must not arm retry timer')
+
+  const exhaustWarnings = events.filter(
+    (e): e is Extract<HelmxEvent, { type: 'notification' }> =>
+      e.type === 'notification' && 'level' in e && 'title' in e && e.level === 'warning' && /exhaust-node/.test(resolveLocalizedText(e.title, 'en')),
+  )
+  assert.equal(exhaustWarnings.length, 1, 'must emit exactly one warning notification upon exhaustion')
+  assert.equal(exhaustWarnings[0]?.view, 'nodes:exhaust-node')
+  assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'en'), 'Auto-upgrade failed for node exhaust-node')
+  assert.equal(resolveLocalizedText(exhaustWarnings[0]!.title, 'zh-CN'), '节点 exhaust-node 自动升级失败')
+  assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /stopped after 3 failed attempts/i)
+  assert.match(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'zh-CN'), /连续失败 3 次/)
+  assert.doesNotMatch(resolveLocalizedText(exhaustWarnings[0]!.body ?? '', 'en'), /ENOENT/)
+  assert.match(exhaustedInfo?.autoUpgrade?.reason ?? '', /ENOENT/, 'raw diagnostics remain in NodeInfo.autoUpgrade.reason')
+
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')?.online === false,
+    10_000,
+    'exhaust-node offline before reconnect check',
+  )
+  const node2 = await connectFixtureNode(wsUrl, 'exhaust-node', node1.nodeToken, '0.0.1', {
+    installMode: 'release',
+    initialPlan: {
+      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+      reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+    },
+  })
+  t.onTestFinished(() => node2.close())
+  await delay(100)
+  assert.equal(node2.upgradeCalls.length, 0, 'exhausted node must not auto-retry on reconnect or timer')
+  assert.equal(app.autoUpgrade.statusOf('exhaust-node')?.exhausted, true)
+
+  const manualRes = await fetch(`${app.hub.url}/api/nodes/exhaust-node/upgrade`, {
+    method: 'POST',
+    headers: authHeaders(app.token),
+    body: JSON.stringify({ targetVersion: hubVersion() }),
+  })
+  assert.equal(manualRes.status, 200)
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'exhaust-node')
+      return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+    },
+    10_000,
+    'manual upgrade after exhaustion clears autoUpgrade status on convergence',
+  )
 })
 
-test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and busy-error offline cleanup cleanly', async () => {
-  const { HelmxError } = await import('@helmx/protocol')
-  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
-    version: '0.1.0',
-    installMode: 'release',
-  }
+test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and busy-error offline cleanup cleanly', async (t) => {
+  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0', installMode: 'release' }
   let targetVersion = '0.2.0'
   let busyPollShouldFailBusy = true
   let offlineOnBusy = false
   let upgradeCalls = 0
   const notifications: Array<{ level: 'info' | 'warning' | 'error'; title: LocalizedText; body?: LocalizedText; view?: string }> = []
 
-  const coord = new NodeAutoUpgradeCoordinator({
-    isEnabled: () => true,
-    isHubReady: () => true,
+  const coord = createTestCoordinator(t, {
     getTargetVersion: () => targetVersion,
     getOnlineNode: (id) => (id === 'n1' ? onlineNode : undefined),
     listOnlineNodeIds: () => (onlineNode !== undefined ? ['n1'] : []),
     hasNode: (id) => id === 'n1',
-    hasUpgradeInFlight: () => false,
-    describeNodeBusy: () => undefined,
     runUpgrade: async () => {
       upgradeCalls += 1
       if (busyPollShouldFailBusy) {
@@ -1177,70 +1008,49 @@ test('NodeAutoUpgradeCoordinator: handles new targetVersion after exhaustion and
       }
       throw new HelmxError('node_upgrade_failed', 'boom', 502)
     },
-    publishNodeChanged: () => {},
-    publishNotification: (payload) => {
-      notifications.push(payload)
-    },
-    log: () => {},
-    policy: { busyPollMs: 15, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 15, retryMaxMs: 30, maxAttempts: 2 },
+    publishNotification: (payload) => notifications.push(payload),
+    policy: { busyPollMs: 15, retryBaseMs: 15, retryMaxMs: 30, maxAttempts: 2 },
   })
-  try {
-    // 1. Busy error while node goes offline mid-RPC clears entry without leaving an armed pending timer.
-    offlineOnBusy = true
-    coord.onNodeOnline('n1')
-    await waitFor(() => upgradeCalls === 1, 5_000, 'first busy upgrade attempt ran')
-    await delay(40)
-    assert.equal(coord.statusOf('n1'), undefined, 'busy error after node went offline must clear entry and timer')
-    assert.equal(upgradeCalls, 1, 'must not poll busy timer after node went offline')
+  offlineOnBusy = true
+  coord.onNodeOnline('n1')
+  await waitFor(() => upgradeCalls === 1, 5_000, 'first busy upgrade attempt ran')
+  await delay(40)
+  assert.equal(coord.statusOf('n1'), undefined, 'busy error after node went offline must clear entry and timer')
+  assert.equal(upgradeCalls, 1, 'must not poll busy timer after node went offline')
 
-    // 2. Busy error while online does NOT consume failure attempts, then exhausting maxAttempts=2 for 0.2.0 stops.
-    offlineOnBusy = false
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    coord.onNodeOnline('n1')
-    await waitFor(() => {
-      if (upgradeCalls >= 2 && busyPollShouldFailBusy) busyPollShouldFailBusy = false
-      return coord.statusOf('n1')?.exhausted === true
-    }, 5_000, 'busy retry recovers without consuming attempts, then exhausts at maxAttempts=2')
-    assert.equal(coord.statusOf('n1')?.attempts, 2, 'busy race must not inflate failure attempt count')
-    assert.equal(notifications.length, 1)
-    assert.equal(notifications[0]?.view, 'nodes:n1')
+  offlineOnBusy = false
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  coord.onNodeOnline('n1')
+  await waitFor(() => {
+    if (upgradeCalls >= 2 && busyPollShouldFailBusy) busyPollShouldFailBusy = false
+    return coord.statusOf('n1')?.exhausted === true
+  }, 5_000, 'busy retry recovers without consuming attempts, then exhausts at maxAttempts=2')
+  assert.equal(coord.statusOf('n1')?.attempts, 2, 'busy race must not inflate failure attempt count')
+  assert.equal(notifications.length, 1)
+  assert.equal(notifications[0]?.view, 'nodes:n1')
 
-    // 3. New Hub targetVersion resets exhaustion and allows retrying against 0.3.0.
-    targetVersion = '0.3.0'
-    const callsBeforeBump = upgradeCalls
-    coord.onHubReady()
-    await waitFor(
-      () => upgradeCalls >= callsBeforeBump + 2 && coord.statusOf('n1')?.targetVersion === '0.3.0' && coord.statusOf('n1')?.exhausted === true,
-      5_000,
-      'new targetVersion clears previous exhaustion and retries up to maxAttempts',
-    )
-    assert.equal(notifications.length, 2)
-  } finally {
-    coord.dispose()
-  }
+  targetVersion = '0.3.0'
+  const callsBeforeBump = upgradeCalls
+  coord.onHubReady()
+  await waitFor(
+    () => upgradeCalls >= callsBeforeBump + 2 && coord.statusOf('n1')?.targetVersion === '0.3.0' && coord.statusOf('n1')?.exhausted === true,
+    5_000,
+    'new targetVersion clears previous exhaustion and retries up to maxAttempts',
+  )
+  assert.equal(notifications.length, 2)
 })
 
-test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.code alone — terminal skips never retry, busy re-parks without consuming an attempt', async () => {
-  const { HelmxError } = await import('@helmx/protocol')
+test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.code alone — terminal skips never retry, busy re-parks without consuming an attempt', async (t) => {
   const onlineNode: { version?: string; installMode?: NodeInstallMode } = { version: '0.1.0', installMode: 'release' }
   let upgradeCalls = 0
-  // Deterministic script per runUpgrade call: 1) kernel preflight source rejection shape WITHOUT any `details`
-  // payload (the code alone must classify); 2) busy; 3) not_supported, held until the busy re-park was observed.
   let releaseThirdAttempt!: () => void
-  const thirdAttemptGate = new Promise<void>((resolve) => {
-    releaseThirdAttempt = resolve
-  })
+  const thirdAttemptGate = new Promise<void>((resolve) => { releaseThirdAttempt = resolve })
+  t.onTestFinished(() => releaseThirdAttempt())
   const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
   const logs: string[] = []
-  const coord = new NodeAutoUpgradeCoordinator({
-    isEnabled: () => true,
-    isHubReady: () => true,
-    getTargetVersion: () => '0.2.0',
+  const coord = createTestCoordinator(t, {
     getOnlineNode: () => onlineNode,
     listOnlineNodeIds: () => ['n1'],
-    hasNode: () => true,
-    hasUpgradeInFlight: () => false,
-    describeNodeBusy: () => undefined,
     runUpgrade: async () => {
       upgradeCalls += 1
       if (upgradeCalls === 1) throw new HelmxError('node_upgrade_source_mode', 'node n1 is running in source/link mode', 501)
@@ -1248,57 +1058,43 @@ test('NodeAutoUpgradeCoordinator: classifies upgrade rejections by HelmxError.co
       await thirdAttemptGate
       throw new HelmxError('node_upgrade_not_supported', 'node n1 does not support upgrades (outdated @helmx/node)', 501, { nodeId: 'n1' })
     },
-    publishNodeChanged: () => {},
-    publishNotification: (payload) => {
-      notifications.push(payload)
-    },
-    log: (message) => {
-      logs.push(message)
-    },
-    // busyPollMs is wide enough for `waitFor` (10ms sampling) to observe the busy re-park before the poll fires.
-    policy: { busyPollMs: 60, connectDwellMs: 0, reconnectDwellMs: 0, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
+    publishNotification: (payload) => notifications.push(payload),
+    log: (message) => logs.push(message),
+    policy: { busyPollMs: 60, retryBaseMs: 10, retryMaxMs: 20, now: () => 1_700_000_000_000 },
   })
-  try {
-    // 1. source_mode code (no details) -> terminal source_skipped silently (no global toast) and no retry timer.
-    coord.onNodeOnline('n1')
-    await waitFor(() => coord.statusOf('n1')?.status === 'source_skipped', 5_000, 'source_mode rejection settles terminally')
-    assert.equal(coord.statusOf('n1')?.attempts, 1)
-    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    assert.deepEqual(notifications, [], 'passive source_skipped must not emit global toast notifications')
-    await delay(30)
-    assert.equal(upgradeCalls, 1, 'terminal source_skipped arms no timer, so it never retries on its own')
+  coord.onNodeOnline('n1')
+  await waitFor(() => coord.statusOf('n1')?.status === 'source_skipped', 5_000, 'source_mode rejection settles terminally')
+  assert.equal(coord.statusOf('n1')?.attempts, 1)
+  assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+  assert.deepEqual(notifications, [], 'passive source_skipped must not emit global toast notifications')
+  await delay(30)
+  assert.equal(upgradeCalls, 1, 'terminal source_skipped arms no timer, so it never retries on its own')
 
-    // 2. Re-evaluation as release drops the skip; a busy code re-parks on the poll timer without consuming the attempt.
-    coord.onNodeOnline('n1')
-    await waitFor(() => coord.statusOf('n1')?.status === 'pending', 5_000, 'busy rejection re-parks as pending')
-    assert.equal(upgradeCalls, 2)
-    assert.equal(coord.statusOf('n1')?.attempts, 0, 'busy rejection must not consume an attempt')
-    assert.equal(typeof coord.statusOf('n1')?.nextRetryAt, 'number', 'busy re-park arms the bounded poll timer')
-    assert.equal(coord.statusOf('n1')?.reason, 'another upgrade is already in progress for this node')
+  coord.onNodeOnline('n1')
+  await waitFor(() => coord.statusOf('n1')?.status === 'pending', 5_000, 'busy rejection re-parks as pending')
+  assert.equal(upgradeCalls, 2)
+  assert.equal(coord.statusOf('n1')?.attempts, 0, 'busy rejection must not consume an attempt')
+  assert.equal(typeof coord.statusOf('n1')?.nextRetryAt, 'number', 'busy re-park arms the bounded poll timer')
+  assert.equal(coord.statusOf('n1')?.reason, 'another upgrade is already in progress for this node')
 
-    // 3. The polled retry rejects with not_supported -> terminal not_supported silently (no global toast); no timer.
-    await waitFor(() => upgradeCalls === 3, 5_000, 'busy poll timer triggers the next attempt')
-    releaseThirdAttempt()
-    await waitFor(() => coord.statusOf('n1')?.status === 'not_supported', 5_000, 'not_supported rejection settles terminally')
-    assert.equal(coord.statusOf('n1')?.attempts, 1)
-    assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
-    coord.onNodeOnline('n1')
-    await delay(30)
-    assert.equal(upgradeCalls, 3, 'terminal not_supported must not re-attempt on re-evaluation')
-    assert.deepEqual(notifications, [], 'terminal not_supported must not emit global toast notifications')
-    assert.ok(
-      logs.some((line) => line.includes('node=n1 status=source_skipped target=0.2.0')) &&
-        logs.some((line) => line.includes('node=n1 status=pending target=0.2.0 retryMs=60')) &&
-        logs.some((line) => line.includes('node=n1 status=not_supported target=0.2.0')),
-      'each phase change is logged with its transition',
-    )
-  } finally {
-    releaseThirdAttempt()
-    coord.dispose()
-  }
+  await waitFor(() => upgradeCalls === 3, 5_000, 'busy poll timer triggers the next attempt')
+  releaseThirdAttempt()
+  await waitFor(() => coord.statusOf('n1')?.status === 'not_supported', 5_000, 'not_supported rejection settles terminally')
+  assert.equal(coord.statusOf('n1')?.attempts, 1)
+  assert.equal(coord.statusOf('n1')?.nextRetryAt, undefined)
+  coord.onNodeOnline('n1')
+  await delay(30)
+  assert.equal(upgradeCalls, 3, 'terminal not_supported must not re-attempt on re-evaluation')
+  assert.deepEqual(notifications, [], 'terminal not_supported must not emit global toast notifications')
+  assert.ok(
+    logs.some((line) => line.includes('node=n1 status=source_skipped target=0.2.0')) &&
+      logs.some((line) => line.includes('node=n1 status=pending target=0.2.0 retryMs=60')) &&
+      logs.some((line) => line.includes('node=n1 status=not_supported target=0.2.0')),
+    'each phase change is logged with its transition',
+  )
 })
 
-test('NodeAutoUpgradeCoordinator: upfront handshake upgradeSupport.upgrade=false skips silently with zero attempts and clears once capable', async () => {
+test('NodeAutoUpgradeCoordinator: upfront handshake upgradeSupport.upgrade=false skips silently with zero attempts and clears once capable', async (t) => {
   assert.equal(DEFAULT_AUTO_UPGRADE_CONNECT_DWELL_MS, 45_000)
   assert.equal(DEFAULT_AUTO_UPGRADE_RECONNECT_DWELL_MS, 60_000)
   let onlineNode: { version?: string; installMode?: NodeInstallMode; upgradeSupport?: { readonly upgrade: boolean } } | undefined = {
@@ -1309,95 +1105,62 @@ test('NodeAutoUpgradeCoordinator: upfront handshake upgradeSupport.upgrade=false
   let upgradeCalls = 0
   let nodeChangedCount = 0
   const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
-  const coord = new NodeAutoUpgradeCoordinator({
-    isEnabled: () => true,
-    isHubReady: () => true,
-    getTargetVersion: () => '0.2.0',
+  const coord = createTestCoordinator(t, {
     getOnlineNode: (id) => (id === 'mac' ? onlineNode : undefined),
     listOnlineNodeIds: () => (onlineNode !== undefined ? ['mac'] : []),
     hasNode: (id) => id === 'mac',
-    hasUpgradeInFlight: () => false,
-    describeNodeBusy: () => undefined,
     runUpgrade: async () => {
       upgradeCalls += 1
       return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
     },
-    publishNodeChanged: () => {
-      nodeChangedCount += 1
-    },
-    publishNotification: (payload) => {
-      notifications.push(payload)
-    },
-    log: () => {},
-    policy: { busyPollMs: 10, connectDwellMs: 0, reconnectDwellMs: 0 },
+    publishNodeChanged: () => { nodeChangedCount += 1 },
+    publishNotification: (payload) => notifications.push(payload),
   })
-  try {
-    // 1. Handshake lacks upgrade support -> immediate not_supported, zero attempts, zero notifications, zero timers.
-    coord.onNodeOnline('mac')
-    assert.equal(upgradeCalls, 0)
-    assert.equal(coord.statusOf('mac')?.status, 'not_supported')
-    assert.equal(coord.statusOf('mac')?.attempts, 0)
-    assert.equal(coord.statusOf('mac')?.nextRetryAt, undefined)
-    assert.equal(notifications.length, 0)
-    assert.equal(nodeChangedCount, 1)
+  coord.onNodeOnline('mac')
+  assert.equal(upgradeCalls, 0)
+  assert.equal(coord.statusOf('mac')?.status, 'not_supported')
+  assert.equal(coord.statusOf('mac')?.attempts, 0)
+  assert.equal(coord.statusOf('mac')?.nextRetryAt, undefined)
+  assert.equal(notifications.length, 0)
+  assert.equal(nodeChangedCount, 1)
 
-    // 2. Manual retryNow rejects upfront with 501 node_upgrade_not_supported.
-    assert.throws(
-      () => coord.retryNow('mac'),
-      (err: unknown) => err instanceof Error && 'code' in err && (err as { code?: string }).code === 'node_upgrade_not_supported',
-    )
+  assert.throws(
+    () => coord.retryNow('mac'),
+    (err: unknown) => err instanceof Error && 'code' in err && (err as { code?: string }).code === 'node_upgrade_not_supported',
+  )
 
-    // 3. Reconnecting still without upgrade support does not emit duplicate node.changed or notifications.
-    coord.onNodeOffline('mac')
-    coord.onNodeOnline('mac')
-    assert.equal(upgradeCalls, 0)
-    assert.equal(nodeChangedCount, 1)
-    assert.equal(notifications.length, 0)
+  coord.onNodeOffline('mac')
+  coord.onNodeOnline('mac')
+  assert.equal(upgradeCalls, 0)
+  assert.equal(nodeChangedCount, 1)
+  assert.equal(notifications.length, 0)
 
-    // 4. Reconnecting after upgrading @helmx/node (upgradeSupport.upgrade=true, still < targetVersion) clears skip and upgrades.
-    onlineNode = { version: '0.1.5', installMode: 'release', upgradeSupport: { upgrade: true } }
-    coord.onNodeOnline('mac')
-    await waitFor(() => upgradeCalls === 1, 5_000, 'capable release node clears handshake not_supported and upgrades')
-    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'status clears on upgrade success')
-  } finally {
-    coord.dispose()
-  }
+  onlineNode = { version: '0.1.5', installMode: 'release', upgradeSupport: { upgrade: true } }
+  coord.onNodeOnline('mac')
+  await waitFor(() => upgradeCalls === 1, 5_000, 'capable release node clears handshake not_supported and upgrades')
+  await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'status clears on upgrade success')
 })
 
-test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sleep/disconnect never exhausts retries, cooldown aligns backoff, and exhausted probe recovers silently', async () => {
-  const { HelmxError } = await import('@helmx/protocol')
+test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sleep/disconnect never exhausts retries, cooldown aligns backoff, and exhausted probe recovers silently', async (t) => {
   let now = 1_700_000_000_000
-  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = {
-    version: '0.1.0',
-    installMode: 'release',
-  }
+  let onlineNode: { version?: string; installMode?: NodeInstallMode } | undefined = { version: '0.1.0', installMode: 'release' }
   let busyReason: string | undefined
   let upgradeCalls = 0
   let nextHandler: (() => Promise<NodeUpgradeResult>) | undefined
   const notifications: Array<{ level: string; title: LocalizedText; body?: LocalizedText; view?: string }> = []
   const logs: string[] = []
 
-  const coord = new NodeAutoUpgradeCoordinator({
-    isEnabled: () => true,
-    isHubReady: () => true,
-    getTargetVersion: () => '0.2.0',
+  const coord = createTestCoordinator(t, {
     getOnlineNode: (id) => (id === 'mac' ? onlineNode : undefined),
     listOnlineNodeIds: () => (onlineNode !== undefined ? ['mac'] : []),
     hasNode: (id) => id === 'mac',
-    hasUpgradeInFlight: () => false,
     describeNodeBusy: () => busyReason,
     runUpgrade: async () => {
       upgradeCalls += 1
-      if (nextHandler !== undefined) return await nextHandler()
-      return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
+      return nextHandler !== undefined ? await nextHandler() : { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
     },
-    publishNodeChanged: () => {},
-    publishNotification: (payload) => {
-      notifications.push(payload)
-    },
-    log: (line) => {
-      logs.push(line)
-    },
+    publishNotification: (payload) => notifications.push(payload),
+    log: (line) => logs.push(line),
     policy: {
       busyPollMs: 15,
       connectDwellMs: 40,
@@ -1410,205 +1173,158 @@ test('NodeAutoUpgradeCoordinator: stability dwell filters DarkWake glitches, sle
     },
   })
 
-  try {
-    // 1. Brief connect glitch during connectDwellMs -> 0 upgrade calls, clean offline drop.
-    coord.onNodeOnline('mac')
-    assert.equal(coord.statusOf('mac')?.status, 'pending')
-    await delay(10)
-    onlineNode = undefined
-    coord.onNodeOffline('mac')
-    await delay(50)
-    assert.equal(upgradeCalls, 0, 'brief DarkWake before connectDwellMs must not trigger upgrade')
-    assert.equal(coord.statusOf('mac'), undefined)
+  coord.onNodeOnline('mac')
+  assert.equal(coord.statusOf('mac')?.status, 'pending')
+  await delay(10)
+  onlineNode = undefined
+  coord.onNodeOffline('mac')
+  await delay(50)
+  assert.equal(upgradeCalls, 0, 'brief DarkWake before connectDwellMs must not trigger upgrade')
+  assert.equal(coord.statusOf('mac'), undefined)
 
-    // 2. Stable connect passes connectDwellMs, then node_offline rejects without consuming attempts.
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    nextHandler = async () => {
-      throw new HelmxError('node_offline', 'node offline: mac', 409)
-    }
-    coord.onNodeOnline('mac')
-    now += 40
-    await waitFor(() => upgradeCalls === 1, 5_000, 'stable connect passes connectDwellMs and attempts upgrade')
-    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'node_offline on attempt 1 clears cleanly without counting attempts')
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  nextHandler = async () => { throw new HelmxError('node_offline', 'node offline: mac', 409) }
+  coord.onNodeOnline('mac')
+  now += 40
+  await waitFor(() => upgradeCalls === 1, 5_000, 'stable connect passes connectDwellMs and attempts upgrade')
+  await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'node_offline on attempt 1 clears cleanly without counting attempts')
 
-    // 3. Mid-flight disconnect/sleep interruption backs off via transientInterrupts without exhausting retries.
-    for (let i = 0; i < 3; i += 1) {
-      let releaseRun!: () => void
-      nextHandler = () =>
-        new Promise<NodeUpgradeResult>((_resolve, reject) => {
-          releaseRun = () => reject(new HelmxError('node_upgrade_unconfirmed', 'sleep disconnect', 502))
-        })
-      now += 1_000
-      onlineNode = { version: '0.1.0', installMode: 'release' }
-      coord.onNodeOnline('mac')
-      now += 80
-      await waitFor(() => upgradeCalls === 2 + i, 5_000, `transient run ${i + 1} starts`)
-      onlineNode = undefined
-      coord.onNodeOffline('mac')
-      releaseRun()
-      await waitFor(
-        () => coord.statusOf('mac')?.status === 'failed',
-        5_000,
-        `transient run ${i + 1} settles as failed`,
-      )
-      assert.equal(coord.statusOf('mac')?.attempts, 0, 'disconnect during upgrade must not consume attempts')
-      assert.equal(coord.statusOf('mac')?.exhausted, undefined, 'sleep/disconnect must never exhaust retries')
-      assert.equal(notifications.length, 0, 'transient disconnects must stay silent')
-    }
-
-    // 4. Reconnect after long sleep where backoffUntil already expired MUST STILL honor reconnectDwellMs.
-    now += 10_000
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    nextHandler = async () => {
-      throw new HelmxError('node_upgrade_cooldown', 'in cooldown', 409, { retryAfterMs: 60 })
-    }
-    coord.onNodeOnline('mac')
-    await delay(25)
-    assert.equal(upgradeCalls, 4, 'reconnect after expired backoffUntil must still wait for reconnectDwellMs')
-    assert.equal(coord.statusOf('mac')?.status, 'failed')
-    now += 80
-    await waitFor(() => upgradeCalls === 5, 5_000, 'reconnectDwellMs elapses and triggers upgrade')
-
-    // 5. node_upgrade_cooldown aligns backoffUntil without consuming attempts or emitting notifications.
-    assert.equal(coord.statusOf('mac')?.attempts, 0, 'cooldown rejection must not consume an attempt')
-    assert.equal(notifications.length, 0)
-    now += 100
-    nextHandler = async () => {
-      throw new HelmxError('node_upgrade_failed', 'disk full on continuous online node', 502)
-    }
-    await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'continuous online failures exhaust after maxAttempts=2')
-    assert.equal(coord.statusOf('mac')?.attempts, 2)
-    assert.equal(notifications.length, 1, 'exhaustion emits exactly one warning notification')
-
-    // 6. Reconnect before exhaustedProbeCooldownMs stays suppressed; after cooldown + reconnectDwellMs it runs one silent probe.
-    onlineNode = undefined
-    coord.onNodeOffline('mac')
-    now += 100
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    coord.onNodeOnline('mac')
-    await delay(100)
-    assert.equal(coord.statusOf('mac')?.exhausted, true, 'must not probe before exhaustedProbeCooldownMs')
-
-    onlineNode = undefined
-    coord.onNodeOffline('mac')
+  for (let i = 0; i < 3; i += 1) {
+    let releaseRun!: () => void
+    nextHandler = () => new Promise<NodeUpgradeResult>((_resolve, reject) => {
+      releaseRun = () => reject(new HelmxError('node_upgrade_unconfirmed', 'sleep disconnect', 502))
+    })
     now += 1_000
     onlineNode = { version: '0.1.0', installMode: 'release' }
-    const callsBeforeProbe = upgradeCalls
-    nextHandler = async () => {
-      throw new HelmxError('node_upgrade_failed', 'still broken on probe', 502)
-    }
     coord.onNodeOnline('mac')
-    await delay(25)
-    assert.equal(upgradeCalls, callsBeforeProbe, 'exhausted self-healing probe still respects reconnectDwellMs')
     now += 80
-    await waitFor(() => upgradeCalls === callsBeforeProbe + 1, 5_000, 'self-healing probe executes after dwell')
-    await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'failed probe returns cleanly to exhausted')
-    assert.equal(notifications.length, 1, 'failed self-healing probe must not duplicate warning notifications')
-
-    // 7. Exhausted node hitting busy gate during self-healing probe preserves exhausted state until idle, then succeeds.
+    await waitFor(() => upgradeCalls === 2 + i, 5_000, `transient run ${i + 1} starts`)
     onlineNode = undefined
     coord.onNodeOffline('mac')
-    now += 1_000
-    busyReason = 'active conversation turn'
-    onlineNode = { version: '0.1.0', installMode: 'release' }
-    const callsWhileBusy = upgradeCalls
-    nextHandler = async () => {
-      onlineNode = { version: '0.2.0', installMode: 'release' }
-      return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
-    }
-    coord.onNodeOnline('mac')
-    now += 80
-    await delay(35)
-    assert.equal(upgradeCalls, callsWhileBusy, 'exhausted probe must not interrupt busy node')
-    assert.equal(coord.statusOf('mac')?.exhausted, true, 'busy gate during probe must preserve exhausted=true')
-    busyReason = undefined
-    await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'successful self-healing probe converges after idle and clears entry')
-    assert.ok(logs.some((line) => line.includes('cooldownMs=60')), 'cooldown alignment is logged')
-  } finally {
-    coord.dispose()
+    releaseRun()
+    await waitFor(() => coord.statusOf('mac')?.status === 'failed', 5_000, `transient run ${i + 1} settles as failed`)
+    assert.equal(coord.statusOf('mac')?.attempts, 0, 'disconnect during upgrade must not consume attempts')
+    assert.equal(coord.statusOf('mac')?.exhausted, undefined, 'sleep/disconnect must never exhaust retries')
+    assert.equal(notifications.length, 0, 'transient disconnects must stay silent')
   }
+
+  now += 10_000
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  nextHandler = async () => { throw new HelmxError('node_upgrade_cooldown', 'in cooldown', 409, { retryAfterMs: 60 }) }
+  coord.onNodeOnline('mac')
+  await delay(25)
+  assert.equal(upgradeCalls, 4, 'reconnect after expired backoffUntil must still wait for reconnectDwellMs')
+  assert.equal(coord.statusOf('mac')?.status, 'failed')
+  now += 80
+  await waitFor(() => upgradeCalls === 5, 5_000, 'reconnectDwellMs elapses and triggers upgrade')
+
+  assert.equal(coord.statusOf('mac')?.attempts, 0, 'cooldown rejection must not consume an attempt')
+  assert.equal(notifications.length, 0)
+  now += 100
+  nextHandler = async () => { throw new HelmxError('node_upgrade_failed', 'disk full on continuous online node', 502) }
+  await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'continuous online failures exhaust after maxAttempts=2')
+  assert.equal(coord.statusOf('mac')?.attempts, 2)
+  assert.equal(notifications.length, 1, 'exhaustion emits exactly one warning notification')
+
+  onlineNode = undefined
+  coord.onNodeOffline('mac')
+  now += 100
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  coord.onNodeOnline('mac')
+  await delay(100)
+  assert.equal(coord.statusOf('mac')?.exhausted, true, 'must not probe before exhaustedProbeCooldownMs')
+
+  onlineNode = undefined
+  coord.onNodeOffline('mac')
+  now += 1_000
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  const callsBeforeProbe = upgradeCalls
+  nextHandler = async () => { throw new HelmxError('node_upgrade_failed', 'still broken on probe', 502) }
+  coord.onNodeOnline('mac')
+  await delay(25)
+  assert.equal(upgradeCalls, callsBeforeProbe, 'exhausted self-healing probe still respects reconnectDwellMs')
+  now += 80
+  await waitFor(() => upgradeCalls === callsBeforeProbe + 1, 5_000, 'self-healing probe executes after dwell')
+  await waitFor(() => coord.statusOf('mac')?.exhausted === true, 5_000, 'failed probe returns cleanly to exhausted')
+  assert.equal(notifications.length, 1, 'failed self-healing probe must not duplicate warning notifications')
+
+  onlineNode = undefined
+  coord.onNodeOffline('mac')
+  now += 1_000
+  busyReason = 'active conversation turn'
+  onlineNode = { version: '0.1.0', installMode: 'release' }
+  const callsWhileBusy = upgradeCalls
+  nextHandler = async () => {
+    onlineNode = { version: '0.2.0', installMode: 'release' }
+    return { ok: true, previousVersion: '0.1.0', targetVersion: '0.2.0', upgraded: true }
+  }
+  coord.onNodeOnline('mac')
+  now += 80
+  await delay(35)
+  assert.equal(upgradeCalls, callsWhileBusy, 'exhausted probe must not interrupt busy node')
+  assert.equal(coord.statusOf('mac')?.exhausted, true, 'busy gate during probe must preserve exhausted=true')
+  busyReason = undefined
+  await waitFor(() => coord.statusOf('mac') === undefined, 5_000, 'successful self-healing probe converges after idle and clears entry')
+  assert.ok(logs.some((line) => line.includes('cooldownMs=60')), 'cooldown alignment is logged')
 })
 
-test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/retry: validates eligibility, respects busy gate, passes force=true, and recovers exhausted node', async () => {
-  const dir = await mkdtemp(join(rootDir, 'auto-manual-retry-'))
-  const app = await openHubApp(dir, {
+test('NodeAutoUpgradeCoordinator.retryNow and POST /api/nodes/:id/auto-upgrade/retry: validates eligibility, respects busy gate, passes force=true, and recovers exhausted node', async (t) => {
+  const app = await openHubApp(t, {
+    prefix: 'auto-manual-retry-',
     nodeUpgradeTimeoutMs: 1_500,
     nodeAutoUpgradePolicy: { busyPollMs: 20, retryBaseMs: 20, retryMaxMs: 40, maxAttempts: 1 },
   })
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'retry-ui-node', '0.0.1', {
-      installMode: 'release',
-      initialPlan: {
-        rpcResult: { ok: false, error: { code: 'unknown', message: 'initial failure' } },
-      },
-    })
-    await waitFor(
-      () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')?.autoUpgrade?.exhausted === true,
-      10_000,
-      'retry-ui-node exhausts first attempt',
-    )
+  const node = await provisionNode(app.hub.url, app.token, 'retry-ui-node', '0.0.1', {
+    installMode: 'release',
+    initialPlan: { rpcResult: { ok: false, error: { code: 'unknown', message: 'initial failure' } } },
+  })
+  t.onTestFinished(() => node.close())
+  await waitFor(
+    () => app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')?.autoUpgrade?.exhausted === true,
+    10_000,
+    'retry-ui-node exhausts first attempt',
+  )
 
-    // Switch fixture plan to succeed only when force=true (verifies cooldown bypass without permitting downgrades)
-    // and verify the HTTP route clears exhaustion and converges the node.
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-      onUpgrade: async (input) => {
-        if (input.force !== true) {
-          return {
-            ok: false,
-            error: { code: 'cooldown', message: 'still in cooldown', retryAfterMs: 60_000 } as unknown as {
-              code: 'invalid'
-              message: string
-            },
-          }
+  node.setPlan({
+    rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+    onUpgrade: async (input) => {
+      if (input.force !== true) {
+        return {
+          ok: false,
+          error: { code: 'cooldown', message: 'still in cooldown', retryAfterMs: 60_000 } as unknown as {
+            code: 'invalid'
+            message: string
+          },
         }
-        const plan: FixturePlan = {
-          rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
-          reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
-        }
-        setTimeout(() => {
-          void connectCandidate(
-            app.hub.url.replace(/^http/, 'ws'),
-            'retry-ui-node',
-            node.nodeToken,
-            hubVersion(),
-            input.attemptId ?? '',
-            plan,
-          )
-        }, 10).unref()
-        return plan.rpcResult
-      },
-    })
+      }
+      const plan: FixturePlan = {
+        rpcResult: { ok: true, value: { ok: true, previousVersion: '0.0.1', targetVersion: hubVersion(), upgraded: true } },
+        reconnect: { candidateVersion: hubVersion(), previousVersion: '0.0.1', installMode: 'release' },
+      }
+      setTimeout(() => {
+        void connectCandidate(app.hub.url.replace(/^http/, 'ws'), 'retry-ui-node', node.nodeToken, hubVersion(), input.attemptId ?? '', plan)
+      }, 10).unref()
+      return plan.rpcResult
+    },
+  })
 
-    const retryRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-    })
-    assert.equal(retryRes.status, 200)
-    const retryBody = (await retryRes.json()) as { ok: boolean; autoUpgrade: { status: string; targetVersion: string } }
-    assert.equal(retryBody.ok, true)
-    assert.equal(retryBody.autoUpgrade.targetVersion, hubVersion())
+  const retryRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, { method: 'POST', headers: authHeaders(app.token) })
+  assert.equal(retryRes.status, 200)
+  const retryBody = (await retryRes.json()) as { ok: boolean; autoUpgrade: { status: string; targetVersion: string } }
+  assert.equal(retryBody.ok, true)
+  assert.equal(retryBody.autoUpgrade.targetVersion, hubVersion())
 
-    await waitFor(
-      () => {
-        const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')
-        return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
-      },
-      10_000,
-      'manual retry endpoint bypasses cooldown with force=true and converges node',
-    )
+  await waitFor(
+    () => {
+      const info = app.kernel.nodes.listNodesSync().find((n) => n.id === 'retry-ui-node')
+      return info?.online === true && info.version === hubVersion() && info.autoUpgrade === undefined
+    },
+    10_000,
+    'manual retry endpoint bypasses cooldown with force=true and converges node',
+  )
 
-    // Already up-to-date node rejects explicitly with 409 node_already_up_to_date.
-    const upToDateRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-    })
-    assert.equal(upToDateRes.status, 409)
-    const upToDateBody = (await upToDateRes.json()) as { error: { code: string } }
-    assert.equal(upToDateBody.error.code, 'node_already_up_to_date')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
+  const upToDateRes = await fetch(`${app.hub.url}/api/nodes/retry-ui-node/auto-upgrade/retry`, { method: 'POST', headers: authHeaders(app.token) })
+  assert.equal(upToDateRes.status, 409)
+  assert.equal(((await upToDateRes.json()) as { error: { code: string } }).error.code, 'node_already_up_to_date')
 })
 })

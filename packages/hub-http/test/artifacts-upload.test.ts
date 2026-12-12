@@ -10,7 +10,7 @@
  *   - GET list includes the newly uploaded artifact.
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, it, test } from 'vitest'
 import { join, resolve } from 'node:path'
 import fsp, { realpath, stat, symlink, writeFile } from 'node:fs/promises'
 import {
@@ -24,18 +24,14 @@ import {
   PluginHost,
   type PluginHostBackend,
 } from '@helmx/kernel'
-
 import { AccountService, CredentialService, ProfileService, ProviderService, SkillService } from '@helmx/platform'
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '../src/index.js'
+import { createHubHandler, type KernelHttpTarget } from '../src/index.js'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { MemoryDocStore } from '@helmx/kernel/testing'
-import { deferred, makeConversationSummary } from '@helmx/test-kit'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
-
-// ---------------------------------------------------------------------------
-// Test harness
-// ---------------------------------------------------------------------------
+import { deferred } from '@helmx/test-kit'
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import { callHubHandler, createHttpTestKernel, makeSummary as summary } from './helpers/mock-kernel.js'
 
 let dataDir: string
 let artifacts: ArtifactService
@@ -44,23 +40,11 @@ let token: string | undefined
 let handler: ReturnType<typeof createHubHandler>
 const conversations = new Map<number, ConversationSummary>()
 
-class NoopEventHub implements HttpEventHub {
-  openStream(): never {
-    throw new HelmxError('not_implemented', 'global event stream is not wired in this test kernel', 501)
-  }
-}
-
-function summary(id: number, title: string): ConversationSummary {
-  const now = Date.now()
-  return makeConversationSummary({ id, title, model: 'faux/model', createdAt: now, updatedAt: now })
-}
-
 function makeKernel(): KernelHttpTarget {
-  return {
+  return createHttpTestKernel({
     dataDir,
     auth: new AccountService(dataDir),
     processTokens: new ProcessTokenAuthority(dataDir),
-    events: new NoopEventHub(),
     profiles: new ProfileService(dataDir),
     skills: new SkillService(dataDir),
     credentials: new CredentialService(dataDir),
@@ -73,109 +57,19 @@ function makeKernel(): KernelHttpTarget {
       docs: new MemoryDocStore(),
     }),
     stash,
-    nodes: {
-      listNodes() { throw new Error('this artifact fixture does not provide node management') },
-      async issueNodeToken() { throw new Error('this artifact fixture does not sign node identities') },
-      async removeNode() { throw new Error('this artifact fixture does not remove nodes') },
-      async execEnv() { throw new Error('this artifact fixture does not execute node commands') },
-    },
     conversations: {
-      listConversations() {
-        return [...conversations.values()]
-      },
+      listConversations: () => [...conversations.values()],
       async getConversationDetail(id: number) {
         const found = conversations.get(id)
         if (found === undefined) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
         return { ...found, entries: [] }
       },
-      async getConversationEntry(id: number, entryId: number) {
-        if (!conversations.has(id)) throw new HelmxError('not_found', `conversation not found: ${id}`, 404)
-        throw new HelmxError('not_found', `entry ${entryId} not found in conversation ${id}`, 404)
-      },
-      async createConversation(init?: { title?: string }) {
-        const id = Math.max(0, ...conversations.keys()) + 1
-        const created = summary(id, init?.title ?? `conversation ${id}`)
-        conversations.set(id, created)
-        return created
-      },
-      async updateConversation(id: number) {
-        return conversations.get(id) ?? summary(id, 'x')
-      },
-      async deleteConversation(id: number) {
-        conversations.delete(id)
-      },
-      async deleteConversations(ids: readonly number[]) {
-        const deleted: number[] = []
-        const failures: Array<{ id: number; code: string; message: string }> = []
-        for (const id of ids) {
-          if (!conversations.has(id)) {
-            failures.push({ id, code: 'not_found', message: `conversation not found: ${id}` })
-            continue
-          }
-          conversations.delete(id)
-          deleted.push(id)
-        }
-        return { deleted, failures }
-      },
-      async submitInput() {
-        return { submissionId: 'sub-mock' }
-      },
-      async waitForInput(id: number, submissionId: string) {
-        return { conversationId: id, submissionId, text: '', entry: { id: 'e', kind: 'pi.assistant' } }
-      },
-      async abortConversation() {},
-      async resetConversation(id: number) {
-        return conversations.get(id) ?? summary(id, 'x')
-      },
-      async compactConversation(id: number) {
-        return { taskId: 1, conversation: conversations.get(id) ?? summary(id, 'x') }
-      },
-      async forkConversation(id: number) {
-        return summary(id + 100, `conversation ${id} (fork)`)
-      },
-      async search() {
-        return []
-      },
     },
-    asks: {
-      listAsks() {
-        return []
-      },
-      async answerAsk() {
-        throw new Error('unused')
-      },
-      async cancelAsk() {
-        throw new Error('unused')
-      },
-    },
-    models: {
-      listModels: async () => ({ models: [], thinkingLevels: {} }),
-      listModelProviders: () => [],
-    },
-  } as unknown as KernelHttpTarget
+  })
 }
 
-async function call(
-  method: string,
-  path: string,
-  opts?: { body?: BodyInit; headers?: Record<string, string> },
-): Promise<{ status: number; body: any; headers: Headers }> {
-  const headers: Record<string, string> = { ...(opts?.headers ?? {}) }
-  if (token !== undefined) headers.authorization = `Bearer ${token}`
-  const request = new Request(`http://127.0.0.1:3202${path}`, {
-    method,
-    headers,
-    ...(opts?.body !== undefined ? { body: opts.body } : {}),
-  })
-  const response = await handler(request)
-  const text = await response.text()
-  let parsed: any
-  try {
-    parsed = text.length > 0 ? JSON.parse(text) : null
-  } catch {
-    parsed = text
-  }
-  return { status: response.status, body: parsed, headers: response.headers }
+function call(method: string, path: string, opts?: { body?: BodyInit; headers?: Record<string, string> }) {
+  return callHubHandler(handler, method, path, { rawBody: opts?.body, headers: opts?.headers, token })
 }
 
 beforeAll(async () => {
@@ -405,53 +299,51 @@ test('HTTP JSON branch: empty contentBase64 = 0-byte artifact (valid)', async ()
   assert.equal(res.body.size, 0)
 })
 
-test('HTTP invalid base64 returns 400 validation_error', async () => {
-  const res = await call('POST', '/api/conversations/1/artifacts', {
+it.each([
+  {
+    label: 'invalid base64',
+    path: '/api/conversations/1/artifacts',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }),
-  })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
-})
-
-test('HTTP missing filename returns 400 (neither header nor ?name=)', async () => {
-  const res = await call('POST', '/api/conversations/1/artifacts', {
+    body: JSON.stringify({ name: 'x.bin', contentBase64: '!!!not-base64!!!' }) as BodyInit,
+    status: 400,
+    code: 'validation_error',
+  },
+  {
+    label: 'missing filename (neither header nor ?name=)',
+    path: '/api/conversations/1/artifacts',
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
-  })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
-})
-
-test('HTTP binary stream over limit returns 413 artifact_too_large (content-length preflight)', async () => {
-  const oversized = new Uint8Array(1024)
-  const res = await call('POST', '/api/conversations/1/artifacts?name=big.bin', {
-    headers: {
-      'content-type': 'application/octet-stream',
-      'content-length': String(MAX_ARTIFACT_BYTES + 1),
-    },
-    body: oversized as unknown as BodyInit,
-  })
-  assert.equal(res.status, 413)
-  assert.equal(res.body.error.code, 'artifact_too_large')
-})
-
-test('HTTP missing conversation returns 404 (without leaving orphan artifact)', async () => {
-  const res = await call('POST', '/api/conversations/999/artifacts?name=x.bin', {
+    status: 400,
+    code: 'validation_error',
+  },
+  {
+    label: 'binary stream over limit (content-length preflight)',
+    path: '/api/conversations/1/artifacts?name=big.bin',
+    headers: { 'content-type': 'application/octet-stream', 'content-length': String(MAX_ARTIFACT_BYTES + 1) },
+    body: new Uint8Array(1024) as unknown as BodyInit,
+    status: 413,
+    code: 'artifact_too_large',
+  },
+  {
+    label: 'missing conversation',
+    path: '/api/conversations/999/artifacts?name=x.bin',
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
-  })
-  assert.equal(res.status, 404)
-  assert.equal(res.body.error.code, 'not_found')
-})
-
-test('HTTP invalid filename ../ returns 400', async () => {
-  const res = await call('POST', '/api/conversations/1/artifacts?name=../evil', {
+    status: 404,
+    code: 'not_found',
+  },
+  {
+    label: 'invalid filename ../',
+    path: '/api/conversations/1/artifacts?name=../evil',
     headers: { 'content-type': 'application/octet-stream' },
     body: new Uint8Array([1]) as unknown as BodyInit,
-  })
-  assert.equal(res.status, 400)
-  assert.equal(res.body.error.code, 'validation_error')
+    status: 400,
+    code: 'validation_error',
+  },
+])('HTTP artifact upload error ($label) returns $status $code', async ({ path, headers, body, status, code }) => {
+  const res = await call('POST', path, { headers: headers as Record<string, string>, body })
+  assert.equal(res.status, status)
+  assert.equal(res.body.error.code, code)
 })
 
 test('HTTP text upload triggers redaction (no secret leaks); GET list includes uploaded artifact', async () => {
@@ -517,14 +409,11 @@ test('HTTP GET /api/artifacts/:id/content: returns private immutable cache heade
   assert.notEqual(missing.headers.get('cache-control'), 'private, max-age=31536000, immutable')
 })
 
-test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', async () => {
+test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_NOFOLLOW, copyFilePrivate sets 0600 before rename, and MIME/UTF-8 redaction guards binary vs text', async (t) => {
   const { copyFilePrivate } = await import('@helmx/env-io')
-  const { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-
-  const testRoot = mkdtempSync(join(tmpdir(), 'helmx-art-sec-'))
-  try {
-    const localStash = new SecretStash()
+  const { mkdirSync, readFileSync, symlinkSync, writeFileSync, existsSync, chmodSync } = await import('node:fs')
+  const testRoot = await useTempDir(t, 'helmx-art-sec-')
+  const localStash = new SecretStash()
     localStash.addRedaction('sk-art-secret-999')
     const isolatedDir = join(testRoot, 'data')
     mkdirSync(isolatedDir, { recursive: true })
@@ -608,7 +497,4 @@ test('artifact write/delete enforce 3-layer symlink isolation, read enforces O_N
     )
     assert.equal(existsSync(join(outsideTarget, 'keep.txt')), true, 'deleteConversation must never unlink symlinked outside target')
     assert.equal(readFileSync(join(outsideTarget, 'keep.txt'), 'utf8'), 'must-stay-intact')
-  } finally {
-    await fsp.rm(testRoot, { recursive: true, force: true }).catch(() => {})
-  }
 })

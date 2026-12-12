@@ -15,8 +15,9 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import type http from 'node:http'
 import type { HubListenInfo } from '@helmx/kernel'
+import { waitFor } from '@helmx/test-kit'
 import { startHub, writeWebResponse, type HttpEventHub, type NodeServerKernelTarget } from '../src/index.js'
-import { serializeEventFrame, type EventStreamHandle, type EventStreamSink } from '@helmx/kernel'
+import { TestEventHub, createHttpTestKernel } from './helpers/mock-kernel.js'
 
 // ---------------------------------------------------------------------------
 // writeWebResponse: mock `ServerResponse` objects
@@ -123,44 +124,14 @@ test('writeWebResponse: streaming response rejects on res error and destroys (ca
 // startHub: real listener with a minimal kernel stub
 // ---------------------------------------------------------------------------
 
-/** Minimal kernel: bearer gate only (`verifyToken` configurable) plus an event hub counting live stream handles. */
-class CountingEventHub implements HttpEventHub {
-  live = 0
-  openStream(sink: EventStreamSink): EventStreamHandle {
-    this.live += 1
-    let open = true
-    const close = (): void => {
-      if (!open) return
-      open = false
-      this.live -= 1
-      sink.close()
-    }
-    return {
-      handshake: [serializeEventFrame('snapshot', { seq: 0 })],
-      replay: [],
-      goLive: (): boolean => open,
-      close,
-    }
-  }
-}
-
 function makeStubKernel(
   overrides: { verifyToken?: (token: string) => Promise<boolean>; events?: HttpEventHub } & Partial<NodeServerKernelTarget> = {},
 ): NodeServerKernelTarget {
-  return {
+  return createHttpTestKernel({
     auth: { verifyToken: overrides.verifyToken ?? (async () => true) },
-    events: overrides.events ?? new CountingEventHub(),
+    events: overrides.events ?? new TestEventHub(),
     ...overrides,
-  } as unknown as NodeServerKernelTarget
-}
-
-/** Poll until `predicate` holds (bounded); the abort path is asynchronous relative to the client side. */
-async function waitFor(condition: () => boolean, label: string, timeoutMs = 5_000): Promise<void> {
-  const start = Date.now()
-  while (!condition()) {
-    if (Date.now() - start > timeoutMs) assert.fail(`timed out waiting for ${label}`)
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
+  }) as unknown as NodeServerKernelTarget
 }
 
 test('startHub(port:0) binds 127.0.0.1, reports url/port and writes listen info back to the kernel hooks', async () => {
@@ -216,7 +187,7 @@ test('startHub real listener: bearer gate and CORS envelope of the kernel handle
 })
 
 test('client disconnect aborts the in-flight request signal: SSE subscription is released without waiting for close()', async () => {
-  const events = new CountingEventHub()
+  const events = new TestEventHub()
   const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   try {
     const client = new AbortController()
@@ -227,14 +198,17 @@ test('client disconnect aborts the in-flight request signal: SSE subscription is
     assert.ok(new TextDecoder().decode(first.value).includes('snapshot'))
     assert.equal(events.live, 1)
     client.abort()
-    await waitFor(() => events.live === 0, 'SSE subscription release after client disconnect')
+    await waitFor(() => events.live === 0, {
+      timeoutMs: 5_000,
+      message: 'SSE subscription release after client disconnect',
+    })
   } finally {
     await hub.close()
   }
 })
 
 test('close() aborts in-flight requests (SSE), releases subscriptions and finishes promptly', async () => {
-  const events = new CountingEventHub()
+  const events = new TestEventHub()
   const hub = await startHub({ kernel: makeStubKernel({ events }), port: 0 })
   const sse = await fetch(`${hub.url}/api/events`, { headers: { authorization: 'Bearer t' } })
   assert.equal(sse.status, 200)
@@ -245,5 +219,8 @@ test('close() aborts in-flight requests (SSE), releases subscriptions and finish
   await hub.close()
   const elapsed = Date.now() - start
   assert.ok(elapsed < 5_000, `close should finish promptly, actual ${elapsed}ms`)
-  await waitFor(() => events.live === 0, 'SSE subscription release after close()')
+  await waitFor(() => events.live === 0, {
+    timeoutMs: 5_000,
+    message: 'SSE subscription release after close()',
+  })
 })

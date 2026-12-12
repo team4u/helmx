@@ -14,32 +14,22 @@ import { join } from 'node:path'
 import { HelmxError, isSkillAvailable, parseSkillFrontmatter } from '@helmx/protocol'
 import { FileNotFoundError } from '@helmx/env-io'
 import { defaultExternalSkillRoots, SkillService } from '../src/index.js'
+import { seedSkill as seedSkillFixture } from './helpers/platform-fixtures.js'
 
 const scratchRoot = await mkdtemp(join(tmpdir(), 'helmx-skills-ext-'))
 
-/** Create an isolated temporary dataDir / external root. */
 async function freshDir(label: string): Promise<string> {
   const dir = join(scratchRoot, label)
   await mkdir(dir, { recursive: true })
   return dir
 }
 
-/** Seed a skill under the specified skills root (with optional custom frontmatter). */
-async function seedSkill(
-  root: string,
-  id: string,
-  opts: { skillMd?: string; refs?: string[] } = {},
-): Promise<void> {
-  const dir = join(root, id)
-  await mkdir(join(dir, 'references'), { recursive: true })
-  await writeFile(
-    join(dir, 'SKILL.md'),
-    opts.skillMd ?? `---\nname: ${id} skill\ndescription: test skill ${id}\n---\n\nbody text ${id}.\n`,
-  )
-  for (const ref of opts.refs ?? []) {
-    await writeFile(join(dir, ref), `# ${ref}\nsee content ${id}.\n`)
-  }
-}
+const seedSkill = (root: string, id: string, opts: { skillMd?: string; refs?: string[] } = {}) =>
+  seedSkillFixture(root, id, opts.refs ?? [], {
+    direct: true,
+    skillMd: opts.skillMd,
+    body: `body text ${id}.`,
+  })
 
 test('defaultExternalSkillRoots points to ~/.agents/skills independently of HELMX_DATA_DIR', () => {
   assert.deepEqual(defaultExternalSkillRoots(), [join(homedir(), '.agents', 'skills')])

@@ -14,13 +14,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { withTimeout } from '@helmx/test-kit'
 import { mkdtempSync, rmSync } from 'node:fs'
-import {
-  attachNodeWsGateway,
-  attachNodeTunnelGateway,
-  createEnvFabric,
-} from '../src/index.js'
 import { createNodeDaemon } from '@helmx/node'
 import { testRegistryOf } from '../src/testing.js'
+import { startFabricHub } from './helpers/envfabric-fixtures.js'
 
 let rootDir: string
 
@@ -32,25 +28,15 @@ afterAll(async () => {
   rmSync(rootDir, { recursive: true, force: true })
 })
 
-/** Minimal EnvFabric Hub (HTTP server + both gateways + real daemon). */
 async function startHub(
   authenticate: (nodeId: string, token: string) => boolean,
   nodeId: string,
   envServer?: Parameters<typeof createNodeDaemon>[0]['envServer'],
 ) {
-  const fabric = createEnvFabric({ authenticate, heartbeatIntervalMs: 60_000, heartbeatTimeoutMs: 60_000 })
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404)
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  assert.ok(address !== null && typeof address === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-  const tunnelGateway = attachNodeTunnelGateway(server, { registry: testRegistryOf(fabric) })
+  const hub = await startFabricHub({ authenticate, withTunnelGateway: true })
   const nodeData = mkdtempSync(join(rootDir, `node-${nodeId}-`))
   const daemon = await createNodeDaemon({
-    hubUrl: `http://127.0.0.1:${address.port}`,
+    hubUrl: hub.baseUrl,
     identity: { nodeId, token: `${nodeId}:secret` },
     dataDir: nodeData,
     ...(envServer !== undefined ? { envServer } : {}),
@@ -60,15 +46,12 @@ async function startHub(
   })
   const ready = await daemon.waitUntilRegistered(10_000)
   return {
-    fabric,
+    fabric: hub.fabric,
     ready,
     disconnectDaemon: () => daemon.close(),
     close: async () => {
       await daemon.close()
-      await tunnelGateway.close()
-      await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-      await fabric.dispose()
+      await hub.close()
       rmSync(nodeData, { recursive: true, force: true })
     },
   }

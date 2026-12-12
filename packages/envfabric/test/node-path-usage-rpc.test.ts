@@ -32,9 +32,10 @@ import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { NodeRegisterInput, NodeRegisterResult } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
-import { attachNodeWsGateway, createEnvFabric, type HubConnectionLocal } from '../src/index.js'
+import { createEnvFabric, type EnvFabric, type HubConnectionLocal } from '../src/index.js'
 import { createNodeDaemon, type NodeDaemon, type NodeIdentity } from '@helmx/node'
-import { testRegistryOf } from '../src/testing.js'
+import type { CleanupRegistrar } from '@helmx/test-kit/node'
+import { isHelmx, startFabricHub } from './helpers/envfabric-fixtures.js'
 
 let rootDir: string
 
@@ -54,31 +55,8 @@ function assertNotSupportedOnNonLinux(err: unknown): boolean {
   return true
 }
 
-/** Minimal fabric Hub (HTTP + WS gateway without KernelRuntime). */
-async function startHub() {
-  const fabric = createEnvFabric({
-    authenticate: (nodeId, token) => nodeId === 'node-b' && token === 'node-b:secret-b',
-    heartbeatIntervalMs: 60_000,
-    heartbeatTimeoutMs: 60_000,
-  })
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404)
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const address = server.address()
-  assert.ok(address !== null && typeof address === 'object')
-  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-  return {
-    baseUrl: `http://127.0.0.1:${address.port}`,
-    fabric,
-    close: async () => {
-      await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-      await fabric.dispose()
-    },
-  }
-}
+const startHub = () =>
+  startFabricHub({ authenticate: (nodeId, token) => nodeId === 'node-b' && token === 'node-b:secret-b' })
 
 async function startDaemon(url: string, dataDir: string): Promise<NodeDaemon> {
   const identity: NodeIdentity = { nodeId: 'node-b', token: 'node-b:secret-b' }
@@ -213,39 +191,27 @@ async function startFakeNode(
   }
 }
 
-/** Isolated Hub + node with injected envPathUsage (fresh per case to avoid cross-test interference). */
 async function startHubWithFakeNode(
+  t: CleanupRegistrar,
   envPathUsage: ((input: { path: string }) => Promise<unknown>) | undefined,
   options?: { platform?: string },
 ) {
-  const fabric = createEnvFabric({
+  const hub = await startFabricHub({
     authenticate: (nodeId, token) => nodeId === 'node-old' && token === 'node-old:secret',
-    heartbeatIntervalMs: 60_000,
-    heartbeatTimeoutMs: 60_000,
   })
-  const server = http.createServer((_req, res) => {
-    res.writeHead(404)
-    res.end()
-  })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const gateway = attachNodeWsGateway(server, { registry: testRegistryOf(fabric) })
-  const node = await startFakeNode(fabric, server, envPathUsage, options)
+  const node = await startFakeNode(hub.fabric, hub.server, envPathUsage, options)
   const outcome = await node.register()
   assert.equal(outcome.ok, true, `fake node registration should succeed: ${JSON.stringify(outcome)}`)
-  return {
-    fabric,
-    close: async () => {
-      node.close()
-      await gateway.close()
-      await new Promise<void>((resolve) => server.close(() => resolve()))
-      await fabric.dispose()
-    },
-  }
+  t.onTestFinished(async () => {
+    node.close()
+    await hub.close()
+  })
+  return { fabric: hub.fabric }
 }
 
 /** Asserts node_path_usage_failed (invalid snapshot/envelope) and returns the error for extra checks. */
 async function expectSnapshotRejected(
-  fabric: ReturnType<typeof createEnvFabric>,
+  fabric: EnvFabric,
   path = '/wt',
 ): Promise<HelmxError> {
   let caught: unknown
@@ -262,157 +228,105 @@ async function expectSnapshotRejected(
 }
 
 describe('legacy daemon / offline node / argument validation (fails explicitly without local fallback)', () => {
-  it('legacy daemon lacking envPathUsage returns path_usage_not_supported (501)', async () => {
-    const hub = await startHubWithFakeNode(undefined)
-    try {
-      await assert.rejects(
-        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'path_usage_not_supported', 'legacy daemon without envPathUsage must fail explicitly and never fall back locally')
-          assert.equal(err.status, 501)
-          return true
-        },
-      )
-    } finally {
-      await hub.close()
-    }
+  it('legacy daemon lacking envPathUsage returns path_usage_not_supported (501)', async (t) => {
+    const hub = await startHubWithFakeNode(t, undefined)
+    await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', '/wt'), isHelmx('path_usage_not_supported', 501))
   })
 
-  it('unregistered node throws node_offline (409)', async () => {
+  it('unregistered node throws node_offline (409)', async (t) => {
     const fabric = createEnvFabric({})
-    try {
-      await assert.rejects(
-        () => fabric.execution.inspectPathUsage('node-gone', '/wt'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'node_offline')
-          return true
-        },
-      )
-    } finally {
-      await fabric.dispose()
-    }
+    t.onTestFinished(() => fabric.dispose())
+    await assert.rejects(() => fabric.execution.inspectPathUsage('node-gone', '/wt'), isHelmx('node_offline'))
   })
 
-  it('invalid remote path throws validation_error pre-RPC (same rules for local and remote)', async () => {
+  it('invalid remote path throws validation_error pre-RPC (same rules for local and remote)', async (t) => {
     for (const platform of ['linux', 'win32', undefined]) {
       let rpcCalls = 0
       const hub = await startHubWithFakeNode(
+        t,
         async () => {
           rpcCalls += 1
           return { ok: true, value: { path: '/wt', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] } }
         },
         { platform },
       )
-      try {
-        for (const bad of ['relative/x', '/a\u0000b', '/a/../b']) {
-          await assert.rejects(
-            () => hub.fabric.execution.inspectPathUsage('node-old', bad),
-            (err: unknown) => {
-              assert.ok(err instanceof HelmxError)
-              // Input validation precedes the capability check on every platform (no 501 masking of malformed input).
-              assert.equal(err.code, 'validation_error', `invalid path must reject pre-RPC (${bad}, platform=${String(platform)})`)
-              assert.equal(err.status, 400)
-              return true
-            },
-          )
-        }
-        assert.equal(rpcCalls, 0, 'validation must reject before any RPC call')
-      } finally {
-        await hub.close()
+      for (const bad of ['relative/x', '/a\u0000b', '/a/../b']) {
+        await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', bad), isHelmx('validation_error', 400))
       }
+      assert.equal(rpcCalls, 0, 'validation must reject before any RPC call')
     }
   })
 
-  it('local Hub on a non-Linux platform still validates input first, then rejects not_supported', async () => {
+  it('local Hub on a non-Linux platform still validates input first, then rejects not_supported', async (t) => {
     const fabric = createEnvFabric({ hubPlatform: () => 'win32' })
-    try {
-      await assert.rejects(
-        () => fabric.execution.inspectPathUsage('local', 'relative/x'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'validation_error')
-          assert.equal(err.status, 400)
-          return true
-        },
-      )
-      for (const supported of ['/wt', 'C:\\workspace\\wt']) {
-        await assert.rejects(
-          () => fabric.execution.inspectPathUsage('local', supported),
-          (err: unknown) => {
-            assert.ok(err instanceof HelmxError)
-            assert.equal(err.code, 'path_usage_not_supported', `${supported} on a win32 Hub must be explicitly unsupported`)
-            assert.equal(err.status, 501)
-            return true
-          },
-        )
-      }
-    } finally {
-      await fabric.dispose()
+    t.onTestFinished(() => fabric.dispose())
+    await assert.rejects(() => fabric.execution.inspectPathUsage('local', 'relative/x'), isHelmx('validation_error', 400))
+    for (const supported of ['/wt', 'C:\\workspace\\wt']) {
+      await assert.rejects(() => fabric.execution.inspectPathUsage('local', supported), isHelmx('path_usage_not_supported', 501))
     }
   })
 })
 
 describe('strict validation of node snapshots/envelopes (malformed payloads over real RPC)', () => {
-  it('snapshot path mismatch rejects (empty snapshot for another directory cannot authorize cleanup)', async () => {
-    const hub = await startHubWithFakeNode(async () => ({
-      ok: true,
-      value: { path: '/other/dir', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] },
-    }))
-    try {
-      const err = await expectSnapshotRejected(hub.fabric, '/wt')
-      assert.ok(err.message.includes('path'), `diagnostic should mention path mismatch (got ${err.message})`)
-    } finally {
-      await hub.close()
-    }
-  })
-
-  it('contradictory counts (truncated=true with matchedTotal=0) rejects', async () => {
-    const hub = await startHubWithFakeNode(async (input) => ({
-      ok: true,
-      value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: true, complete: true, diagnostics: [] },
-    }))
-    try {
-      const err = await expectSnapshotRejected(hub.fabric)
-      assert.ok(
-        err.message.includes('processesTruncated') || err.message.includes('matchedTotal'),
-        `diagnostic should mention contradictory fields (got ${err.message})`,
-      )
-    } finally {
-      await hub.close()
-    }
-  })
-
-  it('invalid unobservable value (negative / non-integer) rejects schema validation', async () => {
-    for (const bad of [-1, 1.5, '3']) {
-      const hub = await startHubWithFakeNode(async (input) => ({
+  it.for([
+    {
+      label: 'snapshot path mismatch',
+      payloads: [() => ({ ok: true, value: { path: '/other/dir', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] } })],
+      match: /path/,
+    },
+    {
+      label: 'contradictory counts (truncated=true with matchedTotal=0)',
+      payloads: [(i: { path: string }) => ({ ok: true, value: { path: i.path, processes: [], matchedTotal: 0, processesTruncated: true, complete: true, diagnostics: [] } })],
+      match: /processesTruncated|matchedTotal/,
+    },
+    {
+      label: 'invalid unobservable value (negative / non-integer)',
+      payloads: [-1, 1.5, '3'].map((bad) => (i: { path: string }) => ({ ok: true, value: { path: i.path, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, unobservable: bad, diagnostics: [] } })),
+      match: /unobservable/,
+    },
+    {
+      label: 'non-strict-boolean ok (ok:1 / missing ok)',
+      payloads: [{ ok: 1, value: null }, { value: null }, [1, 2]].map((p) => () => p),
+      match: /ok|envelope/,
+    },
+    {
+      label: 'duplicate PID entries',
+      payloads: [(i: { path: string }) => ({
         ok: true,
-        value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, unobservable: bad, diagnostics: [] },
-      }))
-      try {
-        const err = await expectSnapshotRejected(hub.fabric)
-        assert.ok(err.message.includes('unobservable'), `diagnostic should mention invalid unobservable (got ${err.message})`)
-      } finally {
-        await hub.close()
-      }
+        value: {
+          path: i.path,
+          processes: [{ pid: 42, source: 'cwd', path: i.path }, { pid: 42, source: 'fd', path: `${i.path}/f` }],
+          matchedTotal: 2,
+          processesTruncated: false,
+          complete: true,
+          diagnostics: [],
+        },
+      })],
+      match: /duplicate/,
+    },
+    {
+      label: 'failed branch missing valid code/message error envelope',
+      payloads: [undefined, { code: 'x' }, { message: 'm' }, 'text'].map((badError) => () => ({ ok: false, error: badError })),
+      match: /envelope|code/,
+    },
+  ])('rejects malformed payload: $label', async ({ payloads, match }, t) => {
+    for (const makePayload of payloads) {
+      const hub = await startHubWithFakeNode(t, async (input) => makePayload(input))
+      const err = await expectSnapshotRejected(hub.fabric, '/wt')
+      assert.match(err.message, match)
     }
   })
 
-  it('omitted unobservable defaults to 0 (legacy nodes rejecting all reads already set complete=false); valid counts pass through', async () => {
-    const hub = await startHubWithFakeNode(async (input) => ({
+  it('omitted unobservable defaults to 0 (legacy nodes rejecting all reads already set complete=false); valid counts pass through', async (t) => {
+    const hub = await startHubWithFakeNode(t, async (input) => ({
       ok: true,
       value: { path: input.path, processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] },
     }))
-    try {
-      const usage = await hub.fabric.execution.inspectPathUsage('node-old', '/wt')
-      assert.equal(usage.unobservable, 0, 'missing field defaults to 0')
-      assert.equal(usage.complete, true)
-    } finally {
-      await hub.close()
-    }
+    const usage1 = await hub.fabric.execution.inspectPathUsage('node-old', '/wt')
+    assert.equal(usage1.unobservable, 0, 'missing field defaults to 0')
+    assert.equal(usage1.complete, true)
 
-    const hub2 = await startHubWithFakeNode(async (input) => ({
+    const hub2 = await startHubWithFakeNode(t, async (input) => ({
       ok: true,
       value: {
         path: input.path,
@@ -424,142 +338,46 @@ describe('strict validation of node snapshots/envelopes (malformed payloads over
         diagnostics: ['pid 1 (uid 0): cross-user read cwd denied (EACCES), unobservable (excluded from completeness check)'],
       },
     }))
-    try {
-      const usage = await hub2.fabric.execution.inspectPathUsage('node-old', '/wt')
-      assert.equal(usage.unobservable, 7, 'valid blind-spot counter passes through')
-      assert.equal(usage.complete, true)
-      assert.ok(usage.diagnostics.some((d) => d.includes('unobservable')))
-    } finally {
-      await hub2.close()
-    }
+    const usage2 = await hub2.fabric.execution.inspectPathUsage('node-old', '/wt')
+    assert.equal(usage2.unobservable, 7, 'valid blind-spot counter passes through')
+    assert.equal(usage2.complete, true)
+    assert.ok(usage2.diagnostics.some((d) => d.includes('unobservable')))
   })
 
-  it('non-strict-boolean ok (ok:1 / missing ok) rejects as protocol violation without TypeError', async () => {
-    for (const payload of [
-      { ok: 1, value: null },
-      { value: null },
-      [1, 2],
-    ]) {
-      const hub = await startHubWithFakeNode(async () => payload)
-      try {
-        const err = await expectSnapshotRejected(hub.fabric)
-        assert.ok(err.message.includes('ok') || err.message.includes('envelope'), `diagnostic should mention invalid envelope (got ${err.message})`)
-      } finally {
-        await hub.close()
-      }
-    }
-  })
-
-  it('duplicate PID entries reject (multiple references from same process must be deduplicated)', async () => {
-    const hub = await startHubWithFakeNode(async (input) => ({
-      ok: true,
-      value: {
-        path: input.path,
-        processes: [
-          { pid: 42, source: 'cwd', path: input.path },
-          { pid: 42, source: 'fd', path: `${input.path}/f` },
-        ],
-        matchedTotal: 2,
-        processesTruncated: false,
-        complete: true,
-        diagnostics: [],
-      },
-    }))
-    try {
-      const err = await expectSnapshotRejected(hub.fabric)
-      assert.ok(err.message.includes('duplicate'), `diagnostic should mention duplicate PID (got ${err.message})`)
-    } finally {
-      await hub.close()
-    }
-  })
-
-  it('failed branch missing valid code/message error envelope rejects as protocol violation', async () => {
-    for (const badError of [undefined, { code: 'x' }, { message: 'm' }, 'text']) {
-      const hub = await startHubWithFakeNode(async () => ({ ok: false, error: badError }))
-      try {
-        const err = await expectSnapshotRejected(hub.fabric)
-        assert.ok(err.message.includes('envelope') || err.message.includes('code'), `diagnostic should mention invalid error envelope (got ${err.message})`)
-      } finally {
-        await hub.close()
-      }
-    }
-  })
-
-  it('valid ok:false preserves error classification (node_path_usage_failed retains node code)', async () => {
-    const hub = await startHubWithFakeNode(async () => ({
+  it('valid ok:false preserves error classification (node_path_usage_failed retains node code)', async (t) => {
+    const hub = await startHubWithFakeNode(t, async () => ({
       ok: false,
       error: { code: 'permission_denied', message: 'no access to /proc/1/fd' },
     }))
-    try {
-      await assert.rejects(
-        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'node_path_usage_failed')
-          const details = (err as HelmxError).details as { code?: string }
-          assert.equal(details?.code, 'permission_denied', 'raw node error code is preserved')
-          return true
-        },
-      )
-    } finally {
-      await hub.close()
-    }
+    await assert.rejects(
+      () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
+      (err: unknown) =>
+        isHelmx('node_path_usage_failed')(err) &&
+        ((err as HelmxError).details as { code?: string })?.code === 'permission_denied',
+    )
   })
 
-  it('remote ok:false not_supported maps to 501 path_usage_not_supported (not 502 node_path_usage_failed)', async () => {
+  it('remote ok:false not_supported maps to 501 path_usage_not_supported (not 502 node_path_usage_failed)', async (t) => {
     const hub = await startHubWithFakeNode(
-      async () => ({
-        ok: false,
-        error: { code: 'not_supported', message: 'platform unsupported' },
-      }),
+      t,
+      async () => ({ ok: false, error: { code: 'not_supported', message: 'platform unsupported' } }),
       { platform: 'linux' },
     )
-    try {
-      await assert.rejects(
-        () => hub.fabric.execution.inspectPathUsage('node-old', '/wt'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'path_usage_not_supported')
-          assert.equal(err.status, 501)
-          return true
-        },
-      )
-    } finally {
-      await hub.close()
-    }
+    await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', '/wt'), isHelmx('path_usage_not_supported', 501))
   })
 
-  it('remote node with platform=undefined rejects Windows paths pre-RPC as 501 path_usage_not_supported while still validating relative paths as 400', async () => {
+  it('remote node with platform=undefined rejects Windows paths pre-RPC as 501 path_usage_not_supported while still validating relative paths as 400', async (t) => {
     let rpcCalls = 0
     const hub = await startHubWithFakeNode(
+      t,
       async () => {
         rpcCalls += 1
         return { ok: true, value: { path: '/wt', processes: [], matchedTotal: 0, processesTruncated: false, complete: true, diagnostics: [] } }
       },
       { platform: undefined },
     )
-    try {
-      await assert.rejects(
-        () => hub.fabric.execution.inspectPathUsage('node-old', 'D:\\Users\\demo\\wt'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'path_usage_not_supported')
-          assert.equal(err.status, 501)
-          return true
-        },
-      )
-      await assert.rejects(
-        () => hub.fabric.execution.inspectPathUsage('node-old', 'relative/x'),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'validation_error')
-          assert.equal(err.status, 400)
-          return true
-        },
-      )
-      assert.equal(rpcCalls, 0, 'both rejections must occur pre-RPC')
-    } finally {
-      await hub.close()
-    }
+    await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', 'D:\\Users\\demo\\wt'), isHelmx('path_usage_not_supported', 501))
+    await assert.rejects(() => hub.fabric.execution.inspectPathUsage('node-old', 'relative/x'), isHelmx('validation_error', 400))
+    assert.equal(rpcCalls, 0, 'both rejections must occur pre-RPC')
   })
 })

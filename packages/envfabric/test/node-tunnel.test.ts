@@ -17,377 +17,246 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import net from 'node:net'
-import { EventEmitter, once } from 'node:events'
+import { once } from 'node:events'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { WebSocket as WsSocket } from 'ws'
 import { HelmxError } from '@helmx/protocol'
-import { attachNodeTunnelGateway, createEnvFabric, NodeRegistry, type EnvFabric, type HubConnectionLocal, type NodeSideFunctions } from '../src/index.js'
+import {
+  attachNodeTunnelGateway,
+  createEnvFabric,
+  NodeRegistry,
+  type HubConnectionLocal,
+  type NodeRegistryOptions,
+  type NodeSideFunctions,
+} from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
 import { normalizeTunnelHelloFrame } from '../src/ws-tunnel-gateway.js'
 import { deferred } from '@helmx/test-kit'
-
-class FakeSocket extends EventEmitter {
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
-  close() { this.readyState = 3; this.emit('close') }
-}
+import type { CleanupRegistrar } from '@helmx/test-kit/node'
+import { createTestRegistry, FakeSocket, isHelmx, registerFakeNode as registerSharedFakeNode } from './helpers/envfabric-fixtures.js'
 
 type TunnelOpenFn = (input: { tunnelId: string; host?: string; port: number }) =>
   Promise<{ ok: true; value: null } | { ok: false; error: { code: string; message: string } }>
 
-/** Registers a fake node (constant auth with `<nodeId>:secret`), optionally providing nodeTunnelOpen. */
-async function registerFakeNode(registry: NodeRegistry, nodeId: string, nodeTunnelOpen?: TunnelOpenFn): Promise<FakeSocket> {
-  const socket = new FakeSocket()
-  const rpc: Record<string, unknown> = {
-    $close() {},
-    ...(nodeTunnelOpen !== undefined ? { nodeTunnelOpen } : {}),
-  }
-  const outcome = await registry.register(
-    socket as unknown as WsSocket,
-    { nodeId, token: `${nodeId}:secret`, hostname: 'h', platform: 'linux' },
-    () => rpc as never,
-  )
-  assert.equal(outcome.accepted, true)
-  return socket
-}
+const registerFakeNode = (registry: NodeRegistry, nodeId: string, nodeTunnelOpen?: TunnelOpenFn): Promise<FakeSocket> =>
+  registerSharedFakeNode(registry, nodeId, nodeTunnelOpen !== undefined ? { rpc: { nodeTunnelOpen } } : {})
 
 const tunnelOk: TunnelOpenFn = () => Promise.resolve({ ok: true, value: null })
 
-test('openTunnel: offline node 409, unimplemented nodeTunnelOpen 501', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
-    await assert.rejects(
-      registry.openTunnel('ghost', { port: 8080 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'node_offline' && error.status === 409,
-    )
-    const socket = await registerFakeNode(registry, 'node-a')
-    await assert.rejects(
-      registry.openTunnel('node-a', { port: 8080 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'node_tunnel_not_supported' && error.status === 501,
-    )
-    socket.close()
-  } finally {
-    await registry.close()
-  }
-})
-
-test('openTunnel + acceptTunnel: single-use consumption and identity validation', async () => {
-  const registry = new NodeRegistry({ authenticate: (id, token) => token === `${id}:secret` })
-  try {
-    let tunnelId = ''
-    let openedHost: string | undefined
-    const socket = await registerFakeNode(registry, 'node-b', async (input) => {
-      tunnelId = input.tunnelId
-      openedHost = input.host
-      return { ok: true, value: null }
-    })
-    const pending = registry.openTunnel('node-b', { port: 9000, host: 'db.internal' })
-    await delay(20)
-    assert.equal(tunnelId.length > 0, true)
-    assert.equal(openedHost, 'db.internal', 'target host passes through verbatim to node (node resolves it)')
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
-    // Wrong token -> rejected, pending preserved.
-    assert.equal(await registry.acceptTunnel('node-b', 'node-b:wrong', tunnelId), false)
-    // Mismatched nodeId -> rejected.
-    assert.equal(await registry.acceptTunnel('other', 'other:secret', tunnelId), false)
-    // Valid consumption -> acceptTunnel true + grantTunnel delivers Duplex, registry moves to active.
-    assert.equal(await registry.acceptTunnel('node-b', 'node-b:secret', tunnelId), true)
-    const granted = new PassThrough()
-    registry.grantTunnel(tunnelId, granted)
-    const duplex = await pending
-    assert.equal(duplex, granted)
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 1 })
-    // Second consumption of same tunnelId -> rejected.
-    assert.equal(await registry.acceptTunnel("node-b", "node-b:secret", tunnelId), false)
-    // Registry entry is removed once duplex closes.
-    duplex.destroy()
-    await delay(20)
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
-    socket.close()
-  } finally {
-    await registry.close()
-  }
-})
-
-test('node disconnect cleans up pending tunnels (rejects 409 without hanging)', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
-    const socket = await registerFakeNode(registry, 'node-c', tunnelOk)
-    const pending = registry.openTunnel('node-c', { port: 9100 })
-    await delay(20)
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
-    socket.close() // triggers eviction: pending must be rejected.
-    await assert.rejects(
-      pending,
-      (error: unknown) => error instanceof HelmxError && error.code === 'node_offline' && error.status === 409,
-    )
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
-  } finally {
-    await registry.close()
-  }
-})
-
-test('openTunnel: signal abort cleans up pending tunnel (499 aborted)', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
-    const socket = await registerFakeNode(registry, 'node-d', tunnelOk)
-    const controller = new AbortController()
-    const pending = registry.openTunnel('node-d', { port: 9200 }, controller.signal)
-    await delay(20)
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
-    controller.abort()
-    await assert.rejects(
-      pending,
-      (error: unknown) => error instanceof HelmxError && error.code === 'aborted' && error.status === 499,
-    )
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
-    socket.close()
-  } finally {
-    await registry.close()
-  }
-})
-
-test('openTunnel: draining rejection maps to node_draining(503), distinct from aborted(499)/timeout(504)', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
-    // Node RPC explicitly returning node_draining (rejecting new work during upgrade drain) maps stably
-    // to HelmxError node_draining 503, never collapsed into aborted or connect_failed.
-    const socket = await registerFakeNode(registry, 'node-drain', async () => ({
-      ok: false,
-      error: { code: 'node_draining', message: 'daemon is draining (upgrade in progress), rejecting new tunnels' },
-    }))
-    await assert.rejects(
-      registry.openTunnel('node-drain', { port: 9300 }),
-      (error: unknown) =>
-        error instanceof HelmxError &&
-        error.code === 'node_draining' &&
-        error.status === 503 &&
-        /draining/.test(error.message),
-    )
-    socket.close()
-
-    // Contrast: node-side aborted (genuine cancellation) still maps to 499 aborted, unaffected by draining logic.
-    const socket2 = await registerFakeNode(registry, 'node-abort', async () => ({
-      ok: false,
-      error: { code: 'aborted', message: 'tunnel aborted' },
-    }))
-    await assert.rejects(
-      registry.openTunnel('node-abort', { port: 9301 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'aborted' && error.status === 499,
-    )
-    socket2.close()
-
-    // Contrast: timeout still maps to 504 node_tunnel_timeout.
-    const socket3 = await registerFakeNode(registry, 'node-slow', async () => ({
-      ok: false,
-      error: { code: 'timeout', message: 'tunnel open timed out' },
-    }))
-    await assert.rejects(
-      registry.openTunnel('node-slow', { port: 9302 }),
-      (error: unknown) =>
-        error instanceof HelmxError && error.code === 'node_tunnel_timeout' && error.status === 504,
-    )
-    socket3.close()
-  } finally {
-    await registry.close()
-  }
-})
-
-test('openTunnel target validation and local direct TCP pass-through', async () => {
-  let fabric: EnvFabric | undefined
-  try {
-    fabric = createEnvFabric({ authenticate: () => true })
-    // openTunnel target validation: invalid port or host fails explicitly with 400 validation_error.
-    await assert.rejects(
-      fabric.execution.openTunnel('node-e', { port: 0 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'validation_error' && error.status === 400,
-    )
-    await assert.rejects(
-      fabric.execution.openTunnel('node-e', { port: 70000 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
-    )
-    await assert.rejects(
-      fabric.execution.openTunnel('node-e', { host: 'bad host\n', port: 80 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
-    )
-    await assert.rejects(
-      fabric.execution.openTunnel('node-e', { host: '', port: 80 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
-    )
-    await assert.rejects(
-      fabric.execution.openTunnel('node-e', { host: 'a'.repeat(256), port: 80 }),
-      (error: unknown) => error instanceof HelmxError && error.code === 'validation_error',
-    )
-    // Local openTunnel: connects directly in-process (echo server round-trips data).
-    const echo = net.createServer((socket) => {
-      socket.on('data', (chunk) => socket.write(chunk))
-    })
-    await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve))
-    const echoPort = (echo.address() as net.AddressInfo).port
-    try {
-      const duplex = await fabric.execution.openTunnel('local', { host: '127.0.0.1', port: echoPort })
-      const echoed = await new Promise<string>((resolve, reject) => {
-        const chunks: Buffer[] = []
-        duplex.on('data', (c: Buffer) => chunks.push(c))
-        duplex.once('error', reject)
-        duplex.write('ping-local')
-        const timer = setTimeout(() => resolve(Buffer.concat(chunks).toString()), 5_000)
-        duplex.on('data', () => {
-          const text = Buffer.concat(chunks).toString()
-          if (text.includes('ping-local')) { clearTimeout(timer); resolve(text) }
-        })
-      })
-      assert.ok(echoed.includes('ping-local'), 'local openTunnel round-trips bytes')
-      duplex.destroy()
-      // Local openTunnel: closed port fails explicitly (never silently fakes success).
-      await assert.rejects(
-        fabric.execution.openTunnel('local', { port: 1 }),
-        (error: unknown) => error instanceof HelmxError && error.code === 'node_tunnel_connect_failed',
-      )
-      // Local openTunnel: abort yields explicit 499.
-      const controller = new AbortController()
-      controller.abort()
-      await assert.rejects(
-        fabric.execution.openTunnel('local', { port: echoPort }, controller.signal),
-        (error: unknown) => error instanceof HelmxError && error.code === 'aborted',
-      )
-    } finally {
-      await new Promise<void>((resolve) => echo.close(() => resolve()))
-    }
-  } finally {
-    await fabric?.dispose()
-  }
-})
-
-test('tunnel gateway: non-JSON / non-hello first frame returns error frame; unknown tunnelId rejects immediately', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
+async function openTunnelGateway(
+  t: CleanupRegistrar,
+  opts?: { registry?: NodeRegistryOptions; helloTimeoutMs?: number },
+) {
+  const registry = createTestRegistry(t, opts?.registry)
   const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  const gateway = attachNodeTunnelGateway(server, { registry })
-  try {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    assert.ok(address !== null && typeof address === 'object')
-    const url = `ws://127.0.0.1:${address.port}/ws/node-tunnel`
-
-    // Non-JSON and non-hello: error frame + close.
-    for (const frame of ['not-json', JSON.stringify({ type: 'other' })]) {
-      const ws = new WebSocket(url)
-      const frames: string[] = []
-      await new Promise<void>((resolve) => {
-        ws.on('open', () => { ws.send(frame) })
-        ws.on('message', (raw) => { frames.push(raw.toString()) })
-        ws.on('close', () => resolve())
-      })
-      const parsed = JSON.parse(frames[0] ?? '{}') as { type?: string; code?: string }
-      assert.equal(parsed.type, 'error')
-      assert.equal(parsed.code, 'invalid')
-    }
-
-    // Valid hello with unknown tunnelId: auth/match failure -> immediate error frame + close
-    // (ok frame must never precede verification; never enters data phase).
-    const ws = new WebSocket(url)
-    const frames: string[] = []
-    await new Promise<void>((resolve) => {
-      ws.on('open', () => { ws.send(JSON.stringify({ tunnelId: 'missing', nodeId: 'node-x', token: 'node-x:secret' })) })
-      ws.on('message', (raw) => { frames.push(raw.toString()) })
-      ws.on('close', () => resolve())
-    })
-    assert.equal(frames.length, 1)
-    const rejected = JSON.parse(frames[0] ?? '{}') as { type?: string; code?: string }
-    assert.equal(rejected.type, 'error')
-    assert.equal(rejected.code, 'permission_denied')
-  } finally {
+  const gateway = attachNodeTunnelGateway(server, { registry, ...(opts?.helloTimeoutMs ? { helloTimeoutMs: opts.helloTimeoutMs } : {}) })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as net.AddressInfo
+  t.onTestFinished(async () => {
     await gateway.close()
     await new Promise<void>((resolve) => server.close(() => resolve()))
-    await registry.close()
+  })
+  return { registry, url: `ws://127.0.0.1:${address.port}/ws/node-tunnel` }
+}
+
+async function sendWsFrame(url: string, payload: string | ArrayBuffer | Buffer): Promise<string[]> {
+  const ws = new WebSocket(url)
+  const frames: string[] = []
+  await new Promise<void>((resolve) => {
+    ws.on('open', () => { ws.send(payload) })
+    ws.on('message', (raw) => { frames.push(raw.toString()) })
+    ws.on('close', () => resolve())
+  })
+  return frames
+}
+
+test('openTunnel: offline node 409, unimplemented nodeTunnelOpen 501', async (t) => {
+  const registry = createTestRegistry(t)
+  await assert.rejects(registry.openTunnel('ghost', { port: 8080 }), isHelmx('node_offline', 409))
+  const socket = await registerFakeNode(registry, 'node-a')
+  await assert.rejects(registry.openTunnel('node-a', { port: 8080 }), isHelmx('node_tunnel_not_supported', 501))
+  socket.close()
+})
+
+test('openTunnel + acceptTunnel: single-use consumption and identity validation', async (t) => {
+  const registry = createTestRegistry(t, { authenticate: (id, token) => token === `${id}:secret` })
+  let tunnelId = ''
+  let openedHost: string | undefined
+  const socket = await registerFakeNode(registry, 'node-b', async (input) => {
+    tunnelId = input.tunnelId
+    openedHost = input.host
+    return { ok: true, value: null }
+  })
+  const pending = registry.openTunnel('node-b', { port: 9000, host: 'db.internal' })
+  await delay(20)
+  assert.equal(tunnelId.length > 0, true)
+  assert.equal(openedHost, 'db.internal', 'target host passes through verbatim to node (node resolves it)')
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
+  // Wrong token / mismatched nodeId -> rejected, pending preserved.
+  assert.equal(await registry.acceptTunnel('node-b', 'node-b:wrong', tunnelId), false)
+  assert.equal(await registry.acceptTunnel('other', 'other:secret', tunnelId), false)
+  // Valid consumption -> acceptTunnel true + grantTunnel delivers Duplex, registry moves to active.
+  assert.equal(await registry.acceptTunnel('node-b', 'node-b:secret', tunnelId), true)
+  const granted = new PassThrough()
+  registry.grantTunnel(tunnelId, granted)
+  const duplex = await pending
+  assert.equal(duplex, granted)
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 1 })
+  // Second consumption of same tunnelId -> rejected.
+  assert.equal(await registry.acceptTunnel('node-b', 'node-b:secret', tunnelId), false)
+  // Registry entry is removed once duplex closes.
+  duplex.destroy()
+  await delay(20)
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
+  socket.close()
+})
+
+test('node disconnect cleans up pending tunnels (rejects 409 without hanging)', async (t) => {
+  const registry = createTestRegistry(t)
+  const socket = await registerFakeNode(registry, 'node-c', tunnelOk)
+  const pending = registry.openTunnel('node-c', { port: 9100 })
+  await delay(20)
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
+  socket.close() // triggers eviction: pending must be rejected.
+  await assert.rejects(pending, isHelmx('node_offline', 409))
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
+})
+
+test('openTunnel: signal abort cleans up pending tunnel (499 aborted)', async (t) => {
+  const registry = createTestRegistry(t)
+  const socket = await registerFakeNode(registry, 'node-d', tunnelOk)
+  const controller = new AbortController()
+  const pending = registry.openTunnel('node-d', { port: 9200 }, controller.signal)
+  await delay(20)
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 1, active: 0 })
+  controller.abort()
+  await assert.rejects(pending, isHelmx('aborted', 499))
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 })
+  socket.close()
+})
+
+test('openTunnel: draining rejection maps to node_draining(503), distinct from aborted(499)/timeout(504)', async (t) => {
+  const registry = createTestRegistry(t)
+  const cases: Array<[string, number, string, string, string, number, RegExp?]> = [
+    ['node-drain', 9300, 'node_draining', 'daemon is draining (upgrade in progress), rejecting new tunnels', 'node_draining', 503, /draining/],
+    ['node-abort', 9301, 'aborted', 'tunnel aborted', 'aborted', 499],
+    ['node-slow', 9302, 'timeout', 'tunnel open timed out', 'node_tunnel_timeout', 504],
+  ]
+  for (const [nodeId, port, rpcCode, message, expectedCode, expectedStatus, msgRe] of cases) {
+    const socket = await registerFakeNode(registry, nodeId, async () => ({
+      ok: false,
+      error: { code: rpcCode, message },
+    }))
+    await assert.rejects(
+      registry.openTunnel(nodeId, { port }),
+      (err: unknown) => isHelmx(expectedCode, expectedStatus)(err) && (!msgRe || msgRe.test((err as Error).message)),
+    )
+    socket.close()
   }
 })
 
-test('tunnel gateway: silent connection without hello closes after first-frame timeout (code 4001, no accumulation)', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  const gateway = attachNodeTunnelGateway(server, { registry, helloTimeoutMs: 150 })
-  try {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    assert.ok(address !== null && typeof address === 'object')
-    const url = `ws://127.0.0.1:${address.port}/ws/node-tunnel`
-
-    // Connects and sends nothing: must close after first-frame timeout (matching /ws/node 4001 semantics).
-    const ws = new WebSocket(url)
-    let closeCode = -1
-    const closedAt = new Promise<void>((resolve) => {
-      ws.on('close', (code: number) => { closeCode = code; resolve() })
+test('openTunnel target validation and local direct TCP pass-through', async (t) => {
+  const fabric = createEnvFabric({ authenticate: () => true })
+  t.onTestFinished(() => fabric.dispose())
+  for (const target of [{ port: 0 }, { port: 70000 }, { host: 'bad host\n', port: 80 }, { host: '', port: 80 }, { host: 'a'.repeat(256), port: 80 }]) {
+    await assert.rejects(fabric.execution.openTunnel('node-e', target), isHelmx('validation_error', 400))
+  }
+  // Local openTunnel: connects directly in-process (echo server round-trips data).
+  const echo = net.createServer((socket) => {
+    socket.on('data', (chunk) => socket.write(chunk))
+  })
+  await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve))
+  const echoPort = (echo.address() as net.AddressInfo).port
+  t.onTestFinished(() => new Promise<void>((resolve) => echo.close(() => resolve())))
+  const duplex = await fabric.execution.openTunnel('local', { host: '127.0.0.1', port: echoPort })
+  const echoed = await new Promise<string>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    duplex.once('error', reject)
+    duplex.write('ping-local')
+    const timer = setTimeout(() => resolve(Buffer.concat(chunks).toString()), 5_000)
+    duplex.on('data', (c: Buffer) => {
+      chunks.push(c)
+      const text = Buffer.concat(chunks).toString()
+      if (text.includes('ping-local')) { clearTimeout(timer); resolve(text) }
     })
-    const opened = new Promise<void>((resolve) => ws.once('open', () => resolve()))
-    await opened
-    const startedAt = Date.now()
-    await closedAt
-    const elapsed = Date.now() - startedAt
-    assert.equal(closeCode, 4001, `silent connection should be closed by timeout (close code ${closeCode})`)
-    assert.ok(elapsed >= 140 && elapsed < 5_000, `timeout should fire near threshold (actual ${elapsed}ms)`)
-  } finally {
-    await gateway.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    await registry.close()
-  }
+  })
+  assert.ok(echoed.includes('ping-local'), 'local openTunnel round-trips bytes')
+  duplex.destroy()
+  await assert.rejects(fabric.execution.openTunnel('local', { port: 1 }), isHelmx('node_tunnel_connect_failed'))
+  const controller = new AbortController()
+  controller.abort()
+  await assert.rejects(fabric.execution.openTunnel('local', { port: echoPort }, controller.signal), isHelmx('aborted'))
 })
 
-test('tunnel gateway: socket closed during async auth rejects the pending tunnel explicitly (no ok frame, no dead active stream)', async () => {
+test('tunnel gateway: non-JSON / non-hello first frame returns error frame; unknown tunnelId rejects immediately', async (t) => {
+  const { url } = await openTunnelGateway(t)
+  for (const frame of ['not-json', JSON.stringify({ type: 'other' })]) {
+    const parsed = JSON.parse((await sendWsFrame(url, frame))[0] ?? '{}') as { type?: string; code?: string }
+    assert.equal(parsed.type, 'error')
+    assert.equal(parsed.code, 'invalid')
+  }
+  const frames = await sendWsFrame(url, JSON.stringify({ tunnelId: 'missing', nodeId: 'node-x', token: 'node-x:secret' }))
+  assert.equal(frames.length, 1)
+  const rejected = JSON.parse(frames[0] ?? '{}') as { type?: string; code?: string }
+  assert.equal(rejected.type, 'error')
+  assert.equal(rejected.code, 'permission_denied')
+})
+
+test('tunnel gateway: silent connection without hello closes after first-frame timeout (code 4001, no accumulation)', async (t) => {
+  const { url } = await openTunnelGateway(t, { helloTimeoutMs: 150 })
+  const ws = new WebSocket(url)
+  let closeCode = -1
+  const closedAt = new Promise<void>((resolve) => {
+    ws.on('close', (code: number) => { closeCode = code; resolve() })
+  })
+  await new Promise<void>((resolve) => ws.once('open', () => resolve()))
+  const startedAt = Date.now()
+  await closedAt
+  const elapsed = Date.now() - startedAt
+  assert.equal(closeCode, 4001, `silent connection should be closed by timeout (close code ${closeCode})`)
+  assert.ok(elapsed >= 140 && elapsed < 5_000, `timeout should fire near threshold (actual ${elapsed}ms)`)
+})
+
+test('tunnel gateway: socket closed during async auth rejects the pending tunnel explicitly (no ok frame, no dead active stream)', async (t) => {
   const authGate = deferred<void>()
-  // Registration authenticates immediately; only the gateway handshake below is held open.
   let holdAuth = false
   let tunnelId = ''
-  const registry = new NodeRegistry({
-    authenticate: async () => {
-      if (holdAuth) await authGate.promise
-      return true
+  const { registry, url } = await openTunnelGateway(t, {
+    registry: {
+      authenticate: async () => {
+        if (holdAuth) await authGate.promise
+        return true
+      },
     },
   })
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  const gateway = attachNodeTunnelGateway(server, { registry })
-  try {
-    const socket = await registerFakeNode(registry, 'node-d', async (input) => {
-      tunnelId = input.tunnelId
-      return { ok: true, value: null }
-    })
-    const pending = registry.openTunnel('node-d', { port: 9200 })
-    await delay(20)
-    assert.equal(tunnelId.length > 0, true)
+  const socket = await registerFakeNode(registry, 'node-d', async (input) => {
+    tunnelId = input.tunnelId
+    return { ok: true, value: null }
+  })
+  const pending = registry.openTunnel('node-d', { port: 9200 })
+  await delay(20)
+  assert.equal(tunnelId.length > 0, true)
 
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    assert.ok(address !== null && typeof address === 'object')
-    holdAuth = true
-    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/ws/node-tunnel`)
-    const frames: string[] = []
-    ws.on('message', (raw) => { frames.push(raw.toString()) })
-    await new Promise<void>((resolve) => ws.once('open', () => resolve()))
-    ws.send(JSON.stringify({ tunnelId, nodeId: 'node-d', token: 'node-d:secret' }))
-    // Client vanishes before the Hub finishes authenticating.
-    ws.terminate()
-    await delay(20)
-    authGate.resolve()
+  holdAuth = true
+  const ws = new WebSocket(url)
+  const frames: string[] = []
+  ws.on('message', (raw) => { frames.push(raw.toString()) })
+  await new Promise<void>((resolve) => ws.once('open', () => resolve()))
+  ws.send(JSON.stringify({ tunnelId, nodeId: 'node-d', token: 'node-d:secret' }))
+  ws.terminate()
+  await delay(20)
+  authGate.resolve()
 
-    await assert.rejects(
-      pending,
-      (error: unknown) => error instanceof HelmxError && error.code === 'node_tunnel_connect_failed' && error.status === 502,
-    )
-    assert.deepEqual(frames, [], 'ok frame must never be sent over a socket that closed during auth')
-    assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 }, 'no dead stream may be registered as an active tunnel')
-    socket.close()
-  } finally {
-    await gateway.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    await registry.close()
-  }
+  await assert.rejects(pending, isHelmx('node_tunnel_connect_failed', 502))
+  assert.deepEqual(frames, [], 'ok frame must never be sent over a socket that closed during auth')
+  assert.deepEqual(registry.debugTunnelCounts(), { pending: 0, active: 0 }, 'no dead stream may be registered as an active tunnel')
+  socket.close()
 })
 
-test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames before size limit & JSON parse', async () => {
+test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames before size limit & JSON parse', async (t) => {
   const hello = JSON.stringify({ tunnelId: 't-1', nodeId: 'node-x', token: 'node-x:secret' })
   const buf = Buffer.from(hello, 'utf8')
   const part1 = buf.subarray(0, 12)
@@ -400,42 +269,15 @@ test('tunnel gateway: normalizes Buffer[], ArrayBuffer, and binary hello frames 
   assert.equal(normalizeTunnelHelloFrame([part1, 'bad']).ok, false)
   assert.equal(normalizeTunnelHelloFrame(Buffer.alloc(65 * 1024)).ok, false)
 
-  const registry = new NodeRegistry({ authenticate: () => true })
-  const server = http.createServer((_req, res) => { res.writeHead(404); res.end() })
-  const gateway = attachNodeTunnelGateway(server, { registry })
-  try {
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-    const address = server.address()
-    assert.ok(address !== null && typeof address === 'object')
-    const url = `ws://127.0.0.1:${address.port}/ws/node-tunnel`
+  const { url } = await openTunnelGateway(t)
+  const rejected = JSON.parse((await sendWsFrame(url, arrayBuf))[0] ?? '{}') as { type?: string; code?: string }
+  assert.equal(rejected.type, 'error')
+  assert.equal(rejected.code, 'permission_denied')
 
-    const ws = new WebSocket(url)
-    const frames: string[] = []
-    await new Promise<void>((resolve) => {
-      ws.on('open', () => { ws.send(arrayBuf) })
-      ws.on('message', (raw) => { frames.push(raw.toString()) })
-      ws.on('close', () => resolve())
-    })
-    const rejected = JSON.parse(frames[0] ?? '{}') as { type?: string; code?: string }
-    assert.equal(rejected.type, 'error')
-    assert.equal(rejected.code, 'permission_denied')
-
-    const wsTooLarge = new WebSocket(url)
-    const oversizedFrames: string[] = []
-    await new Promise<void>((resolve) => {
-      wsTooLarge.on('open', () => { wsTooLarge.send(Buffer.alloc(65 * 1024, 0x61)) })
-      wsTooLarge.on('message', (raw) => { oversizedFrames.push(raw.toString()) })
-      wsTooLarge.on('close', () => resolve())
-    })
-    const tooLarge = JSON.parse(oversizedFrames[0] ?? '{}') as { type?: string; code?: string; message?: string }
-    assert.equal(tooLarge.type, 'error')
-    assert.equal(tooLarge.code, 'invalid')
-    assert.match(tooLarge.message ?? '', /exceeds/i)
-  } finally {
-    await gateway.close()
-    await new Promise<void>((resolve) => server.close(() => resolve()))
-    await registry.close()
-  }
+  const tooLarge = JSON.parse((await sendWsFrame(url, Buffer.alloc(65 * 1024, 0x61)))[0] ?? '{}') as { type?: string; code?: string; message?: string }
+  assert.equal(tooLarge.type, 'error')
+  assert.equal(tooLarge.code, 'invalid')
+  assert.match(tooLarge.message ?? '', /exceeds/i)
 })
 
 /**

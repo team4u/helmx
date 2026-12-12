@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { lstat, mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -18,6 +19,7 @@ import { atomicWriteJson, controlEndpoint, controlRequest, CONTROL_TIMEOUT_MS, H
 import { hubVersion } from '@helmx/kernel';
 import { hubControlRecordPath, readHubControlRecord, startHubControlServer, type HubControlRecord } from '../src/control.js';
 import { createHubShutdownCoordinator, runSequentialShutdownSteps } from '../src/shutdown.js';
+import { resolveHubWebDistDir, resolveWebDistOption } from '../src/web-dist.js';
 
 // `fileURLToPath` (not `new URL(...).pathname`): on Windows the URL pathname is `/D:/...`, which
 // win32 path joining turns into the non-existent `\D:\...` and the hub child would never boot.
@@ -324,4 +326,47 @@ test('startHubControlServer removes stale dead previous socket, preserves live s
   assert.equal(rec3?.version, '0.3.0');
   assert.equal(rec3?.endpoint, h3.endpoint);
   await h3.close();
+});
+
+test('web-dist: payload/repo 布局探测同级 web/dist（含 index.html）', (t) => {
+  const root = useTempDir(t, 'helmx-webdist-');
+  mkdirSync(path.join(root, 'hub', 'dist'), { recursive: true });
+  mkdirSync(path.join(root, 'hub', 'src'), { recursive: true });
+  mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  writeFileSync(path.join(root, 'web', 'dist', 'index.html'), '<!doctype html><div id="root"></div>');
+  assert.equal(resolveHubWebDistDir(path.join(root, 'hub', 'dist')), path.join(root, 'web', 'dist'));
+  assert.equal(resolveHubWebDistDir(path.join(root, 'hub', 'src')), path.join(root, 'web', 'dist'));
+});
+
+test('web-dist: 无 index.html 或无 web 目录返回 undefined（纯 API）', (t) => {
+  const root = useTempDir(t, 'helmx-webdist-');
+  mkdirSync(path.join(root, 'hub', 'dist'), { recursive: true });
+  mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  assert.equal(resolveHubWebDistDir(path.join(root, 'hub', 'dist')), undefined);
+  rmSync(path.join(root, 'web'), { recursive: true, force: true });
+  assert.equal(resolveHubWebDistDir(path.join(root, 'hub', 'dist')), undefined);
+});
+
+test('web-dist: 默认目录探测遇 I/O 故障显式失败，不回退为纯 API', (t) => {
+  if (process.platform === 'win32') t.skip('创建 symlink 需 Windows 开发者模式或管理员权限');
+  const root = useTempDir(t, 'helmx-webdist-');
+  mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  symlinkSync('index.html', path.join(root, 'web', 'dist', 'index.html'));
+  assert.throws(
+    () => resolveHubWebDistDir(path.join(root, 'hub', 'dist')),
+    (error: unknown) => (error as NodeJS.ErrnoException).code === 'ELOOP',
+  );
+});
+
+test('web-dist: HELMX_WEB_DIST_DIR 显式目录优先、禁用字面量显式关闭、未设置走默认探测', (t) => {
+  const root = useTempDir(t, 'helmx-webdist-');
+  mkdirSync(path.join(root, 'hub', 'dist'), { recursive: true });
+  mkdirSync(path.join(root, 'web', 'dist'), { recursive: true });
+  writeFileSync(path.join(root, 'web', 'dist', 'index.html'), '<!doctype html>');
+  const entry = path.join(root, 'hub', 'dist');
+  assert.deepEqual(resolveWebDistOption('/custom/dist', entry), { webDistDir: '/custom/dist' });
+  assert.deepEqual(resolveWebDistOption('false', entry), { webDistDir: false });
+  assert.deepEqual(resolveWebDistOption('0', entry), { webDistDir: false });
+  assert.deepEqual(resolveWebDistOption('', entry), { webDistDir: false });
+  assert.deepEqual(resolveWebDistOption(undefined, entry), { webDistDir: path.join(root, 'web', 'dist') });
 });

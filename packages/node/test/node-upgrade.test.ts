@@ -11,7 +11,7 @@ import fs from 'node:fs/promises';
 import rawFs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import { makeTempDir as tempDir } from '@helmx/test-kit/node';
+import { makeTempDir as tempDir, useTempDir } from '@helmx/test-kit/node';
 import { UpgradeRejectedError } from '@helmx/env-io';
 import {
   getNodeVersion,
@@ -123,120 +123,108 @@ test('getNodeVersion: reads package.json and honors HELMX_VERSION_OVERRIDE', () 
   }
 });
 
-test('detectNodeInstallMode: distinguishes source/link checkouts from published release artifacts without using version', async () => {
-  const dir = await tempDir('helmx-node-mode-');
-  try {
-    // 1. TypeScript source entry (link-bins -> tsx -> packages/node/src/cli.ts) is always source, even with high version.
-    const tsSrcPkg = path.join(dir, 'ts-src-pkg');
-    await fs.mkdir(path.join(tsSrcPkg, 'src'), { recursive: true });
-    await fs.writeFile(path.join(tsSrcPkg, 'package.json'), JSON.stringify({ name: '@helmx/node', version: '99.9.9' }), 'utf8');
-    await fs.writeFile(path.join(tsSrcPkg, 'src', 'cli.ts'), 'export {};\n', 'utf8');
-    assert.equal(detectNodeInstallMode(path.join(tsSrcPkg, 'src', 'cli.ts')), 'source');
+test('detectNodeInstallMode: distinguishes source/link checkouts from published release artifacts without using version', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-mode-')
+  // 1. TypeScript source entry (link-bins -> tsx -> packages/node/src/cli.ts) is always source, even with high version.
+  const tsSrcPkg = path.join(dir, 'ts-src-pkg');
+  await fs.mkdir(path.join(tsSrcPkg, 'src'), { recursive: true });
+  await fs.writeFile(path.join(tsSrcPkg, 'package.json'), JSON.stringify({ name: '@helmx/node', version: '99.9.9' }), 'utf8');
+  await fs.writeFile(path.join(tsSrcPkg, 'src', 'cli.ts'), 'export {};\n', 'utf8');
+  assert.equal(detectNodeInstallMode(path.join(tsSrcPkg, 'src', 'cli.ts')), 'source');
 
-    // 2. Compiled workspace dist/cli.js (e.g. npm link on Windows) alongside src/cli.ts or private:true is source.
-    const workspacePkg = path.join(dir, 'workspace-pkg');
-    await fs.mkdir(path.join(workspacePkg, 'dist'), { recursive: true });
-    await fs.mkdir(path.join(workspacePkg, 'src'), { recursive: true });
-    await fs.writeFile(
-      path.join(workspacePkg, 'package.json'),
-      JSON.stringify({ name: '@helmx/node', private: true, version: '99.9.9', dependencies: { '@helmx/protocol': 'workspace:*' } }),
-      'utf8',
-    );
-    await fs.writeFile(path.join(workspacePkg, 'src', 'cli.ts'), 'export {};\n', 'utf8');
-    await fs.writeFile(path.join(workspacePkg, 'dist', 'cli.js'), '#!/usr/bin/env node\n', 'utf8');
-    assert.equal(detectNodeInstallMode(path.join(workspacePkg, 'dist', 'cli.js')), 'source');
-    if (process.platform !== 'win32') {
-      const linkBin = path.join(dir, 'helmx-node-link.js');
-      await fs.symlink(path.join(workspacePkg, 'dist', 'cli.js'), linkBin);
-      assert.equal(detectNodeInstallMode(linkBin), 'source');
-    }
-
-    // 3. Published/staged npm release artifact (no src/cli.ts, not private, no workspace: deps) is release even at 0.0.1.
-    const releasePkg = path.join(dir, 'releases', '0.0.1', 'node_modules', '@helmx', 'node');
-    await fs.mkdir(path.join(releasePkg, 'dist'), { recursive: true });
-    await fs.writeFile(
-      path.join(releasePkg, 'package.json'),
-      JSON.stringify({
-        name: '@helmx/node',
-        version: '0.0.1',
-        bin: { 'helmx-node': './dist/cli.js' },
-        dependencies: { birpc: '2.9.0', ws: '8.18.0' },
-      }),
-      'utf8',
-    );
-    await fs.writeFile(path.join(releasePkg, 'dist', 'cli.js'), '#!/usr/bin/env node\n', 'utf8');
-    assert.equal(detectNodeInstallMode(path.join(releasePkg, 'dist', 'cli.js')), 'release');
-
-    // 4. Current repo test runtime (running src/*.ts via tsx) detects source by default.
-    assert.equal(detectNodeInstallMode(), 'source');
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+  // 2. Compiled workspace dist/cli.js (e.g. npm link on Windows) alongside src/cli.ts or private:true is source.
+  const workspacePkg = path.join(dir, 'workspace-pkg');
+  await fs.mkdir(path.join(workspacePkg, 'dist'), { recursive: true });
+  await fs.mkdir(path.join(workspacePkg, 'src'), { recursive: true });
+  await fs.writeFile(
+    path.join(workspacePkg, 'package.json'),
+    JSON.stringify({ name: '@helmx/node', private: true, version: '99.9.9', dependencies: { '@helmx/protocol': 'workspace:*' } }),
+    'utf8',
+  );
+  await fs.writeFile(path.join(workspacePkg, 'src', 'cli.ts'), 'export {};\n', 'utf8');
+  await fs.writeFile(path.join(workspacePkg, 'dist', 'cli.js'), '#!/usr/bin/env node\n', 'utf8');
+  assert.equal(detectNodeInstallMode(path.join(workspacePkg, 'dist', 'cli.js')), 'source');
+  if (process.platform !== 'win32') {
+    const linkBin = path.join(dir, 'helmx-node-link.js');
+    await fs.symlink(path.join(workspacePkg, 'dist', 'cli.js'), linkBin);
+    assert.equal(detectNodeInstallMode(linkBin), 'source');
   }
+
+  // 3. Published/staged npm release artifact (no src/cli.ts, not private, no workspace: deps) is release even at 0.0.1.
+  const releasePkg = path.join(dir, 'releases', '0.0.1', 'node_modules', '@helmx', 'node');
+  await fs.mkdir(path.join(releasePkg, 'dist'), { recursive: true });
+  await fs.writeFile(
+    path.join(releasePkg, 'package.json'),
+    JSON.stringify({
+      name: '@helmx/node',
+      version: '0.0.1',
+      bin: { 'helmx-node': './dist/cli.js' },
+      dependencies: { birpc: '2.9.0', ws: '8.18.0' },
+    }),
+    'utf8',
+  );
+  await fs.writeFile(path.join(releasePkg, 'dist', 'cli.js'), '#!/usr/bin/env node\n', 'utf8');
+  assert.equal(detectNodeInstallMode(path.join(releasePkg, 'dist', 'cli.js')), 'release');
+
+  // 4. Current repo test runtime (running src/*.ts via tsx) detects source by default.
+  assert.equal(detectNodeInstallMode(), 'source');
 });
 
-test('resolveEffectiveNodeVersion: release prefers current.json; source ignores current.json and reports own package version', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
-  try {
-    assert.equal(await resolveEffectiveNodeVersion(dir, 'release'), getNodeVersion());
-    assert.equal(await resolveEffectiveNodeVersion(dir, 'source'), getNodeVersion());
-    await writeCurrentRelease(dir, {
-      version: '3.2.1',
-      updatedAt: new Date().toISOString(),
-      entries: { entryPath: '/x/dist/cli.js' },
-    });
-    assert.equal(await resolveEffectiveNodeVersion(dir, 'release'), '3.2.1');
-    assert.equal(
-      await resolveEffectiveNodeVersion(dir, 'source'),
-      getNodeVersion(),
-      'source mode must never misreport staged current.json version',
-    );
-    // Default in source test runner also ignores current.json.
-    assert.equal(await resolveEffectiveNodeVersion(dir), getNodeVersion());
+test('resolveEffectiveNodeVersion: release prefers current.json; source ignores current.json and reports own package version', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
+  assert.equal(await resolveEffectiveNodeVersion(dir, 'release'), getNodeVersion());
+  assert.equal(await resolveEffectiveNodeVersion(dir, 'source'), getNodeVersion());
+  await writeCurrentRelease(dir, {
+    version: '3.2.1',
+    updatedAt: new Date().toISOString(),
+    entries: { entryPath: '/x/dist/cli.js' },
+  });
+  assert.equal(await resolveEffectiveNodeVersion(dir, 'release'), '3.2.1');
+  assert.equal(
+    await resolveEffectiveNodeVersion(dir, 'source'),
+    getNodeVersion(),
+    'source mode must never misreport staged current.json version',
+  );
+  // Default in source test runner also ignores current.json.
+  assert.equal(await resolveEffectiveNodeVersion(dir), getNodeVersion());
 
-    // Even a corrupt current.json must not break source mode version resolution.
-    await fs.writeFile(path.join(dir, 'current.json'), '{ corrupt', 'utf8');
-    assert.equal(await resolveEffectiveNodeVersion(dir, 'source'), getNodeVersion());
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  // Even a corrupt current.json must not break source mode version resolution.
+  await fs.writeFile(path.join(dir, 'current.json'), '{ corrupt', 'utf8');
+  assert.equal(await resolveEffectiveNodeVersion(dir, 'source'), getNodeVersion());
 });
 
-test('resolveDaemonLaunchTarget: source ignores current.json; release keeps current.json precedence and explicit missing-entry error', async () => {
-  const dir = await tempDir('helmx-node-launch-target-');
-  try {
-    const selfEntry = path.join(dir, 'src', 'cli.ts');
-    const stagedEntry = path.join(dir, 'releases', '1.2.3', 'dist', 'cli.js');
-    await fs.mkdir(path.dirname(stagedEntry), { recursive: true });
-    await fs.writeFile(stagedEntry, '#!/usr/bin/env node\n', 'utf8');
+test('resolveDaemonLaunchTarget: source ignores current.json; release keeps current.json precedence and explicit missing-entry error', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-launch-target-')
+  const selfEntry = path.join(dir, 'src', 'cli.ts');
+  const stagedEntry = path.join(dir, 'releases', '1.2.3', 'dist', 'cli.js');
+  await fs.mkdir(path.dirname(stagedEntry), { recursive: true });
+  await fs.writeFile(stagedEntry, '#!/usr/bin/env node\n', 'utf8');
 
-    // No current.json -> both modes fall back to selfEntry.
-    assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'release'), { entryPath: selfEntry });
-    assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
+  // No current.json -> both modes fall back to selfEntry.
+  assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'release'), { entryPath: selfEntry });
+  assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
 
-    // Valid current.json -> release launches staged entry; source ignores it and keeps selfEntry.
-    await writeCurrentRelease(dir, {
-      version: '1.2.3',
-      updatedAt: new Date().toISOString(),
-      entries: { entryPath: stagedEntry },
-    });
-    assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'release'), { entryPath: stagedEntry });
-    assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
+  // Valid current.json -> release launches staged entry; source ignores it and keeps selfEntry.
+  await writeCurrentRelease(dir, {
+    version: '1.2.3',
+    updatedAt: new Date().toISOString(),
+    entries: { entryPath: stagedEntry },
+  });
+  assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'release'), { entryPath: stagedEntry });
+  assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
 
-    // Missing staged target -> release fails explicitly; source still ignores stale current.json.
-    await fs.rm(stagedEntry);
-    await assert.rejects(() => resolveDaemonLaunchTarget(dir, selfEntry, 'release'), /missing entry/);
-    assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
+  // Missing staged target -> release fails explicitly; source still ignores stale current.json.
+  await fs.rm(stagedEntry);
+  await assert.rejects(() => resolveDaemonLaunchTarget(dir, selfEntry, 'release'), /missing entry/);
+  assert.deepEqual(await resolveDaemonLaunchTarget(dir, selfEntry, 'source'), { entryPath: selfEntry });
 });
 
 // ---------------------------------------------------------------------------
 // 2. Unified canonical current.json contract (shared with @helmx/env-io)
 // ---------------------------------------------------------------------------
 
-test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip, idempotent delete', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip, idempotent delete', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   assert.equal(await readCurrentRelease(dir), null);
 
   await writeCurrentRelease(dir, {
@@ -252,11 +240,10 @@ test('canonical current.json: ENOENT returns null, atomic 0600 writes round-trip
   await deleteCurrentRelease(dir);
   assert.equal(await readCurrentRelease(dir), null);
   await deleteCurrentRelease(dir); // idempotent
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('canonical current.json: corrupt or incomplete records throw explicitly rather than returning null', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('canonical current.json: corrupt or incomplete records throw explicitly rather than returning null', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   await fs.mkdir(dir, { recursive: true });
   await fs.writeFile(path.join(dir, 'current.json'), '{ not json', 'utf8');
   await assert.rejects(() => readCurrentRelease(dir), /corrupt/);
@@ -266,22 +253,21 @@ test('canonical current.json: corrupt or incomplete records throw explicitly rat
     () => writeCurrentRelease(dir, { version: '', updatedAt: 't', entries: { entryPath: 'x' } }),
     /version/,
   );
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
 // ---------------------------------------------------------------------------
 // 3. Node wiring over the shared update engine
 // ---------------------------------------------------------------------------
 
-test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to getNodeVersion', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to getNodeVersion', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   const { fetchFn, urls } = makeRegistryFetch('1.2.0');
   const result = await checkNodeUpgrade(dir, { currentVersion: '1.0.0', fetchFn });
   assert.equal(result.latestVersion, '1.2.0');
   assert.equal(result.updateAvailable, true);
   assert.match(urls[0]!, /@helmx%2Fnode\/latest|@helmx\/node\/latest/);
 
-  const dir2 = await tempDir('helmx-node-upgrade-');
+  const dir2 = useTempDir(t, 'helmx-node-upgrade-')
   const result2 = await checkNodeUpgrade(dir2, { fetchFn: makeRegistryFetch('0.0.1').fetchFn });
   assert.equal(result2.currentVersion, getNodeVersion());
   assert.equal(result2.updateAvailable, false);
@@ -298,12 +284,10 @@ test('checkNodeUpgrade: queries the @helmx/node package latest and falls back to
   const resultRel = await checkNodeUpgrade(dir2, { installMode: 'release', fetchFn: makeRegistryFetch('9.0.0').fetchFn });
   assert.equal(resultRel.currentVersion, '8.8.8');
 
-  await fs.rm(dir, { recursive: true, force: true });
-  await fs.rm(dir2, { recursive: true, force: true });
 });
 
-test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layout', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layout', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   const prevNodePkg = process.env.HELMX_NPM_PACKAGE;
   process.env.HELMX_NPM_PACKAGE = '@custom/node';
   try {
@@ -319,11 +303,10 @@ test('single package name: HELMX_NPM_PACKAGE drives registry URL and staged layo
     if (prevNodePkg === undefined) delete process.env.HELMX_NPM_PACKAGE;
     else process.env.HELMX_NPM_PACKAGE = prevNodePkg;
   }
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performNodeUpgrade: success path delegates engine hooks and writes canonical current.json', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('performNodeUpgrade: success path delegates engine hooks and writes canonical current.json', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   const log: UpgradeLog = { draining: [], execCount: { value: 0 }, shutdownPids: [] };
   const { replacement, calls } = makeReplacement(4242);
   const contexts: Array<{ attemptId: string; previousVersion: string; targetVersion: string }> = [];
@@ -355,11 +338,10 @@ test('performNodeUpgrade: success path delegates engine hooks and writes canonic
   assert.equal(current?.version, '1.2.3');
   assert.equal(current?.entries['entryPath'], stagedEntry);
   assert.equal(await readBlockedRelease(dir), null);
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('performNodeUpgrade: commit failure restores the previous canonical current.json record verbatim', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('performNodeUpgrade: commit failure restores the previous canonical current.json record verbatim', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   const originalCurrent = {
     version: '1.0.0',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -384,11 +366,10 @@ test('performNodeUpgrade: commit failure restores the previous canonical current
   assert.deepEqual(await readCurrentRelease(dir), originalCurrent, 'current.json must be restored verbatim');
   assert.equal((await readBlockedRelease(dir))?.version, '1.4.0');
   assert.deepEqual(log.draining, [true, false], 'drain gate must be released on failure');
-  await fs.rm(dir, { recursive: true, force: true });
 });
 
-test('adapter rejects with the shared update-engine error classes (instanceof identity)', async () => {
-  const dir = await tempDir('helmx-node-upgrade-');
+test('adapter rejects with the shared update-engine error classes (instanceof identity)', async (t) => {
+  const dir = useTempDir(t, 'helmx-node-upgrade-')
   await assert.rejects(
     () =>
       performNodeUpgrade(dir, {
@@ -400,5 +381,4 @@ test('adapter rejects with the shared update-engine error classes (instanceof id
     UpgradeRejectedError,
   );
   await assert.rejects(() => stageReleaseFromNpm(dir, 'not-semver', { stageExtractor: fakeExtractor }), UpgradeRejectedError);
-  await fs.rm(dir, { recursive: true, force: true });
 });

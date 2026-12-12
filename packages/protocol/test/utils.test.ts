@@ -11,6 +11,7 @@ import {
   isJsonObject,
   isPlainObject,
   isRecord,
+  resolveConversationTiming,
 } from '../src/index.js'
 import * as browserEntry from '../src/browser.js'
 
@@ -242,4 +243,43 @@ test('cwdNotFoundError and assertDirectoryOnEnv: distinguish directory, symlink 
     () => assertDirectoryOnEnv({ fileInfo: async () => ({ ok: false, error: { code: 'unknown', message: 'rpc failed' } }) }, 'gpu-1', '/x', {}),
     (err: unknown) => err instanceof HelmxError && err.code === 'cwd_check_failed' && err.status === 502,
   )
+})
+
+test('resolveConversationTiming computes settled, live running, total, and ask waiting durations honestly', () => {
+  assert.equal(resolveConversationTiming, browserEntry.resolveConversationTiming)
+  assert.deepEqual(resolveConversationTiming({ status: 'idle', runDurationMs: 1250 }, 5000), {
+    settledRunMs: 1250,
+    totalRunMs: 1250,
+    isRunning: false,
+    isBlocked: false,
+  })
+  assert.deepEqual(resolveConversationTiming({ status: 'idle', runDurationMs: 0, runStartedAt: 1000 }, 5000), {
+    settledRunMs: 0,
+    isRunning: false,
+    isBlocked: false,
+  })
+  assert.deepEqual(resolveConversationTiming({ status: 'working', runDurationMs: 2000, runStartedAt: 3000 }, 5500), {
+    settledRunMs: 2000,
+    currentRunMs: 2500,
+    totalRunMs: 4500,
+    isRunning: true,
+    isBlocked: false,
+  })
+  assert.deepEqual(
+    resolveConversationTiming({ status: 'blocked', runDurationMs: 1000, runStartedAt: 2000, pendingAskSince: 3500, pendingAskCount: 1 }, 6000),
+    {
+      settledRunMs: 1000,
+      currentRunMs: 4000,
+      totalRunMs: 5000,
+      waitingMs: 2500,
+      isRunning: true,
+      isBlocked: true,
+    },
+  )
+  assert.deepEqual(resolveConversationTiming({ status: 'working', runDurationMs: 500, runStartedAt: 2000 }), {
+    settledRunMs: 500,
+    totalRunMs: 500,
+    isRunning: true,
+    isBlocked: false,
+  })
 })

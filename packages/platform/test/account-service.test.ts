@@ -20,8 +20,11 @@ import { describe, test, vi } from 'vitest'
 import { JsonConfigFile, readJsonFileOptional, withFileLock } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
-import { cleanupDir, makeTempDir, sanitizedHostEnv, snapshotFiles } from '@helmx/test-kit/node'
+import { sanitizedHostEnv, snapshotFiles, useTempDir } from '@helmx/test-kit/node'
 import { AccountService, type PlatformWriteOptions } from '../src/index.js'
+import { errnoError, guardRejectingOnCall, guardUntilHostCloses, isHelmx } from './helpers/platform-fixtures.js'
+
+const makeDir = useTempDir
 
 const require = createRequire(import.meta.url)
 const PLATFORM_DIR = fileURLToPath(new URL('../', import.meta.url))
@@ -31,9 +34,6 @@ const CHILD_SCRIPT = join(PLATFORM_DIR, 'test', 'helpers', USE_DIST_CHILD ? 'acc
 const CHILD_RUNNER_ARGS = USE_DIST_CHILD
   ? [CHILD_SCRIPT]
   : ['--require', require.resolve('tsx/preflight'), '--import', pathToFileURL(require.resolve('tsx')).href, CHILD_SCRIPT]
-
-const isHelmx = (code: string, status: number) => (err: unknown) =>
-  err instanceof HelmxError && err.code === code && err.status === status
 
 interface ChildOutcome {
   ok: boolean
@@ -76,14 +76,13 @@ function collect(child: ChildProcess & { stdout: NonNullable<ChildProcess['stdou
  * releases them together, and one JSON outcome per child is returned. Children are only ever killed by handle.
  */
 async function raceAccountChildren(
-  t: { onTestFinished: (fn: () => Promise<void>) => void },
+  t: Parameters<typeof makeDir>[0],
   dataDir: string,
   password: string,
   mode: 'setup' | 'login',
   count: number,
 ): Promise<ChildOutcome[]> {
-  const barrierDir = await makeTempDir('helmx-account-barrier-')
-  // `stdio: ['ignore', 'pipe', 'pipe']` pins stdout/stderr to streams; the spawn options carry the narrowing.
+  const barrierDir = makeDir(t, 'helmx-account-barrier-')
   const children = Array.from({ length: count }, () =>
     spawn(process.execPath, [...CHILD_RUNNER_ARGS, mode, dataDir, password, barrierDir], {
       cwd: PLATFORM_DIR,
@@ -102,7 +101,6 @@ async function raceAccountChildren(
     for (const child of children) {
       if (child.exitCode === null) child.kill()
     }
-    t.onTestFinished(() => cleanupDir(barrierDir))
   }
 }
 
@@ -125,8 +123,7 @@ async function assertNoLockLeft(dataDir: string): Promise<void> {
 
 describe('AccountService', { concurrent: true }, () => {
 test('account policy: single setup, weak/duplicate/login rejections carry stable codes and messages, digests persist without plaintext', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-policy-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-policy-')
   const account = new AccountService(dataDir)
   assert.deepEqual(await account.status(), { configured: false })
 
@@ -172,8 +169,7 @@ test('account policy: single setup, weak/duplicate/login rejections carry stable
 })
 
 test('separate AccountService instances in one process permit exactly one concurrent setup and preserve interleaved foreign config.json keys', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-instances-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-instances-')
   const results = await Promise.allSettled(
     Array.from({ length: 6 }, (_, i) => new AccountService(dataDir).setup(`instance-pw-${i}-12345678`)),
   )
@@ -188,8 +184,7 @@ test('separate AccountService instances in one process permit exactly one concur
 
   // Foreign `config.json` writers (the kernel's plugin config mirror / model defaults) share the same mechanism;
   // the account key must survive every interleave and vice versa.
-  const dataDir2 = await makeTempDir('helmx-account-interleave-')
-  t.onTestFinished(() => cleanupDir(dataDir2))
+  const dataDir2 = useTempDir(t, 'helmx-account-interleave-')
   const foreign = new JsonConfigFile(join(dataDir2, 'config.json'))
   await Promise.all([
     new AccountService(dataDir2).setup('interleave-pw-12345678'),
@@ -207,8 +202,7 @@ test('separate AccountService instances in one process permit exactly one concur
 })
 
 test('cross-process race: independent OS processes racing setup see exactly one success and the winner keeps its token', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-xproc-setup-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-xproc-setup-')
   const racers = 3
   const outcomes = await raceAccountChildren(t, dataDir, 'xproc-setup-pw-12345678', 'setup', racers)
   assert.equal(outcomes.length, racers)
@@ -228,8 +222,7 @@ test('cross-process race: independent OS processes racing setup see exactly one 
 })
 
 test('cross-process race: concurrent logins from independent processes and a foreign JsonConfigFile writer keep every token and key', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-xproc-login-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-xproc-login-')
   const account = new AccountService(dataDir)
   const { token: setupToken } = await account.setup('xproc-login-pw-12345678')
   const foreign = new JsonConfigFile(join(dataDir, 'config.json'))
@@ -257,8 +250,7 @@ test('cross-process race: concurrent logins from independent processes and a for
 })
 
 test('sparse token tables never overwrite an existing key: t1 + t3 continues at t2 then t4, sibling digests untouched', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-sparse-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-sparse-')
   const account = new AccountService(dataDir)
   await account.setup('sparse-password-123')
   const { token: removed } = await account.login('sparse-password-123')
@@ -296,8 +288,7 @@ test('sparse token tables never overwrite an existing key: t1 + t3 continues at 
 })
 
 test('login never issues against unverified credentials: an external reset landing between verification and the write rejects as auth_state_conflict', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-conflict-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-conflict-')
   const account = new AccountService(dataDir)
   await account.setup('conflict-password-123')
   const realReadFile = fsp.readFile.bind(fsp)
@@ -332,8 +323,7 @@ test('login never issues against unverified credentials: an external reset landi
 })
 
 test('lock failure is an explicit failure, never success: an aged corrupt config.json.lock rejects setup/login and leaves the file untouched', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-lock-fail-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-lock-fail-')
   const lockFile = `${join(await fsp.realpath(dataDir), 'config.json')}.lock`
   await fsp.writeFile(lockFile, 'not-a-pid garbage\n', { mode: 0o600 })
   const aged = new Date(Date.now() - 60_000)
@@ -360,8 +350,7 @@ test('lock failure is an explicit failure, never success: an aged corrupt config
 })
 
 test('snapshot cache: steady-state zero readFile across instances and symlinked dataDir; kernel-instance writes and external-edit invalidation drop it; corrupt auth is never cached', async (t) => {
-  const root = await makeTempDir('helmx-account-cache-')
-  t.onTestFinished(() => cleanupDir(root))
+  const root = useTempDir(t, 'helmx-account-cache-')
   const dataDir = join(root, 'data')
   const linkDir = join(root, 'data-link')
   await fsp.mkdir(dataDir, { recursive: true })
@@ -433,8 +422,7 @@ test('snapshot cache: steady-state zero readFile across instances and symlinked 
 })
 
 test('cold read racing a concurrent setup never backfills a stale unconfigured snapshot (ABA guard)', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-aba-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-aba-')
   const account = new AccountService(dataDir)
   const realReadFile = fsp.readFile.bind(fsp)
   let injectedSetup = false
@@ -461,8 +449,7 @@ test('cold read racing a concurrent setup never backfills a stale unconfigured s
 })
 
 test('a dataDir that does not exist yet reads uncached and reports unconfigured (no fabricated files)', async (t) => {
-  const root = await makeTempDir('helmx-account-nodir-')
-  t.onTestFinished(() => cleanupDir(root))
+  const root = useTempDir(t, 'helmx-account-nodir-')
   const dataDir = join(root, 'missing')
   const account = new AccountService(dataDir)
   assert.deepEqual(await account.status(), { configured: false })
@@ -475,22 +462,8 @@ test('a dataDir that does not exist yet reads uncached and reports unconfigured 
 })
 
 /** Guard that rejects on its `rejectAt`-th consultation; permissive before. */
-function guardRejectingOnCall(rejectAt: number): { options: PlatformWriteOptions; calls(): number } {
-  let calls = 0
-  return {
-    options: {
-      assertWritable: () => {
-        calls += 1
-        if (calls === rejectAt) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-    calls: () => calls,
-  }
-}
-
 test('final-write guard: setup and login re-check the live guard through beforeRename, after every write await and right before the committing rename', async (t) => {
-  const root = await makeTempDir('helmx-account-final-guard-')
-  t.onTestFinished(() => cleanupDir(root))
+  const root = useTempDir(t, 'helmx-account-final-guard-')
   const dataDir = join(root, 'data')
   await fsp.mkdir(dataDir, { recursive: true })
   // Guard sequence per entry: pre-check (1) -> beforeRename final check (2), after the scrypt awaits, inside the
@@ -538,32 +511,8 @@ test('final-write guard: setup and login re-check the live guard through beforeR
   assert.deepEqual(Object.keys((await readAuth(dataDir)).auth.tokens), ['t1'])
 })
 
-function errnoError(code: string): NodeJS.ErrnoException {
-  return Object.assign(new Error(`simulated system error (${code})`), { code, errno: -4048, syscall: 'rename' })
-}
-
-/** Guard that stays permissive until the test flips `closed`; every consultation after that rejects with 503. */
-function guardUntilHostCloses(): { options: PlatformWriteOptions; close(): void; closed(): boolean; checks(): number } {
-  let closed = false
-  let checks = 0
-  return {
-    options: {
-      assertWritable: () => {
-        checks += 1
-        if (closed) throw new HelmxError('runtime_closed', 'kernel is closing; rejecting write operation', 503)
-      },
-    },
-    close: () => {
-      closed = true
-    },
-    closed: () => closed,
-    checks: () => checks,
-  }
-}
-
 test('waiting on the config lock: the host closing while login queues behind another config.json holder is vetoed at the rename, never committed', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-lock-wait-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-lock-wait-')
   const seeded = await new AccountService(dataDir).setup('lock-wait-pw-12345678')
   const seededSnapshot = await snapshotFiles(dataDir)
   const guard = guardUntilHostCloses()
@@ -601,8 +550,7 @@ test('waiting on the config lock: the host closing while login queues behind ano
 })
 
 test('rename retry window: a transient EPERM backoff during which the host closes is vetoed before the retried rename', async (t) => {
-  const dataDir = await makeTempDir('helmx-account-rename-retry-')
-  t.onTestFinished(() => cleanupDir(dataDir))
+  const dataDir = useTempDir(t, 'helmx-account-rename-retry-')
   await new AccountService(dataDir).setup('rename-retry-pw-123456')
   const seededSnapshot = await snapshotFiles(dataDir)
   const guard = guardUntilHostCloses()

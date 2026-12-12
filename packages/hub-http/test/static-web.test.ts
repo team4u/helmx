@@ -13,106 +13,31 @@
  *
  * Runner: tsx --test; every case has explicit timeout: 60_000 against deadlocks.
  */
-import { test, beforeAll, afterAll } from 'vitest'
+import { test, it, beforeAll, afterAll } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { gunzipSync } from 'node:zlib'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ProcessTokenAuthority } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
-import { createHubHandler, type HttpEventHub, type KernelHttpTarget, createStaticServe, startHub } from '../src/index.js'
+import { createHubHandler, type KernelHttpTarget, createStaticServe, startHub } from '../src/index.js'
 import { HelmxError } from '@helmx/protocol'
-
-// ---------------------------------------------------------------------------
-// Test fixture (minimal kernel shape + real platform AccountService)
-// ---------------------------------------------------------------------------
-
-class TestEventHub implements HttpEventHub {
-  openStream(): never {
-    throw new HelmxError('not_implemented', 'global event stream is not wired in this test kernel', 501)
-  }
-}
-
-function makeKernel(dataDir: string): KernelHttpTarget {
-  return {
-    dataDir,
-    auth: new AccountService(dataDir),
-    processTokens: new ProcessTokenAuthority(dataDir),
-    events: new TestEventHub(),
-    profiles: undefined as never,
-    skills: undefined as never,
-    credentials: undefined as never,
-    providers: undefined as never,
-    artifacts: undefined as never,
-    plugins: undefined as never,
-    conversations: {
-      listConversations: () => [],
-      getConversationDetail: async () => {
-        throw new Error('unused')
-      },
-      getConversationEntry: async () => {
-        throw new Error('unused')
-      },
-      createConversation: async () => {
-        throw new Error('unused')
-      },
-      updateConversation: async () => {
-        throw new Error('unused')
-      },
-      deleteConversation: async () => {},
-      deleteConversations: async (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
-      submitInput: async () => {
-        throw new Error('unused')
-      },
-      waitForInput: async () => {
-        throw new Error('unused')
-      },
-      abortConversation: async () => {},
-      resetConversation: async () => {
-        throw new Error('unused')
-      },
-      compactConversation: async () => {
-        throw new Error('unused')
-      },
-      forkConversation: async () => {
-        throw new Error('unused')
-      },
-      search: async () => [],
-    },
-    asks: {
-      listAsks: () => [],
-      answerAsk: async () => {
-        throw new Error('unused')
-      },
-      cancelAsk: async () => {
-        throw new Error('unused')
-      },
-    },
-    models: {
-      listModels: async () => ({ models: [], thinkingLevels: {} }),
-      listModelProviders: () => [],
-    },
-    nodes: {
-      listNodes: async () => [],
-      issueNodeToken: async () => ({ nodeId: 'local', token: 'local:t', createdAt: 1 }),
-      removeNode: async () => {},
-      execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
-    },
-  } as unknown as KernelHttpTarget
-}
+import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import { callHubHandler, createHttpTestKernel } from './helpers/mock-kernel.js'
 
 const BASE = 'http://127.0.0.1:3202'
 
-async function call(
-  handler: (req: Request) => Promise<Response>,
-  method: string,
-  path: string,
-): Promise<{ status: number; text: string; headers: Headers }> {
-  const res = await handler(new Request(`${BASE}${path}`, { method }))
-  return { status: res.status, text: await res.text(), headers: res.headers }
+function makeKernel(dir: string): KernelHttpTarget {
+  return createHttpTestKernel({
+    dataDir: dir,
+    auth: new AccountService(dir),
+    processTokens: new ProcessTokenAuthority(dir),
+  })
 }
+
+const call = (h: (req: Request) => Promise<Response>, method: string, path: string) =>
+  callHubHandler(h, method, path, { auth: false })
 
 let dataDir: string
 let webDist: string
@@ -120,7 +45,7 @@ let handler: (req: Request) => Promise<Response>
 let token: string | undefined
 
 beforeAll(async () => {
-  dataDir = await mkdtemp(join(tmpdir(), 'helmx-static-'))
+  dataDir = await makeTempDir('helmx-static-')
   webDist = join(dataDir, 'web-dist')
   await mkdir(join(webDist, 'assets'), { recursive: true })
   await writeFile(join(webDist, 'index.html'), '<!doctype html><html><body>helmx web</body></html>')
@@ -129,12 +54,11 @@ beforeAll(async () => {
   await writeFile(join(webDist, 'favicon.ico'), Buffer.from([0, 0, 1, 0]))
   await writeFile(join(webDist, 'logo.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
   handler = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(webDist) })
-  // Complete setup once (account state is persisted in dataDir; repeating setup returns 409)
   token = (await new AccountService(dataDir).setup('static-test-password')).token
 })
 
 afterAll(async () => {
-  await rm(dataDir, { recursive: true, force: true })
+  await cleanupDir(dataDir)
 })
 
 // ---------------------------------------------------------------------------
@@ -207,29 +131,19 @@ test('.. traversal interception: requests resolving outside webDistDir return 40
   assert.ok(!res.headers.get('content-type')?.includes('json'))
 })
 
-test('symlink escape rejected: symlink inside webDistDir pointing outside returns 404', async () => {
-  const secretFile = join(dataDir, 'secret.json')
+it.each([
+  ['symlink with extension', 'secret.json', 'leaked.json'],
+  ['extensionless symlink (must not fake SPA fallback)', 'secret2.json', 'leaked-noext'],
+])('symlink escape rejected (%s): returns 404 without leaking', async (_label, secretName, linkName) => {
+  const secretFile = join(dataDir, secretName)
   await writeFile(secretFile, '{"secret":true}')
-  await symlink(secretFile, join(webDist, 'leaked.json'))
+  await symlink(secretFile, join(webDist, linkName))
   try {
-    const res = await call(handler, 'GET', '/leaked.json')
+    const res = await call(handler, 'GET', `/${linkName}`)
     assert.equal(res.status, 404)
     assert.ok(!res.text.includes('secret'))
   } finally {
-    await rm(join(webDist, 'leaked.json'), { force: true })
-  }
-})
-
-test('extensionless out-of-bounds symlink cannot fake SPA success: still 404, no index.html fallback', async () => {
-  const secretFile = join(dataDir, 'secret2.json')
-  await writeFile(secretFile, '{"secret":true}')
-  await symlink(secretFile, join(webDist, 'leaked-noext'))
-  try {
-    const res = await call(handler, 'GET', '/leaked-noext')
-    assert.equal(res.status, 404, 'out-of-bounds target must return 404, never fake success via SPA fallback')
-    assert.ok(!res.text.includes('secret'))
-  } finally {
-    await rm(join(webDist, 'leaked-noext'), { force: true })
+    await rm(join(webDist, linkName), { force: true })
   }
 })
 
@@ -243,43 +157,23 @@ test('root path is a file (not directory): createStaticServe rejects and startHu
   )
 })
 
-test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'helmx-static-eloop-'))
-  try {
-    await mkdir(join(root, 'assets'), { recursive: true })
-    await writeFile(join(root, 'index.html'), 'x')
-    const handler2 = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(root) })
-    // Self-referential symlink loop: realpath throws ELOOP (real IO fault, not missing), reproducible even as root/win
-    await symlink(join(root, 'assets', 'loop.js'), join(root, 'assets', 'loop.js'))
-    const res = await call(handler2, 'GET', '/assets/loop.js')
-    assert.equal(res.status, 500, 'ELOOP must return explicit 500 (only missing files return 404)')
-    const body = JSON.parse(res.text) as { error: { code: string } }
-    assert.equal(body.error.code, 'internal_error')
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
+test('real IO failure (ELOOP) returns explicit 500, never disguised as 404 (applies even as root)', async (t) => {
+  const root = await useTempDir(t, 'helmx-static-eloop-')
+  await mkdir(join(root, 'assets'), { recursive: true })
+  await writeFile(join(root, 'index.html'), 'x')
+  const handler2 = createHubHandler({ kernel: makeKernel(dataDir), staticServe: await createStaticServe(root) })
+  await symlink(join(root, 'assets', 'loop.js'), join(root, 'assets', 'loop.js'))
+  const res = await call(handler2, 'GET', '/assets/loop.js')
+  assert.equal(res.status, 500, 'ELOOP must return explicit 500 (only missing files return 404)')
+  assert.equal((JSON.parse(res.text) as { error: { code: string } }).error.code, 'internal_error')
 })
 
-test('unknown /api route still returns JSON 404 not_found (static hosting must not swallow API namespace)', async () => {
-  assert.ok(token, 'setup should have completed auth')
-  const res = await handler(
-    new Request(`${BASE}/api/unknown-endpoint`, { method: 'GET', headers: { authorization: `Bearer ${token}` } }),
-  )
-  assert.equal(res.status, 404)
-  assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  const body = JSON.parse(await res.text()) as { error: { code: string } }
-  assert.equal(body.error.code, 'not_found')
-})
-
-test('exact /api path (no trailing segment) also routes through API router', async () => {
+it.each(['/api/unknown-endpoint', '/api'])('API namespace route %s still returns JSON 404 not_found', async (path) => {
   assert.ok(token)
-  const res = await handler(
-    new Request(`${BASE}/api`, { method: 'GET', headers: { authorization: `Bearer ${token}` } }),
-  )
+  const res = await callHubHandler(handler, 'GET', path, { token })
   assert.equal(res.status, 404)
   assert.equal(res.headers.get('content-type'), 'application/json; charset=utf-8')
-  const body = JSON.parse(await res.text()) as { error: { code: string } }
-  assert.equal(body.error.code, 'not_found')
+  assert.equal(res.body.error.code, 'not_found')
 })
 
 // ---------------------------------------------------------------------------
