@@ -246,6 +246,12 @@ export interface ExternalTurnToolStep {
   readonly presentationMeta?: Readonly<Record<string, unknown>>
 }
 
+/** Inline anchor for a mid-turn steered user entry consumed during an active external turn. */
+export interface ExternalTurnSteeredInput {
+  readonly entryId: string
+  readonly afterContentIndex: number
+}
+
 /** External tool trace for one assistant turn (live or settled). */
 export interface ExternalTurnTrace {
   readonly turnId: string
@@ -253,6 +259,7 @@ export interface ExternalTurnTrace {
   readonly attempt?: number
   readonly assistantTimestamp?: number
   readonly toolSteps: ReadonlyArray<ExternalTurnToolStep>
+  readonly steeredInputs?: ReadonlyArray<ExternalTurnSteeredInput>
 }
 
 /** Public sessionDoc contract for the active in-flight external turn trace. */

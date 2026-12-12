@@ -769,6 +769,26 @@ export interface PluginProviderOptions {
   readonly turnTrace?: PluginProviderTurnTraceOptions
 }
 
+/** Content block allowed in a queued mid-turn `steer` input. */
+export type TurnSteerContentBlock =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'image'; readonly data: string; readonly mimeType: string }
+
+/** Read-only snapshot of a queued mid-turn `steer` input waiting in `pi.inbox`. */
+export interface QueuedTurnSteer {
+  readonly submissionId: number
+  readonly content: string | ReadonlyArray<TurnSteerContentBlock>
+  readonly text: string
+  readonly origin: InputOrigin
+  readonly createdAt: number
+}
+
+/** Durable record of a queued `steer` input atomically consumed into the active `live.run`. */
+export interface ConsumedTurnSteer extends QueuedTurnSteer {
+  readonly entryId: number
+  readonly timestamp: number
+}
+
 /** Read-only active turn request metadata exposed via `ctx.host.resolveTurnRequest(signal)` for requests originating from `GenerationTask.beforeRequest`. */
 export interface TurnRequestContext {
   readonly conversationId: number
@@ -779,6 +799,18 @@ export interface TurnRequestContext {
   readonly profileId: string
   readonly parentConversationId?: number
   readonly ownedBy: ConversationOwnership
+  /**
+   * Register a listener notified when one or more queued `steer` inputs become available for this active turn.
+   * Returns an idempotent unsubscribe callback; automatically cleaned up when the turn finishes or aborts.
+   */
+  readonly onSteerAvailable?: (listener: () => void) => () => void
+  /** Read-only snapshot of currently queued `steer` inputs in arrival order (excludes `followUp` and `write`). */
+  readonly peekQueuedSteers?: () => readonly QueuedTurnSteer[]
+  /**
+   * Atomically consume queued `steer` inputs (or only those matching `submissionIds`) into the active `live.run`,
+   * appending their durable user entries and placing their submissions without ending the run or touching `followUp`.
+   */
+  readonly consumeQueuedSteers?: (submissionIds?: readonly number[]) => Promise<readonly ConsumedTurnSteer[]>
 }
 
 /**
