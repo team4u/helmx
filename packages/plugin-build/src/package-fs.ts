@@ -16,7 +16,7 @@ import {
 } from '@helmx/protocol';
 import { isOutsideBase, normalizeContainmentPath } from './client-paths.js';
 import { verifyDeclaredPrebuiltDir } from './external-loader.js';
-import { readHelmxClientDependencies } from './plugin-manifest.js';
+import { inspectPluginDirManifest, readLoaderManifestLists, readManifestMeta } from './plugin-manifest.js';
 import { commandError, tailLines, type RunResult } from './package-runner.js';
 
 const COPY_IGNORE = new Set(['node_modules', '.git', '.staging']);
@@ -130,21 +130,13 @@ export function samePackageSource(a: PluginPackageSource, b: PluginPackageSource
 
 /** Read plugin.json id or package.json name/helmx.id (used only as directory-name hint). */
 export async function readDeclaredPluginId(dir: string): Promise<string | undefined> {
-  const pluginJson = join(dir, 'plugin.json');
-  try {
-    const manifest = JSON.parse(await readFile(pluginJson, 'utf8')) as Record<string, unknown>;
-    if (typeof manifest['id'] === 'string' && manifest['id'].length > 0) return manifest['id'];
-    if (typeof manifest['main'] === 'string') return undefined; // main exists without id: defer to doctor
-  } catch { /* missing/corrupt plugin.json: doctor reports structured error */ }
-  const pkgJson = join(dir, 'package.json');
-  try {
-    const pkg = JSON.parse(await readFile(pkgJson, 'utf8')) as Record<string, unknown>;
-    const helmx = pkg['helmx'];
-    if (typeof helmx === 'object' && helmx !== null && typeof (helmx as Record<string, unknown>)['id'] === 'string') {
-      return (helmx as Record<string, unknown>)['id'] as string;
-    }
-    if (typeof pkg['name'] === 'string' && PLUGIN_ID_PATTERN.test(pkg['name'])) return pkg['name'];
-  } catch { /* ignore */ }
+  const manifest = readManifestMeta(dir);
+  if (typeof manifest['id'] === 'string' && manifest['id'].length > 0) return manifest['id'];
+  if (typeof manifest['main'] === 'string') return undefined; // main exists without id: defer to doctor
+  const pkg = readManifestMeta(dir, 'package.json');
+  const helmx = pkg['helmx'];
+  if (isJsonObject(helmx) && typeof helmx['id'] === 'string') return helmx['id'];
+  if (typeof pkg['name'] === 'string' && PLUGIN_ID_PATTERN.test(pkg['name'])) return pkg['name'];
   return undefined;
 }
 
@@ -250,33 +242,22 @@ export async function installRuntimeDeps(
   run: StageRunner,
   stage: PackageStage,
 ): Promise<void> {
-  const pkgJson = join(dir, 'package.json');
-  const hasPkg = (await statIfExists(pkgJson)) !== undefined;
-  const declaredClientSpecs = readHelmxClientDependencies(dir);
-  const prebuiltDir = verifyDeclaredPrebuiltDir(dir);
+  const inspected = inspectPluginDirManifest(dir);
+  const declaredClientSpecs = readLoaderManifestLists(inspected).clientDependencies;
+  const prebuiltDir = verifyDeclaredPrebuiltDir(dir, inspected);
   const clientSpecs = prebuiltDir !== undefined ? [] : declaredClientSpecs;
+  if (inspected.packageJsonNonObject) {
+    throw new HelmxError(
+      `plugin_package_${stage}_failed`,
+      `invalid package.json in plugin staging directory (${dir}): expected JSON object`,
+      422,
+      { dir },
+    );
+  }
+  const parsedPkg = inspected.packageJson;
   const ranges = new Map<string, string>();
   let hasBackendRuntimeDeps = false;
-  if (hasPkg) {
-    let parsedPkg: unknown;
-    try {
-      parsedPkg = JSON.parse(await readFile(pkgJson, 'utf8'));
-    } catch (err) {
-      throw new HelmxError(
-        `plugin_package_${stage}_failed`,
-        `invalid package.json in plugin staging directory (${dir}): ${err instanceof Error ? err.message : String(err)}`,
-        422,
-        { dir },
-      );
-    }
-    if (!isJsonObject(parsedPkg)) {
-      throw new HelmxError(
-        `plugin_package_${stage}_failed`,
-        `invalid package.json in plugin staging directory (${dir}): expected JSON object`,
-        422,
-        { dir },
-      );
-    }
+  if (parsedPkg !== undefined) {
     for (const group of ['dependencies', 'optionalDependencies', 'peerDependencies'] as const) {
       const declared = parsedPkg[group];
       if (isJsonObject(declared) && Object.keys(declared).length > 0) {
@@ -293,7 +274,7 @@ export async function installRuntimeDeps(
       }
     }
   }
-  if ((!hasPkg || !hasBackendRuntimeDeps) && clientSpecs.length === 0) return;
+  if ((parsedPkg === undefined || !hasBackendRuntimeDeps) && clientSpecs.length === 0) return;
   if (clientSpecs.length === 0) {
     const args = ['install', '--omit=dev', '--ignore-scripts', '--no-audit', '--no-fund', '--foreground-scripts', '--no-package-lock-only'];
     await run('npm', args, { cwd: dir, stage });

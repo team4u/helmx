@@ -10,7 +10,7 @@
  *   `package.json` or `clientDependencies`).
  */
 import { randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { builtinModules } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,20 +32,25 @@ import { verifyPrebuiltClientDir } from '@helmx/env-io';
 import { build as esbuildBuild, type Metafile, type Plugin as EsbuildPlugin } from 'esbuild';
 import {
   assertContainedInPluginDir,
-  assertPluginEntryRegularFile,
   isInside,
-  isLexicallyOutsideDir,
   isMissingErrno,
   isOutsideBase,
   nativeRealpathSync,
   normalizeContainmentPath,
   realpathOrNull,
   resolveNearestRealpathSync,
+  type PluginContainmentErrorOptions,
 } from './client-paths.js';
 import {
   dedupePreserveOrder,
-  normalizeClientDependencySpecs,
-  normalizeManifestDependencies,
+  inspectPluginDirManifest,
+  probeContainedPluginEntry,
+  readManifestClientDependencies,
+  readManifestDependencies,
+  readManifestStringField,
+  resolveDeclaredPrebuiltClientPath,
+  resolvePluginEntryFromManifest,
+  type InspectedPluginDirManifest,
 } from './plugin-manifest.js';
 import { compressAsset, writeBundleFile } from './client-artifacts.js';
 import {
@@ -99,96 +104,30 @@ const STANDALONE_ENTRY_FILE_OPTIONS = {
   readFailureCode: 'plugin_manifest_invalid',
   readFailureStatus: 400,
   dirDetailKey: 'pluginDir',
+  pluginJsonMainMode: 'standalone',
 } as const;
 
-function readOptionalJsonObject(
-  dirAbs: string,
-  dirReal: string,
-  fileName: 'plugin.json' | 'package.json',
-): Record<string, unknown> | undefined {
-  const filePath = join(dirAbs, fileName);
-  try {
-    lstatSync(filePath);
-  } catch (err) {
-    if (isMissingErrno(err)) return undefined;
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${dirAbs} ${fileName} cannot be accessed: ${describeError(err)}`,
-      400,
-      { pluginDir: dirAbs, fileName },
-    );
-  }
-  assertContainedInPluginDir(dirAbs, dirAbs, dirReal, fileName, filePath, fileName, {
-    errorCode: 'plugin_manifest_invalid',
-    dirDetailKey: 'pluginDir',
-    pathDetailKey: 'path',
-  });
-  let raw: string;
-  try {
-    const st = statSync(filePath);
-    if (!st.isFile()) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `External plugin ${dirAbs} ${fileName} is not a regular file`,
-        400,
-        { pluginDir: dirAbs, fileName },
-      );
-    }
-    raw = readFileSync(filePath, 'utf8');
-  } catch (err) {
-    if (err instanceof HelmxError) throw err;
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `Failed to read external plugin ${fileName} in ${dirAbs}: ${describeError(err)}`,
-      400,
-      { pluginDir: dirAbs, fileName },
-    );
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${fileName} in ${dirAbs} is not valid JSON: ${describeError(err)}`,
-      400,
-      { pluginDir: dirAbs, fileName },
-    );
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${fileName} in ${dirAbs} must be a JSON object`,
-      400,
-      { pluginDir: dirAbs, fileName },
-    );
-  }
-  return parsed as Record<string, unknown>;
-}
+const STANDALONE_MANIFEST_OPTIONS = {
+  dirDetailKey: 'pluginDir',
+  pathDetailKey: 'path',
+  ioErrorCode: 'plugin_manifest_invalid',
+  ioErrorStatus: 400,
+  manifestErrorCode: 'plugin_manifest_invalid',
+  manifestErrorStatus: 400,
+  allowNonObjectPackageJson: false,
+} as const;
 
-function parseManifestStringField(
-  dirAbs: string,
-  obj: Record<string, unknown> | undefined,
-  sourceLabel: string,
-  field: string,
-): string | undefined {
-  const value = obj?.[field];
-  if (value === undefined) return undefined;
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${dirAbs} ${sourceLabel}.${field} must be a non-empty string`,
-      400,
-      { pluginDir: dirAbs, field },
-    );
-  }
-  return value;
-}
+const STANDALONE_CONTAINMENT_OPTIONS: PluginContainmentErrorOptions = {
+  errorCode: 'invalid_plugin_definition',
+  dirDetailKey: 'pluginDir',
+  pathDetailKey: 'path',
+};
 
 interface ResolvedSourcePlugin {
   dirAbs: string;
   dirReal: string;
   entryReal: string;
+  manifest: InspectedPluginDirManifest;
   pluginId: string;
   name?: LocalizedText;
   description?: LocalizedText;
@@ -196,7 +135,6 @@ interface ResolvedSourcePlugin {
   dependencies: string[];
   clientDependencies: string[];
   manifestClientRoot?: string;
-  manifestClientDist?: string;
 }
 
 function isValidExternalPluginId(id: string): boolean {
@@ -271,72 +209,13 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     );
   }
 
-  const pluginJson = readOptionalJsonObject(dirAbs, dirReal, 'plugin.json');
-  const packageJson = readOptionalJsonObject(dirAbs, dirReal, 'package.json');
-  const helmxRaw = packageJson?.['helmx'];
-  if (
-    helmxRaw !== undefined &&
-    (typeof helmxRaw !== 'object' || helmxRaw === null || Array.isArray(helmxRaw))
-  ) {
-    throw new HelmxError(
-      'plugin_manifest_invalid',
-      `External plugin ${dirAbs} package.json helmx field must be an object`,
-      400,
-      { pluginDir: dirAbs },
-    );
-  }
-  const helmxField = helmxRaw as Record<string, unknown> | undefined;
-
-  let entryReal: string;
-  if (pluginJson !== undefined) {
-    const main = parseManifestStringField(dirAbs, pluginJson, 'plugin.json', 'main');
-    if (main === undefined) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `External plugin ${dirAbs} plugin.json must declare a non-empty string "main" entrypoint`,
-        400,
-        { pluginDir: dirAbs },
-      );
-    }
-    entryReal = assertPluginEntryRegularFile(dirAbs, dirAbs, dirReal, main, 'plugin.json main', STANDALONE_ENTRY_FILE_OPTIONS);
-  } else {
-    if (helmxField === undefined) {
-      throw new HelmxError(
-        'plugin_manifest_missing',
-        `External plugin ${dirAbs} is missing an explicit manifest (requires plugin.json or package.json#helmx with "main")`,
-        400,
-        { pluginDir: dirAbs },
-      );
-    }
-    const mainSpec = parseManifestStringField(dirAbs, helmxField, 'package.json helmx', 'main');
-    if (mainSpec === undefined) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `External plugin ${dirAbs} package.json helmx manifest must declare a non-empty string "main" entrypoint`,
-        400,
-        { pluginDir: dirAbs },
-      );
-    }
-    if (isLexicallyOutsideDir(dirAbs, dirReal, mainSpec, resolve(dirAbs, mainSpec))) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `External plugin ${dirAbs} package.json helmx.main escapes plugin directory: ${mainSpec}`,
-        400,
-        { pluginDir: dirAbs, main: mainSpec },
-      );
-    }
-    const tsCandidate = mainSpec.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts');
-    if (tsCandidate !== mainSpec) {
-      try {
-        entryReal = assertPluginEntryRegularFile(dirAbs, dirAbs, dirReal, tsCandidate, 'package.json helmx.main', STANDALONE_ENTRY_FILE_OPTIONS);
-      } catch (err) {
-        if (!(err instanceof HelmxError) || err.code !== 'plugin_entry_missing') throw err;
-        entryReal = assertPluginEntryRegularFile(dirAbs, dirAbs, dirReal, mainSpec, 'package.json helmx.main', STANDALONE_ENTRY_FILE_OPTIONS);
-      }
-    } else {
-      entryReal = assertPluginEntryRegularFile(dirAbs, dirAbs, dirReal, mainSpec, 'package.json helmx.main', STANDALONE_ENTRY_FILE_OPTIONS);
-    }
-  }
+  const manifest = inspectPluginDirManifest(dirAbs, {
+    ...STANDALONE_MANIFEST_OPTIONS,
+    dirAbs,
+    dirReal,
+  });
+  const entryReal = resolvePluginEntryFromManifest(manifest, STANDALONE_ENTRY_FILE_OPTIONS);
+  const { pluginJson, helmxField, packageJson } = manifest;
 
   const rawId = resolveValidatedPluginId(options, dirAbs, pluginJson, helmxField, packageJson);
 
@@ -350,30 +229,16 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
   const rawVersion = pluginJson?.['version'] ?? helmxField?.['version'] ?? packageJson?.['version'];
   const version = typeof rawVersion === 'string' && rawVersion.trim().length > 0 ? rawVersion.trim() : undefined;
 
-  const dependencies = dedupePreserveOrder([
-    ...(normalizeManifestDependencies(dirAbs, 'plugin.json dependencies', pluginJson?.['dependencies']) ?? []),
-    ...(normalizeManifestDependencies(dirAbs, 'package.json helmx.dependencies', helmxField?.['dependencies']) ?? []),
-  ]);
-  const clientDependencies = dedupePreserveOrder([
-    ...(normalizeClientDependencySpecs(dirAbs, 'plugin.json clientDependencies', pluginJson?.['clientDependencies']) ?? []),
-    ...(normalizeClientDependencySpecs(
-      dirAbs,
-      'package.json helmx.clientDependencies',
-      helmxField?.['clientDependencies'],
-    ) ?? []),
-  ]);
-
-  const manifestClientRoot =
-    parseManifestStringField(dirAbs, pluginJson, 'plugin.json', 'clientRoot') ??
-    parseManifestStringField(dirAbs, helmxField, 'package.json helmx', 'clientRoot');
-  const manifestClientDist =
-    parseManifestStringField(dirAbs, pluginJson, 'plugin.json', 'clientDist') ??
-    parseManifestStringField(dirAbs, helmxField, 'package.json helmx', 'clientDist');
+  const dependencies = readManifestDependencies(manifest);
+  const clientDependencies = readManifestClientDependencies(manifest);
+  const manifestClientRoot = readManifestStringField(manifest, 'clientRoot');
+  readManifestStringField(manifest, 'clientDist');
 
   return {
     dirAbs,
     dirReal,
     entryReal,
+    manifest,
     pluginId: rawId,
     ...(name !== undefined ? { name } : {}),
     ...(description !== undefined ? { description } : {}),
@@ -381,7 +246,6 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     dependencies,
     clientDependencies,
     ...(manifestClientRoot !== undefined ? { manifestClientRoot } : {}),
-    ...(manifestClientDist !== undefined ? { manifestClientDist } : {}),
   };
 }
 
@@ -455,17 +319,13 @@ function resolveClientPlan(
   source: ResolvedSourcePlugin,
   skipOutReal: string | undefined,
 ): ClientBuildPlan {
-  const { dirAbs, dirReal, pluginId, manifestClientRoot, manifestClientDist, entryReal } = source;
+  const { dirAbs, dirReal, pluginId, manifest, manifestClientRoot, entryReal } = source;
   const dirCmp = normalizeContainmentPath(dirReal);
 
   // 1. Explicit manifest `clientRoot` takes highest priority (always compile fresh from source).
   if (manifestClientRoot !== undefined) {
     const resolvedRoot = resolve(dirAbs, manifestClientRoot);
-    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, manifestClientRoot, resolvedRoot, 'clientRoot', {
-      errorCode: 'invalid_plugin_definition',
-      dirDetailKey: 'pluginDir',
-      pathDetailKey: 'path',
-    });
+    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, manifestClientRoot, resolvedRoot, 'clientRoot', STANDALONE_CONTAINMENT_OPTIONS);
     let clientRootReal: string;
     try {
       const st = statSync(resolvedRoot);
@@ -495,120 +355,47 @@ function resolveClientPlan(
   }
 
   // 2. Conventional `./client` source directory (reject escaping/dangling symlinks loudly).
-  const defaultClientDir = join(dirAbs, 'client');
-  let defaultClientExists = true;
-  try {
-    lstatSync(defaultClientDir);
-  } catch (err) {
-    if (isMissingErrno(err)) defaultClientExists = false;
-    else {
-      throw new HelmxError(
-        'client_root_invalid',
-        `Plugin ${pluginId} default client directory cannot be inspected: ${describeError(err)}`,
-        400,
-        { pluginId },
-      );
-    }
-  }
-  if (defaultClientExists) {
-    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, 'client', defaultClientDir, 'clientRoot', {
-      errorCode: 'invalid_plugin_definition',
-      dirDetailKey: 'pluginDir',
-      pathDetailKey: 'path',
-    });
-    const st = statSync(defaultClientDir);
-    if (st.isDirectory()) {
-      const clientRootReal = nativeRealpathSync(defaultClientDir);
-      const discovered = discoverClientModules(clientRootReal, skipOutReal);
-      if (discovered.length > 0) {
-        return {
-          kind: 'compile',
-          clientRootReal,
-          excludeBackendInputs: false,
-        };
-      }
-    }
+  const defaultClient = probeContainedPluginEntry(manifest, 'client', 'clientRoot', {
+    containment: STANDALONE_CONTAINMENT_OPTIONS,
+    inspectErrorCode: 'client_root_invalid',
+    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} default client directory cannot be inspected: ${detail}`,
+    inspectErrorDetails: { pluginId },
+  });
+  if (defaultClient?.stats.isDirectory() && discoverClientModules(defaultClient.realPath, skipOutReal).length > 0) {
+    return {
+      kind: 'compile',
+      clientRootReal: defaultClient.realPath,
+      excludeBackendInputs: false,
+    };
   }
 
   // 3. Prebuilt client artifact directory (`clientDist` in manifest or conventional `dist-client/`).
-  if (manifestClientDist !== undefined) {
-    const resolvedDist = resolve(dirAbs, manifestClientDist);
-    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, manifestClientDist, resolvedDist, 'clientDist', {
-      errorCode: 'invalid_plugin_definition',
-      dirDetailKey: 'pluginDir',
-      pathDetailKey: 'path',
-    });
+  const prebuiltDir = resolveDeclaredPrebuiltClientPath(manifest, {
+    containment: STANDALONE_CONTAINMENT_OPTIONS,
+    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} ${PREBUILT_CLIENT_DIR_NAME} cannot be accessed: ${detail}`,
+    inspectErrorDetails: { pluginId },
+  });
+  if (prebuiltDir !== undefined) {
     return {
       kind: 'copy-prebuilt',
-      verified: loadAndVerifyPrebuiltSourceDir(resolvedDist, pluginId),
-    };
-  }
-  const defaultDistDir = join(dirAbs, PREBUILT_CLIENT_DIR_NAME);
-  let defaultDistExists = true;
-  try {
-    lstatSync(defaultDistDir);
-  } catch (err) {
-    if (isMissingErrno(err)) defaultDistExists = false;
-    else {
-      throw new HelmxError(
-        'prebuilt_client_invalid',
-        `Plugin ${pluginId} ${PREBUILT_CLIENT_DIR_NAME} cannot be accessed: ${describeError(err)}`,
-        400,
-        { pluginId },
-      );
-    }
-  }
-  if (defaultDistExists) {
-    assertContainedInPluginDir(
-      dirAbs,
-      dirAbs,
-      dirReal,
-      PREBUILT_CLIENT_DIR_NAME,
-      defaultDistDir,
-      PREBUILT_CLIENT_DIR_NAME,
-      {
-        errorCode: 'invalid_plugin_definition',
-        dirDetailKey: 'pluginDir',
-        pathDetailKey: 'path',
-      },
-    );
-    return {
-      kind: 'copy-prebuilt',
-      verified: loadAndVerifyPrebuiltSourceDir(defaultDistDir, pluginId),
+      verified: loadAndVerifyPrebuiltSourceDir(prebuiltDir, pluginId),
     };
   }
 
   // 4. Conventional root-level `client.tsx` (when not the backend entry itself).
-  const rootClientTsx = join(dirAbs, 'client.tsx');
-  let rootClientExists = true;
-  try {
-    lstatSync(rootClientTsx);
-  } catch (err) {
-    if (isMissingErrno(err)) rootClientExists = false;
-    else {
-      throw new HelmxError(
-        'client_root_invalid',
-        `Plugin ${pluginId} client.tsx cannot be inspected: ${describeError(err)}`,
-        400,
-        { pluginId },
-      );
-    }
-  }
-  if (rootClientExists) {
-    assertContainedInPluginDir(dirAbs, dirAbs, dirReal, 'client.tsx', rootClientTsx, 'clientRoot', {
-      errorCode: 'invalid_plugin_definition',
-      dirDetailKey: 'pluginDir',
-      pathDetailKey: 'path',
-    });
-    const st = statSync(rootClientTsx);
-    if (st.isFile() && normalizeContainmentPath(nativeRealpathSync(rootClientTsx)) !== normalizeContainmentPath(entryReal)) {
-      return {
-        kind: 'compile',
-        clientRootReal: dirReal,
-        explicitModules: ['client.tsx'],
-        excludeBackendInputs: false,
-      };
-    }
+  const rootClient = probeContainedPluginEntry(manifest, 'client.tsx', 'clientRoot', {
+    containment: STANDALONE_CONTAINMENT_OPTIONS,
+    inspectErrorCode: 'client_root_invalid',
+    inspectErrorMessage: (_p, detail) => `Plugin ${pluginId} client.tsx cannot be inspected: ${detail}`,
+    inspectErrorDetails: { pluginId },
+  });
+  if (rootClient?.stats.isFile() && normalizeContainmentPath(rootClient.realPath) !== normalizeContainmentPath(entryReal)) {
+    return {
+      kind: 'compile',
+      clientRootReal: dirReal,
+      explicitModules: ['client.tsx'],
+      excludeBackendInputs: false,
+    };
   }
 
   return { kind: 'none' };

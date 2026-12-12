@@ -102,13 +102,14 @@ export {
 } from './installed-plugins-dir.js';
 export {
   MANIFEST_PLUGIN_ID_PATTERN,
-  readHelmxClientDependencies,
-  readHelmxClientDist,
-  readHelmxClientRoot,
-  readHelmxField,
-  readManifest,
+  inspectPluginDirManifest,
   readManifestMeta,
-  readManifestOptional,
+  resolvePluginClientBuildPlan,
+  resolvePluginEntryFromManifest,
+  type InspectPluginDirManifestOptions,
+  type InspectedPluginDirManifest,
+  type ResolvePluginEntryOptions,
+  type ResolvedPluginClientBuildPlan,
 } from './plugin-manifest.js';
 export {
   scanPluginClientDirUiHygiene,

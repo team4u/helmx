@@ -5,10 +5,9 @@
  *   optional plaintext `dist-client/`) and runs the full 4-stage `doctorPluginDir` verification
  *   (`@helmx/plugin-build` doctor over the kernel dry-run host) before swapping into place.
  */
-import { nativeRealpathSync, resolveNearestRealpathSync } from '@helmx/env-io'
+import { resolveNearestRealpathSync } from '@helmx/env-io'
 import {
   HelmxError,
-  PREBUILT_CLIENT_DIR_NAME,
   type BuildPluginClientBundleDirOptions,
   type BuildPluginClientBundleDirResult,
   type BuildPluginStandaloneBundleOptions,
@@ -25,45 +24,6 @@ import { pathToFileURL } from 'node:url'
 import { CliError } from '../errors.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { printResult, repeatedValues, resolveDirArgument } from './shared.js'
-
-async function readOptionalManifestObject(
-  filePath: string,
-  label: string,
-): Promise<Record<string, unknown> | undefined> {
-  let text: string
-  try {
-    text = await fsp.readFile(filePath, 'utf8')
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw new CliError(
-      `failed to read ${label} (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
-      'read_failed',
-    )
-  }
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(text)
-  } catch (err) {
-    throw new CliError(
-      `invalid JSON in ${label} (${filePath}): ${err instanceof Error ? err.message : String(err)}`,
-      'invalid_plugin_manifest',
-    )
-  }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new CliError(`${label} (${filePath}) must be a JSON object`, 'invalid_plugin_manifest')
-  }
-  return parsed as Record<string, unknown>
-}
-
-function manifestString(
-  pluginJson: Record<string, unknown> | undefined,
-  helmxField: Record<string, unknown> | undefined,
-  field: string,
-): string | undefined {
-  if (typeof pluginJson?.[field] === 'string') return pluginJson[field]
-  if (typeof helmxField?.[field] === 'string') return helmxField[field]
-  return undefined
-}
 
 interface HelmxErrorLike extends Error {
   readonly code: string
@@ -105,26 +65,40 @@ function runBuildGuard<T>(ioFailurePrefix: string, fn: () => T): T {
   }
 }
 
+async function runAsyncBuildStep<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (err) {
+    const helmxErr = asHelmxError(err)
+    if (helmxErr !== undefined) {
+      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
+    }
+    throw err
+  }
+}
+
 interface PluginBuildModuleExports {
   buildPluginClientBundleDir?: (
     options: BuildPluginClientBundleDirOptions,
   ) => Promise<BuildPluginClientBundleDirResult>
-  assertContainedInPluginDir?: (
-    dirLabel: string,
-    dirAbs: string,
-    dirReal: string,
-    rawPath: string,
-    resolvedPath: string,
-    fieldLabel: string,
+  resolvePluginClientBuildPlan?: (
+    pluginDir: string,
     options?: {
-      readonly errorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition'
-      readonly accessErrorCode?: 'plugin_manifest_invalid' | 'invalid_plugin_definition' | 'read_failed'
-      readonly subjectPrefix?: string
-      readonly dirDetailKey?: 'dirPath' | 'pluginDir'
-      readonly pathDetailKey?: string
-      readonly caseAware?: boolean
+      readonly outDir?: string
+      readonly validateOutDir?: (plan: {
+        readonly pluginId: string
+        readonly dirReal: string
+        readonly clientRoot: string
+        readonly outDir: string
+      }) => void
     },
-  ) => void
+  ) => {
+    readonly pluginId: string
+    readonly dirReal: string
+    readonly clientRoot: string
+    readonly outDir: string
+    readonly npmRoots: PluginClientNpmRoot[]
+  }
   resolveOutDirReal?: (pluginId: string, outDir: string) => string
   assertOutDirDoesNotEncloseRoot?: (
     pluginId: string,
@@ -149,28 +123,11 @@ type PluginClientBuildToolchain = Required<
   Pick<
     PluginBuildModuleExports,
     | 'buildPluginClientBundleDir'
-    | 'assertContainedInPluginDir'
+    | 'resolvePluginClientBuildPlan'
     | 'resolveOutDirReal'
     | 'assertOutDirDoesNotEncloseRoot'
   >
 >
-
-function assertPathInsidePluginRoot(
-  compiler: PluginClientBuildToolchain,
-  pluginDir: string,
-  dirReal: string,
-  rawSubpath: string,
-  resolvedPath: string,
-  field: string,
-): void {
-  runBuildGuard(`failed to resolve ${field} (${resolvedPath})`, () => {
-    compiler.assertContainedInPluginDir(pluginDir, pluginDir, dirReal, rawSubpath, resolvedPath, field, {
-      subjectPrefix: 'plugin',
-      accessErrorCode: 'read_failed',
-      dirDetailKey: 'pluginDir',
-    })
-  })
-}
 
 function assertBuildOutDirSafe(
   compiler: PluginClientBuildToolchain,
@@ -236,18 +193,18 @@ async function loadPluginBuildCompiler(env: NodeJS.ProcessEnv): Promise<PluginCl
   const buildMod = await loadPluginBuildModule(env)
   if (
     typeof buildMod.buildPluginClientBundleDir !== 'function' ||
-    typeof buildMod.assertContainedInPluginDir !== 'function' ||
+    typeof buildMod.resolvePluginClientBuildPlan !== 'function' ||
     typeof buildMod.resolveOutDirReal !== 'function' ||
     typeof buildMod.assertOutDirDoesNotEncloseRoot !== 'function'
   ) {
     throw new CliError(
-      `plugin client compiler unavailable (${pluginBuildPkg} does not export buildPluginClientBundleDir/assertContainedInPluginDir/resolveOutDirReal/assertOutDirDoesNotEncloseRoot)`,
+      `plugin client compiler unavailable (${pluginBuildPkg} does not export buildPluginClientBundleDir/resolvePluginClientBuildPlan/resolveOutDirReal/assertOutDirDoesNotEncloseRoot)`,
       'plugin_build_unavailable',
     )
   }
   return {
     buildPluginClientBundleDir: buildMod.buildPluginClientBundleDir,
-    assertContainedInPluginDir: buildMod.assertContainedInPluginDir,
+    resolvePluginClientBuildPlan: buildMod.resolvePluginClientBuildPlan,
     resolveOutDirReal: buildMod.resolveOutDirReal,
     assertOutDirDoesNotEncloseRoot: buildMod.assertOutDirDoesNotEncloseRoot,
   }
@@ -304,9 +261,8 @@ async function runPluginsBuildStandalone(
     await loadStandaloneBundleToolchain(ctx.env)
   const buildProvider = createPluginBuildProvider()
 
-  let result: BuildPluginStandaloneBundleResult
-  try {
-    result = await buildPluginStandaloneBundle({
+  const result = await runAsyncBuildStep(() =>
+    buildPluginStandaloneBundle({
       pluginDir,
       outDir,
       verifyDir: async (stagedDir) => {
@@ -324,14 +280,8 @@ async function runPluginsBuildStandalone(
           )
         }
       },
-    })
-  } catch (err) {
-    const helmxErr = asHelmxError(err)
-    if (helmxErr !== undefined) {
-      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
-    }
-    throw err
-  }
+    }),
+  )
 
   if (ctx.json) {
     printResult(ctx, result)
@@ -383,109 +333,28 @@ async function runPluginsBuild(ctx: CommandContext): Promise<void> {
     return
   }
 
-  const pluginJson = await readOptionalManifestObject(path.join(pluginDir, 'plugin.json'), 'plugin.json')
-  const packageJson = await readOptionalManifestObject(path.join(pluginDir, 'package.json'), 'package.json')
-  const helmxFieldRaw = packageJson?.['helmx']
-  if (
-    helmxFieldRaw !== undefined &&
-    (helmxFieldRaw === null || typeof helmxFieldRaw !== 'object' || Array.isArray(helmxFieldRaw))
-  ) {
-    throw new CliError(`package.json helmx field in ${pluginDir} must be an object`, 'invalid_plugin_manifest')
-  }
-  const helmxField = helmxFieldRaw as Record<string, unknown> | undefined
-
-  const rawId = pluginJson?.['id'] ?? helmxField?.['id'] ?? packageJson?.['name']
-  const pluginId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : path.basename(pluginDir)
-
   const compiler = await loadPluginBuildCompiler(ctx.env)
-  const dirReal = runBuildGuard(`failed to resolve plugin directory (${pluginDir})`, () =>
-    nativeRealpathSync(pluginDir),
+  const outFlag = ctx.flags.get('out')
+  const explicitOutDir = typeof outFlag === 'string' && outFlag.length > 0 ? path.resolve(ctx.cwd, outFlag) : undefined
+  const { pluginId, clientRoot, outDir, npmRoots } = runBuildGuard(
+    `failed to resolve plugin build plan (${pluginDir})`,
+    () =>
+      compiler.resolvePluginClientBuildPlan(pluginDir, {
+        ...(explicitOutDir !== undefined ? { outDir: explicitOutDir } : {}),
+        validateOutDir: ({ dirReal, clientRoot: resolvedClientRoot, outDir: resolvedOutDir }) =>
+          assertBuildOutDirSafe(compiler, pluginDir, dirReal, resolvedClientRoot, resolvedOutDir),
+      }),
   )
 
-  const manifestClientRoot = manifestString(pluginJson, helmxField, 'clientRoot')
-  let clientRoot: string
-  if (manifestClientRoot !== undefined && manifestClientRoot.length > 0) {
-    clientRoot = path.resolve(pluginDir, manifestClientRoot)
-    assertPathInsidePluginRoot(compiler, pluginDir, dirReal, manifestClientRoot, clientRoot, 'clientRoot')
-  } else {
-    const defaultClientDir = path.join(pluginDir, 'client')
-    let defaultClientExists = true
-    try {
-      await fsp.lstat(defaultClientDir)
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        defaultClientExists = false
-      } else {
-        throw new CliError(
-          `failed to inspect default client directory (${defaultClientDir}): ${err instanceof Error ? err.message : String(err)}`,
-          'read_failed',
-        )
-      }
-    }
-    if (defaultClientExists) {
-      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, 'client', defaultClientDir, 'clientRoot')
-      let isClientDir = false
-      try {
-        isClientDir = (await fsp.stat(defaultClientDir)).isDirectory()
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code
-        if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-          throw new CliError(
-            `failed to inspect default client directory (${defaultClientDir}): ${err instanceof Error ? err.message : String(err)}`,
-            'read_failed',
-          )
-        }
-      }
-      clientRoot = isClientDir ? defaultClientDir : pluginDir
-    } else {
-      clientRoot = pluginDir
-    }
-  }
-
-  const outFlag = ctx.flags.get('out')
-  let outDir: string
-  if (typeof outFlag === 'string' && outFlag.length > 0) {
-    outDir = path.resolve(ctx.cwd, outFlag)
-  } else {
-    const manifestDist = manifestString(pluginJson, helmxField, 'clientDist')
-    if (manifestDist !== undefined && manifestDist.length > 0) {
-      outDir = path.resolve(pluginDir, manifestDist)
-      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, manifestDist, outDir, 'clientDist')
-    } else {
-      outDir = path.join(pluginDir, PREBUILT_CLIENT_DIR_NAME)
-      assertPathInsidePluginRoot(compiler, pluginDir, dirReal, PREBUILT_CLIENT_DIR_NAME, outDir, PREBUILT_CLIENT_DIR_NAME)
-    }
-  }
-  assertBuildOutDirSafe(compiler, pluginDir, dirReal, clientRoot, outDir)
-
-  const specSet = new Set<string>()
-  for (const list of [pluginJson?.['clientDependencies'], helmxField?.['clientDependencies']]) {
-    if (list === undefined) continue
-    if (!Array.isArray(list) || list.some((x) => typeof x !== 'string' || x.trim().length === 0)) {
-      throw new CliError(`clientDependencies in ${pluginDir} must be an array of non-empty strings`, 'invalid_plugin_manifest')
-    }
-    for (const spec of list as string[]) specSet.add(spec.trim())
-  }
-  const npmRoots: PluginClientNpmRoot[] =
-    specSet.size > 0 ? [{ specifiers: [...specSet], packageRoot: pluginDir }] : []
-
-  let result: BuildPluginClientBundleDirResult
-  try {
-    result = await compiler.buildPluginClientBundleDir({
+  const result = await runAsyncBuildStep(() =>
+    compiler.buildPluginClientBundleDir({
       pluginId,
       clientRoot,
       outDir,
       ...(explicitModules.length > 0 ? { modules: explicitModules } : {}),
       ...(npmRoots.length > 0 ? { npmRoots } : {}),
-    })
-  } catch (err) {
-    const helmxErr = asHelmxError(err)
-    if (helmxErr !== undefined) {
-      throw new CliError(helmxErr.message, helmxErr.code, 1, helmxErr.details)
-    }
-    throw err
-  }
+    }),
+  )
 
   if (ctx.json) {
     printResult(ctx, result)
