@@ -12,21 +12,9 @@
  */
 import type { ReactNode } from 'react'
 import { usePluginClientHost } from './host-port.js'
-import type {
-  CodeBlockViewProps,
-  MarkdownInlineToken,
-  MarkdownInlineTokenPlugin,
-  MarkdownInlineTokenTransformer,
-  MarkdownViewProps,
-} from './host-port.js'
+import type { CodeBlockViewProps, MarkdownViewProps } from './host-port.js'
 
-export type {
-  CodeBlockViewProps,
-  MarkdownInlineToken,
-  MarkdownInlineTokenPlugin,
-  MarkdownInlineTokenTransformer,
-  MarkdownViewProps,
-}
+export type { CodeBlockViewProps, MarkdownViewProps }
 
 export function MarkdownView(props: MarkdownViewProps): ReactNode {
   const { view: HostView } = usePluginClientHost().markdown
@@ -40,8 +28,6 @@ export function MarkdownView(props: MarkdownViewProps): ReactNode {
       className={props.className}
       onLinkClick={props.onLinkClick}
       resolveImage={props.resolveImage}
-      inlineTokenPlugins={props.inlineTokenPlugins}
-      renderInlineToken={props.renderInlineToken}
     />
   )
 }

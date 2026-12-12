@@ -1,10 +1,14 @@
 /**
  * Human / queued / external-origin input pill row for ConversationTimeline.
  */
-import { memo, useCallback, useEffect, useId, useState } from 'react'
+import { memo, useEffect, useId, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { MarkdownInlineToken, MarkdownInlineTokenPlugin } from '@helmx/plugin-client'
-import { CORE_WORKSPACE_REF_PROVIDER, resolveLocalizedText, type ConversationSummary } from '@helmx/protocol/browser'
+import {
+  CORE_WORKSPACE_REF_PROVIDER,
+  parseLeadingSkillInvocations,
+  resolveLocalizedText,
+  type ConversationSummary,
+} from '@helmx/protocol/browser'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -19,7 +23,6 @@ import {
   contextReferenceTooltip,
   parseWorkspaceReferenceTarget,
 } from './context-references.js'
-import { SKILL_INVOCATION_TOKEN_KIND, remarkLeadingSkillInvocations } from './markdown-model.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
 import { AttachmentChips } from './TimelineAttachmentChips.js'
@@ -41,13 +44,7 @@ function queuedSubmissionId(entryId: string): string {
   return entryId.startsWith('queued:') ? entryId.slice('queued:'.length) : entryId
 }
 
-/**
- * `/skill:<id>` 适配器：标记插件只识别正文开头连续段（与内核首轮内联的解析规则同一份协议解析语义），
- * 胶囊渲染在 Markdown 原位。模块级常量保证插件数组引用稳定，不触发 MarkdownView 重解析。
- */
-const SKILL_INVOCATION_TOKEN_PLUGINS: readonly MarkdownInlineTokenPlugin[] = [remarkLeadingSkillInvocations]
-
-/** 就地技能胶囊：自行订阅 skills 切片，MarkdownView 通用层不认识技能。 */
+/** 顶部技能胶囊：自行订阅 skills 切片，避免无技能消息因技能目录变更重渲染。 */
 function SkillInvocationChip({ skillId, conversationId }: { skillId: string; conversationId: number }): ReactNode {
   const skills = useOptionalSkills()
   const { setActiveModal } = useStoreActions()
@@ -60,7 +57,7 @@ function SkillInvocationChip({ skillId, conversationId }: { skillId: string; con
   return (
     <button
       type="button"
-      className="msg-human-skill-chip msg-human-skill-chip-inline"
+      className="msg-human-skill-chip"
       title={t('conv.human.viewSkill', { skillId })}
       onClick={() => setActiveModal({ kind: 'skill-preview', skillId, conversationId })}
     >
@@ -125,21 +122,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   const humanTime = formatMessageTime(item.createdAt)
   const humanFullTime = formatFullTimestamp(item.createdAt)
   const hasHumanTime = item.createdAt !== undefined && humanTime !== ''
-  const isHumanOrigin = item.origin === 'human'
-  // 技能适配器 renderer：只认自家 kind；其余 token 退化为普通链接。conversationId 随会话稳定。
-  const renderInlineToken = useCallback(
-    (token: MarkdownInlineToken): ReactNode =>
-      token.kind === SKILL_INVOCATION_TOKEN_KIND ? (
-        <SkillInvocationChip skillId={token.id} conversationId={conversation.id} />
-      ) : (
-        <a href={token.raw}>{token.raw}</a>
-      ),
-    [conversation.id],
-  )
+  const leadingSkills =
+    item.origin === 'human' ? parseLeadingSkillInvocations(item.text) : ({ kind: 'none' } as const)
+  const leadingSkillIds = leadingSkills.kind === 'match' ? leadingSkills.skillIds : []
   const references = item.references ?? []
-  // 正文原样含 /skill: token，胶囊由 MarkdownView 经适配器在原位渲染。
-  const displayBodyText = item.text
-  const hasReferenceChips = references.length > 0
+  const displayBodyText = leadingSkills.kind === 'match' ? leadingSkills.remainder : item.text
+  const hasLeadingChips = leadingSkillIds.length > 0 || references.length > 0
   const hasBodyText = displayBodyText.trim() !== ''
   const hasText = item.text.trim() !== ''
   const hasReferences = references.length > 0
@@ -221,13 +209,7 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   }
 
   const markdownBody = hasBodyText ? (
-    <MarkdownView
-      text={displayBodyText}
-      conversationId={conversation.id}
-      breaks
-      inlineTokenPlugins={isHumanOrigin ? SKILL_INVOCATION_TOKEN_PLUGINS : undefined}
-      renderInlineToken={isHumanOrigin ? renderInlineToken : undefined}
-    />
+    <MarkdownView text={displayBodyText} conversationId={conversation.id} breaks />
   ) : null
   const bodyContent =
     markdownBody === null ? null : queuedCollapse?.collapsed === true && !longOpen ? (
@@ -280,8 +262,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       ) : null}
       {showPill ? (
         <div className={`msg-human-pill selectable${item.queuedMode !== undefined ? ' msg-human-pill-queued' : ''}${queuedCollapse?.collapsed === true ? ' msg-human-pill-collapsible' : ''}${isEditing ? ' msg-human-pill-editing' : ''}`}>
-          {hasReferenceChips ? (
+          {hasLeadingChips ? (
             <div className="msg-human-leading-chips">
+              {leadingSkillIds.map((skillId) => (
+                <SkillInvocationChip key={skillId} skillId={skillId} conversationId={conversation.id} />
+              ))}
               {references.map((ref, idx) => {
                 const tooltip = contextReferenceTooltip(ref)
                 const iconName = ref.icon ?? 'file-text'

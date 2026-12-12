@@ -16,7 +16,7 @@ import {
   type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
-import type { MarkdownInlineToken, MarkdownInlineTokenPlugin, MarkdownViewProps } from '@helmx/plugin-client'
+import type { MarkdownViewProps } from '@helmx/plugin-client'
 import {
   useConversationSummary,
   useConversationTreeWorkspaces,
@@ -44,7 +44,6 @@ import {
   encodeHeadingSlugSeed,
   extractBlockHeadingStats,
   isGithubAlertType,
-  markInlineToken,
   remarkEmptyLineBreaks,
   remarkGithubAlerts,
   remarkHeadingIndices,
@@ -77,7 +76,6 @@ const wholeDocumentBreaksRemarkPlugins: Options['remarkPlugins'] = [
   remarkHeadingIndices,
   remarkHeadingSlugs,
 ]
-const NO_INLINE_TOKEN_PLUGINS: readonly MarkdownInlineTokenPlugin[] = []
 const FOOTNOTE_BACKREF_ARROW_RE = /^\u21a9[\ufe0e\ufe0f]?$/
 const EXPLICIT_IMAGE_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+.-]*:/
 const SAFE_MEDIA_PREFIXES = ['blob:', 'data:image/', 'data:audio/', 'data:video/', 'https://', 'http://'] as const
@@ -89,33 +87,21 @@ export type { MarkdownViewProps }
 
 function buildRemarkPlugins(
   breaks: boolean,
-  inlineTokenPlugins: readonly MarkdownInlineTokenPlugin[],
   headingOffset?: number,
   slugSeed = '',
 ): Options['remarkPlugins'] {
-  if (headingOffset === undefined && slugSeed === '' && inlineTokenPlugins.length === 0) {
+  if (headingOffset === undefined && slugSeed === '') {
     return breaks ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
   }
   const plugins: NonNullable<Options['remarkPlugins']> = [
     remarkGfm,
     remarkEmptyLineBreaks,
     remarkGithubAlerts,
-    ...inlineTokenPlugins,
   ]
   if (breaks) plugins.push(remarkBreaks)
   plugins.push(headingOffset === undefined ? remarkHeadingIndices : [remarkHeadingIndices, { offset: headingOffset }])
   plugins.push(slugSeed === '' ? remarkHeadingSlugs : [remarkHeadingSlugs, { slugSeed }])
   return plugins
-}
-
-function renderMarkdownInlineToken(
-  props: Record<string, unknown>,
-  href: string | undefined,
-  renderInlineToken: ((token: MarkdownInlineToken) => ReactNode) | undefined,
-): ReactNode | undefined {
-  if (renderInlineToken === undefined) return undefined
-  const token = markInlineToken(props, href)
-  return token === null ? undefined : renderInlineToken(token)
 }
 
 function renderFootnoteBackrefChildren(children: ReactNode): ReactNode {
@@ -646,7 +632,6 @@ interface StreamingMarkdownBlockProps {
   components: Components
   deferMediaFetch: boolean
   breaks: boolean
-  inlineTokenPlugins: readonly MarkdownInlineTokenPlugin[]
 }
 
 const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
@@ -656,9 +641,8 @@ const StreamingMarkdownBlock = memo(function StreamingMarkdownBlock({
   components,
   deferMediaFetch,
   breaks,
-  inlineTokenPlugins,
 }: StreamingMarkdownBlockProps): ReactNode {
-  const remarkPlugins = buildRemarkPlugins(breaks, inlineTokenPlugins, headingOffset, slugSeed)
+  const remarkPlugins = buildRemarkPlugins(breaks, headingOffset, slugSeed)
   return (
     <DeferWorkspaceMediaContext.Provider value={deferMediaFetch}>
       <Markdown remarkPlugins={remarkPlugins} urlTransform={passthroughHandledMarkdownUrl} components={components}>
@@ -677,8 +661,6 @@ export const MarkdownView = memo(function MarkdownView({
   className,
   onLinkClick,
   resolveImage,
-  inlineTokenPlugins = NO_INLINE_TOKEN_PLUGINS,
-  renderInlineToken,
   frontmatterTitle,
   frontmatterVariant,
 }: MarkdownViewProps): ReactNode {
@@ -693,8 +675,6 @@ export const MarkdownView = memo(function MarkdownView({
   const resolveImageRef = useRef(resolveImage)
   resolveImageRef.current = resolveImage
   const hasResolveImage = resolveImage !== undefined
-  const renderInlineTokenRef = useRef(renderInlineToken)
-  renderInlineTokenRef.current = renderInlineToken
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
   const components = useMemo<Components>(() => {
@@ -759,8 +739,6 @@ export const MarkdownView = memo(function MarkdownView({
       table: ({ children }) => <MarkdownTableWrap>{children}</MarkdownTableWrap>,
       a: ({ href, children, id, className, ...rest }) => {
         const extraProps = rest as Record<string, unknown>
-        const inlineTokenNode = renderMarkdownInlineToken(extraProps, href, renderInlineTokenRef.current)
-        if (inlineTokenNode !== undefined) return inlineTokenNode
 
         const desc = resolveInlineLinkDescriptor(href, wsCtx)
         if (desc.kind === 'artifact') {
@@ -891,10 +869,7 @@ export const MarkdownView = memo(function MarkdownView({
     }
   }, [conversationId, conversationCwd, workspaceBaseDir, treeWorkspaces, openArtifactPreview, openFile, t, hasResolveImage])
 
-  const wholeDocumentPlugins = useMemo<Options['remarkPlugins']>(
-    () => buildRemarkPlugins(breaks === true, inlineTokenPlugins),
-    [breaks, inlineTokenPlugins],
-  )
+  const wholeDocumentPlugins = breaks === true ? wholeDocumentBreaksRemarkPlugins : wholeDocumentRemarkPlugins
 
   const lastSplitTextRef = useRef<string | null>(null)
   const headingCacheRef = useRef<Map<string, BlockHeadingStats> | null>(null)
@@ -969,7 +944,6 @@ export const MarkdownView = memo(function MarkdownView({
             components={components}
             deferMediaFetch={streaming === true && index === lastBlockIndex}
             breaks={breaks === true}
-            inlineTokenPlugins={inlineTokenPlugins}
           />
         </Fragment>
       ))}

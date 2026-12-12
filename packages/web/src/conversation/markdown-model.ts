@@ -23,7 +23,6 @@
  *   with unchanged content can safely reuse its parse result (memo hits).
  */
 
-import type { MarkdownInlineToken, MarkdownInlineTokenTransformer } from '@helmx/plugin-client'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
@@ -351,113 +350,6 @@ export function remarkHeadingIndices(options?: HeadingIndicesOptions) {
 export interface HeadingSlugsOptions {
   /** Encoded prior heading slug occurrence counts from preceding streaming blocks. */
   slugSeed?: string
-}
-
-/**
- * Generic inline display marker convention (see `MarkdownInlineTokenPlugin` in @helmx/plugin-client): a remark
- * plugin rewrites a literal into a `link` whose url/text stay the raw literal and whose hProperties carry the
- * adapter kind + id; MarkdownView turns every marked link into a `MarkdownInlineToken` for the adapter's renderer
- * (or an ordinary link when no renderer is supplied).
- */
-export const MARKDOWN_INLINE_TOKEN_KIND_ATTR = 'data-helmx-inline-kind' as const
-export const MARKDOWN_INLINE_TOKEN_ID_ATTR = 'data-helmx-inline-id' as const
-
-/** Read a generic marker (react-markdown passes marker hProperties through as `a` props); `null` when the link is not one. */
-export function markInlineToken(props: Record<string, unknown>, href: string | undefined): MarkdownInlineToken | null {
-  const kind = props[MARKDOWN_INLINE_TOKEN_KIND_ATTR]
-  const id = props[MARKDOWN_INLINE_TOKEN_ID_ATTR]
-  if (typeof kind !== 'string' || typeof id !== 'string') return null
-  return { kind, id, raw: typeof href === 'string' ? href : '' }
-}
-
-/** `MarkdownInlineToken.kind` of the `/skill:<id>` adapter used by TimelineHumanMessage. */
-export const SKILL_INVOCATION_TOKEN_KIND = 'skill-invocation' as const
-
-const SKILL_INVOCATION_TOKEN_RE = /(?:^|\s)\/skill:([A-Za-z0-9][A-Za-z0-9._-]{0,63})(?=$|\s)/
-
-/**
- * Skill adapter: mark the leading run of `/skill:<id>` tokens of a human message as inline display tokens
- * (generic markers, rendered by TimelineHumanMessage). Only the contiguous run that opens the document is
- * touched — a `/skill:` later in the body, a malformed id, or a token inside code / links stays literal text
- * so the Markdown mirrors exactly what the kernel inlined for this turn.
- *
- * The kernel parser is plain-text based and treats a blank line as whitespace, so the run continues across
- * paragraph boundaries: a paragraph whose children are all markers (plus whitespace) is "fully consumed" and
- * the next block is examined too; the first non-paragraph block or paragraph that keeps prose ends the run.
- * Paragraph structure is preserved (chips are never merged across the user's blank line). Must run before
- * `remarkBreaks` so a newline between two tokens is still inside one text node. Pure whitespace between two
- * consecutive tokens is dropped (the gap is CSS); whitespace after the last token is kept because it separates
- * the chip from the following prose.
- */
-export function remarkLeadingSkillInvocations(): MarkdownInlineTokenTransformer {
-  return (tree: unknown): void => {
-    const root = tree as MarkdownAstNode
-    let inLeadingRun = true
-    for (const block of root.children ?? []) {
-      if (!inLeadingRun) return
-      // A heading / list / code block… ends the leading run: it and every later block stay verbatim.
-      if (block.type !== 'paragraph' || !Array.isArray(block.children)) return
-      const next: MarkdownAstNode[] = []
-      for (const node of block.children as MarkdownAstNode[]) {
-        if (!inLeadingRun) {
-          next.push(node)
-          continue
-        }
-        // Inline markup (emphasis / inlineCode / link / image…) is prose: it ends the leading run.
-        if (node.type !== 'text' || typeof node.value !== 'string') {
-          inLeadingRun = false
-          next.push(node)
-          continue
-        }
-        let rest = node.value
-        for (;;) {
-          const match = SKILL_INVOCATION_TOKEN_RE.exec(rest)
-          const before = rest.slice(0, match?.index ?? rest.length)
-          const whitespaceOnly = before.trim() === ''
-          if (match === null) {
-            // Trailing whitespace may be followed by a chip in the next node / paragraph: the run stays open and the
-            // whitespace is kept for the "fully consumed" check below. Prose ends the leading run (everything from
-            // this text on stays verbatim).
-            if (!whitespaceOnly) inLeadingRun = false
-            break
-          }
-          // First non-whitespace prose ends the leading run: this text (and every later node) stays verbatim.
-          if (!whitespaceOnly) {
-            inLeadingRun = false
-            break
-          }
-          const id = match[1]!
-          const token = `/skill:${id}`
-          // Whitespace between two chips is dropped (CSS owns the gap); whitespace after the last chip is kept as
-          // the separator before the following prose node (it never reaches here as `before` once the run ended).
-          if (before !== '' && next[next.length - 1]?.type !== 'link') {
-            next.push({ type: 'text', value: before })
-          }
-          next.push({
-            type: 'link',
-            url: token,
-            data: {
-              hProperties: {
-                [MARKDOWN_INLINE_TOKEN_KIND_ATTR]: SKILL_INVOCATION_TOKEN_KIND,
-                [MARKDOWN_INLINE_TOKEN_ID_ATTR]: id,
-              },
-            },
-            children: [{ type: 'text', value: token }],
-          })
-          rest = rest.slice(match.index + match[0].length)
-        }
-        if (rest !== '') next.push({ type: 'text', value: rest })
-      }
-      // A paragraph left with nothing but markers (and whitespace) is fully consumed: drop the whitespace and keep
-      // the run open across the blank line (the paragraph itself stays, so the line break the user typed still renders).
-      const fullyConsumed =
-        inLeadingRun &&
-        next.length > 0 &&
-        next.every((node) => node.type === 'link' || (node.type === 'text' && typeof node.value === 'string' && node.value.trim() === ''))
-      block.children = fullyConsumed ? next.filter((node) => node.type === 'link') : next
-      if (!fullyConsumed) inLeadingRun = false
-    }
-  }
 }
 
 /**

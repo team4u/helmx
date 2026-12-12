@@ -1159,7 +1159,7 @@ describe('WebUI conversation UX improvements', () => {
     }
   })
 
-  it('TimelineHumanMessage renders in-place .msg-human-skill-chip-inline for leading /skill:<id> tokens (single / multiple / bare), keeps agent text raw, and preserves Copy/Edit', async () => {
+  it('TimelineHumanMessage renders .msg-human-skill-chip in .msg-human-leading-chips above the body for leading /skill:<id> tokens (single / multiple / bare), keeps agent text raw, and preserves Copy/Edit', async () => {
     const conv = makeConversation({ id: 77 })
     const openedTargets: Array<{ target: unknown; opts: unknown }> = []
     const editRequests: EditRequestTarget[] = []
@@ -1300,19 +1300,19 @@ describe('WebUI conversation UX improvements', () => {
       const rows = host.querySelectorAll('.msg-human-row')
       assert.equal(rows.length, 6)
 
-      // 1. Single skill + remainder: one chip rendered in place inside the Markdown body, no chip row above
+      // 1. Single skill + remainder: chip renders in .msg-human-leading-chips above the body, body shows only remainder
       const row1 = rows[0]!
-      assert.ok(row1.querySelector('.msg-human-leading-chips') === null, 'skill chips no longer render in a chips row above the body')
-      const body1 = row1.querySelector('.msg-ai-body')
-      assert.ok(body1 !== null, 'renders remainder Markdown body')
-      const chip1 = body1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip.msg-human-skill-chip-inline')
-      assert.ok(chip1 !== null, 'renders in-place .msg-human-skill-chip-inline inside .msg-ai-body')
+      const chipsRow1 = row1.querySelector('.msg-human-leading-chips')
+      assert.ok(chipsRow1 !== null, 'skill chip renders in .msg-human-leading-chips above the body')
+      const chip1 = chipsRow1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
+      assert.ok(chip1 !== null, 'renders .msg-human-skill-chip inside .msg-human-leading-chips')
       assert.equal(chip1.textContent?.trim(), 'Git Commit (git-commit)')
       assert.equal(chip1.title, '查看技能：/skill:git-commit')
-      // Whitespace after the last chip is kept as the separator before the prose
-      assert.equal(body1.textContent?.trim(), 'Git Commit (git-commit) 请帮我检查 staged diff')
-      assert.ok(!body1.textContent?.includes('/skill:'), 'the raw /skill: token is replaced by the chip label')
-      assert.equal(body1.textContent?.trim().endsWith('请帮我检查 staged diff'), true)
+      const body1 = row1.querySelector('.msg-ai-body')
+      assert.ok(body1 !== null, 'renders remainder Markdown body')
+      assert.ok(body1.querySelector('.msg-human-skill-chip') === null, 'skill chip does not render inside .msg-ai-body')
+      assert.equal(body1.textContent?.trim(), '请帮我检查 staged diff')
+      assert.ok(!body1.textContent?.includes('/skill:'), 'the leading /skill: token is stripped from the displayed body')
 
       await act(async () => {
         chip1.click()
@@ -1342,38 +1342,37 @@ describe('WebUI conversation UX improvements', () => {
         entryId: 101,
       })
 
-      // 2. Multiple leading skills: chips in invocation order, body keeps only the task text
+      // 2. Multiple leading skills: chips in invocation order inside .msg-human-leading-chips, body keeps only the task text
       const row2 = rows[1]!
-      const chips2 = [...row2.querySelectorAll<HTMLButtonElement>('.msg-ai-body button.msg-human-skill-chip-inline')]
+      const chips2 = [...row2.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
       assert.equal(chips2.length, 2)
       assert.equal(chips2[0]!.textContent?.trim(), 'Git Commit (git-commit)')
       assert.equal(chips2[0]!.title, '查看技能：/skill:git-commit')
       assert.equal(chips2[1]!.textContent?.trim(), 'Code Review (review)')
       assert.equal(chips2[1]!.title, '查看技能：/skill:review')
-      assert.ok(chips2[0]!.nextElementSibling === chips2[1], 'chips are adjacent siblings (whitespace between them dropped)')
-      assert.equal(row2.querySelector('.msg-ai-body')?.textContent?.trim(), 'Git Commit (git-commit)Code Review (review) 请审查')
+      assert.equal(row2.querySelector('.msg-ai-body')?.textContent?.trim(), '请审查')
 
-      // 3. Bare /skill:git-commit renders a paragraph containing only the chip
+      // 3. Bare /skill:git-commit renders only the leading chips row, without an empty Markdown body
       const row3 = rows[2]!
-      const body3 = row3.querySelector('.msg-ai-body')
-      assert.ok(body3 !== null)
-      assert.equal(body3.querySelectorAll('button.msg-human-skill-chip-inline').length, 1)
-      assert.equal(body3.textContent?.trim(), 'Git Commit (git-commit)')
+      const chips3 = [...row3.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
+      assert.equal(chips3.length, 1)
+      assert.equal(chips3[0]!.textContent?.trim(), 'Git Commit (git-commit)')
+      assert.ok(row3.querySelector('.msg-ai-body') === null)
 
-      // 4. Unknown skill id still renders a chip labelled with the raw id
-      const chip4 = rows[3]!.querySelector<HTMLButtonElement>('.msg-ai-body button.msg-human-skill-chip-inline')
+      // 4. Unknown skill id still renders a chip labelled with the raw id in .msg-human-leading-chips
+      const chip4 = rows[3]!.querySelector<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')
       assert.ok(chip4 !== null)
       assert.equal(chip4.textContent?.trim(), 'unknown-skill')
-      assert.equal(rows[3]!.querySelector('.msg-ai-body')?.textContent?.trim().endsWith('do it'), true)
+      assert.equal(rows[3]!.querySelector('.msg-ai-body')?.textContent?.trim(), 'do it')
 
       // 5. Mid-sentence /skill: is never converted (no chip, raw text kept)
       const row5 = rows[4]!
-      assert.ok(row5.querySelector('button.msg-human-skill-chip-inline') === null)
+      assert.ok(row5.querySelector('button.msg-human-skill-chip') === null)
       assert.equal(row5.querySelector('.msg-ai-body')?.textContent?.trim(), '请看 /skill:git-commit')
 
       // 6. origin='agent' never converts a leading /skill: into a chip
       const row6 = rows[5]!
-      assert.ok(row6.querySelector('button.msg-human-skill-chip-inline') === null)
+      assert.ok(row6.querySelector('button.msg-human-skill-chip') === null)
       assert.equal(row6.querySelector('.msg-ai-body')?.textContent?.trim(), '/skill:git-commit automated report')
     } finally {
       Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
@@ -1500,12 +1499,14 @@ describe('WebUI conversation UX improvements', () => {
       const rows = host.querySelectorAll('.msg-human-row')
       assert.equal(rows.length, 3)
 
-      // 1. Reference chips stay in .msg-human-leading-chips; the leading /skill: token renders in place inside the body
+      // 1. Skill chip and reference chips render together in .msg-human-leading-chips above the body
       const row1 = rows[0]!
       const chipsRow = row1.querySelector('.msg-human-leading-chips')
       assert.ok(chipsRow !== null)
-      assert.equal(chipsRow.querySelectorAll('.msg-human-skill-chip').length, 0, 'chips row only holds reference chips')
-      const refChips = [...row1.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
+      const skillChip = chipsRow.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
+      assert.ok(skillChip !== null, 'renders .msg-human-skill-chip inside .msg-human-leading-chips')
+      assert.equal(skillChip.textContent?.trim(), 'Git Commit (git-commit)')
+      const refChips = [...chipsRow.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
       assert.equal(refChips.length, 2, 'renders both reference chips')
       assert.equal(refChips[0]!.textContent?.trim(), 'App Entry')
       assert.equal(refChips[0]!.getAttribute('title'), 'App Entry — src/app.ts')
@@ -1513,10 +1514,8 @@ describe('WebUI conversation UX improvements', () => {
       assert.equal(refChips[1]!.getAttribute('title'), 'Vault Overview — Docs · topics/overview.md')
       const body1 = row1.querySelector('.msg-ai-body')
       assert.ok(body1 !== null, 'renders Markdown body')
-      const skillChip = body1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip-inline')
-      assert.ok(skillChip !== null, 'renders in-place .msg-human-skill-chip-inline inside .msg-ai-body')
-      assert.equal(skillChip.textContent?.trim(), 'Git Commit (git-commit)')
-      assert.equal(body1.textContent?.trim(), 'Git Commit (git-commit)\n请检查改动')
+      assert.ok(body1.querySelector('.msg-human-skill-chip') === null, 'skill chip does not render inside .msg-ai-body')
+      assert.equal(body1.textContent?.trim(), '请检查改动')
 
       // Clicking core:workspace ref prefetches and calls openFilePreview with parsed line range
       const origFetch = globalThis.fetch

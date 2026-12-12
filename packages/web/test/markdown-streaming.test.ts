@@ -17,20 +17,12 @@ import { useEffect } from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { PluginUiContribution } from '@helmx/protocol'
-import { unified } from 'unified'
-import remarkParse from 'remark-parse'
-import remarkGfm from 'remark-gfm'
-import type { MarkdownInlineToken, MarkdownInlineTokenPlugin } from '@helmx/plugin-client'
 import {
   GITHUB_ALERT_TYPES,
-  MARKDOWN_INLINE_TOKEN_ID_ATTR,
-  MARKDOWN_INLINE_TOKEN_KIND_ATTR,
-  SKILL_INVOCATION_TOKEN_KIND,
   countHeadingsUpToH3,
   isGithubAlertType,
   remarkGithubAlerts,
   remarkHeadingIndices,
-  remarkLeadingSkillInvocations,
   slugifyMarkdownHeading,
   splitStreamingMarkdownBlocks,
 } from '../src/conversation/markdown-model.js'
@@ -106,8 +98,6 @@ interface MountedViewProps {
   text: string
   streaming?: boolean
   breaks?: boolean
-  inlineTokenPlugins?: readonly MarkdownInlineTokenPlugin[]
-  renderInlineToken?: (token: MarkdownInlineToken) => React.ReactNode
 }
 
 interface MountedView {
@@ -925,281 +915,13 @@ describe('MarkdownView GitHub Alerts 与流式分块兼容', () => {
 })
 
 // ---------------------------------------------------------------------------
-// 6. Inline display tokens（通用 marker → 适配器 renderer；skill 适配器插件 remarkLeadingSkillInvocations）
+// 6. Empty-line placeholder <br /> folding
 // ---------------------------------------------------------------------------
 
-type MdNode = { type?: string; value?: string; url?: string; children?: MdNode[]; data?: { hProperties?: Record<string, unknown> } }
-
-function parseMdast(src: string): MdNode {
-  const processor = unified().use(remarkParse).use(remarkGfm)
-  return processor.runSync(processor.parse(src)) as unknown as MdNode
-}
-
-function applySkillPlugin(src: string): MdNode {
-  const tree = parseMdast(src)
-  remarkLeadingSkillInvocations()(tree)
-  return tree
-}
-
-/** 通用 marker 的四元组：(kind, id, raw, text)；非 link 节点返回 null。 */
-function markerOf(node: MdNode | undefined): [string, string, string, string] | null {
-  if (node === undefined || node.type !== 'link') return null
-  const props = node.data?.hProperties ?? {}
-  return [
-    String(props[MARKDOWN_INLINE_TOKEN_KIND_ATTR]),
-    String(props[MARKDOWN_INLINE_TOKEN_ID_ATTR]),
-    node.url ?? '',
-    node.children?.[0]?.value ?? '',
-  ]
-}
-
-describe('remarkLeadingSkillInvocations（skill 适配器：开头连续段 → 通用 inline marker）', () => {
-  test('开头连续段按序转为 link + data-helmx-inline-kind/id，胶囊间空白删除，末尾胶囊后空白保留', () => {
-    assert.equal(typeof remarkLeadingSkillInvocations(), 'function')
-
-    // 两个 token + 换行任务文本：text 节点内 ' /skill:b' 的空白被删除，'\nline 1' 保留
-    const two = applySkillPlugin('/skill:a  /skill:b\n  line 1\n\nline 2')
-    const firstPara = two.children![0]!
-    assert.equal(two.children!.length, 2, 'second paragraph untouched')
-    assert.deepEqual(firstPara.children!.map(markerOf), [
-      [SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a'],
-      [SKILL_INVOCATION_TOKEN_KIND, 'b', '/skill:b', '/skill:b'],
-      null,
-    ])
-    assert.equal(firstPara.children![2]!.type, 'text')
-    assert.equal(firstPara.children![2]!.value, '\nline 1')
-    assert.equal((two.children![1]!.children![0] as MdNode).value, 'line 2')
-
-    // 单 token + 单行 remainder：末尾胶囊后的空白保留为分隔
-    const single = applySkillPlugin('/skill:git-commit   please review')
-    const singleChildren = single.children![0]!.children!
-    assert.deepEqual(markerOf(singleChildren[0]), [SKILL_INVOCATION_TOKEN_KIND, 'git-commit', '/skill:git-commit', '/skill:git-commit'])
-    assert.equal(singleChildren.length, 2)
-    assert.equal(singleChildren[1]!.value, '   please review')
-
-    // bare：只剩一个胶囊节点
-    const bare = applySkillPlugin('/skill:git-commit')
-    assert.deepEqual(bare.children![0]!.children!.map(markerOf), [
-      [SKILL_INVOCATION_TOKEN_KIND, 'git-commit', '/skill:git-commit', '/skill:git-commit'],
-    ])
-
-    // 重复 token 每个都出胶囊（忠实呈现用户输入）
-    const dup = applySkillPlugin('/skill:a /skill:a x')
-    assert.deepEqual(dup.children![0]!.children!.map(markerOf).slice(0, 2), [
-      [SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a'],
-      [SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a'],
-    ])
-    assert.equal(dup.children![0]!.children![2]!.value, ' x')
-
-    // 通用属性名不绑定 skill 协议
-    assert.equal(MARKDOWN_INLINE_TOKEN_KIND_ATTR, 'data-helmx-inline-kind')
-    assert.equal(MARKDOWN_INLINE_TOKEN_ID_ATTR, 'data-helmx-inline-id')
-  })
-
-  test('开头段结束后、正文中间、非法 token、非 paragraph 首块、inlineCode / code / link 内部一律不动', () => {
-    // 第一个非空白片段结束开头段：其后 /skill: 原样（与协议解析器「开头连续段」语义一致）
-    const mid = applySkillPlugin('please see /skill:a and /skill:b')
-    assert.deepEqual(mid.children![0]!.children!.map((n) => n.type), ['text'])
-    assert.equal((mid.children![0]!.children![0] as MdNode).value, 'please see /skill:a and /skill:b')
-
-    // 开头段中间遇到行内格式节点即结束：其后的 /skill: 不动
-    const emph = applySkillPlugin('/skill:a *bold* /skill:b')
-    const emphChildren = emph.children![0]!.children!
-    assert.deepEqual(emphChildren.map((n) => n.type), ['link', 'text', 'emphasis', 'text'])
-    assert.deepEqual(markerOf(emphChildren[0]), [SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a'])
-    assert.equal(emphChildren[1]!.value, ' ')
-    assert.equal(emphChildren[3]!.value, ' /skill:b')
-
-    // 非法 / 不完整 token 当普通文本，不产生 marker
-    for (const src of ['/skill: hello', '/skill:../bad rest', '/skill:a/skill:b x', '/skill:']) {
-      const tree = applySkillPlugin(src)
-      assert.deepEqual(tree.children![0]!.children!.map((n) => n.type), ['text'], src)
-      assert.equal((tree.children![0]!.children![0] as MdNode).value, src)
-    }
-
-    // 首块不是 paragraph（标题 / 围栏代码）不动；inlineCode 与 link 内部不动
-    const heading = applySkillPlugin('# /skill:a title\n\n/skill:b body')
-    assert.equal((heading.children![0] as MdNode).type, 'heading')
-    assert.equal(markerOf(heading.children![0]!.children![0]), null)
-    assert.equal((heading.children![1]!.children![0] as MdNode).value, '/skill:b body')
-
-    const code = applySkillPlugin('```\n/skill:a\n```\n\n/skill:b')
-    assert.equal((code.children![0] as MdNode).type, 'code')
-    assert.equal((code.children![1]!.children![0] as MdNode).value, '/skill:b')
-
-    const inlineCode = applySkillPlugin('`/skill:a` then /skill:b')
-    assert.equal((inlineCode.children![0]!.children![0] as MdNode).type, 'inlineCode')
-    assert.equal((inlineCode.children![0]!.children![1] as MdNode).value, ' then /skill:b')
-
-    const link = applySkillPlugin('[/skill:a](https://example.com) /skill:b')
-    const linkChildren = link.children![0]!.children!
-    assert.deepEqual(linkChildren.map((n) => n.type), ['link', 'text'])
-    assert.equal(linkChildren[0]!.url, 'https://example.com')
-    assert.equal(linkChildren[0]!.data, undefined, 'ordinary link never gets marker attributes')
-    assert.equal(linkChildren[1]!.value, ' /skill:b')
-  })
-
-  test('开头连续段跨空行续接：整段消化的段落后继续看下一个块，段落结构保持不合并', () => {
-    // 空行后的第二段以 token 开头 → 续接；段落不合并，胶囊后的空白保留为分隔
-    const blankLine = applySkillPlugin('/skill:a\n\n/skill:b 任务')
-    assert.equal(blankLine.children!.length, 2, 'paragraph structure preserved')
-    assert.deepEqual(blankLine.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
-    const second = blankLine.children![1]!.children!
-    assert.deepEqual(markerOf(second[0]), [SKILL_INVOCATION_TOKEN_KIND, 'b', '/skill:b', '/skill:b'])
-    assert.deepEqual(second.slice(1).map((n) => [n.type, n.value]), [['text', ' 任务']])
-
-    // 开头段消化到文末：两个段落各一枚胶囊，不残留空白文本节点
-    const toEnd = applySkillPlugin('/skill:a\n\n/skill:b')
-    assert.equal(toEnd.children!.length, 2)
-    for (const para of toEnd.children!) {
-      assert.deepEqual(para.children!.map(markerOf).map((m) => m?.[1]), [para === toEnd.children![0] ? 'a' : 'b'])
-      assert.equal(para.children!.length, 1)
-    }
-
-    // 胶囊间 / 段首空白清掉；末尾胶囊后的空白保留
-    const padded = applySkillPlugin('/skill:a \n\n  /skill:b  x')
-    assert.equal(padded.children!.length, 2)
-    assert.deepEqual(padded.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
-    const paddedSecond = padded.children![1]!.children!
-    assert.deepEqual(paddedSecond.map((n) => [n.type, markerOf(n)?.[1] ?? n.value]), [
-      ['link', 'b'],
-      ['text', '  x'],
-    ])
-
-    // 第一段整段消化，但第二段开头是正文 → 开头段结束，第二段原文不动
-    const proseNext = applySkillPlugin('/skill:a\n\n正文 /skill:b')
-    assert.equal(proseNext.children!.length, 2)
-    assert.deepEqual(proseNext.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
-    assert.deepEqual(proseNext.children![1]!.children!.map((n) => n.type), ['text'])
-    assert.equal((proseNext.children![1]!.children![0] as MdNode).value, '正文 /skill:b')
-
-    // 整段消化后遇到非 paragraph 块（标题）→ 标题及其后一律不动
-    const headingAfter = applySkillPlugin('/skill:a\n\n# /skill:b\n\n/skill:c')
-    assert.equal(headingAfter.children!.length, 3)
-    assert.deepEqual(headingAfter.children![0]!.children!.map(markerOf), [[SKILL_INVOCATION_TOKEN_KIND, 'a', '/skill:a', '/skill:a']])
-    assert.equal((headingAfter.children![1] as MdNode).type, 'heading')
-    assert.equal((headingAfter.children![1]!.children![0] as MdNode).value, '/skill:b')
-    assert.equal((headingAfter.children![2]!.children![0] as MdNode).value, '/skill:c')
-
-    // 三段链式续接 + 末段行内格式节点结束开头段（其后的 token 不动）
-    const chained = applySkillPlugin('/skill:a\n\n/skill:b\n\n/skill:c *bold* /skill:d')
-    assert.equal(chained.children!.length, 3)
-    assert.deepEqual(chained.children![0]!.children!.map(markerOf).map((m) => m?.[1]), ['a'])
-    assert.deepEqual(chained.children![1]!.children!.map(markerOf).map((m) => m?.[1]), ['b'])
-    const third = chained.children![2]!.children!
-    assert.deepEqual(third.map((n) => [n.type, markerOf(n)?.[1] ?? n.value]), [
-      ['link', 'c'],
-      ['text', ' '],
-      ['emphasis', undefined],
-      ['text', ' /skill:d'],
-    ])
-  })
-})
-
-describe('MarkdownView inline display tokens（通用 marker 端口，宿主不认识协议）', () => {
+describe('MarkdownView empty-line placeholder <br /> folding', () => {
   let restoreClientEnv: (() => void) | undefined
   beforeAll(() => { restoreClientEnv = installSeededClientEnv() })
   afterAll(() => { restoreClientEnv?.() })
-
-  test('marker 交给 renderInlineToken 并收到 { kind, id, raw }；整篇与流式分块两条路径 DOM 等价；胶囊间空白删除、末尾胶囊后空白保留', async () => {
-    const seen: MarkdownInlineToken[] = []
-    const renderInlineToken = (token: MarkdownInlineToken): React.ReactNode => {
-      seen.push(token)
-      return React.createElement('mark', { 'data-kind': token.kind, 'data-id': token.id }, token.raw)
-    }
-    const props = { inlineTokenPlugins: [remarkLeadingSkillInvocations], renderInlineToken }
-    const text = '/skill:a /skill:b line 1\n\nplease see /skill:c'
-
-    const whole = await mountView({ text, breaks: true, ...props })
-    try {
-      const marks = [...whole.host.querySelectorAll('mark[data-kind="skill-invocation"]')]
-      assert.deepEqual(marks.map((el) => [el.getAttribute('data-id'), el.textContent]), [
-        ['a', '/skill:a'],
-        ['b', '/skill:b'],
-      ])
-      assert.equal(seen.length, 2)
-      assert.deepEqual(seen[0], { kind: 'skill-invocation', id: 'a', raw: '/skill:a' })
-      assert.deepEqual(seen[1], { kind: 'skill-invocation', id: 'b', raw: '/skill:b' })
-      const para = whole.host.querySelector('p')!
-      assert.ok(para.firstElementChild === marks[0], 'chip is in place at the start of the paragraph')
-      assert.ok(marks[0]!.nextElementSibling === marks[1], 'whitespace between chips dropped (CSS owns the gap)')
-      assert.ok(marks[0]!.nextSibling === marks[1], 'no text node between chips')
-      assert.equal(marks[1]!.nextSibling?.nodeType, 3, 'whitespace after the last chip kept as a text node')
-      assert.equal(marks[1]!.nextSibling?.textContent, ' line 1')
-      assert.equal(whole.host.textContent?.includes('please see /skill:c'), true, 'mid-body token untouched')
-      assert.ok(whole.host.querySelector('a[href="/skill:a"]') === null, 'marker link is replaced by the renderer output')
-    } finally {
-      whole.unmount()
-    }
-
-    // 胶囊之间的换行（breaks 路径）同样被消化：先于 remark-breaks 运行，不会在两枚胶囊间插入 <br>
-    const newlineBetween = await mountView({ text: '/skill:a\n/skill:b task', breaks: true, ...props })
-    try {
-      const marks = [...newlineBetween.host.querySelectorAll('mark[data-kind="skill-invocation"]')]
-      assert.equal(marks.length, 2)
-      assert.ok(marks[0]!.nextSibling === marks[1], 'newline between chips dropped, no <br> inserted')
-      assert.equal(marks[1]!.nextSibling?.textContent, ' task')
-      assert.equal(newlineBetween.host.querySelectorAll('br').length, 0)
-    } finally {
-      newlineBetween.unmount()
-    }
-
-    // 空行分隔的两个段落：胶囊各自留在原段落（用户的换行照常显示），正文保留，无裸露 /skill:
-    const blankLine = await mountView({ text: '/skill:a\n\n/skill:b 任务', breaks: true, ...props })
-    try {
-      const marks = [...blankLine.host.querySelectorAll('mark[data-kind="skill-invocation"]')]
-      assert.deepEqual(marks.map((el) => el.getAttribute('data-id')), ['a', 'b'])
-      const paragraphs = [...blankLine.host.querySelectorAll('p')]
-      assert.equal(paragraphs.length, 2, 'blank line still renders as two paragraphs')
-      assert.ok(paragraphs[0]!.firstElementChild === marks[0], 'first chip stays in the first paragraph')
-      assert.equal(paragraphs[0]!.children.length, 1)
-      assert.ok(paragraphs[1]!.firstElementChild === marks[1], 'second chip stays in the second paragraph')
-      assert.equal(marks[1]!.nextSibling?.textContent, ' 任务', 'prose after the second chip is kept')
-      // 胶囊 label 本身是 raw 字面量；只检查文本节点：段落内不存在裸露的 /skill: 文本
-      const bareTokens = [...blankLine.host.querySelectorAll('p')]
-        .flatMap((p) => [...p.childNodes])
-        .filter((node) => node.nodeType === 3 && /\/skill:/.test(node.textContent ?? ''))
-      assert.deepEqual(bareTokens, [], 'no bare /skill: text node left')
-    } finally {
-      blankLine.unmount()
-    }
-
-    seen.length = 0
-    const streaming = await mountView({ text, streaming: true, breaks: true, ...props })
-    try {
-      assert.deepEqual(
-        [...streaming.host.querySelectorAll('mark[data-kind="skill-invocation"]')].map((el) => el.getAttribute('data-id')),
-        ['a', 'b'],
-        'block path applies the adapter plugin to the leading block',
-      )
-      assert.equal(seen.length, 2)
-    } finally {
-      streaming.unmount()
-    }
-  })
-
-  test('无 renderer 时 marker 按普通链接处理；无插件时正文原样且 renderer 永不被调用', async () => {
-    const plain = await mountView({ text: '/skill:a go', inlineTokenPlugins: [remarkLeadingSkillInvocations] })
-    try {
-      const link = plain.host.querySelector<HTMLAnchorElement>('p a[href="/skill:a"]')
-      assert.ok(link !== null, 'marker falls back to an ordinary link')
-      assert.equal(link.textContent, '/skill:a')
-      assert.equal(plain.host.textContent, '/skill:a go')
-      assert.equal(link.hasAttribute('data-helmx-inline-kind'), false, 'marker attributes never leak into the DOM')
-    } finally {
-      plain.unmount()
-    }
-
-    let calls = 0
-    const noPlugins = await mountView({ text: '/skill:a go', renderInlineToken: () => { calls += 1; return null } })
-    try {
-      assert.ok(noPlugins.host.querySelector('a') === null, 'without the adapter plugin the token stays literal text')
-      assert.equal(noPlugins.host.textContent, '/skill:a go')
-      assert.equal(calls, 0)
-    } finally {
-      noPlugins.unmount()
-    }
-  })
 
   test('placeholder <br /> in empty lists/blank lines/table cells folds cleanly while literal inline <br /> in prose stays intact', async () => {
     const emptyListMd = [
