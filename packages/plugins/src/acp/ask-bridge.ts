@@ -21,8 +21,16 @@ export interface AcpPermissionOption {
 export interface AcpPermissionRequestParams {
   toolCallId: string
   title: string
+  toolKind?: string
   description?: string
   options: AcpPermissionOption[]
+}
+
+const STRICTLY_READ_ONLY_PERMISSION_KINDS = new Set(['read', 'search', 'think'])
+
+export function isStrictlyReadOnlyPermissionKind(toolKind: string | undefined): boolean {
+  if (toolKind === undefined) return false
+  return STRICTLY_READ_ONLY_PERMISSION_KINDS.has(toolKind.trim().toLowerCase())
 }
 
 export function parsePermissionRequest(params: unknown): AcpPermissionRequestParams {
@@ -38,9 +46,14 @@ export function parsePermissionRequest(params: unknown): AcpPermissionRequestPar
     (typeof obj['title'] === 'string' && obj['title'].trim() !== '' ? obj['title'].trim() : undefined) ??
     (typeof obj['message'] === 'string' && obj['message'].trim() !== '' ? obj['message'].trim() : undefined) ??
     'ACP tool permission'
+  const rawToolKind =
+    (toolCall && typeof toolCall['kind'] === 'string' && toolCall['kind'].trim() !== ''
+      ? toolCall['kind'].trim()
+      : undefined) ??
+    (typeof obj['kind'] === 'string' && obj['kind'].trim() !== '' ? obj['kind'].trim() : undefined)
   const rawDesc =
     (typeof obj['description'] === 'string' ? obj['description'] : undefined) ??
-    (toolCall && typeof toolCall['kind'] === 'string' ? `Tool kind: ${toolCall['kind']}` : undefined)
+    (rawToolKind !== undefined ? `Tool kind: ${rawToolKind}` : undefined)
   const rawOptions = Array.isArray(obj['options']) ? obj['options'] : []
   const options: AcpPermissionOption[] = []
   for (const item of rawOptions) {
@@ -64,6 +77,7 @@ export function parsePermissionRequest(params: unknown): AcpPermissionRequestPar
   return {
     toolCallId,
     title,
+    ...(rawToolKind !== undefined ? { toolKind: rawToolKind } : {}),
     ...(rawDesc ? { description: rawDesc } : {}),
     options,
   }
@@ -87,6 +101,8 @@ export interface HandleAcpInboundRequestContext {
   agentId: string
   parentConversationId: number
   approvalMode: AcpApprovalMode
+  /** Optional live check for conversation read-only guards (disables `auto` approval for non-read-only tools). */
+  isReadOnly?: () => boolean
   onEnterAsk: (permissionReq?: AcpPermissionRequestParams) => void
   onLeaveAsk: () => void
   onRecordAutoApproval?: (req: AcpPermissionRequestParams, optionId: string) => void
@@ -99,7 +115,10 @@ export interface HandleAcpInboundRequestContext {
  * Security / honesty invariants:
  * - `elicitation` / `elicitation/create` / `session/elicitation` are NEVER auto-approved.
  * - `session/request_permission` with `toolCallId.startsWith('interaction_')` is NEVER auto-approved.
- * - Regular tool permissions auto-approve ONLY when `approvalMode === 'auto'`.
+ * - When `isReadOnly?.()` is true, `approvalMode === 'auto'` is disabled for any tool whose `kind`
+ *   is NOT strictly read-only (`read`, `search`, `think`) and escalated to human `AskDoc` with an
+ *   explicit read-only warning note.
+ * - Regular tool permissions auto-approve ONLY when `approvalMode === 'auto'` and not blocked by read-only mode.
  */
 export async function handleAcpInboundRequest(
   method: string,
@@ -113,8 +132,10 @@ export async function handleAcpInboundRequest(
   if (method === 'session/request_permission') {
     const req = parsePermissionRequest(params)
     const isQuestion = isDisguisedInteractionQuestion(req)
+    const readOnlyActive = !isQuestion && ctx.isReadOnly?.() === true
+    const readOnlyBlocksAuto = readOnlyActive && !isStrictlyReadOnlyPermissionKind(req.toolKind)
 
-    if (!isQuestion && ctx.approvalMode === 'auto') {
+    if (!isQuestion && ctx.approvalMode === 'auto' && !readOnlyBlocksAuto) {
       const chosen = pickAutoApproveOption(req.options)
       if (chosen) {
         ctx.onRecordAutoApproval?.(req, chosen.optionId)
@@ -151,12 +172,19 @@ export async function handleAcpInboundRequest(
             },
           ]
 
+    const readOnlyWarning = readOnlyBlocksAuto
+      ? 'Read-only mode is active for this conversation: automatic approval is disabled for non-read-only operations. Review carefully before approving, or reject to keep the workspace unchanged.'
+      : undefined
+    const combinedDescription = [readOnlyWarning, req.description]
+      .filter((part): part is string => typeof part === 'string' && part.length > 0)
+      .join('\n\n')
+
     const spec: AskCreateSpec = {
       conversationId: ctx.parentConversationId,
       ownerPluginId: ACP_PLUGIN_ID,
       kind: isQuestion ? 'question' : 'approval',
       title: ctx.host.redact(`[acp:${ctx.agentId}] ${req.title}`),
-      ...(req.description ? { description: ctx.host.redact(req.description) } : {}),
+      ...(combinedDescription !== '' ? { description: ctx.host.redact(combinedDescription) } : {}),
       fields,
     }
 

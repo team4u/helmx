@@ -15,6 +15,7 @@ const requireAuth = env['FAKE_ACP_AUTH'] === '1'
 const codexAuthMode = env['FAKE_ACP_CODEX_AUTH'] === '1'
 const alreadyAuth = env['FAKE_ACP_ALREADY_AUTH'] === '1'
 const grokMeta = env['FAKE_ACP_GROK_META'] === '1'
+const advertiseModes = env['FAKE_ACP_MODES'] === '1'
 const stateFile = env['FAKE_ACP_STATE_FILE']
 const usageWindow = env['FAKE_ACP_USAGE_WINDOW'] ? Number(env['FAKE_ACP_USAGE_WINDOW']) : 0
 
@@ -37,6 +38,7 @@ for (let i = 2; i < process.argv.length; i += 1) {
 let authenticated = codexAuthMode ? alreadyAuth : !requireAuth
 let currentModel = 'fake-model-1'
 let currentThinking = ''
+let currentMode = advertiseModes ? (env['FAKE_ACP_INITIAL_MODE'] || 'code') : ''
 let sessionCounter = 0
 let turnCount = 0
 let cancelled = false
@@ -186,11 +188,22 @@ async function handleRequest(id, method, params) {
         const initUsed = env['FAKE_ACP_USAGE_NEW_USED'] !== undefined ? Number(env['FAKE_ACP_USAGE_NEW_USED']) : 0
         emitUsageUpdate(sessionId, initUsed, usageWindow)
       }
+      const modesPayload = advertiseModes
+        ? {
+            modes: {
+              currentModeId: currentMode,
+              availableModes: [
+                { id: 'code', name: 'Code' },
+                { id: 'plan', name: 'Plan' },
+              ],
+            },
+          }
+        : {}
       if (env['FAKE_ACP_NO_MODELS'] === '1') {
         send({
           jsonrpc: '2.0',
           id,
-          result: { sessionId, configOptions: [] },
+          result: { sessionId, configOptions: [], ...modesPayload },
         })
         return
       }
@@ -199,6 +212,7 @@ async function handleRequest(id, method, params) {
         id,
         result: {
           sessionId,
+          ...modesPayload,
           configOptions: [
             {
               id: 'model',
@@ -232,7 +246,24 @@ async function handleRequest(id, method, params) {
         return
       }
       activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } })
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          sessionId: params.sessionId,
+          ...(advertiseModes
+            ? {
+                modes: {
+                  currentModeId: currentMode,
+                  availableModes: [
+                    { id: 'code', name: 'Code' },
+                    { id: 'plan', name: 'Plan' },
+                  ],
+                },
+              }
+            : {}),
+        },
+      })
       return
     }
 
@@ -255,7 +286,24 @@ async function handleRequest(id, method, params) {
         emitUsageUpdate(params.sessionId, loadUsed, usageWindow)
       }
       activeSessions.set(params.sessionId, { cwd: params?.cwd, mcpServers: params?.mcpServers ?? [] })
-      send({ jsonrpc: '2.0', id, result: { sessionId: params.sessionId } })
+      send({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          sessionId: params.sessionId,
+          ...(advertiseModes
+            ? {
+                modes: {
+                  currentModeId: currentMode,
+                  availableModes: [
+                    { id: 'code', name: 'Code' },
+                    { id: 'plan', name: 'Plan' },
+                  ],
+                },
+              }
+            : {}),
+        },
+      })
       return
     }
 
@@ -270,6 +318,13 @@ async function handleRequest(id, method, params) {
     if (method === 'session/set_model') {
       recordEvent({ event: 'session/set_model', params })
       currentModel = String(params?.modelId ?? '')
+      send({ jsonrpc: '2.0', id, result: {} })
+      return
+    }
+
+    if (method === 'session/set_mode') {
+      recordEvent({ event: 'session/set_mode', sessionId: params?.sessionId, modeId: params?.modeId })
+      currentMode = String(params?.modeId ?? '')
       send({ jsonrpc: '2.0', id, result: {} })
       return
     }
@@ -289,6 +344,7 @@ async function handleRequest(id, method, params) {
         turnCount,
         model: currentModel,
         thinking: currentThinking,
+        ...(advertiseModes ? { mode: currentMode } : {}),
         textLength: textPrompt.length,
         imageCount: imageBlocks.length,
         promptText: textPrompt,
@@ -341,16 +397,27 @@ async function handleRequest(id, method, params) {
         return
       }
 
-      if (env['FAKE_ACP_PERMISSION'] === '1') {
+      const permissionOnTurn = env['FAKE_ACP_PERMISSION_ON_TURN']
+        ? Number(env['FAKE_ACP_PERMISSION_ON_TURN'])
+        : undefined
+      if (
+        env['FAKE_ACP_PERMISSION'] === '1' &&
+        (permissionOnTurn === undefined || permissionOnTurn === turnCount)
+      ) {
+        const permKind = env['FAKE_ACP_PERMISSION_KIND'] || 'edit'
         const permResp = await callClient('session/request_permission', {
           sessionId: params.sessionId,
-          toolCall: { toolCallId: 'tool_write_1', title: 'Write file foo.ts', kind: 'edit' },
+          toolCall: {
+            toolCallId: `tool_${permKind}_${turnCount}`,
+            title: permKind === 'read' ? 'Read file foo.ts' : 'Write file foo.ts',
+            kind: permKind,
+          },
           options: [
             { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
             { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
           ],
         })
-        recordEvent({ event: 'permission_result', permResp })
+        recordEvent({ event: 'permission_result', turnCount, kind: permKind, permResp })
         notify('session/update', {
           sessionId: params.sessionId,
           update: {

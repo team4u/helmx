@@ -15,6 +15,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   type PluginActionContext,
   type PluginDefinition,
@@ -732,6 +733,168 @@ test('/api/mcp: hybrid projection keeps 1..12 exposeAsTool actions direct alongs
     })
     const metaJson = (await metaRes.json()) as { result: { content: Array<{ text: string }> } }
     assert.deepEqual(JSON.parse(metaJson.result.content[0]!.text), { op: 4 })
+  } finally {
+    await env.close()
+  }
+})
+
+test('/api/mcp: enforces CONVERSATION_ACTION_GUARD_CAPABILITY_ID live on tools/list, helmx_action discover, and tools/call with the same hxr~ token', async () => {
+  let readOnlyConv1 = false
+  let saveCalls = 0
+  const env = await makeMcpHarness([
+    {
+      id: 'test:guard',
+      definePlugin(ctx) {
+        ctx.provide(CONVERSATION_ACTION_GUARD_CAPABILITY_ID, {
+          assertActionAllowed(req: { conversationId: number; pluginId: string; actionId: string; idempotent: boolean }) {
+            if (req.conversationId === 1 && readOnlyConv1 && !req.idempotent) {
+              throw new HelmxError(
+                'action_read_only_violation',
+                `Cannot execute non-idempotent action '${req.pluginId}.${req.actionId}' while conversation #${req.conversationId} is read-only`,
+                403,
+              )
+            }
+          },
+        })
+      },
+    },
+    {
+      id: 'ext:notes',
+      definePlugin(ctx) {
+        ctx.action({
+          id: 'read',
+          description: 'Read note',
+          idempotent: true,
+          inputSchema: EMPTY_OBJ,
+          outputSchema: ANY_OBJ,
+          handler: () => ({ note: 'hello' }),
+        })
+        ctx.action({
+          id: 'save',
+          description: 'Save note',
+          idempotent: false,
+          inputSchema: EMPTY_OBJ,
+          outputSchema: ANY_OBJ,
+          handler: () => {
+            saveCalls += 1
+            return { saved: saveCalls }
+          },
+        })
+        // Extra mutating actions so static allowlist > 12 (meta mode) while read-only live set <= 12
+        for (let i = 1; i <= 12; i += 1) {
+          ctx.action({
+            id: `mutate_${i}`,
+            description: `Mutating op ${i}`,
+            idempotent: false,
+            inputSchema: EMPTY_OBJ,
+            outputSchema: ANY_OBJ,
+            handler: () => ({ op: i }),
+          })
+        }
+      },
+    },
+  ])
+
+  try {
+    // Part A: Direct mode (<= 12 static actions) with a single hxr~ token bound to conversation 1
+    const directToken = env.processTokens.createScopedProcessToken({
+      nodeId: 'local',
+      principal: 'plugin:builtin:acp:conv:1',
+      conversationId: 1,
+      allowActions: ['ext:notes.read', 'ext:notes.save'],
+    })
+
+    // Normal mode: both tools listed and callable
+    const listNormal = await env.postMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token: directToken.token })
+    const listNormalJson = (await listNormal.json()) as { result: { tools: Array<{ name: string }> } }
+    assert.deepEqual(listNormalJson.result.tools.map((t) => t.name), ['ext_notes_read', 'ext_notes_save'])
+
+    const callSaveNormal = await env.postMcp(
+      { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'ext_notes_save', arguments: {} } },
+      { token: directToken.token },
+    )
+    const callSaveNormalJson = (await callSaveNormal.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(callSaveNormalJson.result.isError, undefined)
+    assert.deepEqual(JSON.parse(callSaveNormalJson.result.content[0]!.text), { saved: 1 })
+
+    // Enter read-only mode (same token!): tools/list drops ext_notes_save; tools/call returns action_read_only_violation
+    readOnlyConv1 = true
+    const listReadOnly = await env.postMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { token: directToken.token })
+    const listReadOnlyJson = (await listReadOnly.json()) as { result: { tools: Array<{ name: string }> } }
+    assert.deepEqual(listReadOnlyJson.result.tools.map((t) => t.name), ['ext_notes_read'])
+
+    const callSaveBlocked = await env.postMcp(
+      { jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'ext_notes_save', arguments: {} } },
+      { token: directToken.token },
+    )
+    const callSaveBlockedJson = (await callSaveBlocked.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(callSaveBlockedJson.result.isError, true)
+    assert.ok(callSaveBlockedJson.result.content[0]!.text.includes('action_read_only_violation'))
+    assert.equal(saveCalls, 1)
+
+    const callReadInPlan = await env.postMcp(
+      { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'ext_notes_read', arguments: {} } },
+      { token: directToken.token },
+    )
+    const callReadInPlanJson = (await callReadInPlan.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(callReadInPlanJson.result.isError, undefined)
+    assert.deepEqual(JSON.parse(callReadInPlanJson.result.content[0]!.text), { note: 'hello' })
+
+    // Exit read-only mode (same token!): ext_notes_save immediately reappears and succeeds
+    readOnlyConv1 = false
+    const listRestored = await env.postMcp({ jsonrpc: '2.0', id: 6, method: 'tools/list' }, { token: directToken.token })
+    const listRestoredJson = (await listRestored.json()) as { result: { tools: Array<{ name: string }> } }
+    assert.deepEqual(listRestoredJson.result.tools.map((t) => t.name), ['ext_notes_read', 'ext_notes_save'])
+
+    const callSaveRestored = await env.postMcp(
+      { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'ext_notes_save', arguments: {} } },
+      { token: directToken.token },
+    )
+    const callSaveRestoredJson = (await callSaveRestored.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(callSaveRestoredJson.result.isError, undefined)
+    assert.deepEqual(JSON.parse(callSaveRestoredJson.result.content[0]!.text), { saved: 2 })
+    directToken.dispose()
+
+    // Part B: Meta mode (> 12 static actions) shrinking to <= 12 live actions during read-only mode:
+    // cached helmx_action calls still route cleanly (discover filters mutations; mutating actionId returns action_read_only_violation)
+    const metaToken = env.processTokens.createScopedProcessToken({
+      nodeId: 'local',
+      principal: 'plugin:builtin:acp:conv:1',
+      conversationId: 1,
+      allowActions: [
+        'ext:notes.read',
+        'ext:notes.save',
+        ...Array.from({ length: 12 }, (_, i) => `ext:notes.mutate_${i + 1}`),
+      ],
+    })
+    readOnlyConv1 = true
+    const discoverInPlan = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { discover: true } },
+      },
+      { token: metaToken.token },
+    )
+    const discoverInPlanJson = (await discoverInPlan.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(discoverInPlanJson.result.isError, undefined)
+    const discovered = JSON.parse(discoverInPlanJson.result.content[0]!.text) as Array<{ actionId: string }>
+    assert.deepEqual(discovered.map((d) => d.actionId), ['ext:notes.read'])
+
+    const metaMutateBlocked = await env.postMcp(
+      {
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { actionId: 'ext:notes.save', input: {} } },
+      },
+      { token: metaToken.token },
+    )
+    const metaMutateBlockedJson = (await metaMutateBlocked.json()) as { result: { isError?: boolean; content: Array<{ text: string }> } }
+    assert.equal(metaMutateBlockedJson.result.isError, true)
+    assert.ok(metaMutateBlockedJson.result.content[0]!.text.includes('action_read_only_violation'))
+    metaToken.dispose()
   } finally {
     await env.close()
   }

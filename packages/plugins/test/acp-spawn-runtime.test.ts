@@ -174,6 +174,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     let taskSeq = 0
     let registeredProvider: Provider | undefined
     const turnCtxBySignal = new WeakMap<AbortSignal, TurnRequestContext>()
+    const emittedEvents: Array<{ type: string; payload: unknown }> = []
 
     const redact = (text: string): string => {
       let out = text
@@ -325,7 +326,9 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
         ],
       },
       onEvent: () => () => {},
-      emitEvent: () => {},
+      emitEvent: (type: string, payload: unknown) => {
+        emittedEvents.push({ type, payload })
+      },
     }
 
     const host = new PluginHost({
@@ -470,6 +473,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       secretFailures,
       activeRedactions,
       kvStore,
+      profileMap,
+      emittedEvents,
       runProviderTurn,
     }
   }
@@ -1015,15 +1020,20 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     )
   })
 
-  test('conversation MCP: injects hxr~ token, rotates on Plan Mode, records honest mcpStatus (mounted/unsupported/hub_url_missing), revokes on park', async () => {
+  test('conversation MCP: keeps warm slot across Plan Mode toggle (with session/set_mode + read-only prompt constraint), rebuilds with info notice on Profile skills change, records honest mcpStatus, revokes on park', async () => {
     let planMode = false
-    const { host, tmp, issuedTokens, runProviderTurn } = await setupHost({
+    const { host, tmp, issuedTokens, profileMap, emittedEvents, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
       isPlanMode: () => planMode,
     })
     const traceFile = join(tmp, 'sub-mcp-trace.json')
     await saveFakeAgent(host, 'sub-mcp', {
-      env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1', FAKE_ACP_RESUMABLE: '1' },
+      env: {
+        FAKE_ACP_STATE_FILE: traceFile,
+        FAKE_ACP_MCP_HTTP: '1',
+        FAKE_ACP_RESUMABLE: '1',
+        FAKE_ACP_MODES: '1',
+      },
     })
     await saveFakeAgent(host, 'sub-no-http', {
       env: { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '0' },
@@ -1038,7 +1048,8 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     assert.equal(rt1.mcpStatus, 'mounted')
     assert.equal(rt1.processState, 'warm')
 
-    // 2. Enter Plan Mode -> allowActions shrinks -> old write token disposed, new read-only token minted
+    // 2. Enter Plan Mode -> warm ACP slot & hxr~ token STAY ALIVE (zero process kill!),
+    //    session/set_mode switches in-place to 'plan', and read-only constraint is prepended
     planMode = true
     const m2 = await runProviderTurn({
       conversationId: 1,
@@ -1047,31 +1058,81 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
       prompt: 'turn 2 in plan mode',
     })
     assert.equal(m2.stopReason, 'stop')
+    assert.equal(issuedTokens.length, 1, 'entering Plan Mode must NOT rotate hxr~ token or kill warm slot')
+    assert.equal(issuedTokens[0]!.disposed, false)
+
+    // 3. Exit Plan Mode -> SAME warm ACP slot stays alive, session/set_mode switches back to 'code'
+    planMode = false
+    const m3 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'sub-mcp',
+      history: [
+        { role: 'user', content: 'turn 1 with mcp', timestamp: 1 },
+        m1,
+        { role: 'user', content: 'turn 2 in plan mode', timestamp: 2 },
+        m2,
+      ],
+      prompt: 'turn 3 back to normal',
+    })
+    assert.equal(m3.stopReason, 'stop')
+    assert.equal(issuedTokens.length, 1, 'exiting Plan Mode must keep the same warm slot & token')
+    const eventsAfterPlanToggle = readTrace(traceFile)
+    const sessionNewsBeforeSkillChange = eventsAfterPlanToggle.filter((e) => e['event'] === 'session/new')
+    assert.equal(sessionNewsBeforeSkillChange.length, 1, 'expected exactly 1 session/new across Plan Mode ON->OFF')
+    const setModes = eventsAfterPlanToggle.filter((e) => e['event'] === 'session/set_mode')
+    assert.deepEqual(
+      setModes.map((e) => e['modeId']),
+      ['plan', 'code'],
+      'expected in-place session/set_mode switch to plan and back to code',
+    )
+    const promptsAfterPlanToggle = eventsAfterPlanToggle.filter((e) => e['event'] === 'session/prompt')
+    assert.equal(promptsAfterPlanToggle.length, 3)
+    assert.equal(promptsAfterPlanToggle[0]!['sessionId'], promptsAfterPlanToggle[1]!['sessionId'])
+    assert.equal(promptsAfterPlanToggle[1]!['sessionId'], promptsAfterPlanToggle[2]!['sessionId'])
+    assert.ok(String(promptsAfterPlanToggle[1]!['promptText']).includes('<read_only_mode>'))
+    assert.equal(String(promptsAfterPlanToggle[2]!['promptText']).includes('<read_only_mode>'), false)
+
+    // 4. Changing Profile skills DOES change mcpAllowKey -> rebuilds session/new and emits info notice
+    profileMap.set('assistant', { id: 'assistant', name: 'Assistant', skills: ['notes'] })
+    const m4 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'sub-mcp',
+      history: [
+        { role: 'user', content: 'turn 1 with mcp', timestamp: 1 },
+        m1,
+        { role: 'user', content: 'turn 2 in plan mode', timestamp: 2 },
+        m2,
+        { role: 'user', content: 'turn 3 back to normal', timestamp: 3 },
+        m3,
+      ],
+      prompt: 'turn 4 after skill change',
+    })
+    assert.equal(m4.stopReason, 'stop')
     assert.equal(issuedTokens.length, 2)
     assert.equal(issuedTokens[0]!.disposed, true)
     assert.equal(issuedTokens[1]!.disposed, false)
-    // Top-level conversation in Plan Mode keeps only idempotent (read-only) public actions and strips mutations
-    assert.deepEqual(issuedTokens[1]!.allowActions, [
-      'builtin:acp.inspect',
-      'builtin:acp.list',
-      'builtin:acp.probe',
-      'builtin:notes.list_vaults',
-    ])
+    const mcpNotice = emittedEvents.find(
+      (ev) =>
+        ev.type === 'notification' &&
+        (ev.payload as { level?: string; body?: string })?.level === 'info' &&
+        String((ev.payload as { body?: string })?.body ?? '').includes('MCP'),
+    )
+    assert.ok(mcpNotice !== undefined, 'expected info notice when mcpAllowKey triggers rebuild')
 
-    // 3. Park revokes active token and flips runtime doc to standby
+    // 5. Park revokes active token and flips runtime doc to standby
     await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'sub-mcp' })
     assert.equal(issuedTokens[1]!.disposed, true)
     const rtAfterPark = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc
     assert.equal(rtAfterPark.processState, 'standby')
 
-    // 4. Agent lacking mcpCapabilities.http -> mcpStatus: 'unsupported' and unused token disposed
+    // 6. Agent lacking mcpCapabilities.http -> mcpStatus: 'unsupported' and unused token disposed
     const mNoHttp = await runProviderTurn({ conversationId: 2, agentId: 'sub-no-http', prompt: 'no http' })
     assert.equal(mNoHttp.stopReason, 'stop')
     assert.equal(issuedTokens[2]!.disposed, true)
     const rt2 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 2).value as AcpSessionRuntimeDoc
     assert.equal(rt2.mcpStatus, 'unsupported')
 
-    // 5. Remote node without hubUrl -> mcpStatus: 'hub_url_missing' (never falls back to 127.0.0.1!)
+    // 7. Remote node without hubUrl -> mcpStatus: 'hub_url_missing' (never falls back to 127.0.0.1!)
     const mRemoteNoHub = await runProviderTurn({
       conversationId: 3,
       agentId: 'sub-mcp',
@@ -1081,6 +1142,51 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     assert.equal(mRemoteNoHub.stopReason, 'stop')
     const rt3 = host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 3).value as AcpSessionRuntimeDoc
     assert.equal(rt3.mcpStatus, 'hub_url_missing')
+
+    // 8. Cold resume reporting read-only currentModeId ('plan') while in Plan Mode must still restore 'code' on exit
+    const resumeModeTrace = join(tmp, 'resume-plan-mode-trace.json')
+    await saveFakeAgent(host, 'resume-plan-mode', {
+      env: {
+        FAKE_ACP_STATE_FILE: resumeModeTrace,
+        FAKE_ACP_RESUMABLE: '1',
+        FAKE_ACP_MODES: '1',
+        FAKE_ACP_INITIAL_MODE: 'plan',
+      },
+    })
+    planMode = true
+    const rm1 = await runProviderTurn({ conversationId: 4, agentId: 'resume-plan-mode', prompt: 'turn 1 in plan' })
+    assert.equal(rm1.stopReason, 'stop')
+    // Park to evict warm slot, then cold-resume while still in Plan Mode (upstream reports currentModeId: 'plan')
+    await host.invokeAction(ACP_PLUGIN_ID, 'park', { agentId: 'resume-plan-mode' })
+    const rm2 = await runProviderTurn({
+      conversationId: 4,
+      agentId: 'resume-plan-mode',
+      history: [{ role: 'user', content: 'turn 1 in plan', timestamp: 1 }, rm1],
+      prompt: 'turn 2 cold resumed in plan',
+    })
+    assert.equal(rm2.stopReason, 'stop')
+    // Now exit Plan Mode -> syncReadOnlyMode(slot, false) MUST call session/set_mode('code')
+    planMode = false
+    const rm3 = await runProviderTurn({
+      conversationId: 4,
+      agentId: 'resume-plan-mode',
+      history: [
+        { role: 'user', content: 'turn 1 in plan', timestamp: 1 },
+        rm1,
+        { role: 'user', content: 'turn 2 cold resumed in plan', timestamp: 2 },
+        rm2,
+      ],
+      prompt: 'turn 3 exited plan mode',
+    })
+    assert.equal(rm3.stopReason, 'stop')
+    const resumeEvents = readTrace(resumeModeTrace)
+    assert.ok(resumeEvents.some((e) => e['event'] === 'session/resume'), 'expected cold session/resume')
+    const resumeSetModes = resumeEvents.filter((e) => e['event'] === 'session/set_mode')
+    assert.deepEqual(
+      resumeSetModes.map((e) => e['modeId']),
+      ['code'],
+      'exiting Plan Mode after cold-resuming in plan mode must switch to non-read-only defaultModeId (code)',
+    )
   })
 
   test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, 429', async () => {

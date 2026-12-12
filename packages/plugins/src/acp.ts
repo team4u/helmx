@@ -212,6 +212,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       let cachedAgents: AcpAgentConfig[] | undefined
       let unsubDeleted: (() => void) | undefined
       let unsubEntry: (() => void) | undefined
+      let unsubUpsert: (() => void) | undefined
       let providerHandle: AcpProviderHandle | undefined
 
       const readAgents = (): AcpAgentConfig[] => (cachedAgents ??= sanitizeAgentsDoc(agentsDoc.get()).agents)
@@ -401,9 +402,27 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           unsubDeleted = ctx.host.onEvent('conversation.deleted', async (payload) => {
             const convId = asDeletedConversationId(payload)
             if (convId !== undefined) {
+              providerHandle?.forgetConversation(convId)
               await swarmDriver.handleConversationDeleted(convId)
               await pool.handleConversationDeleted(convId)
             }
+          })
+          unsubUpsert = ctx.host.onEvent('conversation.upsert', async (payload) => {
+            if (!isJsonObject(payload) || payload['type'] !== 'conversation.upsert') return
+            const conv = isJsonObject(payload['conversation']) ? payload['conversation'] : undefined
+            if (!conv) return
+            const childId = conv['id']
+            if (typeof childId !== 'number' || !Number.isSafeInteger(childId) || childId < 1) return
+            const completionSeq = typeof conv['completionSeq'] === 'number' ? conv['completionSeq'] : 0
+            if (completionSeq > 0) return
+            const forkedFrom = isJsonObject(conv['forkedFrom']) ? conv['forkedFrom'] : undefined
+            if (!forkedFrom) return
+            const sourceId = forkedFrom['conversationId']
+            if (typeof sourceId !== 'number' || !Number.isSafeInteger(sourceId) || sourceId < 1) return
+            const rawEntryId = forkedFrom['entryId']
+            const forkEntryId =
+              typeof rawEntryId === 'number' && Number.isFinite(rawEntryId) ? rawEntryId : undefined
+            await providerHandle?.inheritForkedTurns(childId, sourceId, forkEntryId)
           })
           unsubEntry = ctx.host.onEvent('conversation.entry', (payload) => {
             const entry = asConversationEntryEvent(payload)
@@ -458,6 +477,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
           await swarmDriver.reconcile()
         },
         async stop() {
+          unsubUpsert?.()
+          unsubUpsert = undefined
           unsubEntry?.()
           unsubEntry = undefined
           unsubDeleted?.()

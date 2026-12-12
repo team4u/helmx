@@ -48,12 +48,15 @@ import type { AcpMcpStatus } from './session-doc-types.js'
 import {
   buildInitializeParams,
   extractAgySoftErrorDetail,
+  findReadOnlySessionModeId,
   orderAuthMethodsForHeadless,
   parseAcpContextOccupancy,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareAcpLaunch,
+  resolveDefaultSessionModeId,
   settleAcpUsage,
+  type AcpSessionModeOption,
   type ParsedInitializeInfo,
   type ParsedSessionCatalog,
   type PreparedLaunchSpec,
@@ -94,6 +97,9 @@ export interface AcpSessionSlot {
   initInfo: ParsedInitializeInfo
   modelConfigOptionId?: string
   thinkingConfigOptionId?: string
+  availableModes?: AcpSessionModeOption[]
+  defaultModeId?: string
+  currentModeId?: string
   logFilePath?: string
   cleanupLogFile?: () => void
   status: 'running' | 'awaiting_ask' | 'idle'
@@ -148,6 +154,8 @@ export interface AcpTurnRunOptions {
   signal?: AbortSignal
   /** Skip writing `record` to global `executionsKv` (conversation turns persist in `acp_turns` sessionDoc). */
   skipPersistExecutionRecord?: boolean
+  /** Live read-only check forwarded to `handleAcpInboundRequest` (disables auto-approval for mutating tools). */
+  isReadOnly?: () => boolean
   onProgress?: (record: AcpExecutionRecord, doing?: string | null) => void
   onThinkingDelta?: (delta: string) => void
   onTextDelta?: (delta: string) => void
@@ -834,6 +842,31 @@ export class AcpProcessPool {
     }
   }
 
+  async syncReadOnlyMode(
+    slot: AcpSessionSlot,
+    readOnly: boolean,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!slot.availableModes || slot.availableModes.length === 0) return
+    const targetModeId = readOnly
+      ? findReadOnlySessionModeId(slot.availableModes)
+      : slot.defaultModeId
+    if (targetModeId === undefined || slot.currentModeId === targetModeId) return
+    try {
+      await slot.transport.request(
+        'session/set_mode',
+        { sessionId: slot.acpSessionId, modeId: targetModeId },
+        { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
+      )
+      slot.currentModeId = targetModeId
+    } catch (err) {
+      // Upstream may advertise modes without supporting `session/set_mode` (-32601);
+      // layers 2 (permission escalation) and 3 (prompt constraint) still protect the turn.
+      if (isMethodNotFoundError(err)) return
+      throw err
+    }
+  }
+
   async runSessionPrompt(opts: AcpTurnRunOptions): Promise<AcpTurnRunResult> {
     const { slot, agent, record } = opts
     const turnAbort = new AbortController()
@@ -1042,6 +1075,14 @@ export class AcpProcessPool {
           const activeLabel = next.title ?? next.kind ?? 'Running tool'
           opts.onToolCallUpdate?.(toolList, activeLabel, rawToolList)
           opts.onProgress?.(record, activeLabel)
+        } else if (kind === 'current_mode_update') {
+          const nextMode =
+            typeof update['currentModeId'] === 'string' && update['currentModeId'].trim() !== ''
+              ? update['currentModeId'].trim()
+              : undefined
+          if (nextMode !== undefined) {
+            slot.currentModeId = nextMode
+          }
         } else if (kind === 'usage_update' || kind === 'usage') {
           const occupancy = parseAcpContextOccupancy(update)
           if (occupancy !== undefined) {
@@ -1061,6 +1102,7 @@ export class AcpProcessPool {
           agentId: agent.id,
           parentConversationId: opts.parentConversationId,
           approvalMode: agent.approvalMode,
+          ...(opts.isReadOnly !== undefined ? { isReadOnly: opts.isReadOnly } : {}),
           onEnterAsk: (permissionReq) => {
             if (permissionReq && permissionReq.toolCallId !== '' && !permissionReq.toolCallId.startsWith('interaction_')) {
               opts.onPermissionToolCall?.(permissionReq.toolCallId)
@@ -1380,6 +1422,8 @@ export class AcpProcessPool {
         mcpServers: useMcp ? params.mcpServers : [],
       })
 
+      const defaultModeId = resolveDefaultSessionModeId(catalog.availableModes, catalog.currentModeId)
+
       const slot: AcpSessionSlot = {
         executionId: params.executionId,
         agentId: params.agent.id,
@@ -1392,6 +1436,9 @@ export class AcpProcessPool {
         initInfo,
         ...(catalog.modelConfigOptionId ? { modelConfigOptionId: catalog.modelConfigOptionId } : {}),
         ...(catalog.thinkingConfigOptionId ? { thinkingConfigOptionId: catalog.thinkingConfigOptionId } : {}),
+        ...(catalog.availableModes !== undefined ? { availableModes: catalog.availableModes } : {}),
+        ...(defaultModeId !== undefined ? { defaultModeId } : {}),
+        ...(catalog.currentModeId !== undefined ? { currentModeId: catalog.currentModeId } : {}),
         ...(launch.logFilePath ? { logFilePath: launch.logFilePath } : {}),
         ...(cleanupLogFile ? { cleanupLogFile } : {}),
         status: 'idle',
@@ -1583,6 +1630,9 @@ export class AcpProcessPool {
         profile,
         conversationId: input.conversationId,
         isTopLevel: input.isTopLevel,
+        // Decouple transient conversation read-only guards from the static hxr~ mcpAllowKey so
+        // toggling /plan never kills warm ACP slots; /api/mcp enforces guards live on every call.
+        applyConversationGuards: false,
       }
       allowActions = await synthesizeExternalProfileAllowActions(this.ctx, allowOpts)
     } catch (err) {

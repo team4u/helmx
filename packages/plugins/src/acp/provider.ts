@@ -29,8 +29,10 @@ import {
 } from '@earendil-works/pi-ai'
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import {
+  CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
   HelmxError,
   errorMessageOf,
+  type ConversationActionGuardCapability,
   type ExternalTurnToolStep,
   type HelmxPluginContext,
   type PluginSessionDocHandle,
@@ -38,6 +40,7 @@ import {
 } from '@helmx/protocol'
 import {
   ACP_DEFAULT_MODEL_SEGMENT,
+  ACP_PLUGIN_ID,
   ACP_PROVIDER_ID,
   isAgentDefaultModelAllowed,
   parseAcpModelId,
@@ -47,14 +50,19 @@ import {
   type AcpExecutionRecord,
   type AcpUsage,
 } from './contracts.js'
-import { ignoreConversationNotFound } from '../shared-helpers.js'
+import { ignoreConversationNotFound, isConversationNotFoundError } from '../shared-helpers.js'
 import {
+  ACP_HANDOFF_BUDGET_BYTES,
   buildAcpPromptBlocksFromUsers,
+  buildAcpSessionContextPrefix,
   buildAcpWorkspaceHandoffSummary,
   buildConversationHistoryHandoff,
+  buildReadOnlyTurnConstraint,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
+  extractSystemSections,
+  type NonSystemMessage,
 } from './cursor.js'
 import {
   conversationSlotExecutionId,
@@ -115,6 +123,8 @@ export interface AcpProviderHandle {
   readonly attachAssistantEntryId: (conversationId: number, turnId: string, entryId: string) => void
   readonly handleConversationReset: (conversationId: number) => void
   readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly string[]) => void
+  readonly inheritForkedTurns: (childId: number, sourceId: number, forkEntryId?: number) => Promise<void>
+  readonly forgetConversation: (conversationId: number) => void
   readonly buildBeforeTurnHandoffSection: (conversationId: number) => string | undefined
   readonly markLlmTurnSettled: (conversationId: number) => Promise<void>
   readonly resetDispatchedGuards: () => void
@@ -282,11 +292,68 @@ function stripBindingOccupancy(
   return next
 }
 
+function isConversationReadOnly(
+  ctx: Pick<HelmxPluginContext, 'consume'>,
+  conversationId: number,
+): boolean {
+  if (typeof ctx.consume !== 'function') return false
+  for (const provider of ctx.consume<ConversationActionGuardCapability>(
+    CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  )) {
+    if (!provider.impl || typeof provider.impl.assertActionAllowed !== 'function') continue
+    try {
+      provider.impl.assertActionAllowed({
+        conversationId,
+        pluginId: ACP_PLUGIN_ID,
+        actionId: 'read_only_probe',
+        idempotent: false,
+        surface: 'run_action',
+      })
+    } catch (err: unknown) {
+      if (err instanceof HelmxError && err.code === 'action_read_only_violation') return true
+      if (isConversationNotFoundError(err)) return false
+      return true
+    }
+  }
+  return false
+}
+
+async function resolveProfileSystemPrompt(
+  ctx: Pick<HelmxPluginContext, 'host'>,
+  profileId: string,
+  systemSections: ReadonlyMap<string, string>,
+): Promise<string | undefined> {
+  if (typeof ctx.host.profiles?.getSystem === 'function') {
+    try {
+      const text = await ctx.host.profiles.getSystem(profileId)
+      if (typeof text === 'string' && text.trim() !== '') {
+        return text.trim()
+      }
+    } catch {
+      // Missing SYSTEM.md or unwired profiles port in lightweight tests: fall back cleanly.
+    }
+  }
+  if (typeof ctx.host.profiles?.get === 'function') {
+    try {
+      const profile = await ctx.host.profiles.get(profileId)
+      const inlinePrompt = (profile as { systemPrompt?: unknown } | undefined)?.systemPrompt
+      if (typeof inlinePrompt === 'string' && inlinePrompt.trim() !== '') {
+        return inlinePrompt.trim()
+      }
+    } catch {
+      // Ignore profile lookup failures.
+    }
+  }
+  const sectionPrompt = systemSections.get('profile.system')
+  return sectionPrompt !== undefined && sectionPrompt.trim() !== '' ? sectionPrompt.trim() : undefined
+}
+
 export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const { ctx, pool, getAgents, getAgent, sessionDoc, turnsDoc, runtimeDoc, resolveTurnRequest } = deps
 
   let cachedModels: PiAcpModel[] = projectAcpModels(getAgents())
   const dispatchedTaskIds = new Set<number>()
+  const forkInheritedIds = new Set<number>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -395,6 +462,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   }
 
   const handleConversationReset = (conversationId: number): void => {
+    forkInheritedIds.add(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -501,6 +569,48 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         void sessionDoc.flush().catch(() => {})
       }
     }
+  }
+
+  const inheritForkedTurns = async (
+    childId: number,
+    sourceId: number,
+    forkEntryId?: number,
+  ): Promise<void> => {
+    if (childId === sourceId || forkInheritedIds.has(childId)) return
+    const existingChild = ignoreConversationNotFound(() => turnsDoc.get(childId))
+    if (existingChild !== null && existingChild !== undefined) {
+      if (existingChild.turns.length > 0 || existingChild.lastBinding !== undefined) {
+        forkInheritedIds.add(childId)
+        return
+      }
+    }
+    const sourceDoc = ignoreConversationNotFound(() => turnsDoc.get(sourceId))
+    forkInheritedIds.add(childId)
+    if (!sourceDoc || sourceDoc.turns.length === 0) return
+
+    const eligible =
+      forkEntryId !== undefined && Number.isFinite(forkEntryId)
+        ? sourceDoc.turns.filter((turn) => {
+            if (turn.assistantEntryId === undefined) return false
+            const parsed = Number(turn.assistantEntryId)
+            return Number.isFinite(parsed) && parsed <= forkEntryId
+          })
+        : sourceDoc.turns
+
+    if (eligible.length === 0) return
+    const clonedTurns = structuredClone(eligible.slice(-ACP_TURNS_MAX_ARCHIVED))
+    let wrote = false
+    ignoreConversationNotFound(() => {
+      turnsDoc.set(childId, { turns: clonedTurns })
+      wrote = true
+    })
+    if (wrote) {
+      await ignoreConversationNotFound(turnsDoc.flush()).catch(() => {})
+    }
+  }
+
+  const forgetConversation = (conversationId: number): void => {
+    forkInheritedIds.delete(conversationId)
   }
 
   const makeSlotOccupancyObserver = (
@@ -845,7 +955,30 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const slotExecId = conversationSlotExecutionId(conversationId)
 
       const nonSystem = extractNonSystemMessages(context.messages)
+      const systemSections = extractSystemSections(context.messages)
+      const readOnlyActive = isConversationReadOnly(ctx, conversationId)
+      const readOnlyConstraint = readOnlyActive
+        ? buildReadOnlyTurnConstraint(systemSections, (s) => ctx.host.redact(s))
+        : undefined
       bindingBeforePrompt = sessionDoc.get(conversationId)
+      const archivedTurnsForHandoff = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns
+
+      const buildHandoff = (prior: readonly NonSystemMessage[]): string | undefined =>
+        buildConversationHistoryHandoff(prior, ACP_HANDOFF_BUDGET_BYTES, {
+          ...(archivedTurnsForHandoff !== undefined && archivedTurnsForHandoff.length > 0
+            ? { archivedTurns: archivedTurnsForHandoff }
+            : {}),
+          redact: (s) => ctx.host.redact(s),
+        })
+
+      const buildFreshSessionContext = async (): Promise<string | undefined> => {
+        const profileSystemPrompt = await resolveProfileSystemPrompt(ctx, turnCtx.profileId, systemSections)
+        return buildAcpSessionContextPrefix({
+          ...(profileSystemPrompt !== undefined ? { profileSystemPrompt } : {}),
+          systemSections,
+          redact: (s) => ctx.host.redact(s),
+        })
+      }
 
       const mcpPlan = await pool.resolveConversationMcpPlan({
         conversationId,
@@ -1007,12 +1140,14 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         await pool.applyModelAndThinking(slot, modelOption, thinkingLevel, options?.signal, isSyntheticDefault)
         promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
           supportsImages: slot.initInfo.supportsImages,
+          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
         })
       } else if (route.kind === 'incremental_cold_resume') {
         try {
           slot = await openColdResumedConversationSlot(bindingBeforePrompt!)
           promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
             supportsImages: slot.initInfo.supportsImages,
+            ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
           })
         } catch (err) {
           if (err instanceof HelmxError && err.code === 'acp_session_unresumable') {
@@ -1021,9 +1156,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
               prior: nonSystem.slice(0, nonSystem.length - route.tailUsers.length),
               currentUsers: route.tailUsers,
             }
+            const sessionContextPrefix = await buildFreshSessionContext()
             promptBlocks = buildAcpPromptBlocksFromUsers(currentUsers, {
               supportsImages: slot.initInfo.supportsImages,
-              handoffPrefix: buildConversationHistoryHandoff(prior),
+              ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+              handoffPrefix: buildHandoff(prior),
+              ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
             })
             await emitConversationNotice(
               conversationId,
@@ -1037,9 +1175,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
       } else if (route.kind === 'unresumable_rebuild') {
         slot = await openFreshConversationSlot()
+        const sessionContextPrefix = await buildFreshSessionContext()
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
-          handoffPrefix: buildConversationHistoryHandoff(route.prior),
+          ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+          handoffPrefix: buildHandoff(route.prior),
+          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
         })
         await emitConversationNotice(
           conversationId,
@@ -1060,12 +1201,15 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           slot = await openFreshConversationSlot()
         }
         const needHandoff = !recoveredViaResume || !route.prefixMatched
+        const sessionContextPrefix = openedFreshSession ? await buildFreshSessionContext() : undefined
         promptBlocks = buildAcpPromptBlocksFromUsers(
           needHandoff ? route.currentUsers : route.tailUsers,
           {
             supportsImages: slot.initInfo.supportsImages,
-            ...(needHandoff ? { handoffPrefix: buildConversationHistoryHandoff(route.prior) } : {}),
+            ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+            ...(needHandoff ? { handoffPrefix: buildHandoff(route.prior) } : {}),
             interruptionNotice: INTERRUPTION_RECOVERY_NOTICE,
+            ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
           },
         )
         await emitConversationNotice(
@@ -1079,11 +1223,25 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       } else {
         // Case 2: fresh_new (no binding, target/model/MCP changed, rewind, reset, compact, or LLM switch)
         slot = await openFreshConversationSlot()
+        const sessionContextPrefix = await buildFreshSessionContext()
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
-          handoffPrefix: buildConversationHistoryHandoff(route.prior),
+          ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+          handoffPrefix: buildHandoff(route.prior),
+          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
         })
+        if (route.reason === 'mcp_allow_changed' && route.prior.length > 0) {
+          await emitConversationNotice(
+            conversationId,
+            'info',
+            `ACP 会话已重建（${agent.name}）`,
+            'MCP 工具权限配置已变更，已重建 ACP 会话并交接近期对话历史以应用最新权限。',
+          )
+        }
       }
+
+      // Layer 1 (protocol mode): switch ACP session mode in-place when entering/leaving read-only mode.
+      await pool.syncReadOnlyMode(slot, readOnlyActive, options?.signal)
 
       activeSlot = slot
       resolvedMcpStatus = slot.mcpStatus ?? (mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported')
@@ -1220,6 +1378,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         record: turnRecord,
         signal: options?.signal,
         skipPersistExecutionRecord: true,
+        isReadOnly: () => isConversationReadOnly(ctx, conversationId),
         onPromptDispatched: () => {
           promptDispatched = true
           recordDispatchedTask(turnCtx.taskId)
@@ -1519,8 +1678,13 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     attachAssistantEntryId,
     handleConversationReset,
     handleConversationRewind,
+    inheritForkedTurns,
+    forgetConversation,
     buildBeforeTurnHandoffSection,
     markLlmTurnSettled,
-    resetDispatchedGuards: () => dispatchedTaskIds.clear(),
+    resetDispatchedGuards: () => {
+      dispatchedTaskIds.clear()
+      forkInheritedIds.clear()
+    },
   }
 }

@@ -259,6 +259,16 @@ test('T9 external-mcp-allowlist: top-level default vs restricted Profile vs empt
   ]) {
     assert.equal(topPlanMode.includes(blocked), false, `Plan Mode must strip mutation ${blocked}`)
   }
+
+  // 6. applyConversationGuards: false keeps the static allowlist invariant across Plan Mode toggles
+  //    (used by warm ACP conversation slots while /api/mcp enforces conversation guards live)
+  const topWarmStable = await synthesizeExternalProfileAllowActions(ctx, {
+    profile: { id: 'assistant', name: 'Assistant' } as Profile,
+    conversationId: 1,
+    isTopLevel: true,
+    applyConversationGuards: false,
+  })
+  assert.deepEqual(topWarmStable, topDefault)
 })
 
 test('T10 workflow MCP parity actions: preserves native ctx.tool, defaults human action calls to background returning runId + deliverAgentReport, and propagates 429 acp_nested_capacity_risk on sync calls', async (t) => {

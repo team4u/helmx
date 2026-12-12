@@ -253,19 +253,60 @@ function resolveMcpToolProjection(permitted: readonly ActionManifest[]): {
   }
 }
 
+function isMcpActionIdempotent(
+  manifest: ActionManifest,
+  coreOp: CoreOperationSpec | undefined,
+): boolean {
+  return (
+    manifest.idempotent === true ||
+    (coreOp !== undefined &&
+      (coreOp.http.method === 'GET' ||
+        (coreOp.action !== false && coreOp.action.idempotent === true)))
+  )
+}
+
+function isActionAllowedByLiveConversationGuard(
+  ctx: RouteContext,
+  kernel: Pick<McpRoutesTarget, 'plugins'>,
+  manifest: ActionManifest,
+  coreOp: CoreOperationSpec | undefined,
+): boolean {
+  if (ctx.authKind !== 'process') return true
+  const conversationId = ctx.processScope?.conversationId
+  if (conversationId === undefined) return true
+  if (typeof kernel.plugins.assertConversationActionGuard !== 'function') return true
+  try {
+    kernel.plugins.assertConversationActionGuard({
+      conversationId,
+      pluginId: manifest.pluginId,
+      actionId: manifest.id,
+      idempotent: isMcpActionIdempotent(manifest, coreOp),
+      surface: 'run_action',
+    })
+    return true
+  } catch (err: unknown) {
+    if (err instanceof HelmxError) return false
+    throw err
+  }
+}
+
 /**
  * Filter registered actions to those permitted for the current MCP caller:
  * permanently excludes `ui`/`internal`, `credentials.*`, `core:auth.*`, `core:asks.answer`,
  * `core:asks.cancel`, `action: false` ops, and `processAuth: 'forbid'` ops for process tokens;
- * intersects with `processScope.allowActions` for scoped `hxr~` tokens.
+ * intersects with `processScope.allowActions` for scoped `hxr~` tokens; and when
+ * `applyConversationGuards` is true (default), enforces live `CONVERSATION_ACTION_GUARD_CAPABILITY_ID`
+ * providers so dynamic read-only modes filter mutating actions without minting a new token.
  */
 async function listPermittedMcpActions(
   ctx: RouteContext,
   kernel: Pick<McpRoutesTarget, 'plugins'>,
+  options?: { applyConversationGuards?: boolean },
 ): Promise<ActionManifest[]> {
   const actions = await kernel.plugins.listActions()
   const scoped = ctx.authKind === 'process' && isScopedProcessToken(ctx.processScope)
   const allowSet = scoped ? new Set(ctx.processScope!.allowActions) : undefined
+  const applyGuards = options?.applyConversationGuards !== false
 
   const permitted: ActionManifest[] = []
   for (const action of actions) {
@@ -277,6 +318,7 @@ async function listPermittedMcpActions(
       if (ctx.authKind === 'process' && (coreOp.http.processAuth ?? 'allow') === 'forbid') continue
     }
     if (allowSet !== undefined && !allowSet.has(`${action.pluginId}.${action.id}`)) continue
+    if (applyGuards && !isActionAllowedByLiveConversationGuard(ctx, kernel, action, coreOp)) continue
     permitted.push(action)
   }
 
@@ -309,13 +351,21 @@ async function invokePermittedMcpAction(
       assertScopedProcessActionAllowed(ctx, pluginId, actionId)
       const coreOp = CORE_OPERATION_BY_ACTION.get(`${pluginId}:${actionId}`)
       const policy = coreOp?.http.processAuth ?? 'allow'
+      const effectiveIdempotent = isMcpActionIdempotent(manifest, coreOp)
       await assertProcessRequestAuth(ctx, policy, {
         pluginId,
         actionId,
-        idempotent:
-          manifest.idempotent === true ||
-          (coreOp !== undefined && coreOp.http.method === 'GET'),
+        idempotent: effectiveIdempotent,
       })
+      if (ctx.assertProcessAuth === undefined && ctx.processScope?.conversationId !== undefined) {
+        kernel.plugins.assertConversationActionGuard?.({
+          conversationId: ctx.processScope.conversationId,
+          pluginId,
+          actionId,
+          idempotent: effectiveIdempotent,
+          surface: 'run_action',
+        })
+      }
     }
 
     // Never trust caller-supplied conversationId over MCP: only a cryptographically verified
@@ -354,7 +404,10 @@ async function invokePermittedMcpAction(
 async function handleHelmxActionMetaTool(
   ctx: RouteContext,
   kernel: McpRoutesTarget,
-  permitted: readonly ActionManifest[],
+  actions: {
+    readonly discoverable: readonly ActionManifest[]
+    readonly callable: readonly ActionManifest[]
+  },
   args: Record<string, unknown>,
 ): Promise<McpToolCallResult> {
   const redact = redactFnOf(kernel)
@@ -379,7 +432,7 @@ async function handleHelmxActionMetaTool(
     }
 
     const trimmedQuery = typeof queryFilter === 'string' ? queryFilter.trim().toLowerCase() : undefined
-    const items = permitted
+    const items = actions.discoverable
       .filter((manifest) => {
         if (typeof pluginFilter === 'string') {
           const matchesPlugin = pluginFilter.endsWith(':')
@@ -440,7 +493,7 @@ async function handleHelmxActionMetaTool(
   const pluginId = qualified.slice(0, dot)
   const actionId = qualified.slice(dot + 1)
 
-  const manifest = permitted.find((a) => a.pluginId === pluginId && a.id === actionId)
+  const manifest = actions.callable.find((a) => a.pluginId === pluginId && a.id === actionId)
   if (manifest === undefined) {
     return mcpTextError(
       redact,
@@ -568,15 +621,29 @@ export async function handleMcpDomain(
     }
     const args = (rawArgs as Record<string, unknown> | undefined) ?? {}
     const toolName = params['name']
-    const permitted = await listPermittedMcpActions(ctx, kernel)
-    const { directToolMap, includeMeta } = resolveMcpToolProjection(permitted)
+    const staticPermitted = await listPermittedMcpActions(ctx, kernel, { applyConversationGuards: false })
+    const livePermitted = staticPermitted.filter((action) =>
+      isActionAllowedByLiveConversationGuard(
+        ctx,
+        kernel,
+        action,
+        CORE_OPERATION_BY_ACTION.get(`${action.pluginId}:${action.id}`),
+      ),
+    )
+    const liveProjection = resolveMcpToolProjection(livePermitted)
+    const staticProjection = resolveMcpToolProjection(staticPermitted)
 
-    if (includeMeta && toolName === MCP_META_TOOL_NAME) {
-      const callResult = await handleHelmxActionMetaTool(ctx, kernel, permitted, args)
+    if ((liveProjection.includeMeta || staticProjection.includeMeta) && toolName === MCP_META_TOOL_NAME) {
+      const callResult = await handleHelmxActionMetaTool(
+        ctx,
+        kernel,
+        { discoverable: livePermitted, callable: staticPermitted },
+        args,
+      )
       return jsonRpcResult(redactor, id, callResult)
     }
 
-    const manifest = directToolMap.get(toolName)
+    const manifest = liveProjection.directToolMap.get(toolName) ?? staticProjection.directToolMap.get(toolName)
     if (manifest === undefined) {
       return jsonRpcError(redactor, id, JSONRPC_INVALID_PARAMS, `Unknown tool: ${toolName}`)
     }

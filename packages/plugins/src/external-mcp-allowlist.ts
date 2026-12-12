@@ -19,9 +19,11 @@
  * - Only `visibility: 'public'` actions (excluding `'ui'` / `'internal'`);
  * - Permanent security denylist (`credentials.*`, `core:auth.*`, `core:asks.answer`,
  *   `core:asks.cancel`, `CORE_OPERATIONS` `action: false`, and `processAuth: 'forbid'`);
- * - When `conversationId` is provided, every extra candidate action is checked against active
- *   `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` providers (`surface: 'run_action'`) so read-only
- *   Plan Mode or `/btw` sessions strip non-idempotent mutations before minting the `hxr~` token.
+ * - When `conversationId` is provided and `applyConversationGuards !== false`, every extra candidate
+ *   action is checked against active `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` providers
+ *   (`surface: 'run_action'`); warm ACP conversation slots pass `applyConversationGuards: false`
+ *   so transient `/plan` toggles never churn `mcpAllowKey` or kill the warm process while `/api/mcp`
+ *   enforces `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` live on every `tools/list` and `tools/call`.
  */
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
@@ -110,6 +112,13 @@ export interface SynthesizeExternalAllowActionsOptions {
   excludePluginIds?: readonly string[]
   /** Hard entry ceiling matching kernel `MAX_SCOPED_ALLOW_ACTIONS` (default 512). */
   maxActions?: number
+  /**
+   * Whether to statically strip actions blocked by `CONVERSATION_ACTION_GUARD_CAPABILITY_ID`
+   * when minting the `hxr~` allowlist (default `true`). Pass `false` for warm ACP conversation
+   * slots where `/api/mcp` enforces conversation guards dynamically on every `tools/list` and
+   * `tools/call`, keeping `mcpAllowKey` stable across transient read-only toggles.
+   */
+  applyConversationGuards?: boolean
 }
 
 export async function synthesizeExternalProfileAllowActions(
@@ -158,8 +167,9 @@ export async function synthesizeExternalProfileAllowActions(
 
   const extras: string[] = []
   if (isTopLevel || allowedPluginIds.size > 0) {
+    const applyGuards = options.applyConversationGuards !== false
     const guards =
-      options.conversationId !== undefined && typeof ctx.consume === 'function'
+      applyGuards && options.conversationId !== undefined && typeof ctx.consume === 'function'
         ? ctx.consume<ConversationActionGuardCapability>(CONVERSATION_ACTION_GUARD_CAPABILITY_ID)
         : []
 

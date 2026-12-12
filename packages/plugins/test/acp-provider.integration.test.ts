@@ -12,6 +12,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { createHelmx } from '../../hub/src/app.js'
+import { createHubHandler, MCP_META_TOOL_NAME } from '@helmx/hub-http'
 import { buildTimelineItems, type AssistantTurn } from '../../web/src/conversation/timeline-model.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
@@ -1154,6 +1155,301 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       const seg3 = assistantTurn.segments[3]!
       assert.equal(seg3.kind, 'text')
       if (seg3.kind === 'text') assert.equal(seg3.text, 'All done.')
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T16 E2E Plan Mode parity: warm ACP slot survives /plan ON->OFF, session/set_mode switches in-place, approvalMode:auto escalates write permission to AskDoc in read-only mode, and /api/mcp filters & blocks live', async () => {
+    const stack = await openHubStack('helmx-acp-t16-')
+    const stateFile = join(stack.rootDir, 't16-state.json')
+    try {
+      const { kernel } = stack
+      const hubHandler = createHubHandler({ kernel: kernel as never })
+      const postMcpWithToken = async (token: string, body: unknown) => {
+        const res = await hubHandler(
+          new Request('http://127.0.0.1:3202/api/mcp', {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify(body),
+          }),
+        )
+        assert.equal(res.status, 200)
+        return (await res.json()) as {
+          result?: {
+            tools?: Array<{ name: string }>
+            isError?: boolean
+            content?: Array<{ text: string }>
+          }
+        }
+      }
+
+      await saveFakeAcpAgent(kernel, {
+        id: 'plan-acp',
+        name: 'Plan ACP',
+        approvalMode: 'auto',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_MCP_HTTP: '1',
+          FAKE_ACP_MODES: '1',
+          FAKE_ACP_PERMISSION: '1',
+          FAKE_ACP_PERMISSION_ON_TURN: '2',
+          FAKE_ACP_PERMISSION_KIND: 'edit',
+        },
+      })
+
+      const conv = await kernel.conversations.createConversation({
+        title: 'plan-parity',
+        model: 'acp/plan-acp/fake-model-1',
+      })
+
+      // Turn 1 (normal mode): opens warm ACP slot and mints hxr~ token
+      await kernel.conversations.submitInput(conv.id, 'turn 1 normal')
+      await waitForConvIdle(kernel, conv.id, 1)
+
+      const events1 = readStateEvents(stateFile)
+      const sessionNew1 = events1.find((e) => e['event'] === 'session/new') as {
+        sessionId: string
+        mcpServers: Array<{ headers?: Array<{ name: string; value: string }> }>
+      }
+      assert.ok(sessionNew1 !== undefined, 'expected initial session/new')
+      const authVal = sessionNew1.mcpServers[0]?.headers?.find((h) => h.name === 'Authorization')?.value ?? ''
+      assert.ok(authVal.startsWith('Bearer hxr~'), `expected hxr~ token in session/new, got ${authVal}`)
+      const hxrToken = authVal.slice('Bearer '.length)
+
+      // Live /api/mcp in normal mode: discover includes mutating action (builtin:steps.clear)
+      const discoverNormal = await postMcpWithToken(hxrToken, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { discover: true, pluginId: 'builtin:steps' } },
+      })
+      const normalStepsText = discoverNormal.result?.content?.[0]?.text ?? ''
+      assert.ok(normalStepsText.includes('builtin:steps.clear'), 'normal mode must expose mutating action')
+
+      // Enter Plan Mode via real builtin:plan.set_mode
+      await kernel.plugins.invokeAction('builtin:plan', 'set_mode', {
+        conversationId: conv.id,
+        mode: 'planning',
+      })
+
+      // Live /api/mcp with SAME hxr~ token while in Plan Mode:
+      // discover filters out mutating actions AND tools/call blocks mutating action with action_read_only_violation!
+      const discoverInPlan = await postMcpWithToken(hxrToken, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { discover: true, pluginId: 'builtin:steps' } },
+      })
+      const planStepsText = discoverInPlan.result?.content?.[0]?.text ?? ''
+      assert.equal(planStepsText.includes('builtin:steps.clear'), false, 'Plan Mode must filter mutating action from discover')
+      assert.ok(planStepsText.includes('builtin:steps.get'), 'Plan Mode must preserve read-only action')
+
+      const callMutateInPlan = await postMcpWithToken(hxrToken, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { actionId: 'builtin:steps.clear', input: {} } },
+      })
+      assert.equal(callMutateInPlan.result?.isError, true)
+      assert.ok(
+        (callMutateInPlan.result?.content?.[0]?.text ?? '').includes('action_read_only_violation'),
+        `expected action_read_only_violation, got ${callMutateInPlan.result?.content?.[0]?.text}`,
+      )
+
+      // Turn 2 (in Plan Mode): Fake CLI requests `edit` permission on turn 2.
+      // Despite approvalMode: 'auto', read-only Layer 2 MUST escalate to human AskDoc!
+      await kernel.conversations.submitInput(conv.id, 'turn 2 in plan mode')
+      await waitFor(
+        () => kernel.asks.listAsks({ conversationId: conv.id, status: 'pending' }).length > 0,
+        { timeoutMs: 10_000 },
+      )
+      const pendingAsks = kernel.asks.listAsks({ conversationId: conv.id, status: 'pending' })
+      assert.equal(pendingAsks.length, 1)
+      assert.equal(pendingAsks[0]!.kind, 'approval')
+      const askDesc = localizedBodyText(pendingAsks[0]!.description)
+      assert.ok(
+        askDesc.toLowerCase().includes('read-only'),
+        `expected read-only warning in escalated AskDoc, got: ${askDesc}`,
+      )
+      await kernel.asks.answerAsk(
+        pendingAsks[0]!.id,
+        { decision: 'reject_once' },
+        pendingAsks[0]!.expectedStateSeq,
+      )
+      await waitForConvIdle(kernel, conv.id, 2)
+
+      // Exit Plan Mode via real builtin:plan.set_mode
+      await kernel.plugins.invokeAction('builtin:plan', 'set_mode', {
+        conversationId: conv.id,
+        mode: 'normal',
+      })
+
+      // Live /api/mcp with SAME hxr~ token after exiting Plan Mode restores mutating actions
+      const discoverRestored = await postMcpWithToken(hxrToken, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: MCP_META_TOOL_NAME, arguments: { discover: true, pluginId: 'builtin:steps' } },
+      })
+      assert.ok(
+        (discoverRestored.result?.content?.[0]?.text ?? '').includes('builtin:steps.clear'),
+        'exiting Plan Mode must immediately restore mutating actions over live MCP',
+      )
+
+      // Turn 3 (normal mode again): still SAME warm ACP process!
+      await kernel.conversations.submitInput(conv.id, 'turn 3 back to normal')
+      await waitForConvIdle(kernel, conv.id, 3)
+
+      const allEvents = readStateEvents(stateFile)
+      const allSessionNews = allEvents.filter((e) => e['event'] === 'session/new')
+      assert.equal(allSessionNews.length, 1, 'warm ACP process must NOT restart across Plan Mode ON->OFF')
+      const allPrompts = allEvents.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(allPrompts.length, 3)
+      assert.equal(allPrompts[0]!['sessionId'], allPrompts[1]!['sessionId'])
+      assert.equal(allPrompts[1]!['sessionId'], allPrompts[2]!['sessionId'])
+      const setModes = allEvents.filter((e) => e['event'] === 'session/set_mode')
+      assert.deepEqual(
+        setModes.map((e) => e['modeId']),
+        ['plan', 'code'],
+      )
+      assert.ok(String(allPrompts[1]!['promptText']).includes('<plan_mode>'))
+      assert.equal(String(allPrompts[2]!['promptText']).includes('<plan_mode>'), false)
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T17 E2E first-turn <helmx_session_context>, memory update zero-restart, fork acp_turns deep-copy, and mcpAllowKey rebuild notice + [Executed] handoff', async () => {
+    const stack = await openHubStack('helmx-acp-t17-')
+    const stateFile = join(stack.rootDir, 't17-state.json')
+    try {
+      const { kernel } = stack
+      // Create a Profile with custom SYSTEM.md and configure long-term memory
+      await kernel.profiles.save({
+        id: 'acp-arch',
+        name: 'ACP Architect',
+        system: 'PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.',
+      })
+      await kernel.plugins.invokeAction('builtin:memory', 'set', {
+        profileId: 'acp-arch',
+        text: 'MEMORY_FACT_ALPHA: Never commit generated dist folders.',
+        mode: 'replace',
+      })
+      await kernel.plugins.invokeAction('builtin:memory', 'set', {
+        profileId: 'acp-arch',
+        topic: 'deploy-checklist',
+        description: 'Production deploy steps',
+        text: 'Run pnpm verify before deploy.',
+        mode: 'replace',
+      })
+
+      await saveFakeAcpAgent(kernel, {
+        id: 'parity-acp',
+        name: 'Parity ACP',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_MCP_HTTP: '1',
+          FAKE_ACP_INTERLEAVED_TIMELINE: '1',
+        },
+      })
+
+      const conv = await kernel.conversations.createConversation({
+        title: 'parity-parent',
+        profileId: 'acp-arch',
+        model: 'acp/parity-acp/fake-model-1',
+      })
+
+      // Turn 1: fresh session/new injects <=8 KiB <helmx_session_context> with profile + memory and ZERO host tool leakage
+      await kernel.conversations.submitInput(conv.id, 'first turn with tools')
+      await waitForConvIdle(kernel, conv.id, 1)
+
+      const eventsAfterT1 = readStateEvents(stateFile)
+      const prompt1 = eventsAfterT1.find((e) => e['event'] === 'session/prompt')!
+      const prompt1Text = String(prompt1['promptText'])
+      assert.ok(prompt1Text.includes('<helmx_session_context>'))
+      assert.ok(prompt1Text.includes('PROFILE_SYSTEM_RULE: Always answer concisely in strict TypeScript.'))
+      assert.ok(prompt1Text.includes('MEMORY_FACT_ALPHA: Never commit generated dist folders.'))
+      assert.ok(prompt1Text.includes('deploy-checklist'))
+      for (const forbidden of ['prompt.tools.', 'run_action', 'load_skill', 'update_memory', '<available_actions>']) {
+        assert.equal(prompt1Text.includes(forbidden), false, `turn 1 prompt must not leak ${forbidden}`)
+      }
+      const ctxMatch = prompt1Text.match(/<helmx_session_context>[\s\S]*?<\/helmx_session_context>/)
+      assert.ok(ctxMatch !== null && Buffer.byteLength(ctxMatch[0], 'utf8') <= 8 * 1024)
+
+      const detailAfterT1 = await kernel.conversations.getConversationDetail(conv.id)
+      const turn1AssistantEntry = detailAfterT1.entries.find((e) => e.kind === 'pi.assistant')!
+      const turn1EntryId = Number(turn1AssistantEntry.id)
+
+      // Update memory mid-conversation -> Turn 2 MUST keep warm slot (zero restart) and NOT repeat <helmx_session_context>
+      await kernel.plugins.invokeAction('builtin:memory', 'set', {
+        profileId: 'acp-arch',
+        text: 'MEMORY_FACT_BETA: Updated mid-conversation.',
+        mode: 'replace',
+      })
+      await kernel.conversations.submitInput(conv.id, 'second warm turn after memory update')
+      await waitForConvIdle(kernel, conv.id, 2)
+
+      const eventsAfterT2 = readStateEvents(stateFile)
+      const promptsAfterT2 = eventsAfterT2.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(promptsAfterT2.length, 2)
+      assert.equal(promptsAfterT2[0]!['sessionId'], promptsAfterT2[1]!['sessionId'], 'memory update must not restart warm ACP slot')
+      assert.equal(String(promptsAfterT2[1]!['promptText']).includes('<helmx_session_context>'), false)
+
+      // Fork at Turn 1 entryId AND fork at latest anchor -> verify server-side acp_turns deep-copy inheritance
+      await waitFor(() => {
+        const doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, conv.id).value as AcpTurnsSessionDoc | null
+        return doc !== null && doc.turns.length === 2 && doc.turns.every((t) => t.assistantEntryId !== undefined)
+      })
+      const forkAtT1 = await kernel.conversations.forkConversation(conv.id, { entryId: turn1EntryId })
+      const forkAtLatest = await kernel.conversations.forkConversation(conv.id)
+
+      await waitFor(() => {
+        const d1 = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtT1.id).value as AcpTurnsSessionDoc | null
+        const d2 = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtLatest.id).value as AcpTurnsSessionDoc | null
+        return d1 !== null && d1.turns.length === 1 && d2 !== null && d2.turns.length === 2
+      })
+      const forkT1Doc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtT1.id).value as AcpTurnsSessionDoc
+      const forkLatestDoc = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtLatest.id).value as AcpTurnsSessionDoc
+      assert.equal(forkT1Doc.turns.length, 1)
+      assert.equal(forkT1Doc.turns[0]!.assistantEntryId, String(turn1EntryId))
+      assert.equal(forkT1Doc.lastBinding, undefined, 'fork must NOT copy lastBinding')
+      assert.equal(readSessionDocRow(stack.dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, forkAtT1.id), undefined, 'fork must NOT copy acp_session')
+      assert.equal(forkLatestDoc.turns.length, 2)
+
+      // Change Profile skills so mcpAllowKey changes -> Turn 3 rebuilds with info notice + [Executed: ...] handoff!
+      await kernel.profiles.save({ id: 'acp-arch', name: 'ACP Architect', skills: ['notes'] })
+      const notifCountBeforeT3 = stack.notifications.length
+      await kernel.conversations.submitInput(conv.id, 'third turn after skill change')
+      await waitForConvIdle(kernel, conv.id, 3)
+
+      const eventsAfterT3 = readStateEvents(stateFile)
+      const promptsAfterT3 = eventsAfterT3.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(promptsAfterT3.length, 3)
+      assert.notEqual(promptsAfterT3[2]!['sessionId'], promptsAfterT3[1]!['sessionId'], 'skill change must rebuild session/new')
+      const prompt3Text = String(promptsAfterT3[2]!['promptText'])
+      assert.ok(prompt3Text.includes('<conversation_history_handoff>'))
+      assert.ok(
+        prompt3Text.includes('[Executed: bash(git status --short), read(src/app.ts)]'),
+        `expected compact [Executed: ...] summary in handoff, got:\n${prompt3Text}`,
+      )
+      const rebuildNotice = stack.notifications
+        .slice(notifCountBeforeT3)
+        .find((n) => n.level === 'info' && localizedBodyText(n.body).includes('MCP'))
+      assert.ok(rebuildNotice !== undefined, 'expected quiet info notice on mcpAllowKey-triggered rebuild')
+
+      // Delete parent conversation -> forked children MUST still retain their deep-copied acp_turns!
+      await kernel.conversations.deleteConversation(conv.id)
+      const forkT1AfterParentDelete = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtT1.id)
+        .value as AcpTurnsSessionDoc | null
+      const forkLatestAfterParentDelete = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, forkAtLatest.id)
+        .value as AcpTurnsSessionDoc | null
+      assert.equal(forkT1AfterParentDelete?.turns.length, 1)
+      assert.equal(forkT1AfterParentDelete?.turns[0]!.toolSteps.length, 2)
+      assert.equal(forkLatestAfterParentDelete?.turns.length, 2)
     } finally {
       await stack.close()
     }

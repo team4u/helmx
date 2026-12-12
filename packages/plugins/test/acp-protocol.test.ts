@@ -11,13 +11,24 @@ import { describe, test } from 'vitest'
 import { HelmxError, type PipeProcessHandle } from '@helmx/protocol'
 import {
   ACP_HANDOFF_BUDGET_BYTES,
+  ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES,
+  ACP_HANDOFF_TOOL_RESULT_MAX_BYTES,
   ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES,
+  ACP_SESSION_CONTEXT_BUDGET_BYTES,
+  buildAcpSessionContextPrefix,
   buildAcpWorkspaceHandoffSummary,
   buildConversationHistoryHandoff,
+  buildReadOnlyTurnConstraint,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
+  extractSystemSections,
 } from '../src/acp/cursor.js'
+import {
+  handleAcpInboundRequest,
+  isStrictlyReadOnlyPermissionKind,
+  parsePermissionRequest,
+} from '../src/acp/ask-bridge.js'
 import {
   formatNonRetryablePostDispatchError,
   projectAcpModels,
@@ -37,13 +48,16 @@ import {
   AGY_SOFT_ERROR_MARKER,
   buildInitializeParams,
   extractAgySoftErrorDetail,
+  findReadOnlySessionModeId,
   isAgyCommand,
   isAgentConfigDirtyForPool,
+  isReadOnlySessionModeId,
   orderAuthMethodsForHeadless,
   parseAcpContextOccupancy,
   parseInitializeResult,
   parseSessionOpenResult,
   prepareAcpLaunch,
+  resolveDefaultSessionModeId,
   settleAcpUsage,
 } from '../src/acp/dialects.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
@@ -690,5 +704,313 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
       models: { currentModelId: 'm-beta', availableModels: [{ id: 'm-alpha' }, { id: 'm-beta' }] },
     })
     assert.equal(fromModels.currentModelId, 'm-beta')
+  })
+
+  test('SessionModeState parsing, ask-bridge read-only escalation, whitelisted <=8KiB session context, and handoff 1.5KiB + Executed polish', async () => {
+    // 1. SessionModeState parsing & read-only mode matching
+    const withModes = parseSessionOpenResult({
+      sessionId: 's_modes',
+      modes: {
+        currentModeId: 'code',
+        availableModes: [
+          { id: 'code', name: 'Code' },
+          { id: 'plan', name: 'Plan', description: 'Read-only planning' },
+        ],
+      },
+    })
+    assert.equal(withModes.currentModeId, 'code')
+    assert.deepEqual(withModes.availableModes, [
+      { id: 'code', name: 'Code' },
+      { id: 'plan', name: 'Plan', description: 'Read-only planning' },
+    ])
+    assert.equal(findReadOnlySessionModeId(withModes.availableModes), 'plan')
+    assert.equal(resolveDefaultSessionModeId(withModes.availableModes, 'code'), 'code')
+    // Cold resume reporting read-only currentModeId ('plan') must still pick non-read-only defaultModeId ('code')
+    assert.equal(resolveDefaultSessionModeId(withModes.availableModes, 'plan'), 'code')
+    assert.equal(resolveDefaultSessionModeId([{ id: 'plan' }], 'plan'), 'plan')
+    assert.equal(isReadOnlySessionModeId('read-only'), true)
+    assert.equal(isReadOnlySessionModeId('read_only'), true)
+    assert.equal(isReadOnlySessionModeId('architect'), true)
+    assert.equal(isReadOnlySessionModeId('code'), false)
+
+    // 2. ask-bridge: read-only mode keeps read/search/think auto-approved, escalates edit/execute/unknown to AskDoc
+    assert.equal(isStrictlyReadOnlyPermissionKind('read'), true)
+    assert.equal(isStrictlyReadOnlyPermissionKind('search'), true)
+    assert.equal(isStrictlyReadOnlyPermissionKind('think'), true)
+    assert.equal(isStrictlyReadOnlyPermissionKind('edit'), false)
+    assert.equal(isStrictlyReadOnlyPermissionKind('execute'), false)
+    assert.equal(isStrictlyReadOnlyPermissionKind(undefined), false)
+
+    const parsedPerm = parsePermissionRequest({
+      toolCall: { toolCallId: 'tc_1', title: 'Edit app.ts', kind: 'edit' },
+      options: [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+      ],
+    })
+    assert.equal(parsedPerm.toolKind, 'edit')
+
+    const createdAsks: Array<{ title: string; description?: string; kind: string }> = []
+    const fakeHost = {
+      redact: (s: string) => s,
+      createAsk: async (spec: { title: string; description?: string; kind: string }) => {
+        createdAsks.push(spec)
+        return { askId: 'ask-1', status: 'answered', answers: { decision: 'reject_once' } }
+      },
+    } as never
+
+    // Read tool auto-approves in read-only mode
+    const readPermRes = await handleAcpInboundRequest(
+      'session/request_permission',
+      {
+        toolCall: { toolCallId: 'tc_r', title: 'Read foo.ts', kind: 'read' },
+        options: [{ optionId: 'allow_once', name: 'Allow', kind: 'allow_once' }],
+      },
+      {
+        host: fakeHost,
+        agentId: 'fake',
+        parentConversationId: 1,
+        approvalMode: 'auto',
+        isReadOnly: () => true,
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+    assert.deepEqual(readPermRes, { outcome: { outcome: 'selected', optionId: 'allow_once' } })
+    assert.equal(createdAsks.length, 0)
+
+    // Edit tool in read-only mode disables approvalMode: 'auto' and escalates to AskDoc with read-only warning
+    const editPermRes = await handleAcpInboundRequest(
+      'session/request_permission',
+      {
+        toolCall: { toolCallId: 'tc_e', title: 'Edit foo.ts', kind: 'edit' },
+        options: [
+          { optionId: 'allow_once', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'reject_once', name: 'Reject', kind: 'reject_once' },
+        ],
+      },
+      {
+        host: fakeHost,
+        agentId: 'fake',
+        parentConversationId: 1,
+        approvalMode: 'auto',
+        isReadOnly: () => true,
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+    assert.deepEqual(editPermRes, { outcome: { outcome: 'selected', optionId: 'reject_once' } })
+    assert.equal(createdAsks.length, 1)
+    assert.equal(createdAsks[0]!.kind, 'approval')
+    assert.ok(createdAsks[0]!.description?.toLowerCase().includes('read-only'))
+
+    // 3. First-turn whitelisted <helmx_session_context> (<= 8 KiB) with zero host tool prompt leakage
+    const systemMsgs = [
+      {
+        role: 'system',
+        content: 'base',
+        sections: {
+          'profile.system': 'You are a concise architect.',
+          'memory.content':
+            '<memory>\nPrefer TypeScript strict mode.\n</memory>\nFollow <memory> rules. Call `update_memory` only for explicit remember.',
+          'memory.topics':
+            '<memory_topics>\nWhen the task involves any topic below, read it via `run_action({ actionId: "builtin:memory.get" })`:\n- `release`: Release checklist\n</memory_topics>',
+          'memory.guide': 'Call update_memory with mode=replace',
+          'prompt.tools.read': 'Use read tool with offset and limit',
+          'prompt.tools.guidelines': 'Always call ask_user when blocked',
+          'prompt.actions': '<available_actions>\nrun_action catalog\n</available_actions>',
+          'profile.skills': '<available_skills>\nUse load_skill to read a skill\n</available_skills>',
+          'acp.workspace_handoff': '<acp_workspace_summary>old</acp_workspace_summary>',
+          'plan.mode': '<plan_mode>Read-only planning mode active.</plan_mode>',
+        },
+        timestamp: 1,
+      },
+    ] as unknown as Message[]
+    const sections = extractSystemSections(systemMsgs)
+    const sessionCtx = buildAcpSessionContextPrefix({
+      profileSystemPrompt: 'You are a concise architect.',
+      systemSections: sections,
+    })!
+    assert.ok(sessionCtx.startsWith('<helmx_session_context>\n'))
+    assert.ok(sessionCtx.endsWith('\n</helmx_session_context>'))
+    assert.ok(sessionCtx.includes('You are a concise architect.'))
+    assert.ok(sessionCtx.includes('Prefer TypeScript strict mode.'))
+    assert.ok(sessionCtx.includes('- `release`: Release checklist'))
+    for (const forbidden of [
+      'prompt.tools',
+      'update_memory',
+      'run_action',
+      'load_skill',
+      'ask_user',
+      'available_actions',
+      'available_skills',
+      'acp_workspace_summary',
+      '<plan_mode>',
+    ]) {
+      assert.equal(sessionCtx.includes(forbidden), false, `<helmx_session_context> must never leak '${forbidden}'`)
+    }
+    assert.ok(Buffer.byteLength(sessionCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
+
+    // Memory text mentioning literal `</memory>` must not truncate prematurely
+    const literalTagCtx = buildAcpSessionContextPrefix({
+      systemSections: new Map([
+        [
+          'memory.content',
+          '<memory>\nAvoid putting </memory> inside notes.\nKEEP_THIS_TAIL_LINE\n</memory>\nFollow <memory> rules. Call `update_memory`.',
+        ],
+      ]),
+    })!
+    assert.ok(literalTagCtx.includes('KEEP_THIS_TAIL_LINE'))
+    assert.equal(literalTagCtx.includes('update_memory'), false)
+
+    // Oversized profile + memory strictly bounded <= 8 KiB while keeping both sections represented
+    const hugeCtx = buildAcpSessionContextPrefix({
+      profileSystemPrompt: 'P'.repeat(12_000),
+      systemSections: new Map([['memory.content', `<memory>\n${'M'.repeat(12_000)}\n</memory>`]]),
+    })!
+    assert.ok(Buffer.byteLength(hugeCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
+    assert.ok(hugeCtx.includes('<profile_instructions>'))
+    assert.ok(hugeCtx.includes('<memory>'))
+
+    // Read-only turn constraint reuses plan.mode when present, falls back to generic otherwise
+    assert.ok(buildReadOnlyTurnConstraint(sections).includes('<plan_mode>'))
+    assert.ok(buildReadOnlyTurnConstraint(new Map()).includes('<read_only_mode>'))
+
+    // 4. Handoff polish: 1536 B head+tail single toolResult cap + <= 300 B [Executed: ...] summary
+    const hugeToolOutput = `HEAD_MARKER_${'a'.repeat(8000)}_TAIL_MARKER`
+    const handoffMessages: Message[] = [
+      { role: 'user', content: 'Check status and read huge log', timestamp: 10 },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Checked repo and edited file.' }],
+        api: 'acp-stdio',
+        provider: 'acp',
+        model: 'fake/m1',
+        responseId: 'acp_turn_1_1_1',
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: 'stop',
+        timestamp: 20,
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'tc_big_read',
+        toolName: 'read',
+        isError: false,
+        content: [{ type: 'text', text: hugeToolOutput }],
+        timestamp: 30,
+      },
+      { role: 'user', content: 'Follow-up after huge read', timestamp: 40 },
+    ]
+    const handoffWithPolish = buildConversationHistoryHandoff(
+      extractNonSystemMessages(handoffMessages),
+      ACP_HANDOFF_BUDGET_BYTES,
+      {
+        archivedTurns: [
+          {
+            turnId: 'acp_turn_1_1_1',
+            taskId: 1,
+            attempt: 1,
+            assistantTimestamp: 20,
+            agentId: 'fake',
+            agentName: 'Fake',
+            model: 'acp/fake/m1',
+            upstreamModelId: 'm1',
+            nodeId: 'local',
+            cwd: '/repo',
+            status: 'completed',
+            mcpStatus: 'mounted',
+            startedAt: 15,
+            updatedAt: 20,
+            toolSteps: [
+              { callId: 'c1', toolName: 'bash', status: 'done', isError: false, input: { command: 'git status' }, afterContentIndex: 0 },
+              { callId: 'c2', toolName: 'edit', status: 'done', isError: false, input: { path: 'src/a.ts' }, afterContentIndex: 0 },
+            ],
+          },
+        ],
+      },
+    )!
+    assert.ok(handoffWithPolish.includes('HEAD_MARKER_'))
+    assert.ok(handoffWithPolish.includes('_TAIL_MARKER'))
+    assert.ok(handoffWithPolish.includes('omitted middle of tool output'))
+    assert.ok(handoffWithPolish.includes('Follow-up after huge read'))
+    const toolChunk = handoffWithPolish
+      .split('\n\n')
+      .find((part) => part.startsWith('[ToolResult: read (ok)]'))!
+    assert.ok(
+      Buffer.byteLength(toolChunk, 'utf8') <= ACP_HANDOFF_TOOL_RESULT_MAX_BYTES,
+      `single toolResult must fit in ${ACP_HANDOFF_TOOL_RESULT_MAX_BYTES} bytes, got ${Buffer.byteLength(toolChunk, 'utf8')}`,
+    )
+    assert.ok(handoffWithPolish.includes('[Executed: bash(git status), edit(src/a.ts)]'))
+
+    // Many executed steps stay strictly <= 300 UTF-8 bytes
+    const manyStepsHandoff = buildConversationHistoryHandoff(
+      extractNonSystemMessages(handoffMessages.slice(0, 2)),
+      ACP_HANDOFF_BUDGET_BYTES,
+      {
+        archivedTurns: [
+          {
+            turnId: 'acp_turn_1_1_1',
+            taskId: 1,
+            attempt: 1,
+            assistantTimestamp: 20,
+            agentId: 'fake',
+            agentName: 'Fake',
+            model: 'acp/fake/m1',
+            upstreamModelId: 'm1',
+            nodeId: 'local',
+            cwd: '/repo',
+            status: 'completed',
+            mcpStatus: 'mounted',
+            startedAt: 15,
+            updatedAt: 20,
+            toolSteps: Array.from({ length: 20 }, (_, i) => ({
+              callId: `c_${i}`,
+              toolName: 'edit',
+              status: 'done' as const,
+              isError: false,
+              input: { path: `packages/plugins/src/acp/very_long_module_name_${i}.ts` },
+              afterContentIndex: 0,
+            })),
+          },
+        ],
+      },
+    )!
+    const execLine = manyStepsHandoff.split('\n').find((l) => l.startsWith('[Executed: '))!
+    assert.ok(execLine !== undefined && execLine.endsWith(']'))
+    assert.ok(
+      Buffer.byteLength(execLine, 'utf8') <= ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES,
+      `[Executed: ...] must be <= ${ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES} bytes, got ${Buffer.byteLength(execLine, 'utf8')}`,
+    )
+
+    // 5. decideAcpTurnRoute marks mcpAllowKey-only change with reason: 'mcp_allow_changed'
+    const nonSys2 = extractNonSystemMessages(handoffMessages.slice(0, 2))
+    const prefixHash = computeNonSystemPrefixHash(nonSys2)
+    const nextNonSys = extractNonSystemMessages([
+      ...handoffMessages.slice(0, 2),
+      { role: 'user', content: 'next turn', timestamp: 50 },
+    ])
+    const mcpChangedRoute = decideAcpTurnRoute({
+      binding: {
+        agentId: 'fake',
+        acpSessionId: 's1',
+        nodeId: 'local',
+        cwd: '/repo',
+        syncedNonSystemCount: nonSys2.length,
+        syncedNonSystemHash: prefixHash,
+        mcpAllowKey: 'old-key',
+        mcpStatus: 'mounted',
+        inFlight: false,
+        resumable: true,
+        loadable: false,
+      },
+      hasWarmSlot: false,
+      agentId: 'fake',
+      nodeId: 'local',
+      cwd: '/repo',
+      mcpAllowKey: 'new-key',
+      nonSystem: nextNonSys,
+    })
+    assert.equal(mcpChangedRoute.kind, 'fresh_new')
+    assert.equal(mcpChangedRoute.reason, 'mcp_allow_changed')
   })
 })

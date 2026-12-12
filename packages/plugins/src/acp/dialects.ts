@@ -39,12 +39,47 @@ export interface ParsedInitializeInfo {
   initModels: AcpModelOption[]
 }
 
+export interface AcpSessionModeOption {
+  id: string
+  name?: string
+  description?: string
+}
+
 export interface ParsedSessionCatalog {
   sessionId: string
   models: AcpModelOption[]
   currentModelId?: string
   modelConfigOptionId?: string
   thinkingConfigOptionId?: string
+  availableModes?: AcpSessionModeOption[]
+  currentModeId?: string
+}
+
+const READ_ONLY_SESSION_MODE_RE = /^(plan|read[-_]?only|architect)$/i
+
+export function isReadOnlySessionModeId(modeId: string): boolean {
+  return READ_ONLY_SESSION_MODE_RE.test(modeId.trim())
+}
+
+export function findReadOnlySessionModeId(
+  modes: readonly AcpSessionModeOption[] | undefined,
+): string | undefined {
+  if (!modes || modes.length === 0) return undefined
+  return modes.find((m) => isReadOnlySessionModeId(m.id))?.id
+}
+
+export function resolveDefaultSessionModeId(
+  availableModes: readonly AcpSessionModeOption[] | undefined,
+  currentModeId: string | undefined,
+): string | undefined {
+  if (currentModeId !== undefined && !isReadOnlySessionModeId(currentModeId)) {
+    return currentModeId
+  }
+  return (
+    availableModes?.find((m) => !isReadOnlySessionModeId(m.id))?.id ??
+    currentModeId ??
+    availableModes?.[0]?.id
+  )
 }
 
 export function buildInitializeParams(): Record<string, unknown> {
@@ -454,6 +489,59 @@ export function parseInitializeResult(raw: unknown): ParsedInitializeInfo {
   }
 }
 
+function parseSessionModesState(rawModes: unknown): {
+  availableModes?: AcpSessionModeOption[]
+  currentModeId?: string
+} {
+  if (!isJsonObject(rawModes)) return {}
+  const currentModeId =
+    typeof rawModes['currentModeId'] === 'string' && rawModes['currentModeId'].trim() !== ''
+      ? rawModes['currentModeId'].trim()
+      : undefined
+  const rawList = Array.isArray(rawModes['availableModes'])
+    ? rawModes['availableModes']
+    : Array.isArray(rawModes['modes'])
+      ? rawModes['modes']
+      : []
+  const seen = new Set<string>()
+  const availableModes: AcpSessionModeOption[] = []
+  for (const item of rawList) {
+    if (typeof item === 'string') {
+      const id = item.trim()
+      if (id !== '' && !seen.has(id)) {
+        seen.add(id)
+        availableModes.push({ id })
+      }
+      continue
+    }
+    if (!isJsonObject(item)) continue
+    const rawId =
+      typeof item['id'] === 'string'
+        ? item['id']
+        : typeof item['modeId'] === 'string'
+          ? item['modeId']
+          : ''
+    const id = rawId.trim()
+    if (id === '' || seen.has(id)) continue
+    seen.add(id)
+    const name =
+      typeof item['name'] === 'string' && item['name'].trim() !== '' ? item['name'].trim() : undefined
+    const description =
+      typeof item['description'] === 'string' && item['description'].trim() !== ''
+        ? item['description'].trim()
+        : undefined
+    availableModes.push({
+      id,
+      ...(name !== undefined ? { name } : {}),
+      ...(description !== undefined ? { description } : {}),
+    })
+  }
+  return {
+    ...(availableModes.length > 0 ? { availableModes } : {}),
+    ...(currentModeId !== undefined ? { currentModeId } : {}),
+  }
+}
+
 export function parseSessionOpenResult(
   raw: unknown,
   fallbackModels: readonly AcpModelOption[] = [],
@@ -461,6 +549,7 @@ export function parseSessionOpenResult(
   const obj = isJsonObject(raw) ? raw : {}
   const sessionId = typeof obj['sessionId'] === 'string' ? obj['sessionId'] : ''
   const fromConfig = parseConfigOptions(obj['configOptions'])
+  const modesState = parseSessionModesState(obj['modes'])
 
   let fromModelsField: AcpModelOption[] = []
   let modelsFieldCurrentId: string | undefined
@@ -495,6 +584,8 @@ export function parseSessionOpenResult(
     ...(currentModelId ? { currentModelId } : {}),
     ...(fromConfig.modelConfigOptionId ? { modelConfigOptionId: fromConfig.modelConfigOptionId } : {}),
     ...(fromConfig.thinkingConfigOptionId ? { thinkingConfigOptionId: fromConfig.thinkingConfigOptionId } : {}),
+    ...(modesState.availableModes !== undefined ? { availableModes: modesState.availableModes } : {}),
+    ...(modesState.currentModeId !== undefined ? { currentModeId: modesState.currentModeId } : {}),
   }
 }
 
