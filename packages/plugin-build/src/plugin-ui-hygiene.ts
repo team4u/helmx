@@ -843,12 +843,33 @@ function resolveJsEscapeSourceLine(raw: string, cookedTarget: number, startLine:
   return line;
 }
 
+function parseTsxAst(source: string): { program: AstNode } {
+  const parser = getBabelParser();
+  const baseOptions = {
+    sourceType: 'module' as const,
+    allowUndeclaredExports: true,
+  };
+  try {
+    return parser.parse(source, {
+      ...baseOptions,
+      plugins: ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors'],
+    }) as unknown as { program: AstNode };
+  } catch (err) {
+    // External plugins with `tsconfig.json` `experimentalDecorators: true` may use parameter decorators,
+    // which Babel rejects under standard `decorators` with `reasonCode: 'UnsupportedParameterDecorator'`.
+    if ((err as { reasonCode?: unknown } | null)?.reasonCode === 'UnsupportedParameterDecorator') {
+      return parser.parse(source, {
+        ...baseOptions,
+        plugins: ['typescript', 'jsx', 'decorators-legacy', 'decoratorAutoAccessors'],
+      }) as unknown as { program: AstNode };
+    }
+    throw err;
+  }
+}
+
 export function scanPluginTsxUiHygiene(filePath: string, source: string): PluginUiHygieneViolation[] {
   if (source.trim() === '') return [];
-  const ast = getBabelParser().parse(source, {
-    sourceType: 'module',
-    plugins: ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors'],
-  }) as unknown as { program: AstNode };
+  const ast = parseTsxAst(source);
 
   const violations: PluginUiHygieneViolation[] = [];
   let interactiveAncestors: string[] = [];

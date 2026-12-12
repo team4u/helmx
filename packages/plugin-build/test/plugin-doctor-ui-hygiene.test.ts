@@ -683,7 +683,48 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
 
   assert.throws(() => scanPluginTsxUiHygiene('client/broken.tsx', 'export function Broken() { return <div }'));
   assert.throws(() => scanPluginTsxUiHygiene('client/broken-dec.tsx', '@ class Broken {}'));
+  assert.throws(() =>
+    scanPluginTsxUiHygiene(
+      'client/broken-param-dec.tsx',
+      'const d: ParameterDecorator = () => {}; export class M { constructor(@d id: string) {} }; export const V = () => <div }',
+    ),
+  );
   assert.throws(() => scanPluginCssUiHygiene('client/broken.css', '.broken { color: red;'));
+});
+
+test('doctorPluginDir: external plugin with experimentalDecorators parameter decorator and type-only export passes real esbuild compile + hygiene check', async (t) => {
+  const baseDir = await makeTempDir('helmx-doctor-ui-exp-dec-');
+  t.onTestFinished(() => cleanupDir(baseDir));
+  const buildProvider = createPluginBuildProvider();
+
+  const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-exp-dec', {
+    tsx: `const inject: ParameterDecorator = () => {}
+
+export type { ExternalOpaqueType }
+
+export class ScreenModel {
+  constructor(@inject public readonly id: string) {}
+  format(@inject label: string): string {
+    return \`\${this.id}:\${label}\`
+  }
+}
+
+export function MainScreen() {
+  const model = new ScreenModel('main')
+  return <div>{model.format('ready')}</div>
+}
+`,
+    extraFiles: {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { experimentalDecorators: true } }, null, 2),
+    },
+  });
+
+  const report = await doctorPluginDir(pluginDir, { buildProvider, createDoctorHost: makeStubDoctorHost });
+  assert.equal(report.ok, true, `expected experimentalDecorators plugin to pass doctor: ${JSON.stringify(report.checks)}`);
+  assert.deepEqual(
+    report.checks.map((c) => c.id),
+    ['manifest', 'backend', 'register', 'client'],
+  );
 });
 
 test('plugin-ui-hygiene AST regressions: esbuild-compatible decorators, keydown VariableDeclaration init, and entity/escape source line mapping', () => {
@@ -701,13 +742,39 @@ class CleanModel {
 export @classDec class ExportAfterDec {}
 @classDec
 export class ExportBeforeDec {}
+export type { UnresolvedTypeOnlyExport }
 export const CleanView = () => <div>{CleanModel.name}{ExportAfterDec.name}{ExportBeforeDec.name}</div>
 `;
   assert.ok(
     transformSync(decoratorSource, { loader: 'tsx', target: 'es2022', jsx: 'automatic' }).code.length > 0,
-    'esbuild TSX loader must accept the decorator fixture',
+    'esbuild TSX loader must accept the decorator and type-only export fixture',
   );
   assert.deepEqual(scanPluginTsxUiHygiene('client/decorators-clean.tsx', decoratorSource), []);
+
+  const paramDecoratorViolationSource = `const d: ParameterDecorator = () => {}
+export class BadParamModel {
+  constructor(@d public readonly id: string) {}
+  render() {
+    return <select><option value={this.id}>{this.id}</option></select>
+  }
+}
+`;
+  assert.ok(
+    transformSync(paramDecoratorViolationSource, {
+      loader: 'tsx',
+      target: 'es2022',
+      jsx: 'automatic',
+      tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
+    }).code.length > 0,
+    'esbuild TSX loader with experimentalDecorators must accept parameter decorator fixture',
+  );
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/param-decorators-bad.tsx', paramDecoratorViolationSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [{ line: 5, rule: 'no-native-select' }],
+  );
 
   const decoratedViolationSource = `const dec = (..._args: unknown[]) => {}
 @dec
