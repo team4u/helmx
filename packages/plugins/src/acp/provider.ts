@@ -356,7 +356,8 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const forkInheritedIds = new Set<number>()
   /**
    * Turns whose hand-over could not be written to a full archive (`413`), keyed by turn: they count as handed
-   * over for this process only, so the summary repeats at most once more after a restart.
+   * over for this plugin instance only, so the summary repeats at most once more after a reload or restart.
+   * Entries are read only for turns still present in the archive, so a rewind needs no cleanup.
    */
   const volatileHandover = new Map<number, Map<string, number>>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
@@ -512,7 +513,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     }
     clearStaleRuntimeOccupancy(conversationId, false)
 
-    volatileHandover.delete(conversationId)
     const omittedSet = new Set(omittedEntryIds)
     let turnsFlush = false
     ignoreConversationNotFound(() => {
@@ -1616,23 +1616,39 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const handedTo = (conversationId: number, turn: AcpTurnTrace): number | undefined =>
     turn.llmHandedOverAt ?? volatileHandover.get(conversationId)?.get(turn.turnId)
 
-  /** Records the hand-over on the archived turns before the summary leaves, whatever becomes of the run that receives it. */
+  /**
+   * Records the hand-over on the archived turns before the summary leaves, whatever becomes of the run that
+   * receives it. Only a full archive (`413`) falls back to this plugin instance's memory; any other write
+   * failure is reported and leaves the turns unrecorded, so the summary may repeat once more.
+   */
   const recordHandover = (conversationId: number, turns: readonly AcpTurnTrace[], runSeq: number): void => {
-    try {
-      ignoreConversationNotFound(() => {
-        const doc = turnsDoc.get(conversationId)
-        if (!doc) return
-        const ids = new Set(turns.map((turn) => turn.turnId))
-        turnsDoc.set(conversationId, {
-          ...doc,
-          turns: doc.turns.map((turn): AcpTurnTrace => (ids.has(turn.turnId) ? { ...turn, llmHandedOverAt: runSeq } : turn)),
-        })
-        void turnsDoc.flush().catch(() => {})
-        return
+    let full = false
+    const write = (): void => {
+      const doc = turnsDoc.get(conversationId)
+      if (!doc) return
+      const ids = new Set(turns.map((turn) => turn.turnId))
+      turnsDoc.set(conversationId, {
+        ...doc,
+        turns: doc.turns.map((turn): AcpTurnTrace => (ids.has(turn.turnId) ? { ...turn, llmHandedOverAt: runSeq } : turn)),
       })
-    } catch {
-      // The archive cannot grow any further (byte cap) or is closing: nothing is evicted for a bookkeeping flag.
+      void turnsDoc.flush().catch(() => {})
     }
+    try {
+      // A deleted conversation simply has nothing left to record.
+      ignoreConversationNotFound(write)
+    } catch (error) {
+      if (!(error instanceof HelmxError && error.code === 'plugin_doc_too_large')) {
+        void emitConversationNotice(
+          conversationId,
+          'warning',
+          'ACP 交接标记未能记录',
+          `工作区摘要已交付，但归档写入失败，之后的回合可能再收到一次：${errorMessageOf(error)}`,
+        )
+        return
+      }
+      full = true
+    }
+    if (!full) return
     const volatile = volatileHandover.get(conversationId) ?? new Map<string, number>()
     for (const turn of turns) volatile.set(turn.turnId, runSeq)
     volatileHandover.set(conversationId, volatile)

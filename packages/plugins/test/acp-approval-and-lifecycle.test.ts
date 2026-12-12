@@ -630,15 +630,38 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(await handoffFor(1, 8), undefined, 'a later run does not repeat it either')
     archiveFull = false
 
+    // A rewind keeps the archived turns and with them their in-memory hand-over.
+    await env.emitHostEvent('conversation.entry', {
+      type: 'conversation.entry',
+      conversationId: 1,
+      entry: { kind: 'helmx.rewind', data: { omittedEntryIds: [] } },
+    })
+    assert.equal(await handoffFor(1, 8), undefined, 'retained ACP turns are not handed over again after a rewind')
+
+    // Any other write failure is reported, not hidden behind the in-memory fallback.
+    await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'fourth look' })
+    let diskFailing = true
+    env.sessionDocs.put = (pluginId, name, conversationId, valueJson) => {
+      if (diskFailing && name === ACP_TURNS_DOC && valueJson.includes('llmHandedOverAt')) {
+        throw new HelmxError('store_flush_failed', 'disk is failing', 500)
+      }
+      put(pluginId, name, conversationId, valueJson)
+    }
+    assert.ok((await handoffFor(1, 9)) !== undefined, 'the summary still goes out')
+    assert.deepEqual(handedTo(1), [3, 5, undefined, undefined], 'nothing was recorded, neither durably nor in memory')
+    diskFailing = false
+    assert.ok((await handoffFor(1, 9)) !== undefined, 'so the same run is handed over again once it can be recorded')
+    assert.deepEqual(handedTo(1), [3, 5, undefined, 9])
+
     // A fork inherits the turns without any ACP binding and records its own hand-over the same way.
     const fork = env.conversations.get(2)!
     await env.emitHostEvent('conversation.upsert', {
       type: 'conversation.upsert',
       conversation: { ...fork, completionSeq: 0, forkedFrom: { conversationId: 1 } },
     })
-    assert.deepEqual(handedTo(2), [undefined, undefined, undefined], 'an inherited turn starts unannounced for the fork')
+    assert.deepEqual(handedTo(2), [undefined, undefined, undefined, undefined], 'an inherited turn starts unannounced for the fork')
     assert.ok((await handoffFor(2, 0)) !== undefined)
-    assert.deepEqual(handedTo(2), [0, 0, 0])
+    assert.deepEqual(handedTo(2), [0, 0, 0, 0])
     assert.equal(await handoffFor(2, 1), undefined)
   })
 
