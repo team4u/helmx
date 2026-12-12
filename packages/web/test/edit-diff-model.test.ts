@@ -9,6 +9,7 @@
  */
 import assert from 'node:assert/strict'
 import { test, vi } from 'vitest'
+import { wordsWithSpaceDiff, type ChangeObject, type DiffWordsOptionsAbortable } from 'diff'
 import {
   buildPendingEditDiff,
   checkEditToolResult,
@@ -310,57 +311,123 @@ test('buildPendingEditDiff：支持 edits[] 批量与 JSON 字符串容错，独
   assert.equal(stringified.removedLines, 1)
 })
 
-test('词级标注单次计算同步产出双侧，超时边界不再出现仅单侧高亮', (t) => {
-  const input: ToolDiffRow[] = [
-    { kind: 'remove', oldLine: 1, text: 'const value = oldName' },
-    { kind: 'add', newLine: 1, text: 'const value = newName' },
+test('词级标注单次调用 diffWordsWithSpace 同步产出双侧并保持预算/超时降级契约', (t) => {
+  const expectedOpts = { maxEditLength: WORD_DIFF_MAX_EDIT_LENGTH, timeout: 30 }
+  type AbortableWordsDiffTarget = {
+    diff(
+      oldStr: string,
+      newStr: string,
+      options?: DiffWordsOptionsAbortable,
+    ): ChangeObject<string>[] | undefined
+  }
+  const target: AbortableWordsDiffTarget = wordsWithSpaceDiff
+  const originalDiff = target.diff.bind(target)
+  const spy = vi.spyOn(target, 'diff')
+  const resetSpy = (): void => {
+    spy.mockReset()
+    spy.mockImplementation((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+  }
+  t.onTestFinished(() => {
+    spy.mockRestore()
+    vi.useRealTimers()
+  })
+
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+
+  const appliedInput: ToolDiffRow[] = [
+    { kind: 'remove', oldLine: 1, text: '  const value = oldName' },
+    { kind: 'add', newLine: 1, text: '  const value = newName' },
   ]
 
-  // 场景 1：第 1 次词差分即越过 30ms 超时，随后时钟恢复。
-  // 旧实现调用两次 diffWordsWithSpace 会令 remove 失败而 add 命中（单侧高亮）；单次计算两侧必同时放弃。
-  const firstTimeoutTicks = [1000, 1031, 1000, 1000, 1000, 1000]
-  let tickIndex = 0
-  const spy = vi.spyOn(Date, 'now').mockImplementation(
-    () => firstTimeoutTicks[Math.min(tickIndex++, firstTimeoutTicks.length - 1)]!,
-  )
-  t.onTestFinished(() => { spy.mockRestore() })
+  // 场景 1：单次词差分返回 undefined（超时/超预算），后续透传真实实现；
+  // 若存在旧版第二次调用，add 侧会误获单侧高亮。单次实现必须只调用 1 次且双侧同步无 word。
+  resetSpy()
+  spy.mockReturnValueOnce(undefined)
+  const appliedTimedOut = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal('word' in appliedTimedOut[0]!, false)
+  assert.equal('word' in appliedTimedOut[1]!, false)
 
-  const timedOut = decorateAppliedDiffRows(input)
-  assert.equal('word' in timedOut[0]!, false)
-  assert.equal('word' in timedOut[1]!, false)
-  assert.equal(tickIndex, 2, '词级超时后不应发起第二次 diffWordsWithSpace')
+  resetSpy()
+  spy.mockReturnValueOnce(undefined)
+  const pendingTimedOut = buildPendingEditDiff({
+    oldText: '  const value = oldName',
+    newText: '  const value = newName',
+  })
+  assert.ok(pendingTimedOut !== undefined && pendingTimedOut.kind === 'computed')
+  if (pendingTimedOut.kind !== 'computed') return
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal('word' in pendingTimedOut.rows[0]!, false)
+  assert.equal('word' in pendingTimedOut.rows[1]!, false)
 
-  // 场景 2：正常完成一次词差分，若存在第二次调用则在入口立即超时。
-  // 单次计算须一次产出完整双侧且不再消耗后续时钟刻度。
-  spy.mockReset()
-  const singleCallTicks = [2000, 2000, 2000, 2000, 2031]
-  let singleCallIdx = 0
-  spy.mockImplementation(() => singleCallTicks[Math.min(singleCallIdx++, singleCallTicks.length - 1)]!)
+  // 场景 2：第 1 次透传真实实现，第 2 次（若误触发）返回 undefined；
+  // 单次实现必须仅调 1 次即同时产出双侧完整 word（且带公共缩进）。
+  resetSpy()
+  spy
+    .mockImplementationOnce((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+    .mockReturnValueOnce(undefined)
+  const appliedOk = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.ok(appliedOk[0]!.word?.some((s) => s.changed && s.text === 'oldName'))
+  assert.ok(appliedOk[1]!.word?.some((s) => s.changed && s.text === 'newName'))
+  assert.equal(appliedOk[0]!.word?.map((s) => s.text).join(''), appliedInput[0]!.text)
+  assert.equal(appliedOk[1]!.word?.map((s) => s.text).join(''), appliedInput[1]!.text)
 
-  const succeeded = decorateAppliedDiffRows(input)
-  assert.ok(succeeded[0]!.word?.some((s) => s.changed && s.text === 'oldName'))
-  assert.ok(succeeded[1]!.word?.some((s) => s.changed && s.text === 'newName'))
-  assert.equal(succeeded[0]!.word?.map((s) => s.text).join(''), input[0]!.text)
-  assert.equal(succeeded[1]!.word?.map((s) => s.text).join(''), input[1]!.text)
-  assert.equal(singleCallIdx, 3, '同对行只执行一次 diffWordsWithSpace（1 次初始化 + 2 步编辑距离检查）')
+  resetSpy()
+  spy
+    .mockImplementationOnce((oldStr, newStr, options) => originalDiff(oldStr, newStr, options))
+    .mockReturnValueOnce(undefined)
+  const pendingOk = buildPendingEditDiff({
+    oldText: '  const value = oldName',
+    newText: '  const value = newName',
+  })
+  assert.ok(pendingOk !== undefined && pendingOk.kind === 'computed')
+  if (pendingOk.kind !== 'computed') return
+  assert.equal(spy.mock.calls.length, 1)
+  assert.deepEqual(spy.mock.calls[0], [
+    'const value = oldName',
+    'const value = newName',
+    expectedOpts,
+  ])
+  assert.equal(pendingOk.rows[0]!.word?.map((s) => s.text).join(''), '  const value = oldName')
+  assert.equal(pendingOk.rows[1]!.word?.map((s) => s.text).join(''), '  const value = newName')
 
-  // 场景 3：buildPendingEditDiff 同样走单次词差分，词级超时时两侧同步降级。
-  spy.mockReset()
-  // diffLines 对 1 行替 1 行消耗 3 次 Date.now()（1 次初始化 + 2 步），随后词差分第 2 次读取越过 30ms。
-  const pendingTicks = [3000, 3000, 3000, 3000, 3031, 3000, 3000, 3000]
-  let pendingIdx = 0
-  spy.mockImplementation(() => pendingTicks[Math.min(pendingIdx++, pendingTicks.length - 1)]!)
+  // 场景 3：真实 diffWordsWithSpace 命中 30ms 超时（单调时钟每次推进 >30ms，不依赖内部轮数）
+  vi.useRealTimers()
+  resetSpy()
+  let monotonicNow = 10_000
+  const dateSpy = vi.spyOn(Date, 'now').mockImplementation(() => {
+    const current = monotonicNow
+    monotonicNow += 31
+    return current
+  })
+  t.onTestFinished(() => { dateSpy.mockRestore() })
 
-  const pending = buildPendingEditDiff({ oldText: 'const value = oldName', newText: 'const value = newName' })
-  assert.ok(pending !== undefined && pending.kind === 'computed')
-  if (pending.kind !== 'computed') return
-  assert.equal(pending.rows.length, 2)
-  assert.equal('word' in pending.rows[0]!, false)
-  assert.equal('word' in pending.rows[1]!, false)
-  assert.equal(pendingIdx, 5, 'pending 路径词级超时后不应再发起第二次词差分')
+  const realTimedOut = decorateAppliedDiffRows(appliedInput)
+  assert.equal(spy.mock.calls.length, 1)
+  assert.equal('word' in realTimedOut[0]!, false)
+  assert.equal('word' in realTimedOut[1]!, false)
 })
 
-test('词级标注保持特殊空白、空行配对与多脚本 Unicode 原文语义', () => {
+test('词级标注保持特殊空白、空行配对与多脚本 Unicode 原文语义', (t) => {
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.parse('2026-06-01T12:00:00.000Z') })
+  t.onTestFinished(() => { vi.useRealTimers() })
+
   // 前导缩进扩展：仅高亮新增空白，且双侧不共享同一 segment 对象引用
   const indentRows = decorateAppliedDiffRows([
     { kind: 'remove', oldLine: 1, text: '  const x = 1' },
