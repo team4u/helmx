@@ -566,7 +566,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(sec.text.includes('read') && sec.text.includes('README.md'))
   })
 
-  test('workspace handoff is recorded at hand-over: never repeated before settlement, released when the LLM turn fails', async () => {
+  test('workspace hand-off is bound to the receiving LLM run and confirmed on the archived turns', async () => {
     const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'agy',
@@ -576,23 +576,48 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       args: [FAKE_CLI_PATH],
       selectedModels: [{ id: 'fake-model-1' }],
     })
-    const llm = () => makeConversationSummary({ id: 1, model: 'faux/faux-1' })
-    const handoffSection = async (): Promise<string | undefined> => {
-      const input: BeforeTurnHookPayload = { conversation: llm(), inputs: [], tools: [], sections: [], messages: [] }
-      const res = await env.host.runHook('before_turn', input)
-      return (res.action === 'transform' ? res.value : input).sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)?.text
+    const summary = (id: number, model = 'faux/faux-1') => makeConversationSummary({ id, model })
+    const run = (runId: string) => [{ id: runId, text: runId, origin: 'human', createdAt: 1 }] as never[]
+    const handoffFor = async (conversationId: number, runId: string): Promise<string | undefined> => {
+      const payload: BeforeTurnHookPayload = { conversation: summary(conversationId), inputs: run(runId), tools: [], sections: [], messages: [] }
+      const res = await env.host.runHook('before_turn', payload)
+      return (res.action === 'transform' ? res.value : payload).sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)?.text
     }
-    const settle = (outcome: 'completed' | 'aborted'): Promise<unknown> =>
-      env.host.runHook('turn_settled', { conversation: llm(), inputs: [], outcome, settledAt: Date.now() } as never)
+    const settle = (conversationId: number, runId: string, outcome: 'completed' | 'aborted', model = 'faux/faux-1'): Promise<unknown> =>
+      env.host.runHook('turn_settled', { conversation: summary(conversationId, model), inputs: run(runId), outcome, settledAt: Date.now() } as never)
+    const handedOver = (conversationId: number): boolean[] =>
+      (env.sessionDocs.getParsed<AcpTurnsSessionDoc>(ACP_PLUGIN_ID, ACP_TURNS_DOC, conversationId)?.turns ?? []).map(
+        (turn) => turn.llmHandedOver === true,
+      )
 
     await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'inspect repo' })
-    assert.ok((await handoffSection()) !== undefined, 'the first LLM turn after ACP receives the summary')
-    // The next turn can start before the previous turn's settlement hooks have run.
-    assert.equal(await handoffSection(), undefined, 'the same summary is not handed over twice')
-    await settle('aborted')
-    assert.ok((await handoffSection()) !== undefined, 'a failed LLM turn releases the summary for the next turn')
-    await settle('completed')
-    assert.equal(await handoffSection(), undefined, 'a completed LLM turn absorbs it durably')
+    assert.deepEqual(handedOver(1), [false])
+    assert.ok((await handoffFor(1, 'run-a')) !== undefined, 'the first LLM run after ACP receives the summary')
+    assert.ok((await handoffFor(1, 'run-a')) !== undefined, 'the receiving run keeps it on every model request')
+    assert.equal(await handoffFor(1, 'run-b'), undefined, 'a later run starting before the settlement hook gets nothing twice')
+
+    // Another run's successful settlement must not confirm what run-a received.
+    await settle(1, 'run-b', 'completed')
+    await settle(1, 'run-a', 'aborted')
+    assert.deepEqual(handedOver(1), [false])
+    assert.ok((await handoffFor(1, 'run-c')) !== undefined, 'run-a failed, so the next run receives the summary again')
+
+    // The receiving run confirms it even when a single-turn model override was already restored to ACP.
+    await settle(1, 'run-c', 'completed', 'acp/agy/fake-model-1')
+    assert.deepEqual(handedOver(1), [true], 'the confirmation is durable and lives on the archived turns')
+    assert.equal(await handoffFor(1, 'run-d'), undefined)
+
+    // A fork inherits the turns without any ACP binding and can still confirm its own hand-off.
+    const fork = env.conversations.get(2)!
+    await env.emitHostEvent('conversation.upsert', {
+      type: 'conversation.upsert',
+      conversation: { ...fork, completionSeq: 0, forkedFrom: { conversationId: 1 } },
+    })
+    assert.deepEqual(handedOver(2), [false], 'an inherited turn starts unannounced for the fork')
+    assert.ok((await handoffFor(2, 'fork-run')) !== undefined)
+    await settle(2, 'fork-run', 'completed')
+    assert.deepEqual(handedOver(2), [true])
+    assert.equal(await handoffFor(2, 'fork-next'), undefined)
   })
 
   test('capacity LRU idle eviction, 429 exhaustion, 409 acp_agent_busy, conversation.deleted & reconcile cleanup', async () => {

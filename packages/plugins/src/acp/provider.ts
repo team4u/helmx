@@ -125,8 +125,8 @@ export interface AcpProviderHandle {
   readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly string[]) => void
   readonly inheritForkedTurns: (childId: number, sourceId: number, forkEntryId?: number) => Promise<void>
   readonly forgetConversation: (conversationId: number) => void
-  readonly buildBeforeTurnHandoffSection: (conversationId: number) => string | undefined
-  readonly settleLlmTurn: (conversationId: number, completed: boolean) => Promise<void>
+  readonly buildBeforeTurnHandoffSection: (conversationId: number, inputs: readonly { id: string }[]) => string | undefined
+  readonly settleLlmTurn: (conversationId: number, completed: boolean, inputs: readonly { id: string }[]) => Promise<void>
   readonly resetDispatchedGuards: () => void
 }
 
@@ -355,11 +355,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const dispatchedTaskIds = new Set<number>()
   const forkInheritedIds = new Set<number>()
   /**
-   * Newest archived turn already handed to an LLM turn whose settlement has not been observed yet.
-   * `turn_settled` hooks can run after the next turn's `before_turn`, so absorption is recorded at
-   * hand-over and only confirmed durably once that LLM turn completes.
+   * Hand-over of archived turns to the LLM run currently receiving them, keyed by that run's first input.
+   * `turn_settled` hooks can run after the next run has started, so the hand-over is recorded when the
+   * summary is injected and only the receiving run may confirm it (completed) or release it (failed).
    */
-  const pendingLlmHandoff = new Map<number, string>()
+  const pendingLlmHandoff = new Map<number, { throughTurnId: string; receiver: string }>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -501,17 +501,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       void turnsDoc.flush().catch(() => {})
     }
 
-    let sessionFlush = false
-    ignoreConversationNotFound(() => {
-      const prevBinding = sessionDoc.get(conversationId)
-      if (!prevBinding || prevBinding.lastLlmSummarizedTurnId === undefined) return
-      const { lastLlmSummarizedTurnId: _dropped, ...rest } = prevBinding
-      sessionDoc.set(conversationId, rest)
-      sessionFlush = true
-    })
-    if (sessionFlush) {
-      void sessionDoc.flush().catch(() => {})
-    }
   }
 
   const handleConversationRewind = (
@@ -527,8 +516,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
     const omittedSet = new Set(omittedEntryIds)
     let turnsFlush = false
-    let survivingTurns: AcpTurnTrace[] | undefined
-    let prunedAny = false
     ignoreConversationNotFound(() => {
       const prevTurns = turnsDoc.get(conversationId)
       if (!prevTurns) return
@@ -538,8 +525,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
               (t) => t.assistantEntryId === undefined || !omittedSet.has(t.assistantEntryId),
             )
           : prevTurns.turns
-      prunedAny = nextTurns.length !== prevTurns.turns.length
-      survivingTurns = nextTurns
+      const prunedAny = nextTurns.length !== prevTurns.turns.length
       const hadUsedOccupancy = prevTurns.lastBinding?.contextUsed !== undefined
       if (!prunedAny && !hadUsedOccupancy) return
       const nextBinding = prevTurns.lastBinding
@@ -558,25 +544,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       void turnsDoc.flush().catch(() => {})
     }
 
-    if (prunedAny && survivingTurns !== undefined) {
-      let sessionFlush = false
-      ignoreConversationNotFound(() => {
-        const prevBinding = sessionDoc.get(conversationId)
-        if (!prevBinding || prevBinding.lastLlmSummarizedTurnId === undefined) return
-        const stillExists = survivingTurns!.some((t) => t.turnId === prevBinding.lastLlmSummarizedTurnId)
-        if (stillExists) return
-        const fallbackTurnId = survivingTurns![survivingTurns!.length - 1]?.turnId
-        const { lastLlmSummarizedTurnId: _dropped, ...rest } = prevBinding
-        sessionDoc.set(
-          conversationId,
-          fallbackTurnId !== undefined ? { ...rest, lastLlmSummarizedTurnId: fallbackTurnId } : rest,
-        )
-        sessionFlush = true
-      })
-      if (sessionFlush) {
-        void sessionDoc.flush().catch(() => {})
-      }
-    }
   }
 
   const inheritForkedTurns = async (
@@ -606,7 +573,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         : sourceDoc.turns
 
     if (eligible.length === 0) return
-    const clonedTurns = structuredClone(eligible.slice(-ACP_TURNS_MAX_ARCHIVED))
+    // A fork has not seen the parent replies that absorbed those turns: every inherited turn starts unannounced.
+    const clonedTurns = structuredClone(eligible.slice(-ACP_TURNS_MAX_ARCHIVED)).map((turn): AcpTurnTrace => {
+      const { llmHandedOver: _handedOver, ...rest } = turn
+      return rest
+    })
     let wrote = false
     ignoreConversationNotFound(() => {
       turnsDoc.set(childId, { turns: clonedTurns })
@@ -1255,7 +1226,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       activeSlot = slot
       resolvedMcpStatus = slot.mcpStatus ?? (mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported')
 
-      const preservedLlmSummarizedTurnId = bindingBeforePrompt?.lastLlmSummarizedTurnId
       const keptCount =
         route.kind === 'incremental_warm' || route.kind === 'incremental_cold_resume'
           ? (bindingBeforePrompt?.syncedNonSystemCount ?? 0)
@@ -1278,9 +1248,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         inFlight: true,
         resumable: slot.initInfo.resumable,
         loadable: slot.initInfo.loadable,
-        ...(preservedLlmSummarizedTurnId !== undefined
-          ? { lastLlmSummarizedTurnId: preservedLlmSummarizedTurnId }
-          : {}),
       }
       sessionDoc.set(conversationId, inFlightBinding)
       await sessionDoc.flush()
@@ -1482,9 +1449,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         inFlight: false,
         resumable: slot.initInfo.resumable,
         loadable: slot.initInfo.loadable,
-        ...(preservedLlmSummarizedTurnId !== undefined
-          ? { lastLlmSummarizedTurnId: preservedLlmSummarizedTurnId }
-          : {}),
       }
       sessionDoc.set(conversationId, settledBinding)
       await sessionDoc.flush()
@@ -1650,32 +1614,48 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       startTurnStream(model, context, options),
   }
 
+  /** Identity of a model run: its first input survives the steering inputs added while it runs. */
+  const firstInputOf = (inputs: readonly { id: string }[]): string => inputs[0]?.id ?? ''
+
   const getUnsyncedTurnsForLlm = (conversationId: number): AcpTurnTrace[] => {
-    const doc = turnsDoc.get(conversationId)
-    if (!doc || doc.turns.length === 0) return []
-    const binding = sessionDoc.get(conversationId)
-    const lastId = pendingLlmHandoff.get(conversationId) ?? binding?.lastLlmSummarizedTurnId
-    if (lastId === undefined) return doc.turns
-    const idx = doc.turns.findIndex((t) => t.turnId === lastId)
-    return idx === -1 ? doc.turns : doc.turns.slice(idx + 1)
+    const doc = ignoreConversationNotFound(() => turnsDoc.get(conversationId))
+    return doc?.turns.filter((turn) => turn.llmHandedOver !== true) ?? []
   }
 
-  const buildBeforeTurnHandoffSection = (conversationId: number): string | undefined => {
+  const buildBeforeTurnHandoffSection = (conversationId: number, inputs: readonly { id: string }[]): string | undefined => {
     const unsynced = getUnsyncedTurnsForLlm(conversationId)
     if (unsynced.length === 0) return undefined
-    pendingLlmHandoff.set(conversationId, unsynced[unsynced.length - 1]!.turnId)
+    const pending = pendingLlmHandoff.get(conversationId)
+    const newest = unsynced[unsynced.length - 1]!.turnId
+    // A later run that starts before the receiving run's settlement hook has run must not get the same
+    // turns twice. The receiving run itself keeps the summary on every one of its model requests.
+    if (pending !== undefined && pending.receiver !== firstInputOf(inputs) && newest === pending.throughTurnId) {
+      return undefined
+    }
+    pendingLlmHandoff.set(conversationId, { throughTurnId: newest, receiver: firstInputOf(inputs) })
     return buildAcpWorkspaceHandoffSummary(unsynced, (s) => ctx.host.redact(s))
   }
 
-  /** Confirms a handed-over summary once the receiving LLM turn completes; a failed turn releases it. */
-  const settleLlmTurn = async (conversationId: number, completed: boolean): Promise<void> => {
-    const handedOver = pendingLlmHandoff.get(conversationId)
+  /** Only the run that received the summary settles it: a completed run confirms it on the archived turns, a failed one releases them. */
+  const settleLlmTurn = async (conversationId: number, completed: boolean, inputs: readonly { id: string }[]): Promise<void> => {
+    const pending = pendingLlmHandoff.get(conversationId)
+    const consumed = inputs.map((input) => input.id)
+    if (!pending || !(pending.receiver === '' ? consumed.length === 0 : consumed.includes(pending.receiver))) return
     pendingLlmHandoff.delete(conversationId)
-    if (!completed || handedOver === undefined) return
-    const binding = sessionDoc.get(conversationId)
-    if (!binding || binding.lastLlmSummarizedTurnId === handedOver) return
-    sessionDoc.set(conversationId, { ...binding, lastLlmSummarizedTurnId: handedOver })
-    await sessionDoc.flush().catch(() => {})
+    if (!completed) return
+    let flush = false
+    ignoreConversationNotFound(() => {
+      const doc = turnsDoc.get(conversationId)
+      if (!doc) return
+      const idx = doc.turns.findIndex((turn) => turn.turnId === pending.throughTurnId)
+      if (idx === -1 || doc.turns.slice(0, idx + 1).every((turn) => turn.llmHandedOver === true)) return
+      turnsDoc.set(conversationId, {
+        ...doc,
+        turns: doc.turns.map((turn, i): AcpTurnTrace => (i <= idx && turn.llmHandedOver !== true ? { ...turn, llmHandedOver: true } : turn)),
+      })
+      flush = true
+    })
+    if (flush) await ignoreConversationNotFound(turnsDoc.flush()).catch(() => {})
   }
 
   return {

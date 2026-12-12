@@ -61,6 +61,8 @@ export interface AcpTurnTrace extends ExternalTurnTrace {
   startedAt: number
   updatedAt: number
   finishedAt?: number
+  /** Set once this archived turn was handed over to an ordinary LLM run that then completed. */
+  llmHandedOver?: true
 }
 
 export interface AcpBindingSummary {
@@ -121,6 +123,4 @@ export interface AcpConversationBinding {
   readonly inFlight: boolean
   readonly resumable: boolean
   readonly loadable: boolean
-  /** Last archived `turnId` already handed over to a non-ACP LLM turn that then completed. */
-  readonly lastLlmSummarizedTurnId?: string
 }

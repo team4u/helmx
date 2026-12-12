@@ -566,11 +566,12 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       )
 
       // -----------------------------------------------------------------------
-      // `before_turn` & `turn_settled`:
-      // Only when switching to a non-`acp/*` LLM and unsynced `acp_turns` exist, inject a
-      // concise <= 2 KiB read-only workspace change summary; zero injection otherwise.
-      // The hand-over is recorded at injection because settlement hooks may still be running when the
-      // next turn starts. Only a completed LLM turn confirms it durably; a failed one hands it over again.
+      // `before_turn` & `turn_settled`: when a non-`acp/*` LLM runs and archived ACP turns have not been
+      // handed over yet, inject a concise <= 2 KiB read-only workspace summary; zero injection otherwise.
+      // The receiving run is identified by its first input: `before_turn` runs on every model request of that
+      // run (the summary stays), while a later run that starts before the receiving run's settlement hook
+      // has run gets nothing twice. Only the receiving run settles the hand-over: a completed run confirms
+      // it durably, a failed or aborted one releases it for the next LLM run.
       // -----------------------------------------------------------------------
 
       ctx.hook.onBeforeTurn(
@@ -584,7 +585,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               : { action: 'continue' }
           }
 
-          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id)
+          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.inputs)
           if (summary === undefined) {
             return hadHandoff
               ? { action: 'transform', value: { ...turn, sections: withoutHandoff } }
@@ -603,8 +604,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       )
 
       ctx.hook.onTurnSettled(async (payload) => {
-        if (await isAcpModelRef(payload.conversation.model)) return
-        await providerHandle?.settleLlmTurn(payload.conversation.id, payload.outcome === 'completed')
+        await providerHandle?.settleLlmTurn(payload.conversation.id, payload.outcome === 'completed', payload.inputs)
       })
 
       // -----------------------------------------------------------------------
