@@ -7,12 +7,19 @@ import {
   isEditableTarget,
   isElementVisibleInDocument,
   isImeComposingEvent,
+  type ElementVisibilityOptions,
 } from '@helmx/ui'
 
 export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai'
 
+export type VisibilityOptions = Pick<ElementVisibilityOptions, 'checkInert' | 'checkVisibilityStyle'>
+
 export function isEditableShortcutTarget(target: EventTarget | null): boolean {
   return isEditableTarget(target, { includeRoleTextbox: true })
+}
+
+export function isVisibleElement(el: Element | null, options?: VisibilityOptions): boolean {
+  return isElementVisibleInDocument(el, { ...options, checkAriaHidden: true })
 }
 
 const BLOCKING_OVERLAY_SELECTOR = [
@@ -42,8 +49,7 @@ const INFLOW_STAGE_SELECTOR = '.helmx-workbench-view, .helmx-pane'
  * holding panel focus in split view).
  */
 export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boolean {
-  const strictVisibility = { checkInert: true, checkAriaHidden: true, checkVisibilityStyle: true } as const
-  if (workspaceEl === null || !isElementVisibleInDocument(workspaceEl, strictVisibility)) {
+  if (workspaceEl === null || !isVisibleElement(workspaceEl, { checkInert: true, checkVisibilityStyle: true })) {
     return false
   }
 
@@ -51,7 +57,7 @@ export function isNotesShortcutScopeActive(workspaceEl: HTMLElement | null): boo
   const owningDialog = workspaceEl.closest('[role="dialog"]')
   for (const overlay of doc.querySelectorAll(BLOCKING_OVERLAY_SELECTOR)) {
     if (owningDialog !== null && overlay === owningDialog) continue
-    if (!isElementVisibleInDocument(overlay, strictVisibility)) continue
+    if (!isVisibleElement(overlay, { checkInert: true, checkVisibilityStyle: true })) continue
     if (
       overlay.getAttribute('role') === 'listbox' &&
       overlay.closest(INFLOW_STAGE_SELECTOR) !== null &&

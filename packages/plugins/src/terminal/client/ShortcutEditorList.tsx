@@ -36,7 +36,6 @@ import {
   Textarea,
   ToggleChip,
   ToggleChipGroup,
-  isImeComposingEvent,
   type HelmxIconName,
 } from '@helmx/ui'
 import { usePluginTranslator } from '@helmx/plugin-client'
@@ -1114,7 +1113,7 @@ export function MacroEditorForm({
               data-testid="terminal-kb-process-custom-input"
               onChange={(e) => setCustomProcessDraft(e.target.value)}
               onKeyDown={(e) => {
-                if (isImeComposingEvent(e)) return
+                if (e.nativeEvent.isComposing || e.keyCode === 229) return
                 if (e.key === 'Enter') {
                   e.preventDefault()
                   handleCommitCustomProcess()

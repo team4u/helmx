@@ -18,7 +18,6 @@ import {
 } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
-  isElementVisibleInDocument,
   isImeComposingEvent,
   useKeepAliveBoundary,
   usePersistedState,
@@ -57,6 +56,7 @@ import {
   type TerminalThemeMode,
 } from './types.ts'
 import { TerminalWsClient, type TerminalWsClientOptions } from './ws-client.ts'
+import { isTerminalElementVisible } from './parse-helpers.ts'
 import {
   XtermManager,
   stripTerminalQueryResponses,
@@ -603,12 +603,12 @@ export function TerminalViewport({
     if (!effectiveActive || !pendingMobileLink || typeof document === 'undefined' || typeof window === 'undefined') return
     const handleKeyDown = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || isImeComposingEvent(e)) return
-      if (!isElementVisibleInDocument(mobileLinkPillRef.current, { checkInert: true, checkAriaHidden: true, checkVisibilityStyle: true })) return
+      if (!isTerminalElementVisible(mobileLinkPillRef.current)) return
       if (e.key === 'Escape') { e.preventDefault(); setPendingMobileLink(null) }
     }
     const handleOutside = (e: Event): void => {
       const pill = mobileLinkPillRef.current
-      if (!isElementVisibleInDocument(pill, { checkInert: true, checkAriaHidden: true, checkVisibilityStyle: true })) return
+      if (!isTerminalElementVisible(pill)) return
       if (pill && e.target && pill.contains(e.target as Node)) return
       setPendingMobileLink(null)
     }

@@ -16,15 +16,9 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import {
-  Button,
-  IconButton,
-  isElementVisibleInDocument,
-  isImeComposingEvent,
-  resolveLocalizedText,
-  useScreenTabHost,
-} from '@helmx/ui'
+import { Button, IconButton, isImeComposingEvent, resolveLocalizedText, useScreenTabHost } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { isVisibleElement } from './shortcuts.ts'
 
 export type SelectionAskBarPlacement = 'floating' | 'bottom-dock'
 
@@ -130,15 +124,7 @@ export function SelectionAskBar({
     if (!visible || !screenActive || onDismiss === undefined || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || isImeComposingEvent(event)) return
-      if (
-        !isElementVisibleInDocument(barRef.current, {
-          checkInert: true,
-          checkAriaHidden: true,
-          checkVisibilityStyle: true,
-        })
-      ) {
-        return
-      }
+      if (!isVisibleElement(barRef.current, { checkInert: true, checkVisibilityStyle: true })) return
       if (event.key === 'Escape') {
         event.preventDefault()
         onDismiss()

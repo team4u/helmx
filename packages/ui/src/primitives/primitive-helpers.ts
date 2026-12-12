@@ -18,17 +18,17 @@ import { mergeAriaDescribedBy, useFieldContext } from './field-context.js'
 // ---- IME composition, DOM visibility & editable-target guards ----
 
 export interface ImeComposingEventLike {
-  readonly isComposing?: boolean
-  readonly keyCode?: number
-  readonly nativeEvent?: {
-    readonly isComposing?: boolean
-    readonly keyCode?: number
+  isComposing?: boolean
+  keyCode?: number
+  nativeEvent?: {
+    isComposing?: boolean
+    keyCode?: number
   }
 }
 
 export interface ImeComposingOptions {
   /** Whether legacy IME process `keyCode === 229` counts as composing (default `true`). */
-  readonly blockProcessKeyCode?: boolean
+  blockProcessKeyCode?: boolean
 }
 
 /**
@@ -48,13 +48,15 @@ export function isImeComposingEvent(
 
 export interface ElementVisibilityOptions {
   /** Stop walking ancestors when reaching `stopAt` (without inspecting `stopAt` itself). */
-  readonly stopAt?: Element | null
+  stopAt?: Element | null
   /** Treat `inert` ancestors as hidden (default `false`). */
-  readonly checkInert?: boolean
+  checkInert?: boolean
   /** Treat `aria-hidden="true"` ancestors as hidden (default `false`). */
-  readonly checkAriaHidden?: boolean
-  /** Check computed `visibility === 'hidden' | 'collapse'` in addition to `display: none` (default `false`). */
-  readonly checkVisibilityStyle?: boolean
+  checkAriaHidden?: boolean
+  /** Check computed `visibility === 'hidden'` in addition to `display: none` (default `false`). */
+  checkVisibilityStyle?: boolean
+  /** Also treat computed `visibility === 'collapse'` as hidden (default `false`). */
+  checkVisibilityCollapse?: boolean
 }
 
 /**
@@ -72,29 +74,22 @@ export function isElementVisibleInDocument(
   const checkInert = options?.checkInert === true
   const checkAriaHidden = options?.checkAriaHidden === true
   const checkVisibilityStyle = options?.checkVisibilityStyle === true
+  const checkVisibilityCollapse = options?.checkVisibilityCollapse === true
   let cur: Element | null = el
   while (cur !== null && cur !== stopAt) {
-    const htmlCur = cur as Partial<HTMLElement>
-    if (htmlCur.hidden === true || (typeof cur.hasAttribute === 'function' && cur.hasAttribute('hidden'))) {
-      return false
-    }
-    if (
-      checkInert &&
-      (htmlCur.inert === true || (typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')))
-    ) {
-      return false
-    }
+    if ((cur as HTMLElement).hidden === true) return false
     if (checkAriaHidden && typeof cur.getAttribute === 'function' && cur.getAttribute('aria-hidden') === 'true') {
       return false
     }
-    if (htmlCur.style?.display === 'none') return false
+    if (checkInert && typeof cur.hasAttribute === 'function' && cur.hasAttribute('inert')) return false
+    if ((cur as HTMLElement).style?.display === 'none') return false
     if (win != null && typeof win.getComputedStyle === 'function') {
       try {
         const computed = win.getComputedStyle(cur)
         if (computed.display === 'none') return false
         if (
-          checkVisibilityStyle &&
-          (computed.visibility === 'hidden' || computed.visibility === 'collapse')
+          (checkVisibilityStyle && computed.visibility === 'hidden') ||
+          (checkVisibilityCollapse && computed.visibility === 'collapse')
         ) {
           return false
         }
@@ -108,57 +103,37 @@ export function isElementVisibleInDocument(
 }
 
 export interface EditableTargetOptions {
-  /** Treat `<select>` elements as editable targets (default `true`). */
-  readonly includeSelect?: boolean
   /** Treat ARIA `[role="textbox"]` elements and descendants as editable targets (default `false`). */
-  readonly includeRoleTextbox?: boolean
+  includeRoleTextbox?: boolean
 }
 
-export function resolveElementFromEventTarget(target: EventTarget | null | undefined): Element | null {
-  if (target == null) return null
-  if (typeof Element !== 'undefined' && target instanceof Element) return target
-  if (typeof Node !== 'undefined' && target instanceof Node) return target.parentElement
-  return null
-}
-
-function isContentEditableElement(element: Element): boolean {
-  let cur: Element | null = element
-  while (cur !== null) {
-    const attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('contenteditable') : null
-    if (attr !== null) {
-      const normalized = attr.trim().toLowerCase()
-      if (normalized === 'false') return false
-      if (normalized === '' || normalized === 'true' || normalized === 'plaintext-only') return true
-    }
-    cur = cur.parentElement
-  }
-  return (element as Partial<HTMLElement>).isContentEditable === true
+function hasNonFalseContentEditableAttr(el: Element | null): boolean {
+  const attr = el?.getAttribute('contenteditable')
+  return attr !== null && attr !== undefined && attr.trim().toLowerCase() !== 'false'
 }
 
 /**
- * Returns true when `target` is (or sits inside) an editable control (`<input>`, `<textarea>`,
- * optional `<select>`, optional `[role="textbox"]`, or an inherited/direct `contenteditable`
- * subtree respecting explicit `contenteditable="false"` opt-outs and `contenteditable="inherit"`).
+ * Returns true when `target` is an editable form control (`<input>`, `<textarea>`, `<select>`),
+ * an element with `isContentEditable` or a non-`"false"` `[contenteditable]` attribute/host,
+ * or (when `includeRoleTextbox: true`) inside `[role="textbox"]`.
  */
 export function isEditableTarget(
   target: EventTarget | null | undefined,
   options?: EditableTargetOptions,
 ): boolean {
-  const element = resolveElementFromEventTarget(target)
-  if (element === null) return false
-  const includeSelect = options?.includeSelect !== false
-  const tag = element.tagName.toUpperCase()
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return true
-  if (includeSelect && tag === 'SELECT') return true
-  if (typeof element.closest === 'function') {
-    if (element.closest(includeSelect ? 'input, textarea, select' : 'input, textarea') !== null) {
-      return true
-    }
-    if (options?.includeRoleTextbox === true && element.closest('[role="textbox"]') !== null) {
-      return true
-    }
+  if (typeof Element === 'undefined' || !(target instanceof Element)) return false
+  const tag = target.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+  if (typeof HTMLElement !== 'undefined' && target instanceof HTMLElement && target.isContentEditable) {
+    return true
   }
-  return isContentEditableElement(element)
+  if (
+    hasNonFalseContentEditableAttr(target) ||
+    hasNonFalseContentEditableAttr(target.closest('[contenteditable]'))
+  ) {
+    return true
+  }
+  return options?.includeRoleTextbox === true && target.closest('[role="textbox"]') !== null
 }
 
 // ---- Overlay z-index stacking (Dialog / AlertDialog / DetailDrawer / Portals) ----
@@ -288,13 +263,21 @@ const ROVING_FALLBACK_SELECTOR = [
 ].join(', ')
 
 export function isElementVisiblyFocusable(element: HTMLElement, excludeRoot?: HTMLElement | null): boolean {
+  if (!element.isConnected) return false
   if (excludeRoot != null && excludeRoot.contains(element)) return false
   if (element.hasAttribute('disabled') || element.getAttribute('aria-disabled') === 'true') return false
-  return isElementVisibleInDocument(element, {
-    checkInert: true,
-    checkAriaHidden: true,
-    checkVisibilityStyle: true,
-  })
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]') !== null) return false
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    let cur: HTMLElement | null = element
+    while (cur !== null && cur !== document.body) {
+      const style = window.getComputedStyle(cur)
+      if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+        return false
+      }
+      cur = cur.parentElement
+    }
+  }
+  return true
 }
 
 function listSurvivingFocusables(container: HTMLElement, excludeRoot?: HTMLElement | null): HTMLElement[] {

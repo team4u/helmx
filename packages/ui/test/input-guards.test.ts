@@ -1,15 +1,16 @@
 /**
  * Shared browser input guards (`@helmx/ui`):
  * - `UI_SHARED_EXPORTS` registration & disjointness from `PLUGIN_CLIENT_SHARED_EXPORTS`;
- * - `isImeComposingEvent`: native & React synthetic events, `keyCode === 229` vs `blockProcessKeyCode: false`
+ * - `isImeComposingEvent` & mutable `ImeComposingEventLike`: native & React synthetic events,
+ *   OR semantics on conflicting synthetic flags, `keyCode === 229` vs `blockProcessKeyCode: false`
  *   for idle IME modifier chords (`key: 'Process', keyCode: 229, isComposing: false`);
- * - `isElementVisibleInDocument`: disconnected / `stopAt`, `hidden` property & attribute (incl. `until-found`),
- *   `inert`, `aria-hidden="true"`, inline/computed `display: none`, computed `visibility: hidden | collapse`,
- *   and pure-Node duck-typed elements;
- * - `isEditableTarget`: `<input>`, `<textarea>`, optional `<select>`, optional `[role="textbox"]`,
- *   Text nodes inside editable controls, `contenteditable` inheritance (`""`, `"true"`, `"plaintext-only"`,
- *   `"inherit"`), explicit `contenteditable="false"` islands, nested `<input>` inside `contenteditable="false"`,
- *   and `isContentEditable` fallback.
+ * - `isElementVisibleInDocument`: disconnected / `stopAt`, boolean `hidden` vs `hidden="until-found"`,
+ *   `inert`, `aria-hidden="true"`, inline/computed `display: none`, computed `visibility: hidden`
+ *   (`checkVisibilityStyle`) vs `visibility: collapse` (`checkVisibilityCollapse`), and pure-Node
+ *   duck-typed elements; plus `isElementVisiblyFocusable` baseline boundary parity;
+ * - `isEditableTarget` & public `isEditableContextMenuTarget`: `<input>`, `<textarea>`, `<select>`,
+ *   opt-in `[role="textbox"]`, non-`"false"` `[contenteditable]` inheritance & opt-out islands,
+ *   and unchanged public `isEditableContextMenuTarget` behavior (`contenteditable="FALSE"` & Text nodes).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -21,7 +22,9 @@ import {
   isEditableTarget,
   isElementVisibleInDocument,
   isImeComposingEvent,
+  type ImeComposingEventLike,
 } from '../src/index.js'
+import { isElementVisiblyFocusable } from '../src/primitives/primitive-helpers.js'
 
 ensureHappyDom()
 
@@ -46,10 +49,22 @@ test('input guard helpers are registered in UI_SHARED_EXPORTS and disjoint from 
   }
 })
 
-test('isImeComposingEvent handles native/synthetic events, keyCode 229, and blockProcessKeyCode', () => {
+test('isImeComposingEvent preserves mutable ImeComposingEventLike, OR semantics, keyCode 229, and blockProcessKeyCode', () => {
   assert.equal(isImeComposingEvent(null), false)
   assert.equal(isImeComposingEvent(undefined), false)
   assert.equal(isImeComposingEvent({}), false)
+
+  // Public ImeComposingEventLike remains mutable for typed event builders
+  const mutableEvent: ImeComposingEventLike = {}
+  mutableEvent.isComposing = true
+  mutableEvent.keyCode = 13
+  mutableEvent.nativeEvent = { isComposing: false, keyCode: 13 }
+  mutableEvent.nativeEvent.keyCode = 13
+  assert.equal(
+    isImeComposingEvent(mutableEvent),
+    true,
+    '@helmx/ui public isImeComposingEvent preserves OR semantics across top-level and nativeEvent flags',
+  )
 
   // Native KeyboardEvent shapes
   assert.equal(
@@ -107,7 +122,7 @@ test('isImeComposingEvent handles native/synthetic events, keyCode 229, and bloc
   )
 })
 
-test('isElementVisibleInDocument honors connection, stopAt, hidden, inert, aria-hidden, display, visibility, and mocks', () => {
+test('isElementVisibleInDocument honors connection, stopAt, hidden, inert, aria-hidden, display, visibility vs collapse, and mocks', () => {
   assert.equal(isElementVisibleInDocument(null), false)
   assert.equal(isElementVisibleInDocument(undefined), false)
 
@@ -131,14 +146,31 @@ test('isElementVisibleInDocument honors connection, stopAt, hidden, inert, aria-
   document.body.appendChild(root)
   assert.equal(isElementVisibleInDocument(child), true)
 
-  // hidden property and attribute (including hidden="until-found")
+  // boolean hidden property vs hidden="until-found" attribute (preserves baseline DOM visibility vs focusable boundary)
   wrap.hidden = true
   assert.equal(isElementVisibleInDocument(child), false)
+  assert.equal(isElementVisiblyFocusable(child), false)
   wrap.hidden = false
   assert.equal(isElementVisibleInDocument(child), true)
-  wrap.setAttribute('hidden', 'until-found')
-  assert.equal(isElementVisibleInDocument(child), false)
-  wrap.removeAttribute('hidden')
+  assert.equal(isElementVisiblyFocusable(child), true)
+  // Real browsers reflect hidden="until-found" as the string 'until-found' (not boolean true)
+  const untilFoundWrap = document.createElement('div')
+  untilFoundWrap.setAttribute('hidden', 'until-found')
+  Object.defineProperty(untilFoundWrap, 'hidden', { value: 'until-found', configurable: true })
+  const untilFoundBtn = document.createElement('button')
+  untilFoundWrap.appendChild(untilFoundBtn)
+  document.body.appendChild(untilFoundWrap)
+  assert.equal(
+    isElementVisibleInDocument(untilFoundBtn),
+    true,
+    'isElementVisibleInDocument matches baseline el.hidden === true semantics for hidden="until-found"',
+  )
+  assert.equal(
+    isElementVisiblyFocusable(untilFoundBtn),
+    false,
+    'isElementVisiblyFocusable retains closest([hidden]) behavior for hidden="until-found"',
+  )
+  untilFoundWrap.remove()
 
   // inert (opt-in)
   wrap.setAttribute('inert', '')
@@ -161,13 +193,39 @@ test('isElementVisibleInDocument honors connection, stopAt, hidden, inert, aria-
   assert.equal(isElementVisibleInDocument(child), false)
   wrap.style.display = ''
 
-  // visibility: hidden and collapse (opt-in)
+  // visibility: hidden (checkVisibilityStyle) vs visibility: collapse (checkVisibilityCollapse)
   wrap.style.visibility = 'hidden'
   assert.equal(isElementVisibleInDocument(child), true)
   assert.equal(isElementVisibleInDocument(child, { checkVisibilityStyle: true }), false)
   wrap.style.visibility = 'collapse'
-  assert.equal(isElementVisibleInDocument(child, { checkVisibilityStyle: true }), false)
+  assert.equal(
+    isElementVisibleInDocument(child, { checkVisibilityStyle: true }),
+    true,
+    'checkVisibilityStyle alone checks visibility: hidden without expanding to collapse (Web/Notes parity)',
+  )
+  assert.equal(
+    isElementVisibleInDocument(child, { checkVisibilityStyle: true, checkVisibilityCollapse: true }),
+    false,
+    'checkVisibilityCollapse opts into visibility: collapse (Terminal parity)',
+  )
   wrap.style.visibility = ''
+
+  // isElementVisiblyFocusable keeps document.body stop boundary for computed styles
+  document.body.style.display = 'none'
+  try {
+    assert.equal(
+      isElementVisibleInDocument(child),
+      false,
+      'isElementVisibleInDocument inspects document.body',
+    )
+    assert.equal(
+      isElementVisiblyFocusable(child),
+      true,
+      'isElementVisiblyFocusable stops computed-style walk before document.body',
+    )
+  } finally {
+    document.body.style.display = ''
+  }
 
   // Pure duck-typed element without hasAttribute / getAttribute / ownerDocument
   const hiddenParent = { hidden: false, style: { display: 'none' }, parentElement: null }
@@ -178,13 +236,14 @@ test('isElementVisibleInDocument honors connection, stopAt, hidden, inert, aria-
       checkInert: true,
       checkAriaHidden: true,
       checkVisibilityStyle: true,
+      checkVisibilityCollapse: true,
     }),
     true,
   )
   assert.equal(isElementVisibleInDocument(mockHidden), false)
 })
 
-test('isEditableTarget covers form controls, roles, text nodes, and contenteditable inheritance/opt-out', () => {
+test('isEditableTarget matches Web/Notes shortcut guards while isEditableContextMenuTarget keeps its public API behavior', () => {
   assert.equal(isEditableTarget(null), false)
   assert.equal(isEditableTarget(undefined), false)
   assert.equal(isEditableTarget(window), false)
@@ -194,8 +253,6 @@ test('isEditableTarget covers form controls, roles, text nodes, and contentedita
   const input = document.createElement('input')
   const textarea = document.createElement('textarea')
   const select = document.createElement('select')
-  const option = document.createElement('option')
-  select.appendChild(option)
   const button = document.createElement('button')
   const plain = document.createElement('div')
   const roleTextbox = document.createElement('div')
@@ -213,21 +270,11 @@ test('isEditableTarget covers form controls, roles, text nodes, and contentedita
   ceFalseIsland.setAttribute('contenteditable', 'false')
   const ceFalseInner = document.createElement('b')
   ceFalseInner.textContent = 'chip'
-  const nestedInputInFalse = document.createElement('input')
-  ceFalseIsland.append(ceFalseInner, nestedInputInFalse)
+  ceFalseIsland.append(ceFalseInner)
   ceRoot.appendChild(ceFalseIsland)
 
-  const ceInheritInsideTrue = document.createElement('span')
-  ceInheritInsideTrue.setAttribute('contenteditable', 'inherit')
-  const ceInheritTrueChild = document.createElement('em')
-  ceInheritInsideTrue.appendChild(ceInheritTrueChild)
-  ceRoot.appendChild(ceInheritInsideTrue)
-
-  const ceFalseRoot = document.createElement('div')
-  ceFalseRoot.setAttribute('contenteditable', 'false')
-  const ceInheritInsideFalse = document.createElement('span')
-  ceInheritInsideFalse.setAttribute('contenteditable', 'inherit')
-  ceFalseRoot.appendChild(ceInheritInsideFalse)
+  const ceUpperFalse = document.createElement('div')
+  ceUpperFalse.setAttribute('contenteditable', 'FALSE')
 
   const ceEmpty = document.createElement('div')
   ceEmpty.setAttribute('contenteditable', '')
@@ -244,7 +291,7 @@ test('isEditableTarget covers form controls, roles, text nodes, and contentedita
     plain,
     roleTextbox,
     ceRoot,
-    ceFalseRoot,
+    ceUpperFalse,
     ceEmpty,
     cePlaintext,
     ceStandaloneInherit,
@@ -254,10 +301,6 @@ test('isEditableTarget covers form controls, roles, text nodes, and contentedita
   assert.equal(isEditableTarget(input), true)
   assert.equal(isEditableTarget(textarea), true)
   assert.equal(isEditableTarget(select), true)
-  assert.equal(isEditableTarget(option), true)
-  assert.equal(isEditableTarget(select, { includeSelect: false }), false)
-  assert.equal(isEditableTarget(option, { includeSelect: false }), false)
-  assert.equal(isEditableContextMenuTarget(select), false)
   assert.equal(isEditableTarget(button), false)
   assert.equal(isEditableTarget(plain), false)
 
@@ -267,24 +310,30 @@ test('isEditableTarget covers form controls, roles, text nodes, and contentedita
   assert.equal(isEditableTarget(roleTextbox, { includeRoleTextbox: true }), true)
   assert.equal(isEditableTarget(roleTextboxChild, { includeRoleTextbox: true }), true)
 
-  // contenteditable inheritance, explicit false island, nested input, inherit, empty, plaintext-only
+  // contenteditable non-"false" protection matching Web & Notes shortcut guards
   assert.equal(isEditableTarget(ceRoot), true)
   assert.equal(isEditableTarget(ceChild), true)
-  assert.equal(isEditableTarget(ceChild.firstChild), true, 'Text node inside contenteditable is editable')
+  assert.equal(isEditableTarget(ceChild.firstChild), false, 'isEditableTarget checks Element targets only')
   assert.equal(isEditableTarget(ceFalseIsland), false, 'contenteditable="false" opts out inside editable parent')
   assert.equal(isEditableTarget(ceFalseInner), false, 'descendant of contenteditable="false" opts out')
-  assert.equal(isEditableTarget(ceFalseInner.firstChild), false, 'Text node inside contenteditable="false" opts out')
+  assert.equal(isEditableTarget(ceUpperFalse), false, 'case-insensitive false opts out for shortcut guards')
+  assert.equal(isEditableTarget(ceEmpty), true)
+  assert.equal(isEditableTarget(cePlaintext), true)
   assert.equal(
-    isEditableTarget(nestedInputInFalse),
+    isEditableTarget(ceStandaloneInherit),
     true,
-    'native <input> inside contenteditable="false" remains editable',
+    'non-"false" contenteditable="inherit" preserves Web/Notes baseline shortcut protection',
   )
-  assert.equal(isEditableTarget(ceInheritInsideTrue), true, 'contenteditable="inherit" inherits true ancestor')
-  assert.equal(isEditableTarget(ceInheritTrueChild), true)
-  assert.equal(isEditableTarget(ceInheritInsideFalse), false, 'contenteditable="inherit" inherits false ancestor')
-  assert.equal(isEditableTarget(ceEmpty), true, 'empty contenteditable="" is editable')
-  assert.equal(isEditableTarget(cePlaintext), true, 'contenteditable="plaintext-only" is editable')
-  assert.equal(isEditableTarget(ceStandaloneInherit), false, 'root contenteditable="inherit" is not editable')
+
+  // Public isEditableContextMenuTarget remains untouched (Text nodes, no <select>, exact "false" check)
+  assert.equal(isEditableContextMenuTarget(select), false)
+  assert.equal(isEditableContextMenuTarget(ceChild.firstChild), true)
+  assert.equal(isEditableContextMenuTarget(ceFalseIsland), false)
+  assert.equal(
+    isEditableContextMenuTarget(ceUpperFalse),
+    true,
+    'public isEditableContextMenuTarget preserves exact baseline !== "false" check',
+  )
 
   // Fallback to runtime isContentEditable property when no attribute is present
   const dynamicEditable = document.createElement('div')

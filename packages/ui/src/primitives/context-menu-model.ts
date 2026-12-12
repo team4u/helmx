@@ -23,11 +23,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type RefObject,
 } from 'react'
-import {
-  hasSelectionInside,
-  isEditableTarget,
-  resolveElementFromEventTarget,
-} from './primitive-helpers.js'
+import { hasSelectionInside } from './primitive-helpers.js'
 
 export interface ContextMenuPoint {
   x: number
@@ -141,13 +137,27 @@ export interface UseContextMenuTriggerResult<T = true> {
 const PRIMARY_FOCUS_FALLBACK_SELECTOR =
   'button:not([disabled]), a[href], [role="tab"]:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+function resolveElementFromTarget(target: EventTarget | null): Element | null {
+  if (target === null) return null
+  if (typeof Element !== 'undefined' && target instanceof Element) return target
+  if (typeof Node !== 'undefined' && target instanceof Node) return target.parentElement
+  return null
+}
+
 /**
  * Returns `true` when `target` is inside an editable control (`<input>`, `<textarea>`,
  * or `[contenteditable]` other than `"false"`), where the browser's native context menu
  * (Cut/Copy/Paste/Spellcheck) must remain accessible.
  */
 export function isEditableContextMenuTarget(target: EventTarget | null): boolean {
-  return isEditableTarget(target, { includeSelect: false })
+  const element = resolveElementFromTarget(target)
+  if (element === null) return false
+  if (element.closest('input, textarea') !== null) return true
+  const contentEditableHost = element.closest('[contenteditable]')
+  if (contentEditableHost !== null) {
+    return contentEditableHost.getAttribute('contenteditable') !== 'false'
+  }
+  return (element as Partial<HTMLElement>).isContentEditable === true
 }
 
 /**
@@ -255,7 +265,7 @@ function resolveReturnFocusElement(
     const matched = currentTarget.querySelector<HTMLElement>(options.returnFocusSelector)
     if (matched !== null) return matched
   }
-  const targetElement = resolveElementFromEventTarget(target)
+  const targetElement = resolveElementFromTarget(target)
   if (targetElement !== null && currentTarget !== null) {
     const interactive = targetElement.closest<HTMLElement>(PRIMARY_FOCUS_FALLBACK_SELECTOR)
     if (interactive !== null && currentTarget.contains(interactive)) {

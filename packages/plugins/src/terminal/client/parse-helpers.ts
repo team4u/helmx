@@ -1,4 +1,5 @@
 /** Local defensive JSON readers confined strictly inside `terminal/client/` (zero containment escape). */
+import { isElementVisibleInDocument } from '@helmx/ui'
 
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -86,4 +87,17 @@ export function readUniqueStringList(rec: Record<string, unknown>, key: string, 
 /** Return `[key]: value` object fragment only when `value !== undefined`. */
 export function opt<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
   return value !== undefined ? ({ [key]: value } as Record<K, V>) : {}
+}
+
+/**
+ * True when `el` is connected and not hidden inside `<Activity mode="hidden">`,
+ * `hidden`, `inert`, `aria-hidden="true"`, or `display: none` / `visibility: hidden | collapse`.
+ */
+export function isTerminalElementVisible(el: Element | null): boolean {
+  return isElementVisibleInDocument(el, {
+    checkInert: true,
+    checkAriaHidden: true,
+    checkVisibilityStyle: true,
+    checkVisibilityCollapse: true,
+  })
 }

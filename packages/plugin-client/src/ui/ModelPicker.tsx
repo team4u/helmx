@@ -21,7 +21,6 @@ import {
   PopoverTrigger,
   SearchBox,
   SegmentedControl,
-  isImeComposingEvent,
   useFieldControlProps,
 } from '@helmx/ui'
 import { useHostModels } from '../conversation-hooks.js'
@@ -380,7 +379,7 @@ export function ModelPickerControl({
             onEscapeKeyDown={(event) => {
               // Stop Esc from bubbling to the global double-Esc abort handler
               event.stopPropagation()
-              if (isImeComposingEvent(event)) {
+              if (event.isComposing || event.keyCode === 229) {
                 event.preventDefault()
                 return
               }

@@ -1134,4 +1134,39 @@ describe('builtin:changes and remaining 8 plugins keyboard parity', () => {
       'Mod+Enter submits MemoryCreateTopicForm',
     )
   })
+
+  test('Notes & Terminal shared visibility/editable guard entry points preserve collapse and contenteditable=inherit parity', async () => {
+    const { isNotesShortcutScopeActive, resolveNotesSingleKeyAction } = await import(
+      '../src/notes/client/shortcuts.ts'
+    )
+    const { isTerminalElementVisible } = await import('../src/terminal/client/parse-helpers.ts')
+
+    const workspace = document.createElement('div')
+    const overlay = document.createElement('div')
+    overlay.setAttribute('role', 'dialog')
+    document.body.append(workspace, overlay)
+
+    // Notes: visibility: collapse overlay still blocks single-key shortcuts, while visibility: hidden does not
+    overlay.style.visibility = 'collapse'
+    assert.equal(isNotesShortcutScopeActive(workspace), false)
+    // Terminal: visibility: collapse is treated as hidden
+    assert.equal(isTerminalElementVisible(overlay), false)
+
+    overlay.style.visibility = 'hidden'
+    assert.equal(isNotesShortcutScopeActive(workspace), true)
+    assert.equal(isTerminalElementVisible(overlay), false)
+    overlay.remove()
+
+    // Notes: non-"false" [contenteditable="inherit"] keeps blocking single-key shortcuts
+    const ceInherit = document.createElement('div')
+    ceInherit.setAttribute('contenteditable', 'inherit')
+    workspace.appendChild(ceInherit)
+    const keyEvent = new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true })
+    Object.defineProperty(keyEvent, 'target', { value: ceInherit })
+    assert.equal(
+      resolveNotesSingleKeyAction(keyEvent, { hasActiveNote: true, editing: false }),
+      null,
+    )
+    workspace.remove()
+  })
 })

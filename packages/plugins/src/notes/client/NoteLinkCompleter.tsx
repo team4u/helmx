@@ -21,13 +21,13 @@ import {
   LoadingState,
   PopoverHeader,
   PopoverItem,
-  isElementVisibleInDocument,
   isImeComposingEvent,
   resolveLocalizedText,
   useListKeyboardNav,
   useScreenTabHost,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { isVisibleElement } from './shortcuts.ts'
 
 export interface NoteLinkCompleterItem {
   vault: string
@@ -121,13 +121,7 @@ export function NoteLinkCompleter({
       if (isImeComposingEvent(event)) {
         return
       }
-      if (
-        !isElementVisibleInDocument(rootRef.current, {
-          checkInert: true,
-          checkAriaHidden: true,
-          checkVisibilityStyle: true,
-        })
-      ) {
+      if (!isVisibleElement(rootRef.current, { checkInert: true, checkVisibilityStyle: true })) {
         return
       }
       if (event.key === 'Escape') {
