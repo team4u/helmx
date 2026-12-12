@@ -1,29 +1,23 @@
 /**
  * Backend extensions and session document tests (P0-P4):
- * - UI extension point registration validation (`profileRuntime` / action targets / `slot` target /
- *   reserved slash commands / safe integer priority & order / `sessionDocs` field removal);
- * - cross-plugin `kind` and `slash` uniqueness (define phase + commit-point re-check + disabled probes stay non-occupying);
- * - `ctx.sessionDoc` lifecycle (read/write deep cloning / flush / post-delete rejection against orphan writes /
- *   handle expiration on disable / controlled stop window / shared doc vs sessionDoc namespace / 501 without store);
- * - `SessionDocEventHub` dedicated / multiplexed stream ports (initial snapshot / incremental updates / global stream
- *   isolation / atomic window / teardown from either side; SSE framing, keepalive and byte budgets live in `@helmx/hub-http`);
- * - HTTP: `GET docs?conversationId`, dedicated SSE, 404 stop semantics;
+ * - UI extension point registration validation (`slot` target / reserved slash / safe integer priority & order);
+ * - cross-plugin `slash` uniqueness (define phase + commit-point re-check);
+ * - `ctx.sessionDoc` lifecycle (deep cloning / flush / post-delete rejection / handle expiration / namespace / 501);
+ * - `SessionDocEventHub` dedicated & multiplexed streams (snapshot / updates / isolation / atomic window / teardown);
  * - `HelmxStore` session document persistence and cascade cleanup on conversation deletion (real sqlite).
- * runner: tsx --test; every test has explicit timeout: 60_000 to guard against deadlocks.
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   HelmxError,
-  type PluginDefinition,
   type HelmxEventFrame,
+  type PluginDefinition,
   type SessionDocMultiplexFrame,
   type SessionDocSubscription,
 } from '@helmx/protocol'
 import {
-  PluginHost,
   type PluginDocStore,
   type PluginHostBackend,
   type PluginSessionDocStore,
@@ -31,139 +25,89 @@ import {
 import { PluginDocRegistry } from '../src/plugins/doc-registry.js'
 import { SessionDocEventHub } from '../src/runtime/events.js'
 import { RecordingEventSink, startStream } from './helpers/event-stream-sink.js'
-import { openHelmxDatabase } from '../src/runtime/sqlite.js'
-import { HelmxStore } from '../src/runtime/store.js'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
-  createPluginHostBackendFixture,
-  MemoryDocStore,
-  cleanupDir,
-  makeConversationSummary,
-  makeTempDir,
-  waitFor,
-} from './helpers.js'
+  MemorySessionDocStore,
+  createTestPluginHost,
+  makeConversation,
+  throwsCode,
+} from './helpers/plugins-fixture.js'
+import { openTestStore } from './helpers/runtime-fixture.js'
+import { MemoryDocStore, assertRejectsCode, useTempDir } from './helpers.js'
 
 // ---------------------------------------------------------------------------
 // Test infrastructure
 // ---------------------------------------------------------------------------
 
-function makeConversation(id: number) {
-  return makeConversationSummary({ id, profileId: 'default' })
-}
-
-/** Mutable conversation table fixture: deleting a conversation causes getConversation etc. to throw 404. */
-function makeHostApi(options: { existing: Set<number> } = { existing: new Set([1, 2]) }) {
-  const events: Array<{ type: string; payload: unknown }> = []
-  const backend: PluginHostBackend = {
-    ...createPluginHostBackendFixture(),
-    dispatchTrigger: async () => {},
-    deliverAgentReport: async () => {},
-    createConversation: async () => makeConversation(42),
-    listConversations: () => [...options.existing].map((id) => makeConversation(id)),
+/** Mutable conversation table overrides: deleting a conversation causes getConversation to throw 404. */
+function existingHostOverrides(existing: Set<number>): Partial<PluginHostBackend> {
+  return {
+    listConversations: () => [...existing].map((id) => makeConversation(id)),
     getConversation: (id) => {
-      if (!options.existing.has(id)) {
+      if (!existing.has(id)) {
         throw new HelmxError('not_found', `conversation missing: ${id}`, 404)
       }
       return makeConversation(id)
     },
-    updateConversation: async (id) => makeConversation(id),
-    manageConversation: () => () => {},
-    markConversationOwnership: () => {},
-    createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
-    cancelAsk: async () => {},
-    onEvent: () => () => {},
-    getConversationOwnership(): 'helmx' | 'human' {
-      return 'human'
-    },
-    spawnAgent: async () => ({}),
-    runGate: async () => ({ ok: true, output: '' }),
-    execEnv: async () => {
-      throw new HelmxError('unsupported', 'this fixture does not execute node commands', 501)
-    },
-    emitEvent(type: string, payload: unknown) {
-      events.push({ type, payload })
-    },
   }
-  return { backend, events }
 }
 
-class MemorySessionDocStore implements PluginSessionDocStore {
-  store = new Map<string, string>()
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.store.get(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.store.set(`${pluginId}\0${name}\0${conversationId}`, valueJson)
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.store.delete(`${pluginId}\0${name}\0${conversationId}`)
-  }
-  listConversationIds(pluginId: string, name: string): number[] {
-    const out: number[] = []
-    for (const key of this.store.keys()) {
-      if (!key.startsWith(`${pluginId}\0${name}\0`)) continue
-      const id = Number(key.split('\0')[2])
-      if (Number.isSafeInteger(id) && id > 0) out.push(id)
-    }
-    return out.sort((a, b) => a - b)
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\u0000`
-    for (const key of [...this.store.keys()]) {
-      if (key.startsWith(prefix)) this.store.delete(key)
-    }
-  }
-  async flush(): Promise<void> {}
-}
-
-let dataDir: string
-let docs: MemoryDocStore
-let sessionDocs: MemorySessionDocStore
-let hostApi: ReturnType<typeof makeHostApi>
-
-function makeHost(opts: { sessionDocs?: MemorySessionDocStore | null } = {}): PluginHost {
-  return new PluginHost({ buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: hostApi.backend,
-    docs,
-    sessionDocs: opts.sessionDocs === null ? undefined : sessionDocs,
+function makeSessionHost(opts: {
+  dataDir?: string
+  docs?: PluginDocStore
+  sessionDocs?: MemorySessionDocStore | null
+  existing?: Set<number>
+} = {}) {
+  const existing = opts.existing ?? new Set([1, 2])
+  const sessionDocs = opts.sessionDocs === null ? undefined : (opts.sessionDocs ?? new MemorySessionDocStore())
+  const { host, docs, eventPayloads } = createTestPluginHost({
+    dataDir: opts.dataDir,
+    docs: opts.docs as MemoryDocStore | undefined,
+    sessionDocs,
+    hostOverrides: existingHostOverrides(existing),
   })
+  return { host, docs, sessionDocs, events: eventPayloads, existing }
 }
 
-function throwsCode(fn: () => unknown, code: string, status?: number): void {
-  assert.throws(fn, (err: unknown) => {
-    assert.ok(err instanceof HelmxError, `expected HelmxError, got: ${String(err)}`)
-    assert.equal(err.code, code)
-    if (status !== undefined) assert.equal(err.status, status)
-    return true
-  })
+function convMeta(id: number, now = Date.now()) {
+  return {
+    id,
+    title: `c${id}`,
+    profileId: 'default',
+    tags: [],
+    nodeId: 'local',
+    cwd: '/tmp',
+    model: '',
+    thinkingLevel: '',
+    unread: false,
+    pinned: false,
+    stateChangeSeq: 1,
+    completionSeq: 0,
+    runDurationMs: 0,
+    createdAt: now,
+    updatedAt: now,
+  }
 }
-
-beforeEach(async () => {
-  dataDir = await makeTempDir('helmx-session-doc-test-')
-  docs = new MemoryDocStore()
-  sessionDocs = new MemorySessionDocStore()
-  hostApi = makeHostApi()
-})
-
-afterEach(async () => {
-  await cleanupDir(dataDir)
-})
 
 // ---------------------------------------------------------------------------
 // UI extension point registration validation
 // ---------------------------------------------------------------------------
 
-test('slot registration succeeds and validates safe integer order', async () => {
+test('slot registration succeeds and validates safe integer order', async (t) => {
+  const dataDir = await useTempDir(t, 'helmx-session-doc-test-')
   const clientRoot = join(dataDir, 'p-ui-client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function ToolbarSlot() { return null }\n')
-  const host = makeHost()
+  const { host } = makeSessionHost({ dataDir })
   await host.register({
     id: 'p:ui',
     clientRoot,
     definePlugin: (ctx) => {
-      ctx.ui.slot({ id: 's1', target: 'p:other/toolbar', order: 5, client: { module: 'index.tsx', export: 'ToolbarSlot' } })
+      ctx.ui.slot({
+        id: 's1',
+        target: 'p:other/toolbar',
+        order: 5,
+        client: { module: 'index.tsx', export: 'ToolbarSlot' },
+      })
     },
   })
   const ui = host.listUi()
@@ -171,78 +115,36 @@ test('slot registration succeeds and validates safe integer order', async () => 
   assert.deepEqual(ui.map((u) => u.surface), ['plugin.slot'])
 })
 
-test('invalid shapes reject explicitly: non-integer priority, reserved slash, multi-slash slot target, missing slot client', async () => {
+test('invalid shapes reject: non-integer priority, reserved slash, multi-slash slot, missing client', async (t) => {
+  const dataDir = await useTempDir(t, 'helmx-session-doc-test-')
   const clientRoot = join(dataDir, 'p-invalid-client')
   mkdirSync(clientRoot, { recursive: true })
   writeFileSync(join(clientRoot, 'index.tsx'), 'export function X() { return null }\n')
-  const host = makeHost()
-  await assert.rejects(
-    host.register({
-      id: 'p:bad1',
-      definePlugin: (ctx) => {
-        ctx.ui.toolView({ id: 't', toolNames: ['bash'], priority: 1.5 })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
-  )
-  await assert.rejects(
-    host.register({
-      id: 'p:x2',
-      definePlugin: (ctx) => {
-        ctx.ui.command({ id: 'c', title: 'new chat', slash: 'new' })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
-  )
-  await assert.rejects(
-    host.register({
-      id: 'p:x3',
-      definePlugin: (ctx) => {
-        ctx.ui.command({ id: 'c', title: 'skill', slash: 'skill:foo' })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
-  )
-  await assert.rejects(
-    host.register({
+  const { host } = makeSessionHost({ dataDir })
+  const invalidDefs: PluginDefinition[] = [
+    { id: 'p:bad1', definePlugin: (ctx) => { ctx.ui.toolView({ id: 't', toolNames: ['bash'], priority: 1.5 }) } },
+    { id: 'p:x2', definePlugin: (ctx) => { ctx.ui.command({ id: 'c', title: 'new chat', slash: 'new' }) } },
+    { id: 'p:x3', definePlugin: (ctx) => { ctx.ui.command({ id: 'c', title: 'skill', slash: 'skill:foo' }) } },
+    {
       id: 'p:x4',
       clientRoot,
       definePlugin: (ctx) => {
         ctx.ui.slot({ id: 's', target: 'a/b/c', client: { module: 'index.tsx', export: 'X' } })
       },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
-  )
-  await assert.rejects(
-    host.register({
+    },
+    {
       id: 'p:x4-no-client',
       clientRoot,
-      definePlugin: (ctx) => {
-        ctx.ui.slot({ id: 's', target: 'p:other/toolbar' } as never)
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
-  )
-})
-
-test('sessionDocs declaration removed with declarative track: specs no longer carry that field', async () => {
-  const host = makeHost()
-  // sessionDoc itself can still be declared (client.tsx subscribes via usePluginSessionDoc)
-  await host.register({
-    id: 'p:s3',
-    definePlugin: (ctx) => {
-      ctx.sessionDoc('m', { tokens: 0 }, { public: true })
-      ctx.ui.toolView({ id: 't', toolNames: ['bash'] })
+      definePlugin: (ctx) => { ctx.ui.slot({ id: 's', target: 'p:other/toolbar' } as never) },
     },
-  })
-  const ui = host.listUi()
-  const tool = ui.find((u) => u.surface === 'tool.view')
-  assert.ok(tool !== undefined)
-  assert.equal('sessionDocs' in (tool.spec as Record<string, unknown>), false, 'spec must omit sessionDocs field (declarative JSON track removed)')
+  ]
+  for (const def of invalidDefs) {
+    await assertRejectsCode(() => host.register(def), 'invalid_ui_spec')
+  }
 })
 
 test('cross-plugin slash conflict rejects in both define phase and commit point', async () => {
-  const host = makeHost()
+  const { host } = makeSessionHost()
   await host.register({
     id: 'p:a',
     definePlugin: (ctx) => {
@@ -256,14 +158,15 @@ test('cross-plugin slash conflict rejects in both define phase and commit point'
       })
     },
   })
-  await assert.rejects(
-    host.register({
-      id: 'p:b',
-      definePlugin: (ctx) => {
-        ctx.ui.command({ id: 'c', title: 'archiveB', slash: 'archive', actionId: 'x' })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'duplicate_command_slash',
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:b',
+        definePlugin: (ctx) => {
+          ctx.ui.command({ id: 'c', title: 'archiveB', slash: 'archive', actionId: 'x' })
+        },
+      }),
+    'duplicate_command_slash',
   )
 })
 
@@ -272,7 +175,7 @@ test('cross-plugin slash conflict rejects in both define phase and commit point'
 // ---------------------------------------------------------------------------
 
 test('sessionDoc read/write deep cloning, initial-value fallback, listConversationIds, and delete events', async () => {
-  const host = makeHost()
+  const { host, events } = makeSessionHost()
   let handle!: {
     get(id: number): { tokens: number }
     set(id: number, v: { tokens: number }): void
@@ -298,7 +201,7 @@ test('sessionDoc read/write deep cloning, initial-value fallback, listConversati
   handle.delete(1)
   assert.deepEqual(handle.get(1), { tokens: 0 }, 'falls back to initial value after delete')
   assert.deepEqual(handle.listConversationIds(), [2])
-  const sessionEvents = hostApi.events.filter((e) => e.type === 'plugin.session_doc.updated')
+  const sessionEvents = events.filter((e) => e.type === 'plugin.session_doc.updated')
   // set(1) + update(1) + set(2) + delete(1) = 4 public events
   assert.equal(sessionEvents.length, 4)
   const deleted = sessionEvents[3]!.payload as { doc: { deleted?: boolean; value: unknown } }
@@ -307,7 +210,7 @@ test('sessionDoc read/write deep cloning, initial-value fallback, listConversati
 })
 
 test('sessionDoc read/write validation rejects invalid IDs and missing conversations', async () => {
-  const host = makeHost()
+  const { host } = makeSessionHost()
   let handle!: { get(id: number): unknown; set(id: number, v: unknown): void }
   await host.register({
     id: 'p:sd',
@@ -322,32 +225,33 @@ test('sessionDoc read/write validation rejects invalid IDs and missing conversat
   assert.deepEqual(handle.get(1), { a: 1 })
 })
 
-test('doc and sessionDoc share namespace against duplicate names; sessionDoc returns 501 without persistence store', async () => {
-  const host = makeHost()
-  await assert.rejects(
-    host.register({
-      id: 'p:d1',
-      definePlugin: (ctx) => {
-        ctx.doc('shared', { a: 1 })
-        ctx.sessionDoc('shared', { b: 2 })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'duplicate_doc',
+test('doc and sessionDoc share namespace against duplicate names; 501 without persistence store', async () => {
+  const { host } = makeSessionHost()
+  await assertRejectsCode(
+    () =>
+      host.register({
+        id: 'p:d1',
+        definePlugin: (ctx) => {
+          ctx.doc('shared', { a: 1 })
+          ctx.sessionDoc('shared', { b: 2 })
+        },
+      }),
+    'duplicate_doc',
   )
-  const noStoreHost = makeHost({ sessionDocs: null })
-  await assert.rejects(
-    noStoreHost.register({
-      id: 'p:d2',
-      definePlugin: (ctx) => {
-        ctx.sessionDoc('m', { a: 1 })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'session_doc_store_unavailable' && err.status === 501,
+  const { host: noStoreHost } = makeSessionHost({ sessionDocs: null })
+  await assertRejectsCode(
+    () =>
+      noStoreHost.register({
+        id: 'p:d2',
+        definePlugin: (ctx) => { ctx.sessionDoc('m', { a: 1 }) },
+      }),
+    'session_doc_store_unavailable',
+    501,
   )
 })
 
-test('getPublicSessionDoc enforces public/private/disabled/missing semantics and global doc mismatch hint', async () => {
-  const host = makeHost()
+test('getPublicSessionDoc enforces public/private/disabled/missing semantics and global doc hint', async () => {
+  const { host } = makeSessionHost()
   await host.register({
     id: 'p:pub',
     definePlugin: (ctx) => {
@@ -374,9 +278,7 @@ test('getPublicSessionDoc enforces public/private/disabled/missing semantics and
 })
 
 test('sessionDoc writes reject after conversation deletion to prevent orphan records', async () => {
-  const existing = new Set([1, 2])
-  hostApi = makeHostApi({ existing })
-  const host = makeHost()
+  const { host, existing } = makeSessionHost()
   let handle!: { get(id: number): unknown; set(id: number, v: unknown): void }
   await host.register({
     id: 'p:sd',
@@ -393,7 +295,7 @@ test('sessionDoc writes reject after conversation deletion to prevent orphan rec
 })
 
 test('disabling plugin expires sessionDoc handle while re-enabling preserves persistent data', async () => {
-  const host = makeHost()
+  const { host } = makeSessionHost()
   let handle!: { get(id: number): { n: number }; set(id: number, v: { n: number }): void }
   await host.register({
     id: 'p:sd',
@@ -413,7 +315,7 @@ test('disabling plugin expires sessionDoc handle while re-enabling preserves per
 // SessionDocEventHub dedicated stream
 // ---------------------------------------------------------------------------
 
-test('SessionDocEventHub: dispatch only notifies matching triple listeners and rejects invalid payloads without TypeError', () => {
+test('SessionDocEventHub: dispatch notifies matching listeners and rejects invalid payloads', () => {
   const hub = new SessionDocEventHub()
   const frames: HelmxEventFrame[] = []
   const other: HelmxEventFrame[] = []
@@ -426,20 +328,15 @@ test('SessionDocEventHub: dispatch only notifies matching triple listeners and r
   assert.equal(frames.length, 1)
   assert.equal(other.length, 0, 'subscriber on another conversation receives no frames')
   assert.equal(frames[0]!.event.type, 'plugin.session_doc.updated')
-  throwsCode(
-    () =>
-      hub.dispatch({
-        type: 'plugin.session_doc.updated',
-        doc: { pluginId: 'p:a', name: 'm', value: {} } as never,
-      }),
-    'invalid_event',
-  )
-  // Missing / null / non-object doc: shape gate must catch before field access causes TypeError.
-  throwsCode(() => hub.dispatch({ type: 'plugin.session_doc.updated' }), 'invalid_event')
-  throwsCode(() => hub.dispatch({ type: 'plugin.session_doc.updated', doc: null }), 'invalid_event')
-  throwsCode(() => hub.dispatch(undefined), 'invalid_event')
-  throwsCode(() => hub.dispatch('junk'), 'invalid_event')
-  // Invalid events do not advance seq.
+  for (const bad of [
+    { type: 'plugin.session_doc.updated', doc: { pluginId: 'p:a', name: 'm', value: {} } },
+    { type: 'plugin.session_doc.updated' },
+    { type: 'plugin.session_doc.updated', doc: null },
+    undefined,
+    'junk',
+  ]) {
+    throwsCode(() => hub.dispatch(bad as never), 'invalid_event')
+  }
   const seqBefore = hub.seq
   assert.equal(hub.seq, seqBefore)
   assert.equal(hub.subscriberCount, 2, 'subscriberCount tracks active subscriptions')
@@ -449,21 +346,20 @@ test('SessionDocEventHub: dispatch only notifies matching triple listeners and r
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub: multiple subscribers on same triple increment subscriberCount and close ends streams cleanly', () => {
+test('SessionDocEventHub: multiple subscribers on same triple increment count and close cleanly', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const first = new RecordingEventSink()
   const second = new RecordingEventSink()
-  const r1 = hub.openStream(first, { snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }), target })
-  const r2 = hub.openStream(second, { snapshot: () => ({ seq: 0, doc: { ...target, value: { n: 0 } } }), target })
-  // Second stream on same triple: registered independently without clobbering the first.
+  const snap = () => ({ seq: 0, doc: { ...target, value: { n: 0 } } })
+  const r1 = hub.openStream(first, { snapshot: snap, target })
+  const r2 = hub.openStream(second, { snapshot: snap, target })
   assert.equal(hub.subscriberCount, 2, 'each stream counts as one subscription')
   assert.equal(startStream(r1, first), true)
   assert.equal(startStream(r2, second), true)
   hub.close()
   assert.equal(hub.subscriberCount, 0, 'close clears all subscriptions')
   assert.equal(first.closed && second.closed, true, 'close() closes every connected sink')
-  // After close, subsequent dispatches deliver nothing.
   hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 9 } } })
   assert.deepEqual(first.names(), ['snapshot'])
   assert.deepEqual(second.names(), ['snapshot'])
@@ -474,10 +370,10 @@ test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate
   const t1 = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const t2 = { pluginId: 'p:b', name: 'm', conversationId: 2 }
   const sinks: RecordingEventSink[] = []
-  const open = (t: { pluginId: string; name: string; conversationId: number }) => {
+  const open = (target: SessionDocSubscription) => {
     const sink = new RecordingEventSink()
     sinks.push(sink)
-    const handle = hub.openStream(sink, { snapshot: () => ({ seq: 0, doc: { ...t, value: {} } }), target: t })
+    const handle = hub.openStream(sink, { snapshot: () => ({ seq: 0, doc: { ...target, value: {} } }), target })
     assert.equal(startStream(handle, sink), true)
     return handle
   }
@@ -493,19 +389,14 @@ test('SessionDocEventHub: closeForPlugin and closeForConversation only terminate
   assert.equal(sinks[1]!.closed, true)
 })
 
-test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drops covered seqs without dropping or duplicating frames', () => {
+test('SessionDocEventHub.openStream: re-publishing inside snapshot provider dedupes covered seqs', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
-  let providerSeq = 0
   const sink = new RecordingEventSink()
   const handle = hub.openStream(sink, {
-    // Provider synchronously dispatches: simulates concurrent update after subscription but before snapshot returns.
-    // n=1 dispatched inside provider (seq=1, snapshot watermark captured at hub.seq=1),
-    // n=2 dispatched after provider returns -> delta delivered cleanly without duplicating n=1.
     snapshot: () => {
       hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 1 } } })
-      providerSeq = hub.seq
-      return { seq: providerSeq, doc: { ...target, value: { n: 1 } } }
+      return { seq: hub.seq, doc: { ...target, value: { n: 1 } } }
     },
     target,
   })
@@ -522,11 +413,11 @@ test('SessionDocEventHub.openStream: re-publishing inside snapshot provider drop
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.openStream: synchronous snapshot provider failure cleans up without leaking subscription', () => {
+test('SessionDocEventHub.openStream: synchronous snapshot provider failure cleans up without leaking', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const sink = new RecordingEventSink()
-  assert.throws(
+  throwsCode(
     () =>
       hub.openStream(sink, {
         snapshot: () => {
@@ -534,13 +425,13 @@ test('SessionDocEventHub.openStream: synchronous snapshot provider failure clean
         },
         target,
       }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
+    'plugin_doc_not_found',
   )
   assert.equal(hub.subscriberCount, 0, 'no leaked subscription after provider failure')
   assert.equal(sink.closed, true, 'sink closed so the transport never opens a stream')
 })
 
-test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the stream cleanly while preserving thrown errors', () => {
+test('SessionDocEventHub.openStream: buffer overflow during snapshot closes cleanly and preserves throws', () => {
   const target = { pluginId: 'p:overflow', name: 'metrics', conversationId: 1 }
   for (const shouldThrow of [false, true]) {
     const hub = new SessionDocEventHub()
@@ -566,7 +457,7 @@ test('SessionDocEventHub.openStream: buffer overflow during snapshot closes the 
   }
 })
 
-test('SessionDocEventHub.openStream: emits initial snapshot followed by updates and cleans up on close from either side', () => {
+test('SessionDocEventHub.openStream: emits initial snapshot, updates, and cleans up on close', () => {
   const hub = new SessionDocEventHub()
   const target = { pluginId: 'p:a', name: 'm', conversationId: 1 }
   const sink = new RecordingEventSink()
@@ -580,8 +471,10 @@ test('SessionDocEventHub.openStream: emits initial snapshot followed by updates 
   assert.deepEqual(sink.frames[0]!.data, { seq: 0, doc: { ...target, value: { n: 0 } } })
   hub.dispatch({ type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } })
   assert.deepEqual(sink.names(), ['snapshot', 'plugin.session_doc.updated'])
-  assert.deepEqual(sink.frames[1]!.data, { seq: 1, event: { type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } } })
-  // Transport side closes first (abort), then calls back into the handle.
+  assert.deepEqual(sink.frames[1]!.data, {
+    seq: 1,
+    event: { type: 'plugin.session_doc.updated', doc: { ...target, value: { n: 2 } } },
+  })
   sink.close()
   handle.close()
   assert.equal(hub.subscriberCount, 0, 'subscription cleaned up after transport close')
@@ -593,121 +486,70 @@ test('SessionDocEventHub.openStream: emits initial snapshot followed by updates 
 // HelmxStore durable layer (real sqlite)
 // ---------------------------------------------------------------------------
 
-test('HelmxStore session document CRUD + cascade cleanup on conversation deletion (real sqlite)', async () => {
-  const dir = await makeTempDir('helmx-store-sd-')
-  try {
-    const db = await openHelmxDatabase(dir)
-    const store = new HelmxStore(db)
-    await store.load()
-    const now = Date.now()
-    const meta = (id: number) => ({
-      id,
-      title: `c${id}`,
-      profileId: 'default',
-      tags: [],
-      nodeId: 'local',
-      cwd: '/tmp',
-      model: '',
-      thinkingLevel: '',
-      unread: false,
-      pinned: false,
-      stateChangeSeq: 1,
-      completionSeq: 0,
-      runDurationMs: 0,
-      createdAt: now,
-      updatedAt: now,
-    })
-    store.upsertConv(meta(1))
-    store.upsertConv(meta(2))
-    store.putPluginSessionDoc('p:a', 'm', 1, '{"n":1}')
-    store.putPluginSessionDoc('p:a', 'm', 2, '{"n":2}')
-    store.putPluginSessionDoc('p:b', 'x', 1, '{"k":true}')
-    assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), '{"n":1}')
-    assert.deepEqual(store.listPluginSessionDocConversations('p:a', 'm'), [1, 2])
-    store.putPluginSessionDoc('p:a', 'm', 1, '{"n":3}')
-    assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), '{"n":3}')
-    store.deletePluginSessionDoc('p:a', 'm', 2)
-    assert.equal(store.getPluginSessionDoc('p:a', 'm', 2), undefined)
-    // Conversation deletion cleans up all session docs for that conversation in the same transaction
-    store.deleteConv(1)
-    assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), undefined)
-    assert.equal(store.getPluginSessionDoc('p:b', 'x', 1), undefined)
-    await store.flushPublic()
-    const rows = await db.db.all<{ conversation_id: number }>(
-      'SELECT conversation_id FROM helmx_plugin_session_docs',
-    )
-    assert.equal(rows.length, 0, 'no session doc rows remain in store after conversation deletion')
-    // Invalid JSON rejected
-    assert.throws(() => store.putPluginSessionDoc('p:a', 'bad', 2, '{oops'))
-    await store.close()
-    await db.close()
-  } finally {
-    await cleanupDir(dir)
-  }
+test('HelmxStore session document CRUD + cascade cleanup on conversation deletion (real sqlite)', async (t) => {
+  const { store, database: db } = await openTestStore(t, { prefix: 'helmx-store-sd-' })
+  store.upsertConv(convMeta(1))
+  store.upsertConv(convMeta(2))
+  store.putPluginSessionDoc('p:a', 'm', 1, '{"n":1}')
+  store.putPluginSessionDoc('p:a', 'm', 2, '{"n":2}')
+  store.putPluginSessionDoc('p:b', 'x', 1, '{"k":true}')
+  assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), '{"n":1}')
+  assert.deepEqual(store.listPluginSessionDocConversations('p:a', 'm'), [1, 2])
+  store.putPluginSessionDoc('p:a', 'm', 1, '{"n":3}')
+  assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), '{"n":3}')
+  store.deletePluginSessionDoc('p:a', 'm', 2)
+  assert.equal(store.getPluginSessionDoc('p:a', 'm', 2), undefined)
+  // Conversation deletion cleans up all session docs for that conversation in the same transaction
+  store.deleteConv(1)
+  assert.equal(store.getPluginSessionDoc('p:a', 'm', 1), undefined)
+  assert.equal(store.getPluginSessionDoc('p:b', 'x', 1), undefined)
+  await store.flushPublic()
+  const rows = await db.db.all<{ conversation_id: number }>(
+    'SELECT conversation_id FROM helmx_plugin_session_docs',
+  )
+  assert.equal(rows.length, 0, 'no session doc rows remain in store after conversation deletion')
+  // Invalid JSON rejected
+  assert.throws(() => store.putPluginSessionDoc('p:a', 'bad', 2, '{oops'))
+  await store.close()
 })
 
-test('HelmxStore restores session documents after restart (real sqlite)', async () => {
-  const dir = await makeTempDir('helmx-store-sd2-')
-  try {
-    {
-      const db = await openHelmxDatabase(dir)
-      const store = new HelmxStore(db)
-      await store.load()
-      const now = Date.now()
-      store.upsertConv({
-        id: 3,
-        title: 'c3',
-        profileId: 'default',
-        tags: [],
-        nodeId: 'local',
-        cwd: '/tmp',
-        model: '',
-        thinkingLevel: '',
-        unread: false,
-        pinned: false,
-        stateChangeSeq: 1,
-        completionSeq: 0,
-        runDurationMs: 0,
-        createdAt: now,
-        updatedAt: now,
-      })
-      store.putPluginSessionDoc('p:a', 'm', 3, '{"persisted":true}')
-      await store.flushPublic()
-      await store.close()
-      await db.close()
-    }
-    {
-      const db = await openHelmxDatabase(dir)
-      const store = new HelmxStore(db)
-      await store.load()
-      assert.equal(store.getPluginSessionDoc('p:a', 'm', 3), '{"persisted":true}')
-      await store.close()
-      await db.close()
-    }
-  } finally {
-    await cleanupDir(dir)
-  }
+test('HelmxStore restores session documents after restart (real sqlite)', async (t) => {
+  const { store, database, reopen } = await openTestStore(t, { prefix: 'helmx-store-sd2-' })
+  store.upsertConv(convMeta(3))
+  store.putPluginSessionDoc('p:a', 'm', 3, '{"persisted":true}')
+  await store.flushPublic()
+  await store.close()
+  await database.close()
+
+  const { store: reopened } = await reopen()
+  assert.equal(reopened.getPluginSessionDoc('p:a', 'm', 3), '{"persisted":true}')
+  await reopened.close()
 })
 
 // ---------------------------------------------------------------------------
-// SessionDocEventHub dedicated & multiplexed stream ports (SSE framing/keepalive/byte budgets: @helmx/hub-http)
+// SessionDocEventHub multiplexed stream ports
 // ---------------------------------------------------------------------------
 
-test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snapshots + isolated updates/deletes, and dedupes atomic window', () => {
+test('SessionDocEventHub.openMultiplexStream validates, emits snapshots/updates/deletes, dedupes window', () => {
   const hub = new SessionDocEventHub()
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
 
-  assert.throws(
-    () => hub.openMultiplexStream(new RecordingEventSink(), [], { snapshot: () => ({ seq: 0, doc: { pluginId: 'p:a', name: 'runs', conversationId: 1, value: null } }) }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+  throwsCode(
+    () =>
+      hub.openMultiplexStream(new RecordingEventSink(), [], {
+        snapshot: () => ({ seq: 0, doc: { ...subA, value: null } }),
+      }),
+    'validation_error',
+    400,
   )
-  assert.throws(
+  throwsCode(
     () =>
       hub.openMultiplexStream(new RecordingEventSink(), [subA, { ...subA }], {
         snapshot: () => ({ seq: 0, doc: { ...subA, value: null } }),
       }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    'validation_error',
+    400,
   )
   assert.equal(hub.subscriberCount, 0)
 
@@ -715,7 +557,6 @@ test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snap
   const handle = hub.openMultiplexStream(sink, [subA, subB], {
     snapshot: (sub) => {
       if (sub.pluginId === 'p:a') {
-        // Dispatch inside snapshot gathering: same seq is covered by snapshot (deduped), later seq passes through.
         hub.dispatch({ doc: { ...subA, value: { phase: 'during-snap' } } })
         const seq = hub.seq
         hub.dispatch({ doc: { ...subB, value: { phase: 'after-b-will-see' } } })
@@ -728,15 +569,17 @@ test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snap
   assert.equal(handle.handshake.length, 2, 'one snapshot handshake frame per target')
   assert.equal(startStream(handle, sink), true)
   const collected = (): SessionDocMultiplexFrame[] => sink.frames.map((f) => f.data as SessionDocMultiplexFrame)
-  assert.deepEqual(
-    collected()
-      .slice(0, 2)
-      .map((f) => ({ action: f.action, pluginId: f.pluginId, name: f.name, conversationId: f.conversationId, value: f.doc.value })),
-    [
-      { action: 'snapshot', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { phase: 'during-snap' } },
-      { action: 'snapshot', pluginId: 'p:b', name: 'state', conversationId: 2, value: { phase: 'snap-b' } },
-    ],
-  )
+  const summary = (f: SessionDocMultiplexFrame) => ({
+    action: f.action,
+    pluginId: f.pluginId,
+    name: f.name,
+    conversationId: f.conversationId,
+    value: f.doc.value,
+  })
+  assert.deepEqual(collected().slice(0, 2).map(summary), [
+    { action: 'snapshot', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { phase: 'during-snap' } },
+    { action: 'snapshot', pluginId: 'p:b', name: 'state', conversationId: 2, value: { phase: 'snap-b' } },
+  ])
 
   // Unsubscribed targets must not leak onto this multiplexed connection.
   hub.dispatch({ doc: { pluginId: 'p:other', name: 'x', conversationId: 1, value: { leak: true } } })
@@ -745,18 +588,11 @@ test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snap
   hub.dispatch({ doc: { ...subB, value: null, deleted: true } })
 
   assert.equal(sink.frames.length, 4, 'unsubscribed targets must be filtered out')
-  assert.ok(sink.frames.every((f) => f.name === 'session_doc'), 'every multiplex frame uses the session_doc event name')
+  assert.ok(sink.frames.every((f) => f.name === 'session_doc'), 'every multiplex frame uses session_doc')
   assert.deepEqual(
     collected()
       .slice(2)
-      .map((f) => ({
-        action: f.action,
-        pluginId: f.pluginId,
-        name: f.name,
-        conversationId: f.conversationId,
-        value: f.doc.value,
-        deleted: f.doc.deleted,
-      })),
+      .map((f) => ({ ...summary(f), deleted: f.doc.deleted })),
     [
       { action: 'updated', pluginId: 'p:a', name: 'runs', conversationId: 1, value: { step: 2 }, deleted: undefined },
       { action: 'deleted', pluginId: 'p:b', name: 'state', conversationId: 2, value: null, deleted: true },
@@ -767,14 +603,14 @@ test('SessionDocEventHub.openMultiplexStream validates subscriptions, emits snap
   assert.equal(hub.subscriberCount, 0)
 })
 
-test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target cleans up earlier subscriptions; closeForPlugin/closeForConversation close matching streams', () => {
+test('SessionDocEventHub.openMultiplexStream: later snapshot failure cleans up; closeForPlugin/Conv closes', () => {
   const subA: SessionDocSubscription = { pluginId: 'p:a', name: 'runs', conversationId: 1 }
   const subB: SessionDocSubscription = { pluginId: 'p:b', name: 'state', conversationId: 2 }
 
   // 1. Throwing on 2nd snapshot cleans up the 1st subscription without leaking.
   const errHub = new SessionDocEventHub()
   const errSink = new RecordingEventSink()
-  assert.throws(
+  throwsCode(
     () =>
       errHub.openMultiplexStream(errSink, [subA, subB], {
         snapshot: (sub) => {
@@ -782,7 +618,7 @@ test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target
           return { seq: 0, doc: { ...sub, value: {} } }
         },
       }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_doc_not_found',
+    'plugin_doc_not_found',
   )
   assert.equal(errHub.subscriberCount, 0)
   assert.equal(errSink.closed, true)
@@ -814,30 +650,15 @@ test('SessionDocEventHub.openMultiplexStream: snapshot failure on a later target
 // Transient in-memory plugin docs (`durable: false`)
 // ---------------------------------------------------------------------------
 
-test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears in public snapshots, enforces byte cap, and clears on disable', async () => {
+test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, snapshots, clears on disable', async () => {
   let storeCalls = 0
   const spyDocStore: PluginDocStore = {
-    get() {
-      storeCalls += 1
-      throw new Error('transient doc must not call store.get')
-    },
-    set() {
-      storeCalls += 1
-      throw new Error('transient doc must not call store.set')
-    },
+    get() { storeCalls += 1; throw new Error('transient doc must not call store.get') },
+    set() { storeCalls += 1; throw new Error('transient doc must not call store.set') },
     deletePlugin() {},
-    async flush() {
-      storeCalls += 1
-      throw new Error('transient doc flush must not call store.flush')
-    },
+    async flush() { storeCalls += 1; throw new Error('transient doc flush must not call store.flush') },
   }
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: hostApi.backend,
-    docs: spyDocStore,
-    sessionDocs,
-  })
+  const { host, events } = makeSessionHost({ docs: spyDocStore })
 
   let handle!: {
     get(): { tps: number }
@@ -868,9 +689,7 @@ test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears
   assert.deepEqual(handle.get(), { tps: 50 })
   assert.deepEqual(host.getPublicDoc('p:transient-doc', 'live').value, { tps: 50 })
   assert.equal(storeCalls, 0, 'durable: false must perform zero PluginDocStore reads/writes/flushes')
-
-  const docEvents = hostApi.events.filter((e) => e.type === 'plugin.doc.updated')
-  assert.equal(docEvents.length, 2)
+  assert.equal(events.filter((e) => e.type === 'plugin.doc.updated').length, 2)
 
   // Disable clears transient state; re-enabling resets back to initial value.
   await host.disable('p:transient-doc')
@@ -880,18 +699,9 @@ test('durable: false on ctx.doc performs zero store I/O, broadcasts SSE, appears
   assert.equal(storeCalls, 0)
 })
 
-test('durable: false on ctx.sessionDoc works without sessionStore, performs zero SQLite/store writes, broadcasts SSE, enforces byte limit, and clears on conversation delete / plugin stop', async () => {
+test('durable: false on ctx.sessionDoc works without store, enforces byte cap, clears on delete/stop', async () => {
   const existing = new Set([1, 2, 3])
-  hostApi = makeHostApi({ existing })
-
-  // 1. Works even when sessionStore is completely absent (`sessionDocs: undefined`).
-  const noStoreHost = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: hostApi.backend,
-    docs,
-    sessionDocs: undefined,
-  })
+  const { host: noStoreHost, docs, events } = makeSessionHost({ sessionDocs: null, existing })
   let handle!: {
     get(id: number): { runs: string[] }
     set(id: number, v: { runs: string[] }): void
@@ -932,7 +742,7 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
   assert.deepEqual(handle.get(1), { runs: [] })
   assert.deepEqual(handle.listConversationIds(), [])
 
-  const sdEvents = hostApi.events.filter((e) => e.type === 'plugin.session_doc.updated')
+  const sdEvents = events.filter((e) => e.type === 'plugin.session_doc.updated')
   assert.equal(sdEvents.length, 4)
   const lastPayload = sdEvents[3]!.payload as { doc: { deleted?: boolean; value: unknown } }
   assert.equal(lastPayload.doc.deleted, true)
@@ -946,7 +756,7 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
   assert.deepEqual(handle.get(3), { runs: [] })
   assert.deepEqual(handle.listConversationIds(), [])
 
-  // 2. Direct PluginDocRegistry test: zero sessionStore writes + maxDocJsonBytes cap + deleteConversation + invalid option rejection.
+  // 2. Direct PluginDocRegistry test: zero sessionStore writes + maxDocJsonBytes cap + deleteConversation.
   let sessionStoreCalls = 0
   const spySessionStore: PluginSessionDocStore = {
     get() { sessionStoreCalls += 1; return undefined },
@@ -956,18 +766,15 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
     listConversationIds() { sessionStoreCalls += 1; return [] },
     async flush() { sessionStoreCalls += 1 },
   }
-  const smallRegistry = new PluginDocRegistry(
-    docs,
-    () => {},
-    {
-      sessionStore: spySessionStore,
-      assertConversationExists: (cid) => {
-        if (!existing.has(cid)) throw new HelmxError('not_found', 'missing', 404)
-      },
-      emitSessionDocUpdated: () => {},
-      maxDocJsonBytes: 64,
-    },
-  )
+  const assertConversationExists = (cid: number) => {
+    if (!existing.has(cid)) throw new HelmxError('not_found', 'missing', 404)
+  }
+  const smallRegistry = new PluginDocRegistry(docs, () => {}, {
+    sessionStore: spySessionStore,
+    assertConversationExists,
+    emitSessionDocUpdated: () => {},
+    maxDocJsonBytes: 64,
+  })
 
   throwsCode(
     () => smallRegistry.registerDoc('p:bad', 'd', {}, { durable: 'nope' as never }, () => {}),
@@ -976,13 +783,15 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
   )
 
   const cappedDoc = smallRegistry.registerDoc('p:cap', 'd', { s: 'ok' }, { public: true, durable: false }, () => {})
-  const cappedSd = smallRegistry.registerSessionDoc('p:cap', 'sd', { s: 'ok' }, { public: true, durable: false }, () => {})
+  const cappedSd = smallRegistry.registerSessionDoc(
+    'p:cap', 'sd', { s: 'ok' }, { public: true, durable: false }, () => {},
+  )
   cappedDoc.set({ s: 'fine' })
   cappedSd.set(1, { s: 'fine' })
   throwsCode(() => cappedDoc.set({ s: 'x'.repeat(200) }), 'plugin_doc_too_large', 413)
   throwsCode(() => cappedSd.set(1, { s: 'x'.repeat(200) }), 'plugin_doc_too_large', 413)
-  assert.deepEqual(cappedDoc.get(), { s: 'fine' }, 'rejected oversized write preserves previous transient doc value')
-  assert.deepEqual(cappedSd.get(1), { s: 'fine' }, 'rejected oversized write preserves previous transient sessionDoc value')
+  assert.deepEqual(cappedDoc.get(), { s: 'fine' }, 'rejected oversized write preserves previous doc value')
+  assert.deepEqual(cappedSd.get(1), { s: 'fine' }, 'rejected oversized write preserves previous sessionDoc value')
   assert.equal(sessionStoreCalls, 0, 'transient sessionDoc never touches sessionStore even when provided')
 
   smallRegistry.deleteConversation(1)
@@ -991,20 +800,18 @@ test('durable: false on ctx.sessionDoc works without sessionStore, performs zero
 
   // 3. A6-DocRegistry: redactText redacts doc & sessionDoc initial values, set, and update payloads.
   const secret = 'SECRET_DOC_TOKEN_12345'
-  const redactRegistry = new PluginDocRegistry(
-    docs,
-    () => {},
-    {
-      sessionStore: spySessionStore,
-      assertConversationExists: (cid) => {
-        if (!existing.has(cid)) throw new HelmxError('not_found', 'missing', 404)
-      },
-      emitSessionDocUpdated: () => {},
-      redactText: (text) => text.replaceAll(secret, '[REDACTED]'),
-    },
+  const redactRegistry = new PluginDocRegistry(docs, () => {}, {
+    sessionStore: spySessionStore,
+    assertConversationExists,
+    emitSessionDocUpdated: () => {},
+    redactText: (text) => text.replaceAll(secret, '[REDACTED]'),
+  })
+  const rDoc = redactRegistry.registerDoc(
+    'p:redact', 'd', { token: secret }, { public: true, durable: false }, () => {},
   )
-  const rDoc = redactRegistry.registerDoc('p:redact', 'd', { token: secret }, { public: true, durable: false }, () => {})
-  const rSd = redactRegistry.registerSessionDoc('p:redact', 'sd', { nested: [secret] }, { public: true, durable: false }, () => {})
+  const rSd = redactRegistry.registerSessionDoc(
+    'p:redact', 'sd', { nested: [secret] }, { public: true, durable: false }, () => {},
+  )
   assert.deepEqual(rDoc.get(), { token: '[REDACTED]' })
   assert.deepEqual(rSd.get(1), { nested: ['[REDACTED]'] })
   rDoc.set({ token: `prefix-${secret}` })

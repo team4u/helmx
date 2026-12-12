@@ -871,3 +871,18 @@ test('rollbackIsolatedPlugin reports isolated enable + teardown failure via reda
     }
   }
 });
+
+test('pluginDataDirName escapes colons, excludes Windows reserved chars, and preserves colon-free IDs', () => {
+  assert.equal(pluginDataDirName('builtin:mentions'), 'builtin%3Amentions');
+  assert.equal(pluginDataDirName('builtin:workflow'), 'builtin%3Aworkflow');
+  for (const id of ['builtin:mentions', 'builtin:herdr', 'builtin:json-render']) {
+    assert.doesNotMatch(pluginDataDirName(id), /[:/\\*?"<>|]/, `${id} directory name contains invalid character`);
+  }
+  assert.equal(new Set(['builtin:mentions', 'builtin:workflow', 'builtin:memory'].map(pluginDataDirName)).size, 3);
+  for (const id of ['demo-external', 'my.plugin-1', 'Some_Plugin']) {
+    assert.equal(pluginDataDirName(id), id);
+  }
+  for (const id of ['test:probe', 'remote:stub-node', 'builtin:herdr']) {
+    assert.doesNotMatch(pluginDataDirName(id), /:/, `${id} directory name still contains a colon`);
+  }
+});

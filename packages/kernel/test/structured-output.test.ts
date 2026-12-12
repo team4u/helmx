@@ -6,11 +6,13 @@
 
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
+import { fauxAssistantMessage, fauxToolCall, type FauxResponseFactory } from '@earendil-works/pi-ai/providers/faux'
 import {
   extractAcceptedStructuredOutputFromEntries,
   parseSchemaCandidate,
   validateJsonSchema,
 } from '../src/runtime/structured-output.js'
+import { openTestRuntime } from './helpers/runtime-fixture.js'
 
 const objectSchema = { type: 'object', properties: { answer: { type: 'string' } }, required: ['answer'] } as Record<string, unknown>
 
@@ -105,5 +107,57 @@ describe('extractAcceptedStructuredOutputFromEntries', () => {
       { found: true, value: null },
     )
     assert.deepEqual(extractAcceptedStructuredOutputFromEntries([], objectSchema), { found: false })
+  })
+})
+
+describe('concurrent native-spawn structured output', () => {
+  it('isolates validation and result slots per conversation', async (t) => {
+    const kernel = await openTestRuntime(t, { prefix: 'helmx-structured-concurrent-' })
+    let arrived = 0
+    let release!: () => void
+    let rejectBarrier!: (error: Error) => void
+    const bothGenerating = new Promise<void>((resolve, reject) => {
+      release = resolve
+      rejectBarrier = reject
+    })
+    const barrierTimeout = setTimeout(
+      () => rejectBarrier(new Error('both subagents did not enter generation concurrently')),
+      30_000,
+    )
+    const response: FauxResponseFactory = async (context) => {
+      if (context.messages.some((message) => message.role === 'toolResult')) {
+        return fauxAssistantMessage('committed structured result')
+      }
+      arrived += 1
+      if (arrived === 2) release()
+      await bothGenerating
+      const tag = JSON.stringify(context.messages).includes('taskAunique') ? 'A' : 'B'
+      return fauxAssistantMessage([fauxToolCall('register_structured_output', { output: { tag } })], {
+        stopReason: 'toolUse',
+      })
+    }
+    kernel.__faux.setResponses(Array.from({ length: 8 }, () => response))
+    try {
+      const schema = (tag: string) => ({
+        type: 'object',
+        properties: { tag: { const: tag } },
+        required: ['tag'],
+        additionalProperties: false,
+      })
+      const results = await Promise.all([
+        kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'taskAunique', schema: schema('A') }),
+        kernel.agentSpawn.spawnAgent({ parentConversationId: 1, prompt: 'taskBunique', schema: schema('B') }),
+      ])
+      assert.deepEqual(results, [{ tag: 'A' }, { tag: 'B' }])
+      assert.equal(arrived, 2)
+      assert.equal(
+        kernel.__faux.state.callCount,
+        4,
+        'each subagent submits once and wraps up once without cross-conversation interference or repair turns',
+      )
+    } finally {
+      clearTimeout(barrierTimeout)
+      release()
+    }
   })
 })

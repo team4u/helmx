@@ -12,14 +12,14 @@
  *    diagnostic; the CAS check is skipped when no expectedStateSeq is given (derived targets re-check ownership only).
  */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
-import type { ConvMeta } from '../src/runtime/store.js'
-import type { HelmxStore } from '../src/runtime/store.js'
+import { describe, it, test } from 'vitest'
+import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
+import type { ConvMeta, HelmxStore } from '../src/runtime/store.js'
 import {
   assertGuardedMutationTarget,
   assertGuardShape,
 } from '../src/runtime/conversation-service/guarded-mutations.js'
+import { normalizeConversationListFilter } from '../src/runtime/guards/index.js'
 
 function makeHost(options: { ownership: 'human' | 'helmx'; seq?: number; deleted?: boolean; pendingAsks?: number }) {
   const meta = { stateChangeSeq: options.seq ?? 7 } as ConvMeta
@@ -177,4 +177,42 @@ test('rejectIfPendingAsk validates boolean shape (400) and atomically rejects wi
       { action: 'mutation' },
     ),
   )
+})
+
+describe('normalizeConversationListFilter', () => {
+  it('passes every protocol conversation status through as a typed filter', () => {
+    for (const status of CONVERSATION_STATUSES) {
+      assert.deepEqual(normalizeConversationListFilter({ status, all: true }), { status })
+    }
+    assert.deepEqual(normalizeConversationListFilter({ status: 'idle' }), {
+      status: 'idle',
+      ownedBy: 'human',
+      topLevelOnly: true,
+    })
+  })
+
+  it('rejects unknown or empty statuses with 400 validation_error naming the enum', () => {
+    for (const bad of ['paused', 'Working', 'idle ', '']) {
+      const err = capture(() => normalizeConversationListFilter({ status: bad }))
+      assert.ok(err.code === 'validation_error' && err.status === 400, `status=${JSON.stringify(bad)}`)
+      assert.equal(err.message, `status must be ${CONVERSATION_STATUSES.join('|')}`)
+    }
+  })
+
+  it('preserves clear runtime validation errors for mutually exclusive filter combinations', () => {
+    const cases: Array<[Parameters<typeof normalizeConversationListFilter>[0], string]> = [
+      [
+        { all: true, parentConversationId: 1 },
+        'all and parentConversationId are mutually exclusive: ' +
+          'cannot specify both full listing and parent conversation filter',
+      ],
+      [{ topLevelOnly: true, parentConversationId: 1 }, 'topLevelOnly and parentConversationId are mutually exclusive'],
+      [{ topLevelOnly: true, all: true }, 'topLevelOnly and all are mutually exclusive'],
+    ]
+    for (const [input, expectedMsg] of cases) {
+      const err = capture(() => normalizeConversationListFilter(input))
+      assert.ok(err.code === 'validation_error' && err.status === 400)
+      assert.equal(err.message, expectedMsg)
+    }
+  })
 })

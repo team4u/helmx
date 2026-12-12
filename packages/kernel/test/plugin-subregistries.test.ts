@@ -13,7 +13,6 @@ import { HelmxError, type ConversationSummary } from '@helmx/protocol';
 import {
   PluginDocRegistry,
   type PluginDocStore,
-  type PluginSessionDocStore,
 } from '../src/plugins/doc-registry.js';
 import {
   actionToolAlias,
@@ -24,45 +23,11 @@ import { UiRegistry } from '../src/plugins/ui-registry.js';
 import { assertUiCompleterActionBindings } from '../src/plugins/ui-validation.js';
 import { PluginTaskTracker } from '../src/plugins/tracking.js';
 import { MemoryDocStore } from './helpers.js';
+import { MemorySessionDocStore } from './helpers/plugins-fixture.js';
 
 class TrackedDocStore extends MemoryDocStore {
   flushed = false;
   override async flush(): Promise<void> {
-    this.flushed = true;
-  }
-}
-
-/** In-memory triple-key store: stores JSON strings matching real persistence-layer semantics. */
-class MemorySessionDocStore implements PluginSessionDocStore {
-  data = new Map<string, string>();
-  flushed = false;
-  private key(pluginId: string, name: string, conversationId: number): string {
-    return `${pluginId}\u0000${name}\u0000${conversationId}`;
-  }
-  get(pluginId: string, name: string, conversationId: number): string | undefined {
-    return this.data.get(this.key(pluginId, name, conversationId));
-  }
-  put(pluginId: string, name: string, conversationId: number, valueJson: string): void {
-    this.data.set(this.key(pluginId, name, conversationId), valueJson);
-  }
-  delete(pluginId: string, name: string, conversationId: number): void {
-    this.data.delete(this.key(pluginId, name, conversationId));
-  }
-  deletePlugin(pluginId: string): void {
-    const prefix = `${pluginId}\u0000`
-    for (const k of [...this.data.keys()]) {
-      if (k.startsWith(prefix)) this.data.delete(k)
-    }
-  }
-  listConversationIds(pluginId: string, name: string): number[] {
-    const prefix = `${pluginId}\u0000${name}\u0000`;
-    const ids: number[] = [];
-    for (const k of this.data.keys()) {
-      if (k.startsWith(prefix)) ids.push(Number(k.slice(prefix.length)));
-    }
-    return ids;
-  }
-  async flush(): Promise<void> {
     this.flushed = true;
   }
 }

@@ -9,49 +9,126 @@ import { dirname, join } from 'node:path'
 import type { Context } from '@earendil-works/chord/context'
 import { LineScanner, type LineScan } from '@earendil-works/pi-durable/env'
 import { HelmxError } from '@helmx/protocol'
-import { KernelRuntime } from '../../src/runtime/index.js'
+import { KernelRuntime, type KernelRuntimeOptions } from '../../src/runtime/index.js'
 import { openHelmxDatabase, type HelmxDatabase } from '../../src/runtime/sqlite.js'
 import { HelmxStore } from '../../src/runtime/store.js'
 import type { ExecutionTargetPort } from '../../src/runtime/execution-ports.js'
 import type { HelmxToolDeps } from '../../src/runtime/tool-deps.js'
 import { ArtifactService, InMemoryArtifactRepository, SecretStash, ensureDataDir } from '../../src/services/index.js'
 import { createPlatform } from '@helmx/platform'
-import { makeFauxModels } from '../helpers.js'
+import { cleanupDir, makeFauxModels, makeTempDir, type CleanupRegistrar } from '../helpers.js'
 import { createEnvFabric, type EnvFabric } from '@helmx/envfabric'
 
 export type FauxHandle = ReturnType<typeof makeFauxModels>['faux']
+export type TestRuntime = KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }
 
-export interface OpenRuntimeOpts {
-  model?: string
-  watchdogIntervalMs?: number
+export interface OpenRuntimeOpts extends Omit<Partial<KernelRuntimeOptions>, 'dataDir'> {
+  /** Set `false` to skip injecting faux provider/models (keeps default model unset unless `model` is passed). */
+  useFaux?: boolean
+  fauxOptions?: Parameters<typeof makeFauxModels>[0]
 }
 
 /**
  * Faux provider binding: KernelRuntime.open lets options.models inject test Models
  * directly (explicitly for testing); when injected, reloadModels skips overwriting them.
  */
-export async function openRuntime(
-  dir: string,
-  opts: OpenRuntimeOpts = {},
-): Promise<KernelRuntime & { __faux: FauxHandle; __fabric: EnvFabric }> {
-  const { models, faux } = makeFauxModels()
+export async function openRuntime(dir: string, opts: OpenRuntimeOpts = {}): Promise<TestRuntime> {
+  const { useFaux = true, fauxOptions, execution, platform, cwd, model, models: customModels, ...rest } = opts
+  const fauxBundle = useFaux && customModels === undefined ? makeFauxModels(fauxOptions) : undefined
   // Capture the one fabric the kernel creates (tests that need diagnostics / registry reach it through here).
   let createdFabric: EnvFabric | undefined
-  const runtime = await KernelRuntime.open({
-    execution: (ports) => {
+  const executionFactory =
+    execution ??
+    ((ports) => {
       const fabric = createEnvFabric(ports)
       createdFabric = fabric
       return fabric
-    },
-    platform: createPlatform,
+    })
+  const resolvedModel = model !== undefined ? model : fauxBundle !== undefined ? 'faux/faux-1' : undefined
+  const runtime = await KernelRuntime.open({
+    ...rest,
+    execution: executionFactory,
+    platform: platform ?? createPlatform,
     dataDir: dir,
-    cwd: dir,
-    model: opts.model !== undefined ? opts.model : 'faux/faux-1',
-    ...(opts.watchdogIntervalMs !== undefined ? { watchdogIntervalMs: opts.watchdogIntervalMs } : {}),
-    models,
+    cwd: cwd ?? dir,
+    ...(resolvedModel !== undefined ? { model: resolvedModel } : {}),
+    ...(customModels !== undefined
+      ? { models: customModels }
+      : fauxBundle !== undefined
+        ? { models: fauxBundle.models }
+        : {}),
   })
-  if (createdFabric === undefined) throw new Error('openRuntime: kernel did not create its EnvFabric')
-  return Object.assign(runtime, { __faux: faux, __fabric: createdFabric })
+  if (execution === undefined && createdFabric === undefined) {
+    throw new Error('openRuntime: kernel did not create its EnvFabric')
+  }
+  return Object.assign(runtime, {
+    __faux: fauxBundle?.faux as FauxHandle,
+    __fabric: createdFabric as EnvFabric,
+  })
+}
+
+/**
+ * Creates a fresh temp directory and registers `t.onTestFinished` to remove it after the test.
+ */
+export async function createTempDir(t: CleanupRegistrar, prefix = 'helmx-test-'): Promise<string> {
+  const dir = await makeTempDir(prefix)
+  t.onTestFinished(() => cleanupDir(dir))
+  return dir
+}
+
+/**
+ * Opens a `KernelRuntime` against `opts.dir` or a fresh auto-cleaned temp directory, registering
+ * a single `t.onTestFinished` callback that closes the runtime before removing the temp directory.
+ */
+export async function openTestRuntime(
+  t: CleanupRegistrar,
+  opts: OpenRuntimeOpts & { dir?: string; prefix?: string } = {},
+): Promise<TestRuntime> {
+  const { dir: explicitDir, prefix, ...runtimeOpts } = opts
+  const ownedDir = explicitDir === undefined
+  const dir = explicitDir ?? (await makeTempDir(prefix ?? 'helmx-rt-'))
+  let runtime: TestRuntime
+  try {
+    runtime = await openRuntime(dir, runtimeOpts)
+  } catch (err) {
+    if (ownedDir) await cleanupDir(dir).catch(() => {})
+    throw err
+  }
+  t.onTestFinished(async () => {
+    await runtime.close().catch(() => {})
+    if (ownedDir) await cleanupDir(dir)
+  })
+  return runtime
+}
+
+/**
+ * Opens a temporary SQLite `HelmxStore` and registers `t.onTestFinished` to close all opened
+ * databases (including any `reopen()` handles) and clean up the temp directory.
+ */
+export async function openTestStore(
+  t: CleanupRegistrar,
+  options: { parentDir?: string; prefix?: string } = {},
+): Promise<{
+  dir: string
+  store: HelmxStore
+  database: HelmxDatabase
+  reopen: () => Promise<{ store: HelmxStore; database: HelmxDatabase }>
+}> {
+  const dir = await mkdtemp(join(options.parentDir ?? tmpdir(), options.prefix ?? 'helmx-store-'))
+  const openDbs: HelmxDatabase[] = []
+  const open = async () => {
+    const opened = await openStoreAt(dir)
+    openDbs.push(opened.database)
+    return opened
+  }
+  t.onTestFinished(async () => {
+    for (const db of openDbs.reverse()) {
+      await db.close().catch(() => {})
+    }
+    await cleanupDir(dir)
+  })
+  const initial = await open()
+  return { dir, store: initial.store, database: initial.database, reopen: open }
 }
 
 /** Writes a profile (profile.json) under dataDir. */

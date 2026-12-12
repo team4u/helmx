@@ -9,9 +9,10 @@ import { afterAll, beforeAll, describe, it, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { KernelRuntime } from '../src/runtime/index.js'
 import { createPlatform } from '@helmx/platform'
-import type { ConversationSummary } from '@helmx/protocol'
+import type { ConversationSummary, HelmxEventFrame } from '@helmx/protocol'
+import type { ConversationTracker } from '../src/runtime/conversations.js'
 import { cleanupDir, deferred, makeFauxModels, makeTempDir } from './helpers.js'
-import { openRuntime, writeProfile } from './helpers/runtime-fixture.js'
+import { openRuntime, openTestRuntime, writeProfile } from './helpers/runtime-fixture.js'
 import { createEnvFabric } from '@helmx/envfabric'
 
 let root: string
@@ -362,7 +363,7 @@ describe('model resolution chain and mirrors: explicit override > profile.model 
 })
 
 describe('Profile unknown field boundary validation', () => {
-  it('removed runtime field rejects explicitly at save boundary', async () => {
+  it('unknown profile field rejects explicitly at save boundary', async () => {
     const dir = join(root, 'pr1')
     const kernel = await openRuntime(dir, { model: 'faux/faux-1' })
     try {
@@ -656,6 +657,32 @@ describe('conversation management protection and ownership', () => {
       assert.equal(kernel.conversations.listConversations().some((c) => c.id === activeAuto.id), false)
     } finally {
       await kernel.close()
+    }
+  })
+
+  it('late tracker summary after deletion never publishes upsert or resurrects conversation', async (t) => {
+    const kernel = await openTestRuntime(t, { autoResume: false, useFaux: false, prefix: 'helmx-ownership-events-' })
+    const conversation = await kernel.conversations.createConversation({ title: 'background conversation to delete' })
+    kernel.ownership.markOwnership(conversation.id, 'helmx')
+    const staleSummary = kernel.conversations.getConversation(conversation.id)
+    const tracker = (kernel as unknown as { tracker: ConversationTracker }).tracker
+    const callback = tracker.core.events.onSummaryChanged
+    const frames: HelmxEventFrame[] = []
+    const unsubscribe = kernel.events.subscribe((frame) => frames.push(frame))
+    try {
+      await kernel.conversations.deleteConversation(conversation.id)
+      assert.ok(frames.some((frame) => frame.event.type === 'conversation.deleted'))
+      assert.equal(
+        frames.some((frame) => frame.event.type === 'notification'),
+        false,
+        'deleteConversation must not emit UI notification events; clients react to conversation.deleted',
+      )
+      frames.length = 0
+      callback(staleSummary)
+      assert.equal(frames.length, 0, 'late summary for deleted conversation must produce zero new events')
+      assert.ok(!kernel.conversations.listConversations().some((entry) => entry.id === conversation.id))
+    } finally {
+      unsubscribe()
     }
   })
 })

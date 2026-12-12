@@ -5,7 +5,7 @@
  */
 import { strict as assert } from 'node:assert'
 import { describe, it } from 'vitest'
-import { CONVERSATION_STATUSES, HelmxError } from '@helmx/protocol'
+import { CONVERSATION_STATUSES, HelmxError, REQUEST_SCHEMAS } from '@helmx/protocol'
 import {
   assembleHelmxEvent,
   assertSessionDocUpdateShape,
@@ -15,6 +15,12 @@ import {
   validateConversationTurnContextEvent,
 } from '../src/runtime/event-validation.js'
 import { assertHookPayload } from '../src/plugins/hooks.js'
+import {
+  assertBodySchema,
+  parseConversationForkBody,
+  parseInputBody,
+  ValidationError,
+} from '../src/shared/request-validation.js'
 
 const identity = (t: string) => t
 const BAD_NON_NEG_INTS: readonly unknown[] = [-1, 1.5, Number.NaN, '42', Number.MAX_SAFE_INTEGER + 1]
@@ -356,5 +362,55 @@ describe('validateConversationStreamEvent & validateConversationTurnContextEvent
       { ...VALID_TURN_CONTEXT, sections: [{ id: 'a', chars: 10, sha256: '1'.repeat(64), tone: 'err' }] },
     ]
     for (const bad of badContexts) assert.throws(() => validateConversationTurnContextEvent(bad), HelmxError)
+  })
+})
+
+describe('assertBodySchema unknown-field diagnostics', () => {
+  interface TypeBoxIssue {
+    keyword?: string
+    instancePath?: string
+    params?: { additionalProperties?: unknown }
+  }
+  const captureValidation = (fn: () => unknown): ValidationError => {
+    try {
+      fn()
+    } catch (error) {
+      assert.ok(error instanceof ValidationError, `expected ValidationError, got ${String(error)}`)
+      return error
+    }
+    throw new Error('expected a ValidationError to be thrown')
+  }
+
+  it('single unknown field: message names the field and the error contract stays intact', () => {
+    const error = captureValidation(() =>
+      assertBodySchema(REQUEST_SCHEMAS.conversationFork, { entryId: 1, rogue: true }, 'fork body'),
+    )
+    assert.ok(error.status === 400 && error.code === 'validation_error')
+    assert.match(error.message, /^fork body: /)
+    assert.ok(error.message.endsWith(' (unsupported field(s): rogue)'), error.message)
+    const issues = (error.details as { errors: TypeBoxIssue[] }).errors
+    assert.ok(Array.isArray(issues) && issues.some((issue) => issue.keyword === 'additionalProperties'))
+  })
+
+  it('root and nested unknown fields are merged in issue order and deduplicated', () => {
+    const error = captureValidation(() =>
+      parseInputBody({
+        text: 'hi',
+        rogueRoot: 1,
+        references: [
+          { provider: 'core:workspace', id: 'a.ts', label: 'a.ts', rogueNested: 2 },
+          { provider: 'core:workspace', id: 'b.ts', label: 'b.ts', rogueNested: 3 },
+        ],
+      }),
+    )
+    assert.ok(error.message.endsWith(' (unsupported field(s): rogueRoot, rogueNested)'), error.message)
+  })
+
+  it('no suffix for unrelated failures; valid bodies still pass through', () => {
+    const error = captureValidation(() => parseConversationForkBody({ entryId: 0 }))
+    assert.match(error.message, /\/entryId must be >= 1/)
+    assert.doesNotMatch(error.message, /unsupported field/)
+    assert.deepEqual(parseConversationForkBody({ entryId: 5, title: 'ok' }), { entryId: 5, title: 'ok' })
+    assert.deepEqual(parseConversationForkBody({}), {})
   })
 })

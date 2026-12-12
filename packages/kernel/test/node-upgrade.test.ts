@@ -1,34 +1,12 @@
 /**
  * End-to-end tests for node upgrades (Hub-side orchestrator + registry waiters):
- * Real NodeRegistry + /ws/node gateway + configurable in-process node fixture (controlling
- * nodeUpgrade / nodeCheckUpgrade behavior and register/heartbeat timing), wrapped with the full
+ * Real NodeRegistry + /ws/node gateway + configurable in-process node fixture, wrapped with the full
  * Hub HTTP layer (KernelRuntime + startHub) covering GET /api/nodes/:id/upgrade/check and
  * POST /api/nodes/:id/upgrade.
- *
- * Core correctness invariants (verified via real behavior, never source-regex smoke checks):
- * 1. When an in-flight nodeUpgrade RPC disconnects because the candidate supersedes the old socket,
- *    the upgrade outcome may only be confirmed by a matching commit heartbeat from the candidate --
- *    never falsely succeed merely because a new connection appeared or an error was caught;
- * 2. Registration alone (without commit) never succeeds; mismatched attemptId / mismatched version /
- *    spoofed connection commit is rejected; a matching commit (attemptId + version +
- *    previousVersion + positive integer pid) succeeds;
- * 3. A valid commit without an active waiter (local CLI upgrade path) still ACKs true;
- * 4. Error mapping: local 400 / unknown 404 / offline 409 / unsupported 501 / structured failure 400/502 /
- *    unconfirmed timeout 502;
- * 5. HTTP body boundary validation: rejects unknown fields / non-http(s) registryUrl / non-boolean force /
- *    user-supplied attemptId;
- * 6. Manual source-mode rejection (`501 node_upgrade_source_mode`), bare `KernelRuntime` mechanism
- *    boundary (no auto-upgrade policy, `NodeInfo.autoUpgrade` stays `undefined`), and pure
- *    `NodeManager`/`KernelRuntime` lifecycle ports.
- * The node side is a programmable fixture over the shared `@helmx/test-kit/node-ws` transport.
  */
-import { afterAll, beforeAll, describe, test } from 'vitest'
-import { createPlatform } from '@helmx/platform'
+import { describe, test } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { mkdtemp as mkdtempAsync } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import http from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitFor as kitWaitFor } from '@helmx/test-kit/node'
 import { fixtureNodeRegisterInput, openNodeWsConnection } from '@helmx/test-kit/node-ws'
@@ -45,31 +23,19 @@ import type {
   NodeUpgradeRpcInput,
   RpcResult,
 } from '@helmx/protocol'
-import { attachNodeWsGateway, NodeRegistry, HelmxUpgradeBusyError, HelmxUpgradeTimeoutError, createEnvFabric, type HubConnectionLocal } from '@helmx/envfabric'
-import http from 'node:http'
-import { KernelRuntime } from '../src/runtime/runtime.js'
-import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
+import {
+  attachNodeWsGateway,
+  NodeRegistry,
+  HelmxUpgradeBusyError,
+  HelmxUpgradeTimeoutError,
+} from '@helmx/envfabric'
 import { startHub } from '@helmx/hub-http'
-import { createModels } from '@earendil-works/pi-ai/models'
-import { fauxProvider } from '@earendil-works/pi-ai/providers/faux'
+import { hubVersion, normalizeExplicitVersion, compareStrictSemVer } from '../src/runtime/semver.js'
+import { type CleanupRegistrar } from './helpers.js'
+import { openTestRuntime, type TestRuntime } from './helpers/runtime-fixture.js'
 
 const waitFor = (cond: () => boolean | Promise<boolean>, timeoutMs: number, what: string): Promise<void> =>
   kitWaitFor(cond, { timeoutMs, intervalMs: 25, message: `wait timed out: ${what}` })
-
-/** Async mkdtemp alias (creates per-case directories). */
-const mkdtemp = (prefix: string): Promise<string> => mkdtempAsync(prefix)
-
-void mkdtemp
-
-let rootDir: string
-
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-node-upgrade-'))
-})
-
-afterAll(() => {
-  if (rootDir) rmSync(rootDir, { recursive: true, force: true })
-})
 
 // ---------------------------------------------------------------------------
 // version semantics unit
@@ -79,10 +45,9 @@ test('normalizeExplicitVersion: trims and strips single v prefix; rejects invali
   assert.equal(normalizeExplicitVersion('1.2.3'), '1.2.3')
   assert.equal(normalizeExplicitVersion(' v1.2.3 '), '1.2.3')
   assert.equal(normalizeExplicitVersion('V2.0.0-rc.1+build.5'), '2.0.0-rc.1+build.5')
-  assert.throws(() => normalizeExplicitVersion('1.2'), /SemVer/)
-  assert.throws(() => normalizeExplicitVersion('vv1.2.3'), /SemVer/)
-  assert.throws(() => normalizeExplicitVersion('latest'), /SemVer/)
-  assert.throws(() => normalizeExplicitVersion('1.2.3.4'), /SemVer/)
+  for (const bad of ['1.2', 'vv1.2.3', 'latest', '1.2.3.4']) {
+    assert.throws(() => normalizeExplicitVersion(bad), /SemVer/)
+  }
 })
 
 test('compareStrictSemVer: sorts major/minor/patch/prerelease versions', () => {
@@ -95,7 +60,7 @@ test('compareStrictSemVer: sorts major/minor/patch/prerelease versions', () => {
   assert.equal(compareStrictSemVer('1.0.0-alpha', '1.0.0-beta'), -1)
 })
 
-test('hubVersion: read kernel package.json(strictly SemVer)', () => {
+test('hubVersion: read kernel package.json (strictly SemVer)', () => {
   const v = hubVersion()
   assert.match(v, /^\d+\.\d+\.\d+/, `hub version must be strictly SemVer:${v}`)
 })
@@ -104,9 +69,11 @@ test('hubVersion: read kernel package.json(strictly SemVer)', () => {
 // Pure registry layer: beginUpgrade / commit accounting
 // ---------------------------------------------------------------------------
 
-/** Minimal EventEmitter socket stub (same style as node-health.test.ts). */
-class EventEmitterShim {
+class RegistrySocket {
   readonly #listeners = new Map<string, Set<() => void>>()
+  OPEN = 1
+  CLOSED = 3
+  readyState = 1
   on(event: string, listener: () => void): void {
     let set = this.#listeners.get(event)
     if (set === undefined) {
@@ -125,12 +92,6 @@ class EventEmitterShim {
   emit(event: string): void {
     for (const listener of [...(this.#listeners.get(event) ?? [])]) listener()
   }
-}
-
-class RegistrySocket extends EventEmitterShim {
-  OPEN = 1
-  CLOSED = 3
-  readyState = 1
   close(): void {
     this.readyState = 3
     this.emit('close')
@@ -138,6 +99,12 @@ class RegistrySocket extends EventEmitterShim {
 }
 
 type WsLike = import('ws').WebSocket
+
+function useRegistry(t: CleanupRegistrar): NodeRegistry {
+  const registry = new NodeRegistry({ authenticate: () => true })
+  t.onTestFinished(() => registry.close())
+  return registry
+}
 
 async function registerRaw(
   registry: NodeRegistry,
@@ -161,10 +128,14 @@ async function registerRaw(
   return { socket, outcome }
 }
 
+const OK_UPGRADE_RPC: RpcResult<NodeUpgradeResult> = {
+  ok: true,
+  value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true },
+}
+
 describe('node-upgrade (concurrent)', { concurrent: true }, () => {
-test('registry.register: rejects invalid version, installMode, or empty upgradeAttemptId explicitly; stores valid installMode', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
+  test('registry.register: rejects invalid version/installMode/upgradeAttemptId/capabilities', async (t) => {
+    const registry = useRegistry(t)
     const badVersion = await registerRaw(registry, 'n1', { version: '' })
     assert.equal(badVersion.outcome.accepted, false)
     assert.equal(badVersion.outcome.reason, 'invalid version')
@@ -174,10 +145,9 @@ test('registry.register: rejects invalid version, installMode, or empty upgradeA
     const badMode = await registerRaw(registry, 'n3', { installMode: 'dev' as unknown as NodeInstallMode })
     assert.equal(badMode.outcome.accepted, false)
     assert.equal(badMode.outcome.reason, 'invalid installMode')
-    // Malformed capability declaration is rejected explicitly (never coerced into "supported").
-    const rawBadCapability = new RegistrySocket()
+
     const badCapability = await registry.register(
-      rawBadCapability as unknown as WsLike,
+      new RegistrySocket() as unknown as WsLike,
       { nodeId: 'n4', token: 'n4:secret', hostname: 'h', platform: 'test', capabilities: { upgrades: 'yes' } as never },
       () => ({ $close() {} }) as never,
     )
@@ -191,14 +161,10 @@ test('registry.register: rejects invalid version, installMode, or empty upgradeA
     const legacy = await registerRaw(registry, 'n-legacy', { version: '0.2.0' })
     assert.equal(legacy.outcome.accepted, true)
     assert.equal(registry.get('n-legacy')?.installMode, undefined)
-  } finally {
-    await registry.close()
-  }
-})
+  })
 
-test('registry: registration alone (without commit) never resolves waiter; matching commit succeeds', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
+  test('registry: registration alone never resolves waiter; matching commit succeeds', async (t) => {
+    const registry = useRegistry(t)
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
     const handle = registry.beginUpgrade('n1', {
       attemptId: 'a1',
@@ -207,38 +173,31 @@ test('registry: registration alone (without commit) never resolves waiter; match
       timeoutMs: 5_000,
     })
     let settled = false
-    void handle.result.then(
-      () => {
-        settled = true
-      },
-      () => {
-        settled = true
-      },
-    )
-    // Candidate registration (evicts old socket): must not resolve the upgrade waiter.
+    void handle.result.then(() => { settled = true }, () => { settled = true })
+
     const candidate = await registerRaw(registry, 'n1', { version: '1.1.0', upgradeAttemptId: 'a1' })
     assert.equal(candidate.outcome.accepted, true)
     await delay(150)
-    assert.equal(settled, false, 'candidate registration alone (without commit) must not resolve the upgrade waiter')
+    assert.equal(settled, false, 'candidate registration alone (without commit) must not resolve waiter')
     assert.equal(registry.hasUpgradeWaiter('n1'), true)
 
-    // Candidate heartbeat commits (exact match) -> succeeds.
     const ack = registry.noteHeartbeat('n1', candidate.socket as unknown as WsLike, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 4242 },
     })
     assert.equal(ack, true)
-    const result = await handle.result
-    assert.deepEqual(result, { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true, pid: 4242 })
+    assert.deepEqual(await handle.result, {
+      ok: true,
+      previousVersion: '1.0.0',
+      targetVersion: '1.1.0',
+      upgraded: true,
+      pid: 4242,
+    })
     assert.equal(registry.hasUpgradeWaiter('n1'), false)
     socket.close()
-  } finally {
-    await registry.close()
-  }
-})
+  })
 
-test('registry: reject wrong attemptId / wrong version / mismatched previousVersion / invalid pid (never false positive)', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
+  test('registry: reject wrong attemptId / version / previousVersion / pid / forged connection', async (t) => {
+    const registry = useRegistry(t)
     const { socket } = await registerRaw(registry, 'n1', { version: '1.1.0', upgradeAttemptId: 'a1' })
     const handle = registry.beginUpgrade('n1', {
       attemptId: 'a1',
@@ -247,36 +206,22 @@ test('registry: reject wrong attemptId / wrong version / mismatched previousVers
       timeoutMs: 5_000,
     })
     let failed = false
-    void handle.result.then(
-      () => undefined,
-      () => {
-        failed = true
-      },
-    )
+    void handle.result.then(() => undefined, () => { failed = true })
 
     const conn = registry.get('n1')
     assert.notEqual(conn, undefined)
-    // Wrong attemptId.
-    registry.noteHeartbeat('n1', conn!.socket, {
-      upgradeCommit: { attemptId: 'other', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
-    })
-    // Mismatched version (connection registered as 1.1.0, commit claims 9.9.9).
-    registry.noteHeartbeat('n1', conn!.socket, {
-      upgradeCommit: { attemptId: 'a1', version: '9.9.9', previousVersion: '1.0.0', pid: 1 },
-    })
-    // Mismatched previousVersion compared to waiter (prevent cross-contamination from other attempts).
-    registry.noteHeartbeat('n1', conn!.socket, {
-      upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '0.0.1', pid: 1 },
-    })
-    // Non-positive integer pid.
-    registry.noteHeartbeat('n1', conn!.socket, {
-      upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: -3 },
-    })
+    for (const upgradeCommit of [
+      { attemptId: 'other', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
+      { attemptId: 'a1', version: '9.9.9', previousVersion: '1.0.0', pid: 1 },
+      { attemptId: 'a1', version: '1.1.0', previousVersion: '0.0.1', pid: 1 },
+      { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: -3 },
+    ]) {
+      registry.noteHeartbeat('n1', conn!.socket, { upgradeCommit })
+    }
     await delay(100)
     assert.equal(failed, false, 'all invalid commits must not resolve the waiter')
     assert.equal(registry.hasUpgradeWaiter('n1'), true)
 
-    // Forged commit from another node connection (not current connection) must be rejected directly.
     const { socket: stranger } = await registerRaw(registry, 'n2', { version: '1.1.0', upgradeAttemptId: 'a1' })
     const ackStranger = registry.noteHeartbeat('n1', stranger as unknown as WsLike, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
@@ -288,78 +233,60 @@ test('registry: reject wrong attemptId / wrong version / mismatched previousVers
     await assert.rejects(handle.result)
     socket.close()
     stranger.close()
-  } finally {
-    await registry.close()
-  }
-})
+  })
 
-test('registry: heartbeat with commit ACKs actual acceptance result; plain heartbeat always ACKs true', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
-    // No waiter: valid commit (local CLI path) ACKs true.
+  test('registry: heartbeat with commit ACKs acceptance result; plain heartbeat ACKs true', async (t) => {
+    const registry = useRegistry(t)
     const { socket: solo } = await registerRaw(registry, 'n-cli', { version: '2.0.0', upgradeAttemptId: 'cli-1' })
-    const ackCli = registry.noteHeartbeat('n-cli', solo as unknown as WsLike, {
-      upgradeCommit: { attemptId: 'cli-1', version: '2.0.0', previousVersion: '1.9.0', pid: 11 },
-    })
-    assert.equal(ackCli, true, 'valid commit without waiter (local CLI upgrade) should ACK true')
+    assert.equal(
+      registry.noteHeartbeat('n-cli', solo as unknown as WsLike, {
+        upgradeCommit: { attemptId: 'cli-1', version: '2.0.0', previousVersion: '1.9.0', pid: 11 },
+      }),
+      true,
+      'valid commit without waiter (local CLI upgrade) should ACK true',
+    )
 
-    // With waiter: mismatched commit ACKs false (node must not mistake rejection for Hub confirmation).
     const { socket } = await registerRaw(registry, 'n1', { version: '1.1.0', upgradeAttemptId: 'a1' })
     registry.beginUpgrade('n1', { attemptId: 'a1', targetVersion: '1.1.0', previousVersion: '1.0.0', timeoutMs: 5_000 })
-    const badAttempt = registry.noteHeartbeat('n1', socket as unknown as WsLike, {
-      upgradeCommit: { attemptId: 'wrong', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
-    })
-    assert.equal(badAttempt, false, 'wrong attemptId commit must Nack (ACK false)')
-    const badVersion = registry.noteHeartbeat('n1', socket as unknown as WsLike, {
-      upgradeCommit: { attemptId: 'a1', version: '9.9.9', previousVersion: '1.0.0', pid: 1 },
-    })
-    assert.equal(badVersion, false, 'wrong version commit must ACK false')
-    const badPrevious = registry.noteHeartbeat('n1', socket as unknown as WsLike, {
-      upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '0.0.1', pid: 1 },
-    })
-    assert.equal(badPrevious, false, 'wrong previousVersion commit must ACK false')
-    const malformed = registry.noteHeartbeat('n1', socket as unknown as WsLike, {
-      upgradeCommit: { attemptId: 'a1' } as never,
-    })
-    assert.equal(malformed, false, 'malformed commit with missing fields must ACK false')
+    for (const bad of [
+      { attemptId: 'wrong', version: '1.1.0', previousVersion: '1.0.0', pid: 1 },
+      { attemptId: 'a1', version: '9.9.9', previousVersion: '1.0.0', pid: 1 },
+      { attemptId: 'a1', version: '1.1.0', previousVersion: '0.0.1', pid: 1 },
+      { attemptId: 'a1' } as never,
+    ]) {
+      assert.equal(registry.noteHeartbeat('n1', socket as unknown as WsLike, { upgradeCommit: bad }), false)
+    }
     assert.equal(registry.hasUpgradeWaiter('n1'), true, 'rejected commits must not affect waiter')
+    assert.equal(registry.noteHeartbeat('n1', socket as unknown as WsLike, {}), true)
 
-    // Plain heartbeat (without commit) always returns true.
-    const plain = registry.noteHeartbeat('n1', socket as unknown as WsLike, {})
-    assert.equal(plain, true)
-
-    // Matching commit ACKs true and resolves waiter.
     const matched = registry.noteHeartbeat('n1', socket as unknown as WsLike, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 22 },
     })
     assert.equal(matched, true)
     assert.equal(registry.hasUpgradeWaiter('n1'), false)
-  } finally {
-    await registry.close()
-  }
-})
+  })
 
-test('registry: reject concurrent beginUpgrade on same node; original socket disconnect does not clear waiter', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
+  test('registry: reject concurrent beginUpgrade; original socket disconnect preserves waiter', async (t) => {
+    const registry = useRegistry(t)
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
     registry.beginUpgrade('n1', { attemptId: 'a1', targetVersion: '1.1.0', previousVersion: '1.0.0', timeoutMs: 5_000 })
     assert.throws(
-      () => registry.beginUpgrade('n1', { attemptId: 'a2', targetVersion: '1.2.0', previousVersion: '1.0.0', timeoutMs: 1_000 }),
+      () =>
+        registry.beginUpgrade('n1', {
+          attemptId: 'a2',
+          targetVersion: '1.2.0',
+          previousVersion: '1.0.0',
+          timeoutMs: 1_000,
+        }),
       HelmxUpgradeBusyError,
     )
-    // Old socket disconnects (expected during upgrade): waiter stays alive waiting for candidate commit.
     socket.close()
     await delay(100)
-    assert.equal(registry.hasUpgradeWaiter('n1'), true, 'original socket disconnect must not resolve upgrade waiter')
-  } finally {
-    await registry.close()
-  }
-})
+    assert.equal(registry.hasUpgradeWaiter('n1'), true, 'original socket disconnect must not resolve waiter')
+  })
 
-test('registry: original RPC disconnect followed by candidate commit still succeeds; timeout fails explicitly', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
-  try {
+  test('registry: original RPC disconnect + candidate commit succeeds; timeout fails explicitly', async (t) => {
+    const registry = useRegistry(t)
     const { socket } = await registerRaw(registry, 'n1', { version: '1.0.0' })
     const handle = registry.beginUpgrade('n1', {
       attemptId: 'a1',
@@ -367,7 +294,7 @@ test('registry: original RPC disconnect followed by candidate commit still succe
       previousVersion: '1.0.0',
       timeoutMs: 5_000,
     })
-    socket.close() // Simulate old RPC transport closing
+    socket.close()
     const candidate = await registerRaw(registry, 'n1', { version: '1.1.0', upgradeAttemptId: 'a1' })
     registry.noteHeartbeat('n1', candidate.socket as unknown as WsLike, {
       upgradeCommit: { attemptId: 'a1', version: '1.1.0', previousVersion: '1.0.0', pid: 7 },
@@ -376,311 +303,210 @@ test('registry: original RPC disconnect followed by candidate commit still succe
     assert.equal(result.ok, true)
     assert.equal(result.upgraded, true)
     assert.equal(result.pid, 7)
-  } finally {
-    await registry.close()
-  }
 
-  // Timeout path.
-  const registry2 = new NodeRegistry({ authenticate: () => true })
-  try {
+    // Timeout path.
+    const registry2 = useRegistry(t)
     await registerRaw(registry2, 'n1', { version: '1.0.0' })
-    const handle = registry2.beginUpgrade('n1', {
+    const handle2 = registry2.beginUpgrade('n1', {
       attemptId: 'a1',
       targetVersion: '1.1.0',
       previousVersion: '1.0.0',
       timeoutMs: 200,
     })
-    await assert.rejects(handle.result, HelmxUpgradeTimeoutError)
+    await assert.rejects(handle2.result, HelmxUpgradeTimeoutError)
     assert.equal(registry2.hasUpgradeWaiter('n1'), false)
-  } finally {
-    await registry2.close()
-  }
-})
-
-// ---------------------------------------------------------------------------
-// Full Hub (KernelRuntime + startHub) + programmable node fixture
-// ---------------------------------------------------------------------------
-
-/**
- * Programmable WS node fixture over `@helmx/test-kit/node-ws`: connects via real /ws/node and
- * handles nodeCheckUpgrade / nodeUpgrade (behavior scripted per test case). Typical upgrade
- * scenario: after nodeUpgrade returns, disconnects the old connection, then reconnects with
- * candidate identity (new version + attemptId) and either commits via heartbeat per plan or
- * skips commit.
- */
-interface FixturePlan {
-  /** Synthesized return value for nodeUpgrade RPC. */
-  rpcResult: RpcResult<NodeUpgradeResult>
-  /** Never return from RPC (simulates legacy node hanging; overall operation must still have a deadline). */
-  hang?: boolean
-  /** After RPC returns, disconnect old connection and reconnect with candidate identity (version=plan.candidateVersion). */
-  reconnect?: { candidateVersion: string; previousVersion?: string; installMode?: NodeInstallMode }
-  /** Commit after candidate registration (false = do not commit; defaults to exact matching commit). */
-  commit?: false | { attemptId: string; version: string; previousVersion: string; pid: number }
-  /** Delay in ms between candidate registration and commit (simulates transport disconnect landing first, commit arriving later). */
-  commitDelayMs?: number
-  /**
-   * RPC reply never arrives: after reconnect completes (candidate evicts old socket),
-   * nodeUpgrade returns a never-resolving Promise to simulate in-flight RPC being closed.
-   * Covers real chain: registry #evict -> old rpc $close -> birpc rejects in-flight
-   * call -> ws-gateway onGeneralError swallows rejection -> Hub resolves undefined.
-   */
-  deferReplyUntilReplaced?: boolean
-}
-
-interface FixtureNode {
-  nodeId: string
-  close(): void
-}
-
-async function connectFixtureNode(
-  wsUrl: string,
-  nodeId: string,
-  nodeToken: string,
-  version: string,
-  options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
-): Promise<
-  FixtureNode & {
-    setPlan(plan: FixturePlan): void
-    upgradeCalls: NodeUpgradeRpcInput[]
-  }
-> {
-  const upgradeCalls: NodeUpgradeRpcInput[] = []
-  const candidateClosers: Array<() => void> = []
-  const state = {
-    plan: options.initialPlan as FixturePlan | undefined,
-  }
-  const connection = await openNodeWsConnection(wsUrl, nodeId, {
-    nodeCheckUpgrade: async () => {
-      return { ok: true, value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true } } as RpcResult<NodeUpgradeCheckResult>
-    },
-    nodeUpgrade: async (input: NodeUpgradeRpcInput) => {
-      upgradeCalls.push(input)
-      const plan = state.plan
-      if (plan === undefined) {
-        return { ok: false, error: { code: 'unknown', message: 'fixture did not configure an upgrade plan' } }
-      }
-      if (plan.hang === true) {
-        // Never returns (nor reconnects): verifies Hub overall timeout still has an upper bound.
-        return new Promise<RpcResult<NodeUpgradeResult>>(() => undefined)
-      }
-      if (plan.reconnect !== undefined) {
-        // Simulates real upgrade: reply RPC first (old connection stays open), then disconnect asynchronously and reconnect as candidate.
-        const reconnectVersion = plan.reconnect.candidateVersion
-        const attemptId = input.attemptId ?? ''
-        setTimeout(() => {
-          connection.close()
-          void connectCandidate(wsUrl, nodeId, nodeToken, reconnectVersion, attemptId, plan, candidateClosers)
-        }, 30).unref()
-      }
-      if (plan.deferReplyUntilReplaced === true) {
-        // In-flight RPC evicted: after candidate registers, old socket birpc closes via $close, so this side's
-        // birpc reply fails to send on the disconnected socket — never resolve, exercising the real Hub
-        // chain (evict -> $close -> onGeneralError swallows rejection).
-        return new Promise<RpcResult<NodeUpgradeResult>>(() => undefined)
-      }
-      return plan.rpcResult
-    },
   })
 
-  // Initial registration (current version + optional installMode).
-  const registered = await connection.rpc.register(
-    fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }),
-  )
-  if (!registered.ok) {
-    // Fail closed on a half-connected node: drop the socket so a rejected fixture never lingers.
-    connection.close()
-    throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
+  // -------------------------------------------------------------------------
+  // Full Hub (KernelRuntime + startHub) + programmable node fixture
+  // -------------------------------------------------------------------------
+
+  interface FixturePlan {
+    rpcResult: RpcResult<NodeUpgradeResult>
+    hang?: boolean
+    reconnect?: { candidateVersion: string; previousVersion?: string; installMode?: NodeInstallMode }
+    commit?: false | { attemptId: string; version: string; previousVersion: string; pid: number }
+    commitDelayMs?: number
+    deferReplyUntilReplaced?: boolean
   }
 
-  return {
-    nodeId,
-    upgradeCalls,
-    setPlan(plan) {
-      state.plan = plan
-    },
-    close() {
-      for (const closeCandidate of candidateClosers.splice(0)) closeCandidate()
-      connection.close()
-    },
+  interface HubApp {
+    kernel: TestRuntime
+    hub: Awaited<ReturnType<typeof startHub>>
+    token: string
+    close(): Promise<void>
   }
-}
 
-/** Candidate connection: new socket registers new version + attemptId and commits per plan. */
-async function connectCandidate(
-  wsUrl: string,
-  nodeId: string,
-  nodeToken: string,
-  version: string,
-  attemptId: string,
-  plan: FixturePlan,
-  candidateClosers: Array<() => void> = [],
-): Promise<void> {
-  // The candidate answers nothing on its own side: it only registers and commits through the gateway.
-  const connection = await openNodeWsConnection(wsUrl, nodeId, {}).catch(() => undefined)
-  if (connection === undefined) return
-  candidateClosers.push(connection.close)
-  const outcome = await connection.rpc
-    .register(
-      fixtureNodeRegisterInput({
-        nodeId,
-        nodeToken,
-        version,
-        installMode: plan.reconnect?.installMode,
-        upgradeAttemptId: attemptId,
-      }),
-    )
-    .catch(() => undefined)
-  if (outcome === undefined || !outcome.ok) return
-  // Candidate commit: defaults to a full match; false skips committing (tests registration without commit);
-  // commitDelayMs delays sending commit (simulating transport disconnect arriving first, commit later).
-  const commit = plan.commit
-  if (commit === false) return
-  const sendCommit = async (): Promise<void> => {
-    const payload: NodeHeartbeatInput = {
-      upgradeCommit:
-        commit !== undefined
-          ? commit
-          : {
-              attemptId,
-              version,
-              previousVersion: plan.reconnect?.previousVersion ?? '1.0.0',
-              pid: 4321,
-            },
+  async function connectCandidate(
+    wsUrl: string,
+    nodeId: string,
+    nodeToken: string,
+    version: string,
+    attemptId: string,
+    plan: FixturePlan,
+    candidateClosers: Array<() => void> = [],
+  ): Promise<void> {
+    const connection = await openNodeWsConnection(wsUrl, nodeId, {}).catch(() => undefined)
+    if (connection === undefined) return
+    candidateClosers.push(connection.close)
+    const outcome = await connection.rpc
+      .register(
+        fixtureNodeRegisterInput({
+          nodeId,
+          nodeToken,
+          version,
+          installMode: plan.reconnect?.installMode,
+          upgradeAttemptId: attemptId,
+        }),
+      )
+      .catch(() => undefined)
+    const commit = plan.commit
+    if (outcome === undefined || !outcome.ok || commit === false) return
+    const sendCommit = async (): Promise<void> => {
+      const payload: NodeHeartbeatInput = {
+        upgradeCommit:
+          commit !== undefined
+            ? commit
+            : { attemptId, version, previousVersion: plan.reconnect?.previousVersion ?? '1.0.0', pid: 4321 },
+      }
+      await connection.rpc.heartbeat(nodeId, payload).catch(() => undefined)
     }
-    await connection.rpc.heartbeat(nodeId, payload).catch(() => undefined)
+    if ((plan.commitDelayMs ?? 0) > 0) {
+      setTimeout(() => { void sendCommit() }, plan.commitDelayMs).unref()
+      return
+    }
+    await sendCommit()
   }
-  if ((plan.commitDelayMs ?? 0) > 0) {
-    setTimeout(() => {
-      void sendCommit()
-    }, plan.commitDelayMs).unref()
-    return
-  }
-  await sendCommit()
-}
 
-/** Starts a bare KernelRuntime + startHub HTTP gateway (without Hub auto-upgrade coordinator). */
-async function openHubApp(
-  dir: string,
-  options: {
-    autoResume?: boolean
-    /**
-     * Commit-confirmation budget handed to the Hub (`KernelRuntime.nodeUpgradeTimeoutMs`); default 250ms.
-     * Why: the short default serves the cases that must fail explicitly when no commit ever arrives (they
-     * only finish quickly through the timeout). Success-path cases wait for a real WS reconnect + candidate
-     * `register` round trip + commit heartbeat, which a slow runner (Windows CI) can stretch past 250ms, so
-     * they pass a generous budget; what they assert is unchanged (only the commit confirms the upgrade).
-     */
-    nodeUpgradeTimeoutMs?: number
-    faux?: ReturnType<typeof fauxProvider>
-  } = {},
-): Promise<{
-  kernel: KernelRuntime
-  hub: Awaited<ReturnType<typeof startHub>>
-  token: string
-  faux: ReturnType<typeof fauxProvider>
-  close(): Promise<void>
-}> {
-  const models = createModels()
-  const faux = options.faux ?? fauxProvider()
-  models.setProvider(faux.provider)
-  const kernel = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    models: models as never,
-    nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 250,
-    ...(options.autoResume !== undefined ? { autoResume: options.autoResume } : {}),
-  })
-  const hub = await startHub({
-    kernel: kernel as never,
-    port: 0,
-  })
-  const authStatus = await kernel.auth.status()
-  const { token } = authStatus.configured
-    ? await kernel.auth.login('node-upgrade-pass-12345')
-    : await kernel.auth.setup('node-upgrade-pass-12345')
-  return {
-    kernel,
-    hub,
-    token,
-    faux,
-    close: async () => {
-      await hub.close()
-      await kernel.close()
-    },
-  }
-}
-
-/** Issues a node credential and connects the fixture node. */
-async function provisionNode(
-  hubUrl: string,
-  token: string,
-  nodeId: string,
-  version: string,
-  options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
-): Promise<Awaited<ReturnType<typeof connectFixtureNode>> & { nodeToken: string }> {
-  const issue = await fetch(`${hubUrl}/api/nodes/issue`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-    body: JSON.stringify({ nodeId }),
-  })
-  assert.equal(issue.status, 201, 'issuing node token failed')
-  const { token: nodeToken } = (await issue.json()) as { token: string }
-  const wsUrl = hubUrl.replace(/^http/, 'ws')
-  const connected = await connectFixtureNode(wsUrl, nodeId, nodeToken, version, options)
-  return Object.assign(connected, { nodeToken })
-}
-
-function authHeaders(token: string): Record<string, string> {
-  return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
-}
-
-// ---------------------------------------------------------------------------
-// HTTP / RPC integration: upgrade orchestration (success, false-success guard, error mapping)
-// ---------------------------------------------------------------------------
-
-test('upgrade: candidate registration alone (without commit) never succeeds -- explicit unconfirmed error', async () => {
-  const dir = await mkdtemp(join(rootDir, 'no-commit-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-no-commit', '1.0.0')
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-      reconnect: { candidateVersion: '1.1.0' },
-      commit: false, // candidate registers but never commits
+  async function connectFixtureNode(
+    wsUrl: string,
+    nodeId: string,
+    nodeToken: string,
+    version: string,
+    options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
+  ) {
+    const upgradeCalls: NodeUpgradeRpcInput[] = []
+    const candidateClosers: Array<() => void> = []
+    const state = { plan: options.initialPlan as FixturePlan | undefined }
+    const connection = await openNodeWsConnection(wsUrl, nodeId, {
+      nodeCheckUpgrade: async () =>
+        ({
+          ok: true,
+          value: { currentVersion: version, latestVersion: '9.9.9', updateAvailable: true },
+        }) as RpcResult<NodeUpgradeCheckResult>,
+      nodeUpgrade: async (input: NodeUpgradeRpcInput) => {
+        upgradeCalls.push(input)
+        const plan = state.plan
+        if (plan === undefined) {
+          return { ok: false, error: { code: 'unknown', message: 'fixture did not configure an upgrade plan' } }
+        }
+        if (plan.hang === true) return new Promise<RpcResult<NodeUpgradeResult>>(() => undefined)
+        if (plan.reconnect !== undefined) {
+          const reconnectVersion = plan.reconnect.candidateVersion
+          const attemptId = input.attemptId ?? ''
+          setTimeout(() => {
+            connection.close()
+            void connectCandidate(wsUrl, nodeId, nodeToken, reconnectVersion, attemptId, plan, candidateClosers)
+          }, 30).unref()
+        }
+        if (plan.deferReplyUntilReplaced === true) return new Promise<RpcResult<NodeUpgradeResult>>(() => undefined)
+        return plan.rpcResult
+      },
     })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-no-commit/upgrade`, {
+
+    const registered = await connection.rpc.register(
+      fixtureNodeRegisterInput({ nodeId, nodeToken, version, installMode: options.installMode }),
+    )
+    if (!registered.ok) {
+      connection.close()
+      throw new Error(`fixture register failed:${registered.reason ?? 'unknown'}`)
+    }
+    return {
+      nodeId,
+      upgradeCalls,
+      setPlan(plan: FixturePlan) { state.plan = plan },
+      close() {
+        for (const closeCandidate of candidateClosers.splice(0)) closeCandidate()
+        connection.close()
+      },
+    }
+  }
+
+  async function openHubApp(
+    t: CleanupRegistrar,
+    options: { autoResume?: boolean; nodeUpgradeTimeoutMs?: number } = {},
+  ): Promise<HubApp> {
+    const kernel = await openTestRuntime(t, {
+      prefix: 'helmx-node-upgrade-',
+      nodeUpgradeTimeoutMs: options.nodeUpgradeTimeoutMs ?? 250,
+      ...(options.autoResume !== undefined ? { autoResume: options.autoResume } : {}),
+    })
+    const hub = await startHub({ kernel: kernel as never, port: 0 })
+    let closed = false
+    const close = async () => {
+      if (closed) return
+      closed = true
+      await hub.close().catch(() => undefined)
+      await kernel.close().catch(() => undefined)
+    }
+    t.onTestFinished(close)
+    const authStatus = await kernel.auth.status()
+    const { token } = authStatus.configured
+      ? await kernel.auth.login('node-upgrade-pass-12345')
+      : await kernel.auth.setup('node-upgrade-pass-12345')
+    return { kernel, hub, token, close }
+  }
+
+  function authHeaders(token: string): Record<string, string> {
+    return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+  }
+
+  function postUpgrade(app: HubApp, nodeId: string, body: unknown = { targetVersion: '1.1.0' }): Promise<Response> {
+    return fetch(`${app.hub.url}/api/nodes/${nodeId}/upgrade`, {
       method: 'POST',
       headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
+      body: JSON.stringify(body),
     })
+  }
+
+  async function provisionNode(
+    t: CleanupRegistrar,
+    app: HubApp,
+    nodeId: string,
+    version: string,
+    options: { installMode?: NodeInstallMode; initialPlan?: FixturePlan } = {},
+  ) {
+    const issue = await fetch(`${app.hub.url}/api/nodes/issue`, {
+      method: 'POST',
+      headers: authHeaders(app.token),
+      body: JSON.stringify({ nodeId }),
+    })
+    assert.equal(issue.status, 201, 'issuing node token failed')
+    const { token: nodeToken } = (await issue.json()) as { token: string }
+    const connected = await connectFixtureNode(app.hub.url.replace(/^http/, 'ws'), nodeId, nodeToken, version, options)
+    t.onTestFinished(() => connected.close())
+    return Object.assign(connected, { nodeToken })
+  }
+
+  // -------------------------------------------------------------------------
+  // HTTP / RPC integration: upgrade orchestration
+  // -------------------------------------------------------------------------
+
+  test('upgrade: candidate registration alone (without commit) never succeeds -- unconfirmed 502', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-no-commit', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, commit: false })
+    const res = await postUpgrade(app, 'up-no-commit')
     assert.equal(res.status, 502, 'registration without commit must fail explicitly (never false-succeed)')
     const body = (await res.json()) as { error: { code: string } }
     assert.equal(body.error.code, 'node_upgrade_unconfirmed')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms result', async () => {
-  const dir = await mkdtemp(join(rootDir, 'commit-ok-'))
-  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-ok', '1.0.0')
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-      reconnect: { candidateVersion: '1.1.0' },
-      // default commit: attemptId/version taken from candidate's actual registration, previousVersion is 1.0.0.
-    })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-ok/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: ' v1.1.0 ' }),
-    })
+  test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms result', async (t) => {
+    const app = await openHubApp(t, { nodeUpgradeTimeoutMs: 5_000 })
+    const node = await provisionNode(t, app, 'up-ok', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' } })
+    const res = await postUpgrade(app, 'up-ok', { targetVersion: ' v1.1.0 ' })
     assert.equal(res.status, 200)
     const body = (await res.json()) as NodeUpgradeResult
     assert.equal(body.ok, true)
@@ -688,114 +514,61 @@ test('upgrade: matching commit (after old RPC disconnects) succeeds and confirms
     assert.equal(body.targetVersion, '1.1.0', 'v prefix normalized to canonical version')
     assert.equal(body.previousVersion, '1.0.0')
     assert.equal(typeof body.pid, 'number')
-    // RPC arguments carry normalized targetVersion and server-generated attemptId.
     assert.equal(node.upgradeCalls.length, 1)
     assert.equal(node.upgradeCalls[0]!.targetVersion, '1.1.0')
     assert.match(node.upgradeCalls[0]!.attemptId ?? '', /^[0-9a-f]{32}$/)
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: structured node rejection maps to 400/501/502 without false success', async () => {
-  const dir = await mkdtemp(join(rootDir, 'reject-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-reject', '1.0.0')
-    const failures = [
+  test('upgrade: structured node rejection maps to 400/501/502 without false success', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-reject', '1.0.0')
+    for (const failure of [
       { code: 'invalid', status: 400 },
       { code: 'not_supported', status: 501 },
       { code: 'unknown', status: 502 },
-    ] as const
-    for (const failure of failures) {
+    ] as const) {
       node.setPlan({ rpcResult: { ok: false, error: { code: failure.code, message: 'target version unavailable' } } })
-      const res = await fetch(`${app.hub.url}/api/nodes/up-reject/upgrade`, {
-        method: 'POST',
-        headers: authHeaders(app.token),
-        body: JSON.stringify({ targetVersion: '1.1.0' }),
-      })
+      const res = await postUpgrade(app, 'up-reject')
       assert.equal(res.status, failure.status, failure.code)
     }
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: explicit no-op (ok: true, upgraded: false) returns normally without waiting for commit', async () => {
-  const dir = await mkdtemp(join(rootDir, 'noop-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-noop', '1.1.0')
+  test('upgrade: explicit no-op (ok: true, upgraded: false) returns normally without commit', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-noop', '1.1.0')
     node.setPlan({
       rpcResult: { ok: true, value: { ok: true, previousVersion: '1.1.0', targetVersion: '1.1.0', upgraded: false } },
     })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-noop/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+    const res = await postUpgrade(app, 'up-noop')
     assert.equal(res.status, 200)
-    const body = (await res.json()) as NodeUpgradeResult
-    assert.equal(body.upgraded, false)
+    assert.equal(((await res.json()) as NodeUpgradeResult).upgraded, false)
+
     node.setPlan({
       rpcResult: { ok: true, value: { ok: false, previousVersion: '1.1.0', targetVersion: '1.1.0', upgraded: false } },
     })
-    const failed = await fetch(`${app.hub.url}/api/nodes/up-noop/upgrade`, {
-      method: 'POST', headers: authHeaders(app.token), body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
-    assert.equal(failed.status, 502, 'ok: false cannot masquerade as a no-op success')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    assert.equal((await postUpgrade(app, 'up-noop')).status, 502, 'ok: false cannot masquerade as no-op success')
+  })
 
-test('upgrade error mapping: local 400 / unknown 404 / offline 409 / unsupported 501', async () => {
-  const dir = await mkdtemp(join(rootDir, 'errors-'))
-  const app = await openHubApp(dir)
-  try {
-    // local node.
-    const local = await fetch(`${app.hub.url}/api/nodes/local/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: '{}',
-    })
-    assert.equal(local.status, 400)
-    // unknown node (not provisioned).
-    const unknown = await fetch(`${app.hub.url}/api/nodes/ghost/upgrade/check`, {
-      headers: authHeaders(app.token),
-    })
+  test('upgrade error mapping: local 400 / unknown 404 / offline 409', async (t) => {
+    const app = await openHubApp(t)
+    assert.equal((await postUpgrade(app, 'local', {})).status, 400)
+    const unknown = await fetch(`${app.hub.url}/api/nodes/ghost/upgrade/check`, { headers: authHeaders(app.token) })
     assert.equal(unknown.status, 404)
-    // provisioned but offline.
     const issue = await fetch(`${app.hub.url}/api/nodes/issue`, {
       method: 'POST',
       headers: authHeaders(app.token),
       body: JSON.stringify({ nodeId: 'up-offline' }),
     })
     assert.equal(issue.status, 201)
-    const offline = await fetch(`${app.hub.url}/api/nodes/up-offline/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: '{}',
-    })
+    const offline = await postUpgrade(app, 'up-offline', {})
     assert.equal(offline.status, 409)
-    const offlineBody = (await offline.json()) as { error: { code: string } }
-    assert.equal(offlineBody.error.code, 'node_offline')
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    assert.equal(((await offline.json()) as { error: { code: string } }).error.code, 'node_offline')
+  })
 
-test('upgrade check: passes through node result (including blocked); validates body/query boundaries', async () => {
-  const dir = await mkdtemp(join(rootDir, 'check-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-check', '1.0.0')
-    const res = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade/check`, {
-      headers: authHeaders(app.token),
-    })
+  test('upgrade check: passes through node result; validates body/query boundaries', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-check', '1.0.0')
+    const res = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade/check`, { headers: authHeaders(app.token) })
     assert.equal(res.status, 200)
     const body = (await res.json()) as NodeUpgradeCheckResult
     assert.equal(body.currentVersion, '1.0.0')
@@ -803,91 +576,39 @@ test('upgrade check: passes through node result (including blocked); validates b
     assert.equal(body.updateAvailable, true)
     node.close()
 
-    // Invalid registryUrl (non-http(s)).
     const badUrl = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade/check?registryUrl=ftp://x`, {
       headers: authHeaders(app.token),
     })
     assert.equal(badUrl.status, 400)
 
-    // Unknown fields in POST body are rejected.
-    const unknownField = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ attemptId: 'user-controlled' }),
-    })
-    assert.equal(unknownField.status, 400, 'attemptId cannot be controlled by the user')
-    const badForce = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ force: 'yes' }),
-    })
-    assert.equal(badForce.status, 400)
-    const badRegistry = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ registryUrl: 'javascript:alert(1)' }),
-    })
-    assert.equal(badRegistry.status, 400)
-    const badVersion = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: 'latest' }),
-    })
-    assert.equal(badVersion.status, 400)
-    for (const field of ['targetVersion', 'registryUrl']) {
-      const nullField = await fetch(`${app.hub.url}/api/nodes/up-check/upgrade`, {
-        method: 'POST', headers: authHeaders(app.token), body: JSON.stringify({ [field]: null }),
-      })
-      assert.equal(nullField.status, 400, `${field}: null must reject rather than silently falling back to default`)
+    for (const invalidBody of [
+      { attemptId: 'user-controlled' },
+      { force: 'yes' },
+      { registryUrl: 'javascript:alert(1)' },
+      { targetVersion: 'latest' },
+      { targetVersion: null },
+      { registryUrl: null },
+    ]) {
+      assert.equal((await postUpgrade(app, 'up-check', invalidBody)).status, 400, JSON.stringify(invalidBody))
     }
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 502)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'rpc-drop-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-drop', '1.0.0')
-    node.setPlan({
-      // RPC succeeded, but the node disappears without reconnecting or committing.
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-    })
-    // Disconnect as soon as the RPC reaches the fixture (produces no candidate).
-    // Why: a fixed 50ms is not enough on a loaded runner -- if the request has not reached the upgrade
-    // step when the node drops, the Hub reports 409 node_offline instead of the 502 under test.
-    const resPromise = fetch(`${app.hub.url}/api/nodes/up-drop/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
-    await waitFor(() => node.upgradeCalls.length === 1, 5_000, 'hub issued nodeUpgrade before the fixture drops')
+  test('upgrade: node disconnects mid-RPC -- never falsely succeeds (unconfirmed 502)', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-drop', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC })
+    const resPromise = postUpgrade(app, 'up-drop')
+    await waitFor(() => node.upgradeCalls.length === 1, 5_000, 'hub issued nodeUpgrade before fixture drops')
     node.close()
     const res = await resPromise
     assert.equal(res.status, 502, 'upgrade must not succeed without a candidate commit')
-    const body = (await res.json()) as { error: { code: string } }
-    assert.equal(body.error.code, 'node_upgrade_unconfirmed')
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
+  })
 
-// ---------------------------------------------------------------------------
-// Manual source-mode guard + bare KernelRuntime mechanism boundary & lifecycle ports
-// ---------------------------------------------------------------------------
-
-test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 node_upgrade_source_mode (both preflight and RPC)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'manual-src-'))
-  const app = await openHubApp(dir)
-  try {
-    // 1. Registered with installMode=source -> Hub rejects immediately without invoking nodeUpgrade RPC.
-    const srcNode = await provisionNode(app.hub.url, app.token, 'src-manual', '0.0.1', { installMode: 'source' })
-    const res1 = await fetch(`${app.hub.url}/api/nodes/src-manual/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: hubVersion() }),
-    })
+  test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 (preflight & RPC)', async (t) => {
+    const app = await openHubApp(t)
+    const srcNode = await provisionNode(t, app, 'src-manual', '0.0.1', { installMode: 'source' })
+    const res1 = await postUpgrade(app, 'src-manual', { targetVersion: hubVersion() })
     assert.equal(res1.status, 501)
     const body1 = (await res1.json()) as { error: { code: string; message: string } }
     assert.equal(body1.error.code, 'node_upgrade_source_mode')
@@ -895,291 +616,178 @@ test('manual POST /api/nodes/:id/upgrade rejects source-mode nodes with 501 node
     assert.equal(srcNode.upgradeCalls.length, 0, 'Hub preflight must not invoke nodeUpgrade on source-mode node')
     srcNode.close()
 
-    // 2. Legacy/unannounced node replying with RPC code=source_mode -> Hub still maps cleanly to 501 node_upgrade_source_mode.
-    const rpcSrcNode = await provisionNode(app.hub.url, app.token, 'src-rpc-only', '1.0.0', {
+    const rpcSrcNode = await provisionNode(t, app, 'src-rpc-only', '1.0.0', {
       initialPlan: {
         rpcResult: {
           ok: false,
-          error: { code: 'source_mode', message: 'not_supported (source_mode): update source and restart manually' },
+          error: { code: 'source_mode', message: 'not_supported (source_mode): update source manually' },
         },
       },
     })
-    const res2 = await fetch(`${app.hub.url}/api/nodes/src-rpc-only/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+    const res2 = await postUpgrade(app, 'src-rpc-only')
     assert.equal(res2.status, 501)
-    const body2 = (await res2.json()) as { error: { code: string } }
-    assert.equal(body2.error.code, 'node_upgrade_source_mode')
+    assert.equal(((await res2.json()) as { error: { code: string } }).error.code, 'node_upgrade_source_mode')
     assert.equal(rpcSrcNode.upgradeCalls.length, 1)
-    rpcSrcNode.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgrading or projecting autoUpgrade by default', async () => {
-  const dir = await mkdtemp(join(rootDir, 'bare-ports-'))
-  const app = await openHubApp(dir, { autoResume: false })
-  try {
+  test('bare KernelRuntime exposes pure node lifecycle ports without auto-upgrading', async (t) => {
+    const app = await openHubApp(t, { autoResume: false })
     const events: HelmxEvent[] = []
     const transitions: Array<{ nodeId: string; online: boolean }> = []
     const removals: string[] = []
     let startedCount = 0
     let closedCount = 0
 
-    const offEvents = app.kernel.events.subscribe((frame) => events.push(frame.event))
-    const offConn = app.kernel.nodes.onNodeConnectionChanged((nodeId, online) => {
-      transitions.push({ nodeId, online })
-    })
-    const offRemoved = app.kernel.nodes.onNodeRemoved((nodeId) => {
-      removals.push(nodeId)
-    })
-    const offStarted = app.kernel.onStarted(() => {
-      startedCount += 1
-    })
-    const offClose = app.kernel.onClose(() => {
-      closedCount += 1
-    })
+    const offs = [
+      app.kernel.events.subscribe((frame) => events.push(frame.event)),
+      app.kernel.nodes.onNodeConnectionChanged((nodeId, online) => transitions.push({ nodeId, online })),
+      app.kernel.nodes.onNodeRemoved((nodeId) => removals.push(nodeId)),
+      app.kernel.onStarted(() => { startedCount += 1 }),
+      app.kernel.onClose(() => { closedCount += 1 }),
+    ]
+    t.onTestFinished(() => { for (const off of offs.reverse()) off() })
 
-    try {
-      await app.kernel.start()
-      assert.equal(startedCount, 1, 'onStarted fires once when kernel.start() completes')
+    await app.kernel.start()
+    assert.equal(startedCount, 1, 'onStarted fires once when kernel.start() completes')
 
-      // Outdated release node connected to bare KernelRuntime must NOT auto-upgrade and keeps autoUpgrade undefined.
-      const issued = await app.kernel.nodes.issueNodeToken('bare-old-node')
-      const node = await connectFixtureNode(
-        app.hub.url.replace(/^http/, 'ws'),
-        'bare-old-node',
-        issued.token,
-        '0.0.1',
-        { installMode: 'release' },
-      )
-      await delay(200)
-      assert.equal(node.upgradeCalls.length, 0, 'bare KernelRuntime must never auto-upgrade nodes')
-      assert.equal(app.kernel.nodes.hasNode('bare-old-node'), true)
-      assert.equal(app.kernel.nodes.getOnlineNode('bare-old-node')?.version, '0.0.1')
-      assert.deepEqual(app.kernel.nodes.listOnlineNodeIds(), ['bare-old-node'])
-      assert.equal(app.kernel.nodes.hasUpgradeInFlight('bare-old-node'), false)
-      const bareInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'bare-old-node')
-      assert.equal(bareInfo?.autoUpgrade, undefined, 'bare KernelRuntime leaves NodeInfo.autoUpgrade undefined')
-      assert.deepEqual(transitions, [{ nodeId: 'bare-old-node', online: true }])
+    const issued = await app.kernel.nodes.issueNodeToken('bare-old-node')
+    const node = await connectFixtureNode(
+      app.hub.url.replace(/^http/, 'ws'),
+      'bare-old-node',
+      issued.token,
+      '0.0.1',
+      { installMode: 'release' },
+    )
+    t.onTestFinished(() => node.close())
+    await delay(200)
+    assert.equal(node.upgradeCalls.length, 0, 'bare KernelRuntime must never auto-upgrade nodes')
+    assert.equal(app.kernel.nodes.hasNode('bare-old-node'), true)
+    assert.equal(app.kernel.nodes.getOnlineNode('bare-old-node')?.version, '0.0.1')
+    assert.deepEqual(app.kernel.nodes.listOnlineNodeIds(), ['bare-old-node'])
+    assert.equal(app.kernel.nodes.hasUpgradeInFlight('bare-old-node'), false)
+    assert.equal(app.kernel.nodes.listNodesSync().find((n) => n.id === 'bare-old-node')?.autoUpgrade, undefined)
+    assert.deepEqual(transitions, [{ nodeId: 'bare-old-node', online: true }])
 
-      // Optional autoUpgradeStatusProvider projects onto NodeInfo and publishNodeChanged/publishNotification emit cleanly.
-      app.kernel.nodes.setAutoUpgradeStatusProvider((nodeId) =>
-        nodeId === 'bare-old-node'
-          ? { status: 'pending', targetVersion: hubVersion(), attempts: 0, updatedAt: 123, reason: 'injected' }
-          : undefined,
-      )
-      app.kernel.nodes.publishNodeChanged('bare-old-node')
-      app.kernel.nodes.publishNotification({ level: 'info', title: 'port probe', body: 'ok' })
-      const projectedInfo = app.kernel.nodes.listNodesSync().find((n) => n.id === 'bare-old-node')
-      assert.equal(projectedInfo?.autoUpgrade?.status, 'pending')
-      assert.ok(
-        events.some(
-          (e) =>
-            e.type === 'node.changed' &&
-            'node' in e &&
-            e.node.id === 'bare-old-node' &&
-            e.node.autoUpgrade?.status === 'pending',
-        ),
-      )
-      assert.ok(events.some((e) => e.type === 'notification' && 'title' in e && e.title === 'port probe'))
+    app.kernel.nodes.setAutoUpgradeStatusProvider((nodeId) =>
+      nodeId === 'bare-old-node'
+        ? { status: 'pending', targetVersion: hubVersion(), attempts: 0, updatedAt: 123, reason: 'injected' }
+        : undefined,
+    )
+    app.kernel.nodes.publishNodeChanged('bare-old-node')
+    app.kernel.nodes.publishNotification({ level: 'info', title: 'port probe', body: 'ok' })
+    assert.equal(app.kernel.nodes.listNodesSync().find((n) => n.id === 'bare-old-node')?.autoUpgrade?.status, 'pending')
+    assert.ok(
+      events.some(
+        (e) =>
+          e.type === 'node.changed' &&
+          'node' in e &&
+          e.node.id === 'bare-old-node' &&
+          e.node.autoUpgrade?.status === 'pending',
+      ),
+    )
+    assert.ok(events.some((e) => e.type === 'notification' && 'title' in e && e.title === 'port probe'))
 
-      app.kernel.nodes.setAutoUpgradeStatusProvider(undefined)
-      node.close()
-      await waitFor(
-        () => transitions.some((t) => t.nodeId === 'bare-old-node' && t.online === false),
-        5_000,
-        'offline connection transition callback',
-      )
+    app.kernel.nodes.setAutoUpgradeStatusProvider(undefined)
+    node.close()
+    await waitFor(
+      () => transitions.some((tr) => tr.nodeId === 'bare-old-node' && tr.online === false),
+      5_000,
+      'offline connection transition callback',
+    )
 
-      await app.kernel.nodes.removeNode('bare-old-node')
-      assert.deepEqual(removals, ['bare-old-node'])
-      await app.close()
-      assert.equal(closedCount, 1, 'onClose fires at kernel close')
-    } finally {
-      offClose()
-      offStarted()
-      offRemoved()
-      offConn()
-      offEvents()
-    }
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    await app.kernel.nodes.removeNode('bare-old-node')
+    assert.deepEqual(removals, ['bare-old-node'])
+    await app.close()
+    assert.equal(closedCount, 1, 'onClose fires at kernel close')
+  })
 
-test('upgrade: waits for commit after candidate registers 50ms later even when transport disconnects first', async () => {
-  const dir = await mkdtemp(join(rootDir, 'late-commit-'))
-  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-late', '1.0.0')
-    // Upgrade flow: RPC replies -> old socket disconnects (rpcError must reach Hub first) ->
-    // candidate reconnects and registers -> commits 50ms later. Hub must keep waiting for commit
-    // rather than terminally failing on disconnect (regression: racing resolved rpcPromise).
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-      reconnect: { candidateVersion: '1.1.0' },
-      commitDelayMs: 50,
-    })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-late/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+  test('upgrade: waits for commit after candidate registers 50ms later even after disconnect', async (t) => {
+    const app = await openHubApp(t, { nodeUpgradeTimeoutMs: 5_000 })
+    const node = await provisionNode(t, app, 'up-late', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' }, commitDelayMs: 50 })
+    const res = await postUpgrade(app, 'up-late')
     assert.equal(res.status, 200, 'disconnect first, commit later: must ultimately succeed')
     const body = (await res.json()) as NodeUpgradeResult
     assert.equal(body.ok, true)
     assert.equal(body.upgraded, true)
     assert.equal(body.targetVersion, '1.1.0')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: in-flight RPC closed by candidate takeover (reply swallowed as undefined) -- waits for real commit and succeeds', async () => {
-  const dir = await mkdtemp(join(rootDir, 'inflight-close-'))
-  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-inflight', '1.0.0')
-    // Real-world restart timing: reconnect runs concurrently (old socket closes + candidate registers)
-    // before the old connection's nodeUpgrade reply ever resolves -- birpc rejects in-flight call on
-    // $close and ws-gateway.onGeneralError swallows it into resolve(undefined).
-    // Previously: race took { kind: 'rpc', value: undefined } -> invalid shape 502 premature failure;
-    // Now: detects transport interruption and continues waiting for candidate commit (commitDelayMs 50ms).
+  test('upgrade: in-flight RPC closed by candidate takeover waits for real commit and succeeds', async (t) => {
+    const app = await openHubApp(t, { nodeUpgradeTimeoutMs: 5_000 })
+    const node = await provisionNode(t, app, 'up-inflight', '1.0.0')
     node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
+      rpcResult: OK_UPGRADE_RPC,
       reconnect: { candidateVersion: '1.1.0' },
       deferReplyUntilReplaced: true,
       commitDelayMs: 50,
     })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-inflight/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
-    assert.equal(res.status, 200, 'must wait for commit after in-flight RPC closes on takeover instead of failing prematurely with 502')
+    const res = await postUpgrade(app, 'up-inflight')
+    assert.equal(res.status, 200, 'must wait for commit after in-flight RPC closes on takeover')
     const body = (await res.json()) as NodeUpgradeResult
     assert.equal(body.ok, true)
     assert.equal(body.upgraded, true)
     assert.equal(body.targetVersion, '1.1.0', 'target comes from real commit heartbeat')
     assert.equal(body.previousVersion, '1.0.0', 'previous comes from real commit heartbeat')
     assert.equal(typeof body.pid, 'number')
-    assert.ok(Number.isInteger(body.pid) && body.pid! > 0, 'pid must be the positive integer from the real commit')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    assert.ok(Number.isInteger(body.pid) && body.pid! > 0)
+  })
 
-test('upgrade: RPC never returns and no candidate arrives -- fails within short bounded timeout (no 30min hang)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'hang-'))
-  const app = await openHubApp(dir) // nodeUpgradeTimeoutMs = 600
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-hang', '1.0.0')
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-      hang: true, // never replies and never reconnects
-    })
+  test('upgrade: RPC never returns and no candidate arrives -- fails within bounded timeout', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-hang', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC, hang: true })
     const startedAt = Date.now()
-    const res = await fetch(`${app.hub.url}/api/nodes/up-hang/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+    const res = await postUpgrade(app, 'up-hang')
     const elapsed = Date.now() - startedAt
     assert.equal(res.status, 502, 'dead RPC must fail explicitly')
-    const body = (await res.json()) as { error: { code: string } }
-    assert.equal(body.error.code, 'node_upgrade_unconfirmed')
-    assert.ok(elapsed < 30_000, `upgrade waiter must be bounded (actual ${elapsed}ms, never hang birpc 30min)`)
-    // Waiter cleaned up: node can start a new upgrade (never permanently busy).
+    assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'node_upgrade_unconfirmed')
+    assert.ok(elapsed < 30_000, `upgrade waiter must be bounded (actual ${elapsed}ms)`)
     assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-hang'), false)
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+  })
 
-test('upgrade: waiter cleans up after invalid RpcResult/payload -- same node can upgrade again (no permanent busy lock)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'busy-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'up-busy', '1.0.0')
-    // First attempt: malformed payload (missing targetVersion field).
+  test('upgrade: waiter cleans up after invalid RpcResult/payload -- no permanent busy lock', async (t) => {
+    const app = await openHubApp(t)
+    const node = await provisionNode(t, app, 'up-busy', '1.0.0')
     node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', upgraded: true } as unknown as NodeUpgradeResult },
+      rpcResult: {
+        ok: true,
+        value: { ok: true, previousVersion: '1.0.0', upgraded: true } as unknown as NodeUpgradeResult,
+      },
     })
-    const first = await fetch(`${app.hub.url}/api/nodes/up-busy/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
-    assert.equal(first.status, 502, 'malformed result payload must fail explicitly')
-    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-busy'), false, 'waiter must be cleaned up after failure')
-    // Second attempt: structured rejection also allows re-entry.
-    node.setPlan({ rpcResult: { ok: false, error: { code: 'not_supported', message: 'injected rejection' } } })
-    const second = await fetch(`${app.hub.url}/api/nodes/up-busy/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.2.0' }),
-    })
-    assert.equal(second.status, 501)
+    assert.equal((await postUpgrade(app, 'up-busy')).status, 502)
     assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-busy'), false)
-    assert.equal(node.upgradeCalls.length, 2, 'both calls should reach the node without being blocked as busy')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
 
-test('upgrade: uses real currentVersion from check as previousVersion when node omits reported version (never unknown)', async () => {
-  const dir = await mkdtemp(join(rootDir, 'prev-'))
-  const app = await openHubApp(dir, { nodeUpgradeTimeoutMs: 5_000 })
-  try {
-    // When registration omits version, Hub must populate currentVersion=1.0.0 via check.
-    const node = await provisionNode(app.hub.url, app.token, 'up-prev', '1.0.0')
-    // Verify directly: upgrade success path derives previousVersion from conn.version (1.0.0).
-    node.setPlan({
-      rpcResult: { ok: true, value: { ok: true, previousVersion: '1.0.0', targetVersion: '1.1.0', upgraded: true } },
-      reconnect: { candidateVersion: '1.1.0' },
-    })
-    const res = await fetch(`${app.hub.url}/api/nodes/up-prev/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+    node.setPlan({ rpcResult: { ok: false, error: { code: 'not_supported', message: 'injected rejection' } } })
+    assert.equal((await postUpgrade(app, 'up-busy', { targetVersion: '1.2.0' })).status, 501)
+    assert.equal(app.kernel.nodeControl.hasUpgradeWaiter('up-busy'), false)
+    assert.equal(node.upgradeCalls.length, 2)
+  })
+
+  test('upgrade: uses real currentVersion as previousVersion (never unknown)', async (t) => {
+    const app = await openHubApp(t, { nodeUpgradeTimeoutMs: 5_000 })
+    const node = await provisionNode(t, app, 'up-prev', '1.0.0')
+    node.setPlan({ rpcResult: OK_UPGRADE_RPC, reconnect: { candidateVersion: '1.1.0' } })
+    const res = await postUpgrade(app, 'up-prev')
     assert.equal(res.status, 200)
-    const body = (await res.json()) as NodeUpgradeResult
-    assert.equal(body.previousVersion, '1.0.0', 'previousVersion must be the real version, never unknown')
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
-})
+    assert.equal(((await res.json()) as NodeUpgradeResult).previousVersion, '1.0.0')
+  })
 
-test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps to 409 node_upgrade_cooldown and retry port validates/delegates cleanly', async () => {
-  const dir = await mkdtemp(join(rootDir, 'cooldown-retry-route-'))
-  const app = await openHubApp(dir)
-  try {
-    const node = await provisionNode(app.hub.url, app.token, 'cd-node', '1.0.0', {
+  test('upgrade cooldown mapping (409) and auto-upgrade retry route delegation', async (t) => {
+    const app = await openHubApp(t)
+    await provisionNode(t, app, 'cd-node', '1.0.0', {
       initialPlan: {
         rpcResult: {
           ok: false,
-          error: { code: 'cooldown', message: 'version 1.1.0 is in failure cooldown', retryAfterMs: 42_500.2 } as unknown as {
-            code: 'invalid'
-            message: string
-          },
+          error: {
+            code: 'cooldown',
+            message: 'version 1.1.0 is in failure cooldown',
+            retryAfterMs: 42_500.2,
+          } as unknown as { code: 'invalid'; message: string },
         },
       },
     })
-    const cooldownRes = await fetch(`${app.hub.url}/api/nodes/cd-node/upgrade`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-      body: JSON.stringify({ targetVersion: '1.1.0' }),
-    })
+    const cooldownRes = await postUpgrade(app, 'cd-node')
     assert.equal(cooldownRes.status, 409)
     const cooldownBody = (await cooldownRes.json()) as {
       error: { code: string; details?: { retryAfterMs?: number } }
@@ -1187,14 +795,9 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
     assert.equal(cooldownBody.error.code, 'node_upgrade_cooldown')
     assert.equal(cooldownBody.error.details?.retryAfterMs, 42_501)
 
-    // Bare KernelRuntime without autoUpgradeRetryHandler returns 501 not_implemented.
-    const unmountedRes = await fetch(`${app.hub.url}/api/nodes/cd-node/auto-upgrade/retry`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-    })
-    assert.equal(unmountedRes.status, 501)
+    const retryUrl = `${app.hub.url}/api/nodes/cd-node/auto-upgrade/retry`
+    assert.equal((await fetch(retryUrl, { method: 'POST', headers: authHeaders(app.token) })).status, 501)
 
-    // Mounted retry handler delegates cleanly and returns { ok: true, autoUpgrade }.
     app.kernel.nodes.setAutoUpgradeRetryHandler((nodeId) => ({
       status: 'upgrading',
       targetVersion: '1.1.0',
@@ -1202,10 +805,7 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
       updatedAt: 999,
       reason: `manual retry for ${nodeId}`,
     }))
-    const retryRes = await fetch(`${app.hub.url}/api/nodes/cd-node/auto-upgrade/retry`, {
-      method: 'POST',
-      headers: authHeaders(app.token),
-    })
+    const retryRes = await fetch(retryUrl, { method: 'POST', headers: authHeaders(app.token) })
     assert.equal(retryRes.status, 200)
     const retryBody = (await retryRes.json()) as {
       ok: boolean
@@ -1214,79 +814,62 @@ test('upgrade cooldown mapping and auto-upgrade retry route: RPC cooldown maps t
     assert.equal(retryBody.ok, true)
     assert.equal(retryBody.autoUpgrade.status, 'upgrading')
     assert.equal(retryBody.autoUpgrade.reason, 'manual retry for cd-node')
-
-    node.close()
-  } finally {
-    await app.close().catch(() => undefined)
-  }
+  })
 })
 
-})
-
-test('registry.openTunnel rejects malformed RPC results with 502 and ws-gateway catches async dispatch rejections without unhandledRejection', async () => {
-  const registry = new NodeRegistry({ authenticate: () => true })
+test('registry.openTunnel rejects malformed RPC results (502) and ws-gateway catches async rejections', async (t) => {
+  const registry = useRegistry(t)
   const unhandled: unknown[] = []
   const onUnhandled = (reason: unknown): void => { unhandled.push(reason) }
   process.on('unhandledRejection', onUnhandled)
   const server = http.createServer()
   let wsClient: WebSocket | undefined
   let gw: ReturnType<typeof attachNodeWsGateway> | undefined
-  try {
-    // 1. Malformed nodeTunnelOpen response (undefined / non-object) maps to 502 node_tunnel_connect_failed.
-    const socket = new RegistrySocket()
-    const reg = await registry.register(
-      socket as unknown as WsLike,
-      { nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
-      () => ({
-        $close() {},
-        nodeTunnelOpen: async () => undefined as never,
-      }) as never,
-    )
-    assert.equal(reg.accepted, true)
-    await assert.rejects(
-      () => registry.openTunnel('t-malformed', { port: 8080 }),
-      (err: unknown) =>
-        err instanceof Error &&
-        (err as { code?: string; status?: number }).code === 'node_tunnel_connect_failed' &&
-        (err as { status?: number }).status === 502,
-    )
-
-    // 2. Async rejection inside ws-gateway dispatch is caught & logged rather than crashing via unhandledRejection.
-    const errors: string[] = []
-    const badAuthRegistry = new NodeRegistry({
-      authenticate: async () => { throw new Error('auth backend exploded') },
-    })
-    gw = attachNodeWsGateway(server, {
-      registry: badAuthRegistry,
-      log: (msg) => errors.push(msg),
-    })
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
-    const addr = server.address()
-    assert.ok(addr && typeof addr === 'object')
-
-    wsClient = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/node?nodeId=bad-node`)
-    await new Promise<void>((resolve, reject) => {
-      wsClient!.once('open', () => resolve())
-      wsClient!.once('error', reject)
-    })
-    const rpc = createBirpc<
-      { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
-      Record<string, never>
-    >({}, {
-      post: (d) => wsClient!.send(JSON.stringify(d)),
-      on: (cb) => wsClient!.on('message', (raw) => void cb(JSON.parse(String(raw)))),
-    })
-    await rpc.register({ nodeId: 'bad-node', token: 'tok', hostname: 'h', platform: 'test' }).catch(() => undefined)
-    // Also exercise non-dispatchable malformed birpc call triggering server dispatch error response / catch path.
-    wsClient.send(JSON.stringify({ t: 'q', id: 'bad-1', m: 'nonexistent', a: [] }))
-    await delay(50)
-    await badAuthRegistry.close()
-    assert.deepEqual(unhandled, [], 'ws-gateway must never leak unhandled rejections')
-  } finally {
+  t.onTestFinished(async () => {
     process.off('unhandledRejection', onUnhandled)
     wsClient?.close()
     await gw?.close().catch(() => undefined)
     await new Promise<void>((resolve) => server.close(() => resolve()))
-    await registry.close()
-  }
+  })
+
+  const reg = await registry.register(
+    new RegistrySocket() as unknown as WsLike,
+    { nodeId: 't-malformed', token: 't-malformed:secret', hostname: 'h', platform: 'test' },
+    () => ({ $close() {}, nodeTunnelOpen: async () => undefined as never }) as never,
+  )
+  assert.equal(reg.accepted, true)
+  await assert.rejects(
+    () => registry.openTunnel('t-malformed', { port: 8080 }),
+    (err: unknown) =>
+      err instanceof Error &&
+      (err as { code?: string; status?: number }).code === 'node_tunnel_connect_failed' &&
+      (err as { status?: number }).status === 502,
+  )
+
+  const errors: string[] = []
+  const badAuthRegistry = new NodeRegistry({
+    authenticate: async () => { throw new Error('auth backend exploded') },
+  })
+  t.onTestFinished(() => badAuthRegistry.close())
+  gw = attachNodeWsGateway(server, { registry: badAuthRegistry, log: (msg) => errors.push(msg) })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address()
+  assert.ok(addr && typeof addr === 'object')
+
+  wsClient = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/node?nodeId=bad-node`)
+  await new Promise<void>((resolve, reject) => {
+    wsClient!.once('open', () => resolve())
+    wsClient!.once('error', reject)
+  })
+  const rpc = createBirpc<
+    { register(input: NodeRegisterInput): Promise<NodeRegisterResult> },
+    Record<string, never>
+  >({}, {
+    post: (d) => wsClient!.send(JSON.stringify(d)),
+    on: (cb) => wsClient!.on('message', (raw) => void cb(JSON.parse(String(raw)))),
+  })
+  await rpc.register({ nodeId: 'bad-node', token: 'tok', hostname: 'h', platform: 'test' }).catch(() => undefined)
+  wsClient.send(JSON.stringify({ t: 'q', id: 'bad-1', m: 'nonexistent', a: [] }))
+  await delay(50)
+  assert.deepEqual(unhandled, [], 'ws-gateway must never leak unhandled rejections')
 })
