@@ -489,7 +489,7 @@ test('search,models,plugins,actions list,status', async (t) => {
   const dir = useTempDir(t, 'helmx-cli-test-')
   const hub = await startMockHub(
     {
-      'GET /api/search?q=hello%20world': () => ({
+      'GET /api/search?q=hello+world': () => ({
         body: {
           hits: [
             {
@@ -506,7 +506,7 @@ test('search,models,plugins,actions list,status', async (t) => {
           hasMore: false,
         },
       }),
-      'GET /api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10': () => ({
+      'GET /api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({
         body: {
           hits: [
             {
@@ -520,7 +520,7 @@ test('search,models,plugins,actions list,status', async (t) => {
           hasMore: false,
         },
       }),
-      'GET /api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10&maxPerConversation=3': () => ({
+      'GET /api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true': () => ({
         body: {
           hits: [
             {
@@ -534,7 +534,7 @@ test('search,models,plugins,actions list,status', async (t) => {
           hasMore: false,
         },
       }),
-      'GET /api/search?q=hello&ownedBy=human&limit=5': () => ({
+      'GET /api/search?q=hello&limit=5&ownedBy=human': () => ({
         body: { hits: [], hasMore: false },
       }),
       'GET /api/search?q=hello&maxPerConversation=20': () => ({
@@ -578,7 +578,7 @@ test('search,models,plugins,actions list,status', async (t) => {
 
   const s = await runCliCaptured(['search', 'hello', 'world', '--json'], env)
   assert.equal(s.code, 0, s.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello%20world')
+  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello+world')
   const parsedSearchJson = JSON.parse(s.out) as {
     hits: Array<{ entryId?: unknown; highlights?: unknown }>
     hasMore: boolean
@@ -602,13 +602,13 @@ test('search,models,plugins,actions list,status', async (t) => {
   assert.equal(sFiltered.code, 0, sFiltered.err)
   assert.equal(
     hub.recorded.hits.at(-1)?.path,
-    '/api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10',
+    '/api/search?q=hello+world&limit=10&profileId=worker&ownedBy=helmx&topLevelOnly=true',
   )
   assert.equal(JSON.parse(sFiltered.out).hits[0]?.conversationId, 2)
 
   const sHumanOwned = await runCliCaptured(['search', 'hello', '--owned-by', 'human', '--limit', '5', '--json'], env)
   assert.equal(sHumanOwned.code, 0, sHumanOwned.err)
-  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello&ownedBy=human&limit=5')
+  assert.equal(hub.recorded.hits.at(-1)?.path, '/api/search?q=hello&limit=5&ownedBy=human')
 
   const sMaxPerConvCombo = await runCliCaptured(
     [
@@ -631,7 +631,7 @@ test('search,models,plugins,actions list,status', async (t) => {
   assert.equal(sMaxPerConvCombo.code, 0, sMaxPerConvCombo.err)
   assert.equal(
     hub.recorded.hits.at(-1)?.path,
-    '/api/search?q=hello%20world&profileId=worker&ownedBy=helmx&topLevelOnly=1&limit=10&maxPerConversation=3',
+    '/api/search?q=hello+world&limit=10&maxPerConversation=3&profileId=worker&ownedBy=helmx&topLevelOnly=true',
   )
 
   const sMaxPerConvInline = await runCliCaptured(['search', 'hello', '--max-per-conversation=20', '--json'], env)
@@ -656,11 +656,14 @@ test('search,models,plugins,actions list,status', async (t) => {
     ['search', 'hello', '--max-per-conversation', '1.5', '--json'],
     ['search', 'hello', '--max-per-conversation', 'abc', '--json'],
     ['search', 'hello', '--max-per-conversation=', '--json'],
+    ['search', 'hello', '--updated-after', '200', '--updated-before', '100', '--json'],
   ]
   for (const argv of badSearchCases) {
     const bad = await runCliCaptured(argv, env)
     assert.equal(bad.code, 1, `expected failure for argv: ${argv.join(' ')}`)
   }
+  const missingQuery = await runCliCaptured(['search', '   ', '--json'], env)
+  assert.equal(parseCliError(missingQuery).code, 'missing_query')
   assert.equal(hub.recorded.hits.length, searchHitsBeforeBad, 'invalid search flags must reject client-side without hitting Hub')
 
   const m = await runCliCaptured(['models', 'list', '--json'], env)

@@ -374,8 +374,99 @@ test('conversations entry: parses and validates [id] <entryId> and --current', a
   assert.equal(zero.code, 1)
   assert.equal(parseCliError(zero).code, 'invalid_id')
 
+  const missing = await runCliCaptured(['conversations', 'entry', '--json'], env)
+  assert.equal(missing.code, 1)
+  assert.equal(parseCliError(missing).code, 'missing_positional')
+
+  const conflict = await runCliCaptured(['conversations', 'entry', '--current', '7', '42', '--json'], envCurrent)
+  assert.equal(conflict.code, 1)
+  assert.equal(parseCliError(conflict).code, 'conflicting_flags')
+
+  const missingCurrentEnv = await runCliCaptured(['conversations', 'entry', '--current', '42', '--json'], env)
+  assert.equal(missingCurrentEnv.code, 1)
+  assert.equal(parseCliError(missingCurrentEnv).code, 'current_conversation_missing')
+
   const extra = await runCliCaptured(['conversations', 'entry', '7', '42', 'x', '--json'], env)
   assert.equal(extra.code, 1)
+  assert.equal(parseCliError(extra).code, 'unexpected_positional')
+
+  const extraWithConflict = await runCliCaptured(['conversations', 'entry', '--current', '7', '42', 'x', '--json'], envCurrent)
+  assert.equal(extraWithConflict.code, 1)
+  assert.equal(parseCliError(extraWithConflict).code, 'unexpected_positional')
+})
+
+test('conversations grep: parses [id] <pattern> with --current shift, forwards protocol query flags, and renders human/json output', async (t) => {
+  const dir = useTempDir(t, 'helmx-cli-grep-')
+  const grepHitBody = {
+    conversationId: 7,
+    scannedEntries: 12,
+    hits: [
+      { entryId: 15, role: 'tool', toolName: 'bash', matchCount: 2, snippets: ['...needle here...'] },
+    ],
+    hasMore: true,
+    nextCursor: 'cur-2',
+  }
+  const grepEmptyBody = { conversationId: 9, scannedEntries: 4, hits: [], hasMore: false }
+  const hub = await startMockHub(
+    {
+      'GET /api/conversations/7/grep?pattern=needle&regex=true&ignoreCase=false&scope=tool&afterResetOnly=true&limit=5&cursor=cur-1': () => ({
+        body: grepHitBody,
+      }),
+      'GET /api/conversations/9/grep?pattern=missing': () => ({ body: grepEmptyBody }),
+    },
+    { autoRegisterCleanup: t },
+  )
+  const env = makeCliEnv(hub.url, dir)
+  const envCurrent = makeCliEnv(hub.url, dir, { HELMX_CONVERSATION_ID: '9' })
+
+  const explicit = await runCliCaptured(
+    [
+      'conversations',
+      'grep',
+      '7',
+      'needle',
+      '--regex',
+      '--ignore-case=false',
+      '--scope',
+      'tool',
+      '--after-reset-only',
+      '--limit',
+      '5',
+      '--cursor',
+      'cur-1',
+    ],
+    env,
+  )
+  assert.equal(explicit.code, 0, explicit.err)
+  assert.ok(explicit.out.includes('entry:15 [tool:bash] (2)'), explicit.out)
+  assert.ok(explicit.out.includes('  ...needle here...'), explicit.out)
+  assert.ok(explicit.out.includes('more: --cursor cur-2'), explicit.out)
+
+  const currentEmpty = await runCliCaptured(['conversations', 'grep', '--current', 'missing'], envCurrent)
+  assert.equal(currentEmpty.code, 0, currentEmpty.err)
+  assert.equal(currentEmpty.out, '(no matches in #9; scanned 4 entries)\n')
+
+  const currentJson = await runCliCaptured(['conversations', 'grep', '--current', 'missing', '--json'], envCurrent)
+  assert.equal(currentJson.code, 0, currentJson.err)
+  assert.deepEqual(JSON.parse(currentJson.out), grepEmptyBody)
+
+  const hitsBeforeBad = hub.hits.length
+  const badCases: Array<{ argv: string[]; envObj?: NodeJS.ProcessEnv; code: string }> = [
+    { argv: ['conversations', 'grep', '--json'], code: 'missing_positional' },
+    { argv: ['conversations', 'grep', '--current', '--json'], envObj: envCurrent, code: 'missing_positional' },
+    { argv: ['conversations', 'grep', 'needle', '--json'], code: 'missing_conversation_target' },
+    { argv: ['conversations', 'grep', '--current', '7', 'needle', '--json'], envObj: envCurrent, code: 'conflicting_flags' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '0', '--json'], code: 'invalid_flag_value' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', '101', '--json'], code: 'invalid_flag_value' },
+    { argv: ['conversations', 'grep', '7', 'needle', '--limit', 'abc', '--json'], code: 'invalid_flag_value' },
+    { argv: ['conversations', 'grep', '7', 'needle', 'extra', '--json'], code: 'unexpected_positional' },
+  ]
+  for (const tc of badCases) {
+    const res = await runCliCaptured(tc.argv, tc.envObj ?? env)
+    assert.equal(res.code, 1, `expected failure for ${tc.argv.join(' ')}`)
+    assert.equal(parseCliError(res).code, tc.code, `wrong error code for ${tc.argv.join(' ')}`)
+  }
+  assert.equal(hub.hits.length, hitsBeforeBad)
 })
 
 test('conversations get: --limit/--turns/--cursor map to query params; --current reads env var', async (t) => {

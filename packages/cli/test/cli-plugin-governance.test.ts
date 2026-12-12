@@ -415,8 +415,8 @@ test('omnibox search: GET /api/omnibox/search supports --limit/--locale/--conver
   }
   const hub = await startMockHub(
     {
-      'GET /api/omnibox/search?q=nebula%20deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
-      'GET /api/omnibox/search?q=nebula%20deploy&conversationId=12': () => ({ body: response }),
+      'GET /api/omnibox/search?q=nebula+deploy&limit=6&locale=zh-CN&conversationId=9': () => ({ body: response }),
+      'GET /api/omnibox/search?q=nebula+deploy&conversationId=12': () => ({ body: response }),
     },
     { autoRegisterCleanup: t },
   )
@@ -493,7 +493,7 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
   const encodedParams = encodeURIComponent('{"folder":"work"}')
   const hub = await startMockHub(
     {
-      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=1`]: () => ({
+      [`GET /api/omnibox/search?q=alpha&limit=10&locale=en&conversationId=7&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}&contextOnly=true`]: () => ({
         body: searchResponse,
       }),
       [`GET /api/omnibox/suggest?limit=5&locale=zh-CN&conversationId=12&surface=screen&pluginId=builtin%3Anotes&screenId=notes&profileId=assistant&entityId=note-1&surfaceParams=${encodedParams}`]: () => ({
@@ -609,6 +609,7 @@ test('omnibox search context flags & omnibox suggest: forwards surface context, 
     { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{bad-json'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'suggest', '--surface', 'screen', '--surface-params', '{"__proto__":"x"}'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--surface', 'nope'], expectedCode: 'invalid_flag_value' },
+    { argv: ['omnibox', 'search', 'alpha', '--plugin', '\x01'], expectedCode: 'invalid_flag_value' },
     { argv: ['omnibox', 'search', 'alpha', '--surface-params', '[1,2]'], expectedCode: 'invalid_flag_value' },
   ]
   for (const tc of badCases) {

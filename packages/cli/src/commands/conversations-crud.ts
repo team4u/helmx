@@ -22,7 +22,7 @@ import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
 import { formatConversationTiming } from '../timing.js'
 import { convFlags, printConversationRecord } from './conversations-shared.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
@@ -98,6 +98,15 @@ const LIST_FLAG_HELP: Readonly<Record<string, string>> = {
   offset: 'number of conversations to skip after filtering and sorting (0-100000)',
 }
 
+const GREP_FLAG_HELP: Readonly<Record<string, string>> = {
+  regex: 'treat pattern as a regular expression',
+  'ignore-case': 'case-insensitive match (default true; pass --ignore-case=false for case-sensitive)',
+  scope: 'comma-separated scopes: user,assistant,tool,thinking',
+  'after-reset-only': 'only match entries after the latest reset boundary',
+  limit: 'maximum matching entries per page (1-100, default 20)',
+  cursor: 'continuation cursor from a previous grep page',
+}
+
 export function coerceOptionalConversationId(raw: string, _pos: unknown, ctx: CommandContext): number {
   if (ctx.flags.get('current') === true) {
     throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
@@ -171,6 +180,8 @@ export function conversationCrudCommands(): CommandSpec[] {
   return commandsFromOperations(CONVERSATION_CRUD_OPERATIONS, {
     extraFlags: {
       'conversations.get': convFlags,
+      'conversations.entry': convFlags,
+      'conversations.grep': convFlags,
       'conversations.create': [
         { name: 'tags', type: 'string', help: 'JSON array or comma-separated' },
       ],
@@ -186,10 +197,16 @@ export function conversationCrudCommands(): CommandSpec[] {
     },
     flagHelp: {
       'conversations.list': LIST_FLAG_HELP,
+      'conversations.grep': GREP_FLAG_HELP,
       'conversations.runtime_model': RUNTIME_MODEL_FLAG_HELP,
     },
     coercePositionals: {
       'conversations.get': { conversationId: coerceOptionalConversationId },
+      'conversations.entry': {
+        conversationId: coerceOptionalConversationId,
+        entryId: (raw) => parsePositiveInt(raw, 'entryId'),
+      },
+      'conversations.grep': { conversationId: coerceOptionalConversationId },
       'conversations.update': { conversationId: coerceOptionalConversationId },
       'conversations.runtime_model': { conversationId: coerceOptionalConversationId },
     },
@@ -199,6 +216,14 @@ export function conversationCrudCommands(): CommandSpec[] {
         ...input,
         conversationId: resolveOptionalConversationId(input, ctx),
         ...validateConversationPaginationInput(input, failCli),
+      }),
+      'conversations.entry': (input, ctx) => ({
+        ...input,
+        conversationId: resolveOptionalConversationId(input, ctx),
+      }),
+      'conversations.grep': (input, ctx) => ({
+        ...input,
+        conversationId: resolveOptionalConversationId(input, ctx),
       }),
       'conversations.create': (input, ctx) => {
         if (!ctx.flags.has('tags')) return input
@@ -239,6 +264,21 @@ export function conversationCrudCommands(): CommandSpec[] {
       'conversations.get': (ctx, result) => {
         printConversationRecord(ctx, result)
       },
+      'conversations.grep': (ctx, result) => {
+        const res = result as ConversationGrepResponse
+        if (res.hits.length === 0) {
+          ctx.io.out(`(no matches in #${res.conversationId}; scanned ${res.scannedEntries} entries)\n`)
+          return
+        }
+        for (const hit of res.hits) {
+          const roleLabel = hit.toolName ? `${hit.role}:${hit.toolName}` : hit.role
+          ctx.io.out(`entry:${hit.entryId} [${roleLabel}] (${hit.matchCount})\n`)
+          for (const snippet of hit.snippets) ctx.io.out(`  ${snippet}\n`)
+        }
+        if (res.hasMore && res.nextCursor) {
+          ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
+        }
+      },
       'conversations.create': (ctx, result) => {
         printConversationRecord(ctx, result)
       },
@@ -250,87 +290,6 @@ export function conversationCrudCommands(): CommandSpec[] {
       },
     },
     customHandlers: {
-      'conversations entry': {
-        description:
-          'Get a single timeline entry (GET /api/conversations/:id/entries/:entryId; returns full untruncated entry)',
-        flags: convFlags,
-        positional: '[id] <entryId>',
-        async run(ctx: CommandContext) {
-          const first = ctx.positionals[0]
-          const second = ctx.positionals[1]
-          assertNoExtraPositionals(ctx.positionals, 2)
-          if (second === undefined && first === undefined) {
-            throw new CliError(
-              'missing <entryId> positional argument ([id] <entryId>; use --current for target conversation)',
-              'missing_positional',
-            )
-          }
-          // Single positional means entryId: conversation target must come from --current (or env).
-          const id = resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env)
-          const entryId = parsePositiveInt((second ?? first) as string, 'entryId')
-          const hub = await ctx.hub()
-          printResult(ctx, await hub.get<unknown>(`/api/conversations/${id}/entries/${entryId}`))
-        },
-      },
-
-      'conversations grep': {
-        description:
-          'Grep within a single conversation across user/assistant/tool/thinking entries (GET /api/conversations/:id/grep)',
-        flags: [
-          ...convFlags,
-          { name: 'regex', type: 'boolean', help: 'treat pattern as a regular expression' },
-          { name: 'ignore-case', type: 'boolean', help: 'case-insensitive match (default true; pass --ignore-case=false for case-sensitive)' },
-          { name: 'scope', type: 'string', help: 'comma-separated scopes: user,assistant,tool,thinking' },
-          { name: 'after-reset-only', type: 'boolean', help: 'only match entries after the latest reset boundary' },
-          { name: 'limit', type: 'string', help: 'maximum matching entries per page (1-100, default 20)' },
-          { name: 'cursor', type: 'string', help: 'continuation cursor from a previous grep page' },
-        ],
-        positional: '[id] <pattern>',
-        async run(ctx: CommandContext) {
-          const first = ctx.positionals[0]
-          const second = ctx.positionals[1]
-          assertNoExtraPositionals(ctx.positionals, 2)
-          if (second === undefined && first === undefined) {
-            throw new CliError(
-              'missing <pattern> positional argument ([id] <pattern>; use --current for target conversation)',
-              'missing_positional',
-            )
-          }
-          const id = resolveConversationTarget(ctx.flags, second === undefined ? undefined : first, ctx.env)
-          const pattern = (second ?? first) as string
-          const query = new URLSearchParams({ pattern })
-          if (ctx.flags.has('regex')) query.set('regex', String(ctx.flags.get('regex') === true))
-          if (ctx.flags.has('ignore-case')) query.set('ignoreCase', String(ctx.flags.get('ignore-case') === true))
-          const scope = flagValue<string>(ctx.flags, 'scope')
-          if (scope !== undefined) query.set('scope', scope)
-          if (ctx.flags.has('after-reset-only')) {
-            query.set('afterResetOnly', String(ctx.flags.get('after-reset-only') === true))
-          }
-          const rawLimit = flagValue<string>(ctx.flags, 'limit')
-          if (rawLimit !== undefined) query.set('limit', String(parsePositiveInt(rawLimit, 'limit')))
-          const cursor = flagValue<string>(ctx.flags, 'cursor')
-          if (cursor !== undefined) query.set('cursor', cursor)
-          const hub = await ctx.hub()
-          const res = await hub.get<ConversationGrepResponse>(`/api/conversations/${id}/grep?${query.toString()}`)
-          if (ctx.json) {
-            ctx.io.out(`${JSON.stringify(res)}\n`)
-            return
-          }
-          if (res.hits.length === 0) {
-            ctx.io.out(`(no matches in #${res.conversationId}; scanned ${res.scannedEntries} entries)\n`)
-            return
-          }
-          for (const hit of res.hits) {
-            const roleLabel = hit.toolName ? `${hit.role}:${hit.toolName}` : hit.role
-            ctx.io.out(`entry:${hit.entryId} [${roleLabel}] (${hit.matchCount})\n`)
-            for (const snippet of hit.snippets) ctx.io.out(`  ${snippet}\n`)
-          }
-          if (res.hasMore && res.nextCursor) {
-            ctx.io.out(`more: --cursor ${res.nextCursor}\n`)
-          }
-        },
-      },
-
       'conversations delete': {
         description:
           'Delete one or more conversations (POST /api/conversations/bulk-delete; cascades derived child conversations; plugin-managed conversations are protected and reported per item)',
@@ -349,7 +308,7 @@ export function conversationCrudCommands(): CommandSpec[] {
               `refusing to delete conversation #${selfId}: it is the conversation executing this command (the turn would be aborted mid-delete); delete it from the Web UI or a human terminal, or unset HELMX_ENV if this really is an interactive terminal`,
           )
           const hub = await ctx.hub()
-          const result = await hub.post<ConversationBulkDeleteResponse>('/api/conversations/bulk-delete', { ids })
+          const result = await requestCoreRoute<ConversationBulkDeleteResponse>(hub, 'conversations.bulk_delete', { ids })
           if (ctx.json) {
             ctx.io.out(`${JSON.stringify(result)}\n`)
           } else {
