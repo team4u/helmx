@@ -28,6 +28,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { abortedDirScanFailure, classifyFileIoError, type DirScanResult } from './dir-scan.js'
 
 /** Bounded backoff parameters when the target rename hits transient file locks (concurrent readers / AV / indexer). */
 export const RENAME_BUSY_TOTAL_MS = 1_500
@@ -419,6 +420,30 @@ export async function swapDirectoryAtomically(
   }
   if (backedUp) {
     await fsp.rm(backupDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
+}
+
+/**
+ * Atomic host file write returning a structured `DirScanResult<void>` (`mode: 'preserve'`,
+ * `followSymlinks: true`), shared by Hub `LocalHostExecutionEnv` and node daemon `LocalExecutionEnv`.
+ */
+export async function writeHostFileAtomically(
+  path: string,
+  content: string | Uint8Array,
+  signal?: AbortSignal,
+): Promise<DirScanResult<void>> {
+  if (signal?.aborted) {
+    return { ok: false, error: abortedDirScanFailure(path) }
+  }
+  try {
+    await atomicWriteFile(path, content, {
+      mode: 'preserve',
+      followSymlinks: true,
+      ...(signal === undefined ? {} : { signal }),
+    })
+    return { ok: true, value: undefined }
+  } catch (error) {
+    return { ok: false, error: classifyFileIoError(error, path, { includeEloop: true }) }
   }
 }
 

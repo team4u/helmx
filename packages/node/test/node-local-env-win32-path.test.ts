@@ -15,6 +15,7 @@
 import { test } from 'vitest';
 import assert from 'node:assert/strict';
 
+import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { LocalExecutionEnv } from '../src/daemon/local-env.js';
 import { resolveTargetPath } from '../src/daemon/target-path.js';
 
@@ -92,16 +93,24 @@ test('LocalExecutionEnv win32 file API: rejects drive-less POSIX roots upfront w
   const env = win32Env('/mnt/d/proj');
   // /home exists on Linux test hosts (/home/user may not): error must be parse-phase `invalid`
   // rather than probe-phase `not_found`, proving zero access fallback guessing.
-  const r = await env.readTextFile('/home/user/secret.txt');
+  const r = await env.withResolvedPath('/home/user/secret.txt', (p, ops) =>
+    ops.readTextFile(p, BACKGROUND_CONTEXT),
+  );
   assert.equal(r.ok, false);
   if (!r.ok) {
     assert.equal(r.error.code, 'invalid');
     assert.notEqual(r.error.code, 'not_found');
     assert.ok(r.error.message.includes('/home/user/secret.txt'));
   }
-  const info = await env.fileInfo('/tmp');
+  const info = await env.withResolvedPath('/tmp', (p, ops) => ops.fileInfo(p, BACKGROUND_CONTEXT));
   assert.equal(info.ok, false);
   if (!info.ok) assert.equal(info.error.code, 'invalid');
+  const listed = await env.listDir('/tmp');
+  assert.equal(listed.ok, false);
+  if (!listed.ok) assert.equal(listed.error.code, 'invalid');
+  const written = await env.writeFile('/tmp/x', 'nope');
+  assert.equal(written.ok, false);
+  if (!written.ok) assert.equal(written.error.code, 'invalid');
 });
 
 test('LocalExecutionEnv explicit POSIX platform: keeps POSIX semantics regardless of host OS', async () => {
