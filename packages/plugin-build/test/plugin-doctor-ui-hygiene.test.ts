@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformSync } from 'esbuild';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
 import { collectSourceCssFiles, collectSourceUiFiles } from '../../../scripts/lib/test-hygiene.mjs';
@@ -589,4 +590,287 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
     if (found.length > 0) cssViolations.push(`${rel}: ${JSON.stringify(found)}`);
   }
   assert.deepEqual(cssViolations, [], `repo CSS files have hygiene violations:\n${cssViolations.join('\n')}`);
+});
+
+test('plugin-ui-hygiene AST scanners: handle TS generics/assertions, escaped newlines in templates, helper chains, nested CSS, and reject malformed input explicitly', () => {
+  const tsxViolations = scanPluginTsxUiHygiene(
+    'client/ast-edges.tsx',
+    `const id = <T,>(x: T) => x
+const cmp = (a: number, b: number) => a < b && a / b / 2 > 0
+const re = /<select>🚀/u
+const singleLineEscaped = \`hello\\n🚀\`
+const multiLineTpl = \`line1
+line2 🔥\`
+const unicodeEscape = 'ok \\u{1F680}'
+export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?: number; foo: { window: Window } }) {
+  foo.window.addEventListener('keydown', () => {})
+  /* helmx-hygiene-allow(no-raw-global-keydown-in-plugin): modal trap */
+  window.addEventListener('keydown', () => {})
+  globalThis?.window?.addEventListener?.(('keydown'), () => {})
+  return (
+    <div
+      className={clsx('ok', active && ('btn' as string))}
+      tabIndex={+2}
+      onKeyDown={(e) => (e.preventDefault(), e.stopPropagation())}
+    >
+      <span
+        className={['row', active ? 'input-sm' : 'ok'].filter(Boolean).join(' ')}
+        tabIndex={1_000}
+        onKeyDown={(e) => void e.stopPropagation()}
+      />
+      <p
+        className={('card' satisfies string)!}
+        tabIndex={\`4\`}
+        onKeyDown={async (e) => { return e?.stopImmediatePropagation() }}
+      />
+      <div
+        tabIndex={fallback ?? 5}
+        onKeyDown={(e) => { switch (e.key) { case 'Enter': e.stopPropagation(); } }}
+      />
+      <div
+        tabIndex={1.5}
+        onKeyDown={(e) => (e.key === 'Enter' ? e.stopPropagation() : undefined)}
+      />
+      {id(cmp(1, 2) && re.test('x') && singleLineEscaped && multiLineTpl && unicodeEscape)}
+    </div>
+  )
+}
+`,
+  );
+
+  assert.deepEqual(
+    tsxViolations.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 4, rule: 'no-ui-emoji' },
+      { line: 6, rule: 'no-ui-emoji' },
+      { line: 7, rule: 'no-ui-emoji' },
+      { line: 12, rule: 'no-raw-global-keydown-in-plugin' },
+      { line: 15, rule: 'no-raw-control-class' },
+      { line: 16, rule: 'no-positive-tabindex' },
+      { line: 17, rule: 'no-unconditional-keydown-stop' },
+      { line: 20, rule: 'no-raw-control-class' },
+      { line: 21, rule: 'no-positive-tabindex' },
+      { line: 22, rule: 'no-unconditional-keydown-stop' },
+      { line: 25, rule: 'no-raw-control-class' },
+      { line: 26, rule: 'no-positive-tabindex' },
+      { line: 27, rule: 'no-unconditional-keydown-stop' },
+      { line: 30, rule: 'no-positive-tabindex' },
+    ],
+  );
+
+  const cssViolations = scanPluginCssUiHygiene(
+    'client/ast-edges.css',
+    `.a /* :hover */ { color: red; }
+.b /* c */ :hover { color: red; }
+.z[data-x="a:focus-visible"] { outline: none; box-shadow: none; }
+.card {
+  &:hover { color: red; }
+}
+@media (hover: hover) {
+  .card {
+    &:hover { color: green; }
+  }
+}
+`,
+  );
+  assert.deepEqual(
+    cssViolations.map((v) => ({ line: v.line, rule: v.rule })),
+    [
+      { line: 2, rule: 'hover-media-gate' },
+      { line: 5, rule: 'hover-media-gate' },
+    ],
+  );
+
+  assert.throws(() => scanPluginTsxUiHygiene('client/broken.tsx', 'export function Broken() { return <div }'));
+  assert.throws(() => scanPluginTsxUiHygiene('client/broken-dec.tsx', '@ class Broken {}'));
+  assert.throws(() =>
+    scanPluginTsxUiHygiene(
+      'client/broken-param-dec.tsx',
+      'const d = (..._args: unknown[]) => {}; export @d class M { constructor(@d id: string) {} }; export const V = () => <div }',
+    ),
+  );
+  assert.throws(() =>
+    scanPluginTsxUiHygiene(
+      'client/redeclared-param-dec.tsx',
+      'const d = (..._args: unknown[]) => {}; export @d class M { constructor(@d id: string) {} }; let a = 1; let a = 2;',
+    ),
+  );
+  assert.throws(() => scanPluginCssUiHygiene('client/broken.css', '.broken { color: red;'));
+});
+
+test('doctorPluginDir: external plugin combining export @dec class, experimentalDecorators parameter decorator, and type-only export passes real esbuild compile + hygiene check', async (t) => {
+  const baseDir = await makeTempDir('helmx-doctor-ui-exp-dec-');
+  t.onTestFinished(() => cleanupDir(baseDir));
+  const buildProvider = createPluginBuildProvider();
+
+  const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-exp-dec', {
+    tsx: `const dec = (..._args: unknown[]) => {}
+
+export type { ExternalOpaqueType }
+
+export @dec class ScreenModel {
+  constructor(@dec public readonly id: string) {}
+  format(@dec label: string): string {
+    return \`\${this.id}:\${label}\`
+  }
+}
+
+export function MainScreen() {
+  const model = new ScreenModel('main')
+  return <div>{model.format('ready')}</div>
+}
+`,
+    extraFiles: {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { experimentalDecorators: true } }, null, 2),
+    },
+  });
+
+  const report = await doctorPluginDir(pluginDir, { buildProvider, createDoctorHost: makeStubDoctorHost });
+  assert.equal(report.ok, true, `expected experimentalDecorators plugin to pass doctor: ${JSON.stringify(report.checks)}`);
+  assert.deepEqual(
+    report.checks.map((c) => c.id),
+    ['manifest', 'backend', 'register', 'client'],
+  );
+});
+
+test('plugin-ui-hygiene AST regressions: esbuild-compatible decorators, keydown VariableDeclaration init, and entity/escape source line mapping', () => {
+  const decoratorSource = `const classDec: ClassDecorator = (target) => target
+const memberDec = (..._args: unknown[]) => {}
+@classDec
+class CleanModel {
+  @memberDec
+  method() {
+    return 'ok'
+  }
+  @memberDec
+  accessor count = 0
+}
+export @classDec class ExportAfterDec {}
+@classDec
+export class ExportBeforeDec {}
+export type { UnresolvedTypeOnlyExport }
+export const CleanView = () => <div>{CleanModel.name}{ExportAfterDec.name}{ExportBeforeDec.name}</div>
+`;
+  assert.ok(
+    transformSync(decoratorSource, { loader: 'tsx', target: 'es2022', jsx: 'automatic' }).code.length > 0,
+    'esbuild TSX loader must accept the decorator and type-only export fixture',
+  );
+  assert.deepEqual(scanPluginTsxUiHygiene('client/decorators-clean.tsx', decoratorSource), []);
+
+  const paramDecoratorViolationSource = `const d: ParameterDecorator = () => {}
+export class BadParamModel {
+  constructor(@d public readonly id: string) {}
+  render() {
+    return <select><option value={this.id}>{this.id}</option></select>
+  }
+}
+`;
+  assert.ok(
+    transformSync(paramDecoratorViolationSource, {
+      loader: 'tsx',
+      target: 'es2022',
+      jsx: 'automatic',
+      tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
+    }).code.length > 0,
+    'esbuild TSX loader with experimentalDecorators must accept parameter decorator fixture',
+  );
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/param-decorators-bad.tsx', paramDecoratorViolationSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [{ line: 5, rule: 'no-native-select' }],
+  );
+
+  const decoratedViolationSource = `const dec = (..._args: unknown[]) => {}
+@dec
+export class BadModel {
+  @dec
+  render() {
+    return <select><option value="a">A</option></select>
+  }
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/decorators-bad.tsx', decoratedViolationSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [{ line: 6, rule: 'no-native-select' }],
+  );
+
+  const keydownDeclSource = `export function KeydownDecl() {
+  return (
+    <div>
+      <div onKeyDown={(e) => { const result = e.stopPropagation(); return result }} />
+      <div onKeyDown={(e) => { const a = 1, b = e.stopImmediatePropagation(); return a || b }} />
+      <div onKeyDown={(e) => { let r; r = e.stopPropagation(); return r }} />
+      <div onKeyDown={(e) => { const nested = () => e.stopPropagation(); const fn = function () { e.stopPropagation() }; return nested && fn }} />
+      <div onKeyDown={(e) => { const guarded = e.key === 'Enter' && e.stopPropagation(); return guarded }} />
+      <div onKeyDown={(e) => { if (e.key === 'Escape') return; const afterGuard = e.stopPropagation(); return afterGuard }} />
+    </div>
+  )
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/keydown-decl.tsx', keydownDeclSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [
+      { line: 4, rule: 'no-unconditional-keydown-stop' },
+      { line: 5, rule: 'no-unconditional-keydown-stop' },
+      { line: 6, rule: 'no-unconditional-keydown-stop' },
+    ],
+  );
+
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/jsx-entity-single-line.tsx', 'export const View = () => <div>&#10;🚀</div>').map(
+      (v) => ({ line: v.line, rule: v.rule }),
+    ),
+    [{ line: 1, rule: 'no-ui-emoji' }],
+  );
+
+  const entityAndEscapeLinesSource = `export function EntityAndEscapeLines() {
+  const tplUnicode = \`line1
+line2
+line3 \\u{1F680}
+line4\`
+  const tplSurrogate = \`line1\\nstill-line1
+line2 \\uD83D\\uDE80\`
+  const strContinuation = "line1\\n\\
+line2 \\u{1F680}"
+  const strLeadingCont = "\\
+\\u{1F680}"
+  const rawTagged = String.raw\`line1\\uXYZ
+line2 🔥\`
+  return (
+    <div title="&#10;🚀">
+      <span>
+        line1
+        &#10;&#x1F680;
+      </span>
+      <p>&amp;amp;
+🚀</p>
+      {tplUnicode}{tplSurrogate}{strContinuation}{strLeadingCont}{rawTagged}
+    </div>
+  )
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/entity-escape-lines.tsx', entityAndEscapeLinesSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [
+      { line: 4, rule: 'no-ui-emoji' },
+      { line: 7, rule: 'no-ui-emoji' },
+      { line: 9, rule: 'no-ui-emoji' },
+      { line: 11, rule: 'no-ui-emoji' },
+      { line: 13, rule: 'no-ui-emoji' },
+      { line: 15, rule: 'no-ui-emoji' },
+      { line: 18, rule: 'no-ui-emoji' },
+      { line: 21, rule: 'no-ui-emoji' },
+    ],
+  );
 });
