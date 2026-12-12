@@ -686,25 +686,31 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
   assert.throws(() =>
     scanPluginTsxUiHygiene(
       'client/broken-param-dec.tsx',
-      'const d: ParameterDecorator = () => {}; export class M { constructor(@d id: string) {} }; export const V = () => <div }',
+      'const d = (..._args: unknown[]) => {}; export @d class M { constructor(@d id: string) {} }; export const V = () => <div }',
+    ),
+  );
+  assert.throws(() =>
+    scanPluginTsxUiHygiene(
+      'client/redeclared-param-dec.tsx',
+      'const d = (..._args: unknown[]) => {}; export @d class M { constructor(@d id: string) {} }; let a = 1; let a = 2;',
     ),
   );
   assert.throws(() => scanPluginCssUiHygiene('client/broken.css', '.broken { color: red;'));
 });
 
-test('doctorPluginDir: external plugin with experimentalDecorators parameter decorator and type-only export passes real esbuild compile + hygiene check', async (t) => {
+test('doctorPluginDir: external plugin combining export @dec class, experimentalDecorators parameter decorator, and type-only export passes real esbuild compile + hygiene check', async (t) => {
   const baseDir = await makeTempDir('helmx-doctor-ui-exp-dec-');
   t.onTestFinished(() => cleanupDir(baseDir));
   const buildProvider = createPluginBuildProvider();
 
   const pluginDir = writeExternalClientPlugin(baseDir, 'ext-ui-exp-dec', {
-    tsx: `const inject: ParameterDecorator = () => {}
+    tsx: `const dec = (..._args: unknown[]) => {}
 
 export type { ExternalOpaqueType }
 
-export class ScreenModel {
-  constructor(@inject public readonly id: string) {}
-  format(@inject label: string): string {
+export @dec class ScreenModel {
+  constructor(@dec public readonly id: string) {}
+  format(@dec label: string): string {
     return \`\${this.id}:\${label}\`
   }
 }

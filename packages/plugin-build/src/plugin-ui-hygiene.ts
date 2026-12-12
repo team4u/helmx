@@ -845,23 +845,27 @@ function resolveJsEscapeSourceLine(raw: string, cookedTarget: number, startLine:
 
 function parseTsxAst(source: string): { program: AstNode } {
   const parser = getBabelParser();
-  const baseOptions = {
-    sourceType: 'module' as const,
+  const options: BabelParser.ParserOptions = {
+    sourceType: 'module',
     allowUndeclaredExports: true,
+    plugins: ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors'],
   };
   try {
-    return parser.parse(source, {
-      ...baseOptions,
-      plugins: ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors'],
-    }) as unknown as { program: AstNode };
+    return parser.parse(source, options) as unknown as { program: AstNode };
   } catch (err) {
-    // External plugins with `tsconfig.json` `experimentalDecorators: true` may use parameter decorators,
-    // which Babel rejects under standard `decorators` with `reasonCode: 'UnsupportedParameterDecorator'`.
+    // External plugins with `tsconfig.json` `experimentalDecorators: true` may combine parameter decorators
+    // with `export @dec class` (accepted by esbuild). Re-parse with `errorRecovery: true` ONLY when every
+    // diagnostic is `UnsupportedParameterDecorator`; any other syntax error still throws explicitly.
     if ((err as { reasonCode?: unknown } | null)?.reasonCode === 'UnsupportedParameterDecorator') {
-      return parser.parse(source, {
-        ...baseOptions,
-        plugins: ['typescript', 'jsx', 'decorators-legacy', 'decoratorAutoAccessors'],
-      }) as unknown as { program: AstNode };
+      const recovered = parser.parse(source, { ...options, errorRecovery: true }) as unknown as {
+        program: AstNode;
+        errors?: Array<{ reasonCode?: unknown }>;
+      };
+      const errors = recovered.errors ?? [];
+      if (errors.length > 0 && errors.every((e) => e.reasonCode === 'UnsupportedParameterDecorator')) {
+        return recovered;
+      }
+      throw errors.find((e) => e.reasonCode !== 'UnsupportedParameterDecorator') ?? err;
     }
     throw err;
   }
