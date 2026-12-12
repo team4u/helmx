@@ -1379,22 +1379,59 @@ test('ws-gateway & scanTree: async ws.send callback failures propagate immediate
     ['second-ok.md'],
   )
 
-  // 1c. Reply before delayed `ws.send` error callback: settled success stays succeeded and late write error is ignored.
+  // 1c. Same-turn ordering between real WS `message` reply and `ws.send` error callback:
+  //     - reply processed first (gateway's `message` listener runs before trailing listener) -> 200 snapshot wins;
+  //     - write error fires first (`prependOnceListener` runs before gateway's `message` listener) -> 502 wins;
+  //     - post-await delayed write error -> ignored with zero unhandledRejection.
   nextHandler = async () => ({
     ok: true,
-    value: { entries: [{ relPath: 'fast-reply.md', size: 4, mtimeMs: 3 }], truncated: false },
+    value: { entries: [{ relPath: 'same-turn-reply.md', size: 4, mtimeMs: 3 }], truncated: false },
   })
+  let sameTurnAfterReplyCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    sameTurnAfterReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+    originalSend(data as never)
+  }) as typeof conn.socket.send
+  conn.socket.once('message', () => {
+    sameTurnAfterReplyCb?.(new Error('same-turn EPIPE after reply'))
+  })
+  const sameTurnReplySnap = await hub.fabric.execution.scanTree('node-async-io', '/repo-same-turn-reply')
+  conn.socket.send = originalSend
+  assert.equal(typeof sameTurnAfterReplyCb, 'function')
+  assert.deepEqual(
+    sameTurnReplySnap.entries.map((entry) => entry.relPath),
+    ['same-turn-reply.md'],
+  )
+
+  let sameTurnBeforeReplyCb: ((err?: Error) => void) | undefined
+  conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
+    sameTurnBeforeReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
+    originalSend(data as never)
+  }) as typeof conn.socket.send
+  conn.socket.prependOnceListener('message', () => {
+    sameTurnBeforeReplyCb?.(new Error('same-turn EPIPE before reply'))
+  })
+  await assert.rejects(
+    () => hub.fabric.execution.scanTree('node-async-io', '/repo-same-turn-write-first'),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'node_scan_tree_failed' &&
+      e.status === 502 &&
+      String((e.details as { cause?: string } | undefined)?.cause).includes('same-turn EPIPE before reply'),
+  )
+  conn.socket.send = originalSend
+  assert.equal(conn.socket.readyState, WebSocket.OPEN)
+
   let delayedReplyCb: ((err?: Error) => void) | undefined
   conn.socket.send = ((data: unknown, optionsOrCb?: unknown, maybeCb?: unknown) => {
     delayedReplyCb = (typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb) as ((err?: Error) => void) | undefined
-    // Transmit frame normally without passing the gateway's callback yet, so the reply arrives first.
     originalSend(data as never)
   }) as typeof conn.socket.send
   const fastSnap = await hub.fabric.execution.scanTree('node-async-io', '/repo-fast')
   conn.socket.send = originalSend
   assert.deepEqual(
     fastSnap.entries.map((entry) => entry.relPath),
-    ['fast-reply.md'],
+    ['same-turn-reply.md'],
   )
   assert.equal(typeof delayedReplyCb, 'function')
   delayedReplyCb!(new Error('late EPIPE after reply'))

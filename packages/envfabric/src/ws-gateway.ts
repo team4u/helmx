@@ -124,7 +124,9 @@ export function attachNodeWsGateway(server: HttpServer, options: NodeWsGatewayOp
           const reject = rejectWrite
           if (reject === undefined) return
           rejectWrite = undefined
-          reject(err)
+          // Defer one microtask so `writeFailed` matches `callPromise`'s 2-hop adoption (`promise -> next() -> race`):
+          // whichever settles first in the same event-loop turn (peer reply, `$close()`, or write error) wins FIFO.
+          queueMicrotask(() => reject(err))
         }
         writeRejectors.set(req, onWriteErr)
         let callPromise: Promise<unknown>
