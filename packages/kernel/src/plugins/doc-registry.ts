@@ -85,9 +85,18 @@ export class PluginDocRegistry {
     }
     const isPublic = opts?.public === true
     const durable = opts?.durable !== false
-    // Read the ports once: plugin code runs below and must never observe a second read of a host option.
-    const { sessionStore, assertConversationExists, emitSessionDocUpdated } = this.options
+    // Session ports are read once, and only for the kind that uses them: plugin code runs below and must
+    // never observe a second read of a host option, and a global doc never touches them.
+    const ports: Partial<Pick<PluginDocRegistryOptions, 'sessionStore' | 'assertConversationExists' | 'emitSessionDocUpdated'>> =
+      kind === 'sessionDoc'
+        ? {
+            sessionStore: this.options.sessionStore,
+            assertConversationExists: this.options.assertConversationExists,
+            emitSessionDocUpdated: this.options.emitSessionDocUpdated,
+          }
+        : {}
     if (kind === 'sessionDoc') {
+      const { sessionStore, assertConversationExists, emitSessionDocUpdated } = ports
       const declaration = `Plugin ${pluginId} declared`
       if (durable && !sessionStore) {
         throw new HelmxError('session_doc_store_unavailable',
@@ -114,13 +123,11 @@ export class PluginDocRegistry {
       throw new HelmxError('duplicate_doc', `Plugin ${pluginId} declared duplicate ${reason}`, 409)
     }
 
-    return { isPublic, durable, label, route, sessionStore, emitSessionDocUpdated }
+    return { isPublic, durable, label, route, ...ports }
   }
 
   private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginDocOptions) {
-    const { isPublic, durable, label, route, sessionStore, emitSessionDocUpdated } = this.validateDeclaration(
-      pluginId, name, kind, opts,
-    )
+    const { isPublic, durable, label, route, ...ports } = this.validateDeclaration(pluginId, name, kind, opts)
     // Reject before mutating either the mirror or transient state, even for initial values.
     const encode = (next: T, conversationId?: number) => {
       const value = redactJsonValue(next, this.options.redactText ?? identity) as T
@@ -156,7 +163,7 @@ export class PluginDocRegistry {
     }
     const docs = this.docs.get(pluginId) ?? new Map<string, Registration>()
     this.docs.set(pluginId, docs)
-    return { docs, isPublic, durable, fallback, encode, sessionStore, emitSessionDocUpdated }
+    return { docs, isPublic, durable, fallback, encode, ...ports }
   }
 
   registerDoc<T>(

@@ -536,6 +536,17 @@ test('PluginDocRegistry: a same-name registration re-entered from an initial val
   tricky.registerSessionDoc('p2', 'state', {}, { public: true }, () => {})
   assert.equal(reads, 1)
   assert.deepEqual(tricky.listPublicDocDescriptors('p2').map((d) => d.kind), ['sessionDoc'])
+
+  // A global doc never reads the session ports.
+  let sessionPortReads = 0
+  const globalOnly = new PluginDocRegistry(f.store, () => {}, {
+    get sessionStore(): never {
+      sessionPortReads += 1
+      throw new Error('a global doc must not read the session store')
+    },
+  })
+  assert.deepEqual(globalOnly.registerDoc('p3', 'state', { ok: true }, { public: true }, () => {}).get(), { ok: true })
+  assert.equal(sessionPortReads, 0)
 });
 
 test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', async () => {
