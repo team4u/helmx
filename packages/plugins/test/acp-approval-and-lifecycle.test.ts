@@ -566,6 +566,35 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(sec.text.includes('read') && sec.text.includes('README.md'))
   })
 
+  test('workspace handoff is recorded at hand-over: never repeated before settlement, released when the LLM turn fails', async () => {
+    const env = await setup()
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'agy',
+      name: 'Antigravity',
+      enabled: true,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      selectedModels: [{ id: 'fake-model-1' }],
+    })
+    const llm = () => makeConversationSummary({ id: 1, model: 'faux/faux-1' })
+    const handoffSection = async (): Promise<string | undefined> => {
+      const input: BeforeTurnHookPayload = { conversation: llm(), inputs: [], tools: [], sections: [], messages: [] }
+      const res = await env.host.runHook('before_turn', input)
+      return (res.action === 'transform' ? res.value : input).sections.find((s) => s.id === ACP_WORKSPACE_HANDOFF_SECTION_ID)?.text
+    }
+    const settle = (outcome: 'completed' | 'aborted'): Promise<unknown> =>
+      env.host.runHook('turn_settled', { conversation: llm(), inputs: [], outcome, settledAt: Date.now() } as never)
+
+    await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'inspect repo' })
+    assert.ok((await handoffSection()) !== undefined, 'the first LLM turn after ACP receives the summary')
+    // The next turn can start before the previous turn's settlement hooks have run.
+    assert.equal(await handoffSection(), undefined, 'the same summary is not handed over twice')
+    await settle('aborted')
+    assert.ok((await handoffSection()) !== undefined, 'a failed LLM turn releases the summary for the next turn')
+    await settle('completed')
+    assert.equal(await handoffSection(), undefined, 'a completed LLM turn absorbs it durably')
+  })
+
   test('capacity LRU idle eviction, 429 exhaustion, 409 acp_agent_busy, conversation.deleted & reconcile cleanup', async () => {
     const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {

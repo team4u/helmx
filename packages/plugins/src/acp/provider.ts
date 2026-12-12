@@ -126,7 +126,7 @@ export interface AcpProviderHandle {
   readonly inheritForkedTurns: (childId: number, sourceId: number, forkEntryId?: number) => Promise<void>
   readonly forgetConversation: (conversationId: number) => void
   readonly buildBeforeTurnHandoffSection: (conversationId: number) => string | undefined
-  readonly markLlmTurnSettled: (conversationId: number) => Promise<void>
+  readonly settleLlmTurn: (conversationId: number, completed: boolean) => Promise<void>
   readonly resetDispatchedGuards: () => void
 }
 
@@ -354,6 +354,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   let cachedModels: PiAcpModel[] = projectAcpModels(getAgents())
   const dispatchedTaskIds = new Set<number>()
   const forkInheritedIds = new Set<number>()
+  /**
+   * Newest archived turn already handed to an LLM turn whose settlement has not been observed yet.
+   * `turn_settled` hooks can run after the next turn's `before_turn`, so absorption is recorded at
+   * hand-over and only confirmed durably once that LLM turn completes.
+   */
+  const pendingLlmHandoff = new Map<number, string>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -463,6 +469,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const handleConversationReset = (conversationId: number): void => {
     forkInheritedIds.add(conversationId)
+    pendingLlmHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -511,6 +518,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     conversationId: number,
     omittedEntryIds: readonly string[],
   ): void => {
+    pendingLlmHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -611,6 +619,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const forgetConversation = (conversationId: number): void => {
     forkInheritedIds.delete(conversationId)
+    pendingLlmHandoff.delete(conversationId)
   }
 
   const makeSlotOccupancyObserver = (
@@ -1645,7 +1654,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     const doc = turnsDoc.get(conversationId)
     if (!doc || doc.turns.length === 0) return []
     const binding = sessionDoc.get(conversationId)
-    const lastId = binding?.lastLlmSummarizedTurnId
+    const lastId = pendingLlmHandoff.get(conversationId) ?? binding?.lastLlmSummarizedTurnId
     if (lastId === undefined) return doc.turns
     const idx = doc.turns.findIndex((t) => t.turnId === lastId)
     return idx === -1 ? doc.turns : doc.turns.slice(idx + 1)
@@ -1654,19 +1663,18 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const buildBeforeTurnHandoffSection = (conversationId: number): string | undefined => {
     const unsynced = getUnsyncedTurnsForLlm(conversationId)
     if (unsynced.length === 0) return undefined
+    pendingLlmHandoff.set(conversationId, unsynced[unsynced.length - 1]!.turnId)
     return buildAcpWorkspaceHandoffSummary(unsynced, (s) => ctx.host.redact(s))
   }
 
-  const markLlmTurnSettled = async (conversationId: number): Promise<void> => {
-    const doc = turnsDoc.get(conversationId)
-    if (!doc || doc.turns.length === 0) return
-    const latestTurnId = doc.turns[doc.turns.length - 1]!.turnId
+  /** Confirms a handed-over summary once the receiving LLM turn completes; a failed turn releases it. */
+  const settleLlmTurn = async (conversationId: number, completed: boolean): Promise<void> => {
+    const handedOver = pendingLlmHandoff.get(conversationId)
+    pendingLlmHandoff.delete(conversationId)
+    if (!completed || handedOver === undefined) return
     const binding = sessionDoc.get(conversationId)
-    if (!binding || binding.lastLlmSummarizedTurnId === latestTurnId) return
-    sessionDoc.set(conversationId, {
-      ...binding,
-      lastLlmSummarizedTurnId: latestTurnId,
-    })
+    if (!binding || binding.lastLlmSummarizedTurnId === handedOver) return
+    sessionDoc.set(conversationId, { ...binding, lastLlmSummarizedTurnId: handedOver })
     await sessionDoc.flush().catch(() => {})
   }
 
@@ -1681,10 +1689,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     inheritForkedTurns,
     forgetConversation,
     buildBeforeTurnHandoffSection,
-    markLlmTurnSettled,
+    settleLlmTurn,
     resetDispatchedGuards: () => {
       dispatchedTaskIds.clear()
       forkInheritedIds.clear()
+      pendingLlmHandoff.clear()
     },
   }
 }

@@ -121,6 +121,6 @@ export interface AcpConversationBinding {
   readonly inFlight: boolean
   readonly resumable: boolean
   readonly loadable: boolean
-  /** Last archived `turnId` already summarized for a subsequent non-ACP LLM turn. */
+  /** Last archived `turnId` already handed over to a non-ACP LLM turn that then completed. */
   readonly lastLlmSummarizedTurnId?: string
 }

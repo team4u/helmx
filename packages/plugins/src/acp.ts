@@ -569,6 +569,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       // `before_turn` & `turn_settled`:
       // Only when switching to a non-`acp/*` LLM and unsynced `acp_turns` exist, inject a
       // concise <= 2 KiB read-only workspace change summary; zero injection otherwise.
+      // The hand-over is recorded at injection because settlement hooks may still be running when the
+      // next turn starts. Only a completed LLM turn confirms it durably; a failed one hands it over again.
       // -----------------------------------------------------------------------
 
       ctx.hook.onBeforeTurn(
@@ -601,9 +603,8 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       )
 
       ctx.hook.onTurnSettled(async (payload) => {
-        if (payload.outcome !== 'completed') return
         if (await isAcpModelRef(payload.conversation.model)) return
-        await providerHandle?.markLlmTurnSettled(payload.conversation.id)
+        await providerHandle?.settleLlmTurn(payload.conversation.id, payload.outcome === 'completed')
       })
 
       // -----------------------------------------------------------------------
