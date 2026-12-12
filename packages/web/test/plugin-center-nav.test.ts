@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-const ROOT_CONVERSATION_ID = 1 as const // 初始会话 id（SDK 保留 #1 承载；普通会话语义）
 import {
   formatLocationHash,
   isSameLocationState,
@@ -10,38 +9,29 @@ import {
 } from '../src/lib/url-hash-model.js'
 import { isSameResolvedTarget, resolveTargetString, type ResolvedTarget } from '../src/lib/types.js'
 
+const ROOT_CONVERSATION_ID = 1 as const
+
 const baseState = (target: ResolvedTarget): WorkspaceLocationState => ({
   primaryTarget: target,
   rightFrame: null,
   activeModal: null,
 })
 
-// ---------------------------------------------------------------------------
-// 1. formatLocationHash 序列化契约
-// ---------------------------------------------------------------------------
-
-test('formatLocationHash: 插件中心基础路由输出 #/settings/plugins', () => {
+test('formatLocationHash: 插件中心基础路由、选中插件与空 pluginId', () => {
   assert.equal(formatLocationHash(baseState({ kind: 'plugins' })), '#/settings/plugins')
-})
-
-test('formatLocationHash: 携带选中插件时输出 #/settings/plugins/<pluginId>（冒号路径段保持可读）', () => {
-  assert.equal(formatLocationHash(baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })), '#/settings/plugins/builtin:workflow')
-})
-
-test('formatLocationHash: 空或空白 pluginId 视为无选中插件，输出 #/settings/plugins', () => {
   assert.equal(
-    formatLocationHash(baseState({ kind: 'plugins', pluginId: '' })),
-    '#/settings/plugins',
+    formatLocationHash(baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })),
+    '#/settings/plugins/builtin:workflow',
   )
+  assert.equal(formatLocationHash(baseState({ kind: 'plugins', pluginId: '' })), '#/settings/plugins')
 })
 
 test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹窗正交组合', () => {
-  const state: WorkspaceLocationState = {
+  const hash = formatLocationHash({
     primaryTarget: { kind: 'plugins', pluginId: 'builtin:herdr' },
     rightFrame: { kind: 'conversation', conversationId: 11 },
     activeModal: { kind: 'artifact-preview', artifactId: 'a1' },
-  }
-  const hash = formatLocationHash(state)
+  })
   const search = new URLSearchParams(hash.slice(hash.indexOf('?') + 1))
   assert.equal(hash.startsWith('#/settings/plugins/builtin:herdr?'), true)
   assert.deepEqual(search.getAll('right'), ['c/11'])
@@ -49,27 +39,20 @@ test('formatLocationHash: 插件中心作为主屏时与右舞台激活帧、弹
   assert.equal(search.get('id'), 'a1')
 })
 
-// ---------------------------------------------------------------------------
-// 2. parseLocationHash 反向解析契约
-// ---------------------------------------------------------------------------
-
-test('parseLocationHash: #/settings/plugins 正确还原为 plugins 目标', () => {
+test('parseLocationHash: #/settings/plugins 与 #/settings/plugins/<pluginId> 反向解析', () => {
   const parsed = parseLocationHash('#/settings/plugins')
   assert.deepEqual(parsed.primaryTarget, { kind: 'plugins' })
   assert.equal(parsed.rightFrame, null)
   assert.equal(parsed.activeModal, null)
-
-  const parsedSlash = parseLocationHash('#/settings/plugins/')
-  assert.deepEqual(parsedSlash.primaryTarget, { kind: 'plugins' })
-})
-
-test('parseLocationHash: #/settings/plugins/<pluginId> 正确还原携带 pluginId 的目标', () => {
-  const parsed = parseLocationHash('#/settings/plugins/builtin:workflow')
-  assert.deepEqual(parsed.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
-
-  // 容忍百分号编码冒号的形式
-  const parsedColon = parseLocationHash('#/settings/plugins/builtin%3Aworkflow')
-  assert.deepEqual(parsedColon.primaryTarget, { kind: 'plugins', pluginId: 'builtin:workflow' })
+  assert.deepEqual(parseLocationHash('#/settings/plugins/').primaryTarget, { kind: 'plugins' })
+  assert.deepEqual(parseLocationHash('#/settings/plugins/builtin:workflow').primaryTarget, {
+    kind: 'plugins',
+    pluginId: 'builtin:workflow',
+  })
+  assert.deepEqual(parseLocationHash('#/settings/plugins/builtin%3Aworkflow').primaryTarget, {
+    kind: 'plugins',
+    pluginId: 'builtin:workflow',
+  })
 })
 
 test('roundtrip: plugins 目标双向编解码往返无损', () => {
@@ -90,24 +73,12 @@ test('roundtrip: plugins 目标双向编解码往返无损', () => {
   ]
   for (const original of states) {
     const formatted = formatLocationHash(original)
-    const back = parseLocationHash(formatted)
-    assert.equal(
-      isSameLocationState(back, original),
-      true,
-      `roundtrip failed: ${formatted}`,
-    )
+    assert.equal(isSameLocationState(parseLocationHash(formatted), original), true, `roundtrip failed: ${formatted}`)
   }
 })
 
-// ---------------------------------------------------------------------------
-// 3. 目标比较 (isSameResolvedTarget) 与目标字符串解析 (resolveTargetString)
-// ---------------------------------------------------------------------------
-
-test('isSameResolvedTarget: plugins 目标精确比较', () => {
-  assert.equal(
-    isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins' }),
-    true,
-  )
+test('isSameResolvedTarget & resolveTargetString: plugins 目标比较与声明式解析', () => {
+  assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins' }), true)
   assert.equal(
     isSameResolvedTarget(
       { kind: 'plugins', pluginId: 'builtin:workflow' },
@@ -122,121 +93,69 @@ test('isSameResolvedTarget: plugins 目标精确比较', () => {
     ),
     false,
   )
+  assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', pluginId: 'builtin:workflow' }), false)
   assert.equal(
-    isSameResolvedTarget(
-      { kind: 'plugins' },
-      { kind: 'plugins', pluginId: 'builtin:workflow' },
-    ),
+    isSameResolvedTarget({ kind: 'plugins' }, { kind: 'conversation', conversationId: ROOT_CONVERSATION_ID }),
     false,
   )
-  assert.equal(
-    isSameResolvedTarget(
-      { kind: 'plugins' },
-      { kind: 'conversation', conversationId: ROOT_CONVERSATION_ID },
-    ),
-    false,
-  )
-})
 
-test('resolveTargetString: 支持 plugins 与 plugins:<pluginId> 声明式目标', () => {
   assert.deepEqual(resolveTargetString('plugins', []), { kind: 'plugins' })
   assert.deepEqual(resolveTargetString('plugins:', []), { kind: 'plugins' })
-  assert.deepEqual(resolveTargetString('plugins:builtin:workflow', []), {
-    kind: 'plugins',
-    pluginId: 'builtin:workflow',
-  })
+  assert.deepEqual(
+    resolveTargetString('plugins:builtin:workflow', []),
+    { kind: 'plugins', pluginId: 'builtin:workflow' },
+  )
 })
 
-// ---------------------------------------------------------------------------
-// 4. 历史栈策略 (shouldPushLocationHistory)
-// ---------------------------------------------------------------------------
-
-test('shouldPushLocationHistory: 跨视图切换进出插件中心走 push', () => {
-  const convState = baseState({ kind: 'conversation', conversationId: 1 })
-  const pluginsState = baseState({ kind: 'plugins' })
-  const pluginDetailState = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
-
-  // 会话 -> 插件中心：push
-  assert.equal(shouldPushLocationHistory(convState, pluginsState), true)
-  // 插件中心 -> 会话：push
-  assert.equal(shouldPushLocationHistory(pluginsState, convState), true)
-  // 会话 -> 插件中心特定插件：push
-  assert.equal(shouldPushLocationHistory(convState, pluginDetailState), true)
-})
-
-test('shouldPushLocationHistory: 插件中心列表打开抽屉走 push，抽屉内切换或关闭走 replace', () => {
-  const pluginsState = baseState({ kind: 'plugins' })
+test('shouldPushLocationHistory: 插件中心进出、抽屉开关与辅助面板策略', () => {
+  const conv = baseState({ kind: 'conversation', conversationId: 1 })
+  const list = baseState({ kind: 'plugins' })
   const detailA = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
   const detailB = baseState({ kind: 'plugins', pluginId: 'builtin:herdr' })
 
-  // 1. 从列表打开抽屉：push（支持浏览器后退关闭抽屉）
-  assert.equal(shouldPushLocationHistory(pluginsState, detailA), true)
-
-  // 2. 抽屉内切换不同插件：replace（避免后退栈被连续点选污染）
+  assert.equal(shouldPushLocationHistory(conv, list), true)
+  assert.equal(shouldPushLocationHistory(list, conv), true)
+  assert.equal(shouldPushLocationHistory(conv, detailA), true)
+  assert.equal(shouldPushLocationHistory(list, detailA), true)
   assert.equal(shouldPushLocationHistory(detailA, detailB), false)
+  assert.equal(shouldPushLocationHistory(detailA, list), false)
 
-  // 3. 关闭抽屉回到列表：replace（平滑关闭，不污染后退栈）
-  assert.equal(shouldPushLocationHistory(detailA, pluginsState), false)
-})
-
-test('shouldPushLocationHistory: 插件中心主屏下打开弹窗、工作台或右舞台均正确走 push', () => {
-  const pluginsState = baseState({ kind: 'plugins' })
-  const drawerOpenState = baseState({ kind: 'plugins', pluginId: 'builtin:workflow' })
-
-  // 1. 列表态下打开弹窗（activeModal）或右舞台对话走 push
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightFrame: { kind: 'conversation', conversationId: 1 } }),
+    shouldPushLocationHistory(list, { ...list, rightFrame: { kind: 'conversation', conversationId: 1 } }),
     true,
   )
   assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, activeModal: { kind: 'artifact-preview', artifactId: 'a1' } }),
-    true,
-  )
-
-  // 2. 抽屉打开态下打开弹窗走 push
-  assert.equal(
-    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, activeModal: { kind: 'workspace-file', conversationId: 1, path: 'README.md' } }),
-    true,
-  )
-
-  // 3. 插件中心下打开右舞台工作台走 push
-  assert.equal(
-    shouldPushLocationHistory(pluginsState, { ...pluginsState, rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
+    shouldPushLocationHistory(list, { ...list, activeModal: { kind: 'artifact-preview', artifactId: 'a1' } }),
     true,
   )
   assert.equal(
-    shouldPushLocationHistory(drawerOpenState, { ...drawerOpenState, rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
+    shouldPushLocationHistory(
+      detailA,
+      { ...detailA, activeModal: { kind: 'workspace-file', conversationId: 1, path: 'README.md' } },
+    ),
     true,
   )
-
-  // 4. 插件中心下打开右舞台对话帧走 push
+  assert.equal(shouldPushLocationHistory(list, { ...list, rightFrame: { kind: 'workbench', tab: 'artifacts' } }), true)
   assert.equal(
-    shouldPushLocationHistory(pluginsState, {
-      ...pluginsState,
-      rightFrame: { kind: 'conversation', conversationId: 10 },
-    }),
+    shouldPushLocationHistory(detailA, { ...detailA, rightFrame: { kind: 'workbench', tab: 'artifacts' } }),
+    true,
+  )
+  assert.equal(
+    shouldPushLocationHistory(list, { ...list, rightFrame: { kind: 'conversation', conversationId: 10 } }),
     true,
   )
 })
-
-// ---------------------------------------------------------------------------
-// 5. 浏览器前进/后退/replace 序列一致性仿真
-// ---------------------------------------------------------------------------
 
 test('浏览器前进/后退/replace 序列一致性验证', () => {
   const history: string[] = []
   let currentIndex = -1
-
   const navigate = (nextState: WorkspaceLocationState) => {
     const nextHash = formatLocationHash(nextState)
-    if (currentIndex >= 0) {
-      const prevState = parseLocationHash(history[currentIndex]!)
-      if (shouldPushLocationHistory(prevState, nextState)) {
-        history.splice(currentIndex + 1)
-        history.push(nextHash)
-        currentIndex++
-        return
-      }
+    if (currentIndex >= 0 && shouldPushLocationHistory(parseLocationHash(history[currentIndex]!), nextState)) {
+      history.splice(currentIndex + 1)
+      history.push(nextHash)
+      currentIndex += 1
+      return
     }
     if (currentIndex === -1) {
       history.push(nextHash)
@@ -246,63 +165,40 @@ test('浏览器前进/后退/replace 序列一致性验证', () => {
     }
   }
 
-  // 1. 用户从根会话开始
   navigate(baseState({ kind: 'conversation', conversationId: 1 }))
-  assert.equal(history[currentIndex]!, '#/c/1')
+  assert.equal(history[currentIndex], '#/c/1')
   assert.equal(history.length, 1)
 
-  // 2. 点击左侧栏插件中心 -> push
   navigate(baseState({ kind: 'plugins' }))
-  assert.equal(history[currentIndex]!, '#/settings/plugins')
+  assert.equal(history[currentIndex], '#/settings/plugins')
   assert.equal(history.length, 2)
 
-  // 3. 点击 workflow 卡片打开抽屉 -> push
   navigate(baseState({ kind: 'plugins', pluginId: 'builtin:workflow' }))
-  assert.equal(history[currentIndex]!, '#/settings/plugins/builtin:workflow')
+  assert.equal(history[currentIndex], '#/settings/plugins/builtin:workflow')
   assert.equal(history.length, 3)
 
-  // 4. 抽屉内切换至 herdr -> replace（栈深保持 3，未污染后退栈）
   navigate(baseState({ kind: 'plugins', pluginId: 'builtin:herdr' }))
-  assert.equal(history[currentIndex]!, '#/settings/plugins/builtin:herdr')
+  assert.equal(history[currentIndex], '#/settings/plugins/builtin:herdr')
   assert.equal(history.length, 3)
 
-  // 5. 用户按浏览器后退键（popstate）-> 退回上一历史帧 #/settings/plugins（抽屉收起）
-  currentIndex--
-  assert.equal(history[currentIndex]!, '#/settings/plugins')
-  const backToPlugins = parseLocationHash(history[currentIndex]!)
-  assert.deepEqual(backToPlugins.primaryTarget, { kind: 'plugins' })
+  currentIndex -= 1
+  assert.deepEqual(parseLocationHash(history[currentIndex]!).primaryTarget, { kind: 'plugins' })
+  currentIndex -= 1
+  assert.deepEqual(parseLocationHash(history[currentIndex]!).primaryTarget, { kind: 'conversation', conversationId: 1 })
+  currentIndex += 1
+  assert.equal(history[currentIndex], '#/settings/plugins')
+  currentIndex += 1
+  assert.deepEqual(
+    parseLocationHash(history[currentIndex]!).primaryTarget,
+    { kind: 'plugins', pluginId: 'builtin:herdr' },
+  )
 
-  // 6. 用户再次按浏览器后退键 -> 回到 #/c/1
-  currentIndex--
-  assert.equal(history[currentIndex]!, '#/c/1')
-  const backToConv = parseLocationHash(history[currentIndex]!)
-  assert.deepEqual(backToConv.primaryTarget, { kind: 'conversation', conversationId: 1 })
-
-  // 7. 用户点击浏览器前进键 -> 回到 #/settings/plugins
-  currentIndex++
-  assert.equal(history[currentIndex]!, '#/settings/plugins')
-
-  // 8. 用户再次点击浏览器前进键 -> 还原选中的插件抽屉状态
-  currentIndex++
-  assert.equal(history[currentIndex]!, '#/settings/plugins/builtin:herdr')
-  const forwardToDetail = parseLocationHash(history[currentIndex]!)
-  assert.deepEqual(forwardToDetail.primaryTarget, {
-    kind: 'plugins',
-    pluginId: 'builtin:herdr',
-  })
-
-  // 9. 用户点击抽屉上的关闭按钮 -> replace 为 #/settings/plugins（不增加历史栈深度）
   navigate(baseState({ kind: 'plugins' }))
-  assert.equal(history[currentIndex]!, '#/settings/plugins')
+  assert.equal(history[currentIndex], '#/settings/plugins')
   assert.equal(history.length, 3)
 })
 
-// ---------------------------------------------------------------------------
-// 6. Core 内核能力页签、Owner 抽屉与 Action 详情 Hash 契约
-// ---------------------------------------------------------------------------
-
 test('core tab Hash 编解码、resolveTargetString 与历史栈策略', () => {
-  // 序列化（plugins 默认 tab 不序列化；core 为保留段）
   assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'plugins' })), '#/settings/plugins')
   assert.equal(formatLocationHash(baseState({ kind: 'plugins', tab: 'core' })), '#/settings/plugins/core')
   assert.equal(
@@ -310,68 +206,52 @@ test('core tab Hash 编解码、resolveTargetString 与历史栈策略', () => {
     '#/settings/plugins/core/core:host',
   )
   assert.equal(
-    formatLocationHash(baseState({ kind: 'plugins', tab: 'core', coreOwner: 'core:conversations', coreAction: 'search' })),
+    formatLocationHash(baseState({
+      kind: 'plugins',
+      tab: 'core',
+      coreOwner: 'core:conversations',
+      coreAction: 'search',
+    })),
     '#/settings/plugins/core/core:conversations/search',
   )
 
-  // 解析还原（含冒号编码容忍与非法多段拒绝）
-  assert.deepEqual(parseLocationHash('#/settings/plugins/core').primaryTarget, {
-    kind: 'plugins',
-    tab: 'core',
-  })
-  assert.deepEqual(parseLocationHash('#/settings/plugins/core/core:host').primaryTarget, {
-    kind: 'plugins',
-    tab: 'core',
-    coreOwner: 'core:host',
-  })
+  assert.deepEqual(parseLocationHash('#/settings/plugins/core').primaryTarget, { kind: 'plugins', tab: 'core' })
+  assert.deepEqual(
+    parseLocationHash('#/settings/plugins/core/core:host').primaryTarget,
+    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
+  )
   assert.deepEqual(parseLocationHash('#/settings/plugins/core/core%3Aplugins/list').primaryTarget, {
     kind: 'plugins',
     tab: 'core',
     coreOwner: 'core:plugins',
     coreAction: 'list',
   })
-  // right 内同样支持 core/owner/action
-  assert.deepEqual(
-    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightFrame,
-    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
-  )
-  assert.equal(
-    parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightFrame,
-    null,
-  )
-  assert.deepEqual(
-    parseLocationHash('#/settings/plugins/core/core:host/a/b').primaryTarget,
-    { kind: 'profiles' },
-  )
-
-  // resolveTargetString 支持声明式 plugins:core* 导航
-  assert.deepEqual(resolveTargetString('plugins:core', []), { kind: 'plugins', tab: 'core' })
-  assert.deepEqual(resolveTargetString('plugins:core/core:host', []), {
+  assert.deepEqual(parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2Fcore%3Ahost').rightFrame, {
     kind: 'plugins',
     tab: 'core',
     coreOwner: 'core:host',
   })
+  assert.equal(parseLocationHash('#/c/1?right=settings%2Fplugins%2Fcore%2F').rightFrame, null)
+  assert.deepEqual(parseLocationHash('#/settings/plugins/core/core:host/a/b').primaryTarget, { kind: 'profiles' })
+
+  assert.deepEqual(resolveTargetString('plugins:core', []), { kind: 'plugins', tab: 'core' })
+  assert.deepEqual(
+    resolveTargetString('plugins:core/core:host', []),
+    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
+  )
   assert.deepEqual(resolveTargetString('plugins:core/core:conversations/search', []), {
     kind: 'plugins',
     tab: 'core',
     coreOwner: 'core:conversations',
     coreAction: 'search',
   })
-  assert.deepEqual(resolveTargetString('plugins:core:host', []), {
-    kind: 'plugins',
-    tab: 'core',
-    coreOwner: 'core:host',
-  })
+  assert.deepEqual(
+    resolveTargetString('plugins:core:host', []),
+    { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
+  )
 
-  // isSameResolvedTarget 比较 tab / coreOwner / coreAction
-  assert.equal(
-    isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'plugins' }),
-    true,
-  )
-  assert.equal(
-    isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'core' }),
-    false,
-  )
+  assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'plugins' }), true)
+  assert.equal(isSameResolvedTarget({ kind: 'plugins' }, { kind: 'plugins', tab: 'core' }), false)
   assert.equal(
     isSameResolvedTarget(
       { kind: 'plugins', tab: 'core', coreOwner: 'core:host' },
@@ -380,7 +260,6 @@ test('core tab Hash 编解码、resolveTargetString 与历史栈策略', () => {
     false,
   )
 
-  // 历史策略：plugins <-> core 切页签 replace；从列表打开 coreOwner 抽屉 push；抽屉内切 owner/action 或关闭 replace
   const pluginsList = baseState({ kind: 'plugins' })
   const coreList = baseState({ kind: 'plugins', tab: 'core' })
   const coreOwnerA = baseState({ kind: 'plugins', tab: 'core', coreOwner: 'core:host' })

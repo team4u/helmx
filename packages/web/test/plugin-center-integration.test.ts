@@ -1,54 +1,39 @@
 /**
  * 全屏插件中心端到端集成测试 (PluginCenter Integration Test)
- *
- * 覆盖：
- * 1. 结构与主视图渲染：顶部搜索框（HelmxIcon search）、分类药丸标签栏及 buildCategoryCounts 统计徽章、卡片网格；
- * 2. 多维分类过滤与搜索联动：关键字搜索实时过滤、分类药丸过滤、组合过滤、空状态重置；
- * 3. 卡片点击与详情抽屉联动：点击卡片调用 store.openTarget 展开 PluginDetailDrawer，关闭抽屉回退；
- * 4. 全局导航收敛：CommandPaletteModal 点击「打开插件中心」调用 openTarget({ kind: 'plugins' })；
- * 5. 中英文界面内容渲染断言。
+ * 覆盖：SSR/DOM 结构与搜索/分类筛选、详情抽屉联动、Omnibox 导航、中英文文案、Core 页签与分屏双向导航。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { ensureHappyDom, flushMacrotask, typeIntoControl } from './helpers/dom-harness.js'
+import {
+  actClick,
+  actType,
+  ensureHappyDom,
+  flushMacrotask,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
+import { makePlugin } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
 const React = (await import('react')).default
 const { act } = await import('react')
-const ReactDOMClient = await import('react-dom/client')
 const { renderToString } = await import('react-dom/server')
 
-import type { PluginSummary } from '@helmx/protocol'
+import type { ActionManifest, PluginSummary, SkillSummary } from '@helmx/protocol'
 import { formatLocationHash, parseLocationHash } from '../src/lib/url-hash-model.js'
+import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
+import type { HelmxStoreValue, ResolvedTarget } from '../src/lib/types.js'
 const { makeTestStore } = await import('./helpers/store.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
+const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
 const e = React.createElement
-const typeIntoInput = typeIntoControl
-
-function makePlugin(partial: Partial<PluginSummary> & { id: string }): PluginSummary {
-  return {
-    name: partial.name ?? partial.id,
-    version: partial.version ?? '1.0.0',
-    enabled: partial.enabled ?? true,
-    hooks: partial.hooks ?? [],
-    actions: partial.actions ?? [],
-    tools: partial.tools ?? [],
-    ...partial,
-  }
-}
+const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
 
 const mockPlugins: PluginSummary[] = [
-  makePlugin({
-    id: 'builtin:mentions',
-    name: '角色点名',
-    enabled: true,
-    tools: [],
-    actions: ['list_mentionable'],
-  }),
+  makePlugin({ id: 'builtin:mentions', name: '角色点名', enabled: true, actions: ['list_mentionable'] }),
   makePlugin({
     id: 'builtin:workflow',
     name: '工作流引擎',
@@ -56,30 +41,11 @@ const mockPlugins: PluginSummary[] = [
     tools: ['subagent', 'cleanup_worktree'],
     actions: ['run', 'inspect'],
   }),
-  makePlugin({
-    id: 'builtin:herdr',
-    name: 'Herdr 控制台',
-    enabled: false,
-    tools: [],
-    actions: ['bridge_status', 'resume'],
-  }),
-  makePlugin({
-    id: 'builtin:triggers',
-    name: '触发器连接器',
-    enabled: true,
-    tools: [],
-    actions: ['webhook_deliver'],
-  }),
-  makePlugin({
-    id: 'tools:calculator',
-    name: '计算器工具',
-    enabled: true,
-    tools: ['calculate'],
-    actions: [],
-  }),
+  makePlugin({ id: 'builtin:herdr', name: 'Herdr 控制台', enabled: false, actions: ['bridge_status', 'resume'] }),
+  makePlugin({ id: 'builtin:triggers', name: '触发器连接器', enabled: true, actions: ['webhook_deliver'] }),
+  makePlugin({ id: 'tools:calculator', name: '计算器工具', enabled: true, tools: ['calculate'] }),
 ]
 
-// 包含一个 failed 故障态插件的变体数据集
 const mockPluginsWithFailure: PluginSummary[] = [
   ...mockPlugins,
   makePlugin({
@@ -91,299 +57,7 @@ const mockPluginsWithFailure: PluginSummary[] = [
   }),
 ]
 
-// ---------------------------------------------------------------------------
-// 1. PluginCenter SSR 与主体结构渲染
-// ---------------------------------------------------------------------------
-
-/** 记录真实 openTarget 调用序列（委托真实导航动作）。 */
-function spyOpenTarget(store: import('../src/lib/helmx-store.js').HelmxExternalStore, opened: unknown[]): void {
-  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
-    opened.push(target)
-    store.navActions.applyPrimaryTarget(
-      typeof target === 'string' ? { kind: 'plugins' } : target as import('../src/lib/types.js').ResolvedTarget,
-    )
-  }
-}
-
-test('PluginCenter SSR：渲染搜索框、统计徽章与卡片网格', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const store = makeTestStore({
-    plugins: mockPlugins,
-    primaryTarget: { kind: 'plugins' },
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(PluginCenter)),
-  )
-
-  // 1. 主容器与统一单层工具栏（含分段切换、primary 安装按钮、TabCount，无双顶栏）
-  assert.match(html, /class="[^"]*screen-pane[^"]*"/)
-  assert.match(html, /class="[^"]*screen-toolbar-bar[^"]*"/)
-  assert.match(html, /class="[^"]*segmented-control[^"]*"/)
-  assert.match(html, /class="[^"]*btn-primary[^"]*"[^>]*aria-label="Install plugin"/)
-  assert.match(html, /helmx-tab-count/)
-  assert.doesNotMatch(html, /model-center-tabs/)
-
-  // 2. 搜索框与搜索图标
-  assert.match(html, /class="[^"]*search-box-toolbar[^"]*search-box-sm[^"]*"/)
-  assert.match(html, /placeholder="[^"]*Search/)
-
-  // 3. 统计指标显示（无故障态时不展示异常计数）
-  assert.doesNotMatch(html, /个异常/)
-
-  // 5. 响应式自适应网格与所有卡片
-  assert.match(html, /class="[^"]*helmx-card-grid[^"]*"/)
-  assert.match(html, /data-plugin-id="builtin:mentions"/)
-  assert.match(html, /data-plugin-id="builtin:workflow"/)
-  assert.match(html, /data-plugin-id="builtin:herdr"/)
-  assert.match(html, /data-plugin-id="builtin:triggers"/)
-  assert.match(html, /data-plugin-id="tools:calculator"/)
-})
-
-test('PluginCenter SSR：存在 failed 故障态插件时顶栏统计追加异常计数且卡片标记 is-failed', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const store = makeTestStore({
-    plugins: mockPluginsWithFailure,
-    primaryTarget: { kind: 'plugins' },
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(PluginCenter)),
-  )
-
-  // 1. 顶栏统计追加异常计数（failed 插件 enabled: false，不计入已启用）
-
-  // 2. 故障卡片标记 is-failed 并渲染异常状态灯（failed 实心红点 + 可见 Error 文案）
-  assert.match(html, /data-plugin-id="external:broken"/)
-  assert.match(html, /is-failed/)
-  assert.match(html, /helmx-status-light-failed[\s\S]*?status-dot-error[\s\S]*?Error/)
-})
-
-// ---------------------------------------------------------------------------
-// 3. DOM 交互测试：分类过滤、搜索过滤、卡片点击打开抽屉与关闭抽屉
-// ---------------------------------------------------------------------------
-
-test('PluginCenter DOM 交互：搜索过滤实时联动', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const openedTarget: unknown[] = []
-  const store = makeTestStore({
-    plugins: mockPlugins,
-    primaryTarget: { kind: 'plugins' },
-  })
-  spyOpenTarget(store, openedTarget)
-
-  await act(async () => {
-    root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-  })
-
-  // 初始状态包含 5 个卡片
-  let cards = host.querySelectorAll('.plugin-card')
-  assert.equal(cards.length, 5)
-
-  // 搜索框输入 "workflow"
-  const searchInput = host.querySelector<HTMLInputElement>('.search-box-toolbar input')
-  assert.ok(searchInput, '应存在搜索输入框')
-
-  await act(async () => {
-    typeIntoInput(searchInput, 'workflow')
-  })
-
-  cards = host.querySelectorAll('.plugin-card')
-  assert.equal(cards.length, 1)
-  assert.equal(cards[0]?.getAttribute('data-plugin-id'), 'builtin:workflow')
-
-  // 点击卡片，触发 store.openTarget({ kind: 'plugins', pluginId: 'builtin:workflow' })
-  await act(async () => {
-    cards[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
-
-  assert.deepEqual(openedTarget.at(-1), { kind: 'plugins', pluginId: 'builtin:workflow' })
-
-  root.unmount()
-  host.remove()
-})
-
-test('PluginCenter DOM 交互：渲染「全部 / 应用视图 / 已启用 / 已停用」筛选药丸并支持切换过滤', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const store = makeTestStore({
-    plugins: mockPlugins,
-    uiContributions: [
-      {
-        pluginId: 'builtin:triggers',
-        surface: 'screen',
-        spec: { id: 'main', label: 'Triggers', client: { module: 'index.tsx', export: 'Triggers' } },
-      },
-      {
-        pluginId: 'tools:calculator',
-        surface: 'screen',
-        spec: { id: 'calc', label: 'Calculator', client: { module: 'index.tsx', export: 'Calc' } },
-      },
-    ] as import('../src/lib/types.js').HelmxStoreValue['uiContributions'],
-    primaryTarget: { kind: 'plugins' },
-  })
-
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
-    const enabledCount = mockPlugins.filter((p) => p.enabled).length
-    const disabledCount = mockPlugins.filter((p) => !p.enabled).length
-    const tabs = Array.from(host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]'))
-    assert.equal(tabs.length, 4, '应渲染 全部 / 应用视图 / 已启用 / 已停用 四个筛选药丸')
-
-    const viewsTab = tabs.find((t) => t.textContent?.includes('With views'))
-    assert.ok(viewsTab, '应渲染 With views 筛选药丸')
-    assert.match(viewsTab.textContent ?? '', /2/)
-    await act(async () => {
-      viewsTab.click()
-    })
-    const viewCardIds = Array.from(host.querySelectorAll('.plugin-card')).map((el) => el.getAttribute('data-plugin-id'))
-    assert.deepEqual(viewCardIds, ['builtin:triggers', 'tools:calculator'])
-
-    const disabledTab = tabs.find((t) => t.textContent?.includes('Disabled'))
-    assert.ok(disabledTab)
-    assert.match(disabledTab.textContent ?? '', new RegExp(String(disabledCount)))
-
-    await act(async () => {
-      disabledTab.click()
-    })
-    assert.equal(host.querySelectorAll('.plugin-card').length, disabledCount)
-
-    const enabledTab = tabs.find((t) => t.textContent?.includes('Enabled'))!
-    await act(async () => {
-      enabledTab.click()
-    })
-    assert.equal(host.querySelectorAll('.plugin-card').length, enabledCount)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
-})
-
-// ---------------------------------------------------------------------------
-// 4. DOM 交互测试：抽屉展开与关闭联动
-// ---------------------------------------------------------------------------
-
-test('PluginCenter DOM 交互：抽屉根据 primaryTarget.pluginId 展开，关闭时调用 openTarget({ kind: "plugins" })', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const closedTarget: unknown[] = []
-  const store = makeTestStore({
-    plugins: mockPlugins,
-    primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
-  })
-  spyOpenTarget(store, closedTarget)
-
-  await act(async () => {
-    root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-  })
-
-  // 验证抽屉处于展开态
-  const drawer = host.querySelector('.primary-drawer-content')
-  assert.ok(drawer, 'PluginDetailDrawer 应展开')
-
-  // 验证抽屉显示选中的插件名称
-  const title = drawer.querySelector('.primary-drawer-title')
-  assert.match(title?.textContent ?? '', /工作流引擎/)
-
-  // 点击抽屉关闭按钮
-  const closeBtn = drawer.querySelector('button[aria-label="Close"]')
-  assert.ok(closeBtn, '应存在抽屉关闭按钮')
-
-  await act(async () => {
-    closeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-  })
-
-  assert.deepEqual(closedTarget.at(-1), { kind: 'plugins' }, '关闭抽屉应导航回基础插件中心')
-
-  await act(async () => {
-    root.unmount()
-  })
-  host.remove()
-})
-
-// ---------------------------------------------------------------------------
-// 5. 全局导航收敛（CommandPaletteModal）
-// ---------------------------------------------------------------------------
-
-test('全局入口收敛：CommandPaletteModal 点击「打开插件中心」导航至 plugins 并关闭面板', async () => {
-  const opened: unknown[] = []
-  let closed = false
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-  const store = makeTestStore({
-    activeModal: { kind: 'command-palette' },
-  })
-  spyOpenTarget(store, opened)
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(OmniboxModal, { onClose: () => { closed = true } })))
-      await flushMacrotask(0)
-    })
-    const row = Array.from(document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')).find((el) =>
-      el.textContent?.includes('Open plugins center'),
-    )
-    assert.ok(row, '命令面板应提供「打开插件中心」入口')
-    await act(async () => {
-      row.click()
-    })
-    assert.equal(closed, true)
-    assert.deepEqual(opened, [{ kind: 'plugins' }])
-  } finally {
-    act(() => root.unmount())
-    host.remove()
-  }
-})
-
-test('PluginCenter SSR：zh-CN locale 渲染中文标题、筛选标签与空状态文案', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const store = makeTestStore({
-    locale: 'zh-CN',
-    plugins: mockPlugins,
-    primaryTarget: { kind: 'plugins' },
-  })
-  const html = renderToString(e(HostStoreProviders, { value: store }, e(PluginCenter)))
-  assert.match(html, /扩展插件中心/)
-  assert.match(html, /安装插件/)
-  assert.match(html, /搜索插件名称、ID、Tool 或 Action…/)
-  assert.match(html, /全部/)
-  assert.match(html, /应用视图/)
-  assert.match(html, /已启用/)
-  assert.match(html, /已停用/)
-  assert.doesNotMatch(html, /Plugin Center/)
-
-  const emptyStore = makeTestStore({
-    locale: 'zh-CN',
-    plugins: [],
-    primaryTarget: { kind: 'plugins' },
-  })
-  const emptyHtml = renderToString(e(HostStoreProviders, { value: emptyStore }, e(PluginCenter)))
-  assert.match(emptyHtml, /未找到匹配的插件/)
-  assert.match(emptyHtml, /请尝试调整搜索关键字或切换启用状态筛选。/)
-})
-
-// ---------------------------------------------------------------------------
-// 6. Core 内核能力页签、卡片、只读详情抽屉与双向导航
-// ---------------------------------------------------------------------------
-
-const emojiRegex = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u
-
-const mockCoreActions: import('@helmx/protocol').ActionManifest[] = [
+const mockCoreActions: ActionManifest[] = [
   {
     pluginId: 'core:conversations',
     id: 'search',
@@ -413,7 +87,7 @@ const mockCoreActions: import('@helmx/protocol').ActionManifest[] = [
   },
 ]
 
-const mockCoreSkills: import('@helmx/protocol').SkillSummary[] = [
+const mockCoreSkills: SkillSummary[] = [
   {
     id: 'helmx-cli',
     name: 'Helmx CLI Manual',
@@ -443,12 +117,170 @@ const mockCoreSkills: import('@helmx/protocol').SkillSummary[] = [
   },
 ]
 
-test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合 core:* 能力与受管技能并支持筛选搜索', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
+function spyOpenTarget(store: HelmxExternalStore, opened: unknown[]): void {
+  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
+    opened.push(target)
+    store.navActions.applyPrimaryTarget(typeof target === 'string' ? { kind: 'plugins' } : (target as ResolvedTarget))
+  }
+}
 
+const renderCenterHtml = (opts: Parameters<typeof makeTestStore>[0]) =>
+  renderToString(e(HostStoreProviders, { value: makeTestStore(opts) }, e(PluginCenter)))
+
+const withCenter = <T,>(
+  store: HelmxExternalStore,
+  props: Record<string, unknown>,
+  fn: (ctx: { host: HTMLDivElement; rerender: (el: React.ReactElement) => Promise<void> }) => T | Promise<T>,
+) => withMountedRoot(e(HostStoreProviders, { value: store }, e(PluginCenter, props)), fn)
+
+test('PluginCenter SSR：渲染搜索框、统计徽章与卡片网格', () => {
+  const html = renderCenterHtml({ plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
+  for (const re of [
+    /class="[^"]*screen-pane[^"]*"/,
+    /class="[^"]*screen-toolbar-bar[^"]*"/,
+    /class="[^"]*segmented-control[^"]*"/,
+    /class="[^"]*btn-primary[^"]*"[^>]*aria-label="Install plugin"/,
+    /helmx-tab-count/,
+    /class="[^"]*search-box-toolbar[^"]*search-box-sm[^"]*"/,
+    /placeholder="[^"]*Search/,
+    /class="[^"]*helmx-card-grid[^"]*"/,
+    /data-plugin-id="builtin:mentions"/,
+    /data-plugin-id="builtin:workflow"/,
+    /data-plugin-id="builtin:herdr"/,
+    /data-plugin-id="builtin:triggers"/,
+    /data-plugin-id="tools:calculator"/,
+  ]) {
+    assert.match(html, re)
+  }
+  assert.doesNotMatch(html, /model-center-tabs/)
+  assert.doesNotMatch(html, /个异常/)
+})
+
+test('PluginCenter SSR：存在 failed 故障态插件时顶栏统计追加异常计数且卡片标记 is-failed', () => {
+  const html = renderCenterHtml({ plugins: mockPluginsWithFailure, primaryTarget: { kind: 'plugins' } })
+  assert.match(html, /data-plugin-id="external:broken"/)
+  assert.match(html, /is-failed/)
+  assert.match(html, /helmx-status-light-failed[\s\S]*?status-dot-error[\s\S]*?Error/)
+})
+
+test('PluginCenter DOM 交互：搜索过滤实时联动', async () => {
+  const opened: unknown[] = []
+  const store = makeTestStore({ plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
+  spyOpenTarget(store, opened)
+
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
+    assert.equal(host.querySelectorAll('.plugin-card').length, 5)
+    const searchInput = host.querySelector<HTMLInputElement>('.search-box-toolbar input')
+    assert.ok(searchInput, '应存在搜索输入框')
+
+    await actType(searchInput, 'workflow')
+    const cards = host.querySelectorAll('.plugin-card')
+    assert.equal(cards.length, 1)
+    assert.equal(cards[0]?.getAttribute('data-plugin-id'), 'builtin:workflow')
+
+    await actClick(cards[0], {})
+    assert.deepEqual(opened.at(-1), { kind: 'plugins', pluginId: 'builtin:workflow' })
+  })
+})
+
+test('PluginCenter DOM 交互：渲染「全部 / 应用视图 / 已启用 / 已停用」筛选药丸并支持切换过滤', async () => {
+  const store = makeTestStore({
+    plugins: mockPlugins,
+    uiContributions: [
+      {
+        pluginId: 'builtin:triggers',
+        surface: 'screen',
+        spec: { id: 'main', label: 'Triggers', client: { module: 'index.tsx', export: 'Triggers' } },
+      },
+      {
+        pluginId: 'tools:calculator',
+        surface: 'screen',
+        spec: { id: 'calc', label: 'Calculator', client: { module: 'index.tsx', export: 'Calc' } },
+      },
+    ] as HelmxStoreValue['uiContributions'],
+    primaryTarget: { kind: 'plugins' },
+  })
+
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
+    const enabledCount = mockPlugins.filter((p) => p.enabled).length
+    const disabledCount = mockPlugins.filter((p) => !p.enabled).length
+    const tabs = [...host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]')]
+    assert.equal(tabs.length, 4, '应渲染 全部 / 应用视图 / 已启用 / 已停用 四个筛选药丸')
+
+    const viewsTab = tabs.find((t) => t.textContent?.includes('With views'))
+    assert.ok(viewsTab)
+    assert.match(viewsTab.textContent ?? '', /2/)
+    await actClick(viewsTab)
+    assert.deepEqual(
+      [...host.querySelectorAll('.plugin-card')].map((el) => el.getAttribute('data-plugin-id')),
+      ['builtin:triggers', 'tools:calculator'],
+    )
+
+    const disabledTab = tabs.find((t) => t.textContent?.includes('Disabled'))
+    assert.ok(disabledTab)
+    assert.match(disabledTab.textContent ?? '', new RegExp(String(disabledCount)))
+    await actClick(disabledTab)
+    assert.equal(host.querySelectorAll('.plugin-card').length, disabledCount)
+
+    await actClick(tabs.find((t) => t.textContent?.includes('Enabled')))
+    assert.equal(host.querySelectorAll('.plugin-card').length, enabledCount)
+  })
+})
+
+test('PluginCenter DOM 交互：抽屉根据 primaryTarget.pluginId 展开，关闭时调用 openTarget({ kind: "plugins" })', async () => {
+  const closedTarget: unknown[] = []
+  const store = makeTestStore({
+    plugins: mockPlugins,
+    primaryTarget: { kind: 'plugins', pluginId: 'builtin:workflow' },
+  })
+  spyOpenTarget(store, closedTarget)
+
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
+    const drawer = host.querySelector('.primary-drawer-content')
+    assert.ok(drawer, 'PluginDetailDrawer 应展开')
+    assert.match(drawer.querySelector('.primary-drawer-title')?.textContent ?? '', /工作流引擎/)
+    const closeBtn = drawer.querySelector('button[aria-label="Close"]')
+    assert.ok(closeBtn, '应存在抽屉关闭按钮')
+
+    await actClick(closeBtn, {})
+    assert.deepEqual(closedTarget.at(-1), { kind: 'plugins' }, '关闭抽屉应导航回基础插件中心')
+  })
+})
+
+test('全局入口收敛：CommandPaletteModal 点击「打开插件中心」导航至 plugins 并关闭面板', async () => {
+  const opened: unknown[] = []
+  let closed = false
+  const store = makeTestStore({ activeModal: { kind: 'command-palette' } })
+  spyOpenTarget(store, opened)
+
+  await withMountedRoot(
+    e(HostStoreProviders, { value: store }, e(OmniboxModal, { onClose: () => { closed = true } })),
+    async () => {
+      await flushMacrotask(0)
+      const row = [...document.querySelectorAll<HTMLButtonElement>('[data-idx].nav-item')].find((el) =>
+        el.textContent?.includes('Open plugins center'),
+      )
+      assert.ok(row, '命令面板应提供「打开插件中心」入口')
+      await actClick(row)
+      assert.equal(closed, true)
+      assert.deepEqual(opened, [{ kind: 'plugins' }])
+    },
+  )
+})
+
+test('PluginCenter SSR：zh-CN locale 渲染中文标题、筛选标签与空状态文案', () => {
+  const html = renderCenterHtml({ locale: 'zh-CN', plugins: mockPlugins, primaryTarget: { kind: 'plugins' } })
+  for (const re of [/扩展插件中心/, /安装插件/, /搜索插件名称、ID、Tool 或 Action…/, /全部/, /应用视图/, /已启用/, /已停用/]) {
+    assert.match(html, re)
+  }
+  assert.doesNotMatch(html, /Plugin Center/)
+
+  const emptyHtml = renderCenterHtml({ locale: 'zh-CN', plugins: [], primaryTarget: { kind: 'plugins' } })
+  assert.match(emptyHtml, /未找到匹配的插件/)
+  assert.match(emptyHtml, /请尝试调整搜索关键字或切换启用状态筛选。/)
+})
+
+test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合 core:* 能力与受管技能并支持筛选搜索', async () => {
   const opened: unknown[] = []
   const store = makeTestStore({
     plugins: mockPlugins,
@@ -458,73 +290,32 @@ test('PluginCenter Core 页签：消费 useCatalogActions/useSkills 分组聚合
   })
   spyOpenTarget(store, opened)
 
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
-    // 应渲染 core:conversations, core:plugins, core:host 三张内核卡片，不包含 builtin:workflow
-    const cards = Array.from(host.querySelectorAll('.core-capability-card'))
-    assert.deepEqual(
-      cards.map((el) => el.getAttribute('data-core-owner')),
-      ['core:conversations', 'core:plugins', 'core:host'],
-    )
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
+    const owners = () => [...host.querySelectorAll('.core-capability-card')].map((el) => el.getAttribute('data-core-owner'))
+    assert.deepEqual(owners(), ['core:conversations', 'core:plugins', 'core:host'])
     assert.doesNotMatch(host.innerHTML, emojiRegex)
 
-    // 筛选药丸：All(3) / Actions(2) / Managed skills(2)
-    const pills = Array.from(host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]'))
+    const pills = [...host.querySelectorAll<HTMLButtonElement>('.tabs-pills [role="tab"]')]
     assert.equal(pills.length, 3)
 
-    const skillsPill = pills.find((p) => p.textContent?.includes('Managed skills'))!
-    await act(async () => {
-      skillsPill.click()
-    })
-    assert.deepEqual(
-      Array.from(host.querySelectorAll('.core-capability-card')).map((el) => el.getAttribute('data-core-owner')),
-      ['core:plugins', 'core:host'],
-    )
+    await actClick(pills.find((p) => p.textContent?.includes('Managed skills')))
+    assert.deepEqual(owners(), ['core:plugins', 'core:host'])
 
-    const actionsPill = pills.find((p) => p.textContent?.includes('Actions'))!
-    await act(async () => {
-      actionsPill.click()
-    })
-    assert.deepEqual(
-      Array.from(host.querySelectorAll('.core-capability-card')).map((el) => el.getAttribute('data-core-owner')),
-      ['core:conversations', 'core:plugins'],
-    )
+    await actClick(pills.find((p) => p.textContent?.includes('Actions')))
+    assert.deepEqual(owners(), ['core:conversations', 'core:plugins'])
 
-    // 切回 All 并按受管技能关键字检索 helmx-cli -> 仅命中 core:host
-    const allPill = pills.find((p) => p.textContent?.includes('All'))!
-    await act(async () => {
-      allPill.click()
-    })
-    const searchInput = host.querySelector<HTMLInputElement>('.search-box-toolbar input')!
-    await act(async () => {
-      typeIntoInput(searchInput, 'helmx-cli')
-    })
-    const filtered = Array.from(host.querySelectorAll('.core-capability-card'))
+    await actClick(pills.find((p) => p.textContent?.includes('All')))
+    await actType(host.querySelector<HTMLInputElement>('.search-box-toolbar input'), 'helmx-cli')
+    const filtered = [...host.querySelectorAll('.core-capability-card')]
     assert.equal(filtered.length, 1)
     assert.equal(filtered[0]?.getAttribute('data-core-owner'), 'core:host')
 
-    // 点击卡片触发 openTarget({ kind: 'plugins', tab: 'core', coreOwner: 'core:host' })
-    await act(async () => {
-      filtered[0]?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
-    })
+    await actClick(filtered[0], {})
     assert.deepEqual(opened.at(-1), { kind: 'plugins', tab: 'core', coreOwner: 'core:host' })
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  })
 })
 
 test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能跳转到技能中心、zh-CN 零 Emoji', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
   const opened: unknown[] = []
   const store = makeTestStore({
     locale: 'zh-CN',
@@ -535,42 +326,22 @@ test('PluginCenter Core 只读抽屉：Action 详情双向选中、受管技能�
   })
   spyOpenTarget(store, opened)
 
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
     const drawer = host.querySelector('.primary-drawer-content')
     assert.ok(drawer, 'CoreCapabilityDetailDrawer 应展开')
-    assert.match(drawer.textContent ?? '', /内核/)
-    assert.match(drawer.textContent ?? '', /只读/)
-    assert.match(drawer.textContent ?? '', /core:plugins\.list/)
-    assert.match(drawer.textContent ?? '', /helmx plugins list/)
-    assert.ok(drawer.querySelector('[data-core-action-detail="list"]'), '应高亮并展开指定的 action 契约详情')
-    assert.ok(drawer.querySelector('[data-core-managed-skill="plugin-dev"]'), '应展示受管技能 plugin-dev')
+    for (const re of [/内核/, /只读/, /core:plugins\.list/, /helmx plugins list/]) {
+      assert.match(drawer.textContent ?? '', re)
+    }
+    assert.ok(drawer.querySelector('[data-core-action-detail="list"]'))
+    assert.ok(drawer.querySelector('[data-core-managed-skill="plugin-dev"]'))
     assert.doesNotMatch(drawer.innerHTML, emojiRegex)
 
-    // 点击受管技能「在技能中心查看」-> openTarget({ kind: 'skills', skillId: 'plugin-dev' })
-    const openSkillBtn = drawer.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
-    assert.ok(openSkillBtn)
-    await act(async () => {
-      openSkillBtn.click()
-    })
+    await actClick(drawer.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]'))
     assert.deepEqual(opened.at(-1), { kind: 'skills', skillId: 'plugin-dev' })
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  })
 })
 
 test('PluginDetailDrawer：展示插件受管技能并支持一键跳转到技能中心', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
   const opened: unknown[] = []
   const store = makeTestStore({
     plugins: mockPlugins,
@@ -579,31 +350,15 @@ test('PluginDetailDrawer：展示插件受管技能并支持一键跳转到技�
   })
   spyOpenTarget(store, opened)
 
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
     const skillBtn = host.querySelector<HTMLButtonElement>('[data-plugin-managed-skill="workflow-guide"]')
     assert.ok(skillBtn, 'PluginDetailDrawer 应展示属于 builtin:workflow 的受管技能')
-    await act(async () => {
-      skillBtn.click()
-    })
+    await actClick(skillBtn)
     assert.deepEqual(opened.at(-1), { kind: 'skills', skillId: 'workflow-guide' })
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  })
 })
 
 test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选中/收起与缺失动作诊断', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
   const opened: unknown[] = []
   const store = makeTestStore({
     plugins: mockPlugins,
@@ -613,31 +368,22 @@ test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选�
   })
   spyOpenTarget(store, opened)
 
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
-    // 点击工具栏分段切换器 Core 页签 -> openTarget({ kind: 'plugins', tab: 'core' })
-    const coreTabTrigger = Array.from(host.querySelectorAll<HTMLButtonElement>('.segmented-control [role="tab"]')).find(
-      (btn) => btn.textContent?.includes('Core'),
+  await withCenter(store, { inlineDrawer: true }, async ({ host }) => {
+    const coreTab = [...host.querySelectorAll<HTMLButtonElement>('.segmented-control [role="tab"]')].find((b) =>
+      b.textContent?.includes('Core'),
     )
-    assert.ok(coreTabTrigger, '应渲染 Core 顶栏页签')
+    assert.ok(coreTab, '应渲染 Core 顶栏页签')
     await act(async () => {
-      coreTabTrigger.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-      coreTabTrigger.click()
+      coreTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      coreTab.click()
     })
-    // Radix Tabs activates via pointerdown/click; ensure store updated when clicked
     await act(async () => {
       store.navActions.applyPrimaryTarget({ kind: 'plugins', tab: 'core', coreOwner: 'core:conversations' })
     })
 
-    // 在 CoreCapabilityDetailDrawer 中点击 search 动作 -> 选中；再次点击 -> 收起
     const actionBtn = host.querySelector<HTMLButtonElement>('[data-core-action-item="search"] button')
     assert.ok(actionBtn)
-    await act(async () => {
-      actionBtn.click()
-    })
+    await actClick(actionBtn)
     assert.deepEqual(opened.at(-1), {
       kind: 'plugins',
       tab: 'core',
@@ -645,16 +391,9 @@ test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选�
       coreAction: 'search',
     })
 
-    await act(async () => {
-      actionBtn.click()
-    })
-    assert.deepEqual(opened.at(-1), {
-      kind: 'plugins',
-      tab: 'core',
-      coreOwner: 'core:conversations',
-    })
+    await actClick(actionBtn)
+    assert.deepEqual(opened.at(-1), { kind: 'plugins', tab: 'core', coreOwner: 'core:conversations' })
 
-    // 传入不存在的 coreAction -> 显式展示警告诊断
     await act(async () => {
       store.navActions.applyPrimaryTarget({
         kind: 'plugins',
@@ -664,20 +403,10 @@ test('PluginCenter: 顶栏页签切换（Plugins <-> Core）、动作点击选�
       })
     })
     assert.match(host.textContent ?? '', /core:conversations\.nonexistent/)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  })
 })
 
-test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与普通插件抽屉跳转受管技能仅替换 rightTarget 且 Hash 往返一致', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
+test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：仅替换 rightTarget 且 Hash 往返一致', async () => {
   const primary = { kind: 'conversation' as const, conversationId: 42 }
   const calls: Array<{ target: unknown; opts: unknown }> = []
   const store = makeTestStore({
@@ -687,72 +416,39 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
     primaryTarget: primary,
     rightTarget: { kind: 'plugins', tab: 'core', coreOwner: 'core:plugins' },
   })
-  const realOpenTarget = store.actions.openTarget
-  ;(store.actions as unknown as { openTarget: typeof realOpenTarget }).openTarget = (target, opts) => {
-    calls.push({ target, opts })
-    realOpenTarget(target, opts)
+  const wrapOpen = (s: HelmxExternalStore, out: Array<{ target: unknown; opts: unknown }>) => {
+    const real = s.actions.openTarget
+    ;(s.actions as unknown as { openTarget: typeof real }).openTarget = (target, opts) => {
+      out.push({ target, opts })
+      real(target, opts)
+    }
+    return real
+  }
+  const realOpenTarget = wrapOpen(store, calls)
+
+  const assertSplitSkillJump = (skillId: string) => {
+    const expectedRight = { kind: 'skills', skillId }
+    assert.deepEqual(calls.at(-1), { target: expectedRight, opts: { split: true } })
+    const locs = store.zustand.getState().locationTargets
+    assert.deepEqual(locs.primaryTarget, primary)
+    assert.deepEqual(locs.rightTarget, expectedRight)
+    const parsed = parseLocationHash(
+      formatLocationHash({ primaryTarget: locs.primaryTarget, rightFrame: locs.rightTarget, activeModal: null }),
+    )
+    assert.deepEqual(parsed.primaryTarget, primary)
+    assert.deepEqual(parsed.rightFrame, expectedRight)
   }
 
-  try {
-    await act(async () => {
-      root.render(
-        e(HostStoreProviders, { value: store }, e(PluginCenter, { isSplit: true, inlineDrawer: true })),
-      )
-    })
+  await withCenter(store, { isSplit: true, inlineDrawer: true }, async ({ host, rerender }) => {
+    await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]'))
+    assertSplitSkillJump('plugin-dev')
 
-    // 1. 分屏 CoreCapabilityDetailDrawer -> 点击受管技能「在技能中心查看」仅替换 rightTarget，主屏保持不变
-    const coreSkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
-    assert.ok(coreSkillBtn, '分屏 CoreCapabilityDetailDrawer 应渲染受管技能跳转按钮')
-    await act(async () => {
-      coreSkillBtn.click()
-    })
-
-    assert.deepEqual(calls.at(-1), {
-      target: { kind: 'skills', skillId: 'plugin-dev' },
-      opts: { split: true },
-    })
-    const afterCoreJump = store.zustand.getState().locationTargets
-    assert.deepEqual(afterCoreJump.primaryTarget, primary, '分屏从 Core 抽屉跳转技能不得覆盖主屏')
-    assert.deepEqual(afterCoreJump.rightTarget, { kind: 'skills', skillId: 'plugin-dev' })
-
-    const coreJumpHash = formatLocationHash({
-      primaryTarget: afterCoreJump.primaryTarget,
-      rightFrame: afterCoreJump.rightTarget,
-      activeModal: null,
-    })
-    const parsedCoreJump = parseLocationHash(coreJumpHash)
-    assert.deepEqual(parsedCoreJump.primaryTarget, primary)
-    assert.deepEqual(parsedCoreJump.rightFrame, { kind: 'skills', skillId: 'plugin-dev' })
-
-    // 2. 分屏切换到普通插件抽屉 PluginDetailDrawer -> 点击受管技能同样仅替换 rightTarget
     await act(async () => {
       realOpenTarget({ kind: 'plugins', pluginId: 'builtin:workflow' }, { split: true })
     })
+    await actClick(host.querySelector<HTMLButtonElement>('[data-plugin-managed-skill="workflow-guide"]'))
+    assertSplitSkillJump('workflow-guide')
 
-    const pluginSkillBtn = host.querySelector<HTMLButtonElement>('[data-plugin-managed-skill="workflow-guide"]')
-    assert.ok(pluginSkillBtn, '分屏 PluginDetailDrawer 应渲染受管技能跳转按钮')
-    await act(async () => {
-      pluginSkillBtn.click()
-    })
-
-    assert.deepEqual(calls.at(-1), {
-      target: { kind: 'skills', skillId: 'workflow-guide' },
-      opts: { split: true },
-    })
-    const afterPluginJump = store.zustand.getState().locationTargets
-    assert.deepEqual(afterPluginJump.primaryTarget, primary, '分屏从插件抽屉跳转技能不得覆盖主屏')
-    assert.deepEqual(afterPluginJump.rightTarget, { kind: 'skills', skillId: 'workflow-guide' })
-
-    const pluginJumpHash = formatLocationHash({
-      primaryTarget: afterPluginJump.primaryTarget,
-      rightFrame: afterPluginJump.rightTarget,
-      activeModal: null,
-    })
-    const parsedPluginJump = parseLocationHash(pluginJumpHash)
-    assert.deepEqual(parsedPluginJump.primaryTarget, primary)
-    assert.deepEqual(parsedPluginJump.rightFrame, { kind: 'skills', skillId: 'workflow-guide' })
-
-    // 3. 对照：非分屏 PluginCenter 跳转技能不携带 split 选项，更新 primaryTarget 且不污染 rightTarget
     const primaryStore = makeTestStore({
       plugins: mockPlugins,
       actions: mockCoreActions,
@@ -761,35 +457,15 @@ test('PluginCenter(isSplit=true) -> SkillCenter 双向右舞台导航：Core 与
       rightTarget: null,
     })
     const primaryCalls: Array<{ target: unknown; opts: unknown }> = []
-    const realPrimaryOpen = primaryStore.actions.openTarget
-    ;(primaryStore.actions as unknown as { openTarget: typeof realPrimaryOpen }).openTarget = (target, opts) => {
-      primaryCalls.push({ target, opts })
-      realPrimaryOpen(target, opts)
-    }
+    wrapOpen(primaryStore, primaryCalls)
 
-    await act(async () => {
-      root.render(
-        e(HostStoreProviders, { value: primaryStore }, e(PluginCenter, { inlineDrawer: true })),
-      )
-    })
-    const primarySkillBtn = host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]')
-    assert.ok(primarySkillBtn)
-    await act(async () => {
-      primarySkillBtn.click()
-    })
-    assert.deepEqual(primaryCalls.at(-1), {
-      target: { kind: 'skills', skillId: 'plugin-dev' },
-      opts: undefined,
-    })
+    await rerender(e(HostStoreProviders, { value: primaryStore }, e(PluginCenter, { inlineDrawer: true })))
+    await actClick(host.querySelector<HTMLButtonElement>('[data-core-open-skill="plugin-dev"]'))
+    assert.deepEqual(primaryCalls.at(-1), { target: { kind: 'skills', skillId: 'plugin-dev' }, opts: undefined })
     assert.deepEqual(primaryStore.zustand.getState().locationTargets.primaryTarget, {
       kind: 'skills',
       skillId: 'plugin-dev',
     })
     assert.equal(primaryStore.zustand.getState().locationTargets.rightTarget, null)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  })
 })

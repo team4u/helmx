@@ -1,55 +1,34 @@
 /**
  * 插件包管理 Web 交互测试 (plugin-package-ui)
- *
- * 覆盖：
- * 1. PluginInstallModal：来源识别提示联动、安装请求（source/enable body）、
- *    安装成功导航至新插件、失败展示错误与 doctor 结构化检查结果、安装中禁重复；
- * 2. PluginDetailDrawer：managed 受管元数据展示、更新/卸载操作与互斥、
- *    卸载 AlertDialog 确认、409 在途任务诊断、卸载成功关闭抽屉并刷新；
- *    内置或未受管插件不展示包管理区块；
- * 3. PluginCenter：安装成功后列表刷新（syncPlugins）与详情抽屉联动。
+ * 覆盖 PluginInstallModal、PluginDetailDrawer（受管包更新/卸载/换源）与 PluginCenter 集成。
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest';(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
-
-const React = (await import('react')).default
-const { act } = await import('react')
-const ReactDOMClient = await import('react-dom/client')
-const { renderToString } = await import('react-dom/server')
-
-;(globalThis as Record<string, unknown>).React = React
-
-import type {
-  PluginInstallResult,
-  PluginRemoveResult,
-  PluginSummary,
-  PluginUpdateResult,
-} from '@helmx/protocol'
+import { test } from 'vitest'
+import React, { act, type ComponentProps } from 'react'
+import { renderToString } from 'react-dom/server'
+import type { PluginInstallResult, PluginRemoveResult, PluginSummary, PluginUpdateResult } from '@helmx/protocol'
+import { actClick, actKey, actType, buttonByText, ensureHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { makePlugin } from './helpers/fixtures.js'
+import { mountWithTestStore } from './helpers/center-harness.js'
 import { ApiClientError, pluginsApi } from '../src/lib/api.js'
 import { makeTestStore } from './helpers/store.js'
-const { HostStoreProviders } = await import('./helpers/host-store.js')
+import type { ResolvedTarget } from '../src/lib/types.js'
 
+ensureHappyDom()
 const e = React.createElement
-
-function typeIntoInput(input: HTMLInputElement, text: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-  const tracker = (input as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-  const prev = tracker?.getValue() ?? ''
-  setter?.call(input, text)
-  tracker?.setValue(prev)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
-}
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
+const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
+const { PluginCard } = await import('../src/plugins/PluginCard.js')
+const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
 
 function makeManagedPlugin(partial: Partial<PluginSummary> = {}): PluginSummary {
-  return {
+  return makePlugin({
     id: 'my-plugin',
     name: '我的外部插件',
     version: '1.0.0',
     enabled: false,
-    hooks: [],
-    actions: [],
-    tools: [],
     managed: {
       source: { kind: 'npm', raw: 'npm:my-plugin@1.0.0', spec: 'my-plugin@1.0.0' },
       installId: 'rec-1',
@@ -57,7 +36,7 @@ function makeManagedPlugin(partial: Partial<PluginSummary> = {}): PluginSummary 
       installedAt: Date.UTC(2026, 0, 15, 8, 30, 0),
     },
     ...partial,
-  }
+  })
 }
 
 function installResult(pluginId: string): PluginInstallResult {
@@ -75,690 +54,419 @@ function installResult(pluginId: string): PluginInstallResult {
   }
 }
 
-// ---------------------------------------------------------------------------
-// 1. PluginInstallModal：SSR 结构与来源识别
-// ---------------------------------------------------------------------------
+function updateResult(
+  id: string,
+  opts: { version?: string; raw?: string; spec?: string; changed?: boolean } = {},
+): PluginUpdateResult {
+  const version = opts.version ?? '1.0.0'
+  return {
+    record: {
+      id: `rec-${id}`,
+      pluginId: id,
+      source: { kind: 'npm', raw: opts.raw ?? `npm:${id}@${version}`, spec: opts.spec ?? `${id}@${version}` },
+      installPath: `/data/plugins/${id}`,
+      version,
+      installedAt: 1,
+      updatedAt: 2,
+    },
+    summary: makeManagedPlugin({ id, version }),
+    changed: opts.changed ?? version !== '1.0.0',
+    previousVersion: '1.0.0',
+  }
+}
 
-test('PluginInstallModal：SSR 渲染安全提示、来源输入与安装后启用开关', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const html = renderToString(e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }))
-  assert.match(html, /Install plugin/)
-  assert.match(html, /run inside the Hub process/)
-  assert.match(html, /not sandboxed/)
-  assert.match(html, /Enable after install/)
-  assert.match(html, /helmx-modal-backdrop/, 'SSR 输出必须包含 ModalDialog 遮罩层容器')
-  assert.match(html, /helmx-modal-header/, 'SSR 输出必须包含 ModalDialog 顶栏')
-  assert.match(html, /helmx-modal-footer/, 'SSR 输出必须包含 ModalDialog 底栏')
-  assert.match(html, /plugin-install-modal/, 'SSR 输出必须包含安装模态容器')
-  assert.doesNotMatch(html, /helmx-field-horizontal/, '安装模态表单字段应采用垂直 Field 排版')
+function drawerEl(props: Partial<ComponentProps<typeof PluginDetailDrawer>> = {}): React.ReactElement {
+  return e(PluginDetailDrawer, {
+    plugin: makeManagedPlugin(),
+    open: true,
+    inline: true,
+    onClose: () => {},
+    onToggleEnabled: async () => {},
+    toggling: false,
+    ...props,
+  })
+}
+
+function modalEl(props: Partial<ComponentProps<typeof PluginInstallModal>> = {}): React.ReactElement {
+  return e(PluginInstallModal, { open: true, inline: true, onClose: () => {}, onInstalled: () => {}, ...props })
+}
+
+function primaryInstallBtn(root: ParentNode): HTMLButtonElement {
+  const btn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(
+    (b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'),
+  )
+  assert.ok(btn !== undefined, 'expected primary Install button')
+  return btn
+}
+
+async function withPluginsApiStubs<T>(
+  stubs: Partial<Pick<typeof pluginsApi, 'install' | 'list' | 'getConfig' | 'setConfig' | 'update' | 'remove'>>,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const orig = {
+    install: pluginsApi.install,
+    list: pluginsApi.list,
+    getConfig: pluginsApi.getConfig,
+    setConfig: pluginsApi.setConfig,
+    update: pluginsApi.update,
+    remove: pluginsApi.remove,
+  }
+  Object.assign(pluginsApi, stubs)
+  try {
+    return await fn()
+  } finally {
+    Object.assign(pluginsApi, orig)
+  }
+}
+
+const emptyConfig = async () => ({ values: {}, schema: {} })
+
+// 1. PluginInstallModal：SSR 与来源识别
+test('PluginInstallModal：SSR 渲染安全提示、来源输入与安装后启用开关', () => {
+  const html = renderToString(modalEl())
+  for (const re of [
+    /Install plugin/,
+    /run inside the Hub process/,
+    /not sandboxed/,
+    /Enable after install/,
+    /helmx-modal-backdrop/,
+    /helmx-modal-header/,
+    /helmx-modal-footer/,
+    /plugin-install-modal/,
+  ]) {
+    assert.match(html, re)
+  }
+  assert.doesNotMatch(html, /helmx-field-horizontal/)
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
 })
 
 test('PluginInstallModal：输入旁来源识别提示随输入实时变化', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
+  await withMountedRoot(modalEl(), async ({ container }) => {
+    assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-install-modal'))
+    const input = container.querySelector<HTMLInputElement>('#plugin-install-source')!
+    await actType(input, 'npm:pkg@1.0.0')
+    assert.equal(container.querySelector('.plugin-source-hint')?.getAttribute('data-source-kind'), 'npm')
+    assert.match(container.querySelector('.plugin-source-hint')?.textContent ?? '', /npm package/)
 
-  try {
-    await act(async () => {
-      root.render(e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }))
-    })
+    await actType(input, '/abs/path')
+    assert.equal(container.querySelector('.plugin-source-hint')?.getAttribute('data-source-kind'), 'local')
 
-    const backdropModal = host.querySelector('.helmx-modal-backdrop .plugin-install-modal')
-    assert.ok(backdropModal, '安装模态必须置于 .helmx-modal-backdrop 内部以支持居中对齐与全屏遮罩')
-
-    const input = host.querySelector<HTMLInputElement>('#plugin-install-source')
-    assert.ok(input, '必须存在来源输入框')
-
-    await act(async () => { typeIntoInput(input, 'npm:pkg@1.0.0') })
-    let hint = host.querySelector('.plugin-source-hint')
-    assert.equal(hint?.getAttribute('data-source-kind'), 'npm')
-    assert.match(hint?.textContent ?? '', /npm package/)
-
-    await act(async () => { typeIntoInput(input, '/abs/path') })
-    hint = host.querySelector('.plugin-source-hint')
-    assert.equal(hint?.getAttribute('data-source-kind'), 'local')
-
-    await act(async () => { typeIntoInput(input, 'garbage') })
-    hint = host.querySelector('.plugin-source-hint')
-    assert.equal(hint?.getAttribute('data-source-kind'), 'unknown')
-    assert.match(hint?.className, /is-unknown/)
-
-    // 未识别来源时安装按钮禁用
-    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.trim() === 'Install' && b.className.includes('btn-primary'))
-    assert.ok(submitBtn)
-    assert.equal(submitBtn.disabled, true)
-  } finally {
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+    await actType(input, 'garbage')
+    const hint = container.querySelector('.plugin-source-hint')!
+    assert.equal(hint.getAttribute('data-source-kind'), 'unknown')
+    assert.match(hint.className, /is-unknown/)
+    assert.equal(primaryInstallBtn(container).disabled, true)
+  })
 })
 
-// ---------------------------------------------------------------------------
-// 2. PluginInstallModal：安装请求 body 与成功导航
-// ---------------------------------------------------------------------------
-
+// 2. PluginInstallModal：安装请求、失败诊断与 422 doctor 检查
 test('PluginInstallModal：安装请求携带 source 与 enable，成功后回调并关闭', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalInstall = pluginsApi.install
   let capturedSource = ''
   let capturedEnable: boolean | undefined
   let installedId: string | null = null
   let closeCount = 0
 
-  pluginsApi.install = async (source: string, enable?: boolean) => {
-    capturedSource = source
-    capturedEnable = enable
-    return installResult('my-plugin')
-  }
-
-  try {
-    await act(async () => {
-      root.render(
-        e(PluginInstallModal, {
-          open: true,
-          onClose: () => { closeCount++ },
-          onInstalled: (id) => { installedId = id },
-          inline: true,
-        }),
-      )
-    })
-
-    const input = host.querySelector<HTMLInputElement>('#plugin-install-source')
-    assert.ok(input, '模态内必须存在来源输入框')
-    await act(async () => { typeIntoInput(input, 'npm:my-plugin@1.0.0') })
-
-    // 切换「安装后启用」开关（role=switch）
-    const switchBtn = host.querySelector<HTMLButtonElement>('button[role="switch"]')
-    assert.ok(switchBtn, '必须存在安装后启用开关')
-    await act(async () => {
-      switchBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'))
-    assert.ok(submitBtn)
-    await act(async () => {
-      submitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.equal(capturedSource, 'npm:my-plugin@1.0.0')
-    assert.equal(capturedEnable, true)
-    assert.equal(installedId, 'my-plugin')
-    assert.ok(closeCount >= 1, '成功后必须关闭模态')
-  } finally {
-    pluginsApi.install = originalInstall
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+  await withPluginsApiStubs(
+    {
+      install: async (source, enable) => {
+        capturedSource = source
+        capturedEnable = enable
+        return installResult('my-plugin')
+      },
+    },
+    () =>
+      withMountedRoot(
+        modalEl({ onClose: () => { closeCount++ }, onInstalled: (id) => { installedId = id } }),
+        async ({ container }) => {
+          await actType(container.querySelector<HTMLInputElement>('#plugin-install-source')!, 'npm:my-plugin@1.0.0')
+          await actClick(container.querySelector<HTMLButtonElement>('button[role="switch"]')!)
+          await actClick(primaryInstallBtn(container))
+          assert.equal(capturedSource, 'npm:my-plugin@1.0.0')
+          assert.equal(capturedEnable, true)
+          assert.equal(installedId, 'my-plugin')
+          assert.ok(closeCount >= 1)
+        },
+      ),
+  )
 })
 
 test('PluginInstallModal：默认不启用（enable 不上送），失败展示错误诊断', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalInstall = pluginsApi.install
   let capturedEnable: boolean | undefined
-
-  pluginsApi.install = async (_source: string, enable?: boolean) => {
-    capturedEnable = enable
-    throw new ApiClientError('install_failed', 'registry unreachable', 502)
-  }
-
-  try {
-    await act(async () => {
-      root.render(e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }))
-    })
-
-    const backdropModal = host.querySelector('.helmx-modal-backdrop .plugin-install-modal')
-    assert.ok(backdropModal, '安装模态必须置于 .helmx-modal-backdrop 内部以支持居中对齐与全屏遮罩')
-
-    const input = host.querySelector<HTMLInputElement>('#plugin-install-source')
-    assert.ok(input, '模态内必须存在来源输入框')
-    await act(async () => { typeIntoInput(input, 'git:https://github.com/u/r.git@main') })
-
-    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'))
-    assert.ok(submitBtn, '必须存在提交安装按钮')
-    await act(async () => {
-      submitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    // enable 默认关闭：上送 false，请求体不带 enable 字段（api 层仅在 true 时携带）
-    assert.equal(capturedEnable, false)
-    const callout = host.querySelector('.callout-error')
-    assert.ok(callout, '失败必须展示统一 .callout-error 错误提示')
-    assert.match(callout.textContent ?? '', /registry unreachable/)
-  } finally {
-    pluginsApi.install = originalInstall
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+  await withPluginsApiStubs(
+    {
+      install: async (_source, enable) => {
+        capturedEnable = enable
+        throw new ApiClientError('install_failed', 'registry unreachable', 502)
+      },
+    },
+    () =>
+      withMountedRoot(modalEl(), async ({ container }) => {
+        assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-install-modal'))
+        await actType(
+          container.querySelector<HTMLInputElement>('#plugin-install-source')!,
+          'git:https://github.com/u/r.git@main',
+        )
+        await actClick(primaryInstallBtn(container))
+        assert.equal(capturedEnable, false)
+        assert.match(container.querySelector('.callout-error')?.textContent ?? '', /registry unreachable/)
+      }),
+  )
 })
 
 test('PluginInstallModal：真实 Hub 422 失败时从 details.report 结构化渲染 doctor 检查', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalInstall = pluginsApi.install
-
-  pluginsApi.install = async () => {
-    // 真实 Hub 安装预检失败形状：报告在 HelmxError.details.report，
-    // 经 HTTP 错误信封解析为 ApiClientError.details.report
-    throw new ApiClientError(
-      'plugin_package_doctor_failed',
-      '插件包安装预检失败（后端加载：dist/index.js 不存在），已放弃安装',
-      422,
-      {
-        source: { kind: 'local', raw: '/plugins/foo', path: '/plugins/foo' },
-        staging: '/data/plugins/.staging/abc',
-        report: {
-          dir: '/data/plugins/.staging/abc',
-          ok: false,
-          checks: [
-            { id: 'manifest', label: '清单检查' },
-            { id: 'backend', label: '后端加载', error: { code: 'entry_missing', message: 'dist/index.js 不存在' } },
-          ],
-        },
+  await withPluginsApiStubs(
+    {
+      install: async () => {
+        throw new ApiClientError('plugin_package_doctor_failed', '插件包安装预检失败', 422, {
+          source: { kind: 'local', raw: '/plugins/foo', path: '/plugins/foo' },
+          staging: '/data/plugins/.staging/abc',
+          report: {
+            dir: '/data/plugins/.staging/abc',
+            ok: false,
+            checks: [
+              { id: 'manifest', label: '清单检查' },
+              { id: 'backend', label: '后端加载', error: { code: 'entry_missing', message: 'dist/index.js 不存在' } },
+            ],
+          },
+        })
       },
-    )
-  }
+    },
+    () =>
+      withMountedRoot(modalEl(), async ({ container }) => {
+        assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-install-modal'))
+        await actType(container.querySelector<HTMLInputElement>('#plugin-install-source')!, '/plugins/foo')
+        await actClick(primaryInstallBtn(container))
+        const doctorBox = container.querySelector('.plugin-install-doctor')!
+        assert.equal(doctorBox.getAttribute('data-doctor-ok'), 'false')
+        const checks = doctorBox.querySelectorAll('.plugin-doctor-check')
+        assert.equal(checks.length, 2)
+        assert.equal(checks[0]?.classList.contains('is-failed'), false)
+        assert.equal(checks[1]?.classList.contains('is-failed'), true)
+        assert.match(doctorBox.textContent ?? '', /清单检查/)
+        assert.match(doctorBox.textContent ?? '', /entry_missing: dist\/index\.js 不存在/)
+      }),
+  )
+})
 
-  try {
-    await act(async () => {
-      root.render(e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }))
-    })
-
-    const backdropModal = host.querySelector('.helmx-modal-backdrop .plugin-install-modal')
-    assert.ok(backdropModal, '安装模态必须置于 .helmx-modal-backdrop 内部以支持居中对齐与全屏遮罩')
-
-    const input = host.querySelector<HTMLInputElement>('#plugin-install-source')
-    assert.ok(input, '模态内必须存在来源输入框')
-    await act(async () => { typeIntoInput(input, '/plugins/foo') })
-
-    const submitBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'))
-    assert.ok(submitBtn, '必须存在提交安装按钮')
-    await act(async () => {
-      submitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const doctorBox = host.querySelector('.plugin-install-doctor')
-    assert.ok(doctorBox, '真实 422 失败时必须从 details.report 渲染 doctor 检查结果区块')
-    assert.equal(doctorBox.getAttribute('data-doctor-ok'), 'false')
-    const checks = doctorBox.querySelectorAll('.plugin-doctor-check')
-    assert.equal(checks.length, 2)
-    assert.equal(checks[0]?.classList.contains('is-failed'), false, 'manifest 通过项不带失败态')
-    assert.equal(checks[1]?.classList.contains('is-failed'), true)
-    assert.match(doctorBox.textContent ?? '', /清单检查/)
-    assert.match(doctorBox.textContent ?? '', /entry_missing: dist\/index\.js 不存在/)
-  } finally {
-    pluginsApi.install = originalInstall
-    await act(async () => { root.unmount() })
-    host.remove()
+// 3. PluginDetailDrawer：受管包元数据、更新、卸载与 409
+test('PluginDetailDrawer：managed 受管插件展示来源徽章、来源原文与包管理操作', () => {
+  const html = renderToString(drawerEl())
+  for (const re of [
+    /Package/,
+    /npm:my-plugin@1\.0\.0/,
+    /data-source-kind="npm"/,
+    /Update plugin/,
+    /Change source/,
+    /Uninstall plugin/,
+  ]) {
+    assert.match(html, re)
   }
 })
 
-// ---------------------------------------------------------------------------
-// 3. PluginDetailDrawer：受管包元数据与更新/卸载
-// ---------------------------------------------------------------------------
-
-test('PluginDetailDrawer：managed 受管插件展示来源徽章、来源原文与包管理操作', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const plugin = makeManagedPlugin()
-
-  const html = renderToString(
-    e(PluginDetailDrawer, {
-      plugin,
-      open: true,
-      inline: true,
-      onClose: () => {},
-      onToggleEnabled: async () => {},
-      toggling: false,
-    }),
-  )
-
-  assert.match(html, /Package/)
-  assert.match(html, /npm:my-plugin@1\.0\.0/)
-  assert.match(html, /data-source-kind="npm"/)
-  assert.match(html, /Update plugin/)
-  assert.match(html, /Change source/)
-  assert.match(html, /Uninstall plugin/)
-})
-
-test('PluginDetailDrawer：内置或未受管插件不展示包管理区块', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-
-  const builtin: PluginSummary = {
-    id: 'builtin:workflow', name: '工作流引擎', version: '1.2.0', enabled: true,
-    hooks: [], actions: [], tools: [],
-  }
-  const html = renderToString(
-    e(PluginDetailDrawer, {
-      plugin: builtin, open: true, inline: true,
-      onClose: () => {}, onToggleEnabled: async () => {}, toggling: false,
-    }),
-  )
-  assert.doesNotMatch(html, /Package/)
-  assert.doesNotMatch(html, /Uninstall plugin/)
+test('PluginDetailDrawer：内置或未受管插件不展示包管理区块', () => {
+  const html = renderToString(drawerEl({ plugin: makePlugin({
+    id: 'builtin:workflow',
+    name: '工作流引擎',
+    version: '1.2.0',
+  }) }))
+  assert.doesNotMatch(html, /Package|Uninstall plugin/)
 })
 
 test('PluginDetailDrawer：更新操作调用 update 并回调刷新，changed=false 如实回显', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalGetConfig = pluginsApi.getConfig
-  const originalUpdate = pluginsApi.update
   let updatedId = ''
   let packageChangedCount = 0
-
-  pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
-  pluginsApi.update = async (id: string): Promise<PluginUpdateResult> => {
-    updatedId = id
-    return {
-      record: {
-        id: 'rec-1', pluginId: id,
-        source: { kind: 'npm', raw: 'npm:my-plugin@1.0.0', spec: 'my-plugin@1.0.0' },
-        installPath: '/data/plugins/my-plugin', version: '1.0.0',
-        installedAt: Date.now(), updatedAt: Date.now(),
+  await withPluginsApiStubs(
+    {
+      getConfig: emptyConfig,
+      update: async (id) => {
+        updatedId = id
+        return updateResult(id, { changed: false })
       },
-      summary: makeManagedPlugin(),
-      changed: false,
-      previousVersion: '1.0.0',
-    }
-  }
-
-  const store = makeTestStore({})
-  const notices = store.getNotices()
-
-  try {
-    await act(async () => {
-      root.render(
-        e(HostStoreProviders, { value: store },
-          e(PluginDetailDrawer, {
-            plugin: makeManagedPlugin(), open: true, inline: true,
-            onClose: () => {}, onToggleEnabled: async () => {}, toggling: false,
-            onPackageChanged: () => { packageChangedCount++ },
-          })),
-      )
-    })
-
-    const updateBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Update plugin'))
-    assert.ok(updateBtn, '受管插件必须提供更新按钮')
-
-    await act(async () => {
-      updateBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.equal(updatedId, 'my-plugin')
-    assert.equal(packageChangedCount, 1, '更新成功后必须请求列表刷新')
-    assert.equal(store.getNotices().length, 1)
-    assert.match(store.getNotices()[0]?.body ?? '', /Source unchanged/, 'changed=false 时如实回显未变更')
-  } finally {
-    pluginsApi.getConfig = originalGetConfig
-    pluginsApi.update = originalUpdate
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+    },
+    async () => {
+      const mounted = await mountWithTestStore(drawerEl({ onPackageChanged: () => { packageChangedCount++ } }))
+      try {
+        await actClick(buttonByText(mounted.container, 'Update plugin')!)
+        assert.equal(updatedId, 'my-plugin')
+        assert.equal(packageChangedCount, 1)
+        assert.equal(mounted.store.getNotices().length, 1)
+        assert.match(mounted.store.getNotices()[0]?.body ?? '', /Source unchanged/)
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('PluginDetailDrawer：卸载需 AlertDialog 确认，成功后关闭抽屉并刷新列表', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalGetConfig = pluginsApi.getConfig
-  const originalRemove = pluginsApi.remove
   let removedId = ''
   let closeCount = 0
   let packageChangedCount = 0
-
-  pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
-  pluginsApi.remove = async (id: string): Promise<PluginRemoveResult> => {
-    removedId = id
-    return { pluginId: id, installPath: '/data/plugins/my-plugin', wasEnabled: false, installId: 'rec-1' }
-  }
-
-  try {
-    await act(async () => {
-      root.render(
-        e(PluginDetailDrawer, {
-          plugin: makeManagedPlugin({ enabled: true }), open: true, inline: true,
+  await withPluginsApiStubs(
+    {
+      getConfig: emptyConfig,
+      remove: async (id): Promise<PluginRemoveResult> => {
+        removedId = id
+        return { pluginId: id, installPath: '/data/plugins/my-plugin', wasEnabled: false, installId: 'rec-1' }
+      },
+    },
+    () =>
+      withMountedRoot(
+        drawerEl({
+          plugin: makeManagedPlugin({ enabled: true }),
           onClose: () => { closeCount++ },
-          onToggleEnabled: async () => {}, toggling: false,
           onPackageChanged: () => { packageChangedCount++ },
           onRemoved: () => { closeCount++ },
         }),
-      )
-    })
+        async ({ container }) => {
+          await actClick(buttonByText(container, 'Uninstall plugin')!)
+          const confirmBox = container.querySelector('[role="alertdialog"]')!
+          assert.ok(container.querySelector('.helmx-modal-backdrop .plugin-remove-confirm'))
+          assert.match(confirmBox.textContent ?? '', /cannot be undone/)
+          assert.equal(removedId, '')
 
-    // 1. 卸载按钮打开 AlertDialog 确认
-    const removeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Uninstall plugin'))
-    assert.ok(removeBtn, '受管插件必须提供卸载按钮')
-    await act(async () => {
-      removeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const confirmBox = host.querySelector('[role="alertdialog"]')
-    assert.ok(confirmBox, '必须弹出卸载确认 AlertDialog')
-    const confirmModal = host.querySelector('.helmx-modal-backdrop .plugin-remove-confirm')
-    assert.ok(confirmModal, '卸载确认框必须置于 .helmx-modal-backdrop 内部以支持居中对齐与全屏遮罩')
-    assert.match(confirmBox.textContent ?? '', /cannot be undone/)
-    assert.equal(removedId, '', '未确认前不得发起移除请求')
-
-    // 2. 确认卸载
-    const confirmBtn = Array.from(confirmBox.querySelectorAll('button')).find((b) => b.textContent?.includes('Confirm uninstall'))
-    assert.ok(confirmBtn, '确认框必须包含确认卸载按钮')
-    await act(async () => {
-      confirmBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.equal(removedId, 'my-plugin')
-    assert.ok(closeCount >= 1, '卸载成功后必须关闭抽屉')
-    assert.equal(packageChangedCount, 1, '卸载成功后必须刷新列表')
-  } finally {
-    pluginsApi.getConfig = originalGetConfig
-    pluginsApi.remove = originalRemove
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+          await actClick(buttonByText(confirmBox, 'Confirm uninstall')!)
+          assert.equal(removedId, 'my-plugin')
+          assert.ok(closeCount >= 1)
+          assert.equal(packageChangedCount, 1)
+        },
+      ),
+  )
 })
 
 test('PluginDetailDrawer：卸载 409 在途任务展示清晰诊断，不关闭抽屉', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalGetConfig = pluginsApi.getConfig
-  const originalRemove = pluginsApi.remove
-
-  pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
-  pluginsApi.remove = async () => {
-    throw new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409)
-  }
-
   let removedCallbackCount = 0
-
-  try {
-    await act(async () => {
-      root.render(
-        e(PluginDetailDrawer, {
-          plugin: makeManagedPlugin(), open: true, inline: true,
-          onClose: () => {},
-          onToggleEnabled: async () => {}, toggling: false,
-          onRemoved: () => { removedCallbackCount++ },
-        }),
-      )
-    })
-
-    const removeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Uninstall plugin'))
-    assert.ok(removeBtn, '受管插件必须提供卸载按钮')
-    await act(async () => {
-      removeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const confirmBox = host.querySelector('[role="alertdialog"]')
-    assert.ok(confirmBox, '必须弹出卸载确认 AlertDialog')
-    const confirmBtn = Array.from(confirmBox.querySelectorAll('button')).find((b) => b.textContent?.includes('Confirm uninstall'))
-    assert.ok(confirmBtn, '确认框必须包含确认卸载按钮')
-    await act(async () => {
-      confirmBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const callout = host.querySelector('.callout-error')
-    assert.ok(callout, '409 时必须展示统一 .callout-error 诊断提示')
-    assert.match(callout.textContent ?? '', /plugin_has_live_tasks/)
-    assert.match(callout.textContent ?? '', /live tasks/)
-    assert.equal(removedCallbackCount, 0, '失败时不得触发关闭抽屉回调')
-    assert.ok(host.querySelector('.primary-drawer-content'), '失败后抽屉保持展开')
-  } finally {
-    pluginsApi.getConfig = originalGetConfig
-    pluginsApi.remove = originalRemove
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+  await withPluginsApiStubs(
+    {
+      getConfig: emptyConfig,
+      remove: async () => { throw new ApiClientError('plugin_has_live_tasks', 'Plugin has live tasks', 409) },
+    },
+    () =>
+      withMountedRoot(drawerEl({ onRemoved: () => { removedCallbackCount++ } }), async ({ container }) => {
+        await actClick(buttonByText(container, 'Uninstall plugin')!)
+        await actClick(buttonByText(container.querySelector('[role="alertdialog"]')!, 'Confirm uninstall')!)
+        const callout = container.querySelector('.callout-error')!
+        assert.match(callout.textContent ?? '', /plugin_has_live_tasks/)
+        assert.match(callout.textContent ?? '', /live tasks/)
+        assert.equal(removedCallbackCount, 0)
+        assert.ok(container.querySelector('.primary-drawer-content'))
+      }),
+  )
 })
 
-// ---------------------------------------------------------------------------
-// 4. PluginCenter 集成：安装成功后刷新列表并选中新插件进入详情抽屉
-// ---------------------------------------------------------------------------
-
+// 4. PluginCenter 集成与批量更新
 test('PluginCenter 集成：安装成功后 syncPlugins 刷新列表并导航至新插件详情抽屉', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalInstall = pluginsApi.install
-  const originalList = pluginsApi.list
-
-  const builtinPlugin: PluginSummary = {
-    id: 'builtin:mentions', name: '角色点名', version: '1.0.0', enabled: true,
-    hooks: [], actions: [], tools: [],
-  }
+  const builtinPlugin = makePlugin({ id: 'builtin:mentions', name: '角色点名', version: '1.0.0' })
   let serverPlugins: PluginSummary[] = [builtinPlugin]
   const syncedLists: PluginSummary[][] = []
   const openedTargets: unknown[] = []
 
-  pluginsApi.install = async () => installResult('my-plugin')
-  pluginsApi.list = async () => serverPlugins
+  await withPluginsApiStubs(
+    { install: async () => installResult('my-plugin'), list: async () => serverPlugins },
+    async () => {
+      const mounted = await mountWithTestStore(e(PluginCenter, { inlineDrawer: true }), {
+        plugins: [builtinPlugin],
+        primaryTarget: { kind: 'plugins' },
+      })
+      const { container, store } = mounted
+      const realSync = store.actions.syncPlugins
+      ;(store.actions as unknown as { syncPlugins: (l: PluginSummary[]) => void }).syncPlugins = (l) => {
+        syncedLists.push(l)
+        realSync(l)
+      }
+      ;(store.actions as unknown as { openTarget: (t: unknown) => void }).openTarget = (t) => {
+        openedTargets.push(t)
+        store.navActions.applyPrimaryTarget(typeof t === 'string' ? { kind: 'plugins' } : (t as ResolvedTarget))
+      }
+      try {
+        await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="Install plugin"]')!)
+        const modal = container.querySelector('.helmx-modal-backdrop .plugin-install-modal')!
+        serverPlugins = [builtinPlugin, makeManagedPlugin()]
+        await actType(modal.querySelector<HTMLInputElement>('#plugin-install-source')!, 'npm:my-plugin@1.0.0')
+        await actClick(primaryInstallBtn(modal))
 
-  const store = makeTestStore({
-    plugins: [builtinPlugin],
-    primaryTarget: { kind: 'plugins' },
-  })
-  const realSyncPlugins = store.actions.syncPlugins
-  ;(store.actions as unknown as { syncPlugins: (list: PluginSummary[]) => void }).syncPlugins = (list) => {
-    syncedLists.push(list)
-    realSyncPlugins(list)
-  }
-  ;(store.actions as unknown as { openTarget: (target: unknown) => void }).openTarget = (target) => {
-    openedTargets.push(target)
-    store.navActions.applyPrimaryTarget(typeof target === 'string' ? { kind: 'plugins' } : target as import('../src/lib/types.js').ResolvedTarget)
-  }
-
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
-
-    // 打开安装模态
-    const installBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Install plugin"]')
-    assert.ok(installBtn, '顶栏必须存在安装插件按钮')
-    await act(async () => {
-      installBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    let modal = host.querySelector('.helmx-modal-backdrop .plugin-install-modal')
-    assert.ok(modal, '点击后必须在 .helmx-modal-backdrop 内部打开安装模态')
-
-    // 服务端已注册新插件（模拟安装完成时刻的服务端状态）
-    serverPlugins = [builtinPlugin, makeManagedPlugin()]
-
-    const input = modal.querySelector<HTMLInputElement>('#plugin-install-source')
-    assert.ok(input, '模态内必须存在来源输入框')
-    await act(async () => { typeIntoInput(input, 'npm:my-plugin@1.0.0') })
-
-    const submitBtn = Array.from(modal.querySelectorAll('button')).find((b) => b.textContent?.includes('Install') && b.className.includes('btn-primary'))
-    assert.ok(submitBtn, '必须存在提交安装按钮')
-    await act(async () => {
-      submitBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    // 成功后：导航至新插件详情 + 列表经 syncPlugins 刷新
-    assert.deepEqual(openedTargets[openedTargets.length - 1], { kind: 'plugins', pluginId: 'my-plugin' })
-    assert.equal(syncedLists.length, 1, '必须恰好触发一次列表刷新')
-    assert.equal(syncedLists[0]?.length, 2)
-
-    // 模态已关闭
-    modal = host.querySelector('.plugin-install-modal')
-    assert.ok(modal === null, '安装成功后模态必须关闭')
-
-    // 成功安装后推送统一悬浮通知
-    const installNotice = store.getNotices().find((n) => n.title === 'Plugin installed')
-    assert.ok(installNotice !== undefined && installNotice.level === 'info')
-    assert.match(installNotice.body ?? '', /my-plugin/)
-  } finally {
-    pluginsApi.install = originalInstall
-    pluginsApi.list = originalList
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+        assert.deepEqual(openedTargets.at(-1), { kind: 'plugins', pluginId: 'my-plugin' })
+        assert.equal(syncedLists.length, 1)
+        assert.equal(syncedLists[0]?.length, 2)
+        assert.ok(container.querySelector('.plugin-install-modal') === null)
+        const notice = store.getNotices().find((n) => n.title === 'Plugin installed')!
+        assert.equal(notice.level, 'info')
+        assert.match(notice.body ?? '', /my-plugin/)
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
-test('PluginInstallModal & PluginDetailDrawer：zh-CN locale 渲染中文安装模态与包管理区块', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-
+test('PluginInstallModal & PluginDetailDrawer：zh-CN locale 渲染中文安装模态与包管理区块', () => {
   const zhStore = makeTestStore({ locale: 'zh-CN' })
-  const installHtml = renderToString(
-    e(
-      HostStoreProviders,
-      { value: zhStore },
-      e(PluginInstallModal, { open: true, onClose: () => {}, onInstalled: () => {}, inline: true }),
-    ),
-  )
-  assert.match(installHtml, /安装插件/)
-  assert.match(installHtml, /安装来源/)
-  assert.match(installHtml, /安装后启用/)
-  assert.match(installHtml, /安装后保持停用/)
-  assert.match(installHtml, /插件在 Hub 进程内运行/)
-  assert.match(installHtml, /取消/)
+  const installHtml = renderToString(e(HostStoreProviders, { value: zhStore }, modalEl()))
+  for (const re of [/安装插件/, /安装来源/, /安装后启用/, /安装后保持停用/, /插件在 Hub 进程内运行/, /取消/]) {
+    assert.match(installHtml, re)
+  }
   assert.doesNotMatch(installHtml, /Install plugin/)
 
   const drawerHtml = renderToString(
     e(
       HostStoreProviders,
       { value: zhStore },
-      e(PluginDetailDrawer, {
-        plugin: makeManagedPlugin({ name: { en: 'My Plugin', 'zh-CN': '我的外部插件' } }),
-        open: true,
-        inline: true,
-        onClose: () => {},
-        onToggleEnabled: async () => {},
-        toggling: false,
-      }),
+      drawerEl({ plugin: makeManagedPlugin({ name: { en: 'My Plugin', 'zh-CN': '我的外部插件' } }) }),
     ),
   )
-  assert.match(drawerHtml, /包管理/)
-  assert.match(drawerHtml, /来源/)
-  assert.match(drawerHtml, /更换来源/)
-  assert.match(drawerHtml, /已安装版本/)
-  assert.match(drawerHtml, /安装时间/)
-  assert.match(drawerHtml, /更新插件/)
-  assert.match(drawerHtml, /卸载插件/)
+  for (const re of [/包管理/, /来源/, /更换来源/, /已安装版本/, /安装时间/, /更新插件/, /卸载插件/]) {
+    assert.match(drawerHtml, re)
+  }
   assert.doesNotMatch(drawerHtml, /Update plugin/)
 })
 
 test('PluginDetailDrawer：更换来源提交新 source 更新并支持 422 doctor 诊断展示', async () => {
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalGetConfig = pluginsApi.getConfig
-  const originalUpdate = pluginsApi.update
   const capturedCalls: Array<{ id: string; source?: string }> = []
   let failDoctor = false
-
-  pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
-  pluginsApi.update = async (id: string, opts?: { source?: string }): Promise<PluginUpdateResult> => {
-    capturedCalls.push({ id, source: opts?.source })
-    if (failDoctor) {
-      throw new ApiClientError('plugin_package_doctor_failed', 'doctor failed', 422, {
-        report: {
-          dir: '/staging/p',
-          ok: false,
-          checks: [
-            { id: 'manifest', label: 'Manifest check' },
-            { id: 'backend', label: 'Backend load', error: { code: 'bad_entry', message: 'broken' } },
-          ],
-        },
-      })
-    }
-    return {
-      record: {
-        id: 'rec-1',
-        pluginId: id,
-        source: { kind: 'npm', raw: opts?.source ?? 'npm:my-plugin@1.0.0', spec: 'my-plugin@^2.0.0' },
-        installPath: '/data/plugins/my-plugin',
-        version: '2.0.0',
-        installedAt: Date.now(),
-        updatedAt: Date.now(),
+  await withPluginsApiStubs(
+    {
+      getConfig: emptyConfig,
+      update: async (id, opts) => {
+        capturedCalls.push({ id, source: opts?.source })
+        if (failDoctor) {
+          throw new ApiClientError('plugin_package_doctor_failed', 'doctor failed', 422, {
+            report: {
+              dir: '/staging/p',
+              ok: false,
+              checks: [
+                { id: 'manifest', label: 'Manifest check' },
+                { id: 'backend', label: 'Backend load', error: { code: 'bad_entry', message: 'broken' } },
+              ],
+            },
+          })
+        }
+        return updateResult(id, { version: '2.0.0', raw: opts?.source, spec: 'my-plugin@^2.0.0', changed: true })
       },
-      summary: makeManagedPlugin({ version: '2.0.0' }),
-      changed: true,
-      previousVersion: '1.0.0',
-    }
-  }
+    },
+    async () => {
+      const mounted = await mountWithTestStore(drawerEl())
+      const { container } = mounted
+      try {
+        await actClick(buttonByText(container, 'Change source')!)
+        await actType(
+          container.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!,
+          'npm:my-plugin@^2.0.0',
+        )
+        await actClick(buttonByText(container, 'Update plugin')!)
+        assert.deepEqual(capturedCalls[0], { id: 'my-plugin', source: 'npm:my-plugin@^2.0.0' })
+        assert.ok(container.querySelector('input[aria-label="Change source"]') === null)
 
-  const store = makeTestStore({})
-  try {
-    await act(async () => {
-      root.render(
-        e(HostStoreProviders, { value: store },
-          e(PluginDetailDrawer, {
-            plugin: makeManagedPlugin(), open: true, inline: true,
-            onClose: () => {}, onToggleEnabled: async () => {}, toggling: false,
-          })),
-      )
-    })
-
-    const changeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Change source'))
-    assert.ok(changeBtn, '应提供更换来源按钮')
-    await act(async () => {
-      changeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    const sourceInput = host.querySelector<HTMLInputElement>('input[aria-label="Change source"]')
-    assert.ok(sourceInput, '展开后应展示来源输入框')
-    await act(async () => { typeIntoInput(sourceInput, 'npm:my-plugin@^2.0.0') })
-
-    const updateBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Update plugin'))
-    assert.ok(updateBtn)
-    await act(async () => {
-      updateBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.deepEqual(capturedCalls[0], { id: 'my-plugin', source: 'npm:my-plugin@^2.0.0' })
-    assert.ok(host.querySelector('input[aria-label="Change source"]') === null, '更新成功后应收起编辑框')
-
-    // 422 doctor report renders structured checks in drawer
-    failDoctor = true
-    const updateBtnAfter = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Update plugin'))
-    assert.ok(updateBtnAfter)
-    await act(async () => {
-      updateBtnAfter.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    const doctorBox = host.querySelector('.plugin-install-doctor')
-    assert.ok(doctorBox, '422 更新失败应渲染 doctor 检查项')
-    assert.match(doctorBox.textContent ?? '', /bad_entry: broken/)
-  } finally {
-    pluginsApi.getConfig = originalGetConfig
-    pluginsApi.update = originalUpdate
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+        failDoctor = true
+        await actClick(buttonByText(container, 'Update plugin')!)
+        assert.match(container.querySelector('.plugin-install-doctor')?.textContent ?? '', /bad_entry: broken/)
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('PluginCard：仅受管插件渲染快捷更新图标按钮，点击不触发卡片选中', async () => {
-  const { PluginCard } = await import('../src/plugins/PluginCard.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  let selectCount = 0
-  let updateCount = 0
   const builtinHtml = renderToString(
     e(PluginCard, {
       plugin: makeManagedPlugin({ id: 'builtin:workflow', managed: undefined }),
@@ -768,262 +476,137 @@ test('PluginCard：仅受管插件渲染快捷更新图标按钮，点击不触�
       onUpdate: () => {},
     }),
   )
-  assert.doesNotMatch(builtinHtml, /plugin-card-update-btn/, '非受管插件不得渲染更新按钮')
+  assert.doesNotMatch(builtinHtml, /plugin-card-update-btn/)
 
-  try {
-    await act(async () => {
-      root.render(
-        e(PluginCard, {
-          plugin: makeManagedPlugin(),
-          selected: false,
-          onSelect: () => { selectCount++ },
-          onToggle: () => {},
-          onUpdate: () => { updateCount++ },
-        }),
-      )
-    })
-
-    const updateBtn = host.querySelector<HTMLButtonElement>('.plugin-card-update-btn')
-    assert.ok(updateBtn, '受管插件必须渲染快捷更新按钮')
-    await act(async () => {
-      updateBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    assert.equal(updateCount, 1)
-    assert.equal(selectCount, 0, '点击快捷更新按钮不得触发卡片选中')
-  } finally {
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+  let selectCount = 0
+  let updateCount = 0
+  await withMountedRoot(
+    e(PluginCard, {
+      plugin: makeManagedPlugin(),
+      selected: false,
+      onSelect: () => { selectCount++ },
+      onToggle: () => {},
+      onUpdate: () => { updateCount++ },
+    }),
+    async ({ container }) => {
+      await actClick(container.querySelector<HTMLButtonElement>('.plugin-card-update-btn')!)
+      assert.equal(updateCount, 1)
+      assert.equal(selectCount, 0)
+    },
+  )
 })
 
 test('PluginCenter：顶栏「全部更新」顺序更新、汇总通知、部分失败处理与卡片单插件更新', async () => {
-  const { PluginCenter } = await import('../src/plugins/PluginCenter.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalUpdate = pluginsApi.update
-  const originalList = pluginsApi.list
-  const builtinPlugin: PluginSummary = {
-    id: 'builtin:mentions', name: 'Mentions', version: '1.0.0', enabled: true,
-    hooks: [], actions: [], tools: [],
-  }
+  const builtinPlugin = makePlugin({ id: 'builtin:mentions', name: 'Mentions', version: '1.0.0' })
   const managedA = makeManagedPlugin({ id: 'ext-a', name: 'Ext A', version: '1.0.0' })
   const managedB = makeManagedPlugin({ id: 'ext-b', name: 'Ext B', version: '1.0.0' })
 
-  // 1. Without managed plugins: "Update all" button is hidden
-  const storeNoManaged = makeTestStore({ plugins: [builtinPlugin], primaryTarget: { kind: 'plugins' } })
-  const noManagedHtml = renderToString(e(HostStoreProviders, { value: storeNoManaged }, e(PluginCenter)))
-  assert.doesNotMatch(noManagedHtml, /Update all/)
+  assert.doesNotMatch(
+    renderToString(e(
+      HostStoreProviders,
+      { value: makeTestStore({ plugins: [builtinPlugin], primaryTarget: { kind: 'plugins' } }) },
+      e(PluginCenter),
+    )),
+    /Update all/,
+  )
 
-  // 2. With managed plugins: "Update all (2)" executes sequentially, handles partial failure, and syncs list
   const updateOrder: string[] = []
   let failB = false
   let listCalls = 0
-  pluginsApi.list = async () => {
-    listCalls += 1
-    return [builtinPlugin, managedA, managedB]
-  }
-  pluginsApi.update = async (id: string): Promise<PluginUpdateResult> => {
-    updateOrder.push(id)
-    if (id === 'ext-b' && failB) {
-      throw new ApiClientError('plugin_has_live_tasks', 'busy', 409)
-    }
-    return {
-      record: {
-        id: `rec-${id}`,
-        pluginId: id,
-        source: { kind: 'npm', raw: `npm:${id}@1.0.0`, spec: `${id}@1.0.0` },
-        installPath: `/data/plugins/${id}`,
-        version: id === 'ext-a' ? '2.0.0' : '1.0.0',
-        installedAt: 1,
-        updatedAt: 2,
+  await withPluginsApiStubs(
+    {
+      list: async () => {
+        listCalls += 1
+        return [builtinPlugin, managedA, managedB]
       },
-      summary: id === 'ext-a' ? { ...managedA, version: '2.0.0' } : managedB,
-      changed: id === 'ext-a',
-      previousVersion: '1.0.0',
-    }
-  }
+      update: async (id) => {
+        updateOrder.push(id)
+        if (id === 'ext-b' && failB) throw new ApiClientError('plugin_has_live_tasks', 'busy', 409)
+        return updateResult(id, { version: id === 'ext-a' ? '2.0.0' : '1.0.0', changed: id === 'ext-a' })
+      },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(e(PluginCenter, { inlineDrawer: true }), {
+        plugins: [builtinPlugin, managedA, managedB],
+        primaryTarget: { kind: 'plugins' },
+      })
+      const { container, store } = mounted
+      try {
+        const updateAllBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Update all managed plugins"]')!
+        assert.match(updateAllBtn.textContent ?? '', /Update all \(2\)/)
 
-  const store = makeTestStore({
-    plugins: [builtinPlugin, managedA, managedB],
-    primaryTarget: { kind: 'plugins' },
-  })
+        await actClick(updateAllBtn)
+        assert.deepEqual(updateOrder, ['ext-a', 'ext-b'])
+        assert.equal(listCalls, 1)
+        assert.equal(store.getNotices().at(-1)?.level, 'info')
+        assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 unchanged/)
 
-  try {
-    await act(async () => {
-      root.render(e(HostStoreProviders, { value: store }, e(PluginCenter, { inlineDrawer: true })))
-    })
+        failB = true
+        updateOrder.length = 0
+        await actClick(updateAllBtn)
+        assert.deepEqual(updateOrder, ['ext-a', 'ext-b'])
+        assert.equal(listCalls, 2)
+        assert.equal(store.getNotices().at(-1)?.level, 'error')
+        assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 failed/)
 
-    const updateAllBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Update all managed plugins"]')
-    assert.ok(updateAllBtn, '存在受管插件时必须渲染全部更新按钮')
-    assert.match(updateAllBtn.textContent ?? '', /Update all \(2\)/)
-
-    // All succeed: ext-a updated, ext-b unchanged
-    await act(async () => {
-      updateAllBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(updateOrder, ['ext-a', 'ext-b'])
-    assert.equal(listCalls, 1)
-    assert.equal(store.getNotices().at(-1)?.level, 'info')
-    assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 unchanged/)
-
-    // Partial failure: ext-b fails 409, notice reports error summary
-    failB = true
-    updateOrder.length = 0
-    await act(async () => {
-      updateAllBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(updateOrder, ['ext-a', 'ext-b'])
-    assert.equal(listCalls, 2)
-    assert.equal(store.getNotices().at(-1)?.level, 'error')
-    assert.match(store.getNotices().at(-1)?.body ?? '', /1 updated, 1 failed/)
-
-    // Single card quick update button
-    updateOrder.length = 0
-    const cardBtnA = host.querySelector<HTMLButtonElement>('[data-plugin-id="ext-a"] .plugin-card-update-btn')
-    assert.ok(cardBtnA, '受管卡片应有快捷更新按钮')
-    await act(async () => {
-      cardBtnA.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(updateOrder, ['ext-a'])
-    assert.equal(listCalls, 3)
-    assert.equal(store.getNotices().at(-1)?.level, 'info')
-    assert.match(store.getNotices().at(-1)?.body ?? '', /Ext A: Updated to 2\.0\.0/)
-  } finally {
-    pluginsApi.update = originalUpdate
-    pluginsApi.list = originalList
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+        updateOrder.length = 0
+        await actClick(container.querySelector<HTMLButtonElement>('[data-plugin-id="ext-a"] .plugin-card-update-btn')!)
+        assert.deepEqual(updateOrder, ['ext-a'])
+        assert.equal(listCalls, 3)
+        assert.equal(store.getNotices().at(-1)?.level, 'info')
+        assert.match(store.getNotices().at(-1)?.body ?? '', /Ext A: Updated to 2\.0\.0/)
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('PluginInstallModal & PluginDetailDrawer keyboard: auto-focus source input, IME-guarded Enter, and Mod+Enter submit', async () => {
-  const { PluginInstallModal } = await import('../src/plugins/PluginInstallModal.js')
-  const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = ReactDOMClient.createRoot(host)
-
-  const originalInstall = pluginsApi.install
-  const originalGetConfig = pluginsApi.getConfig
-  const originalSetConfig = pluginsApi.setConfig
-  const originalUpdate = pluginsApi.update
   const installCalls: string[] = []
   const setConfigCalls: Array<{ id: string; values: Record<string, unknown> }> = []
   const updateCalls: string[] = []
 
-  pluginsApi.install = async (source: string) => {
-    installCalls.push(source)
-    return installResult('my-plugin')
-  }
-  pluginsApi.getConfig = async () => ({
-    values: { endpoint: 'https://old.example' },
-    schema: { endpoint: { type: 'string', label: 'Endpoint' } },
-  })
-  pluginsApi.setConfig = async (id: string, values: Record<string, unknown>) => {
-    setConfigCalls.push({ id, values })
-    return { ok: true }
-  }
-  pluginsApi.update = async (id: string) => {
-    updateCalls.push(id)
-    return {
-      record: {
-        id: 'rec-1',
-        pluginId: id,
-        source: { kind: 'npm', raw: 'npm:my-plugin@2.0.0', spec: 'my-plugin@2.0.0' },
-        installPath: '/data/plugins/my-plugin',
-        version: '2.0.0',
-        installedAt: 1,
-        updatedAt: 2,
-      },
-      summary: makeManagedPlugin({ version: '2.0.0' }),
-      changed: true,
-      previousVersion: '1.0.0',
-    }
-  }
+  await withPluginsApiStubs(
+    {
+      install: async (source) => { installCalls.push(source); return installResult('my-plugin') },
+      getConfig: async () => ({
+        values: { endpoint: 'https://old.example' },
+        schema: { endpoint: { type: 'string', label: 'Endpoint' } },
+      }),
+      setConfig: async (id, values) => { setConfigCalls.push({ id, values }); return { ok: true } },
+      update: async (id) => { updateCalls.push(id); return updateResult(id, { version: '2.0.0', changed: true }) },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(modalEl())
+      const { container } = mounted
+      try {
+        const sourceInput = container.querySelector<HTMLInputElement>('#plugin-install-source')!
+        assert.ok(document.activeElement === sourceInput)
+        await actType(sourceInput, 'npm:my-plugin@1.0.0')
+        const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        Object.defineProperty(imeEnter, 'isComposing', { value: true })
+        await act(async () => { sourceInput.dispatchEvent(imeEnter) })
+        assert.equal(installCalls.length, 0)
+        await actKey(sourceInput, 'Enter')
+        assert.deepEqual(installCalls, ['npm:my-plugin@1.0.0'])
 
-  const store = makeTestStore({})
-  try {
-    // 1) PluginInstallModal auto-focuses source input & guards Enter with IME composing
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginInstallModal, { open: true, inline: true, onClose: () => {}, onInstalled: () => {} }),
-        ),
-      )
-    })
-    const sourceInput = host.querySelector<HTMLInputElement>('#plugin-install-source')!
-    assert.ok(sourceInput !== null)
-    assert.ok(document.activeElement === sourceInput, 'PluginInstallModal must auto-focus source input on open')
+        await mounted.rerender(drawerEl())
+        await actKey(container.querySelector<HTMLInputElement>('.config-fields input')!, 'Enter', { ctrlKey: true })
+        assert.equal(setConfigCalls.length, 1)
 
-    await act(async () => {
-      typeIntoInput(sourceInput, 'npm:my-plugin@1.0.0')
-    })
-    const imeEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-    Object.defineProperty(imeEnter, 'isComposing', { value: true })
-    await act(async () => {
-      sourceInput.dispatchEvent(imeEnter)
-    })
-    assert.equal(installCalls.length, 0, 'IME composing Enter must not trigger plugin install')
-
-    await act(async () => {
-      sourceInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(installCalls, ['npm:my-plugin@1.0.0'])
-
-    // 2) PluginDetailDrawer Mod+Enter submits config form, and PluginPackageSection guards Enter with IME
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginDetailDrawer, {
-            plugin: makeManagedPlugin(),
-            open: true,
-            inline: true,
-            onClose: () => {},
-            onToggleEnabled: async () => {},
-            toggling: false,
-          }),
-        ),
-      )
-    })
-    const configInput = host.querySelector<HTMLInputElement>('.config-fields input')!
-    assert.ok(configInput !== null)
-    await act(async () => {
-      configInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
-    })
-    assert.equal(setConfigCalls.length, 1, 'Mod+Enter in PluginDetailDrawer submits plugin config form')
-
-    // Change source input IME Enter guard
-    const changeBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Change source'))!
-    await act(async () => {
-      changeBtn.click()
-    })
-    const editSourceInput = host.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!
-    await act(async () => {
-      typeIntoInput(editSourceInput, 'npm:my-plugin@2.0.0')
-    })
-    const imeSourceEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
-    Object.defineProperty(imeSourceEnter, 'isComposing', { value: true })
-    await act(async () => {
-      editSourceInput.dispatchEvent(imeSourceEnter)
-    })
-    assert.equal(updateCalls.length, 0, 'IME composing Enter in PluginPackageSection must not trigger update')
-
-    await act(async () => {
-      editSourceInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(updateCalls, ['my-plugin'])
-  } finally {
-    pluginsApi.install = originalInstall
-    pluginsApi.getConfig = originalGetConfig
-    pluginsApi.setConfig = originalSetConfig
-    pluginsApi.update = originalUpdate
-    await act(async () => { root.unmount() })
-    host.remove()
-  }
+        await actClick(buttonByText(container, 'Change source')!)
+        const editSource = container.querySelector<HTMLInputElement>('input[aria-label="Change source"]')!
+        await actType(editSource, 'npm:my-plugin@2.0.0')
+        const imeSourceEnter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+        Object.defineProperty(imeSourceEnter, 'isComposing', { value: true })
+        await act(async () => { editSource.dispatchEvent(imeSourceEnter) })
+        assert.equal(updateCalls.length, 0)
+        await actKey(editSource, 'Enter')
+        assert.deepEqual(updateCalls, ['my-plugin'])
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
 })

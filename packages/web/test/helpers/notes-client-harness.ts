@@ -5,45 +5,63 @@ import assert from 'node:assert/strict'
 import * as React from 'react'
 import { act, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { renderToString } from 'react-dom/server'
 import type {
+  CloseScreenOptions,
   ConversationSummary,
   OpenAgentStandbyOptions,
+  OpenScreenOptions,
   PluginClientContext as PluginClientContextType,
   PluginSummary,
   ScreenProps,
 } from '@helmx/protocol/browser'
 import type { MarkdownViewProps, PluginClientHostPort } from '@helmx/plugin-client'
 import {
+  KeepAliveBoundary,
   ScreenHostContext,
   UiStateProvider,
   UiStateScope,
   UiStateStore,
-  preloadMarkdownEditorRuntime,
   resolveLocalizedText,
   type HelmxLocale,
   type MarkdownEditorActiveState,
   type MarkdownEditorLoader,
   type MarkdownWysiwygEditorInstance,
   type MarkdownWysiwygEditorOptions,
+  type ScreenBeforeTabCloseHandler,
+  type ScreenHostState,
+  type ScreenTabMetaUpdate,
 } from '@helmx/ui'
+import { PluginClientContext, PluginClientHostContext, ScreenParamsContext } from '@helmx/plugin-client'
+import { importBuiltinClientModule, mountSharedPluginNamespaces, setBuiltinClientStub } from './builtin-clients.js'
 import {
-  PluginClientContext,
-  PluginClientHostContext,
-  ScreenParamsContext,
-} from '@helmx/plugin-client'
-import {
-  importBuiltinClientModule,
-  mountSharedPluginNamespaces,
-  setBuiltinClientStub,
-} from './builtin-clients.js'
-import { flushMacrotask, waitForCondition } from './dom-harness.js'
+  actClick,
+  actKey,
+  actType,
+  buttonByText,
+  flushAct,
+  flushMacrotask,
+  settle,
+  typeIntoControl,
+  waitForCondition,
+} from './dom-harness.js'
+import { deferred as createDeferred, makeConversation, makePlugin } from './fixtures.js'
+
+export {
+  actClick,
+  actKey,
+  actType,
+  buttonByText,
+  createDeferred,
+  flushAct,
+  flushMacrotask,
+  settle,
+  waitForCondition,
+}
 
 export const e = React.createElement
 ;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
 ;(globalThis as Record<string, unknown>).React = React
 
-export const TIMEOUT = { timeout: 60_000 } as const
 export const EMOJI_RE = /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 export const NOTES_UI_STATE_OWNER = 'plugin:builtin:notes'
 
@@ -57,27 +75,23 @@ export interface NotesClientComponents {
   ) => React.ReactElement
 }
 
-export function createDeferred<T = void>(): {
-  promise: Promise<T>
-  resolve: (value: T) => void
-  reject: (err: unknown) => void
-} {
-  let resolve!: (value: T) => void
-  let reject!: (err: unknown) => void
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res
-    reject = rej
-  })
-  return { promise, resolve, reject }
-}
-
 let components: NotesClientComponents
 
-/**
- * Deterministic `happy-dom` WYSIWYG runtime fixture (avoids ProseMirror `SelectionReader`
- * background DOM polling intervals while exercising full lifecycle, toolbar commands,
- * undo/redo stack, `insertImage`/`insertLink`, `resolveImageSrc`, link clicks, and `Mod+S`).
- */
+const EMPTY_EDITOR_STATE: MarkdownEditorActiveState = {
+  headingLevel: 0,
+  bold: false,
+  italic: false,
+  strike: false,
+  inlineCode: false,
+  codeBlock: false,
+  codeBlockLanguage: '',
+  bulletList: false,
+  orderedList: false,
+  taskList: false,
+  blockquote: false,
+  linkHref: null,
+}
+
 export function createDomWysiwygLoader(counters?: {
   mounts: number
   destroys: number
@@ -87,21 +101,6 @@ export function createDomWysiwygLoader(counters?: {
   >
   focusAtPointResult?: boolean
 }): MarkdownEditorLoader {
-  const emptyState: MarkdownEditorActiveState = {
-    headingLevel: 0,
-    bold: false,
-    italic: false,
-    strike: false,
-    inlineCode: false,
-    codeBlock: false,
-    codeBlockLanguage: '',
-    bulletList: false,
-    orderedList: false,
-    taskList: false,
-    blockquote: false,
-    linkHref: null,
-  }
-
   return {
     reset: () => {},
     load: async () => ({
@@ -111,7 +110,7 @@ export function createDomWysiwygLoader(counters?: {
         let currentMd = opts.initialMarkdown
         const undoStack: string[] = []
         const redoStack: string[] = []
-        let currentState: MarkdownEditorActiveState = { ...emptyState }
+        let currentState: MarkdownEditorActiveState = { ...EMPTY_EDITOR_STATE }
         const imgDisposers: Array<() => void> = []
 
         const pm = document.createElement('div')
@@ -120,10 +119,7 @@ export function createDomWysiwygLoader(counters?: {
         if (opts.ariaLabel !== undefined) pm.setAttribute('aria-label', opts.ariaLabel)
 
         const clearImgDisposers = (): void => {
-          while (imgDisposers.length > 0) {
-            const fn = imgDisposers.pop()!
-            fn()
-          }
+          while (imgDisposers.length > 0) imgDisposers.pop()!()
         }
 
         const renderDomFromMarkdown = (md: string): void => {
@@ -135,9 +131,7 @@ export function createDomWysiwygLoader(counters?: {
           let lastIdx = 0
           let match: RegExpExecArray | null
           while ((match = tokenRe.exec(md)) !== null) {
-            if (match.index > lastIdx) {
-              p.appendChild(document.createTextNode(md.slice(lastIdx, match.index)))
-            }
+            if (match.index > lastIdx) p.appendChild(document.createTextNode(md.slice(lastIdx, match.index)))
             const isImg = match[1] === '!'
             const label = match[2]!
             const target = match[3]!
@@ -171,27 +165,24 @@ export function createDomWysiwygLoader(counters?: {
             }
             lastIdx = match.index + match[0].length
           }
-          if (lastIdx < md.length) {
-            p.appendChild(document.createTextNode(md.slice(lastIdx)))
-          }
+          if (lastIdx < md.length) p.appendChild(document.createTextNode(md.slice(lastIdx)))
           pm.appendChild(p)
         }
+
+        const cursorCtx = () => ({
+          textBeforeCursor: currentMd,
+          isAtDocStart: currentMd.length === 0,
+          isAtDocEnd: true,
+          inStructuredBlock: false,
+        })
 
         renderDomFromMarkdown(currentMd)
 
         const onKeyDown = (ev: KeyboardEvent): void => {
           if (destroyed) return
           if (opts.onKeyDown !== undefined) {
-            const cursorCtx = {
-              textBeforeCursor: currentMd,
-              isAtDocStart: currentMd.length === 0,
-              isAtDocEnd: true,
-              inStructuredBlock: false,
-            }
-            const handled = opts.onKeyDown(ev, cursorCtx)
-            if (handled === true || ev.defaultPrevented) {
-              return
-            }
+            const handled = opts.onKeyDown(ev, cursorCtx())
+            if (handled === true || ev.defaultPrevented) return
           }
           if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 's') {
             ev.preventDefault()
@@ -201,26 +192,20 @@ export function createDomWysiwygLoader(counters?: {
         }
 
         const onClick = (ev: MouseEvent): void => {
-          if (destroyed) return
-          const target = ev.target
-          if (!(target instanceof Element)) return
-          const anchor = target.closest('a[href]')
+          if (destroyed || !(ev.target instanceof Element)) return
+          const anchor = ev.target.closest('a[href]')
           if (anchor instanceof HTMLAnchorElement) {
             const href = anchor.getAttribute('href')
-            if (href !== null && href !== '') {
+            if (href) {
               ev.preventDefault()
-              if (ev.metaKey || ev.ctrlKey) {
-                opts.onLinkClick?.(href, ev)
-              }
+              if (ev.metaKey || ev.ctrlKey) opts.onLinkClick?.(href, ev)
             }
           }
         }
 
         const onTestSetMarkdown = (ev: Event): void => {
           const detail = (ev as CustomEvent<string>).detail
-          if (typeof detail === 'string') {
-            mutate(detail)
-          }
+          if (typeof detail === 'string') mutate(detail)
         }
 
         pm.addEventListener('keydown', onKeyDown)
@@ -239,26 +224,17 @@ export function createDomWysiwygLoader(counters?: {
             redoStack.length = 0
           }
           currentMd = nextMd
-          if (patchState) {
-            currentState = { ...currentState, ...patchState }
-          }
+          if (patchState) currentState = { ...currentState, ...patchState }
           renderDomFromMarkdown(currentMd)
           opts.onSelectionChange?.(currentState)
           opts.onUserMarkdownChange(currentMd)
-          opts.onCursorContextChange?.({
-            textBeforeCursor: currentMd,
-            isAtDocStart: currentMd.length === 0,
-            isAtDocEnd: true,
-            inStructuredBlock: false,
-          })
+          opts.onCursorContextChange?.(cursorCtx())
         }
 
         const noop = (): void => {}
         return {
-          toggleHeading: (level: 1 | 2 | 3) => {
-            const prefix = `${'#'.repeat(level)} `
-            mutate(`${prefix}${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level })
-          },
+          toggleHeading: (level: 1 | 2 | 3) =>
+            mutate(`${'#'.repeat(level)} ${currentMd.replace(/^#{1,6}\s+/, '')}`, { headingLevel: level }),
           toggleBold: () => {
             const nextBold = !currentState.bold
             mutate(nextBold ? `**${currentMd}**` : currentMd.replace(/^\*\*|\*\*$/g, ''), { bold: nextBold })
@@ -275,17 +251,14 @@ export function createDomWysiwygLoader(counters?: {
           insertHr: noop,
           setLink: (href: string) => {
             const trimmed = href.trim()
-            mutate(
-              trimmed === '' ? currentMd : `${currentMd} [${trimmed}](${trimmed})`,
-              { linkHref: trimmed === '' ? null : trimmed },
-            )
+            mutate(trimmed === '' ? currentMd : `${currentMd} [${trimmed}](${trimmed})`, {
+              linkHref: trimmed === '' ? null : trimmed,
+            })
           },
-          insertImage: (attrs: { src: string; alt?: string; title?: string }) => {
-            mutate(`${currentMd}\n\n![${attrs.alt ?? ''}](${attrs.src})`)
-          },
-          insertLink: (attrs: { href: string; text: string }) => {
-            mutate(`${currentMd}\n\n[${attrs.text}](${attrs.href})`)
-          },
+          insertImage: (attrs: { src: string; alt?: string; title?: string }) =>
+            mutate(`${currentMd}\n\n![${attrs.alt ?? ''}](${attrs.src})`),
+          insertLink: (attrs: { href: string; text: string }) =>
+            mutate(`${currentMd}\n\n[${attrs.text}](${attrs.href})`),
           insertTable: noop,
           undo: () => {
             const prev = undoStack.pop()
@@ -299,9 +272,7 @@ export function createDomWysiwygLoader(counters?: {
             undoStack.push(currentMd)
             mutate(next, undefined, false)
           },
-          setEditable: (nextEditable: boolean) => {
-            pm.setAttribute('contenteditable', String(nextEditable))
-          },
+          setEditable: (nextEditable: boolean) => pm.setAttribute('contenteditable', String(nextEditable)),
           setPlaceholder: noop,
           setHighlightTemplateSlots: noop,
           setCodeBlockLabels: noop,
@@ -314,22 +285,11 @@ export function createDomWysiwygLoader(counters?: {
             currentMd = nextMd
             renderDomFromMarkdown(currentMd)
           },
-          applyMarkdownEdit: (nextMd: string) => {
-            mutate(nextMd)
-          },
-          getCursorContext: () => ({
-            textBeforeCursor: currentMd,
-            isAtDocStart: currentMd.length === 0,
-            isAtDocEnd: true,
-            inStructuredBlock: false,
-          }),
+          applyMarkdownEdit: (nextMd: string) => mutate(nextMd),
+          getCursorContext: cursorCtx,
           replaceBeforeCursor: noop,
-          insertText: (fragment: string) => {
-            mutate(`${currentMd}${fragment}`)
-          },
-          replaceAllPlainText: (nextText: string) => {
-            mutate(nextText)
-          },
+          insertText: (fragment: string) => mutate(`${currentMd}${fragment}`),
+          replaceAllPlainText: (nextText: string) => mutate(nextText),
           focus: (pos?: 'start' | 'end') => {
             counters?.focusCalls?.push({ kind: 'focus', pos })
             pm.focus()
@@ -364,48 +324,23 @@ export function createDomWysiwygLoader(counters?: {
 }
 
 export function makeNotesConv(id: number, profileId = 'notes'): ConversationSummary {
-  return {
-    id,
+  return makeConversation(id, {
     title: 'Notes chat',
     profileId,
-    tags: [],
-    ownedBy: 'human',
     cwd: '/vault/notes',
     model: 'faux/faux-1',
-    thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
     completionSeq: 1,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 1000,
     updatedAt: 1000,
-  }
-}
-
-export function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
-  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find((b) => (b.textContent ?? '').includes(text))
-  assert.ok(
-    found !== undefined,
-    `Expected button containing "${text}", got: ${buttons.map((b) => b.textContent).join(' | ')}`,
-  )
-  return found
+  })
 }
 
 export function setTextareaValue(textarea: HTMLTextAreaElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set
-  assert.ok(setter, 'HTMLTextAreaElement.value setter required')
-  setter.call(textarea, value)
-  textarea.dispatchEvent(new Event('input', { bubbles: true }))
+  typeIntoControl(textarea, value)
 }
 
 export function setInputValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
-  assert.ok(setter, 'HTMLInputElement.value setter required')
-  setter.call(input, value)
-  input.dispatchEvent(new Event('input', { bubbles: true }))
+  typeIntoControl(input, value)
 }
 
 export function formatExpectedLocalMinute(ms: number): string {
@@ -420,43 +355,33 @@ export function formatExpectedShortDate(ms: number): string {
   const pad = (n: number): string => String(n).padStart(2, '0')
   const m = pad(d.getMonth() + 1)
   const day = pad(d.getDate())
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${m}-${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-  }
-  return `${d.getFullYear()}-${m}-${day}`
+  return d.getFullYear() === now.getFullYear()
+    ? `${m}-${day} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    : `${d.getFullYear()}-${m}-${day}`
 }
 
 export async function openDropdownMenu(trigger: HTMLElement): Promise<void> {
   await act(async () => {
-    trigger.dispatchEvent(
-      new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }),
-    )
+    trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
   })
-  await act(async () => {})
+  await flushAct(1)
 }
 
 export async function clickMenuItemByText(scope: ParentNode, text: string): Promise<void> {
   const items = [...scope.querySelectorAll('[role="menuitem"]')] as HTMLElement[]
   const found = items.find((el) => (el.textContent ?? '').includes(text))
-  assert.ok(
-    found !== undefined,
-    `Expected menuitem containing "${text}", got: ${items.map((el) => el.textContent).join(' | ')}`,
-  )
-  await act(async () => {
-    found.click()
-  })
-  await act(async () => {})
+  assert.ok(found !== undefined, `Expected menuitem "${text}", got: ${items.map((el) => el.textContent).join(' | ')}`)
+  await actClick(found)
+  await flushAct(1)
 }
 
 export async function waitForProseMirror(host: ParentNode): Promise<HTMLElement> {
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    const pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
-    if (pm !== null) return pm
-    await flushMacrotask()
-    await act(async () => {})
-  }
-  assert.fail('Timed out waiting for Headless Milkdown .ProseMirror to mount')
+  let pm: HTMLElement | null = null
+  await waitForCondition(() => {
+    pm = host.querySelector('.helmx-md-host .ProseMirror') as HTMLElement | null
+    return pm !== null
+  })
+  return pm!
 }
 
 export function getWysiwygBody(host: ParentNode): string {
@@ -471,7 +396,48 @@ export async function setWysiwygBody(host: ParentNode, nextMarkdown: string): Pr
   await act(async () => {
     pm.dispatchEvent(new CustomEvent('test:set-markdown', { detail: nextMarkdown }))
   })
-  await act(async () => {})
+  await flushAct(1)
+}
+
+export async function enterEdit(stageHost: ParentNode): Promise<HTMLElement> {
+  await actClick(buttonByText(stageHost, 'Edit'))
+  return waitForProseMirror(stageHost)
+}
+
+export async function clickAndSettle(el: Element | null | undefined): Promise<void> {
+  await actClick(el)
+  await settle()
+}
+
+export function findTabItem(scope: ParentNode, text: string): Element {
+  const found = [...scope.querySelectorAll('.helmx-tab-strip-item')].find((el) => (el.textContent ?? '').includes(text))
+  assert.ok(found !== undefined, `Expected tab item "${text}"`)
+  return found
+}
+
+export function findTabTrigger(scope: ParentNode, text: string): HTMLButtonElement {
+  const found = [...scope.querySelectorAll('.helmx-tab-strip-trigger')].find((el) =>
+    (el.textContent ?? '').includes(text),
+  ) as HTMLButtonElement | undefined
+  assert.ok(found !== undefined, `Expected tab trigger "${text}"`)
+  return found
+}
+
+export function findSidebarFile(sidebar: ParentNode, text: string): HTMLButtonElement {
+  const found = [...sidebar.querySelectorAll('.notes-tree-file')].find((el) =>
+    (el.textContent ?? '').includes(text),
+  ) as HTMLButtonElement | undefined
+  assert.ok(found !== undefined, `Expected sidebar file "${text}"`)
+  return found
+}
+
+export async function expandSidebarDir(sidebar: ParentNode, name: string): Promise<HTMLButtonElement> {
+  const btn = [...sidebar.querySelectorAll('.notes-tree-chevron')].find((el) =>
+    (el.getAttribute('aria-label') ?? '').includes(name),
+  ) as HTMLButtonElement | undefined
+  assert.ok(btn !== undefined, `Expected sidebar dir chevron "${name}"`)
+  await actClick(btn)
+  return btn
 }
 
 export function TestResolvedImage({
@@ -508,16 +474,10 @@ export function TestResolvedImage({
     }
   }, [src, resolveImage])
 
-  if (url === null) {
-    return e('span', { className: 'attachment-chip', 'data-unresolved-src': src }, alt || src)
-  }
+  if (url === null) return e('span', { className: 'attachment-chip', 'data-unresolved-src': src }, alt || src)
   return e('img', { className: 'test-resolved-md-img', src: url, alt, 'data-raw-src': src })
 }
 
-/**
- * Lightweight test MarkdownView that parses inline `![alt](src)` images wired to
- * `resolveImage` AND `[label](href)` links wired to `onLinkClick`.
- */
 export function TestMarkdownView({ text, className, onLinkClick, resolveImage }: MarkdownViewProps): React.ReactElement {
   const parts: React.ReactNode[] = []
   const tokenRe = /(!)?\[([^\]]*)\]\(([^)]+)\)/g
@@ -525,41 +485,25 @@ export function TestMarkdownView({ text, className, onLinkClick, resolveImage }:
   let match: RegExpExecArray | null
   let key = 0
   while ((match = tokenRe.exec(text)) !== null) {
-    if (match.index > lastIdx) {
-      parts.push(text.slice(lastIdx, match.index))
-    }
-    const isImg = match[1] === '!'
+    if (match.index > lastIdx) parts.push(text.slice(lastIdx, match.index))
     const label = match[2]!
     const target = match[3]!
-    if (isImg) {
-      parts.push(
-        e(TestResolvedImage, {
-          key: `img-${key++}`,
-          src: target,
-          alt: label,
-          resolveImage,
-        }),
-      )
-    } else {
-      parts.push(
-        e(
-          'a',
-          {
-            key: `link-${key++}`,
-            href: target,
-            onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => {
-              onLinkClick?.(target, ev)
+    parts.push(
+      match[1] === '!'
+        ? e(TestResolvedImage, { key: `img-${key++}`, src: target, alt: label, resolveImage })
+        : e(
+            'a',
+            {
+              key: `link-${key++}`,
+              href: target,
+              onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick?.(target, ev),
             },
-          },
-          label,
-        ),
-      )
-    }
+            label,
+          ),
+    )
     lastIdx = match.index + match[0].length
   }
-  if (lastIdx < text.length) {
-    parts.push(text.slice(lastIdx))
-  }
+  if (lastIdx < text.length) parts.push(text.slice(lastIdx))
   return e('div', { className: className ?? 'msg-ai-body' }, ...parts)
 }
 
@@ -688,51 +632,50 @@ export function noteLineMeta(content: string): {
   return { totalLines, startLine: totalLines === 0 ? 0 : 1, endLine: totalLines, hasMore: false }
 }
 
-const IDEA_CONTENT =
-  'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.'
-const BOOK_CONTENT = '# Reading Clipping\n\nShort quote worth revisiting later.'
-const OVERVIEW_CONTENT = '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).'
-const LINKED_CONTENT = '# Linked Guide\n\nArrived via relative Markdown link.'
-
-export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
-  'inbox/2026-04/20260412-1030-idea.md': {
-    path: 'inbox/2026-04/20260412-1030-idea.md',
-    title: 'Quick Architecture Idea',
-    content: IDEA_CONTENT,
-    ...noteLineMeta(IDEA_CONTENT),
-    modifiedAt: MODIFIED_IDEA_MS,
-    size: 240,
-    sha256: 'sha-idea-1',
-  },
-  'inbox/2026-04/20260411-0800-book.md': {
-    path: 'inbox/2026-04/20260411-0800-book.md',
-    title: 'Reading Clipping',
-    content: BOOK_CONTENT,
-    ...noteLineMeta(BOOK_CONTENT),
-    modifiedAt: MODIFIED_BOOK_MS,
-    size: 120,
-    sha256: 'sha-book-1',
-  },
-  'topics/overview.md': {
-    path: 'topics/overview.md',
-    title: 'Vault Overview',
-    content: OVERVIEW_CONTENT,
-    ...noteLineMeta(OVERVIEW_CONTENT),
+export function makeNoteFixture(
+  path: string,
+  title: string,
+  content: string,
+  overrides: Partial<SampleNoteFixture> = {},
+): SampleNoteFixture {
+  return {
+    path,
+    title,
+    content,
+    ...noteLineMeta(content),
     modifiedAt: MODIFIED_OVERVIEW_MS,
-    size: 180,
-    sha256: 'sha-overview-1',
-  },
-  'topics/linked.md': {
-    path: 'topics/linked.md',
-    title: 'Linked Guide',
-    content: LINKED_CONTENT,
-    ...noteLineMeta(LINKED_CONTENT),
-    modifiedAt: MODIFIED_LINKED_MS,
-    size: 90,
-    sha256: 'sha-linked-1',
-  },
+    size: content.length,
+    sha256: `sha-${title.toLowerCase().replace(/\W+/g, '-')}-1`,
+    ...overrides,
+  }
 }
 
+export const SAMPLE_NOTES: Record<string, SampleNoteFixture> = {
+  'inbox/2026-04/20260412-1030-idea.md': makeNoteFixture(
+    'inbox/2026-04/20260412-1030-idea.md',
+    'Quick Architecture Idea',
+    'Separate mechanism from policy cleanly.\n\n---\n\n### 原始记录\n\nOriginal spoken ramble verbatim.',
+    { modifiedAt: MODIFIED_IDEA_MS, size: 240, sha256: 'sha-idea-1' },
+  ),
+  'inbox/2026-04/20260411-0800-book.md': makeNoteFixture(
+    'inbox/2026-04/20260411-0800-book.md',
+    'Reading Clipping',
+    '# Reading Clipping\n\nShort quote worth revisiting later.',
+    { modifiedAt: MODIFIED_BOOK_MS, size: 120, sha256: 'sha-book-1' },
+  ),
+  'topics/overview.md': makeNoteFixture(
+    'topics/overview.md',
+    'Vault Overview',
+    '# Vault Overview\n\nSee [Linked Guide](./linked.md) and [External](https://example.com).',
+    { modifiedAt: MODIFIED_OVERVIEW_MS, size: 180, sha256: 'sha-overview-1' },
+  ),
+  'topics/linked.md': makeNoteFixture(
+    'topics/linked.md',
+    'Linked Guide',
+    '# Linked Guide\n\nArrived via relative Markdown link.',
+    { modifiedAt: MODIFIED_LINKED_MS, size: 90, sha256: 'sha-linked-1' },
+  ),
+}
 
 export function getNotesComponents(): NotesClientComponents {
   return components
@@ -741,44 +684,46 @@ export function getNotesComponents(): NotesClientComponents {
 export async function loadNotesComponents(): Promise<NotesClientComponents> {
   mountSharedPluginNamespaces()
   const mod = await importBuiltinClientModule('builtin:notes', 'screen.tsx')
-  components = {
-    NotesLibraryScreen: mod['NotesLibraryScreen'] as NotesClientComponents['NotesLibraryScreen'],
-  }
+  components = { NotesLibraryScreen: mod['NotesLibraryScreen'] as NotesClientComponents['NotesLibraryScreen'] }
   return components
 }
 
-export function createHarness(options: {
+export interface NotesHarnessOptions {
   locale?: HelmxLocale
   isSplit?: boolean
   hostedSidebar?: boolean
+  multiDocHosted?: boolean
+  initialActive?: boolean
+  wrapInActivity?: boolean
   strictMode?: boolean
   conversations?: ConversationSummary[]
   editorLoader?: MarkdownEditorLoader
   autoSaveDelayMs?: number
   onAction: (actionId: string, input: Record<string, unknown>) => unknown
   onFetchRoute?: (path: string, init?: RequestInit) => Promise<Response>
-}) {
+}
+
+export function createHarness(options: NotesHarnessOptions) {
   const logs = {
     actions: [] as Array<{ actionId: string; input: Record<string, unknown> }>,
     fetches: [] as Array<{ path: string; method: string }>,
     screens: [] as string[],
+    openScreens: [] as Array<{ target: string; options?: OpenScreenOptions }>,
+    closeScreens: [] as Array<{ target: string; options?: CloseScreenOptions }>,
     splitScreens: [] as string[],
     standbyCalls: [] as Array<{ profileId: string; options?: OpenAgentStandbyOptions }>,
     notices: [] as Array<{ message: string; tone: string }>,
     paramUpdates: [] as Array<{ patch: Record<string, string | undefined>; push?: boolean }>,
     sidebarClaims: [] as Array<{ claimed: boolean; label?: string }>,
+    tabMetaUpdates: [] as ScreenTabMetaUpdate[],
+    pinCount: 0,
+    closeTabCalls: [] as Array<{ force?: boolean } | undefined>,
     mobileCloses: 0,
   }
+  let beforeTabCloseHandler: ScreenBeforeTabCloseHandler | null = null
   const conversations = options.conversations ?? []
   const plugins: PluginSummary[] = [
-    {
-      id: 'builtin:notes',
-      name: { en: 'Notes', 'zh-CN': '笔记' },
-      version: '0.1.0',
-      enabled: true,
-      builtin: true,
-      status: 'active',
-    } as unknown as PluginSummary,
+    makePlugin({ id: 'builtin:notes', name: { en: 'Notes', 'zh-CN': '笔记' }, version: '0.1.0' }),
   ]
   const noopUnsub = () => () => {}
   const emptyAsks: [] = []
@@ -788,9 +733,7 @@ export function createHarness(options: {
 
   const fetchRoute = async (routePath: string, init?: RequestInit): Promise<Response> => {
     logs.fetches.push({ path: routePath, method: (init?.method ?? 'GET').toUpperCase() })
-    if (options.onFetchRoute !== undefined) {
-      return options.onFetchRoute(routePath, init)
-    }
+    if (options.onFetchRoute !== undefined) return options.onFetchRoute(routePath, init)
     throw new Error(`Unexpected fetchRoute: ${routePath}`)
   }
 
@@ -828,28 +771,33 @@ export function createHarness(options: {
     fetchPluginRoute: (_pluginId, routePath, init) => fetchRoute(routePath, init),
     submitConversationInput: async () => {},
     openTarget: (target, opts) => {
-      if (opts?.split === true) logs.splitScreens.push(target)
-      else logs.screens.push(target)
+      if (opts?.split === true) {
+        logs.splitScreens.push(target)
+      } else {
+        logs.screens.push(target)
+        const cleanOpts: OpenScreenOptions | undefined =
+          opts?.tabMode !== undefined || opts?.history !== undefined || opts?.replaceTarget !== undefined
+            ? {
+                ...(opts.tabMode !== undefined ? { tabMode: opts.tabMode } : {}),
+                ...(opts.history !== undefined ? { history: opts.history } : {}),
+                ...(opts.replaceTarget !== undefined ? { replaceTarget: opts.replaceTarget } : {}),
+              }
+            : undefined
+        logs.openScreens.push({ target, ...(cleanOpts !== undefined ? { options: cleanOpts } : {}) })
+      }
     },
-    openAgentStandby: (profileId, opts) => {
-      logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) })
-    },
+    closeTarget: (target, opts) =>
+      logs.closeScreens.push({ target, ...(opts !== undefined ? { options: opts } : {}) }),
+    openAgentStandby: (profileId, opts) =>
+      logs.standbyCalls.push({ profileId, ...(opts !== undefined ? { options: opts } : {}) }),
     openConversationDrawer: () => {},
     openArtifactPreview: () => {},
     setWorkbenchOpen: () => {},
     setWorkbenchTab: () => {},
-    notify: (message, tone) => {
-      logs.notices.push({ message, tone })
-    },
+    notify: (message, tone) => logs.notices.push({ message, tone }),
     loadConversationDetail: () => undefined,
-    slots: {
-      collectItems: () => [],
-      renderItem: () => null,
-    },
-    markdown: {
-      view: TestMarkdownView,
-      codeBlock: ({ code }: { code: string }) => e('pre', null, code),
-    },
+    slots: { collectItems: () => [], renderItem: () => null },
+    markdown: { view: TestMarkdownView, codeBlock: ({ code }: { code: string }) => e('pre', null, code) },
   }
 
   const ctx: PluginClientContextType = {
@@ -857,7 +805,8 @@ export function createHarness(options: {
     callAction: (actionId, input) => port.invokePluginAction('builtin:notes', actionId, input),
     fetchRoute,
     submitInput: async () => {},
-    openScreen: (target, options) => port.openTarget(target, options),
+    openScreen: (target, opts) => port.openTarget(target, opts),
+    closeScreen: (target, opts) => port.closeTarget?.(target, opts),
     openSplitScreen: (target) => port.openTarget(target, { split: true }),
     openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
     openConversationDrawer: () => {},
@@ -873,18 +822,22 @@ export function createHarness(options: {
   }
 
   const activeEditorLoader = options.editorLoader ?? createDomWysiwygLoader()
+  const isMultiDocMode = options.multiDocHosted !== undefined
 
   const mount = async (initialParams: Record<string, string> = {}) => {
     const host = document.createElement('div')
     document.body.appendChild(host)
-    const sidebarSlot = options.hostedSidebar === true ? document.createElement('div') : null
+    const topbarActionsSlot = isMultiDocMode ? document.createElement('div') : null
+    if (topbarActionsSlot !== null) {
+      topbarActionsSlot.className = 'pane-actions test-topbar-actions'
+      host.appendChild(topbarActionsSlot)
+    }
+    const sidebarSlot = options.hostedSidebar === true || isMultiDocMode ? document.createElement('div') : null
     if (sidebarSlot !== null) {
       sidebarSlot.className = 'sidebar-plugin-slot'
       sidebarSlot.addEventListener('click', (ev) => {
         const target = ev.target instanceof Element ? ev.target : null
-        if (target?.closest('[data-sidebar-nav-close="true"]') !== null) {
-          logs.mobileCloses += 1
-        }
+        if (target?.closest('[data-sidebar-nav-close="true"]') !== null) logs.mobileCloses += 1
       })
       host.appendChild(sidebarSlot)
     }
@@ -895,27 +848,15 @@ export function createHarness(options: {
     const root = createRoot(stageHost)
     const uiStateStore = new UiStateStore({ autoBindUnload: false })
     let currentParams = { ...initialParams }
+    let setActiveExternal: ((next: boolean) => void) | null = null
     let rerenderExternal: (() => void) | null = null
     let unmounted = false
 
-    const screenHostValue =
-      options.hostedSidebar === true
-        ? {
-            hosted: true,
-            sidebarSlot,
-            sidebarPluginId: 'builtin:notes',
-            onSidebarClaimChange: (claimed: boolean, label?: string) => {
-              logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) })
-            },
-            closeMobileSidebar: () => {
-              logs.mobileCloses += 1
-            },
-          }
-        : { hosted: false }
-
     function Wrapper() {
       const [params, setParamsState] = useState<Record<string, string>>(initialParams)
+      const [tabActive, setTabActive] = useState<boolean>(options.initialActive !== false)
       const [, setTick] = useState(0)
+      setActiveExternal = setTabActive
       rerenderExternal = () => setTick((n) => n + 1)
       const setParams = (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
         logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
@@ -929,6 +870,46 @@ export function createHarness(options: {
           return next
         })
       }
+      const screenHostValue: ScreenHostState = isMultiDocMode
+        ? {
+            hosted: true,
+            multiDocHosted: options.multiDocHosted !== false,
+            active: tabActive,
+            headerActionsSlot: topbarActionsSlot,
+            sidebarSlot: options.isSplit === true ? null : sidebarSlot,
+            sidebarPluginId: 'builtin:notes',
+            onTabMetaChange: (meta) => logs.tabMetaUpdates.push(meta),
+            setBeforeTabClose: (handler) => {
+              beforeTabCloseHandler = handler
+            },
+            onPinTab: () => {
+              logs.pinCount += 1
+            },
+            onCloseTab: (opts) => logs.closeTabCalls.push(opts),
+          }
+        : options.hostedSidebar === true
+          ? {
+              hosted: true,
+              sidebarSlot,
+              sidebarPluginId: 'builtin:notes',
+              onSidebarClaimChange: (claimed: boolean, label?: string) =>
+                logs.sidebarClaims.push({ claimed, ...(label !== undefined ? { label } : {}) }),
+              closeMobileSidebar: () => {
+                logs.mobileCloses += 1
+              },
+            }
+          : { hosted: false }
+
+      const screenNode = e(components.NotesLibraryScreen, {
+        pluginId: 'builtin:notes',
+        screenId: 'library',
+        isSplit: options.isSplit === true,
+        params,
+        setParams,
+        inlineDrawer: true,
+        editorLoader: activeEditorLoader,
+        ...(options.autoSaveDelayMs !== undefined ? { autoSaveDelayMs: options.autoSaveDelayMs } : {}),
+      })
       return e(
         UiStateProvider,
         { store: uiStateStore },
@@ -947,18 +928,9 @@ export function createHarness(options: {
                 e(
                   ScreenParamsContext.Provider,
                   { value: { isSplit: options.isSplit === true, params, setParams } },
-                  e(components.NotesLibraryScreen, {
-                    pluginId: 'builtin:notes',
-                    screenId: 'library',
-                    isSplit: options.isSplit === true,
-                    params,
-                    setParams,
-                    inlineDrawer: true,
-                    editorLoader: activeEditorLoader,
-                    ...(options.autoSaveDelayMs !== undefined
-                      ? { autoSaveDelayMs: options.autoSaveDelayMs }
-                      : {}),
-                  }),
+                  options.wrapInActivity === true
+                    ? e(KeepAliveBoundary, { active: tabActive, children: screenNode })
+                    : screenNode,
                 ),
               ),
             ),
@@ -970,20 +942,22 @@ export function createHarness(options: {
     await act(async () => {
       root.render(options.strictMode === true ? e(React.StrictMode, null, e(Wrapper)) : e(Wrapper))
     })
-    await flushMacrotask()
-    await act(async () => {})
+    await settle()
 
     return {
       host,
       stageHost,
       sidebarSlot,
+      topbarActionsSlot: topbarActionsSlot!,
       getParams: () => currentParams,
+      getBeforeTabClose: () => beforeTabCloseHandler,
+      setActive: async (next: boolean) => {
+        await act(async () => setActiveExternal?.(next))
+        await settle()
+      },
       rerender: async () => {
-        await act(async () => {
-          rerenderExternal?.()
-        })
-        await flushMacrotask()
-        await act(async () => {})
+        await act(async () => rerenderExternal?.())
+        await settle()
       },
       unmount: () => {
         if (unmounted) return
@@ -996,4 +970,109 @@ export function createHarness(options: {
   }
 
   return { logs, port, ctx, mount }
+}
+
+export function createNotesMemoryActions(opts: {
+  notes?: Record<string, SampleNoteFixture>
+  index?: typeof SAMPLE_INDEX
+  shaPrefix?: string
+  onSave?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
+  onRename?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
+  onCreate?: (input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
+  onAction?: (actionId: string, input: Record<string, unknown>, store: Record<string, SampleNoteFixture>) => unknown
+} = {}) {
+  const noteStore: Record<string, SampleNoteFixture> = opts.notes ?? structuredClone(SAMPLE_NOTES)
+  const indexData = opts.index ?? structuredClone(SAMPLE_INDEX)
+  let saveSeq = 0
+  let createSeq = 0
+  const shaPrefix = opts.shaPrefix ?? 'sha-saved'
+
+  const onAction = async (actionId: string, input: Record<string, unknown>): Promise<unknown> => {
+    if (opts.onAction !== undefined) {
+      const custom = await opts.onAction(actionId, input, noteStore)
+      if (custom !== undefined) return custom
+    }
+    if (actionId === 'index') {
+      const base = structuredClone(indexData)
+      for (const [p, doc] of Object.entries(noteStore)) {
+        if (!base.notes.some((n) => n.path === p)) {
+          base.notes.unshift({
+            path: p,
+            title: doc.title,
+            excerpt: '',
+            modifiedAt: doc.modifiedAt,
+            size: doc.size,
+            folder: p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '',
+          })
+        }
+      }
+      return base
+    }
+    if (actionId === 'read') return structuredClone(noteStore[String(input['path'] ?? '')])
+    if (actionId === 'save') {
+      if (opts.onSave !== undefined) return opts.onSave(input, noteStore)
+      saveSeq += 1
+      const p = String(input['path'] ?? '')
+      const content = String(input['content'] ?? '')
+      const sha = `${shaPrefix}-${saveSeq}`
+      noteStore[p] = { ...noteStore[p]!, content, ...noteLineMeta(content), sha256: sha }
+      return { path: p, content, sha256: sha, modifiedAt: MODIFIED_OVERVIEW_MS + saveSeq * 1000, size: content.length }
+    }
+    if (actionId === 'rename') {
+      if (opts.onRename !== undefined) return opts.onRename(input, noteStore)
+      const oldPath = String(input['path'] ?? '')
+      const title = String(input['title'] ?? '')
+      const dir = oldPath.includes('/') ? `${oldPath.slice(0, oldPath.lastIndexOf('/'))}/` : ''
+      const newPath = `${dir}${title}.md`
+      const prev = noteStore[oldPath]!
+      delete noteStore[oldPath]
+      noteStore[newPath] = { ...prev, path: newPath, title }
+      indexData.notes = indexData.notes.map((n) => (n.path === oldPath ? { ...n, path: newPath, title } : n))
+      return {
+        oldPath,
+        path: newPath,
+        title,
+        updatedLinks: [],
+        sha256: prev.sha256,
+        modifiedAt: MODIFIED_OVERVIEW_MS + 2000,
+        size: prev.content.length,
+      }
+    }
+    if (actionId === 'create') {
+      if (opts.onCreate !== undefined) return opts.onCreate(input, noteStore)
+      createSeq += 1
+      const folder = String(input['folder'] ?? '').trim() || 'inbox/2026-12'
+      const newPath = `${folder}/note-${createSeq}.md`
+      const content = '---\ntitle: ""\n---\n\n'
+      const doc = makeNoteFixture(newPath, `note-${createSeq}`, content, {
+        modifiedAt: MODIFIED_OVERVIEW_MS + createSeq * 1000,
+        sha256: `sha-new-${createSeq}`,
+      })
+      noteStore[newPath] = doc
+      return structuredClone(doc)
+    }
+    return {}
+  }
+
+  return { noteStore, indexData, onAction, getSaveSeq: () => saveSeq, getCreateSeq: () => createSeq }
+}
+
+export type NotesHarness = ReturnType<typeof createHarness>
+export type NotesMounted = Awaited<ReturnType<NotesHarness['mount']>>
+
+export async function withNotesMounted<T>(
+  options: NotesHarnessOptions & { metaRev?: number },
+  initialParams: Record<string, string>,
+  fn: (ctx: NotesMounted & { harness: NotesHarness }) => T | Promise<T>,
+): Promise<T> {
+  if (options.metaRev !== undefined) {
+    setBuiltinClientStub({ docs: { meta: { rev: options.metaRev } }, conversations: options.conversations ?? [] })
+  }
+  const harness = createHarness(options)
+  const mounted = await harness.mount(initialParams)
+  try {
+    return await fn({ ...mounted, harness })
+  } finally {
+    mounted.unmount()
+  }
 }

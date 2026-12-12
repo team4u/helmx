@@ -3,10 +3,9 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import React, { act } from 'react'
 import { renderToStaticMarkup, renderToString } from 'react-dom/server'
-import type { ProviderConfig } from '@helmx/protocol'
-import type { ModelProviderSummary } from '@helmx/protocol'
-import type { HelmxLocale } from '@helmx/protocol/browser'
-import { ensureHappyDom, typeIntoControl, waitForCondition } from './helpers/dom-harness.js'
+import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol'
+import { actClick, actType, buttonByText, ensureHappyDom, waitForCondition } from './helpers/dom-harness.js'
+import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { clickCategoryTab, mountWithTestStore } from './helpers/center-harness.js'
 import type { ModelDescriptor } from '../src/lib/api.js'
 import { ModelCard } from '../src/models/ModelCard.js'
@@ -33,79 +32,78 @@ ensureHappyDom()
 
 const e = React.createElement
 const enT = createWebTranslator('en')
+const zhT = createWebTranslator('zh-CN')
 const DEFAULT_PROVIDERS = buildDefaultProviders(enT)
-
-// Emoji range matcher for the zero-Emoji assertions
 const EMOJI_REGEX =
   /[\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}\u{1F1E6}-\u{1F1FF}]/u
 
-// ---------------------------------------------------------------------------
-// 1. model-center-model pure-function tests
-// ---------------------------------------------------------------------------
+const ASSET_ARRAY_PATHS = new Set([
+  '/api/credentials',
+  '/api/skills',
+  '/api/profiles',
+  '/api/models',
+  '/api/providers',
+  '/api/actions',
+])
 
+function renderHtml(
+  element: React.ReactElement,
+  storeOpts?: Parameters<typeof makeTestStore>[0],
+  asString = false,
+): string {
+  const tree = e(HostStoreProviders, { value: makeTestStore(storeOpts) }, element)
+  return asString ? renderToString(tree) : renderToStaticMarkup(tree)
+}
+
+function makeModel(
+  provider: string,
+  modelId: string,
+  extra: Partial<ModelDescriptor> = {},
+): ModelDescriptor {
+  return {
+    id: `${provider}/${modelId}`,
+    provider,
+    modelId,
+    available: true,
+    thinkingLevels: ['off'],
+    ...extra,
+  }
+}
+
+// 1. model-center-model pure-function tests
 test('model-center-model: default provider list covers the 8 mainstream presets without a broken static custom placeholder', () => {
   const ids = DEFAULT_PROVIDERS.map((p) => p.id)
-  const expectedIds = [
-    'anthropic',
-    'openai',
-    'deepseek',
-    'gemini',
-    'ollama',
-    'openrouter',
-    'mistral',
-    'groq',
-  ]
-
-  for (const expected of expectedIds) {
-    assert.equal(ids.includes(expected), true, `default list must include provider ${expected}`)
+  for (const expected of ['anthropic', 'openai', 'deepseek', 'gemini', 'ollama', 'openrouter', 'mistral', 'groq']) {
+    assert.equal(ids.includes(expected), true, expected)
   }
-  assert.equal(ids.includes('custom'), false, 'broken read-only static custom placeholder must not exist')
+  assert.equal(ids.includes('custom'), false)
+  assert.equal(Boolean(DEFAULT_PROVIDERS.find((p) => p.id === 'ollama')?.baseUrl), true)
+  assert.equal((DEFAULT_PROVIDERS.find((p) => p.id === 'anthropic')?.models?.length ?? 0) > 0, true)
 
-  const ollama = DEFAULT_PROVIDERS.find((p) => p.id === 'ollama')
-  assert.equal(Boolean(ollama?.baseUrl), true)
-
-  const anthropic = DEFAULT_PROVIDERS.find((p) => p.id === 'anthropic')
-  assert.equal(anthropic?.models && anthropic.models.length > 0, true)
-
-  // Custom gateway helpers & filter eligibility
   assert.deepEqual(parseCustomModelIds('gpt-4o, claude-3\nqwen-72b, gpt-4o'), ['gpt-4o', 'claude-3', 'qwen-72b'])
-  assert.equal(
-    validateCustomGatewayInput({ id: 'vllm-local', baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] }, enT),
-    null,
-  )
-  assert.notEqual(
-    validateCustomGatewayInput({ id: 'BAD ID', baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] }, enT),
-    null,
-  )
-  assert.notEqual(
-    validateCustomGatewayInput({ id: 'new', baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] }, enT),
-    null,
-  )
-  assert.notEqual(
-    validateCustomGatewayInput({ id: 'defaults', baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] }, enT),
-    null,
-  )
+  const checkGw = (id: string) =>
+    validateCustomGatewayInput(
+      { id, baseUrl: 'http://127.0.0.1:8000/v1', modelsText: 'qwen-72b', isNew: true, existingIds: [] },
+      enT,
+    )
+  assert.equal(checkGw('vllm-local'), null)
+  for (const bad of ['BAD ID', 'new', 'defaults']) assert.notEqual(checkGw(bad), null, bad)
+
   assert.equal(
     isProviderFilterEligible({ id: 'openai', name: 'OpenAI', configured: false, modelsCount: 2 }, []),
     false,
-    'unconfigured static preset with no runtime catalog models is not filter-eligible',
   )
   assert.equal(
     isProviderFilterEligible(
       { id: 'openai', name: 'OpenAI', configured: true, modelsCount: 1 },
-      [{ id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off'] }],
+      [makeModel('openai', 'gpt-4o')],
     ),
     true,
   )
 })
 
 test('model-center-model: static presets hardcode zero plugin providers (plugin gateways come only from the live backend catalog)', () => {
-  // Plugin providers (e.g. builtin:magpie's 'magpie') appear and disappear
-  // strictly with the plugin lifecycle; static presets must not hardcode any
-  // pluginId, otherwise cards linger after a plugin is disabled or fails.
-  for (const p of DEFAULT_PROVIDERS) {
-    assert.equal(p.pluginId, undefined, `static provider ${p.id} must not carry pluginId`)
-  }
+  for (const p of DEFAULT_PROVIDERS) assert.equal(p.pluginId, undefined, p.id)
   assert.equal(DEFAULT_PROVIDERS.some((p) => p.id === 'magpie'), false)
 })
 
@@ -134,91 +132,40 @@ test('filterProviders: fuzzy multi-dimensional search (name, ID, description, in
       ],
     },
   ]
-
-  // Search by provider name
-  const r1 = filterProviders(testProviders, { query: 'anthropic' })
-  assert.deepEqual(r1.map((p) => p.id), ['anthropic'])
-
-  // Search by provider ID (uppercase)
-  const r2 = filterProviders(testProviders, { query: 'OPENAI' })
-  assert.deepEqual(r2.map((p) => p.id), ['openai'])
-
-  // Search by model id / name
-  const r3 = filterProviders(testProviders, { query: 'sonnet' })
-  assert.deepEqual(r3.map((p) => p.id), ['anthropic'])
-
-  const r4 = filterProviders(testProviders, { query: 'Reasoning' })
-  assert.deepEqual(r4.map((p) => p.id), ['openai'])
-
-  // No match
-  const r5 = filterProviders(testProviders, { query: 'not-found-xyz' })
-  assert.equal(r5.length, 0)
+  for (const [query, expected] of [
+    ['anthropic', ['anthropic']],
+    ['OPENAI', ['openai']],
+    ['sonnet', ['anthropic']],
+    ['Reasoning', ['openai']],
+    ['not-found-xyz', []],
+  ] as const) {
+    assert.deepEqual(filterProviders(testProviders, { query }).map((p) => p.id), [...expected], query)
+  }
 })
 
 test('buildMergedProviders: catalog-disabled models merge unchecked; enabled decouples from availability (credentials)', () => {
-  const credentials = [{ id: 'faux', configured: false }]
-  const catalogModels: ModelDescriptor[] = [
-    {
-      id: 'faux/faux-1',
-      provider: 'faux',
-      modelId: 'faux-1',
-      available: true,
-      thinkingLevels: ['off'],
-      label: 'Faux 1',
-    },
-    {
-      id: 'faux/faux-2',
-      provider: 'faux',
-      modelId: 'faux-2',
-      available: true,
-      disabled: true,
-      thinkingLevels: ['off'],
-      label: 'Faux 2',
-    },
-    {
-      id: 'faux/faux-3',
-      provider: 'faux',
-      modelId: 'faux-3',
-      available: false,
-      disabled: true,
-      thinkingLevels: ['off'],
-      label: 'Faux 3',
-    },
-    {
-      id: 'faux/faux-4',
-      provider: 'faux',
-      modelId: 'faux-4',
-      available: false,
-      thinkingLevels: ['off'],
-      label: 'Faux 4',
-    },
+  const catalogModels = [
+    makeModel('faux', 'faux-1', { label: 'Faux 1' }),
+    makeModel('faux', 'faux-2', { disabled: true, label: 'Faux 2' }),
+    makeModel('faux', 'faux-3', { available: false, disabled: true, label: 'Faux 3' }),
+    makeModel('faux', 'faux-4', { available: false, label: 'Faux 4' }),
   ]
-
   const merged = buildMergedProviders(
     [{ id: 'faux', name: 'Faux', configured: false, modelsCount: 0 }],
-    credentials,
+    [{ id: 'faux', configured: false }],
     [],
     catalogModels,
     undefined,
     enT,
   )
-  const faux = merged.find((p) => p.id === 'faux')
-  assert.ok(faux)
-  const byId = new Map((faux.models ?? []).map((m) => [m.id, m]))
-  // Available and not disabled: checked.
+  const byId = new Map((merged.find((p) => p.id === 'faux')?.models ?? []).map((m) => [m.id, m]))
   assert.equal(byId.get('faux-1')?.enabled, true)
-  // Catalog disabled: true -> merged unchecked (even with working credentials).
   assert.equal(byId.get('faux-2')?.enabled, false)
-  // Unavailable credentials plus disabled: also unchecked.
   assert.equal(byId.get('faux-3')?.enabled, false)
-  // Credentials missing (available=false) but not user-disabled: routing stays
-  // checked. The checked state means "routing enabled", not credential
-  // availability — otherwise saving a key would wrongly disable every model.
   assert.equal(byId.get('faux-4')?.enabled, true)
 })
 
 test('buildMergedProviders: merges credentials, custom gateways and remote catalog models', () => {
-  const credentials = [{ id: 'anthropic', configured: true }]
   const gateways: ProviderConfig[] = [
     {
       id: 'custom-vllm',
@@ -229,66 +176,30 @@ test('buildMergedProviders: merges credentials, custom gateways and remote catal
       label: '本地 vLLM',
     },
   ]
-  const catalogModels: ModelDescriptor[] = [
-    {
-      id: 'anthropic/claude-3-7-sonnet',
-      provider: 'anthropic',
-      modelId: 'claude-3-7-sonnet',
-      available: true,
-      thinkingLevels: ['high'],
-      label: 'Claude 3.7 Sonnet (Remote)',
-    },
-  ]
-
-  const merged = buildMergedProviders(DEFAULT_PROVIDERS, credentials, gateways, catalogModels, undefined, enT)
+  const merged = buildMergedProviders(
+    DEFAULT_PROVIDERS,
+    [{ id: 'anthropic', configured: true }],
+    gateways,
+    [makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['high'], label: 'Claude 3.7 Sonnet (Remote)' })],
+    undefined,
+    enT,
+  )
   const anthropic = merged.find((p) => p.id === 'anthropic')
   assert.equal(anthropic?.configured, true)
   assert.equal(anthropic?.modelsCount, 1)
   assert.equal(anthropic?.models?.[0]?.name, 'Claude 3.7 Sonnet (Remote)')
-
   const vllm = merged.find((p) => p.id === 'custom-vllm')
   assert.equal(vllm?.name, '本地 vLLM')
   assert.equal(vllm?.configured, true)
 })
 
 test('buildMergedProviders: known context windows produce an "N context" tag after the thinking tag; unknown windows add none', () => {
-  const catalogModels: ModelDescriptor[] = [
-    {
-      id: 'magpie/glm-4.6',
-      provider: 'magpie',
-      modelId: 'glm-4.6',
-      available: true,
-      thinkingLevels: ['off', 'high'],
-      contextWindow: 200_000,
-      label: 'GLM 4.6',
-    },
-    {
-      id: 'magpie/kimi-k2',
-      provider: 'magpie',
-      modelId: 'kimi-k2',
-      available: true,
-      thinkingLevels: ['off', 'low'],
-      label: 'Kimi K2',
-    },
-    {
-      id: 'magpie/qwen3-coder',
-      provider: 'magpie',
-      modelId: 'qwen3-coder',
-      available: true,
-      thinkingLevels: ['off'],
-      contextWindow: 1_000_000,
-      label: 'Qwen3 Coder',
-    },
-    {
-      id: 'magpie/plain-mini',
-      provider: 'magpie',
-      modelId: 'plain-mini',
-      available: true,
-      thinkingLevels: ['off'],
-      label: 'Plain Mini',
-    },
+  const catalogModels = [
+    makeModel('magpie', 'glm-4.6', { thinkingLevels: ['off', 'high'], contextWindow: 200_000, label: 'GLM 4.6' }),
+    makeModel('magpie', 'kimi-k2', { thinkingLevels: ['off', 'low'], label: 'Kimi K2' }),
+    makeModel('magpie', 'qwen3-coder', { contextWindow: 1_000_000, label: 'Qwen3 Coder' }),
+    makeModel('magpie', 'plain-mini', { label: 'Plain Mini' }),
   ]
-
   const merged = buildMergedProviders(
     [{ id: 'magpie', name: 'Magpie', configured: true, modelsCount: 0 }],
     [{ id: 'magpie', configured: true }],
@@ -298,465 +209,329 @@ test('buildMergedProviders: known context windows produce an "N context" tag aft
     enT,
   )
   const byId = new Map((merged.find((p) => p.id === 'magpie')?.models ?? []).map((m) => [m.id, m]))
-
-  // Thinking + known 200k window: two tags, thinking first, compact window after
   assert.deepEqual(byId.get('glm-4.6')?.tags, ['Thinking models', '200k context'])
-  // Thinking + unknown window: only the thinking tag; the window is never guessed
   assert.deepEqual(byId.get('kimi-k2')?.tags, ['Thinking models'])
-  // Non-thinking + known 1M window: the window tag still appears (independent of thinking)
   assert.deepEqual(byId.get('qwen3-coder')?.tags, ['1.0M context'])
-  // Neither: stays undefined (empty tags never become an empty array)
   assert.equal(byId.get('plain-mini')?.tags, undefined)
 })
 
 test('model-center-model zh-CN: preset builders resolve descriptions and tags through the zh translator', () => {
-  const zh = createWebTranslator('zh-CN')
-
-  // Preset provider descriptions and model tags
-  const providers = buildDefaultProviders(zh)
-  const anthropic = providers.find((p) => p.id === 'anthropic')
+  const anthropic = buildDefaultProviders(zhT).find((p) => p.id === 'anthropic')
   assert.equal(anthropic?.description, 'Claude 系列前沿模型，支持超长上下文窗口与深度逻辑推理。')
   assert.deepEqual(anthropic?.models?.[0]?.tags, ['混合推理', '代码', '200K'])
+  assert.deepEqual(buildProviderFilterTabs(zhT).map((t) => t.label), ['全部', '已配置'])
+  assert.deepEqual(buildProviderFilterTabs(enT).map((t) => t.label), ['All', 'Configured'])
 
-  // Filter pills reuse common.all and the domain configured label
-  assert.deepEqual(
-    buildProviderFilterTabs(zh).map((tab) => tab.label),
-    ['全部', '已配置'],
-  )
-  // English translator renders English filter labels
-  assert.deepEqual(
-    buildProviderFilterTabs(enT).map((tab) => tab.label),
-    ['All', 'Configured'],
-  )
-
-  // Merged runtime tags interpolate the zh context copy after the thinking tag
-  const catalogModels: ModelDescriptor[] = [
-    {
-      id: 'magpie/glm-4.6',
-      provider: 'magpie',
-      modelId: 'glm-4.6',
-      available: true,
-      thinkingLevels: ['off', 'high'],
-      contextWindow: 200_000,
-      label: 'GLM 4.6',
-    },
-  ]
   const merged = buildMergedProviders(
     [{ id: 'magpie', name: 'Magpie', configured: false, modelsCount: 0 }],
     [{ id: 'magpie', configured: true }],
     [],
-    catalogModels,
+    [makeModel('magpie', 'glm-4.6', { thinkingLevels: ['off', 'high'], contextWindow: 200_000, label: 'GLM 4.6' })],
     undefined,
-    zh,
+    zhT,
   )
   assert.deepEqual(merged.find((p) => p.id === 'magpie')?.models?.[0]?.tags, ['思考模型', '200k 上下文'])
 
-  // Catalog fallback descriptions localize too
-  const catalog: ModelProviderSummary[] = [
-    { id: 'dyn-x', name: 'DynX', modelCount: 0, dynamic: true, authMethods: [] },
-  ]
-  const mergedDyn = buildMergedProviders([], [], [], [], catalog, zh)
+  const mergedDyn = buildMergedProviders(
+    [],
+    [],
+    [],
+    [],
+    [{ id: 'dyn-x', name: 'DynX', modelCount: 0, dynamic: true, authMethods: [] }],
+    zhT,
+  )
   assert.equal(mergedDyn.find((p) => p.id === 'dyn-x')?.description, '支持动态模型目录刷新的大语言模型供应商。')
 })
 
-// ---------------------------------------------------------------------------
-// 2. ModelCard SSR rendering tests
-// ---------------------------------------------------------------------------
-
+// 2. ModelCard SSR tests
 test('ModelCard SSR: renders provider card header, badges, description and model-count pill with zero Emoji', () => {
-  const provider: ProviderItem = {
-    id: 'deepseek',
-    name: 'DeepSeek',
-    type: 'commercial',
-    configured: true,
-    modelsCount: 2,
-    description: '深度求索 R1 与通用基座。',
-    models: [
-      { id: 'deepseek-reasoner', name: 'DeepSeek R1', enabled: true },
-      { id: 'deepseek-chat', name: 'DeepSeek V3', enabled: true },
-    ],
-  }
-
-  const html = renderToStaticMarkup(
-    e(
-      HostStoreProviders,
-      { value: makeTestStore() },
-      e(ModelCard, {
-        provider,
-        selected: false,
-        onSelect: () => {},
-      }),
-    ),
+  const html = renderHtml(
+    e(ModelCard, {
+      provider: {
+        id: 'deepseek',
+        name: 'DeepSeek',
+        type: 'commercial',
+        configured: true,
+        modelsCount: 2,
+        description: '深度求索 R1 与通用基座。',
+        models: [
+          { id: 'deepseek-reasoner', name: 'DeepSeek R1', enabled: true },
+          { id: 'deepseek-chat', name: 'DeepSeek V3', enabled: true },
+        ],
+      },
+      selected: false,
+      onSelect: () => {},
+    }),
   )
-
-  // 1. Card class names and structure
-  assert.match(html, /class="[^"]*helmx-select-card[^"]*"/)
-  assert.match(html, /class="[^"]*helmx-select-card-header[^"]*"/)
-
-  // 2. Provider name and ID (.mono)
-  assert.match(html, /DeepSeek/)
-  assert.match(html, /class="[^"]*mono[^"]*"[^>]*>deepseek<\/span>/)
-
-  // 3. Configuration status light in right-aligned SelectCard status slot
-  assert.match(html, /helmx-select-card-status[\s\S]*?helmx-status-light-done[\s\S]*?status-dot-done[\s\S]*?Configured/)
+  for (const re of [
+    /class="[^"]*helmx-select-card[^"]*"/,
+    /class="[^"]*helmx-select-card-header[^"]*"/,
+    /DeepSeek/,
+    /class="[^"]*mono[^"]*"[^>]*>deepseek<\/span>/,
+    /helmx-select-card-status[\s\S]*?helmx-status-light-done[\s\S]*?status-dot-done[\s\S]*?Configured/,
+    /深度求索 R1 与通用基座。/,
+    /2 models available/,
+  ]) {
+    assert.match(html, re)
+  }
   assert.ok(!html.split('helmx-select-card-status')[0]!.includes('helmx-status-light'))
-
-  // 4. Description
-  assert.match(html, /深度求索 R1 与通用基座。/)
-
-  // 5. Footer model count
-  assert.match(html, /2 models available/)
-
-  // 6. Zero Emoji
-  assert.equal(EMOJI_REGEX.test(html), false, 'card markup must not contain any Emoji')
-})
-
-test('ModelCard SSR: unconfigured and selected-state assertions', () => {
-  const provider: ProviderItem = {
-    id: 'ollama',
-    name: 'Ollama',
-    type: 'local',
-    configured: false,
-    modelsCount: 3,
-    description: '本地模型运行环境。',
-  }
-
-  const html = renderToStaticMarkup(
-    e(
-      HostStoreProviders,
-      { value: makeTestStore() },
-      e(ModelCard, {
-        provider,
-        selected: true,
-        onSelect: () => {},
-      }),
-    ),
-  )
-
-  // Selected-state class names
-  assert.match(html, /class="[^"]*is-selected[^"]*"/)
-  assert.match(html, /aria-pressed="true"/)
-
-  // Unconfigured status light (neutral pending ring + visible label)
-  assert.match(html, /helmx-status-light-pending[\s\S]*?Not configured/)
-  assert.match(html, /3 models available/)
-
-  // Zero Emoji
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-// ---------------------------------------------------------------------------
-// 3. ModelDetailDrawer SSR rendering tests
-// ---------------------------------------------------------------------------
-
-test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connectivity button and flat model chips with zero Emoji', () => {
-  const provider: ProviderItem = {
-    id: 'openai',
-    name: 'OpenAI',
-    type: 'commercial',
-    configured: true,
-    modelsCount: 2,
-    baseUrl: 'https://api.openai.com/v1',
-    models: [
-      { id: 'gpt-4o', name: 'GPT-4o', tags: ['Multimodal', '128K'], enabled: true },
-      { id: 'o1', name: 'o1 Reasoning', tags: ['Deep reasoning'], enabled: false },
-    ],
-  }
-
-  const html = renderToStaticMarkup(
-    e(
-      HostStoreProviders,
-      { value: makeTestStore() },
-      e(ModelDetailDrawer, {
-        provider,
-        open: true,
-        inline: true,
-        onClose: () => {},
-      }),
-    ),
+test('ModelCard SSR: unconfigured and selected-state assertions', () => {
+  const html = renderHtml(
+    e(ModelCard, {
+      provider: {
+        id: 'ollama',
+        name: 'Ollama',
+        type: 'local',
+        configured: false,
+        modelsCount: 3,
+        description: '本地模型运行环境。',
+      },
+      selected: true,
+      onSelect: () => {},
+    }),
   )
+  assert.match(html, /class="[^"]*is-selected[^"]*"/)
+  assert.match(html, /aria-pressed="true"/)
+  assert.match(html, /helmx-status-light-pending[\s\S]*?Not configured/)
+  assert.match(html, /3 models available/)
+  assert.equal(EMOJI_REGEX.test(html), false)
+})
 
-  // 1. Drawer title and metadata (MonoId)
-  assert.match(html, /OpenAI/)
-  assert.match(html, /class="[^"]*helmx-mono-id-code[^"]*"[^>]*>openai<\/code>/)
-
-  // 2. Form fields (API key input; built-in provider endpoint read-only, never a fake editable input)
-  assert.match(html, /API key/)
-  assert.match(html, /type="password"/)
-  assert.match(html, /placeholder="Configured \(leave empty to keep unchanged\)"/)
-  assert.match(html, /Endpoint/)
-  assert.doesNotMatch(html, /id="model-drawer-base-url"/, 'built-in provider endpoint must not render an editable input')
-  assert.match(html, /https:\/\/api\.openai\.com\/v1/)
-  assert.match(html, /built in and cannot be changed/)
-
-  // 3. Static unprobeable providers must not show a fake Test connection button
-  assert.doesNotMatch(html, /Test connection/, 'unprobeable static provider must not render a fake Test connection button')
-
-  // 4. Model list and flat model toggle chips (highlight-only, zero checkmarks)
-  assert.match(html, /Models and routing control/)
-  assert.match(html, /aria-label="Select enabled models"/)
-  assert.match(html, /helmx-toggle-chip-group/)
-  assert.match(html, /helmx-toggle-chip/)
-  assert.match(html, /role="checkbox"/)
-  assert.match(html, /GPT-4o/)
-  assert.match(html, /Multimodal/)
-  assert.doesNotMatch(html, /mchip-check/, 'model toggle chips must not render checkmark boxes')
-  assert.match(html, /Enable all/)
-  assert.match(html, /Disable all/)
-
-  // 5. Save configuration button
-  assert.match(html, /Save configuration/)
-
-  // 6. Zero Emoji
-  assert.equal(EMOJI_REGEX.test(html), false, 'drawer markup must not contain any Emoji')
+// 3. ModelDetailDrawer SSR tests
+test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connectivity button and flat model chips with zero Emoji', () => {
+  const html = renderHtml(
+    e(ModelDetailDrawer, {
+      provider: {
+        id: 'openai',
+        name: 'OpenAI',
+        type: 'commercial',
+        configured: true,
+        modelsCount: 2,
+        baseUrl: 'https://api.openai.com/v1',
+        models: [
+          { id: 'gpt-4o', name: 'GPT-4o', tags: ['Multimodal', '128K'], enabled: true },
+          { id: 'o1', name: 'o1 Reasoning', tags: ['Deep reasoning'], enabled: false },
+        ],
+      },
+      open: true,
+      inline: true,
+      onClose: () => {},
+    }),
+  )
+  for (const re of [
+    /OpenAI/,
+    /class="[^"]*helmx-mono-id-code[^"]*"[^>]*>openai<\/code>/,
+    /API key/,
+    /type="password"/,
+    /placeholder="Configured \(leave empty to keep unchanged\)"/,
+    /Endpoint/,
+    /https:\/\/api\.openai\.com\/v1/,
+    /built in and cannot be changed/,
+    /Models and routing control/,
+    /aria-label="Select enabled models"/,
+    /helmx-toggle-chip-group/,
+    /helmx-toggle-chip/,
+    /role="checkbox"/,
+    /GPT-4o/,
+    /Multimodal/,
+    /Enable all/,
+    /Disable all/,
+    /Save configuration/,
+  ]) {
+    assert.match(html, re)
+  }
+  assert.doesNotMatch(html, /id="model-drawer-base-url"|Test connection|mchip-check/)
+  assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelDetailDrawer SSR: unconfigured provider shows the right placeholder', () => {
-  const provider: ProviderItem = {
-    id: 'groq',
-    name: 'Groq',
-    type: 'commercial',
-    configured: false,
-    modelsCount: 1,
-    models: [{ id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', enabled: true }],
-  }
-
-  const html = renderToStaticMarkup(
-    e(
-      HostStoreProviders,
-      { value: makeTestStore() },
-      e(ModelDetailDrawer, {
-        provider,
-        open: true,
-        inline: true,
-        onClose: () => {},
-      }),
-    ),
+  const html = renderHtml(
+    e(ModelDetailDrawer, {
+      provider: {
+        id: 'groq',
+        name: 'Groq',
+        type: 'commercial',
+        configured: false,
+        modelsCount: 1,
+        models: [{ id: 'llama-3.3-70b-versatile', name: 'Llama 3.3 70B', enabled: true }],
+      },
+      open: true,
+      inline: true,
+      onClose: () => {},
+    }),
   )
-
   assert.match(html, /placeholder="Enter API key"/)
   assert.match(html, /Not configured/)
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
-// ---------------------------------------------------------------------------
-// 4. ModelCenter SSR rendering tests
-// ---------------------------------------------------------------------------
-
+// 4. ModelCenter SSR & interactive tests
 test('ModelCenter SSR: renders the top bar, tabs, search box, category pills and grid flow with zero Emoji', () => {
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models' },
-    credentials: [
-      { id: 'anthropic', configured: true },
-      { id: 'deepseek', configured: true },
-    ],
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })),
+  const html = renderHtml(
+    e(ModelCenter, { inlineDrawer: true }),
+    {
+      primaryTarget: { kind: 'models' },
+      credentials: [{ id: 'anthropic', configured: true }, { id: 'deepseek', configured: true }],
+    },
+    true,
   )
-
-  // 1. Top bar title and action order (secondary Refresh before primary Add custom gateway)
-  assert.match(html, /class="[^"]*pane-title[^"]*"/)
-  assert.match(html, /Models &amp; Credentials Center/)
+  for (const re of [
+    /class="[^"]*pane-title[^"]*"/,
+    /Models &amp; Credentials Center/,
+    /class="[^"]*screen-toolbar-bar[^"]*"/,
+    /class="[^"]*segmented-control[^"]*"/,
+    /helmx-tab-count/,
+    /Providers<\/span>/,
+    /Global default/,
+    /class="[^"]*search-box-toolbar[^"]*search-box-sm[^"]*"/,
+    /placeholder="Search provider name, ID or included models\.\.\."/,
+    /class="[^"]*helmx-card-grid[^"]*"/,
+    /Anthropic/,
+    /OpenAI/,
+    /DeepSeek/,
+    /Ollama/,
+  ]) {
+    assert.match(html, re)
+  }
   const refreshPos = html.indexOf('Refresh catalog')
-  const addGatewayPos = html.indexOf('Add custom gateway')
-  assert.ok(refreshPos > 0 && addGatewayPos > refreshPos, 'primary Add custom gateway button must sit to the right of secondary Refresh catalog')
-
-  // 2. Single-layer toolbar: segmented view switch, category pills with TabCount, and global-default banner
-  assert.match(html, /class="[^"]*screen-toolbar-bar[^"]*"/)
-  assert.match(html, /class="[^"]*segmented-control[^"]*"/)
+  assert.ok(refreshPos > 0 && html.indexOf('Add custom gateway') > refreshPos)
   assert.doesNotMatch(html, /model-center-tabs/)
-  assert.match(html, /helmx-tab-count/)
-  assert.match(html, /Providers<\/span>/)
-  assert.match(html, /Global default/)
-
-  // 3. Search box and placeholder
-  assert.match(html, /class="[^"]*search-box-toolbar[^"]*search-box-sm[^"]*"/)
-  assert.match(html, /placeholder="Search provider name, ID or included models\.\.\."/)
-
-  // 4. Card grid flow
-  assert.match(html, /class="[^"]*helmx-card-grid[^"]*"/)
-  assert.match(html, /Anthropic/)
-  assert.match(html, /OpenAI/)
-  assert.match(html, /DeepSeek/)
-  assert.match(html, /Ollama/)
-
-  // 6. Zero Emoji
-  assert.equal(EMOJI_REGEX.test(html), false, 'model center markup must not contain any Emoji')
+  assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelCenter SSR: target with providerId opens the matching detail drawer', () => {
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models', providerId: 'anthropic' },
-    credentials: [{ id: 'anthropic', configured: true }],
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })),
+  const html = renderHtml(
+    e(ModelCenter, { inlineDrawer: true }),
+    {
+      primaryTarget: { kind: 'models', providerId: 'anthropic' },
+      credentials: [{ id: 'anthropic', configured: true }],
+    },
+    true,
   )
-
-  // Drawer open with Anthropic details (static unprobeable provider has no fake Test connection button)
-  assert.match(html, /class="[^"]*primary-drawer-content[^"]*"/)
-  assert.match(html, /Claude 3\.7 Sonnet/)
-  assert.match(html, /Hybrid reasoning/)
-  assert.match(html, /API key/)
+  for (const re of [/class="[^"]*primary-drawer-content[^"]*"/, /Claude 3\.7 Sonnet/, /Hybrid reasoning/, /API key/]) {
+    assert.match(html, re)
+  }
   assert.doesNotMatch(html, /Test connection/)
-
-  // Zero Emoji
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelCenter SSR: empty state and split mode', () => {
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models' },
-  })
-
-  // Empty provider list triggers the empty state
-  const htmlEmpty = renderToString(
-    e(
-      HostStoreProviders,
-      { value: store },
-      e(ModelCenter, {
-        providers: [],
-        isSplit: true,
-        inlineDrawer: true,
-      }),
-    ),
+  const html = renderHtml(
+    e(ModelCenter, { providers: [], isSplit: true, inlineDrawer: true }),
+    { primaryTarget: { kind: 'models' } },
+    true,
   )
-
-  assert.match(htmlEmpty, /No matching providers/)
-  assert.match(htmlEmpty, /is-split/)
-  assert.equal(EMOJI_REGEX.test(htmlEmpty), false)
+  assert.match(html, /No matching providers/)
+  assert.match(html, /is-split/)
+  assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelCenter SSR: target with tab=defaults inlines the global-default form', () => {
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models', tab: 'defaults' },
-    models: [
-      { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'low', 'high'] },
-      { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off'] },
-    ],
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })),
+  const html = renderHtml(
+    e(ModelCenter, { inlineDrawer: true }),
+    {
+      primaryTarget: { kind: 'models', tab: 'defaults' },
+      models: [
+        makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }),
+        makeModel('openai', 'gpt-4o'),
+      ],
+    },
+    true,
   )
-
-  // The tab form renders inline using shared ModelPickerControl rows; the defaults drawer never opens
-  assert.match(html, /Global model rules/)
-  assert.match(html, /The inheritance chain for new conversations/)
-  assert.match(html, /Save global defaults/)
-  assert.match(html, /aria-label="Global default model"/)
-  assert.match(html, /aria-label="Global compaction model"/)
-  assert.match(html, /Not set \(inherits system baseline\)/)
-  assert.match(html, /Not set \(use current conversation model\)/)
-  assert.match(html, /helmx-model-picker-field/)
-  assert.match(html, /helmx-model-picker-trigger/)
-  assert.match(html, /composer-model-button/)
+  for (const re of [
+    /Global model rules/,
+    /The inheritance chain for new conversations/,
+    /Save global defaults/,
+    /aria-label="Global default model"/,
+    /aria-label="Global compaction model"/,
+    /Not set \(inherits system baseline\)/,
+    /Not set \(use current conversation model\)/,
+    /helmx-model-picker-field/,
+    /helmx-model-picker-trigger/,
+    /composer-model-button/,
+  ]) {
+    assert.match(html, re)
+  }
   assert.doesNotMatch(html, /class="[^"]*primary-drawer-content[^"]*"/)
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelCenter: GlobalDefaultsPanel reuses ModelPickerControl (model · level) and saves compactionModel + compactionThinkingLevel via PUT /api/models/default', async () => {
   const putBodies: Array<Record<string, unknown>> = []
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = typeof input === 'string' ? input : (input as URL).toString()
-    if (path === '/api/models/providers') return new Response(JSON.stringify([]), { status: 200 })
-    // 真实 refreshAssets 会重拉资产端点：数组响应保持目录切片形状合法
-    if (
-      path === '/api/credentials' || path === '/api/skills' || path === '/api/profiles' ||
-      path === '/api/models' || path === '/api/providers' || path === '/api/actions'
-    ) {
-      return new Response(JSON.stringify([]), { status: 200 })
-    }
-    if (path === '/api/models/default' && init?.method === 'PUT') {
-      const body = JSON.parse(String(init.body)) as Record<string, unknown>
-      putBodies.push(body)
-      return new Response(
-        JSON.stringify({
+  await withFetchStub(
+    async (input, init) => {
+      const path = String(input)
+      if (path === '/api/models/providers' || ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
+      if (path === '/api/models/default' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as Record<string, unknown>
+        putBodies.push(body)
+        return jsonOk({
           ok: true,
-          defaultModel: (body.model as string) ?? '',
-          defaultThinkingLevel: (body.thinkingLevel as string) ?? '',
-          modelThinkingLevels: (body.modelThinkingLevels as Record<string, string>) ?? {},
-          defaultCompactionModel: (body.compactionModel as string) ?? '',
-          defaultCompactionThinkingLevel: (body.compactionThinkingLevel as string) ?? '',
-        }),
-        { status: 200 },
-      )
-    }
-    if (path === '/api/models/default') {
-      return new Response(
-        JSON.stringify({
+          defaultModel: body['model'] ?? '',
+          defaultThinkingLevel: body['thinkingLevel'] ?? '',
+          modelThinkingLevels: body['modelThinkingLevels'] ?? {},
+          defaultCompactionModel: body['compactionModel'] ?? '',
+          defaultCompactionThinkingLevel: body['compactionThinkingLevel'] ?? '',
+        })
+      }
+      if (path === '/api/models/default') {
+        return jsonOk({
           defaultModel: 'anthropic/claude-3-7-sonnet',
           defaultThinkingLevel: 'high',
           defaultCompactionModel: 'openai/gpt-4o-mini',
           defaultCompactionThinkingLevel: 'low',
-        }),
-        { status: 200 },
-      )
-    }
-    return new Response(JSON.stringify({ ok: true }), { status: 200 })
-  }) as typeof fetch
-
-  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
-    primaryTarget: { kind: 'models', tab: 'defaults' },
-    models: [
-      { id: 'anthropic/claude-3-7-sonnet', provider: 'anthropic', modelId: 'claude-3-7-sonnet', available: true, thinkingLevels: ['off', 'low', 'high'] },
-      { id: 'openai/gpt-4o-mini', provider: 'openai', modelId: 'gpt-4o-mini', available: true, thinkingLevels: ['off', 'low', 'medium'] },
-    ],
-    modelDefaults: {
-      defaultModel: 'anthropic/claude-3-7-sonnet',
-      defaultThinkingLevel: 'high',
-      defaultCompactionModel: 'openai/gpt-4o-mini',
-      defaultCompactionThinkingLevel: 'low',
+        })
+      }
+      return jsonOk({ ok: true })
     },
-  })
-  const { container } = mounted
+    async () => {
+      const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+        primaryTarget: { kind: 'models', tab: 'defaults' },
+        models: [
+          makeModel('anthropic', 'claude-3-7-sonnet', { thinkingLevels: ['off', 'low', 'high'] }),
+          makeModel('openai', 'gpt-4o-mini', { thinkingLevels: ['off', 'low', 'medium'] }),
+        ],
+        modelDefaults: {
+          defaultModel: 'anthropic/claude-3-7-sonnet',
+          defaultThinkingLevel: 'high',
+          defaultCompactionModel: 'openai/gpt-4o-mini',
+          defaultCompactionThinkingLevel: 'low',
+        },
+      })
+      const { container } = mounted
+      try {
+        assert.match(container.textContent ?? '', /Compaction:/)
+        assert.match(container.textContent ?? '', /openai\/gpt-4o-mini/)
+        const defaultBtn = container.querySelector<HTMLButtonElement>('#model-defaults-model')!
+        const compactionBtn = container.querySelector<HTMLButtonElement>('#model-defaults-compaction-model')!
+        assert.match(defaultBtn.textContent ?? '', /claude-3-7-sonnet/)
+        assert.match(defaultBtn.textContent ?? '', /high/)
+        assert.match(compactionBtn.textContent ?? '', /gpt-4o-mini/)
+        assert.match(compactionBtn.textContent ?? '', /low/)
 
-  try {
-    // Status row and single-row picker buttons show model · thinkingLevel
-    assert.match(container.textContent ?? '', /Compaction:/)
-    assert.match(container.textContent ?? '', /openai\/gpt-4o-mini/)
-    const defaultBtn = container.querySelector('#model-defaults-model') as HTMLButtonElement
-    const compactionBtn = container.querySelector('#model-defaults-compaction-model') as HTMLButtonElement
-    assert.ok(defaultBtn && compactionBtn, 'both rows must reuse ModelPickerControl trigger buttons')
-    assert.match(defaultBtn.textContent ?? '', /claude-3-7-sonnet/)
-    assert.match(defaultBtn.textContent ?? '', /high/)
-    assert.match(compactionBtn.textContent ?? '', /gpt-4o-mini/)
-    assert.match(compactionBtn.textContent ?? '', /low/)
-
-    const saveBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => (btn.textContent ?? '').includes('Save global defaults'),
-    )!
-    await act(async () => {
-      saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.equal(putBodies.length, 1)
-    assert.deepEqual(putBodies[0], {
-      model: 'anthropic/claude-3-7-sonnet',
-      thinkingLevel: 'high',
-      compactionModel: 'openai/gpt-4o-mini',
-      compactionThinkingLevel: 'low',
-      modelThinkingLevels: {},
-    })
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    globalThis.fetch = originalFetch
-    await mounted.unmount()
-  }
+        await actClick(buttonByText(container, 'Save global defaults')!)
+        assert.deepEqual(putBodies, [
+          {
+            model: 'anthropic/claude-3-7-sonnet',
+            thinkingLevel: 'high',
+            compactionModel: 'openai/gpt-4o-mini',
+            compactionThinkingLevel: 'low',
+            modelThinkingLevels: {},
+          },
+        ])
+      } finally {
+        localStorage.removeItem('helmx:locale')
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provider cards and drawer', () => {
-  const store = makeTestStore({
-    primaryTarget: { kind: 'models', providerId: 'magpie' },
-  })
-
-  // Plugin gateways (e.g. builtin:magpie) come only from the live backend
-  // catalog: the entry exists there only while the plugin is enabled; static
-  // presets hardcode no plugin provider (cards must vanish when disabled).
+  const storeOpts = { primaryTarget: { kind: 'models' as const, providerId: 'magpie' } }
   const catalog: ModelProviderSummary[] = [
     {
       id: 'magpie',
@@ -768,28 +543,15 @@ test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provide
       authMethods: [{ type: 'api_key', label: 'Magpie gateway' }],
     },
   ]
+  assert.doesNotMatch(renderHtml(e(ModelCenter, { inlineDrawer: true }), storeOpts, true), /Magpie/)
 
-  // Before listModelProviders resolves nothing renders (initial catalog is an empty array)
-  const htmlInitial = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })),
-  )
-  assert.doesNotMatch(htmlInitial, /Magpie/)
-
-  // After merging the backend catalog the card appears and the drawer follows
-  // (the "Dynamic sync" badge and refresh button)
   const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], catalog, enT)
   const magpie = merged.find((p) => p.id === 'magpie')
   assert.equal(magpie?.pluginId, 'builtin:magpie')
   assert.equal(magpie?.dynamic, true)
   assert.equal(magpie?.modelsCount, 5)
 
-  const html = renderToString(
-    e(
-      HostStoreProviders,
-      { value: store },
-      e(ModelCenter, { providers: merged, inlineDrawer: true }),
-    ),
-  )
+  const html = renderHtml(e(ModelCenter, { providers: merged, inlineDrawer: true }), storeOpts, true)
   assert.match(html, /Magpie/)
   assert.match(html, /Dynamic sync/)
   assert.match(html, /Refresh catalog/)
@@ -797,28 +559,27 @@ test('ModelCenter SSR: backend catalog plugin gateways render as dynamic provide
 })
 
 test('buildMergedProviders: zero-model dynamic catalog providers stay in the list', () => {
-  const emptyDynamic: ModelProviderSummary[] = [
-    {
+  const merged = buildMergedProviders(
+    [],
+    [],
+    [],
+    [],
+    [{
       id: 'empty-dynamic',
       name: 'Empty Dynamic',
       modelCount: 0,
       dynamic: true,
       baseUrl: 'http://127.0.0.1:9001',
       authMethods: [{ type: 'api_key', label: 'API Key' }],
-    },
-  ]
-  const merged = buildMergedProviders([], [], [], [], emptyDynamic, enT)
+    }],
+    enT,
+  )
   assert.equal(merged.length, 1)
   assert.equal(merged[0]?.id, 'empty-dynamic')
   assert.equal(merged[0]?.dynamic, true)
   assert.equal(merged[0]?.baseUrl, 'http://127.0.0.1:9001')
   assert.equal(merged[0]?.configured, false)
 })
-
-// ---------------------------------------------------------------------------
-// 4b. Custom gateway endpoint persistence (fix: endpoint edits from the model
-//     UI used to be silently dropped)
-// ---------------------------------------------------------------------------
 
 test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers and changes only that baseUrl (other gateways untouched)', async () => {
   const gateways: ProviderConfig[] = [
@@ -838,65 +599,50 @@ test('ModelCenter: custom gateway endpoint save goes through PUT /api/providers 
       enabled: true,
     },
   ]
-
-  const putBodies: Array<unknown> = []
+  const putBodies: unknown[] = []
   const mountFetches = new Set<string>()
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = typeof input === 'string' ? input : (input as URL).toString()
-    if (init?.method === 'PUT' && path === '/api/providers') {
-      putBodies.push(JSON.parse(String(init.body)))
-    }
-    if (path === '/api/models/providers') {
-      mountFetches.add(path)
-      return new Response(JSON.stringify([]), { status: 200 })
-    }
-    if (path === '/api/models/default' && init?.method !== 'PUT') mountFetches.add(path)
-    if (
-      path === '/api/credentials' || path === '/api/skills' || path === '/api/profiles' ||
-      path === '/api/models' || path === '/api/providers' || path === '/api/actions'
-    ) {
-      return new Response(JSON.stringify([]), { status: 200 })
-    }
-    if (path === '/api/models/default') return new Response(JSON.stringify({}), { status: 200 })
-    return new Response(JSON.stringify({ ok: true }), { status: 200 })
-  }) as typeof fetch
 
-  // Deep link straight into the custom gateway drawer; the real handleSave chain (save -> saveProviders -> PUT)
-  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
-    providers: gateways,
-    primaryTarget: { kind: 'models', providerId: 'my-gateway' },
-  })
-  const { container } = mounted
+  await withFetchStub(
+    async (input, init) => {
+      const path = String(input)
+      if (init?.method === 'PUT' && path === '/api/providers') putBodies.push(JSON.parse(String(init.body)))
+      if (path === '/api/models/providers') {
+        mountFetches.add(path)
+        return jsonOk([])
+      }
+      if (path === '/api/models/default' && init?.method !== 'PUT') mountFetches.add(path)
+      if (ASSET_ARRAY_PATHS.has(path)) return jsonOk([])
+      if (path === '/api/models/default') return jsonOk({})
+      return jsonOk({ ok: true })
+    },
+    async () => {
+      const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+        providers: gateways,
+        primaryTarget: { kind: 'models', providerId: 'my-gateway' },
+      })
+      const { container } = mounted
+      try {
+        await waitForCondition(() => mountFetches.has('/api/models/providers'))
+        await act(async () => {})
+        const endpointInput = container.querySelector<HTMLInputElement>('input#model-drawer-base-url')!
+        assert.equal(endpointInput.value, 'http://10.0.0.8:8000/v1')
+        await actType(endpointInput, 'http://192.168.1.5:9000/v1')
+        await actClick(buttonByText(container, 'Save configuration')!)
 
-  try {
-    await waitForCondition(() => mountFetches.has('/api/models/providers'))
-    await act(async () => {})
-    const endpointInput = container.querySelector('input#model-drawer-base-url') as HTMLInputElement
-    assert.ok(endpointInput, 'custom gateway must render an editable endpoint input')
-    assert.equal(endpointInput.value, 'http://10.0.0.8:8000/v1')
-
-    typeIntoControl(endpointInput, 'http://192.168.1.5:9000/v1')
-    const saveBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => (btn.textContent ?? '').includes('Save configuration'),
-    )!
-    await act(async () => {
-      saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-
-    assert.equal(putBodies.length, 1, 'the endpoint change must trigger exactly one PUT /api/providers')
-    const body = putBodies[0] as { providers: ProviderConfig[] }
-    const updated = body.providers.find((g) => g.id === 'my-gateway')
-    const untouched = body.providers.find((g) => g.id === 'other-gateway')
-    assert.equal(updated?.baseUrl, 'http://192.168.1.5:9000/v1')
-    assert.equal(updated?.protocol, 'openai', 'other fields of this gateway stay untouched')
-    assert.equal(untouched?.baseUrl, 'https://other.example.com/v1', 'other gateways baseUrl must not be affected')
-    assert.equal(untouched?.protocol, 'anthropic')
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    globalThis.fetch = originalFetch
-    await mounted.unmount()
-  }
+        assert.equal(putBodies.length, 1)
+        const body = putBodies[0] as { providers: ProviderConfig[] }
+        const updated = body.providers.find((g) => g.id === 'my-gateway')
+        const untouched = body.providers.find((g) => g.id === 'other-gateway')
+        assert.equal(updated?.baseUrl, 'http://192.168.1.5:9000/v1')
+        assert.equal(updated?.protocol, 'openai')
+        assert.equal(untouched?.baseUrl, 'https://other.example.com/v1')
+        assert.equal(untouched?.protocol, 'anthropic')
+      } finally {
+        localStorage.removeItem('helmx:locale')
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints are owned by the plugin configuration)', async () => {
@@ -913,41 +659,34 @@ test('ModelCenter: plugin gateway save triggers zero providers writes (endpoints
   ]
   const merged = buildMergedProviders(DEFAULT_PROVIDERS, [], [], [], catalog, enT)
   assert.equal(merged.find((p) => p.id === 'magpie')?.pluginId, 'builtin:magpie')
-
   const writes: string[] = []
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const path = typeof input === 'string' ? input : (input as URL).toString()
-    if (init?.method === 'PUT' || init?.method === 'POST') writes.push(`${init.method} ${path}`)
-    if (path === '/api/models/providers') return new Response(JSON.stringify(catalog), { status: 200 })
-    if (path === '/api/models/default') return new Response(JSON.stringify({}), { status: 200 })
-    return new Response(JSON.stringify({ ok: true }), { status: 200 })
-  }) as typeof fetch
 
-  const mounted = await mountWithTestStore(e(ModelCenter, { providers: merged, inlineDrawer: true }), {
-    primaryTarget: { kind: 'models', providerId: 'magpie' },
-  })
-  const { container } = mounted
-
-  try {
-    assert.ok(container.querySelector('input#model-drawer-base-url') === null)
-    assert.match(container.textContent ?? '', /This endpoint is managed by the configuration of plugin builtin:magpie/)
-    const saveBtn = Array.from(container.querySelectorAll('button')).find(
-      (btn) => (btn.textContent ?? '').includes('Save configuration'),
-    )!
-    await act(async () => {
-      saveBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
-    })
-    assert.equal(
-      writes.filter((w) => w.includes('/api/providers')).length,
-      0,
-      'plugin gateway save must not produce any providers write request',
-    )
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    globalThis.fetch = originalFetch
-    await mounted.unmount()
-  }
+  await withFetchStub(
+    async (input, init) => {
+      const path = String(input)
+      if (init?.method === 'PUT' || init?.method === 'POST') writes.push(`${init.method} ${path}`)
+      if (path === '/api/models/providers') return jsonOk(catalog)
+      if (path === '/api/models/default') return jsonOk({})
+      return jsonOk({ ok: true })
+    },
+    async () => {
+      const mounted = await mountWithTestStore(e(ModelCenter, { providers: merged, inlineDrawer: true }), {
+        primaryTarget: { kind: 'models', providerId: 'magpie' },
+      })
+      try {
+        assert.ok(mounted.container.querySelector('input#model-drawer-base-url') === null)
+        assert.match(
+          mounted.container.textContent ?? '',
+          /This endpoint is managed by the configuration of plugin builtin:magpie/,
+        )
+        await actClick(buttonByText(mounted.container, 'Save configuration')!)
+        assert.equal(writes.filter((w) => w.includes('/api/providers')).length, 0)
+      } finally {
+        localStorage.removeItem('helmx:locale')
+        await mounted.unmount()
+      }
+    },
+  )
 })
 
 test('ModelCenter: All/Configured filter pills, configured-card first-3 model preview and unified callout', async () => {
@@ -974,142 +713,104 @@ test('ModelCenter: All/Configured filter pills, configured-card first-3 model pr
   ]
 
   assert.deepEqual(buildProviderCategoryCounts(customList), { all: 2, configured: 1 })
-  assert.deepEqual(
-    filterProviders(customList, { statusTab: 'configured' }).map((p) => p.id),
-    ['anthropic'],
-  )
+  assert.deepEqual(filterProviders(customList, { statusTab: 'configured' }).map((p) => p.id), ['anthropic'])
   assert.deepEqual(summarizeCardModels(customList[1]!, 3), {
     previewNames: ['claude-opus-4', 'Claude 3.7 Sonnet', 'Claude 3.5 Haiku'],
     remainingCount: 1,
   })
-  assert.equal(sortProvidersConfiguredFirst(customList)[0]?.id, 'anthropic', 'configured providers must sort first')
+  assert.equal(sortProvidersConfiguredFirst(customList)[0]?.id, 'anthropic')
 
-  const cardHtml = renderToStaticMarkup(
-    e(
-      HostStoreProviders,
-      { value: makeTestStore() },
-      e(ModelCard, { provider: customList[1]!, onSelect: () => {} }),
-    ),
-  )
-  assert.match(cardHtml, /claude-opus-4/)
-  assert.match(cardHtml, /Claude 3\.7 Sonnet/)
-  assert.match(cardHtml, /Claude 3\.5 Haiku/)
+  const cardHtml = renderHtml(e(ModelCard, { provider: customList[1]!, onSelect: () => {} }))
+  for (const re of [/claude-opus-4/, /Claude 3\.7 Sonnet/, /Claude 3\.5 Haiku/, /\+1/]) assert.match(cardHtml, re)
   assert.doesNotMatch(cardHtml, /Claude 3 Opus/)
-  assert.match(cardHtml, /\+1/)
-  assert.ok(!cardHtml.includes('style='), 'ModelCard must not keep inline styles')
+  assert.ok(!cardHtml.includes('style='))
 
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () => new Response(JSON.stringify({}), { status: 200 })) as typeof fetch
-  const mounted = await mountWithTestStore(e(ModelCenter, { providers: customList, inlineDrawer: true }), {
-    primaryTarget: { kind: 'models' },
-  })
-  const { container, store } = mounted
+  await withFetchStub(async () => jsonOk({}), async () => {
+    const mounted = await mountWithTestStore(e(ModelCenter, { providers: customList, inlineDrawer: true }), {
+      primaryTarget: { kind: 'models' },
+    })
+    const { container, store } = mounted
+    try {
+      const cardsBefore = [...container.querySelectorAll('.helmx-select-card')]
+      assert.equal(cardsBefore.length, 2)
+      assert.match(cardsBefore[0]?.textContent ?? '', /Anthropic/)
 
-  try {
-    const cardsBefore = Array.from(container.querySelectorAll('.helmx-select-card'))
-    assert.equal(cardsBefore.length, 2)
-    assert.match(cardsBefore[0]?.textContent ?? '', /Anthropic/, 'configured cards render first')
+      const filterPills = [...container.querySelectorAll('.tabs-pills [role="tab"]')]
+      assert.ok(filterPills.length > 0)
+      for (const pill of filterPills) {
+        const controlsId = pill.getAttribute('aria-controls')!
+        assert.ok(controlsId.length > 0)
+        assert.equal(container.querySelector(`[id="${CSS.escape(controlsId)}"]`)?.getAttribute('role'), 'tabpanel')
+      }
 
-    const filterPills = Array.from(container.querySelectorAll('.tabs-pills [role="tab"]'))
-    assert.ok(filterPills.length > 0, 'ModelCenter must render filter pill tabs')
-    for (const pill of filterPills) {
-      const controlsId = pill.getAttribute('aria-controls')
-      assert.ok(controlsId && controlsId.length > 0, 'ModelCenter filter pill tab must carry aria-controls')
-      const panel = container.querySelector(`[id="${CSS.escape(controlsId)}"]`)
-      assert.ok(panel !== null, `ModelCenter pill aria-controls=${controlsId} must point to a real DOM panel`)
-      assert.equal(panel.getAttribute('role'), 'tabpanel')
+      await clickCategoryTab(container, 'Configured')
+      const cardsAfter = [...container.querySelectorAll('.helmx-select-card')]
+      assert.equal(cardsAfter.length, 1)
+      assert.match(cardsAfter[0]?.textContent ?? '', /Anthropic/)
+
+      const drawerHtml = renderToStaticMarkup(
+        e(
+          HostStoreProviders,
+          { value: store },
+          e(ModelDetailDrawer, { provider: customList[1]!, open: true, inline: true, onClose: () => {} }),
+        ),
+      )
+      assert.match(drawerHtml, /btn btn-ghost btn-icon-sm/)
+      assert.ok(!drawerHtml.includes('callout--'))
+    } finally {
+      localStorage.removeItem('helmx:locale')
+      await mounted.unmount()
     }
-
-    await clickCategoryTab(container, 'Configured')
-    const cardsAfter = Array.from(container.querySelectorAll('.helmx-select-card'))
-    assert.equal(cardsAfter.length, 1)
-    assert.match(cardsAfter[0]?.textContent ?? '', /Anthropic/)
-
-    const drawerHtml = renderToStaticMarkup(
-      e(
-        HostStoreProviders,
-        { value: store },
-        e(ModelDetailDrawer, {
-          provider: customList[1]!,
-          open: true,
-          inline: true,
-          onClose: () => {},
-        }),
-      ),
-    )
-    assert.match(drawerHtml, /btn btn-ghost btn-icon-sm/)
-    assert.ok(!drawerHtml.includes('callout--'), 'ModelDetailDrawer must not keep legacy callout--* classes')
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    globalThis.fetch = originalFetch
-    await mounted.unmount()
-  }
+  })
 })
 
-// ---------------------------------------------------------------------------
-// 5. zh-CN locale rendering and live locale switching
-// ---------------------------------------------------------------------------
-
+// 5. zh-CN locale rendering & live switching
 test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and interpolated counts in Chinese', () => {
-  const store = makeTestStore({
-    locale: 'zh-CN',
-    primaryTarget: { kind: 'models', providerId: 'anthropic' },
-    credentials: [{ id: 'anthropic', configured: true }],
-  })
-
-  const html = renderToString(
-    e(HostStoreProviders, { value: store }, e(ModelCenter, { inlineDrawer: true })),
+  const html = renderHtml(
+    e(ModelCenter, { inlineDrawer: true }),
+    {
+      locale: 'zh-CN',
+      primaryTarget: { kind: 'models', providerId: 'anthropic' },
+      credentials: [{ id: 'anthropic', configured: true }],
+    },
+    true,
   )
-
-  // Center chrome and tabs
-  assert.match(html, /模型与凭证中心/)
-  assert.match(html, /供应商<\/span>/)
-  assert.match(html, /全局默认/)
-  assert.match(html, /刷新目录/)
-
-  // Card badges with interpolated model counts (anthropic preset: 3 models)
-  assert.match(html, /已配置/)
-  assert.match(html, /未配置/)
-  assert.match(html, /3 个模型可用/)
-
-  // Preset description and model tags resolve through the zh table
-  assert.match(html, /Claude 系列前沿模型，支持超长上下文窗口与深度逻辑推理。/)
-  assert.match(html, /混合推理/)
-
-  // Detail drawer copy localized (static unprobeable provider omits fake test button)
-  assert.match(html, /凭证与连接设置/)
+  for (const re of [
+    /模型与凭证中心/,
+    /供应商<\/span>/,
+    /全局默认/,
+    /刷新目录/,
+    /已配置/,
+    /未配置/,
+    /3 个模型可用/,
+    /Claude 系列前沿模型，支持超长上下文窗口与深度逻辑推理。/,
+    /混合推理/,
+    /凭证与连接设置/,
+    /模型清单与路由控制/,
+  ]) {
+    assert.match(html, re)
+  }
   assert.doesNotMatch(html, /测试连接/)
-  assert.match(html, /模型清单与路由控制/)
-
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
 test('ModelCenter locale switch: setLocale re-renders en -> zh-CN -> en in place', async () => {
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () => new Response(JSON.stringify([]), { status: 200 })) as typeof fetch
-  const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
-    locale: 'en',
-    primaryTarget: { kind: 'models' },
+  await withFetchStub(async () => jsonOk([]), async () => {
+    const mounted = await mountWithTestStore(e(ModelCenter, { inlineDrawer: true }), {
+      locale: 'en',
+      primaryTarget: { kind: 'models' },
+    })
+    try {
+      assert.match(mounted.container.textContent ?? '', /Models & Credentials Center/)
+      assert.match(mounted.container.textContent ?? '', /Global default/)
+      await act(async () => { mounted.store.setLocale('zh-CN') })
+      assert.match(mounted.container.textContent ?? '', /模型与凭证中心/)
+      assert.match(mounted.container.textContent ?? '', /全局默认/)
+      await act(async () => { mounted.store.setLocale('en') })
+      assert.match(mounted.container.textContent ?? '', /Models & Credentials Center/)
+    } finally {
+      localStorage.removeItem('helmx:locale')
+      await mounted.unmount()
+    }
   })
-  const { container, store } = mounted
-
-  try {
-    assert.match(container.textContent ?? '', /Models & Credentials Center/)
-    assert.match(container.textContent ?? '', /Global default/)
-
-    await act(async () => {
-      store.setLocale('zh-CN')
-    })
-    assert.match(container.textContent ?? '', /模型与凭证中心/, 'consumers re-render in Chinese immediately')
-    assert.match(container.textContent ?? '', /全局默认/)
-
-    await act(async () => {
-      store.setLocale('en')
-    })
-    assert.match(container.textContent ?? '', /Models & Credentials Center/, 'switching back to en restores English immediately')
-  } finally {
-    localStorage.removeItem('helmx:locale')
-    globalThis.fetch = originalFetch
-    await mounted.unmount()
-  }
 })

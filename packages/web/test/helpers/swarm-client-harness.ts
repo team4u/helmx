@@ -9,15 +9,24 @@ import type {
   TimelineRendererProps,
   ToolViewProps,
 } from '@helmx/protocol'
-import type { CodeBlockViewProps, MarkdownViewProps, PluginClientHostPort, PluginSessionDocKey } from '@helmx/plugin-client'
-import { resetHappyDom } from './dom-harness.js'
+import type {
+  CodeBlockViewProps,
+  MarkdownViewProps,
+  PluginClientHostPort,
+  PluginSessionDocKey,
+} from '@helmx/plugin-client'
+import { actClick, actKey, flushMacrotask, resetHappyDom } from './dom-harness.js'
+import { makeConversation } from './fixtures.js'
 
 const e = React.createElement
 
 export interface SwarmClientComponents {
   SwarmToolView: (p: ToolViewProps) => React.ReactElement
   SwarmActiveTray: (p: { conversation?: ConversationSummary }) => React.ReactElement
-  SwarmWorkbenchPanel: (p: { conversation?: ConversationSummary; params?: Readonly<Record<string, unknown>> }) => React.ReactElement
+  SwarmWorkbenchPanel: (p: {
+    conversation?: ConversationSummary
+    params?: Readonly<Record<string, unknown>>
+  }) => React.ReactElement
   SwarmBoardReportCard: (p: TimelineRendererProps) => React.ReactElement
   SwarmBoardWakeupCard: (p: TimelineRendererProps) => React.ReactElement
   SwarmSilentExitNudgeCard: (p: TimelineRendererProps) => React.ReactElement
@@ -42,31 +51,102 @@ export function convSummary(
   title: string,
   extra: Partial<ConversationSummary> = {},
 ): ConversationSummary {
-  return {
+  return makeConversation({
     id,
     title,
     profileId: 'coder',
-    tags: [],
     cwd: '/tmp',
     model: 'openai/gpt-5',
     thinkingLevel: '',
-    status: 'idle',
     stateChangeSeq: 1,
     completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 0,
     updatedAt: 0,
     ...extra,
-  }
+  })
 }
 
 export const DEFAULT_SWARM_CONVERSATIONS: ConversationSummary[] = [
   convSummary(50, '主控协同任务', { tags: ['swarm-coordinator'] }),
-  convSummary(51, 'author 工作区', { tags: ['swarm-worker'], status: 'working', doing: 'writing auth module' }),
+  convSummary(51, 'author 工作区', {
+    tags: ['swarm-worker'],
+    status: 'working',
+    doing: 'writing auth module',
+  }),
   convSummary(52, 'verifier 审阅', { tags: ['swarm-worker'] }),
 ]
+
+export function makeBoardGroup(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 'grp-live',
+    title: '协同审改组',
+    objective: '零回归完成鉴权改造',
+    coordinatorConversationId: 50,
+    status: 'active',
+    activeWorkerCount: 2,
+    headSeq: 3,
+    createdAt: Date.now() - 3 * 60_000,
+    updatedAt: 2000,
+    ...overrides,
+  }
+}
+
+export function makeBoardMember(
+  name: string,
+  conversationId: number,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    name,
+    conversationId,
+    profileId: 'coder',
+    access: 'readwrite',
+    isolation: 'inherit',
+    nodeId: 'local',
+    cwd: '/repo',
+    lifecycle: 'active',
+    readCursorSeq: 1,
+    pendingWakeupSeq: 1,
+    createdAt: 1000,
+    liveState: 'working',
+    ...overrides,
+  }
+}
+
+export function makeBoardPost(
+  seq: number,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const to = (overrides['to'] as string[] | undefined) ?? ['verifier']
+  return {
+    seq,
+    groupId: 'grp-live',
+    from: 'author',
+    to,
+    resolvedTargets: to,
+    wake: true,
+    kind: 'handoff',
+    refs: [],
+    body: `Post #${seq}`,
+    createdAt: 1000 + seq * 1000,
+    ...overrides,
+  }
+}
+
+export function makeReceiptEntry(
+  id: string,
+  meta: Record<string, unknown>,
+  extraData: Record<string, unknown> = {},
+): { id: string; kind: string; data: Record<string, unknown> } {
+  return {
+    id,
+    kind: 'helmx.input',
+    data: {
+      ...extraData,
+      meta: { renderer: 'swarm:board-report', groupId: 'grp-live', ...meta },
+    },
+  }
+}
 
 export function coordinatorIndexFixture(): Record<string, unknown> {
   return {
@@ -105,76 +185,36 @@ export function coordinatorIndexFixture(): Record<string, unknown> {
 
 export function boardViewFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
-    group: {
-      id: 'grp-live',
-      title: '协同审改组',
-      objective: '零回归完成鉴权改造',
-      coordinatorConversationId: 50,
-      status: 'active',
-      activeWorkerCount: 2,
-      headSeq: 3,
-      createdAt: Date.now() - 3 * 60_000,
-      updatedAt: 2000,
-    },
-    headline: {
-      text: 'author handoff #2 awaiting verifier',
-      tone: 'info',
-      kind: 'normal',
-    },
+    group: makeBoardGroup(),
+    headline: { text: 'author handoff #2 awaiting verifier', tone: 'info', kind: 'normal' },
     members: [
-      {
-        name: 'author',
-        conversationId: 51,
-        profileId: 'coder',
-        access: 'readwrite',
+      makeBoardMember('author', 51, {
         isolation: 'worktree',
-        nodeId: 'local',
         cwd: '/repo-wt/author',
         worktreeId: 'wt-author-1',
-        lifecycle: 'active',
-        readCursorSeq: 1,
-        pendingWakeupSeq: 1,
         lastPostSeq: 2,
-        createdAt: 1000,
         liveState: 'done',
         model: 'openai/gpt-5',
-      },
-      {
-        name: 'verifier',
-        conversationId: 52,
+      }),
+      makeBoardMember('verifier', 52, {
         profileId: 'reviewer',
         access: 'readonly',
-        isolation: 'inherit',
-        nodeId: 'local',
-        cwd: '/repo',
-        lifecycle: 'active',
-        readCursorSeq: 1,
         pendingWakeupSeq: 2,
-        createdAt: 1000,
         liveState: 'working',
         model: 'anthropic/claude-sonnet-4-5',
-      },
+      }),
     ],
     posts: [
-      {
-        seq: 1,
-        groupId: 'grp-live',
+      makeBoardPost(1, {
         from: 'coordinator',
         to: ['author'],
-        resolvedTargets: ['author'],
-        wake: true,
         kind: 'brief',
-        refs: [],
         body: 'Implement token refresh in isolated worktree.',
         createdAt: 1100,
-      },
-      {
-        seq: 2,
-        groupId: 'grp-live',
+      }),
+      makeBoardPost(2, {
         from: 'author',
         to: ['verifier'],
-        resolvedTargets: ['verifier'],
-        wake: true,
         kind: 'handoff',
         refs: [1],
         body: 'Token refresh implemented, ready for review.',
@@ -186,7 +226,7 @@ export function boardViewFixture(overrides: Record<string, unknown> = {}): Recor
           changedFilesPreview: ['src/auth.ts'],
         },
         createdAt: 1500,
-      },
+      }),
     ],
     activeWorkingMembers: ['verifier'],
     ...overrides,
@@ -203,14 +243,30 @@ export function toolViewProps(overrides: Partial<ToolViewProps> = {}): ToolViewP
   }
 }
 
-const EMPTY_SESSION_DOC_STATE = Object.freeze({
-  hasValue: false,
-  deleted: false,
-  connected: false,
-})
+export async function selectSwarmGroupOption(
+  host: HTMLElement,
+  predicate: (el: HTMLElement) => boolean,
+  flush = false,
+): Promise<HTMLElement[]> {
+  const trigger = host.querySelector<HTMLButtonElement>('.sw-panel-switcher .helmx-select-trigger')!
+  await actKey(trigger, 'Enter')
+  const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+  const target = options.find(predicate)!
+  await actClick(target)
+  if (flush) await flushMacrotask(0)
+  return options
+}
 
+const EMPTY_SESSION_DOC_STATE = Object.freeze({ hasValue: false, deleted: false, connected: false })
+const noopUnsub = () => {}
 const noopEnsurePluginDoc = async (): Promise<unknown> => undefined
 const noopLoadConversationDetail = async (): Promise<void> => {}
+
+export interface SwarmMountHandle {
+  host: HTMLElement
+  unmount: () => void
+  subscribedSessionKeys: PluginSessionDocKey[]
+}
 
 export interface SwarmDomHarness {
   rawModule: Record<string, unknown>
@@ -229,7 +285,14 @@ export interface SwarmDomHarness {
     element: React.ReactElement,
     conversations?: ConversationSummary[],
     options?: { serverNowMs?: number },
-  ): Promise<{ host: HTMLElement; unmount: () => void; subscribedSessionKeys: PluginSessionDocKey[] }>
+  ): Promise<SwarmMountHandle>
+  withMount<T>(
+    ctx: PluginClientContextType,
+    element: React.ReactElement,
+    fn: (mounted: SwarmMountHandle) => Promise<T> | T,
+    conversations?: ConversationSummary[],
+    options?: { serverNowMs?: number },
+  ): Promise<T>
   dispose(): void
 }
 
@@ -258,7 +321,10 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
   }
 
   let stubDocs: Record<string, unknown> = {}
-  let stubSessionStates: Record<string, { value: unknown; hasValue: boolean; deleted: boolean; connected: boolean }> = {}
+  let stubSessionStates: Record<
+    string,
+    { value: unknown; hasValue: boolean; deleted: boolean; connected: boolean }
+  > = {}
   let stubConversationLives: Record<number, unknown> = {}
   let stubPendingAsks: unknown[] = []
   let stubLoadErrors: Record<string, string> = {}
@@ -272,13 +338,11 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
   }): void {
     if (options.docs !== undefined) stubDocs = options.docs
     if (options.sessionDocs !== undefined) {
-      const next: typeof stubSessionStates = {}
-      for (const [k, v] of Object.entries(options.sessionDocs)) {
-        if (v !== undefined) {
-          next[k] = { value: v, hasValue: true, deleted: false, connected: true }
-        }
-      }
-      stubSessionStates = next
+      stubSessionStates = Object.fromEntries(
+        Object.entries(options.sessionDocs)
+          .filter(([, v]) => v !== undefined)
+          .map(([k, v]) => [k, { value: v, hasValue: true, deleted: false, connected: true }]),
+      )
     }
     if (options.conversationLives !== undefined) stubConversationLives = options.conversationLives
     if (options.pendingAsks !== undefined) stubPendingAsks = options.pendingAsks
@@ -287,17 +351,13 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
 
   function resetDefaultStubs(): void {
     setStubState({
-      docs: {
-        index: { workers: [], groups: [] },
-        'board-badges': { byConversation: {} },
-      },
+      docs: { index: { workers: [], groups: [] }, 'board-badges': { byConversation: {} } },
       sessionDocs: {},
       conversationLives: {},
       pendingAsks: [],
       loadErrors: {},
     })
   }
-
   resetDefaultStubs()
 
   let sharedHost: HTMLDivElement | undefined
@@ -305,7 +365,7 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
   let mountSeq = 0
 
   function ensureSharedRoot(): { host: HTMLDivElement; root: Root } {
-    if (sharedHost === undefined || !sharedHost.isConnected || sharedRoot === undefined) {
+    if (!sharedHost?.isConnected || sharedRoot === undefined) {
       sharedHost = document.createElement('div')
       document.body.appendChild(sharedHost)
       sharedRoot = createRoot(sharedHost)
@@ -333,18 +393,14 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
       openScreen: () => {},
       openSplitScreen: () => {},
       openAgentStandby: () => {},
-      openConversationDrawer: (id) => {
-        drawerCalls.push(id)
-      },
+      openConversationDrawer: (id) => { drawerCalls.push(id) },
       openArtifact: () => {},
       openWorkbench: (panelId, params) => {
         workbenchCalls.push(panelId)
         workbenchParamCalls.push(params)
       },
       closeWorkbench: () => {},
-      notify: (message, tone) => {
-        notifyCalls.push({ message, tone })
-      },
+      notify: (message, tone) => { notifyCalls.push({ message, tone }) },
       getPluginDoc: async () => undefined,
       getPluginSessionDoc: async () => undefined,
       conversationId: 1,
@@ -367,30 +423,21 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
     element: React.ReactElement,
     conversations: ConversationSummary[] = DEFAULT_SWARM_CONVERSATIONS,
     options?: { serverNowMs?: number },
-  ): Promise<{ host: HTMLElement; unmount: () => void; subscribedSessionKeys: PluginSessionDocKey[] }> {
+  ): Promise<SwarmMountHandle> {
     const { host, root } = ensureSharedRoot()
     const pluginDocs: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(stubDocs)) {
-      if (v !== undefined) {
-        pluginDocs[`builtin:swarm/${k}`] = v
-      }
+      if (v !== undefined) pluginDocs[`builtin:swarm/${k}`] = v
     }
     const subscribedSessionKeys: PluginSessionDocKey[] = []
-    const subscribeSessionDoc = (key: PluginSessionDocKey): (() => void) => {
-      subscribedSessionKeys.push(key)
-      return () => {}
-    }
-    const getSessionDocState = (key: PluginSessionDocKey) =>
-      stubSessionStates[`${key.pluginId}/${key.docName}/${key.conversationId}`] ?? EMPTY_SESSION_DOC_STATE
-    const noopUnsub = () => {}
     const emptyAsks: AskSpec[] = []
     const pluginsSnapshot = { plugins: [], screens: [] }
     const emptySlotItems: ReadonlyArray<never> = []
     const pendingAsksByConv = new Map<number, AskSpec[]>()
     for (const ask of stubPendingAsks as AskSpec[]) {
-      const list = pendingAsksByConv.get(ask.conversationId)
-      if (list === undefined) pendingAsksByConv.set(ask.conversationId, [ask])
-      else list.push(ask)
+      const list = pendingAsksByConv.get(ask.conversationId) ?? []
+      list.push(ask)
+      pendingAsksByConv.set(ask.conversationId, list)
     }
     const hostPort = {
       getAuthenticated: () => false,
@@ -411,15 +458,16 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
       subscribeLoadError: () => noopUnsub,
       getPluginsSnapshot: () => pluginsSnapshot,
       subscribePlugins: () => noopUnsub,
-      slots: {
-        collectItems: () => emptySlotItems,
-        renderItem: () => null,
-      },
+      slots: { collectItems: () => emptySlotItems, renderItem: () => null },
       getPluginDocValue: (docKey: string) => (Object.hasOwn(pluginDocs, docKey) ? pluginDocs[docKey] : undefined),
       subscribePluginDoc: () => noopUnsub,
       ensurePluginDoc: noopEnsurePluginDoc,
-      subscribeSessionDoc,
-      getSessionDocState,
+      subscribeSessionDoc: (key: PluginSessionDocKey) => {
+        subscribedSessionKeys.push(key)
+        return noopUnsub
+      },
+      getSessionDocState: (key: PluginSessionDocKey) =>
+        stubSessionStates[`${key.pluginId}/${key.docName}/${key.conversationId}`] ?? EMPTY_SESSION_DOC_STATE,
       loadConversationDetail: noopLoadConversationDetail,
       markdown: {
         view: ({ text, className, onLinkClick, conversationId }: MarkdownViewProps) =>
@@ -442,11 +490,7 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
         e(
           PluginClientHostContext.Provider,
           { value: hostPort },
-          e(
-            PluginClientContext.Provider,
-            { value: ctx },
-            e(React.Fragment, { key: renderKey }, element),
-          ),
+          e(PluginClientContext.Provider, { value: ctx }, e(React.Fragment, { key: renderKey }, element)),
         ),
       )
     })
@@ -455,10 +499,23 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
       host,
       subscribedSessionKeys,
       unmount: () => {
-        if (sharedRoot !== undefined) {
-          act(() => sharedRoot?.render(null))
-        }
+        if (sharedRoot !== undefined) act(() => sharedRoot?.render(null))
       },
+    }
+  }
+
+  async function withMount<T>(
+    ctx: PluginClientContextType,
+    element: React.ReactElement,
+    fn: (mounted: SwarmMountHandle) => Promise<T> | T,
+    conversations?: ConversationSummary[],
+    options?: { serverNowMs?: number },
+  ): Promise<T> {
+    const mounted = await mount(ctx, element, conversations, options)
+    try {
+      return await fn(mounted)
+    } finally {
+      mounted.unmount()
     }
   }
 
@@ -473,13 +530,5 @@ export async function createSwarmDomHarness(): Promise<SwarmDomHarness> {
     resetHappyDom()
   }
 
-  return {
-    rawModule,
-    components,
-    makeSpyCtx,
-    setStubState,
-    resetDefaultStubs,
-    mount,
-    dispose,
-  }
+  return { rawModule, components, makeSpyCtx, setStubState, resetDefaultStubs, mount, withMount, dispose }
 }

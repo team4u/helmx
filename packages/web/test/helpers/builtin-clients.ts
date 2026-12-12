@@ -3,10 +3,20 @@
  * 编译产物（tsx 执行 kernel 编译器源码；浏览器 ESM 经 data: URL 导入，共享宿主
  * React/SDK）。默认只替换数据 hooks 以构造状态；上下文始终读取真实 Provider。
  */
-import { useContext, useSyncExternalStore } from 'react'
+import * as React from 'react'
+import { act, useContext, useState, useSyncExternalStore } from 'react'
 import { fileURLToPath } from 'node:url'
 import * as HelmxPluginClient from '@helmx/plugin-client'
-import type { ConversationSummary, HostModelsSlice, HostNodesSlice } from '@helmx/protocol/browser'
+import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import type {
+  ConversationSummary,
+  HostModelsSlice,
+  HostNodesSlice,
+  OpenWorkspaceFileOptions,
+  PluginClientContext as PluginClientContextType,
+  PluginSummary,
+} from '@helmx/protocol/browser'
+import { flushMacrotask } from './dom-harness.js'
 import { importCompiledPluginClient, mountPluginNamespaceGlobals } from './plugin-namespace.js'
 
 export interface BuiltinClientStubOptions {
@@ -124,4 +134,264 @@ export async function importBuiltinClientModule(
   const root = CLIENT_ROOTS[pluginId]
   if (root === undefined) throw new Error(`未知内置插件 clientRoot：${pluginId}`)
   return importCompiledPluginClient(pluginId, root, moduleRef)
+}
+
+export interface BuiltinHostHarnessLogs {
+  actions: Array<{ pluginId: string; actionId: string; input: Record<string, unknown> }>
+  submissions: Array<{ conversationId: number; text: string; whenBusy?: string }>
+  screens: string[]
+  splitScreens: string[]
+  workbenchOpens: Array<{ panelId?: string; conversationId?: number; params?: Record<string, unknown> }>
+  workspaceFileOpens: OpenWorkspaceFileOptions[]
+  workbenchCloses: number
+  events: string[]
+  paramUpdates: Array<{ patch: Record<string, string | undefined>; push?: boolean }>
+  notices: Array<{ message: string; tone: string }>
+}
+
+export interface BuiltinHostMountHandle {
+  container: HTMLDivElement
+  setParams: (next: Record<string, string>) => Promise<void>
+  rerender: (next: React.ReactElement) => Promise<void>
+  unmount: () => void
+}
+
+export function createBuiltinHostHarness(options: {
+  pluginId: string
+  locale?: HelmxLocale
+  conversationId?: number
+  conversations?: ConversationSummary[]
+  plugins?: PluginSummary[]
+  onAction?: (pluginId: string, actionId: string, input: Record<string, unknown>) => unknown
+}) {
+  const e = React.createElement
+  const locale = options.locale ?? 'en'
+  let currentConversations = [...(options.conversations ?? [])]
+  const convListeners = new Set<() => void>()
+  const logs: BuiltinHostHarnessLogs = {
+    actions: [],
+    submissions: [],
+    screens: [],
+    splitScreens: [],
+    workbenchOpens: [],
+    workspaceFileOpens: [],
+    workbenchCloses: 0,
+    events: [],
+    paramUpdates: [],
+    notices: [],
+  }
+  const emptyAsks: [] = []
+  const pluginsSnapshot = { plugins: options.plugins ?? [], screens: [] }
+  const docState = { hasValue: false, deleted: false, connected: true, value: undefined }
+
+  const port: HelmxPluginClient.PluginClientHostPort = {
+    getAuthenticated: () => true,
+    subscribeAuthenticated: NOOP_SUBSCRIBE,
+    getTheme: () => 'dark',
+    getLocale: () => locale,
+    subscribePrefs: NOOP_SUBSCRIBE,
+    getConversations: () => currentConversations,
+    subscribeConversations: (listener) => {
+      convListeners.add(listener)
+      return () => { convListeners.delete(listener) }
+    },
+    getConversationSummary: (id) => currentConversations.find((c) => c.id === id),
+    subscribeConversationSummary: (_id, listener) => {
+      convListeners.add(listener)
+      return () => { convListeners.delete(listener) }
+    },
+    getConversationDetail: () => undefined,
+    subscribeConversationDetail: NOOP_SUBSCRIBE,
+    getConversationLive: () => undefined,
+    subscribeConversationLive: NOOP_SUBSCRIBE,
+    getConversationPendingAsks: () => emptyAsks,
+    subscribeConversationPendingAsks: NOOP_SUBSCRIBE,
+    getLoadError: () => undefined,
+    subscribeLoadError: NOOP_SUBSCRIBE,
+    getPluginsSnapshot: () => pluginsSnapshot,
+    subscribePlugins: NOOP_SUBSCRIBE,
+    getPluginDocValue: () => undefined,
+    subscribePluginDoc: NOOP_SUBSCRIBE,
+    ensurePluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    subscribeSessionDoc: NOOP_SUBSCRIBE,
+    getSessionDocState: () => docState,
+    invokePluginAction: async (pluginId, actionId, input) => {
+      const rec = (input ?? {}) as Record<string, unknown>
+      logs.actions.push({ pluginId, actionId, input: rec })
+      return options.onAction ? options.onAction(pluginId, actionId, rec) : {}
+    },
+    submitConversationInput: async (conversationId, input) => {
+      logs.submissions.push({ conversationId, text: input.text, whenBusy: input.whenBusy })
+    },
+    openTarget: (target, opts) => {
+      if (opts?.split === true) {
+        logs.events.push(`openSplitScreen:${target}`)
+        logs.splitScreens.push(target)
+      } else {
+        logs.events.push(`openScreen:${target}`)
+        logs.screens.push(target)
+      }
+    },
+    openAgentStandby: () => {},
+    openConversationDrawer: () => {},
+    openArtifactPreview: () => {},
+    openWorkspaceFile: async (opts) => {
+      logs.workspaceFileOpens.push(opts)
+      return true
+    },
+    openWorkbench: (opts) => {
+      logs.events.push(`openWorkbench:${opts?.tab ?? ''}`)
+      logs.workbenchOpens.push({
+        ...(opts?.tab !== undefined ? { panelId: opts.tab } : {}),
+        ...(opts?.conversationId !== undefined ? { conversationId: opts.conversationId } : {}),
+        ...(opts?.params !== undefined ? { params: opts.params } : {}),
+      })
+    },
+    setWorkbenchOpen: (open) => {
+      if (!open) {
+        logs.events.push('closeWorkbench')
+        logs.workbenchCloses += 1
+      }
+    },
+    setWorkbenchTab: () => {},
+    notify: (message, tone) => { logs.notices.push({ message, tone }) },
+    loadConversationDetail: () => undefined,
+    slots: { collectItems: () => [], renderItem: () => null },
+    markdown: {
+      view: ({ text }: { text: string }) => e('div', null, text),
+      codeBlock: ({ code }: { code: string }) => e('pre', null, code),
+    },
+  }
+
+  const ctx: PluginClientContextType = {
+    pluginId: options.pluginId,
+    callAction: (actionId, input, callOpts) =>
+      port.invokePluginAction(callOpts?.pluginId ?? options.pluginId, actionId, input, callOpts?.conversationId),
+    fetchRoute: async () => { throw new Error('fetchRoute unused') },
+    submitInput: (text, submitOpts) =>
+      port.submitConversationInput(submitOpts?.conversationId ?? 1, {
+        text,
+        origin: 'human',
+        whenBusy: submitOpts?.whenBusy,
+      }),
+    openScreen: (target) => port.openTarget(target),
+    openSplitScreen: (target) => port.openTarget(target, { split: true }),
+    openAgentStandby: (profileId, opts) => port.openAgentStandby(profileId, opts),
+    openConversationDrawer: () => {},
+    openArtifact: () => {},
+    openWorkspaceFile: (opts) =>
+      port.openWorkspaceFile!({
+        conversationId: opts.conversationId ?? options.conversationId ?? 1,
+        path: opts.path,
+        ...(opts.startLine !== undefined ? { startLine: opts.startLine } : {}),
+        ...(opts.endLine !== undefined ? { endLine: opts.endLine } : {}),
+      }),
+    openWorkbench: (panelId, params) => {
+      const resolved =
+        panelId === undefined || panelId.trim() === ''
+          ? undefined
+          : panelId.startsWith('plugin:') || panelId === 'artifacts' || panelId === 'files'
+            ? panelId
+            : `plugin:${options.pluginId}/${panelId}`
+      port.openWorkbench?.({
+        ...(resolved !== undefined ? { tab: resolved } : {}),
+        ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
+        ...(params !== undefined ? { params } : {}),
+      })
+    },
+    closeWorkbench: () => port.setWorkbenchOpen(false),
+    notify: (message, tone = 'info') => port.notify(message, tone),
+    getPluginDoc: async () => undefined,
+    getPluginSessionDoc: async () => undefined,
+    ...(options.conversationId !== undefined ? { conversationId: options.conversationId } : {}),
+    theme: 'dark',
+    locale,
+    translate: (text) => resolveLocalizedText(text, locale),
+  }
+
+  const updateConversation = async (next: ConversationSummary): Promise<void> => {
+    currentConversations = currentConversations.some((c) => c.id === next.id)
+      ? currentConversations.map((c) => (c.id === next.id ? next : c))
+      : [...currentConversations, next]
+    await act(async () => { for (const listener of convListeners) listener() })
+    await act(async () => { await flushMacrotask(0) })
+  }
+
+  const mount = async (
+    element: React.ReactElement,
+    initialParams?: Record<string, string>,
+  ): Promise<BuiltinHostMountHandle> => {
+    const { createRoot } = await import('react-dom/client')
+    const container = document.createElement('div')
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    let setExternalParams: ((next: Record<string, string>) => void) | undefined
+    let setExternalElement: ((next: React.ReactElement) => void) | undefined
+
+    function Wrapper() {
+      const [params, setParamsState] = useState<Record<string, string>>(() => ({ ...(initialParams ?? {}) }))
+      const [currentElement, setCurrentElement] = useState<React.ReactElement>(element)
+      setExternalParams = setParamsState
+      setExternalElement = setCurrentElement
+      const scope = {
+        params,
+        isSplit: false,
+        setParams: (patch: Record<string, string | undefined>, opts?: { push?: boolean }) => {
+          logs.paramUpdates.push({ patch, ...(opts?.push !== undefined ? { push: opts.push } : {}) })
+          setParamsState((prev) => {
+            const next = { ...prev }
+            for (const [k, v] of Object.entries(patch)) {
+              if (v === undefined || v === '') delete next[k]
+              else next[k] = v
+            }
+            return next
+          })
+        },
+      }
+      return e(
+        HelmxPluginClient.PluginClientHostContext.Provider,
+        { value: port },
+        e(
+          HelmxPluginClient.PluginClientContext.Provider,
+          { value: ctx },
+          e(HelmxPluginClient.ScreenParamsContext.Provider, { value: scope }, currentElement),
+        ),
+      )
+    }
+
+    await act(async () => { root.render(e(Wrapper)) })
+    await act(async () => { await flushMacrotask(0) })
+
+    return {
+      container,
+      setParams: async (next) => {
+        await act(async () => { setExternalParams?.(next) })
+        await act(async () => { await flushMacrotask(0) })
+      },
+      rerender: async (next) => {
+        await act(async () => { setExternalElement?.(next) })
+        await act(async () => { await flushMacrotask(0) })
+      },
+      unmount: () => {
+        act(() => root.unmount())
+        container.remove()
+      },
+    }
+  }
+
+  const withMount = async <T>(
+    element: React.ReactElement,
+    fn: (handle: BuiltinHostMountHandle) => Promise<T> | T,
+    initialParams?: Record<string, string>,
+  ): Promise<T> => {
+    const handle = await mount(element, initialParams)
+    try {
+      return await fn(handle)
+    } finally {
+      handle.unmount()
+    }
+  }
+
+  return { port, ctx, logs, updateConversation, mount, withMount }
 }
