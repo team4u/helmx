@@ -63,6 +63,8 @@ function assertSessionDocId(conversationId: number): void {
 export class PluginDocRegistry {
   // The HTTP route identifies both kinds by (pluginId, name). Keep exactly one entry per route.
   private readonly docs = new Map<string, Map<string, Registration>>()
+  /** Names whose registration is still running plugin code (initial getters, redactor). */
+  private readonly reserved = new Set<string>()
 
   constructor(
     private readonly store: PluginDocStore,
@@ -101,19 +103,20 @@ export class PluginDocRegistry {
           501, { pluginId, name })
       }
     }
+    const route = `${pluginId}\0${name}`
     const previous = this.docs.get(pluginId)?.get(name)
-    if (previous) {
-      const reason = kind === 'doc' && previous.kind === 'doc'
+    if (previous || this.reserved.has(route)) {
+      const reason = kind === 'doc' && previous?.kind === 'doc'
         ? `doc ${name}`
         : `document name ${name} (doc and sessionDoc share one namespace)`
       throw new HelmxError('duplicate_doc', `Plugin ${pluginId} declared duplicate ${reason}`, 409)
     }
 
-    return { isPublic, durable, label }
+    return { isPublic, durable, label, route }
   }
 
   private prepare<T>(pluginId: string, name: string, kind: Registration['kind'], initial: T, opts?: PluginDocOptions) {
-    const { isPublic, durable, label } = this.validateDeclaration(pluginId, name, kind, opts)
+    const { isPublic, durable, label, route } = this.validateDeclaration(pluginId, name, kind, opts)
     // Reject before mutating either the mirror or transient state, even for initial values.
     const encode = (next: T, conversationId?: number) => {
       const value = redactJsonValue(next, this.options.redactText ?? identity) as T
@@ -138,7 +141,15 @@ export class PluginDocRegistry {
       }
       return { value, json }
     }
-    const fallback = encode(initial).value
+    // Reserve the route before plugin code runs: a re-entrant registration of the same name must meet the
+    // duplicate check instead of being overwritten and escaping conversation/plugin cleanup.
+    this.reserved.add(route)
+    let fallback: T
+    try {
+      fallback = encode(initial).value
+    } finally {
+      this.reserved.delete(route)
+    }
     const docs = this.docs.get(pluginId) ?? new Map<string, Registration>()
     this.docs.set(pluginId, docs)
     return { docs, isPublic, durable, fallback, encode }

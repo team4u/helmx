@@ -483,6 +483,46 @@ test('PluginDocRegistry: event/snapshot mutation isolation and stale conversatio
   assert.deepEqual([trS.listConversationIds(), durS.listConversationIds()], [[], []]);
 });
 
+test('PluginDocRegistry: a same-name registration re-entered from an initial value getter meets the duplicate check', () => {
+  for (const [outer, inner] of [['doc', 'sessionDoc'], ['sessionDoc', 'doc']] as const) {
+    const f = createSessionFixture()
+    const opts = { public: true, durable: false }
+    const register = (kind: 'doc' | 'sessionDoc', value: unknown) => kind === 'doc'
+      ? f.registry.registerDoc('test-plugin', 'state', value, opts, f.assertUsable)
+      : f.registry.registerSessionDoc('test-plugin', 'state', value, opts, f.assertUsable)
+    let innerError: unknown
+    const initial = {
+      get trap(): number {
+        try {
+          register(inner, {})
+        } catch (error) {
+          innerError = error
+        }
+        return 1
+      },
+    }
+    register(outer, initial)
+    assert.ok(innerError instanceof HelmxError && innerError.code === 'duplicate_doc', `${outer} over ${inner}: the inner registration must be rejected`)
+    // The outer registration is the only live one and is still released with its plugin.
+    assert.deepEqual(f.registry.listPublicDocDescriptors('test-plugin').map((d) => d.kind), [outer])
+    f.registry.clear('test-plugin')
+    assert.deepEqual(f.registry.listPublicDocDescriptors('test-plugin'), [])
+  }
+
+  // An uncaught rejection inside the getter fails the outer registration and leaves nothing behind.
+  const f = createSessionFixture()
+  const bomb = {
+    get trap(): never {
+      return f.registry.registerSessionDoc('test-plugin', 'state', {}, undefined, f.assertUsable) as never
+    },
+  }
+  assert.throws(
+    () => f.registry.registerDoc('test-plugin', 'state', bomb, undefined, f.assertUsable),
+    (err: unknown) => err instanceof HelmxError && err.code === 'duplicate_doc',
+  )
+  assert.deepEqual(f.registry.listPublicDocDescriptors('test-plugin'), [])
+});
+
 test('CapabilityRegistry: tool/action declaration, list projection, and scope validation', async () => {
   const cap = new CapabilityRegistry();
   const tracker = new PluginTaskTracker();
