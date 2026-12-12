@@ -16,7 +16,7 @@ import {
 } from '@helmx/protocol';
 import { isOutsideBase, normalizeContainmentPath } from './client-paths.js';
 import { verifyDeclaredPrebuiltDir } from './external-loader.js';
-import { inspectPluginDirManifest, readManifestMeta } from './plugin-manifest.js';
+import { inspectPluginDirManifest, readManifestClientDependencies, readManifestMeta } from './plugin-manifest.js';
 import { commandError, tailLines, type RunResult } from './package-runner.js';
 
 const COPY_IGNORE = new Set(['node_modules', '.git', '.staging']);
@@ -243,8 +243,9 @@ export async function installRuntimeDeps(
   stage: PackageStage,
 ): Promise<void> {
   const inspected = inspectPluginDirManifest(dir);
+  const declaredClientSpecs = readManifestClientDependencies(inspected);
   const prebuiltDir = verifyDeclaredPrebuiltDir(dir, inspected);
-  const clientSpecs = prebuiltDir !== undefined ? [] : inspected.clientDependencies;
+  const clientSpecs = prebuiltDir !== undefined ? [] : declaredClientSpecs;
   const parsedPkg = inspected.packageJson;
   const ranges = new Map<string, string>();
   let hasBackendRuntimeDeps = false;

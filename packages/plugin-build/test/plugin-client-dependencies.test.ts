@@ -43,6 +43,7 @@ import {
 import { externalPluginsDir } from '../src/installed-plugins-dir.js'
 import {
   inspectPluginDirManifest,
+  readManifestClientDependencies,
   readManifestMeta,
   resolvePluginClientBuildPlan,
   resolvePluginEntryFromManifest,
@@ -150,22 +151,24 @@ test('plugin.json and package.json helmx.clientDependencies merge and deduplicat
     name: 'chart-plugin-pkg',
     helmx: { clientDependencies: ['fake-chart-lib', 'other-lib'] },
   })
-  assert.deepEqual(inspectPluginDirManifest(dir).clientDependencies, ['fake-chart-lib', 'other-lib'])
+  assert.deepEqual(readManifestClientDependencies(inspectPluginDirManifest(dir)), ['fake-chart-lib', 'other-lib'])
 
   const bad = makePluginDir({ clientDeps: ['../escape'] })
-  throwsCode(() => inspectPluginDirManifest(bad), 'plugin_manifest_invalid')
+  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(bad)), 'plugin_manifest_invalid')
   const badAbs = makePluginDir({ clientDeps: ['/abs/path'] })
-  throwsCode(() => inspectPluginDirManifest(badAbs), 'plugin_manifest_invalid')
+  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badAbs)), 'plugin_manifest_invalid')
+  const badSpace = makePluginDir({ clientDeps: [' fake-chart-lib '] })
+  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badSpace)), 'plugin_manifest_invalid')
 
   const badPkg = makePluginDir()
   writeJson(join(badPkg, 'package.json'), { name: 'x', helmx: { clientDependencies: [42] } })
-  throwsCode(() => inspectPluginDirManifest(badPkg), 'plugin_manifest_invalid')
+  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badPkg)), 'plugin_manifest_invalid')
 
   const badName = makePluginDir({ clientDeps: ['foo:bar'] })
-  throwsCode(() => inspectPluginDirManifest(badName), 'plugin_manifest_invalid')
+  throwsCode(() => readManifestClientDependencies(inspectPluginDirManifest(badName)), 'plugin_manifest_invalid')
 })
 
-test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink containment, helmx.main js->ts preference, and CLI build-plan error codes', () => {
+test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink containment, stage-scoped diagnostics, helmx.main js->ts preference, and CLI build-plan policy', async () => {
   // 1. Escaping symlink for plugin.json or package.json is rejected consistently across loader, CLI, and readManifestMeta.
   const outsideDir = join(workDir, 'outside-manifest')
   mkdirSync(outsideDir, { recursive: true })
@@ -196,49 +199,112 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink contain
   writeJson(join(tsPrefDir, 'package.json'), { name: 'helmx-ts-pref', helmx: { main: 'entry.mjs', clientRoot: './ui' } })
   writeFileSync(join(tsPrefDir, 'entry.mts'), 'export default { id: "helmx-ts-pref", definePlugin() {} }\n')
   writeFileSync(join(tsPrefDir, 'entry.mjs'), 'export default { id: "helmx-ts-pref", definePlugin() {} }\n')
-  const prefEntry = resolvePluginEntryFromManifest(inspectPluginDirManifest(tsPrefDir))
-  assert.equal(prefEntry, realpathSync(join(tsPrefDir, 'entry.mts')))
+  assert.equal(await resolvePluginEntry(tsPrefDir), realpathSync(join(tsPrefDir, 'entry.mts')))
 
   const jsFallbackDir = join(workDir, 'helmx-js-fallback')
   mkdirSync(jsFallbackDir, { recursive: true })
   writeJson(join(jsFallbackDir, 'package.json'), { name: 'helmx-js-fallback', helmx: { main: 'entry.js' } })
   writeFileSync(join(jsFallbackDir, 'entry.js'), 'export default { id: "helmx-js-fallback", definePlugin() {} }\n')
-  assert.equal(resolvePluginEntryFromManifest(inspectPluginDirManifest(jsFallbackDir)), realpathSync(join(jsFallbackDir, 'entry.js')))
+  assert.equal(await resolvePluginEntry(jsFallbackDir), realpathSync(join(jsFallbackDir, 'entry.js')))
 
-  // 3. Invalid/missing main in plugin.json throws 400 plugin_manifest_invalid at entry resolution (not during inspection) and does not fall back to package.json#helmx.main.
+  // 3. Stage-scoped entry diagnostics match loader and standalone contracts:
+  // 3a. plugin.json missing main with numeric clientRoot reports 400 pointing to main (not 500 clientRoot),
+  //     and does not fall back to package.json#helmx.main.
   const noMainDir = join(workDir, 'plugin-json-no-main')
   mkdirSync(noMainDir, { recursive: true })
-  writeJson(join(noMainDir, 'plugin.json'), { id: 'plugin-json-no-main' })
+  writeJson(join(noMainDir, 'plugin.json'), { id: 'plugin-json-no-main', clientRoot: 123 })
   writeJson(join(noMainDir, 'package.json'), { name: 'plugin-json-no-main', helmx: { main: 'entry.js' } })
   writeFileSync(join(noMainDir, 'entry.js'), 'export default {}\n')
-  assert.throws(
-    () => resolvePluginEntryFromManifest(inspectPluginDirManifest(noMainDir)),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid' && err.status === 400,
+  await assert.rejects(
+    resolvePluginEntry(noMainDir),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'plugin_manifest_invalid' &&
+      err.status === 400 &&
+      /plugin\.json main must be a non-empty string/.test(err.message),
   )
 
+  // 3b. plugin.json valid main does not fail entry resolution on a corrupt sibling package.json.
+  const validMainBadPkg = join(workDir, 'valid-main-bad-pkg')
+  mkdirSync(validMainBadPkg, { recursive: true })
+  writeJson(join(validMainBadPkg, 'plugin.json'), { id: 'valid-main-bad-pkg', main: 'index.mjs' })
+  writeFileSync(join(validMainBadPkg, 'index.mjs'), 'export default { id: "valid-main-bad-pkg", definePlugin() {} }\n')
+  writeFileSync(join(validMainBadPkg, 'package.json'), '{corrupt')
+  assert.equal(await resolvePluginEntry(validMainBadPkg), realpathSync(join(validMainBadPkg, 'index.mjs')))
+
+  // 3c. package.json#helmx.main: "" yields 500 for loader and 400 for standalone, both pointing to package.json helmx.main.
+  const emptyHelmxMainDir = join(workDir, 'empty-helmx-main')
+  mkdirSync(emptyHelmxMainDir, { recursive: true })
+  writeJson(join(emptyHelmxMainDir, 'package.json'), { name: 'empty-helmx-main', helmx: { main: '' } })
+  await assert.rejects(
+    resolvePluginEntry(emptyHelmxMainDir),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'plugin_manifest_invalid' &&
+      err.status === 500 &&
+      /package\.json helmx\.main must be a non-empty string/.test(err.message),
+  )
+  assert.throws(
+    () =>
+      resolvePluginEntryFromManifest(
+        inspectPluginDirManifest(emptyHelmxMainDir, { manifestErrorStatus: 400, dirDetailKey: 'pluginDir' }),
+        { pluginJsonMainMode: 'standalone' },
+      ),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'plugin_manifest_invalid' &&
+      err.status === 400 &&
+      /package\.json helmx\.main must be a non-empty string/.test(err.message),
+  )
+
+  // 3d. plugin.json empty main yields 400 at entry resolution while inspectPluginDirManifest succeeds.
   const emptyMainDir = join(workDir, 'plugin-json-empty-main')
   mkdirSync(emptyMainDir, { recursive: true })
   writeJson(join(emptyMainDir, 'plugin.json'), { id: 'plugin-json-empty-main', main: '' })
   const inspectedEmptyMain = inspectPluginDirManifest(emptyMainDir)
   assert.throws(
     () => resolvePluginEntryFromManifest(inspectedEmptyMain),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_manifest_invalid' && err.status === 400,
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'plugin_manifest_invalid' &&
+      err.status === 400 &&
+      /plugin\.json main must be a non-empty string/.test(err.message),
+  )
+  assert.throws(
+    () => resolvePluginEntryFromManifest(inspectedEmptyMain, { pluginJsonMainMode: 'standalone' }),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.code === 'plugin_manifest_invalid' &&
+      err.status === 400 &&
+      /plugin\.json\.main must be a non-empty string/.test(err.message),
   )
 
-  // 4. resolvePluginClientBuildPlan maps invalid manifest shapes to invalid_plugin_manifest, allows omitted main, and resolves relative pluginDir safely.
+  // 4. resolvePluginClientBuildPlan honors CLI caller policy:
+  //    lenient empty clientRoot -> default client/, explicit outDir skips clientDist, trims clientDependencies,
+  //    rejects blank/non-string clientDependencies with invalid_plugin_manifest, and normalizes relative pluginDir.
   const badCliDir = join(workDir, 'bad-cli-manifest')
   mkdirSync(badCliDir, { recursive: true })
-  writeJson(join(badCliDir, 'plugin.json'), { id: 'bad-cli-manifest', clientDependencies: ['../escape'] })
+  writeJson(join(badCliDir, 'plugin.json'), { id: 'bad-cli-manifest', clientDependencies: ['   '] })
   throwsCode(() => resolvePluginClientBuildPlan(badCliDir), 'invalid_plugin_manifest')
 
   const relPlanDir = join(workDir, 'rel-plan-pl')
   mkdirSync(join(relPlanDir, 'client'), { recursive: true })
-  writeJson(join(relPlanDir, 'plugin.json'), { id: 'rel-plan-pl', clientDependencies: ['fake-chart-lib'] })
-  const relPlan = resolvePluginClientBuildPlan(relative(process.cwd(), relPlanDir))
+  writeJson(join(relPlanDir, 'plugin.json'), {
+    id: 'rel-plan-pl',
+    clientRoot: '',
+    clientDist: 2,
+    clientDependencies: [' fake-chart-lib ', 'fake-chart-lib'],
+  })
+  writeJson(join(relPlanDir, 'package.json'), {
+    name: 'rel-plan-pl',
+    helmx: { clientDependencies: ['  other-lib  '] },
+  })
+  const explicitOut = join(workDir, 'override-out')
+  const relPlan = resolvePluginClientBuildPlan(relative(process.cwd(), relPlanDir), { outDir: explicitOut })
   assert.equal(relPlan.pluginId, 'rel-plan-pl')
   assert.equal(relPlan.clientRoot, join(relPlanDir, 'client'))
-  assert.equal(relPlan.outDir, join(relPlanDir, 'dist-client'))
-  assert.deepEqual(relPlan.npmRoots, [{ specifiers: ['fake-chart-lib'], packageRoot: relPlanDir }])
+  assert.equal(relPlan.outDir, explicitOut)
+  assert.deepEqual(relPlan.npmRoots, [{ specifiers: ['fake-chart-lib', 'other-lib'], packageRoot: relPlanDir }])
 })
 
 test('normalizeDefinition maps manifest specifiers to npmDependencies (plugin dir) and strips code-level declarations', async () => {

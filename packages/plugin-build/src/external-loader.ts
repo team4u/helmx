@@ -53,6 +53,9 @@ import {
   MANIFEST_PLUGIN_ID_PATTERN,
   dedupePreserveOrder,
   inspectPluginDirManifest,
+  readManifestClientDependencies,
+  readManifestDependencies,
+  readManifestStringField,
   resolveDeclaredPrebuiltClientPath,
   resolvePluginEntryFromManifest,
   type InspectedPluginDirManifest,
@@ -97,11 +100,14 @@ export async function requirePluginSummary(
  * loudly with `plugin_manifest_missing` (never blindly probing `index.*` or plain `package.json`).
  */
 export async function resolvePluginEntry(dirPath: string): Promise<string> {
-  return resolvePluginEntryFromManifest(inspectPluginDirManifest(dirPath), {
-    missingStatus: 500,
-    readFailureCode: 'plugin_scan_failed',
-    dirDetailKey: 'dirPath',
-  });
+  return resolvePluginEntryFromManifest(
+    inspectPluginDirManifest(dirPath, { readPackageJson: 'when-no-plugin-json' }),
+    {
+      missingStatus: 500,
+      readFailureCode: 'plugin_scan_failed',
+      dirDetailKey: 'dirPath',
+    },
+  );
 }
 
 /** Validates plugin dependencies declared in JS definition (invalid shapes fail explicitly). */
@@ -254,14 +260,15 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   const inspected = inspectPluginDirManifest(dirPath);
   const { dirAbs, dirReal } = inspected;
   // Frontend controlled npm dependencies: external plugins honor manifest declarations anchored to dirPath only.
+  const clientDeps = readManifestClientDependencies(inspected);
   delete normalized.npmDependencies;
-  if (inspected.clientDependencies.length > 0) {
-    normalized.npmDependencies = Object.fromEntries(inspected.clientDependencies.map((spec) => [spec, dirPath]));
+  if (clientDeps.length > 0) {
+    normalized.npmDependencies = Object.fromEntries(clientDeps.map((spec) => [spec, dirPath]));
   }
   // Cross-plugin dependencies: merge & deduplicate code and manifest (`plugin.json` and `package.json#helmx`);
   // self-dependencies are rejected at the host registration boundary.
   const codeDeps = normalizeCodeDependencies(dirPath, definition.id, definition.dependencies);
-  const mergedDeps = dedupePreserveOrder([...codeDeps, ...inspected.dependencies]);
+  const mergedDeps = dedupePreserveOrder([...codeDeps, ...readManifestDependencies(inspected)]);
   if (mergedDeps.length > 0) {
     normalized.dependencies = mergedDeps;
   } else {
@@ -282,9 +289,10 @@ export function normalizeDefinition(definition: PluginDefinition, dirPath: strin
   if (clientRoot === undefined || clientRoot === '') {
     // When not explicitly declared, read `plugin.json` / `package.json#helmx.clientRoot`;
     // only default to the plugin directory itself if no prebuilt `dist-client` bundle exists.
-    if (inspected.clientRoot !== undefined) {
-      const resolvedRoot = resolve(dirPath, inspected.clientRoot);
-      assertContainedInPluginDir(dirPath, dirAbs, dirReal, inspected.clientRoot, resolvedRoot, 'clientRoot');
+    const helmxClientRoot = readManifestStringField(inspected, 'clientRoot');
+    if (helmxClientRoot !== undefined) {
+      const resolvedRoot = resolve(dirPath, helmxClientRoot);
+      assertContainedInPluginDir(dirPath, dirAbs, dirReal, helmxClientRoot, resolvedRoot, 'clientRoot');
       normalized.clientRoot = resolvedRoot;
       return normalized;
     }

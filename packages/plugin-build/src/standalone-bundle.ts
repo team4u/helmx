@@ -45,6 +45,9 @@ import {
   dedupePreserveOrder,
   inspectPluginDirManifest,
   probeContainedPluginEntry,
+  readManifestClientDependencies,
+  readManifestDependencies,
+  readManifestStringField,
   resolveDeclaredPrebuiltClientPath,
   resolvePluginEntryFromManifest,
   type InspectedPluginDirManifest,
@@ -101,6 +104,7 @@ const STANDALONE_ENTRY_FILE_OPTIONS = {
   readFailureCode: 'plugin_manifest_invalid',
   readFailureStatus: 400,
   dirDetailKey: 'pluginDir',
+  pluginJsonMainMode: 'standalone',
 } as const;
 
 const STANDALONE_MANIFEST_OPTIONS = {
@@ -127,6 +131,9 @@ interface ResolvedSourcePlugin {
   name?: LocalizedText;
   description?: LocalizedText;
   version?: string;
+  dependencies: string[];
+  clientDependencies: string[];
+  manifestClientRoot?: string;
 }
 
 function isValidExternalPluginId(id: string): boolean {
@@ -221,6 +228,11 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
   const rawVersion = pluginJson?.['version'] ?? helmxField?.['version'] ?? packageJson?.['version'];
   const version = typeof rawVersion === 'string' && rawVersion.trim().length > 0 ? rawVersion.trim() : undefined;
 
+  const dependencies = readManifestDependencies(manifest);
+  const clientDependencies = readManifestClientDependencies(manifest);
+  const manifestClientRoot = readManifestStringField(manifest, 'clientRoot');
+  readManifestStringField(manifest, 'clientDist');
+
   return {
     dirAbs,
     dirReal,
@@ -230,6 +242,9 @@ function resolveSourcePlugin(options: BuildPluginStandaloneBundleOptions): Resol
     ...(name !== undefined ? { name } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(version !== undefined ? { version } : {}),
+    dependencies,
+    clientDependencies,
+    ...(manifestClientRoot !== undefined ? { manifestClientRoot } : {}),
   };
 }
 
@@ -303,8 +318,7 @@ function resolveClientPlan(
   source: ResolvedSourcePlugin,
   skipOutReal: string | undefined,
 ): ClientBuildPlan {
-  const { dirAbs, dirReal, pluginId, manifest, entryReal } = source;
-  const manifestClientRoot = manifest.clientRoot;
+  const { dirAbs, dirReal, pluginId, manifest, manifestClientRoot, entryReal } = source;
   const dirCmp = normalizeContainmentPath(dirReal);
 
   // 1. Explicit manifest `clientRoot` takes highest priority (always compile fresh from source).
@@ -862,8 +876,8 @@ function buildSlimManifest(source: ResolvedSourcePlugin, hasClient: boolean): Re
   if (hasClient) {
     manifest['clientDist'] = `./${PREBUILT_CLIENT_DIR_NAME}`;
   }
-  if (source.manifest.dependencies.length > 0) {
-    manifest['dependencies'] = [...source.manifest.dependencies];
+  if (source.dependencies.length > 0) {
+    manifest['dependencies'] = [...source.dependencies];
   }
   return manifest;
 }
@@ -948,8 +962,8 @@ export async function buildPluginStandaloneBundle(
         targetModules = filtered;
       }
       const npmRoots: PluginClientNpmRoot[] =
-        source.manifest.clientDependencies.length > 0
-          ? [{ specifiers: source.manifest.clientDependencies, packageRoot: source.dirReal }]
+        source.clientDependencies.length > 0
+          ? [{ specifiers: source.clientDependencies, packageRoot: source.dirReal }]
           : [];
       await buildPluginClientBundleDir({
         pluginId,

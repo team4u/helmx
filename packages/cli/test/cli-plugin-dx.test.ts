@@ -575,6 +575,37 @@ test('plugins build: local prebuilt bundle compilation (--json, --out, --module,
   const compiledCode = await fsp.readFile(path.join(customOut, manifest2.modules['index.tsx']!.entryFile), 'utf8')
   assert.match(compiledCode, /bundled-dep-tag/)
 
+  // 2b. CLI lenient manifest policy: empty clientRoot falls back to default ./client, explicit --out
+  // ignores non-string clientDist, clientDependencies trims whitespace before passing to the compiler,
+  // and whitespace-only clientDependencies rejects with invalid_plugin_manifest.
+  await fsp.writeFile(
+    path.join(pluginDir, 'plugin.json'),
+    JSON.stringify({ id: 'built-pl', main: 'index.ts', clientRoot: '', clientDist: 2, clientDependencies: [' tiny-cli-dep ', 'tiny-cli-dep'] }),
+  )
+  const overrideOut = path.join(dataDir, 'override-out')
+  const build2b = await runCliCaptured(['plugins', 'build', '--dir', pluginDir, '--out', overrideOut, '--json'], env)
+  assert.equal(build2b.code, 0, build2b.err)
+  const build2bBody = JSON.parse(build2b.out) as {
+    outDir: string
+    manifest: { modules: Record<string, { entryFile: string }> }
+  }
+  assert.equal(build2bBody.outDir, overrideOut)
+  const compiled2b = await fsp.readFile(path.join(overrideOut, build2bBody.manifest.modules['index.tsx']!.entryFile), 'utf8')
+  assert.match(compiled2b, /bundled-dep-tag/)
+
+  const blankDepsPlugin = path.join(dataDir, 'blank-deps-pl')
+  await fsp.mkdir(blankDepsPlugin, { recursive: true })
+  await fsp.writeFile(path.join(blankDepsPlugin, 'plugin.json'), JSON.stringify({ id: 'blank-deps-pl', clientDependencies: ['   '] }))
+  const blankDepsRes = await runCliCaptured(['plugins', 'build', blankDepsPlugin, '--json'], env)
+  assert.notEqual(blankDepsRes.code, 0)
+  assert.equal(parseCliError(blankDepsRes).code, 'invalid_plugin_manifest')
+
+  // Restore valid manifest for subsequent outDir guard checks below.
+  await fsp.writeFile(
+    path.join(pluginDir, 'plugin.json'),
+    JSON.stringify({ id: 'built-pl', main: 'index.ts', clientRoot: './client', clientDependencies: ['tiny-cli-dep'] }),
+  )
+
   // 3. Reject missing target directory and escaping clientRoot explicitly
   const missing = await runCliCaptured(['plugins', 'build', path.join(dataDir, 'does-not-exist'), '--json'], env)
   assert.notEqual(missing.code, 0)

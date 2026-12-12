@@ -1,7 +1,7 @@
 /**
- * plugin-manifest.ts: single source of truth for external plugin directory manifest inspection
- * (`plugin.json` and `package.json#helmx`), explicit entrypoint resolution, contained subpath
- * probing, and client build-plan resolution.
+ * plugin-manifest.ts: single source of truth for external plugin directory manifest reading
+ * (`plugin.json` and `package.json#helmx`), stage-scoped field normalization, explicit entrypoint
+ * resolution, contained subpath probing, and CLI client build-plan resolution.
  *
  * IO discipline: only ENOENT/ENOTDIR indicate missing files; EACCES and other IO failures throw explicitly.
  */
@@ -33,20 +33,19 @@ export interface InspectPluginDirManifestOptions {
   readonly ioErrorStatus?: number;
   readonly manifestErrorCode?: ManifestErrorCode;
   readonly manifestErrorStatus?: number;
-  readonly validateDependencies?: boolean;
+  readonly readPackageJson?: 'always' | 'when-no-plugin-json';
 }
 
 export interface InspectedPluginDirManifest {
   readonly dirLabel: string;
   readonly dirAbs: string;
   readonly dirReal: string;
+  readonly dirDetailKey: 'dirPath' | 'pluginDir';
+  readonly manifestErrorCode: ManifestErrorCode;
+  readonly manifestErrorStatus: number;
   readonly pluginJson?: Record<string, unknown>;
   readonly packageJson?: Record<string, unknown>;
   readonly helmxField?: Record<string, unknown>;
-  readonly clientRoot?: string;
-  readonly clientDist?: string;
-  readonly clientDependencies: string[];
-  readonly dependencies: string[];
 }
 
 export interface ResolvePluginEntryOptions {
@@ -55,6 +54,7 @@ export interface ResolvePluginEntryOptions {
   readonly readFailureStatus?: number;
   readonly dirDetailKey?: 'dirPath' | 'pluginDir';
   readonly caseAware?: boolean;
+  readonly pluginJsonMainMode?: 'loader' | 'standalone';
 }
 
 export interface ProbeContainedEntryOptions {
@@ -65,12 +65,6 @@ export interface ProbeContainedEntryOptions {
   readonly inspectErrorDetails?: Record<string, unknown>;
 }
 
-export interface ProbedPluginEntry {
-  readonly absPath: string;
-  readonly realPath: string;
-  readonly stats: Stats;
-}
-
 export interface ResolvedPluginClientBuildPlan {
   readonly pluginId: string;
   readonly dirReal: string;
@@ -79,9 +73,34 @@ export interface ResolvedPluginClientBuildPlan {
   readonly npmRoots: PluginClientNpmRoot[];
 }
 
+interface ManifestReadPolicy {
+  readonly dirDetailKey: 'dirPath' | 'pluginDir';
+  readonly pathDetailKey?: string;
+  readonly ioErrorCode: ManifestIoErrorCode;
+  readonly ioErrorStatus: number;
+  readonly manifestErrorCode: ManifestErrorCode;
+  readonly manifestErrorStatus: number;
+}
+
 type ManifestDirContext = Pick<InspectedPluginDirManifest, 'dirLabel' | 'dirAbs' | 'dirReal'>;
 
+const DEFAULT_READ_POLICY: ManifestReadPolicy = {
+  dirDetailKey: 'dirPath',
+  ioErrorCode: 'plugin_scan_failed',
+  ioErrorStatus: 500,
+  manifestErrorCode: 'plugin_manifest_invalid',
+  manifestErrorStatus: 500,
+};
+
 const describeError = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+const assertContained = (
+  dir: ManifestDirContext,
+  rawPath: string,
+  resolvedPath: string,
+  fieldLabel: string,
+  options?: PluginContainmentErrorOptions,
+): void => assertContainedInPluginDir(dir.dirLabel, dir.dirAbs, dir.dirReal, rawPath, resolvedPath, fieldLabel, options);
 
 function nativeRealpathOrFallback(dirAbs: string): string {
   try {
@@ -113,18 +132,16 @@ function isValidClientDependencySpec(spec: string): boolean {
 }
 
 function normalizeManifestStringList(
-  dirLabel: string,
-  dirDetailKey: 'dirPath' | 'pluginDir',
+  manifest: InspectedPluginDirManifest,
   source: string,
   values: unknown,
   isValid: (item: string) => boolean,
   requirement: string,
-  errorCode: ManifestErrorCode,
 ): string[] {
   if (values === undefined) return [];
   if (!Array.isArray(values) || values.some((v) => typeof v !== 'string' || !isValid(v))) {
-    throw new HelmxError(errorCode, `External plugin ${dirLabel} ${source} must be ${requirement}`, 400, {
-      [dirDetailKey]: dirLabel,
+    throw new HelmxError(manifest.manifestErrorCode, `External plugin ${manifest.dirLabel} ${source} must be ${requirement}`, 400, {
+      [manifest.dirDetailKey]: manifest.dirLabel,
       source,
       values: Array.isArray(values) ? values.map((v) => String(v)) : String(values),
     });
@@ -135,11 +152,10 @@ function normalizeManifestStringList(
 function readOptionalManifestJson(
   dir: ManifestDirContext,
   fileName: 'plugin.json' | 'package.json',
-  options: Required<Pick<InspectPluginDirManifestOptions, 'dirDetailKey' | 'ioErrorCode' | 'ioErrorStatus' | 'manifestErrorCode' | 'manifestErrorStatus'>> &
-    Pick<InspectPluginDirManifestOptions, 'pathDetailKey'>,
+  policy: ManifestReadPolicy,
 ): Record<string, unknown> | undefined {
   const filePath = join(dir.dirAbs, fileName);
-  const { dirDetailKey, ioErrorCode, ioErrorStatus, manifestErrorCode, manifestErrorStatus, pathDetailKey } = options;
+  const { dirDetailKey, ioErrorCode, ioErrorStatus, manifestErrorCode, manifestErrorStatus, pathDetailKey } = policy;
   const baseDetails = { [dirDetailKey]: dir.dirLabel, fileName };
   const failManifest = (message: string): HelmxError =>
     new HelmxError(manifestErrorCode, message, manifestErrorStatus, baseDetails);
@@ -157,7 +173,7 @@ function readOptionalManifestJson(
     throw failIo('Cannot read external plugin', err);
   }
   try {
-    assertContainedInPluginDir(dir.dirLabel, dir.dirAbs, dir.dirReal, fileName, filePath, fileName, {
+    assertContained(dir, fileName, filePath, fileName, {
       errorCode: 'plugin_manifest_invalid',
       accessErrorCode: 'read_failed',
       dirDetailKey,
@@ -196,8 +212,9 @@ function readOptionalManifestJson(
 }
 
 /**
- * Inspects and normalizes `plugin.json` and `package.json#helmx` for `dirPath` in a single
- * containment-checked pass.
+ * Reads `plugin.json` and `package.json#helmx` for `dirPath` in a single containment-checked pass.
+ * Field validation (`main`, `clientRoot`, `clientDist`, `clientDependencies`, `dependencies`) is
+ * deferred to the consuming helpers so each stage reports diagnostics in its own precedence order.
  */
 export function inspectPluginDirManifest(
   dirPath: string,
@@ -205,13 +222,13 @@ export function inspectPluginDirManifest(
 ): InspectedPluginDirManifest {
   const dirAbs = options.dirAbs ?? resolve(dirPath);
   const dirLabel = options.dirLabel ?? dirPath;
-  const readPolicy = {
-    dirDetailKey: options.dirDetailKey ?? ('dirPath' as const),
+  const policy: ManifestReadPolicy = {
+    dirDetailKey: options.dirDetailKey ?? DEFAULT_READ_POLICY.dirDetailKey,
     ...(options.pathDetailKey !== undefined ? { pathDetailKey: options.pathDetailKey } : {}),
-    ioErrorCode: options.ioErrorCode ?? ('plugin_scan_failed' as const),
-    ioErrorStatus: options.ioErrorStatus ?? 500,
-    manifestErrorCode: options.manifestErrorCode ?? ('plugin_manifest_invalid' as const),
-    manifestErrorStatus: options.manifestErrorStatus ?? 500,
+    ioErrorCode: options.ioErrorCode ?? DEFAULT_READ_POLICY.ioErrorCode,
+    ioErrorStatus: options.ioErrorStatus ?? DEFAULT_READ_POLICY.ioErrorStatus,
+    manifestErrorCode: options.manifestErrorCode ?? DEFAULT_READ_POLICY.manifestErrorCode,
+    manifestErrorStatus: options.manifestErrorStatus ?? DEFAULT_READ_POLICY.manifestErrorStatus,
   };
   let dirReal: string;
   if (options.dirReal !== undefined) {
@@ -222,78 +239,113 @@ export function inspectPluginDirManifest(
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
       throw new HelmxError(
-        readPolicy.ioErrorCode,
+        policy.ioErrorCode,
         `Cannot resolve external plugin directory: ${dirAbs} (${describeError(err)})`,
-        readPolicy.ioErrorStatus,
-        { [readPolicy.dirDetailKey]: dirLabel, ...(code !== undefined ? { code } : {}) },
+        policy.ioErrorStatus,
+        { [policy.dirDetailKey]: dirLabel, ...(code !== undefined ? { code } : {}) },
       );
     }
   }
   const dir: ManifestDirContext = { dirLabel, dirAbs, dirReal };
-  const readString = (obj: Record<string, unknown> | undefined, sourceLabel: string, field: string): string | undefined => {
-    const value = obj?.[field];
-    if (value === undefined) return undefined;
-    if (typeof value !== 'string' || value.length === 0) {
-      throw new HelmxError(
-        readPolicy.manifestErrorCode,
-        `External plugin ${dir.dirLabel} ${sourceLabel}.${field} must be a non-empty string`,
-        readPolicy.manifestErrorStatus,
-        { [readPolicy.dirDetailKey]: dir.dirLabel, field, [field]: String(value) },
-      );
-    }
-    return value;
-  };
-
-  const pluginJson = readOptionalManifestJson(dir, 'plugin.json', readPolicy);
-  const packageJson = readOptionalManifestJson(dir, 'package.json', readPolicy);
+  const pluginJson = readOptionalManifestJson(dir, 'plugin.json', policy);
+  const packageJson =
+    options.readPackageJson === 'when-no-plugin-json' && pluginJson !== undefined
+      ? undefined
+      : readOptionalManifestJson(dir, 'package.json', policy);
 
   const helmxRaw = packageJson?.['helmx'];
-  let helmxField: Record<string, unknown> | undefined;
-  if (helmxRaw !== undefined) {
-    if (typeof helmxRaw !== 'object' || helmxRaw === null || Array.isArray(helmxRaw)) {
-      throw new HelmxError(
-        readPolicy.manifestErrorCode,
-        `External plugin ${dir.dirLabel} package.json helmx field must be an object`,
-        readPolicy.manifestErrorStatus,
-        { [readPolicy.dirDetailKey]: dir.dirLabel },
-      );
-    }
-    helmxField = helmxRaw as Record<string, unknown>;
+  if (helmxRaw !== undefined && (typeof helmxRaw !== 'object' || helmxRaw === null || Array.isArray(helmxRaw))) {
+    throw new HelmxError(
+      policy.manifestErrorCode,
+      `External plugin ${dir.dirLabel} package.json helmx field must be an object`,
+      policy.manifestErrorStatus,
+      { [policy.dirDetailKey]: dir.dirLabel },
+    );
   }
-
-  const clientRoot =
-    readString(pluginJson, 'plugin.json', 'clientRoot') ??
-    readString(helmxField, 'package.json helmx', 'clientRoot');
-  const clientDist =
-    readString(pluginJson, 'plugin.json', 'clientDist') ??
-    readString(helmxField, 'package.json helmx', 'clientDist');
-
-  const clientDepReq =
-    "an array of npm specifiers (bare package names or subpaths; relative/absolute paths and '..' are disallowed)";
-  const clientDependencies = dedupePreserveOrder([
-    ...normalizeManifestStringList(dir.dirLabel, readPolicy.dirDetailKey, 'plugin.json clientDependencies', pluginJson?.['clientDependencies'], isValidClientDependencySpec, clientDepReq, readPolicy.manifestErrorCode),
-    ...normalizeManifestStringList(dir.dirLabel, readPolicy.dirDetailKey, 'package.json helmx.clientDependencies', helmxField?.['clientDependencies'], isValidClientDependencySpec, clientDepReq, readPolicy.manifestErrorCode),
-  ]);
-
-  const depReq = 'an array of plugin IDs (letters, digits, :, _, - only; declare npm packages in package.json dependencies)';
-  const dependencies =
-    options.validateDependencies === false
-      ? []
-      : dedupePreserveOrder([
-          ...normalizeManifestStringList(dir.dirLabel, readPolicy.dirDetailKey, 'plugin.json dependencies', pluginJson?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), depReq, readPolicy.manifestErrorCode),
-          ...normalizeManifestStringList(dir.dirLabel, readPolicy.dirDetailKey, 'package.json helmx.dependencies', helmxField?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), depReq, readPolicy.manifestErrorCode),
-        ]);
+  const helmxField = helmxRaw as Record<string, unknown> | undefined;
 
   return {
     ...dir,
+    dirDetailKey: policy.dirDetailKey,
+    manifestErrorCode: policy.manifestErrorCode,
+    manifestErrorStatus: policy.manifestErrorStatus,
     ...(pluginJson !== undefined ? { pluginJson } : {}),
     ...(packageJson !== undefined ? { packageJson } : {}),
     ...(helmxField !== undefined ? { helmxField } : {}),
-    ...(clientRoot !== undefined ? { clientRoot } : {}),
-    ...(clientDist !== undefined ? { clientDist } : {}),
-    clientDependencies,
-    dependencies,
   };
+}
+
+function readStrictStringFrom(
+  manifest: InspectedPluginDirManifest,
+  obj: Record<string, unknown> | undefined,
+  sourceLabel: string,
+  field: string,
+): string | undefined {
+  const value = obj?.[field];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new HelmxError(
+      manifest.manifestErrorCode,
+      `External plugin ${manifest.dirLabel} ${sourceLabel}.${field} must be a non-empty string`,
+      manifest.manifestErrorStatus,
+      { [manifest.dirDetailKey]: manifest.dirLabel, field, [field]: String(value) },
+    );
+  }
+  return value;
+}
+
+/** Reads `clientRoot` or `clientDist` (`plugin.json` overrides `package.json#helmx`). */
+export function readManifestStringField(
+  manifest: InspectedPluginDirManifest,
+  field: 'clientRoot' | 'clientDist',
+  mode: 'strict' | 'lenient' = 'strict',
+): string | undefined {
+  if (mode === 'lenient') {
+    if (typeof manifest.pluginJson?.[field] === 'string') return manifest.pluginJson[field] as string;
+    if (typeof manifest.helmxField?.[field] === 'string') return manifest.helmxField[field] as string;
+    return undefined;
+  }
+  return (
+    readStrictStringFrom(manifest, manifest.pluginJson, 'plugin.json', field) ??
+    readStrictStringFrom(manifest, manifest.helmxField, 'package.json helmx', field)
+  );
+}
+
+/** Reads and deduplicates `clientDependencies` (`strict` enforces npm specifiers; `cli-trim` trims non-empty strings). */
+export function readManifestClientDependencies(
+  manifest: InspectedPluginDirManifest,
+  mode: 'strict' | 'cli-trim' = 'strict',
+): string[] {
+  if (mode === 'cli-trim') {
+    const specs: string[] = [];
+    for (const list of [manifest.pluginJson?.['clientDependencies'], manifest.helmxField?.['clientDependencies']]) {
+      if (list === undefined) continue;
+      if (!Array.isArray(list) || list.some((v) => typeof v !== 'string' || v.trim().length === 0)) {
+        throw new HelmxError(
+          manifest.manifestErrorCode,
+          `clientDependencies in ${manifest.dirLabel} must be an array of non-empty strings`,
+          400,
+          { [manifest.dirDetailKey]: manifest.dirLabel },
+        );
+      }
+      for (const spec of list as string[]) specs.push(spec.trim());
+    }
+    return dedupePreserveOrder(specs);
+  }
+  const req = "an array of npm specifiers (bare package names or subpaths; relative/absolute paths and '..' are disallowed)";
+  return dedupePreserveOrder([
+    ...normalizeManifestStringList(manifest, 'plugin.json clientDependencies', manifest.pluginJson?.['clientDependencies'], isValidClientDependencySpec, req),
+    ...normalizeManifestStringList(manifest, 'package.json helmx.clientDependencies', manifest.helmxField?.['clientDependencies'], isValidClientDependencySpec, req),
+  ]);
+}
+
+/** Reads and validates inter-plugin `dependencies` from `plugin.json` and `package.json#helmx`. */
+export function readManifestDependencies(manifest: InspectedPluginDirManifest): string[] {
+  const req = 'an array of plugin IDs (letters, digits, :, _, - only; declare npm packages in package.json dependencies)';
+  return dedupePreserveOrder([
+    ...normalizeManifestStringList(manifest, 'plugin.json dependencies', manifest.pluginJson?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), req),
+    ...normalizeManifestStringList(manifest, 'package.json helmx.dependencies', manifest.helmxField?.['dependencies'], (v) => MANIFEST_PLUGIN_ID_PATTERN.test(v), req),
+  ]);
 }
 
 /**
@@ -305,7 +357,9 @@ export function resolvePluginEntryFromManifest(
   options: ResolvePluginEntryOptions = {},
 ): string {
   const { dirLabel, dirAbs, dirReal, pluginJson, helmxField } = inspected;
-  const dirKey = options.dirDetailKey ?? 'dirPath';
+  const dirKey = options.dirDetailKey ?? inspected.dirDetailKey;
+  const resolveEntry = (spec: string, label: string): string =>
+    assertPluginEntryRegularFile(dirLabel, dirAbs, dirReal, spec, label, options);
   if (pluginJson === undefined && helmxField === undefined) {
     throw new HelmxError(
       'plugin_manifest_missing',
@@ -315,24 +369,28 @@ export function resolvePluginEntryFromManifest(
     );
   }
   if (pluginJson !== undefined) {
-    const main = pluginJson['main'];
-    if (typeof main !== 'string' || main.length === 0) {
-      throw new HelmxError(
-        'plugin_manifest_invalid',
-        `External plugin ${dirLabel} plugin.json main must be a non-empty string`,
-        400,
-        { [dirKey]: dirLabel, ...(main !== undefined ? { main: String(main) } : {}) },
-      );
+    const rawMain = pluginJson['main'];
+    if (typeof rawMain !== 'string' || rawMain.length === 0) {
+      const standalone = options.pluginJsonMainMode === 'standalone';
+      const message = !standalone
+        ? `External plugin ${dirLabel} plugin.json main must be a non-empty string`
+        : rawMain === undefined
+          ? `External plugin ${dirLabel} plugin.json must declare a non-empty string "main" entrypoint`
+          : `External plugin ${dirLabel} plugin.json.main must be a non-empty string`;
+      throw new HelmxError('plugin_manifest_invalid', message, 400, {
+        [dirKey]: dirLabel,
+        ...(rawMain !== undefined ? { ...(standalone ? { field: 'main' } : {}), main: String(rawMain) } : {}),
+      });
     }
-    return assertPluginEntryRegularFile(dirLabel, dirAbs, dirReal, main, 'plugin.json main', options);
+    return resolveEntry(rawMain, 'plugin.json main');
   }
-  const main = helmxField!['main'];
-  if (typeof main !== 'string' || main.length === 0) {
+  const main = readStrictStringFrom(inspected, helmxField, 'package.json helmx', 'main');
+  if (main === undefined) {
     throw new HelmxError(
       'plugin_manifest_invalid',
       `External plugin ${dirLabel} package.json helmx manifest must declare a non-empty string "main" entrypoint`,
       400,
-      { [dirKey]: dirLabel, ...(main !== undefined ? { main: String(main) } : {}) },
+      { [dirKey]: dirLabel },
     );
   }
   // Check lexical containment before probing matching TS sources for compiled `.js`/`.mjs`/`.cjs` declarations.
@@ -345,12 +403,12 @@ export function resolvePluginEntryFromManifest(
   const tsCandidate = main.replace(/\.js$/, '.ts').replace(/\.mjs$/, '.mts').replace(/\.cjs$/, '.cts');
   if (tsCandidate !== main) {
     try {
-      return assertPluginEntryRegularFile(dirLabel, dirAbs, dirReal, tsCandidate, 'package.json helmx.main', options);
+      return resolveEntry(tsCandidate, 'package.json helmx.main');
     } catch (err) {
       if (!(err instanceof HelmxError) || err.code !== 'plugin_entry_missing') throw err;
     }
   }
-  return assertPluginEntryRegularFile(dirLabel, dirAbs, dirReal, main, 'package.json helmx.main', options);
+  return resolveEntry(main, 'package.json helmx.main');
 }
 
 /**
@@ -362,7 +420,7 @@ export function probeContainedPluginEntry(
   relName: string,
   fieldLabel: string,
   options: ProbeContainedEntryOptions = {},
-): ProbedPluginEntry | undefined {
+): { readonly absPath: string; readonly realPath: string; readonly stats: Stats } | undefined {
   const absPath = join(dir.dirAbs, relName);
   const failInspect = (err: unknown): HelmxError => {
     const detail = describeError(err);
@@ -379,7 +437,7 @@ export function probeContainedPluginEntry(
     if (isMissingErrno(err)) return undefined;
     throw failInspect(err);
   }
-  assertContainedInPluginDir(dir.dirLabel, dir.dirAbs, dir.dirReal, relName, absPath, fieldLabel, options.containment);
+  assertContained(dir, relName, absPath, fieldLabel, options.containment);
   try {
     return { absPath, realPath: nativeRealpathSync(absPath), stats: statSync(absPath) };
   } catch (err) {
@@ -393,17 +451,10 @@ export function resolveDeclaredPrebuiltClientPath(
   inspected: InspectedPluginDirManifest,
   options: Pick<ProbeContainedEntryOptions, 'containment' | 'inspectErrorMessage' | 'inspectErrorDetails'> = {},
 ): string | undefined {
-  if (inspected.clientDist !== undefined) {
-    const resolvedDist = resolve(inspected.dirAbs, inspected.clientDist);
-    assertContainedInPluginDir(
-      inspected.dirLabel,
-      inspected.dirAbs,
-      inspected.dirReal,
-      inspected.clientDist,
-      resolvedDist,
-      'clientDist',
-      options.containment,
-    );
+  const clientDist = readManifestStringField(inspected, 'clientDist');
+  if (clientDist !== undefined) {
+    const resolvedDist = resolve(inspected.dirAbs, clientDist);
+    assertContained(inspected, clientDist, resolvedDist, 'clientDist', options.containment);
     return resolvedDist;
   }
   return probeContainedPluginEntry(inspected, PREBUILT_CLIENT_DIR_NAME, PREBUILT_CLIENT_DIR_NAME, {
@@ -436,16 +487,16 @@ export function resolvePluginClientBuildPlan(
     ioErrorStatus: 400,
     manifestErrorCode: 'invalid_plugin_manifest',
     manifestErrorStatus: 400,
-    validateDependencies: false,
   });
 
   const rawId = manifest.pluginJson?.['id'] ?? manifest.helmxField?.['id'] ?? manifest.packageJson?.['name'];
   const pluginId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : basename(dirAbs);
 
+  const manifestClientRoot = readManifestStringField(manifest, 'clientRoot', 'lenient');
   let clientRoot: string;
-  if (manifest.clientRoot !== undefined) {
-    clientRoot = resolve(dirAbs, manifest.clientRoot);
-    assertContainedInPluginDir(pluginDir, dirAbs, dirReal, manifest.clientRoot, clientRoot, 'clientRoot', containment);
+  if (manifestClientRoot !== undefined && manifestClientRoot.length > 0) {
+    clientRoot = resolve(dirAbs, manifestClientRoot);
+    assertContained(manifest, manifestClientRoot, clientRoot, 'clientRoot', containment);
   } else {
     const probed = probeContainedPluginEntry(manifest, 'client', 'clientRoot', {
       containment,
@@ -459,16 +510,16 @@ export function resolvePluginClientBuildPlan(
   if (options.outDir !== undefined) {
     outDir = options.outDir;
   } else {
-    const rawDist = manifest.clientDist ?? PREBUILT_CLIENT_DIR_NAME;
-    const distField = manifest.clientDist !== undefined ? 'clientDist' : PREBUILT_CLIENT_DIR_NAME;
+    const manifestDist = readManifestStringField(manifest, 'clientDist', 'lenient');
+    const hasManifestDist = manifestDist !== undefined && manifestDist.length > 0;
+    const rawDist = hasManifestDist ? manifestDist : PREBUILT_CLIENT_DIR_NAME;
     outDir = resolve(dirAbs, rawDist);
-    assertContainedInPluginDir(pluginDir, dirAbs, dirReal, rawDist, outDir, distField, containment);
+    assertContained(manifest, rawDist, outDir, hasManifestDist ? 'clientDist' : PREBUILT_CLIENT_DIR_NAME, containment);
   }
 
+  const clientDeps = readManifestClientDependencies(manifest, 'cli-trim');
   const npmRoots: PluginClientNpmRoot[] =
-    manifest.clientDependencies.length > 0
-      ? [{ specifiers: manifest.clientDependencies, packageRoot: dirAbs }]
-      : [];
+    clientDeps.length > 0 ? [{ specifiers: clientDeps, packageRoot: dirAbs }] : [];
 
   return { pluginId, dirReal, clientRoot, outDir, npmRoots };
 }
@@ -484,13 +535,7 @@ export function readManifestMeta(
       readOptionalManifestJson(
         { dirLabel: dirPath, dirAbs, dirReal: nativeRealpathOrFallback(dirAbs) },
         fileName,
-        {
-          dirDetailKey: 'dirPath',
-          ioErrorCode: 'plugin_scan_failed',
-          ioErrorStatus: 500,
-          manifestErrorCode: 'plugin_manifest_invalid',
-          manifestErrorStatus: 500,
-        },
+        DEFAULT_READ_POLICY,
       ) ?? {}
     );
   } catch {
