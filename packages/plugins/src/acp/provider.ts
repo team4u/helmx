@@ -354,6 +354,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   let cachedModels: PiAcpModel[] = projectAcpModels(getAgents())
   const dispatchedTaskIds = new Set<number>()
   const forkInheritedIds = new Set<number>()
+  /**
+   * Turns whose hand-over could not be written to a full archive (`413`), keyed by turn: they count as handed
+   * over for this process only, so the summary repeats at most once more after a restart.
+   */
+  const volatileHandover = new Map<number, Map<string, number>>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -463,6 +468,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const handleConversationReset = (conversationId: number): void => {
     forkInheritedIds.add(conversationId)
+    volatileHandover.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -506,6 +512,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     }
     clearStaleRuntimeOccupancy(conversationId, false)
 
+    volatileHandover.delete(conversationId)
     const omittedSet = new Set(omittedEntryIds)
     let turnsFlush = false
     ignoreConversationNotFound(() => {
@@ -582,6 +589,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const forgetConversation = (conversationId: number): void => {
     forkInheritedIds.delete(conversationId)
+    volatileHandover.delete(conversationId)
   }
 
   const makeSlotOccupancyObserver = (
@@ -1605,46 +1613,39 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       startTurnStream(model, context, options),
   }
 
-  /** Flags a contiguous range of archived turns with the receiving run; a full archive drops its oldest turns until they fit. */
-  const markHandedOver = (conversationId: number, fromTurnId: string, throughTurnId: string, runSeq: number): void => {
+  const handedTo = (conversationId: number, turn: AcpTurnTrace): number | undefined =>
+    turn.llmHandedOverAt ?? volatileHandover.get(conversationId)?.get(turn.turnId)
+
+  /** Records the hand-over on the archived turns before the summary leaves, whatever becomes of the run that receives it. */
+  const recordHandover = (conversationId: number, turns: readonly AcpTurnTrace[], runSeq: number): void => {
     try {
       ignoreConversationNotFound(() => {
         const doc = turnsDoc.get(conversationId)
         if (!doc) return
-        const from = doc.turns.findIndex((turn) => turn.turnId === fromTurnId)
-        const through = doc.turns.findIndex((turn) => turn.turnId === throughTurnId)
-        if (from === -1 || through < from) return
-        let turns = doc.turns.map((turn, i): AcpTurnTrace =>
-          i >= from && i <= through && turn.llmHandedOverAt === undefined ? { ...turn, llmHandedOverAt: runSeq } : turn,
-        )
-        for (;;) {
-          try {
-            turnsDoc.set(conversationId, { ...doc, turns })
-            break
-          } catch (error) {
-            // The archive sits at its byte cap: drop the oldest turn (the existing cap policy) until the flags fit.
-            if (!(error instanceof HelmxError && error.code === 'plugin_doc_too_large') || turns.length <= 1) throw error
-            turns = turns.slice(1)
-          }
-        }
+        const ids = new Set(turns.map((turn) => turn.turnId))
+        turnsDoc.set(conversationId, {
+          ...doc,
+          turns: doc.turns.map((turn): AcpTurnTrace => (ids.has(turn.turnId) ? { ...turn, llmHandedOverAt: runSeq } : turn)),
+        })
         void turnsDoc.flush().catch(() => {})
+        return
       })
     } catch {
-      // The archive cannot record it: the summary still goes out and may repeat once more.
+      // The archive cannot grow any further (byte cap) or is closing: nothing is evicted for a bookkeeping flag.
     }
+    const volatile = volatileHandover.get(conversationId) ?? new Map<string, number>()
+    for (const turn of turns) volatile.set(turn.turnId, runSeq)
+    volatileHandover.set(conversationId, volatile)
   }
 
-  /** Derived from the archive and the conversation summary only, so a Hub restart or plugin reload changes nothing. */
+  /** Derived from the archive and the conversation summary, so a Hub restart or plugin reload changes nothing. */
   const buildBeforeTurnHandoffSection = (conversationId: number, conversation: ConversationSummary): string | undefined => {
     const turns = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns ?? []
     // The receiving run is identified by the completion count it started at: that count only advances when
     // a run settles, so the run's later model requests keep the summary while any later run gets nothing twice.
-    const carried = turns.filter((turn) => turn.llmHandedOverAt === conversation.completionSeq)
-    const fresh = turns.filter((turn) => turn.llmHandedOverAt === undefined)
-    if (fresh.length > 0) {
-      // Recorded before the summary leaves, whatever becomes of the run that receives it.
-      markHandedOver(conversationId, fresh[0]!.turnId, fresh[fresh.length - 1]!.turnId, conversation.completionSeq)
-    }
+    const carried = turns.filter((turn) => handedTo(conversationId, turn) === conversation.completionSeq)
+    const fresh = turns.filter((turn) => handedTo(conversationId, turn) === undefined)
+    if (fresh.length > 0) recordHandover(conversationId, fresh, conversation.completionSeq)
     const handed = [...carried, ...fresh]
     return handed.length === 0 ? undefined : buildAcpWorkspaceHandoffSummary(handed, (s) => ctx.host.redact(s))
   }

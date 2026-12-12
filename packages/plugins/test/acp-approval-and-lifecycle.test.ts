@@ -613,15 +613,32 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok((await handoffFor(1, 5)) !== undefined)
     assert.deepEqual(handedTo(1), [3, 5])
 
+    // A full archive cannot record the hand-over: nothing is evicted, the run still gets the summary and a
+    // later run in the same process does not repeat it.
+    await env.runProviderTurn({ conversationId: 1, agentId: 'agy', prompt: 'third look' })
+    const put = env.sessionDocs.put.bind(env.sessionDocs)
+    let archiveFull = true
+    env.sessionDocs.put = (pluginId, name, conversationId, valueJson) => {
+      if (archiveFull && name === ACP_TURNS_DOC && valueJson.includes('llmHandedOverAt')) {
+        throw new HelmxError('plugin_doc_too_large', 'archive is full', 413)
+      }
+      put(pluginId, name, conversationId, valueJson)
+    }
+    assert.ok((await handoffFor(1, 7)) !== undefined)
+    assert.deepEqual(handedTo(1), [3, 5, undefined], 'the archive is unchanged, nothing was evicted')
+    assert.ok((await handoffFor(1, 7)) !== undefined, 'the same run keeps it')
+    assert.equal(await handoffFor(1, 8), undefined, 'a later run does not repeat it either')
+    archiveFull = false
+
     // A fork inherits the turns without any ACP binding and records its own hand-over the same way.
     const fork = env.conversations.get(2)!
     await env.emitHostEvent('conversation.upsert', {
       type: 'conversation.upsert',
       conversation: { ...fork, completionSeq: 0, forkedFrom: { conversationId: 1 } },
     })
-    assert.deepEqual(handedTo(2), [undefined, undefined], 'an inherited turn starts unannounced for the fork')
+    assert.deepEqual(handedTo(2), [undefined, undefined, undefined], 'an inherited turn starts unannounced for the fork')
     assert.ok((await handoffFor(2, 0)) !== undefined)
-    assert.deepEqual(handedTo(2), [0, 0])
+    assert.deepEqual(handedTo(2), [0, 0, 0])
     assert.equal(await handoffFor(2, 1), undefined)
   })
 

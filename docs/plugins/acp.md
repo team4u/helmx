@@ -85,7 +85,7 @@ helmx acp remove --id agy
 
 - **纯净 `AssistantMessage` 与精确块切分**：仅流式发出 `thinking_delta` + `text_delta`（回合以 `stopReason: 'stop'` 与真实 `usage` 结算，不写无配对的裸 `toolCall` 块，也不把机器日志摘要拼进助手正文）；每次出现新工具调用（`toolCallId` 首次出现或权限请求）时立即切分闭合当前 `thinking` / `text` 块并记录精确的 `afterContentIndex = partial.content.length`，供宿主时间线按原生顺序交错渲染。
 - **实时/归档分离的零抖动轨迹通道与分叉继承**：进行中的 `activeTurn` 仅写入内存态 `ctx.sessionDoc('acp_runtime', null, { public: true, durable: false })`（零回合中 SQLite 抖动、保持 `settledTimelinePrefix` 引用稳定）；回合结算时才一次性归档至持久 `ctx.sessionDoc('acp_turns', null, { public: true, durable: true })`（上限 50 轮，记录 `assistantEntryId` 与归一化 `toolSteps`）；通过 `conversation.fork` 创建分叉会话时，服务端幂等深拷贝源会话截至 `forkedFrom.entryId` 的归档 `acp_turns.turns`（不复制 `acp_session` 或 `lastBinding`），确保源会话后续删除、撤回或滚动淘汰不影响分叉子会话的工具轨迹；`pi.reset` 自动清空 `acp_turns.turns`，`helmx.rewind` 按 `omittedEntryIds` 精确裁剪被撤回的归档回合（回合上的 `llmHandedOverAt` 标记随回合保留）；全生命周期捕获上游 `usage_update` `{ used, size }` 并与回合计费 `usage` 严格分离，结算或异常结束时持久化至 `acp_turns.lastBinding`。
-- **按需工作区摘要**：仅在切回非 `acp/*` 模型且存在未被普通 LLM 吸收的 `acp_turns` 工具记录时，`onBeforeTurn` 注入 `<= 2 KiB` 只读 `<acp_workspace_summary>` 段落；连续 ACP 对话或无新轨迹时零注入。摘要在交给 LLM 的当下就记为已交付（标记写在归档回合上，不依赖回合结算钩子，Hub 重启或插件重载后结论不变）：接收它的那个 LLM 回合每次模型请求都保留该段落，之后的回合即使紧跟着开始也不会重复拿到；该回合失败或被中止同样视为已交付，包括模型请求发出前就失败的情况，不会补发。分叉继承的归档不带回已交付标记。
+- **按需工作区摘要**：仅在切回非 `acp/*` 模型且存在未被普通 LLM 吸收的 `acp_turns` 工具记录时，`onBeforeTurn` 注入 `<= 2 KiB` 只读 `<acp_workspace_summary>` 段落；连续 ACP 对话或无新轨迹时零注入。摘要在交给 LLM 的当下就记为已交付（标记写在归档回合上，不依赖回合结算钩子，Hub 重启或插件重载后结论不变）：接收它的那个 LLM 回合每次模型请求都保留该段落，之后的回合即使紧跟着开始也不会重复拿到；该回合失败或被中止同样视为已交付，包括模型请求发出前就失败的情况，不会补发。归档写满导致标记写不进去时，本次进程内仍视为已交付，Hub 重启后至多再交付一次；Hub 若恰好在回合结算计数落盘前异常退出，重启后的下一个回合也可能再收到一次。分叉继承的归档不带回已交付标记。
 
 ### 4. 统一 `hxr~` 令牌、MCP 诚实状态与嵌套防自锁
 
