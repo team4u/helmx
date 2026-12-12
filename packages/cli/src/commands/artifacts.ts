@@ -1,45 +1,35 @@
 /**
  * Artifact commands: artifacts list / put / get.
- *
- * `artifacts list` is driven by `@helmx/protocol` `CONVERSATION_CORE_OPERATIONS` (`conversations.artifacts_list`)
- * via `commandsFromOperations`; binary upload (`put`) and raw download (`get`) stay outside `CORE_OPERATIONS`.
+ * `artifacts list` is driven by `CONVERSATION_CORE_OPERATIONS` (`conversations.artifacts_list`);
+ * binary upload (`put`) and raw download (`get`) stay outside `CORE_OPERATIONS`.
  */
 import { CONVERSATION_CORE_OPERATIONS } from '@helmx/protocol'
 import path from 'node:path'
 import { booleanPositionalHint, flagValue } from '../args.js'
 import { CliError } from '../errors.js'
-import { printValue } from '../output.js'
-import { coerceOptionalConversationId, resolveOptionalConversationId } from './conversations-crud.js'
-import { convFlags } from './conversations-shared.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import {
   assertNoExtraPositionals,
+  CURRENT_CONVERSATION_FLAG,
+  downloadOrReadText,
   pathDetails,
   pathDiagLines,
-  printPlainText,
   printResult,
   requirePositional,
   resolveCallerPath,
   resolveConversationTarget,
-  validateOutputPathFlag,
-  writeDownloadedOutput,
 } from './shared.js'
 
-type ArtifactsListOperation = Extract<
-  (typeof CONVERSATION_CORE_OPERATIONS)[number],
-  { key: 'conversations.artifacts_list' }
->
-
-const ARTIFACTS_LIST_OPERATIONS: readonly ArtifactsListOperation[] = CONVERSATION_CORE_OPERATIONS.filter(
-  (op): op is ArtifactsListOperation => op.key === 'conversations.artifacts_list',
-)
+const ARTIFACTS_LIST_OPS = CONVERSATION_CORE_OPERATIONS.filter(
+  (op) => op.key === 'conversations.artifacts_list',
+) as ReadonlyArray<Extract<(typeof CONVERSATION_CORE_OPERATIONS)[number], { key: 'conversations.artifacts_list' }>>
 
 const ARTIFACTS_PUT_COMMAND: CommandSpec = {
   path: ['artifacts', 'put'],
   description: 'Upload a local file as a conversation artifact (POST /api/conversations/:id/artifacts)',
   flags: [
-    ...convFlags,
+    CURRENT_CONVERSATION_FLAG,
     { name: 'name', type: 'string', help: 'custom artifact name (defaults to local filename)' },
     { name: 'mime-type', type: 'string', help: 'explicit MIME type' },
   ],
@@ -64,8 +54,8 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
           pathDetails(filePath, resolvedPath, ctx, sessionCwd),
         )
       }
-      const buffer = await fsp.readFile(resolvedPath)
-      bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+      const buf = await fsp.readFile(resolvedPath)
+      bytes = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
     } catch (err) {
       if (err instanceof CliError) throw err
       throw new CliError(
@@ -75,14 +65,15 @@ const ARTIFACTS_PUT_COMMAND: CommandSpec = {
         pathDetails(filePath, resolvedPath, ctx, sessionCwd),
       )
     }
-    const fileName = flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath)
-    const mimeType = flagValue<string>(ctx.flags, 'mime-type')
     const hub = await ctx.hub()
-    const metadata = await hub.uploadArtifact(id, fileName, bytes, mimeType)
+    const metadata = await hub.uploadArtifact(
+      id,
+      flagValue<string>(ctx.flags, 'name') ?? path.basename(resolvedPath),
+      bytes,
+      flagValue<string>(ctx.flags, 'mime-type'),
+    )
     printResult(ctx, metadata)
-    if (!ctx.json) {
-      ctx.io.out(`[Artifact] id=${metadata.id} name=${metadata.name}\n`)
-    }
+    if (!ctx.json) ctx.io.out(`[Artifact] id=${metadata.id} name=${metadata.name}\n`)
   },
 }
 
@@ -94,39 +85,17 @@ const ARTIFACTS_GET_COMMAND: CommandSpec = {
   async run(ctx: CommandContext) {
     const id = requirePositional(ctx.positionals, 0, 'id')
     assertNoExtraPositionals(ctx.positionals, 1)
-    const output = validateOutputPathFlag(flagValue<string>(ctx.flags, 'output'))
-    const hub = await ctx.hub()
-    const response = await hub.raw(`/api/artifacts/${encodeURIComponent(id)}/content`)
-    const contentType = response.headers.get('content-type') ?? ''
-    const isText = contentType.startsWith('text/') || contentType.includes('json') || contentType.includes('yaml') || contentType === ''
-    if (output !== undefined) {
-      await writeDownloadedOutput(ctx, response, output, 'artifact')
-      return
-    }
-    if (!isText) {
-      await response.body?.cancel().catch(() => {})
-      throw new CliError(`artifact is binary (${contentType || 'unknown type'}): use --output <path>`, 'binary_content_requires_output')
-    }
-    const text = await response.text()
-    if (ctx.json) printValue(ctx.io, text, true)
-    else printPlainText(ctx, text)
+    await downloadOrReadText(ctx, `/api/artifacts/${encodeURIComponent(id)}/content`, {
+      what: 'artifact',
+      isText: (ct) => ct.startsWith('text/') || ct.includes('json') || ct.includes('yaml') || ct === '',
+      formatJson: (text) => text,
+    })
   },
 }
 
 export function artifactsCommands(): CommandSpec[] {
-  return commandsFromOperations(ARTIFACTS_LIST_OPERATIONS, {
-    extraFlags: {
-      'conversations.artifacts_list': convFlags,
-    },
-    coercePositionals: {
-      'conversations.artifacts_list': { conversationId: coerceOptionalConversationId },
-    },
-    validateInput: {
-      'conversations.artifacts_list': (input, ctx) => ({
-        ...input,
-        conversationId: resolveOptionalConversationId(input, ctx),
-      }),
-    },
+  return commandsFromOperations(ARTIFACTS_LIST_OPS, {
+    currentTarget: new Set(['conversations.artifacts_list']),
     extraCommands: [ARTIFACTS_PUT_COMMAND, ARTIFACTS_GET_COMMAND],
   })
 }

@@ -1,232 +1,193 @@
 /**
- * Profile commands: profiles list/get/create/update/delete.
- * Driven by `@helmx/protocol` `PROFILE_CORE_OPERATIONS` via `commandsFromOperations`, with custom
- * composite handlers for `profiles create` and `profiles update`:
+ * Profile commands: profiles list / get / create / update / delete.
  *
  * PUT /api/profiles/:id uses full-replacement semantics (profiles.save overwrites profile.json):
  * - updates using semantic flags must GET the full Profile first, merge, and PUT so untouched
  *   bindings like nodeId/cwd/model/tags are never dropped (otherwise later conversations fall back to local);
- * - the full system text returned by GET is stripped and not sent back unless --system[-file] is explicitly given;
- *   MEMORY.md long-term memory is managed by builtin:memory (helmx memory get/set/configure);
- * - --input alone performs an explicit full replacement (without GET); combined with semantic flags it serves as a merge layer;
- * - create has no prior config to merge and constructs a new object from semantic flags / --input directly.
+ * - the full system text returned by GET is stripped and not sent back unless --system[-file] is explicit;
+ * - --input alone performs an explicit full replacement (without GET); with semantic flags it acts as a merge layer;
+ * - create constructs a new object from semantic flags / --input directly.
  */
 import {
   PROFILE_CORE_OPERATIONS,
   PROFILE_STARTERS_MAX_ITEMS,
-  type Profile,
-  type ProfileStarterPrompt,
   validateProfileStarters,
+  type Profile,
 } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
-import type { HubClient } from '../hub-client.js'
 import { formatTableHuman } from '../output.js'
-import { commandsFromOperations } from './from-operations.js'
+import { commandsFromOperations, requestCoreRoute } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import {
-  assertNoExtraPositionals,
-  coerceMetaFlag,
-  coerceTags,
-  printResult,
-  readLocalTextFile,
-  requirePositional,
-} from './shared.js'
+import { coerceMetaFlag, coerceTags, readLocalTextFile } from './shared.js'
 
-/** Semantic string flags -> Profile fields (--tags/--system[-file]/--skills/--all-skills/--starters are handled separately). */
-const PROFILE_FIELD_FLAGS: ReadonlyArray<{ flag: string; key: string }> = [
-  { flag: 'name', key: 'name' },
-  { flag: 'model', key: 'model' },
-  { flag: 'thinking', key: 'thinkingLevel' },
-  { flag: 'node', key: 'nodeId' },
-  { flag: 'cwd', key: 'cwd' },
-]
+const PROFILE_STRING_FIELDS = [
+  ['name', 'name'],
+  ['model', 'model'],
+  ['thinking', 'thinkingLevel'],
+  ['node', 'nodeId'],
+  ['cwd', 'cwd'],
+] as const
 
-const DOC_FLAGS = ['system', 'system-file'] as const
-const SKILLS_FLAGS = ['skills', 'all-skills'] as const
-const STARTERS_FLAGS = ['starters'] as const
-const TAGS_FLAGS = ['tags'] as const
-const BOOLEAN_FLAGS = ['restrict-to-cwd'] as const
+const ALL_SEMANTIC_FLAG_NAMES = [
+  ...PROFILE_STRING_FIELDS.map(([f]) => f),
+  'tags',
+  'system',
+  'system-file',
+  'skills',
+  'all-skills',
+  'starters',
+  'restrict-to-cwd',
+] as const
 
-const semanticFlags: FlagSpec[] = [
-  { name: 'input', type: 'json', help: 'Profile JSON (when used alone on update = full replacement; with semantic flags = merge layer)' },
-  ...PROFILE_FIELD_FLAGS.map(({ flag }) => ({ name: flag, type: 'string' }) as FlagSpec),
+const PROFILE_EXTRA_FLAGS: readonly FlagSpec[] = [
+  {
+    name: 'input',
+    type: 'json',
+    help: 'Profile JSON (when used alone on update = full replacement; with semantic flags = merge layer)',
+  },
   { name: 'tags', type: 'string', help: 'comma-separated or JSON string array of tags (empty string or [] clears)' },
-  { name: 'system', type: 'string', help: 'full SYSTEM.md text' },
   { name: 'system-file', type: 'string', help: 'read SYSTEM.md from local file' },
-  { name: 'skills', type: 'json', help: 'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)' },
-  { name: 'all-skills', type: 'boolean', help: 'remove skills key to restore all available skills (mutually exclusive with --skills)' },
-  { name: 'starters', type: 'json', help: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"autoSend":false,"model":"tier/reviewer","modelScope":"nextTurn"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}}, @directory|@file|@model|@node|@profile slots, autoSend (slotless prompts only), and modelScope (nextTurn|session), max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)` },
-  { name: 'restrict-to-cwd', type: 'boolean', help: 'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)' },
+  {
+    name: 'all-skills',
+    type: 'boolean',
+    help: 'remove skills key to restore all available skills (mutually exclusive with --skills)',
+  },
 ]
 
-/** Whether any semantic flag (excluding --input) was provided. */
-function hasSemanticFlags(flags: Map<string, unknown>): boolean {
-  return (
-    PROFILE_FIELD_FLAGS.some(({ flag }) => flags.has(flag)) ||
-    TAGS_FLAGS.some((flag) => flags.has(flag)) ||
-    DOC_FLAGS.some((flag) => flags.has(flag)) ||
-    SKILLS_FLAGS.some((flag) => flags.has(flag)) ||
-    STARTERS_FLAGS.some((flag) => flags.has(flag)) ||
-    BOOLEAN_FLAGS.some((flag) => flags.has(flag))
-  )
+const PROFILE_FLAG_HELP: Readonly<Record<string, string>> = {
+  thinking: '',
+  system: 'full SYSTEM.md text',
+  skills:
+    'skill allowlist JSON string array (e.g. \'["git-commit"]\'; [] disables all skills; mutually exclusive with --all-skills)',
+  starters: `prompt templates JSON array (e.g. '[{"label":"Weekly report","prompt":"Summarize {{range:7d|14d}} for {{dir@directory?}}","pinToEmpty":true,"autoSend":false,"model":"tier/reviewer","modelScope":"nextTurn"}]'; supports {{name}}/{{name=default}}/{{name:a|b}}/{{name?}}, @directory|@file|@model|@node|@profile slots, autoSend (slotless prompts only), and modelScope (nextTurn|session), max ${PROFILE_STARTERS_MAX_ITEMS} items; [] clears)`,
+  'restrict-to-cwd':
+    'restrict file tools (read/write/edit/register_artifact) and subagent cwd to the conversation working directory (guardrail, not an OS sandbox; --restrict-to-cwd=false disables)',
 }
 
-/** Local validation for --tags: comma-separated or JSON string array (reject before making HTTP calls). */
-function validateTagsFlag(flags: Map<string, unknown>): string[] | undefined {
-  if (!flags.has('tags')) return undefined
-  return coerceTags(flags.get('tags'))
-}
+const PROFILE_FLAG_ORDER = [
+  'input',
+  'name',
+  'model',
+  'thinking',
+  'node',
+  'cwd',
+  'tags',
+  'system',
+  'system-file',
+  'skills',
+  'all-skills',
+  'starters',
+  'restrict-to-cwd',
+]
 
-/** Local validation for --skills/--all-skills: mutually exclusive + string array (reject before making HTTP calls). */
-function validateSkillsFlags(flags: Map<string, unknown>): void {
-  const hasSkills = flags.has('skills')
-  const hasAll = flags.get('all-skills') === true
-  if (hasSkills && hasAll) {
+async function buildProfilePayload(
+  ctx: CommandContext,
+  mode: 'create' | 'update',
+  id: string | undefined,
+): Promise<Record<string, unknown>> {
+  const { flags } = ctx
+  if (flags.has('skills') && flags.get('all-skills') === true) {
     throw new CliError('--skills and --all-skills are mutually exclusive', 'conflicting_flags')
   }
-  if (hasSkills) {
+  if (flags.has('skills')) {
     const raw = flags.get('skills')
     if (!Array.isArray(raw) || !raw.every((x) => typeof x === 'string')) {
-      throw new CliError('--skills must be a JSON string array (e.g. --skills \'["git-commit"]\', empty array [] disables all skills)', 'invalid_flag_value')
+      throw new CliError(
+        '--skills must be a JSON string array (e.g. --skills \'["git-commit"]\', empty array [] disables all skills)',
+        'invalid_flag_value',
+      )
     }
   }
-}
-
-/** Apply --skills/--all-skills to body (already validated; writes allowlist or deletes key to restore all). */
-function applySkillsFlags(flags: Map<string, unknown>, body: Record<string, unknown>): void {
-  if (flags.has('skills')) {
-    body['skills'] = flags.get('skills')
-  } else if (flags.get('all-skills') === true) {
-    // Restore undefined = all currently available skills: explicitly delete key under full-replacement contract
-    delete body['skills']
-  }
-}
-
-/**
- * Local validation for --starters: the Hub boundary contract (`validateProfileStarters`) runs on the CLI side so bad
- * input is rejected with `invalid_flag_value` before any HTTP call. Returns the normalized starters the Hub would
- * persist (trimmed labels, dropped empty presets) so the request body carries exactly what the server stores.
- */
-function validateStartersFlag(flags: Map<string, unknown>): ProfileStarterPrompt[] | undefined {
-  if (!flags.has('starters')) return undefined
-  const raw = flags.get('starters')
-  if (!Array.isArray(raw)) {
+  const starters = flags.has('starters')
+    ? (() => {
+        const raw = flags.get('starters')
+        if (!Array.isArray(raw)) {
+          throw new CliError(
+            `--starters must be a JSON array (e.g. --starters '[{"label":"Weekly report","prompt":"..."}]', empty array [] clears; at most ${PROFILE_STARTERS_MAX_ITEMS} items)`,
+            'invalid_flag_value',
+          )
+        }
+        return validateProfileStarters(raw, {
+          prefix: '--',
+          fail: (msg) => {
+            throw new CliError(msg, 'invalid_flag_value')
+          },
+        })
+      })()
+    : undefined
+  const parsedTags = flags.has('tags') ? coerceTags(flags.get('tags')) : undefined
+  const hasInput = flags.has('input')
+  const hasSemantic = ALL_SEMANTIC_FLAG_NAMES.some((f) => flags.has(f))
+  if (!hasInput && !hasSemantic) {
     throw new CliError(
-      `--starters must be a JSON array (e.g. --starters '[{"label":"Weekly report","prompt":"..."}]', empty array [] clears; at most ${PROFILE_STARTERS_MAX_ITEMS} items)`,
-      'invalid_flag_value',
-    )
-  }
-  return validateProfileStarters(raw, {
-    prefix: '--',
-    fail: (message) => {
-      throw new CliError(message, 'invalid_flag_value')
-    },
-  })
-}
-
-/** Apply --starters to body: write only when explicitly passed ([] writes empty array to clear and restore defaults). */
-function applyStartersFlag(starters: ProfileStarterPrompt[] | undefined, body: Record<string, unknown>): void {
-  if (starters !== undefined) body['starters'] = starters
-}
-
-/** Apply semantic flags to body (write only when given; inline overrides -file when both are passed). */
-async function applySemanticFlags(
-  ctx: CommandContext,
-  body: Record<string, unknown>,
-  parsedTags: string[] | undefined,
-  starters: ProfileStarterPrompt[] | undefined,
-): Promise<void> {
-  const { flags, cwd } = ctx
-  for (const { flag, key } of PROFILE_FIELD_FLAGS) {
-    const v = flagValue<string>(flags, flag)
-    if (v !== undefined) body[key] = v
-  }
-  if (parsedTags !== undefined) body['tags'] = parsedTags
-  const systemInline = flagValue<string>(flags, 'system')
-  if (systemInline !== undefined) body.system = systemInline
-  else {
-    const systemFile = flagValue<string>(flags, 'system-file')
-    if (systemFile !== undefined) body.system = await readLocalTextFile('system-file', systemFile, cwd, ctx.env)
-  }
-  applySkillsFlags(flags, body)
-  applyStartersFlag(starters, body)
-  // Boolean semantic flags: write only when explicitly passed (full-replacement merge preserves the rest).
-  const restrictToCwd = flags.get('restrict-to-cwd')
-  if (restrictToCwd !== undefined) body['restrictToCwd'] = restrictToCwd
-}
-
-/**
- * Base object for update merges: GET full Profile and strip full system text
- * (sending system back on PUT rewrites SYSTEM.md; only write when --system[-file] is explicit).
- * Rethrows GET error envelope as-is if the Profile does not exist (cannot blind-edit under full replacement).
- */
-async function fetchProfileBase(hub: HubClient, id: string): Promise<Record<string, unknown>> {
-  const current = await hub.get<Profile>(`/api/profiles/${encodeURIComponent(id)}`)
-  if (current === null || typeof current !== 'object' || Array.isArray(current)) {
-    throw new CliError(`Hub response is not a Profile object (GET /api/profiles/${id})`, 'invalid_response')
-  }
-  const base: Record<string, unknown> = { ...current }
-  delete base['system']
-  return base
-}
-
-async function runProfilesCreate(ctx: CommandContext): Promise<void> {
-  const id = ctx.positionals[0]
-  assertNoExtraPositionals(ctx.positionals, 1)
-  validateSkillsFlags(ctx.flags)
-  const starters = validateStartersFlag(ctx.flags)
-  const parsedTags = validateTagsFlag(ctx.flags)
-  const hasInput = ctx.flags.has('input')
-  if (!hasInput && !hasSemanticFlags(ctx.flags)) {
-    throw new CliError(
-      'no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--restrict-to-cwd) (profiles create)',
+      `no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--restrict-to-cwd) (profiles ${mode})`,
       'missing_update_fields',
     )
   }
-  const body: Record<string, unknown> = hasInput ? coerceMetaFlag(ctx.flags.get('input'), 'input') : {}
-  await applySemanticFlags(ctx, body, parsedTags, starters)
-  if (id !== undefined) {
-    if (typeof body['id'] === 'string' && body['id'] !== id) {
-      throw new CliError(`positional id "${id}" does not match id "${String(body['id'])}" in --input`, 'invalid_flag_value')
-    }
-    body['id'] = id
-  }
-  const hub = await ctx.hub()
-  printResult(ctx, await hub.post<Profile>('/api/profiles', body))
-}
 
-async function runProfilesUpdate(ctx: CommandContext): Promise<void> {
-  const id = requirePositional(ctx.positionals, 0, 'id')
-  assertNoExtraPositionals(ctx.positionals, 1)
-  validateSkillsFlags(ctx.flags)
-  const starters = validateStartersFlag(ctx.flags)
-  const parsedTags = validateTagsFlag(ctx.flags)
-  const hasInput = ctx.flags.has('input')
-  const semantic = hasSemanticFlags(ctx.flags)
-  if (!hasInput && !semantic) {
-    throw new CliError(
-      'no fields provided: pass --input <json> or semantic flags (--name/--model/--thinking/--node/--cwd/--tags/--system[-file]/--skills/--all-skills/--starters/--restrict-to-cwd) (profiles update)',
-      'missing_update_fields',
-    )
-  }
-  const hub = await ctx.hub()
   let body: Record<string, unknown>
-  if (semantic) {
-    // Full-replacement contract: GET and merge first so untouched fields (nodeId/cwd/model/tags...) are preserved
-    body = await fetchProfileBase(hub, id)
-    if (hasInput) Object.assign(body, coerceMetaFlag(ctx.flags.get('input'), 'input'))
-    await applySemanticFlags(ctx, body, parsedTags, starters)
+  if (mode === 'update' && hasSemantic) {
+    const current = await requestCoreRoute<Profile>(await ctx.hub(), 'profiles.get', { id: id! })
+    if (current === null || typeof current !== 'object' || Array.isArray(current)) {
+      throw new CliError(`Hub response is not a Profile object (GET /api/profiles/${id!})`, 'invalid_response')
+    }
+    body = { ...current }
+    delete body['system']
+    if (hasInput) Object.assign(body, coerceMetaFlag(flags.get('input'), 'input'))
   } else {
-    // --input alone: explicit full replacement (caller guarantees completeness)
-    body = coerceMetaFlag(ctx.flags.get('input'), 'input')
+    body = hasInput ? { ...coerceMetaFlag(flags.get('input'), 'input') } : {}
   }
-  body['id'] = id
-  printResult(ctx, await hub.put<Profile>(`/api/profiles/${encodeURIComponent(id)}`, body))
+
+  if (mode === 'create' || hasSemantic) {
+    for (const [flag, key] of PROFILE_STRING_FIELDS) {
+      const v = flagValue<string>(flags, flag)
+      if (v !== undefined) body[key] = v
+    }
+    if (parsedTags !== undefined) body['tags'] = parsedTags
+    const systemInline = flagValue<string>(flags, 'system')
+    if (systemInline !== undefined) body['system'] = systemInline
+    else {
+      const systemFile = flagValue<string>(flags, 'system-file')
+      if (systemFile !== undefined) body['system'] = await readLocalTextFile('system-file', systemFile, ctx.cwd, ctx.env)
+    }
+    if (flags.has('skills')) body['skills'] = flags.get('skills')
+    else if (flags.get('all-skills') === true) delete body['skills']
+    if (starters !== undefined) body['starters'] = starters
+    if (flags.get('restrict-to-cwd') !== undefined) body['restrictToCwd'] = flags.get('restrict-to-cwd')
+  }
+
+  if (mode === 'create') {
+    if (id !== undefined) {
+      if (typeof body['id'] === 'string' && body['id'] !== id) {
+        throw new CliError(`positional id "${id}" does not match id "${body['id']}" in --input`, 'invalid_flag_value')
+      }
+      body['id'] = id
+    }
+    return body
+  }
+  return { ...body, profileId: id!, id: id! }
 }
 
 export function profilesCommands(): CommandSpec[] {
   return commandsFromOperations(PROFILE_CORE_OPERATIONS, {
+    description: {
+      'profiles.create': 'Create a Profile (POST /api/profiles; semantic flags or --input)',
+      'profiles.update':
+        'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',
+    },
+    omitFlags: {
+      'profiles.create': ['managedByPlugin'],
+      'profiles.update': ['managedByPlugin', 'profileId'],
+    },
+    extraFlags: { 'profiles.create': PROFILE_EXTRA_FLAGS, 'profiles.update': PROFILE_EXTRA_FLAGS },
+    flagHelp: { 'profiles.create': PROFILE_FLAG_HELP, 'profiles.update': PROFILE_FLAG_HELP },
+    flagOrder: { 'profiles.create': PROFILE_FLAG_ORDER, 'profiles.update': PROFILE_FLAG_ORDER },
+    skipSchemaValidation: new Set(['profiles.create', 'profiles.update']),
+    validateInput: {
+      'profiles.create': (input, ctx) => buildProfilePayload(ctx, 'create', input['id'] as string | undefined),
+      'profiles.update': (input, ctx) => buildProfilePayload(ctx, 'update', input['id'] as string),
+    },
     formatHuman: {
       'profiles.list': formatTableHuman<Profile>([
         { label: 'id', value: (p) => p.id },
@@ -235,21 +196,6 @@ export function profilesCommands(): CommandSpec[] {
         { label: 'node', value: (p) => p.nodeId ?? 'local' },
         { label: 'cwd', value: (p) => p.cwd ?? '' },
       ]),
-    },
-    customHandlers: {
-      'profiles create': {
-        description: 'Create a Profile (POST /api/profiles; semantic flags or --input)',
-        flags: semanticFlags,
-        positional: '[id]',
-        run: runProfilesCreate,
-      },
-      'profiles update': {
-        description:
-          'Update a Profile (PUT /api/profiles/:id full replacement; semantic flags auto-GET and merge to preserve untouched fields, --input alone replaces in full)',
-        flags: semanticFlags,
-        positional: '<id>',
-        run: runProfilesUpdate,
-      },
     },
   })
 }

@@ -1,17 +1,13 @@
 /**
- * Generic static core CLI command builder driven by `CoreOperationSpec[]` at compile time.
- *
- * Zero network fetch and 100% fault-isolated from dynamic plugin manifests (`actions.ts`):
- * supports `flagAliases`, `positional` (with optional custom coercion hooks), `timeoutMs`,
- * REST `:param` + query (with alias mapping) interpolation, `--json` raw passthrough,
- * optional `formatHuman` hooks, deduplicated `extraFlags` overrides, help-only `flagHelp`
- * overrides, and `customHandlers` for composite commands (e.g. `nodes upgrade`).
+ * Static core CLI command builder driven by `CoreOperationSpec[]` at compile time.
+ * Zero network fetch and fault-isolated from dynamic plugin manifests (`actions.ts`).
  */
 import {
   buildCoreHttpRequestTarget,
   compileValidator,
   CORE_HTTP_ROUTES,
   formatValidationIssues,
+  type CoreHttpRequestTarget,
   type CoreHttpRouteKey,
   type CoreOperationKey,
   type CoreOperationPositionalSpec,
@@ -23,11 +19,20 @@ import type { HubClient } from '../hub-client.js'
 import {
   coercePositionalValue,
   flagsFromSchema,
+  kebabCase,
   schemaPropertiesOf,
   schemaPropertyNames,
 } from '../schema-flags.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { assertNoExtraPositionals, printResult, requirePositional } from './shared.js'
+import {
+  assertNoExtraPositionals,
+  CURRENT_CONVERSATION_FLAG,
+  parsePositiveInt,
+  printResult,
+  readJsonFileOrStdin,
+  requirePositional,
+  resolveConversationTarget,
+} from './shared.js'
 
 export type CoreCliFormatHuman<TInput = Record<string, unknown>, TResult = unknown> = (
   ctx: CommandContext,
@@ -35,10 +40,16 @@ export type CoreCliFormatHuman<TInput = Record<string, unknown>, TResult = unkno
   input: TInput,
 ) => void
 
+export type CoreCliFormatResult<TInput = Record<string, unknown>, TResult = unknown> = (
+  ctx: CommandContext,
+  result: TResult,
+  input: TInput,
+) => Promise<void | number> | void | number
+
 export type CoreCliValidateInput<TInput = Record<string, unknown>> = (
   input: TInput,
   ctx: CommandContext,
-) => TInput | void
+) => Promise<TInput | void> | TInput | void
 
 export type CoreCliValidateResponse<TResult = unknown, TInput = Record<string, unknown>> = (
   result: TResult,
@@ -52,10 +63,7 @@ export type CoreCliCoercePositional = (
   ctx: CommandContext,
 ) => unknown
 
-export type CoreCliParsePositionals = (
-  input: Record<string, unknown>,
-  ctx: CommandContext,
-) => void
+export type CoreCliParsePositionals = (input: Record<string, unknown>, ctx: CommandContext) => void
 
 export interface CoreCliCustomCommandHandler {
   readonly description?: string
@@ -65,53 +73,49 @@ export interface CoreCliCustomCommandHandler {
 }
 
 export interface CommandsFromOperationsOptions<TOps extends readonly CoreOperationSpec[]> {
-  /** Optional human-mode renderers keyed by `spec.key` (defaults to `printResult`). */
   readonly formatHuman?: Partial<Record<CoreOperationKey<TOps>, CoreCliFormatHuman>>
-  /** Optional client-side validation/normalization before HTTP request, keyed by `spec.key`. */
+  readonly formatResult?: Partial<Record<CoreOperationKey<TOps>, CoreCliFormatResult>>
   readonly validateInput?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateInput>>
-  /** Operations that opt out of automatic `spec.inputSchema` pre-validation before HTTP requests. */
   readonly skipSchemaValidation?: ReadonlySet<CoreOperationKey<TOps>>
-  /** Optional HTTP response shape check after request, keyed by `spec.key`. */
+  readonly currentTarget?: ReadonlySet<CoreOperationKey<TOps>>
   readonly validateResponse?: Partial<Record<CoreOperationKey<TOps>, CoreCliValidateResponse>>
-  /** Optional CLI-local help description override keyed by `spec.key` (replaces default protocol description + HTTP suffix). */
+  readonly buildTarget?: Partial<
+    Record<
+      CoreOperationKey<TOps>,
+      (input: Record<string, unknown>, ctx: CommandContext, target: CoreHttpRequestTarget) => CoreHttpRequestTarget
+    >
+  >
+  readonly onError?: Partial<
+    Record<CoreOperationKey<TOps>, (err: unknown, input: Record<string, unknown>, ctx: CommandContext) => unknown>
+  >
+  readonly timeoutMs?: Partial<
+    Record<
+      CoreOperationKey<TOps>,
+      number | ((input: Record<string, unknown>, ctx: CommandContext) => number | undefined)
+    >
+  >
+  readonly auth?: Partial<Record<CoreOperationKey<TOps>, false | 'optional'>>
   readonly description?: Partial<Record<CoreOperationKey<TOps>, string>>
-  /** Optional extra CLI flags appended to or overriding schema-derived flags, keyed by `spec.key`. */
+  readonly positional?: Partial<Record<CoreOperationKey<TOps>, string>>
+  readonly flagAliases?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
+  readonly omitFlags?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
   readonly extraFlags?: Partial<Record<CoreOperationKey<TOps>, readonly FlagSpec[]>>
-  /**
-   * Optional help-text overrides for generated flags keyed by `spec.key` -> flag name. Unlike `extraFlags`, the
-   * flag stays schema-derived (type, auto-collection and alias mapping untouched); unknown flag names fail at build time.
-   */
+  /** Empty string clears a schema-derived help hint on that flag; unknown flag names fail at build time. */
   readonly flagHelp?: Partial<Record<CoreOperationKey<TOps>, Readonly<Record<string, string>>>>
-  /**
-   * Optional flag display order keyed by `spec.key` (flag names without leading `--`).
-   * Listed flags appear first in the given order; unknown or duplicate names fail at build time.
-   */
   readonly flagOrder?: Partial<Record<CoreOperationKey<TOps>, readonly string[]>>
-  /** Optional per-operation positional coercion overrides keyed by `spec.key` -> `pos.field`. */
   readonly coercePositionals?: Partial<
     Record<CoreOperationKey<TOps>, Readonly<Record<string, CoreCliCoercePositional>>>
   >
-  /** Optional custom positional collector (e.g. joining multi-token `<query>`), replacing default positional binding. */
   readonly parsePositionals?: Partial<Record<CoreOperationKey<TOps>, CoreCliParsePositionals>>
-  /** Custom composite command handlers keyed by joined CLI command path (e.g. `'nodes upgrade'`). */
   readonly customHandlers?: Readonly<Record<string, CoreCliCustomCommandHandler>>
-  /** Non-JSON / standalone domain commands appended cleanly alongside generated operations. */
   readonly extraCommands?: readonly CommandSpec[]
 }
 
-/**
- * Derive non-positional CLI flags for a single `CoreOperationSpec` using shared `schema-flags.ts` rules
- * (`flagAliases` + omitting positional-bound fields). Useful when composite `customHandlers`
- * extend schema-derived flags with CLI-only options like `--check` or `--current`.
- */
 export function schemaFlagsForOperation(
   spec: CoreOperationSpec,
   extraOmitFields: readonly string[] = [],
 ): FlagSpec[] {
-  const omitFields = new Set<string>([
-    ...(spec.cli.positional ?? []).map((p) => p.field),
-    ...extraOmitFields,
-  ])
+  const omitFields = new Set([...(spec.cli.positional ?? []).map((p) => p.field), ...extraOmitFields])
   return flagsFromSchema(spec.inputSchema, {
     ...(spec.cli.flagAliases !== undefined ? { aliases: spec.cli.flagAliases } : {}),
     omitFields,
@@ -121,12 +125,9 @@ export function schemaFlagsForOperation(
 function formatPositionalSynopsis(
   positionals: readonly CoreOperationPositionalSpec[] | undefined,
 ): string | undefined {
-  if (!positionals || positionals.length === 0) return undefined
+  if (!positionals?.length) return undefined
   return positionals
-    .map((p) => {
-      const label = p.label ?? p.field
-      return p.required === true ? `<${label}>` : `[${label}]`
-    })
+    .map((p) => (p.required === true ? `<${p.label ?? p.field}>` : `[${p.label ?? p.field}]`))
     .join(' ')
 }
 
@@ -134,94 +135,79 @@ function missingCliPathParam(field: string): never {
   throw new CliError(`missing required path parameter ${field}`, 'missing_id')
 }
 
-/**
- * Send a Core HTTP route request built from `CORE_HTTP_ROUTES[key]` (shared protocol target builder),
- * eliminating hand-coded `/api/...` paths and `URLSearchParams` in composite `customHandlers`.
- */
 export function requestCoreRoute<T = unknown>(
   hub: HubClient,
   key: CoreHttpRouteKey,
   input: Readonly<Record<string, unknown>> = {},
-  opts?: { readonly timeoutMs?: number },
+  opts?: { readonly timeoutMs?: number; readonly auth?: false | 'optional' },
 ): Promise<T> {
   const { method, path, body } = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], input, missingCliPathParam)
   return hub.request<T>(method, path, {
     ...(body !== undefined ? { body } : {}),
     ...(opts?.timeoutMs !== undefined ? { timeoutMs: opts.timeoutMs } : {}),
+    ...(opts?.auth !== undefined ? { auth: opts.auth } : {}),
   })
 }
 
-function mergeFlagsWithOverrides(
+function resolveFinalFlags(
+  spec: CoreOperationSpec,
   schemaFlags: readonly FlagSpec[],
   extraFlags: readonly FlagSpec[],
-): { flags: FlagSpec[]; overriddenNames: Set<string> } {
-  if (extraFlags.length === 0) {
-    return { flags: [...schemaFlags], overriddenNames: new Set() }
-  }
-  const byName = new Map(extraFlags.map((f) => [f.name, f] as const))
-  const overriddenNames = new Set<string>()
-  const merged: FlagSpec[] = schemaFlags.map((flag) => {
-    const override = byName.get(flag.name)
-    if (override !== undefined) {
-      overriddenNames.add(flag.name)
-      byName.delete(flag.name)
-      return override
-    }
-    return flag
-  })
-  for (const flag of byName.values()) {
-    merged.push(flag)
-  }
-  return { flags: merged, overriddenNames }
-}
-
-/** Replace help text on merged flags by name; a help override for a non-existent flag is a build-time contract error. */
-function applyFlagHelpOverrides(
-  spec: CoreOperationSpec,
-  flags: FlagSpec[],
   helpOverrides: Readonly<Record<string, string>> | undefined,
-): FlagSpec[] {
-  if (helpOverrides === undefined) return flags
-  const byName = new Set(flags.map((flag) => flag.name))
-  for (const name of Object.keys(helpOverrides)) {
-    if (!byName.has(name)) {
-      throw new CliError(
-        `flagHelp["${spec.key}"].${name} does not match any generated flag (available: ${[...byName].join(', ') || '(none)'})`,
-        'command_table_conflict',
-      )
-    }
-  }
-  return flags.map((flag) => {
-    const help = helpOverrides[flag.name]
-    return help === undefined ? flag : { ...flag, help }
-  })
-}
-
-/** Reorder merged flags into a stable CLI help order; unknown or duplicate names are a build-time contract error. */
-function applyFlagOrder(
-  spec: CoreOperationSpec,
-  flags: FlagSpec[],
   order: readonly string[] | undefined,
-): FlagSpec[] {
-  if (order === undefined) return flags
-  const byName = new Map(flags.map((flag) => [flag.name, flag] as const))
-  const ordered: FlagSpec[] = []
-  const seen = new Set<string>()
-  for (const name of order) {
-    const flag = byName.get(name)
-    if (flag === undefined || seen.has(name)) {
-      throw new CliError(
-        `flagOrder["${spec.key}"] contains unknown or duplicate flag "${name}" (available: ${[...byName.keys()].join(', ') || '(none)'})`,
-        'command_table_conflict',
-      )
+): { flags: FlagSpec[]; overriddenNames: Set<string> } {
+  const byExtra = new Map(extraFlags.map((f) => [f.name, f] as const))
+  const overriddenNames = new Set<string>()
+  let flags = schemaFlags.map((f) => {
+    const ov = byExtra.get(f.name)
+    if (ov === undefined) return f
+    overriddenNames.add(f.name)
+    byExtra.delete(f.name)
+    return ov
+  })
+  flags.push(...byExtra.values())
+
+  const byName = new Map(flags.map((f) => [f.name, f] as const))
+  if (helpOverrides !== undefined) {
+    for (const name of Object.keys(helpOverrides)) {
+      if (!byName.has(name)) {
+        const available = [...byName.keys()].join(', ') || '(none)'
+        throw new CliError(
+          `flagHelp["${spec.key}"].${name} does not match any generated flag (available: ${available})`,
+          'command_table_conflict',
+        )
+      }
     }
-    seen.add(name)
-    ordered.push(flag)
+    flags = flags.map((f) => {
+      const help = helpOverrides[f.name]
+      if (help === undefined) return f
+      if (help === '') {
+        const { help: _dropped, ...rest } = f
+        return rest
+      }
+      return { ...f, help }
+    })
   }
-  for (const flag of flags) {
-    if (!seen.has(flag.name)) ordered.push(flag)
+  if (order !== undefined) {
+    const ordered: FlagSpec[] = []
+    const seen = new Set<string>()
+    const currentByName = new Map(flags.map((f) => [f.name, f] as const))
+    for (const name of order) {
+      const flag = currentByName.get(name)
+      if (flag === undefined || seen.has(name)) {
+        const available = [...currentByName.keys()].join(', ') || '(none)'
+        throw new CliError(
+          `flagOrder["${spec.key}"] contains unknown or duplicate flag "${name}" (available: ${available})`,
+          'command_table_conflict',
+        )
+      }
+      seen.add(name)
+      ordered.push(flag)
+    }
+    for (const flag of flags) if (!seen.has(flag.name)) ordered.push(flag)
+    flags = ordered
   }
-  return ordered
+  return { flags, overriddenNames }
 }
 
 function buildStandardCommand(
@@ -229,22 +215,36 @@ function buildStandardCommand(
   options: CommandsFromOperationsOptions<readonly CoreOperationSpec[]>,
 ): CommandSpec {
   const positionals = spec.cli.positional ?? []
-  const omitFields = new Set(positionals.map((p) => p.field))
-  const flagOptions = {
-    ...(spec.cli.flagAliases !== undefined ? { aliases: spec.cli.flagAliases } : {}),
-    omitFields,
-  }
+  const isCurrentTarget = options.currentTarget?.has(spec.key) === true
+  const omitFields = new Set([...positionals.map((p) => p.field), ...(options.omitFlags?.[spec.key] ?? [])])
+  const mergedAliases =
+    spec.cli.flagAliases !== undefined || options.flagAliases?.[spec.key] !== undefined
+      ? { ...spec.cli.flagAliases, ...options.flagAliases?.[spec.key] }
+      : undefined
+  const flagOptions = { ...(mergedAliases !== undefined ? { aliases: mergedAliases } : {}), omitFields }
   const { flags: schemaFlags } = flagsFromSchema(spec.inputSchema, flagOptions)
   const propertyNames = schemaPropertyNames(spec.inputSchema, flagOptions)
   const properties = schemaPropertiesOf(spec.inputSchema) ?? {}
-  const extraFlags = options.extraFlags?.[spec.key] ?? []
-  const { flags, overriddenNames } = mergeFlagsWithOverrides(schemaFlags, extraFlags)
-  const finalFlags = applyFlagOrder(
+  const jsonFileFields = (spec.cli.jsonFileFields ?? []).map((field) => {
+    const inlineFlag = spec.cli.flagAliases?.[field] ?? kebabCase(field)
+    return { field, inlineFlag, fileFlag: `${inlineFlag}-file` }
+  })
+  const autoFlags: FlagSpec[] = [
+    ...(isCurrentTarget ? [CURRENT_CONVERSATION_FLAG] : []),
+    ...jsonFileFields.map(({ field, fileFlag }) => ({
+      name: fileFlag,
+      type: 'string' as const,
+      help: `read JSON value for "${field}" from local file path or "-" for piped stdin`,
+    })),
+  ]
+  const { flags: finalFlags, overriddenNames } = resolveFinalFlags(
     spec,
-    applyFlagHelpOverrides(spec, flags, options.flagHelp?.[spec.key]),
+    schemaFlags,
+    [...autoFlags, ...(options.extraFlags?.[spec.key] ?? [])],
+    options.flagHelp?.[spec.key],
     options.flagOrder?.[spec.key],
   )
-  const positionalSynopsis = formatPositionalSynopsis(spec.cli.positional)
+  const positionalSynopsis = options.positional?.[spec.key] ?? formatPositionalSynopsis(spec.cli.positional)
 
   return {
     path: [...spec.cli.command],
@@ -256,18 +256,23 @@ function buildStandardCommand(
     async run(ctx: CommandContext) {
       const input: Record<string, unknown> = {}
       for (const [flagName, value] of ctx.flags) {
-        // Overridden flags (e.g. changing array flag from JSON to CSV string) are converted explicitly by validateInput.
         if (overriddenNames.has(flagName)) continue
         const propName = propertyNames.get(flagName)
-        if (propName !== undefined) {
-          input[propName] = value
-        }
+        if (propName !== undefined) input[propName] = value
       }
-      const customParsePositionals = options.parsePositionals?.[spec.key]
-      if (customParsePositionals !== undefined) {
-        customParsePositionals(input, ctx)
+      for (const { field, inlineFlag, fileFlag } of jsonFileFields) {
+        const fileRaw = ctx.flags.get(fileFlag)
+        if (fileRaw === undefined) continue
+        if (ctx.flags.has(inlineFlag)) {
+          throw new CliError(`--${inlineFlag} and --${fileFlag} are mutually exclusive`, 'conflicting_flags')
+        }
+        input[field] = await readJsonFileOrStdin(fileFlag, String(fileRaw), ctx)
+      }
+      const customParse = options.parsePositionals?.[spec.key]
+      if (customParse !== undefined) {
+        customParse(input, ctx)
       } else {
-        const positionalCoercers = options.coercePositionals?.[spec.key]
+        const coercers = options.coercePositionals?.[spec.key]
         for (const [index, pos] of positionals.entries()) {
           const raw = ctx.positionals[index]
           const label = pos.label ?? pos.field
@@ -277,10 +282,17 @@ function buildStandardCommand(
             }
             continue
           }
-          const customCoerce = positionalCoercers?.[pos.field]
-          const coerced = customCoerce
-            ? customCoerce(raw, pos, ctx)
-            : coercePositionalValue(raw, label, properties[pos.field])
+          let coerced: unknown
+          if (coercers?.[pos.field] !== undefined) {
+            coerced = coercers[pos.field]!(raw, pos, ctx)
+          } else if (isCurrentTarget && pos.field === 'conversationId') {
+            if (ctx.flags.get('current') === true) {
+              throw new CliError('conversation ID and --current are mutually exclusive', 'conflicting_flags')
+            }
+            coerced = parsePositiveInt(raw, 'conversation ID')
+          } else {
+            coerced = coercePositionalValue(raw, label, properties[pos.field])
+          }
           if (input[pos.field] !== undefined) {
             throw new CliError(
               `field "${pos.field}" specified by both flag and positional <${label}>: provide only one`,
@@ -291,59 +303,64 @@ function buildStandardCommand(
         }
         assertNoExtraPositionals(ctx.positionals, positionals.length)
       }
+      if (isCurrentTarget && input['conversationId'] === undefined) {
+        input['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
+      }
 
       const validator = options.validateInput?.[spec.key]
-      const validatedInput = validator ? (validator(input, ctx) ?? input) : input
+      const validatedInput = validator ? ((await validator(input, ctx)) ?? input) : input
       if (!options.skipSchemaValidation?.has(spec.key)) {
         const schemaValidator = compileValidator(spec.inputSchema)
         if (!schemaValidator.check(validatedInput)) {
-          throw new CliError(
-            formatValidationIssues(schemaValidator.errors(validatedInput)),
-            'invalid_flag_value',
-          )
+          throw new CliError(formatValidationIssues(schemaValidator.errors(validatedInput)), 'invalid_flag_value')
         }
       }
-      const { method, path, body } = buildCoreHttpRequestTarget(spec.http, validatedInput, missingCliPathParam)
-      const hub = await ctx.hub()
-      const result = await hub.request<unknown>(method, path, {
-        ...(body !== undefined ? { body } : {}),
-        ...(spec.cli.timeoutMs !== undefined ? { timeoutMs: spec.cli.timeoutMs } : {}),
-      })
+      const rawTarget = buildCoreHttpRequestTarget(spec.http, validatedInput, missingCliPathParam)
+      const targetHook = options.buildTarget?.[spec.key]
+      const { method, path, body } = targetHook !== undefined ? targetHook(validatedInput, ctx, rawTarget) : rawTarget
+      const timeoutOpt = options.timeoutMs?.[spec.key]
+      const resolvedTimeout =
+        typeof timeoutOpt === 'function' ? timeoutOpt(validatedInput, ctx) : (timeoutOpt ?? spec.cli.timeoutMs)
+      const authOpt = options.auth?.[spec.key]
+      let result: unknown
+      try {
+        result = await (await ctx.hub()).request<unknown>(method, path, {
+          ...(body !== undefined ? { body } : {}),
+          ...(resolvedTimeout !== undefined ? { timeoutMs: resolvedTimeout } : {}),
+          ...(authOpt !== undefined ? { auth: authOpt } : {}),
+        })
+      } catch (err) {
+        const onError = options.onError?.[spec.key]
+        throw onError !== undefined ? onError(err, validatedInput, ctx) : err
+      }
 
       options.validateResponse?.[spec.key]?.(result, validatedInput, ctx)
+      const formatResult = options.formatResult?.[spec.key]
+      if (formatResult !== undefined) return await formatResult(ctx, result, validatedInput)
       if (ctx.json) {
         printResult(ctx, result)
         return
       }
       const human = options.formatHuman?.[spec.key]
-      if (human !== undefined) {
-        human(ctx, result, validatedInput)
-      } else {
-        printResult(ctx, result)
-      }
+      if (human !== undefined) human(ctx, result, validatedInput)
+      else printResult(ctx, result)
     },
   }
 }
 
-/**
- * Compile static CLI `CommandSpec[]` directly from `CoreOperationSpec[]`.
- * Operations marking `cli.sharedCommand: true` coalesce onto a single entry from `customHandlers`.
- */
 export function commandsFromOperations<const TOps extends readonly CoreOperationSpec[]>(
   operations: TOps,
   options: CommandsFromOperationsOptions<TOps> = {},
 ): CommandSpec[] {
   const commands: CommandSpec[] = []
-  const seenSharedCommands = new Set<string>()
+  const seenShared = new Set<string>()
   const opts = options as unknown as CommandsFromOperationsOptions<readonly CoreOperationSpec[]>
-
   for (const spec of operations) {
     const cmdPath = spec.cli.command.join(' ')
     const custom = opts.customHandlers?.[cmdPath]
-
     if (spec.cli.sharedCommand === true) {
-      if (seenSharedCommands.has(cmdPath)) continue
-      seenSharedCommands.add(cmdPath)
+      if (seenShared.has(cmdPath)) continue
+      seenShared.add(cmdPath)
       if (custom === undefined) {
         throw new CliError(
           `shared core CLI command "helmx ${cmdPath}" requires an entry in customHandlers`,
@@ -359,26 +376,20 @@ export function commandsFromOperations<const TOps extends readonly CoreOperation
       })
       continue
     }
-
     if (custom !== undefined) {
       const derivedFlags = custom.flags ?? schemaFlagsForOperation(spec)
-      const derivedPositional = custom.positional ?? formatPositionalSynopsis(spec.cli.positional)
+      const derivedPos = custom.positional ?? formatPositionalSynopsis(spec.cli.positional)
       commands.push({
         path: [...spec.cli.command],
         description: custom.description ?? spec.cli.description ?? spec.description,
         ...(derivedFlags.length > 0 ? { flags: derivedFlags } : {}),
-        ...(derivedPositional !== undefined ? { positional: derivedPositional } : {}),
+        ...(derivedPos !== undefined ? { positional: derivedPos } : {}),
         run: custom.run,
       })
       continue
     }
-
     commands.push(buildStandardCommand(spec, opts))
   }
-
-  if (options.extraCommands) {
-    commands.push(...options.extraCommands)
-  }
-
+  if (options.extraCommands) commands.push(...options.extraCommands)
   return commands
 }

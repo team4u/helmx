@@ -1,8 +1,6 @@
 /**
  * Full-text search and Omnibox search/suggest commands:
  * `search <query>`, `omnibox search <query>`, and `omnibox suggest --surface <kind>`.
- * Driven declaratively by `@helmx/protocol` `CONVERSATION_CORE_OPERATIONS` (`conversations.search`)
- * and `OMNIBOX_CORE_OPERATIONS` (`omnibox.search`, `omnibox.suggest`) via `commandsFromOperations`.
  */
 import {
   CONVERSATION_CORE_OPERATIONS,
@@ -21,7 +19,7 @@ import { CliError } from '../errors.js'
 import { resolveDisplayString } from '../output.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { printResult, resolveConversationTarget } from './shared.js'
+import { printResult, resolveConversationFlag } from './shared.js'
 
 const MAX_SEARCH_LIMIT = 100
 const MAX_SURFACE_PARAMS_RAW_LENGTH = 4096
@@ -29,14 +27,9 @@ const MAX_SURFACE_PARAM_KEYS = 8
 const MAX_SURFACE_PARAM_ENTRY_LENGTH = 128
 const SINGLE_LINE_CONTROL_RE = /[\r\n\t\x00-\x1f\x7f]/
 
-type SearchOperation = Extract<
-  (typeof CONVERSATION_CORE_OPERATIONS)[number],
-  { key: 'conversations.search' }
->
-
-const SEARCH_OPERATIONS: readonly SearchOperation[] = CONVERSATION_CORE_OPERATIONS.filter(
-  (op): op is SearchOperation => op.key === 'conversations.search',
-)
+const SEARCH_OPS = CONVERSATION_CORE_OPERATIONS.filter(
+  (op) => op.key === 'conversations.search',
+) as ReadonlyArray<Extract<(typeof CONVERSATION_CORE_OPERATIONS)[number], { key: 'conversations.search' }>>
 
 const SEARCH_FLAG_HELP: Readonly<Record<string, string>> = {
   conversation: 'filter to a single conversation ID',
@@ -61,11 +54,6 @@ const OMNIBOX_CONTEXT_FLAG_HELP: Readonly<Record<string, string>> = {
   limit: 'maximum number of hits per source (1-100)',
   locale: `preferred UI locale (${HELMX_LOCALES.join('|')})`,
   conversation: 'optional current conversation ID context (mutually exclusive with --current)',
-}
-
-const OMNIBOX_SEARCH_FLAG_HELP: Readonly<Record<string, string>> = {
-  ...OMNIBOX_CONTEXT_FLAG_HELP,
-  'context-only': 'restrict search to surface-matched providers and surface-scoped FTS',
 }
 
 const OMNIBOX_CURRENT_FLAG: FlagSpec = {
@@ -100,28 +88,17 @@ function validateSurfaceParamsFlag(raw: string): void {
   }
   const keys = Object.keys(parsed)
   if (keys.length > MAX_SURFACE_PARAM_KEYS) {
-    throw new CliError(
-      `--surface-params exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`,
-      'invalid_flag_value',
-    )
+    throw new CliError(`--surface-params exceeds maximum of ${MAX_SURFACE_PARAM_KEYS} keys`, 'invalid_flag_value')
   }
   for (const key of keys) {
-    if (
-      key.length === 0 ||
-      key.length > MAX_SURFACE_PARAM_ENTRY_LENGTH ||
-      SINGLE_LINE_CONTROL_RE.test(key)
-    ) {
+    if (!key || key.length > MAX_SURFACE_PARAM_ENTRY_LENGTH || SINGLE_LINE_CONTROL_RE.test(key)) {
       throw new CliError(
         `--surface-params key must be a non-empty single-line string (max ${MAX_SURFACE_PARAM_ENTRY_LENGTH} chars)`,
         'invalid_flag_value',
       )
     }
     const val = parsed[key]
-    if (
-      typeof val !== 'string' ||
-      val.length > MAX_SURFACE_PARAM_ENTRY_LENGTH ||
-      SINGLE_LINE_CONTROL_RE.test(val)
-    ) {
+    if (typeof val !== 'string' || val.length > MAX_SURFACE_PARAM_ENTRY_LENGTH || SINGLE_LINE_CONTROL_RE.test(val)) {
       throw new CliError(
         `--surface-params.${key} must be a single-line string (max ${MAX_SURFACE_PARAM_ENTRY_LENGTH} chars)`,
         'invalid_flag_value',
@@ -132,9 +109,7 @@ function validateSurfaceParamsFlag(raw: string): void {
 
 function collectQueryPositional(input: Record<string, unknown>, ctx: CommandContext): void {
   const query = ctx.positionals.join(' ')
-  if (query.trim().length === 0) {
-    throw new CliError('missing <query> positional argument', 'missing_query')
-  }
+  if (query.trim().length === 0) throw new CliError('missing <query> positional argument', 'missing_query')
   input['q'] = query
 }
 
@@ -144,95 +119,60 @@ const OMNIBOX_CONTEXT_ID_FIELDS = [
   ['profileId', 'profile'],
   ['entityId', 'entity'],
 ] as const
-
 const OMNIBOX_CONTEXT_FLAG_KEYS = Object.keys(OMNIBOX_CONTEXT_FLAG_HELP)
-const OMNIBOX_SEARCH_FLAG_ORDER = [
-  ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(0, 6),
-  'context-only',
-  ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(6),
-  'current',
-]
 
-function validateOmniboxContextInput(
-  input: Record<string, unknown>,
-  ctx: CommandContext,
-): Record<string, unknown> {
-  // Preserve original validation order: limit/locale fail with invalid_flag_value before
-  // --conversation/--current conflict or env lookup, which in turn precede surface/id/params checks.
+function validateOmniboxContextInput(input: Record<string, unknown>, ctx: CommandContext): Record<string, unknown> {
+  // Preserve validation order: limit/locale -> --conversation/--current -> context IDs -> surfaceParams.
   const limit = input['limit']
-  if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT)) {
-    throw new CliError(`--limit must be an integer between 1 and ${MAX_SEARCH_LIMIT}, got "${limit}"`, 'invalid_flag_value')
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_SEARCH_LIMIT)
+  ) {
+    throw new CliError(
+      `--limit must be an integer between 1 and ${MAX_SEARCH_LIMIT}, got "${limit}"`,
+      'invalid_flag_value',
+    )
   }
   const locale = input['locale']
   if (locale !== undefined && (typeof locale !== 'string' || !isHelmxLocale(locale))) {
     throw new CliError(`--locale must be ${HELMX_LOCALES.join('|')}, got "${locale}"`, 'invalid_flag_value')
   }
-  const hasConversation = ctx.flags.has('conversation')
-  const hasCurrent = ctx.flags.get('current') === true
-  if (hasConversation && hasCurrent) {
-    throw new CliError('--conversation and --current are mutually exclusive', 'conflicting_flags')
-  }
-  const next: Record<string, unknown> = { ...input }
-  if (hasConversation) {
-    const cid = next['conversationId']
-    if (typeof cid !== 'number' || !Number.isSafeInteger(cid) || cid <= 0) {
-      throw new CliError('--conversation must be a positive integer conversation ID', 'invalid_flag_value')
-    }
-  } else if (hasCurrent) {
-    next['conversationId'] = resolveConversationTarget(ctx.flags, undefined, ctx.env)
-  }
+  const conversationId = resolveConversationFlag(ctx.flags, ctx.env)
+  const next: Record<string, unknown> = { ...input, ...(conversationId !== undefined ? { conversationId } : {}) }
   for (const [field, flagName] of OMNIBOX_CONTEXT_ID_FIELDS) {
     if (typeof next[field] === 'string' && SINGLE_LINE_CONTROL_RE.test(next[field])) {
       throw new CliError(`--${flagName} must be a trimmed non-empty single-line string`, 'invalid_flag_value')
     }
   }
-  if (typeof next['surfaceParams'] === 'string') {
-    validateSurfaceParamsFlag(next['surfaceParams'])
-  }
+  if (typeof next['surfaceParams'] === 'string') validateSurfaceParamsFlag(next['surfaceParams'])
   return next
 }
 
-function formatOmniboxPluginRows(
-  items: OmniboxSearchResponse['pluginItems'],
-): Array<Record<string, unknown>> {
-  return items.map((item) => ({
+const formatOmniboxPluginRows = (items: OmniboxSearchResponse['pluginItems']) =>
+  items.map((item) => ({
     source: item.pluginId,
     kind: item.kind ?? 'resource',
     ...(item.contextMatch !== undefined ? { match: item.contextMatch } : {}),
     title: resolveDisplayString(item.title),
     target: item.target,
   }))
-}
 
 export function searchCommands(): CommandSpec[] {
   return [
-    ...commandsFromOperations(SEARCH_OPERATIONS, {
+    ...commandsFromOperations(SEARCH_OPS, {
       description: {
         'conversations.search':
           'Full-text search across conversations (GET /api/search?q=; supports --conversation, --profile, --owned-by, --top-level, --tag, --updated-after, --updated-before, --limit, --offset, --max-per-conversation)',
       },
-      flagHelp: {
-        'conversations.search': SEARCH_FLAG_HELP,
-      },
-      flagOrder: {
-        'conversations.search': Object.keys(SEARCH_FLAG_HELP),
-      },
-      parsePositionals: {
-        'conversations.search': collectQueryPositional,
-      },
+      flagHelp: { 'conversations.search': SEARCH_FLAG_HELP },
+      flagOrder: { 'conversations.search': Object.keys(SEARCH_FLAG_HELP) },
+      parsePositionals: { 'conversations.search': collectQueryPositional },
       validateInput: {
         'conversations.search': (input) => {
-          const updatedAfter = input['updatedAfter']
-          const updatedBefore = input['updatedBefore']
-          if (
-            typeof updatedAfter === 'number' &&
-            typeof updatedBefore === 'number' &&
-            updatedAfter > updatedBefore
-          ) {
-            throw new CliError(
-              '--updated-after must be less than or equal to --updated-before',
-              'invalid_flag_value',
-            )
+          const after = input['updatedAfter']
+          const before = input['updatedBefore']
+          if (typeof after === 'number' && typeof before === 'number' && after > before) {
+            throw new CliError('--updated-after must be less than or equal to --updated-before', 'invalid_flag_value')
           }
           return input
         },
@@ -240,20 +180,19 @@ export function searchCommands(): CommandSpec[] {
       formatHuman: {
         'conversations.search': (ctx, result, input) => {
           const res = result as ConversationSearchResponse
-          // Human table omits raw UTF-16 highlight offset arrays while keeping plain-text title & snippet readable.
           printResult(
             ctx,
-            res.hits.map((hit) => ({
-              conversationId: hit.conversationId,
-              ...(hit.entryId !== undefined ? { entryId: hit.entryId } : {}),
-              ...(hit.profileId !== undefined ? { profile: hit.profileId } : {}),
-              ...(hit.title !== undefined ? { title: hit.title } : {}),
-              snippet: hit.snippet,
+            res.hits.map((h) => ({
+              conversationId: h.conversationId,
+              ...(h.entryId !== undefined ? { entryId: h.entryId } : {}),
+              ...(h.profileId !== undefined ? { profile: h.profileId } : {}),
+              ...(h.title !== undefined ? { title: h.title } : {}),
+              snippet: h.snippet,
             })),
           )
           if (res.hasMore) {
-            const offset = typeof input['offset'] === 'number' ? input['offset'] : 0
-            ctx.io.err(`More results available; re-run with --offset ${offset + res.hits.length}\n`)
+            const nextOffset = (typeof input['offset'] === 'number' ? input['offset'] : 0) + res.hits.length
+            ctx.io.err(`More results available; re-run with --offset ${nextOffset}\n`)
           }
         },
       },
@@ -265,21 +204,24 @@ export function searchCommands(): CommandSpec[] {
         'omnibox.suggest':
           'Context-aware Omnibox empty-state suggestions from surface-matched active plugin search providers (GET /api/omnibox/suggest?surface=)',
       },
-      extraFlags: {
-        'omnibox.search': [OMNIBOX_CURRENT_FLAG],
-        'omnibox.suggest': [OMNIBOX_CURRENT_FLAG],
-      },
+      extraFlags: { 'omnibox.search': [OMNIBOX_CURRENT_FLAG], 'omnibox.suggest': [OMNIBOX_CURRENT_FLAG] },
       flagHelp: {
-        'omnibox.search': OMNIBOX_SEARCH_FLAG_HELP,
+        'omnibox.search': {
+          ...OMNIBOX_CONTEXT_FLAG_HELP,
+          'context-only': 'restrict search to surface-matched providers and surface-scoped FTS',
+        },
         'omnibox.suggest': OMNIBOX_CONTEXT_FLAG_HELP,
       },
       flagOrder: {
-        'omnibox.search': OMNIBOX_SEARCH_FLAG_ORDER,
+        'omnibox.search': [
+          ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(0, 6),
+          'context-only',
+          ...OMNIBOX_CONTEXT_FLAG_KEYS.slice(6),
+          'current',
+        ],
         'omnibox.suggest': [...OMNIBOX_CONTEXT_FLAG_KEYS, 'current'],
       },
-      parsePositionals: {
-        'omnibox.search': collectQueryPositional,
-      },
+      parsePositionals: { 'omnibox.search': collectQueryPositional },
       validateInput: {
         'omnibox.search': validateOmniboxContextInput,
         'omnibox.suggest': validateOmniboxContextInput,
@@ -290,22 +232,22 @@ export function searchCommands(): CommandSpec[] {
           if (res.messagesUnavailable) {
             ctx.io.err('Warning: conversation full-text search was unavailable for this query\n')
           }
-          if (res.failedPlugins && res.failedPlugins.length > 0) {
+          if (res.failedPlugins?.length) {
             ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
           }
           printResult(ctx, [
             ...formatOmniboxPluginRows(res.pluginItems),
-            ...res.messages.map((hit) => ({
-              source: `conversation:${hit.conversationId}`,
+            ...res.messages.map((h) => ({
+              source: `conversation:${h.conversationId}`,
               kind: 'message',
-              title: hit.title ?? `#${hit.conversationId}`,
-              target: hit.snippet,
+              title: h.title ?? `#${h.conversationId}`,
+              target: h.snippet,
             })),
           ])
         },
         'omnibox.suggest': (ctx, result) => {
           const res = result as OmniboxSuggestResponse
-          if (res.failedPlugins && res.failedPlugins.length > 0) {
+          if (res.failedPlugins?.length) {
             ctx.io.err(`Warning: plugin search providers failed or timed out: ${res.failedPlugins.join(', ')}\n`)
           }
           printResult(ctx, formatOmniboxPluginRows(res.items))

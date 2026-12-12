@@ -1,14 +1,16 @@
 /**
  * SSE streaming watch commands (`events watch` and `conversations watch`).
  */
-import { isConversationStatus, isPlainObject, type ConversationStatus } from '@helmx/protocol'
+import { isConversationStatus, isPlainObject, type ConversationStatus, type ConversationSummary } from '@helmx/protocol'
 import { flagValue } from '../args.js'
 import { CliError } from '../errors.js'
+import { resolveDisplayString } from '../output.js'
 import { watchJsonSse } from '../stream.js'
 import { formatConversationTiming, formatDurationMs, type ConversationTimingInput } from '../timing.js'
-import { clock, summarizeEvent, WATCH_SETTLED_STATUSES } from './conversations-shared.js'
 import type { CommandContext, CommandSpec } from './shared.js'
 import { assertNoExtraPositionals, assertNotSelfTarget, parsePositiveInt, requirePositional } from './shared.js'
+
+const WATCH_SETTLED_STATUSES = new Set<ConversationStatus>(['done', 'idle', 'error'])
 
 interface WatchedConversationSnapshot extends ConversationTimingInput {
   id: number
@@ -18,10 +20,34 @@ interface WatchedConversationSnapshot extends ConversationTimingInput {
   lastError?: string
 }
 
-function asWatchedConversationSnapshot(raw: unknown): WatchedConversationSnapshot | undefined {
+const EVENT_SUMMARIZERS: Readonly<Record<string, (ev: Record<string, unknown>) => string>> = {
+  'conversation.upsert': (ev) => {
+    const c = isPlainObject(ev['conversation']) ? (ev['conversation'] as Partial<ConversationSummary>) : undefined
+    const timing = c ? formatConversationTiming(c, Date.now()) : ''
+    return `#${c?.id ?? '?'} ${c?.title ?? ''} (${c?.status ?? '?'})${timing ? ` — ${timing}` : ''}`
+  },
+  'conversation.deleted': (ev) => `#${String(ev['conversationId'] ?? '?')}`,
+  'ask.upsert': (ev) => {
+    const a = isPlainObject(ev['ask']) ? ev['ask'] : undefined
+    return `${String(a?.['id'] ?? '?')} ${resolveDisplayString(a?.['title'] ?? '')}`
+  },
+  'ask.resolved': (ev) => `${String(ev['askId'] ?? '?')} -> ${String(ev['status'] ?? '?')}`,
+  'plugin.changed': (ev) => String((isPlainObject(ev['plugin']) ? ev['plugin'] : undefined)?.['id'] ?? '?'),
+  notification: (ev) => resolveDisplayString(ev['title'] ?? ''),
+}
+
+function summarizeEvent(payload: unknown): string {
+  if (!isPlainObject(payload)) return JSON.stringify(payload)
+  const seq = typeof payload['seq'] === 'number' ? payload['seq'] : '?'
+  const ev = payload['event']
+  if (!isPlainObject(ev) || typeof ev['type'] !== 'string') return `${seq}  ${JSON.stringify(payload)}`
+  const render = EVENT_SUMMARIZERS[ev['type']]
+  return `${seq}  ${ev['type']}  ${render ? render(ev) : JSON.stringify(ev)}`
+}
+
+function asWatchedSnapshot(raw: unknown): WatchedConversationSnapshot | undefined {
   if (!isPlainObject(raw)) return undefined
-  const id = raw['id']
-  const status = raw['status']
+  const { id, status } = raw
   if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1 || !isConversationStatus(status)) {
     return undefined
   }
@@ -44,10 +70,8 @@ export function eventsWatchCommand(): CommandSpec {
     description: 'Subscribe to the global SSE event stream (GET /api/events; initial snapshot + incremental updates)',
     async run(ctx: CommandContext) {
       assertNoExtraPositionals(ctx.positionals, 0)
-      const hub = await ctx.hub()
-      await watchJsonSse(hub, ctx.io, '/api/events', (event, payload) => {
+      await watchJsonSse(await ctx.hub(), ctx.io, '/api/events', (event, payload) => {
         if (ctx.json) {
-          // NDJSON: emit snapshot and incremental frames verbatim (one JSON value per line)
           ctx.io.out(`${JSON.stringify(payload ?? null)}\n`)
           return
         }
@@ -56,12 +80,10 @@ export function eventsWatchCommand(): CommandSpec {
             ctx.io.out('snapshot (invalid payload)\n')
             return
           }
+          const len = (k: string): number => (Array.isArray(payload[k]) ? payload[k].length : 0)
           const seq = typeof payload['seq'] === 'number' ? payload['seq'] : '?'
-          const convCount = Array.isArray(payload['conversations']) ? payload['conversations'].length : 0
-          const askCount = Array.isArray(payload['pendingAsks']) ? payload['pendingAsks'].length : 0
-          const pluginCount = Array.isArray(payload['plugins']) ? payload['plugins'].length : 0
           ctx.io.out(
-            `snapshot seq=${seq} conversations=${convCount} pendingAsks=${askCount} plugins=${pluginCount}\n`,
+            `snapshot seq=${seq} conversations=${len('conversations')} pendingAsks=${len('pendingAsks')} plugins=${len('plugins')}\n`,
           )
           return
         }
@@ -72,9 +94,7 @@ export function eventsWatchCommand(): CommandSpec {
 }
 
 export function conversationsWatchCommand(): CommandSpec {
-  // No --current by design: watching the conversation whose turn executes this command is a
-  // circular wait (the turn cannot settle while this tool call is blocked), so the id is a
-  // required positional and the managed-env guard below fails fast on self-watch.
+  // No --current by design: watching the conversation executing this command would be a circular wait.
   return {
     path: ['conversations', 'watch'],
     description:
@@ -92,7 +112,10 @@ export function conversationsWatchCommand(): CommandSpec {
       assertNoExtraPositionals(ctx.positionals, 1)
       const timeoutMs = flagValue<number>(ctx.flags, 'timeout')
       if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0)) {
-        throw new CliError(`--timeout must be a positive integer (milliseconds), got "${timeoutMs}"`, 'invalid_flag_value')
+        throw new CliError(
+          `--timeout must be a positive integer (milliseconds), got "${timeoutMs}"`,
+          'invalid_flag_value',
+        )
       }
       assertNotSelfTarget(
         ctx.env,
@@ -102,8 +125,6 @@ export function conversationsWatchCommand(): CommandSpec {
           `refusing to watch conversation #${selfId}: it is the conversation executing this command (circular wait — the turn cannot settle while this tool call is blocked); watch a different conversation, or unset HELMX_ENV if this really is an interactive terminal`,
       )
       const quiet = ctx.flags.get('quiet') === true
-      const hub = await ctx.hub()
-
       const startedAt = Date.now()
       let snapshotSeen = false
       let missing = false
@@ -114,9 +135,7 @@ export function conversationsWatchCommand(): CommandSpec {
       let summary: WatchedConversationSnapshot | undefined
 
       const progress = (text: string, jsonValue: Record<string, unknown>): void => {
-        if (quiet) return
-        if (ctx.json) ctx.io.out(`${JSON.stringify(jsonValue)}\n`)
-        else ctx.io.out(`${text}\n`)
+        if (!quiet) ctx.io.out(ctx.json ? `${JSON.stringify(jsonValue)}\n` : `${text}\n`)
       }
       const applySummary = (next: WatchedConversationSnapshot, abort: () => void): void => {
         summary = next
@@ -125,15 +144,23 @@ export function conversationsWatchCommand(): CommandSpec {
           lastStatus = next.status
           if (from === undefined) {
             const timing = formatConversationTiming(next, Date.now())
-            const timingSuffix = timing ? ` — ${timing}` : ''
-            progress(`watching #${next.id} ${next.title} (${next.status})${timingSuffix}`, { type: 'watch', conversation: next })
+            progress(`watching #${next.id} ${next.title} (${next.status})${timing ? ` — ${timing}` : ''}`, {
+              type: 'watch',
+              conversation: next,
+            })
           } else {
-            progress(`[${clock(new Date())}] status: ${from} -> ${next.status}`, { type: 'status', conversationId: next.id, status: next.status })
+            progress(`[${new Date().toTimeString().slice(0, 8)}] status: ${from} -> ${next.status}`, {
+              type: 'status',
+              conversationId: next.id,
+              status: next.status,
+            })
           }
         }
         if (next.doing !== lastDoing) {
           lastDoing = next.doing
-          if (next.doing) progress(`  doing: ${next.doing}`, { type: 'doing', conversationId: next.id, doing: next.doing })
+          if (next.doing) {
+            progress(`  doing: ${next.doing}`, { type: 'doing', conversationId: next.id, doing: next.doing })
+          }
         }
         if (WATCH_SETTLED_STATUSES.has(next.status)) {
           settled = next.status
@@ -142,41 +169,29 @@ export function conversationsWatchCommand(): CommandSpec {
       }
 
       const outcome = await watchJsonSse(
-        hub,
+        await ctx.hub(),
         ctx.io,
         '/api/events',
         (event, payload, stream) => {
-          if (settled !== undefined || deleted || missing) return
-          if (!isPlainObject(payload)) return
+          if (settled !== undefined || deleted || missing || !isPlainObject(payload)) return
           if (event === 'snapshot') {
             snapshotSeen = true
-            const rawConversations = payload['conversations']
-            let found: WatchedConversationSnapshot | undefined
-            if (Array.isArray(rawConversations)) {
-              for (const item of rawConversations) {
-                const candidate = asWatchedConversationSnapshot(item)
-                if (candidate !== undefined && candidate.id === id) {
-                  found = candidate
-                  break
-                }
-              }
-            }
+            const list = Array.isArray(payload['conversations']) ? payload['conversations'] : []
+            const found = list.map(asWatchedSnapshot).find((c) => c?.id === id)
             if (!found) {
               missing = true
               stream.abort()
-              return
+            } else {
+              applySummary(found, stream.abort)
             }
-            applySummary(found, stream.abort)
             return
           }
           const inner = payload['event']
           if (!isPlainObject(inner)) return
           if (inner['type'] === 'conversation.upsert') {
-            const conversation = asWatchedConversationSnapshot(inner['conversation'])
-            if (conversation && conversation.id === id) applySummary(conversation, stream.abort)
-            return
-          }
-          if (inner['type'] === 'conversation.deleted' && inner['conversationId'] === id) {
+            const conv = asWatchedSnapshot(inner['conversation'])
+            if (conv?.id === id) applySummary(conv, stream.abort)
+          } else if (inner['type'] === 'conversation.deleted' && inner['conversationId'] === id) {
             deleted = true
             stream.abort()
           }
@@ -185,41 +200,60 @@ export function conversationsWatchCommand(): CommandSpec {
       )
 
       if (outcome.cancelled) return 0
-      if (deleted) {
-        throw new CliError(`conversation #${id} was deleted while watching`, 'conversation_deleted')
-      }
+      if (deleted) throw new CliError(`conversation #${id} was deleted while watching`, 'conversation_deleted')
       if (!snapshotSeen) {
-        if (outcome.timedOut) throw new CliError(`conversation #${id} did not settle within ${timeoutMs}ms (no snapshot received)`, 'watch_timeout', 124)
+        if (outcome.timedOut) {
+          throw new CliError(
+            `conversation #${id} did not settle within ${timeoutMs}ms (no snapshot received)`,
+            'watch_timeout',
+            124,
+          )
+        }
         throw new CliError('event stream ended before the snapshot frame arrived', 'stream_closed')
       }
       if (missing) {
-        throw new CliError(`conversation #${id} not found in the snapshot (it may have been deleted already)`, 'conversation_not_found')
+        throw new CliError(
+          `conversation #${id} not found in the snapshot (it may have been deleted already)`,
+          'conversation_not_found',
+        )
       }
       if (settled === undefined) {
         const doingSuffix = lastDoing ? `, doing: ${lastDoing}` : ''
         if (outcome.timedOut) {
-          throw new CliError(`conversation #${id} did not settle within ${timeoutMs}ms (last status: ${lastStatus ?? '?'}${doingSuffix})`, 'watch_timeout', 124)
+          throw new CliError(
+            `conversation #${id} did not settle within ${timeoutMs}ms (last status: ${lastStatus ?? '?'}${doingSuffix})`,
+            'watch_timeout',
+            124,
+          )
         }
-        throw new CliError(`event stream ended before conversation #${id} settled (last status: ${lastStatus ?? '?'})`, 'stream_closed')
+        throw new CliError(
+          `event stream ended before conversation #${id} settled (last status: ${lastStatus ?? '?'})`,
+          'stream_closed',
+        )
       }
 
-      // Settled: the final line is always printed (even with --quiet) so scripted consumers keep the outcome.
       const elapsedMs = Math.max(0, Date.now() - startedAt)
-      const totalRunMs =
-        typeof summary?.runDurationMs === 'number' && Number.isFinite(summary.runDurationMs) && summary.runDurationMs > 0
+      const runMs =
+        typeof summary?.runDurationMs === 'number' && Number.isFinite(summary.runDurationMs)
           ? summary.runDurationMs
           : undefined
       if (ctx.json) {
-        const result: Record<string, unknown> = { type: 'result', conversationId: id, status: settled, elapsedMs }
-        if (typeof summary?.runDurationMs === 'number' && Number.isFinite(summary.runDurationMs) && summary.runDurationMs >= 0) {
-          result.runDurationMs = summary.runDurationMs
-        }
-        if (settled === 'error' && summary?.lastError !== undefined) result.lastError = summary.lastError
-        ctx.io.out(`${JSON.stringify(result)}\n`)
+        ctx.io.out(
+          `${JSON.stringify({
+            type: 'result',
+            conversationId: id,
+            status: settled,
+            elapsedMs,
+            ...(runMs !== undefined && runMs >= 0 ? { runDurationMs: runMs } : {}),
+            ...(settled === 'error' && summary?.lastError !== undefined ? { lastError: summary.lastError } : {}),
+          })}\n`,
+        )
       } else {
         const errorSuffix = settled === 'error' && summary?.lastError ? ` — ${summary.lastError}` : ''
-        const totalSuffix = totalRunMs !== undefined ? `, total ${formatDurationMs(totalRunMs)}` : ''
-        ctx.io.out(`#${id} ${summary?.title ?? ''} settled: ${settled}${errorSuffix} (in ${formatDurationMs(elapsedMs)}${totalSuffix})\n`)
+        const totalSuffix = runMs !== undefined && runMs > 0 ? `, total ${formatDurationMs(runMs)}` : ''
+        ctx.io.out(
+          `#${id} ${summary?.title ?? ''} settled: ${settled}${errorSuffix} (in ${formatDurationMs(elapsedMs)}${totalSuffix})\n`,
+        )
       }
       return settled === 'error' ? 1 : 0
     },

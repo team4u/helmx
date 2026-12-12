@@ -1,64 +1,76 @@
 /**
  * Auth commands: setup / login / status.
- * Driven by `@helmx/protocol` `AUTH_CORE_OPERATIONS` via `commandsFromOperations`, with custom
- * handlers for TTY/stdin secret prompts (`setup`/`login`) and local Hub snapshot merge (`status`).
+ * Driven by `@helmx/protocol` `AUTH_CORE_OPERATIONS` via `commandsFromOperations`.
  */
 import { existsSync } from 'node:fs'
-import { AUTH_CORE_OPERATIONS, type AuthStatus } from '@helmx/protocol'
+import { AUTH_CORE_OPERATIONS, type AuthStatus, type AuthToken } from '@helmx/protocol'
+import { flagValue } from '../args.js'
+import { credentialsPath, updateCliCredentials } from '../credentials.js'
 import { CliError } from '../errors.js'
 import type { LocalHubSnapshot } from '../launcher/index.js'
+import { printValue } from '../output.js'
 import { commandsFromOperations } from './from-operations.js'
 import type { CommandContext, CommandSpec } from './shared.js'
-import { assertNoExtraPositionals, authAndSave, printResult, resolvePasswordFlag } from './shared.js'
+import { assertNoExtraPositionals, printResult, resolveSecretValue } from './shared.js'
 
 function formatLocalHubLines(snapshot: LocalHubSnapshot | null): string[] {
-  const lines: string[] = []
-  if (snapshot !== null && snapshot.current !== null) {
-    const running =
-      snapshot.running !== null && snapshot.running.alive
-        ? `running (pid ${snapshot.running.pid}, ${snapshot.running.version}) on port ${snapshot.running.port}${snapshot.running.healthy ? '' : ' (health probe failed)'}`
-        : snapshot.running !== null
-          ? 'recorded but not alive (stale pid record)'
-          : 'not running'
-    lines.push(`local hub:  ${running}`)
-    lines.push(`installed:  ${snapshot.current.version} (updated ${snapshot.current.updatedAt})`)
-    if (snapshot.blocked !== null) {
-      lines.push(`blocked:    ${snapshot.blocked.version} since ${snapshot.blocked.at} (${snapshot.blocked.reason})`)
-    }
-    lines.push(`log:        ${snapshot.logFile}`)
-  } else {
-    lines.push('local hub:  not installed (helmx start)')
-  }
-  return lines
+  if (snapshot === null || snapshot.current === null) return ['local hub:  not installed (helmx start)']
+  const running =
+    snapshot.running !== null && snapshot.running.alive
+      ? `running (pid ${snapshot.running.pid}, ${snapshot.running.version}) on port ${snapshot.running.port}${snapshot.running.healthy ? '' : ' (health probe failed)'}`
+      : snapshot.running !== null
+        ? 'recorded but not alive (stale pid record)'
+        : 'not running'
+  return [
+    `local hub:  ${running}`,
+    `installed:  ${snapshot.current.version} (updated ${snapshot.current.updatedAt})`,
+    ...(snapshot.blocked !== null
+      ? [`blocked:    ${snapshot.blocked.version} since ${snapshot.blocked.at} (${snapshot.blocked.reason})`]
+      : []),
+    `log:        ${snapshot.logFile}`,
+  ]
 }
 
-const PASSWORD_FLAG = {
-  name: 'password',
-  type: 'string',
-  help: 'admin password (prompts masked in a TTY or reads a line from stdin when omitted)',
-} as const
+const PASSWORD_FLAG = [
+  {
+    name: 'password',
+    type: 'string' as const,
+    required: false,
+    help: 'admin password (prompts masked in a TTY or reads a line from stdin when omitted)',
+  },
+]
+
+const resolvePasswordInput = async (_input: Record<string, unknown>, ctx: CommandContext) => ({
+  password: await resolveSecretValue(ctx, flagValue<string>(ctx.flags, 'password'), {
+    flagName: 'password',
+    prompt: 'Password: ',
+    missingCode: 'missing_password',
+  }),
+})
+
+async function saveAuthTokenResult(ctx: CommandContext, result: unknown): Promise<void> {
+  const token = (result as Partial<AuthToken> | null | undefined)?.token
+  if (typeof token !== 'string' || token.length === 0) {
+    throw new CliError('Hub did not return a token (missing string field "token" in response)', 'invalid_response')
+  }
+  const hub = await ctx.hub()
+  await updateCliCredentials(ctx.dataDir, { hubUrl: hub.baseUrl, token })
+  if (ctx.json) printValue(ctx.io, { token }, true)
+  else ctx.io.out(`Logged in to ${hub.baseUrl} (credentials saved to ${credentialsPath(ctx.dataDir)})\n`)
+}
 
 export function authCommands(): CommandSpec[] {
   return commandsFromOperations(AUTH_CORE_OPERATIONS, {
+    description: {
+      'auth.setup': 'Initialize the admin password and log in (POST /api/auth/setup)',
+      'auth.login': 'Log in and save credentials (POST /api/auth/login)',
+    },
+    extraFlags: { 'auth.setup': PASSWORD_FLAG, 'auth.login': PASSWORD_FLAG },
+    auth: { 'auth.setup': false, 'auth.login': false },
+    skipSchemaValidation: new Set(['auth.setup', 'auth.login']),
+    validateInput: { 'auth.setup': resolvePasswordInput, 'auth.login': resolvePasswordInput },
+    formatResult: { 'auth.setup': saveAuthTokenResult, 'auth.login': saveAuthTokenResult },
     customHandlers: {
-      setup: {
-        description: 'Initialize the admin password and log in (POST /api/auth/setup)',
-        flags: [PASSWORD_FLAG],
-        async run(ctx: CommandContext) {
-          assertNoExtraPositionals(ctx.positionals, 0)
-          const password = await resolvePasswordFlag(ctx, ctx.flags)
-          await authAndSave(ctx, '/api/auth/setup', password)
-        },
-      },
-      login: {
-        description: 'Log in and save credentials (POST /api/auth/login)',
-        flags: [PASSWORD_FLAG],
-        async run(ctx: CommandContext) {
-          assertNoExtraPositionals(ctx.positionals, 0)
-          const password = await resolvePasswordFlag(ctx, ctx.flags)
-          await authAndSave(ctx, '/api/auth/login', password)
-        },
-      },
       status: {
         description: 'View authentication status (GET /api/auth/status) plus the local Hub lifecycle snapshot',
         async run(ctx: CommandContext) {
@@ -73,15 +85,12 @@ export function authCommands(): CommandSpec[] {
                   ...(ctx.io.fetchImpl !== undefined ? { fetchFn: ctx.io.fetchImpl } : {}),
                 })
               : null
-
           const hub = await ctx.hub()
-          // auth:'optional': sends any saved token (so Hub reports actual authenticated state), while still allowing unauthenticated status checks
           let res: AuthStatus
           try {
             res = await hub.request<AuthStatus>('GET', '/api/auth/status', { auth: 'optional' })
           } catch (err) {
             if (!(err instanceof CliError) || err.code !== 'hub_unreachable') throw err
-            // Local Hub snapshot stays visible even when the Hub is stopped/unreachable.
             const snapshot = await readSnapshot().catch(() => null)
             if (ctx.json) {
               throw new CliError(err.message, err.code, 1, {
@@ -89,18 +98,16 @@ export function authCommands(): CommandSpec[] {
                 ...(snapshot !== null ? { localHub: snapshot } : {}),
               })
             }
-            const lines = [
-              `hub:        unreachable (${hub.baseUrl})`,
-              `detail:     ${err.message}`,
-              ...formatLocalHubLines(snapshot),
-              'hint:       run "helmx start" to start the local Hub, or check HELMX_HUB_URL',
-            ]
-            ctx.io.out(`${lines.join('\n')}\n`)
+            ctx.io.out(
+              [
+                `hub:        unreachable (${hub.baseUrl})`,
+                `detail:     ${err.message}`,
+                ...formatLocalHubLines(snapshot),
+                'hint:       run "helmx start" to start the local Hub, or check HELMX_HUB_URL',
+              ].join('\n') + '\n',
+            )
             return 1
           }
-          // Local Hub snapshot: only when an install root exists on this machine (machines that only
-          // drive a remote Hub keep the original shape); the remote answer and the local process
-          // view are honest about being different things.
           const snapshot = await readSnapshot()
           if (ctx.json) {
             printResult(ctx, { ...res, ...(snapshot !== null ? { localHub: snapshot } : {}) })
