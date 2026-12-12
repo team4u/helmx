@@ -591,6 +591,9 @@ function findDirectStopInExpr(rawNode: AstNode): string | null {
     }
     return null;
   }
+  if (node.type === 'AssignmentExpression' && node.operator === '=') {
+    return findDirectStopInExpr(node.right as AstNode);
+  }
   if (node.type === 'ConditionalExpression' || node.type === 'LogicalExpression') {
     return null;
   }
@@ -626,6 +629,14 @@ function findUnconditionalKeydownStop(expr: AstNode): string | null {
     if (stmt.type === 'ExpressionStatement') {
       const hit = findDirectStopInExpr(stmt.expression as AstNode);
       if (hit !== null) return hit;
+    }
+    if (stmt.type === 'VariableDeclaration') {
+      for (const decl of stmt.declarations as AstNode[]) {
+        if (decl.init) {
+          const hit = findDirectStopInExpr(decl.init as AstNode);
+          if (hit !== null) return hit;
+        }
+      }
     }
   }
   return null;
@@ -680,11 +691,163 @@ function matchGlobalKeydownCall(
   return { globalTarget, eventName, callLine };
 }
 
+const JSX_ENTITY_RE = /^&(?:#([0-9]+)|#x([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/;
+const UNICODE_CODE_POINT_ESCAPE_RE = /^\\u\{([0-9a-fA-F]+)\}/;
+const UNICODE_BMP_ESCAPE_RE = /^\\u[0-9a-fA-F]{4}/;
+const HEX_ESCAPE_RE = /^\\x[0-9a-fA-F]{2}/;
+
+function isLineTerminator(ch: string | undefined): boolean {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
+
+function consumeLineContinuation(raw: string, rawIdx: number): number {
+  if (raw[rawIdx] !== '\\') return 0;
+  const next = raw[rawIdx + 1];
+  if (next === '\r' && raw[rawIdx + 2] === '\n') return 3;
+  if (isLineTerminator(next)) return 2;
+  return 0;
+}
+
+function countSourceLinesBefore(raw: string, offset: number): number {
+  let lines = 0;
+  for (let k = 0; k < offset && k < raw.length; k += 1) {
+    const ch = raw[k]!;
+    if (ch === '\r') {
+      lines += 1;
+      if (raw[k + 1] === '\n') k += 1;
+    } else if (ch === '\n' || ch === '\u2028' || ch === '\u2029') {
+      lines += 1;
+    }
+  }
+  return lines;
+}
+
+/** Maps a decoded UTF-16 offset in JSXText / JSX attribute string back to its physical source line. */
+function resolveJsxSourceLine(raw: string, cooked: string, cookedTarget: number, startLine: number): number {
+  let line = startLine;
+  let rawIdx = 0;
+  let cookedIdx = 0;
+  while (rawIdx < raw.length && cookedIdx < cookedTarget) {
+    const ch = raw[rawIdx]!;
+    if (ch === '\r') {
+      line += 1;
+      if (raw[rawIdx + 1] === '\n') {
+        rawIdx += 2;
+        cookedIdx += cooked[cookedIdx] === '\r' && cooked[cookedIdx + 1] === '\n' ? 2 : 1;
+      } else {
+        rawIdx += 1;
+        cookedIdx += 1;
+      }
+      continue;
+    }
+    if (ch === '\n' || ch === '\u2028' || ch === '\u2029') {
+      line += 1;
+      rawIdx += 1;
+      cookedIdx += 1;
+      continue;
+    }
+    if (ch === '&') {
+      const m = JSX_ENTITY_RE.exec(raw.slice(rawIdx));
+      if (m) {
+        const entity = m[0];
+        if (m[1] !== undefined || m[2] !== undefined) {
+          const cp = m[1] !== undefined ? Number.parseInt(m[1], 10) : Number.parseInt(m[2]!, 16);
+          if (cp <= 0x10ffff) {
+            const decoded = String.fromCodePoint(cp);
+            if (cooked.startsWith(decoded, cookedIdx)) {
+              rawIdx += entity.length;
+              cookedIdx += decoded.length;
+              continue;
+            }
+          }
+        } else if (m[3] === 'amp') {
+          rawIdx += entity.length;
+          cookedIdx += 1;
+          continue;
+        } else if (cooked[cookedIdx] !== '&') {
+          // Every decoded XHTML named entity in @babel/parser (other than &amp;) maps to 1 UTF-16 code unit.
+          rawIdx += entity.length;
+          cookedIdx += 1;
+          continue;
+        } else {
+          rawIdx += entity.length;
+          cookedIdx += entity.length;
+          continue;
+        }
+      }
+    }
+    rawIdx += 1;
+    cookedIdx += 1;
+  }
+  return line;
+}
+
+/** Maps a decoded UTF-16 offset in a JS string/template literal back to its physical source line. */
+function resolveJsEscapeSourceLine(raw: string, cookedTarget: number, startLine: number): number {
+  let line = startLine;
+  let rawIdx = 0;
+  let cookedIdx = 0;
+  while (rawIdx < raw.length && cookedIdx < cookedTarget) {
+    const ch = raw[rawIdx]!;
+    if (ch === '\r') {
+      line += 1;
+      rawIdx += raw[rawIdx + 1] === '\n' ? 2 : 1;
+      cookedIdx += 1;
+      continue;
+    }
+    if (ch === '\n' || ch === '\u2028' || ch === '\u2029') {
+      line += 1;
+      rawIdx += 1;
+      cookedIdx += 1;
+      continue;
+    }
+    if (ch === '\\' && rawIdx + 1 < raw.length) {
+      const cont = consumeLineContinuation(raw, rawIdx);
+      if (cont > 0) {
+        line += 1;
+        rawIdx += cont;
+        continue;
+      }
+      const rest = raw.slice(rawIdx);
+      const cpMatch = UNICODE_CODE_POINT_ESCAPE_RE.exec(rest);
+      if (cpMatch) {
+        const cp = Number.parseInt(cpMatch[1]!, 16);
+        rawIdx += cpMatch[0].length;
+        cookedIdx += cp > 0xffff ? 2 : 1;
+        continue;
+      }
+      if (UNICODE_BMP_ESCAPE_RE.test(rest)) {
+        rawIdx += 6;
+        cookedIdx += 1;
+        continue;
+      }
+      if (HEX_ESCAPE_RE.test(rest)) {
+        rawIdx += 4;
+        cookedIdx += 1;
+        continue;
+      }
+      rawIdx += 2;
+      cookedIdx += 1;
+      continue;
+    }
+    rawIdx += 1;
+    cookedIdx += 1;
+  }
+  // Advance past any zero-width line continuations immediately preceding the matched character.
+  while (rawIdx < raw.length) {
+    const cont = consumeLineContinuation(raw, rawIdx);
+    if (cont === 0) break;
+    line += 1;
+    rawIdx += cont;
+  }
+  return line;
+}
+
 export function scanPluginTsxUiHygiene(filePath: string, source: string): PluginUiHygieneViolation[] {
   if (source.trim() === '') return [];
   const ast = getBabelParser().parse(source, {
     sourceType: 'module',
-    plugins: ['typescript', 'jsx'],
+    plugins: ['typescript', 'jsx', 'decorators', 'decoratorAutoAccessors'],
   }) as unknown as { program: AstNode };
 
   const violations: PluginUiHygieneViolation[] = [];
@@ -701,20 +864,34 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
     });
   };
 
-  const checkEmojiWithRaw = (raw: string | undefined, cooked: string, startLine: number): void => {
-    if (raw !== undefined) {
-      const rawMatch = UI_EMOJI_PATTERN.exec(raw);
-      if (rawMatch) {
-        let offsetLines = 0;
-        for (let k = 0; k < rawMatch.index; k += 1) {
-          if (raw[k] === '\n') offsetLines += 1;
-        }
-        emitEmoji(rawMatch[0], startLine + offsetLines);
-        return;
-      }
+  const checkEmojiInNode = (
+    node: AstNode,
+    cooked: string,
+    mode: 'jsx' | 'js' | 'raw',
+    stripQuotes: boolean,
+  ): void => {
+    const match = UI_EMOJI_PATTERN.exec(cooked);
+    if (!match) return;
+    const startLine = nodeLine(node);
+    const start = node.start;
+    const end = node.end;
+    const raw =
+      typeof start === 'number' && typeof end === 'number'
+        ? stripQuotes
+          ? source.slice(start + 1, Math.max(start + 1, end - 1))
+          : source.slice(start, end)
+        : undefined;
+    if (raw === undefined) {
+      emitEmoji(match[0], startLine);
+      return;
     }
-    const cookedMatch = UI_EMOJI_PATTERN.exec(cooked);
-    if (cookedMatch) emitEmoji(cookedMatch[0], startLine);
+    const line =
+      mode === 'jsx'
+        ? resolveJsxSourceLine(raw, cooked, match.index, startLine)
+        : mode === 'js'
+          ? resolveJsEscapeSourceLine(raw, match.index, startLine)
+          : startLine + countSourceLinesBefore(raw, match.index);
+    emitEmoji(match[0], line);
   };
 
   const checkJsxOpening = (opening: AstNode): string => {
@@ -831,22 +1008,36 @@ export function scanPluginTsxUiHygiene(filePath: string, source: string): Plugin
         return;
       }
 
+      case 'JSXAttribute': {
+        const val = node.value as AstNode | null;
+        if (val !== null) {
+          if (val.type === 'StringLiteral') {
+            checkEmojiInNode(val, val.value as string, 'jsx', true);
+          } else {
+            walk(val);
+          }
+        }
+        return;
+      }
+
       case 'JSXText': {
-        const text = node.value as string;
-        checkEmojiWithRaw(text, text, nodeLine(node));
+        checkEmojiInNode(node, node.value as string, 'jsx', false);
         return;
       }
 
       case 'StringLiteral':
       case 'DirectiveLiteral': {
-        const extra = node.extra as { raw?: string } | undefined;
-        checkEmojiWithRaw(extra?.raw, node.value as string, nodeLine(node));
+        checkEmojiInNode(node, node.value as string, 'js', true);
         return;
       }
 
       case 'TemplateElement': {
         const val = node.value as { raw: string; cooked?: string | null };
-        checkEmojiWithRaw(val.raw, val.cooked ?? val.raw, nodeLine(node));
+        if (val.cooked !== null && val.cooked !== undefined) {
+          checkEmojiInNode(node, val.cooked, 'js', false);
+        } else {
+          checkEmojiInNode(node, val.raw, 'raw', false);
+        }
         return;
       }
 

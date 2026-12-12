@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { transformSync } from 'esbuild';
 import { createPluginBuildProvider } from '@helmx/plugin-build';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
 import { collectSourceCssFiles, collectSourceUiFiles } from '../../../scripts/lib/test-hygiene.mjs';
@@ -681,5 +682,122 @@ export function AstEdges({ active, fallback, foo }: { active: boolean; fallback?
   );
 
   assert.throws(() => scanPluginTsxUiHygiene('client/broken.tsx', 'export function Broken() { return <div }'));
+  assert.throws(() => scanPluginTsxUiHygiene('client/broken-dec.tsx', '@ class Broken {}'));
   assert.throws(() => scanPluginCssUiHygiene('client/broken.css', '.broken { color: red;'));
+});
+
+test('plugin-ui-hygiene AST regressions: esbuild-compatible decorators, keydown VariableDeclaration init, and entity/escape source line mapping', () => {
+  const decoratorSource = `const classDec: ClassDecorator = (target) => target
+const memberDec = (..._args: unknown[]) => {}
+@classDec
+class CleanModel {
+  @memberDec
+  method() {
+    return 'ok'
+  }
+  @memberDec
+  accessor count = 0
+}
+export @classDec class ExportAfterDec {}
+@classDec
+export class ExportBeforeDec {}
+export const CleanView = () => <div>{CleanModel.name}{ExportAfterDec.name}{ExportBeforeDec.name}</div>
+`;
+  assert.ok(
+    transformSync(decoratorSource, { loader: 'tsx', target: 'es2022', jsx: 'automatic' }).code.length > 0,
+    'esbuild TSX loader must accept the decorator fixture',
+  );
+  assert.deepEqual(scanPluginTsxUiHygiene('client/decorators-clean.tsx', decoratorSource), []);
+
+  const decoratedViolationSource = `const dec = (..._args: unknown[]) => {}
+@dec
+export class BadModel {
+  @dec
+  render() {
+    return <select><option value="a">A</option></select>
+  }
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/decorators-bad.tsx', decoratedViolationSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [{ line: 6, rule: 'no-native-select' }],
+  );
+
+  const keydownDeclSource = `export function KeydownDecl() {
+  return (
+    <div>
+      <div onKeyDown={(e) => { const result = e.stopPropagation(); return result }} />
+      <div onKeyDown={(e) => { const a = 1, b = e.stopImmediatePropagation(); return a || b }} />
+      <div onKeyDown={(e) => { let r; r = e.stopPropagation(); return r }} />
+      <div onKeyDown={(e) => { const nested = () => e.stopPropagation(); const fn = function () { e.stopPropagation() }; return nested && fn }} />
+      <div onKeyDown={(e) => { const guarded = e.key === 'Enter' && e.stopPropagation(); return guarded }} />
+      <div onKeyDown={(e) => { if (e.key === 'Escape') return; const afterGuard = e.stopPropagation(); return afterGuard }} />
+    </div>
+  )
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/keydown-decl.tsx', keydownDeclSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [
+      { line: 4, rule: 'no-unconditional-keydown-stop' },
+      { line: 5, rule: 'no-unconditional-keydown-stop' },
+      { line: 6, rule: 'no-unconditional-keydown-stop' },
+    ],
+  );
+
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/jsx-entity-single-line.tsx', 'export const View = () => <div>&#10;🚀</div>').map(
+      (v) => ({ line: v.line, rule: v.rule }),
+    ),
+    [{ line: 1, rule: 'no-ui-emoji' }],
+  );
+
+  const entityAndEscapeLinesSource = `export function EntityAndEscapeLines() {
+  const tplUnicode = \`line1
+line2
+line3 \\u{1F680}
+line4\`
+  const tplSurrogate = \`line1\\nstill-line1
+line2 \\uD83D\\uDE80\`
+  const strContinuation = "line1\\n\\
+line2 \\u{1F680}"
+  const strLeadingCont = "\\
+\\u{1F680}"
+  const rawTagged = String.raw\`line1\\uXYZ
+line2 🔥\`
+  return (
+    <div title="&#10;🚀">
+      <span>
+        line1
+        &#10;&#x1F680;
+      </span>
+      <p>&amp;amp;
+🚀</p>
+      {tplUnicode}{tplSurrogate}{strContinuation}{strLeadingCont}{rawTagged}
+    </div>
+  )
+}
+`;
+  assert.deepEqual(
+    scanPluginTsxUiHygiene('client/entity-escape-lines.tsx', entityAndEscapeLinesSource).map((v) => ({
+      line: v.line,
+      rule: v.rule,
+    })),
+    [
+      { line: 4, rule: 'no-ui-emoji' },
+      { line: 7, rule: 'no-ui-emoji' },
+      { line: 9, rule: 'no-ui-emoji' },
+      { line: 11, rule: 'no-ui-emoji' },
+      { line: 13, rule: 'no-ui-emoji' },
+      { line: 15, rule: 'no-ui-emoji' },
+      { line: 18, rule: 'no-ui-emoji' },
+      { line: 21, rule: 'no-ui-emoji' },
+    ],
+  );
 });
