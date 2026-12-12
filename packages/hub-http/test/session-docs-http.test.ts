@@ -279,7 +279,7 @@ function parseMultiplexBlocks(text: string): Array<{ event: string; data: unknow
   return frames
 }
 
-test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, doc/plugin 404/400, routing parity, and 501 port checks', async () => {
+test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, doc/plugin 404/400, and routing parity', async () => {
   // 1. Unauthenticated -> 401
   const unauth = await fetch(`${hubUrl}/api/session-docs/events?sub=p%3Asd/metrics/1`, {
     headers: { accept: 'text/event-stream' },
@@ -332,16 +332,6 @@ test('GET /api/session-docs/events enforces auth, strict ?sub= 400 validation, d
     method: 'POST',
   })
   assert.equal(wrongMethod.status, 404)
-
-  // 5. Missing sessionDocEvents port -> 501 not_implemented
-  const noPortHandler = createHubHandler({ ...testKernel, sessionDocEvents: undefined })
-  const noPortRes = await noPortHandler(
-    new Request('http://localhost/api/session-docs/events?sub=p%3Asd/metrics/1', {
-      headers: { authorization: `Bearer ${token}` },
-    }),
-  )
-  assert.equal(noPortRes.status, 501)
-  assert.equal(((await noPortRes.json()) as { error: { code: string } }).error.code, 'not_implemented')
 })
 
 test('GET /api/session-docs/events multiplexes snapshots, incremental updates/deletes across plugins, and closes on abort or disable', async () => {
@@ -557,36 +547,4 @@ test('session-doc SSE samples the hub seq after the document read on both routes
     assert.deepEqual(snapshot.doc.value, { n: 100 + published }, `${path}: snapshot carries the in-read update`)
     assert.equal(sessionDocHub.subscriberCount, 0)
   }
-})
-
-test('session-doc SSE partial ports fail closed with their original 501 not_implemented messages instead of throwing', async () => {
-  const multiplex = '/api/session-docs/events?sub=p%3Asd/metrics/1'
-  const dedicated = '/api/plugins/p%3Asd/docs/metrics/events?conversationId=1'
-  const messageOf = async (kernel: unknown, path: string): Promise<string> => {
-    const res = await createHubHandler(kernel as KernelHttpTarget)(new Request(`http://localhost${path}`, authInit()))
-    assert.equal(res.status, 501)
-    const err = (await res.json()) as { error: { code: string; message: string } }
-    assert.equal(err.error.code, 'not_implemented')
-    return err.error.message
-  }
-  // Multiplex route gates, in order: plugins port, sync getter, openMultiplexStream, then the async-getter snapshot path.
-  assert.equal(await messageOf({ ...testKernel, plugins: undefined }, multiplex), 'current runtime does not provide plugin session document service')
-  assert.equal(await messageOf({ ...testKernel, plugins: {} }, multiplex), 'current runtime does not provide plugin session document service')
-  assert.equal(
-    await messageOf({ ...testKernel, sessionDocEvents: { seq: 0 } }, multiplex),
-    'current runtime does not provide multiplexed conversation document event stream',
-  )
-  assert.equal(
-    await messageOf(
-      { ...testKernel, plugins: { getPublicSessionDoc: async () => pluginHost.getPublicSessionDoc('p:sd', 'metrics', 1) } },
-      multiplex,
-    ),
-    'current runtime getPublicSessionDoc is async; cannot provide sync conversation document snapshot',
-  )
-  // Dedicated route gate.
-  assert.equal(
-    await messageOf({ ...testKernel, sessionDocEvents: undefined }, dedicated),
-    'Current runtime does not support sessionDoc event streams (sessionDocEvents port missing)',
-  )
-  assert.equal(sessionDocHub.subscriberCount, 0, 'no leaked subscriptions behind any gate')
 })

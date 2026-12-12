@@ -36,7 +36,6 @@ import {
 } from './core-operation-router.js'
 import { decodeSegment } from './route-match.js'
 import {
-  assertPort,
   createStreamingTextRedactor,
   dispatchOrNotFound,
   parseOptionalJsonObjectBody,
@@ -50,24 +49,8 @@ export interface NodeRoutesTarget extends NodeCommandsDeps {
       issueNodeToken(nodeId: string, opts?: { hubUrl?: string }): Promise<NodeIssuedToken>
     }
   readonly nodeForward: NodeCommandsDeps['nodeForward'] &
-    Partial<Pick<NodeForwardService, 'start' | 'onEvent' | 'onStopped' | 'acquireLease'>>
+    Pick<NodeForwardService, 'start' | 'onEvent' | 'onStopped' | 'acquireLease'>
   readonly stash?: Pick<SecretStash, 'redact'> & Partial<Pick<SecretStash, 'createStreamingRedactor'>>
-}
-
-const NODE_FORWARD_UNSUPPORTED = 'current runtime does not support node port forwarding'
-
-function requireNodeForwardPort<K extends keyof NonNullable<NodeRoutesTarget['nodeForward']>>(
-  kernel: Pick<NodeRoutesTarget, 'nodeForward'>,
-  ...keys: K[]
-): NonNullable<NodeRoutesTarget['nodeForward']> &
-  Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>> {
-  const port = kernel.nodeForward
-  assertPort(port, NODE_FORWARD_UNSUPPORTED)
-  for (const key of keys) {
-    assertPort(port[key], NODE_FORWARD_UNSUPPORTED)
-  }
-  return port as NonNullable<NodeRoutesTarget['nodeForward']> &
-    Required<Pick<NonNullable<NodeRoutesTarget['nodeForward']>, K>>
 }
 
 /** The forward detail/stop routes answer a missing session with their historical id-free 404 body (actions keep the kernel message). */
@@ -129,10 +112,9 @@ export async function handleNodeDomain(
       actionId: 'forward',
       idempotent: false,
     })
-    const forward = requireNodeForwardPort(kernel, 'start')
     const nodeId = requireNodeSegment(second)
     const body = await parseOptionalJsonObjectBody(ctx.request, parseNodeForwardBody)
-    return jsonOk(redactor, await forward.start(nodeId, body), { status: 201 })
+    return jsonOk(redactor, await kernel.nodeForward.start(nodeId, body), { status: 201 })
   }
   if (second === 'forward' && third !== undefined && fourth === 'events' && fifth === undefined && method === 'GET') {
     return getNodeForwardEvents(ctx, kernel, requireForwardSegment(third))
@@ -324,7 +306,7 @@ async function getNodeForwardEvents(
   if (ctx.request.signal.aborted) {
     return errorResponse(undefined, 409, 'client_disconnected', 'client disconnected; refusing to open forwarding monitor stream')
   }
-  const nodeForward = requireNodeForwardPort(kernel, 'get', 'onEvent')
+  const { nodeForward } = kernel
   const session = nodeForward.get(forwardId)
   if (session === undefined) {
     return errorResponse(undefined, 404, 'not_found', 'forwarding session not found or already stopped')
@@ -341,7 +323,7 @@ async function getNodeForwardEvents(
       let finished = false
       let releaseLease: (() => void) | undefined
       let offEvents: (() => void) | undefined
-      const offStops: (() => void)[] = []
+      let offStopped: (() => void) | undefined
       const send = (event: unknown): void => {
         if (finished) return
         try {
@@ -358,22 +340,17 @@ async function getNodeForwardEvents(
         releaseLease = undefined
         offEvents?.()
         offEvents = undefined
-        for (const stop of offStops.splice(0)) stop()
+        offStopped?.()
+        offStopped = undefined
         try { controller.close() } catch { /* already closed */ }
       }
       teardown.run = finish
       // Register stop listener first (handles already-stopped race via immediate microtask callback), then
       // bind lease / emit initial frame / subscribe—guarantees either the `stopped` frame or stop callback
       // closes the stream on race, and both paths release the lease.
-      if (nodeForward.onStopped !== undefined) {
-        offStops.push(nodeForward.onStopped(forwardId, () => finish()))
-      }
-      if (nodeForward.acquireLease !== undefined) {
-        releaseLease = nodeForward.acquireLease(forwardId)
-      }
-      if (nodeForward.onEvent !== undefined) {
-        offEvents = nodeForward.onEvent(forwardId, send)
-      }
+      offStopped = nodeForward.onStopped(forwardId, () => finish())
+      releaseLease = nodeForward.acquireLease(forwardId)
+      offEvents = nodeForward.onEvent(forwardId, send)
       send({ type: 'started', listenHost: session.listenHost, listenPort: session.listenPort })
       ctx.request.signal.addEventListener('abort', finish, { once: true })
     },

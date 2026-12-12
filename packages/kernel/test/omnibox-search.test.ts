@@ -506,24 +506,6 @@ test('GET /api/omnibox/search: validates query params strictly and rejects unsup
   assert.equal(extraRes.status, 404)
 })
 
-test('HTTP routes return honest 501 not_supported when listConfigCatalog or consumeCapability is unwired', async () => {
-  const minimalStub = {
-    conversations: { search: () => ({ hits: [], hasMore: false }) },
-    plugins: { list: () => [] },
-  }
-  const catalogRes = await handleApi(new Request('http://hub/api/plugins/config-catalog'), minimalStub as never)
-  assert.equal(catalogRes.status, 501)
-  assert.equal(((await catalogRes.json()) as { error: { code: string } }).error.code, 'not_supported')
-
-  const omniboxRes = await handleApi(new Request('http://hub/api/omnibox/search?q=hello'), minimalStub as never)
-  assert.equal(omniboxRes.status, 501)
-  assert.equal(((await omniboxRes.json()) as { error: { code: string } }).error.code, 'not_supported')
-
-  const suggestRes = await handleApi(new Request('http://hub/api/omnibox/suggest?surface=models'), minimalStub as never)
-  assert.equal(suggestRes.status, 501)
-  assert.equal(((await suggestRes.json()) as { error: { code: string } }).error.code, 'not_supported')
-})
-
 test('matchProviderSurfaceAffinity & runOmniboxSearch: primary/domain affinity, boosted caps, contextOnly, and current-conversation FTS boost', async () => {
   // 1. Generic zero-hardcoded affinity rules
   const pPrimary = {

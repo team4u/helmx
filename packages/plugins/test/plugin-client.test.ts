@@ -79,6 +79,15 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
     auth,
     processTokens,
     events: new TestEventHub(),
+    sessionDocEvents: {
+      seq: 0,
+      openStream: (): never => {
+        throw new HelmxError('not_implemented', 'session doc stream is not wired in this test kernel', 501)
+      },
+      openMultiplexStream: (): never => {
+        throw new HelmxError('not_implemented', 'session doc multiplex stream is not wired in this test kernel', 501)
+      },
+    },
     profiles: new ProfileService(join(dataDir, 'profiles.json')),
     templates: new TemplateService(dataDir),
     uiPreferences: {
@@ -158,7 +167,15 @@ function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority):
       removeNode: async () => {},
       execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
     },
-    nodeForward: { list: () => [], get: () => undefined, stop: async () => {} },
+    nodeForward: {
+      start: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
+      list: () => [],
+      get: () => undefined,
+      stop: async () => {},
+      onEvent: () => () => {},
+      onStopped: () => () => {},
+      acquireLease: () => () => {},
+    },
   }
   return kernel
 }

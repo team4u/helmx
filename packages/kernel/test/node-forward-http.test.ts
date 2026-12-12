@@ -48,18 +48,17 @@ function makeKernel(over: {
         over.events.push(listener)
         return () => undefined
       },
-      ...(over.lease !== undefined
-        ? {
-            acquireLease: (forwardId: string) => {
-              over.lease!.acquisitions += 1
-              return () => {
-                over.lease!.releases += 1
-                // Simplified stub: first holder releasing is treated as the last holder (single-holder test).
-                over.lease!.onLastRelease?.()
-              }
-            },
-          }
-        : {}),
+      onStopped: () => () => undefined,
+      acquireLease: (forwardId: string) => {
+        void forwardId
+        if (over.lease === undefined) return () => undefined
+        over.lease.acquisitions += 1
+        return () => {
+          over.lease!.releases += 1
+          // Simplified stub: first holder releasing is treated as the last holder (single-holder test).
+          over.lease!.onLastRelease?.()
+        }
+      },
     },
   } as unknown as CoreRoutesTarget
 }
