@@ -65,7 +65,7 @@ helmx mentions list_workspace_files --profile-id coder --query index --json
 
 通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `60` 的补全源 `workspace-files`，数据源绑定到本插件幂等动作 `list_workspace_files`：
 
-- **统一单次 RPC 树快照遍历与远端诚实性**：目标 `(nodeId, cwd)` 经共享底座 `ctx.host.scanNodeTree` 扫描（本地走 `@helmx/env-io` 有界目录树扫描，远端节点通过 `envScanTree` 单次 RPC 完成整棵目录快照，旧版守护进程自动降级至有界并发 `listDir`；上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点离线时 `0ms` 快速返回 `409 node_offline`，绝不静默回退本机。
+- **统一单次 RPC 树快照遍历与远端诚实性**：目标 `(nodeId, cwd)` 经共享底座 `ctx.host.scanNodeTree` 扫描（本地走 `@helmx/env-io` 有界目录树扫描，远端节点通过 `envScanTree` 单次 RPC 完成整棵目录快照，不支持该能力的远端节点经脱敏错误边界显式返回 `501 node_capability_unsupported`，不再降级至 `listDir`；上限 `2500` 个文件，单工作区约 `3s` 短期内存缓存）；远端节点离线时 `0ms` 快速返回 `409 node_offline`，绝不静默回退本机。
 - **严格目录忽略**：自动跳过所有以 `.` 开头的隐藏目录以及 `.git`、`node_modules`、`dist`、`build`、`target`、`vendor`、`__pycache__`、`.next`、`coverage`、`.turbo`、`.helmx-worktrees`，不递归符号链接目录。
 - **跨平台路径与排序**：所有相对路径统一规范为 POSIX `/`；空查询返回最多 `30` 条（优先根目录与浅层文档及源码文件）；非空查询按空格分词进行大小写无关匹配，按「文件名精确/前缀命中 > 文件名子串命中 > 路径命中」排序，返回最多 `30` 条。
 - **结构化上下文引用输出**：每条候选返回 `insertText: ''`、`label: basename(relPath)`、`hint: relPath`、`icon`（`.md`/`.mdx`/`.txt`/`.rst` 为 `file-text`，其余为 `file-code`）以及 `reference: { provider: 'core:workspace', id: relPath, label, hint, icon }`。
@@ -81,7 +81,7 @@ helmx mentions list_workspace_files --profile-id coder --query index --json
 | 动作 | CLI 命令 | 参数与解析规则 |
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
-| `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline` |
+| `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline`，不支持 `envScanTree` 能力时经脱敏显式报 `501 node_capability_unsupported` |
 | `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `#` 引用的其他会话（自动排除 `context.conversationId` / `input.conversationId` 自身），返回 `core:conversation` 结构化上下文引用条目 |
 
 ## 配置、数据边界与停用语义
