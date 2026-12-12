@@ -7,7 +7,12 @@
 import { useMemo } from 'react'
 import type { ConversationDetail, ConversationEntry, ConversationLive } from '@helmx/protocol/browser'
 import { useConversationLive, useConversationSummary, useGroupedUi } from '../../lib/store-context.js'
-import { buildLiveTimelineTail, buildSettledTimelinePrefix, type TimelineItem } from '../timeline-model.js'
+import {
+  buildLiveTimelineTail,
+  buildSettledTimelinePrefix,
+  mergeTimelinePrefixAndTail,
+  type TimelineItem,
+} from '../timeline-model.js'
 import { useExternalTurnTraces } from '../use-external-turn-traces.js'
 
 const EMPTY_ENTRIES: ReadonlyArray<ConversationEntry> = []
@@ -85,11 +90,8 @@ export function useConversationPaneTimeline(
     ],
   )
   const timelineItems = useMemo(
-    () =>
-      timelineTail.length === 0
-        ? settledTimelinePrefix.items
-        : [...settledTimelinePrefix.items, ...timelineTail],
-    [settledTimelinePrefix.items, timelineTail],
+    () => mergeTimelinePrefixAndTail(settledTimelinePrefix, timelineTail),
+    [settledTimelinePrefix, timelineTail],
   )
   return {
     detailEntries,

@@ -55,6 +55,7 @@ import {
   findLatestProcessTurnKey,
   isQueuedTimelineItem,
   lastEditableHumanInput,
+  mergeTimelinePrefixAndTail,
   type EditRequestTarget,
   type ProcessShortcutCommand,
   type TimelineItem,
@@ -212,7 +213,7 @@ export function ConversationTimeline({
           }
         : {}),
     })
-    return tail.length === 0 ? prefix.items : [...prefix.items, ...tail]
+    return mergeTimelinePrefixAndTail(prefix, tail)
   }, [
     timelineItems,
     fallbackSettledPrefix,

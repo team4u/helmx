@@ -8,6 +8,7 @@
 import {
   MODEL_TIER_PREFIX,
   type ConversationEntry,
+  type ExternalTurnSteeredInput,
   type ExternalTurnToolStep,
   type ExternalTurnTrace,
   type HostModelEntry,
@@ -29,6 +30,18 @@ const positiveFinite = (v: unknown): number | undefined =>
 
 const nonNegativeFinite = (v: unknown): number | undefined =>
   typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined
+
+const nonNegativeSafeInt = (v: unknown): number | undefined =>
+  typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 ? v : undefined
+
+/** Defensively parse one `ExternalTurnSteeredInput`; returns `null` when required fields are malformed. */
+export function parseExternalTurnSteeredInput(raw: unknown): ExternalTurnSteeredInput | null {
+  if (!isStringRecord(raw)) return null
+  const entryId = nonEmptyTrimmed(raw['entryId'])
+  const afterContentIndex = nonNegativeSafeInt(raw['afterContentIndex'])
+  if (entryId === undefined || afterContentIndex === undefined) return null
+  return { entryId, afterContentIndex }
+}
 
 /** Defensively parse one `ExternalTurnToolStep`; returns `null` when required fields are malformed. */
 export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | null {
@@ -64,7 +77,7 @@ export function parseExternalTurnToolStep(raw: unknown): ExternalTurnToolStep | 
   }
 }
 
-/** Defensively parse one `ExternalTurnTrace`; malformed tool steps are skipped cleanly. */
+/** Defensively parse one `ExternalTurnTrace`; malformed tool steps and steered inputs are skipped cleanly. */
 export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
   if (!isStringRecord(raw)) return null
   const turnId = nonEmptyTrimmed(raw['turnId'])
@@ -74,6 +87,16 @@ export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
   for (const item of raw['toolSteps']) {
     const parsed = parseExternalTurnToolStep(item)
     if (parsed !== null) toolSteps.push(parsed)
+  }
+
+  let steeredInputs: ExternalTurnSteeredInput[] | undefined
+  if (Array.isArray(raw['steeredInputs'])) {
+    const parsedSteers: ExternalTurnSteeredInput[] = []
+    for (const item of raw['steeredInputs']) {
+      const parsed = parseExternalTurnSteeredInput(item)
+      if (parsed !== null) parsedSteers.push(parsed)
+    }
+    if (parsedSteers.length > 0) steeredInputs = parsedSteers
   }
 
   const taskId = typeof raw['taskId'] === 'number' && Number.isFinite(raw['taskId']) ? raw['taskId'] : undefined
@@ -86,6 +109,7 @@ export function parseExternalTurnTrace(raw: unknown): ExternalTurnTrace | null {
     ...(attempt !== undefined ? { attempt } : {}),
     ...(assistantTimestamp !== undefined ? { assistantTimestamp } : {}),
     toolSteps,
+    ...(steeredInputs !== undefined ? { steeredInputs } : {}),
   }
 }
 
