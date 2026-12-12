@@ -13,12 +13,12 @@
  *   - `inUse()` disable protection (`409 plugin_in_use`) + clean unmount on disable (managed skill vanishes, frozen convs keep working).
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
+import { afterAll, beforeAll, test, type TestContext } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { HelmxError, type ModelCatalog, type Profile } from '@helmx/protocol'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { createHelmx } from '../../hub/src/app.js'
-import { wrapModelsForCompaction } from '@helmx/kernel/testing'
+import { PluginHost, type KernelRuntime } from '@helmx/kernel'
+import { createPluginHostBackendFixture, wrapModelsForCompaction } from '@helmx/kernel/testing'
 import { MODEL_TIERS_SKILL_ID, TIERS_PLUGIN_ID, TIERS_STATE_DOC, createTiersPlugin } from '../src/tiers.js'
 import { assertConcreteModelRef, assertTierId, normalizeTierSpec, renderModelTiersCatalogSection } from '../src/tiers/validation.js'
 import { getStarterTierPresets } from '../src/tiers/client/models.js'
@@ -30,11 +30,12 @@ import {
   makeConversationSummary,
   makeFauxProvider,
   makeTempDir,
+  openMinimalRuntime,
+  createTempDir,
+  waitFor,
   type FauxProviderHandle,
 } from './helpers/plugin-test-env.js'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
-import { createEnvFabric } from '@helmx/envfabric'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 const makeMultiModelFaux = (): FauxProviderHandle =>
   makeFauxProvider({
@@ -45,15 +46,14 @@ const makeMultiModelFaux = (): FauxProviderHandle =>
     ],
   })
 
-async function waitTurnSettle(kernel: KernelRuntime, cid: number, prevSeq: number): Promise<void> {
-  const deadline = Date.now() + 10_000
-  while (Date.now() < deadline) {
-    const snap = kernel.conversations.getConversation(cid)
-    if (snap.completionSeq > prevSeq && snap.status !== 'working') return
-    await new Promise((r) => setTimeout(r, 20))
-  }
-  throw new Error(`timed out waiting for conv ${cid}`)
-}
+const waitTurnSettle = (kernel: KernelRuntime, cid: number, prevSeq: number): Promise<void> =>
+  waitFor(
+    () => {
+      const snap = kernel.conversations.getConversation(cid)
+      return snap.completionSeq > prevSeq && snap.status !== 'working'
+    },
+    { timeoutMs: 10_000, intervalMs: 20 },
+  )
 
 const invokeTier = <T = unknown>(kernel: KernelRuntime, action: string, input: Record<string, unknown> = {}) =>
   kernel.plugins.invokeAction(TIERS_PLUGIN_ID, action, input) as Promise<T>
@@ -69,20 +69,15 @@ const runBeforeTurn = (kernel: KernelRuntime, convId: number) =>
 
 async function openHelmxEnv(options: { defaultModel?: string } = {}) {
   const dataDir = await makeTempDir('helmx-tiers-it-')
-  const faux = makeMultiModelFaux()
-  const app = await createHelmx({
-    buildProvider: createPluginBuildProvider(),
+  const h = await openHelmxApp({
     dataDir,
-    cwd: dataDir,
+    faux: makeMultiModelFaux(),
     model: options.defaultModel ?? 'faux/workhorse',
-    providers: [faux.provider],
   })
   return {
-    dataDir,
-    faux,
-    app,
+    ...h,
     async close() {
-      await app.close().catch(() => {})
+      await h.close()
       await cleanupDir(dataDir)
     },
   }
@@ -92,29 +87,19 @@ let sharedEnv!: Awaited<ReturnType<typeof openHelmxEnv>>
 beforeAll(async () => { sharedEnv = await openHelmxEnv() })
 afterAll(async () => { await sharedEnv?.close() })
 
-async function openColdRestartTiersKernel(
+const openColdRestartTiersKernel = (
+  t: TestContext,
   dataDir: string,
   faux: FauxProviderHandle,
   options: { autoStart?: boolean } = {},
-): Promise<KernelRuntime> {
-  const kernel = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    buildProvider: createPluginBuildProvider(),
+) =>
+  openMinimalRuntime([createTiersPlugin()], {
+    t,
     dataDir,
-    cwd: dataDir,
-    providers: [faux.provider],
-    autoResume: false,
+    faux,
+    model: '',
+    autoStart: options.autoStart !== false,
   })
-  try {
-    await kernel.plugins.register(createTiersPlugin())
-    if (options.autoStart !== false) await kernel.start()
-    return kernel
-  } catch (err) {
-    await kernel.close().catch(() => {})
-    throw err
-  }
-}
 
 const isValidationError = (e: unknown): boolean => e instanceof HelmxError && e.code === 'validation_error'
 
@@ -414,114 +399,97 @@ test('integration: freeze-on-create, thinking precedence, symbolic inheritance, 
   await kernel.plugins.enable(TIERS_PLUGIN_ID)
 })
 
-test('integration: two-phase cold restart with defaultModel/compactionModel/Profile.model targeting tier/* recovers cleanly (live #1, tombstoned #1, and force-disabled builtin:tiers)', async () => {
-  const dataDir = await makeTempDir('helmx-tiers-cold-boot-')
-  let kernel: KernelRuntime | undefined
-  try {
-    kernel = await openColdRestartTiersKernel(dataDir, makeMultiModelFaux())
-    await invokeTier(kernel, 'replace', {
-      tiers: {
-        scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast scouting' },
-        coder: { model: 'faux/workhorse', thinkingLevel: 'medium', description: 'Mainline coding' },
-        architect: { model: 'faux/flagship', thinkingLevel: 'high', description: 'Architecture' },
-      },
-    })
-    await kernel.models.setDefaultModel('tier/scout', undefined, 'tier/scout')
-    await kernel.profiles.save({ id: 'specialist', name: 'Specialist', model: 'tier/coder' })
-    const inheritedGlobal = await kernel.conversations.createConversation({ title: 'inherits-global-tier' })
-    const inheritedProfile = await kernel.conversations.createConversation({ title: 'inherits-profile-tier', profileId: 'specialist' })
-    const frozenExplicit = await kernel.conversations.createConversation({ title: 'frozen-explicit-tier', model: 'tier/architect' })
-    assert.equal(kernel.conversations.getConversation(1).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(1).thinkingLevel, 'low')
-    assert.equal(inheritedGlobal.model, 'faux/fast')
-    assert.equal(inheritedProfile.model, 'faux/workhorse')
-    assert.equal(frozenExplicit.model, 'faux/flagship')
-    await kernel.close()
-    kernel = undefined
+test('integration: two-phase cold restart with defaultModel/compactionModel/Profile.model targeting tier/* recovers cleanly (live #1, tombstoned #1, and force-disabled builtin:tiers)', async (t) => {
+  const dataDir = createTempDir(t, 'helmx-tiers-cold-boot-')
+  const r1 = await openColdRestartTiersKernel(t, dataDir, makeMultiModelFaux())
+  await invokeTier(r1.kernel, 'replace', {
+    tiers: {
+      scout: { model: 'faux/fast', thinkingLevel: 'low', description: 'Fast scouting' },
+      coder: { model: 'faux/workhorse', thinkingLevel: 'medium', description: 'Mainline coding' },
+      architect: { model: 'faux/flagship', thinkingLevel: 'high', description: 'Architecture' },
+    },
+  })
+  await r1.kernel.models.setDefaultModel('tier/scout', undefined, 'tier/scout')
+  await r1.kernel.profiles.save({ id: 'specialist', name: 'Specialist', model: 'tier/coder' })
+  const inheritedGlobal = await r1.kernel.conversations.createConversation({ title: 'inherits-global-tier' })
+  const inheritedProfile = await r1.kernel.conversations.createConversation({ title: 'inherits-profile-tier',
+    profileId: 'specialist' })
+  const frozenExplicit = await r1.kernel.conversations.createConversation({ title: 'frozen-explicit-tier',
+    model: 'tier/architect' })
+  assert.equal(r1.kernel.conversations.getConversation(1).model, 'faux/fast')
+  assert.equal(r1.kernel.conversations.getConversation(1).thinkingLevel, 'low')
+  assert.equal(inheritedGlobal.model, 'faux/fast')
+  assert.equal(inheritedProfile.model, 'faux/workhorse')
+  assert.equal(frozenExplicit.model, 'faux/flagship')
+  await r1.close()
 
-    const faux2 = makeMultiModelFaux()
-    kernel = await openColdRestartTiersKernel(dataDir, faux2, { autoStart: false })
-    await kernel.start()
-    for (const [cid, model, level] of [
-      [1, 'faux/fast', 'low'],
-      [inheritedGlobal.id, 'faux/fast', 'low'],
-      [inheritedProfile.id, 'faux/workhorse', 'medium'],
-      [frozenExplicit.id, 'faux/flagship', 'high'],
-    ] as const) {
-      assert.equal(kernel.conversations.getConversation(cid).model, model)
-      assert.equal(kernel.conversations.getConversation(cid).thinkingLevel, level)
-    }
-    const seq2 = kernel.conversations.getConversation(inheritedGlobal.id).completionSeq
-    faux2.setResponses([fauxAssistantMessage('recovered-via-tier')])
-    await kernel.conversations.submitInput(inheritedGlobal.id, 'ping after cold restart')
-    await waitTurnSettle(kernel, inheritedGlobal.id, seq2)
-
-    await kernel.conversations.deleteConversation(1)
-    await kernel.close()
-    kernel = undefined
-
-    kernel = await openColdRestartTiersKernel(dataDir, makeMultiModelFaux(), { autoStart: false })
-    await kernel.start()
-    assert.equal(kernel.conversations.listConversations().some((c) => c.id === 1), false)
-    assert.equal(kernel.conversations.getConversation(inheritedGlobal.id).model, 'faux/fast')
-    assert.equal(kernel.conversations.getConversation(inheritedProfile.id).model, 'faux/workhorse')
-
-    await kernel.plugins.disable(TIERS_PLUGIN_ID, { force: true })
-    await kernel.close()
-    kernel = undefined
-
-    const faux4 = makeMultiModelFaux()
-    kernel = await openColdRestartTiersKernel(dataDir, faux4, { autoStart: false })
-    await kernel.start()
-    const assistantProfile = await kernel.profiles.get('assistant')
-    assert.ok(assistantProfile)
-    await kernel.profiles.save({ ...assistantProfile, name: 'updated while tiers disabled' })
-    await kernel.conversations.alignProfileConversations('assistant')
-
-    const frozenSeq = kernel.conversations.getConversation(frozenExplicit.id).completionSeq
-    faux4.setResponses([fauxAssistantMessage('frozen-still-works')])
-    await kernel.conversations.submitInput(frozenExplicit.id, 'still works')
-    await waitTurnSettle(kernel, frozenExplicit.id, frozenSeq)
-
-    await assertRejectsCode(() => kernel!.conversations.submitInput(inheritedGlobal.id, 'should fail honestly'), 'model_tier_not_found')
-  } finally {
-    await kernel?.close().catch(() => {})
-    await cleanupDir(dataDir)
+  const faux2 = makeMultiModelFaux()
+  const r2 = await openColdRestartTiersKernel(t, dataDir, faux2, { autoStart: false })
+  await r2.kernel.start()
+  for (const [cid, model, level] of [
+    [1, 'faux/fast', 'low'],
+    [inheritedGlobal.id, 'faux/fast', 'low'],
+    [inheritedProfile.id, 'faux/workhorse', 'medium'],
+    [frozenExplicit.id, 'faux/flagship', 'high'],
+  ] as const) {
+    assert.equal(r2.kernel.conversations.getConversation(cid).model, model)
+    assert.equal(r2.kernel.conversations.getConversation(cid).thinkingLevel, level)
   }
+  const seq2 = r2.kernel.conversations.getConversation(inheritedGlobal.id).completionSeq
+  faux2.setResponses([fauxAssistantMessage('recovered-via-tier')])
+  await r2.kernel.conversations.submitInput(inheritedGlobal.id, 'ping after cold restart')
+  await waitTurnSettle(r2.kernel, inheritedGlobal.id, seq2)
+
+  await r2.kernel.conversations.deleteConversation(1)
+  await r2.close()
+
+  const r3 = await openColdRestartTiersKernel(t, dataDir, makeMultiModelFaux(), { autoStart: false })
+  await r3.kernel.start()
+  assert.equal(r3.kernel.conversations.listConversations().some((c) => c.id === 1), false)
+  assert.equal(r3.kernel.conversations.getConversation(inheritedGlobal.id).model, 'faux/fast')
+  assert.equal(r3.kernel.conversations.getConversation(inheritedProfile.id).model, 'faux/workhorse')
+  await r3.kernel.plugins.disable(TIERS_PLUGIN_ID, { force: true })
+  await r3.close()
+
+  const faux4 = makeMultiModelFaux()
+  const r4 = await openColdRestartTiersKernel(t, dataDir, faux4, { autoStart: false })
+  await r4.kernel.start()
+  const assistantProfile = await r4.kernel.profiles.get('assistant')
+  assert.ok(assistantProfile)
+  await r4.kernel.profiles.save({ ...assistantProfile, name: 'updated while tiers disabled' })
+  await r4.kernel.conversations.alignProfileConversations('assistant')
+
+  const frozenSeq = r4.kernel.conversations.getConversation(frozenExplicit.id).completionSeq
+  faux4.setResponses([fauxAssistantMessage('frozen-still-works')])
+  await r4.kernel.conversations.submitInput(frozenExplicit.id, 'still works')
+  await waitTurnSettle(r4.kernel, frozenExplicit.id, frozenSeq)
+  await assertRejectsCode(() => r4.kernel.conversations.submitInput(inheritedGlobal.id, 'should fail honestly'),
+    'model_tier_not_found')
 })
 
-test('integration: KernelRuntime.start() aligns initial & recovered tier conversations even when a custom tier plugin mounts in prepare() without notifyChanged()', async () => {
-  const dataDir = await makeTempDir('helmx-tiers-custom-prepare-')
-  let kernel: KernelRuntime | undefined
-  try {
-    kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      dataDir,
-      cwd: dataDir,
-      model: 'tier/custom',
-      providers: [makeMultiModelFaux().provider],
-      autoResume: false,
-    })
-    await kernel.plugins.register({
-      id: 'test:silent-tiers',
-      definePlugin(ctx) {
-        ctx.service({
-          id: 'mount-only',
-          prepare() { ctx.provide('helmx.model-tiers', { getTiers: () => ({ custom: { model: 'faux/fast', thinkingLevel: 'low' } }) }) },
-          start() {},
-          stop() {},
-        })
+test('integration: KernelRuntime.start() aligns initial & recovered tier conversations even when a custom tier plugin mounts in prepare() without notifyChanged()', async (t) => {
+  const { kernel } = await openMinimalRuntime(
+    [
+      {
+        id: 'test:silent-tiers',
+        definePlugin(ctx) {
+          ctx.service({
+            id: 'mount-only',
+            prepare() {
+              ctx.provide('helmx.model-tiers',
+                { getTiers: () => ({ custom: { model: 'faux/fast', thinkingLevel: 'low' } }) })
+            },
+            start() {},
+            stop() {},
+          })
+        },
       },
-    })
-    await kernel.start()
-    const root = kernel.conversations.getConversation(1)
-    assert.equal(root.model, 'faux/fast')
-    assert.equal(root.thinkingLevel, 'low')
-  } finally {
-    await kernel?.close().catch(() => {})
-    await cleanupDir(dataDir)
-  }
+    ],
+    { t, prefix: 'helmx-tiers-custom-prepare-', faux: makeMultiModelFaux(), model: 'tier/custom', autoStart: true },
+  )
+  const root = kernel.conversations.getConversation(1)
+  assert.equal(root.model, 'faux/fast')
+  assert.equal(root.thinkingLevel, 'low')
 })
 
 test('plugin factory sanity & client bundle purification', async () => {
@@ -564,21 +532,16 @@ test('performance: tiers write actions reuse a single ModelCatalog fetch per set
   }
 })
 
-test('performance: tiers readState caches sanitized TiersStateDoc across getTiers/before_turn and invalidates on mutation', async () => {
-  const { PluginHost } = await import('@helmx/kernel')
-  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing')
-  const docs = new MemoryDocStore()
-  let docGetCalls = 0
-  const origGet = docs.get.bind(docs)
-  docs.get = <T>(key: string, initial: T): T => {
-    if (key === `${TIERS_PLUGIN_ID}:${TIERS_STATE_DOC}`) docGetCalls += 1
-    return origGet(key, initial)
-  }
-  const dataDir = await makeTempDir('helmx-tiers-cache-')
+async function openTiersPluginHost(
+  t: TestContext,
+  prefix: string,
+  listModels: () => Promise<Record<string, unknown>>,
+  docs = new MemoryDocStore(),
+): Promise<PluginHost> {
   const baseFixture = createPluginHostBackendFixture()
   const host = new PluginHost({
     buildProvider: createPluginBuildProvider(),
-    dataDir,
+    dataDir: createTempDir(t, prefix),
     docs,
     kv: new MemoryKvStore(),
     host: {
@@ -586,124 +549,95 @@ test('performance: tiers readState caches sanitized TiersStateDoc across getTier
       emitEvent: () => {},
       onEvent: () => () => {},
       skills: { ...baseFixture.skills, ensureSkill: async () => {} },
-      listModels: async () => ({
-        models: [{ modelId: 'faux/fast', provider: 'faux', id: 'fast', name: 'Fast', available: true, reasoning: true, input: ['text'], contextWindow: 8000, maxTokens: 1000 }],
-        thinkingLevels: { 'faux/fast': ['low', 'medium'] },
-      }),
+      profiles: { ...baseFixture.profiles, list: async () => [] },
+      listModels: listModels as never,
     },
   })
-  try {
-    await host.register(createTiersPlugin())
-    const writesAfterInit = docGetCalls
-    for (let i = 0; i < 15; i += 1) {
-      await host.runHook('before_turn', {
-        conversation: makeConversationSummary({ id: 1 }),
-        inputs: [],
-        messages: [],
-        sections: [],
-        tools: [{ name: 'subagent', description: 's', inputSchema: {} }],
-      } as never)
-    }
-    assert.equal(docGetCalls, writesAfterInit)
-    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'scout', model: 'faux/fast', thinkingLevel: 'low' })
-    const state = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as { tiers: Array<{ id: string }> }
-    assert.equal(state.tiers.some((t) => t.id === 'scout'), true)
-  } finally {
-    await host.dispose().catch(() => {})
-    await cleanupDir(dataDir)
+  t.onTestFinished(() => host.dispose().catch(() => {}))
+  await host.register(createTiersPlugin())
+  return host
+}
+
+test('performance: tiers readState caches sanitized TiersStateDoc across getTiers/before_turn and invalidates on mutation', async (t) => {
+  const docs = new MemoryDocStore()
+  let docGetCalls = 0
+  const origGet = docs.get.bind(docs)
+  docs.get = <T>(key: string, initial: T): T => {
+    if (key === `${TIERS_PLUGIN_ID}:${TIERS_STATE_DOC}`) docGetCalls += 1
+    return origGet(key, initial)
   }
+  const host = await openTiersPluginHost(
+    t,
+    'helmx-tiers-cache-',
+    async () => ({
+      models: [{ modelId: 'faux/fast', provider: 'faux', id: 'fast', name: 'Fast', available: true, reasoning: true,
+        input: ['text'], contextWindow: 8000, maxTokens: 1000 }],
+      thinkingLevels: { 'faux/fast': ['low', 'medium'] },
+    }),
+    docs,
+  )
+  const writesAfterInit = docGetCalls
+  for (let i = 0; i < 15; i += 1) {
+    await host.runHook('before_turn', {
+      conversation: makeConversationSummary({ id: 1 }),
+      inputs: [],
+      messages: [],
+      sections: [],
+      tools: [{ name: 'subagent', description: 's', inputSchema: {} }],
+    } as never)
+  }
+  assert.equal(docGetCalls, writesAfterInit)
+  await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'scout', model: 'faux/fast', thinkingLevel: 'low' })
+  const state = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as { tiers: Array<{ id: string }> }
+  assert.equal(state.tiers.some((t) => t.id === 'scout'), true)
 })
 
-test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executionMode, defaultNodeId, defaultCwd on ModelTierCatalogEntry', async () => {
-  const { PluginHost } = await import('@helmx/kernel')
-  const { createPluginHostBackendFixture } = await import('@helmx/kernel/testing')
-  const dataDir = await makeTempDir('helmx-tiers-acp-t1-')
-  const baseFixture = createPluginHostBackendFixture()
-  const host = new PluginHost({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    docs: new MemoryDocStore(),
-    kv: new MemoryKvStore(),
-    host: {
-      ...baseFixture,
-      emitEvent: () => {},
-      onEvent: () => () => {},
-      skills: { ...baseFixture.skills, ensureSkill: async () => {} },
-      profiles: { ...baseFixture.profiles, list: async () => [] },
-      listModels: async () => ({
-        models: [
-          {
-            provider: 'acp',
-            modelId: 'fake/m1',
-            available: true,
-            executionMode: 'agent_turn',
-            defaultNodeId: 'remote-box',
-            defaultCwd: '/srv/work',
-            turnTrace: { pluginId: 'builtin:acp', liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' },
-          },
-          {
-            provider: 'acp',
-            modelId: 'fake/default',
-            available: true,
-            executionMode: 'agent_turn',
-          },
-          {
-            provider: 'faux',
-            modelId: 'fast',
-            available: true,
-          },
-        ],
-        thinkingLevels: {
-          'acp/fake/m1': ['off', 'low', 'high'],
-          'faux/fast': ['off', 'low'],
-        },
-      }),
-    },
-  })
-  try {
-    await host.register(createTiersPlugin())
-    const setRes = (await host.invokeAction(TIERS_PLUGIN_ID, 'set', {
-      id: 'coding',
-      model: 'acp/fake/m1',
-      thinkingLevel: 'high',
-      description: 'External ACP coding agent',
-    })) as { tier: Record<string, unknown> }
-    assert.equal(setRes.tier['id'], 'coding')
-    assert.equal(setRes.tier['model'], 'acp/fake/m1')
-    assert.equal(setRes.tier['available'], true)
-    assert.equal(setRes.tier['executionMode'], 'agent_turn')
-    assert.equal(setRes.tier['defaultNodeId'], 'remote-box')
-    assert.equal(setRes.tier['defaultCwd'], '/srv/work')
-    assert.deepEqual(setRes.tier['turnTrace'], {
-      pluginId: 'builtin:acp',
-      liveDoc: 'acp_runtime',
-      archiveDoc: 'acp_turns',
-    })
-    assert.deepEqual(setRes.tier['thinkingLevels'], ['off', 'low', 'high'])
+test('T1 tiers: supports acp/<agentId>/<modelId> targets and propagates executionMode, defaultNodeId, defaultCwd on ModelTierCatalogEntry', async (t) => {
+  const host = await openTiersPluginHost(t, 'helmx-tiers-acp-t1-', async () => ({
+    models: [
+      {
+        provider: 'acp',
+        modelId: 'fake/m1',
+        available: true,
+        executionMode: 'agent_turn',
+        defaultNodeId: 'remote-box',
+        defaultCwd: '/srv/work',
+        turnTrace: { pluginId: 'builtin:acp', liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' },
+      },
+      { provider: 'acp', modelId: 'fake/default', available: true, executionMode: 'agent_turn' },
+      { provider: 'faux', modelId: 'fast', available: true },
+    ],
+    thinkingLevels: { 'acp/fake/m1': ['off', 'low', 'high'], 'faux/fast': ['off', 'low'] },
+  }))
+  const setRes = (await host.invokeAction(TIERS_PLUGIN_ID, 'set', {
+    id: 'coding',
+    model: 'acp/fake/m1',
+    thinkingLevel: 'high',
+    description: 'External ACP coding agent',
+  })) as { tier: Record<string, unknown> }
+  assert.equal(setRes.tier['id'], 'coding')
+  assert.equal(setRes.tier['model'], 'acp/fake/m1')
+  assert.equal(setRes.tier['available'], true)
+  assert.equal(setRes.tier['executionMode'], 'agent_turn')
+  assert.equal(setRes.tier['defaultNodeId'], 'remote-box')
+  assert.equal(setRes.tier['defaultCwd'], '/srv/work')
+  assert.deepEqual(setRes.tier['turnTrace'],
+    { pluginId: 'builtin:acp', liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' })
+  assert.deepEqual(setRes.tier['thinkingLevels'], ['off', 'low', 'high'])
 
-    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'default-acp', model: 'acp/fake/default' })
-    await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'fast', model: 'faux/fast', thinkingLevel: 'low' })
+  await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'default-acp', model: 'acp/fake/default' })
+  await host.invokeAction(TIERS_PLUGIN_ID, 'set', { id: 'fast', model: 'faux/fast', thinkingLevel: 'low' })
 
-    const listed = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as {
-      tiers: Array<Record<string, unknown>>
-    }
-    const coding = listed.tiers.find((t) => t['id'] === 'coding')
-    const defaultAcp = listed.tiers.find((t) => t['id'] === 'default-acp')
-    const fast = listed.tiers.find((t) => t['id'] === 'fast')
-    assert.equal(coding?.['executionMode'], 'agent_turn')
-    assert.deepEqual(coding?.['turnTrace'], {
-      pluginId: 'builtin:acp',
-      liveDoc: 'acp_runtime',
-      archiveDoc: 'acp_turns',
-    })
-    assert.equal(defaultAcp?.['executionMode'], 'agent_turn')
-    assert.equal(defaultAcp?.['available'], true)
-    assert.equal(fast?.['available'], true)
-    assert.equal(fast?.['executionMode'], undefined)
-    assert.equal(fast?.['turnTrace'], undefined)
-  } finally {
-    await host.dispose().catch(() => {})
-    await cleanupDir(dataDir)
-  }
+  const listed = (await host.invokeAction(TIERS_PLUGIN_ID, 'list', {})) as { tiers: Array<Record<string, unknown>> }
+  const coding = listed.tiers.find((t) => t['id'] === 'coding')
+  const defaultAcp = listed.tiers.find((t) => t['id'] === 'default-acp')
+  const fast = listed.tiers.find((t) => t['id'] === 'fast')
+  assert.equal(coding?.['executionMode'], 'agent_turn')
+  assert.deepEqual(coding?.['turnTrace'], { pluginId: 'builtin:acp', liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' })
+  assert.equal(defaultAcp?.['executionMode'], 'agent_turn')
+  assert.equal(defaultAcp?.['available'], true)
+  assert.equal(fast?.['available'], true)
+  assert.equal(fast?.['executionMode'], undefined)
+  assert.equal(fast?.['turnTrace'], undefined)
 })
 

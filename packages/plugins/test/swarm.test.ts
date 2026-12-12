@@ -7,15 +7,25 @@
  * - 100% 字节恒定的 <active_swarm_group> 提示词段构造；
  * - 防哑巴退场单次自愈（nudge -> fallback_blocker）与 6 条件 0-Token [stall] 三类根因判定。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow, type ConversationSummary } from '@helmx/protocol'
 import { waitFor } from '@helmx/test-kit'
+import { useTempDir } from '@helmx/test-kit/node'
+import { assertRejectsCode } from './helpers/plugin-test-env.js'
+import {
+  makeFakeGroupCoordinator,
+  makeFakeHealingPair,
+  makeFakeSwarmCtx,
+  makeGroup,
+  makeMember,
+  makeMockConvSummary,
+  makeMockCollabRuntime,
+  makePost,
+} from './helpers/swarm-unit-harness.js'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
-import { createWakeDispatcher } from '../src/swarm/wake-dispatcher.js'
-import { createMemberHealing } from '../src/swarm/member-healing.js'
 import {
   ARCHIVED_COORDINATOR_TAG,
   ARCHIVED_WORKER_TAG,
@@ -94,242 +104,26 @@ import {
   inspectBoardWalLines,
 } from '../src/swarm/recovery.js'
 import { assertWorkerNodeId, lastAssistantText } from '../src/entry-text.js'
+import { registerSwarmActions } from '../src/swarm/actions.js'
 
-function makeMember(over: Partial<GroupMemberState> = {}): GroupMemberState {
-  return {
-    name: 'author',
-    conversationId: 11,
-    profileId: 'assistant',
-    access: 'readwrite',
-    isolation: 'worktree',
-    nodeId: 'local',
-    cwd: '/repo/wt-author',
-    worktreeId: 'local:/repo/wt-author',
-    lifecycle: 'active',
-    readCursorSeq: 0,
-    pendingWakeupSeq: 0,
-    createdAt: 1_000,
-    ...over,
-  }
+const assertThrowsCode = (fn: () => unknown, code: string, status?: number) =>
+  assert.throws(fn,
+    (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status))
+
+function writeGroupFixture(baseDir: string, group: CollabGroupRecord, posts: BoardPost[] = []): void {
+  const dir = join(baseDir, 'groups', group.id)
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(group, null, 2)}\n`, 'utf8')
+  writeFileSync(join(dir, 'board.jsonl'),
+    posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '', 'utf8')
 }
 
-function makeGroup(over: Partial<CollabGroupRecord> = {}): CollabGroupRecord {
-  return {
-    id: 'grp_test_1',
-    title: 'Auth Refactor Squad',
-    objective: 'Ship clean auth refactor with full test coverage',
-    coordinatorConversationId: 1,
-    status: 'active',
-    members: [
-      makeMember({ name: 'author', conversationId: 11 }),
-      makeMember({
-        name: 'verifier',
-        conversationId: 12,
-        access: 'readonly',
-        isolation: 'inherit',
-        cwd: '/repo',
-        worktreeId: undefined,
-      }),
-      makeMember({
-        name: 'retired',
-        conversationId: 13,
-        lifecycle: 'archived',
-        archivedAt: 2_000,
-      }),
-    ],
-    headSeq: 0,
-    coordinatorNotifiedSeq: 0,
-    coordinatorPendingSeq: 0,
-    createdAt: 1_000,
-    updatedAt: 1_000,
-    ...over,
-  }
-}
-
-function makePost(seq: number, over: Partial<BoardPost> = {}): BoardPost {
-  return {
-    seq,
-    groupId: 'grp_test_1',
-    from: 'coordinator',
-    to: ['author'],
-    resolvedTargets: ['author'],
-    wake: true,
-    kind: 'brief',
-    refs: [],
-    body: `Task #${seq}`,
-    createdAt: 1_000 + seq,
-    ...over,
-  }
-}
-
-function makeMockConvSummary(id: number, cwd: string, over: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id, title: `conv-${id}`, profileId: 'assistant', nodeId: 'local', cwd, model: 'faux/faux-1',
-    thinkingLevel: 'off' as const, unread: false, pinned: false, pendingAskCount: 0, status: 'idle' as const,
-    tags: [], createdAt: 1, updatedAt: 1, stateChangeSeq: 1, completionSeq: 0, ...over,
-  }
-}
-
-function makeFakeGroupCoordinator(
-  group: CollabGroupRecord,
-  convs: Map<number, Record<string, unknown>>,
-  opts: {
-    posts?: BoardPost[]
-    config?: Record<string, unknown>
-    reportError?: (title: string, detail?: unknown) => void
-    waitForWorkerSettled?: () => Promise<boolean>
-    addMemberWithBrief?: (groupId: string, member: GroupMemberState, prompt: string) => Promise<{ post: { seq: number } }>
-    appendPost?: (groupId: string, draft: Record<string, unknown>) => Promise<{ seq: number }>
-  } = {},
-) {
-  const posts = opts.posts ?? []
-  return {
-    isActive: () => true,
-    isShutdown: () => false,
-    getConfig: () => resolveSwarmConfig(opts.config ?? {}),
-    readConversationOrUndefined: (id: number) => convs.get(id),
-    readMemberRuntime: (member: GroupMemberState) => convs.get(member.conversationId),
-    settlingWorkers: new Set<string>(),
-    reportError: opts.reportError ?? (() => {}),
-    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
-    ...(opts.waitForWorkerSettled ? { waitForWorkerSettled: opts.waitForWorkerSettled } : {}),
-    groups: {
-      getGroup: (id: string) => (id === group.id ? group : undefined),
-      listGroups: () => [group],
-      findActiveGroupByCoordinator: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      findLatestGroupForConversation: (cid: number) => (cid === group.coordinatorConversationId ? group : undefined),
-      getPosts: () => posts,
-      hasInflightWakeup: () => false,
-      awaitInflightWakeup: async () => {},
-      addMemberWithBrief:
-        opts.addMemberWithBrief ??
-        (async (_gid: string, member: GroupMemberState) => { group.members.push(member); return { post: { seq: 1 } } }),
-      mutateGroup: async <T>(_id: string, fn: (draft: CollabGroupRecord, p: BoardPost[]) => { group: CollabGroupRecord; result: T }) =>
-        fn(group, posts).result,
-      ...(opts.appendPost ? { appendPost: opts.appendPost } : {}),
-      afterMemberArchived: async () => {},
-      syncProjections: () => {},
-      syncCoordinatorProjection: () => {},
-    },
-  } as never
-}
-
-function makeFakeHealingPair(
-  fakeCtx: unknown,
-  fakeCoordinator: unknown,
-  group: CollabGroupRecord,
-  posts: BoardPost[],
-  opts: {
-    resolveMemberLive?: (member: GroupMemberState) => { liveState: 'idle' | 'working' | 'blocked' | 'done' | 'error' | 'missing' }
-    onWakeupRecoveryFailed?: (gid: string, name: string) => Promise<void>
-    updateHeadSeqOnAppend?: boolean
-  } = {},
-) {
-  const updateGroupMeta = async (_id: string, fn: (draft: CollabGroupRecord) => void) => { fn(group) }
-  const updateMember = async (_id: string, name: string, fn: (m: GroupMemberState) => void) => {
-    const t = group.members.find((m) => m.name === name)
-    if (t) fn(t)
-  }
-  const dispatcher = createWakeDispatcher({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts,
-    updateGroupMeta, updateMember,
-    reportLockPath: (id) => `lock-report-${id}`, wakeupLockPath: (id, name) => `lock-wake-${id}-${name}`,
-    resolveMemberLive: opts.resolveMemberLive ?? (() => ({ liveState: 'idle' })),
-    getBusyActiveMemberNames: () => new Set<string>(),
-    ...(opts.onWakeupRecoveryFailed ? { onWakeupRecoveryFailed: opts.onWakeupRecoveryFailed } : {}),
-  })
-  const healing = createMemberHealing({
-    ctx: fakeCtx as never, getCoordinator: () => fakeCoordinator as never, isAlive: () => true,
-    store: {
-      getGroup: (id) => (id === group.id ? group : undefined), getPosts: () => posts, updateGroupMeta, updateMember,
-      appendPost: async (_id, draft) => {
-        const p = makePost(posts.length + 1, { ...draft, groupId: group.id })
-        posts.push(p)
-        if (opts.updateHeadSeqOnAppend) group.headSeq = p.seq
-        return p
-      },
-      releaseManagedWorker: () => {},
-    },
-    logDiagnostic: () => {}, dispatcher,
-  })
-  return { dispatcher, healing }
-}
-
-function makeMockCollabRuntime(
-  dataDir: string,
-  opts: {
-    locks?: Map<string, Promise<unknown>>
-    host?: Record<string, unknown>
-    reportError?: (title: string, detail: unknown) => void
-    readConv?: (id: number) => Record<string, unknown> | undefined
-    onBoardViewSet?: (cid: number, val: unknown) => void
-  } = {},
-) {
-  const locks = opts.locks ?? new Map<string, Promise<unknown>>()
-  const docState = new Map<string, unknown>()
-  const sessionState = new Map<number, unknown>()
-  const boardViewDoc = {
-    get: (cid: number) => sessionState.get(cid) ?? null,
-    set: (cid: number, val: unknown) => { opts.onBoardViewSet?.(cid, val); sessionState.set(cid, val) },
-    update: () => {},
-    delete: (cid: number) => { sessionState.delete(cid) },
-    listConversationIds: () => [...sessionState.keys()],
-    flush: async () => {},
-  }
-  const fakeCtx = {
-    pluginId: 'builtin:swarm',
-    dataDir,
-    doc: <T>(name: string, initial: T) => ({
-      get: () => (docState.get(name) as T) ?? initial,
-      set: (val: T) => { docState.set(name, val) },
-      update: (fn: (cur: T) => T) => { docState.set(name, fn((docState.get(name) as T) ?? initial)) },
-      flush: async () => {},
-    }),
-    sessionDoc: () => boardViewDoc,
-    host: {
-      isClosing: false,
-      redact: (txt: string) => txt,
-      manageConversation: () => () => {},
-      listConversations: () => [],
-      withFileLock: async <T>(lockPath: string, fn: () => Promise<T>): Promise<T> => {
-        const prev = locks.get(lockPath) ?? Promise.resolve()
-        const run = prev.then(fn, fn)
-        locks.set(lockPath, run.then(() => undefined, () => undefined))
-        return run
-      },
-      atomicWriteFile: async (filePath: string, content: string) => {
-        mkdirSync(dirname(filePath), { recursive: true })
-        writeFileSync(filePath, content, 'utf8')
-      },
-      submitInput: async () => ({ submissionId: 'sub-faux' }),
-      submitInputGuarded: async () => ({ submissionId: 'sub-faux' }),
-      getConversationSubmission: async () => undefined,
-      invokeAction: async () => ({}),
-      ...opts.host,
-    },
-  }
-  const fakeCoordinator = {
-    isActive: () => true,
-    isShutdown: () => false,
-    getConfig: () => resolveSwarmConfig({}),
-    writeIndex: () => {},
-    getDocs: () => ({
-      boardBadges: { get: () => ({ byConversation: {} }), set: () => {}, update: () => {}, flush: async () => {} },
-      boardView: boardViewDoc,
-    }),
-    settlingWorkers: new Map<string, number>(),
-    reportError: opts.reportError ?? (() => {}),
-    enqueueDispatch: async <T>(_k: string, fn: () => Promise<T>) => fn(),
-    track: async <T>(_l: string, fn: () => Promise<T>) => fn(),
-    readConversationOrUndefined: opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir)),
-    readMemberRuntime: (member: GroupMemberState) => {
-      const reader = opts.readConv ?? ((id: number) => makeMockConvSummary(id, dataDir))
-      return reader(member.conversationId)
-    },
-  } as never
-  return { runtime: createCollabGroupRuntime(fakeCtx as never, () => fakeCoordinator), fakeCtx }
+function captureSwarmActions(coord: Parameters<typeof registerSwarmActions>[1]) {
+  const actions = new Map<string,
+    { id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }>()
+  registerSwarmActions({ action(spec: { id: string; exposeAsTool?: { formatOutput?: (i: unknown,
+    o: unknown) => string } }) { actions.set(spec.id, spec) } } as never, coord)
+  return actions
 }
 
 test('swarm-unit1: plugin definition contract, tags/scopes, config bounds, and single-source validators', () => {
@@ -953,48 +747,16 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
   assert.equal(assertCollabGroupRecord(validWithInflight).lastReportHadActiveWorkers, true)
   assert.equal(assertBoardPost(makePost(1, { idempotencyKey: '1:call-post-1' })).idempotencyKey, '1:call-post-1')
 
-  // Reject reversed range in inflightWakeup
-  assert.throws(
-    () =>
-      assertCollabGroupRecord(
-        makeGroup({
-          members: [
-            makeMember({
-              inflightWakeup: {
-                requestId: 'swarm-wakeup:grp_test_1:author:3-1',
-                fromSeq: 3,
-                toSeq: 1,
-                baseCompletionSeq: 0,
-              },
-            }),
-          ],
-        }),
-      ),
-    (err: unknown) => err instanceof HelmxError && err.code === 'swarm_doc_corrupt',
-  )
-
-  // Reject invalid inflightReport.hadActiveWorkers / lastReportHadActiveWorkers
-  assert.throws(
-    () =>
-      assertCollabGroupRecord({
-        ...makeGroup({ headSeq: 1 }),
-        inflightReport: {
-          requestId: 'swarm-report:grp_test_1:1-1',
-          fromSeq: 1,
-          toSeq: 1,
-          baseCompletionSeq: 0,
-        },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'swarm_doc_corrupt',
-  )
-  assert.throws(
-    () =>
-      assertCollabGroupRecord({
-        ...makeGroup({ headSeq: 1 }),
-        lastReportHadActiveWorkers: 'yes',
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'swarm_doc_corrupt',
-  )
+  // Reject reversed range & invalid inflightReport / lastReportHadActiveWorkers
+  for (const bad of [
+    makeGroup({ members: [makeMember({ inflightWakeup: { requestId: 'swarm-wakeup:grp_test_1:author:3-1', fromSeq: 3,
+      toSeq: 1, baseCompletionSeq: 0 } })] }),
+    { ...makeGroup({ headSeq: 1 }),
+      inflightReport: { requestId: 'swarm-report:grp_test_1:1-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 } },
+    { ...makeGroup({ headSeq: 1 }), lastReportHadActiveWorkers: 'yes' },
+  ]) {
+    assertThrowsCode(() => assertCollabGroupRecord(bad), 'swarm_doc_corrupt')
+  }
 
   // Authoritative classifyInflightIntent: ignores unrelated working status or advanced completionSeq
   const workingSummary = { ...makeMockConvSummary(1, '/tmp', { title: 'Coord', status: 'working', updatedAt: 2, stateChangeSeq: 5, completionSeq: 99, lastEntryId: 200 }) } as never
@@ -1032,17 +794,11 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
     ).reportRecovery?.exhausted,
     true,
   )
-  assert.throws(
-    () => assertCollabGroupRecord({ ...makeGroup({ headSeq: 1 }), reportRecovery: { toSeq: 1, nextAttempt: 0 } }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'swarm_doc_corrupt',
-  )
+  assertThrowsCode(() => assertCollabGroupRecord({ ...makeGroup({ headSeq: 1 }),
+    reportRecovery: { toSeq: 1, nextAttempt: 0 } }), 'swarm_doc_corrupt')
   assert.equal(
     await classifyInflightIntent(
-      {
-        getConversationSubmission: async () => {
-          throw new HelmxError('not_found', 'missing', 404)
-        },
-      },
+      { getConversationSubmission: async () => { throw new HelmxError('not_found', 'missing', 404) } },
       1,
       workingSummary,
       { requestId: 'swarm-report:grp_test_1:1-3' },
@@ -1051,103 +807,42 @@ test('swarm-unit8: recovery metadata validation, authoritative classifyInflightI
   )
 
   const member = makeMember({ name: 'author', lastWakeTaskSeq: 2, lastWakeCompletionSeq: 1 })
-  // Error summary -> failed
-  assert.deepEqual(
-    classifyMemberDetailOutcome([], { status: 'error', completionSeq: 1, lastError: 'upstream 500' }, 'grp_test_1', member),
-    { kind: 'failed', error: 'upstream 500' },
-  )
-
-  // Matching wake input + completed assistant reply (even if completionSeq hasn't flushed yet) -> completed
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
+  const inputEntry = (id: string, dataId: string) => ({ id, kind: 'helmx.input', data: { id: dataId } })
+  const stopReply = (id: string,
+    text: string) => ({ id, kind: 'pi.assistant',
+      model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] }] })
+  for (const [entries, summary, expected] of [
+    [[], { status: 'error', completionSeq: 1, lastError: 'upstream 500' }, { kind: 'failed', error: 'upstream 500' }],
+    [[inputEntry('10', 'swarm-wakeup:grp_test_1:author:1-2'), stopReply('11', 'forgot post')],
+      { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
+    [[inputEntry('10', 'swarm-wakeup:grp_test_1:author:1-2:r1'), stopReply('11', 'retry reply')],
+      { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
+    [[inputEntry('12', 'swarm-nudge:grp_test_1:author:2:r1'), stopReply('13', 'nudge retry reply')],
+      { status: 'idle', completionSeq: 1 }, { kind: 'completed' }],
+    [[inputEntry('10', 'swarm-wakeup:grp_test_1:author:1-2'),
+      { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] }],
+        { status: 'idle', completionSeq: 2 }, { kind: 'aborted' }],
+    [
       [
-        { id: '10', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-2' } },
-        { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'forgot post' }] }] },
-      ],
-      { status: 'idle', completionSeq: 1 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'completed' },
-  )
-  // Retry-suffixed wake/nudge input IDs (:r1) are recognized by classifyMemberDetailOutcome
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
-      [
-        { id: '10', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-2:r1' } },
-        { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'retry reply' }] }] },
-      ],
-      { status: 'idle', completionSeq: 1 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'completed' },
-  )
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
-      [
-        { id: '12', kind: 'helmx.input', data: { id: 'swarm-nudge:grp_test_1:author:2:r1' } },
-        { id: '13', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'nudge retry reply' }] }] },
-      ],
-      { status: 'idle', completionSeq: 1 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'completed' },
-  )
-
-  // Matching wake input + aborted assistant reply -> aborted (do not nudge)
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
-      [
-        { id: '10', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-2' } },
-        { id: '11', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] },
+        inputEntry('10', 'swarm-wakeup:grp_test_1:author:1-2'),
+        { id: '11', kind: 'pi.assistant',
+          model: [{ role: 'assistant', stopReason: 'toolUse',
+            content: [{ type: 'toolCall', id: 'tc_1', name: 'bash', arguments: {} }] }] },
+        { id: '12', kind: 'pi.toolResult',
+          model: [{ role: 'toolResult', toolCallId: 'tc_1', isError: true,
+            content: [{ type: 'text', text: 'aborted' }] }] },
       ],
       { status: 'idle', completionSeq: 2 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'aborted' },
-  )
-
-  // Matching wake input aborted mid-tool-call (trailing toolUse on settled idle conversation) -> aborted
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
-      [
-        { id: '10', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-2' } },
-        {
-          id: '11',
-          kind: 'pi.assistant',
-          model: [
-            { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'tc_1', name: 'bash', arguments: {} }] },
-          ],
-        },
-        {
-          id: '12',
-          kind: 'pi.toolResult',
-          model: [{ role: 'toolResult', toolCallId: 'tc_1', isError: true, content: [{ type: 'text', text: 'aborted' }] }],
-        },
-      ],
-      { status: 'idle', completionSeq: 2 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'aborted' },
-  )
-
-  // Unrelated older input while completionSeq <= lastWakeCompletionSeq -> pending_queue (still in pi.inbox)
-  assert.deepEqual(
-    classifyMemberDetailOutcome(
-      [
-        { id: '8', kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_test_1:author:1-1' } },
-        { id: '9', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'old' }] }] },
-      ],
-      { status: 'idle', completionSeq: 1 },
-      'grp_test_1',
-      member,
-    ),
-    { kind: 'pending_queue' },
-  )
+      { kind: 'aborted' },
+    ],
+    [[inputEntry('8', 'swarm-wakeup:grp_test_1:author:1-1'), stopReply('9', 'old')],
+      { status: 'idle', completionSeq: 1 }, { kind: 'pending_queue' }],
+  ] as const) {
+    assert.deepEqual(
+      classifyMemberDetailOutcome(entries as never, summary as never, 'grp_test_1', member),
+      expected,
+    )
+  }
 })
 
 test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait, unwoken done stall fallback, and idle catch-up anchor past comments', () => {
@@ -1155,183 +850,97 @@ test('swarm-unit9: orthogonal coordinator flush gating, done sender-settle wait,
     makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 2, pendingWakeupSeq: 1, lastPostSeq: 2 }),
     makeMember({ name: 'slow', conversationId: 12, readCursorSeq: 1, pendingWakeupSeq: 1 }),
   ]
+  const doneGroup = makeGroup({ headSeq: 2, coordinatorPendingSeq: 2, coordinatorNotifiedSeq: 0, members: twoMembers })
+  const briefFast = makePost(1,
+    { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' })
+  const flush = (second: BoardPost, busy: string[]) =>
+    shouldFlushCoordinatorReport({ group: doneGroup, posts: [briefFast, second], busyMemberNames: new Set(busy) })
 
-  // 1) done waits ONLY for sender settlement (prevents 50ms tail race), then flushes past other slow workers
-  const doneGroup = makeGroup({
-    headSeq: 2,
-    coordinatorPendingSeq: 2,
-    coordinatorNotifiedSeq: 0,
-    members: twoMembers,
-  })
-  const donePosts = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done' }),
-  ]
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: donePosts, busyMemberNames: new Set(['fast', 'slow']) }),
-    false,
-  )
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: donePosts, busyMemberNames: new Set(['slow']) }),
-    true,
-  )
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: donePosts, busyMemberNames: new Set() }),
-    true,
-  )
+  // 1) done waits ONLY for sender settlement, then flushes past other slow workers
+  const donePost = makePost(2,
+    { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done' })
+  assert.equal(flush(donePost, ['fast', 'slow']), false)
+  assert.equal(flush(donePost, ['slow']), true)
+  assert.equal(flush(donePost, []), true)
 
-  // 2) non-done wake=true posts addressing coordinator (review/handoff/brief/explicit comment) flush immediately
-  //    even while sender itself and unrelated peers are still working (#15); comment with wake=false does not
+  // 2) non-done wake=true posts addressing coordinator flush immediately; passive comment does not
   for (const kind of ['review', 'handoff', 'brief', 'comment'] as const) {
-    const wakePosts = [
-      makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-      makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind }),
-    ]
-    assert.equal(
-      shouldFlushCoordinatorReport({ group: doneGroup, posts: wakePosts, busyMemberNames: new Set(['fast', 'slow']) }),
-      true,
-      `${kind} with wake=true must flush immediately while sender and peer are busy`,
-    )
-    assert.equal(
-      shouldFlushCoordinatorReport({ group: doneGroup, posts: wakePosts, busyMemberNames: new Set(['slow']) }),
-      true,
-      `${kind} with wake=true must flush immediately while peer is busy`,
-    )
+    const p = makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind })
+    assert.equal(flush(p, ['fast', 'slow']), true)
+    assert.equal(flush(p, ['slow']), true)
   }
-  const passiveCommentPosts = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment' }),
-  ]
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: passiveCommentPosts, busyMemberNames: new Set(['slow']) }),
-    false,
-  )
+  assert.equal(flush(makePost(2,
+    { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment' }), ['slow']),
+      false)
 
-  // 3) multi-target to=['slow', 'coordinator'] with wake=true obeys orthogonal kind rules
-  const multiTargetHandoff = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, {
-      from: 'fast',
-      to: ['slow', 'coordinator'],
-      resolvedTargets: ['slow', 'coordinator'],
-      wake: true,
-      kind: 'handoff',
-    }),
-  ]
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: multiTargetHandoff, busyMemberNames: new Set(['fast', 'slow']) }),
-    true,
-  )
-  const multiTargetDone = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, {
-      from: 'fast',
-      to: ['slow', 'coordinator'],
-      resolvedTargets: ['slow', 'coordinator'],
-      wake: true,
-      kind: 'done',
-    }),
-  ]
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: multiTargetDone, busyMemberNames: new Set(['fast', 'slow']) }),
-    false,
-  )
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: multiTargetDone, busyMemberNames: new Set(['slow']) }),
-    true,
-  )
+  // 3) multi-target to=['slow', 'coordinator'] obeys orthogonal kind rules; 4) blocker bypasses ALL busy workers
+  assert.equal(flush(makePost(2,
+    { from: 'fast', to: ['slow', 'coordinator'], resolvedTargets: ['slow', 'coordinator'], wake: true,
+      kind: 'handoff' }), ['fast', 'slow']), true)
+  const multiDone = makePost(2,
+    { from: 'fast', to: ['slow', 'coordinator'], resolvedTargets: ['slow', 'coordinator'], wake: true, kind: 'done' })
+  assert.equal(flush(multiDone, ['fast', 'slow']), false)
+  assert.equal(flush(multiDone, ['slow']), true)
+  assert.equal(flush(makePost(2,
+    { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'blocker' }),
+      ['fast', 'slow']), true)
 
-  // 4) blocker / stall bypass ALL busy workers (even sender)
-  const blockerPosts = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'blocker' }),
-  ]
-  assert.equal(
-    shouldFlushCoordinatorReport({ group: doneGroup, posts: blockerPosts, busyMemberNames: new Set(['fast', 'slow']) }),
-    true,
-  )
-
-  // 4) Un-notified done (wake=false or peer-only) triggers 0-Token [stall] guard instead of deadlocking
+  // Un-notified done triggers 0-Token [stall] guard instead of deadlocking
   const unwokenDoneGroup = makeGroup({
     headSeq: 2,
     coordinatorPendingSeq: 0,
     coordinatorNotifiedSeq: 0,
     members: [makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 2, pendingWakeupSeq: 1, lastPostSeq: 2 })],
   })
-  const unwokenDonePosts = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'done' }),
-  ]
-  const stallVerdict = evaluateGroupQuiescence({
-    group: unwokenDoneGroup,
-    posts: unwokenDonePosts,
-    hasInflightDeliveries: false,
-    coordinatorState: { exists: true, liveState: 'idle' },
-    memberSnapshots: [{ name: 'fast', liveState: 'idle', completionSeq: 2, isSettling: false }],
-  })
-  assert.equal(stallVerdict.shouldEmitStall, true)
+  const checkQuiesce = (group: CollabGroupRecord, posts: BoardPost[]) =>
+    evaluateGroupQuiescence({
+      group,
+      posts,
+      hasInflightDeliveries: false,
+      coordinatorState: { exists: true, liveState: 'idle' },
+      memberSnapshots: [{ name: 'fast', liveState: 'idle', completionSeq: 2, isSettling: false }],
+    }).shouldEmitStall
+  assert.equal(checkQuiesce(unwokenDoneGroup,
+    [briefFast,
+      makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'done' })]),
+        true)
+  assert.equal(checkQuiesce({ ...unwokenDoneGroup, coordinatorPendingSeq: 2, coordinatorNotifiedSeq: 2 },
+    [briefFast, donePost]), false)
 
-  const notifiedDoneVerdict = evaluateGroupQuiescence({
-    group: { ...unwokenDoneGroup, coordinatorPendingSeq: 2, coordinatorNotifiedSeq: 2 },
-    posts: [
-      unwokenDonePosts[0]!,
-      makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done' }),
-    ],
-    hasInflightDeliveries: false,
-    coordinatorState: { exists: true, liveState: 'idle' },
-    memberSnapshots: [{ name: 'fast', liveState: 'idle', completionSeq: 2, isSettling: false }],
-  })
-  assert.equal(notifiedDoneVerdict.shouldEmitStall, false)
-
-  // 5) findIdleCatchupAnchorPost sees past benign trailing passive comments, but rejects un-notified done,
-  //    dangling unwoken peer comments, or passive comments from an active member who never delivered its task
-  const catchupGroup = makeGroup({
-    headSeq: 3,
-    coordinatorPendingSeq: 2,
-    coordinatorNotifiedSeq: 2,
-    lastReportHadActiveWorkers: true,
-  })
-  const postsWithTrailingComment = [
-    makePost(1, { from: 'coordinator', to: ['fast'], resolvedTargets: ['fast'], wake: true, kind: 'brief' }),
-    makePost(2, { from: 'fast', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done' }),
-    makePost(3, { from: 'slow', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment' }),
-  ]
+  // 5) findIdleCatchupAnchorPost sees past benign trailing passive comments, rejects undelivered/dangling cases
+  const catchupGroup = makeGroup({ headSeq: 3, coordinatorPendingSeq: 2, coordinatorNotifiedSeq: 2,
+    lastReportHadActiveWorkers: true })
+  const postsWithTrailingComment = [briefFast, donePost,
+    makePost(3, { from: 'slow', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: false, kind: 'comment' })]
   assert.equal(findIdleCatchupAnchorPost(catchupGroup, postsWithTrailingComment)?.seq, 2)
-  assert.equal(
-    findIdleCatchupAnchorPost({ ...catchupGroup, coordinatorPendingSeq: 0, coordinatorNotifiedSeq: 0 }, postsWithTrailingComment),
-    undefined,
-  )
-  // Active 'slow' had lastWakeTaskSeq=1 and only posted comment #3 (no non-comment outcome) -> must NOT idle catchup
-  const undeliveredSlowGroup = makeGroup({
-    headSeq: 3,
-    coordinatorPendingSeq: 2,
-    coordinatorNotifiedSeq: 2,
-    lastReportHadActiveWorkers: true,
-    members: [
-      makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 2, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastPostSeq: 2 }),
-      makeMember({ name: 'slow', conversationId: 12, readCursorSeq: 3, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastPostSeq: 3 }),
-    ],
-  })
-  assert.equal(findIdleCatchupAnchorPost(undeliveredSlowGroup, postsWithTrailingComment), undefined)
-  // Trailing passive comment addressed to an unread active peer -> must NOT idle catchup
-  const danglingPeerComment = [
-    postsWithTrailingComment[0]!,
-    postsWithTrailingComment[1]!,
-    makePost(3, { from: 'fast', to: ['slow'], resolvedTargets: ['slow'], wake: false, kind: 'comment' }),
-  ]
+  assert.equal(findIdleCatchupAnchorPost({ ...catchupGroup, coordinatorPendingSeq: 0, coordinatorNotifiedSeq: 0 },
+    postsWithTrailingComment), undefined)
   assert.equal(
     findIdleCatchupAnchorPost(
       makeGroup({
-        headSeq: 3,
-        coordinatorPendingSeq: 2,
-        coordinatorNotifiedSeq: 2,
-        lastReportHadActiveWorkers: true,
+        ...catchupGroup,
+        members: [
+          makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 2, pendingWakeupSeq: 1, lastWakeTaskSeq: 1,
+            lastPostSeq: 2 }),
+          makeMember({ name: 'slow', conversationId: 12, readCursorSeq: 3, pendingWakeupSeq: 1, lastWakeTaskSeq: 1,
+            lastPostSeq: 3 }),
+        ],
+      }),
+      postsWithTrailingComment,
+    ),
+    undefined,
+  )
+  assert.equal(
+    findIdleCatchupAnchorPost(
+      makeGroup({
+        ...catchupGroup,
         members: [
           makeMember({ name: 'fast', conversationId: 11, readCursorSeq: 3, pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastPostSeq: 3 }),
           makeMember({ name: 'slow', conversationId: 12, readCursorSeq: 1, pendingWakeupSeq: 1 }),
         ],
       }),
-      danglingPeerComment,
+      [briefFast, donePost,
+        makePost(3, { from: 'fast', to: ['slow'], resolvedTargets: ['slow'], wake: false, kind: 'comment' })],
     ),
     undefined,
   )
@@ -1446,25 +1055,13 @@ test('swarm hooks：isSwarmSkillAllowed 按统一 active 谓词判定（enabled=
     error: { code: 'plugin_dependency_not_enabled', message: 'dep off', stage: 'enable' },
   }
 
-  const fakeCtx = {
-    consume: () => [],
+  const { fakeCtx } = makeFakeSwarmCtx({
     hook: {
       onInput: (fn: InputFn) => { onInputHandler = fn },
       onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurnHandler = fn },
-      onAgentSpawn: () => {},
-      onTurnSettled: () => {},
     },
-    host: {
-      getConversationOwnership: () => 'human',
-      listPlugins: () => [pluginSummary],
-      profiles: {
-        get: async () => ({ id: 'assistant', name: 'Assistant' }),
-      },
-      skills: {
-        list: async () => [{ id: SWARM_SKILL_ID, name: 'swarm', references: [], managedByPlugin: SWARM_PLUGIN_ID }],
-      },
-    },
-  } as never
+    host: { listPlugins: () => [pluginSummary] },
+  })
 
   const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
   const fakeCoordinator = {
@@ -1689,27 +1286,21 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
       ],
     })
 
-    const fakeCtx = {
+    const { fakeCtx } = makeFakeSwarmCtx({
+      convs: conversations,
       host: {
-        profiles: {
-          get: async (id: string) => profiles.get(id),
-        },
-        nodeIpc: {
-          isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId),
-        },
-        redact: (text: string) => text,
-        executionEnv:
-          opts.executionEnvImpl ??
-          (() => ({
-            fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }),
-          })),
+        profiles: { get: async (id: string) => profiles.get(id) },
+        nodeIpc: { isOnline: (nodeId: string) => nodeId === 'local' || onlineNodes.has(nodeId) },
+        ...(opts.executionEnvImpl ? { executionEnv: opts.executionEnvImpl } : {}),
         resolveSpawnTarget: async (input: Record<string, unknown>) => {
           resolveCalls.push(input)
           if (opts.resolveImpl !== undefined) return opts.resolveImpl(input)
           const parent = conversations.get(input['parentConversationId'] as number) as { nodeId?: string; cwd?: string } | undefined
-          const targetNodeId = (input['requestNodeId'] as string | undefined) ?? parent?.nodeId ?? 'local'
-          const sourceCwd = (input['requestCwd'] as string | undefined) ?? parent?.cwd ?? '/repo'
-          return { nodeId: targetNodeId, sourceCwd, parentCwd: parent?.cwd }
+          return {
+            nodeId: (input['requestNodeId'] as string | undefined) ?? parent?.nodeId ?? 'local',
+            sourceCwd: (input['requestCwd'] as string | undefined) ?? parent?.cwd ?? '/repo',
+            parentCwd: parent?.cwd,
+          }
         },
         createConversation: async (init: Record<string, unknown>) => {
           createCalls.push(init)
@@ -1721,16 +1312,13 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
         forkConversation: async (id: number, forkOpts?: Record<string, unknown>) => {
           forkCalls.push({ id, ...(forkOpts !== undefined ? { opts: forkOpts } : {}) })
           const newId = nextConvId++
-          const src = conversations.get(id) ?? {}
-          const created = { ...src, id: newId, ...(forkOpts ?? {}), tags: [] }
+          const created = { ...(conversations.get(id) ?? {}), id: newId, ...(forkOpts ?? {}), tags: [] }
           conversations.set(newId, created)
           return created
         },
-        markConversationOwnership: () => {},
         updateConversation: async (id: number, patch: Record<string, unknown>) => {
           updateCalls.push({ id, patch })
-          const prev = conversations.get(id) ?? { id }
-          const next = { ...prev, ...patch }
+          const next = { ...(conversations.get(id) ?? { id }), ...patch }
           conversations.set(id, next)
           return next
         },
@@ -1739,18 +1327,13 @@ test('swarm-unit13: dispatch_worker dynamic nodeId forwarding, offline preflight
             acquireCalls.push(payload)
             const wtNode = (payload['requestNodeId'] as string | undefined) ?? 'local'
             const wtPath = `${(payload['requestCwd'] as string | undefined) ?? '/srv/repo'}-wt`
-            return {
-              worktreeId: `${wtNode}:${wtPath}`,
-              path: wtPath,
-              branch: 'helmx/wt-1',
-              baseCommit: 'abc123',
-              nodeId: wtNode,
-            }
+            return { worktreeId: `${wtNode}:${
+              wtPath}`, path: wtPath, branch: 'helmx/wt-1', baseCommit: 'abc123', nodeId: wtNode }
           }
           return {}
         },
       },
-    } as never
+    })
 
     const fakeCoordinator = makeFakeGroupCoordinator(group, conversations, {
       addMemberWithBrief: async (_gid, member) => {
@@ -2007,40 +1590,26 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
     [21, { id: 21, tags: [WORKER_TAG], status: 'idle', nodeId: 'remote-a', cwd: '/srv/wt-a' }],
     [22, { id: 22, tags: [WORKER_TAG], status: 'idle', nodeId: 'remote-b', cwd: '/srv/wt-b' }],
   ])
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
+    convs: convMap,
     host: {
-      updateConversation: async (id: number, patch: Record<string, unknown>) => {
-        const next = { ...(convMap.get(id) ?? { id }), ...patch }
-        convMap.set(id, next)
-        return next
-      },
       invokeAction: async (_pluginId: string, actionId: string, payload: Record<string, unknown>) => {
-        if (actionId === 'inspect_worktree') {
-          const wtId = payload['worktreeId'] as string
-          const isA = wtId.startsWith('remote-a:')
-          return {
-            exists: true,
-            diffBase: 'baseCommit',
-            scope: 'all',
-            commits: [],
-            commitsTruncated: false,
-            summary: { totalFiles: 0, additions: 0, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
-            files: [],
-            filesTruncated: false,
-            unmergedCommits: isA ? 2 : 3,
-            currentBranch: isA ? 'helmx/a' : 'helmx/b',
-            record: {
-              id: wtId,
-              nodeId: isA ? 'remote-a' : 'remote-b',
-              branch: isA ? 'helmx/a' : 'helmx/b',
-              path: isA ? '/srv/wt-a' : '/srv/wt-b',
-            },
-          }
+        if (actionId !== 'inspect_worktree') return {}
+        const wtId = payload['worktreeId'] as string
+        const isA = wtId.startsWith('remote-a:')
+        return {
+          exists: true, diffBase: 'baseCommit', scope: 'all', commits: [], commitsTruncated: false,
+          summary: { totalFiles: 0, additions: 0, deletions: 0, untrackedCount: 0, dirtyFileCount: 0 },
+          files: [], filesTruncated: false, unmergedCommits: isA ? 2 : 3,
+          currentBranch: isA ? 'helmx/a' : 'helmx/b',
+          record: {
+            id: wtId, nodeId: isA ? 'remote-a' : 'remote-b',
+            branch: isA ? 'helmx/a' : 'helmx/b', path: isA ? '/srv/wt-a' : '/srv/wt-b',
+          },
         }
-        return {}
       },
     },
-  } as never
+  })
   const fakeCoordinator = makeFakeGroupCoordinator(group, convMap)
 
   const workerHandlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
@@ -2058,10 +1627,7 @@ test('swarm-unit14: RetainedWorktreeInfo.nodeId strict contract across validator
   )
 })
 
-test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback on meta failure, BoardViewDoc <2MiB budget, projection decoupling, and postsByGroup eviction', async () => {
-  const { mkdtempSync, rmSync, readFileSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
+test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-check, board.jsonl truncate rollback on meta failure, BoardViewDoc <2MiB budget, projection decoupling, and postsByGroup eviction', async (t) => {
   const { MAX_BOARD_VIEW_DOC_BYTES, MAX_BOARD_VIEW_POST_BODY_CHARS } = await import('../src/swarm/board-router.js')
   const { MAX_BOARD_POST_BODY_CHARS } = await import('../src/swarm/contracts.js')
 
@@ -2100,8 +1666,8 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
   assert.ok(boundedDoc.posts.at(-1)!.body.length <= MAX_BOARD_VIEW_POST_BODY_CHARS + 16, 'preview post body truncated')
 
   // 3) createCollabGroupRuntime persistence rollback, projection decoupling, closed-group lock race, and postsByGroup eviction
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-store-opt-'))
-  try {
+  const dataDir = useTempDir(t, 'helmx-swarm-store-opt-')
+  {
     let failMetaWrites = false
     let throwInSessionDoc = false
     const submittedInputs: Array<{ id: number; text: string }> = []
@@ -2216,26 +1782,17 @@ test('swarm-unit15: createCollabGroupRuntime appendPost closed-group lock re-che
     })
     releaseCloseLock()
     await closingPromise
-    await assert.rejects(
-      () => racingPost,
-      (err: unknown) => err instanceof HelmxError && err.code === 'swarm_group_closed' && err.status === 409,
-    )
+    await assertRejectsCode(() => racingPost, 'swarm_group_closed', 409)
 
     // 3d) Closing group continues serving ensurePostsLoaded on demand from disk after evicting in-memory cache
     const closedPosts = await store.ensurePostsLoaded(created.id)
     assert.equal(closedPosts.length, 2, 'closed group posts remain readable on demand from disk')
-  } finally {
-    rmSync(dataDir, { recursive: true, force: true })
   }
 })
 
-test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', async () => {
-  const { existsSync, mkdtempSync, readFileSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-commit-boundary-'))
-  try {
+test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta write failure roll back WAL and compensate holds, post-commit release failure keeps committed state, with idempotent dedup, blocked side effects and clean restart', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-swarm-commit-boundary-')
+  {
     // Fault knobs model the host side, which outlives plugin runtime restarts inside one test.
     const faults = { metaWrite: false, manage: 'none' as 'none' | 'acquire' | 'release' }
     const hiddenConvs = new Set<number>()
@@ -2389,15 +1946,10 @@ test('swarm-unit15b: commit boundary — pre-commit protection refusal and meta 
       console.error = originalError
     }
     assert.equal(diagnostics.length, 0, `restart must not need WAL repair: ${diagnostics.join(' | ')}`)
-  } finally {
-    rmSync(dataDir, { recursive: true, force: true })
   }
 })
 
 test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct requestId, stops on exhaustion with visible failure, and enforces 3-phase boot reconciliation order', async (t) => {
-  const { join } = await import('node:path')
-  const { useTempDir, waitFor } = await import('./helpers/plugin-test-env.js')
-
   const dataDir = useTempDir(t, 'helmx-swarm-unanswered-unit-')
   const locks = new Map<string, Promise<unknown>>()
   const events: string[] = []
@@ -2448,18 +2000,13 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
       },
     }).runtime
 
-  const writeGroupFixture = (group: CollabGroupRecord, posts: BoardPost[]) => {
-    const dir = join(dataDir, 'groups', group.id)
-    mkdirSync(dir, { recursive: true })
-    writeFileSync(join(dir, 'meta.json'), `${JSON.stringify(group, null, 2)}\n`, 'utf8')
-    writeFileSync(join(dir, 'board.jsonl'), posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '', 'utf8')
-  }
+  const writeLocalGroup = (group: CollabGroupRecord, posts: BoardPost[]) => writeGroupFixture(dataDir, group, posts)
 
   // Case A: Unanswered inflightReport (attempt 0 -> retries with :r1; attempt 1 -> exhausted, keeps cursor unnotified, visible error, no loop)
   existingConvs.set(10, { id: 10, status: 'idle', completionSeq: 1 })
   existingConvs.set(11, { id: 11, status: 'idle', completionSeq: 1 })
   submissions.set(subKey(10, 'swarm-report:grp_rep_retry:1-1'), { id: 's1', requestId: 'swarm-report:grp_rep_retry:1-1', status: 'unanswered' })
-  writeGroupFixture(
+  writeLocalGroup(
     makeGroup({
       id: 'grp_rep_retry',
       coordinatorConversationId: 10,
@@ -2495,7 +2042,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   existingConvs.set(20, { id: 20, status: 'idle', completionSeq: 1 })
   existingConvs.set(21, { id: 21, status: 'idle', completionSeq: 1 })
   submissions.set(subKey(20, 'swarm-report:grp_rep_exhaust:1-1:r1'), { id: 's2', requestId: 'swarm-report:grp_rep_exhaust:1-1:r1', status: 'unanswered' })
-  writeGroupFixture(
+  writeLocalGroup(
     makeGroup({
       id: 'grp_rep_exhaust',
       coordinatorConversationId: 20,
@@ -2556,7 +2103,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
     { id: '1', kind: 'helmx.input', data: { id: 'swarm-nudge:grp_wk:w3:3' } },
     { id: '2', kind: 'pi.assistant', model: [{ role: 'assistant', stopReason: 'aborted', content: [] }] },
   ])
-  writeGroupFixture(
+  writeLocalGroup(
     makeGroup({
       id: 'grp_wk',
       coordinatorConversationId: 30,
@@ -2628,7 +2175,7 @@ test('swarm-unit16: unanswered recovery preserves cursors, retries with distinct
   existingConvs.set(40, { id: 40, status: 'idle', completionSeq: 1 })
   // Note: conv 41 (deleted active member) is intentionally absent from existingConvs
   submissions.set(subKey(40, 'swarm-report:grp_order:1-1'), { id: 'o1', requestId: 'swarm-report:grp_order:1-1', status: 'done' })
-  writeGroupFixture(
+  writeLocalGroup(
     makeGroup({
       id: 'grp_order',
       coordinatorConversationId: 40,
@@ -2809,12 +2356,9 @@ test('swarm-unit17: listGroups returns bounded newest-first summaries, filters b
   )
 })
 
-test('swarm-unit18: concurrent createGroup serializes per coordinatorConversationId (TOCTOU fix)', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-swarm-toctou-'))
-  try {
+test('swarm-unit18: concurrent createGroup serializes per coordinatorConversationId (TOCTOU fix)', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-toctou-')
+  {
     let enteredFirst = false
     let releaseFirst!: () => void
     const firstWriteGate = new Promise<void>((resolve) => { releaseFirst = resolve })
@@ -2866,8 +2410,6 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
     assert.equal(g1.id, g2.id)
     assert.equal(runtime.listGroups().filter((g) => g.coordinatorConversationId === 50).length, 1)
     assert.equal(runtime.listGroups().filter((g) => g.coordinatorConversationId === 51).length, 1)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
   }
 })
 
@@ -3054,14 +2596,10 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
       ],
     })
 
-    const fakeCtx = {
-      consume: () => [],
+    const { fakeCtx } = makeFakeSwarmCtx({
+      convs: conversations,
       host: {
         profiles: { get: async (id: string) => profiles.get(id) },
-        nodeIpc: { isOnline: () => true },
-        redact: (text: string) => text,
-        executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
-        resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: '/repo', parentCwd: '/repo' }),
         createConversation: async (init: Record<string, unknown>) => {
           createCalls.push(init)
           const id = nextConvId++
@@ -3072,8 +2610,7 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
         forkConversation: async (id: number, forkOpts?: Record<string, unknown>) => {
           forkCalls.push({ id, ...(forkOpts !== undefined ? { opts: forkOpts } : {}) })
           const newId = nextConvId++
-          const src = conversations.get(id) ?? {}
-          const created = { ...src, id: newId, ...(forkOpts ?? {}), tags: [] }
+          const created = { ...(conversations.get(id) ?? {}), id: newId, ...(forkOpts ?? {}), tags: [] }
           conversations.set(newId, created)
           return created
         },
@@ -3082,14 +2619,12 @@ test('swarm-unit15: dispatch_worker passes ownedBy=helmx atomically (no post-cre
         },
         updateConversation: async (id: number, patch: Record<string, unknown>) => {
           updateCalls.push({ id, patch })
-          const prev = conversations.get(id) ?? { id }
-          const next = { ...prev, ...patch }
+          const next = { ...(conversations.get(id) ?? { id }), ...patch }
           conversations.set(id, next)
           return next
         },
-        invokeAction: async () => ({}),
       },
-    } as never
+    })
 
     const fakeCoordinator = makeFakeGroupCoordinator(group, conversations)
 
@@ -3154,7 +2689,7 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
   let agentSpawnPriority: number | undefined
   let active = true
 
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
     consume: (capId: string) => {
       if (capId === 'helmx.dispatch-tools') {
         return [
@@ -3171,21 +2706,13 @@ test('swarm-unit21: active coordinator strips external helmx.dispatch-tools in b
       return []
     },
     hook: {
-      onInput: () => {},
       onBeforeTurn: (fn: BeforeTurnFn) => { onBeforeTurnHandler = fn },
       onAgentSpawn: (fn: AgentSpawnFn, opts?: { priority?: number }) => {
         onAgentSpawnHandler = fn
         agentSpawnPriority = opts?.priority
       },
-      onTurnSettled: () => {},
     },
-    host: {
-      getConversationOwnership: () => 'human',
-      listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
-      profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
-      skills: { list: async () => [{ id: SWARM_SKILL_ID, name: 'swarm', references: [], managedByPlugin: SWARM_PLUGIN_ID }] },
-    },
-  } as never
+  })
 
   const activeGroup = { id: 'grp_active_1', coordinatorConversationId: 1, status: 'active' }
   const fakeCoordinator = {
@@ -3287,35 +2814,8 @@ test('swarm-unit22: member.model persists across dispatch, switch_worker_model, 
   const conversations = new Map<number, Record<string, unknown>>([
     [1, { id: 1, title: 'Coord', profileId: 'assistant', tags: [COORDINATOR_TAG], nodeId: 'local', cwd: '/repo', status: 'idle' }],
   ])
-  let nextConvId = 300
   const group = makeGroup({ id: 'grp_m_persist', coordinatorConversationId: 1, members: [] })
-  const fakeCtx = {
-    consume: () => [],
-    host: {
-      profiles: { get: async () => ({ id: 'assistant', name: 'Assistant' }) },
-      nodeIpc: { isOnline: () => true },
-      redact: (text: string) => text,
-      executionEnv: () => ({ fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }) }),
-      resolveSpawnTarget: async () => ({ nodeId: 'local', sourceCwd: '/repo', parentCwd: '/repo' }),
-      createConversation: async (init: Record<string, unknown>) => {
-        const id = nextConvId++
-        const created = { id, ...init, model: init['model'] ?? 'openai/gpt-5', status: 'idle', tags: (init['tags'] as string[] | undefined) ?? [] }
-        conversations.set(id, created)
-        return created
-      },
-      updateConversation: async (id: number, patch: Record<string, unknown>) => {
-        const next = { ...(conversations.get(id) ?? { id }), ...patch }
-        conversations.set(id, next)
-        return next
-      },
-      updateConversationGuarded: async (id: number, patch: Record<string, unknown>) => {
-        const next = { ...(conversations.get(id) ?? { id }), ...patch }
-        conversations.set(id, next)
-        return next
-      },
-      invokeAction: async () => ({}),
-    },
-  } as never
+  const { fakeCtx } = makeFakeSwarmCtx({ convs: conversations, defaultModel: 'openai/gpt-5' })
   const fakeCoordinator = makeFakeGroupCoordinator(group, conversations)
 
   const handlers = createWorkerHandlers(fakeCtx, fakeCoordinator)
@@ -3390,10 +2890,9 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
     guard?: { expectedOwnership?: string; expectedStateSeq?: number },
   ) => Promise<void>
 
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
+    convs,
     host: {
-      redact: (t: string) => t,
-      withFileLock: async <T>(_path: string, fn: () => Promise<T>) => fn(),
       submitInputGuarded: async (
         id: number,
         text: string,
@@ -3408,9 +2907,8 @@ test('swarm-unit23: guarded 调用透传 expectedStateSeq；遇 409 state_seq_co
         const cur = convs.get(id)
         if (cur) convs.set(id, { ...cur, status: 'idle' })
       },
-      getConversationDetail: async () => ({ entries: [] }),
     },
-  } as never
+  })
 
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
     posts,
@@ -3565,20 +3063,14 @@ test('swarm-unit24: aborted/failed turns disarm pendingWakeupSeq without droppin
   let waitSettledResult = true
   let abortBehavior: (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => Promise<void> = async () => {}
 
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
     host: {
-      redact: (t: string) => t,
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
-      submitInputGuarded: async (id: number, text: string) => {
-        submittedWakeups.push({ id, text })
-      },
-      deliverAgentReport: async () => {},
+      submitInputGuarded: async (id: number, text: string) => { submittedWakeups.push({ id, text }) },
       abortConversationGuarded: async (id: number, guard: { expectedOwnership?: string; expectedStateSeq?: number }) => {
         await abortBehavior(id, guard)
       },
-      getConversationDetail: async () => ({ entries: [] }),
     },
-  } as never
+  })
 
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, {
     posts,
@@ -3788,25 +3280,16 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
   const postedBriefs: Array<{ to: string[]; body: string; wake: boolean }> = []
   let abortCount = 0
   let nextSeq = 2
-  const fakeCtx = {
-    consume: () => [],
+  const { fakeCtx } = makeFakeSwarmCtx({
+    convs,
     host: {
-      updateConversationGuarded: async (id: number, patch: Record<string, unknown>, guard?: { rejectIfPendingAsk?: boolean }) => {
-        const cur = convs.get(id)!
-        if (guard?.rejectIfPendingAsk === true && cur['status'] === 'blocked') {
-          throw new HelmxError('ask_pending', `Cannot mutate conversation ${id} while an ask is pending`, 409, { conversationId: id })
-        }
-        const next = { ...cur, ...patch, stateChangeSeq: Number(cur['stateChangeSeq'] ?? 0) + 1 }
-        convs.set(id, next)
-        return next
-      },
       abortConversationGuarded: async (id: number) => {
         abortCount += 1
         const cur = convs.get(id)!
         convs.set(id, { ...cur, status: 'idle', completionSeq: Number(cur['completionSeq'] ?? 0) + 1 })
       },
     },
-  } as never
+  })
   const fakeCoordinator = makeFakeGroupCoordinator(baseGroup, convs, {
     config: { maxWorkersPerGroup: 6 },
     waitForWorkerSettled: async () => true,
@@ -3859,302 +3342,127 @@ test('swarm-unit25: live hot-switch, restart:true, blocked ask_pending guard, th
 
 test('swarm-unit26: standby dispatch (wake=false) guards stall/catchup, exposes peer roster & standby status, and warns on passive peer board_post', async () => {
   const now = Date.now()
-  const standbyMember: GroupMemberState = {
-    name: 'verifier',
-    conversationId: 301,
-    profileId: 'assistant',
-    access: 'readonly',
-    isolation: 'inherit',
-    nodeId: 'local',
-    cwd: '/repo',
-    lifecycle: 'active',
-    briefPostSeq: 1,
-    readCursorSeq: 0,
-    pendingWakeupSeq: 0,
-    createdAt: now,
-  }
-  const activeAuthor: GroupMemberState = {
-    name: 'author',
-    conversationId: 302,
-    profileId: 'assistant',
-    access: 'readwrite',
-    isolation: 'worktree',
-    nodeId: 'local',
-    cwd: '/repo/wt-author',
-    worktreeId: 'local:/repo/wt-author',
-    lifecycle: 'active',
-    briefPostSeq: 2,
-    readCursorSeq: 2,
-    pendingWakeupSeq: 2,
-    lastWakeTaskSeq: 2,
-    lastPostSeq: 3,
-    createdAt: now,
-  }
-  const archivedMember: GroupMemberState = {
-    name: 'old',
-    conversationId: 303,
-    profileId: 'assistant',
-    access: 'readonly',
-    isolation: 'inherit',
-    nodeId: 'local',
-    cwd: '/repo',
-    lifecycle: 'archived',
-    briefPostSeq: 1,
-    readCursorSeq: 0,
-    pendingWakeupSeq: 0,
-    createdAt: now,
-    archivedAt: now,
-  }
+  const standbyMember = makeMember({ name: 'verifier', conversationId: 301, access: 'readonly', isolation: 'inherit',
+    cwd: '/repo', worktreeId: undefined, briefPostSeq: 1, readCursorSeq: 0, pendingWakeupSeq: 0, createdAt: now })
+  const activeAuthor = makeMember({ name: 'author', conversationId: 302, cwd: '/repo/wt-author',
+    worktreeId: 'local:/repo/wt-author', briefPostSeq: 2, readCursorSeq: 2, pendingWakeupSeq: 2, lastWakeTaskSeq: 2,
+      lastPostSeq: 3, createdAt: now })
+  const archivedMember = makeMember({ name: 'old', conversationId: 303, access: 'readonly', isolation: 'inherit',
+    cwd: '/repo', worktreeId: undefined, lifecycle: 'archived', briefPostSeq: 1, readCursorSeq: 0, pendingWakeupSeq: 0,
+      createdAt: now, archivedAt: now })
 
   // 1) isMemberStandby invariants
-  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'idle', turnCount: 0 }), true)
-  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'working', turnCount: 0 }), false)
-  assert.equal(isMemberStandby({ ...standbyMember, liveState: 'idle', turnCount: 1 }), false)
-  assert.equal(isMemberStandby({ ...standbyMember, readCursorSeq: 1, pendingWakeupSeq: 1, liveState: 'idle', turnCount: 0 }), false)
-  assert.equal(isMemberStandby({ ...standbyMember, pendingWakeupSeq: 2, liveState: 'idle', turnCount: 0 }), false)
-  assert.equal(isMemberStandby({ ...archivedMember, liveState: 'idle', turnCount: 0 }), false)
-
-  const standbyBrief: BoardPost = {
-    seq: 1,
-    groupId: 'grp_standby_u26',
-    from: 'coordinator',
-    to: ['verifier'],
-    resolvedTargets: ['verifier'],
-    wake: false,
-    kind: 'brief',
-    refs: [],
-    body: 'Wait for @author handoff and review diff.',
-    createdAt: now,
+  for (const [m, expected] of [
+    [{ ...standbyMember, liveState: 'idle' as const, turnCount: 0 }, true],
+    [{ ...standbyMember, liveState: 'working' as const, turnCount: 0 }, false],
+    [{ ...standbyMember, liveState: 'idle' as const, turnCount: 1 }, false],
+    [{ ...standbyMember, readCursorSeq: 1, pendingWakeupSeq: 1, liveState: 'idle' as const, turnCount: 0 }, false],
+    [{ ...standbyMember, pendingWakeupSeq: 2, liveState: 'idle' as const, turnCount: 0 }, false],
+    [{ ...archivedMember, liveState: 'idle' as const, turnCount: 0 }, false],
+  ] as const) {
+    assert.equal(isMemberStandby(m), expected)
   }
 
-  // 2) Standby-only group must NOT trigger [stall]
-  const standbyOnlyGroup: CollabGroupRecord = {
-    id: 'grp_standby_u26',
-    title: 'Standby Squad',
-    coordinatorConversationId: 1,
-    status: 'active',
-    members: [standbyMember],
-    headSeq: 1,
-    coordinatorNotifiedSeq: 0,
-    coordinatorPendingSeq: 0,
-    createdAt: now,
-    updatedAt: now,
-  }
-  const standbyOnlyVerdict = evaluateGroupQuiescence({
-    group: standbyOnlyGroup,
-    posts: [standbyBrief],
-    hasInflightDeliveries: false,
-    coordinatorState: { exists: true, liveState: 'idle' },
-    memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }],
-  })
-  assert.equal(standbyOnlyVerdict.shouldEmitStall, false)
+  const gid = 'grp_standby_u26'
+  const standbyBrief = makePost(1,
+    { groupId: gid, from: 'coordinator', to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'brief',
+      body: 'Wait for @author handoff and review diff.', createdAt: now })
+  const standbyOnlyGroup = makeGroup({ id: gid, title: 'Standby Squad', coordinatorConversationId: 1,
+    members: [standbyMember], headSeq: 1, createdAt: now, updatedAt: now })
+  assert.equal(
+    evaluateGroupQuiescence({
+      group: standbyOnlyGroup,
+      posts: [standbyBrief],
+      hasInflightDeliveries: false,
+      coordinatorState: { exists: true, liveState: 'idle' },
+      memberSnapshots: [{ name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false }],
+    }).shouldEmitStall,
+    false,
+  )
 
-  // 3) Trailing standby brief after a completed [done] post must NOT break done guard or idleCatchup anchor
-  const authorBrief: BoardPost = {
-    seq: 2,
-    groupId: 'grp_standby_u26',
-    from: 'coordinator',
-    to: ['author'],
-    resolvedTargets: ['author'],
-    wake: true,
-    kind: 'brief',
-    refs: [],
-    body: 'Implement export fix.',
-    createdAt: now,
-  }
-  const authorDone: BoardPost = {
-    seq: 3,
-    groupId: 'grp_standby_u26',
-    from: 'author',
-    to: ['coordinator'],
-    resolvedTargets: ['coordinator'],
-    wake: true,
-    kind: 'done',
-    refs: [2],
-    body: 'Implemented export fix.',
-    createdAt: now,
-  }
-  const trailingStandbyBrief: BoardPost = {
-    seq: 4,
-    groupId: 'grp_standby_u26',
-    from: 'coordinator',
-    to: ['verifier'],
-    resolvedTargets: ['verifier'],
-    wake: false,
-    kind: 'brief',
-    refs: [],
-    body: 'Standby for phase 2.',
-    createdAt: now,
-  }
-  const mixedGroup: CollabGroupRecord = {
-    ...standbyOnlyGroup,
-    members: [standbyMember, activeAuthor, archivedMember],
-    headSeq: 4,
-    coordinatorPendingSeq: 3,
-    coordinatorNotifiedSeq: 3,
-  }
+  const authorBrief = makePost(2,
+    { groupId: gid, from: 'coordinator', to: ['author'], resolvedTargets: ['author'], wake: true, kind: 'brief',
+      body: 'Implement export fix.', createdAt: now })
+  const authorDone = makePost(3,
+    { groupId: gid, from: 'author', to: ['coordinator'], resolvedTargets: ['coordinator'], wake: true, kind: 'done',
+      refs: [2], body: 'Implemented export fix.', createdAt: now })
+  const trailingStandbyBrief = makePost(4,
+    { groupId: gid, from: 'coordinator', to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'brief',
+      body: 'Standby for phase 2.', createdAt: now })
+  const mixedGroup: CollabGroupRecord = { ...standbyOnlyGroup, members: [standbyMember, activeAuthor, archivedMember],
+    headSeq: 4, coordinatorPendingSeq: 3, coordinatorNotifiedSeq: 3 }
   const mixedPosts = [standbyBrief, authorBrief, authorDone, trailingStandbyBrief]
-  const mixedVerdict = evaluateGroupQuiescence({
-    group: mixedGroup,
-    posts: mixedPosts,
-    hasInflightDeliveries: false,
-    coordinatorState: { exists: true, liveState: 'idle' },
-    memberSnapshots: [
-      { name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false },
-      { name: 'author', liveState: 'idle', completionSeq: 1, isSettling: false },
-    ],
-  })
-  assert.equal(mixedVerdict.shouldEmitStall, false)
+  assert.equal(
+    evaluateGroupQuiescence({
+      group: mixedGroup,
+      posts: mixedPosts,
+      hasInflightDeliveries: false,
+      coordinatorState: { exists: true, liveState: 'idle' },
+      memberSnapshots: [
+        { name: 'verifier', liveState: 'idle', completionSeq: 0, isSettling: false },
+        { name: 'author', liveState: 'idle', completionSeq: 1, isSettling: false },
+      ],
+    }).shouldEmitStall,
+    false,
+  )
   assert.equal(findIdleCatchupAnchorPost(mixedGroup, mixedPosts)?.seq, 3)
 
-  // 4) Non-standby passive post from a worker still diagnoses unwoken_output (not masked by standby skipping)
-  const workerPassive: BoardPost = {
-    seq: 3,
-    groupId: 'grp_standby_u26',
-    from: 'author',
-    to: ['verifier'],
-    resolvedTargets: ['verifier'],
-    wake: false,
-    kind: 'comment',
-    refs: [2],
-    body: 'Forgot to wake verifier.',
-    createdAt: now,
-  }
+  const workerPassive = makePost(3,
+    { groupId: gid, from: 'author', to: ['verifier'], resolvedTargets: ['verifier'], wake: false, kind: 'comment',
+      refs: [2], body: 'Forgot to wake verifier.', createdAt: now })
   const passiveDiag = diagnoseStallRootCause({ ...mixedGroup, headSeq: 3 }, [standbyBrief, authorBrief, workerPassive])
   assert.equal(passiveDiag.cause, 'unwoken_output')
   assert.equal(passiveDiag.refSeq, 3)
 
-  // 5) Worker wakeup envelope includes stable Active peers roster (excluding self and archived)
-  const authorWakeup = formatWorkerWakeupEnvelope({
-    group: mixedGroup,
-    member: activeAuthor,
-    posts: [authorBrief],
-    fromSeq: 2,
-    toSeq: 2,
-  })
+  const authorWakeup = formatWorkerWakeupEnvelope({ group: mixedGroup, member: activeAuthor, posts: [authorBrief],
+    fromSeq: 2, toSeq: 2 })
   assert.match(authorWakeup, /Active peers: @verifier \(readonly, inherit\)/)
   assert.doesNotMatch(authorWakeup, /@old/)
   assert.doesNotMatch(authorWakeup, /@author \(readwrite/)
+  assert.match(formatWorkerWakeupEnvelope({ group: standbyOnlyGroup, member: standbyMember, posts: [standbyBrief],
+    fromSeq: 1, toSeq: 1 }), /Active peers: \(none\)/)
 
-  const soloWakeup = formatWorkerWakeupEnvelope({
-    group: standbyOnlyGroup,
-    member: standbyMember,
-    posts: [standbyBrief],
-    fromSeq: 1,
-    toSeq: 1,
-  })
-  assert.match(soloWakeup, /Active peers: \(none\)/)
+  assert.match(
+    formatCoordinatorReportEnvelope({ group: mixedGroup, posts: [authorDone], fromSeq: 3, toSeq: 3,
+      activeWorkingMembers: [], idleMembers: ['@verifier (standby)', '@author'], maxWorkersPerGroup: 12 }),
+    /idleMembers: @verifier \(standby\), @author/,
+  )
 
-  // 6) Coordinator report envelope includes idleMembers with standby marker when non-empty
-  const reportWithIdle = formatCoordinatorReportEnvelope({
-    group: mixedGroup,
-    posts: [authorDone],
-    fromSeq: 3,
-    toSeq: 3,
-    activeWorkingMembers: [],
-    idleMembers: ['@verifier (standby)', '@author'],
-    maxWorkersPerGroup: 12,
-  })
-  assert.match(reportWithIdle, /idleMembers: @verifier \(standby\), @author/)
-
-  // 7) Synthesized headline & tool output formatting
-  const standbyView = synthesizeBoardView({
-    group: standbyOnlyGroup,
-    posts: [standbyBrief],
-    previewLimit: 80,
-    resolveMemberLive: () => ({ liveState: 'idle', turnCount: 0 }),
-  })
+  const standbyView = synthesizeBoardView({ group: standbyOnlyGroup, posts: [standbyBrief], previewLimit: 80,
+    resolveMemberLive: () => ({ liveState: 'idle', turnCount: 0 }) })
   assert.equal(standbyView.view.headline.text, '1 standby member(s) ready')
 
-  const capturedActions = new Map<string, { exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }>()
-  const { registerSwarmActions } = await import('../src/swarm/actions.js')
-  registerSwarmActions(
-    {
-      action(spec: { id: string; exposeAsTool?: { formatOutput?: (i: unknown, o: unknown) => string } }) {
-        capturedActions.set(spec.id, spec)
-      },
-    } as never,
-    {
-      isActive: () => true,
-      isShutdown: () => false,
-      getConfig: () => resolveSwarmConfig({}),
-      getDocs: () => ({} as never),
-      readIndex: () => ({ workers: [], groups: [] }),
-      writeIndex: (x: unknown) => x as never,
-      readConversationOrUndefined: () => undefined,
-      readMemberRuntime: () => undefined,
-      reportError() {},
-      enqueueDispatch: <T>(_k: string, fn: () => Promise<T>): Promise<T> => fn(),
-      track: async <T>(_l: string, fn: () => T | Promise<T>): Promise<T> => await fn(),
-      groups: {} as never,
-      settlingWorkers: new Map(),
-    },
-  )
-
+  const capturedActions = captureSwarmActions(makeFakeGroupCoordinator(standbyOnlyGroup, new Map()))
   const dispatchFmt = capturedActions.get('dispatch_worker')!.exposeAsTool!.formatOutput!
   assert.match(
-    dispatchFmt(
-      {},
-      { workerConversationId: 301, groupId: 'grp_standby_u26', name: 'verifier', postSeq: 1, wake: false, activeWorkerCount: 1, maxWorkersPerGroup: 12, remainingWorkerSlots: 11 },
-    ),
+    dispatchFmt({},
+      { workerConversationId: 301, groupId: gid, name: 'verifier', postSeq: 1, wake: false, activeWorkerCount: 1,
+        maxWorkersPerGroup: 12, remainingWorkerSlots: 11 }),
     /@verifier \(#301\) \[standby, wake=false\]/,
   )
-
-  const statusFmt = capturedActions.get('board_status')!.exposeAsTool!.formatOutput!
-  assert.match(statusFmt({}, standbyView.view), /@verifier \(#301, active, standby, cursor=0\/0\)/)
-
+  assert.match(capturedActions.get('board_status')!.exposeAsTool!.formatOutput!({}, standbyView.view),
+    /@verifier \(#301, active, standby, cursor=0\/0\)/)
   const postFmt = capturedActions.get('board_post')!.exposeAsTool!.formatOutput!
-  assert.match(
-    postFmt({}, { post: { ...workerPassive, resolvedTargets: ['verifier'] } }),
-    /Note: wake=false recorded passively without waking @verifier/,
-  )
-  assert.doesNotMatch(
-    postFmt({}, { post: { ...authorDone, wake: false, resolvedTargets: ['coordinator'] } }),
-    /Note: wake=false/,
-  )
+  assert.match(postFmt({}, { post: { ...workerPassive, resolvedTargets: ['verifier'] } }),
+    /Note: wake=false recorded passively without waking @verifier/)
+  assert.doesNotMatch(postFmt({}, { post: { ...authorDone, wake: false, resolvedTargets: ['coordinator'] } }),
+    /Note: wake=false/)
 })
 
 test('swarm board_read filters posts by q, from, and kind before applying sinceSeq and limit', async () => {
   const { createBoardHandlers } = await import('../src/swarm/actions-board.js')
-  const group: CollabGroupRecord = {
+  const group = makeGroup({
     id: 'grp_filter_read',
     title: 'Filter Test',
     coordinatorConversationId: 10,
-    status: 'active',
-    createdAt: 1000,
-    updatedAt: 1000,
     headSeq: 4,
-    coordinatorNotifiedSeq: 0,
-    coordinatorPendingSeq: 0,
     members: [
-      {
-        name: 'author',
-        conversationId: 11,
-        profileId: 'coder',
-        access: 'readwrite',
-        isolation: 'inherit',
-        nodeId: 'local',
-        cwd: '/tmp/work',
-        lifecycle: 'active',
-        readCursorSeq: 0,
-        pendingWakeupSeq: 0,
-        createdAt: 1000,
-      },
-      {
-        name: 'verifier',
-        conversationId: 12,
-        profileId: 'reviewer',
-        access: 'readonly',
-        isolation: 'inherit',
-        nodeId: 'local',
-        cwd: '/tmp/work',
-        lifecycle: 'active',
-        readCursorSeq: 0,
-        pendingWakeupSeq: 0,
-        createdAt: 1000,
-      },
+      makeMember({ name: 'author', conversationId: 11, profileId: 'coder', isolation: 'inherit', cwd: '/tmp/work',
+        worktreeId: undefined }),
+      makeMember({ name: 'verifier', conversationId: 12, profileId: 'reviewer', access: 'readonly',
+        isolation: 'inherit', cwd: '/tmp/work', worktreeId: undefined }),
     ],
-  }
+  })
   const posts: BoardPost[] = [
     makePost(1, { groupId: group.id, from: 'coordinator', to: ['author'], kind: 'brief', body: 'Build login flow' }),
     makePost(2, { groupId: group.id, from: 'author', to: ['verifier'], kind: 'handoff', body: 'Login flow ready for review' }),
@@ -4163,23 +3471,14 @@ test('swarm board_read filters posts by q, from, and kind before applying sinceS
   ]
   const handlers = createBoardHandlers(
     { host: { redact: (t: string) => t } } as never,
-    {
-      groups: {
-        getGroup: (id: string) => (id === group.id ? group : undefined),
-        findGroupByParticipant: () => group,
-        ensurePostsLoaded: async () => posts,
-      },
-    } as never,
+    { groups: { getGroup: (id: string) => (id === group.id ? group : undefined), findGroupByParticipant: () => group,
+      ensurePostsLoaded: async () => posts } } as never,
   )
-
-  const byKind = await handlers.boardRead({ groupId: group.id, kind: 'blocker' }, 10)
-  assert.deepEqual(byKind.posts.map((p) => p.seq), [3])
-
-  const byFromAndQ = await handlers.boardRead({ groupId: group.id, from: 'verifier', q: 'login callback' }, 10)
-  assert.deepEqual(byFromAndQ.posts.map((p) => p.seq), [4])
-
-  const byQWithSince = await handlers.boardRead({ groupId: group.id, q: 'login', sinceSeq: 1, limit: 1 }, 10)
-  assert.deepEqual(byQWithSince.posts.map((p) => p.seq), [2])
+  assert.deepEqual((await handlers.boardRead({ groupId: group.id, kind: 'blocker' }, 10)).posts.map((p) => p.seq), [3])
+  assert.deepEqual((await handlers.boardRead({ groupId: group.id, from: 'verifier', q: 'login callback' },
+    10)).posts.map((p) => p.seq), [4])
+  assert.deepEqual((await handlers.boardRead({ groupId: group.id, q: 'login', sinceSeq: 1, limit: 1 },
+    10)).posts.map((p) => p.seq), [2])
 })
 
 test('swarm wake-dispatcher: authoritative pi_submissions latch blocks queued/placed double-wake and clears stale unanswered/done/missing latches', async () => {
@@ -4209,19 +3508,15 @@ test('swarm wake-dispatcher: authoritative pi_submissions latch blocks queued/pl
 
   let submissionStatus: 'queued' | 'placed' | 'unanswered' | 'done' | undefined = 'queued'
   const submitted: Array<{ id: number; requestId?: string; text: string }> = []
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
     host: {
-      redact: (t: string) => t,
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
       getConversationSubmission: async (_id: number, reqId: string) =>
         submissionStatus !== undefined ? { id: reqId, status: submissionStatus } : undefined,
       submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string }) => {
         submitted.push({ id, requestId: opts?.requestId, text })
       },
-      deliverAgentReport: async () => {},
-      getConversationDetail: async () => ({ entries: [] }),
     },
-  } as never
+  })
 
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts })
   const { dispatcher } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
@@ -4342,18 +3637,15 @@ test('swarm boot recovery: crash-interrupted worker (status=idle, completionSeq=
     [14, []],
   ])
   const submitted: Array<{ id: number; requestId?: string }> = []
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
     host: {
-      redact: (t: string) => t,
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
       getConversationSubmission: async (id: number, reqId: string) => submissions.get(`${id}:${reqId}`),
       getConversationDetail: async (id: number) => ({ entries: entriesByConv.get(id) ?? [] }),
       submitInputGuarded: async (id: number, _text: string, opts?: { requestId?: string }) => {
         submitted.push({ id, requestId: opts?.requestId })
       },
-      deliverAgentReport: async () => {},
     },
-  } as never
+  })
 
   const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts })
   const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
@@ -4383,270 +3675,131 @@ test('swarm boot recovery: crash-interrupted worker (status=idle, completionSeq=
   assert.equal(submitted.some((s) => s.id === 14), false, 'genuinely queued member must not double-wake')
 })
 
-test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly recovery-dependent remote nodes without acquiring holds or double-reading disk', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-swarm-recovery-nodes-'))
-  try {
-    const writeGroup = (record: CollabGroupRecord, posts: BoardPost[] = []) => {
-      const gdir = join(dir, 'groups', record.id)
-      mkdirSync(gdir, { recursive: true })
-      writeFileSync(join(gdir, 'meta.json'), `${JSON.stringify(record, null, 2)}\n`, 'utf8')
-      writeFileSync(
-        join(gdir, 'board.jsonl'),
-        posts.length > 0 ? `${posts.map((p) => JSON.stringify(p)).join('\n')}\n` : '',
-        'utf8',
-      )
-    }
+test('swarm-unit27: hydrateFromDisk + collectRecoveryNodeIds reports strictly recovery-dependent remote nodes without acquiring holds or double-reading disk', async (t) => {
+  const dir = useTempDir(t, 'helmx-swarm-recovery-nodes-')
+  const writeGroup = (record: CollabGroupRecord, posts: BoardPost[] = []) => writeGroupFixture(dir, record, posts)
 
-    // 1) Closed group with pending fields -> MUST be ignored
-    writeGroup(
-      makeGroup({
-        id: 'grp_closed_remote',
-        status: 'closed',
-        coordinatorConversationId: 100,
-        coordinatorPendingSeq: 2,
-        coordinatorNotifiedSeq: 0,
-        headSeq: 2,
-        members: [
-          makeMember({ name: 'w_closed', conversationId: 101, nodeId: 'node-closed', pendingWakeupSeq: 2, readCursorSeq: 0 }),
-        ],
-      }),
-    )
+  // 1) Closed group with pending fields -> MUST be ignored
+  writeGroup(makeGroup({ id: 'grp_closed_remote', status: 'closed', coordinatorConversationId: 100,
+    coordinatorPendingSeq: 2, headSeq: 2,
+      members: [makeMember({ name: 'w_closed', conversationId: 101, nodeId: 'node-closed', pendingWakeupSeq: 2,
+        readCursorSeq: 0 })] }))
 
-    // 2) Active idle settled group with remote worker & remote coordinator -> MUST return empty
-    writeGroup(
-      makeGroup({
-        id: 'grp_idle_settled',
-        status: 'active',
-        coordinatorConversationId: 200,
-        coordinatorPendingSeq: 2,
-        coordinatorNotifiedSeq: 2,
-        headSeq: 2,
-        members: [
-          makeMember({
-            name: 'w_idle',
-            conversationId: 201,
-            nodeId: 'node-idle-worker',
-            readCursorSeq: 1,
-            pendingWakeupSeq: 1,
-            lastWakeTaskSeq: 1,
-            lastPostSeq: 2,
-          }),
-          makeMember({
-            name: 'w_archived',
-            conversationId: 202,
-            nodeId: 'node-archived',
-            lifecycle: 'archived',
-            archivedAt: 2_000,
-            readCursorSeq: 0,
-            pendingWakeupSeq: 1,
-          }),
-          makeMember({
-            name: 'w_exhausted',
-            conversationId: 203,
-            nodeId: 'node-exhausted',
-            readCursorSeq: 0,
-            pendingWakeupSeq: 1,
-            wakeupRecovery: { toSeq: 1, nextAttempt: 1, exhausted: true },
-          }),
-        ],
-      }),
-      [
-        makePost(1, { groupId: 'grp_idle_settled', from: 'coordinator', to: ['w_idle'], resolvedTargets: ['w_idle'], kind: 'brief', wake: true }),
-        makePost(2, { groupId: 'grp_idle_settled', from: 'w_idle', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'done', wake: true }),
+  // 2) Active idle settled group with remote worker & remote coordinator -> MUST return empty
+  writeGroup(
+    makeGroup({
+      id: 'grp_idle_settled',
+      coordinatorConversationId: 200,
+      coordinatorPendingSeq: 2,
+      coordinatorNotifiedSeq: 2,
+      headSeq: 2,
+      members: [
+        makeMember({ name: 'w_idle', conversationId: 201, nodeId: 'node-idle-worker', readCursorSeq: 1,
+          pendingWakeupSeq: 1, lastWakeTaskSeq: 1, lastPostSeq: 2 }),
+        makeMember({ name: 'w_archived', conversationId: 202, nodeId: 'node-archived', lifecycle: 'archived',
+          archivedAt: 2_000, readCursorSeq: 0, pendingWakeupSeq: 1 }),
+        makeMember({ name: 'w_exhausted', conversationId: 203, nodeId: 'node-exhausted', readCursorSeq: 0,
+          pendingWakeupSeq: 1, wakeupRecovery: { toSeq: 1, nextAttempt: 1, exhausted: true } }),
       ],
-    )
+    }),
+    [
+      makePost(1,
+        { groupId: 'grp_idle_settled', from: 'coordinator', to: ['w_idle'], resolvedTargets: ['w_idle'], kind: 'brief',
+          wake: true }),
+      makePost(2,
+        { groupId: 'grp_idle_settled', from: 'w_idle', to: ['coordinator'], resolvedTargets: ['coordinator'],
+          kind: 'done', wake: true }),
+    ],
+  )
 
-    // 3) Active group with every pending recovery trigger + detached coordinator skipped
-    writeGroup(
-      makeGroup({
-        id: 'grp_pending_members',
-        status: 'active',
-        coordinatorConversationId: 300,
-        coordinatorDetached: true,
-        coordinatorPendingSeq: 5,
-        coordinatorNotifiedSeq: 0,
-        headSeq: 5,
-        members: [
-          // Pending deliverable wakeup; live conversation nodeId overrides persisted m.nodeId
-          makeMember({ name: 'w_wake', conversationId: 301, nodeId: 'node-stale', readCursorSeq: 0, pendingWakeupSeq: 1 }),
-          // Inflight wakeup; conversation missing -> falls back to m.nodeId
-          makeMember({
-            name: 'w_inflight_wake',
-            conversationId: 302,
-            nodeId: 'node-fallback',
-            readCursorSeq: 1,
-            pendingWakeupSeq: 1,
-            inflightWakeup: { requestId: 'req-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 },
-          }),
-          // Inflight nudge
-          makeMember({
-            name: 'w_inflight_nudge',
-            conversationId: 303,
-            nodeId: 'node-nudge',
-            readCursorSeq: 2,
-            pendingWakeupSeq: 2,
-            inflightNudge: { requestId: 'req-2', taskSeq: 2, baseCompletionSeq: 1 },
-          }),
-          // lastWakeCompletionSeq set
-          makeMember({
-            name: 'w_latch',
-            conversationId: 304,
-            nodeId: 'node-latch',
-            readCursorSeq: 3,
-            pendingWakeupSeq: 3,
-            lastWakeCompletionSeq: 1,
-          }),
-          // Unresolved task (lastPostSeq < lastWakeTaskSeq)
-          makeMember({
-            name: 'w_unresolved',
-            conversationId: 305,
-            nodeId: 'node-unresolved',
-            readCursorSeq: 4,
-            pendingWakeupSeq: 4,
-            lastWakeTaskSeq: 4,
-            lastPostSeq: 2,
-          }),
-          // Local member with pending wakeup -> ignored
-          makeMember({
-            name: 'w_local',
-            conversationId: 306,
-            nodeId: 'local',
-            readCursorSeq: 0,
-            pendingWakeupSeq: 5,
-          }),
-        ],
-      }),
-      [
-        makePost(1, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_wake'], resolvedTargets: ['w_wake'], kind: 'brief', wake: true }),
-        makePost(2, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_inflight_nudge'], resolvedTargets: ['w_inflight_nudge'], kind: 'brief', wake: true }),
-        makePost(3, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_latch'], resolvedTargets: ['w_latch'], kind: 'brief', wake: true }),
-        makePost(4, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_unresolved'], resolvedTargets: ['w_unresolved'], kind: 'brief', wake: true }),
-        makePost(5, { groupId: 'grp_pending_members', from: 'coordinator', to: ['w_local'], resolvedTargets: ['w_local'], kind: 'brief', wake: true }),
+  // 3) Active group with every pending recovery trigger + detached coordinator skipped
+  writeGroup(
+    makeGroup({
+      id: 'grp_pending_members',
+      coordinatorConversationId: 300,
+      coordinatorDetached: true,
+      coordinatorPendingSeq: 5,
+      headSeq: 5,
+      members: [
+        makeMember({ name: 'w_wake', conversationId: 301, nodeId: 'node-stale', readCursorSeq: 0,
+          pendingWakeupSeq: 1 }),
+        makeMember({ name: 'w_inflight_wake', conversationId: 302, nodeId: 'node-fallback', readCursorSeq: 1,
+          pendingWakeupSeq: 1, inflightWakeup: { requestId: 'req-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0 } }),
+        makeMember({ name: 'w_inflight_nudge', conversationId: 303, nodeId: 'node-nudge', readCursorSeq: 2,
+          pendingWakeupSeq: 2, inflightNudge: { requestId: 'req-2', taskSeq: 2, baseCompletionSeq: 1 } }),
+        makeMember({ name: 'w_latch', conversationId: 304, nodeId: 'node-latch', readCursorSeq: 3, pendingWakeupSeq: 3,
+          lastWakeCompletionSeq: 1 }),
+        makeMember({ name: 'w_unresolved', conversationId: 305, nodeId: 'node-unresolved', readCursorSeq: 4,
+          pendingWakeupSeq: 4, lastWakeTaskSeq: 4, lastPostSeq: 2 }),
+        makeMember({ name: 'w_local', conversationId: 306, nodeId: 'local', readCursorSeq: 0, pendingWakeupSeq: 5 }),
       ],
-    )
+    }),
+    (['w_wake', 'w_inflight_nudge', 'w_latch', 'w_unresolved', 'w_local'] as const).map((name, i) =>
+      makePost(i + 1,
+        { groupId: 'grp_pending_members', from: 'coordinator', to: [name], resolvedTargets: [name], kind: 'brief',
+          wake: true }),
+    ),
+  )
 
-    // 4) Active group with pending coordinator report (non-detached)
-    writeGroup(
-      makeGroup({
-        id: 'grp_pending_coord_report',
-        status: 'active',
-        coordinatorConversationId: 400,
-        coordinatorPendingSeq: 1,
-        coordinatorNotifiedSeq: 0,
-        headSeq: 1,
-        members: [],
-      }),
-      [makePost(1, { groupId: 'grp_pending_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'blocker', wake: true })],
-    )
+  // 4-5) Active groups with pending / inflight coordinator reports
+  writeGroup(
+    makeGroup({ id: 'grp_pending_coord_report', coordinatorConversationId: 400, coordinatorPendingSeq: 1, headSeq: 1,
+      members: [] }),
+    [makePost(1,
+      { groupId: 'grp_pending_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'],
+        kind: 'blocker', wake: true })],
+  )
+  writeGroup(
+    makeGroup({
+      id: 'grp_inflight_coord_report',
+      coordinatorConversationId: 500,
+      coordinatorPendingSeq: 1,
+      coordinatorNotifiedSeq: 1,
+      inflightReport: { requestId: 'rep-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0, hadActiveWorkers: false },
+      headSeq: 1,
+      members: [],
+    }),
+    [makePost(1,
+      { groupId: 'grp_inflight_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'],
+        kind: 'blocker', wake: true })],
+  )
 
-    // 5) Active group with inflight coordinator report (non-detached)
-    writeGroup(
-      makeGroup({
-        id: 'grp_inflight_coord_report',
-        status: 'active',
-        coordinatorConversationId: 500,
-        coordinatorPendingSeq: 1,
-        coordinatorNotifiedSeq: 1,
-        inflightReport: { requestId: 'rep-1', fromSeq: 1, toSeq: 1, baseCompletionSeq: 0, hadActiveWorkers: false },
-        headSeq: 1,
-        members: [],
-      }),
-      [makePost(1, { groupId: 'grp_inflight_coord_report', from: 'system', to: ['coordinator'], resolvedTargets: ['coordinator'], kind: 'blocker', wake: true })],
-    )
+  const convs = new Map<number, Record<string, unknown>>(
+    ([
+      [100, 'node-closed-coord', 0], [200, 'node-idle-coord', 0], [201, 'node-idle-worker', 1],
+      [300, 'node-detached-coord', 0], [301, 'node-live-override', 0], [303, 'node-nudge', 1],
+      [304, 'node-latch', 1], [305, 'node-unresolved', 1], [306, 'local', 0],
+      [400, 'node-coord-pending', 0], [500, 'node-coord-inflight', 0],
+    ] as const).map(([id, nodeId, completionSeq]) => [id, makeMockConvSummary(id, dir, { nodeId, completionSeq })]),
+  )
 
-    const convs = new Map<number, Pick<ConversationSummary, 'id' | 'nodeId' | 'status' | 'completionSeq'>>([
-      [100, { id: 100, nodeId: 'node-closed-coord', status: 'idle', completionSeq: 0 }],
-      [200, { id: 200, nodeId: 'node-idle-coord', status: 'idle', completionSeq: 0 }],
-      [201, { id: 201, nodeId: 'node-idle-worker', status: 'idle', completionSeq: 1 }],
-      [300, { id: 300, nodeId: 'node-detached-coord', status: 'idle', completionSeq: 0 }],
-      [301, { id: 301, nodeId: 'node-live-override', status: 'idle', completionSeq: 0 }],
-      [303, { id: 303, nodeId: 'node-nudge', status: 'idle', completionSeq: 1 }],
-      [304, { id: 304, nodeId: 'node-latch', status: 'idle', completionSeq: 1 }],
-      [305, { id: 305, nodeId: 'node-unresolved', status: 'idle', completionSeq: 1 }],
-      [306, { id: 306, nodeId: 'local', status: 'idle', completionSeq: 0 }],
-      [400, { id: 400, nodeId: 'node-coord-pending', status: 'idle', completionSeq: 0 }],
-      [500, { id: 500, nodeId: 'node-coord-inflight', status: 'idle', completionSeq: 0 }],
-    ])
+  let active = false
+  const managedIds: number[] = []
+  let lockCalls = 0
+  const { runtime } = makeMockCollabRuntime(dir, {
+    isActive: () => active,
+    readConv: (id) => convs.get(id) as ConversationSummary | undefined,
+    host: {
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => { lockCalls += 1; return fn() },
+      manageConversation: (id: number) => { managedIds.push(id); return () => {} },
+    },
+  })
 
-    let active = false
-    const managedIds: number[] = []
-    let lockCalls = 0
-    const fakeCtx = {
-      dataDir: dir,
-      host: {
-        isClosing: false,
-        redact: (text: string) => text,
-        withFileLock: async <T>(_p: string, fn: () => Promise<T>) => {
-          lockCalls += 1
-          return fn()
-        },
-        atomicWriteFile: async (filePath: string, content: string) => {
-          mkdirSync(dirname(filePath), { recursive: true })
-          writeFileSync(filePath, content, 'utf8')
-        },
-        manageConversation: (id: number) => {
-          managedIds.push(id)
-          return () => {}
-        },
-      },
-    } as never
-
-    let indexDoc: SwarmIndexDoc = { workers: [], groups: [] }
-    let badgesDoc: BoardBadgesDoc = { byConversation: {} }
-    const fakeCoordinator = {
-      isActive: () => active,
-      isShutdown: () => false,
-      getConfig: () => resolveSwarmConfig({}),
-      getDocs: () => ({
-        index: { get: () => indexDoc, set: (v: SwarmIndexDoc) => { indexDoc = v } },
-        boardBadges: { get: () => badgesDoc, set: (v: BoardBadgesDoc) => { badgesDoc = v } },
-        boardView: { get: () => null, set: () => {}, delete: () => {}, listConversationIds: () => [] },
-      }),
-      readIndex: () => indexDoc,
-      writeIndex: (next: SwarmIndexDoc) => { indexDoc = next; return next },
-      readConversationOrUndefined: (id: number | undefined) => (id === undefined ? undefined : convs.get(id)),
-      readMemberRuntime: (m: { conversationId: number }) => {
-        const s = convs.get(m.conversationId)
-        return s ? { status: s.status, completionSeq: s.completionSeq } : undefined
-      },
-      reportError: () => {},
-      enqueueDispatch: <T>(_k: string, fn: () => Promise<T>) => fn(),
-      track: <T>(_l: string, fn: () => T) => fn(),
-      settlingWorkers: new Map<string, number>(),
-    } as never
-
-    const runtime = createCollabGroupRuntime(fakeCtx, () => fakeCoordinator)
-
-    // Phase 1: prepare() hydrates from disk while active === false -> zero manageConversation holds acquired
-    await runtime.hydrateFromDisk()
-    assert.equal(managedIds.length, 0, 'hydrateFromDisk must NOT acquire manageConversation holds during prepare()')
-    const locksAfterHydrate = lockCalls
-    assert.equal(locksAfterHydrate, 5, 'each group directory read once during hydrateFromDisk')
-
-    const recoveryNodes = [...runtime.collectRecoveryNodeIds()].sort()
-    assert.deepEqual(recoveryNodes, [
-      'node-coord-inflight',
-      'node-coord-pending',
-      'node-fallback',
-      'node-latch',
-      'node-live-override',
-      'node-nudge',
+  await runtime.hydrateFromDisk()
+  assert.equal(managedIds.length, 0, 'hydrateFromDisk must NOT acquire manageConversation holds during prepare()')
+  const locksAfterHydrate = lockCalls
+  assert.equal(locksAfterHydrate, 5, 'each group directory read once during hydrateFromDisk')
+  assert.deepEqual([...runtime.collectRecoveryNodeIds()].sort(), [
+    'node-coord-inflight', 'node-coord-pending', 'node-fallback', 'node-latch', 'node-live-override', 'node-nudge',
       'node-unresolved',
-    ])
+  ])
 
-    // Phase 2: start() sets active = true and calls loadAllFromDisk() -> reuses hydrated groups without double disk reads, acquires holds
-    active = true
-    await runtime.loadAllFromDisk()
-    assert.equal(lockCalls, locksAfterHydrate, 'loadAllFromDisk must reuse hydrated groups without re-reading disk')
-    assert.ok(managedIds.includes(201) && managedIds.includes(301), 'loadAllFromDisk must acquire manageConversation holds for active members')
+  active = true
+  await runtime.loadAllFromDisk()
+  assert.equal(lockCalls, locksAfterHydrate, 'loadAllFromDisk must reuse hydrated groups without re-reading disk')
+  assert.ok(managedIds.includes(201) && managedIds.includes(301),
+    'loadAllFromDisk must acquire manageConversation holds for active members')
 
-    // Phase 3: stopAndClear() resets hydration state cleanly
-    await runtime.stopAndClear()
-    assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await runtime.stopAndClear()
+  assert.deepEqual([...runtime.collectRecoveryNodeIds()], [])
 })

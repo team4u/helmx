@@ -10,18 +10,22 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
   SDK,
   act,
   createWorkflowHostHarness,
+  findButtonByText as buttonByText,
   importChangesClientModule,
   importChangesModels,
   importWorkflowClientModule,
   importWorkflowModels,
   makeConvSummary,
+  makeWorkflowNode as node,
+  makeWorkflowRunSummary,
   mountSharedPluginNamespaces,
+  setControlledValue,
   type WorktreeSlotComponents,
 } from './helpers/workflow-client-harness.js'
 
@@ -38,21 +42,8 @@ const worktreeSlots: WorktreeSlotComponents = {
   WorktreeTraceInspectSlot: changesSlotsMod['WorktreeTraceInspectSlot'] as React.ComponentType<Record<string, unknown>>,
 }
 
-function node(partial: Partial<WorkflowNodeState> & { id: string }): WorkflowNodeState {
-  return { kind: 'agent', status: 'done', ...partial }
-}
-
-function run(partial: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
-  return {
-    id: 'wf_test',
-    name: '测试工作流',
-    conversationId: 1,
-    status: 'completed',
-    createdAt: 1_000,
-    updatedAt: 61_000,
-    ...partial,
-  }
-}
+const run = (partial: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>
+  makeWorkflowRunSummary({ status: 'completed', ...partial })
 
 const INSPECT_RAW = {
   record: {
@@ -98,30 +89,6 @@ const INSPECT_RAW = {
     { path: 'note.txt', status: 'U', additions: 0, deletions: 0, binary: false, untracked: true },
   ],
   filesTruncated: false,
-}
-
-function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
-  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find(
-    (b) => (b.textContent ?? '').includes(text) || (b.getAttribute('aria-label') ?? '').includes(text),
-  )
-  assert.ok(
-    found !== undefined,
-    `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent || b.getAttribute('aria-label') || '').join(' | ')}）`,
-  )
-  return found
-}
-
-function setControlledValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set
-  setter?.call(input, value)
-  const key = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
-  assert.ok(key !== undefined)
-  const props = (input as unknown as Record<string, Record<string, unknown>>)[key]!
-  ;(props['onChange'] as (ev: { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void)({
-    target: input,
-    currentTarget: input,
-  })
 }
 
 // ---------------------------------------------------------------------------

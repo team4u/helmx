@@ -68,7 +68,9 @@ import {
   settleAcpUsage,
 } from '../src/acp/dialects.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
-import { cleanupDir, deferred, makeTempDir } from './helpers/plugin-test-env.js'
+import { cleanupDir, deferred, makeTempDir,
+  assertRejectsCode,
+} from './helpers/plugin-test-env.js'
 
 function createMemoryPipe(): {
   pipe: PipeProcessHandle
@@ -173,10 +175,7 @@ describe('acp JSON-RPC 2.0 transport', () => {
     const pending = transport.request('session/prompt', { sessionId: 's1', prompt: [] })
     mem.pushStdout('x'.repeat(300))
 
-    await assert.rejects(
-      pending,
-      (err: unknown) => err instanceof HelmxError && err.code === 'acp_frame_too_large',
-    )
+    await assertRejectsCode(() => pending, 'acp_frame_too_large')
     assert.equal(transport.isClosed, true)
   })
 

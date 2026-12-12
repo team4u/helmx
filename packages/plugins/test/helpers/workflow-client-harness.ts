@@ -299,6 +299,58 @@ export function findButtonByText(scope: ParentNode, text: string): HTMLButtonEle
   return found
 }
 
+export function findExactButton(scope: ParentNode, label: string): HTMLButtonElement {
+  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
+  const found = buttons.find((b) => (b.textContent ?? '').trim() === label)
+  if (found === undefined) {
+    throw new Error(
+      `应存在精确文本「${label}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`,
+    )
+  }
+  return found
+}
+
+export async function flushAct(turns = 1): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await act(async () => {})
+  }
+}
+
+export async function actClick(el: HTMLElement): Promise<void> {
+  await act(async () => {
+    el.click()
+  })
+}
+
+export function activateTab(btn: HTMLElement): void {
+  btn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+  btn.click()
+}
+
+export async function actTab(btn: HTMLElement): Promise<void> {
+  await act(async () => {
+    activateTab(btn)
+  })
+}
+
+export function setControlledValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set
+  setter?.call(input, value)
+  const key = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
+  if (key === undefined) throw new Error('missing __reactProps$ on controlled input')
+  const props = (input as unknown as Record<string, Record<string, unknown>>)[key]!
+  ;(props['onChange'] as (ev: { target: typeof input; currentTarget: typeof input }) => void)({
+    target: input,
+    currentTarget: input,
+  })
+}
+
+export async function actSetValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): Promise<void> {
+  await act(async () => {
+    setControlledValue(input, value)
+  })
+}
+
 export interface WorkflowHostLog {
   actions: Array<{ pluginId: string; actionId: string; input: unknown }>
   drawers: number[]
@@ -638,12 +690,25 @@ export function createWorkflowHostHarness(init: {
     }
   }
 
+  const withMounted = async <T>(
+    node: ReactTypes.ReactNode,
+    fn: (ui: ReturnType<typeof mountNode>) => Promise<T> | T,
+  ): Promise<T> => {
+    const ui = mountNode(node)
+    try {
+      return await fn(ui)
+    } finally {
+      ui.unmount()
+    }
+  }
+
   return {
     log,
     port: basePort,
     ctx,
     timelineToolCallsStore,
     mountNode,
+    withMounted,
     renderSsr,
     setRuns,
     setConversations,

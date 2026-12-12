@@ -12,11 +12,15 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { waitFor } from '@helmx/test-kit'
 import type { ConversationSummary } from '@helmx/protocol'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
   act,
+  actClick,
   createWorkflowHostHarness,
+  findButtonByText,
+  findExactButton,
+  flushAct,
   importWorkflowModels,
   importWorkflowSurfaces,
   makeConvSummary,
@@ -364,32 +368,25 @@ test('DOM：WorkflowToolView 与 WorkflowWorkbenchPanel 同源有效状态不假
     locale: 'en',
   })
 
-  const toolUi = h.mountNode(e(WorkflowToolView, { callId: 'call-x', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1 }))
-  try {
-    assert.match(toolUi.container.innerHTML, /helmx-status-light-working/, '子会话仍在执行时时间线行不得假完成')
-  } finally {
-    toolUi.unmount()
-  }
+  await h.withMounted(
+    e(WorkflowToolView, { callId: 'call-x', toolName: 'SubagentWorkflow', status: 'done', conversationId: 1 }),
+    (toolUi) => {
+      assert.match(toolUi.container.innerHTML, /helmx-status-light-working/, '子会话仍在执行时时间线行不得假完成')
+    },
+  )
 
-  const wbUi = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }), async (wbUi) => {
     // 工作台卡片无论子树是否仍在运行都默认收起，点开后才渲染详情正文
-    await act(async () => {
-      wbUi.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-    })
+    await actClick(wbUi.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
     const wbHtml = wbUi.container.innerHTML
     assert.match(wbHtml, /Self: Completed; subtree aggregate: Running/, '自身终态与子树聚合状态如实呈现')
-    assert.ok(wbHtml.includes('调研'))
-    assert.ok(wbHtml.includes('开始调研'))
-    assert.ok(wbHtml.includes('Cached'))
-    assert.ok(wbHtml.includes('helmx/wf-hello'))
+    for (const token of ['调研', '开始调研', 'Cached', 'helmx/wf-hello', 'docs/report.md']) {
+      assert.ok(wbHtml.includes(token))
+    }
     assert.ok(!wbHtml.includes('>Action<'), '动作步骤不渲染冗余 [Action] 标签')
-    assert.ok(wbHtml.includes('docs/report.md'))
     assert.ok(!wbHtml.includes('subagent-split-btn') && !wbHtml.includes('workbench-split-btn'))
     assert.equal(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u.test(wbHtml), false, 'UI 严禁包含 Emoji')
-  } finally {
-    wbUi.unmount()
-  }
+  })
 })
 
 test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并缓存完整结果，失败显式报错可重试', async () => {
@@ -400,7 +397,7 @@ test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并�
     status: 'completed',
     hasResult: true,
     resultPreview: '{"summary":"预览"}',
-    nodes: [node({ id: 'a', status: 'done', label: '步 1' })],
+    nodes: [node({ id: 'a', label: '步 1' })],
   })
   let failOnce = true
   const h = createWorkflowHostHarness({
@@ -409,47 +406,37 @@ test('DOM：瘦身 run 折叠零 inspect 请求；点击 Expand 按需拉取并�
     runsByConversation: { 1: [slimRun] },
     locale: 'en',
     onAction: (_plugin, actionId) => {
-      if (actionId === 'inspect') {
-        if (failOnce) {
-          failOnce = false
-          throw new Error('inspect 暂时失败')
-        }
-        return { run: { ...slimRun, result: { summary: '完整结果数据', detail: [1, 2, 3] } } }
+      if (actionId !== 'inspect') return undefined
+      if (failOnce) {
+        failOnce = false
+        throw new Error('inspect 暂时失败')
       }
-      return undefined
+      return { run: { ...slimRun, result: { summary: '完整结果数据', detail: [1, 2, 3] } } }
     },
   })
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }), async (ui) => {
+    const inspectCount = () => h.log.actions.filter((a) => a.actionId === 'inspect').length
     assert.equal(ui.container.querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'), 'false', '已完成 run 默认收起')
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '挂载卡片不得提前发起 inspect 请求')
+    assert.equal(inspectCount(), 0, '挂载卡片不得提前发起 inspect 请求')
 
-    await act(async () => {
-      ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-    })
+    await actClick(ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
     assert.ok(ui.container.textContent!.includes('{"summary":"预览"}'), '展开卡片但结果未展开时展示 resultPreview')
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开卡片但结果保持预览态仍不得提前发起 inspect')
+    assert.equal(inspectCount(), 0, '仅展开卡片但结果保持预览态仍不得提前发起 inspect')
 
-    const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
-    await act(async () => { expandBtn.click() })
+    await actClick(findButtonByText(ui.container.querySelector('.wf-result-box')!, 'Expand'))
     await waitFor(() => ui.container.textContent!.includes('inspect 暂时失败'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1)
+    assert.equal(inspectCount(), 1)
 
-    const retryBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Retry')!
-    await act(async () => { retryBtn.click() })
+    await actClick(findExactButton(ui.container, 'Retry'))
     await waitFor(() => ui.container.textContent!.includes('完整结果数据'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 2)
+    assert.equal(inspectCount(), 2)
 
     // 收起再展开命中缓存，不重复请求 inspect
-    const collapseBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Collapse'))!
-    await act(async () => { collapseBtn.click() })
-    const expandAgain = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
-    await act(async () => { expandAgain.click() })
+    await actClick(findButtonByText(ui.container, 'Collapse'))
+    await actClick(findButtonByText(ui.container.querySelector('.wf-result-box')!, 'Expand'))
     assert.ok(ui.container.textContent!.includes('完整结果数据'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 2, '同一版本命中缓存零重复请求')
-  } finally {
-    ui.unmount()
-  }
+    assert.equal(inspectCount(), 2, '同一版本命中缓存零重复请求')
+  })
 })
 
 test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 run.conversationId', async () => {
@@ -461,7 +448,7 @@ test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 r
     status: 'completed',
     hasResult: true,
     result: '结论见 [conversations.ts:137](/root/code/.helmx-worktrees/helm-bbcc88d1/packages/cli/src/commands/conversations.ts:137)',
-    nodes: [node({ id: 'a', status: 'done', label: '核查' })],
+    nodes: [node({ id: 'a', label: '核查' })],
   })
   const h = createWorkflowHostHarness({
     conversationId: 42,
@@ -469,23 +456,15 @@ test('DOM：WorkflowRunCard 字符串结果通过 MarkdownView 渲染并携带 r
     runsByConversation: { 42: [mdRun] },
     locale: 'en',
   })
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(42, 'idle') }))
-  try {
-    await act(async () => {
-      ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-    })
-    const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
-    await act(async () => {
-      expandBtn.click()
-    })
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: summary(42, 'idle') }), async (ui) => {
+    await actClick(ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
+    await actClick(findButtonByText(ui.container.querySelector('.wf-result-box')!, 'Expand'))
     const mdEl = ui.container.querySelector<HTMLElement>('[data-testid="markdown-view"]')
     assert.ok(mdEl !== null, '字符串结果应通过 MarkdownView 渲染')
     assert.equal(mdEl.getAttribute('data-conversation-id'), '42', 'MarkdownView 应收到 run.conversationId')
     assert.ok(mdEl.classList.contains('wf-result-markdown'), '应合并 wf-result-markdown 类')
     assert.ok(mdEl.classList.contains('msg-ai-body'), '应合并 msg-ai-body 类')
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownView（优先传节点 conversationId）；gate 与 JSON output 保留 pre', async () => {
@@ -498,8 +477,6 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
     nodes: [
       node({
         id: 'agent-1',
-        kind: 'agent',
-        status: 'done',
         conversationId: 11,
         label: '审查员',
         prompt: '### 任务目标\n\n- **检查** `src/app.ts`',
@@ -507,24 +484,12 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
         gateCommand: 'pnpm test',
         gate: { ok: true, exitCode: 0, output: 'all passed' },
       }),
-      node({
-        id: 'action-1',
-        kind: 'action',
-        status: 'done',
-        label: '结构化动作',
-        output: { passed: 3, failed: 0 },
-      }),
-      node({
-        id: 'action-2',
-        kind: 'action',
-        status: 'done',
-        label: '远程 Shell 动作',
-        output: { ok: true, exitCode: 0, output: 'magpie Pulling\nDone\n' },
-      }),
+      node({ id: 'action-1', kind: 'action', label: '结构化动作', output: { passed: 3, failed: 0 } }),
+      node({ id: 'action-2', kind: 'action', label: '远程 Shell 动作',
+        output: { ok: true, exitCode: 0, output: 'magpie Pulling\nDone\n' } }),
     ],
     result: '## 工作流报告\n\n- **全部完成** `report.md`',
   })
-
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [summary(1, 'idle'), conv11],
@@ -532,15 +497,9 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
     locale: 'en',
   })
 
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }))
-  try {
-    // 0. 已完成卡片默认折叠，先展开主卡片
-    await act(async () => {
-      ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-    })
-    // 1. 展开 WorkflowRunCard 字符串 result -> 走 .wf-result-box [data-testid="markdown-view"].msg-ai-body.wf-result-markdown
-    const expandBtn = [...ui.container.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
-    await act(async () => { expandBtn.click() })
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: summary(1, 'idle') }), async (ui) => {
+    await actClick(ui.container.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
+    await actClick(findButtonByText(ui.container.querySelector('.wf-result-box')!, 'Expand'))
     const resultMd = ui.container.querySelector('.wf-result-box [data-testid="markdown-view"].msg-ai-body.wf-result-markdown')
     assert.ok(resultMd !== null)
     assert.equal(resultMd.getAttribute('data-conversation-id'), '1')
@@ -551,7 +510,7 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
     // 2. 展开 ExecutionNodeRow (agent-1)：prompt & 字符串 output 走 .wf-node-md-box MarkdownView；gate 保留 pre
     const agentDetailToggle = ui.container.querySelector<HTMLButtonElement>('.wf-phase-nodes .helmx-exec-card-disclosure[aria-expanded]')
     assert.ok(agentDetailToggle !== null)
-    await act(async () => { agentDetailToggle.click() })
+    await actClick(agentDetailToggle)
 
     const agentCard = agentDetailToggle.closest('.helmx-exec-card')!
     const mdBoxes = [...agentCard.querySelectorAll('[data-testid="markdown-view"].msg-ai-body.wf-result-markdown.wf-node-md-box')]
@@ -563,65 +522,55 @@ test('DOM：ExecutionNodeRow 的 prompt 与字符串 output 走宿主 MarkdownVi
     assert.equal(mdBoxes[1]!.querySelector('h2')?.textContent, '节点输出')
     assert.equal(mdBoxes[1]!.querySelector('strong')?.textContent, '通过')
     assert.equal(mdBoxes[1]!.querySelector('code')?.textContent, 'ok')
-
-    const gatePres = [...agentCard.querySelectorAll('pre.code-block-pre.wf-pre code')].map((el) => el.textContent)
-    assert.deepEqual(gatePres, ['pnpm test', 'all passed'])
+    assert.deepEqual([...agentCard.querySelectorAll('pre.code-block-pre.wf-pre code')].map((el) => el.textContent),
+      ['pnpm test', 'all passed'])
 
     // 3. 展开 ExecutionNodeRow (action-1)：对象 output 保留 pre.code-block-pre.wf-pre code
-    const actionBtn = [...ui.container.querySelectorAll<HTMLButtonElement>('.wf-phase-nodes .helmx-exec-card-main[aria-expanded]')].find((b) =>
-      (b.textContent ?? '').includes('结构化动作'),
-    )
-    assert.ok(actionBtn !== undefined)
-    await act(async () => { actionBtn.click() })
+    const actionBtn = findButtonByText(ui.container.querySelector('.wf-phase-nodes')!, '结构化动作')
+    await actClick(actionBtn)
     const actionCard = actionBtn.closest('.helmx-exec-card')!
     assert.equal(actionCard.querySelectorAll('.wf-node-md-box').length, 0)
     assert.match(actionCard.querySelector('pre.code-block-pre.wf-pre code')?.textContent ?? '', /"passed": 3/)
 
     // 4. 展开 ExecutionNodeRow (action-2)：Shell { ok, exitCode, output } 直接以可读文本展示而非转义 JSON
-    const shellBtn = [...ui.container.querySelectorAll<HTMLButtonElement>('.wf-phase-nodes .helmx-exec-card-main[aria-expanded]')].find((b) =>
-      (b.textContent ?? '').includes('远程 Shell 动作'),
-    )
-    assert.ok(shellBtn !== undefined)
-    await act(async () => { shellBtn.click() })
-    const shellCard = shellBtn.closest('.helmx-exec-card')!
-    assert.equal(shellCard.querySelector('pre.code-block-pre.wf-pre code')?.textContent, 'magpie Pulling\nDone')
-  } finally {
-    ui.unmount()
-  }
+    const shellBtn = findButtonByText(ui.container.querySelector('.wf-phase-nodes')!, '远程 Shell 动作')
+    await actClick(shellBtn)
+    assert.equal(shellBtn.closest('.helmx-exec-card')!.querySelector('pre.code-block-pre.wf-pre code')?.textContent,
+      'magpie Pulling\nDone')
+  })
 })
 
 test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 resultOpenIds 折叠状态', async () => {
   const conv1 = summary(1, 'idle')
   const conv2 = summary(2, 'idle')
-  const makeCompleted = (convId: number, runId: string, resultText: string): WorkflowRunSummary => ({
-    id: runId,
-    name: `flow-${convId}`,
-    conversationId: convId,
-    kind: 'workflow',
-    status: 'completed',
-    createdAt: 100,
-    updatedAt: 200,
-    settledAt: 200,
-    hasResult: true,
-    result: resultText,
-    nodes: [node({ id: 'agent-1', kind: 'agent', status: 'done', label: 'worker' })],
-  })
-  const runsByConversation: Record<number, WorkflowRunSummary[]> = {
-    1: [makeCompleted(1, 'wf_conv1_a', 'conv1-result-body'), makeCompleted(1, 'wf_conv1_b', 'conv1-second-body')],
-    2: [makeCompleted(2, 'wf_conv2_a', 'conv2-result-body'), makeCompleted(2, 'wf_conv2_b', 'conv2-second-body')],
-  }
-
+  const makeCompleted = (convId: number, runId: string, result: string): WorkflowRunSummary =>
+    run({ id: runId,
+      name: `flow-${convId}`,
+      conversationId: convId,
+      kind: 'workflow',
+      status: 'completed',
+      createdAt: 100,
+      updatedAt: 200,
+      settledAt: 200,
+      hasResult: true,
+      result,
+      nodes: [node({ id: 'agent-1', label: 'worker' })],
+    })
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [conv1, conv2],
-    runsByConversation,
+    runsByConversation: {
+      1: [makeCompleted(1, 'wf_conv1_a', 'conv1-result-body'), makeCompleted(1, 'wf_conv1_b', 'conv1-second-body')],
+      2: [makeCompleted(2, 'wf_conv2_a', 'conv2-result-body'), makeCompleted(2, 'wf_conv2_b', 'conv2-second-body')],
+    },
     locale: 'en',
   })
 
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: conv1 }))
-  try {
-    // 非运行中卡片全部默认收起；手动展开两张卡和其中一张的结果，切会话再切回时必须全部重置为默认收起
-    const toggles1 = [...ui.container.querySelectorAll<HTMLButtonElement>('.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main[aria-expanded]')]
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: conv1 }), async (ui) => {
+    const getToggles = () =>
+      [...ui.container.querySelectorAll<HTMLButtonElement>(
+        '.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main[aria-expanded]')]
+    const toggles1 = getToggles()
     assert.equal(toggles1.length, 2)
     assert.equal(toggles1[0]?.getAttribute('aria-expanded'), 'false')
     assert.equal(toggles1[1]?.getAttribute('aria-expanded'), 'false')
@@ -629,143 +578,92 @@ test('WorkflowWorkbenchPanel：切换 conversationId 时重置 openRunIds 与 re
       toggles1[0]!.click()
       toggles1[1]!.click()
     })
-    const expandResultBtn = [...ui.container.querySelectorAll<HTMLButtonElement>('button')].find(
-      (b) => (b.textContent ?? '').includes('Expand') && b.closest('[data-run-id="wf_conv1_a"]') !== null,
-    )
-    assert.ok(expandResultBtn !== undefined)
-    await act(async () => {
-      expandResultBtn.click()
-    })
+    await actClick(findButtonByText(ui.container.querySelector('[data-run-id="wf_conv1_a"]')!, 'Expand'))
     assert.ok(ui.container.querySelector('[data-run-id="wf_conv1_a"] .wf-result-markdown') !== null)
 
-    // Switch to conv2 and back to conv1: manual card open/resultOpen state must reset to defaults.
     ui.rerender(e(WorkflowWorkbenchPanel, { conversation: conv2 }))
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flushAct()
     assert.match(ui.container.textContent ?? '', /flow-2/)
 
     ui.rerender(e(WorkflowWorkbenchPanel, { conversation: conv1 }))
-    await act(async () => {
-      await Promise.resolve()
-    })
-    const resetToggles = [...ui.container.querySelectorAll<HTMLButtonElement>('.helmx-exec-card-container > .helmx-exec-card-header > .helmx-exec-card-main[aria-expanded]')]
+    await flushAct()
+    const resetToggles = getToggles()
     assert.equal(resetToggles[0]?.getAttribute('aria-expanded'), 'false', 'non-active first card resets to collapsed')
     assert.equal(resetToggles[1]?.getAttribute('aria-expanded'), 'false', 'second card manual expand must reset on conv switch')
-    assert.ok(
-      ui.container.querySelector('[data-run-id="wf_conv1_a"] .wf-result-markdown') === null,
-      'resultOpenIds must reset on conv switch (back to collapsed preview)',
-    )
-  } finally {
-    ui.unmount()
-  }
+    assert.ok(ui.container.querySelector('[data-run-id="wf_conv1_a"] .wf-result-markdown') === null,
+      'resultOpenIds must reset on conv switch (back to collapsed preview)')
+  })
 })
 
 test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、折叠/展开工作流卡、多模型去重溢出与纯 action 隐藏）', async () => {
   const rootConv = summary(1, 'idle')
-  const convLiveSub = makeConvSummary(11, {
-    parentConversationId: 1,
-    parentToolCallId: 'call-sub-live',
-    status: 'working',
-    model: 'openai/gpt-5',
-    thinkingLevel: 'high',
-    title: '在线子代理',
-  })
-  const convWfAgent1 = makeConvSummary(21, {
-    parentConversationId: 1,
-    status: 'idle',
-    model: 'openai/gpt-5',
-    title: '步骤一',
-  })
+  const convLiveSub = makeConvSummary(11,
+    { parentConversationId: 1, parentToolCallId: 'call-sub-live', status: 'working', model: 'openai/gpt-5',
+      thinkingLevel: 'high', title: '在线子代理' })
+  const convWfAgent1 = makeConvSummary(21,
+    { parentConversationId: 1, status: 'idle', model: 'openai/gpt-5', title: '步骤一' })
 
-  const subLiveRun = run({
-    id: 'wf_sub_live',
-    kind: 'subagent',
-    name: '在线子代理',
-    status: 'running',
-    createdAt: 100,
-    updatedAt: 200,
-    parentToolCallId: 'call-sub-live',
-    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 11 })],
-  })
-  const subHistRun = run({
-    id: 'wf_sub_hist',
-    kind: 'subagent',
-    name: '历史子代理',
-    status: 'completed',
-    createdAt: 90,
-    updatedAt: 95,
-    nodes: [node({ id: 's2', kind: 'agent', status: 'done', model: 'anthropic/claude-sonnet-4-5' })],
-  })
-  const singleModelWf = run({
-    id: 'wf_single_model',
-    kind: 'workflow',
-    name: '单模型工作流',
-    status: 'completed',
-    createdAt: 80,
-    updatedAt: 85,
-    nodes: [
-      node({ id: 'a1', kind: 'agent', status: 'done', label: '检索', conversationId: 21 }),
-      node({ id: 'a2', kind: 'agent', status: 'done', label: '总结', model: 'openai/gpt-5' }),
-      node({ id: 'act1', kind: 'action', status: 'done', label: '写文件', model: 'should-not-show/action' }),
-    ],
-  })
-  const multiModelWf = run({
-    id: 'wf_multi_model',
-    kind: 'workflow',
-    name: '多模型工作流',
-    status: 'completed',
-    createdAt: 70,
-    updatedAt: 75,
-    nodes: [
-      node({ id: 'm1', kind: 'agent', status: 'done', label: 'S1', model: 'openai/gpt-5' }),
-      node({ id: 'm2', kind: 'agent', status: 'done', label: 'S2', model: 'anthropic/claude-sonnet-4-5' }),
-      node({ id: 'm3', kind: 'agent', status: 'done', label: 'S3', model: 'google/gemini-2.5-pro' }),
-      node({ id: 'm4', kind: 'agent', status: 'done', label: 'S4', model: 'deepseek/deepseek-r1' }),
-    ],
-  })
-  const actionOnlyWf = run({
-    id: 'wf_action_only',
-    kind: 'workflow',
-    name: '纯动作工作流',
-    status: 'completed',
-    createdAt: 60,
-    updatedAt: 65,
-    nodes: [node({ id: 'act', kind: 'action', status: 'done', label: '只跑动作' })],
-  })
+  const runs: WorkflowRunSummary[] = [
+    run({ id: 'wf_sub_live', kind: 'subagent', name: '在线子代理', createdAt: 100, updatedAt: 200,
+      parentToolCallId: 'call-sub-live', nodes: [node({ id: 's1', status: 'running', conversationId: 11 })] }),
+    run({ id: 'wf_sub_hist', kind: 'subagent', name: '历史子代理', status: 'completed', createdAt: 90, updatedAt: 95,
+      nodes: [node({ id: 's2', model: 'anthropic/claude-sonnet-4-5' })] }),
+    run({
+      id: 'wf_single_model',
+      kind: 'workflow',
+      name: '单模型工作流',
+      status: 'completed',
+      createdAt: 80,
+      updatedAt: 85,
+      nodes: [
+        node({ id: 'a1', label: '检索', conversationId: 21 }),
+        node({ id: 'a2', label: '总结', model: 'openai/gpt-5' }),
+        node({ id: 'act1', kind: 'action', label: '写文件', model: 'should-not-show/action' }),
+      ],
+    }),
+    run({
+      id: 'wf_multi_model',
+      kind: 'workflow',
+      name: '多模型工作流',
+      status: 'completed',
+      createdAt: 70,
+      updatedAt: 75,
+      nodes: [
+        node({ id: 'm1', label: 'S1', model: 'openai/gpt-5' }),
+        node({ id: 'm2', label: 'S2', model: 'anthropic/claude-sonnet-4-5' }),
+        node({ id: 'm3', label: 'S3', model: 'google/gemini-2.5-pro' }),
+        node({ id: 'm4', label: 'S4', model: 'deepseek/deepseek-r1' }),
+      ],
+    }),
+    run({ id: 'wf_action_only', kind: 'workflow', name: '纯动作工作流', status: 'completed', createdAt: 60, updatedAt: 65,
+      nodes: [node({ id: 'act', kind: 'action', label: '只跑动作' })] }),
+  ]
 
   const h = createWorkflowHostHarness({
     conversationId: 1,
     conversations: [rootConv, convLiveSub, convWfAgent1],
-    runsByConversation: { 1: [subLiveRun, subHistRun, singleModelWf, multiModelWf, actionOnlyWf] },
+    runsByConversation: { 1: runs },
     locale: 'en',
   })
 
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
-  try {
-    // 1. 独立子代理（有实时 conversation summary 但缺省 node.model，同时展示真实 thinkingLevel）
-    const subLiveEl = ui.container.querySelector('[data-run-id="wf_sub_live"]')
-    assert.ok(subLiveEl !== null)
-    const subLiveBadge = subLiveEl.querySelector('.helmx-exec-card-meta .helmx-model-badge.badge.badge-neutral.mono')
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui) => {
+    const subLiveBadge = ui.container.querySelector(
+      '[data-run-id="wf_sub_live"] .helmx-exec-card-meta .helmx-model-badge.badge.badge-neutral.mono')
     assert.ok(subLiveBadge !== null, '实时子代理即使 node.model 缺失也必须从 summary.model 渲染统一 ModelBadge')
     assert.equal(subLiveBadge.textContent, 'gpt-5·high')
     assert.equal(subLiveBadge.getAttribute('title'), 'openai/gpt-5 · thinking: high')
 
-    // 2. 历史子代理（统一 ExecutionCard：Meta 层直接可见，详情体默认收起，展开后呈现详情区）
-    const subHistEl = ui.container.querySelector('[data-run-id="wf_sub_hist"]')
-    assert.ok(subHistEl !== null)
+    const subHistEl = ui.container.querySelector('[data-run-id="wf_sub_hist"]')!
     const subHistToggle = subHistEl.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
     assert.equal(subHistToggle.getAttribute('aria-expanded'), 'false')
     const subHistBadge = subHistEl.querySelector('.helmx-exec-card-meta .helmx-model-badge.badge.badge-neutral.mono')
     assert.ok(subHistBadge !== null, '历史子代理收起态也通过统一 Meta 层展示持久化 node.model 徽章')
     assert.equal(subHistBadge.textContent, 'claude-sonnet-4-5')
     assert.equal(subHistBadge.getAttribute('title'), 'anthropic/claude-sonnet-4-5')
-    await act(async () => { subHistToggle.click() })
+    await actClick(subHistToggle)
     assert.equal(subHistToggle.getAttribute('aria-expanded'), 'true')
 
-    // 3. 单模型工作流（折叠态与展开态均在 .helmx-exec-card-meta 展示去重后的 1 个模型徽章，KvGrid 展示 ModelBadge，action 步骤不显示模型徽章）
-    const singleCard = ui.container.querySelector('[data-run-id="wf_single_model"]')
-    assert.ok(singleCard !== null)
+    const singleCard = ui.container.querySelector('[data-run-id="wf_single_model"]')!
     const singleToggle = singleCard.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
     assert.equal(singleToggle.getAttribute('aria-expanded'), 'false', '单模型工作流默认折叠')
     const singleMetaBadges = [...singleCard.querySelectorAll('.helmx-exec-card-meta .helmx-model-badge.badge.badge-neutral.mono')]
@@ -773,7 +671,7 @@ test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、
     assert.equal(singleMetaBadges[0]!.textContent, 'gpt-5')
     assert.equal(singleMetaBadges[0]!.getAttribute('title'), 'openai/gpt-5')
 
-    await act(async () => { singleToggle.click() })
+    await actClick(singleToggle)
     assert.equal(singleToggle.getAttribute('aria-expanded'), 'true')
     assert.equal(singleCard.querySelectorAll(':scope > .helmx-exec-card > .helmx-exec-card-body > .helmx-exec-card-meta .helmx-model-badge').length, 1, '展开后头部徽章仍在')
     assert.ok((singleCard.querySelector('.kv-grid .helmx-model-badge')?.getAttribute('title') ?? '').includes('openai/gpt-5'), 'KvGrid 展示完整模型 tooltip')
@@ -784,27 +682,17 @@ test('DOM：WorkflowWorkbenchPanel 统一模型徽章展示（独立子代理、
     assert.equal(stepCards[1]!.querySelector('.helmx-exec-card-meta .helmx-model-badge')?.textContent, 'gpt-5')
     assert.ok(stepCards[2]!.querySelector('.helmx-model-badge') === null, 'action 节点绝不渲染模型徽章')
 
-    // 4. 多模型工作流（>3 个不同模型显示前 3 个 + +1 溢出徽章）
-    const multiCard = ui.container.querySelector('[data-run-id="wf_multi_model"]')
-    assert.ok(multiCard !== null)
-    const multiRunMeta = multiCard.querySelector('.helmx-exec-card-meta')
-    assert.ok(multiRunMeta !== null)
-    const multiBadges = [...multiRunMeta.querySelectorAll('.badge')]
+    const multiBadges = [
+      ...ui.container.querySelectorAll('[data-run-id="wf_multi_model"] .helmx-exec-card-meta .badge')]
     assert.equal(multiBadges.length, 4)
-    assert.deepEqual(
-      multiBadges.slice(0, 3).map((el) => el.textContent),
-      ['gpt-5', 'claude-sonnet-4-5', 'gemini-2.5-pro'],
-    )
+    assert.deepEqual(multiBadges.slice(0, 3).map((el) => el.textContent),
+      ['gpt-5', 'claude-sonnet-4-5', 'gemini-2.5-pro'])
     assert.equal(multiBadges[3]!.textContent, '+1')
     assert.equal(multiBadges[3]!.getAttribute('title'), 'deepseek/deepseek-r1')
 
-    // 5. 纯 action 工作流不含业务模型徽章
-    const actionCard = ui.container.querySelector('[data-run-id="wf_action_only"]')
-    assert.ok(actionCard !== null)
-    assert.equal(actionCard.querySelectorAll('.helmx-model-badge').length, 0, '纯 action 工作流不渲染模型徽章')
-  } finally {
-    ui.unmount()
-  }
+    assert.equal(ui.container.querySelectorAll('[data-run-id="wf_action_only"] .helmx-model-badge').length, 0,
+      '纯 action 工作流不渲染模型徽章')
+  })
 })
 
 test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号分隔、消费 outputPreview）且瘦身步骤/独立子代理详情按需懒 inspect 回填', async () => {
@@ -816,62 +704,35 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     id: 'wf_slim_steps',
     kind: 'workflow',
     name: '瘦身步骤工作流',
-    conversationId: 1,
     status: 'completed',
     createdAt: 100,
     updatedAt: 200,
     hasResult: true,
     resultPreview: '总结论完成',
     nodes: [
-      node({
-        id: 'step-1',
-        kind: 'agent',
-        status: 'done',
-        label: '分析节点',
-        outputPreview: '步骤一完成摘要',
-        prompt: '简短提示词',
-      }),
-      node({
-        id: 'act-1',
-        kind: 'action',
-        status: 'done',
-        label: '写报告',
-        outputPreview: 'action done',
-      }),
+      node({ id: 'step-1', label: '分析节点', outputPreview: '步骤一完成摘要', prompt: '简短提示词' }),
+      node({ id: 'act-1', kind: 'action', label: '写报告', outputPreview: 'action done' }),
     ],
   })
-
   const slimSubRun = run({
     id: 'wf_slim_sub',
     kind: 'subagent',
     name: '瘦身独立子代理',
-    conversationId: 1,
     status: 'completed',
     createdAt: 90,
     updatedAt: 180,
     hasResult: true,
     resultPreview: '独立子代理结论',
-    nodes: [
-      node({
-        id: 'sub-1',
-        kind: 'agent',
-        status: 'done',
-        conversationId: 11,
-        outputPreview: '子代理输出摘要',
-      }),
-    ],
+    nodes: [node({ id: 'sub-1', conversationId: 11, outputPreview: '子代理输出摘要' })],
   })
-
   const liveSubRun = run({
     id: 'wf_live_sub',
     kind: 'subagent',
     name: '实时工具子代理',
-    conversationId: 1,
-    status: 'running',
     createdAt: 110,
     updatedAt: 210,
     parentToolCallId: 'call-live',
-    nodes: [node({ id: 'live-1', kind: 'agent', status: 'running', conversationId: 12 })],
+    nodes: [node({ id: 'live-1', status: 'running', conversationId: 12 })],
   })
 
   let failSubOnce = true
@@ -879,12 +740,9 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     conversationId: 1,
     conversations: [rootConv, conv11, conv12],
     conversationLives: {
-      12: {
-        conversationId: 12,
-        text: '',
+      12: { conversationId: 12, text: '',
         tools: [{ callId: 't1', toolName: 'read', input: { path: '/tmp/foo.ts' }, status: 'running' }],
-        updatedAt: 210,
-      },
+          updatedAt: 210 },
     },
     runsByConversation: { 1: [slimWfRun, slimSubRun, liveSubRun] },
     locale: 'en',
@@ -897,15 +755,8 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
             ...slimWfRun,
             result: '## 总结\n\n工作流最终结论',
             nodes: [
-              node({
-                id: 'step-1',
-                kind: 'agent',
-                status: 'done',
-                label: '分析节点',
-                prompt: '完整提示词正文',
-                output: '### 节点结论\n\n- **通过** `step-1`',
-              }),
-              node({ id: 'act-1', kind: 'action', status: 'done', label: '写报告', output: 'action done' }),
+              node({ id: 'step-1', label: '分析节点', prompt: '完整提示词正文', output: '### 节点结论\n\n- **通过** `step-1`' }),
+              node({ id: 'act-1', kind: 'action', label: '写报告', output: 'action done' }),
             ],
           },
         }
@@ -919,15 +770,7 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
           run: {
             ...slimSubRun,
             result: '## 独立输出\n\n子代理完整正文',
-            nodes: [
-              node({
-                id: 'sub-1',
-                kind: 'agent',
-                status: 'done',
-                conversationId: 11,
-                output: '## 独立输出\n\n子代理完整正文',
-              }),
-            ],
+            nodes: [node({ id: 'sub-1', conversationId: 11, output: '## 独立输出\n\n子代理完整正文' })],
           },
         }
       }
@@ -935,27 +778,21 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     },
   })
 
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
-  try {
-    // 1. 挂载阶段零 inspect 请求（settled 独立子代理的详情体默认收起，单行副行统一展示）；展开工作流主卡片仍保持零 inspect 请求；所有副行无 corner-down-right SVG 图标且标签带冒号
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0)
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui) => {
+    const inspectCount = () => h.log.actions.filter((a) => a.actionId === 'inspect').length
+    assert.equal(inspectCount(), 0)
     const subCard = ui.container.querySelector('[data-run-id="wf_slim_sub"]')!
     assert.equal(subCard.querySelectorAll('.wf-node-details').length, 0, 'settled 独立子代理未展开时不渲染详情体')
     assert.equal(subCard.querySelector('.wf-node-subline-tag')?.textContent, 'Output: ')
     assert.match(subCard.querySelector('.helmx-exec-card-live')?.textContent ?? '', /子代理输出摘要/)
 
     const wfCard = ui.container.querySelector('[data-run-id="wf_slim_steps"]')!
-    const wfRunToggle = wfCard.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
-    await act(async () => {
-      wfRunToggle.click()
-    })
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 0, '仅展开工作流主卡片不得提前发起 inspect')
+    await actClick(wfCard.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
+    assert.equal(inspectCount(), 0, '仅展开工作流主卡片不得提前发起 inspect')
 
     const sublines = [...ui.container.querySelectorAll('.helmx-exec-card-live')]
     assert.equal(sublines.length, 2, '已完成嵌套工作流步骤保持干净单行，仅独立子代理(1)与实时运行子代理(1)渲染副行')
-    for (const subline of sublines) {
-      assert.equal(subline.querySelectorAll('svg').length, 0, '副行不得再渲染回车/拐角 SVG 图标')
-    }
+    for (const subline of sublines) assert.equal(subline.querySelectorAll('svg').length, 0, '副行不得再渲染回车/拐角 SVG 图标')
 
     const wfStepCards = [...wfCard.querySelectorAll('.wf-phase-nodes .helmx-exec-card')]
     assert.ok(wfStepCards[0]!.querySelector('.helmx-exec-card-live') === null, '已完成的嵌套工作流步骤不堆砌 Output 原始摘要副行')
@@ -965,143 +802,61 @@ test('DOM：ExecutionNodeRow 副行对齐 Swarm（零 corner-down-right、冒号
     assert.match(liveCard.querySelector('.helmx-exec-card-live')?.textContent ?? '', /read:/)
 
     // 2. 展开工作流瘦身步骤详情 -> 按需触发 1 次 inspect 并回填 MarkdownView；再展开总结果复用缓存不重发
-    const stepToggle = wfStepCards[0]!.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!
-    await act(async () => {
-      stepToggle.click()
-    })
+    await actClick(wfStepCards[0]!.querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
     await waitFor(() => wfStepCards[0]!.querySelector('.wf-node-md-box strong')?.textContent === '通过')
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1)
+    assert.equal(inspectCount(), 1)
     assert.match(wfStepCards[0]!.textContent ?? '', /完整提示词正文/)
 
-    const expandResultBtn = [...wfCard.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('Expand'))!
-    await act(async () => {
-      expandResultBtn.click()
-    })
+    await actClick(findButtonByText(wfCard, 'Expand'))
     await waitFor(() => wfCard.querySelector('.wf-result-box [data-testid="markdown-view"]') !== null)
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 1, '已命中同一 run inspect 缓存不重复请求')
+    assert.equal(inspectCount(), 1, '已命中同一 run inspect 缓存不重复请求')
 
     // 3. 展开 settled 独立瘦身子代理卡片 -> 按需触发 inspect，失败可重试，收起彻底隐藏详情体、再展开命中缓存
     const subCollapseBtn = subCard.querySelector<HTMLButtonElement>('.helmx-exec-card-disclosure[aria-expanded]')!
     assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
-    await act(async () => {
-      subCollapseBtn.click()
-    })
+    await actClick(subCollapseBtn)
     assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'true')
     await waitFor(() => (subCard.textContent ?? '').includes('子代理 inspect 暂时失败'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 2)
+    assert.equal(inspectCount(), 2)
 
-    const retrySubBtn = [...subCard.querySelectorAll('button')].find((b) => (b.textContent ?? '').trim() === 'Retry')!
-    await act(async () => {
-      retrySubBtn.click()
-    })
+    await actClick(findExactButton(subCard, 'Retry'))
     await waitFor(() => (subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3)
+    assert.equal(inspectCount(), 3)
 
-    // 收起彻底隐藏详情体，再展开命中缓存不重发 inspect
-    await act(async () => {
-      subCollapseBtn.click()
-    })
+    await actClick(subCollapseBtn)
     assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(subCard.querySelectorAll('.wf-node-md-box').length, 0)
 
-    await act(async () => {
-      subCollapseBtn.click()
-    })
+    await actClick(subCollapseBtn)
     assert.ok((subCard.querySelector('.wf-node-md-box')?.textContent ?? '').includes('子代理完整正文'))
-    assert.equal(h.log.actions.filter((a) => a.actionId === 'inspect').length, 3, '独立子代理命中缓存不重发 inspect')
-  } finally {
-    ui.unmount()
-  }
+    assert.equal(inspectCount(), 3, '独立子代理命中缓存不重发 inspect')
+  })
 })
 
 test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致默认收起；其余按时间倒序；用户展开态跨后台刷新与运行结束保持，手动收起绝不回弹（含时间线聚焦与独立子代理）', async () => {
   const rootConv = summary(1, 'idle')
-  const convBlocked = makeConvSummary(11, {
-    parentConversationId: 1,
-    status: 'blocked',
-    pendingAskCount: 1,
-    title: '审批子会话',
-    updatedAt: 50,
-  })
-  const convWorking = makeConvSummary(12, {
-    parentConversationId: 1,
-    status: 'working',
-    title: '执行子会话',
-    doing: 'bash: pnpm verify',
-    updatedAt: 80,
-  })
-  const convSubFailed = makeConvSummary(13, {
-    parentConversationId: 1,
-    status: 'error',
-    title: '历史失败子代理',
-    updatedAt: 200,
-  })
-  const convGrandchild = makeConvSummary(23, {
-    parentConversationId: 13,
-    status: 'error',
-    title: '嵌套失败孙子会话',
-    updatedAt: 200,
-  })
+  const convBlocked = makeConvSummary(11,
+    { parentConversationId: 1, status: 'blocked', pendingAskCount: 1, title: '审批子会话', updatedAt: 50 })
+  const convWorking = makeConvSummary(12,
+    { parentConversationId: 1, status: 'working', title: '执行子会话', doing: 'bash: pnpm verify', updatedAt: 80 })
+  const convSubFailed = makeConvSummary(13,
+    { parentConversationId: 1, status: 'error', title: '历史失败子代理', updatedAt: 200 })
+  const convGrandchild = makeConvSummary(23,
+    { parentConversationId: 13, status: 'error', title: '嵌套失败孙子会话', updatedAt: 200 })
 
-  const rBlocked = run({
-    id: 'wf_blocked',
-    kind: 'workflow',
-    name: '等审批工作流',
-    status: 'running',
-    createdAt: 10,
-    updatedAt: 50,
-    nodes: [node({ id: 'b1', kind: 'agent', status: 'running', conversationId: 11 })],
-  })
-  const rWorking = run({
-    id: 'wf_working',
-    kind: 'workflow',
-    name: '运行中工作流',
-    status: 'running',
-    createdAt: 20,
-    updatedAt: 80,
-    nodes: [node({ id: 'w1', kind: 'agent', status: 'running', conversationId: 12 })],
-  })
-  const rNewDone = run({
-    id: 'wf_new_done',
-    kind: 'workflow',
-    name: '较新完成工作流',
-    status: 'completed',
-    createdAt: 400,
-    updatedAt: 500,
-    result: '### 完成报告\n\n一切正常',
-    hasResult: true,
-    nodes: [node({ id: 'd1', kind: 'action', status: 'done', label: 'ok' })],
-  })
-  const rOldFailed = run({
-    id: 'wf_old_failed',
-    kind: 'workflow',
-    name: '更早失败工作流',
-    status: 'failed',
-    error: '上游报错',
-    createdAt: 300,
-    updatedAt: 400,
-    nodes: [node({ id: 'f1', kind: 'action', status: 'failed', label: 'fail' })],
-  })
-  const rSubFailed = run({
-    id: 'wf_sub_failed',
-    kind: 'subagent',
-    name: '更早失败子代理',
-    status: 'failed',
-    error: '子代理执行异常',
-    createdAt: 150,
-    updatedAt: 200,
-    nodes: [{ id: 's1', kind: 'agent', status: 'failed', conversationId: 13 }],
-  })
-  const rGrandSub = run({
-    id: 'wf_grand_sub',
-    kind: 'subagent',
-    conversationId: 13,
-    name: '孙子任务',
-    status: 'failed',
-    createdAt: 160,
-    updatedAt: 200,
-    nodes: [{ id: 'g1', kind: 'agent', status: 'failed', conversationId: 23 }],
-  })
+  const rBlocked = run({ id: 'wf_blocked', kind: 'workflow', name: '等审批工作流', createdAt: 10, updatedAt: 50,
+    nodes: [node({ id: 'b1', status: 'running', conversationId: 11 })] })
+  const rWorking = run({ id: 'wf_working', kind: 'workflow', name: '运行中工作流', createdAt: 20, updatedAt: 80,
+    nodes: [node({ id: 'w1', status: 'running', conversationId: 12 })] })
+  const rNewDone = run({ id: 'wf_new_done', kind: 'workflow', name: '较新完成工作流', status: 'completed', createdAt: 400,
+    updatedAt: 500, result: '### 完成报告\n\n一切正常', hasResult: true,
+      nodes: [node({ id: 'd1', kind: 'action', label: 'ok' })] })
+  const rOldFailed = run({ id: 'wf_old_failed', kind: 'workflow', name: '更早失败工作流', status: 'failed', error: '上游报错',
+    createdAt: 300, updatedAt: 400, nodes: [node({ id: 'f1', kind: 'action', status: 'failed', label: 'fail' })] })
+  const rSubFailed = run({ id: 'wf_sub_failed', kind: 'subagent', name: '更早失败子代理', status: 'failed', error: '子代理执行异常',
+    createdAt: 150, updatedAt: 200, nodes: [node({ id: 's1', status: 'failed', conversationId: 13 })] })
+  const rGrandSub = run({ id: 'wf_grand_sub', kind: 'subagent', conversationId: 13, name: '孙子任务', status: 'failed',
+    createdAt: 160, updatedAt: 200, nodes: [node({ id: 'g1', status: 'failed', conversationId: 23 })] })
 
   const h = createWorkflowHostHarness({
     conversationId: 1,
@@ -1111,80 +866,57 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致
   })
 
   // 1. 无聚焦参数进入：blocked & working 仍置顶，但与已结束卡片一样默认收起；done / failed 按时间倒序
-  const ui1 = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui1) => {
     const orderedIds = [...ui1.container.querySelectorAll('.wf-workbench-item')].map((el) =>
-      el.getAttribute('data-run-id'),
-    )
+      el.getAttribute('data-run-id'))
     assert.deepEqual(orderedIds, ['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed', 'wf_sub_failed'])
 
     const card = (runId: string): Element => ui1.container.querySelector(`[data-run-id="${runId}"]`)!
-    const expandedOf = (runId: string): string | null | undefined =>
+    const expandedOf = (runId: string) =>
       card(runId).querySelector('.helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded')
-    const clickRunToggle = async (runId: string): Promise<void> => {
-      await act(async () => {
-        card(runId).querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!.click()
-      })
-    }
+    const clickRunToggle = (runId: string) =>
+      actClick(card(runId).querySelector<HTMLButtonElement>('.helmx-exec-card-main[aria-expanded]')!)
 
-    assert.equal(expandedOf('wf_blocked'), 'false', 'blocked 工作流与已结束卡片一致默认收起')
-    assert.equal(expandedOf('wf_working'), 'false', 'running 工作流与已结束卡片一致默认收起')
-    assert.equal(expandedOf('wf_new_done'), 'false')
-    assert.equal(expandedOf('wf_old_failed'), 'false')
-    assert.equal(
-      card('wf_sub_failed').querySelector('.helmx-exec-card-disclosure')?.getAttribute('aria-expanded'),
-      'false',
-      'settled 失败独立子代理默认收起详情与子树',
-    )
+    for (const id of ['wf_blocked', 'wf_working', 'wf_new_done', 'wf_old_failed']) {
+      assert.equal(expandedOf(id), 'false')
+    }
+    assert.equal(card('wf_sub_failed').querySelector('.helmx-exec-card-disclosure')?.getAttribute('aria-expanded'),
+      'false', 'settled 失败独立子代理默认收起详情与子树')
     assert.ok(card('wf_working').querySelector('.wf-run-body') === null, '未展开的 running 卡片不渲染详情体')
     assert.ok(card('wf_sub_failed').querySelector('.wf-node-children') === null, '未展开时子树隐藏')
+    assert.ok(card('wf_working').querySelector(
+      ':scope > .helmx-exec-card > .helmx-exec-card-header .btn-danger') === null, '工作流卡头部不渲染中止按钮')
 
-    // 运行中工作流顶栏无中止按钮，中止落在展开详情底部并经 ConfirmDialog 二次确认
-    assert.ok(
-      card('wf_working').querySelector(':scope > .helmx-exec-card > .helmx-exec-card-header .btn-danger') === null,
-      '工作流卡头部不渲染中止按钮',
-    )
     await clickRunToggle('wf_working')
     assert.equal(expandedOf('wf_working'), 'true')
-    assert.ok(
-      card('wf_working').querySelector('.wf-detail-danger-footer .btn-danger') !== null,
-      '展开后的工作流详情底部保留受保护的中止按钮',
-    )
+    assert.ok(card('wf_working').querySelector('.wf-detail-danger-footer .btn-danger') !== null,
+      '展开后的工作流详情底部保留受保护的中止按钮')
 
-    // 待审批 Ask 横幅只存在于点开后的 blocked 详情里
     await clickRunToggle('wf_blocked')
     assert.match(card('wf_blocked').textContent ?? '', /Approval required in child agent/)
 
-    // 展开 done 卡片后 Result 有 CopyButton
     await clickRunToggle('wf_new_done')
     assert.ok(card('wf_new_done').querySelector('.wf-result-actions button') !== null, '工作台结果区包含 CopyButton')
 
-    // 后台刷新（updatedAt 推进）不改变任何展开态：点开的保持展开，未点开的保持收起
-    await act(async () => {
-      h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 85 }, rNewDone, rBlocked, rGrandSub])
-    })
-    assert.equal(expandedOf('wf_working'), 'true', '用户点开的 running 卡片在后台刷新后保持展开')
-    assert.equal(expandedOf('wf_blocked'), 'true', '用户点开的 blocked 卡片在后台刷新后保持展开')
-    assert.equal(expandedOf('wf_new_done'), 'true', '用户点开的 done 卡片在后台刷新后保持展开')
-    assert.equal(expandedOf('wf_old_failed'), 'false', '未点开的卡片不因后台刷新自动展开')
+    // 后台刷新（updatedAt 推进）不改变任何展开态
+    await act(async () => { h.setRuns(1,
+      [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 85 }, rNewDone, rBlocked, rGrandSub]) })
+    assert.equal(expandedOf('wf_working'), 'true')
+    assert.equal(expandedOf('wf_blocked'), 'true')
+    assert.equal(expandedOf('wf_new_done'), 'true')
+    assert.equal(expandedOf('wf_old_failed'), 'false')
 
-    // 用户手动折叠 running 的 wf_working，随后 runs 再次更新（updatedAt 刷新），绝不自动回弹打开
+    // 用户手动折叠 running 的 wf_working，随后 runs 再次更新绝不回弹打开
     await clickRunToggle('wf_working')
     assert.equal(expandedOf('wf_working'), 'false')
-    await act(async () => {
-      h.setRuns(1, [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 90 }, rNewDone, rBlocked, rGrandSub])
-    })
-    assert.equal(expandedOf('wf_working'), 'false', '用户手动收起的 running 卡片不得在后台刷新时回弹打开')
+    await act(async () => { h.setRuns(1,
+      [rOldFailed, rSubFailed, { ...rWorking, updatedAt: 90 }, rNewDone, rBlocked, rGrandSub]) })
+    assert.equal(expandedOf('wf_working'), 'false')
 
-    // 用户点开过的 wf_blocked 在子审批与运行一并结束（settled failed）后仍保持展开（与已结束卡片一致）；未点开的仍收起
+    // 运行结束不改变用户点开的展开态
     await act(async () => {
-      h.setConversations([
-        rootConv,
-        { ...convBlocked, status: 'error', pendingAskCount: 0, updatedAt: 95 },
-        convWorking,
-        convSubFailed,
-        convGrandchild,
-      ])
+      h.setConversations([rootConv, { ...convBlocked, status: 'error', pendingAskCount: 0, updatedAt: 95 }, convWorking,
+        convSubFailed, convGrandchild])
       h.setRuns(1, [
         rOldFailed,
         rSubFailed,
@@ -1194,74 +926,44 @@ test('WorkflowWorkbenchPanel：running/blocked 置顶但与已结束卡片一致
         rGrandSub,
       ])
     })
-    assert.equal(expandedOf('wf_blocked'), 'true', '运行结束不改变用户点开的展开态')
-    assert.equal(expandedOf('wf_old_failed'), 'false', '未点开的卡片在运行结束后仍保持收起')
+    assert.equal(expandedOf('wf_blocked'), 'true')
+    assert.equal(expandedOf('wf_old_failed'), 'false')
 
     // 失败独立子代理可点开展示嵌套子树，再点必须能关闭
     const subCollapseBtn = ui1.container.querySelector<HTMLButtonElement>(
-      '[data-run-id="wf_sub_failed"] .helmx-exec-card-disclosure',
-    )!
-    await act(async () => {
-      subCollapseBtn.click()
-    })
+      '[data-run-id="wf_sub_failed"] .helmx-exec-card-disclosure')!
+    await actClick(subCollapseBtn)
     assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'true')
     assert.ok(ui1.container.querySelector('[data-run-id="wf_sub_failed"] .wf-node-children') !== null)
-    await act(async () => {
-      subCollapseBtn.click()
-    })
+    await actClick(subCollapseBtn)
     assert.equal(subCollapseBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(ui1.container.querySelectorAll('[data-run-id="wf_sub_failed"] .wf-node-children').length, 0)
-  } finally {
-    ui1.unmount()
-  }
+  })
 
   // 2. 从时间线带 params.runId 聚焦进入：仅首次默认展开；点关闭后重渲染与 runs 刷新绝不弹回
   const focusParams = { runId: 'wf_old_failed' }
-  const ui2 = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: focusParams }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv, params: focusParams }), async (ui2) => {
     const failedToggle = ui2.container.querySelector<HTMLButtonElement>('[data-run-id="wf_old_failed"] .helmx-exec-card-main[aria-expanded]')!
     assert.equal(failedToggle.getAttribute('aria-expanded'), 'true', '时间线跳转目标首次展开')
-    await act(async () => {
-      failedToggle.click()
-    })
+    await actClick(failedToggle)
     assert.equal(failedToggle.getAttribute('aria-expanded'), 'false', '点击收起必须立刻关上')
 
     ui2.rerender(e(WorkflowWorkbenchPanel, { conversation: { ...rootConv, updatedAt: 999 }, params: focusParams }))
-    await act(async () => {
-      await Promise.resolve()
-    })
+    await flushAct()
     assert.equal(
-      ui2.container.querySelector('[data-run-id="wf_old_failed"] .helmx-exec-card-main[aria-expanded]')?.getAttribute('aria-expanded'),
-      'false',
-      '带同 params 刷新后绝不回弹展开',
-    )
-  } finally {
-    ui2.unmount()
-  }
+      ui2.container.querySelector('[data-run-id="wf_old_failed"] .helmx-exec-card-main[aria-expanded]')?.getAttribute(
+        'aria-expanded'), 'false', '带同 params 刷新后绝不回弹展开')
+  })
 })
 
 test('WorkflowWorkbenchPanel：working 子代理按创建锚点旧→新固定展示，后台 updatedAt 刷新不跳位；结束后按 updatedAt 回到已结束区', async () => {
   const rootConv = summary(1, 'idle')
   const convOld = makeConvSummary(11, { parentConversationId: 1, status: 'working', title: '先启动子代理', createdAt: 100, updatedAt: 100 })
   const convNew = makeConvSummary(12, { parentConversationId: 1, status: 'working', title: '后启动子代理', createdAt: 300, updatedAt: 300 })
-  const rOld = run({
-    id: 'wf_sub_old',
-    kind: 'subagent',
-    name: 'subagent',
-    status: 'running',
-    createdAt: 90,
-    updatedAt: 100,
-    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 11 })],
-  })
-  const rNew = run({
-    id: 'wf_sub_new',
-    kind: 'subagent',
-    name: 'subagent',
-    status: 'running',
-    createdAt: 290,
-    updatedAt: 300,
-    nodes: [node({ id: 's1', kind: 'agent', status: 'running', conversationId: 12 })],
-  })
+  const rOld = run({ id: 'wf_sub_old', kind: 'subagent', name: 'subagent', createdAt: 90, updatedAt: 100,
+    nodes: [node({ id: 's1', status: 'running', conversationId: 11 })] })
+  const rNew = run({ id: 'wf_sub_new', kind: 'subagent', name: 'subagent', createdAt: 290, updatedAt: 300,
+    nodes: [node({ id: 's1', status: 'running', conversationId: 12 })] })
 
   const h = createWorkflowHostHarness({
     conversationId: 1,
@@ -1269,34 +971,23 @@ test('WorkflowWorkbenchPanel：working 子代理按创建锚点旧→新固定�
     runsByConversation: { 1: [rNew, rOld] },
     locale: 'en',
   })
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: rootConv }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: rootConv }), async (ui) => {
     const order = () =>
       [...ui.container.querySelectorAll('.wf-workbench-item')].map((el) => el.getAttribute('data-run-id'))
     assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'], '同桶 working 子代理按创建锚点旧→新，与输入顺序无关')
 
-    // 后启动的子代理持续推进 updatedAt（旧实现会跳到最前）
-    await act(async () => {
-      h.setRuns(1, [rOld, { ...rNew, updatedAt: 99_000 }])
-    })
+    await act(async () => { h.setRuns(1, [rOld, { ...rNew, updatedAt: 99_000 }]) })
     assert.deepEqual(order(), ['wf_sub_old', 'wf_sub_new'], 'updatedAt 推进不得让后启动子代理跳位')
     assert.ok(ui.container.textContent!.includes('后启动子代理'))
 
-    // 先启动子代理结束：离开活跃区，落在 working 之后（已结束区按 updatedAt 倒序）
     await act(async () => {
       h.setConversations([rootConv, convNew, { ...convOld, status: 'done' }])
-      h.setRuns(1, [
-        { ...rOld, status: 'completed', updatedAt: 99_000, nodes: [node({ id: 's1', kind: 'agent', status: 'done', conversationId: 11 })] },
-        rNew,
-      ])
+      h.setRuns(1,
+        [{ ...rOld, status: 'completed', updatedAt: 99_000, nodes: [node({ id: 's1', conversationId: 11 })] }, rNew])
     })
     assert.deepEqual(order(), ['wf_sub_new', 'wf_sub_old'], '已结束项回到已结束区且排在活跃项之后')
     assert.equal(
-      ui.container.querySelector('[data-run-id="wf_sub_old"] .helmx-exec-card-disclosure')?.getAttribute('aria-expanded'),
-      'false',
-      '结束后的独立子代理卡片默认收起',
-    )
-  } finally {
-    ui.unmount()
-  }
+      ui.container.querySelector('[data-run-id="wf_sub_old"] .helmx-exec-card-disclosure')?.getAttribute(
+        'aria-expanded'), 'false', '结束后的独立子代理卡片默认收起')
+  })
 })

@@ -16,315 +16,193 @@
  * deferred faux 响应阻塞工具返回，确保在「工具仍在执行」时检查运行期关联。
  */
 
-import {
-  fauxAssistantMessage,
-  fauxToolCall,
-} from '@earendil-works/pi-ai/providers/faux'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import { createHelmx } from '../../hub/src/app.js'
-import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
-import { createEnvFabric } from '@helmx/envfabric'
 import type { TurnSettledPayload } from '@helmx/protocol'
-import { EventHub, HelmxStore, openHelmxDatabase } from '@helmx/kernel/testing'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { cleanupDir, deferred, makeConversationSummary, makeFauxProvider, makeTempDir, useTempDir, type Deferred } from './helpers/plugin-test-env.js'
+import {
+  deferred,
+  fauxToolMsg,
+  openMinimalRuntime,
+  useTempDir,
+  waitFor,
+  type Deferred,
+} from './helpers/plugin-test-env.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
+import { makeWorkflowServiceEnv } from './helpers/workflow-plugin-host-harness.js'
 
-/** 慢速脚本：每个 agent 调用真实 spawn 子会话（faux 子会话脚本慢速流式输出）。 */
 const SLOW_SCRIPT =
   'export const meta = { name: "slow-link", description: "t" }\n' +
   'const a = await agent("s1", { prompt: "慢任务" }); return a'
+const FAST_SCRIPT = 'export const meta = { name: "fast-link", description: "t" }\nreturn 7'
 
-const FAST_SCRIPT =
-  'export const meta = { name: "fast-link", description: "t" }\nreturn 7'
+type RunSummaryRow = { id: string; name: string; parentToolCallId?: string; status: string }
+const listRunsOf = (kernel: { plugins: { invokeAction: (p: string, a: string, i: Record<string,
+  unknown>) => Promise<unknown> } }) =>
+  (kernel.plugins.invokeAction('builtin:workflow', 'runs',
+    {}) as Promise<{ runs: RunSummaryRow[] }>).then((r) => r.runs)
 
-test('工具链精确关联：parentToolCallId 经受信 context 注入 run，双并行不串扰，重启保留', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-calllink-'))
-  const faux = makeFauxProvider()
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
-  try {
-    // --- 1. 快速 run：完成后 summary.parentToolCallId 即真实工具 callId ---
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('SubagentWorkflow', { script: FAST_SCRIPT, background: false }, { id: 'call-fast-1' })],
-        { stopReason: 'toolUse' },
-      ),
-      fauxAssistantMessage('快完成'),
-    ])
-    await app.kernel.conversations.submitInput(1, '跑快工作流')
-    await app.kernel.conversations.waitForIdle(1)
-    const listRuns = () =>
-      (app.kernel.plugins.invokeAction('builtin:workflow', 'runs', {}) as Promise<{ runs: Array<{ id: string; name: string; parentToolCallId?: string; status: string }> }>).then((r) => r.runs)
-    const runsAfterFast = await listRuns()
-    const fastRun = runsAfterFast.find((r) => r.name === 'fast-link')
-    assert.ok(fastRun, '快 run 应存在')
-    assert.equal(fastRun.parentToolCallId, 'call-fast-1', 'summary 应携带真实工具 callId')
+test('工具链精确关联：parentToolCallId 经受信 context 注入 run，双并行不串扰，重启保留', async (t) => {
+  const dir = useTempDir(t, 'helmx-wf-calllink-')
+  const h1 = await openHelmxApp({ t, dataDir: dir })
 
-    // --- 2. 慢速 run：工具执行期间（run 已创建、工具未返回）按 callId 精确取 ---
-    // 子代理（faux 子会话）不设响应 -> subagent 工具等待，父回合工具在途。
-    faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('SubagentWorkflow', { script: SLOW_SCRIPT, background: false }, { id: 'call-slow-2' })],
-        { stopReason: 'toolUse' },
-      ),
-      fauxAssistantMessage('慢完成'),
-    ])
-    const slowTurn = app.kernel.conversations.submitInput(1, '跑慢工作流')
-    // 轮询等待 run 出现（真实引擎异步启动），此时工具必然尚未返回。
-    let slowRun: { id: string; parentToolCallId?: string; status: string } | undefined
-    for (let i = 0; i < 200; i++) {
-      slowRun = (await listRuns()).find((r) => r.name === 'slow-link')
-      if (slowRun !== undefined) break
-      await new Promise((r) => setTimeout(r, 20))
-    }
-    assert.ok(slowRun, '慢 run 应在工具返回前创建')
-    assert.equal(slowRun.status, 'running')
-    assert.equal(slowRun.parentToolCallId, 'call-slow-2', '运行期关联不等工具返回')
+  // 1. 快速 run
+  h1.faux.setResponses([
+    fauxToolMsg('SubagentWorkflow', { script: FAST_SCRIPT, background: false }, { id: 'call-fast-1' }),
+    fauxAssistantMessage('快完成'),
+  ])
+  await h1.kernel.conversations.submitInput(1, '跑快工作流')
+  await h1.kernel.conversations.waitForIdle(1)
+  const fastRun = (await listRunsOf(h1.kernel)).find((r) => r.name === 'fast-link')
+  assert.ok(fastRun && fastRun.parentToolCallId === 'call-fast-1')
 
-    // 双 run 并存（一完成一运行）：按各自 callId 取互不串扰（不猜 running/最新）。
-    const runsNow = await listRuns()
-    assert.equal(
-      runsNow.find((r) => r.parentToolCallId === 'call-fast-1')?.id,
-      fastRun.id,
-      '快 run 仍按 callId 精确命中',
-    )
-    assert.equal(
-      runsNow.find((r) => r.parentToolCallId === 'call-slow-2')?.id,
-      slowRun.id,
-      '慢 run 不被快 run 抢占',
-    )
+  // 2. 慢速 run：运行期不等工具返回即按 callId 精确命中
+  h1.faux.setResponses([
+    fauxToolMsg('SubagentWorkflow', { script: SLOW_SCRIPT, background: false }, { id: 'call-slow-2' }),
+    fauxAssistantMessage('慢完成'),
+  ])
+  const slowTurn = h1.kernel.conversations.submitInput(1, '跑慢工作流')
+  let slowRun: RunSummaryRow | undefined
+  await waitFor(
+    async () => {
+      slowRun = (await listRunsOf(h1.kernel)).find((r) => r.name === 'slow-link')
+      return slowRun !== undefined
+    },
+    { timeoutMs: 4_000, intervalMs: 20 },
+  )
+  assert.ok(slowRun && slowRun.status === 'running' && slowRun.parentToolCallId === 'call-slow-2')
 
-    // 中止慢 run 收尾（子会话无响应会阻塞），并等待工具回合结束。
-    await app.kernel.plugins.invokeAction('builtin:workflow', 'abort', { runId: slowRun.id })
-    await slowTurn.catch(() => {})
-    await app.kernel.conversations.waitForIdle(1).catch(() => {})
-  } finally {
-    await app.close().catch(() => {})
-  }
+  const runsNow = await listRunsOf(h1.kernel)
+  assert.equal(runsNow.find((r) => r.parentToolCallId === 'call-fast-1')?.id, fastRun.id)
+  assert.equal(runsNow.find((r) => r.parentToolCallId === 'call-slow-2')?.id, slowRun.id)
 
-  // --- 3. 重启（同 dataDir）：历史 run 的 parentToolCallId 持久保留 ---
-  const fauxReopened = makeFauxProvider()
-  const reopened = await createHelmx({ buildProvider: createPluginBuildProvider(),
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    providers: [fauxReopened.provider],
-  })
-  const listRunsReopened = () =>
-    (reopened.kernel.plugins.invokeAction('builtin:workflow', 'runs', {}) as Promise<{ runs: Array<{ id: string; name: string; parentToolCallId?: string; status: string }> }>).then((r) => r.runs)
-  try {
-    const fast = (await listRunsReopened()).find((r) => r.name === 'fast-link')
-    assert.ok(fast)
-    assert.equal(fast.parentToolCallId, 'call-fast-1', '重启后 parentToolCallId 保留')
-    const slow = (await listRunsReopened()).find((r) => r.name === 'slow-link')
-    assert.ok(slow)
-    assert.equal(slow.parentToolCallId, 'call-slow-2')
-    assert.equal(slow.status, 'aborted', '重启前已中止的 run 保持 aborted')
-  } finally {
-    await reopened.close().catch(() => {})
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await h1.kernel.plugins.invokeAction('builtin:workflow', 'abort', { runId: slowRun.id })
+  await slowTurn.catch(() => {})
+  await h1.kernel.conversations.waitForIdle(1).catch(() => {})
+  await h1.close()
+
+  // 3. 重启保留 parentToolCallId 与 aborted 终态
+  const h2 = await openHelmxApp({ t, dataDir: dir })
+  const reopenedRuns = await listRunsOf(h2.kernel)
+  assert.equal(reopenedRuns.find((r) => r.name === 'fast-link')?.parentToolCallId, 'call-fast-1')
+  const slow = reopenedRuns.find((r) => r.name === 'slow-link')
+  assert.ok(slow && slow.parentToolCallId === 'call-slow-2' && slow.status === 'aborted')
 })
 
-test('run() 无受信 context（HTTP/CLI 路径事实）：run 无 parentToolCallId；HTTP body 字段被拒', async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-nolink-'))
-  const database = await openHelmxDatabase(dataDir)
-  const store = new HelmxStore(database)
-  await store.load()
-  const kv = createMemoryKvStore()
-  const events = new EventHub({
-    initialSeq: 0,
-    snapshot: () => ({ seq: 0, conversations: [], pendingAsks: [], plugins: [], ui: [], pluginDocs: [] }),
-  })
-  const host: WorkflowServiceHost = {
-    async spawnAgent() {
-      return '结果'
-    },
-    async invokeAction() {
-      throw new Error('此测试不调用动作')
-    },
-    listActions: () => [],
-    getConversation: (id) =>
-      makeConversationSummary({ id, title: 't', cwd: dataDir, model: 'm', createdAt: 0, updatedAt: 0 }),
-    async abortConversationGuarded() {},
-    emitEvent: (type, payload) => events.publish(type, payload),
-  }
-  const service = new WorkflowService({ dataDir, kv, host })
-  try {
-    // 直接调用（HTTP/CLI 相同路径）：不传 context -> 无 parentToolCallId。
-    const summary = await service.run({ conversationId: 1, script: FAST_SCRIPT })
-    assert.equal(summary.parentToolCallId, undefined, '无受信 context 时绝不虚构关联')
-    // 受信 context 注入（仅内部通道可及）。
-    const linked = await service.run({ conversationId: 1, script: FAST_SCRIPT }, { parentToolCallId: 'call-internal-9' })
-    assert.equal(linked.parentToolCallId, 'call-internal-9')
-    await service.wait(linked.id)
-  } finally {
-    await service.close().catch(() => {})
-    events.close()
-    await store.close().catch(() => {})
-    await database.close().catch(() => {})
-    rmSync(dataDir, { recursive: true, force: true })
-  }
+test('run() 无受信 context（HTTP/CLI 路径事实）：run 无 parentToolCallId；HTTP body 字段被拒', async (t) => {
+  const { service } = makeWorkflowServiceEnv(t, undefined, undefined, undefined, 'helmx-wf-nolink-')
+  const summary = await service.run({ conversationId: 1, script: FAST_SCRIPT })
+  assert.equal(summary.parentToolCallId, undefined, '无受信 context 时绝不虚构关联')
+  const linked = await service.run({ conversationId: 1, script: FAST_SCRIPT }, { parentToolCallId: 'call-internal-9' })
+  assert.equal(linked.parentToolCallId, 'call-internal-9')
+  await service.wait(linked.id)
 })
 
 test('run 动作 inputSchema 不得注入 parentToolCallId（additionalProperties:false 拒绝未知字段）', async (t) => {
-  // 编排已剥离为插件动作：run 的 inputSchema 不含 parentToolCallId 且
-  // additionalProperties:false——语义冒充在动作边界被拒绝，内部元数据仅
-  // 受信工具上下文（PluginToolContext.callId）可注入。
-  const dataDir = useTempDir(t, 'helmx-wf-schema-')
-  const faux = makeFauxProvider()
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
-  try {
-    const manifests = app.kernel.plugins.listActions()
-    const runManifest = manifests.find((m) => m.pluginId === 'builtin:workflow' && m.id === 'run')
-    assert.ok(runManifest, 'builtin:workflow run 动作应存在')
-    assert.equal(runManifest.inputSchema.additionalProperties, false)
-    assert.equal(Object.prototype.hasOwnProperty.call(runManifest.inputSchema.properties ?? {}, 'parentToolCallId'), false)
-    // 语义冒充（同名写入 input）被动作输入校验拒绝。
-    await assert.rejects(
-      () => app.kernel.plugins.invokeAction('builtin:workflow', 'run', { script: FAST_SCRIPT, parentToolCallId: 'call-forged' } as never),
-      (e: unknown) => e instanceof Error && /must not have additional properties/i.test(e.message),
-    )
-  } finally {
-    await app.close().catch(() => {})
-  }
+  const { kernel } = await openHelmxApp({ t, prefix: 'helmx-wf-schema-' })
+  const runManifest = kernel.plugins.listActions().find((m) => m.pluginId === 'builtin:workflow' && m.id === 'run')
+  assert.ok(runManifest, 'builtin:workflow run 动作应存在')
+  assert.equal(runManifest.inputSchema.additionalProperties, false)
+  assert.equal(Object.prototype.hasOwnProperty.call(runManifest.inputSchema.properties ?? {}, 'parentToolCallId'),
+    false)
+  await assert.rejects(
+    () => kernel.plugins.invokeAction('builtin:workflow', 'run',
+      { script: FAST_SCRIPT, parentToolCallId: 'call-forged' } as never),
+    (e: unknown) => e instanceof Error && /must not have additional properties/i.test(e.message),
+  )
 })
-
-async function openSettlementFixture() {
-  const dataDir = await makeTempDir('helmx-settlement-')
-  const faux = makeFauxProvider()
-  const kernel = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    dataDir,
-    cwd: dataDir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
-  return {
-    kernel,
-    faux,
-    async close() {
-      try { await kernel.close() } finally { await cleanupDir(dataDir) }
-    },
-  }
-}
 
 const nextLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-test('waitForIdle 等待真实回合的异步 turn_settled，回调携带已推进的终态水位', async () => {
-  const env = await openSettlementFixture()
+test('waitForIdle 等待真实回合的异步 turn_settled，回调携带已推进的终态水位', async (t) => {
+  const env = await openMinimalRuntime([], { t, prefix: 'helmx-settlement-' })
   const started = deferred()
   const release = deferred()
+  t.onTestFinished(() => release.resolve())
   let settled = false
   let settlement: TurnSettledPayload | undefined
-  try {
-    await env.kernel.plugins.register({
-      id: 'test:async-settlement',
-      definePlugin(ctx) {
-        ctx.hook.onTurnSettled(async (turn) => {
-          settlement = turn
-          started.resolve()
-          await release.promise
-          settled = true
-        })
-      },
-    })
-    env.faux.setResponses([fauxAssistantMessage('完成')])
-    await env.kernel.conversations.submitInput(1, '执行任务')
-    await started.promise
-    assert.equal(settlement!.conversation.completionSeq, env.kernel.conversations.getConversation(1).completionSeq)
-    assert.equal(settlement!.conversation.stateChangeSeq, env.kernel.conversations.getConversation(1).stateChangeSeq)
-    assert.equal(settlement!.conversation.status, 'done')
-    let idleReturned = false
-    const waiting = env.kernel.conversations.waitForIdle(1).then(() => { idleReturned = true })
-    await nextLoop()
-    assert.equal(idleReturned, false, '异步结算尚未完成，不应返回空闲')
-    release.resolve()
-    await waiting
-    assert.equal(settled, true)
-  } finally {
-    release.resolve()
-    await env.close()
-  }
+  await env.kernel.plugins.register({
+    id: 'test:async-settlement',
+    definePlugin(ctx) {
+      ctx.hook.onTurnSettled(async (turn) => {
+        settlement = turn
+        started.resolve()
+        await release.promise
+        settled = true
+      })
+    },
+  })
+  env.faux.setResponses([fauxAssistantMessage('完成')])
+  await env.kernel.conversations.submitInput(1, '执行任务')
+  await started.promise
+  assert.equal(settlement!.conversation.completionSeq, env.kernel.conversations.getConversation(1).completionSeq)
+  assert.equal(settlement!.conversation.stateChangeSeq, env.kernel.conversations.getConversation(1).stateChangeSeq)
+  assert.equal(settlement!.conversation.status, 'done')
+  let idleReturned = false
+  const waiting = env.kernel.conversations.waitForIdle(1).then(() => { idleReturned = true })
+  await nextLoop()
+  assert.equal(idleReturned, false, '异步结算尚未完成，不应返回空闲')
+  release.resolve()
+  await waiting
+  assert.equal(settled, true)
 })
 
-test('输入 Hook 等待期间关停，释放后拒绝写入和启动新回合', async () => {
-  const env = await openSettlementFixture()
+test('输入 Hook 等待期间关停，释放后拒绝写入和启动新回合', async (t) => {
+  const env = await openMinimalRuntime([], { t, prefix: 'helmx-settlement-' })
   const entered = deferred()
   const release = deferred()
-  let submission: Promise<unknown> | undefined
-  try {
-    await env.kernel.plugins.register({
-      id: 'test:closing-input',
-      definePlugin(ctx) {
-        ctx.hook.onInput(async () => {
-          entered.resolve()
-          await release.promise
-        })
-      },
-    })
-    env.faux.setResponses([fauxAssistantMessage('不应启动')])
-    submission = env.kernel.conversations.submitInput(1, '待入队的后台汇报').catch((error: unknown) => error)
-    await entered.promise
-    await env.kernel.close()
-    release.resolve()
-    assert.equal((await submission as { code?: string }).code, 'runtime_closed')
-    assert.equal(env.faux.getPendingResponseCount(), 1)
-  } finally {
-    release.resolve()
-    await submission
-    await env.close()
-  }
+  t.onTestFinished(() => release.resolve())
+  await env.kernel.plugins.register({
+    id: 'test:closing-input',
+    definePlugin(ctx) {
+      ctx.hook.onInput(async () => {
+        entered.resolve()
+        await release.promise
+      })
+    },
+  })
+  env.faux.setResponses([fauxAssistantMessage('不应启动')])
+  const submission = env.kernel.conversations.submitInput(1, '待入队的后台汇报').catch((error: unknown) => error)
+  await entered.promise
+  await env.close()
+  release.resolve()
+  assert.equal(((await submission) as { code?: string }).code, 'runtime_closed')
+  assert.equal(env.faux.getPendingResponseCount(), 1)
 })
 
-test('close 等待所有并发会话的结算，不仅等待最后发起的一项', async () => {
-  const env = await openSettlementFixture()
+test('close 等待所有并发会话的结算，不仅等待最后发起的一项', async (t) => {
+  const env = await openMinimalRuntime([], { t, prefix: 'helmx-settlement-' })
   const bothStarted = deferred()
   const order: number[] = []
   const releases = new Map<number, Deferred<void>>()
-  let closing: Promise<void> | undefined
-  try {
-    const second = await env.kernel.conversations.createConversation({})
-    releases.set(1, deferred())
-    releases.set(second.id, deferred())
-    await env.kernel.plugins.register({
-      id: 'test:concurrent-settlement',
-      definePlugin(ctx) {
-        ctx.hook.onTurnSettled(async (turn) => {
-          order.push(turn.conversation.id)
-          if (order.length === 2) bothStarted.resolve()
-          await releases.get(turn.conversation.id)!.promise
-        })
-      },
-    })
-    env.faux.setResponses([fauxAssistantMessage('甲完成'), fauxAssistantMessage('乙完成')])
-    await Promise.all([
-      env.kernel.conversations.submitInput(1, '任务甲'),
-      env.kernel.conversations.submitInput(second.id, '任务乙'),
-    ])
-    await bothStarted.promise
-    let closed = false
-    closing = env.kernel.close().then(() => { closed = true })
-    releases.get(order[1]!)!.resolve()
-    await nextLoop()
-    await nextLoop()
-    assert.equal(closed, false, '较早回合仍在结算，不能关闭宿主')
-    releases.get(order[0]!)!.resolve()
-    await closing
-  } finally {
+  t.onTestFinished(() => {
     for (const gate of releases.values()) gate.resolve()
-    await closing
-    await env.close()
-  }
+  })
+  const second = await env.kernel.conversations.createConversation({})
+  releases.set(1, deferred())
+  releases.set(second.id, deferred())
+  await env.kernel.plugins.register({
+    id: 'test:concurrent-settlement',
+    definePlugin(ctx) {
+      ctx.hook.onTurnSettled(async (turn) => {
+        order.push(turn.conversation.id)
+        if (order.length === 2) bothStarted.resolve()
+        await releases.get(turn.conversation.id)!.promise
+      })
+    },
+  })
+  env.faux.setResponses([fauxAssistantMessage('甲完成'), fauxAssistantMessage('乙完成')])
+  await Promise.all([
+    env.kernel.conversations.submitInput(1, '任务甲'),
+    env.kernel.conversations.submitInput(second.id, '任务乙'),
+  ])
+  await bothStarted.promise
+  let closed = false
+  const closing = env.close().then(() => { closed = true })
+  releases.get(order[1]!)!.resolve()
+  await nextLoop()
+  await nextLoop()
+  assert.equal(closed, false, '较早回合仍在结算，不能关闭宿主')
+  releases.get(order[0]!)!.resolve()
+  await closing
 })

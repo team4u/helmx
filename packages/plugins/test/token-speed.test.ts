@@ -5,16 +5,20 @@
  * 3. 插件装配层（真 PluginHost + 事件替身：节流/尾帧补写、终态对账、失效 marker、删除/停用清理与配置热更新）。
  */
 import { test } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { type ConversationStreamEvent, type ConversationSummary, type PluginDefinition, COMPOSER_STATUS_SLOT, HelmxError } from '@helmx/protocol'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createTokenSpeedPlugin } from '../src/token-speed.js'
-import { MemoryConfigStore, MemoryDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import {
+  MemoryConfigStore,
+  MemoryDocStore,
+  MemorySessionDocStore,
+  cleanupDir,
+  makeConversationSummary,
+  makeTempDir,
+} from './helpers/plugin-test-env.js'
 import {
   DOC_WRITE_INTERVAL_MS,
   TOKEN_SPEED_DOC,
@@ -228,20 +232,6 @@ test('展示模型 tokenSpeedLabelOf 与事件守卫 asConversationStreamEvent',
 // 2. 插件装配层（真 PluginHost + 事件替身）
 // ---------------------------------------------------------------------------
 
-class MemorySessionDocStore {
-  store = new Map<string, string>()
-  writes: string[] = []
-  get(p: string, n: string, cid: number) { return this.store.get(`${p}\0${n}\0${cid}`) }
-  put(p: string, n: string, cid: number, v: string) { this.store.set(`${p}\0${n}\0${cid}`, v); this.writes.push(`${p}:${n}:${cid}`) }
-  delete(p: string, n: string, cid: number) { this.store.delete(`${p}\0${n}\0${cid}`) }
-  deletePlugin(p: string) { for (const k of [...this.store.keys()]) if (k.startsWith(`${p}\0`)) this.store.delete(k) }
-  listConversationIds(p: string, n: string) {
-    const prefix = `${p}\0${n}\0`
-    return [...this.store.keys()].filter((k) => k.startsWith(prefix)).map((k) => Number(k.slice(prefix.length))).filter((id) => Number.isInteger(id) && id > 0)
-  }
-  async flush() {}
-}
-
 class EventBackend {
   readonly listeners = new Map<string, Set<(payload: unknown) => unknown>>()
   readonly deletedConversations = new Set<number>()
@@ -287,7 +277,7 @@ const markerEvent = (conversationId: number, kind: 'pi.reset' | 'pi.compaction' 
 })
 
 async function openPlugin(options?: { now?: () => number }) {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-token-speed-'))
+  const dataDir = await makeTempDir('helmx-token-speed-')
   const backend = new EventBackend()
   const sessionDocs = new MemorySessionDocStore()
   const host = new PluginHost({
@@ -296,7 +286,7 @@ async function openPlugin(options?: { now?: () => number }) {
     host: backend.base,
     docs: new MemoryDocStore(),
     config: new MemoryConfigStore(),
-    sessionDocs: sessionDocs as never,
+    sessionDocs,
   })
   await host.register(createTokenSpeedPlugin(options), { enabled: true })
   return {
@@ -307,7 +297,7 @@ async function openPlugin(options?: { now?: () => number }) {
     writesOf: (cid: number) => backend.sessionDocEvents.filter((k) => k === `${TOKEN_SPEED_PLUGIN_ID}:${TOKEN_SPEED_DOC}:${cid}`).length,
     close: async () => {
       try { assert.equal(sessionDocs.writes.length, 0, 'durable: false 绝不写持久化会话文档存储') }
-      finally { await host.dispose(); rmSync(dataDir, { recursive: true, force: true }) }
+      finally { await host.dispose(); await cleanupDir(dataDir) }
     },
   }
 }

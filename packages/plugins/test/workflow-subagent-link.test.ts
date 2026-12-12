@@ -11,31 +11,30 @@ import { test } from 'vitest'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   importWorkflowModels,
+  makeConvSummary,
+  makeWorkflowRunSummary,
   mountSharedPluginNamespaces,
 } from './helpers/workflow-client-harness.js'
 
 mountSharedPluginNamespaces()
 const m = await importWorkflowModels()
 
-function convSummary(id: number, parentConversationId?: number, parentToolCallId?: string) {
-  return {
-    id,
+const convSummary = (id: number, parentConversationId?: number, parentToolCallId?: string) =>
+  makeConvSummary(id, {
     title: `会话 ${id}`,
     profileId: 'assistant',
-    tags: [],
     ...(parentConversationId !== undefined ? { parentConversationId } : {}),
     ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
-  }
-}
+  })
 
-function workflowRun(
+const workflowRun = (
   id: string,
   conversationId: number,
   status: 'running' | 'completed' | 'failed' | 'aborted',
   updatedAt = 1,
   parentToolCallId?: string,
-): WorkflowRunSummary {
-  return {
+): WorkflowRunSummary =>
+  makeWorkflowRunSummary({
     id,
     name: `run ${id}`,
     conversationId,
@@ -43,8 +42,7 @@ function workflowRun(
     createdAt: 1,
     updatedAt,
     ...(parentToolCallId !== undefined ? { parentToolCallId } : {}),
-  }
-}
+  })
 
 test('resolveSubagentConversationId：presentationMeta.execution > callId > numeric resume；零 JSON.parse 兜底', () => {
   const conversations = [

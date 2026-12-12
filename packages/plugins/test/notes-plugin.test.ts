@@ -97,7 +97,9 @@ import {
   runGit,
   writeTestFiles,
 } from './helpers/notes-test-harness.js'
-import { assertRejectsCode, deferred, openMinimalRuntime, sameRealPath, waitFor } from './helpers/plugin-test-env.js'
+import { assertRejectsCode, deferred, openMinimalRuntime, sameRealPath, waitFor,
+  fauxToolMsg,
+} from './helpers/plugin-test-env.js'
 
 test('note-markdown parser: filename is sole title source and full standard Markdown body/excerpt/preview are preserved cleanly', () => {
   const richNote = [
@@ -1801,14 +1803,7 @@ test('onTurnSettled dual-track reconcile: direct kernel write/edit/delete in not
   // Verify direct deletion in a notes turn removes the note from FTS5 and schedules Git removal commit.
   const headBeforeDelete = await runGit(h.vaultDir, ['rev-parse', 'HEAD'])
   h.faux.setResponses([
-    fauxAssistantMessage(
-      [
-        fauxToolCall('bash', {
-          command: 'rm "topics/Direct Tool Note.md"',
-        }),
-      ],
-      { stopReason: 'toolUse' },
-    ),
+    fauxToolMsg('bash', { command: 'rm "topics/Direct Tool Note.md"', }),
     fauxAssistantMessage('Deleted direct note.'),
   ])
   await h.kernel.conversations.submitInput(notesConv.id, '删除刚创建的笔记')

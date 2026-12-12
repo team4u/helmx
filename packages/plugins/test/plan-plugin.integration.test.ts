@@ -55,6 +55,7 @@ import {
   openMinimalRuntime,
   waitFor,
   type FauxProviderHandle,
+  fauxToolMsg,
 } from './helpers/plugin-test-env.js'
 import { localShellPwd } from './helpers/local-shell-pwd.js'
 
@@ -424,20 +425,11 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     // 2) plan_save v1 -> plan_propose -> revise (stays planning, no artifact)
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [
-            fauxToolCall(PLAN_TOOL_SAVE, {
-              title: 'Cache Rollout',
-              markdown: '# Cache Plan\n1. Add key TOP_SECRET_PLAN_KEY\n2. Verify',
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg(PLAN_TOOL_SAVE,
+          { title: 'Cache Rollout', markdown: '# Cache Plan\n1. Add key TOP_SECRET_PLAN_KEY\n2. Verify', },
         ),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Add cache rollout with verification' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Add cache rollout with verification' }),
       () => fauxAssistantMessage('Revising based on feedback.'),
     ])
     const reviseTurn = kernel.conversations.submitInput(cid, 'draft and propose v1')
@@ -475,10 +467,7 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     // 3) plan_propose -> cancelled (stays planning, no artifact)
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v1 again' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v1 again' }),
       () => fauxAssistantMessage('Cancelled cleanly.'),
     ])
     await kernel.conversations.submitInput(cid, 'propose again for cancel')
@@ -492,10 +481,7 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     // 4) plan_propose -> Composer new human message supersedes pending ask (stays planning, no artifact)
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v1 before composer steer' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v1 before composer steer' }),
       (context) => {
         const serialized = JSON.stringify(context.messages)
         assert.match(serialized, /superseded/i)
@@ -523,10 +509,7 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     // 5) plan_propose -> approve (switches to normal, creates plan-v1.md, restores full tools next turn)
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Ready for plain approval' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Ready for plain approval' }),
       () => fauxAssistantMessage('Approved without handoff.'),
     ])
     await kernel.conversations.submitInput(cid, 'propose for plain approve')
@@ -562,20 +545,9 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     const handoffReqs: CapturedTurnRequest[] = []
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [
-            fauxToolCall(PLAN_TOOL_SAVE, {
-              title: 'Cache Rollout v2',
-              markdown: '# v2\nExecute cache rollout cleanly.',
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Cache Rollout v2', markdown: '# v2\nExecute cache rollout cleanly.', }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v2 for handoff' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v2 for handoff' }),
       captureRequest(handoffReqs, 'Executed on fresh handoff context.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v2 and propose handoff')
@@ -606,20 +578,11 @@ test('T5: plan_propose outcome matrix (no-draft, revise, cancelled, Composer sup
     const modelHandoffReqs: CapturedTurnRequest[] = []
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [
-            fauxToolCall(PLAN_TOOL_SAVE, {
-              title: 'Coder Implementation Plan',
-              markdown: '# v3\nImplement with tier/coder.',
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg(PLAN_TOOL_SAVE,
+          { title: 'Coder Implementation Plan', markdown: '# v3\nImplement with tier/coder.', },
         ),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v3 for coder tier handoff' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v3 for coder tier handoff' }),
       captureRequest(modelHandoffReqs, 'Executed on coder model.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v3 and handoff to coder')
@@ -669,15 +632,9 @@ test('T6: approve_handoff with disabled model or missing tier fails honestly, st
     let sawDisabledError = ''
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Disabled Check', markdown: '# Plan\n1. Test' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Disabled Check', markdown: '# Plan\n1. Test' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose with disabled model' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose with disabled model' }),
       (context) => {
         sawDisabledError = JSON.stringify(context.messages)
         return fauxAssistantMessage('Saw disabled model error, staying in planning.')
@@ -706,10 +663,7 @@ test('T6: approve_handoff with disabled model or missing tier fails honestly, st
     let sawMissingTierError = ''
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose with missing tier' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose with missing tier' }),
       (context) => {
         sawMissingTierError = JSON.stringify(context.messages)
         return fauxAssistantMessage('Saw missing tier error, staying in planning.')
@@ -765,15 +719,9 @@ test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, re
     // (a) Human abort while approval is pending -> cancelAsk releases blocked
     faux1.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Abortable Plan', markdown: '# Step 1\nCheck abort' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Abortable Plan', markdown: '# Step 1\nCheck abort' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for abort' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for abort' }),
       () => fauxAssistantMessage('After abort'),
     ])
     await k1.conversations.submitInput(cid, 'propose then abort')
@@ -791,10 +739,7 @@ test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, re
     // (b) & (c) Pending ask -> disable returns 409 plugin_has_live_tasks (even with force); set_mode('normal') cancels ask & releases blocked
     faux1.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for disable & set_mode' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for disable & set_mode' }),
       () => fauxAssistantMessage('Exited planning during ask.'),
     ])
     await k1.conversations.submitInput(cid, 'propose for set_mode and disable check')
@@ -821,10 +766,7 @@ test('T7: pending ask abort, set_mode/toggle cancellation, disable 409 gates, re
     await k1.plugins.invokeAction(PLAN_PLUGIN_ID, 'toggle', { conversationId: cid })
     faux1.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for toggle off' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Pending ask for toggle off' }),
       () => fauxAssistantMessage('Toggled off during ask.'),
     ])
     await k1.conversations.submitInput(cid, 'propose for toggle off')
@@ -945,15 +887,9 @@ test('T8: spawned subagent reads approved plan artifact via read_artifact and de
     const planMarkdown = '# Execution Spec\n1. Update module A\n2. Run verification'
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Execution Spec', markdown: planMarkdown })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Execution Spec', markdown: planMarkdown }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Approve execution spec' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve execution spec' }),
       () => fauxAssistantMessage('Plan approved.'),
     ])
     await kernel.conversations.submitInput(pid, 'save and approve plan')
@@ -981,10 +917,7 @@ test('T8: spawned subagent reads approved plan artifact via read_artifact and de
           { stopReason: 'toolUse' },
         ),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall('read_artifact', { id: artifactId })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('read_artifact', { id: artifactId }),
       (context) => {
         childReadText = JSON.stringify(context.messages)
         return fauxAssistantMessage('Read approved plan artifact successfully.')
@@ -1122,10 +1055,7 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
     // 3) plan_save v1 -> human update_draft -> v2 (with CAS 409 check) -> plan_propose archives edited v2
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Initial Plan', markdown: '# v1\nInitial steps' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Initial Plan', markdown: '# v1\nInitial steps' }),
       () => fauxAssistantMessage('Saved v1 draft.'),
     ])
     await kernel.conversations.submitInput(cid, 'save v1 draft')
@@ -1153,10 +1083,7 @@ test('T9: native bash & read-only run_action work in plan mode, ask_user clarifi
 
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Approve human-edited v2' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Approve human-edited v2' }),
       () => fauxAssistantMessage('Approved edited v2.'),
     ])
     await kernel.conversations.submitInput(cid, 'propose edited v2')
@@ -1256,25 +1183,13 @@ test('T10: idempotent plan_save and anchored previousDraft baseline persist clea
 
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Rollout', markdown: '# v1\nStep 1' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Rollout', markdown: '# v1\nStep 1' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Rollout', markdown: '# v1\nStep 1' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Rollout', markdown: '# v1\nStep 1' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Rollout v2', markdown: '# v2\nStep 1\nStep 2' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Rollout v2', markdown: '# v2\nStep 1\nStep 2' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v2' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v2' }),
       () => fauxAssistantMessage('Awaiting revision.'),
     ])
     await kernel.conversations.submitInput(cid, 'draft v1, duplicate, save v2, propose')
@@ -1291,20 +1206,11 @@ test('T10: idempotent plan_save and anchored previousDraft baseline persist clea
 
     env.faux.setResponses([
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Rollout v3', markdown: '# v3\nStep 1\nStep 2\nStep 3a' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Rollout v3', markdown: '# v3\nStep 1\nStep 2\nStep 3a' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Rollout v4', markdown: '# v4\nStep 1\nStep 2\nStep 3b' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_SAVE, { title: 'Rollout v4', markdown: '# v4\nStep 1\nStep 2\nStep 3b' }),
       () =>
-        fauxAssistantMessage(
-          [fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Propose v4' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg(PLAN_TOOL_PROPOSE, { summary: 'Propose v4' }),
       () => fauxAssistantMessage('Approved v4.'),
     ])
     await kernel.conversations.submitInput(cid, 'revise across v3 and v4 then propose')
@@ -1406,10 +1312,7 @@ test('T11: planning mode rejects non-idempotent run_action calls while preservin
   const normalActionResults: Array<{ isError?: boolean; text: string }> = []
   sharedEnv.faux.setResponses([
     () =>
-      fauxAssistantMessage(
-        [fauxToolCall('run_action', { actionId: 'builtin:plan.set_mode', input: { mode: 'planning' } })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('run_action', { actionId: 'builtin:plan.set_mode', input: { mode: 'planning' } }),
     (context) => {
       const lastUserIdx = context.messages.findLastIndex((m) => m.role === 'user')
       for (const msg of context.messages.slice(lastUserIdx + 1)) {

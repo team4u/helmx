@@ -31,7 +31,9 @@ import {
   type AcpSessionRuntimeDoc,
   type AcpTurnsSessionDoc,
 } from '../src/acp.js'
-import { makeFauxProvider, waitFor } from './helpers/plugin-test-env.js'
+import { makeFauxProvider, waitFor,
+  assertRejectsCode,
+} from './helpers/plugin-test-env.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const FAKE_ACP_CLI = join(HERE, 'acp-fake-cli.mjs')
@@ -859,10 +861,7 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       )
 
       // 2) While turn is in flight, disabling builtin:acp is hard-blocked with 409 plugin_has_live_tasks
-      await assert.rejects(
-        kernel.plugins.disable(ACP_PLUGIN_ID),
-        (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks' && err.status === 409,
-      )
+      await assertRejectsCode(() => kernel.plugins.disable(ACP_PLUGIN_ID), 'plugin_has_live_tasks', 409)
 
       // Release gate and wait for settlement
       writeFileSync(gateFile, 'OK', 'utf8')

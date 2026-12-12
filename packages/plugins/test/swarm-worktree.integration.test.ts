@@ -22,6 +22,7 @@ import {
   hubProcessScanSupported,
   useTempDir,
   waitFor,
+  assertRejectsCode,
 } from './helpers/plugin-test-env.js'
 import {
   WORKFLOW_ID,
@@ -30,6 +31,10 @@ import {
   openSwarmEnv,
   setSwarmRoleResponses,
   type SwarmTestEnv,
+  fauxToolMsg,
+  swarmInvoke,
+  readBoardPosts,
+  waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_COORDINATOR_TAG,
@@ -65,18 +70,14 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       const { kernel } = env.app
       const coord = await kernel.conversations.createConversation({ title: 'Release Coordinator', profileId: 'assistant', cwd: repoDir })
 
-      const { groupId } = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'create_group',
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
         { title: 'Feature Delivery', objective: 'Implement and verify feature.txt', conversationId: coord.id },
       )) as { groupId: string }
 
       // Dispatch verifier (readonly, inherit) first so it is idle when author hands off
       setSwarmRoleResponses(env.faux, {
         verifier: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'verifier standing by' })], {
-            stopReason: 'toolUse',
-          }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'verifier standing by' }),
           fauxAssistantMessage('Standing by for author handoff.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted verifier boot stall.')],
@@ -87,9 +88,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { prompt: 'Wait for author handoff and verify.', name: 'verifier', access: 'readonly', isolation: 'inherit' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(verifier.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, verifier.workerConversationId, coord.id)
 
       let verifierSectionSeen = ''
       let verifierToolsSeen: string[] = []
@@ -130,19 +129,11 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
           verifierSectionSeen = groupSec
           verifierToolsSeen = meta.toolNames
           if (verifierStep === 1) {
-            return fauxAssistantMessage([fauxToolCall('bash', { command: 'git log -n 1 --oneline' })], { stopReason: 'toolUse' })
+            return fauxToolMsg('bash', { command: 'git log -n 1 --oneline' })
           }
           if (verifierStep === 2) {
-            return fauxAssistantMessage(
-              [
-                fauxToolCall('swarm_board_post', {
-                  to: ['coordinator'],
-                  kind: 'done',
-                  refs: [3],
-                  body: 'Verified feature.txt commit cleanly (#3).',
-                }),
-              ],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', refs: [3], body: 'Verified feature.txt commit cleanly (#3).', },
             )
           }
           return fauxAssistantMessage('Verification complete.')
@@ -165,9 +156,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         return status.posts.some((p) => p.kind === 'done' && p.from === 'verifier')
       })
       await kernel.conversations.waitForIdle(author.workerConversationId)
-      await kernel.conversations.waitForIdle(verifier.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, verifier.workerConversationId, coord.id)
 
       // Verify readonly worker receives prompt guidance without stripping tools
       assert.match(verifierSectionSeen, /access="readonly"/)
@@ -176,9 +165,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.ok(verifierToolsSeen.includes('bash'), 'readonly worker retains bash')
 
       // Verify handoff post #3 carries auto-inlined worktreeSnapshot
-      const readRes = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as {
-        posts: BoardPost[]
-      }
+      const readRes = { posts: await readBoardPosts(kernel, groupId) }
       const handoffPost = readRes.posts.find((p) => p.from === 'author' && p.kind === 'handoff')
       assert.ok(handoffPost !== undefined, 'handoff post from author must exist')
       assert.ok(handoffPost!.worktreeSnapshot !== undefined, 'handoff post must inline worktreeSnapshot')
@@ -207,10 +194,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
       // Held worktree enforces 409 plugin_in_use on disable('builtin:worktree') AND 409 worktree_in_use on cleanup_worktree(force: true)!
       // workflow keeps zero static dependency on worktree: disabling builtin:workflow under a live hold stays free.
-      await assert.rejects(
-        () => kernel.plugins.disable(WORKTREE_ID),
-        (err: unknown) => err instanceof HelmxError && err.code === 'plugin_in_use' && err.status === 409,
-      )
+      await assertRejectsCode(() => kernel.plugins.disable(WORKTREE_ID), 'plugin_in_use', 409)
       await assert.doesNotReject(() => kernel.plugins.disable(WORKFLOW_ID))
       await kernel.plugins.enable(WORKFLOW_ID)
       await assert.rejects(
@@ -233,11 +217,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       )
 
       // Unlock-merge mode: close_group({ keepWorktree: true }) releases hold, preserves branch, and strips swarm-coordinator tag to restore bash!
-      const closed = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId, keepWorktree: true, summary: 'Ready for coordinator merge' },
-        { conversationId: coord.id },
+      const closed = (await swarmInvoke(kernel, 'close_group',
+        { groupId, keepWorktree: true, summary: 'Ready for coordinator merge' }, coord.id,
       )) as {
         closed: boolean
         retainedWorktrees: Array<{ memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; commitsAhead: number }>
@@ -275,15 +256,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         const toolResults = messages.slice(lastUserIndex + 1).filter((m) => m.role === 'toolResult')
         const cleanupResults = toolResults.filter((m) => m.toolName === 'cleanup_worktree')
         const cleanupArgs = (extra: Record<string, unknown> = {}) =>
-          fauxAssistantMessage(
-            [fauxToolCall('cleanup_worktree', { worktreeId: retained.worktreeId, deleteBranch: true, ...extra })],
-            { stopReason: 'toolUse' },
-          )
+          fauxToolMsg('cleanup_worktree', { worktreeId: retained.worktreeId, deleteBranch: true, ...extra })
         if (toolResults.length === 0) {
-          return fauxAssistantMessage(
-            [fauxToolCall('bash', { command: `git merge --no-edit ${retained.branch}` })],
-            { stopReason: 'toolUse' },
-          )
+          return fauxToolMsg('bash', { command: `git merge --no-edit ${retained.branch}` })
         }
         if (cleanupResults.length === 0) {
           cleanupAttempts += 1
@@ -330,10 +305,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(postCloseToolNames.includes('swarm_board_post'), false, 'history tag must not resurrect board tools')
 
       // Re-creating a group on the same conversation swaps the history tag back to the active coordinator tag.
-      const recreated = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Second run',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const recreated = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Second run', conversationId: coord.id, })) as { groupId: string }
       assert.notEqual(recreated.groupId, groupId)
       const coordTagsAfterRecreate = kernel.conversations.getConversation(coord.id).tags
       assert.equal(coordTagsAfterRecreate.includes(COORDINATOR_TAG), true, 're-created group restores the active coordinator tag')
@@ -347,50 +320,31 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         if (!sec.includes('name="kept"')) return fauxAssistantMessage('Coordinator noted kept worker.')
         keptStep += 1
         if (keptStep === 1) {
-          return fauxAssistantMessage(
-            [fauxToolCall('bash', { command: 'printf "kept-branch\n" > kept.txt && git add kept.txt && git commit -m "feat: kept"' })],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('bash',
+            { command: 'printf "kept-branch\n" > kept.txt && git add kept.txt && git commit -m "feat: kept"' },
           )
         }
         if (keptStep === 2) {
-          return fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Committed kept.txt.' })],
-            { stopReason: 'toolUse' },
-          )
+          return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Committed kept.txt.' })
         }
         return fauxAssistantMessage('Kept worker finished.')
       }))
-      const keptWorker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: recreated.groupId, name: 'kept', prompt: 'Commit kept.txt', isolation: 'worktree' },
-        { conversationId: coord.id },
+      const keptWorker = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: recreated.groupId, name: 'kept', prompt: 'Commit kept.txt', isolation: 'worktree' }, coord.id,
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(keptWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId: recreated.groupId, name: 'kept', keepWorktree: true },
-        { conversationId: coord.id },
+      await waitSwarmIdle(kernel, keptWorker.workerConversationId, coord.id)
+      await swarmInvoke(kernel, 'archive_worker',
+        { groupId: recreated.groupId, name: 'kept', keepWorktree: true }, coord.id,
       )
-      const statusAfterArchive = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId: recreated.groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      const statusAfterArchive = (await swarmInvoke(kernel, 'board_status', { groupId: recreated.groupId },
+        coord.id)) as BoardViewDoc
       assert.equal(statusAfterArchive.group.retainedWorktrees?.length, 1)
       assert.equal(statusAfterArchive.group.retainedWorktrees?.[0]?.worktreeId, keptWorker.worktreeId)
       assert.equal(statusAfterArchive.group.retainedWorktrees?.[0]?.nodeId, 'local')
 
-      const secondClose = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: recreated.groupId },
-        { conversationId: coord.id },
-      )) as { closed: boolean; retainedWorktrees: Array<{ worktreeId: string; memberName: string; nodeId: string }> }
+      const secondClose = (await swarmInvoke(kernel, 'close_group', { groupId: recreated.groupId },
+        coord.id)) as {
+          closed: boolean; retainedWorktrees: Array<{ worktreeId: string; memberName: string; nodeId: string }> }
       assert.equal(secondClose.closed, true)
       assert.equal(secondClose.retainedWorktrees.length, 1, 'close_group must preserve retainedWorktrees recorded by archive_worker({ keepWorktree: true })')
       assert.equal(secondClose.retainedWorktrees[0]?.worktreeId, keptWorker.worktreeId)
@@ -463,9 +417,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(probeActions.includes('subagent'), false, `workflow 停用后动作目录不得推荐 subagent：${probeActions}`)
 
       const coord = await kernel.conversations.createConversation({ title: 'No-Workflow Coord', profileId: 'assistant', cwd: repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'create_group',
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
         { title: 'Worktree-Only Squad', conversationId: coord.id },
       )) as { groupId: string }
 
@@ -489,9 +441,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
           )
         }
         if (coderStep === 2) {
-          return fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Committed feature.txt in isolated worktree.' })],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', body: 'Committed feature.txt in isolated worktree.' },
           )
         }
         return fauxAssistantMessage('Coder finished.')
@@ -525,9 +476,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         const status = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
         return status.posts.some((p) => p.kind === 'done' && p.from === 'coder')
       })
-      await kernel.conversations.waitForIdle(coder.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
 
       // 交接快照事实来自 builtin:worktree 的权威 inspect（commitsAhead 为真实值）。
       const read = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
@@ -540,11 +489,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(inspected.commitsAhead, 1, 'worktree 内应有 1 个未合入提交')
 
       // 关组释放持有锁（keepWorktree 保留工作树），随后显式清理（force 覆盖未合入保护）。
-      const closed = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId, keepWorktree: true, summary: 'Merged no-workflow squad' },
-        { conversationId: coord.id },
+      const closed = (await swarmInvoke(kernel, 'close_group',
+        { groupId, keepWorktree: true, summary: 'Merged no-workflow squad' }, coord.id,
       )) as { closed: boolean; retainedWorktrees: Array<{ worktreeId: string }> }
       assert.equal(closed.closed, true)
       assert.equal(closed.retainedWorktrees.length, 1)
@@ -625,24 +571,17 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       }
 
       // ---- 场景 1：成员 worktree 只有 ignored 构建产物（模拟 pnpm build 的 dist/）----
-      const groupA = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'create_group',
+      const groupA = (await swarmInvoke(kernel, 'create_group',
         { title: 'Ignored Artifacts', objective: 'Build-only artifacts', conversationId: coord.id },
       )) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         builder: [fauxAssistantMessage('Built artifacts and finished.')],
         coordinator: [fauxAssistantMessage('Noted.')],
       })
-      const builder = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Run build then finish.', name: 'builder', access: 'readwrite', isolation: 'worktree' },
-        { conversationId: coord.id },
+      const builder = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Run build then finish.', name: 'builder', access: 'readwrite', isolation: 'worktree' }, coord.id,
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(builder.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, builder.workerConversationId, coord.id)
 
       const builderRecord = (await listWorktrees()).worktrees.find((w) => w.id === builder.worktreeId)
       assert.ok(builderRecord, 'builder worktree record must exist')
@@ -651,35 +590,24 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
 
       // 修复后口径：ignored 产物不再阻断——close_group 默认（无 force）即可收尾（不报 swarm_worktree_unmerged、
       // retainedWorktrees 为空）。
-      const closedA = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: groupA.groupId },
-        { conversationId: coord.id },
-      )) as CloseGroupSettle
+      const closedA = (await swarmInvoke(kernel, 'close_group', { groupId: groupA.groupId },
+        coord.id)) as CloseGroupSettle
       assert.equal(closedA.closed, true)
       assert.equal(closedA.retainedWorktrees.length, 0, 'ignored 产物不得进入 retainedWorktrees')
       await assertSettledLikeUser(closedA, builder.worktreeId, builderRecord.path, {})
 
       // ---- 场景 2：成员 worktree 含未跟踪非 ignored 文件（真实脏）----
-      const groupB = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'create_group',
+      const groupB = (await swarmInvoke(kernel, 'create_group',
         { title: 'Dirty Draft', objective: 'Uncommitted draft', conversationId: coord.id },
       )) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         author: [fauxAssistantMessage('Draft ready.')],
         coordinator: [fauxAssistantMessage('Noted again.')],
       })
-      const author = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Draft then finish.', name: 'author', access: 'readwrite', isolation: 'worktree' },
-        { conversationId: coord.id },
+      const author = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Draft then finish.', name: 'author', access: 'readwrite', isolation: 'worktree' }, coord.id,
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(author.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, author.workerConversationId, coord.id)
 
       const authorRecord = (await listWorktrees()).worktrees.find((w) => w.id === author.worktreeId)
       assert.ok(authorRecord, 'author worktree record must exist')
@@ -697,12 +625,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       )
 
       // force: true：只放开脏/未合入守卫，直接收尾并清理成员 worktree（git worktree remove --force）。
-      const closedB = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: groupB.groupId, force: true },
-        { conversationId: coord.id },
-      )) as CloseGroupSettle
+      const closedB = (await swarmInvoke(kernel, 'close_group', { groupId: groupB.groupId, force: true },
+        coord.id)) as CloseGroupSettle
       assert.equal(closedB.closed, true)
       assert.equal(closedB.retainedWorktrees.length, 0)
       await assertSettledLikeUser(closedB, author.worktreeId, authorRecord.path, { force: true })
@@ -717,10 +641,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
     try {
       const { kernel } = env.app
       const coord = await kernel.conversations.createConversation({ title: 'Hold Atomicity Coord', profileId: 'assistant', cwd: repoDir })
-      const g = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Hold Atomicity Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const g = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Hold Atomicity Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       setSwarmRoleResponses(env.faux, {
         locked_w: [fauxAssistantMessage('Done.')],
@@ -732,9 +655,7 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { groupId: g.groupId, name: 'locked_w', prompt: 'Finish.', access: 'readwrite', isolation: 'worktree' },
         { conversationId: coord.id },
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(worker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, worker.workerConversationId, coord.id)
 
       const wtPath = worker.worktreeId.slice('local:'.length)
       execFileSync('git', ['worktree', 'lock', '--reason', 'manual hold test', wtPath], { cwd: repoDir })
@@ -787,10 +708,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       const coord = await kernel.conversations.createConversation({ title: 'Win32 Close Coord A', profileId: 'assistant', cwd: env.repoDir })
 
       // 1) Clean member + default close_group(): closes cleanly, releases hold, leaves retainedWorktrees empty, populates uncleanedWorktrees
-      const g1 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Win32 Clean Close',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const g1 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Win32 Clean Close', conversationId: coord.id, })) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         worker_a: [fauxAssistantMessage('Done without local edits.')],
         coordinator: [fauxAssistantMessage('Noted.')],
@@ -801,16 +720,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { groupId: g1.groupId, name: 'worker_a', prompt: 'Inspect code.', access: 'readwrite', isolation: 'worktree' },
         { conversationId: coord.id },
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(w1.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, w1.workerConversationId, coord.id)
 
-      const closed1 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: g1.groupId },
-        { conversationId: coord.id },
-      )) as {
+      const closed1 = (await swarmInvoke(kernel, 'close_group', { groupId: g1.groupId }, coord.id)) as {
         closed: boolean
         retainedWorktrees: unknown[]
         uncleanedWorktrees?: Array<{ memberName: string; worktreeId: string; reason: string; path: string }>
@@ -841,10 +753,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(manualCleaned.processUsage, 'unverified')
 
       // 3) close_group({ allowUnverifiedUsage: true }) cleans immediately
-      const g3 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Win32 Explicit Clean Close',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const g3 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Win32 Explicit Clean Close', conversationId: coord.id, },
+      )) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         explicit_w: [fauxAssistantMessage('Done.')],
         coordinator: [fauxAssistantMessage('Noted.')],
@@ -855,15 +766,10 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { groupId: g3.groupId, name: 'explicit_w', prompt: 'Check.', access: 'readwrite', isolation: 'worktree' },
         { conversationId: coord.id },
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(explicitW.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, explicitW.workerConversationId, coord.id)
 
-      const closed3 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: g3.groupId, allowUnverifiedUsage: true },
-        { conversationId: coord.id },
+      const closed3 = (await swarmInvoke(kernel, 'close_group',
+        { groupId: g3.groupId, allowUnverifiedUsage: true }, coord.id,
       )) as { closed: boolean; retainedWorktrees: unknown[]; uncleanedWorktrees?: unknown[] }
       assert.equal(closed3.closed, true)
       assert.deepEqual(closed3.retainedWorktrees, [])
@@ -884,10 +790,8 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       const coord = await kernel.conversations.createConversation({ title: 'Win32 Close Coord B', profileId: 'assistant', cwd: env.repoDir })
 
       // 2) Mixed group (1 unmerged + 1 clean) + close_group({ keepWorktree: true })
-      const g2 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Win32 Mixed Keep',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const g2 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Win32 Mixed Keep', conversationId: coord.id, })) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         dirty_w: [fauxAssistantMessage('Made unmerged commit.')],
         clean_w: [fauxAssistantMessage('Read-only check.')],
@@ -908,21 +812,15 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       )) as { workerConversationId: number; worktreeId: string }
       cleanupIds.push(cleanW.worktreeId)
       await kernel.conversations.waitForIdle(dirtyW.workerConversationId)
-      await kernel.conversations.waitForIdle(cleanW.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, cleanW.workerConversationId, coord.id)
 
       const dirtyPath = dirtyW.worktreeId.slice('local:'.length)
       writeFileSync(join(dirtyPath, 'feature-win32.txt'), 'change\n')
       execFileSync('git', ['add', 'feature-win32.txt'], { cwd: dirtyPath })
       execFileSync('git', ['commit', '-qm', 'feat: win32 unmerged'], { cwd: dirtyPath })
 
-      const closed2 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: g2.groupId, keepWorktree: true },
-        { conversationId: coord.id },
-      )) as {
+      const closed2 = (await swarmInvoke(kernel, 'close_group', { groupId: g2.groupId, keepWorktree: true },
+        coord.id)) as {
         closed: boolean
         retainedWorktrees: Array<{ memberName: string; worktreeId: string; commitsAhead: number }>
         uncleanedWorktrees?: Array<{ memberName: string; worktreeId: string; reason: string }>
@@ -934,10 +832,9 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
       assert.equal(closed2.uncleanedWorktrees?.[0]?.memberName, 'clean_w')
 
       // 4) archive_worker without keepWorktree returns uncleanedWorktree & releases hold; allowUnverifiedUsage cleans immediately
-      const g4 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Win32 Archive Worker',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const g4 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Win32 Archive Worker', conversationId: coord.id, },
+      )) as { groupId: string }
       setSwarmRoleResponses(env.faux, {
         arch_a: [fauxAssistantMessage('Done A.')],
         arch_b: [fauxAssistantMessage('Done B.')],
@@ -957,26 +854,17 @@ describe('builtin:swarm worktree isolation, handoff & close_group recovery', { c
         { conversationId: coord.id },
       )) as { workerConversationId: number; worktreeId: string }
       await kernel.conversations.waitForIdle(archA.workerConversationId)
-      await kernel.conversations.waitForIdle(archB.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, archB.workerConversationId, coord.id)
 
-      const resArchA = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId: g4.groupId, name: 'arch_a' },
-        { conversationId: coord.id },
-      )) as { archived: boolean; uncleanedWorktree?: { worktreeId: string; reason: string } }
+      const resArchA = (await swarmInvoke(kernel, 'archive_worker', { groupId: g4.groupId, name: 'arch_a' },
+        coord.id)) as { archived: boolean; uncleanedWorktree?: { worktreeId: string; reason: string } }
       assert.equal(resArchA.archived, true)
       assert.equal(resArchA.uncleanedWorktree?.worktreeId, archA.worktreeId)
       assert.equal(resArchA.uncleanedWorktree?.reason, 'usage_unverifiable')
       assert.equal(existsSync(archA.worktreeId.slice('local:'.length)), true)
 
-      const resArchB = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId: g4.groupId, name: 'arch_b', allowUnverifiedUsage: true },
-        { conversationId: coord.id },
+      const resArchB = (await swarmInvoke(kernel, 'archive_worker',
+        { groupId: g4.groupId, name: 'arch_b', allowUnverifiedUsage: true }, coord.id,
       )) as { archived: boolean; uncleanedWorktree?: unknown }
       assert.equal(resArchB.archived, true)
       assert.equal(resArchB.uncleanedWorktree, undefined)

@@ -15,6 +15,7 @@ import {
 } from '../src/json-render/client/spec-normalize.js'
 import { parseSendTarget, resolveSpecAction } from '../src/json-render/client/spec-action.js'
 import { jsonRenderTabFallbackTitle } from '../src/json-render/client/copy.js'
+import { useTempDir } from './helpers/plugin-test-env.js'
 
 const kvScope: EvalScope = {
   $docs: {
@@ -201,8 +202,7 @@ test('spec-primitives: 原型链查表拦截、组件切换 Hook 数量稳定、
   g[CLIENT_SHARED_GLOBALS['lucide-react']!] = req('lucide-react')
   g['IS_REACT_ACT_ENVIRONMENT'] = true
 
-  const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-jr-primitives-'))
-  t.onTestFinished(() => rmSync(cacheDir, { recursive: true, force: true }))
+  const cacheDir = useTempDir(t, 'helmx-jr-primitives-')
   const compiled = await compilePluginClientModule('builtin:json-render', resolve(dirname(fileURLToPath(import.meta.url)), '../src/json-render/client'), 'spec-primitives.tsx', cacheDir)
   const modPath = join(cacheDir, 'spec-primitives.mjs')
   writeFileSync(modPath, compiled.code, 'utf8')

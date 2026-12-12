@@ -22,7 +22,14 @@ import {
   importWorkflowClientModule,
   importWorkflowParsers,
   makeConvSummary,
+  actClick,
+  actSetValue,
+  actTab,
+  findButtonByText as buttonByText,
+  findExactButton as exactButton,
+  flushAct,
   mountSharedPluginNamespaces,
+  setControlledValue,
 } from './helpers/workflow-client-harness.js'
 
 const e = React.createElement
@@ -385,20 +392,6 @@ function makeScreenProps(initial: Record<string, string> = {}) {
   }
 }
 
-function buttonByText(scope: ParentNode, text: string): HTMLButtonElement {
-  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find((b) => (b.textContent ?? '').includes(text))
-  assert.ok(found !== undefined, `应存在含「${text}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`)
-  return found
-}
-
-function exactButton(scope: ParentNode, label: string): HTMLButtonElement {
-  const buttons = [...scope.querySelectorAll('button')] as HTMLButtonElement[]
-  const found = buttons.find((b) => (b.textContent ?? '').trim() === label)
-  assert.ok(found !== undefined, `应存在精确文本「${label}」的按钮（实得：${buttons.map((b) => b.textContent).join(' | ')}）`)
-  return found
-}
-
 function submitRunButton(scope: ParentNode): HTMLButtonElement {
   const btn =
     (scope.querySelector('.wf-lib-run-actions button[data-action="run"]') as HTMLButtonElement | null) ??
@@ -407,22 +400,100 @@ function submitRunButton(scope: ParentNode): HTMLButtonElement {
   return btn
 }
 
-function activateTab(btn: HTMLElement): void {
-  btn.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
-  btn.click()
+const makeWfRun = (id: string, name: string, over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary => ({
+  id,
+  name,
+  status: 'running',
+  createdAt: 1000,
+  updatedAt: 1000,
+  ...over,
+})
+
+const makeWfPreset = (
+  id: string,
+  name: string,
+  workflowName: string,
+  over: Partial<WorkflowPresetView> = {},
+): WorkflowPresetView => ({
+  id,
+  name,
+  workflowName,
+  createdAt: 1000,
+  updatedAt: 2000,
+  health: { status: 'ok' },
+  ...over,
+})
+
+function singleWorkflowActions(name: string, description: string, inputSchema: Record<string, unknown>, runId: string) {
+  const wf = { name, description, updatedAt: 100, size: 512, inputSchema }
+  return (_pluginId: string, actionId: string) => {
+    if (actionId === 'list') return { workflows: [wf] }
+    if (actionId === 'get') {
+      return {
+        workflow: {
+          ...wf,
+          script: `export const meta = { name: "${name}", description: "${description}" }\nreturn args`,
+        },
+      }
+    }
+    if (actionId === 'run') return { run: makeWfRun(runId, name, { savedName: name, createdAt: 1, updatedAt: 1 }) }
+    return undefined
+  }
 }
 
-function setControlledValue(input: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')?.set
-  setter?.call(input, value)
-  const key = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
-  assert.ok(key !== undefined)
-  const props = (input as unknown as Record<string, Record<string, unknown>>)[key]!
-  ;(props['onChange'] as (ev: { target: HTMLInputElement; currentTarget: HTMLInputElement }) => void)({
-    target: input,
-    currentTarget: input,
+async function selectComboboxOption(scope: ParentNode, trigger: HTMLElement, text: string): Promise<void> {
+  await actClick(trigger)
+  const opt = [...scope.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes(text)) as
+    | HTMLElement
+    | undefined
+  assert.ok(opt !== undefined, `expected option containing "${text}"`)
+  await actClick(opt)
+}
+
+async function clickOverflowMenuItem(drawer: ParentNode, root: ParentNode, moreLabel: string,
+  itemText: string): Promise<void> {
+  const moreBtn = drawer.querySelector<HTMLButtonElement>(`button[aria-label="${moreLabel}"]`)
+  assert.ok(moreBtn !== null, `expected menu trigger "${moreLabel}"`)
+  await act(async () => {
+    moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  })
+  await flushAct()
+  const item = [...root.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+    el.textContent?.includes(itemText))
+  assert.ok(item !== undefined, `expected menu item "${itemText}"`)
+  await actClick(item)
+}
+
+async function mountLibrary(
+  options: Omit<Parameters<typeof createWorkflowHostHarness>[0], 'conversationId'> & { conversationId?: number },
+  params: Record<string, string> = {},
+  fn: (ctx: {
+    h: ReturnType<typeof createWorkflowHostHarness>
+    props: ReturnType<typeof makeScreenProps>
+    ui: { container: HTMLElement; rerender: (node: React.ReactElement) => void }
+    rerender: (nextParams?: Record<string, string | undefined>, ticks?: number) => Promise<void>
+  }) => Promise<void>,
+  opts: { inlineDrawer?: boolean; initialTicks?: number } = {},
+): Promise<void> {
+  const { conversationId = 1, ...rest } = options
+  const h = createWorkflowHostHarness({ conversations: [], locale: 'en', ...rest, conversationId })
+  const props = makeScreenProps(params)
+  const inlineDrawer = opts.inlineDrawer ?? true
+  const renderEl = (p = props) => e(WorkflowLibraryScreen, inlineDrawer ? { ...p, inlineDrawer: true } : p)
+  await h.withMounted(renderEl(), async (ui) => {
+    await flushAct(opts.initialTicks ?? 2)
+    const rerender = async (nextParams?: Record<string, string | undefined>, ticks = 1) => {
+      if (nextParams !== undefined) props.setParams(nextParams)
+      await act(async () => {
+        ui.rerender(renderEl())
+      })
+      await flushAct(ticks)
+    }
+    await fn({ h, props, ui, rerender })
   })
 }
+
+
 
 // ---------------------------------------------------------------------------
 // DOM 交互：WorkflowLibraryScreen（Definitions | Runs / Drawer / RunDrawer）
@@ -436,9 +507,8 @@ test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点�
     onAction: (_plugin, actionId) => (actionId === 'list' ? LIST_RAW : undefined),
   })
   const props = makeScreenProps()
-  const ui = h.mountNode(e(WorkflowLibraryScreen, props))
-  try {
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, props), async (ui) => {
+    await flushAct()
     const rows = [...ui.container.querySelectorAll('.helmx-list-row[data-workflow-name]')] as HTMLElement[]
     const triggers = [...ui.container.querySelectorAll('button.helmx-list-row-trigger')] as HTMLButtonElement[]
     assert.equal(rows.length, 3, '所有条目复用 ListRow 容器')
@@ -450,7 +520,7 @@ test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点�
     assert.match(ui.container.textContent!, /Metadata error: meta\.name is required/)
     assert.ok(document.body.querySelector('.wf-lib-drawer') === null)
 
-    await act(async () => { triggers[0]!.click() })
+    await actClick(triggers[0]!)
     assert.deepEqual(props.setParamsCalls.filter((x) => 'wf' in x), [{ wf: 'release' }])
     assert.deepEqual(
       props.setParamsRecords.filter((r) => 'wf' in r.patch),
@@ -460,9 +530,9 @@ test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点�
 
     const staleProps = makeScreenProps({ wf: 'deleted-wf' })
     ui.rerender(e(WorkflowLibraryScreen, staleProps))
-    await act(async () => {})
+    await flushAct()
     const staleTriggers = [...ui.container.querySelectorAll('button.helmx-list-row-trigger')] as HTMLButtonElement[]
-    await act(async () => { staleTriggers[0]!.click() })
+    await actClick(staleTriggers[0]!)
     assert.deepEqual(
       staleProps.setParamsRecords.at(-1),
       { patch: { wf: 'release' }, options: { push: true } },
@@ -470,14 +540,12 @@ test('工作流库 Screen：List + ListRow 渲染元数据与参数徽章；点�
 
     const qProps = makeScreenProps({ q: 'audit' })
     ui.rerender(e(WorkflowLibraryScreen, qProps))
-    await act(async () => {})
+    await flushAct()
     const search = ui.container.querySelector('input[aria-label="Search workflow library"]') as HTMLInputElement | null
     assert.ok(search !== null)
     assert.equal(search.value, 'audit')
     assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-workflow-name]').length, 1)
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会话禁用；Source Tab 只读无 textarea；切换重置草稿并两步删除', async () => {
@@ -507,10 +575,8 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
     },
   })
   const props = makeScreenProps({ wf: 'release' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }), async (ui) => {
+    await flushAct(2)
     const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
     assert.ok(drawer !== null, 'wf 深链直开详情抽屉')
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'get')?.input, { name: 'release' })
@@ -520,12 +586,12 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
     assert.equal(submitRunButton(drawer).disabled, false, 'Standalone 默认模式下 0 会话不禁用 Run')
 
     // 切到 Bind to conversation 模式：0 会话时禁用 Run
-    await act(async () => { buttonByText(drawer, 'Bind to conversation').click() })
+    await actClick(buttonByText(drawer, 'Bind to conversation'))
     assert.equal(submitRunButton(drawer).disabled, true, '绑定会话模式在无顶层会话时禁用 Run')
-    await act(async () => { buttonByText(drawer, 'Standalone').click() })
+    await actClick(buttonByText(drawer, 'Standalone'))
 
     // 切到 JSON 参数模式写入非法草稿，再切换 wf 到 audit，验证草稿重置
-    await act(async () => { buttonByText(drawer, 'JSON').click() })
+    await actClick(buttonByText(drawer, 'JSON'))
     const argsInput = drawer.querySelector('.wf-lib-args-input') as HTMLInputElement
     assert.ok(argsInput !== null)
     await act(async () => { setControlledValue(argsInput, '{oops}') })
@@ -533,26 +599,26 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
 
     const auditProps = makeScreenProps({ wf: 'audit' })
     ui.rerender(e(WorkflowLibraryScreen, { ...auditProps, inlineDrawer: true }))
-    await act(async () => {})
+    await flushAct()
     const auditArgs = ui.container.querySelector('.wf-lib-drawer .wf-lib-args-input') as HTMLInputElement
     assert.equal(auditArgs.value, '', '切换工作流后 args 草稿清空不串行')
 
     // 切回 release -> 切到 Source Tab 验证只读源码展示，再走 ConfirmDialog 两步删除
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    await act(async () => {})
+    await flushAct()
     const drawer2 = ui.container.querySelector('.wf-lib-drawer')!
-    await act(async () => { activateTab(exactButton(drawer2, 'Source')) })
+    await actTab(exactButton(drawer2, 'Source'))
     assert.match(drawer2.textContent!, /export const meta = \{ name: "release"/)
     assert.equal(drawer2.querySelectorAll('textarea').length, 0, 'Source Tab 仍不得含 textarea')
 
-    await act(async () => { exactButton(drawer2, 'Delete').click() })
+    await actClick(exactButton(drawer2, 'Delete'))
     assert.equal(h.log.actions.filter((c) => c.actionId === 'delete').length, 0, '第一步仅打开确认框不删除')
     assert.match(ui.container.textContent!, /Delete saved workflow "release"\?/)
 
     const confirmDialog = ui.container.querySelector('[role="alertdialog"], .confirm-dialog, .helmx-dialog') ?? ui.container
     const deleteBtns = [...confirmDialog.querySelectorAll('button')].filter((b) => (b.textContent ?? '').trim() === 'Delete')
-    await act(async () => { deleteBtns.at(-1)!.click() })
-    await act(async () => {})
+    await actClick(deleteBtns.at(-1)!)
+    await flushAct()
     assert.deepEqual(h.log.actions.find((c) => c.actionId === 'delete')?.input, { name: 'release' })
     assert.ok(h.log.notices.some((n) => n.message.includes('Deleted workflow release')))
     assert.ok(h.log.actions.filter((c) => c.actionId === 'list').length >= 2, '删除后重新加载列表')
@@ -562,9 +628,7 @@ test('详情抽屉：默认 Standalone 0 会话亦可运行；Bind 模式空会�
       { patch: { wf: undefined }, options: undefined },
       '关闭/删除清理抽屉参数走 replace 而非 push',
     )
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通知模式 -> 按需打开 RunDrawer -> runs-signal 刷新 -> Ask 审批跳转 -> 带结果进对话', async () => {
@@ -635,25 +699,23 @@ test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通�
   })
 
   const props = makeScreenProps({ wf: 'audit' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }), async (ui) => {
+    await flushAct(2)
 
     const drawer = ui.container.querySelector('.wf-lib-drawer')!
     // 填入 CWD + 必填表单字段 branch（未填时点击 Run 会本地拦截，不发 action）
-    await act(async () => { submitRunButton(drawer).click() })
+    await actClick(submitRunButton(drawer))
     assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 0, '必填 schema 字段缺失时阻止提交')
     assert.match(drawer.textContent!, /branch is required/)
 
     const inputs = [...drawer.querySelectorAll('input[type="text"]')] as HTMLInputElement[]
     const cwdInput = inputs.find((i) => i.placeholder.includes('/path/to/repo'))!
     const branchInput = inputs.find((i) => i !== cwdInput)!
-    await act(async () => { setControlledValue(cwdInput, '/srv/app') })
-    await act(async () => { setControlledValue(branchInput, 'main') })
+    await actSetValue(cwdInput, '/srv/app')
+    await actSetValue(branchInput, 'main')
 
-    await act(async () => { submitRunButton(drawer).click() })
-    await act(async () => {})
+    await actClick(submitRunButton(drawer))
+    await flushAct()
 
     const runCall = h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')
     assert.ok(runCall !== undefined)
@@ -669,11 +731,11 @@ test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通�
     // 模拟用户点击启动/审批通知中的 ?run=wf_std_1 深链按需打开 RunDrawer
     props.setParams({ run: 'wf_std_1' })
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    await act(async () => {})
+    await flushAct()
     const runDrawer = ui.container.querySelector('.wf-run-drawer')!
     assert.ok(runDrawer !== null)
     assert.match(runDrawer.textContent!, /Approval required in child agent/)
-    await act(async () => { buttonByText(runDrawer, 'Review & approve').click() })
+    await actClick(buttonByText(runDrawer, 'Review & approve'))
     assert.deepEqual(h.log.drawers, [42], '点击审批跳转子会话 42 抽屉')
 
     // 推送 runs-signal 新 rev -> RunDrawer 自动再拉 inspect 并展示终态结果 + “带结果进对话”
@@ -684,12 +746,12 @@ test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通�
       tone: 'neutral',
       updatedAt: 2000,
     })
-    await act(async () => {})
+    await flushAct()
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
 
     const discussBtn = buttonByText(runDrawer, 'Discuss result')
-    await act(async () => { discussBtn.click() })
-    await act(async () => {})
+    await actClick(discussBtn)
+    await flushAct()
 
     const createCall = h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'create')
     const sendCall = h.log.actions.find((a) => a.pluginId === 'core:conversations' && a.actionId === 'send')
@@ -702,79 +764,51 @@ test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通�
     assert.equal((sendCall?.input as { conversationId?: number }).conversationId, 99)
     assert.match((sendCall?.input as { text?: string }).text ?? '', /Audit finished cleanly/)
     assert.deepEqual(h.log.screens, ['conversation:99'])
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('Runs 页签：筛选 standalone 运行并执行失败批量恢复', async () => {
   const runsPayload: WorkflowRunSummary[] = [
-    {
-      id: 'wf_fail_std',
-      name: 'nightly',
-      status: 'failed',
-      resumable: true,
-      createdAt: 100,
-      updatedAt: 200,
-      error: 'timeout',
-    },
-    {
-      id: 'wf_conv_done',
-      name: 'helper',
-      conversationId: 3,
-      status: 'completed',
-      createdAt: 50,
-      updatedAt: 90,
-    },
+    makeWfRun('wf_fail_std', 'nightly',
+      { status: 'failed', resumable: true, createdAt: 100, updatedAt: 200, error: 'timeout' }),
+    makeWfRun('wf_conv_done', 'helper', { conversationId: 3, status: 'completed', createdAt: 50, updatedAt: 90 }),
   ]
 
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    locale: 'en',
-    onAction: (_pluginId, actionId, input) => {
-      if (actionId === 'list') return { workflows: [] }
-      if (actionId === 'runs') {
-        const { standalone } = (input ?? {}) as { standalone?: boolean }
-        return {
-          runs: standalone === true ? runsPayload.filter((r) => r.conversationId === undefined) : runsPayload,
+  await mountLibrary(
+    {
+      onAction: (_pluginId, actionId, input) => {
+        if (actionId === 'list') return { workflows: [] }
+        if (actionId === 'runs') {
+          const { standalone } = (input ?? {}) as { standalone?: boolean }
+          return { runs: standalone === true ? runsPayload.filter((r) => r.conversationId === undefined) : runsPayload }
         }
-      }
-      if (actionId === 'resume_failed') {
-        return { resumed: [{ id: 'wf_new_1' }], skipped: [] }
-      }
-      return undefined
+        if (actionId === 'resume_failed') return { resumed: [{ id: 'wf_new_1' }], skipped: [] }
+        return undefined
+      },
     },
-  })
+    {},
+    async ({ h, props, ui, rerender }) => {
+      await actClick(buttonByText(ui.container, 'Runs'))
+      await rerender()
 
-  const props = makeScreenProps()
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    // 切换顶栏 SegmentedControl 到 Runs
-    await act(async () => { buttonByText(ui.container, 'Runs').click() })
-    ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    await act(async () => {})
+      assert.equal(props.params['tab'], 'runs')
+      assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 2)
 
-    assert.equal(props.params['tab'], 'runs')
-    assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 2)
+      // 筛选 Standalone
+      const filterBar = ui.container.querySelector('.wf-runs-filter-bar')!
+      await actClick(buttonByText(filterBar, 'Standalone'))
+      await flushAct()
+      assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'runs').at(-1)?.input,
+        { limit: 100, standalone: true })
+      assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 1)
 
-    // 筛选 Standalone
-    const filterBar = ui.container.querySelector('.wf-runs-filter-bar')!
-    await act(async () => { buttonByText(filterBar, 'Standalone').click() })
-    await act(async () => {})
-    const runsCall = h.log.actions.filter((a) => a.actionId === 'runs').at(-1)
-    assert.deepEqual(runsCall?.input, { limit: 100, standalone: true })
-    assert.equal(ui.container.querySelectorAll('.helmx-list-row[data-run-id]').length, 1)
-
-    // 点击批量恢复失败
-    await act(async () => { buttonByText(filterBar, 'Resume failed (1)').click() })
-    await act(async () => {})
-    const batchCall = h.log.actions.find((a) => a.actionId === 'resume_failed')
-    assert.deepEqual(batchCall?.input, { standalone: true })
-  } finally {
-    ui.unmount()
-  }
+      // 点击批量恢复失败
+      await actClick(buttonByText(filterBar, 'Resume failed (1)'))
+      await flushAct()
+      assert.deepEqual(h.log.actions.find((a) => a.actionId === 'resume_failed')?.input, { standalone: true })
+    },
+    { initialTicks: 1 },
+  )
 })
 
 test('buildWorkflowRunTargetOptions：仅列顶层会话按 updatedAt 降序', () => {
@@ -853,9 +887,8 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
   })
 
   const props = makeScreenProps({ tab: 'runs' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }), async (ui) => {
+    await flushAct()
     const listIds = [...ui.container.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) =>
       el.getAttribute('data-run-id'),
     )
@@ -868,10 +901,10 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
     // 切到 Definitions 打开 release 的 Runs Tab 同样遵循统一排序
     props.setParams({ tab: undefined, wf: 'release' })
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    await act(async () => {})
+    await flushAct()
     const libDrawer = ui.container.querySelector('.wf-lib-drawer')!
-    await act(async () => { buttonByText(libDrawer, 'Runs').click() })
-    await act(async () => {})
+    await actClick(buttonByText(libDrawer, 'Runs'))
+    await flushAct()
     const defRunIds = [...libDrawer.querySelectorAll('.helmx-list-row[data-run-id]')].map((el) =>
       el.getAttribute('data-run-id'),
     )
@@ -880,9 +913,9 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
     assert.equal(libDrawer.querySelectorAll('.helmx-list-row[data-run-id] .helmx-list-row-status .helmx-status-light').length, 4, 'Runs 行统一在右侧 status 槽渲染 StatusLight')
 
     // 点击新完成记录进入 RunDrawer，验证共享 WorkflowRunDetail 的阶段进度徽章与 CopyButton
-    await act(async () => { libDrawer.querySelector<HTMLElement>('[data-run-id="wf_new_done"]')?.click() })
+    await actClick(libDrawer.querySelector<HTMLElement>('[data-run-id="wf_new_done"]')!)
     ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    await act(async () => {})
+    await flushAct()
     const runDrawer = ui.container.querySelector('.wf-run-drawer')!
     assert.ok(runDrawer !== null)
     assert.ok(runDrawer.querySelector('.primary-drawer-title .helmx-status-light') === null, 'RunDrawer 标题保持纯文本')
@@ -893,9 +926,7 @@ test('Runs 列表与 RunDrawer 统一排序及共享详情结构（blocked > run
     assert.ok(phaseHead.lastElementChild?.classList.contains('helmx-status-light') === true, '阶段头 StatusLight 位于最右侧')
     assert.ok(runDrawer.querySelector('.wf-result-box .wf-result-actions button') !== null, 'Drawer 结果区渲染 CopyButton')
     assert.match(runDrawer.textContent ?? '', /已部署至生产环境/)
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 节点与 Profile Select，并拦截 JSON 未知字段切回 Form', async () => {
@@ -910,286 +941,193 @@ test('工作流库表单：渲染 ModelPickerControl / MultiSelect / Textarea / 
       retries: { type: 'integer', minimum: 1, maximum: 5, title: '重试次数', default: 2 },
     },
   }
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    models: {
-      models: [
-        { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] },
-      ],
-    },
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'gpu-1', kind: 'byom', online: false },
-    ],
-    profiles: [
-      { id: 'ops', name: 'Ops Engineer' },
-    ],
-    locale: 'zh-CN',
-    onAction: (_pluginId, actionId) => {
-      if (actionId === 'list') {
-        return {
-          workflows: [
-            { name: 'rich-wf', description: '富控件测试', updatedAt: 100, size: 512, inputSchema: richSchema },
-          ],
-        }
-      }
-      if (actionId === 'get') {
-        return {
-          workflow: {
-            name: 'rich-wf',
-            description: '富控件测试',
-            updatedAt: 100,
-            size: 512,
-            inputSchema: richSchema,
-            script: 'export const meta = { name: "rich-wf", description: "富控件测试" }\nreturn args',
-          },
-        }
-      }
-      if (actionId === 'run') {
-        return {
-          run: { id: 'wf_rich_1', name: 'rich-wf', savedName: 'rich-wf', status: 'running', createdAt: 1, updatedAt: 1 },
-        }
-      }
-      return undefined
-    },
-  })
-
-  const props = makeScreenProps({ wf: 'rich-wf' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
-    assert.ok(drawer !== null)
-
-    // 1. 验证各类共享控件全部正确挂载
-    const modelBtn = drawer.querySelector('button.helmx-model-picker-trigger[aria-label="执行模型"]') as HTMLButtonElement | null
-    assert.ok(modelBtn !== null, 'format="model" 应渲染共享 ModelPickerControl')
-
-    const scopesTrigger = drawer.querySelector('button[aria-label="检查范围"]') as HTMLButtonElement | null
-    assert.ok(scopesTrigger !== null, 'array(string+enum) 应渲染 MultiSelect 触发器')
-
-    const pathsArea = drawer.querySelector('textarea') as HTMLTextAreaElement | null
-    assert.ok(pathsArea !== null && pathsArea.value === 'packages/plugins', 'array(string) 应渲染 Textarea')
-
-    const retriesInput = drawer.querySelector('input[type="number"]') as HTMLInputElement | null
-    assert.ok(retriesInput !== null && retriesInput.value === '2', 'integer 应渲染 input[type="number"]')
-
-    const nodeTrigger = drawer.querySelector('button[aria-label="目标节点"]') as HTMLButtonElement | null
-    const profileTrigger = drawer.querySelector('button[aria-label="目标预设"]') as HTMLButtonElement | null
-    assert.ok(nodeTrigger !== null && profileTrigger !== null)
-
-    // 带非空 default 的目标节点下拉不应出现虚假的「（不指定）」选项
-    await act(async () => { nodeTrigger.click() })
-    const nodeOptionTexts = [...drawer.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? '')
-    assert.ok(!nodeOptionTexts.some((t) => t.includes('不指定')), '带非空 default 的 Select 不应渲染虚假未设置选项')
-    assert.ok(nodeOptionTexts.some((t) => t.includes('gpu-1') && t.includes('离线')), '节点下拉应如实标注离线节点')
-    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('gpu-1')) as HTMLElement
-    await act(async () => { gpuOpt.click() })
-
-    // 选择模型
-    await act(async () => { modelBtn.click() })
-    const popover = document.body.querySelector('.composer-model-popover')
-    assert.ok(popover !== null)
-    const gptOpt = [...popover.querySelectorAll('button.composer-model-row-main')].find((el) => (el.textContent ?? '').includes('gpt-5')) as HTMLElement
-    await act(async () => { gptOpt.click() })
-
-    // 2. 切 JSON 写入未知字段 -> 切回 Form 时拦截并停留在 JSON 模式不丢数据
-    await act(async () => { buttonByText(drawer, 'JSON').click() })
-    const jsonInput = drawer.querySelector('.wf-lib-args-input') as HTMLInputElement | null
-    assert.ok(jsonInput !== null)
-    await act(async () => { setControlledValue(jsonInput, '{"targetNode":"gpu-1","undeclared":42}') })
-    await act(async () => { buttonByText(drawer, '表单').click() })
-    assert.ok(drawer.querySelector('.wf-lib-args-input') !== null, '含未知字段切 Form 必须停留在 JSON 模式不静默丢字段')
-    assert.match(drawer.textContent ?? '', /undeclared/)
-
-    // 移除未知字段并补上 unlisted 引用后再切回 Form -> 成功还原并保留状态，提交验证 args
-    await act(async () => { setControlledValue(jsonInput, '{"model":"openai/gpt-5","targetNode":"gpu-1","targetProfile":"ops","scopes":["test","build"],"paths":["packages/plugins","packages/web"],"retries":3}') })
-    await act(async () => { buttonByText(drawer, '表单').click() })
-    assert.ok(drawer.querySelector('.wf-lib-args-input') === null, '合法 JSON 应成功切回表单模式')
-
-    await act(async () => { submitRunButton(drawer).click() })
-    await act(async () => {})
-    const runCall = h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')
-    assert.deepEqual(runCall?.input, {
-      name: 'rich-wf',
-      args: {
-        model: 'openai/gpt-5',
-        targetNode: 'gpu-1',
-        targetProfile: 'ops',
-        scopes: ['test', 'build'],
-        paths: ['packages/plugins', 'packages/web'],
-        retries: 3,
+  await mountLibrary(
+    {
+      models: {
+        models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true,
+          thinkingLevels: ['off', 'high'] }],
       },
-    })
-  } finally {
-    ui.unmount()
-  }
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-1', kind: 'byom', online: false },
+      ],
+      profiles: [{ id: 'ops', name: 'Ops Engineer' }],
+      locale: 'zh-CN',
+      onAction: singleWorkflowActions('rich-wf', '富控件测试', richSchema, 'wf_rich_1'),
+    },
+    { wf: 'rich-wf' },
+    async ({ h, ui }) => {
+      const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
+      assert.ok(drawer !== null)
+
+      // 1. 验证各类共享控件全部正确挂载
+      const modelBtn = drawer.querySelector(
+        'button.helmx-model-picker-trigger[aria-label="执行模型"]') as HTMLButtonElement | null
+      assert.ok(modelBtn !== null, 'format="model" 应渲染共享 ModelPickerControl')
+      assert.ok(drawer.querySelector('button[aria-label="检查范围"]') !== null, 'array(string+enum) 应渲染 MultiSelect 触发器')
+      assert.equal((drawer.querySelector('textarea') as HTMLTextAreaElement | null)?.value, 'packages/plugins')
+      assert.equal((drawer.querySelector('input[type="number"]') as HTMLInputElement | null)?.value, '2')
+
+      const nodeTrigger = drawer.querySelector('button[aria-label="目标节点"]') as HTMLButtonElement | null
+      assert.ok(nodeTrigger !== null && drawer.querySelector('button[aria-label="目标预设"]') !== null)
+
+      // 带非空 default 的目标节点下拉不应出现虚假的「（不指定）」选项
+      await actClick(nodeTrigger)
+      const nodeOptionTexts = [...drawer.querySelectorAll('[role="option"]')].map((el) => el.textContent ?? '')
+      assert.ok(!nodeOptionTexts.some((t) => t.includes('不指定')), '带非空 default 的 Select 不应渲染虚假未设置选项')
+      assert.ok(nodeOptionTexts.some((t) => t.includes('gpu-1') && t.includes('离线')), '节点下拉应如实标注离线节点')
+      await actClick([...drawer.querySelectorAll('[role="option"]')].find((el) =>
+        (el.textContent ?? '').includes('gpu-1')) as HTMLElement)
+
+      // 选择模型
+      await actClick(modelBtn)
+      const popover = document.body.querySelector('.composer-model-popover')
+      assert.ok(popover !== null)
+      await actClick([...popover.querySelectorAll('button.composer-model-row-main')].find((el) =>
+        (el.textContent ?? '').includes('gpt-5')) as HTMLElement)
+
+      // 2. 切 JSON 写入未知字段 -> 切回 Form 时拦截并停留在 JSON 模式不丢数据
+      await actClick(buttonByText(drawer, 'JSON'))
+      const jsonInput = drawer.querySelector('.wf-lib-args-input') as HTMLInputElement | null
+      assert.ok(jsonInput !== null)
+      await act(async () => { setControlledValue(jsonInput, '{"targetNode":"gpu-1","undeclared":42}') })
+      await actClick(buttonByText(drawer, '表单'))
+      assert.ok(drawer.querySelector('.wf-lib-args-input') !== null, '含未知字段切 Form 必须停留在 JSON 模式不静默丢字段')
+      assert.match(drawer.textContent ?? '', /undeclared/)
+
+      // 移除未知字段并补上 unlisted 引用后再切回 Form -> 成功还原并保留状态，提交验证 args
+      await act(async () => {
+        setControlledValue(
+          jsonInput,
+          '{"model":"openai/gpt-5","targetNode":"gpu-1","targetProfile":"ops","scopes":["test","build"],"paths":["packages/plugins","packages/web"],"retries":3}',
+        )
+      })
+      await actClick(buttonByText(drawer, '表单'))
+      assert.ok(drawer.querySelector('.wf-lib-args-input') === null, '合法 JSON 应成功切回表单模式')
+
+      await actClick(submitRunButton(drawer))
+      await flushAct()
+      assert.deepEqual(h.log.actions.find((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'run')?.input, {
+        name: 'rich-wf',
+        args: {
+          model: 'openai/gpt-5',
+          targetNode: 'gpu-1',
+          targetProfile: 'ops',
+          scopes: ['test', 'build'],
+          paths: ['packages/plugins', 'packages/web'],
+          retries: 3,
+        },
+      })
+    },
+  )
 })
 
 test('工作流库 DirectoryInput：独立 targetCwd 与 schema format="directory" 共用跨节点目录选择器并保留已填路径', async () => {
   const dirSchema = {
     type: 'object',
-    properties: {
-      repoDir: { type: 'string', format: 'directory', title: '仓库目录' },
-    },
+    properties: { repoDir: { type: 'string', format: 'directory', title: '仓库目录' } },
   }
   const dirCalls: Array<{ nodeId: string; path?: string }> = []
   const waitForPickerPath = async (scope: ParentNode, expectedPath: string): Promise<void> => {
     for (let i = 0; i < 40; i += 1) {
       if ((scope.querySelector('.dir-picker-footer-path')?.textContent ?? '') === expectedPath) return
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10))
-      })
+      await act(async () => { await new Promise((r) => setTimeout(r, 10)) })
     }
     assert.fail(`expected picker path "${expectedPath}", got "${scope.querySelector('.dir-picker-footer-path')?.textContent ?? ''}"`)
   }
 
-  const h = createWorkflowHostHarness({
-    conversationId: 7,
-    conversations: [makeConvSummary(7, { title: '构建盒会话', nodeId: 'build-box' })],
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'gpu-1', kind: 'byom', online: true },
-      { id: 'build-box', kind: 'byom', online: true },
-    ],
-    locale: 'zh-CN',
-    listNodeDirs: async (nodeId, opts) => {
-      dirCalls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
-      const byNode: Record<string, string> = {
-        local: '/workspace/local-app',
-        'gpu-1': '/srv/gpu-repo',
-        'build-box': '/home/builder/project',
-      }
-      const homeDir = byNode[nodeId] ?? '/tmp'
-      const reqPath = opts?.path
-      if (reqPath !== undefined && reqPath !== homeDir && !reqPath.startsWith(`${homeDir}/`)) {
-        throw Object.assign(new Error(`missing on ${nodeId}: ${reqPath}`), { code: 'not_found' })
-      }
-      const dirPath = reqPath ?? homeDir
-      return {
-        nodeId,
-        platform: 'posix' as const,
-        path: dirPath,
-        parent: '/',
-        home: dirPath,
-        entries: [{ name: 'sub', path: `${dirPath}/sub` }],
-        truncated: false,
-      }
-    },
-    onAction: (_pluginId, actionId) => {
-      if (actionId === 'list') {
-        return {
-          workflows: [{ name: 'dir-wf', description: '目录测试', updatedAt: 100, size: 512, inputSchema: dirSchema }],
-        }
-      }
-      if (actionId === 'get') {
-        return {
-          workflow: {
-            name: 'dir-wf',
-            description: '目录测试',
-            updatedAt: 100,
-            size: 512,
-            inputSchema: dirSchema,
-            script: 'export const meta = { name: "dir-wf", description: "目录测试" }\nreturn args',
-          },
-        }
-      }
-      if (actionId === 'run') {
-        return {
-          run: { id: 'wf_dir_1', name: 'dir-wf', savedName: 'dir-wf', status: 'running', createdAt: 1, updatedAt: 1 },
-        }
-      }
-      return undefined
-    },
-  })
-
-  const props = makeScreenProps({ wf: 'dir-wf' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
-    assert.ok(drawer !== null)
-
-    const browseTriggers = [...drawer.querySelectorAll('button.cwd-picker-trigger')] as HTMLButtonElement[]
-    assert.equal(browseTriggers.length, 2, '独立目标工作目录与 schema repoDir 均应渲染 DirectoryInput 浏览按钮')
-
-    // 1. 独立 targetCwd 默认浏览 local 节点
-    await act(async () => { browseTriggers[0]!.click() })
-    await waitForPickerPath(drawer, '/workspace/local-app')
-    assert.equal(dirCalls.at(-1)?.nodeId, 'local')
-    await act(async () => {
-      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
-    })
-    assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value, '/workspace/local-app')
-
-    // 2. 切换目标节点到 gpu-1：不应清空已填 targetCwd，再次浏览命中 gpu-1
-    const targetNodeSelect = drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement
-    await act(async () => { targetNodeSelect.click() })
-    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('gpu-1')) as HTMLElement
-    await act(async () => { gpuOpt.click() })
-    assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value, '/workspace/local-app', '切换节点时应保留已填路径')
-
-    await act(async () => { browseTriggers[0]!.click() })
-    await waitForPickerPath(drawer, '/srv/gpu-repo')
-    assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
-    await act(async () => {
-      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
-    })
-
-    // Standalone 模式下 schema repoDir 同样跟随 targetNodeId ('gpu-1') 浏览
-    const schemaBrowse = [...drawer.querySelectorAll('.wf-args-form-fields button.cwd-picker-trigger')][0] as HTMLButtonElement
-    await act(async () => { schemaBrowse.click() })
-    await waitForPickerPath(drawer, '/srv/gpu-repo')
-    assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
-    await act(async () => {
-      (drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
-    })
-
-    // 提交 Standalone 运行校验 nodeId + cwd + args.repoDir
-    await act(async () => { submitRunButton(drawer).click() })
-    await act(async () => {})
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
-      name: 'dir-wf',
-      nodeId: 'gpu-1',
-      cwd: '/srv/gpu-repo',
-      args: { repoDir: '/srv/gpu-repo' },
-    })
-
-    // 3. 切回详情页 -> 切换对话绑定模式 -> schema repoDir 跟随选中会话节点 build-box 浏览
-    await act(async () => { exactButton(ui.container, '关闭').click() })
-    await act(async () => {})
-    const reProps = makeScreenProps({ wf: 'dir-wf' })
-    ui.rerender(e(WorkflowLibraryScreen, { ...reProps, inlineDrawer: true }))
-    await act(async () => {})
-    await act(async () => {})
-    const drawer2 = ui.container.querySelector('.wf-lib-drawer') as HTMLElement
-    await act(async () => { exactButton(drawer2, '绑定会话').click() })
-    const convSelect = drawer2.querySelector('button[aria-label="目标会话"]') as HTMLButtonElement
-    await act(async () => { convSelect.click() })
-    const convOpt = [...drawer2.querySelectorAll('[role="option"]')].find((el) => (el.textContent ?? '').includes('构建盒会话')) as HTMLElement
-    await act(async () => { convOpt.click() })
-
-    const schemaBrowse2 = drawer2.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement
-    await act(async () => { schemaBrowse2.click() })
-    await waitForPickerPath(drawer2, '/home/builder/project')
-    assert.equal(dirCalls.at(-1)?.nodeId, 'build-box')
-    await act(async () => {
-      (drawer2.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).click()
-    })
-
-    await act(async () => { submitRunButton(drawer2).click() })
-    await act(async () => {})
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
-      name: 'dir-wf',
+  await mountLibrary(
+    {
       conversationId: 7,
-      args: { repoDir: '/home/builder/project' },
-    })
-  } finally {
-    ui.unmount()
-  }
+      conversations: [makeConvSummary(7, { title: '构建盒会话', nodeId: 'build-box' })],
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-1', kind: 'byom', online: true },
+        { id: 'build-box', kind: 'byom', online: true },
+      ],
+      locale: 'zh-CN',
+      listNodeDirs: async (nodeId, opts) => {
+        dirCalls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
+        const byNode: Record<string,
+          string> = { local: '/workspace/local-app', 'gpu-1': '/srv/gpu-repo', 'build-box': '/home/builder/project' }
+        const homeDir = byNode[nodeId] ?? '/tmp'
+        const reqPath = opts?.path
+        if (reqPath !== undefined && reqPath !== homeDir && !reqPath.startsWith(`${homeDir}/`)) {
+          throw Object.assign(new Error(`missing on ${nodeId}: ${reqPath}`), { code: 'not_found' })
+        }
+        const dirPath = reqPath ?? homeDir
+        return { nodeId, platform: 'posix' as const, path: dirPath, parent: '/', home: dirPath,
+          entries: [{ name: 'sub', path: `${dirPath}/sub` }], truncated: false }
+      },
+      onAction: singleWorkflowActions('dir-wf', '目录测试', dirSchema, 'wf_dir_1'),
+    },
+    { wf: 'dir-wf' },
+    async ({ h, ui }) => {
+      const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement
+      assert.ok(drawer !== null)
+      const browseTriggers = [...drawer.querySelectorAll('button.cwd-picker-trigger')] as HTMLButtonElement[]
+      assert.equal(browseTriggers.length, 2, '独立目标工作目录与 schema repoDir 均应渲染 DirectoryInput 浏览按钮')
+
+      // 1. 独立 targetCwd 默认浏览 local 节点
+      await actClick(browseTriggers[0]!)
+      await waitForPickerPath(drawer, '/workspace/local-app')
+      assert.equal(dirCalls.at(-1)?.nodeId, 'local')
+      await actClick(drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement)
+      assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value,
+        '/workspace/local-app')
+
+      // 2. 切换目标节点到 gpu-1：不应清空已填 targetCwd，再次浏览命中 gpu-1
+      await selectComboboxOption(drawer,
+        drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement, 'gpu-1')
+      assert.equal((drawer.querySelectorAll('input.cwd-picker-input')[0] as HTMLInputElement).value,
+        '/workspace/local-app', '切换节点时应保留已填路径')
+
+      await actClick(browseTriggers[0]!)
+      await waitForPickerPath(drawer, '/srv/gpu-repo')
+      assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
+      await actClick(drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement)
+
+      // Standalone 模式下 schema repoDir 同样跟随 targetNodeId ('gpu-1') 浏览
+      await actClick(drawer.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement)
+      await waitForPickerPath(drawer, '/srv/gpu-repo')
+      assert.equal(dirCalls.at(-1)?.nodeId, 'gpu-1')
+      await actClick(drawer.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement)
+
+      // 提交 Standalone 运行校验 nodeId + cwd + args.repoDir
+      await actClick(submitRunButton(drawer))
+      await flushAct()
+      assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+        name: 'dir-wf',
+        nodeId: 'gpu-1',
+        cwd: '/srv/gpu-repo',
+        args: { repoDir: '/srv/gpu-repo' },
+      })
+
+      // 3. 切回详情页 -> 切换对话绑定模式 -> schema repoDir 跟随选中会话节点 build-box 浏览
+      await actClick(exactButton(ui.container, '关闭'))
+      await flushAct()
+      const reProps = makeScreenProps({ wf: 'dir-wf' })
+      ui.rerender(e(WorkflowLibraryScreen, { ...reProps, inlineDrawer: true }))
+      await flushAct(2)
+      const drawer2 = ui.container.querySelector('.wf-lib-drawer') as HTMLElement
+      await actClick(exactButton(drawer2, '绑定会话'))
+      await selectComboboxOption(drawer2, drawer2.querySelector('button[aria-label="目标会话"]') as HTMLButtonElement,
+        '构建盒会话')
+
+      await actClick(drawer2.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement)
+      await waitForPickerPath(drawer2, '/home/builder/project')
+      assert.equal(dirCalls.at(-1)?.nodeId, 'build-box')
+      await actClick(drawer2.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement)
+
+      await actClick(submitRunButton(drawer2))
+      await flushAct()
+      assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+        name: 'dir-wf',
+        conversationId: 7,
+        args: { repoDir: '/home/builder/project' },
+      })
+    },
+  )
 })
 
 test('工作流库 Schema format="file"：按目标节点透传 includeFiles=true 选择文件并写入 args', async () => {
@@ -1201,118 +1139,67 @@ test('工作流库 Schema format="file"：按目标节点透传 includeFiles=tru
     },
   }
   const dirCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    locale: 'zh-CN',
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'gpu-1', kind: 'byom', online: true },
-    ],
-    listNodeDirs: async (nodeId, opts) => {
-      dirCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
-      return {
-        nodeId,
-        platform: 'posix',
-        home: '/srv/gpu-repo',
-        path: opts?.path ?? '/srv/gpu-repo',
-        parent: '/srv',
-        entries: opts?.includeFiles
-          ? [
-              { name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' },
-              { name: 'config.yaml', path: '/srv/gpu-repo/config.yaml', kind: 'file' },
-            ]
-          : [{ name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' }],
-        truncated: false,
-      }
+  await mountLibrary(
+    {
+      locale: 'zh-CN',
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-1', kind: 'byom', online: true },
+      ],
+      listNodeDirs: async (nodeId, opts) => {
+        dirCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
+        return {
+          nodeId,
+          platform: 'posix',
+          home: '/srv/gpu-repo',
+          path: opts?.path ?? '/srv/gpu-repo',
+          parent: '/srv',
+          entries: opts?.includeFiles
+            ? [
+                { name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' },
+                { name: 'config.yaml', path: '/srv/gpu-repo/config.yaml', kind: 'file' },
+              ]
+            : [{ name: 'scripts', path: '/srv/gpu-repo/scripts', kind: 'directory' }],
+          truncated: false,
+        }
+      },
+      onAction: singleWorkflowActions('file-wf', '文件参数测试', fileSchema, 'wf_file_1'),
     },
-    onAction: (_pluginId, actionId) => {
-      if (actionId === 'list') {
-        return {
-          workflows: [{ name: 'file-wf', description: '文件参数测试', updatedAt: 200, size: 512, inputSchema: fileSchema }],
-        }
+    { wf: 'file-wf' },
+    async ({ h, ui }) => {
+      const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement
+      assert.ok(drawer !== null)
+      await selectComboboxOption(drawer,
+        drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement, 'gpu-1')
+
+      const fileInput = drawer.querySelector('.wf-args-form-fields input.cwd-picker-input') as HTMLInputElement
+      const schemaFileBrowse = drawer.querySelector(
+        '.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement
+      assert.ok(fileInput !== null && schemaFileBrowse !== null)
+      assert.ok(drawer.textContent?.includes('/srv/gpu-repo/config.yaml'))
+
+      await actClick(schemaFileBrowse)
+      for (let i = 0; i < 50; i += 1) {
+        if (drawer.querySelector('.dir-picker-body')?.textContent?.includes('config.yaml') === true) break
+        await act(async () => { await new Promise((r) => setTimeout(r, 10)) })
       }
-      if (actionId === 'get') {
-        return {
-          workflow: {
-            name: 'file-wf',
-            description: '文件参数测试',
-            updatedAt: 200,
-            size: 512,
-            inputSchema: fileSchema,
-            script: 'export const meta = { name: "file-wf", description: "文件参数测试" }\nreturn args',
-          },
-        }
-      }
-      if (actionId === 'run') {
-        return {
-          run: { id: 'wf_file_1', name: 'file-wf', savedName: 'file-wf', status: 'running', createdAt: 1, updatedAt: 1 },
-        }
-      }
-      return undefined
-    },
-  })
+      assert.deepEqual(dirCalls.at(-1), { nodeId: 'gpu-1', path: undefined, includeFiles: true })
 
-  const props = makeScreenProps({ wf: 'file-wf' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-    const drawer = ui.container.querySelector('.wf-lib-drawer') as HTMLElement | null
-    assert.ok(drawer !== null)
+      const fileRow = [...drawer.querySelectorAll('.helmx-list-row')].find((r) =>
+        r.textContent?.includes('config.yaml'))
+      assert.ok(fileRow !== undefined)
+      await actClick(fileRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement)
+      assert.equal(fileInput.value, '/srv/gpu-repo/config.yaml')
 
-    const targetNodeSelect = drawer.querySelector('.wf-target-grid button[role="combobox"]') as HTMLButtonElement | null
-    assert.ok(targetNodeSelect !== null)
-    await act(async () => {
-      targetNodeSelect.click()
-    })
-    const gpuOpt = [...drawer.querySelectorAll('[role="option"]')].find((el) =>
-      (el.textContent ?? '').includes('gpu-1'),
-    ) as HTMLElement | undefined
-    assert.ok(gpuOpt !== undefined)
-    await act(async () => {
-      gpuOpt.click()
-    })
-
-    const fileInput = drawer.querySelector('.wf-args-form-fields input.cwd-picker-input') as HTMLInputElement | null
-    const schemaFileBrowse = drawer.querySelector('.wf-args-form-fields button.cwd-picker-trigger') as HTMLButtonElement | null
-    assert.ok(fileInput !== null && schemaFileBrowse !== null)
-    assert.ok(drawer.textContent?.includes('/srv/gpu-repo/config.yaml'))
-
-    await act(async () => {
-      schemaFileBrowse.click()
-    })
-    for (let i = 0; i < 50; i += 1) {
-      if (drawer.querySelector('.dir-picker-body')?.textContent?.includes('config.yaml') === true) break
-      await act(async () => {
-        await new Promise((r) => setTimeout(r, 10))
+      await actClick(submitRunButton(drawer))
+      await flushAct()
+      assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
+        name: 'file-wf',
+        nodeId: 'gpu-1',
+        args: { configFile: '/srv/gpu-repo/config.yaml' },
       })
-    }
-    assert.deepEqual(dirCalls.at(-1), { nodeId: 'gpu-1', path: undefined, includeFiles: true })
-
-    const fileRow = [...drawer.querySelectorAll('.helmx-list-row')].find((r) =>
-      r.textContent?.includes('config.yaml'),
-    )
-    assert.ok(fileRow !== undefined)
-    const useBtn = fileRow.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
-    assert.ok(useBtn !== null)
-    await act(async () => {
-      useBtn.click()
-    })
-    assert.equal(fileInput.value, '/srv/gpu-repo/config.yaml')
-
-    await act(async () => {
-      submitRunButton(drawer).click()
-    })
-    await act(async () => {})
-    assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input, {
-      name: 'file-wf',
-      nodeId: 'gpu-1',
-      args: { configFile: '/srv/gpu-repo/config.yaml' },
-    })
-  } finally {
-    ui.unmount()
-  }
+    },
+  )
 })
 
 function triggerFileInputChange(input: HTMLInputElement, file: { name: string; size: number; text: () => Promise<string> }): Promise<void> {
@@ -1382,9 +1269,8 @@ test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲�
   })
 
   const props = makeScreenProps()
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }), async (ui) => {
+    await flushAct()
 
     // 1. 顶栏应渲染「Import script」按钮与受限 accept 的隐藏文件输入（无 emoji）
     const importBtn = buttonByText(ui.container, 'Import script')
@@ -1398,9 +1284,7 @@ test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲�
     fileInput.click = () => {
       clickedInput = true
     }
-    await act(async () => {
-      importBtn.click()
-    })
+    await actClick(importBtn)
     assert.equal(clickedInput, true, '点击导入按钮应触发隐藏文件选择器')
 
     // 2. 空文件本地拦截，不发 save 动作
@@ -1429,9 +1313,7 @@ test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲�
     })
     assert.match(ui.container.textContent ?? '', /already exists/)
     const closeErrBtn = exactButton(ui.container, 'Close')
-    await act(async () => {
-      closeErrBtn.click()
-    })
+    await actClick(closeErrBtn)
     assert.equal((ui.container.textContent ?? '').includes('already exists'), false)
 
     // 4. 成功导入 .mjs 文件 -> 调 save({ script })、刷新列表、发成功通知并切入新条目抽屉
@@ -1450,47 +1332,36 @@ test('工作流库导入本地脚本：成功入库刷新并打开抽屉；冲�
     assert.equal(props.params['wf'], 'local-import', '导入成功后应打开新工作流详情抽屉')
     assert.equal(props.params['tab'], undefined)
     assert.ok(h.log.actions.filter((a) => a.actionId === 'list').length >= 2, '导入成功后应重新拉取列表')
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('WorkflowRunDetail 在 RunDrawer 中展示 skillSource 元信息与 Runs 列表描述', async () => {
-  const skillRun: WorkflowRunSummary = {
-    id: 'wf_skill_ui',
-    name: 'PR Review',
+  const skillRun = makeWfRun('wf_skill_ui', 'PR Review', {
     skillSource: { skillId: 'code-review', path: 'workflows/review.js' },
     status: 'completed',
-    createdAt: 1000,
     updatedAt: 1500,
     hasResult: true,
     result: 'LGTM',
-  }
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    locale: 'en',
-    onAction: (_pluginId, actionId) => {
-      if (actionId === 'list') return { workflows: [] }
-      if (actionId === 'runs') return { runs: [skillRun] }
-      if (actionId === 'inspect') return { run: skillRun }
-      return undefined
-    },
   })
-  const props = makeScreenProps({ tab: 'runs', run: 'wf_skill_ui' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-    const rowText = ui.container.querySelector('.helmx-list-row[data-run-id="wf_skill_ui"]')?.textContent ?? ''
-    assert.match(rowText, /code-review\/workflows\/review\.js/)
-    const runDrawer = ui.container.querySelector('.wf-run-drawer')
-    assert.ok(runDrawer !== null)
-    assert.match(runDrawer.textContent ?? '', /Skill script/)
-    assert.match(runDrawer.textContent ?? '', /code-review\/workflows\/review\.js/)
-  } finally {
-    ui.unmount()
-  }
+  await mountLibrary(
+    {
+      onAction: (_pluginId, actionId) => {
+        if (actionId === 'list') return { workflows: [] }
+        if (actionId === 'runs') return { runs: [skillRun] }
+        if (actionId === 'inspect') return { run: skillRun }
+        return undefined
+      },
+    },
+    { tab: 'runs', run: 'wf_skill_ui' },
+    async ({ ui }) => {
+      assert.match(ui.container.querySelector('.helmx-list-row[data-run-id="wf_skill_ui"]')?.textContent ?? '',
+        /code-review\/workflows\/review\.js/)
+      const runDrawer = ui.container.querySelector('.wf-run-drawer')
+      assert.ok(runDrawer !== null)
+      assert.match(runDrawer.textContent ?? '', /Skill script/)
+      assert.match(runDrawer.textContent ?? '', /code-review\/workflows\/review\.js/)
+    },
+  )
 })
 
 test('预设纯逻辑：parseWorkflowPresetList / filterWorkflowPresets / canQuickRunWorkflow', () => {
@@ -1636,10 +1507,8 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
   })
 
   const props = makeScreenProps()
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
+  await h.withMounted(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }), async (ui) => {
+    await flushAct(2)
 
     const presetRows = [...ui.container.querySelectorAll('.helmx-list-row[data-preset-id]')] as HTMLElement[]
     assert.equal(presetRows.length, 3, '快捷预设应以细线列表（ListRow）渲染 3 条')
@@ -1695,9 +1564,7 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     // 1. Direct preset run (confirmBeforeRun=false) calls run({ preset }) WITHOUT auto-opening RunDrawer
     //    or duplicating client-side launch toasts (server emits canonical launch/settlement notifications).
     const stageRunBtn = ui.container.querySelector('[data-preset-id="preset_stage"] .wf-quick-run-btn') as HTMLButtonElement
-    await act(async () => {
-      stageRunBtn.click()
-    })
+    await actClick(stageRunBtn)
     assert.deepEqual(
       h.log.actions.find((a) => a.actionId === 'run')?.input,
       { preset: 'preset_stage' },
@@ -1707,14 +1574,10 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
 
     // 2. Confirm-protected preset opens ConfirmDialog first, then runs on confirm without opening RunDrawer
     const prodRunBtn = ui.container.querySelector('[data-preset-id="preset_prod"] .wf-quick-run-btn') as HTMLButtonElement
-    await act(async () => {
-      prodRunBtn.click()
-    })
+    await actClick(prodRunBtn)
     assert.equal(h.log.actions.filter((a) => a.actionId === 'run').length, 1, '开启二次确认时未确认前不得发 run')
     const confirmBtn = exactButton(ui.container, 'Run preset')
-    await act(async () => {
-      confirmBtn.click()
-    })
+    await actClick(confirmBtn)
     assert.deepEqual(
       h.log.actions.filter((a) => a.actionId === 'run')[1]?.input,
       { preset: 'preset_prod' },
@@ -1722,202 +1585,125 @@ test('快捷预设卡片分区、一键运行（含 confirmBeforeRun 二次确�
     assert.equal(props.params['run'], undefined, '二次确认快捷预设启动后同样不强弹抽屉')
 
     // 3. Row quick-run on audit calls run({ name: 'audit' }) without opening RunDrawer
-    await act(async () => {
-      auditQuickRunBtn.click()
-    })
+    await actClick(auditQuickRunBtn)
     assert.deepEqual(
       h.log.actions.filter((a) => a.actionId === 'run')[2]?.input,
       { name: 'audit' },
     )
     assert.equal(props.params['run'], undefined, '定义行尾一键运行不应自动强弹抽屉')
     assert.equal(h.log.notices.length, 0, '定义行尾一键运行同样由服务端单真源推送启动通知')
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 test('WorkflowRunDrawer 展示运行参数、支持全新重跑（rerunFromRunId）与存为预设，并对已脱敏参数禁用直接重跑', async () => {
-    const normalRun: WorkflowRunSummary = {
-      id: 'wf_hist_1',
-      name: 'Deploy Staging',
-      runtime: 'node',
-      savedName: 'release',
-      presetId: 'preset_stage',
-      presetName: 'Deploy Staging',
-      nodeId: 'gpu-1',
-      cwd: '/srv/staging',
-      status: 'completed',
-      createdAt: 1000,
-      updatedAt: 1500,
-      hasResult: true,
-      result: { ok: true },
-      liveOutput: 'Pulling image...\nHealthy after 2 checks',
-      args: { env: 'staging', tag: 'v1.2.3' },
-    }
-  const freshRerunResult: WorkflowRunSummary = {
-    ...normalRun,
-    id: 'wf_fresh_2',
-    status: 'running',
-    createdAt: 2000,
-    updatedAt: 2000,
-  }
-  const redactedRun: WorkflowRunSummary = {
-    id: 'wf_secret_1',
-    name: 'release',
+  const normalRun = makeWfRun('wf_hist_1', 'Deploy Staging', {
+    runtime: 'node',
+    savedName: 'release',
+    presetId: 'preset_stage',
+    presetName: 'Deploy Staging',
+    nodeId: 'gpu-1',
+    cwd: '/srv/staging',
+    status: 'completed',
+    updatedAt: 1500,
+    hasResult: true,
+    result: { ok: true },
+    liveOutput: 'Pulling image...\nHealthy after 2 checks',
+    args: { env: 'staging', tag: 'v1.2.3' },
+  })
+  const freshRerunResult = { ...normalRun, id: 'wf_fresh_2', status: 'running' as const, createdAt: 2000,
+    updatedAt: 2000 }
+  const redactedRun = makeWfRun('wf_secret_1', 'release', {
     savedName: 'release',
     status: 'completed',
-    createdAt: 1000,
     updatedAt: 1200,
     args: { env: 'prod', token: '[REDACTED]' },
     argsRedacted: true,
-  }
-
-  let currentInspect: WorkflowRunSummary = normalRun
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    locale: 'en',
-    onAction: (_pluginId, actionId, input) => {
-      if (actionId === 'list') return LIST_RAW
-      if (actionId === 'preset_list') return { presets: [] }
-      if (actionId === 'inspect') {
-        const id = (input as Record<string, unknown>)['runId']
-        if (id === redactedRun.id) return { run: redactedRun }
-        if (id === freshRerunResult.id) return { run: freshRerunResult }
-        return { run: currentInspect }
-      }
-      if (actionId === 'run') return { run: freshRerunResult }
-      return undefined
-    },
   })
 
-  const props = makeScreenProps({ run: normalRun.id })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
+  await mountLibrary(
+    {
+      onAction: (_pluginId, actionId, input) => {
+        if (actionId === 'list') return LIST_RAW
+        if (actionId === 'preset_list') return { presets: [] }
+        if (actionId === 'inspect') {
+          const id = (input as Record<string, unknown>)['runId']
+          if (id === redactedRun.id) return { run: redactedRun }
+          if (id === freshRerunResult.id) return { run: freshRerunResult }
+          return { run: normalRun }
+        }
+        if (actionId === 'run') return { run: freshRerunResult }
+        return undefined
+      },
+    },
+    { run: normalRun.id },
+    async ({ h, props, ui, rerender }) => {
+      const runDrawer = ui.container.querySelector('.wf-run-drawer')!
+      const drawerText = runDrawer.textContent ?? ''
+      for (const re of [/Node script/, /Output log/, /Pulling image\.\.\./, /Arguments/, /v1\.2\.3/, /Preset/]) {
+        assert.match(drawerText, re)
+      }
 
-    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
-    const drawerText = runDrawer.textContent ?? ''
-    assert.match(drawerText, /Node script/)
-    assert.match(drawerText, /Output log/)
-    assert.match(drawerText, /Pulling image\.\.\./)
-    assert.match(drawerText, /Arguments/)
-    assert.match(drawerText, /v1\.2\.3/)
-    assert.match(drawerText, /Preset/)
+      // Result is hoisted above Arguments in drawerMode
+      const resultBox = runDrawer.querySelector('.wf-result-box')!
+      const argsBox = runDrawer.querySelector('.wf-args-disclosure')!
+      assert.ok(resultBox !== null && argsBox !== null && Boolean(resultBox.compareDocumentPosition(argsBox) & 4))
 
-    // Result is hoisted above Arguments in drawerMode
-    const resultBox = runDrawer.querySelector('.wf-result-box')!
-    const argsBox = runDrawer.querySelector('.wf-args-disclosure')!
-    assert.ok(resultBox !== null && argsBox !== null)
-    assert.ok(
-      Boolean(resultBox.compareDocumentPosition(argsBox) & 4),
-      '抽屉模式下已完成的 Result 应置顶展示于参数与步骤之前',
-    )
+      // Arguments starts collapsed with inline preview and expands on click
+      const argsToggle = runDrawer.querySelector<HTMLButtonElement>('.wf-args-disclosure button[aria-expanded]')!
+      assert.equal(argsToggle.getAttribute('aria-expanded'), 'false', '抽屉参数默认单行折叠')
+      assert.ok(runDrawer.querySelector('.wf-args-disclosure .wf-pre') === null)
+      await actClick(argsToggle)
+      assert.equal(argsToggle.getAttribute('aria-expanded'), 'true')
+      assert.match(runDrawer.querySelector('.wf-args-disclosure .wf-pre')?.textContent ?? '', /"tag": "v1\.2\.3"/)
 
-    // Arguments starts collapsed with inline preview and expands on click
-    const argsToggle = runDrawer.querySelector<HTMLButtonElement>('.wf-args-disclosure button[aria-expanded]')!
-    assert.ok(argsToggle !== null)
-    assert.equal(argsToggle.getAttribute('aria-expanded'), 'false', '抽屉参数默认单行折叠')
-    assert.ok(runDrawer.querySelector('.wf-args-disclosure .wf-pre') === null)
-    await act(async () => {
-      argsToggle.click()
-    })
-    assert.equal(argsToggle.getAttribute('aria-expanded'), 'true')
-    assert.match(runDrawer.querySelector('.wf-args-disclosure .wf-pre')?.textContent ?? '', /"tag": "v1\.2\.3"/)
+      // Quiet footer: at most 3 buttons (More actions + Discuss result + Re-run), single primary
+      assert.equal(runDrawer.querySelectorAll('.primary-drawer-footer button').length, 3)
+      assert.equal(runDrawer.querySelectorAll('.primary-drawer-footer .btn-primary').length, 1)
 
-    // Quiet footer: at most 3 buttons (More actions + Discuss result + Re-run), single primary
-    const footerButtons = [...runDrawer.querySelectorAll<HTMLButtonElement>('.primary-drawer-footer button')]
-    assert.equal(footerButtons.length, 3, '抽屉底部收敛至最多 3 个控件（··· / 带结果进对话 / 重跑）')
-    assert.equal(
-      runDrawer.querySelectorAll('.primary-drawer-footer .btn-primary').length,
-      1,
-      '抽屉底部最多 1 枚主按钮',
-    )
+      // Click Re-run -> calls run({ rerunFromRunId }) and switches to new runId
+      const rerunBtn = exactButton(runDrawer, 'Re-run')
+      assert.equal(rerunBtn.disabled, false)
+      await actClick(rerunBtn)
+      assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, { rerunFromRunId: normalRun.id })
+      assert.equal(props.params['run'], freshRerunResult.id)
 
-    // Click Re-run -> calls run({ rerunFromRunId }) and switches to new runId
-    const rerunBtn = exactButton(runDrawer, 'Re-run')
-    assert.equal(rerunBtn.disabled, false)
-    await act(async () => {
-      rerunBtn.click()
-    })
-    assert.deepEqual(h.log.actions.find((a) => a.actionId === 'run')?.input, {
-      rerunFromRunId: normalRun.id,
-    })
-    assert.equal(props.params['run'], freshRerunResult.id)
+      // Save as preset from completed normalRun via More menu switches atomically to ?preset=__new__ (clearing run)
+      await rerender({ run: normalRun.id, preset: undefined })
+      const refreshedDrawer = ui.container.querySelector('.wf-run-drawer')!
+      const moreBtn = refreshedDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
+      assert.ok(moreBtn !== null, '次要操作应收入底部 ··· 菜单')
+      await act(async () => { moreBtn.dispatchEvent(new PointerEvent('pointerdown',
+        { button: 0, bubbles: true, cancelable: true })) })
+      await flushAct()
+      const menuItems = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      const savePresetItem = menuItems.find((el) => el.textContent?.includes('Save as preset'))
+      assert.ok(savePresetItem !== undefined, '··· 菜单应包含 Save as preset')
+      assert.ok(menuItems.some((el) => el.textContent?.includes('Checkpoint replay')), '··· 菜单应包含 Checkpoint replay…')
+      await actClick(savePresetItem)
+      assert.equal(props.params['preset'], '__new__')
+      assert.equal(props.params['run'], undefined, '互斥抽屉：切到新建预设时应原子清空 run 参数')
 
-    // Save as preset from completed normalRun via More actions menu switches atomically to ?preset=__new__ (clearing run)
-    currentInspect = normalRun
-    props.setParams({ run: normalRun.id, preset: undefined })
-    await act(async () => {
-      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    })
-    await act(async () => {})
-    const refreshedDrawer = ui.container.querySelector('.wf-run-drawer')!
-    const moreBtn = refreshedDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
-    assert.ok(moreBtn !== null, '次要操作应收入底部 ··· 菜单')
-    await act(async () => {
-      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    const menuItems = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-    const savePresetItem = menuItems.find((el) => el.textContent?.includes('Save as preset'))
-    assert.ok(savePresetItem !== undefined, '··· 菜单应包含 Save as preset')
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Checkpoint replay')), '··· 菜单应包含 Checkpoint replay…')
-    await act(async () => {
-      savePresetItem.click()
-    })
-    assert.equal(props.params['preset'], '__new__')
-    assert.equal(props.params['run'], undefined, '互斥抽屉：切到新建预设时应原子清空 run 参数')
+      // Checkpoint replay from ··· menu opens ModalDialog and submits resumeFromRunId with optional args
+      await rerender({ run: normalRun.id, preset: undefined })
+      await clickOverflowMenuItem(ui.container.querySelector('.wf-run-drawer')!, ui.container, 'More actions',
+        'Checkpoint replay')
+      await flushAct()
+      await actClick(exactButton(ui.container, 'Start replay'))
+      assert.deepEqual(h.log.actions.filter((a) => a.actionId === 'run').at(-1)?.input,
+        { resumeFromRunId: normalRun.id })
 
-    // Checkpoint replay from ··· menu opens ModalDialog and submits resumeFromRunId with optional args
-    props.setParams({ run: normalRun.id, preset: undefined })
-    await act(async () => {
-      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    })
-    await act(async () => {})
-    const replayDrawer = ui.container.querySelector('.wf-run-drawer')!
-    const replayMoreBtn = replayDrawer.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!
-    await act(async () => {
-      replayMoreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    const replayMenuItem = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('Checkpoint replay'),
-    )
-    assert.ok(replayMenuItem !== undefined)
-    await act(async () => {
-      replayMenuItem.click()
-    })
-    await act(async () => {})
-    const replayModalSubmit = exactButton(ui.container, 'Start replay')
-    await act(async () => {
-      replayModalSubmit.click()
-    })
-    const replayCall = h.log.actions.filter((a) => a.actionId === 'run').at(-1)
-    assert.deepEqual(replayCall?.input, { resumeFromRunId: normalRun.id })
-
-    // Redacted run disables Re-run button and displays Redacted badge
-    props.setParams({ run: redactedRun.id, preset: undefined })
-    await act(async () => {
-      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    })
-    await act(async () => {})
-    const redactedDrawer = ui.container.querySelector('.wf-run-drawer')!
-    assert.match(redactedDrawer.textContent ?? '', /Redacted/)
-    const disabledRerunBtn = exactButton(redactedDrawer, 'Re-run')
-    assert.equal(disabledRerunBtn.disabled, true, '含已脱敏参数的历史运行必须禁用一键全新重跑')
-  } finally {
-    ui.unmount()
-  }
+      // Redacted run disables Re-run button and displays Redacted badge
+      await rerender({ run: redactedRun.id, preset: undefined })
+      const redactedDrawer = ui.container.querySelector('.wf-run-drawer')!
+      assert.match(redactedDrawer.textContent ?? '', /Redacted/)
+      assert.equal(exactButton(redactedDrawer, 'Re-run').disabled, true, '含已脱敏参数的历史运行必须禁用一键全新重跑')
+    },
+  )
 })
 
 test('工作流库高频脚本交互：改参重跑预填表单、预设一键置顶与同名覆盖导入确认', async () => {
   const presetsState: WorkflowPresetView[] = [
-    {
-      id: 'p_confirm',
-      name: '高危发布预设',
-      workflowName: 'release',
+    makeWfPreset('p_confirm', '高危发布预设', 'release', {
       nodeId: 'local',
       cwd: '/srv/app',
       args: { env: 'prod' },
@@ -1925,12 +1711,9 @@ test('工作流库高频脚本交互：改参重跑预填表单、预设一键�
       pinned: false,
       createdAt: 100,
       updatedAt: 100,
-      health: { status: 'ok' },
-    },
+    }),
   ]
-  const nodeRun: WorkflowRunSummary = {
-    id: 'wf_node_edit_1',
-    name: 'release',
+  const nodeRun = makeWfRun('wf_node_edit_1', 'release', {
     savedName: 'release',
     runtime: 'node',
     nodeId: 'gpu-1',
@@ -1940,225 +1723,129 @@ test('工作流库高频脚本交互：改参重跑预填表单、预设一键�
     createdAt: 200,
     updatedAt: 250,
     settledAt: 250,
-  }
-  const saveCalls: Array<{ script?: string; overwrite?: boolean }> = []
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [makeConvSummary(1)],
-    nodes: [
-      { id: 'local', kind: 'local', online: true },
-      { id: 'gpu-1', kind: 'byom', online: true },
-    ],
-    locale: 'zh-CN',
-    onAction: (_pluginId, actionId, input) => {
-      if (actionId === 'list') return LIST_RAW
-      if (actionId === 'get') return GET_RESULT
-      if (actionId === 'preset_list') return { presets: presetsState }
-      if (actionId === 'preset_save') {
-        const rec = input as { id?: string; pinned?: boolean }
-        const target = presetsState.find((item) => item.id === rec.id)
-        if (target !== undefined) target.pinned = rec.pinned === true
-        return { created: false, preset: target ?? presetsState[0] }
-      }
-      if (actionId === 'inspect') return { run: nodeRun }
-      if (actionId === 'save') {
-        const rec = input as { script?: string; overwrite?: boolean }
-        saveCalls.push(rec)
-        if (rec.overwrite !== true) {
-          const err = new Error('a workflow named release already exists') as Error & {
-            code?: string
-            status?: number
-            details?: Record<string, unknown>
-          }
-          err.code = 'workflow_already_exists'
-          err.status = 409
-          err.details = { name: 'release' }
-          throw err
-        }
-        return { created: false, workflow: LIST_RAW.workflows[0] }
-      }
-      return undefined
-    },
   })
+  const saveCalls: Array<{ script?: string; overwrite?: boolean }> = []
+  await mountLibrary(
+    {
+      conversations: [makeConvSummary(1)],
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-1', kind: 'byom', online: true },
+      ],
+      locale: 'zh-CN',
+      onAction: (_pluginId, actionId, input) => {
+        if (actionId === 'list') return LIST_RAW
+        if (actionId === 'get') return GET_RESULT
+        if (actionId === 'preset_list') return { presets: presetsState }
+        if (actionId === 'preset_save') {
+          const rec = input as { id?: string; pinned?: boolean }
+          const target = presetsState.find((item) => item.id === rec.id)
+          if (target !== undefined) target.pinned = rec.pinned === true
+          return { created: false, preset: target ?? presetsState[0] }
+        }
+        if (actionId === 'inspect') return { run: nodeRun }
+        if (actionId === 'save') {
+          const rec = input as { script?: string; overwrite?: boolean }
+          saveCalls.push(rec)
+          if (rec.overwrite !== true) {
+            throw Object.assign(new Error('a workflow named release already exists'), {
+              code: 'workflow_already_exists',
+              status: 409,
+              details: { name: 'release' },
+            })
+          }
+          return { created: false, workflow: LIST_RAW.workflows[0] }
+        }
+        return undefined
+      },
+    },
+    { preset: 'p_confirm' },
+    async ({ h, props, ui, rerender }) => {
+      // 1) Pin toggle in WorkflowPresetDrawer updates preset via preset_save with pinned: true
+      const presetDrawer = ui.container.querySelector('.wf-lib-drawer')!
+      assert.ok(presetDrawer !== null, '点击预设后应打开预设编辑抽屉')
+      await actClick(presetDrawer.querySelector<HTMLElement>('[aria-label="置顶预设"]')!)
+      await actClick(exactButton(presetDrawer, '保存'))
+      await flushAct()
+      const pinCall = h.log.actions.find((a) => a.actionId === 'preset_save')
+      assert.equal((pinCall?.input as { pinned?: boolean } | undefined)?.pinned, true)
+      assert.equal((pinCall?.input as { overwrite?: boolean } | undefined)?.overwrite, true)
 
-  // 1) Pin toggle in WorkflowPresetDrawer updates preset via preset_save with pinned: true
-  const props = makeScreenProps({ preset: 'p_confirm' })
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-    const presetDrawer = ui.container.querySelector('.wf-lib-drawer')!
-    assert.ok(presetDrawer !== null, '点击预设后应打开预设编辑抽屉')
-    const pinSwitch = presetDrawer.querySelector<HTMLElement>('[aria-label="置顶预设"]')!
-    assert.ok(pinSwitch !== null, '预设抽屉应包含置顶开关')
-    await act(async () => { pinSwitch.click() })
-    await act(async () => { exactButton(presetDrawer, '保存').click() })
-    await act(async () => {})
-    const pinCall = h.log.actions.find((a) => a.actionId === 'preset_save')
-    assert.equal((pinCall?.input as { pinned?: boolean } | undefined)?.pinned, true)
-    assert.equal((pinCall?.input as { overwrite?: boolean } | undefined)?.overwrite, true)
+      // 3) Edit args & rerun from RunDrawer opens WorkflowLibraryDrawer seeded with prior run's nodeId/cwd/args
+      await rerender({ run: nodeRun.id })
+      await clickOverflowMenuItem(ui.container.querySelector('.wf-run-drawer')!, ui.container, '更多操作', '改参重跑')
+      await rerender()
+      assert.equal(props.params['wf'], 'release')
+      assert.equal(props.params['run'], undefined)
+      const defDrawer = ui.container.querySelector('.wf-lib-drawer')!
+      assert.equal(defDrawer.querySelector<HTMLInputElement>('input[placeholder*="例如"]')?.value, '/srv/app',
+        '改参重跑应带入原运行 cwd')
 
-    // 3) Edit args & rerun from RunDrawer opens WorkflowLibraryDrawer seeded with prior run's nodeId/cwd/args
-    props.setParams({ run: nodeRun.id })
-    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
-    await act(async () => {})
-    const runDrawer = ui.container.querySelector('.wf-run-drawer')!
-    const moreBtn = runDrawer.querySelector<HTMLButtonElement>('button[aria-label="更多操作"]')!
-    await act(async () => {
-      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    const editRerunItem = [...ui.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('改参重跑'),
-    )
-    assert.ok(editRerunItem !== undefined, '··· 菜单应包含 改参重跑')
-    await act(async () => { editRerunItem.click() })
-    await act(async () => { ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true })) })
-    await act(async () => {})
-    assert.equal(props.params['wf'], 'release')
-    assert.equal(props.params['run'], undefined)
-    const defDrawer = ui.container.querySelector('.wf-lib-drawer')!
-    assert.ok(defDrawer !== null)
-    const cwdInput = defDrawer.querySelector<HTMLInputElement>('input[placeholder*="例如"]')
-    assert.equal(cwdInput?.value, '/srv/app', '改参重跑应带入原运行 cwd')
-
-    // 4) Importing an existing workflow opens overwrite ConfirmDialog and retries with overwrite: true
-    const fileInput = ui.container.querySelector<HTMLInputElement>('input[type="file"]')!
-    const fakeFile = new File(['export const meta = { name: "release", description: "v2" }\nreturn { ok: true }'], 'release.js', {
-      type: 'text/javascript',
-    })
-    Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true })
-    await act(async () => {
-      fileInput.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    await act(async () => {})
-    assert.equal(saveCalls.length, 1)
-    assert.equal(saveCalls[0]?.overwrite, undefined)
-    assert.match(ui.container.textContent ?? '', /覆盖已有工作流/)
-    const overwriteBtn = exactButton(ui.container, '确认覆盖')
-    await act(async () => { overwriteBtn.click() })
-    await act(async () => {})
-    assert.equal(saveCalls.length, 2)
-    assert.equal(saveCalls[1]?.overwrite, true)
-  } finally {
-    ui.unmount()
-  }
+      // 4) Importing an existing workflow opens overwrite ConfirmDialog and retries with overwrite: true
+      const fileInput = ui.container.querySelector<HTMLInputElement>('input[type="file"]')!
+      const fakeFile = new File(['export const meta = { name: "release", description: "v2" }\nreturn { ok: true }'],
+        'release.js', {
+        type: 'text/javascript',
+      })
+      Object.defineProperty(fileInput, 'files', { value: [fakeFile], configurable: true })
+      await act(async () => { fileInput.dispatchEvent(new Event('change', { bubbles: true })) })
+      await flushAct()
+      assert.equal(saveCalls.length, 1)
+      assert.equal(saveCalls[0]?.overwrite, undefined)
+      assert.match(ui.container.textContent ?? '', /覆盖已有工作流/)
+      await actClick(exactButton(ui.container, '确认覆盖'))
+      await flushAct()
+      assert.equal(saveCalls.length, 2)
+      assert.equal(saveCalls[1]?.overwrite, true)
+    },
+  )
 })
 
 test('预设行与运行记录行直接内联展示最近一次 resultPreview 或失败 error（免开抽屉扫一眼知结果）', async () => {
   const presetsPayload: { presets: WorkflowPresetView[] } = {
     presets: [
-      {
-        id: 'preset_ok',
-        name: 'Sync Ledger',
+      makeWfPreset('preset_ok', 'Sync Ledger', 'audit', {
         description: 'Daily sync',
-        workflowName: 'audit',
-        createdAt: 1000,
-        updatedAt: 2000,
-        health: { status: 'ok' },
-        lastRun: {
-          id: 'wf_ok_1',
-          status: 'completed',
-          createdAt: 1500,
-          updatedAt: 2100,
-          settledAt: 2100,
-          resultPreview: 'Synced 12 rows cleanly\nExtra detail line',
-        },
-      },
-      {
-        id: 'preset_fail',
-        name: 'Nightly Backup',
+        lastRun: { id: 'wf_ok_1', status: 'completed', createdAt: 1500, updatedAt: 2100, settledAt: 2100,
+          resultPreview: 'Synced 12 rows cleanly\nExtra detail line' },
+      }),
+      makeWfPreset('preset_fail', 'Nightly Backup', 'audit', {
         description: 'Backup DB',
-        workflowName: 'audit',
-        createdAt: 1000,
-        updatedAt: 2000,
-        health: { status: 'ok' },
-        lastRun: {
-          id: 'wf_fail_1',
-          status: 'failed',
-          createdAt: 1600,
-          updatedAt: 2200,
-          settledAt: 2200,
-          error: 'Disk full on /mnt/backup\nsecond line',
-        },
-      },
+        lastRun: { id: 'wf_fail_1', status: 'failed', createdAt: 1600, updatedAt: 2200, settledAt: 2200,
+          error: 'Disk full on /mnt/backup\nsecond line' },
+      }),
     ],
   }
   const runsList: WorkflowRunSummary[] = [
-    {
-      id: 'wf_run_ok',
-      name: 'Sync Ledger',
-      kind: 'workflow',
-      status: 'completed',
-      createdAt: 1500,
-      updatedAt: 2100,
-      settledAt: 2100,
-      resultPreview: 'Synced 12 rows cleanly\nExtra detail line',
-    },
-    {
-      id: 'wf_run_fail',
-      name: 'Nightly Backup',
-      kind: 'workflow',
-      status: 'failed',
-      createdAt: 1600,
-      updatedAt: 2200,
-      settledAt: 2200,
-      error: 'Disk full on /mnt/backup',
-    },
+    makeWfRun('wf_run_ok', 'Sync Ledger',
+      { kind: 'workflow', status: 'completed', createdAt: 1500, updatedAt: 2100, settledAt: 2100,
+        resultPreview: 'Synced 12 rows cleanly\nExtra detail line' }),
+    makeWfRun('wf_run_fail', 'Nightly Backup',
+      { kind: 'workflow', status: 'failed', createdAt: 1600, updatedAt: 2200, settledAt: 2200,
+        error: 'Disk full on /mnt/backup' }),
   ]
 
-  const h = createWorkflowHostHarness({
-    conversationId: 1,
-    conversations: [],
-    locale: 'en',
-    onAction: (_pluginId, actionId) => {
-      if (actionId === 'list') return LIST_RAW
-      if (actionId === 'preset_list') return presetsPayload
-      if (actionId === 'runs') return { runs: runsList, hasMore: false }
-      return undefined
+  await mountLibrary(
+    {
+      onAction: (_pluginId, actionId) => {
+        if (actionId === 'list') return LIST_RAW
+        if (actionId === 'preset_list') return presetsPayload
+        if (actionId === 'runs') return { runs: runsList, hasMore: false }
+        return undefined
+      },
     },
-  })
+    {},
+    async ({ ui, rerender }) => {
+      assert.equal(ui.container.querySelector('[data-preset-id="preset_ok"] .helmx-list-row-desc')?.textContent,
+        'Synced 12 rows cleanly')
+      assert.equal(ui.container.querySelector('[data-preset-id="preset_fail"] .helmx-list-row-desc')?.textContent,
+        'Disk full on /mnt/backup')
 
-  const props = makeScreenProps()
-  const ui = h.mountNode(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-  try {
-    await act(async () => {})
-    await act(async () => {})
-
-    const okPresetRow = ui.container.querySelector('[data-preset-id="preset_ok"]')!
-    const failPresetRow = ui.container.querySelector('[data-preset-id="preset_fail"]')!
-    assert.equal(
-      okPresetRow.querySelector('.helmx-list-row-desc')?.textContent,
-      'Synced 12 rows cleanly',
-      '成功预设行应直接展示单行 resultPreview',
-    )
-    assert.equal(
-      failPresetRow.querySelector('.helmx-list-row-desc')?.textContent,
-      'Disk full on /mnt/backup',
-      '失败预设行应直接展示单行 error',
-    )
-
-    // Switch to Runs tab and verify WorkflowRunListRow surfaces resultPreview & error inline
-    props.setParams({ tab: 'runs' })
-    await act(async () => {
-      ui.rerender(e(WorkflowLibraryScreen, { ...props, inlineDrawer: true }))
-    })
-    await act(async () => {})
-    await act(async () => {})
-
-    const okRunRow = ui.container.querySelector('[data-run-id="wf_run_ok"]')!
-    const failRunRow = ui.container.querySelector('[data-run-id="wf_run_fail"]')!
-    assert.equal(
-      okRunRow.querySelector('.helmx-list-row-desc')?.textContent,
-      'Synced 12 rows cleanly',
-      '运行记录行成功时应优先展示 resultPreview 而非原始 ID',
-    )
-    assert.equal(
-      failRunRow.querySelector('.helmx-list-row-desc')?.textContent,
-      'Disk full on /mnt/backup',
-      '运行记录行失败时应优先展示 error 首行',
-    )
-  } finally {
-    ui.unmount()
-  }
+      await rerender({ tab: 'runs' }, 2)
+      assert.equal(ui.container.querySelector('[data-run-id="wf_run_ok"] .helmx-list-row-desc')?.textContent,
+        'Synced 12 rows cleanly')
+      assert.equal(ui.container.querySelector('[data-run-id="wf_run_fail"] .helmx-list-row-desc')?.textContent,
+        'Disk full on /mnt/backup')
+    },
+  )
 })

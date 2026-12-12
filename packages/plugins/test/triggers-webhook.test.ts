@@ -22,7 +22,9 @@ import { CredentialService, credentialsPath } from '@helmx/platform'
 import { createTriggersPlugin } from '../src/triggers.js'
 import { TRIGGERS_PLUGIN_ID, TRIGGER_DEDICATED_TAG, TRIGGER_ISOLATED_TAG, TRIGGER_TAG, webhookSecretKey } from '../src/triggers/contracts.js'
 import { STOP_REQUEST_WAIT_MS, WEBHOOK_DEDUP_TTL_MS, WEBHOOK_REPLAY_WINDOW_SECONDS, createWebhookRequestTracker } from '../src/triggers/webhook.js'
-import { MemoryDocStore, MemoryKvStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, makeConversationSummary,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
 
 async function assertCredentialsMode0600(dataDir: string): Promise<void> {
   if (process.platform === 'win32') return
@@ -485,26 +487,23 @@ test('doc 损坏与 secret 不一致：所有非法 doc 形状均报 500 trigger
   }),
 )
 
-test('credentials.deletePluginSecret：精确删单键、空桶回收、幂等、其他键不受影响、恒 0600', async () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-credentials-del-'))
-  try {
-    const svc = new CredentialService(dataDir)
-    await svc.setPluginSecret('builtin:triggers', 'webhook:a', 'sa')
-    await svc.setPluginSecret('builtin:triggers', 'webhook:b', 'sb')
-    await svc.setPluginSecret('builtin:other', 'keep', 'sk')
-    await svc.deletePluginSecret('builtin:triggers', 'webhook:a')
-    assert.equal(await svc.getPluginSecret('builtin:triggers', 'webhook:a'), undefined)
-    assert.equal(await svc.getPluginSecret('builtin:triggers', 'webhook:b'), 'sb')
-    assert.equal(await svc.getPluginSecret('builtin:other', 'keep'), 'sk')
-    await svc.deletePluginSecret('builtin:triggers', 'webhook:a')
-    await svc.deletePluginSecret('builtin:triggers', 'webhook:b')
-    const raw = JSON.parse(readFileSync(credentialsPath(dataDir), 'utf8')) as { pluginSecrets: Record<string, Record<string, string>> }
-    assert.equal(raw.pluginSecrets['builtin:triggers'], undefined)
-    assert.equal(raw.pluginSecrets['builtin:other']!['keep'], 'sk')
-    await assertCredentialsMode0600(dataDir)
-  } finally {
-    rmSync(dataDir, { recursive: true, force: true })
-  }
+test('credentials.deletePluginSecret：精确删单键、空桶回收、幂等、其他键不受影响、恒 0600', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-credentials-del-')
+  const svc = new CredentialService(dataDir)
+  await svc.setPluginSecret('builtin:triggers', 'webhook:a', 'sa')
+  await svc.setPluginSecret('builtin:triggers', 'webhook:b', 'sb')
+  await svc.setPluginSecret('builtin:other', 'keep', 'sk')
+  await svc.deletePluginSecret('builtin:triggers', 'webhook:a')
+  assert.equal(await svc.getPluginSecret('builtin:triggers', 'webhook:a'), undefined)
+  assert.equal(await svc.getPluginSecret('builtin:triggers', 'webhook:b'), 'sb')
+  assert.equal(await svc.getPluginSecret('builtin:other', 'keep'), 'sk')
+  await svc.deletePluginSecret('builtin:triggers', 'webhook:a')
+  await svc.deletePluginSecret('builtin:triggers', 'webhook:b')
+  const raw = JSON.parse(readFileSync(credentialsPath(dataDir), 'utf8')) as { pluginSecrets: Record<string,
+    Record<string, string>> }
+  assert.equal(raw.pluginSecrets['builtin:triggers'], undefined)
+  assert.equal(raw.pluginSecrets['builtin:other']!['keep'], 'sk')
+  await assertCredentialsMode0600(dataDir)
 })
 
 // ---------------------------------------------------------------------------

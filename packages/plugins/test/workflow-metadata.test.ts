@@ -17,9 +17,16 @@
  * - 元数据脱敏：prompt/effectiveCwd/worktree/gate.output 逐值 redact 落 record。
  */
 
-import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  strict as assert } from 'node:assert'
+import { afterAll,
+  beforeAll,
+  describe,
+  it } from 'vitest'
+import { mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AgentExecutionInfo, AgentSpawnRequest } from '@helmx/protocol'
@@ -31,6 +38,7 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
 
@@ -214,9 +222,7 @@ describe('engine external spawn metadata', () => {
 
 describe('WorkflowService external spawn integration', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-meta-'))
-  afterAll(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-  })
+  afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
   it('external executionId without gate report fails explicitly (gate_result_missing)', async () => {
     const host = makeExternalSpawnHost({
@@ -320,9 +326,7 @@ describe('WorkflowService external spawn integration', () => {
 
 describe('WorkflowService listRuns and settlement', () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
-  afterAll(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-  })
+  afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
   it('listRuns returns every persisted run (active with live nodes, settled incl. unsaved scripts)', async () => {
     const state = makeStateStore()
@@ -593,12 +597,8 @@ describe('WorkflowService.list() 填充 meta 摘要', () => {
   })
 
   let listRoot: string
-  beforeAll(() => {
-    listRoot = mkdtempSync(join(tmpdir(), 'helmx-wf-listmeta-'))
-  })
-  afterAll(() => {
-    rmSync(listRoot, { recursive: true, force: true })
-  })
+  beforeAll(async () => { listRoot = await makeTempDir('helmx-wf-listmeta-') })
+  afterAll(async () => { if (listRoot) await cleanupDir(listRoot) })
 
   it('完整 meta：description/whenToUse/phases 全部填充', async () => {
     const dataDir = join(listRoot, 'full')

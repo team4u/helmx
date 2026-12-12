@@ -21,14 +21,21 @@
  */
 
 import { strict as assert } from 'node:assert'
-import { afterAll, beforeAll, describe, it } from 'vitest'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { afterAll, beforeAll, describe, it, type TestContext } from 'vitest'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync,
+  writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
 import type { EnvExecResponse } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
+import { cleanupDir, makeConversationSummary, makeTempDir, useTempDir,
+  assertRejectsCode,
+} from './helpers/plugin-test-env.js'
+import {
+  makeFakeWorkflowHost as makeFakeHost,
+  makeWorkflowServiceHost,
+} from './helpers/workflow-plugin-host-harness.js'
 import {
   JournalReplay,
   JournalWriter,
@@ -51,64 +58,6 @@ import {
   type WorkflowKvStore,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
-
-const trackedTempDirs: string[] = []
-function trackedTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  trackedTempDirs.push(dir)
-  return dir
-}
-
-afterAll(() => {
-  for (const dir of trackedTempDirs) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-// ---------------------------------------------------------------------------
-// 确定性 host fake
-// ---------------------------------------------------------------------------
-
-interface FakeHostOptions {
-  agentResult?: (prompt: string) => string
-  actionHandler?: (actionId: string, input: unknown) => unknown
-  prepareAction?: WorkflowHost['prepareAction']
-  spawnDelayMs?: number
-  runGate?: WorkflowHost['runGate']
-}
-
-/** host fake 的可断言侧面（真字段，不用 getter 骗 as）。 */
-interface FakeHostExtras {
-  calls: string[]
-  actionCalls: number
-}
-
-function makeFakeHost(options: FakeHostOptions = {}): WorkflowHost & FakeHostExtras {
-  const extras: FakeHostExtras = { calls: [], actionCalls: 0 }
-  return {
-    calls: extras.calls,
-    get actionCalls(): number {
-      return extras.actionCalls
-    },
-    async spawnAgent(request) {
-      extras.calls.push(`agent:${request.index}:${request.prompt}`)
-      if (options.spawnDelayMs) await new Promise((r) => setTimeout(r, options.spawnDelayMs))
-      return { ok: true, text: options.agentResult ? options.agentResult(request.prompt) : `ok:${request.prompt}` }
-    },
-    abortAgent() {},
-    async invokeAction(actionId, input) {
-      extras.actionCalls++
-      extras.calls.push(`action:${actionId}:${JSON.stringify(input)}`)
-      const result = options.actionHandler ? await options.actionHandler(actionId, input) : { echoed: input }
-      return { pluginId: 'p', actionId, result }
-    },
-    ...(options.prepareAction !== undefined ? { prepareAction: options.prepareAction } : {}),
-    ...(options.runGate !== undefined ? { runGate: options.runGate } : {}),
-    loadWorkflow() {
-      return { ok: false, message: 'no nested workflows in fake host' }
-    },
-  }
-}
 
 /** 直接以返回值计 action 调用次数（真实字段）。 */
 function makeCountingActionHost(
@@ -135,6 +84,11 @@ function makeCountingActionHost(
 }
 
 const META = (name: string) => `export const meta = { name: "${name}", description: "test" }\n`
+let journalRoot = ''
+let journalSeq = 0
+beforeAll(async () => { journalRoot = await makeTempDir('wf-journal-') })
+afterAll(async () => { if (journalRoot) await cleanupDir(journalRoot) })
+const tmpJournalPath = (name: string) => join(journalRoot, `${++journalSeq}-${name}`)
 
 // ---------------------------------------------------------------------------
 // 确定性 API 拒绝
@@ -488,15 +442,10 @@ describe('workflow orchestration', { concurrent: true }, () => {
     assert.ok(result.error!.includes('cap'))
   })
 
-  it('caps of zero/negative/non-integer are rejected by the service (deadlock guard)', async () => {
-    const make = (opts: { concurrency?: number; agentCap?: number }) =>
-      () =>
-        new WorkflowService({
-          dataDir: trackedTempDir('wf-caps-'),
-          host: makeServiceHost(),
-          kv: makeStateStore(),
-          ...opts,
-        })
+  it('caps of zero/negative/non-integer are rejected by the service (deadlock guard)', async (t) => {
+    const dir = useTempDir(t, 'wf-caps-')
+    const make = (opts: { concurrency?: number; agentCap?: number }) => () =>
+      new WorkflowService({ dataDir: dir, host: makeServiceHost(), kv: makeStateStore(), ...opts })
     // 构造即拒绝（零许可信号量会让 run 在首个调度点死锁）。
     assert.throws(make({ concurrency: 0 }), /正整数/)
     assert.throws(make({ agentCap: -1 }), /正整数/)
@@ -1240,104 +1189,130 @@ describe('workflow action primitive', { concurrent: true }, () => {
 // journal 读写器（fsync/损坏/uncertain）
 // ---------------------------------------------------------------------------
 
-function tmpJournalPath(name: string): string {
-  const dir = trackedTempDir('wf-journal-')
-  return join(dir, name)
-}
-
 describe('journal writer and reader', () => {
-  it('reads back written lines in seq order', async () => {
-    const path = tmpJournalPath('ok.jsonl')
+  const writeAndRead = async (
+    name: string,
+    entries: JournalWriteInput[],
+    rawAppend?: string,
+  ) => {
+    const path = tmpJournalPath(name)
     const writer = new JournalWriter(path)
-    await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
-    await writer.append({ type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 })
-    await writer.append({ type: 'action', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1, ok: true, result: { r: 1 } })
+    for (const entry of entries) await writer.append(entry)
     await writer.close()
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, false)
-    assert.equal(read.ioErrors, 0)
-    assert.equal(read.entries.length, 3)
-    assert.equal(read.entries[0]!.type, 'agent')
-    assert.equal(read.entries[1]!.type, 'action_started')
-    assert.equal(read.entries[2]!.type, 'action')
-  })
+    if (rawAppend !== undefined) writeFileSync(path, rawAppend, { flag: 'a' })
+    return readJournal(path)
+  }
 
-  it('dangling action_started (crash mid-execution) reports actionUncertain regardless of seq position', async () => {
-    const path = tmpJournalPath('dangling.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
-    await writer.append({ type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 })
-    await writer.close()
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, true)
-    // started 之后又写了 agent 行（seq 更大）也必须 uncertain：终态行可能因
-    // 损坏丢失，"after started was flushed, the handler was allowed to run"是唯一事实。
-    const path2 = tmpJournalPath('dangling-mid.jsonl')
-    const w2 = new JournalWriter(path2)
-    await w2.append({ type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 })
-    await w2.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'after' })
-    await w2.close()
-    assert.equal(readJournal(path2).actionUncertain, true)
-  })
-
-  it('failed action terminal line (ok:false) is uncertain for resume (side effect may have happened)', async () => {
-    const path = tmpJournalPath('failed-action.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 })
-    await writer.append({ type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'boom' })
-    await writer.close()
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, true)
-    assert.equal(read.failedActions, 1)
-  })
-
-  it('corrupt terminal line after action makes it uncertain, not silently re-runnable', async () => {
-    const path = tmpJournalPath('corrupt.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 })
-    await writer.close()
-    // 模拟半写的终态行。
-    writeFileSync(path, '{"v":1,"seq":1,"type":"acti', { flag: 'a' })
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, true)
-  })
-
-  it('unknown-type parsed line is conservatively uncertain (not guessed as agent)', async () => {
-    const path = tmpJournalPath('unknown-type.jsonl')
-    writeFileSync(
-      path,
-      [
-        JSON.stringify({ v: 1, seq: 0, type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' }),
-        JSON.stringify({ v: 1, seq: 1, type: 'gate', index: 1, key: 'kx', ok: true }),
-        '',
-      ].join('\n'),
-    )
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, true, 'unknown line type must be conservatively uncertain')
-    assert.ok(read.ioErrors >= 1)
-  })
-
-  it('truncated agent-only tail counts ioErrors but stays replayable', async () => {
-    const path = tmpJournalPath('agenttail.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
-    await writer.close()
-    // 引擎 writer 的行序：{ ...entry, v, seq } → type 在首键。
-    writeFileSync(path, '{"type":"agent","index":0,"key":"k0","ok":tr', { flag: 'a' })
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, false)
-    assert.ok(read.ioErrors >= 1)
-    assert.equal(read.entries.length, 1)
+  it.each([
+    {
+      name: 'reads back written lines in seq order',
+      file: 'ok.jsonl',
+      entries: [
+        { type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' },
+        { type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 },
+        { type: 'action', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1, ok: true, result: { r: 1 } },
+      ] as JournalWriteInput[],
+      uncertain: false,
+      ioErrors: 0,
+      entryTypes: ['agent', 'action_started', 'action'],
+    },
+    {
+      name: 'dangling action_started at tail reports actionUncertain',
+      file: 'dangling.jsonl',
+      entries: [
+        { type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' },
+        { type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 },
+      ] as JournalWriteInput[],
+      uncertain: true,
+    },
+    {
+      name: 'dangling action_started mid-journal (before later agent) reports actionUncertain',
+      file: 'dangling-mid.jsonl',
+      entries: [
+        { type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1 },
+        { type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'after' },
+      ] as JournalWriteInput[],
+      uncertain: true,
+    },
+    {
+      name: 'failed action terminal line (ok:false) is uncertain for resume',
+      file: 'failed-action.jsonl',
+      entries: [
+        { type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0 },
+        { type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'boom' },
+      ] as JournalWriteInput[],
+      uncertain: true,
+      failedActions: 1,
+    },
+    {
+      name: 'corrupt terminal line after action makes it uncertain',
+      file: 'corrupt.jsonl',
+      entries: [{ type: 'action_started', index: 0, key: 'k0', scopePath: 'root',
+        scopeCallIndex: 0 }] as JournalWriteInput[],
+      rawAppend: '{"v":1,"seq":1,"type":"acti',
+      uncertain: true,
+    },
+    {
+      name: 'unknown-type parsed line is conservatively uncertain',
+      file: 'unknown-type.jsonl',
+      entries: [{ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true,
+        text: 'a' }] as JournalWriteInput[],
+      rawAppend: `${JSON.stringify({ v: 1, seq: 1, type: 'gate', index: 1, key: 'kx', ok: true })}\n`,
+      uncertain: true,
+      minIoErrors: 1,
+    },
+    {
+      name: 'truncated agent-only tail counts ioErrors but stays replayable',
+      file: 'agenttail.jsonl',
+      entries: [{ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true,
+        text: 'a' }] as JournalWriteInput[],
+      rawAppend: '{"type":"agent","index":0,"key":"k0","ok":tr',
+      uncertain: false,
+      minIoErrors: 1,
+      entryTypes: ['agent'],
+    },
+    {
+      name: 'dangling action_started with idempotent:true reports actionUncertain as false',
+      file: 'idem-dangling.jsonl',
+      entries: [
+        { type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' },
+        { type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1, idempotent: true },
+      ] as JournalWriteInput[],
+      uncertain: false,
+    },
+    {
+      name: 'failed action with idempotent:true reports actionUncertain as false and failedActions=0',
+      file: 'idem-failed.jsonl',
+      entries: [
+        { type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, idempotent: true },
+        { type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'err',
+          idempotent: true },
+      ] as JournalWriteInput[],
+      uncertain: false,
+      failedActions: 0,
+    },
+    {
+      name: 'invalid idempotent value (non-boolean/false) is treated as corrupt uncertain',
+      file: 'idem-corrupt.jsonl',
+      entries: [] as JournalWriteInput[],
+      rawAppend: '{"v":1,"seq":0,"type":"action_started","index":0,"key":"k0","scopePath":"root","scopeCallIndex":0,"idempotent":false}\n',
+      uncertain: true,
+    },
+  ])('$name', async ({ file, entries, rawAppend, uncertain, ioErrors, minIoErrors, failedActions, entryTypes }) => {
+    const read = await writeAndRead(file, entries, rawAppend)
+    assert.equal(read.actionUncertain, uncertain)
+    if (ioErrors !== undefined) assert.equal(read.ioErrors, ioErrors)
+    if (minIoErrors !== undefined) assert.ok(read.ioErrors >= minIoErrors)
+    if (failedActions !== undefined) assert.equal(read.failedActions, failedActions)
+    if (entryTypes !== undefined) assert.deepEqual(read.entries.map((e) => e.type), entryTypes)
   })
 
   it('unreadable journal file (EISDIR) reports readFailed + uncertain; missing file (ENOENT) is empty', async () => {
-    // chmod 000 对 root 无效；目录路径产生真实 EISDIR 读错误（非 ENOENT）。
     const path = tmpJournalPath('eisdir.jsonl')
     mkdirSync(path, { recursive: true })
     const read = readJournal(path)
     assert.equal(read.actionUncertain, true)
-    assert.ok(read.readFailed !== undefined, 'readFailed must be reported')
-    assert.equal(read.readFailed!.code, 'EISDIR')
+    assert.equal(read.readFailed?.code, 'EISDIR')
     const missing = readJournal(join(tmpJournalPath('missing-dir'), 'nope.jsonl'))
     assert.equal(missing.actionUncertain, false)
     assert.equal(missing.missing, true)
@@ -1355,97 +1330,39 @@ describe('journal writer and reader', () => {
     )
   })
 
-  it('dangling action_started with idempotent:true reports actionUncertain as false', async () => {
-    const path = tmpJournalPath('idem-dangling.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'agent', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, text: 'a' })
-    await writer.append({ type: 'action_started', index: 1, key: 'k1', scopePath: 'root', scopeCallIndex: 1, idempotent: true })
-    await writer.close()
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, false, 'dangling idempotent action_started should not be uncertain')
-  })
-
-  it('failed action with idempotent:true reports actionUncertain as false and failedActions=0', async () => {
-    const path = tmpJournalPath('idem-failed.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({ type: 'action_started', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, idempotent: true })
-    await writer.append({ type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: false, error: 'err', idempotent: true })
-    await writer.close()
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, false, 'idempotent ok:false action must not make journal uncertain')
-    assert.equal(read.failedActions, 0)
-  })
-
-  it('invalid idempotent value (non-boolean/false) is treated as corrupt uncertain', async () => {
-    const path = tmpJournalPath('idem-corrupt.jsonl')
-    writeFileSync(path, '{"v":1,"seq":0,"type":"action_started","index":0,"key":"k0","scopePath":"root","scopeCallIndex":0,"idempotent":false}\n')
-    const read = readJournal(path)
-    assert.equal(read.actionUncertain, true, 'idempotent:false or invalid must be treated as corrupt/uncertain')
-  })
-
   it('JournalReplay allows overwriting prior idempotent action at same coordinate and rejects non-idempotent duplicates', async () => {
-    const path = tmpJournalPath('idem-replay-overwrite.jsonl')
-    const writer = new JournalWriter(path)
-    await writer.append({
-      type: 'action',
-      index: 0,
-      key: 'k-preflight',
-      scopePath: 'root',
-      scopeCallIndex: 0,
-      ok: false,
-      error: 'preflight',
-      idempotent: true,
-    })
-    await writer.append({
-      type: 'action',
-      index: 0,
-      key: 'k-param-v1',
-      scopePath: 'root',
-      scopeCallIndex: 0,
-      ok: true,
-      result: 'v1',
-      idempotent: true,
-    })
-    await writer.append({
-      type: 'action',
-      index: 0,
-      key: 'k-param-v2',
-      scopePath: 'root',
-      scopeCallIndex: 0,
-      ok: true,
-      result: 'v2',
-      idempotent: true,
-    })
-    await writer.close()
-
-    const read = readJournal(path)
+    const read = await writeAndRead('idem-replay-overwrite.jsonl', [
+      { type: 'action', index: 0, key: 'k-preflight', scopePath: 'root', scopeCallIndex: 0, ok: false,
+        error: 'preflight', idempotent: true },
+      { type: 'action', index: 0, key: 'k-param-v1', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v1',
+        idempotent: true },
+      { type: 'action', index: 0, key: 'k-param-v2', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'v2',
+        idempotent: true },
+    ])
     assert.equal(read.actionUncertain, false)
-    const replayLatest = new JournalReplay(read.entries)
-    const hitLatest = replayLatest.match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v2', 'action')
+    const hitLatest = new JournalReplay(read.entries).match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v2',
+      'action')
     assert.ok(hitLatest.hit && hitLatest.entry?.type === 'action')
     assert.equal(hitLatest.entry.result, 'v2')
+    assert.equal(new JournalReplay(read.entries).match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v1',
+      'action').hit, false)
 
-    const replayMissOld = new JournalReplay(read.entries)
-    const missOld = replayMissOld.match({ scopePath: 'root', scopeCallIndex: 0 }, 'k-param-v1', 'action')
-    assert.equal(missOld.hit, false)
-
-    const dupNonIdempotent: WorkflowJournalEntry[] = [
-      { v: 1, seq: 0, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'a' },
-      { v: 1, seq: 1, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true, result: 'b' },
-    ]
-    assert.throws(
-      () => new JournalReplay(dupNonIdempotent),
-      /workflow_action_uncertain: duplicate journal coordinate/,
-    )
-
-    const dupAgent: WorkflowJournalEntry[] = [
-      { v: 1, seq: 0, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'a' },
-      { v: 1, seq: 1, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true, text: 'b' },
-    ]
-    assert.throws(
-      () => new JournalReplay(dupAgent),
-      /workflow_action_uncertain: duplicate journal coordinate/,
-    )
+    for (const dup of [
+      [
+        { v: 1, seq: 0, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true,
+          result: 'a' },
+        { v: 1, seq: 1, type: 'action', index: 0, key: 'k0', scopePath: 'root', scopeCallIndex: 0, ok: true,
+          result: 'b' },
+      ],
+      [
+        { v: 1, seq: 0, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true,
+          text: 'a' },
+        { v: 1, seq: 1, type: 'agent', index: 0, key: 'ak0', scopePath: 'root', scopeCallIndex: 0, attempt: 1, ok: true,
+          text: 'b' },
+      ],
+    ] as WorkflowJournalEntry[][]) {
+      assert.throws(() => new JournalReplay(dup), /workflow_action_uncertain: duplicate journal coordinate/)
+    }
   })
 })
 
@@ -1511,66 +1428,35 @@ function makeServiceHost(options: { actionFail?: boolean } = {}): WorkflowServic
   let actionCount = 0
   const spawns: Array<Record<string, unknown>> = []
   const aborted: number[] = []
-  const host: WorkflowServiceHost & ServiceHostExtras = {
+  return {
+    ...makeWorkflowServiceHost({
+      async spawnAgent(request) {
+        spawns.push(request as unknown as Record<string, unknown>)
+        return typeof request.schema === 'undefined' ? `text:${request.prompt}` : { structured: true }
+      },
+      async invokeAction(_pluginId, _actionId, input) {
+        actionCount++
+        if (options.actionFail) throw new Error('action boom')
+        return { ok: true, n: actionCount, input }
+      },
+      listActions: () => [
+        { pluginId: 'builtin:demo', id: 'update.memory', description: '', inputSchema: {}, outputSchema: {} },
+        { pluginId: 'other', id: 'update.memory', description: '', inputSchema: {}, outputSchema: {} },
+      ],
+      getConversation: (id: number) => makeConversationSummary({ id, profileId: 'default', model: 'x/y', createdAt: 0,
+        updatedAt: 0 }),
+      async abortConversationGuarded(id: number) { aborted.push(id) },
+    }),
     spawns,
     aborted,
-    async spawnAgent(request) {
-      spawns.push(request as unknown as Record<string, unknown>)
-      return typeof request.schema === 'undefined' ? `text:${request.prompt}` : { structured: true }
-    },
-    async invokeAction(_pluginId, _actionId, input) {
-      actionCount++
-      if (options.actionFail) throw new Error('action boom')
-      return { ok: true, n: actionCount, input }
-    },
-    listActions() {
-      return [
-        {
-          pluginId: 'builtin:demo',
-          id: 'update.memory',
-          description: '',
-          inputSchema: {},
-          outputSchema: {},
-        },
-        {
-          pluginId: 'other',
-          id: 'update.memory',
-          description: '',
-          inputSchema: {},
-          outputSchema: {},
-        },
-      ]
-    },
-    getConversation(id: number) {
-      return {
-        id,
-        title: `conv-${id}`,
-        profileId: 'default',
-        tags: [],
-        cwd: '/tmp',
-        model: 'x/y',
-        thinkingLevel: '',
-        status: 'idle',
-        stateChangeSeq: 1,
-        completionSeq: 0,
-        unread: false,
-        pinned: false,
-        pendingAskCount: 0,
-        createdAt: 0,
-        updatedAt: 0,
-      }
-    },
-    async abortConversationGuarded(id: number) {
-      aborted.push(id)
-    },
-    emitEvent() {},
     actionCount: () => actionCount,
   }
-  return host
 }
 
 describe('WorkflowService', { concurrent: true }, () => {
-  const dataDir = trackedTempDir('wf-service-')
+  let dataDir = ''
+  beforeAll(async () => { dataDir = await makeTempDir('wf-service-') })
+  afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
   it('新 run 省略会话时以 standalone 运行；resume 复用原 run 目标并拒绝改投', async () => {
     const host = makeServiceHost()
@@ -1848,14 +1734,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     const resumedHeader = state.get(resumed.id)!
     assert.equal(resumedHeader.kind, 'workflow')
     appendFileSync(resumedHeader.journalPath, `${JSON.stringify({ v: 1, seq: 999, type: 'action_started', index: 5, key: 'zz', scopePath: 'root', scopeCallIndex: 5 })}\n`)
-    await assert.rejects(
-      () => service.run({ resumeFromRunId: resumed.id }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'workflow_action_uncertain')
-        return true
-      },
-    )
+    await assertRejectsCode(() => service.run({ resumeFromRunId: resumed.id }), 'workflow_action_uncertain')
     await service.close()
   })
 
@@ -1899,14 +1778,7 @@ describe('WorkflowService', { concurrent: true }, () => {
     rmSync(header.journalPath)
     mkdirSync(header.journalPath)
     try {
-      await assert.rejects(
-        () => service.run({ resumeFromRunId: first.id }),
-        (error: unknown) => {
-          assert.ok(error instanceof HelmxError)
-          assert.equal(error.code, 'journal_read_failed')
-          return true
-        },
-      )
+      await assertRejectsCode(() => service.run({ resumeFromRunId: first.id }), 'journal_read_failed')
       assert.equal(host.spawns.length, spawnsBefore)
     } finally {
       rmSync(header.journalPath, { recursive: true, force: true })
@@ -2123,73 +1995,83 @@ describe('WorkflowService', { concurrent: true }, () => {
     await service.close()
   })
 
-  it('validates request: exactly one source, safe name, size limit', async () => {
-    const service = new WorkflowService({ dataDir, host: makeServiceHost(), kv: makeStateStore() })
-    await assert.rejects(() => service.run({ conversationId: 1, name: 'a', script: 'x' }), /exactly one of/)
-    await assert.rejects(() => service.run({ conversationId: 1 }), /必须提供/)
-    await assert.rejects(() => service.run({ conversationId: 1, name: '../evil' }), /invalid/)
-    await assert.rejects(() => service.run({ conversationId: 1, name: 'x'.repeat(200) }), /invalid/)
-    await service.close()
+  const openService = (
+    t: TestContext,
+    opts?: {
+      dir?: string
+      host?: WorkflowServiceHost
+      kv?: WorkflowKvStore<RunHeader>
+      concurrency?: number
+      autoRecoverOnRestart?: boolean
+      redact?: (s: string) => string
+    },
+  ) => {
+    const host = (opts?.host ?? makeServiceHost()) as WorkflowServiceHost & ServiceHostExtras
+    const kv = opts?.kv ?? makeStateStore()
+    const service = new WorkflowService({
+      dataDir: opts?.dir ?? dataDir,
+      host,
+      kv,
+      ...(opts?.concurrency !== undefined ? { concurrency: opts.concurrency } : {}),
+      ...(opts?.autoRecoverOnRestart !== undefined ? { autoRecoverOnRestart: opts.autoRecoverOnRestart } : {}),
+      ...(opts?.redact !== undefined ? { redact: opts.redact } : {}),
+    })
+    t.onTestFinished(() => service.close())
+    return { service, host, kv }
+  }
+
+  it('validates request: exactly one source, safe name, size limit', async (t) => {
+    const { service } = openService(t)
+    for (const [req, pattern] of [
+      [{ conversationId: 1, name: 'a', script: 'x' }, /exactly one of/],
+      [{ conversationId: 1 }, /必须提供/],
+      [{ conversationId: 1, name: '../evil' }, /invalid/],
+      [{ conversationId: 1, name: 'x'.repeat(200) }, /invalid/],
+    ] as const) {
+      await assert.rejects(() => service.run(req), pattern)
+    }
   })
 
-  it('saved-name symlink escaping the workflows dir is rejected', async () => {
-    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-symlink-'))
-    const service = new WorkflowService({ dataDir: wfDataDir, host: makeServiceHost(), kv: makeStateStore() })
+  it('saved-name symlink escaping the workflows dir is rejected', async (t) => {
+    const wfDataDir = useTempDir(t, 'wf-symlink-')
+    const { service } = openService(t, { dir: wfDataDir })
     const dir = join(wfDataDir, 'workflows')
     mkdirSync(dir, { recursive: true })
     const outside = join(wfDataDir, 'outside.js')
     writeFileSync(outside, META('outside') + 'return 1')
     const link = join(dir, 'escape.js')
-    try {
-      rmSync(link, { force: true })
-      const { symlinkSync } = await import('node:fs')
-      symlinkSync(outside, link)
-      await assert.rejects(() => service.run({ conversationId: 1, name: 'escape' }), /symlink|invalid|unreadable/)
-    } finally {
-      await service.close()
-      rmSync(wfDataDir, { recursive: true, force: true })
-    }
+    rmSync(link, { force: true })
+    symlinkSync(outside, link)
+    await assert.rejects(() => service.run({ conversationId: 1, name: 'escape' }), /symlink|invalid|unreadable/)
   })
 
-  it('list() only exposes saved workflows with meta declarations', async () => {
-    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-list-'))
-    const host = makeServiceHost()
-    const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
-    try {
-      const dir = join(wfDataDir, 'workflows')
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'good.js'), META('good') + 'return 1', 'utf-8')
-      writeFileSync(join(dir, 'plain.js'), 'console.log("not a workflow")', 'utf-8')
-      writeFileSync(join(dir, 'weird name.js'), META('weird') + 'return 1', 'utf-8')
-      const items = service.list()
-      assert.equal(items.length, 1)
-      assert.equal(items[0]!.name, 'good')
-    } finally {
-      await service.close()
-      rmSync(wfDataDir, { recursive: true, force: true })
-    }
+  it('list() only exposes saved workflows with meta declarations', async (t) => {
+    const wfDataDir = useTempDir(t, 'wf-list-')
+    const { service } = openService(t, { dir: wfDataDir })
+    const dir = join(wfDataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'good.js'), META('good') + 'return 1', 'utf-8')
+    writeFileSync(join(dir, 'plain.js'), 'console.log("not a workflow")', 'utf-8')
+    writeFileSync(join(dir, 'weird name.js'), META('weird') + 'return 1', 'utf-8')
+    const items = service.list()
+    assert.equal(items.length, 1)
+    assert.equal(items[0]!.name, 'good')
   })
 
-  it('savedName only appears in runs launched by saved name（inline script runs do not carry it）', async () => {
-    const wfDataDir = mkdtempSync(join(tmpdir(), 'wf-saved-name-'))
-    const host = makeServiceHost()
-    const service = new WorkflowService({ dataDir: wfDataDir, host, kv: makeStateStore() })
-    try {
-      const dir = join(wfDataDir, 'workflows')
-      mkdirSync(dir, { recursive: true })
-      writeFileSync(join(dir, 'rerun-me.js'), META('rerun-me') + 'return 7', 'utf-8')
+  it('savedName only appears in runs launched by saved name（inline script runs do not carry it）', async (t) => {
+    const wfDataDir = useTempDir(t, 'wf-saved-name-')
+    const { service } = openService(t, { dir: wfDataDir })
+    const dir = join(wfDataDir, 'workflows')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'rerun-me.js'), META('rerun-me') + 'return 7', 'utf-8')
 
-      const byName = await service.run({ conversationId: 1, name: 'rerun-me' })
-      await service.wait(byName.id)
-      assert.equal(service.getRun(byName.id).savedName, 'rerun-me')
+    const byName = await service.run({ conversationId: 1, name: 'rerun-me' })
+    await service.wait(byName.id)
+    assert.equal(service.getRun(byName.id).savedName, 'rerun-me')
 
-      const inline = await service.run({ conversationId: 1, script: META('inline') + 'return 8' })
-      await service.wait(inline.id)
-      assert.equal(service.getRun(inline.id).savedName, undefined)
-    } finally {
-      await service.close()
-      rmSync(wfDataDir, { recursive: true, force: true })
-    }
+    const inline = await service.run({ conversationId: 1, script: META('inline') + 'return 8' })
+    await service.wait(inline.id)
+    assert.equal(service.getRun(inline.id).savedName, undefined)
   })
 
   it('progress timeline is persisted periodically, not only at terminal state', async () => {
@@ -2398,64 +2280,31 @@ describe('WorkflowService', { concurrent: true }, () => {
     await service.close()
   })
 
-  it('validateEnvExecInput preflight rejects relative cwd, invalid nodeId, and out-of-range timeoutMs without action_started', async () => {
-    const baseHost = makeServiceHost()
+  it('validateEnvExecInput preflight rejects relative cwd, invalid nodeId, and out-of-range timeoutMs without action_started', async (t) => {
     const host: WorkflowServiceHost = {
-      ...baseHost,
+      ...makeServiceHost(),
       execEnv: async () => ({ ok: true, exitCode: 0, output: 'ok', timedOut: false }),
     }
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir, host, kv: state })
-
-    const sumRel = await service.run({
-      conversationId: 1,
-      script: META('preflight-rel-cwd') + 'const res = await action("env.exec", { command: "ls", cwd: "relative/path" })\nreturn res',
-    })
-    await service.wait(sumRel.id)
-    const runRel = service.getRun(sumRel.id)
-    assert.equal(runRel.status, 'failed')
-    const nodeRel = runRel.nodes?.find((n) => n.id === 'action-0')
-    assert.equal(nodeRel?.status, 'failed')
-    assert.match(nodeRel?.error ?? '', /cwd 必须为跨平台绝对路径/)
-    const hRel = state.get(sumRel.id)!
-    assert.equal(hRel.kind, 'workflow')
-    const jRel = readJournal(hRel.journalPath)
-    assert.equal(jRel.actionUncertain, false)
-    assert.equal(jRel.entries.some((e) => e.type === 'action_started'), false)
-
-    const sumNode = await service.run({
-      conversationId: 1,
-      script: META('preflight-bad-node') + 'const res = await action("env.exec", { command: "ls", nodeId: "_bad:node!*" })\nreturn res',
-    })
-    await service.wait(sumNode.id)
-    const runNode = service.getRun(sumNode.id)
-    assert.equal(runNode.status, 'failed')
-    const nodeNode = runNode.nodes?.find((n) => n.id === 'action-0')
-    assert.equal(nodeNode?.status, 'failed')
-    assert.match(nodeNode?.error ?? '', /nodeId 需匹配/)
-    const hNode = state.get(sumNode.id)!
-    assert.equal(hNode.kind, 'workflow')
-    const jNode = readJournal(hNode.journalPath)
-    assert.equal(jNode.actionUncertain, false)
-    assert.equal(jNode.entries.some((e) => e.type === 'action_started'), false)
-
-    const sumTimeout = await service.run({
-      conversationId: 1,
-      script: META('preflight-bad-timeout') + 'const res = await action("env.exec", { command: "ls", timeoutMs: 1_800_001 })\nreturn res',
-    })
-    await service.wait(sumTimeout.id)
-    const runTimeout = service.getRun(sumTimeout.id)
-    assert.equal(runTimeout.status, 'failed')
-    const nodeTimeout = runTimeout.nodes?.find((n) => n.id === 'action-0')
-    assert.equal(nodeTimeout?.status, 'failed')
-    assert.match(nodeTimeout?.error ?? '', /timeoutMs 必须是 1 到 1800000 之间的整数/)
-    const hTimeout = state.get(sumTimeout.id)!
-    assert.equal(hTimeout.kind, 'workflow')
-    const jTimeout = readJournal(hTimeout.journalPath)
-    assert.equal(jTimeout.actionUncertain, false)
-    assert.equal(jTimeout.entries.some((e) => e.type === 'action_started'), false)
-
-    await service.close()
+    const { service, kv: state } = openService(t, { host })
+    for (const [name, payload, pattern] of [
+      ['preflight-rel-cwd', '{ command: "ls", cwd: "relative/path" }', /cwd 必须为跨平台绝对路径/],
+      ['preflight-bad-node', '{ command: "ls", nodeId: "_bad:node!*" }', /nodeId 需匹配/],
+      ['preflight-bad-timeout', '{ command: "ls", timeoutMs: 1_800_001 }', /timeoutMs 必须是 1 到 1800000 之间的整数/],
+    ] as const) {
+      const sum = await service.run({ conversationId: 1, script: `${META(name)}return await action("env.exec",
+        ${payload})` })
+      await service.wait(sum.id)
+      const run = service.getRun(sum.id)
+      assert.equal(run.status, 'failed')
+      const node = run.nodes?.find((n) => n.id === 'action-0')
+      assert.equal(node?.status, 'failed')
+      assert.match(node?.error ?? '', pattern)
+      const header = state.get(sum.id)!
+      assert.equal(header.kind, 'workflow')
+      const j = readJournal(header.journalPath)
+      assert.equal(j.actionUncertain, false)
+      assert.equal(j.entries.some((e) => e.type === 'action_started'), false)
+    }
   })
 
   it('unawaited env.exec cancels and drains the pending execution channel on script error', async () => {
@@ -2514,54 +2363,49 @@ describe('WorkflowService', { concurrent: true }, () => {
     await service.close()
   })
 
-  it('normalizeWorkflowArgs：正确解包单层/双层 JSON 字符串并保持标量与对象原样', () => {
-    assert.equal(normalizeWorkflowArgs(undefined), undefined)
-    assert.equal(normalizeWorkflowArgs(null), null)
-    assert.equal(normalizeWorkflowArgs(42), 42)
-    assert.equal(normalizeWorkflowArgs(true), true)
-    assert.equal(normalizeWorkflowArgs('hello world'), 'hello world')
-    assert.deepEqual(normalizeWorkflowArgs({ a: 1 }), { a: 1 })
-    assert.deepEqual(normalizeWorkflowArgs([1, 2, 3]), [1, 2, 3])
-    assert.deepEqual(normalizeWorkflowArgs('{"n": 42, "sentinel": "XYZZY"}'), { n: 42, sentinel: 'XYZZY' })
-    assert.deepEqual(normalizeWorkflowArgs('["星辰", "大海"]'), ['星辰', '大海'])
-    assert.deepEqual(normalizeWorkflowArgs('{}'), {})
-    assert.deepEqual(normalizeWorkflowArgs('[]'), [])
-    assert.deepEqual(normalizeWorkflowArgs(' \n {"items": [1, 2]} \n '), { items: [1, 2] })
-    assert.deepEqual(normalizeWorkflowArgs(JSON.stringify('{"items": [10, 20]}')), { items: [10, 20] })
-    assert.equal(normalizeWorkflowArgs('{ broken json'), '{ broken json')
-    assert.equal(normalizeWorkflowArgs('[ broken json'), '[ broken json')
+  it.each([
+    [undefined, undefined],
+    [null, null],
+    [42, 42],
+    [true, true],
+    ['hello world', 'hello world'],
+    [{ a: 1 }, { a: 1 }],
+    [[1, 2, 3], [1, 2, 3]],
+    ['{"n": 42, "sentinel": "XYZZY"}', { n: 42, sentinel: 'XYZZY' }],
+    ['["星辰", "大海"]', ['星辰', '大海']],
+    ['{}', {}],
+    ['[]', []],
+    [' \n {"items": [1, 2]} \n ', { items: [1, 2] }],
+    [JSON.stringify('{"items": [10, 20]}'), { items: [10, 20] }],
+    ['{ broken json', '{ broken json'],
+    ['[ broken json', '[ broken json'],
+  ])('normalizeWorkflowArgs(%j) -> %j', (input, expected) => {
+    assert.deepEqual(normalizeWorkflowArgs(input), expected)
   })
 
-  it('service.run：字符串形式的 args 自动规范化并持久化为对象，脚本内 args.topics.map 正常执行', async () => {
-    const strDataDir = mkdtempSync(join(tmpdir(), 'wf-str-args-'))
-    const host = makeServiceHost()
-    const state = makeStateStore()
-    const service = new WorkflowService({ dataDir: strDataDir, host, kv: state })
-    try {
-      const summary = await service.run({
-        conversationId: 1,
-        script: META('svc-str-args') + 'return args.topics.map((t) => t.toUpperCase())',
-        args: '{"topics": ["star", "ocean"]}',
-      })
-      const result = await service.wait(summary.id)
-      assert.equal(service.getRun(summary.id).status, 'completed', service.getRun(summary.id).error)
-      assert.deepEqual(result, ['STAR', 'OCEAN'])
+  it('service.run：字符串形式的 args 自动规范化并持久化为对象，脚本内 args.topics.map 正常执行', async (t) => {
+    const strDataDir = useTempDir(t, 'wf-str-args-')
+    const service = new WorkflowService({ dataDir: strDataDir, host: makeServiceHost(), kv: makeStateStore() })
+    t.onTestFinished(() => service.close())
+    const summary = await service.run({
+      conversationId: 1,
+      script: META('svc-str-args') + 'return args.topics.map((t) => t.toUpperCase())',
+      args: '{"topics": ["star", "ocean"]}',
+    })
+    const result = await service.wait(summary.id)
+    assert.equal(service.getRun(summary.id).status, 'completed', service.getRun(summary.id).error)
+    assert.deepEqual(result, ['STAR', 'OCEAN'])
 
-      const stored = readRunDetail(strDataDir, 1, summary.id)
-      assert.equal(typeof stored.args, 'object')
-      assert.deepEqual(stored.args, { topics: ['star', 'ocean'] })
-    } finally {
-      await service.close()
-      rmSync(strDataDir, { recursive: true, force: true })
-    }
+    const stored = readRunDetail(strDataDir, 1, summary.id)
+    assert.equal(typeof stored.args, 'object')
+    assert.deepEqual(stored.args, { topics: ['star', 'ocean'] })
   })
 
-  it('host-adapter：DSL agent({ nodeId, cwd }) 透传 nodeId 到 AgentSpawnRequest，续接 resume 不携带 nodeId', async () => {
-    const nodeDataDir = mkdtempSync(join(tmpdir(), 'wf-dsl-nodeid-'))
+  it('host-adapter：DSL agent({ nodeId, cwd }) 透传 nodeId 到 AgentSpawnRequest，续接 resume 不携带 nodeId', async (t) => {
+    const nodeDataDir = useTempDir(t, 'wf-dsl-nodeid-')
     const spawns: Array<Record<string, unknown>> = []
-    const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
-      ...baseHost,
+      ...makeServiceHost(),
       spawnAgent: async (req) => {
         spawns.push(req as unknown as Record<string, unknown>)
         req.onResolved?.({ nodeId: req.nodeId ?? 'gpu-1', conversationId: 501, effectiveCwd: req.cwd ?? '/srv/repo' })
@@ -2569,36 +2413,31 @@ describe('WorkflowService', { concurrent: true }, () => {
       },
     }
     const service = new WorkflowService({ dataDir: nodeDataDir, host, kv: makeStateStore() })
-    try {
-      const summary = await service.run({
-        conversationId: 1,
-        script:
-          META('dsl-nodeid-forward') +
-          'const a = await agent("first", { label: "worker", nodeId: "gpu-1", cwd: "/srv/repo" })\n' +
-          'const b = await agent("second", { resume: "worker" })\n' +
-          'return [a, b]',
-      })
-      const result = await service.wait(summary.id)
-      assert.equal(service.getRun(summary.id).status, 'completed', service.getRun(summary.id).error)
-      assert.deepEqual(result, ['first-ok', 'resumed-ok'])
-      assert.equal(spawns.length, 2)
-      assert.equal(spawns[0]!['nodeId'], 'gpu-1')
-      assert.equal(spawns[0]!['cwd'], '/srv/repo')
-      assert.equal(spawns[1]!['resume'], '501')
-      assert.equal(spawns[1]!['nodeId'], undefined)
-      assert.equal(spawns[1]!['cwd'], undefined)
-    } finally {
-      await service.close()
-      rmSync(nodeDataDir, { recursive: true, force: true })
-    }
+    t.onTestFinished(() => service.close())
+    const summary = await service.run({
+      conversationId: 1,
+      script:
+        META('dsl-nodeid-forward') +
+        'const a = await agent("first", { label: "worker", nodeId: "gpu-1", cwd: "/srv/repo" })\n' +
+        'const b = await agent("second", { resume: "worker" })\n' +
+        'return [a, b]',
+    })
+    const result = await service.wait(summary.id)
+    assert.equal(service.getRun(summary.id).status, 'completed', service.getRun(summary.id).error)
+    assert.deepEqual(result, ['first-ok', 'resumed-ok'])
+    assert.equal(spawns.length, 2)
+    assert.equal(spawns[0]!['nodeId'], 'gpu-1')
+    assert.equal(spawns[0]!['cwd'], '/srv/repo')
+    assert.equal(spawns[1]!['resume'], '501')
+    assert.equal(spawns[1]!['nodeId'], undefined)
+    assert.equal(spawns[1]!['cwd'], undefined)
   })
 
-  it('host-adapter：DSL 原位重挂对原生 conversationId 省略 nodeId 和 cwd', async () => {
-    const reattachDir = mkdtempSync(join(tmpdir(), 'wf-dsl-reattach-nodeid-'))
+  it('host-adapter：DSL 原位重挂对原生 conversationId 省略 nodeId 和 cwd', async (t) => {
+    const reattachDir = useTempDir(t, 'wf-dsl-reattach-nodeid-')
     const spawns: Array<Record<string, unknown>> = []
-    const baseHost = makeServiceHost()
     const host: WorkflowServiceHost = {
-      ...baseHost,
+      ...makeServiceHost(),
       spawnAgent: async (req) => {
         spawns.push(req as unknown as Record<string, unknown>)
         req.onResolved?.({
@@ -2621,53 +2460,29 @@ describe('WorkflowService', { concurrent: true }, () => {
     const journalPath = join(runsDir, `${runId}.jsonl`)
     writeFileSync(
       journalPath,
-      [
-        JSON.stringify({
-          v: 1,
-          seq: 0,
-          type: 'agent_started',
-          index: 0,
-          key: natKey,
-          attempt: 1,
-          scopePath: 'root',
-          scopeCallIndex: 0,
-          requestId: `helmx:spawn:${runId}:root:0:1`,
-          execution: { nodeId: 'gpu-2', conversationId: 502, effectiveCwd: '/srv/work' },
-        }),
-      ].join('\n') + '\n',
+      JSON.stringify({
+        v: 1, seq: 0, type: 'agent_started', index: 0, key: natKey, attempt: 1,
+        scopePath: 'root', scopeCallIndex: 0, requestId: `helmx:spawn:${runId}:root:0:1`,
+        execution: { nodeId: 'gpu-2', conversationId: 502, effectiveCwd: '/srv/work' },
+      }) + '\n',
       'utf8',
     )
     const now = Date.now()
     state.set(runId, {
-      id: runId,
-      name: 'host-reattach-nodeid',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      kind: 'workflow',
-      journalPath,
-      createdAt: now,
-      updatedAt: now,
+      id: runId, name: 'host-reattach-nodeid', conversationId: 1, status: 'running', phase: 'running',
+      kind: 'workflow', journalPath, createdAt: now, updatedAt: now,
     })
-    writeFileSync(
-      join(runsDir, `${runId}.detail.json`),
-      JSON.stringify({ id: runId, script }),
-      'utf8',
-    )
+    writeFileSync(join(runsDir, `${runId}.detail.json`), JSON.stringify({ id: runId, script }), 'utf8')
 
     const service = new WorkflowService({ dataDir: reattachDir, host, kv: state, autoRecoverOnRestart: true })
-    try {
-      await service.init()
-      const res = await service.wait(runId)
-      assert.equal(service.getRun(runId).status, 'completed', service.getRun(runId).error)
-      assert.deepEqual(res, ['ok:nat-job'])
-      assert.equal(spawns.length, 1)
-      assert.deepEqual(spawns[0]!['reattach'], { conversationId: 502, effectiveCwd: '/srv/work' })
-      assert.equal(spawns[0]!['nodeId'], undefined)
-      assert.equal(spawns[0]!['cwd'], undefined)
-    } finally {
-      await service.close()
-      rmSync(reattachDir, { recursive: true, force: true })
-    }
+    t.onTestFinished(() => service.close())
+    await service.init()
+    const res = await service.wait(runId)
+    assert.equal(service.getRun(runId).status, 'completed', service.getRun(runId).error)
+    assert.deepEqual(res, ['ok:nat-job'])
+    assert.equal(spawns.length, 1)
+    assert.deepEqual(spawns[0]!['reattach'], { conversationId: 502, effectiveCwd: '/srv/work' })
+    assert.equal(spawns[0]!['nodeId'], undefined)
+    assert.equal(spawns[0]!['cwd'], undefined)
   })
 })

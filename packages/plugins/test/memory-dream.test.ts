@@ -6,8 +6,7 @@
  */
 import { test, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type PluginDocHandle, type TurnSettledPayload } from '@helmx/protocol'
 import { PluginHost } from '@helmx/kernel'
@@ -15,7 +14,15 @@ import { ProfileService } from '@helmx/platform'
 import { withFileLock } from '@helmx/env-io'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, makeConversationSummary, waitFor, type Deferred, deferred } from './helpers/plugin-test-env.js'
+import {
+  FakeClock as BaseFakeClock,
+  MemoryDocStore,
+  deferred,
+  makeConversationSummary,
+  createTempDir,
+  waitFor,
+  type Deferred,
+} from './helpers/plugin-test-env.js'
 import { MAX_MEMORY_CHARS, MAX_TOPIC_CHARS, MAX_TOPICS_PER_PROFILE, MemoryStore, MEMORY_DEFAULT } from '../src/memory/store.js'
 import {
   AUTO_TRIGGER_FAILURE_COOLDOWN_MS,
@@ -53,11 +60,7 @@ const ENGINE_DOC_KEY = 'builtin:memory:dream'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
-function scratchDir(t: TestContext, prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), `helmx-${prefix}-`))
-  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
-  return dir
-}
+const scratchDir = (t: TestContext, prefix: string): string => createTempDir(t, `helmx-${prefix}-`)
 
 function isHelmxErr(code?: string, opts?: { status?: number; reason?: string }): (err: unknown) => boolean {
   return (err: unknown) =>
@@ -67,41 +70,9 @@ function isHelmxErr(code?: string, opts?: { status?: number; reason?: string }):
     (opts?.reason === undefined || (err.details as { reason?: string } | undefined)?.reason === opts.reason)
 }
 
-class FakeClock {
-  private current: number
-  private seq = 0
-  private pending: Array<{ at: number; seq: number; fn: () => void; cleared: boolean }> = []
-
-  readonly api: DreamClock = {
-    now: () => this.current,
-    setTimeout: (fn, ms) => {
-      const entry = { at: this.current + Math.max(0, ms), seq: this.seq++, fn, cleared: false }
-      this.pending.push(entry)
-      return { clear: () => { entry.cleared = true } }
-    },
-  }
-
+class FakeClock extends BaseFakeClock {
   constructor(start: number) {
-    this.current = start
-  }
-
-  async advance(ms: number): Promise<void> {
-    const target = this.current + ms
-    for (;;) {
-      const due = this.pending.filter((e) => !e.cleared && e.at <= target).sort((a, b) => a.at - b.at || a.seq - b.seq)[0]
-      if (!due) break
-      this.current = due.at
-      due.cleared = true
-      due.fn()
-      await Promise.resolve()
-      await Promise.resolve()
-      await tick()
-    }
-    this.current = target
-  }
-
-  activeTimers(): number {
-    return this.pending.filter((e) => !e.cleared).length
+    super(start, { yieldMode: 'immediate' })
   }
 }
 
@@ -1006,8 +977,8 @@ test('dream 调度（引擎级）：claim 后瞬时报错也必须重挂下次�
 test('dream 真实组合层：faux 模型输出经 completeText 写回 MEMORY.md', async (t) => {
   const { createHelmx } = await import('../../hub/src/app.js')
   const { fauxAssistantMessage } = await import('@earendil-works/pi-ai/providers/faux')
-  const { useTempDir, makeFauxProvider } = await import('./helpers/plugin-test-env.js')
-  const dir = useTempDir(t, 'helmx-memory-dream-e2e-')
+  const { createTempDir, makeFauxProvider } = await import('./helpers/plugin-test-env.js')
+  const dir = createTempDir(t, 'helmx-memory-dream-e2e-')
   const faux = makeFauxProvider()
   const app = await createHelmx({
     buildProvider: createPluginBuildProvider(),

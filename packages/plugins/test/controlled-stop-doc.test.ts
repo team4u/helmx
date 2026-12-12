@@ -13,16 +13,24 @@
  *    失败与 rollback stop 失败诊断（pluginId + JSON-safe stop 错误）。
  * runner: tsx --test；每项 timeout: 60_000。
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import {
+  test,
+  beforeEach,
+  afterEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync,
+  readFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { HelmxError, type PluginDefinition, type PluginDocHandle, type PublicPluginDoc } from '@helmx/protocol'
 import { PluginHost, type PluginDocStore } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryKvStore } from './helpers/plugin-test-env.js'
+import { MemoryKvStore,
+  assertRejectsCode,
+  cleanupDir,
+} from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 /** 初始会话 id（SDK 保留 #1 承载；普通会话语义，无产品级特权）。 */
@@ -141,9 +149,7 @@ beforeEach(() => {
   kv = new ControlledKvStore()
 })
 
-afterEach(() => {
-  rmSync(dataDir, { recursive: true, force: true })
-})
+afterEach(async () => { if (dataDir) await cleanupDir(dataDir) })
 
 // ---------------------------------------------------------------------------
 // 1+2. 通用插件：stop 窗口内的 doc 最终持久化与窗口外拒绝
@@ -198,10 +204,7 @@ test('disable 路径：service.stop 内经 await 后仍能写 ctx.doc，且序�
     'stop 返回后写入必须被拒',
   )
   const flushCalls = docs.flushCalls
-  await assert.rejects(
-    firstHandle.current!.flush(),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_context_expired',
-  )
+  await assertRejectsCode(() => firstHandle.current!.flush(), 'plugin_context_expired')
   assert.equal(docs.flushCalls, flushCalls, '失效句柄不能再触发底层 flush')
   await host.dispose()
 })

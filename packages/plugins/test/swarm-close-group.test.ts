@@ -20,6 +20,7 @@ import {
 } from '../src/swarm/contracts.js'
 import { createBoardHandlers } from '../src/swarm/actions-board.js'
 import { createGroupHandlers, createSwarmDispatchGuard, type SwarmDispatchGuard } from '../src/swarm/actions-group.js'
+import { makeFakeSwarmCtx, makeMember as makeBaseMember } from './helpers/swarm-unit-harness.js'
 
 const GROUP_ID = 'grp_close_1'
 
@@ -50,22 +51,8 @@ interface Harness {
   abortGuards: Array<{ id: number; expectedOwnership: string; expectedStateSeq?: number }>
 }
 
-function makeMember(over: Partial<GroupMemberState>): GroupMemberState {
-  return {
-    name: 'w1',
-    conversationId: 11,
-    profileId: 'assistant',
-    access: 'readwrite',
-    isolation: 'inherit',
-    nodeId: 'local',
-    cwd: '/repo',
-    lifecycle: 'active',
-    readCursorSeq: 0,
-    pendingWakeupSeq: 0,
-    createdAt: 1_000,
-    ...over,
-  }
-}
+const makeMember = (over: Partial<GroupMemberState>): GroupMemberState =>
+  makeBaseMember({ name: 'w1', isolation: 'inherit', cwd: '/repo', worktreeId: undefined, ...over })
 
 function makeHarness(options: HarnessOptions = {}): Harness {
   const group: CollabGroupRecord = {
@@ -97,7 +84,8 @@ function makeHarness(options: HarnessOptions = {}): Harness {
   const abortGuards: Array<{ id: number; expectedOwnership: string; expectedStateSeq?: number }> = []
   let getGroupCalls = 0
   const inflight = new Set(options.inflightWakeupMembers ?? [])
-  const fakeCtx = {
+  const { fakeCtx } = makeFakeSwarmCtx({
+    convs,
     host: {
       updateConversation: async (id: number, patch: Record<string, unknown>) => {
         const next = { ...(convs.get(id) ?? { id }), ...patch }
@@ -107,9 +95,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
       },
       abortConversationGuarded: async (id: number, opts: { expectedOwnership: string; expectedStateSeq?: number }) => {
         abortGuards.push({ id, ...opts })
-        if (options.onAbortGuarded) {
-          await options.onAbortGuarded(id, opts)
-        }
+        if (options.onAbortGuarded) await options.onAbortGuarded(id, opts)
         calls.push(`abort:${id}:${opts.expectedOwnership}`)
         if (!options.keepBusyAfterAbort?.includes(id)) {
           const cur = convs.get(id)
@@ -121,7 +107,7 @@ function makeHarness(options: HarnessOptions = {}): Harness {
         return {}
       },
     },
-  } as never
+  })
   const fakeCoordinator = {
     getConfig: () => ({ maxWorkersPerGroup: 8, boardPreviewLimit: 60, maxPeerHopsWithoutCoordinator: 4 }),
     readConversationOrUndefined: (id: number) => convs.get(id),

@@ -10,9 +10,8 @@
  *   不落入宿主计数徽标缺省 warn）与 helmx.search 预设优先推荐。
  */
 import assert from 'node:assert/strict'
-import { afterAll, beforeAll, test } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { test } from 'vitest'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   HELMX_SEARCH_CAPABILITY_ID,
@@ -22,7 +21,14 @@ import {
 import { PluginHost } from '@helmx/kernel'
 import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import {
+  MemoryDocStore,
+  MemoryKvStore,
+  MemorySessionDocStore,
+  assertRejectsCode,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 import type { WorkflowPreset } from '../src/contracts.js'
 import { createWorkflowPlugin, WORKFLOW_PLUGIN_ID } from '../src/workflow.js'
 import { createWorkflowSearchProvider } from '../src/workflow/search.js'
@@ -72,61 +78,17 @@ const ECHO_SCRIPT = [
   'return { received: args }',
 ].join('\n')
 
-async function assertHelmxError(
-  fn: () => Promise<unknown> | unknown,
-  code: string,
-  status?: number,
-): Promise<HelmxError> {
-  try {
-    await fn()
-  } catch (error) {
-    assert.ok(error instanceof HelmxError, `expected HelmxError, got ${String(error)}`)
-    assert.equal(error.code, code)
-    if (status !== undefined) assert.equal(error.status, status)
-    return error
-  }
-  throw new Error(`expected HelmxError(${code}), but succeeded`)
-}
+const assertHelmxError = (fn: () => Promise<unknown> | unknown, code: string, status?: number) =>
+  assertRejectsCode(async () => fn(), code, status) as Promise<HelmxError>
 
-function makeHost(opts?: {
-  onlineNodes?: ReadonlySet<string>
-  profiles?: ReadonlySet<string>
-}): WorkflowServiceHost {
-  return {
-    async spawnAgent() {
-      throw new Error('no spawn in preset unit tests')
-    },
-    async invokeAction() {
-      throw new Error('no actions in preset unit tests')
-    },
-    listActions() {
-      return []
-    },
-    getConversation(id) {
-      return makeConversationSummary({ id })
-    },
-    async abortConversationGuarded() {},
-    emitEvent() {},
+const makeHost = (opts?: { onlineNodes?: ReadonlySet<string>; profiles?: ReadonlySet<string> }): WorkflowServiceHost =>
+  makeWorkflowServiceHost({
     isNodeOnline: (nodeId) => nodeId === 'local' || (opts?.onlineNodes?.has(nodeId) ?? true),
     hasProfile: (profileId) => opts?.profiles?.has(profileId) ?? true,
-    async runGate() {
-      return { ok: true, output: '' }
-    },
-  }
-}
+  })
 
-let tmpRoot: string
-
-beforeAll(async () => {
-  tmpRoot = mkdtempSync(join(tmpdir(), 'helmx-wf-presets-'))
-})
-
-afterAll(async () => {
-  rmSync(tmpRoot, { recursive: true, force: true })
-})
-
-test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', async () => {
-  const dataDir = mkdtempSync(join(tmpRoot, 'crud-'))
+test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严格隔离的 lastRun 聚合', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-wf-presets-crud-')
   const runsKv = createMemoryKvStore<RunHeader>()
   const presetsKv = createMemoryKvStore<WorkflowPreset>()
   const onlineNodes = new Set<string>(['node-staging', 'node-prod'])
@@ -297,8 +259,8 @@ test('PresetStore CRUD、KV 持久化、健康度实时判定与按 presetId 严
   }
 })
 
-test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、继承 presetId）与 SecretStash 脱敏防线', async () => {
-  const dataDir = mkdtempSync(join(tmpRoot, 'rerun-'))
+test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、继承 presetId）与 SecretStash 脱敏防线', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-wf-presets-rerun-')
   const runsKv = createMemoryKvStore<RunHeader>()
   const presetsKv = createMemoryKvStore<WorkflowPreset>()
   const svc = new WorkflowService({
@@ -390,8 +352,8 @@ test('rerunFromRunId 全新重跑（可无限次重跑、重读最新脚本、�
   }
 })
 
-test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐', async () => {
-  const dataDir = mkdtempSync(join(tmpRoot, 'plugin-'))
+test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRunningCount 角标与 helmx.search 预设优先推荐', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-wf-presets-plugin-')
   class PresetTestBackend extends PluginHostBackendFixtureBase {
     override listConversations() {
       return []
@@ -510,8 +472,8 @@ test('插件边界契约：preset_* 动作五端元数据、侧栏 standaloneRun
   }
 })
 
-test('helmx.search 索引工作流运行明细/参数字段/secondaryAction，过滤子代理，折叠历史运行并支持 pinned 预设置顶排序', async () => {
-  const dataDir = mkdtempSync(join(tmpRoot, 'wf-search-runs-'))
+test('helmx.search 索引工作流运行明细/参数字段/secondaryAction，过滤子代理，折叠历史运行并支持 pinned 预设置顶排序', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-wf-search-runs-')
   class SearchTestBackend extends PluginHostBackendFixtureBase {
     override listConversations() {
       return []

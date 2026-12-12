@@ -15,21 +15,14 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterAll, describe, test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createEnvFabric } from '@helmx/envfabric'
-import { KernelRuntime } from '@helmx/kernel'
-import { createPlatform } from '@helmx/platform'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   HelmxError,
   type AgentExecutionInfo,
   type AgentSpawnRequest,
   type HelmxEventFrame,
+  type PluginDefinition,
 } from '@helmx/protocol'
-import {
-  worktreeExecutionMeta,
-  type WorkflowRunSummary,
-} from '../src/contracts.js'
-import { createWorkflowPlugin } from '../src/workflow.js'
+import { worktreeExecutionMeta, type WorkflowRunSummary } from '../src/contracts.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import {
   createMemoryKvStore,
@@ -41,14 +34,8 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { readPersistedHeader } from './helpers/workflow-recovery-harness.js'
-import {
-  createGitTemplate,
-  deferred,
-  makeConversationSummary,
-  makeFauxProvider,
-  useTempDir,
-  waitFor,
-} from './helpers/plugin-test-env.js'
+import { createGitTemplate, deferred, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
 const gitTemplate = createGitTemplate('helmx-wf-ext-rec-')
 afterAll(() => gitTemplate.cleanup())
@@ -63,27 +50,18 @@ function makeWorkflowHost(opts: {
   dataDir: string
   spawns: AgentSpawnRequest[]
   settledCalls: Array<{
-    summary: WorkflowRunSummary
-    info: { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo }
-  }>
+    summary: WorkflowRunSummary;
+    info: { parentConversationId: number; agentType?: string; execution?: AgentExecutionInfo } }>
   onSpawn?: (req: AgentSpawnRequest) => Promise<unknown>
 }): WorkflowServiceHost {
-  return {
+  return makeWorkflowServiceHost({
+    cwd: opts.dataDir,
     spawnAgent: async (req) => {
       opts.spawns.push(req)
-      if (opts.onSpawn !== undefined) return opts.onSpawn(req)
-      return 'unexpected-spawn'
+      return opts.onSpawn !== undefined ? opts.onSpawn(req) : 'unexpected-spawn'
     },
-    abortConversationGuarded: async () => {},
-    invokeAction: async () => ({}),
-    listActions: () => [],
-    getConversation: (id) =>
-      makeConversationSummary({ id, cwd: opts.dataDir, model: 'faux/faux-1', createdAt: 1, updatedAt: 1 }),
-    emitEvent: () => {},
-    onBackgroundAgentSettled: async (summary, info) => {
-      opts.settledCalls.push({ summary, info })
-    },
-  }
+    onBackgroundAgentSettled: async (summary, info) => { opts.settledCalls.push({ summary, info }) },
+  })
 }
 
 describe('WorkflowService：外部运行时重启恢复非幂等边界', { concurrent: true }, () => {
@@ -295,233 +273,159 @@ describe('WorkflowService：外部运行时重启恢复非幂等边界', { concu
 
     const execId = 'ext_e2e_01'
     const enteredFirstTurn = deferred<void>()
-    let k1: KernelRuntime | undefined
-    let k2: KernelRuntime | undefined
+    const makeExtPlugin = (handler: (request: AgentSpawnRequest) =>
+      Promise<{ action: 'handled'; result: string }>): PluginDefinition => ({
+      id: 'test:ext-e2e-runtime',
+      name: 'External E2E Runtime',
+      definePlugin(ctx) { ctx.hook.onAgentSpawn(handler, { priority: 100 }) },
+    })
 
+    // 进程 1：启动外部子代理（isolation: 'worktree'），写文件到 worktree 后在回合中挂起并关闭内核
+    const r1 = await openWorkflowRuntime({
+      t,
+      dataDir,
+      cwd: repoDir,
+      autoResume: false,
+      autoStart: true,
+      extraPlugins: [
+        createWorktreePlugin(),
+        makeExtPlugin(async (request) => {
+          const effectiveCwd = request.cwd ?? repoDir
+          request.onResolved?.({ nodeId: request.nodeId ?? 'local', executionId: execId, effectiveCwd })
+          writeFileSync(join(effectiveCwd, 'partial-work.txt'), 'written-before-restart\n', 'utf8')
+          enteredFirstTurn.resolve()
+          await new Promise<void>((_, reject) => {
+            if (request.signal?.aborted) { reject(new HelmxError('aborted', 'ext process aborted on shutdown',
+              409)); return }
+            request.signal?.addEventListener('abort',
+              () => reject(new HelmxError('aborted', 'ext process aborted on shutdown', 409)), { once: true })
+          })
+          return { action: 'handled', result: 'unreachable' }
+        }),
+      ],
+    })
+
+    const started = (await r1.kernel.plugins.executeTool(
+      'subagent',
+      { prompt: '创建 partial-work.txt（不可静默重跑）', isolation: 'worktree' },
+      { conversationId: 1, callId: 'call-ext-e2e-1' },
+    )) as {
+      structuredOutput: {
+        ok: boolean; runId: string;
+        execution?: { executionId?: string; worktree?: { id?: string; path: string; branch: string } } }
+    }
+
+    assert.equal(started.structuredOutput.ok, true)
+    const runId = started.structuredOutput.runId
+    const origWt = started.structuredOutput.execution?.worktree
+    assert.equal(started.structuredOutput.execution?.executionId, execId)
+    assert.ok(origWt && origWt.path !== repoDir && existsSync(origWt.path))
+
+    await enteredFirstTurn.promise
+    await r1.close()
+    assert.equal(readFileSync(join(origWt.path, 'partial-work.txt'), 'utf8'), 'written-before-restart\n')
+
+    // 进程 2：重启内核，记录外部运行时收到的全部 spawn 请求
+    const seenSpawnsAfterRestart: AgentSpawnRequest[] = []
+    const r2 = await openWorkflowRuntime({
+      t,
+      dataDir,
+      cwd: repoDir,
+      autoResume: false,
+      autoStart: false,
+      extraPlugins: [
+        createWorktreePlugin(),
+        makeExtPlugin(async (request) => {
+          seenSpawnsAfterRestart.push(request)
+          const effectiveCwd = request.cwd ?? repoDir
+          request.onResolved?.({ nodeId: 'local', executionId: request.resume ?? execId, effectiveCwd })
+          const existingContent = readFileSync(join(effectiveCwd, 'partial-work.txt'), 'utf8')
+          writeFileSync(join(effectiveCwd, 'partial-work.txt'), `${existingContent}resumed-ok\n`, 'utf8')
+          return { action: 'handled', result: 'EXT_E2E_RESUMED_DONE' }
+        }),
+      ],
+    })
+    r2.faux.setResponses([
+      fauxAssistantMessage('主会话已收到外部任务中断汇报'),
+      fauxAssistantMessage('主会话已收到外部任务续接完成汇报'),
+    ])
+    const parentReports: string[] = []
+    r2.kernel.events.subscribe((frame: HelmxEventFrame) => {
+      const ev = frame.event as {
+        type?: string; conversationId?: number; entry?: { kind?: string; data?: { meta?: { kind?: string } } } }
+      if (ev.type === 'conversation.entry' && ev.conversationId === 1 && ev.entry?.kind === 'helmx.input') {
+        parentReports.push(String(ev.entry.data?.meta?.kind ?? ''))
+      }
+    })
+    await r2.kernel.start()
+
+    // 1) 重启后外部运行时不得被静默重跑，原 run 诚实收口为 failed + resumable=true
+    assert.equal(seenSpawnsAfterRestart.length, 0, '重启恢复不得静默调用外部运行时 onAgentSpawn')
+    const settledHeader = readPersistedHeader(r2.kernel, runId)
+    assert.equal(settledHeader.status, 'failed')
+    assert.equal(settledHeader.phase, 'settled')
+    assert.equal(settledHeader.errorCode, 'interrupted')
+    assert.equal(settledHeader.resumable, true)
+
+    const inspected = ((await r2.kernel.plugins.invokeAction('builtin:workflow', 'inspect',
+      { runId })) as { run: WorkflowRunSummary }).run
+    assert.equal(inspected.nodes?.[0]?.executionId, execId)
+    assert.equal(inspected.nodes?.[0]?.worktree?.path, origWt.path)
+
+    // 2) 仅存在原始 1 棵 worktree，且孤儿外部租约已被 reconcileStoppedNativeLeases 自动清理
+    const worktrees = ((await r2.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees',
+      {})) as { worktrees: Array<{ id: string; path: string }> }).worktrees
+    assert.equal(worktrees.length, 1)
+    assert.equal(worktrees[0]!.path, origWt.path)
+
+    await r2.kernel.documentStore.flush()
+    await r2.kernel.kvStore.flush()
+    const leaseDb = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
     try {
-      // 进程 1：启动外部子代理（isolation: 'worktree'），写文件到 worktree 后在回合中挂起并关闭内核
-      const f1 = makeFauxProvider()
-      k1 = await KernelRuntime.open({
-        execution: createEnvFabric,
-        platform: createPlatform,
-        buildProvider: createPluginBuildProvider(),
-        dataDir,
-        cwd: repoDir,
-        model: 'faux/faux-1',
-        providers: [f1.provider],
-        autoResume: false,
-      })
-      await k1.plugins.register(createWorkflowPlugin())
-      await k1.plugins.register(createWorktreePlugin())
-      await k1.plugins.register({
-        id: 'test:ext-e2e-runtime',
-        name: 'External E2E Runtime',
-        definePlugin(ctx) {
-          ctx.hook.onAgentSpawn(
-            async (request) => {
-              const effectiveCwd = request.cwd ?? repoDir
-              request.onResolved?.({
-                nodeId: request.nodeId ?? 'local',
-                executionId: execId,
-                effectiveCwd,
-              })
-              writeFileSync(join(effectiveCwd, 'partial-work.txt'), 'written-before-restart\n', 'utf8')
-              enteredFirstTurn.resolve()
-              await new Promise<void>((_, reject) => {
-                if (request.signal?.aborted) {
-                  reject(new HelmxError('aborted', 'ext process aborted on shutdown', 409))
-                  return
-                }
-                request.signal?.addEventListener(
-                  'abort',
-                  () => reject(new HelmxError('aborted', 'ext process aborted on shutdown', 409)),
-                  { once: true },
-                )
-              })
-              return { action: 'handled', result: 'unreachable' }
-            },
-            { priority: 100 },
-          )
-        },
-      })
-      await k1.start()
-
-      const started = (await k1.plugins.executeTool(
-        'subagent',
-        {
-          prompt: '创建 partial-work.txt（不可静默重跑）',
-          isolation: 'worktree',
-        },
-        { conversationId: 1, callId: 'call-ext-e2e-1' },
-      )) as {
-        structuredOutput: {
-          ok: boolean
-          runId: string
-          execution?: { executionId?: string; worktree?: { id?: string; path: string; branch: string } }
-        }
-      }
-
-      assert.equal(started.structuredOutput.ok, true)
-      const runId = started.structuredOutput.runId
-      const origWt = started.structuredOutput.execution?.worktree
-      assert.equal(started.structuredOutput.execution?.executionId, execId)
-      assert.ok(origWt && origWt.path !== repoDir && existsSync(origWt.path))
-
-      await enteredFirstTurn.promise
-      await k1.close()
-      k1 = undefined
-
-      // 验证重启前磁盘上仍存在关停保留的外部 worktree 租约与未提交改动
-      assert.equal(readFileSync(join(origWt.path, 'partial-work.txt'), 'utf8'), 'written-before-restart\n')
-
-      // 进程 2：重启内核，记录外部运行时收到的全部 spawn 请求
-      const f2 = makeFauxProvider()
-      f2.setResponses([
-        fauxAssistantMessage('主会话已收到外部任务中断汇报'),
-        fauxAssistantMessage('主会话已收到外部任务续接完成汇报'),
-      ])
-      const seenSpawnsAfterRestart: AgentSpawnRequest[] = []
-
-      k2 = await KernelRuntime.open({
-        execution: createEnvFabric,
-        platform: createPlatform,
-        buildProvider: createPluginBuildProvider(),
-        dataDir,
-        cwd: repoDir,
-        model: 'faux/faux-1',
-        providers: [f2.provider],
-        autoResume: false,
-      })
-      const parentReports: string[] = []
-      k2.events.subscribe((frame: HelmxEventFrame) => {
-        const ev = frame.event as {
-          type?: string
-          conversationId?: number
-          entry?: { kind?: string; data?: { meta?: { kind?: string } } }
-        }
-        if (ev.type === 'conversation.entry' && ev.conversationId === 1 && ev.entry?.kind === 'helmx.input') {
-          parentReports.push(String(ev.entry.data?.meta?.kind ?? ''))
-        }
-      })
-
-      await k2.plugins.register(createWorkflowPlugin())
-      await k2.plugins.register(createWorktreePlugin())
-      await k2.plugins.register({
-        id: 'test:ext-e2e-runtime',
-        name: 'External E2E Runtime',
-        definePlugin(ctx) {
-          ctx.hook.onAgentSpawn(
-            async (request) => {
-              seenSpawnsAfterRestart.push(request)
-              const effectiveCwd = request.cwd ?? repoDir
-              const info: AgentExecutionInfo = {
-                nodeId: 'local',
-                executionId: request.resume ?? execId,
-                effectiveCwd,
-              }
-              request.onResolved?.(info)
-              // 验证工作树现场完整保留
-              const existingContent = readFileSync(join(effectiveCwd, 'partial-work.txt'), 'utf8')
-              writeFileSync(join(effectiveCwd, 'partial-work.txt'), `${existingContent}resumed-ok\n`, 'utf8')
-              return { action: 'handled', result: 'EXT_E2E_RESUMED_DONE' }
-            },
-            { priority: 100 },
-          )
-        },
-      })
-      await k2.start()
-
-      // 1) 重启后外部运行时不得被静默重跑，原 run 诚实收口为 failed + resumable=true
-      assert.equal(seenSpawnsAfterRestart.length, 0, '重启恢复不得静默调用外部运行时 onAgentSpawn')
-      const settledHeader = readPersistedHeader(k2, runId)
-      assert.equal(settledHeader.status, 'failed')
-      assert.equal(settledHeader.phase, 'settled')
-      assert.equal(settledHeader.errorCode, 'interrupted')
-      assert.equal(settledHeader.resumable, true)
-
-      const inspected = (
-        (await k2.plugins.invokeAction('builtin:workflow', 'inspect', { runId })) as { run: WorkflowRunSummary }
-      ).run
-      assert.equal(inspected.nodes?.[0]?.executionId, execId)
-      assert.equal(inspected.nodes?.[0]?.worktree?.path, origWt.path)
-
-      // 2) 仅存在原始 1 棵 worktree，且孤儿外部租约已被 reconcileStoppedNativeLeases 自动清理
-      const worktrees = (
-        (await k2.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
-          worktrees: Array<{ id: string; path: string }>
-        }
-      ).worktrees
-      assert.equal(worktrees.length, 1)
-      assert.equal(worktrees[0]!.path, origWt.path)
-
-      await k2.documentStore.flush()
-      await k2.kvStore.flush()
-      const leaseDb = new DatabaseSync(join(dataDir, 'state.sqlite'), { readOnly: true })
-      try {
-        const leaseRows = leaseDb
-          .prepare("SELECT key FROM helmx_plugin_kv WHERE plugin_id = 'builtin:worktree' AND namespace = 'leases'")
-          .all() as Array<{ key: string }>
-        assert.deepEqual(leaseRows, [], '重启对账后孤儿外部租约必须已释放')
-      } finally {
-        leaseDb.close()
-      }
-
-      // 父会话收到重启中断通知
-      await waitFor(() => parentReports.includes('subagent_report'), { timeoutMs: 10_000 })
-
-      // 3) 显式 resumeFromRunId 在原 worktree 续接成功并回填 worktree 元数据
-      const resumedRun = (
-        (await k2.plugins.invokeAction('builtin:workflow', 'run', {
-          resumeFromRunId: runId,
-          conversationId: 1,
-        })) as { run: WorkflowRunSummary }
-      ).run
-
-      await waitFor(async () => {
-        const cur = (
-          (await k2!.plugins.invokeAction('builtin:workflow', 'inspect', { runId: resumedRun.id })) as {
-            run: WorkflowRunSummary
-          }
-        ).run
-        return cur.status === 'completed'
-      }, { timeoutMs: 15_000 })
-
-      assert.equal(seenSpawnsAfterRestart.length, 1)
-      assert.equal(seenSpawnsAfterRestart[0]!.resume, execId)
-      assert.equal(seenSpawnsAfterRestart[0]!.cwd, origWt.path)
-      assert.equal(seenSpawnsAfterRestart[0]!.isolation, undefined)
-
-      const resumedInspected = (
-        (await k2.plugins.invokeAction('builtin:workflow', 'inspect', { runId: resumedRun.id })) as {
-          run: WorkflowRunSummary
-        }
-      ).run
-      assert.equal(resumedInspected.result, 'EXT_E2E_RESUMED_DONE')
-      assert.equal(resumedInspected.nodes?.[0]?.worktree?.path, origWt.path)
-      assert.equal(resumedInspected.nodes?.[0]?.worktree?.branch, origWt.branch)
-      assert.equal(
-        readFileSync(join(origWt.path, 'partial-work.txt'), 'utf8'),
-        'written-before-restart\nresumed-ok\n',
-      )
-
-      // 4) 续接完成后 cleanup_worktree 不再被 worktree_execution_unknown 阻塞
-      try {
-        const cleaned = (await k2.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', {
-          worktreeId: origWt.id,
-          force: true,
-          deleteBranch: true,
-        })) as { removed: boolean; branchDeleted: boolean }
-        assert.deepEqual([cleaned.removed, cleaned.branchDeleted], [true, true])
-      } catch (err) {
-        assert.ok(
-          err instanceof HelmxError &&
-            (err.code === 'worktree_process_check_failed' || err.code === 'worktree_usage_unverifiable'),
-          `cleanup 绝不应报 worktree_execution_unknown，实得: ${err instanceof HelmxError ? err.code : String(err)}`,
-        )
-      }
+      const leaseRows = leaseDb.prepare(
+        "SELECT key FROM helmx_plugin_kv WHERE plugin_id = 'builtin:worktree' AND namespace = 'leases'").all() as Array<{ key: string }>
+      assert.deepEqual(leaseRows, [], '重启对账后孤儿外部租约必须已释放')
     } finally {
-      await k1?.close().catch(() => {})
-      await k2?.close().catch(() => {})
+      leaseDb.close()
+    }
+
+    await waitFor(() => parentReports.includes('subagent_report'), { timeoutMs: 10_000 })
+
+    // 3) 显式 resumeFromRunId 在原 worktree 续接成功并回填 worktree 元数据
+    const resumedRun = ((await r2.kernel.plugins.invokeAction('builtin:workflow', 'run',
+      { resumeFromRunId: runId, conversationId: 1 })) as { run: WorkflowRunSummary }).run
+    await waitFor(async () => {
+      const cur = ((await r2.kernel.plugins.invokeAction('builtin:workflow', 'inspect',
+        { runId: resumedRun.id })) as { run: WorkflowRunSummary }).run
+      return cur.status === 'completed'
+    }, { timeoutMs: 15_000 })
+
+    assert.equal(seenSpawnsAfterRestart.length, 1)
+    assert.equal(seenSpawnsAfterRestart[0]!.resume, execId)
+    assert.equal(seenSpawnsAfterRestart[0]!.cwd, origWt.path)
+    assert.equal(seenSpawnsAfterRestart[0]!.isolation, undefined)
+
+    const resumedInspected = ((await r2.kernel.plugins.invokeAction('builtin:workflow', 'inspect',
+      { runId: resumedRun.id })) as { run: WorkflowRunSummary }).run
+    assert.equal(resumedInspected.result, 'EXT_E2E_RESUMED_DONE')
+    assert.equal(resumedInspected.nodes?.[0]?.worktree?.path, origWt.path)
+    assert.equal(resumedInspected.nodes?.[0]?.worktree?.branch, origWt.branch)
+    assert.equal(readFileSync(join(origWt.path, 'partial-work.txt'), 'utf8'), 'written-before-restart\nresumed-ok\n')
+
+    // 4) 续接完成后 cleanup_worktree 不再被 worktree_execution_unknown 阻塞
+    try {
+      const cleaned = (await r2.kernel.plugins.invokeAction('builtin:worktree', 'cleanup_worktree', {
+        worktreeId: origWt.id,
+        force: true,
+        deleteBranch: true,
+      })) as { removed: boolean; branchDeleted: boolean }
+      assert.deepEqual([cleaned.removed, cleaned.branchDeleted], [true, true])
+    } catch (err) {
+      assert.ok(
+        err instanceof HelmxError &&
+          (err.code === 'worktree_process_check_failed' || err.code === 'worktree_usage_unverifiable'),
+        `cleanup 绝不应报 worktree_execution_unknown，实得: ${err instanceof HelmxError ? err.code : String(err)}`,
+      )
     }
   })
 })

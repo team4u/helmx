@@ -42,6 +42,11 @@ import {
   openSwarmRuntime,
   setSwarmRoleResponses,
   type SwarmTestEnv,
+  fauxToolMsg,
+  swarmInvoke,
+  readBoardPosts,
+  waitBoardPost,
+  waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import { createCollabGroupRuntime } from '../src/swarm/group-store.js'
 import type { CollabGroupRuntime } from '../src/swarm/contracts.js'
@@ -91,10 +96,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await kernel.conversations.submitInput(coord.id, 'Remember architecture token format v3-hmac')
       await kernel.conversations.waitForIdle(coord.id)
 
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Fork & Routing Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Fork & Routing Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       // Dispatch forked worker (forkFrom: 'coordinator' without explicit entryId)
       let forkedSawHistory = false
@@ -102,42 +106,28 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         coder: [
           (ctx) => {
             forkedSawHistory = JSON.stringify(ctx.messages).includes('v3-hmac')
-            return fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'forked ready' })], {
-              stopReason: 'toolUse',
-            })
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'forked ready' })
           },
           fauxAssistantMessage('Forked worker parked.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted forked worker stall.')],
       })
-      const coder = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' },
-        { conversationId: coord.id },
+      const coder = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Stand by with forked context.', name: 'coder', forkFrom: 'coordinator' }, coord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(coder.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, coder.workerConversationId, coord.id)
       assert.equal(forkedSawHistory, true, 'forkFrom="coordinator" must inherit clean parent conversation history')
       assert.deepEqual(kernel.conversations.getConversation(coder.workerConversationId).tags, [WORKER_TAG], 'forked worker must have swarm-worker tag only')
 
       // Verify inspect_worker & @ completion action
-      const inspected = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'inspect_worker',
-        { groupId, name: 'coder' },
-        { conversationId: coord.id },
-      )) as { conversationId: number; name: string; groupId: string }
+      const inspected = (await swarmInvoke(kernel, 'inspect_worker', { groupId, name: 'coder' },
+        coord.id)) as { conversationId: number; name: string; groupId: string }
       assert.equal(inspected.conversationId, coder.workerConversationId)
       assert.equal(inspected.name, 'coder')
       assert.equal(inspected.groupId, groupId)
 
-      const atItems = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'complete_board_members',
-        { query: 'cod', conversationId: coord.id },
-        { conversationId: coord.id },
+      const atItems = (await swarmInvoke(kernel, 'complete_board_members',
+        { query: 'cod', conversationId: coord.id }, coord.id,
       )) as { items: Array<{ id: string }> }
       assert.deepEqual(atItems.items.map((i) => i.id), ['coder'])
 
@@ -145,12 +135,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       const beforeCompletionSeq = kernel.conversations.getConversation(coder.workerConversationId).completionSeq
       const statusBeforePassive = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
       const coderBefore = statusBeforePassive.members.find((m) => m.name === 'coder')!
-      const commentRes = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_post', {
-        groupId,
-        to: ['coder'],
-        kind: 'comment',
-        body: 'Passive heads-up note #A',
-      })) as { post: BoardPost }
+      const commentRes = (await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['coder'], kind: 'comment', body: 'Passive heads-up note #A', },
+      )) as { post: BoardPost }
       assert.equal(commentRes.post.wake, false)
       await Promise.resolve()
       assert.equal(kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID), 0, 'passive comment must not schedule any wakeup task')
@@ -177,44 +164,31 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           },
         ],
       })
-      await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_post', {
-        groupId,
-        to: ['coder'],
-        kind: 'handoff',
-        body: 'Active QA handoff #B',
-      })
+      await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['coder'], kind: 'handoff', body: 'Active QA handoff #B', },
+      )
       await waitFor(() => sweptPrompt !== '', { timeoutMs: CHAIN_WAIT_MS })
       assert.match(sweptPrompt, /Passive heads-up note #A/, 'wakeup envelope must sweep prior wake=false comment')
       assert.match(sweptPrompt, /Active QA handoff #B/)
 
       // While coder is working: switch_worker_model performs a live hot-switch (appliedMode='live') without aborting; abort_worker still stops in place!
-      const liveSwitched = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'switch_worker_model',
-        { groupId, name: 'coder', model: 'faux/faux-2' },
-        { conversationId: coord.id },
+      const liveSwitched = (await swarmInvoke(kernel, 'switch_worker_model',
+        { groupId, name: 'coder', model: 'faux/faux-2' }, coord.id,
       )) as { model: string; appliedMode: string }
       assert.equal(liveSwitched.model, 'faux/faux-2')
       assert.equal(liveSwitched.appliedMode, 'live')
       assert.equal(kernel.conversations.getConversation(coder.workerConversationId).model, 'faux/faux-2')
 
-      const abortPromise = kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'abort_worker',
-        { groupId, name: 'coder' },
-        { conversationId: coord.id },
-      ) as Promise<{ aborted: boolean }>
+      const abortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'coder' },
+        coord.id) as Promise<{ aborted: boolean }>
       slowGate.resolve()
       const abortRes = await abortPromise
       assert.equal(abortRes.aborted, true)
       await kernel.conversations.waitForIdle(coder.workerConversationId)
 
       // Once idle: switch_worker_model switches model in place with appliedMode='idle'!
-      const switched = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'switch_worker_model',
-        { groupId, name: 'coder', model: 'faux/faux-1' },
-        { conversationId: coord.id },
+      const switched = (await swarmInvoke(kernel, 'switch_worker_model',
+        { groupId, name: 'coder', model: 'faux/faux-1' }, coord.id,
       )) as { model: string; appliedMode: string }
       assert.equal(switched.model, 'faux/faux-1')
       assert.equal(switched.appliedMode, 'idle')
@@ -235,10 +209,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     try {
       const coord = await app.kernel.conversations.createConversation({ title: 'Handover Coord', profileId: 'assistant', cwd: repoDir })
       coordId = coord.id
-      const created = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Handover Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const created = (await swarmInvoke(app.kernel, 'create_group',
+        { title: 'Handover Squad', conversationId: coord.id, },
+      )) as { groupId: string }
       groupId = created.groupId
 
       // Worker turn: two plain bash rounds (each ends in a pi-durable run handOver to a new generation task),
@@ -246,27 +219,21 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       // the first fired a silent-exit nudge mid-turn and the second auto-posted a false system [blocker].
       setSwarmRoleResponses(faux, {
         coder: [
-          fauxAssistantMessage([fauxToolCall('bash', { command: 'echo step one' })], { stopReason: 'toolUse' }),
-          fauxAssistantMessage([fauxToolCall('bash', { command: 'echo step two' })], { stopReason: 'toolUse' }),
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Shipped after two tool rounds.' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('bash', { command: 'echo step one' }),
+          fauxToolMsg('bash', { command: 'echo step two' }),
+          fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', body: 'Shipped after two tool rounds.' },
           ),
           fauxAssistantMessage('Final summary after the done post.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator received the final done report.')],
       })
 
-      const worker = (await app.kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Run two tool steps, then post done.', name: 'coder' },
-        { conversationId: coord.id },
+      const worker = (await swarmInvoke(app.kernel, 'dispatch_worker',
+        { prompt: 'Run two tool steps, then post done.', name: 'coder' }, coord.id,
       )) as { workerConversationId: number }
 
-      await app.kernel.conversations.waitForIdle(worker.workerConversationId)
-      await waitFor(() => app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await app.kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(app.kernel, worker.workerConversationId, coord.id)
 
       // 1) Board carries only the coordinator brief and the worker done — no system blocker, no stall, no echo posts.
       const read = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
@@ -306,10 +273,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       const { kernel } = env.app
       await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxPeerHopsWithoutCoordinator: 2 })
       const coord = await kernel.conversations.createConversation({ title: 'Swarm Polish Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Polish Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Polish Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       const execSwarmDerived = async <TOut>(
         toolName: string,
@@ -336,13 +302,12 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       let resumedOnNewModel = false
       setSwarmRoleResponses(env.faux, {
         alpha: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'alpha parked' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'alpha parked' }),
           fauxAssistantMessage('alpha parked'),
           () => {
             resumedOnNewModel = true
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'alpha resumed on faux-2' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', body: 'alpha resumed on faux-2' },
             )
           },
           fauxAssistantMessage('alpha resumed done'),
@@ -353,15 +318,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         ],
       })
 
-      const alpha = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'alpha', prompt: 'Initial turn on faux-1' },
-        { conversationId: coord.id },
+      const alpha = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'alpha', prompt: 'Initial turn on faux-1' }, coord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(alpha.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, alpha.workerConversationId, coord.id)
 
       const switchToolRes = await execSwarmDerived<{ model: string; effort?: string; postSeq?: number }>(
         'swarm_switch_worker_model',
@@ -384,9 +344,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.equal(replayRes.structuredOutput.postSeq, switchToolRes.structuredOutput.postSeq)
 
       await waitFor(() => resumedOnNewModel, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(alpha.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, alpha.workerConversationId, coord.id)
 
       // board_status text summary surfaces member model=
       const statusTool = await execSwarmDerived<{ members: Array<{ name: string }> }>(
@@ -404,30 +362,23 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         p1: [
           () => {
             p1Turns += 1
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['p2'], kind: 'handoff', body: 'Ping #1 to p2' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['p2'], kind: 'handoff', body: 'Ping #1 to p2' })
           },
           fauxAssistantMessage('p1 sent ping 1'),
           () => {
             p1Turns += 1
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['p2'], kind: 'handoff', body: 'Ping #2 to p2 (should trip breaker)' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['p2'], kind: 'handoff', body: 'Ping #2 to p2 (should trip breaker)' },
             )
           },
           fauxAssistantMessage('p1 sent ping 2'),
         ],
         p2: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'p2 ready' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'p2 ready' }),
           fauxAssistantMessage('p2 ready'),
           () => {
             p2Turns += 1
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['p1'], kind: 'review', body: 'Pong #1 back to p1' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['p1'], kind: 'review', body: 'Pong #1 back to p1' })
           },
           fauxAssistantMessage('p2 sent pong 1'),
           () => {
@@ -441,21 +392,13 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         ],
       })
 
-      const p2 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'p2', prompt: 'Stand by as reviewer' },
-        { conversationId: coord.id },
+      const p2 = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'p2', prompt: 'Stand by as reviewer' }, coord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(p2.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, p2.workerConversationId, coord.id)
 
-      const p1 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'p1', prompt: 'Start ping-pong loop with p2' },
-        { conversationId: coord.id },
+      const p1 = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'p1', prompt: 'Start ping-pong loop with p2' }, coord.id,
       )) as { workerConversationId: number }
 
       await waitFor(async () => {
@@ -463,9 +406,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         return read.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('circuit breaker tripped'))
       }, { timeoutMs: CHAIN_WAIT_MS })
       await kernel.conversations.waitForIdle(p1.workerConversationId)
-      await kernel.conversations.waitForIdle(p2.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, p2.workerConversationId, coord.id)
 
       assert.equal(p1Turns, 2, 'p1 ran initial brief + 1 review pong')
       assert.equal(p2Turns, 1, 'p2 must NOT be woken on the 3rd consecutive peer hop after breaker tripped')
@@ -488,10 +429,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await kernel.conversations.submitInput(coord.id, 'Remember context FK-88 and do not re-delegate it.')
       await kernel.conversations.waitForIdle(coord.id)
 
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Fork Guard Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Fork Guard Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       let forkedRwMeta: ReturnType<typeof captureRequestMeta> | undefined
       let forkedRwSawHistory = false
@@ -504,40 +444,28 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           (ctx) => {
             forkedRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
             forkedRwSawHistory = JSON.stringify(ctx.messages).includes('FK-88')
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_rw done' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_rw done' })
           },
           fauxAssistantMessage('forked_rw settled'),
         ],
         forked_ro: [
           (ctx) => {
             forkedRoMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_ro done' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'forked_ro done' })
           },
           fauxAssistantMessage('forked_ro settled'),
         ],
         plain_rw: [
           (ctx) => {
             plainRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'plain_rw done' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'plain_rw done' })
           },
           fauxAssistantMessage('plain_rw settled'),
         ],
         delegating_rw: [
           (ctx) => {
             delegatingRwMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'delegating_rw done' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'delegating_rw done' })
           },
           fauxAssistantMessage('delegating_rw settled'),
         ],
@@ -555,9 +483,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         { groupId, name: 'forked_rw', prompt: 'Execute forked readwrite task directly.', forkFrom: 'coordinator' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(forkedRw.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, forkedRw.workerConversationId, coord.id)
 
       const forkedRo = (await kernel.plugins.invokeAction(
         SWARM_PLUGIN_ID,
@@ -565,19 +491,12 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         { groupId, name: 'forked_ro', prompt: 'Verify readonly forked slice.', forkFrom: 'coordinator', access: 'readonly' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(forkedRo.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, forkedRo.workerConversationId, coord.id)
 
-      const plainRw = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'plain_rw', prompt: 'Run standard non-forked worker.' },
-        { conversationId: coord.id },
+      const plainRw = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'plain_rw', prompt: 'Run standard non-forked worker.' }, coord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(plainRw.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, plainRw.workerConversationId, coord.id)
 
       // 1) Forked readwrite worker: inherits context, gets rule 4 boundary, strips dispatch tools & mentions.catalog, keeps work tools
       assert.equal(forkedRwSawHistory, true, 'forked_rw must inherit fork source history')
@@ -625,11 +544,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
       // 4) Raising single-source config `builtin:workflow.maxSubagentDepth` to 2 unlocks non-forked worker dispatch tools & catalog
       await kernel.plugins.setConfig(WORKFLOW_ID, { maxSubagentDepth: 2 })
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'delegating_rw', prompt: 'Run non-forked worker under global depth-2 ceiling.' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'delegating_rw', prompt: 'Run non-forked worker under global depth-2 ceiling.' }, coord.id,
       )
       await waitFor(() => delegatingRwMeta !== undefined && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, { timeoutMs: CHAIN_WAIT_MS })
       await kernel.conversations.waitForIdle(coord.id)
@@ -673,10 +589,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       // ---- Part 1 & 2: Mid-turn wake=true brief -> abort_worker -> immediate archive without waitForIdle;
       //                  and in-place resume sweeping unread handoff + board_status pausedWakeups=1 + silent-exit nudge ----
       const coord = await kernel.conversations.createConversation({ title: 'Abort Settle Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Abort Settle Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Abort Settle Squad', conversationId: coord.id, },
+      )) as { groupId: string }
       cleanupGroups.push({ groupId, coordId: coord.id })
 
       const alphaStarted = deferred<void>()
@@ -707,9 +622,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           },
           () => {
             betaPostResumeTurns += 1
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Beta finished after nudge.' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', body: 'Beta finished after nudge.' },
             )
           },
           fauxAssistantMessage('Beta settled.'),
@@ -717,28 +631,17 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         coordinator: [fauxAssistantMessage('Coordinator noted beta completion.')],
       })
 
-      const alpha = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'alpha', prompt: 'Work on alpha slice.' },
-        { conversationId: coord.id },
+      const alpha = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'alpha', prompt: 'Work on alpha slice.' }, coord.id,
       )) as { workerConversationId: number }
       await alphaStarted.promise
 
       // Queue wake=true brief while alpha is mid-turn -> pendingWakeupSeq > readCursorSeq
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId, to: ['alpha'], kind: 'brief', body: 'Mid-turn brief for alpha' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['alpha'], kind: 'brief', body: 'Mid-turn brief for alpha' }, coord.id,
       )
 
-      const alphaAbortPromise = kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'abort_worker',
-        { groupId, name: 'alpha' },
-        { conversationId: coord.id },
-      )
+      const alphaAbortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'alpha' }, coord.id)
       alphaRelease.resolve()
       const alphaAbortRes = (await alphaAbortPromise) as {
         aborted: boolean
@@ -763,36 +666,21 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       )
 
       // Immediately archive WITHOUT calling waitForIdle first
-      const archivedAlpha = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId, name: 'alpha' },
-        { conversationId: coord.id },
-      )) as { archived: boolean }
+      const archivedAlpha = (await swarmInvoke(kernel, 'archive_worker', { groupId, name: 'alpha' },
+        coord.id)) as { archived: boolean }
       assert.equal(archivedAlpha.archived, true)
 
       // Part 2: beta receives actionable handoff while working -> aborted -> board_status shows pausedWakeups=1 ->
       // corrective brief sweeps BOTH unread handoff and new brief, and silent-exit self-healing still triggers
-      const beta = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'beta', prompt: 'Work on beta slice.' },
-        { conversationId: coord.id },
+      const beta = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'beta', prompt: 'Work on beta slice.' }, coord.id,
       )) as { workerConversationId: number }
       await betaStarted.promise
 
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId, to: ['beta'], kind: 'handoff', body: 'Unread peer handoff #U' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['beta'], kind: 'handoff', body: 'Unread peer handoff #U' }, coord.id,
       )
-      const betaAbortPromise = kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'abort_worker',
-        { groupId, name: 'beta' },
-        { conversationId: coord.id },
-      )
+      const betaAbortPromise = swarmInvoke(kernel, 'abort_worker', { groupId, name: 'beta' }, coord.id)
       betaRelease.resolve()
       const betaAbortRes = (await betaAbortPromise) as { aborted: boolean; settled: boolean; pausedWakeupCount?: number }
       assert.equal(betaAbortRes.aborted, true)
@@ -814,11 +702,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.match(statusText, /@beta \([^)]*pausedWakeups=1/)
 
       // Immediately resume with a corrective brief
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId, to: ['beta'], kind: 'brief', body: 'Corrective brief #C' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['beta'], kind: 'brief', body: 'Corrective brief #C' }, coord.id,
       )
       await waitFor(() => betaPostResumeTurns === 2 && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0, {
         timeoutMs: CHAIN_WAIT_MS,
@@ -834,33 +719,29 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
       // ---- Part 3: Aborted worker with paused wakeup does NOT wedge idle catch-up for sibling worker ----
       const coord2 = await kernel.conversations.createConversation({ title: 'Catchup Unwedge Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId: groupId2 } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Catchup Unwedge Squad',
-        conversationId: coord2.id,
-      })) as { groupId: string }
+      const { groupId: groupId2 } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Catchup Unwedge Squad', conversationId: coord2.id, },
+      )) as { groupId: string }
       cleanupGroups.push({ groupId: groupId2, coordId: coord2.id })
 
       const fastRelease = deferred<void>()
       let coord2Calls = 0
       setSwarmRoleResponses(env.faux, {
         slow_aborted: [
-          fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('bash', { command: 'sleep 30' }),
           fauxAssistantMessage('Should not reach second beat.'),
         ],
         fast_done: [
           async () => {
             await fastRelease.promise
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Fast sibling done.' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Fast sibling done.' })
           },
           fauxAssistantMessage('Fast sibling settled.'),
         ],
         coordinator: [
           () => {
             coord2Calls += 1
-            return fauxAssistantMessage([fauxToolCall('swarm_abort_worker', { name: 'slow_aborted' })], { stopReason: 'toolUse' })
+            return fauxToolMsg('swarm_abort_worker', { name: 'slow_aborted' })
           },
           () => {
             coord2Calls += 1
@@ -873,11 +754,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         ],
       })
 
-      const slowAborted = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: groupId2, name: 'slow_aborted', prompt: 'Run long sleep.' },
-        { conversationId: coord2.id },
+      const slowAborted = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: groupId2, name: 'slow_aborted', prompt: 'Run long sleep.' }, coord2.id,
       )) as { workerConversationId: number }
       await waitFor(
         () =>
@@ -892,11 +770,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         { conversationId: coord2.id },
       )
 
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: groupId2, name: 'fast_done', prompt: 'Finish fast sibling slice.' },
-        { conversationId: coord2.id },
+      await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: groupId2, name: 'fast_done', prompt: 'Finish fast sibling slice.' }, coord2.id,
       )
       fastRelease.resolve()
 
@@ -922,15 +797,14 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
       // ---- Part 4: Coordinator calls swarm_abort_worker + partial archive and stops to ask user -> NO false [stall] ----
       const coord3 = await kernel.conversations.createConversation({ title: 'No Stall Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId: groupId3 } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'No Stall After Abort Squad',
-        conversationId: coord3.id,
-      })) as { groupId: string }
+      const { groupId: groupId3 } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'No Stall After Abort Squad', conversationId: coord3.id, },
+      )) as { groupId: string }
       cleanupGroups.push({ groupId: groupId3, coordId: coord3.id })
 
       setSwarmRoleResponses(env.faux, {
-        w_one: [fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' })],
-        w_two: [fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' })],
+        w_one: [fauxToolMsg('bash', { command: 'sleep 30' })],
+        w_two: [fauxToolMsg('bash', { command: 'sleep 30' })],
         coordinator: [
           fauxAssistantMessage(
             [
@@ -944,17 +818,11 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         ],
       })
 
-      const wOne = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: groupId3, name: 'w_one', prompt: 'Sleep one.' },
-        { conversationId: coord3.id },
+      const wOne = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: groupId3, name: 'w_one', prompt: 'Sleep one.' }, coord3.id,
       )) as { workerConversationId: number }
-      const wTwo = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: groupId3, name: 'w_two', prompt: 'Sleep two.' },
-        { conversationId: coord3.id },
+      const wTwo = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: groupId3, name: 'w_two', prompt: 'Sleep two.' }, coord3.id,
       )) as { workerConversationId: number }
       await waitFor(
         () =>
@@ -964,13 +832,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       )
 
       await kernel.conversations.submitInput(coord3.id, 'Stop both workers and ask me how to proceed.')
-      await kernel.conversations.waitForIdle(coord3.id)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord3.id)
+      await waitSwarmIdle(kernel, coord3.id, coord3.id)
 
-      const boardAfterAbort = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: groupId3 })) as {
-        posts: BoardPost[]
-      }
+      const boardAfterAbort = { posts: await readBoardPosts(kernel, groupId3) }
       assert.equal(
         boardAfterAbort.posts.some((p) => p.kind === 'stall'),
         false,
@@ -1015,10 +879,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     let inst = await makeInstance()
     try {
       const coord = await inst.app.kernel.conversations.createConversation({ title: 'Resilience Coord', profileId: 'assistant', cwd: repoDir })
-      const { groupId } = (await inst.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Self-Heal Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(inst.app.kernel, 'create_group',
+        { title: 'Self-Heal Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       // 1) At-Most-Once Silent-Exit Nudge -> 2nd silent exit emits fallback [blocker] (no infinite loop!)
       let silentTurns = 0
@@ -1036,22 +899,13 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         coordinator: [fauxAssistantMessage('Coordinator noted silent-exit blocker.')],
       })
 
-      const muteWorker = (await inst.app.kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Implement task and report.', name: 'mute' },
-        { conversationId: coord.id },
+      const muteWorker = (await swarmInvoke(inst.app.kernel, 'dispatch_worker',
+        { prompt: 'Implement task and report.', name: 'mute' }, coord.id,
       )) as { workerConversationId: number }
 
-      await waitFor(async () => {
-        const read = (await inst.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as {
-          posts: BoardPost[]
-        }
-        return read.posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@mute'))
-      }, { timeoutMs: CHAIN_WAIT_MS })
-      await inst.app.kernel.conversations.waitForIdle(muteWorker.workerConversationId)
-      await waitFor(() => inst.app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await inst.app.kernel.conversations.waitForIdle(coord.id)
+      await waitBoardPost(inst.app.kernel, groupId,
+        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@mute')))
+      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
       assert.equal(silentTurns, 2, 'must nudge at most once (initial turn + 1 nudge turn = 2 turns total)')
 
       // 2) Turn outcome === 'failed' -> auto-posts system [blocker] with model name & redacted error
@@ -1063,52 +917,31 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         ],
         coordinator: [fauxAssistantMessage('Coordinator received failure blocker.')],
       })
-      const flakyWorker = (await inst.app.kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Run against flaky model.', name: 'flaky' },
-        { conversationId: coord.id },
+      const flakyWorker = (await swarmInvoke(inst.app.kernel, 'dispatch_worker',
+        { prompt: 'Run against flaky model.', name: 'flaky' }, coord.id,
       )) as { workerConversationId: number }
 
-      await waitFor(async () => {
-        const read = (await inst.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as {
-          posts: BoardPost[]
-        }
-        return read.posts.some(
+      await waitBoardPost(inst.app.kernel, groupId, (posts) => posts.some(
           (p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@flaky') && p.body.includes('faux/faux-1'),
-        )
-      }, { timeoutMs: CHAIN_WAIT_MS })
-      await inst.app.kernel.conversations.waitForIdle(flakyWorker.workerConversationId)
-      await waitFor(() => inst.app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await inst.app.kernel.conversations.waitForIdle(coord.id)
+        ))
+      await waitSwarmIdle(inst.app.kernel, flakyWorker.workerConversationId, coord.id)
 
       // 3) 6-condition 0-Token Quiescence Guard: mute posts comment(wake=false) to flaky -> all idle -> auto [stall] citing #seq!
       setSwarmRoleResponses(inst.faux, {
         mute: [
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['flaky'], kind: 'comment', wake: false, body: 'Dangling passive output' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('swarm_board_post',
+            { to: ['flaky'], kind: 'comment', wake: false, body: 'Dangling passive output' },
           ),
           fauxAssistantMessage('Finished turn after passive comment.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator received stall diagnosis.')],
       })
-      await inst.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_post', {
-        groupId,
-        to: ['mute'],
-        kind: 'handoff',
-        wake: true,
-        body: 'Produce passive note.',
-      })
-      await waitFor(async () => {
-        const read = (await inst.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as {
-          posts: BoardPost[]
-        }
-        return read.posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false'))
-      }, { timeoutMs: CHAIN_WAIT_MS })
-      await inst.app.kernel.conversations.waitForIdle(muteWorker.workerConversationId)
-      await waitFor(() => inst.app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await inst.app.kernel.conversations.waitForIdle(coord.id)
+      await swarmInvoke(inst.app.kernel, 'board_post',
+        { groupId, to: ['mute'], kind: 'handoff', wake: true, body: 'Produce passive note.', },
+      )
+      await waitBoardPost(inst.app.kernel, groupId,
+        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false')))
+      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
 
       // 4) Restart recovery of unsent wakeup envelope: persist pendingWakeupSeq > readCursorSeq on disk, restart Hub, verify wakeup delivered!
       await inst.app.close()
@@ -1128,9 +961,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           mute: [
             () => {
               recoveredWakeupDelivered = true
-              return fauxAssistantMessage(
-                [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Recovered after restart!' })],
-                { stopReason: 'toolUse' },
+              return fauxToolMsg('swarm_board_post',
+                { to: ['coordinator'], kind: 'done', body: 'Recovered after restart!' },
               )
             },
             fauxAssistantMessage('Recovered worker settled.'),
@@ -1139,9 +971,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         })
       })
       await waitFor(() => recoveredWakeupDelivered, { timeoutMs: CHAIN_WAIT_MS })
-      await inst.app.kernel.conversations.waitForIdle(muteWorker.workerConversationId)
-      await waitFor(() => inst.app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await inst.app.kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(inst.app.kernel, muteWorker.workerConversationId, coord.id)
     } finally {
       await inst.app.close()
     }
@@ -1334,10 +1164,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     try {
       const { kernel } = env.app
       const coord = await kernel.conversations.createConversation({ title: 'Catchup Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Catchup Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Catchup Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       // 1) Eliminating the 50ms done race deadlock + multi-worker blocker idle catch-up:
       //    beta posts kind:'done' in round 1, then lingers > 80ms (> 50ms batch window) before trailing text settles.
@@ -1351,10 +1180,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           if (sec.includes('name="beta"')) {
             betaRound += 1
             if (betaRound === 1) {
-              return fauxAssistantMessage(
-                [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Beta finished!' })],
-                { stopReason: 'toolUse' },
-              )
+              return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Beta finished!' })
             }
             betaSecondRoundEntered.resolve()
             await betaRelease.promise
@@ -1376,11 +1202,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         }),
       ])
 
-      const beta = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Handle beta task with done + slow trailing text.', name: 'beta' },
-        { conversationId: coord.id },
+      const beta = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Handle beta task with done + slow trailing text.', name: 'beta' }, coord.id,
       )) as { workerConversationId: number }
 
       await betaSecondRoundEntered.promise
@@ -1392,9 +1215,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.equal(midTurnReports.length, 0, 'done post must NOT trigger 50ms race report while worker is still settling trailing text')
 
       betaRelease.resolve()
-      await kernel.conversations.waitForIdle(beta.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, beta.workerConversationId, coord.id)
 
       // Coordinator must have received final report after beta settled with empty activeWorkingMembers!
       const coordDetail = await kernel.conversations.getConversationDetail(coord.id, { limit: 50 })
@@ -1421,43 +1242,31 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       let gammaResumedText = ''
       setSwarmRoleResponses(env.faux, {
         gamma: [
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Gamma ready.' })],
-            { stopReason: 'toolUse' },
-          ),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Gamma ready.' }),
           fauxAssistantMessage('Gamma ready.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted gamma ready.')],
       })
-      const failingWorker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Fail initial turn cleanly.', name: 'gamma' },
-        { conversationId: coord.id },
+      const failingWorker = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Fail initial turn cleanly.', name: 'gamma' }, coord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(failingWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
 
       // Fail gamma's next turn AFTER deterministically awaiting an inbound brief queued mid-turn
       setSwarmRoleResponses(env.faux, {
         gamma: [
           async () => {
             gammaFailDone = true
-            await kernel.plugins.invokeAction(
-              SWARM_PLUGIN_ID,
-              'board_post',
-              { groupId, to: ['gamma'], kind: 'brief', body: 'Retry queued after fail' },
-              { conversationId: coord.id },
+            await swarmInvoke(kernel, 'board_post',
+              { groupId, to: ['gamma'], kind: 'brief', body: 'Retry queued after fail' }, coord.id,
             )
             throw new Error('simulated worker crash')
           },
           (ctx) => {
             gammaRecoveredDelivered = true
             gammaResumedText = JSON.stringify(ctx.messages)
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Gamma recovered queued wakeup' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', body: 'Gamma recovered queued wakeup' },
             )
           },
           fauxAssistantMessage('Gamma done'),
@@ -1467,16 +1276,11 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           fauxAssistantMessage('Coordinator noted recovered done'),
         ],
       })
-      const failingBrief = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId, to: ['gamma'], kind: 'brief', body: 'Run failing turn' },
-        { conversationId: coord.id },
+      const failingBrief = (await swarmInvoke(kernel, 'board_post',
+        { groupId, to: ['gamma'], kind: 'brief', body: 'Run failing turn' }, coord.id,
       )) as { post: BoardPost }
       await waitFor(() => gammaFailDone, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(failingWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
 
       assert.equal(gammaRecoveredDelivered, false, 'failed turn must NOT auto-deliver mid-turn queued brief')
       const statusAfterFail = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
@@ -1490,16 +1294,11 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.match(gammaBlocker!.body, /1 pending wakeup post paused/)
 
       // Immediately switch_worker_model with prompt (must NOT fail with 409 swarm_worker_busy) and sweep both briefs
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'switch_worker_model',
-        { groupId, name: 'gamma', model: 'faux/faux-1', prompt: 'Resume after crash' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'switch_worker_model',
+        { groupId, name: 'gamma', model: 'faux/faux-1', prompt: 'Resume after crash' }, coord.id,
       )
       await waitFor(() => gammaRecoveredDelivered === true, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(failingWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, failingWorker.workerConversationId, coord.id)
       assert.equal(gammaRecoveredDelivered, true)
       assert.match(gammaResumedText, /Retry queued after fail/)
       assert.match(gammaResumedText, /Resume after crash/)
@@ -1510,9 +1309,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         () => {
           deltaStep += 1
           if (deltaStep === 1) {
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Delta done before delete.' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', body: 'Delta done before delete.' },
             )
           }
           return fauxAssistantMessage('Temp ready')
@@ -1521,15 +1319,10 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         fauxAssistantMessage('Coordinator ack'),
         fauxAssistantMessage('Coordinator noted deleted delta'),
       ])
-      const wtWorker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Hold worktree then get deleted while disabled.', name: 'delta', isolation: 'worktree' },
-        { conversationId: coord.id },
+      const wtWorker = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Hold worktree then get deleted while disabled.', name: 'delta', isolation: 'worktree' }, coord.id,
       )) as { workerConversationId: number; worktreeId: string }
-      await kernel.conversations.waitForIdle(wtWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, wtWorker.workerConversationId, coord.id)
       await waitFor(() => {
         const s = kernel.conversations.getConversation(wtWorker.workerConversationId).status
         return s !== 'working' && s !== 'blocked' && kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0
@@ -1538,8 +1331,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       await kernel.plugins.disable(SWARM_PLUGIN_ID, { force: true })
       await kernel.conversations.deleteConversation(wtWorker.workerConversationId)
       await kernel.plugins.enable(SWARM_PLUGIN_ID)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, coord.id)
 
       const statusAfterReconcile = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_status', { groupId })) as BoardViewDoc
       const deltaMember = statusAfterReconcile.members.find((m) => m.name === 'delta')!
@@ -1570,10 +1362,9 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       const { kernel } = env1.app
       const coord = await kernel.conversations.createConversation({ title: 'Tiered Wake Coord', profileId: 'assistant', cwd: env1.repoDir })
       coordId = coord.id
-      const created = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Tiered Wake Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const created = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Tiered Wake Squad', conversationId: coord.id, },
+      )) as { groupId: string }
       groupId = created.groupId
 
       const slowEntered = deferred<void>()
@@ -1595,9 +1386,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
               if (slowRound === 1) {
                 slowEntered.resolve()
                 await slowRelease.promise
-                return fauxAssistantMessage(
-                  [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', wake: false, body: 'Slow cleanup note.' })],
-                  { stopReason: 'toolUse' },
+                return fauxToolMsg('swarm_board_post',
+                  { to: ['coordinator'], kind: 'comment', wake: false, body: 'Slow cleanup note.' },
                 )
               }
               return fauxAssistantMessage('Slow finished after long run.')
@@ -1605,9 +1395,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
             if (sec.includes('name="fast"')) {
               fastRound += 1
               if (fastRound === 1) {
-                return fauxAssistantMessage(
-                  [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Fast slice done.' })],
-                  { stopReason: 'toolUse' },
+                return fauxToolMsg('swarm_board_post',
+                  { to: ['coordinator'], kind: 'done', body: 'Fast slice done.' },
                 )
               }
               return fauxAssistantMessage('Fast settled.')
@@ -1615,9 +1404,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
             if (sec.includes('name="reviewer"')) {
               reviewerRound += 1
               if (reviewerRound === 1) {
-                return fauxAssistantMessage(
-                  [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'review', body: 'Need coordinator decision now.' })],
-                  { stopReason: 'toolUse' },
+                return fauxToolMsg('swarm_board_post',
+                  { to: ['coordinator'], kind: 'review', body: 'Need coordinator decision now.' },
                 )
               }
               reviewerContinuedEntered.resolve()
@@ -1646,21 +1434,15 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
           }),
         )
 
-        const slow = (await kernel.plugins.invokeAction(
-          SWARM_PLUGIN_ID,
-          'dispatch_worker',
-          { prompt: 'Run long background work.', name: 'slow' },
-          { conversationId: coord.id },
+        const slow = (await swarmInvoke(kernel, 'dispatch_worker',
+          { prompt: 'Run long background work.', name: 'slow' }, coord.id,
         )) as { workerConversationId: number }
         slowId = slow.workerConversationId
         await slowEntered.promise
 
         // 1) Dispatch fast -> posts done while slow is still working -> wakes coordinator immediately once fast settles (past slow!)
-        const fast = (await kernel.plugins.invokeAction(
-          SWARM_PLUGIN_ID,
-          'dispatch_worker',
-          { prompt: 'Finish fast slice.', name: 'fast' },
-          { conversationId: coord.id },
+        const fast = (await swarmInvoke(kernel, 'dispatch_worker',
+          { prompt: 'Finish fast slice.', name: 'fast' }, coord.id,
         )) as { workerConversationId: number }
         fastId = fast.workerConversationId
         await kernel.conversations.waitForIdle(fast.workerConversationId)
@@ -1702,11 +1484,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
         assert.equal(afterFastMeta.lastReportHadActiveWorkers, true, 'lastReportHadActiveWorkers must be persisted to meta.json after fast done report')
 
         // 2) Dispatch reviewer -> posts review(wake=true) and keeps working in round 2 -> wakes coordinator immediately while both slow & reviewer are working!
-        const reviewer = (await kernel.plugins.invokeAction(
-          SWARM_PLUGIN_ID,
-          'dispatch_worker',
-          { prompt: 'Review and ask coordinator while continuing work.', name: 'reviewer' },
-          { conversationId: coord.id },
+        const reviewer = (await swarmInvoke(kernel, 'dispatch_worker',
+          { prompt: 'Review and ask coordinator while continuing work.', name: 'reviewer' }, coord.id,
         )) as { workerConversationId: number }
         await reviewerContinuedEntered.promise
         const coordReportText = await reviewCoordSeen.promise
@@ -1724,9 +1503,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
         // Release slow -> finishes with passive comment -> all workers idle -> stall emits since latest non-comment is review (not done)
         slowRelease.resolve()
-        await kernel.conversations.waitForIdle(slow.workerConversationId)
-        await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-        await kernel.conversations.waitForIdle(coord.id)
+        await waitSwarmIdle(kernel, slow.workerConversationId, coord.id)
       } finally {
         reviewerRelease.resolve()
         slowRelease.resolve()
@@ -1734,61 +1511,42 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
 
       // Un-woken done (wake: false) in a second group must trigger 0-Token [stall] instead of silent deadlock
       const coord2 = await kernel.conversations.createConversation({ title: 'Unwoken Done Coord', profileId: 'assistant', cwd: env1.repoDir })
-      const g2 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Unwoken Done Squad',
-        conversationId: coord2.id,
-      })) as { groupId: string }
+      const g2 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Unwoken Done Squad', conversationId: coord2.id, },
+      )) as { groupId: string }
       setSwarmRoleResponses(env1.faux, {
         solo: [
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', wake: false, body: 'Passive done forgotten.' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', wake: false, body: 'Passive done forgotten.' },
           ),
           fauxAssistantMessage('Solo settled.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted stall from unwoken done.')],
       })
-      const solo = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Finish with passive done.', name: 'solo' },
-        { conversationId: coord2.id },
+      const solo = (await swarmInvoke(kernel, 'dispatch_worker',
+        { prompt: 'Finish with passive done.', name: 'solo' }, coord2.id,
       )) as { workerConversationId: number }
-      await waitFor(async () => {
-        const read = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: g2.groupId })) as {
-          posts: BoardPost[]
-        }
-        return read.posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false'))
-      }, { timeoutMs: CHAIN_WAIT_MS })
-      await kernel.conversations.waitForIdle(solo.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord2.id)
+      await waitBoardPost(kernel, g2.groupId,
+        (posts) => posts.some((p) => p.from === 'system' && p.kind === 'stall' && p.body.includes('wake=false')))
+      await waitSwarmIdle(kernel, solo.workerConversationId, coord2.id)
 
       // Final active worker posts done and settles; coordinator replies to user WITHOUT calling close_group -> exactly 1 report, zero swarm-report-idle
       const coord3 = await kernel.conversations.createConversation({ title: 'No-Close Coord', profileId: 'assistant', cwd: env1.repoDir })
-      const g3 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'No-Close Squad',
-        conversationId: coord3.id,
-      })) as { groupId: string }
+      const g3 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'No-Close Squad', conversationId: coord3.id, })) as { groupId: string }
       setSwarmRoleResponses(env1.faux, {
         finisher: [
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'All slices finished, awaiting human merge confirm.' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', body: 'All slices finished, awaiting human merge confirm.' },
           ),
           fauxAssistantMessage('Finisher settled.'),
         ],
         coordinator: [fauxAssistantMessage('Reported final slice to user without closing group.')],
       })
-      const finisher = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: g3.groupId, prompt: 'Deliver final slice.', name: 'finisher' },
-        { conversationId: coord3.id },
+      const finisher = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: g3.groupId, prompt: 'Deliver final slice.', name: 'finisher' }, coord3.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(finisher.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord3.id)
+      await waitSwarmIdle(kernel, finisher.workerConversationId, coord3.id)
       await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
 
       const coord3Reports = (await kernel.conversations.getConversationDetail(coord3.id, { limit: 30 })).entries.filter(
@@ -1865,8 +1623,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     try {
       const recoveredText = await recoveredReportSeen.promise
       assert.match(recoveredText, /Uncommitted report must survive unrelated completionSeq bump\./)
-      await waitFor(() => app2.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await app2.kernel.conversations.waitForIdle(coordId)
+      await waitSwarmIdle(app2.kernel, coordId)
     } finally {
       await app2.close()
     }
@@ -1923,8 +1680,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       assert.match(catchupText, /Uncommitted report must survive unrelated completionSeq bump\./)
       assert.match(catchupText, /Trailing passive comment after done\./)
       assert.match(catchupText, /activeWorkingMembers: \(none\)/)
-      await waitFor(() => app3.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await app3.kernel.conversations.waitForIdle(coordId)
+      await waitSwarmIdle(app3.kernel, coordId)
 
       const finalMeta = JSON.parse(readFileSync(metaPath, 'utf8')) as CollabGroupRecord
       assert.equal(finalMeta.lastReportHadActiveWorkers, undefined, 'lastReportHadActiveWorkers must clear after idle catch-up')
@@ -2022,15 +1778,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       author: [
         (ctx) => {
           authorPrompts.push(JSON.stringify(ctx.messages))
-          return fauxAssistantMessage(
-            [
-              fauxToolCall('swarm_board_post', {
-                to: ['verifier'],
-                kind: 'handoff',
-                body: 'Implemented patch; ready for @verifier review.',
-              }),
-            ],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('swarm_board_post',
+            { to: ['verifier'], kind: 'handoff', body: 'Implemented patch; ready for @verifier review.', },
           )
         },
         fauxAssistantMessage('Handed off to @verifier.'),
@@ -2038,16 +1787,8 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
       verifier: [
         (ctx) => {
           verifierPrompts.push(JSON.stringify(ctx.messages))
-          return fauxAssistantMessage(
-            [
-              fauxToolCall('swarm_board_post', {
-                to: ['coordinator'],
-                kind: 'done',
-                refs: [3],
-                body: 'Verified @author patch from #3; LGTM.',
-              }),
-            ],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', refs: [3], body: 'Verified @author patch from #3; LGTM.', },
           )
         },
         fauxAssistantMessage('Delivered final verification to coordinator.'),
@@ -2104,12 +1845,7 @@ describe('builtin:swarm board routing, settlement & self-healing', { concurrent:
     const boardAfterReload = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId })) as { posts: BoardPost[] }
     assert.equal(boardAfterReload.posts.some((p) => p.kind === 'stall'), false, 'standby-only group must not stall on reload')
 
-    const statusWhileStandby = (await kernel.plugins.invokeAction(
-      SWARM_PLUGIN_ID,
-      'board_status',
-      { groupId },
-      { conversationId: coord.id },
-    )) as BoardViewDoc
+    const statusWhileStandby = (await swarmInvoke(kernel, 'board_status', { groupId }, coord.id)) as BoardViewDoc
     assert.equal(statusWhileStandby.headline.text, '1 standby member(s) ready')
     assert.equal(statusWhileStandby.members[0]?.briefPostSeq, 1)
 

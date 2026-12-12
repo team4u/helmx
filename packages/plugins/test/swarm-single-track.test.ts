@@ -9,14 +9,14 @@ import './helpers/register-happy-dom.js'
  * 6. Renders SwarmWorkbenchPanel, SwarmActiveTray, and SwarmToolView with standard conversation navigation and zero ACP/external capsules or drawers.
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'vitest'
 import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
-import { makeConversationSummary } from '@helmx/test-kit'
+import { makeConversationSummary, useTempDir } from './helpers/plugin-test-env.js'
+import { makeFakeSwarmCtx } from './helpers/swarm-unit-harness.js'
 import { CLIENT_SHARED_GLOBALS, compilePluginClientModule } from '@helmx/plugin-build'
 import {
   HelmxError,
@@ -126,39 +126,18 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
     },
   }
 
-  const fakeCtx = {
+  const { rawCtx } = makeFakeSwarmCtx({
     dataDir,
-    getConfig: () => ({}),
-    consume(capId: string) {
-      if (capId === MODEL_MCP_READINESS_CAPABILITY_ID) {
-        return (options.mcpReadinessChecks ?? []).map((impl, idx) => ({
-          pluginId: `ext:readiness-${idx}`,
-          impl,
-        }))
-      }
-      return []
-    },
+    consume: (capId) =>
+      capId === MODEL_MCP_READINESS_CAPABILITY_ID
+        ? (options.mcpReadinessChecks ?? []).map((impl, idx) => ({ pluginId: `ext:readiness-${idx}`, impl }))
+        : [],
     host: {
-      isClosing: false,
-      redact: (t: string) => t,
-      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
-      atomicWriteFile: async (p: string, content: string) => {
-        mkdirSync(dirname(p), { recursive: true })
-        writeFileSync(p, content, 'utf8')
-      },
-      manageConversation: () => () => {},
       getConversationOwnership: (id: number) => (id === 1 ? 'human' : 'helmx'),
       listConversations: () => [...convs.values()],
       listModels: async () => options.modelCatalog ?? { models: [], thinkingLevels: {} },
-      profiles: {
-        get: async (id: string) => profiles.get(id),
-      },
-      nodeIpc: {
-        isOnline: (nodeId: string) => onlineNodes.has(nodeId),
-      },
-      executionEnv: () => ({
-        fileInfo: async () => ({ ok: true, value: { kind: 'directory' } }),
-      }),
+      profiles: { get: async (id: string) => profiles.get(id) },
+      nodeIpc: { isOnline: (nodeId: string) => onlineNodes.has(nodeId) },
       resolveSpawnTarget: async (req: {
         parentConversationId: number
         profileId: string
@@ -170,7 +149,10 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
         const parent = convs.get(req.parentConversationId)
         const prof = profiles.get(req.profileId)
         const nodeId = req.requestNodeId ?? prof?.nodeId ?? parent?.nodeId ?? 'local'
-        const sourceCwd = req.requestCwd ?? (prof?.nodeId === undefined || prof.nodeId === nodeId ? prof?.cwd : undefined) ?? ((parent?.nodeId ?? 'local') === nodeId ? parent?.cwd : undefined)
+        const sourceCwd =
+          req.requestCwd ??
+          (prof?.nodeId === undefined || prof.nodeId === nodeId ? prof?.cwd : undefined) ??
+          ((parent?.nodeId ?? 'local') === nodeId ? parent?.cwd : undefined)
         if (!sourceCwd) {
           throw new HelmxError('validation_error', `spawn targets remote node '${nodeId}' without a cwd`, 400, { nodeId })
         }
@@ -183,24 +165,17 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
         createConvCalls.push(init)
         const id = nextConvId++
         const rawModel = typeof init['model'] === 'string' ? init['model'] : undefined
-        let resolvedModel = rawModel ?? 'openai/gpt-5'
-        let resolvedThinking: string | undefined
-        if (rawModel?.startsWith('tier/')) {
-          const tierId = rawModel.slice(5)
-          const tier = options.modelCatalog?.modelTiers?.find((t) => t.id === tierId)
-          if (tier) {
-            resolvedModel = tier.model
-            resolvedThinking = tier.thinkingLevel
-          }
-        }
+        const tier = rawModel?.startsWith('tier/')
+          ? options.modelCatalog?.modelTiers?.find((t) => t.id === rawModel.slice(5))
+          : undefined
         const summary = makeConversationSummary({
           id,
           title: String(init['title'] ?? `Worker #${id}`),
           profileId: String(init['profileId'] ?? 'assistant'),
           nodeId: String(init['nodeId'] ?? 'local'),
           cwd: String(init['cwd'] ?? repoDir),
-          model: resolvedModel,
-          ...(resolvedThinking ? { thinkingLevel: resolvedThinking } : {}),
+          model: tier ? tier.model : (rawModel ?? 'openai/gpt-5'),
+          ...(tier?.thinkingLevel ? { thinkingLevel: tier.thinkingLevel } : {}),
           tags: Array.isArray(init['tags']) ? [...(init['tags'] as string[])] : [],
           parentConversationId: typeof init['parentConversationId'] === 'number' ? init['parentConversationId'] : undefined,
           status: 'idle',
@@ -233,13 +208,11 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
         let nextModel = cur.model
         let nextThinking = cur.thinkingLevel
         if (typeof patch['model'] === 'string') {
-          if (patch['model'].startsWith('tier/')) {
-            const tier = options.modelCatalog?.modelTiers?.find((t) => t.id === (patch['model'] as string).slice(5))
-            nextModel = tier ? tier.model : patch['model']
-            if (patch['thinkingLevel'] === undefined && tier?.thinkingLevel) nextThinking = tier.thinkingLevel
-          } else {
-            nextModel = patch['model']
-          }
+          const tier = patch['model'].startsWith('tier/')
+            ? options.modelCatalog?.modelTiers?.find((t) => t.id === (patch['model'] as string).slice(5))
+            : undefined
+          nextModel = tier ? tier.model : patch['model']
+          if (patch['thinkingLevel'] === undefined && tier?.thinkingLevel) nextThinking = tier.thinkingLevel
         }
         if (typeof patch['thinkingLevel'] === 'string') nextThinking = patch['thinkingLevel']
         const next: ConversationSummary = {
@@ -255,9 +228,8 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
         convs.set(id, next)
         return next
       },
-      updateConversationGuarded: async (id: number, patch: Record<string, unknown>) => {
-        return fakeCtx.host.updateConversation(id, patch)
-      },
+      updateConversationGuarded: async (id: number, patch: Record<string, unknown>) =>
+        rawCtx.host.updateConversation(id, patch),
       abortConversationGuarded: async (id: number, opts?: Record<string, unknown>) => {
         abortCalls.push({ id, ...(opts ? { opts } : {}) })
         const cur = convs.get(id)
@@ -265,10 +237,7 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
           convs.set(id, { ...cur, status: 'idle', completionSeq: cur.completionSeq + 1, stateChangeSeq: (cur.stateChangeSeq ?? 1) + 1 })
         }
       },
-      submitInputGuarded: async (id: number, text: string) => {
-        submittedInputs.push({ id, text })
-      },
-      deliverAgentReport: async () => {},
+      submitInputGuarded: async (id: number, text: string) => { submittedInputs.push({ id, text }) },
       getConversationDetail: async (id: number) => {
         const cur = convs.get(id)
         if (!cur) throw new HelmxError('not_found', `conv #${id} missing`, 404)
@@ -292,7 +261,8 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
         return {}
       },
     },
-  } as unknown as HelmxPluginContext
+  })
+  const fakeCtx = Object.assign(rawCtx, { getConfig: () => ({}) }) as unknown as HelmxPluginContext
 
   let coordRef!: SwarmCoordinator
   const groups = createCollabGroupRuntime(fakeCtx, () => coordRef)
@@ -336,8 +306,7 @@ function createSingleTrackHarness(dataDir: string, options: SingleTrackHarnessOp
 }
 
 test('swarm-single-track: provides EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID only for active worker conversations and integrates with allowlist synthesis', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-st-cap-'))
-  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  const dataDir = useTempDir(t, 'helmx-swarm-st-cap-')
 
   const provided = new Map<string, unknown>()
   let serviceSpec: { start(): Promise<void>; stop(): Promise<void> } | undefined
@@ -492,8 +461,7 @@ test('swarm-single-track: provides EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID only
 })
 
 test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront on dispatch_worker & switch_worker_model (including tier/* & restart: true)', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-st-ready-'))
-  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  const dataDir = useTempDir(t, 'helmx-swarm-st-ready-')
 
   const readinessCalls: Array<{ modelRef: string; nodeId: string }> = []
   const readinessProvider: ModelMcpReadinessCapability = {
@@ -604,8 +572,7 @@ test('swarm-single-track: pre-checks MODEL_MCP_READINESS_CAPABILITY_ID upfront o
 })
 
 test('swarm-single-track: applies generic ModelCatalogEntry.{defaultNodeId, defaultCwd} before acquire_worktree & createConversation with same-node cwd guard', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-st-target-'))
-  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  const dataDir = useTempDir(t, 'helmx-swarm-st-target-')
 
   const modelCatalog: ModelCatalog = {
     models: [
@@ -702,8 +669,7 @@ test('swarm-single-track: applies generic ModelCatalogEntry.{defaultNodeId, defa
 })
 
 test('swarm-single-track: rejects legacy agentType, authorizes scoped MCP tokens by conversationId, and includes generic MCP helmx_action fallback note', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-st-auth-'))
-  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  const dataDir = useTempDir(t, 'helmx-swarm-st-auth-')
 
   // 1) Legacy agentType rejected by dispatchInputSchema (no backward-compat shim)
   assert.throws(
@@ -824,11 +790,8 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   g[CLIENT_SHARED_GLOBALS['lucide-react']!] = LucideReact
   g['IS_REACT_ACT_ENVIRONMENT'] = true
 
-  const cacheDir = mkdtempSync(join(tmpdir(), 'helmx-swarm-st-ui-'))
-  t.onTestFinished(() => {
-    resetHappyDom()
-    rmSync(cacheDir, { recursive: true, force: true })
-  })
+  const cacheDir = useTempDir(t, 'helmx-swarm-st-ui-')
+  t.onTestFinished(() => { resetHappyDom() })
 
   // 1) parseBoardView rejects legacy external members without conversationId
   const invalidExternalBoard = {

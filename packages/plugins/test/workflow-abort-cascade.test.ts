@@ -23,6 +23,7 @@ import { HelmxError, type AgentSpawnRequest, type ConversationSummary } from '@h
 import { parseWorkflowSpawnMeta } from '../src/contracts.js'
 import type { AgentNamespacedMeta } from '@helmx/protocol'
 import { createMemoryKvStore, WorkflowService, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import { assertRejectsCode } from './helpers/plugin-test-env.js'
 
 // ---------------------------------------------------------------------------
 // 确定性 fixtures
@@ -251,10 +252,7 @@ describe('WorkflowService 级联取消', () => {
     assert.equal(service.isConversationCancelling(11), true, '子会话在取消窗口内')
 
     // 边界内会话的新 run 被拒（不静默排队）。
-    await assert.rejects(
-      () => service.run({ conversationId: 11, script: FAST_SCRIPT }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'aborted' && err.status === 409,
-    )
+    await assertRejectsCode(() => service.run({ conversationId: 11, script: FAST_SCRIPT }), 'aborted', 409)
     // 边界内会话的新后台子代理同样被拒。
     host.plan = { executionConversationId: 21 }
     await assert.rejects(

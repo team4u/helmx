@@ -240,6 +240,24 @@ async function fakeBuildBundle(
   }
 }
 
+
+function copyOpts(
+  fixture: PluginsFixture,
+  buildBundle: (options: BuildPluginClientBundleDirOptions) => Promise<BuildPluginClientBundleDirResult>,
+  extra: Record<string, unknown> = {},
+) {
+  return {
+    pkgRoot: fixture.pluginsRoot,
+    repoRoot: fixture.root,
+    cacheFile: fixture.cacheFile,
+    pluginsModule: fixture.pluginsModule,
+    buildBundle,
+    env: {},
+    quiet: true,
+    ...extra,
+  }
+}
+
 describe('copy-plugin-clients incremental fingerprint caching', () => {
   test('cache hit skips esbuild; editing one plugin rebuilds ONLY that plugin; shared input edits invalidate all', async (t) => {
     const { copyAndPrebuildPluginClients } = await copyClientsModPromise
@@ -253,15 +271,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     }
 
     // 1. Cold build compiles both alpha and beta via real esbuild
-    const cold = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const cold = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(cold.rebuilt, ['alpha', 'beta'])
     assert.deepEqual(cold.cached, [])
     assert.deepEqual(builtCalls, ['builtin:alpha', 'builtin:beta'])
@@ -270,15 +280,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
 
     // 2. Warm no-op build hits cache for both plugins with zero esbuild invocations
     builtCalls.length = 0
-    const warm = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const warm = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(warm.rebuilt, [])
     assert.deepEqual(warm.cached, ['alpha', 'beta'])
     assert.deepEqual(builtCalls, [])
@@ -290,15 +292,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
       'src/alpha/client/index.tsx',
       'export function AlphaView() { return "alpha-v2"; }\n',
     )
-    const afterAlphaEdit = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterAlphaEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(afterAlphaEdit.rebuilt, ['alpha'])
     assert.deepEqual(afterAlphaEdit.cached, ['beta'])
     assert.deepEqual(builtCalls, ['builtin:alpha'])
@@ -311,15 +305,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     // 4. Edit ONLY beta compiled server file without changing refs -> non-npmDependencies plugin stays cached
     builtCalls.length = 0
     writeFixtureFile(fixture.pluginsRoot, 'dist/beta.js', 'export const betaServer = 2;\n')
-    const afterBetaDistEdit = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterBetaDistEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(afterBetaDistEdit.rebuilt, [])
     assert.deepEqual(afterBetaDistEdit.cached, ['alpha', 'beta'])
     assert.deepEqual(builtCalls, [])
@@ -327,15 +313,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     // 4b. Change ONLY beta's registered client ref in pluginsModule -> ONLY beta rebuilds; alpha stays cached
     builtCalls.length = 0
     fixture.pluginsModule.setBetaExport?.('BetaViewAlt')
-    const afterBetaRefEdit = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterBetaRefEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(afterBetaRefEdit.rebuilt, ['beta'])
     assert.deepEqual(afterBetaRefEdit.cached, ['alpha'])
     assert.deepEqual(builtCalls, ['builtin:beta'])
@@ -349,15 +327,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
       'package.json',
       JSON.stringify({ name: '@helmx/plugins', version: '0.2.0', devDependencies: { esbuild: '0.28.2' } }),
     )
-    const afterNoopSharedEdits = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterNoopSharedEdits = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
     assert.deepEqual(afterNoopSharedEdits.rebuilt, [])
     assert.deepEqual(afterNoopSharedEdits.cached, ['alpha', 'beta'])
     assert.deepEqual(builtCalls, [])
@@ -370,15 +340,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     ]) {
       builtCalls.length = 0
       mutate()
-      const afterSharedEdit = await copyAndPrebuildPluginClients({
-        pkgRoot: fixture.pluginsRoot,
-        repoRoot: fixture.root,
-        cacheFile: fixture.cacheFile,
-        pluginsModule: fixture.pluginsModule,
-        buildBundle: trackingBuild,
-        env: {},
-        quiet: true,
-      })
+      const afterSharedEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild))
       assert.deepEqual(afterSharedEdit.rebuilt, ['alpha', 'beta'])
       assert.deepEqual(afterSharedEdit.cached, [])
       assert.deepEqual(builtCalls, ['builtin:alpha', 'builtin:beta'])
@@ -391,15 +353,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     const fixture = createPluginsFixture(root, { withChunkInAlpha: true })
 
     const run = () =>
-      copyAndPrebuildPluginClients({
-        pkgRoot: fixture.pluginsRoot,
-        repoRoot: fixture.root,
-        cacheFile: fixture.cacheFile,
-        pluginsModule: fixture.pluginsModule,
-        buildBundle: fakeBuildBundle,
-        env: {},
-        quiet: true,
-      })
+      copyAndPrebuildPluginClients(copyOpts(fixture, fakeBuildBundle))
 
     const initial = await run()
     assert.deepEqual(initial.rebuilt, ['alpha', 'beta'])
@@ -488,15 +442,7 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
     }
 
     // 1. Cold build
-    await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: mermaidStyleModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild, { pluginsModule: mermaidStyleModule, env: {} }))
     assert.deepEqual(observedNpmRootsOnBuild, [1])
 
     // 2. Edit alpha while dist/alpha/dist-client ALREADY exists -> must wipe dist-client BEFORE
@@ -506,44 +452,23 @@ describe('copy-plugin-clients incremental fingerprint caching', () => {
       'src/alpha/client/index.tsx',
       'export function AlphaView() { return "alpha-v2"; }\n',
     )
-    const afterEdit = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: mermaidStyleModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild,
+      { pluginsModule: mermaidStyleModule, env: {} }))
     assert.deepEqual(afterEdit.rebuilt, ['alpha'])
     assert.deepEqual(afterEdit.cached, ['beta'])
     assert.deepEqual(observedNpmRootsOnBuild, [1, 1], 'cache miss must wipe dist-client before re-calling factory so npmDependencies attaches')
 
     // 2b. Editing dist/alpha.js for an npmDependencies plugin (hasNpmDeps: true) STILL invalidates alpha
     writeFixtureFile(fixture.pluginsRoot, 'dist/alpha.js', 'export const alphaServer = 2;\n')
-    const afterAlphaServerEdit = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: mermaidStyleModule,
-      buildBundle: trackingBuild,
-      env: {},
-      quiet: true,
-    })
+    const afterAlphaServerEdit = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild,
+      { pluginsModule: mermaidStyleModule, env: {} }))
     assert.deepEqual(afterAlphaServerEdit.rebuilt, ['alpha'])
     assert.deepEqual(afterAlphaServerEdit.cached, ['beta'])
     assert.deepEqual(observedNpmRootsOnBuild, [1, 1, 1])
 
     // 3. HELMX_CLEAN_DIST=1 bypasses cache and rebuilds all plugins
-    const afterEnvForce = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: mermaidStyleModule,
-      buildBundle: trackingBuild,
-      env: { HELMX_CLEAN_DIST: '1' },
-      quiet: true,
-    })
+    const afterEnvForce = await copyAndPrebuildPluginClients(copyOpts(fixture, trackingBuild,
+      { pluginsModule: mermaidStyleModule, env: { HELMX_CLEAN_DIST: '1' } }))
     assert.deepEqual(afterEnvForce.rebuilt, ['alpha', 'beta'])
     assert.deepEqual(afterEnvForce.cached, [])
     assert.deepEqual(observedNpmRootsOnBuild, [1, 1, 1, 1])
@@ -682,15 +607,7 @@ export function createSoloPlugin() {
     const root = useTempDir(t, 'helmx-copy-clients-prune-deleted-')
     const fixture = createPluginsFixture(root)
 
-    await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: fakeBuildBundle,
-      env: {},
-      quiet: true,
-    })
+    await copyAndPrebuildPluginClients(copyOpts(fixture, fakeBuildBundle))
     assert.ok(existsSync(path.join(fixture.distDir, 'beta/client/index.tsx')))
     assert.ok(existsSync(path.join(fixture.distDir, 'beta', PREBUILT_CLIENT_DIR_NAME, PREBUILT_CLIENT_MANIFEST_FILE)))
 
@@ -700,15 +617,7 @@ export function createSoloPlugin() {
     delete fixture.pluginsModule['createBetaPlugin']
 
     // 1) copyAndPrebuildPluginClients prunes stale dist/beta/{client,dist-client} and empty dist/beta
-    const res = await copyAndPrebuildPluginClients({
-      pkgRoot: fixture.pluginsRoot,
-      repoRoot: fixture.root,
-      cacheFile: fixture.cacheFile,
-      pluginsModule: fixture.pluginsModule,
-      buildBundle: fakeBuildBundle,
-      env: {},
-      quiet: true,
-    })
+    const res = await copyAndPrebuildPluginClients(copyOpts(fixture, fakeBuildBundle))
     assert.deepEqual(res.cached, ['alpha'])
     assert.equal(existsSync(path.join(fixture.distDir, 'beta')), false, 'deleted plugin dist directory must be pruned')
 

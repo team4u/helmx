@@ -35,6 +35,9 @@ import {
   type WorkflowKvStore,
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
+import { assertRejectsCode,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
 
 function readDetail(dataDir: string, runId: string): RunDetail {
   return JSON.parse(
@@ -271,17 +274,9 @@ describe('startBackgroundAgent', () => {
     const state = makeStateStore()
     const service = new WorkflowService({ dataDir, host, kv: state })
 
-    await assert.rejects(
-      () =>
-        service.startBackgroundAgent({
-          parentConversationId: 1,
-          prompt: '建 worktree',
-        }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'not_a_git_repo')
-        return true
-      },
+    await assertRejectsCode(
+      () => service.startBackgroundAgent({ parentConversationId: 1, prompt: '建 worktree', }),
+      'not_a_git_repo',
     )
 
     // 前置失败同步等待后台结算完成：记录已达 failed 终态，不留僵尸 running，且不再向父会话重复投递报告卡。
@@ -381,14 +376,7 @@ describe('startBackgroundAgent', () => {
     assert.ok(capturedSignal !== undefined && !capturedSignal.aborted)
     parentSignal.abort()
     // 情况 A 语义：调用方当场收到 aborted 拒绝（不悬挂等待地平线）。
-    await assert.rejects(
-      () => promise,
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'aborted')
-        return true
-      },
-    )
+    await assertRejectsCode(() => promise, 'aborted')
     // 后台兜底链把 durable 记录结算为 aborted 终态（不悬挂、不留僵尸 running），且同步抛错不重复投递报告卡。
     const items = state.list().items
     assert.equal(items.length, 1)
@@ -452,17 +440,9 @@ describe('startBackgroundAgent', () => {
   it('父会话不存在：not_found 透传', async () => {
     const host = makeHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
-    await assert.rejects(
-      () =>
-        service.startBackgroundAgent({
-          parentConversationId: 999,
-          prompt: 'x',
-        }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'not_found')
-        return true
-      },
+    await assertRejectsCode(
+      () => service.startBackgroundAgent({ parentConversationId: 999, prompt: 'x', }),
+      'not_found',
     )
     await service.close()
   })
@@ -471,13 +451,9 @@ describe('startBackgroundAgent', () => {
     const host = makeHost()
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     await service.close()
-    await assert.rejects(
+    await assertRejectsCode(
       () => service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x' }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'service_closed')
-        return true
-      },
+      'service_closed',
     )
   })
 
@@ -486,13 +462,9 @@ describe('startBackgroundAgent', () => {
     const service = new WorkflowService({ dataDir, host, kv: makeStateStore() })
     const signal = new AbortController()
     signal.abort()
-    await assert.rejects(
+    await assertRejectsCode(
       () => service.startBackgroundAgent({ parentConversationId: 1, prompt: 'x', signal: signal.signal }),
-      (error: unknown) => {
-        assert.ok(error instanceof HelmxError)
-        assert.equal(error.code, 'aborted')
-        return true
-      },
+      'aborted',
     )
     await service.close()
   })
@@ -897,172 +869,173 @@ describe('startBackgroundAgent', () => {
     await service.close()
   })
 
-  it('PersistedSubagentSpec.nodeId：持久保存、崩溃重挂前恢复、有句柄重挂与 resumeFromRunId 不携带、损坏拒绝', async () => {
-    const localDir = mkdtempSync(join(tmpdir(), 'wf-bgsub-node-'))
-    try {
-      const state = makeStateStore()
-      const host = makeHost()
-      host.behavior = { kind: 'noOnResolved', result: 'remote-ok' }
-      const service = new WorkflowService({ dataDir: localDir, host, kv: state })
+  it('PersistedSubagentSpec.nodeId：持久保存、崩溃重挂前恢复、有句柄重挂与 resumeFromRunId 不携带、损坏拒绝', async (t) => {
+    const localDir = useTempDir(t, 'wf-bgsub-node-')
+    const state = makeStateStore()
+    const host = makeHost()
+    host.behavior = { kind: 'noOnResolved', result: 'remote-ok' }
+    const service = new WorkflowService({ dataDir: localDir, host, kv: state })
 
-      // 1) startBackgroundAgent 透传 nodeId 并在 subagentSpec 落盘
-      const started = await service.startBackgroundAgent({
-        parentConversationId: 1,
-        prompt: 'remote task',
-        nodeId: 'gpu-1',
-        cwd: '/srv/work',
-      })
-      await service.wait(started.run.id)
-      assert.equal(host.spawns[0]!['nodeId'], 'gpu-1')
-      assert.equal(host.spawns[0]!['cwd'], '/srv/work')
-      const persistedDetail = readDetail(localDir, started.run.id)
-      assert.equal(persistedDetail.subagentSpec?.nodeId, 'gpu-1')
-      assert.equal(persistedDetail.subagentSpec?.cwd, '/srv/work')
-      await service.close()
+    // 1) startBackgroundAgent 透传 nodeId 并在 subagentSpec 落盘
+    const started = await service.startBackgroundAgent({
+      parentConversationId: 1,
+      prompt: 'remote task',
+      nodeId: 'gpu-1',
+      cwd: '/srv/work',
+    })
+    await service.wait(started.run.id)
+    assert.equal(host.spawns[0]!['nodeId'], 'gpu-1')
+    assert.equal(host.spawns[0]!['cwd'], '/srv/work')
+    const persistedDetail = readDetail(localDir, started.run.id)
+    assert.equal(persistedDetail.subagentSpec?.nodeId, 'gpu-1')
+    assert.equal(persistedDetail.subagentSpec?.cwd, '/srv/work')
+    await service.close()
 
-      // 2) pre-resolve 崩溃恢复（无 execution handle）：reattachBackgroundAgent 必须还原 nodeId + cwd
-      const preResolveId = 'wf_pre_node0001'
-      const now = Date.now()
-      state.set(preResolveId, {
-        id: preResolveId,
-        name: 'remote-pre',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-        kind: 'subagent',
-        notifyParentOnSettle: true,
-        createdAt: now,
-        updatedAt: now,
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
-      })
-      writeDetail(localDir, {
-        id: preResolveId,
-        subagentSpec: {
-          agentId: `${preResolveId}:subagent-0`,
-          requestId: `helmx:spawn:${preResolveId}`,
-          prompt: 'retry remote',
-          nodeId: 'gpu-2',
-          cwd: '/srv/retry',
-        },
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
-      })
+    // 2) pre-resolve 崩溃恢复（无 execution handle）：reattachBackgroundAgent 必须还原 nodeId + cwd
+    const preResolveId = 'wf_pre_node0001'
+    const now = Date.now()
+    state.set(preResolveId, {
+      id: preResolveId,
+      name: 'remote-pre',
+      conversationId: 1,
+      status: 'running',
+      phase: 'running',
+      kind: 'subagent',
+      notifyParentOnSettle: true,
+      createdAt: now,
+      updatedAt: now,
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
+    })
+    writeDetail(localDir, {
+      id: preResolveId,
+      subagentSpec: {
+        agentId: `${preResolveId}:subagent-0`,
+        requestId: `helmx:spawn:${preResolveId}`,
+        prompt: 'retry remote',
+        nodeId: 'gpu-2',
+        cwd: '/srv/retry',
+      },
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-pre', status: 'running', startedAt: now }],
+    })
 
-      // 3) post-resolve 崩溃重挂（已有 conversationId 句柄）：发送 reattach，不传 nodeId / cwd
-      const postResolveId = 'wf_post_node001'
-      state.set(postResolveId, {
-        id: postResolveId,
-        name: 'remote-post',
-        conversationId: 1,
-        status: 'running',
-        phase: 'running',
-        kind: 'subagent',
-        notifyParentOnSettle: true,
-        createdAt: now,
-        updatedAt: now,
-        execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' },
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now, conversationId: 88 }],
-      })
-      writeDetail(localDir, {
-        id: postResolveId,
-        subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' } },
-        subagentSpec: {
-          agentId: `${postResolveId}:subagent-0`,
-          requestId: `helmx:spawn:${postResolveId}`,
-          prompt: 'reattach remote',
-          nodeId: 'gpu-2',
-          cwd: '/srv/retry',
-        },
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now, conversationId: 88 }],
-      })
+    // 3) post-resolve 崩溃重挂（已有 conversationId 句柄）：发送 reattach，不传 nodeId / cwd
+    const postResolveId = 'wf_post_node001'
+    state.set(postResolveId, {
+      id: postResolveId,
+      name: 'remote-post',
+      conversationId: 1,
+      status: 'running',
+      phase: 'running',
+      kind: 'subagent',
+      notifyParentOnSettle: true,
+      createdAt: now,
+      updatedAt: now,
+      execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' },
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now,
+        conversationId: 88 }],
+    })
+    writeDetail(localDir, {
+      id: postResolveId,
+      subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 88, effectiveCwd: '/srv/retry' } },
+      subagentSpec: {
+        agentId: `${postResolveId}:subagent-0`,
+        requestId: `helmx:spawn:${postResolveId}`,
+        prompt: 'reattach remote',
+        nodeId: 'gpu-2',
+        cwd: '/srv/retry',
+      },
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-post', status: 'running', startedAt: now,
+        conversationId: 88 }],
+    })
 
-      // 4) failed 有句柄子代理经 resumeFromRunId 续接：带 resume，绝不带 nodeId（防与 resume 互斥）
-      const failedId = 'wf_fail_node001'
-      state.set(failedId, {
-        id: failedId,
-        name: 'remote-failed',
-        conversationId: 1,
-        status: 'failed',
-        phase: 'settled',
-        error: 'interrupted',
-        resumable: true,
-        kind: 'subagent',
-        notifyParentOnSettle: true,
-        createdAt: now,
-        updatedAt: now,
-        execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' },
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now, conversationId: 91 }],
-      })
-      writeDetail(localDir, {
-        id: failedId,
-        subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' } },
-        subagentSpec: {
-          agentId: `${failedId}:subagent-0`,
-          requestId: `helmx:spawn:${failedId}`,
-          prompt: 'resume remote',
-          nodeId: 'gpu-2',
-          cwd: '/srv/retry',
-        },
-        nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now, conversationId: 91 }],
-      })
+    // 4) failed 有句柄子代理经 resumeFromRunId 续接：带 resume，绝不带 nodeId（防与 resume 互斥）
+    const failedId = 'wf_fail_node001'
+    state.set(failedId, {
+      id: failedId,
+      name: 'remote-failed',
+      conversationId: 1,
+      status: 'failed',
+      phase: 'settled',
+      error: 'interrupted',
+      resumable: true,
+      kind: 'subagent',
+      notifyParentOnSettle: true,
+      createdAt: now,
+      updatedAt: now,
+      execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' },
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now,
+        conversationId: 91 }],
+    })
+    writeDetail(localDir, {
+      id: failedId,
+      subagentMeta: { execution: { nodeId: 'gpu-2', conversationId: 91, effectiveCwd: '/srv/retry' } },
+      subagentSpec: {
+        agentId: `${failedId}:subagent-0`,
+        requestId: `helmx:spawn:${failedId}`,
+        prompt: 'resume remote',
+        nodeId: 'gpu-2',
+        cwd: '/srv/retry',
+      },
+      nodes: [{ id: 'subagent-0', kind: 'agent', label: 'remote-failed', status: 'failed', startedAt: now,
+        conversationId: 91 }],
+    })
 
-      const recoverHost = makeHost()
-      recoverHost.behavior = { kind: 'noOnResolved', result: 'recovered-ok' }
-      const recovered = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: state, autoRecoverOnRestart: true })
-      await recovered.init()
-      await recovered.wait(preResolveId)
-      await recovered.wait(postResolveId)
+    const recoverHost = makeHost()
+    recoverHost.behavior = { kind: 'noOnResolved', result: 'recovered-ok' }
+    const recovered = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: state,
+      autoRecoverOnRestart: true })
+    await recovered.init()
+    await recovered.wait(preResolveId)
+    await recovered.wait(postResolveId)
 
-      const preSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${preResolveId}`)
-      assert.ok(preSpawn, 'pre-resolve 恢复应重新调用 spawnAgent')
-      assert.equal(preSpawn['nodeId'], 'gpu-2', 'pre-resolve 恢复必须还原 subagentSpec.nodeId')
-      assert.equal(preSpawn['cwd'], '/srv/retry', 'pre-resolve 恢复必须还原 subagentSpec.cwd')
-      assert.equal(preSpawn['reattach'], undefined)
+    const preSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${preResolveId}`)
+    assert.ok(preSpawn, 'pre-resolve 恢复应重新调用 spawnAgent')
+    assert.equal(preSpawn['nodeId'], 'gpu-2', 'pre-resolve 恢复必须还原 subagentSpec.nodeId')
+    assert.equal(preSpawn['cwd'], '/srv/retry', 'pre-resolve 恢复必须还原 subagentSpec.cwd')
+    assert.equal(preSpawn['reattach'], undefined)
 
-      const postSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${postResolveId}`)
-      assert.ok(postSpawn, 'post-resolve 恢复应调用 reattach spawnAgent')
-      assert.deepEqual(postSpawn['reattach'], { conversationId: 88, effectiveCwd: '/srv/retry' })
-      assert.equal(postSpawn['nodeId'], undefined, '原生 conversationId 重挂不得携带 nodeId')
-      assert.equal(postSpawn['cwd'], undefined, '原生 conversationId 重挂不得携带 cwd')
+    const postSpawn = recoverHost.spawns.find((s) => s['requestId'] === `helmx:spawn:${postResolveId}`)
+    assert.ok(postSpawn, 'post-resolve 恢复应调用 reattach spawnAgent')
+    assert.deepEqual(postSpawn['reattach'], { conversationId: 88, effectiveCwd: '/srv/retry' })
+    assert.equal(postSpawn['nodeId'], undefined, '原生 conversationId 重挂不得携带 nodeId')
+    assert.equal(postSpawn['cwd'], undefined, '原生 conversationId 重挂不得携带 cwd')
 
-      // resumeFromRunId 续接 failed 子代理：只传 resume，不传 nodeId
-      const resumedRun = await recovered.run({ resumeFromRunId: failedId })
-      await recovered.wait(resumedRun.id)
-      const resumeSpawn = recoverHost.spawns.find((s) => s['resume'] === '91')
-      assert.ok(resumeSpawn, 'resumeFromRunId 应以 conversationId 续接')
-      assert.equal(resumeSpawn['nodeId'], undefined, 'resumeFromRunId 续接不得携带 nodeId（与 resume 互斥）')
-      await recovered.close()
+    // resumeFromRunId 续接 failed 子代理：只传 resume，不传 nodeId
+    const resumedRun = await recovered.run({ resumeFromRunId: failedId })
+    await recovered.wait(resumedRun.id)
+    const resumeSpawn = recoverHost.spawns.find((s) => s['resume'] === '91')
+    assert.ok(resumeSpawn, 'resumeFromRunId 应以 conversationId 续接')
+    assert.equal(resumeSpawn['nodeId'], undefined, 'resumeFromRunId 续接不得携带 nodeId（与 resume 互斥）')
+    await recovered.close()
 
-      // 5) 损坏的 subagentSpec.nodeId 必须触发显式 workflow_record_corrupt
-      const badNodeSpecId = 'wf_bad_nodespec1'
-      const corruptKv = makeStateStore()
-      corruptKv.set(badNodeSpecId, {
-        id: badNodeSpecId,
-        name: 'bad-node-spec',
-        conversationId: 1,
-        status: 'failed',
-        phase: 'settled',
-        kind: 'subagent',
-        createdAt: now,
-        updatedAt: now,
-      })
-      writeDetail(localDir, {
-        id: badNodeSpecId,
-        subagentSpec: {
-          agentId: `${badNodeSpecId}:subagent-0`,
-          requestId: `helmx:spawn:${badNodeSpecId}`,
-          prompt: 'bad',
-          nodeId: '_bad/node!',
-        },
-      })
-      const corruptSvc = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: corruptKv })
-      assert.throws(
-        () => corruptSvc.getRun(badNodeSpecId),
-        (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt',
-      )
-      await corruptSvc.close()
-    } finally {
-      rmSync(localDir, { recursive: true, force: true })
-    }
+    // 5) 损坏的 subagentSpec.nodeId 必须触发显式 workflow_record_corrupt
+    const badNodeSpecId = 'wf_bad_nodespec1'
+    const corruptKv = makeStateStore()
+    corruptKv.set(badNodeSpecId, {
+      id: badNodeSpecId,
+      name: 'bad-node-spec',
+      conversationId: 1,
+      status: 'failed',
+      phase: 'settled',
+      kind: 'subagent',
+      createdAt: now,
+      updatedAt: now,
+    })
+    writeDetail(localDir, {
+      id: badNodeSpecId,
+      subagentSpec: {
+        agentId: `${badNodeSpecId}:subagent-0`,
+        requestId: `helmx:spawn:${badNodeSpecId}`,
+        prompt: 'bad',
+        nodeId: '_bad/node!',
+      },
+    })
+    const corruptSvc = new WorkflowService({ dataDir: localDir, host: recoverHost, kv: corruptKv })
+    assert.throws(
+      () => corruptSvc.getRun(badNodeSpecId),
+      (err: unknown) => err instanceof HelmxError && err.code === 'workflow_record_corrupt',
+    )
+    await corruptSvc.close()
   })
 
   it('run 已进入结算后 run.abort 才触发：监听器不再读配置、不中止子会话（结算尾部晚于宿主 dispose 仍安全）', async () => {
@@ -1294,10 +1267,7 @@ describe('startBackgroundAgent', () => {
     // 放行外部 spawn，验证不会触发双端静默黑洞。
     releaseSpawn?.()
 
-    await assert.rejects(
-      () => promise,
-      (error: unknown) => error instanceof HelmxError && error.code === 'aborted',
-    )
+    await assertRejectsCode(() => promise, 'aborted')
     const items = state.list().items
     assert.equal(items.length, 1)
     const header = readHeader(state, items[0]!.key)

@@ -12,9 +12,6 @@
  *   `conversation.deleted` slot cleanup, and idle slot park on `swarm-worker-archived` upsert.
  */
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
 import type { AssistantMessage, Message, Provider, TranscriptContext } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
@@ -26,8 +23,6 @@ import {
   type AskResult,
   type BeforeTurnHookPayload,
   type ConversationSummary,
-  type OpenPipeProcessInput,
-  type PipeProcessHandle,
   type TurnRequestContext,
 } from '@helmx/protocol'
 import {
@@ -50,73 +45,14 @@ import {
   makeConversationSummary,
   makeTempDir,
   waitFor,
+  assertRejectsCode,
 } from './helpers/plugin-test-env.js'
 
-const FAKE_CLI_PATH = join(dirname(fileURLToPath(import.meta.url)), 'acp-fake-cli.mjs')
-
-function createRealPipes() {
-  const children = new Set<ReturnType<typeof spawn>>()
-  const openPipeProcess = async (
-    _nodeId: string,
-    input: OpenPipeProcessInput,
-  ): Promise<PipeProcessHandle> => {
-    const child = spawn(input.command, [...(input.args ?? [])], {
-      cwd: input.cwd,
-      env: { ...process.env, ...(input.env ?? {}) },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    children.add(child)
-    const exitDef = deferred<{ exitCode: number | null; signal: string | null }>()
-    child.once('exit', (exitCode, signal) => {
-      children.delete(child)
-      exitDef.resolve({ exitCode, signal })
-    })
-    return {
-      pipeId: `pipe-${child.pid ?? Math.random()}`,
-      stdin: child.stdin,
-      stdout: child.stdout,
-      stderr: child.stderr,
-      exited: exitDef.promise,
-      kill: (sig) => {
-        try {
-          child.kill(sig ?? 'SIGTERM')
-        } catch {
-          // ignore
-        }
-      },
-      close: () => {
-        try {
-          child.stdin.end()
-        } catch {
-          // ignore
-        }
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // ignore
-        }
-      },
-    }
-  }
-  const cleanupAll = (): void => {
-    for (const c of [...children]) {
-      try {
-        c.kill('SIGKILL')
-      } catch {
-        // ignore
-      }
-    }
-    children.clear()
-  }
-  return { openPipeProcess, cleanupAll }
-}
-
-function assistantTextOf(msg: AssistantMessage): string {
-  return msg.content
-    .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-    .map((b) => b.text)
-    .join('')
-}
+import {
+  FAKE_ACP_CLI_PATH as FAKE_CLI_PATH,
+  assistantTextOf,
+  createRealPipeProcessFactory as createRealPipes,
+} from './helpers/acp-test-harness.js'
 
 describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
   const cleanups: Array<() => Promise<void> | void> = []
@@ -428,10 +364,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     const p = env.runProviderTurn({ conversationId: 1, agentId: 'ask-slow', prompt: 'wait ask' })
     await waitFor(() => env.askSpecs.length === 1, { timeoutMs: 3000 })
     // Verify awaiting_ask is reported in liveTasks & blocks plugin disable with 409 plugin_has_live_tasks!
-    await assert.rejects(
-      env.host.disable(ACP_PLUGIN_ID),
-      (err: unknown) => err instanceof HelmxError && err.code === 'plugin_has_live_tasks',
-    )
+    await assertRejectsCode(() => env.host.disable(ACP_PLUGIN_ID), 'plugin_has_live_tasks')
     await new Promise((r) => setTimeout(r, 380))
     askGate.resolve({ id: 'ask-1', status: 'answered', answers: { decision: 'allow_once' } })
     const res = await p

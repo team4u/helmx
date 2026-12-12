@@ -10,7 +10,9 @@ import assert from 'node:assert/strict'
 import { realpathSync } from 'node:fs'
 import { createModels } from '@earendil-works/pi-ai/models'
 import {
+  fauxAssistantMessage,
   fauxProvider,
+  fauxToolCall,
   type FauxProviderHandle,
   type RegisterFauxProviderOptions,
 } from '@earendil-works/pi-ai/providers/faux'
@@ -43,24 +45,49 @@ export {
 } from '@helmx/test-kit'
 
 import {
-  assertRejectsCode,
+  assertRejectsCode as baseAssertRejectsCode,
   cleanupDir,
   HOST_MANAGED_HELMX_ENV_NAMES,
   makeTempDir,
   sanitizedHostEnv,
-  useTempDir,
+  useTempDir as createTempDir,
   type CleanupRegistrar,
 } from '@helmx/test-kit/node'
 import { createEnvFabric } from '@helmx/envfabric'
 
 export {
-  assertRejectsCode,
   cleanupDir,
+  createTempDir,
+  createTempDir as useTempDir,
   HOST_MANAGED_HELMX_ENV_NAMES,
   makeTempDir,
   sanitizedHostEnv,
-  useTempDir,
   type CleanupRegistrar,
+}
+
+export type RejectedHelmxError = Error & {
+  code?: string
+  status?: number
+  details?: unknown
+  cause?: unknown
+}
+
+export async function assertRejectsCode(
+  fn: () => Promise<unknown>,
+  expectedCode: string,
+  expectedStatusOrMatch?: number | RegExp | string,
+  messageMatch?: RegExp | string,
+): Promise<RejectedHelmxError> {
+  const status = typeof expectedStatusOrMatch === 'number' ? expectedStatusOrMatch : undefined
+  const match = typeof expectedStatusOrMatch === 'number' ? messageMatch : expectedStatusOrMatch
+  const err = (await baseAssertRejectsCode(fn, expectedCode, status)) as RejectedHelmxError
+  if (match instanceof RegExp) {
+    assert.match(err.message, match)
+  } else if (typeof match === 'string') {
+    assert.ok(err.message.includes(match), `expected error message to include ${JSON.stringify(match)},
+      got: ${err.message}`)
+  }
+  return err
 }
 
 export {
@@ -404,6 +431,17 @@ export function makeFauxProvider(options?: RegisterFauxProviderOptions): FauxPro
   return fauxProvider(options)
 }
 
+/** 创建单工具调用的 faux assistant 回合消息（`stopReason: 'toolUse'`）。 */
+export function fauxToolMsg(
+  name: string,
+  args: Record<string, unknown> = {},
+  callOpts?: { id?: string },
+) {
+  return fauxAssistantMessage([fauxToolCall(name, args as Parameters<typeof fauxToolCall>[1], callOpts)], {
+    stopReason: 'toolUse',
+  })
+}
+
 /** 创建挂载 `fauxProvider` 的真实 `Models` 集合与控制句柄。 */
 export function makeFauxModels(options?: RegisterFauxProviderOptions): {
   models: ReturnType<typeof createModels>
@@ -416,12 +454,17 @@ export function makeFauxModels(options?: RegisterFauxProviderOptions): {
 }
 
 export interface OpenMinimalRuntimeOptions {
+  t?: CleanupRegistrar
   dataDir?: string
   prefix?: string
   cwd?: string
+  hubUrl?: string
   model?: string
+  faux?: FauxProviderHandle
   fauxOptions?: RegisterFauxProviderOptions
   autoResume?: boolean
+  /** Default `true`; pass `false` to register additional test plugins before calling `kernel.start()`. */
+  autoStart?: boolean
   providers?: KernelRuntimeOptions['providers']
   /** Optional hook before `start()` (e.g., to disable `builtin:title` autoTitle if registered). */
   beforeStart?: (kernel: KernelRuntime) => Promise<void> | void
@@ -441,14 +484,19 @@ export async function openMinimalRuntime(
   close: () => Promise<void>
 }> {
   const ownedTempDir = options.dataDir === undefined
-  const dataDir = options.dataDir ?? await makeTempDir(options.prefix ?? 'helmx-min-rt-')
-  const faux = fauxProvider(options.fauxOptions)
+  const dataDir =
+    options.dataDir ??
+    (options.t !== undefined
+      ? createTempDir(options.t, options.prefix ?? 'helmx-min-rt-')
+      : await makeTempDir(options.prefix ?? 'helmx-min-rt-'))
+  const faux = options.faux ?? fauxProvider(options.fauxOptions)
   const runtime = await KernelRuntime.open({
     execution: createEnvFabric,
     platform: createPlatform,
     buildProvider: createPluginBuildProvider(),
     dataDir,
     cwd: options.cwd ?? dataDir,
+    ...(options.hubUrl !== undefined ? { hubUrl: options.hubUrl } : {}),
     model: options.model ?? 'faux/faux-1',
     providers: options.providers ?? [faux.provider],
     autoResume: options.autoResume ?? false,
@@ -460,20 +508,69 @@ export async function openMinimalRuntime(
     if (options.beforeStart !== undefined) {
       await options.beforeStart(runtime)
     }
-    await runtime.start()
+    if (options.autoStart !== false) {
+      await runtime.start()
+    }
   } catch (error) {
     await runtime.close().catch(() => {})
-    if (ownedTempDir) await cleanupDir(dataDir)
+    if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
     throw error
   }
-  return {
-    dataDir,
-    kernel: runtime,
-    faux,
-    close: async () => {
-      await runtime.close().catch(() => {})
-      if (ownedTempDir) await cleanupDir(dataDir)
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    await runtime.close().catch(() => {})
+    if (ownedTempDir && options.t === undefined) await cleanupDir(dataDir)
+  }
+  options.t?.onTestFinished(close)
+  return { dataDir, kernel: runtime, faux, close }
+}
+
+/** 可控时钟：手动推进 `now` 并依序触发到期 timer（供 `triggers-cron` 与 `memory-dream` 共用）。 */
+export class FakeClock {
+  private current: number
+  private seq = 0
+  private pending: Array<{ at: number; seq: number; fn: () => void; cleared: boolean }> = []
+  private readonly yieldMode: 'microtask' | 'immediate'
+
+  readonly api = {
+    now: () => this.current,
+    setTimeout: (fn: () => void, ms: number) => {
+      const entry = { at: this.current + Math.max(0, ms), seq: this.seq++, fn, cleared: false }
+      this.pending.push(entry)
+      return { clear: () => { entry.cleared = true } }
     },
+  }
+
+  constructor(start: number, opts?: { yieldMode?: 'microtask' | 'immediate' }) {
+    this.current = start
+    this.yieldMode = opts?.yieldMode ?? 'microtask'
+  }
+
+  async advance(ms: number): Promise<void> {
+    const target = this.current + ms
+    for (;;) {
+      const due = this.pending
+        .filter((e) => !e.cleared && e.at <= target)
+        .sort((a, b) => a.at - b.at || a.seq - b.seq)[0]
+      if (!due) break
+      this.current = due.at
+      due.cleared = true
+      due.fn()
+      if (this.yieldMode === 'immediate') {
+        await Promise.resolve()
+        await Promise.resolve()
+        await new Promise<void>((r) => setImmediate(r))
+      } else {
+        for (let i = 0; i < 8; i += 1) await Promise.resolve()
+      }
+    }
+    this.current = target
+  }
+
+  activeTimers(): number {
+    return this.pending.filter((e) => !e.cleared).length
   }
 }
 

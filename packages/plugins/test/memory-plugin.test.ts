@@ -43,7 +43,13 @@ import { createMentionsPlugin } from '../src/mentions.js'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, makeConversationSummary, makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
+import {
+  assertRejectsCode as expectErr,
+  MemoryDocStore,
+  makeConversationSummary,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 // ---------------------------------------------------------------------------
 // 基建
@@ -114,13 +120,6 @@ const makeTurn = (profileId: string, withMemoryTool = true, conv?: ConversationS
 
 const invokeMem = <T = unknown>(host: PluginHost, action: string, input: Record<string, unknown>, ctx?: { conversationId?: number }) =>
   host.invokeAction('builtin:memory', action, input, ctx) as Promise<T>
-
-const expectErr = (fn: () => Promise<unknown>, code: string, status?: number, msg?: string) =>
-  assert.rejects(
-    fn,
-    (err: unknown) => err instanceof HelmxError && err.code === code && (status === undefined || err.status === status),
-    msg,
-  )
 
 const runBeforeTurnSections = async (host: PluginHost, profileId: string, conv?: ConversationSummary) => {
   const res = await host.runHook('before_turn', makeTurn(profileId, true, conv) as never)
@@ -348,87 +347,72 @@ describe('memory 插件行为', () => {
 })
 
 test('memory 单 Profile 开关跨重启持久（真实 createHelmx）', async (t) => {
-  const { createHelmx } = await import('../../hub/src/app.js')
   const dir = useTempDir(t, 'helmx-memory-persist-')
-  const build = () => createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [makeFauxProvider().provider] })
+  const first = await openHelmxApp({ t, dataDir: dir })
+  await invokeMem(first.kernel.plugins, 'set', { profileId: 'assistant', text: '# 助理记忆\n偏好中文回复。' })
+  await invokeMem(first.kernel.plugins, 'configure', { profileId: 'assistant', enabled: false })
+  await first.close()
 
-  const first = await build()
-  try {
-    await invokeMem(first.kernel.plugins, 'set', { profileId: 'assistant', text: '# 助理记忆\n偏好中文回复。' })
-    await invokeMem(first.kernel.plugins, 'configure', { profileId: 'assistant', enabled: false })
-  } finally {
-    await first.close()
-  }
+  const second = await openHelmxApp({ t, dataDir: dir })
+  const got = await invokeMem<{ enabled: boolean; content: string }>(second.kernel.plugins, 'get',
+    { profileId: 'assistant' })
+  assert.deepEqual({ enabled: got.enabled, content: got.content }, { enabled: false, content: '# 助理记忆\n偏好中文回复。' })
+  await invokeMem(second.kernel.plugins, 'configure', { profileId: 'assistant', enabled: true })
+  await second.close()
 
-  const second = await build()
-  try {
-    const got = await invokeMem<{ enabled: boolean; content: string }>(second.kernel.plugins, 'get', { profileId: 'assistant' })
-    assert.deepEqual({ enabled: got.enabled, content: got.content }, { enabled: false, content: '# 助理记忆\n偏好中文回复。' })
-    await invokeMem(second.kernel.plugins, 'configure', { profileId: 'assistant', enabled: true })
-  } finally {
-    await second.close()
-  }
-
-  const third = await build()
-  try {
-    assert.equal((await invokeMem<{ enabled: boolean }>(third.kernel.plugins, 'get', { profileId: 'assistant' })).enabled, true)
-  } finally {
-    await third.close()
-  }
+  const third = await openHelmxApp({ t, dataDir: dir })
+  assert.equal((await invokeMem<{ enabled: boolean }>(third.kernel.plugins, 'get', { profileId: 'assistant' })).enabled,
+    true)
 })
 
 test('memory 动作清单：get/set/configure/dream/dream_status/dream_configure 注册且默认 CLI 命令路径为 memory <action>', async (t) => {
   const { host } = await setup(useTempDir(t, 'helmx-memory-manifest-'))
-  try {
-    const manifests = host.listActions().filter((a) => a.pluginId === 'builtin:memory')
-    assert.deepEqual(manifests.map((a) => a.id).sort(), ['configure', 'delete', 'dream', 'dream_configure', 'dream_status', 'get', 'search', 'set'])
-    for (const m of manifests) {
-      assert.deepEqual(m.cli, m.id === 'dream' ? { timeoutMs: 0 } : undefined)
-      assert.equal(m.exposeToPrompt, false)
-      assert.ok(m.inputSchema.type === 'object' && m.outputSchema.type === 'object')
-      assert.ok(!(m.inputSchema as { required?: string[] }).required?.includes('profileId'))
-    }
-    const setManifest = manifests.find((m) => m.id === 'set')!
-    assert.deepEqual((setManifest.inputSchema as { properties: { mode?: { enum?: string[] } } }).properties.mode?.enum, ['replace', 'append'])
-    const dreamStatusManifest = manifests.find((m) => m.id === 'dream_status')!
-    assert.equal(dreamStatusManifest.idempotent, true)
-    const profileItemsSchema = (
-      dreamStatusManifest.outputSchema as { properties: { profiles: { items: { properties: Record<string, { type?: unknown }>; required: string[] } } } }
-    ).properties.profiles.items
-    assert.equal(profileItemsSchema.properties['enabled']?.type, 'boolean')
-    assert.ok(profileItemsSchema.required.includes('enabled'))
-  } finally {
-    await host.dispose().catch(() => {})
+  t.onTestFinished(() => host.dispose().catch(() => {}))
+  const manifests = host.listActions().filter((a) => a.pluginId === 'builtin:memory')
+  assert.deepEqual(manifests.map((a) => a.id).sort(),
+    ['configure', 'delete', 'dream', 'dream_configure', 'dream_status', 'get', 'search', 'set'])
+  for (const m of manifests) {
+    assert.deepEqual(m.cli, m.id === 'dream' ? { timeoutMs: 0 } : undefined)
+    assert.equal(m.exposeToPrompt, false)
+    assert.ok(m.inputSchema.type === 'object' && m.outputSchema.type === 'object')
+    assert.ok(!(m.inputSchema as { required?: string[] }).required?.includes('profileId'))
   }
+  const setManifest = manifests.find((m) => m.id === 'set')!
+  assert.deepEqual((setManifest.inputSchema as { properties: { mode?: { enum?: string[] } } }).properties.mode?.enum,
+    ['replace', 'append'])
+  const dreamStatusManifest = manifests.find((m) => m.id === 'dream_status')!
+  assert.equal(dreamStatusManifest.idempotent, true)
+  const profileItemsSchema = (
+    dreamStatusManifest.outputSchema as { properties: { profiles: { items: { properties: Record<string,
+      { type?: unknown }>; required: string[] } } } }
+  ).properties.profiles.items
+  assert.equal(profileItemsSchema.properties['enabled']?.type, 'boolean')
+  assert.ok(profileItemsSchema.required.includes('enabled'))
 })
 
 test('memory 受管技能：启动自举、停用即时消失（零幻影提示词）与重新启用恢复', async (t) => {
-  const { createHelmx } = await import('../../hub/src/app.js')
-  const dir = useTempDir(t, 'helmx-memory-skill-')
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir: dir, cwd: dir, model: 'faux/faux-1', providers: [makeFauxProvider().provider] })
-  try {
-    const { kernel } = app
-    const memSkill = (await kernel.skills.list()).find((s) => s.id === MEMORY_SKILL_ID)
-    assert.equal(memSkill?.managedByPlugin, 'builtin:memory')
-    const skillMd = await kernel.skills.readFile(MEMORY_SKILL_ID)
-    assert.ok(skillMd.includes('managedByPlugin: builtin:memory'))
-    for (const actionId of ['get', 'set', 'delete', 'search', 'configure', 'dream', 'dream_status', 'dream_configure']) {
-      assert.ok(skillMd.includes(`builtin:memory.${actionId}`))
-    }
-    const listAvailableIds = async () =>
-      (await kernel.scopedSkills.listAvailableForConversation('assistant', kernel.conversations.getConversation(1))).available.map((s) => s.id)
-    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
-    assert.ok((await kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID })).text.includes('# Long-Term Memory'))
-
-    await kernel.plugins.disable('builtin:memory')
-    assert.equal((await listAvailableIds()).includes(MEMORY_SKILL_ID), false)
-    await expectErr(() => kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID }), 'skill_not_available', 403)
-
-    await kernel.plugins.enable('builtin:memory')
-    assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
-  } finally {
-    await app.close().catch(() => {})
+  const { kernel } = await openHelmxApp({ t, prefix: 'helmx-memory-skill-' })
+  const memSkill = (await kernel.skills.list()).find((s) => s.id === MEMORY_SKILL_ID)
+  assert.equal(memSkill?.managedByPlugin, 'builtin:memory')
+  const skillMd = await kernel.skills.readFile(MEMORY_SKILL_ID)
+  assert.ok(skillMd.includes('managedByPlugin: builtin:memory'))
+  for (const actionId of ['get', 'set', 'delete', 'search', 'configure', 'dream', 'dream_status', 'dream_configure']) {
+    assert.ok(skillMd.includes(`builtin:memory.${actionId}`))
   }
+  const listAvailableIds = async () =>
+    (await kernel.scopedSkills.listAvailableForConversation('assistant',
+      kernel.conversations.getConversation(1))).available.map((s) => s.id)
+  assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
+  assert.ok((await kernel.scopedSkills.loadSkillForConversation(1,
+    { skillId: MEMORY_SKILL_ID })).text.includes('# Long-Term Memory'))
+
+  await kernel.plugins.disable('builtin:memory')
+  assert.equal((await listAvailableIds()).includes(MEMORY_SKILL_ID), false)
+  await expectErr(() => kernel.scopedSkills.loadSkillForConversation(1, { skillId: MEMORY_SKILL_ID }),
+    'skill_not_available', 403)
+
+  await kernel.plugins.enable('builtin:memory')
+  assert.ok((await listAvailableIds()).includes(MEMORY_SKILL_ID))
 })
 
 test('memory 删除 Profile 时清理 disabledProfiles 与 initializedProfiles（运行时事件与启动对账）', async (t) => {

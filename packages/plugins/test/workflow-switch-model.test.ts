@@ -3,14 +3,13 @@
  * same-runId in-place subagent restart, thinkingLevel real projection, and child-abort run cancellation.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'vitest'
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { switchWorkflowModel, type SwitchModelHostPorts, type SwitchModelRunPorts } from '../src/workflow/switch-model.js'
 import { WorkflowService, createMemoryKvStore, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
+import { useTempDir } from './helpers/plugin-test-env.js'
 
 function makeConv(overrides: Partial<ConversationSummary> & { id: number }): ConversationSummary {
   return {
@@ -235,8 +234,7 @@ describe('switchWorkflowModel contract', () => {
 
 describe('WorkflowService same-runId in-place subagent restart & thinkingLevel projection', () => {
   it('restarts running subagent in place under the same runId without spurious abort report and delivers final result on new model', async (t) => {
-    const dir = mkdtempSync(join(tmpdir(), 'helmx-wf-swm-'))
-    t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
+    const dir = useTempDir(t, 'helmx-wf-swm-')
 
     const convs = new Map<number, ConversationSummary>([
       [1, makeConv({ id: 1, ownedBy: 'human', status: 'idle' })],

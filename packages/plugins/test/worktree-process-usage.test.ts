@@ -34,7 +34,9 @@ import { createEnvFabric } from '@helmx/envfabric'
 import { WorktreeAllocator } from '../src/worktree/worktree.js'
 import { createGitTemplate, type GitTemplate } from '@helmx/test-kit/git'
 import { PROCESS_SCAN_SUPPORTED } from '@helmx/test-kit/node'
-import { createMemoryWorktreeKv, MemoryKvStore } from './helpers/plugin-test-env.js'
+import { createMemoryWorktreeKv, MemoryKvStore,
+  assertRejectsCode,
+} from './helpers/plugin-test-env.js'
 
 let rootDir: string
 let gitTemplate: GitTemplate
@@ -143,14 +145,9 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', () 
     const { record, allocator } = await allocateCleanWorktree('t1')
     if (!PROCESS_SCAN_SUPPORTED) {
       // 非 Linux：扫描显式不支持 → cleanup 拒绝（501 worktree_usage_unverifiable）。
-      await assert.rejects(
+      await assertRejectsCode(
         () => allocator.cleanup({ worktreeId: record.id, force: true }),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'worktree_usage_unverifiable')
-          assert.equal(err.status, 501)
-          return true
-        },
+        'worktree_usage_unverifiable', 501,
       )
       return
     }
@@ -188,14 +185,9 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', () 
   it('本进程打开 worktree 内文件的 fd：fd 占用命中；关闭 fd 后可清理', async () => {
     const { record, allocator } = await allocateCleanWorktree('t2')
     if (!PROCESS_SCAN_SUPPORTED) {
-      await assert.rejects(
+      await assertRejectsCode(
         () => allocator.cleanup({ worktreeId: record.id, force: true }),
-        (err: unknown) => {
-          assert.ok(err instanceof HelmxError)
-          assert.equal(err.code, 'worktree_usage_unverifiable')
-          assert.equal(err.status, 501)
-          return true
-        },
+        'worktree_usage_unverifiable', 501,
       )
       return
     }
@@ -536,22 +528,8 @@ describe('worktree 清理进程占用保护（真实进程 + 真实 git）', () 
 
   it('fabric 入参校验：相对路径 / NUL 拒绝（validation_error）先于平台能力判定；远程未知节点离线显式 node_offline', async () => {
     const fabric = createEnvFabric({})
-    await assert.rejects(
-      () => fabric.execution.inspectPathUsage('local', 'relative/x'),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'validation_error')
-        return true
-      },
-    )
-    await assert.rejects(
-      () => fabric.execution.inspectPathUsage('local', '/a\u0000b'),
-      (err: unknown) => {
-        assert.ok(err instanceof HelmxError)
-        assert.equal(err.code, 'validation_error')
-        return true
-      },
-    )
+    await assertRejectsCode(() => fabric.execution.inspectPathUsage('local', 'relative/x'), 'validation_error')
+    await assertRejectsCode(() => fabric.execution.inspectPathUsage('local', '/a\u0000b'), 'validation_error')
     await assert.rejects(
       () => fabric.execution.inspectPathUsage('node-nope', '/wt'),
       (err: unknown) => {

@@ -35,6 +35,10 @@ import {
   openSwarmRuntime,
   setSwarmRoleResponses,
   spawnSigkillSeeder,
+  fauxToolMsg,
+  swarmInvoke,
+  readBoardPosts,
+  waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_WORKER_TAG,
@@ -199,10 +203,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     ]
     const coordBQueue = [fauxAssistantMessage('Coordinator acknowledged single done report.')]
     const coderAQueue = [
-      fauxAssistantMessage(
-        [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Finished after dispatch replay.' })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Finished after dispatch replay.' }),
       fauxAssistantMessage('Coder finished cleanly.'),
     ]
     const coderBQueue = [fauxAssistantMessage('Coder completed after board_post replay.')]
@@ -241,9 +242,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       ) as CollabGroupRecord
       assert.equal(metaA.members.length, 1, 'replaying swarm_dispatch_worker must not duplicate members')
       const coderA = metaA.members[0]!
-      await app.kernel.conversations.waitForIdle(coderA.conversationId!)
-      await waitFor(() => app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await app.kernel.conversations.waitForIdle(infoA.coordId)
+      await waitSwarmIdle(app.kernel, coderA.conversationId!, infoA.coordId)
 
       const wtList = (await app.kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as {
         worktrees: Array<{ status: string }>
@@ -264,9 +263,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       const workerDetailA = await app.kernel.conversations.getConversationDetail(coderA.conversationId!, { limit: 50 })
       assert.equal(workerDetailA.entries.filter((e) => e.kind === 'helmx.input').length, 1)
 
-      const readB = (await app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: infoB.groupId })) as {
-        posts: BoardPost[]
-      }
+      const readB = { posts: await readBoardPosts(app.kernel, infoB.groupId) }
       const donePosts = readB.posts.filter((p) => p.kind === 'done' && p.from === 'coder-b')
       assert.equal(donePosts.length, 1, `replaying swarm_board_post must keep exactly 1 done post, got ${donePosts.length}`)
       const coordDetailB = await app.kernel.conversations.getConversationDetail(infoB.coordId, { limit: 50 })
@@ -307,38 +304,26 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       // --- Seed int9 ---
       const coord = await env1.app.kernel.conversations.createConversation({ title: 'Clean Coord', profileId: 'assistant', cwd: env1.repoDir })
       coordId = coord.id
-      const created = (await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'WAL & Orphan Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const created = (await swarmInvoke(env1.app.kernel, 'create_group',
+        { title: 'WAL & Orphan Squad', conversationId: coord.id, },
+      )) as { groupId: string }
       groupId = created.groupId
 
       setSwarmRoleResponses(env1.faux, {
         coder: [
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Initial committed work.' })],
-            { stopReason: 'toolUse' },
-          ),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Initial committed work.' }),
           fauxAssistantMessage('Coder finished cleanly.'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted initial done.')],
       })
-      const dispatched = (await env1.app.kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Post initial done.', name: 'coder' },
-        { conversationId: coord.id },
+      const dispatched = (await swarmInvoke(env1.app.kernel, 'dispatch_worker',
+        { prompt: 'Post initial done.', name: 'coder' }, coord.id,
       )) as { workerConversationId: number }
       coderId = dispatched.workerConversationId
 
-      await env1.app.kernel.conversations.waitForIdle(coderId)
-      await waitFor(() => env1.app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await env1.app.kernel.conversations.waitForIdle(coordId)
+      await waitSwarmIdle(env1.app.kernel, coderId, coordId)
 
-      await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'archive_worker', {
-        groupId,
-        name: 'coder',
-      })
+      await swarmInvoke(env1.app.kernel, 'archive_worker', { groupId, name: 'coder', })
       await env1.app.kernel.conversations.updateConversation(coderId, { tags: [WORKER_TAG] })
 
       const orphanCoord = await env1.app.kernel.conversations.createConversation({
@@ -405,10 +390,9 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       // --- Seed int10 ---
       const coord10 = await env1.app.kernel.conversations.createConversation({ title: 'Reconcile Coord', profileId: 'assistant', cwd: env1.repoDir })
       coord10Id = coord10.id
-      const created10 = (await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Missed Settlement Squad',
-        conversationId: coord10.id,
-      })) as { groupId: string }
+      const created10 = (await swarmInvoke(env1.app.kernel, 'create_group',
+        { title: 'Missed Settlement Squad', conversationId: coord10.id, },
+      )) as { groupId: string }
       group10Id = created10.groupId
 
       workerAId = (
@@ -585,16 +569,14 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     setSwarmRoleResponses(faux2, {
       workerA: [
-        fauxAssistantMessage(
-          [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Worker A completed after inflightWakeup recovery.' })],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('swarm_board_post',
+          { to: ['coordinator'], kind: 'done', body: 'Worker A completed after inflightWakeup recovery.' },
         ),
         fauxAssistantMessage('Worker A done.'),
       ],
       workerB: [
-        fauxAssistantMessage(
-          [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Worker B completed after recovery nudge.' })],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('swarm_board_post',
+          { to: ['coordinator'], kind: 'done', body: 'Worker B completed after recovery nudge.' },
         ),
         fauxAssistantMessage('Worker B done.'),
       ],
@@ -660,9 +642,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       assert.equal(workflowWtInspect.exists, true)
 
       // int10 assertions
-      const read10 = (await app2.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: group10Id })) as {
-        posts: BoardPost[]
-      }
+      const read10 = { posts: await readBoardPosts(app2.kernel, group10Id) }
       assert.equal(read10.posts.filter((p) => p.kind === 'done' && p.from === 'workerA').length, 1)
       assert.equal(read10.posts.filter((p) => p.kind === 'done' && p.from === 'workerB').length, 1)
       const blockerC = read10.posts.find((p) => p.kind === 'blocker' && p.from === 'system' && p.to.includes('coordinator'))
@@ -742,10 +722,9 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     try {
       const coord = await env1.app.kernel.conversations.createConversation({ title: 'Unanswered Coord', profileId: 'assistant', cwd: env1.repoDir })
       coordId = coord.id
-      const created = (await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Unanswered Recovery Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const created = (await swarmInvoke(env1.app.kernel, 'create_group',
+        { title: 'Unanswered Recovery Squad', conversationId: coord.id, },
+      )) as { groupId: string }
       groupId = created.groupId
 
       const convA = await env1.app.kernel.conversations.createConversation({
@@ -768,19 +747,17 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       const soloRetryCoord = await env1.app.kernel.conversations.createConversation({ title: 'Solo Retry Coord', profileId: 'assistant', cwd: env1.repoDir })
       soloRetryCoordId = soloRetryCoord.id
       soloRetryGroupId = (
-        (await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-          title: 'Solo Report Retry',
-          conversationId: soloRetryCoord.id,
-        })) as { groupId: string }
+        (await swarmInvoke(env1.app.kernel, 'create_group',
+          { title: 'Solo Report Retry', conversationId: soloRetryCoord.id, },
+        )) as { groupId: string }
       ).groupId
 
       const soloExhaustCoord = await env1.app.kernel.conversations.createConversation({ title: 'Solo Exhaust Coord', profileId: 'assistant', cwd: env1.repoDir })
       soloExhaustCoordId = soloExhaustCoord.id
       soloExhaustGroupId = (
-        (await env1.app.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-          title: 'Solo Report Exhaust',
-          conversationId: soloExhaustCoord.id,
-        })) as { groupId: string }
+        (await swarmInvoke(env1.app.kernel, 'create_group',
+          { title: 'Solo Report Exhaust', conversationId: soloExhaustCoord.id, },
+        )) as { groupId: string }
       ).groupId
 
       // Seed real status='unanswered' rows in pi_submissions before simulating crash state in meta.json:
@@ -944,9 +921,8 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     const faux2 = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     setSwarmRoleResponses(faux2, {
       workerA: [
-        fauxAssistantMessage(
-          [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Worker A delivered after :r1 recovery.' })],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('swarm_board_post',
+          { to: ['coordinator'], kind: 'done', body: 'Worker A delivered after :r1 recovery.' },
         ),
         fauxAssistantMessage('Worker A done.'),
       ],
@@ -1186,34 +1162,22 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       // Part A: real abort_worker with paused wakeup before shutdown
       const coordA = await kernel.conversations.createConversation({ title: 'Restart Abort Coord', profileId: 'assistant', cwd: env1.repoDir })
       groupAId = (
-        (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-          title: 'Restart Abort Squad',
-          conversationId: coordA.id,
-        })) as { groupId: string }
+        (await swarmInvoke(kernel, 'create_group',
+          { title: 'Restart Abort Squad', conversationId: coordA.id, })) as { groupId: string }
       ).groupId
       env1.faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' }),
+        fauxToolMsg('bash', { command: 'sleep 30' }),
       ])
-      const wA = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: groupAId, name: 'worker_a', prompt: 'Sleep until aborted.' },
-        { conversationId: coordA.id },
+      const wA = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: groupAId, name: 'worker_a', prompt: 'Sleep until aborted.' }, coordA.id,
       )) as { workerConversationId: number }
       workerAId = wA.workerConversationId
       await waitFor(() => (kernel.conversations.getConversation(workerAId).doing ?? '').includes('bash'))
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_post',
-        { groupId: groupAId, to: ['worker_a'], kind: 'brief', body: 'Paused before restart' },
-        { conversationId: coordA.id },
+      await swarmInvoke(kernel, 'board_post',
+        { groupId: groupAId, to: ['worker_a'], kind: 'brief', body: 'Paused before restart' }, coordA.id,
       )
-      const abortRes = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'abort_worker',
-        { groupId: groupAId, name: 'worker_a' },
-        { conversationId: coordA.id },
-      )) as { aborted: boolean; settled: boolean; pausedWakeupCount?: number }
+      const abortRes = (await swarmInvoke(kernel, 'abort_worker', { groupId: groupAId, name: 'worker_a' },
+        coordA.id)) as { aborted: boolean; settled: boolean; pausedWakeupCount?: number }
       assert.equal(abortRes.aborted, true)
       assert.equal(abortRes.settled, true)
       assert.equal(abortRes.pausedWakeupCount, 1)
@@ -1222,10 +1186,8 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       const coordB = await kernel.conversations.createConversation({ title: 'Crash Window Coord', profileId: 'assistant', cwd: env1.repoDir })
       coordBId = coordB.id
       groupBId = (
-        (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-          title: 'Crash Window Squad',
-          conversationId: coordB.id,
-        })) as { groupId: string }
+        (await swarmInvoke(kernel, 'create_group',
+          { title: 'Crash Window Squad', conversationId: coordB.id, })) as { groupId: string }
       ).groupId
 
       workerErrId = (
@@ -1260,7 +1222,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       await kernel.conversations.waitForIdle(workerErrId)
 
       env1.faux.setResponses([
-        fauxAssistantMessage([fauxToolCall('bash', { command: 'sleep 30' })], { stopReason: 'toolUse' }),
+        fauxToolMsg('bash', { command: 'sleep 30' }),
       ])
       await kernel.conversations.submitInput(workerAbrtId, '[swarm_worker_brief] Task #2 for worker_abrt.', {
         origin: 'agent',
@@ -1341,9 +1303,7 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
       const detailAbrt = await app2.kernel.conversations.getConversationDetail(workerAbrtId, { limit: 20 })
       assert.equal(detailAbrt.entries.filter((e) => e.kind === 'helmx.input').length, 1, 'crash-window aborted worker must not resurrect #4')
 
-      const readB = (await app2.kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'board_read', { groupId: groupBId })) as {
-        posts: BoardPost[]
-      }
+      const readB = { posts: await readBoardPosts(app2.kernel, groupBId) }
       const errBlocker = readB.posts.find((p) => p.from === 'system' && p.kind === 'blocker' && p.body.includes('@worker_err'))
       assert.ok(errBlocker !== undefined, 'crash-window error worker must emit [blocker]')
       assert.deepEqual(errBlocker!.refs, [1], 'crash-window blocker must cite delivered #1, not undelivered #3')
@@ -1478,15 +1438,8 @@ describe('builtin:swarm crash replay & boot reconciliation', { concurrent: true 
     faux2.setResponses([
       () => {
         workerSawOnline = kernel2Ref?.envFabric.isOnline('swarm-grace-node') === true
-        return fauxAssistantMessage(
-          [
-            fauxToolCall('swarm_board_post', {
-              to: ['coordinator'],
-              kind: 'done',
-              body: 'Remote wakeup completed after node reconnected.',
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        return fauxToolMsg('swarm_board_post',
+          { to: ['coordinator'], kind: 'done', body: 'Remote wakeup completed after node reconnected.', },
         )
       },
       fauxAssistantMessage('Worker finished remote wakeup.'),

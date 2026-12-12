@@ -12,14 +12,11 @@ import { strict as assert } from 'node:assert'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HelmxError, type ConversationSummary, type HostSkillReadOptions } from '@helmx/protocol'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
@@ -31,30 +28,14 @@ import {
   type WorkflowServiceHost,
 } from '../src/workflow/runs/index.js'
 import { MAX_SCRIPT_LENGTH } from '../src/workflow/dsl/index.js'
+import { assertRejectsCode, cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
 
-function makeStateStore() {
-  return createMemoryKvStore()
-}
+const makeStateStore = () => createMemoryKvStore()
 
-const host: WorkflowServiceHost = {
-  async spawnAgent() {
-    throw new Error('no spawn in this suite')
-  },
-  async invokeAction() {
-    throw new Error('no actions')
-  },
-  listActions() {
-    return []
-  },
-  getConversation: () => {
-    throw new Error('no conversations in this suite')
-  },
-  async abortConversationGuarded() {},
-  emitEvent() {},
-  async runGate() {
-    return { ok: true, output: '' }
-  },
-}
+const host: WorkflowServiceHost = makeWorkflowServiceHost({
+  getConversation: () => { throw new Error('no conversations in this suite') },
+})
 
 const GOOD_SCRIPT = [
   'export const meta = { name: "release", description: "发布流程" }',
@@ -63,15 +44,10 @@ const GOOD_SCRIPT = [
 
 let root: string
 
-beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), 'helmx-wf-library-'))
-})
+beforeAll(async () => { root = await makeTempDir('helmx-wf-library-') })
+afterAll(async () => { await cleanupDir(root) })
 
-afterAll(async () => {
-  rmSync(root, { recursive: true, force: true })
-})
-
-/** 断言 HelmxError（同步或异步；code + 可选 status / message 正则）。 */
+/** 断言 HelmxError（同步；code + 可选 message 正则）。 */
 function assertHelmxError(fn: () => unknown, code: string, messageRe?: RegExp): HelmxError {
   try {
     fn()
@@ -89,16 +65,9 @@ async function assertHelmxErrorAsync(
   code: string,
   opts?: { status?: number; messageRe?: RegExp },
 ): Promise<HelmxError> {
-  try {
-    await fn()
-  } catch (error) {
-    assert.ok(error instanceof HelmxError, `应抛 HelmxError（实得 ${String(error)}）`)
-    assert.equal(error.code, code)
-    if (opts?.status !== undefined) assert.equal(error.status, opts.status)
-    if (opts?.messageRe !== undefined) assert.match(error.message, opts.messageRe)
-    return error
-  }
-  throw new Error(`应抛 ${code}，实际未抛出`)
+  const err = (await assertRejectsCode(fn, code, opts?.status)) as HelmxError
+  if (opts?.messageRe !== undefined) assert.match(err.message, opts.messageRe)
+  return err
 }
 
 function makeMemoryExecutionEnv(nodeId: string, files: Record<string, string>): ExecutionEnv {

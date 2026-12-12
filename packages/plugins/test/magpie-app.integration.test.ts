@@ -1,15 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { test } from 'vitest'
-import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { runCli } from '../../cli/src/index.js'
-import { makeFauxProvider } from './helpers/plugin-test-env.js'
+import { useTempDir } from './helpers/plugin-test-env.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
 
 // 真实 app / HTTP / CLI / PluginHost；唯一受控边界是本地 Magpie HTTP 服务。
 async function gatewayFixture() {
@@ -83,162 +81,128 @@ async function gatewayFixture() {
   }
 }
 
-test('Magpie 默认启用：启动即注册 provider、actions 与 settings.panel / commandPalette UI，且与 KernelRuntimeOptions.providers 共存', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'helmx-magpie-default-'))
-  const faux = makeFauxProvider()
-  const app = await createHelmx({
-    buildProvider: createPluginBuildProvider(),
-    dataDir,
-    cwd: dataDir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
-  try {
-    const plugin = app.kernel.plugins.list().find((item) => item.id === 'builtin:magpie')
-    assert.ok(plugin)
-    assert.equal(plugin.enabled, true)
+test('Magpie 默认启用：启动即注册 provider、actions 与 settings.panel / commandPalette UI，且与 KernelRuntimeOptions.providers 共存',
+  async (t) => {
+  const { kernel } = await openHelmxApp({ t, prefix: 'helmx-magpie-default-' })
+  const plugin = kernel.plugins.list().find((item) => item.id === 'builtin:magpie')
+  assert.ok(plugin && plugin.enabled === true)
 
-    const providers = app.kernel.models.listModelProviders()
-    const magpie = providers.find((provider) => provider.id === 'magpie')
-    assert.ok(magpie)
-    assert.equal(magpie.pluginId, 'builtin:magpie')
-    assert.equal(magpie.dynamic, true)
-    assert.ok(providers.some((provider) => provider.id === 'faux'))
+  const providers = kernel.models.listModelProviders()
+  const magpie = providers.find((provider) => provider.id === 'magpie')
+  assert.ok(magpie && magpie.pluginId === 'builtin:magpie' && magpie.dynamic === true)
+  assert.ok(providers.some((provider) => provider.id === 'faux'))
 
-    const actions = app.kernel.plugins
-      .listActions()
-      .filter((action) => action.pluginId === plugin.id)
-      .map((action) => action.id)
-      .sort()
-    assert.deepEqual(actions, ['quota', 'refresh', 'status'])
+  const actions = kernel.plugins.listActions().filter((a) => a.pluginId === plugin.id).map((a) => a.id).sort()
+  assert.deepEqual(actions, ['quota', 'refresh', 'status'])
 
-    const ui = app.kernel.plugins.listUi().filter((item) => item.pluginId === plugin.id)
-    assert.ok(ui.some((item) => item.surface === 'settings.panel'))
-    assert.ok(ui.some((item) => item.surface === 'commandPalette'))
-    assert.equal(app.kernel.plugins.getConfigSchema(plugin.id).apiKey?.secret, true)
-  } finally {
-    await app.close()
-    await rm(dataDir, { recursive: true, force: true })
-  }
+  const ui = kernel.plugins.listUi().filter((item) => item.pluginId === plugin.id)
+  assert.ok(ui.some((item) => item.surface === 'settings.panel'))
+  assert.ok(ui.some((item) => item.surface === 'commandPalette'))
+  assert.equal(kernel.plugins.getConfigSchema(plugin.id).apiKey?.secret, true)
 })
 
-test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→缓存重启→停用→重启用；密钥不出站', async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), 'helmx-magpie-app-'))
+test('Magpie 经真实组合层默认启用→配置切换→刷新/HTTP/CLI→缓存重启→停用→重启用；密钥不出站', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-magpie-app-')
   const gateway = await gatewayFixture()
   const gateway2 = await gatewayFixture()
-  let app: Awaited<ReturnType<typeof createHelmx>> | undefined
-  let hub: Awaited<ReturnType<typeof startHub>> | undefined
-  let releaseCredential: (() => void) | undefined
-  try {
-    app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
-    assert.equal(app.kernel.plugins.list().find((plugin) => plugin.id === 'builtin:magpie')?.enabled, true)
-    await app.kernel.plugins.setConfig('builtin:magpie', { gatewayUrl: gateway.root, apiKey: gateway.token })
-    await app.kernel.plugins.invokeAction('builtin:magpie', 'refresh', {})
-    const summary = app.kernel.models.listModelProviders().find((provider) => provider.id === 'magpie')
-    assert.ok(summary)
-    assert.equal(summary.pluginId, 'builtin:magpie')
-    assert.equal(summary.dynamic, true)
-    assert.equal(summary.modelCount, 3)
-    assert.deepEqual((await app.kernel.models.listModels()).models.filter((model) => model.provider === 'magpie').map((model) => model.modelId).sort(), [
-      'anthropic/claude-sonnet-4-6', 'fixture/responses', 'group/fixture-smart',
-    ])
-    assert.ok((await app.kernel.models.listModels()).models.filter((model) => model.provider === 'magpie').every((model) => model.available))
-    assert.ok(app.kernel.plugins.listUi().some((item) => item.pluginId === 'builtin:magpie' && item.surface === 'settings.panel'))
-    assert.ok(!app.kernel.plugins.listUi().some((item) => item.pluginId === 'builtin:magpie' && item.surface === 'composer.pill'), 'magpie 不再向 composer 注册占位胶囊')
+  t.onTestFinished(async () => {
+    await gateway2.close().catch(() => {})
+    await gateway.close().catch(() => {})
+  })
 
-    // 使用真实 Harness 与 SDK 发起三种原生协议请求，响应只来自受控本地网关。
-    for (const [model, text, path] of [
-      ['group/fixture-smart', 'fixture chat reply', '/v1/chat/completions'],
-      ['fixture/responses', 'fixture responses reply', '/v1/responses'],
-      ['anthropic/claude-sonnet-4-6', 'fixture anthropic reply', '/v1/messages'],
-    ] as const) {
-      await app.kernel.conversations.updateConversation(1, { model: `magpie/${model}` })
-      await app.kernel.conversations.submitInput(1, '受控协议验收')
-      await app.kernel.conversations.waitForIdle(1)
-      const detail = await app.kernel.conversations.getConversationDetail(1, { limit: 100 })
-      const answer = [...detail.entries].reverse().find((entry) => entry.kind === 'pi.assistant')
-      assert.ok(JSON.stringify(answer).includes(text), `原生请求 ${path} 应完成回答：${JSON.stringify(answer)}`)
-      assert.ok(gateway.requests.includes(path), `应请求精确协议路径 ${path}`)
-    }
+  const h1 = await openHelmxApp({ t, dataDir })
+  assert.equal(h1.kernel.plugins.list().find((plugin) => plugin.id === 'builtin:magpie')?.enabled, true)
+  await h1.kernel.plugins.setConfig('builtin:magpie', { gatewayUrl: gateway.root, apiKey: gateway.token })
+  await h1.kernel.plugins.invokeAction('builtin:magpie', 'refresh', {})
+  const summary = h1.kernel.models.listModelProviders().find((provider) => provider.id === 'magpie')
+  assert.ok(summary && summary.pluginId === 'builtin:magpie' && summary.dynamic === true && summary.modelCount === 3)
+  const magpieModels = (await h1.kernel.models.listModels()).models.filter((m) => m.provider === 'magpie')
+  assert.deepEqual(magpieModels.map((m) => m.modelId).sort(),
+    ['anthropic/claude-sonnet-4-6', 'fixture/responses', 'group/fixture-smart'])
+  assert.ok(magpieModels.every((m) => m.available))
+  assert.ok(h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
+  assert.ok(!h1.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'composer.pill'))
 
-    hub = await startHub({ kernel: app.kernel, port: 0 })
-    const credential = app.kernel.processTokens.createProcessToken()
-    releaseCredential = credential.dispose
-    const env = {
-      HELMX_HUB_URL: hub.url,
-      HELMX_DATA_DIR: join(dataDir, 'cli'),
-      HELMX_TOKEN: credential.tokenForScope({ nodeId: 'local', conversationId: 1 }),
-      HELMX_CONVERSATION_ID: '1',
-    }
-    async function cli(args: string[]) {
-      let out = '', err = ''
-      const code = await runCli([...args, '--json'], { env, stdout: (text) => { out += text }, stderr: (text) => { err += text } })
-      assert.equal(code, 0, err)
-      assert.ok(!(out + err).includes(gateway.token), 'CLI 不得泄漏网关密钥')
-      return JSON.parse(out)
-    }
-    const status = await cli(['magpie', 'status', '--current'])
-    assert.equal(status.gatewayUrl, gateway.root)
-    assert.equal(status.reachable, true)
-    assert.equal(gateway.requests.includes('/v1/magpie/trace'), false, '不再请求 /v1/magpie/trace')
-    await cli(['models', 'refresh', '--provider', 'magpie'])
-    const config = await cli(['plugins', 'config', 'builtin:magpie'])
-    assert.equal(config.values.apiKey, '******')
-    const catalog = await cli(['models', 'providers'])
-    assert.equal(catalog.find((provider: { id: string }) => provider.id === 'magpie')?.pluginId, 'builtin:magpie')
-    // Windows 无 POSIX mode（NTFS 走 ACL），跳过 0600 模式位断言。
-    if (process.platform !== 'win32') {
-      assert.equal((await stat(join(dataDir, 'credentials.json'))).mode & 0o777, 0o600)
-    }
-    assert.ok(!(await readFile(join(dataDir, 'models-store.json'), 'utf8')).includes(gateway.token))
-
-    // 凭据/静态供应商热重建不能遗失插件注册的动态供应商。
-    await app.kernel.credentials.set('fixture-unused', 'fixture-other-key')
-    await app.kernel.models.reloadModels()
-    assert.equal(app.kernel.models.listModelProviders().find((provider) => provider.id === 'magpie')?.modelCount, 3)
-    const events: string[] = []
-    const off = app.kernel.events.subscribe((frame) => { events.push(frame.event.type) })
-    gateway.fail()
-    const failed = await app.kernel.models.refreshModels({ providers: ['magpie'] })
-    off()
-    assert.match(failed.errors.magpie ?? '', /fixture gateway unavailable|503/)
-    assert.ok(events.includes('models.changed'), 'CLI/后台刷新必须通知 Web 更新目录')
-    assert.equal(failed.providerCatalog.find((provider) => provider.id === 'magpie')?.modelCount, 3, '刷新失败保留上次已知目录')
-
-    await hub.close(); hub = undefined
-    releaseCredential(); releaseCredential = undefined
-    await app.close(); app = undefined
-    app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir })
-    assert.equal(app.kernel.plugins.list().find((plugin) => plugin.id === 'builtin:magpie')?.enabled, true)
-    assert.equal(app.kernel.models.listModelProviders().find((provider) => provider.id === 'magpie')?.modelCount, 3, '重启离线恢复目录')
-    // 等待本周期目录刷新终态，再检查停用、停用期配置切换不连网关、以及重启用恢复路径。
-    await app.kernel.models.refreshModels({ providers: ['magpie'] })
-    // 会话 #1 曾使用 magpie/* 模型（conversation_model 占用）：知情后 force 停用。
-    await app.kernel.plugins.disable('builtin:magpie', { force: true })
-    assert.ok(!app.kernel.models.listModelProviders().some((provider) => provider.id === 'magpie'))
-    assert.ok(!(await app.kernel.models.listModels()).models.some((model) => model.provider === 'magpie'))
-    assert.ok(!app.kernel.plugins.listUi().some((item) => item.pluginId === 'builtin:magpie'))
-    assert.ok(!app.kernel.plugins.listActions().some((action) => action.pluginId === 'builtin:magpie'))
-
-    // 停用状态下切换配置不得连接新网关
-    await app.kernel.plugins.setConfig('builtin:magpie', { gatewayUrl: gateway2.root, apiKey: gateway2.token })
-    assert.equal(gateway2.requests.length, 0, '配置停用插件不应连接网关')
-
-    // 重启用：恢复 provider、动作与 UI，并从新网关刷新目录
-    await app.kernel.plugins.enable('builtin:magpie')
-    await app.kernel.plugins.invokeAction('builtin:magpie', 'refresh', {})
-    const reenabled = app.kernel.models.listModelProviders().find((provider) => provider.id === 'magpie')
-    assert.ok(reenabled)
-    assert.equal(reenabled.modelCount, 3)
-    assert.ok(gateway2.requests.includes('/v1/models'))
-    assert.ok(app.kernel.plugins.listUi().some((item) => item.pluginId === 'builtin:magpie' && item.surface === 'settings.panel'))
-    assert.ok(app.kernel.plugins.listActions().some((action) => action.pluginId === 'builtin:magpie' && action.id === 'refresh'))
-  } finally {
-    await hub?.close()
-    releaseCredential?.()
-    await app?.close()
-    await gateway2.close()
-    await gateway.close()
-    await rm(dataDir, { recursive: true, force: true })
+  for (const [model, text, path] of [
+    ['group/fixture-smart', 'fixture chat reply', '/v1/chat/completions'],
+    ['fixture/responses', 'fixture responses reply', '/v1/responses'],
+    ['anthropic/claude-sonnet-4-6', 'fixture anthropic reply', '/v1/messages'],
+  ] as const) {
+    await h1.kernel.conversations.updateConversation(1, { model: `magpie/${model}` })
+    await h1.kernel.conversations.submitInput(1, '受控协议验收')
+    await h1.kernel.conversations.waitForIdle(1)
+    const detail = await h1.kernel.conversations.getConversationDetail(1, { limit: 100 })
+    const answer = [...detail.entries].reverse().find((entry) => entry.kind === 'pi.assistant')
+    assert.ok(JSON.stringify(answer).includes(text), `原生请求 ${path} 应完成回答：${JSON.stringify(answer)}`)
+    assert.ok(gateway.requests.includes(path), `应请求精确协议路径 ${path}`)
   }
+
+  const hub = await startHub({ kernel: h1.kernel, port: 0 })
+  const credential = h1.kernel.processTokens.createProcessToken()
+  t.onTestFinished(async () => {
+    credential.dispose()
+    await hub.close().catch(() => {})
+  })
+  const env = {
+    HELMX_HUB_URL: hub.url,
+    HELMX_DATA_DIR: join(dataDir, 'cli'),
+    HELMX_TOKEN: credential.tokenForScope({ nodeId: 'local', conversationId: 1 }),
+    HELMX_CONVERSATION_ID: '1',
+  }
+  async function cli(args: string[]) {
+    let out = '', err = ''
+    const code = await runCli([...args, '--json'],
+      { env, stdout: (text) => { out += text }, stderr: (text) => { err += text } })
+    assert.equal(code, 0, err)
+    assert.ok(!(out + err).includes(gateway.token), 'CLI 不得泄漏网关密钥')
+    return JSON.parse(out)
+  }
+  const status = await cli(['magpie', 'status', '--current'])
+  assert.equal(status.gatewayUrl, gateway.root)
+  assert.equal(status.reachable, true)
+  assert.equal(gateway.requests.includes('/v1/magpie/trace'), false)
+  await cli(['models', 'refresh', '--provider', 'magpie'])
+  assert.equal((await cli(['plugins', 'config', 'builtin:magpie'])).values.apiKey, '******')
+  assert.equal((await cli(['models', 'providers'])).find((p: { id: string }) => p.id === 'magpie')?.pluginId,
+    'builtin:magpie')
+  if (process.platform !== 'win32') {
+    assert.equal((await stat(join(dataDir, 'credentials.json'))).mode & 0o777, 0o600)
+  }
+  assert.ok(!(await readFile(join(dataDir, 'models-store.json'), 'utf8')).includes(gateway.token))
+
+  await h1.kernel.credentials.set('fixture-unused', 'fixture-other-key')
+  await h1.kernel.models.reloadModels()
+  assert.equal(h1.kernel.models.listModelProviders().find((p) => p.id === 'magpie')?.modelCount, 3)
+  const events: string[] = []
+  const off = h1.kernel.events.subscribe((frame) => { events.push(frame.event.type) })
+  gateway.fail()
+  const failed = await h1.kernel.models.refreshModels({ providers: ['magpie'] })
+  off()
+  assert.match(failed.errors.magpie ?? '', /fixture gateway unavailable|503/)
+  assert.ok(events.includes('models.changed'))
+  assert.equal(failed.providerCatalog.find((p) => p.id === 'magpie')?.modelCount, 3)
+
+  await hub.close()
+  credential.dispose()
+  await h1.close()
+
+  const h2 = await openHelmxApp({ t, dataDir })
+  assert.equal(h2.kernel.plugins.list().find((p) => p.id === 'builtin:magpie')?.enabled, true)
+  assert.equal(h2.kernel.models.listModelProviders().find((p) => p.id === 'magpie')?.modelCount, 3)
+  await h2.kernel.models.refreshModels({ providers: ['magpie'] })
+  await h2.kernel.plugins.disable('builtin:magpie', { force: true })
+  assert.ok(!h2.kernel.models.listModelProviders().some((p) => p.id === 'magpie'))
+  assert.ok(!(await h2.kernel.models.listModels()).models.some((m) => m.provider === 'magpie'))
+  assert.ok(!h2.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie'))
+  assert.ok(!h2.kernel.plugins.listActions().some((a) => a.pluginId === 'builtin:magpie'))
+
+  await h2.kernel.plugins.setConfig('builtin:magpie', { gatewayUrl: gateway2.root, apiKey: gateway2.token })
+  assert.equal(gateway2.requests.length, 0)
+
+  await h2.kernel.plugins.enable('builtin:magpie')
+  await h2.kernel.plugins.invokeAction('builtin:magpie', 'refresh', {})
+  assert.equal(h2.kernel.models.listModelProviders().find((p) => p.id === 'magpie')?.modelCount, 3)
+  assert.ok(gateway2.requests.includes('/v1/models'))
+  assert.ok(h2.kernel.plugins.listUi().some((i) => i.pluginId === 'builtin:magpie' && i.surface === 'settings.panel'))
+  assert.ok(h2.kernel.plugins.listActions().some((a) => a.pluginId === 'builtin:magpie' && a.id === 'refresh'))
 })

@@ -21,15 +21,10 @@
  * 全程无 Hub、无端口监听；finally 杀干净子进程并删除临时目录。
  * 每用例 timeout: 60_000；运行命令带总超时（timeout 50s tsx --test 本文件）。
  */
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { afterAll, describe, test } from 'vitest'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { cpSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { spawn } from 'node:child_process'
-import { createRequire } from 'node:module'
 import { setTimeout as delay } from 'node:timers/promises'
 import assert from 'node:assert/strict'
 
@@ -39,88 +34,28 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { Harness, createRegistry } from '@earendil-works/pi-durable'
 import { type HelmxEventFrame, type PluginDefinition } from '@helmx/protocol'
 
-import { KernelRuntime } from '@helmx/kernel'
-import { isForcedKillExit, sanitizedHostEnv } from '@helmx/test-kit/node'
 import { openHelmxDatabase } from '@helmx/kernel/testing'
-import { createPlatform } from '@helmx/platform'
-import { createEnvFabric } from '@helmx/envfabric'
 import { createWorkflowPlugin } from '../src/workflow.js'
 import { createWorktreePlugin } from '../src/worktree.js'
-import { createMemoryKvStore, WorkflowService, type RunHeader, type WorkflowServiceHost } from '../src/workflow/runs/index.js'
-import { createGitTemplate, makeFauxProvider } from './helpers/plugin-test-env.js'
-
-const require = createRequire(import.meta.url)
-// fileURLToPath (not URL.pathname): pathname keeps a leading '/' before the drive letter on Windows
-// ('/D:/...'), which resolves to a non-existent cwd and makes spawn fail with ENOENT.
-const PLUGINS_PKG_DIR = fileURLToPath(new URL('../', import.meta.url))
-const REPO_ROOT = resolve(PLUGINS_PKG_DIR, '../..')
-const TSX_TSCONFIG_PATH = join(REPO_ROOT, 'tsconfig.dev.json')
-const PI_AI_FAUX_URL = import.meta.resolve('@earendil-works/pi-ai/providers/faux')
-
-const DIST_DEPS = [
-  join(REPO_ROOT, 'packages/protocol/dist/index.js'),
-  join(REPO_ROOT, 'packages/env-io/dist/index.js'),
-  join(REPO_ROOT, 'packages/kernel/dist/index.js'),
-  join(REPO_ROOT, 'packages/plugin-build/dist/index.js'),
-  join(REPO_ROOT, 'packages/plugins/dist/workflow.js'),
-  join(REPO_ROOT, 'packages/plugins/dist/worktree.js'),
-]
-const SEEDER_USE_DIST = DIST_DEPS.every((p) => existsSync(p))
-const KERNEL_URL = SEEDER_USE_DIST
-  ? pathToFileURL(join(REPO_ROOT, 'packages/kernel/dist/index.js')).href
-  : import.meta.resolve('@helmx/kernel')
-const PLATFORM_URL = SEEDER_USE_DIST
-  ? pathToFileURL(join(REPO_ROOT, 'packages/platform/dist/index.js')).href
-  : import.meta.resolve('@helmx/platform')
-const ENVFABRIC_URL = SEEDER_USE_DIST
-  ? pathToFileURL(join(REPO_ROOT, 'packages/envfabric/dist/index.js')).href
-  : import.meta.resolve('@helmx/envfabric')
-const PLUGIN_BUILD_URL = SEEDER_USE_DIST
-  ? pathToFileURL(join(REPO_ROOT, 'packages/plugin-build/dist/index.js')).href
-  : import.meta.resolve('@helmx/plugin-build')
-const WORKFLOW_URL = pathToFileURL(
-  SEEDER_USE_DIST
-    ? join(REPO_ROOT, 'packages/plugins/dist/workflow.js')
-    : join(REPO_ROOT, 'packages/plugins/src/workflow.ts'),
-).href
-const WORKTREE_URL = pathToFileURL(
-  SEEDER_USE_DIST
-    ? join(REPO_ROOT, 'packages/plugins/dist/worktree.js')
-    : join(REPO_ROOT, 'packages/plugins/src/worktree.ts'),
-).href
-
-let cachedTsxLoaderArgs: readonly string[] | undefined
-function tsxDirectArgs(): readonly string[] {
-  if (cachedTsxLoaderArgs === undefined) {
-    const preflight = require.resolve('tsx/preflight')
-    const loader = pathToFileURL(require.resolve('tsx')).href
-    cachedTsxLoaderArgs = ['--require', preflight, '--import', loader]
-  }
-  return cachedTsxLoaderArgs
-}
-
-function spawnSeederProcess(
-  scriptDir: string,
-  baseName: string,
-  scriptBody: string,
-  env: Record<string, string>,
-): ReturnType<typeof spawn> {
-  const scriptPath = join(scriptDir, `${baseName}.${SEEDER_USE_DIST ? 'mjs' : 'mts'}`)
-  writeFileSync(scriptPath, scriptBody, 'utf8')
-  const spawnArgs = SEEDER_USE_DIST ? [scriptPath] : [...tsxDirectArgs(), scriptPath]
-  return spawn(process.execPath, spawnArgs, {
-    cwd: PLUGINS_PKG_DIR,
-    // sanitizedHostEnv (not a PATH-only env): Windows children need SystemRoot/etc. from the host
-    // environment to start at all; only host-managed HELMX_* vars are stripped.
-    env: sanitizedHostEnv({
-      HOME: scriptDir,
-      ...(SEEDER_USE_DIST ? {} : { TSX_TSCONFIG_PATH }),
-      HELMX_WATCHDOG_INTERVAL_MS: '0',
-      ...env,
-    }),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-}
+import { createMemoryKvStore, WorkflowService, type RunHeader } from '../src/workflow/runs/index.js'
+import {
+  cleanupDir,
+  createGitTemplate,
+  makeTempDir,
+  openMinimalRuntime,
+  createTempDir,
+} from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost } from './helpers/workflow-plugin-host-harness.js'
+import {
+  ENVFABRIC_URL,
+  KERNEL_URL,
+  PI_AI_FAUX_URL,
+  PLATFORM_URL,
+  PLUGIN_BUILD_URL,
+  WORKFLOW_URL,
+  WORKTREE_URL,
+  spawnSigkillSeeder,
+} from './helpers/workflow-recovery-harness.js'
 
 const gitTemplate = createGitTemplate()
 afterAll(() => gitTemplate.cleanup())
@@ -136,10 +71,7 @@ const ROOT = ROOT_CONVERSATION_ID
 test('恢复顺序: prepareRecovery 先收集子会话落标记，init 才 abortConversation 并标 failed/interrupted，通知恰一次', async (t) => {
   const calls: string[] = []
   const kv = createMemoryKvStore<RunHeader>()
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-order-'))
-  t.onTestFinished(() => {
-    rmSync(dataDir, { recursive: true, force: true })
-  })
+  const dataDir = createTempDir(t, 'helmx-bg-order-')
   const CHILD = 42
   const now = Date.now()
   kv.set('wf_seed_order', {
@@ -157,25 +89,11 @@ test('恢复顺序: prepareRecovery 先收集子会话落标记，init 才 abort
     nodes: [{ id: 'subagent-0', kind: 'agent', label: 'subagent:worker', status: 'running', startedAt: now, conversationId: CHILD }],
   })
   const settled: string[] = []
-  const host: WorkflowServiceHost = {
-    spawnAgent: async () => {
-      throw new Error('本用例不 spawn')
-    },
-    invokeAction: async () => {
-      throw new Error('本用例不调用 action')
-    },
-    listActions: () => [],
-    getConversation: () => {
-      throw new Error('本用例不读会话')
-    },
-    abortConversationGuarded: async (id) => {
-      calls.push(`abort:${id}`)
-    },
-    emitEvent: () => {},
-    onBackgroundAgentSettled: async (summary) => {
-      settled.push(`${summary.id}:${summary.status}`)
-    },
-  }
+  const host = makeWorkflowServiceHost({
+    getConversation: () => { throw new Error('本用例不读会话') },
+    abortConversationGuarded: async (id) => { calls.push(`abort:${id}`) },
+    onBackgroundAgentSettled: async (summary) => { settled.push(`${summary.id}:${summary.status}`) },
+  })
   const svc = new WorkflowService({ dataDir, kv, host, autoRecoverOnRestart: false })
 
   await svc.prepareRecovery()
@@ -254,49 +172,28 @@ process.kill(process.pid, 'SIGKILL')
 let sharedSeedDir: string | undefined
 let sharedSeedPromise: Promise<{ dataDir: string; childId: number }> | undefined
 
-afterAll(() => {
-  if (sharedSeedDir) rmSync(sharedSeedDir, { recursive: true, force: true })
+afterAll(async () => {
+  if (sharedSeedDir) await cleanupDir(sharedSeedDir)
 })
 
 async function getSharedSigkillSeed(): Promise<{ dataDir: string; childId: number }> {
   if (sharedSeedPromise) return await sharedSeedPromise
   sharedSeedPromise = (async () => {
-    const templateDataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-seed-tpl-'))
+    const templateDataDir = await makeTempDir('helmx-bg-seed-tpl-')
     sharedSeedDir = templateDataDir
-    const scriptDir = mkdtempSync(join(tmpdir(), 'helmx-bg-seed-'))
-    let child: ReturnType<typeof spawn> | undefined
+    const scriptDir = await makeTempDir('helmx-bg-seed-')
     try {
-      child = spawnSeederProcess(scriptDir, 'seed', seederSource(KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL, ENVFABRIC_URL), {
-        HELMX_SEED_DIR: templateDataDir,
-        HELMX_DATA_DIR: templateDataDir,
-      })
-      let childId = 0
-      await Promise.race([
-        new Promise<void>((resolve, reject) => {
-          let out = ''
-          let err = ''
-          child!.stdout!.on('data', (d: Buffer) => {
-            out += d.toString()
-            const m = /CHILD=(\d+)/.exec(out)
-            if (m) childId = Number(m[1])
-          })
-          child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-          child!.on('close', (code, signal) => {
-            // 自杀式 process.kill(SIGKILL)：POSIX 报 code=137/signal=null；Windows 走 TerminateProcess（code=1），
-            // 仅当已收到 CHILD= 就绪行（其后唯一语句就是自杀）才认定为强杀。
-            if (!isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+/.test(out) })) {
-              reject(new Error(`seeder 必须死于 SIGKILL（实际 code=${code} signal=${signal}）：${out}${err}`.slice(0, 2000)))
-            } else resolve()
-          })
-          child!.on('error', reject)
-        }),
-        delay(30_000, undefined, { ref: false }).then(() => { throw new Error('seeder 30s 未退出') }),
-      ])
+      const out = await spawnSigkillSeeder(
+        scriptDir,
+        seederSource(KERNEL_URL, PI_AI_FAUX_URL, PLATFORM_URL, ENVFABRIC_URL),
+        /CHILD=\d+/,
+        { HELMX_SEED_DIR: templateDataDir, HELMX_DATA_DIR: templateDataDir },
+      )
+      const childId = Number(/CHILD=(\d+)/.exec(out)?.[1] ?? 0)
       assert.ok(childId > 1, `必须拿到子会话 ID（收到 ${childId}）`)
       return { dataDir: templateDataDir, childId }
     } finally {
-      if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
-      rmSync(scriptDir, { recursive: true, force: true })
+      await cleanupDir(scriptDir)
     }
   })()
   return await sharedSeedPromise
@@ -335,16 +232,11 @@ describe('后台子代理与工作流 SIGKILL 恢复（并发隔离用例）', {
 test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落 abort 标记零模型调用；init 终止后父收 interrupted 报告；resume 原子会话执行新输入', async (t) => {
   const seed = await getSharedSigkillSeed()
   const childId = seed.childId
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-restart-'))
+  const dataDir = createTempDir(t, 'helmx-bg-restart-')
   cpSync(seed.dataDir, dataDir, { recursive: true })
   {
     // ---- 2) 重启进程：KernelRuntime(autoResume:false) + builtin:workflow 插件（app 同款顺序）----
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-    t.onTestFinished(async () => {
-      await kernel.close().catch(() => {})
-      rmSync(dataDir, { recursive: true, force: true })
-    })
+    const { kernel, faux } = await openMinimalRuntime([], { t, dataDir, autoStart: false })
     const rootInputs: Array<{ conversationId: number; origin?: string; kind?: string }> = []
     kernel.events.subscribe((frame: HelmxEventFrame) => {
       const e = frame.event as { type?: string; conversationId?: number; entry?: { kind?: string; data?: { origin?: string; meta?: { kind?: string } } } }
@@ -453,16 +345,11 @@ test('真实恢复: SIGKILL 遗留子会话仍 paused 时 prepareRecovery 只落
 test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 resume；human 归属在恢复窗口同样拒绝；start 后同方法回落普通中止语义', async (t) => {
   const seed = await getSharedSigkillSeed()
   const childId = seed.childId
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-bg-restart3-'))
+  const dataDir = createTempDir(t, 'helmx-bg-restart3-')
   cpSync(seed.dataDir, dataDir, { recursive: true })
   {
     // 重启（不注册任何插件、autoResume:false：调度器保持 paused，恢复屏障窗口）。
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider], autoResume: false })
-    t.onTestFinished(async () => {
-      await kernel.close().catch(() => {})
-      rmSync(dataDir, { recursive: true, force: true })
-    })
+    const { kernel, faux } = await openMinimalRuntime([], { t, dataDir, autoStart: false })
 
     // human 红线覆盖恢复窗口：paused 相位对 human 归属会话拒绝持久标记。
     kernel.ownership.markOwnership(childId, 'human')
@@ -501,8 +388,8 @@ test('相位自适应 guarded 中止: paused 时逐会话落持久标记且不 r
 test('同步工作流全覆盖收敛：SIGKILL 与 graceful close() 均回收遗留原生子会话、run phase 收敛为 settled 且绝不通知父会话', async (t) => {
   // ---- A) SIGKILL 中断同步工作流 ----
   const runSigkillSync = async (): Promise<void> => {
-    const sigkillDir = mkdtempSync(join(tmpdir(), 'helmx-sync-sigkill-'))
-    const seedDir = mkdtempSync(join(tmpdir(), 'helmx-sync-seed-'))
+    const sigkillDir = createTempDir(t, 'helmx-sync-sigkill-')
+    const seedDir = createTempDir(t, 'helmx-sync-seed-')
     const syncScript = `import { setTimeout as delay } from 'node:timers/promises'
 import { fauxAssistantMessage, fauxProvider } from ${JSON.stringify(PI_AI_FAUX_URL)}
 import { KernelRuntime } from ${JSON.stringify(KERNEL_URL)}
@@ -538,59 +425,17 @@ await kernel.kvStore.flush()
 await new Promise((resolve) => process.stdout.write('CHILD=' + childId + ',RUN=' + run.id + '\\n', resolve))
 process.kill(process.pid, 'SIGKILL')
 `
-    let child: ReturnType<typeof spawn> | undefined
-    let kernelAfterKill: KernelRuntime | undefined
-    t.onTestFinished(async () => {
-      if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
-      await kernelAfterKill?.close().catch(() => {})
-      rmSync(seedDir, { recursive: true, force: true })
-      rmSync(sigkillDir, { recursive: true, force: true })
+    const out = await spawnSigkillSeeder(seedDir, syncScript, /CHILD=\d+,RUN=\S+/, {
+      HELMX_SEED_DIR: sigkillDir,
+      HELMX_DATA_DIR: sigkillDir,
     })
+    const m = /CHILD=(\d+),RUN=([^\s]+)/.exec(out)
+    const childId = Number(m?.[1] ?? 0)
+    const runId = m?.[2] ?? ''
+    assert.ok(childId > 1 && runId !== '')
 
-    try {
-      child = spawnSeederProcess(seedDir, 'sync-seed', syncScript, {
-        HELMX_SEED_DIR: sigkillDir,
-        HELMX_DATA_DIR: sigkillDir,
-      })
-      let childId = 0
-      let runId = ''
-      await Promise.race([
-        new Promise<void>((resolve, reject) => {
-          let out = ''
-          let err = ''
-          child!.stdout!.on('data', (d: Buffer) => {
-            out += d.toString()
-            const m = /CHILD=(\d+),RUN=([^\s]+)/.exec(out)
-            if (m) {
-              childId = Number(m[1])
-              runId = m[2]!
-            }
-          })
-          child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-          child!.on('close', (code, signal) => {
-            if (isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+,RUN=\S+/.test(out) })) resolve()
-            else reject(new Error(`sync seeder exit code=${code} signal=${signal}: ${out}${err}`.slice(0, 2000)))
-          })
-          child!.on('error', reject)
-        }),
-        delay(30_000, undefined, { ref: false }).then(() => {
-          throw new Error('sync seeder 30s 未退出')
-        }),
-      ])
-      assert.ok(childId > 1 && runId !== '')
-
-      const faux = makeFauxProvider()
-      const kernel = await KernelRuntime.open({
-        execution: createEnvFabric,
-        platform: createPlatform,
-        buildProvider: createPluginBuildProvider(),
-        dataDir: sigkillDir,
-        cwd: sigkillDir,
-        model: 'faux/faux-1',
-        providers: [faux.provider],
-        autoResume: false,
-      })
-      kernelAfterKill = kernel
+    const { kernel, faux } = await openMinimalRuntime([], { t, dataDir: sigkillDir, autoStart: false })
+    {
       const rootInputs: unknown[] = []
       kernel.events.subscribe((frame: HelmxEventFrame) => {
         const e = frame.event as { type?: string; conversationId?: number; entry?: { kind?: string } }
@@ -612,32 +457,19 @@ process.kill(process.pid, 'SIGKILL')
       const settled = runs.runs.find((r) => r.id === runId)
       assert.equal(settled?.status, 'failed')
       assert.match(settled?.error ?? '', /interrupted/)
-    } finally {
-      if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
     }
   }
 
   // ---- B) graceful kernel.close() 中断同步工作流 ----
   const runGracefulSync = async (): Promise<void> => {
-    const closeDir = mkdtempSync(join(tmpdir(), 'helmx-sync-close-'))
-    const fauxC1 = makeFauxProvider({ tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } })
-    fauxC1.setResponses([fauxAssistantMessage('优雅关停期缓慢输出的同步子会话长回复内容确保仍在执行中')])
-    const k1 = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
+    const closeDir = createTempDir(t, 'helmx-sync-close-')
+    const { kernel: k1, faux: fauxC1 } = await openMinimalRuntime([], {
+      t,
       dataDir: closeDir,
-      cwd: closeDir,
-      model: 'faux/faux-1',
-      providers: [fauxC1.provider],
-      autoResume: false,
+      autoStart: false,
+      fauxOptions: { tokensPerSecond: 1, tokenSize: { min: 1, max: 1 } },
     })
-    let k2: KernelRuntime | undefined
-    t.onTestFinished(async () => {
-      await k1.close().catch(() => {})
-      await k2?.close().catch(() => {})
-      rmSync(closeDir, { recursive: true, force: true })
-    })
+    fauxC1.setResponses([fauxAssistantMessage('优雅关停期缓慢输出的同步子会话长回复内容确保仍在执行中')])
     await k1.plugins.register(createWorkflowPlugin())
     await k1.plugins.setConfig('builtin:workflow', { autoRecoverOnRestart: false })
     await k1.start()
@@ -664,17 +496,7 @@ process.kill(process.pid, 'SIGKILL')
     assert.equal(headerAfterClose.status, 'aborted')
     assert.equal(headerAfterClose.phase, 'cleanup_pending', 'host closing 时存在子会话必须落 phase=cleanup_pending')
 
-    const fauxC2 = makeFauxProvider()
-    k2 = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir: closeDir,
-      cwd: closeDir,
-      model: 'faux/faux-1',
-      providers: [fauxC2.provider],
-      autoResume: false,
-    })
+    const { kernel: k2, faux: fauxC2 } = await openMinimalRuntime([], { t, dataDir: closeDir, autoStart: false })
     const rootInputs2: unknown[] = []
     k2.events.subscribe((frame: HelmxEventFrame) => {
       const e = frame.event as { type?: string; conversationId?: number; entry?: { kind?: string } }
@@ -702,7 +524,7 @@ process.kill(process.pid, 'SIGKILL')
 // ---------------------------------------------------------------------------
 
 test('原生 isolation:worktree SIGKILL 崩溃租约与非活跃外部 executionId 孤儿租约在重启 runtime.started 后均自动回收并放行 cleanup_worktree', async (t) => {
-  const baseDir = mkdtempSync(join(tmpdir(), 'helmx-wt-sigkill-'))
+  const baseDir = createTempDir(t, 'helmx-wt-sigkill-')
   const repoDir = gitTemplate.cloneTo(join(baseDir, 'repo'))
   const dataDir = join(baseDir, 'data')
   const seedDir = join(baseDir, 'seed')
@@ -761,42 +583,14 @@ await new Promise((resolve) => process.stdout.write('CHILD=' + childId + ',RUN='
 process.kill(process.pid, 'SIGKILL')
 `
 
-  let child: ReturnType<typeof spawn> | undefined
-  let recoveredKernel: KernelRuntime | undefined
-  t.onTestFinished(async () => {
-    if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
-    await recoveredKernel?.close().catch(() => {})
-    rmSync(baseDir, { recursive: true, force: true })
+  const out = await spawnSigkillSeeder(seedDir, wtScript, /CHILD=\d+,RUN=\S+/, {
+    HELMX_SEED_DIR: dataDir,
+    HELMX_REPO_DIR: repoDir,
+    HELMX_DATA_DIR: dataDir,
   })
-
-  try {
-    child = spawnSeederProcess(seedDir, 'wt-seed', wtScript, {
-      HELMX_SEED_DIR: dataDir,
-      HELMX_REPO_DIR: repoDir,
-      HELMX_DATA_DIR: dataDir,
-    })
-    let childId = 0
-    await Promise.race([
-      new Promise<void>((resolve, reject) => {
-        let out = ''
-        let err = ''
-        child!.stdout!.on('data', (d: Buffer) => {
-          out += d.toString()
-          const m = /CHILD=(\d+),RUN=([^\s]+)/.exec(out)
-          if (m) childId = Number(m[1])
-        })
-        child!.stderr!.on('data', (d: Buffer) => { err += d.toString() })
-        child!.on('close', (code, signal) => {
-          if (isForcedKillExit({ code, signal }, { readySeen: /CHILD=\d+,RUN=\S+/.test(out) })) resolve()
-          else reject(new Error(`wt seeder exit code=${code} signal=${signal}: ${out}${err}`.slice(0, 2000)))
-        })
-        child!.on('error', reject)
-      }),
-      delay(30_000, undefined, { ref: false }).then(() => {
-        throw new Error('wt seeder 30s 未退出')
-      }),
-    ])
-    assert.ok(childId > 1)
+  const childId = Number(/CHILD=(\d+),RUN=([^\s]+)/.exec(out)?.[1] ?? 0)
+  assert.ok(childId > 1)
+  {
 
     // 在重启加载前校验真实崩溃现场已在 helmx_plugin_kv 落原生 running 租约，并同时种入 1 条外部 executionId 租约做对比。
     let nativeLeaseKeys: string[] = []
@@ -831,18 +625,7 @@ process.kill(process.pid, 'SIGKILL')
       await preDb.close()
     }
 
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      cwd: repoDir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-      autoResume: false,
-    })
-    recoveredKernel = kernel
+    const { kernel, faux } = await openMinimalRuntime([], { t, dataDir, cwd: repoDir, autoStart: false })
 
     // 刻意逆序注册（worktree 先于 workflow）：验证 reconcile 阶段按 reconcileAfter 拓扑序先收敛 workflow 遗留子会话，
     // 再回收原生工作树崩溃租约，不再依赖 Hub 注册顺序。
@@ -885,8 +668,6 @@ process.kill(process.pid, 'SIGKILL')
         `原生租约回收后 cleanup_worktree 只允许环境 /proc 限制，实得：${String(error)}`,
       )
     }
-  } finally {
-    if (child && child.exitCode === null && !child.killed) child.kill('SIGKILL')
   }
 })
 })

@@ -33,76 +33,85 @@ import {
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
 import type { AgentSpawnRequest, HelmxPluginContext, JsonSchema, PluginToolSpec } from '@helmx/protocol'
 import { HelmxError, NODE_ID_PATTERN, validateOrThrow } from '@helmx/protocol'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterAll, beforeAll, describe, it, test } from 'vitest'
+import { describe, it, test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createHelmx } from '../../hub/src/app.js'
-import { KernelRuntime, SecretStash } from '@helmx/kernel'
+import { SecretStash } from '@helmx/kernel'
 import { buildManagedEnv, runShell, type HelmxToolDeps } from '@helmx/kernel/testing'
-import { createPlatform } from '@helmx/platform'
-import { createWorkflowPlugin } from '../src/workflow.js'
 import { registerWorkflowTools } from '../src/workflow/tools.js'
 import { createWorktreePlugin } from '../src/worktree.js'
 import { createSwarmPlugin } from '../src/swarm.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { makeFauxProvider, useTempDir } from './helpers/plugin-test-env.js'
+import {
+  makeFauxProvider,
+  openMinimalRuntime,
+  createTempDir,
+  type CleanupRegistrar,
+  fauxToolMsg,
+} from './helpers/plugin-test-env.js'
+import { openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 import { createEnvFabric } from '@helmx/envfabric'
-let rootDir: string
 
-beforeAll(() => {
-  rootDir = mkdtempSync(join(tmpdir(), 'helmx-subagent-tools-test-'))
-})
+async function openHelmxEnv(t: CleanupRegistrar, prefix = 'helmx-sa-app-') {
+  const dir = createTempDir(t, prefix)
+  const faux = makeFauxProvider()
+  const app = await createHelmx({
+    buildProvider: createPluginBuildProvider(),
+    dataDir: dir,
+    cwd: dir,
+    model: 'faux/faux-1',
+    providers: [faux.provider],
+  })
+  t.onTestFinished(() => app.close().catch(() => {}))
+  return { dir, faux, app }
+}
 
-afterAll(() => {
-  rmSync(rootDir, { recursive: true, force: true })
-})
-
-/** 工具结果 entry 文本（pi.tool-result 的 model[0].content 文本块拼接）。 */
-function toolResultText(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): string {
+function findToolResultMessage(
+  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
+  toolName: string,
+): { content?: Array<{ type: string; text?: string }>; details?: unknown } {
   const entry = [...detail.entries]
     .reverse()
     .find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
   assert.ok(entry, `应存在 ${toolName} 的 pi.tool-result entry`)
-  const message = entry.model?.[0] as { content?: Array<{ type: string; text?: string }> } | undefined
-  return (message?.content ?? [])
+  return (entry.model?.[0] ?? {}) as { content?: Array<{ type: string; text?: string }>; details?: unknown }
+}
+
+/** 工具结果 entry 文本（pi.tool-result 的 model[0].content 文本块拼接）。 */
+function toolResultText(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): string {
+  return (findToolResultMessage(detail, toolName).content ?? [])
     .filter((b) => b.type === 'text' && typeof b.text === 'string')
     .map((b) => b.text as string)
     .join('\n')
 }
 
 /** 工具结果首个文本块（后台句柄为「JSON 信封 + model-facing 提示」两块时只取纯信封）。 */
-function toolResultFirstTextBlock(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): string {
-  const entry = [...detail.entries]
-    .reverse()
-    .find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
-  assert.ok(entry, `应存在 ${toolName} 的 pi.tool-result entry`)
-  const message = entry.model?.[0] as { content?: Array<{ type: string; text?: string }> } | undefined
-  const first = (message?.content ?? []).find((b) => b.type === 'text' && typeof b.text === 'string')
+function toolResultFirstTextBlock(
+  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
+  toolName: string,
+): string {
+  const first = (findToolResultMessage(detail, toolName).content ?? []).find(
+    (b) => b.type === 'text' && typeof b.text === 'string',
+  )
   assert.ok(first, `${toolName} 工具结果应至少有一个文本块`)
   return first.text as string
 }
 
 /** 工具结果 entry 结构化输出（pi.tool-result 的 model[0].details）。 */
-function toolResultDetails(detail: { entries: Array<{ kind: string; model?: unknown[] }> }, toolName: string): Record<string, unknown> {
-  const entry = [...detail.entries]
-    .reverse()
-    .find((e) => e.kind === 'pi.tool-result' && toolNameOf(e.model) === toolName)
-  assert.ok(entry, `应存在 ${toolName} 的 pi.tool-result entry`)
-  const message = entry.model?.[0] as { details?: unknown } | undefined
-  assert.ok(message?.details && typeof message.details === 'object' && !Array.isArray(message.details), '应携带结构化 details')
-  return message.details as Record<string, unknown>
+function toolResultDetails(
+  detail: { entries: Array<{ kind: string; model?: unknown[] }> },
+  toolName: string,
+): Record<string, unknown> {
+  const details = findToolResultMessage(detail, toolName).details
+  assert.ok(details && typeof details === 'object' && !Array.isArray(details), '应携带结构化 details')
+  return details as Record<string, unknown>
 }
 
 function toolNameOf(model: unknown[] | undefined): string | undefined {
   const message = model?.[0] as { toolName?: string } | undefined
   return message?.toolName
-}
-
-/** 进程内 KV（隔离 KernelRuntime 上的编排插件用；不跨重启）。 */
-function memoryState() {
-  return undefined
 }
 
 /** agent_spawn 观察插件：记录每次载荷，返回 void（continue）。 */
@@ -123,19 +132,10 @@ function spawnObserver(spawns: AgentSpawnRequest[]) {
 // ---------------------------------------------------------------------------
 
 describe('subagent 工具完整入参与执行元数据', () => {
-  it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', async () => {
-    const dir = join(rootDir, 'sa1')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+  it('声明含全部新入参；agentType/cwd/model/effort 原样进入 agent_spawn hook；输出独立回报 conversationId', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { dataDir: dir, kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+    {
 
       // before_turn 捕获工具声明（本回合真实触发）。
       let declared: { name: string; inputSchema: Record<string, unknown> } | undefined
@@ -236,24 +236,13 @@ describe('subagent 工具完整入参与执行元数据', () => {
       assert.equal(detailExec['effectiveCwd'], childCwd, `details.execution 应含 effectiveCwd=${childCwd}`)
       assert.equal('result' in details, false, 'pi.tool-result.details 严禁镜像 final.result')
       assert.equal(await kernel.conversations.getLastAssistantText(1), '主回合完成')
-    } finally {
-      await kernel.close()
     }
   })
 
-  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', async () => {
-    const dir = join(rootDir, 'sa2')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+  it('resume 续接：以首调返回的 conversationId 续接原会话，不新建；钩子载荷与 structuredOutput.execution 均可见', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+    {
 
       // 首调：派生子会话（显式同步：人类交互会话缺省已是后台，本组断言同步结果链）。
       faux.setResponses([
@@ -269,10 +258,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
 
       // 续接：resume = 首调返回的 conversationId（传 label 也不得覆写子会话 title）。
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '第二轮', label: '续接标签', resume: String(child.id), background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '第二轮', label: '续接标签', resume: String(child.id), background: false }),
         fauxAssistantMessage('续接回答'),
         fauxAssistantMessage('续接回合完成'),
       ])
@@ -295,30 +281,16 @@ describe('subagent 工具完整入参与执行元数据', () => {
       assert.equal('result' in details, false, 'resume 落盘 details 不得镜像 result')
       assert.equal((envelope['execution'] as Record<string, unknown>)?.['conversationId'], child.id)
       assert.equal(envelope['result'], '续接回答')
-    } finally {
-      await kernel.close()
     }
   })
 
-  it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", async () => {
-    const dir = join(rootDir, 'sa3')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+  it("不合法 isolation（'docker'）被显式拒绝：钩子绝不触发，不静默丢字段降级执行", async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+    {
 
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '坏隔离', isolation: 'docker' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '坏隔离', isolation: 'docker' }),
         fauxAssistantMessage('主回合仍完成'),
       ])
       await kernel.conversations.submitInput(1, '坏 isolation')
@@ -340,10 +312,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
 
       // 非字符串 label 同样被显式拒绝，绝不进入 agent_spawn 钩子
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '坏标签', label: { bad: true } as unknown as string })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '坏标签', label: { bad: true } as unknown as string }),
         fauxAssistantMessage('主回合仍完成2'),
       ])
       await kernel.conversations.submitInput(1, '坏 label')
@@ -352,23 +321,12 @@ describe('subagent 工具完整入参与执行元数据', () => {
       const labelDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
       const labelText = toolResultText(labelDetail, 'subagent')
       assert.ok(labelText.includes('label'), `拒绝信息应显式指出 label 非法：${labelText.slice(0, 300)}`)
-    } finally {
-      await kernel.close()
     }
   })
 
-  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', async () => {
-    const dir = join(rootDir, 'sa4')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      await kernel.plugins.register(createWorktreePlugin())
+  it('agent_spawn handled 外部后端：onResolved 回传 executionId/effectiveCwd/worktree，工具独立回报不混入业务 result', async (t) => {
+    const { dataDir: dir, kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [createWorktreePlugin()] })
+    {
       // 外部后端语义（如 builtin:herdr）：接管执行并经 onResolved 回传元数据（worktree 登记与租约由 builtin:worktree 统一包襄）。
       await kernel.plugins.register({
         id: 'test:external-backend',
@@ -388,10 +346,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
       })
 
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '外部任务', agentType: 'herdr:agy', background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '外部任务', agentType: 'herdr:agy', background: false }),
         fauxAssistantMessage('外部回合完成'),
       ])
       await kernel.conversations.submitInput(1, '外部后端')
@@ -417,34 +372,17 @@ describe('subagent 工具完整入参与执行元数据', () => {
         0,
         'handled 后端接管时不得派生原生子会话',
       )
-    } finally {
-      await kernel.close()
     }
   })
 
-  it('nodeId 透传到 agent_spawn；非法 nodeId 与 resume + nodeId 在工具入口被显式拒绝且零派生', async () => {
-    const dir = join(rootDir, 'sa-nodeid')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+  it('nodeId 透传到 agent_spawn；非法 nodeId 与 resume + nodeId 在工具入口被显式拒绝且零派生', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+    {
 
       // 1) 合法 nodeId='local' 原样进入 agent_spawn 并完成
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '显式本机任务', nodeId: 'local', background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '显式本机任务', nodeId: 'local', background: false }),
         fauxAssistantMessage('本机完成'),
         fauxAssistantMessage('主回合1完成'),
       ])
@@ -455,10 +393,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
 
       // 2) 非法 nodeId 格式在参数校验层即被拒绝，绝不进入 agent_spawn
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '坏节点', nodeId: '_bad/node!', background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '坏节点', nodeId: '_bad/node!', background: false }),
         fauxAssistantMessage('主回合2完成'),
       ])
       await kernel.conversations.submitInput(1, '非法 nodeId')
@@ -470,10 +405,7 @@ describe('subagent 工具完整入参与执行元数据', () => {
 
       // 3) resume + nodeId 互斥在工具入口被显式拒绝，绝不进入 agent_spawn
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('subagent', { prompt: '互斥调用', resume: '2', nodeId: 'gpu-1', background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '互斥调用', resume: '2', nodeId: 'gpu-1', background: false }),
         fauxAssistantMessage('主回合3完成'),
       ])
       await kernel.conversations.submitInput(1, 'resume + nodeId 互斥')
@@ -482,8 +414,6 @@ describe('subagent 工具完整入参与执行元数据', () => {
       const conflictDetail = await kernel.conversations.getConversationDetail(1, { limit: 50 })
       const conflictText = toolResultText(conflictDetail, 'subagent')
       assert.match(conflictText, /nodeId 与 resume 互斥/)
-    } finally {
-      await kernel.close()
     }
   })
 })
@@ -503,24 +433,16 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
       run: import('../src/contracts.js').WorkflowRunSummary
     }>
 
-  it('args 为任意 JSON 对象原样到达真实引擎（args.items.map 可用，绝不 String 化）；scriptPath 与 resumeFromRunId 均贯通', async () => {
-    const dir = join(rootDir, 'wf1')
-    const faux = makeFauxProvider()
-    const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
+  it('args 为任意 JSON 对象原样到达真实引擎（args.items.map 可用，绝不 String 化）；scriptPath 与 resumeFromRunId 均贯通', async (t) => {
+    const { dir, faux, app } = await openHelmxEnv(t, 'helmx-sa-wf1-')
+    {
       // --- script + args（对象）：脚本内 args.items.map 依赖真实结构 ---
       const doubleScript =
         'export const meta = { name: "tool-args-obj", description: "t" }\n' +
         'return args.items.map((x) => x * 2)'
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('SubagentWorkflow', { script: doubleScript, label: '  自定义编排  ', args: { items: [1, 2, 3] }, background: false })],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('SubagentWorkflow',
+          { script: doubleScript, label: ' 自定义编排 ', args: { items: [1, 2, 3] }, background: false },
         ),
         fauxAssistantMessage('编排回合完成'),
       ])
@@ -553,10 +475,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
         'export const meta = { name: "tool-script-path", description: "t" }\nreturn args.base + 30',
       )
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('SubagentWorkflow', { scriptPath: scriptFile, args: { base: 12 }, background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('SubagentWorkflow', { scriptPath: scriptFile, args: { base: 12 }, background: false }),
         fauxAssistantMessage('scriptPath 回合完成'),
       ])
       await app.kernel.conversations.submitInput(1, '跑 scriptPath')
@@ -568,10 +487,7 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
 
       // --- resumeFromRunId：断点恢复（账本前缀重放，结果与原 run 一致） ---
       faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('SubagentWorkflow', { resumeFromRunId: runId, background: false })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('SubagentWorkflow', { resumeFromRunId: runId, background: false }),
         fauxAssistantMessage('恢复回合完成'),
       ])
       await app.kernel.conversations.submitInput(1, '断点恢复')
@@ -581,30 +497,15 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
       assert.ok(runId3, 'resume 调用应返回新 runId')
       assert.deepEqual((await wfInspect(app, runId3)).run.result, [2, 4, 6], '重放结果与原 run 一致')
       assert.equal((await wfInspect(app, runId3)).run.replayedFrom, runId, 'resume run 应标记账本重放来源')
-    } finally {
-      await app.close()
     }
   })
 
-  it('非法组合（script 与 scriptPath 同时提供）经工具显式失败，不伪造运行', async () => {
-    const dir = join(rootDir, 'wf2')
-    const faux = makeFauxProvider()
-    const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
+  it('非法组合（script 与 scriptPath 同时提供）经工具显式失败，不伪造运行', async (t) => {
+    const { faux, app } = await openHelmxEnv(t, 'helmx-sa-wf2-')
+    {
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('SubagentWorkflow', {
-              script: 'export const meta = { name: "x", description: "t" }\nreturn 1',
-              scriptPath: '/tmp/other.js',
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('SubagentWorkflow',
+          { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', scriptPath: '/tmp/other.js', },
         ),
         fauxAssistantMessage('回合完成'),
       ])
@@ -619,14 +520,8 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
 
       // 空白 label 必须显式拒绝
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('SubagentWorkflow', {
-              script: 'export const meta = { name: "x", description: "t" }\nreturn 1',
-              label: '   ',
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('SubagentWorkflow',
+          { script: 'export const meta = { name: "x", description: "t" }\nreturn 1', label: ' ', },
         ),
         fauxAssistantMessage('空白 label 回合完成'),
       ])
@@ -638,36 +533,20 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
         blankText.includes('workflow_failed') && blankText.includes('label'),
         `空白 label 应显式失败：${blankText.slice(0, 300)}`,
       )
-    } finally {
-      await app.close()
     }
   })
 
-  it('模型 tool_call 传 JSON 字符串或双重序列化 args 时，prepareArguments 与工具执行链自动规范化，持久化记录为真实对象', async () => {
-    const dir = join(rootDir, 'wf3')
-    const faux = makeFauxProvider()
-    const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
+  it('模型 tool_call 传 JSON 字符串或双重序列化 args 时，prepareArguments 与工具执行链自动规范化，持久化记录为真实对象', async (t) => {
+    const { dir, faux, app } = await openHelmxEnv(t, 'helmx-sa-wf3-')
+    {
       // 1. 模型传 JSON 字符串形式的 args 对象：'{"topics": ["星辰", "大海"], "n": 42}'
       const probeScript =
         'export const meta = { name: "str-args-probe", description: "p" }\n' +
         'return { type: typeof args, count: args.topics.length, n: args.n, topics: args.topics }'
 
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('SubagentWorkflow', {
-              script: probeScript,
-              args: '{"topics": ["星辰", "大海"], "n": 42}',
-              background: false,
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('SubagentWorkflow',
+          { script: probeScript, args: '{"topics": ["星辰", "大海"], "n": 42}', background: false, },
         ),
         fauxAssistantMessage('探针完成'),
       ])
@@ -706,15 +585,8 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
         'export const meta = { name: "double-str-args", description: "d" }\n' +
         'return args.items.map((x) => x * 2)'
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('SubagentWorkflow', {
-              script: doubleScript,
-              args: JSON.stringify('{"items": [10, 20]}'),
-              background: false,
-            }),
-          ],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('SubagentWorkflow',
+          { script: doubleScript, args: JSON.stringify('{"items": [10, 20]}'), background: false, },
         ),
         fauxAssistantMessage('双重序列化完成'),
       ])
@@ -733,8 +605,6 @@ describe('SubagentWorkflow 工具入参贯通（真实引擎）', () => {
       ) as { args?: unknown }
       assert.equal(typeof persistedRecord2.args, 'object', '持久化 args 必须为真对象')
       assert.deepEqual(persistedRecord2.args, { items: [10, 20] })
-    } finally {
-      await app.close()
     }
   })
 })
@@ -748,23 +618,13 @@ function extractRunId(text: string): string | undefined {
 // 2.5 subagent 失败但子会话已创建：错误结果仍持久化 structuredOutput.execution
 // ---------------------------------------------------------------------------
 
-test('subagent 失败于子会话创建后：错误结果不附文本 footer，仍持久化 structuredOutput.execution（失败卡可续接子会话）', async () => {
-  const dir = join(rootDir, 'sa-err-footer')
-  const faux = makeFauxProvider()
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(),
-    dataDir: dir,
-    cwd: dir,
-    model: 'faux/faux-1',
-    providers: [faux.provider],
-  })
-  try {
+test('subagent 失败于子会话创建后：错误结果不附文本 footer，仍持久化 structuredOutput.execution（失败卡可续接子会话）', async (t) => {
+  const { faux, app } = await openHelmxEnv(t, 'helmx-sa-err-footer-')
+  {
     // 子代理回合只回思考无文本：driveTurn 在 onResolved 之后抛
     // subagent_failed（完成但无文本输出）——真实失败时机。
     faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: '会失败的任务', background: false }, { id: 'call-err-1' })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('subagent', { prompt: '会失败的任务', background: false }, { id: 'call-err-1' }),
       fauxAssistantMessage([fauxThinking('只有思考没有正文')]),
       fauxAssistantMessage('主回合继续'),
     ])
@@ -787,8 +647,6 @@ test('subagent 失败于子会话创建后：错误结果不附文本 footer，�
     )
     // 运行期关联也已登记（后续 resume 更新 parentToolCallId 前历史失败卡不失联）。
     assert.equal(child.parentToolCallId, 'call-err-1')
-  } finally {
-    await app.close()
   }
 })
 
@@ -823,15 +681,13 @@ describe('buildManagedEnv 环境构造', () => {
 // ---------------------------------------------------------------------------
 
 describe('runGate/runShell options.env 注入', () => {
-  it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', async () => {
-    const dir = join(rootDir, 'gate1')
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
+  it('真实 Gate 子进程读自定义 env；HELMX 固定值与受管 token 不被注入覆盖；无 provider 时剥除注入的旧 token', async (t) => {
+    const { dataDir: dir, kernel } = await openMinimalRuntime([], {
+      t,
+      autoStart: false,
       hubUrl: 'http://127.0.0.1:3999',
-      model: 'faux/faux-1',
     })
-    try {
+    {
       const spawnEnv: Record<string, string> = {
         CI_TOOL_HOME: '/opt/ci-tools',
         HELMX_CWD: '/evil-cwd',
@@ -849,14 +705,11 @@ describe('runGate/runShell options.env 注入', () => {
       assert.equal(hubUrl, 'http://127.0.0.1:3999', '受管 HELMX_HUB_URL 不得被注入覆盖')
       assert.equal(tokenFlag, 'set', '受管 token 应覆盖注入的旧 token（非空）')
       assert.ok(!gate.output.includes('injected-stale-token'), '旧 token 值不得泄漏')
-    } finally {
-      await kernel.close()
     }
   })
 
-  it('无受管 token provider 时 options.env 注入的 HELMX_TOKEN 也被剥除（真实子进程不可见）', async () => {
-    const dir = join(rootDir, 'gate2')
-    mkdirSync(dir, { recursive: true })
+  it('无受管 token provider 时 options.env 注入的 HELMX_TOKEN 也被剥除（真实子进程不可见）', async (t) => {
+    const dir = createTempDir(t, 'helmx-sa-gate2-')
     const stash = new SecretStash()
     const deps: HelmxToolDeps = {
       envFabric: createEnvFabric({}).execution,
@@ -875,13 +728,8 @@ describe('runGate/runShell options.env 注入', () => {
     assert.ok(result.output.includes('visible'), '其余注入键正常透传')
   })
 
-  it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', async () => {
-    const dir = join(rootDir, 'gate3')
-    const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-    })
+  it('process.env 同名键被 options.env 覆盖（基底 < 注入 < 受管变量三级合并）', async (t) => {
+    const { dataDir: dir, kernel } = await openMinimalRuntime([], { t, autoStart: false })
     try {
       process.env['HELMX_GATE_TEST_BASE'] = 'from-host'
       const gate = await kernel.agentSpawn.runGate('printf "%s" "$HELMX_GATE_TEST_BASE"', {
@@ -893,20 +741,15 @@ describe('runGate/runShell options.env 注入', () => {
       assert.ok(gate.output.includes('from-inject'), `注入应覆盖宿主同名键：${gate.output}`)
     } finally {
       delete process.env['HELMX_GATE_TEST_BASE']
-      await kernel.close()
     }
   })
 })
 
 test('外部子代理执行元数据的工具正文与持久结果统一脱敏', async (t) => {
-  const dataDir = useTempDir(t, 'helmx-spawn-metadata-')
-  const faux = makeFauxProvider()
-  const kernel = await KernelRuntime.open({ execution: createEnvFabric, platform: createPlatform, buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, providers: [faux.provider], model: 'faux/faux-1' })
-  try {
+  const { kernel, faux } = await openWorkflowRuntime({ t, prefix: 'helmx-spawn-metadata-' })
+  {
     const secret = 'private-metadata-folder'
     kernel.stash.addRedaction(secret)
-    // subagent 工具由 builtin:workflow 插件提供（引擎 state 走插件私有 records doc）。
-    await kernel.plugins.register(createWorkflowPlugin())
     await kernel.plugins.register({
       id: 'test:metadata-boundary',
       definePlugin(ctx) {
@@ -933,8 +776,6 @@ test('外部子代理执行元数据的工具正文与持久结果统一脱敏',
     assert.ok(output.includes('pane-9'), '非机密续接标识仍可读取')
     assert.ok(output.includes('[REDACTED]'), '正文或元数据应包含脱敏标记')
     assert.ok(!output.includes(secret), '执行目录与分支中的机密不得落入工具正文或结构化结果')
-  } finally {
-    await kernel.close()
   }
 })
 
@@ -1214,33 +1055,16 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
   })
 
   it('人类会话默认后台调用 subagent 传 agentType: tier/reviewer 时同步拦截：返回 isError 纠偏提示、绝不落盘 WorkflowRun、不触发 agent_spawn', async (t) => {
-    const dataDir = useTempDir(t, 'helmx-subagent-tier-guard-')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      cwd: dataDir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({
+      t,
+      prefix: 'helmx-subagent-tier-guard-',
+      extraPlugins: [createWorktreePlugin(), spawnObserver(spawns)],
     })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      await kernel.plugins.register(createWorktreePlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+    {
 
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('subagent', {
-              prompt: '审查本次改动',
-              agentType: 'tier/reviewer',
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '审查本次改动', agentType: 'tier/reviewer', }),
         fauxAssistantMessage('收到纠偏提示，已停止错误派工'),
       ])
 
@@ -1268,16 +1092,7 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
 
       // 组合 isolation: 'worktree' + agentType: 'tier/coder'：同样在分配 worktree 之前拦截
       faux.setResponses([
-        fauxAssistantMessage(
-          [
-            fauxToolCall('subagent', {
-              prompt: '隔离开发',
-              agentType: 'tier/coder',
-              isolation: 'worktree',
-            }),
-          ],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('subagent', { prompt: '隔离开发', agentType: 'tier/coder', isolation: 'worktree', }),
         fauxAssistantMessage('收到 worktree + tier 纠偏提示'),
       ])
       await kernel.conversations.submitInput(1, '派发隔离 coder')
@@ -1295,12 +1110,10 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
       const wtList = (await kernel.plugins.invokeAction('builtin:worktree', 'list_worktrees', {})) as { worktrees: unknown[] }
       assert.deepEqual(wtList.worktrees, [], '不得分配孤儿 worktree')
       assert.equal(spawns.length, 0, '不得触发 agent_spawn 钩子')
-    } finally {
-      await kernel.close()
     }
   })
 
-  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文成立才委派（隔离工作树是工作区要求而非委派理由）；不阻塞仅限人类后台；background 操作细则只留在参数描述', { timeout: 60_000 }, () => {
+  it('派工指引：默认当前回合直接完成，用户要求/并行/独立上下文成立才委派（隔离工作树是工作区要求而非委派理由）；不阻塞仅限人类后台；background 操作细则只留在参数描述', () => {
     const tools = captureWorkflowTools({})
     const subagentGuidelines = tools.get('subagent')!.promptGuidelines ?? []
     const joinedSubagent = subagentGuidelines.join(' | ')
@@ -1359,24 +1172,14 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
     }
   })
 
-  it('真实请求投影：人类与自动化会话均含「默认自己做」，自动化会话明确同步且不含相反建议；swarm 与 workflow 共用同一套门槛', { timeout: 60_000 }, async (t) => {
-    const dataDir = useTempDir(t, 'helmx-dispatch-projection-')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir,
-      cwd: dataDir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-      autoResume: false,
+  it('真实请求投影：人类与自动化会话均含「默认自己做」，自动化会话明确同步且不含相反建议；swarm 与 workflow 共用同一套门槛', async (t) => {
+    const { dataDir, kernel, faux } = await openWorkflowRuntime({
+      t,
+      prefix: 'helmx-dispatch-projection-',
+      extraPlugins: [createWorktreePlugin(), createSwarmPlugin()],
+      autoStart: true,
     })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      await kernel.plugins.register(createWorktreePlugin())
-      await kernel.plugins.register(createSwarmPlugin())
-      await kernel.start()
+    {
 
       const captures: Array<{ toolNames: string[]; sectionsById: Record<string, string> }> = []
       const capture = (ctx: { messages: unknown[] }) => {
@@ -1431,8 +1234,6 @@ describe('subagent / SubagentWorkflow 工具 presentationMeta 轻量投影与 Sc
         false,
         `自动化会话不得出现「长任务不阻塞」的无条件建议：${autoGuidelines}`,
       )
-    } finally {
-      await kernel.close()
     }
   })
 })
@@ -1645,17 +1446,9 @@ describe('subagent 并发重复派工护栏', () => {
     assert.equal(bgAfterSettle.structuredOutput?.['runId'], 'wf_bg_3')
   })
 
-  it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', async () => {
-    const dir = join(rootDir, 'sa-parallel-dup')
-    const faux = makeFauxProvider()
-    const app = await createHelmx({
-      buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
+  it('端到端：同一条 assistant 消息并行调用两个完全一致的 subagent 时只派生一个子任务并显式拒绝重复调用', async (t) => {
+    const { faux, app } = await openHelmxEnv(t, 'helmx-sa-parallel-dup-')
+    {
       faux.setResponses([
         fauxAssistantMessage(
           [
@@ -1685,8 +1478,6 @@ describe('subagent 并发重复派工护栏', () => {
         conversationId: 1,
       })) as { runs: Array<{ id: string }> }
       assert.equal(runs.runs.length, 1, '同批次重复调用只应创建 1 个后台 Run')
-    } finally {
-      await app.close()
     }
   })
 })
@@ -1771,22 +1562,10 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
     return { subagent: tools.get('subagent')!, bgCalls, syncCalls }
   }
 
-  it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', async () => {
-    const dir = join(rootDir, 'sa-runid-e2e')
-    const faux = makeFauxProvider()
-    const kernel = await KernelRuntime.open({
-      execution: createEnvFabric,
-      platform: createPlatform,
-      buildProvider: createPluginBuildProvider(),
-      dataDir: dir,
-      cwd: dir,
-      model: 'faux/faux-1',
-      providers: [faux.provider],
-    })
-    try {
-      await kernel.plugins.register(createWorkflowPlugin())
-      const spawns: AgentSpawnRequest[] = []
-      await kernel.plugins.register(spawnObserver(spawns))
+  it('端到端：运行中用 runId 或 conversationId resume 均零派生拦截；结束后用 runId 直接续接原会话', async (t) => {
+    const spawns: AgentSpawnRequest[] = []
+    const { kernel, faux } = await openWorkflowRuntime({ t, extraPlugins: [spawnObserver(spawns)] })
+    {
 
       let childRelease: (() => void) | undefined
       let childPromptGateResolve: (() => void) | undefined
@@ -1810,10 +1589,7 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
         const hasToolResult = context.messages.at(-1)?.role === 'toolResult'
 
         if (!hasToolResult && userText.includes('先派发后台子代理')) {
-          return fauxAssistantMessage(
-            [fauxToolCall('subagent', { prompt: '后台长任务', label: 'long-bg' }, { id: 'bg-launch-1' })],
-            { stopReason: 'toolUse' },
-          )
+          return fauxToolMsg('subagent', { prompt: '后台长任务', label: 'long-bg' }, { id: 'bg-launch-1' })
         }
         if (userText.includes('后台长任务')) {
           childPromptGateResolve?.()
@@ -1830,9 +1606,8 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
           )
         }
         if (!hasToolResult && userText.includes('用 runId 续接已完成的子代理')) {
-          return fauxAssistantMessage(
-            [fauxToolCall('subagent', { prompt: '顺便再查一下权限', resume: firstRunId, background: false }, { id: 'resume-by-runid' })],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('subagent',
+            { prompt: '顺便再查一下权限', resume: firstRunId, background: false }, { id: 'resume-by-runid' },
           )
         }
         if (userText.includes('顺便再查一下权限')) {
@@ -1915,8 +1690,6 @@ describe('subagent.resume 对 runId (wf_*) 的解析与运行中前置拦截', (
       assert.equal(resumeEnvelope.ok, true)
       assert.equal(resumeEnvelope.result, '第二阶段续接完成')
       assert.equal(resumeEnvelope.execution.conversationId, childConvId)
-    } finally {
-      await kernel.close()
     }
   })
 

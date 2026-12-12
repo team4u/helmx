@@ -11,8 +11,7 @@
  */
 import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   HelmxError,
@@ -23,7 +22,7 @@ import {
   type EnvExecResponse,
   type Profile,
 } from '@helmx/protocol'
-import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
+import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import {
   WORKFLOW_RUNS_SIGNAL_DOC,
@@ -36,24 +35,23 @@ import {
   MemoryDocStore,
   MemoryKvStore,
   MemorySessionDocStore,
+  assertRejectsCode,
+  cleanupDir,
   deferred,
   makeConversationSummary,
+  makeTempDir,
   waitFor,
 } from './helpers/plugin-test-env.js'
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 const META = (name: string) => `export const meta = { name: ${JSON.stringify(name)}, description: "standalone test" }\n`
-const unsupported = (what: string): never => {
-  throw new HelmxError('unsupported', `test fixture does not implement host capability: ${what}`, 501)
-}
 
-class StandaloneFakeBackend implements PluginHostBackend {
-  conversations = new Map<number, ConversationSummary>()
+class StandaloneFakeBackend extends WorkflowPluginBackendStub {
   createdInputs: ConversationInit[] = []
   spawns: AgentSpawnRequest[] = []
   execRequests: EnvExecRequest[] = []
   registeredProfiles = new Map<string, Profile>()
   private nextConvId = 100
-  private listeners = new Map<string, Array<(payload: unknown) => void>>()
   spawnHandler: (req: AgentSpawnRequest) => Promise<unknown> = async (req) => `ok:${req.prompt}`
   execHandler: (req: EnvExecRequest, opts?: { signal?: AbortSignal }) => Promise<EnvExecResponse> = async (req) => ({
     ok: true,
@@ -61,20 +59,9 @@ class StandaloneFakeBackend implements PluginHostBackend {
     output: `ran:${Array.isArray(req.command) ? req.command.join(' ') : req.command}`,
     timedOut: false,
   })
-  profiles: PluginHostBackend['profiles']
-  skills: PluginHostBackend['skills'] = {
-    list: () => unsupported('skills.list'),
-    readFile: () => unsupported('skills.readFile'),
-    ensureSkill: async () => {},
-  }
-  secrets: PluginHostBackend['secrets'] = {
-    get: () => unsupported('secrets.get'),
-    set: () => unsupported('secrets.set'),
-    delete: () => unsupported('secrets.delete'),
-    addRedaction: () => unsupported('secrets.addRedaction'),
-  }
 
   constructor() {
+    super({ initialConversations: [] })
     this.conversations.set(1, makeConversationSummary({ id: 1, ownedBy: 'human', cwd: '/conv/1', nodeId: 'local' }))
     this.registeredProfiles.set('ops', { id: 'ops', name: 'Ops', cwd: '/profile/ops', nodeId: 'gpu-1' })
     this.profiles = {
@@ -88,35 +75,10 @@ class StandaloneFakeBackend implements PluginHostBackend {
       },
       directory: async () => '/tmp/unused',
     }
+    this.skills = { ...this.skills, ensureSkill: async () => {} }
   }
 
-  isClosing(): boolean { return false }
-  redact(text: string): string { return text }
-  forkConversation(): Promise<never> { return unsupported('forkConversation') }
-  searchConversations(): Promise<never> { return unsupported('searchConversations') }
-  getConversationDetail(): Promise<never> { return unsupported('getConversationDetail') }
-  getConversationSubmission(): Promise<never> { return unsupported('getConversationSubmission') }
-  updateConversationGuarded(): Promise<never> { return unsupported('updateConversationGuarded') }
-  setConversationRuntimeModel(): Promise<never> { return unsupported('setConversationRuntimeModel') }
-  deleteConversationGuarded(): Promise<never> { return unsupported('deleteConversationGuarded') }
-  resetConversationGuarded(): Promise<never> { return unsupported('resetConversationGuarded') }
-  compactConversationGuarded(): Promise<never> { return unsupported('compactConversationGuarded') }
-  submitInputGuarded(): Promise<never> { return unsupported('submitInputGuarded') }
-  listArtifacts(): never { return unsupported('listArtifacts') }
-  createArtifact(): Promise<never> { return unsupported('createArtifact') }
-  readArtifact(): Promise<never> { return unsupported('readArtifact') }
-  completeText(): Promise<never> { return unsupported('completeText') }
-  executionEnv(): never { return unsupported('executionEnv') }
-  withFileLock<T>(): Promise<T> { return unsupported('withFileLock') }
-  atomicWriteFile(): Promise<never> { return unsupported('atomicWriteFile') }
-  resolveSpawnTarget(): Promise<never> { return unsupported('resolveSpawnTarget') }
-  listActiveSpawnExecutions(): never[] { return [] }
-  inspectNodePathUsage(): Promise<never> { return unsupported('inspectNodePathUsage') }
-  refreshModels(): Promise<never> { return unsupported('refreshModels') }
-  listModels(): Promise<never> { return unsupported('listModels') }
-  dispatchTrigger(): Promise<void> { return Promise.resolve() }
-  deliverAgentReport(): Promise<void> { return Promise.resolve() }
-  createConversation(init: ConversationInit): Promise<ConversationSummary> {
+  override createConversation(init: ConversationInit): Promise<ConversationSummary> {
     this.createdInputs.push(init)
     const id = this.nextConvId++
     const summary = makeConversationSummary({
@@ -132,58 +94,31 @@ class StandaloneFakeBackend implements PluginHostBackend {
     this.conversations.set(id, summary)
     return Promise.resolve(summary)
   }
-  listConversations(): ConversationSummary[] { return [...this.conversations.values()] }
-  getConversation(id: number): ConversationSummary {
-    const found = this.conversations.get(id)
-    if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-    return found
-  }
-  updateConversation(id: number): Promise<ConversationSummary> { return Promise.resolve(this.getConversation(id)) }
-  abortConversation(id: number): Promise<void> {
+  override abortConversation(id: number): Promise<void> {
     const conv = this.conversations.get(id)
     if (conv !== undefined) this.conversations.set(id, { ...conv, status: 'idle' })
     return Promise.resolve()
   }
-  abortConversationGuarded(id: number): Promise<void> {
-    return this.abortConversation(id)
-  }
-  getConversationActivity(): { consecutiveErrors: number } { return { consecutiveErrors: 0 } }
-  getConversationOwnership(id: number): 'helmx' | 'human' {
+  override abortConversationGuarded(id: number): Promise<void> { return this.abortConversation(id) }
+  override getConversationOwnership(id: number): 'helmx' | 'human' {
     return this.conversations.get(id)?.ownedBy ?? 'human'
   }
-  async spawnAgent(req: AgentSpawnRequest): Promise<unknown> {
+  override async spawnAgent(req: AgentSpawnRequest): Promise<unknown> {
     this.spawns.push(req)
     req.onResolved?.({ conversationId: 500 + this.spawns.length, nodeId: req.nodeId ?? 'local', effectiveCwd: req.cwd })
     return this.spawnHandler(req)
   }
-  async runGate(): Promise<{ ok: boolean; output: string }> { return { ok: true, output: '' } }
-  async execEnv(req: EnvExecRequest, opts?: { signal?: AbortSignal }): Promise<EnvExecResponse> {
+  override async execEnv(req: EnvExecRequest, opts?: { signal?: AbortSignal }): Promise<EnvExecResponse> {
     this.execRequests.push(req)
     return this.execHandler(req, opts)
   }
-  invokeAction(): Promise<unknown> { return Promise.resolve({}) }
-  prepareAction(): { idempotent: boolean } { return { idempotent: false } }
-  listActions(): never[] { return [] }
-  manageConversation(): () => void { return () => {} }
-  markConversationOwnership(id: number, ownedBy: 'helmx' | 'human'): void {
+  override markConversationOwnership(id: number, ownedBy: 'helmx' | 'human'): void {
     const c = this.conversations.get(id)
     if (c !== undefined) this.conversations.set(id, { ...c, ownedBy })
   }
-  createAsk(): Promise<never> { return Promise.reject(new HelmxError('unsupported', 'unsupported', 501)) }
-  cancelAsk(): Promise<void> { return Promise.resolve() }
-  registerAskSeqResolver(): () => void { return () => {} }
-  onEvent(type: string, listener: (payload: unknown) => void): () => void {
-    const list = this.listeners.get(type) ?? []
-    list.push(listener)
-    this.listeners.set(type, list)
-    return () => {
-      this.listeners.set(type, (this.listeners.get(type) ?? []).filter((l) => l !== listener))
-    }
-  }
-  emitEvent(): void {}
   /** 测试夹具：按内核时序模拟宿主事件派发（内核先更新会话 pendingAskCount，再派发 ask.* 事件）。 */
   dispatchHostEvent(type: string, payload: unknown): void {
-    for (const listener of this.listeners.get(type) ?? []) listener(payload)
+    this.emit(type, payload)
   }
 }
 
@@ -193,16 +128,16 @@ let docs: MemoryDocStore
 let kv: MemoryKvStore
 let sessionDocs: MemorySessionDocStore
 
-beforeEach(() => {
-  dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-standalone-'))
+beforeEach(async () => {
+  dataDir = await makeTempDir('helmx-wf-standalone-')
   backend = new StandaloneFakeBackend()
   docs = new MemoryDocStore()
   kv = new MemoryKvStore()
   sessionDocs = new MemorySessionDocStore()
 })
 
-afterEach(() => {
-  rmSync(dataDir, { recursive: true, force: true })
+afterEach(async () => {
+  await cleanupDir(dataDir)
 })
 
 async function makeStartedHost(): Promise<PluginHost> {
@@ -436,19 +371,13 @@ test('互斥与边界校验：conversationId 与 nodeId/cwd/profileId 互斥、�
       }),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
     )
-    await assert.rejects(
-      () => host.invokeAction('builtin:workflow', 'runs', {
-        standalone: true,
-        conversationId: 1,
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    await assertRejectsCode(
+      () => host.invokeAction('builtin:workflow', 'runs', { standalone: true, conversationId: 1, }),
+      'validation_error', 400,
     )
-    await assert.rejects(
-      () => host.invokeAction('builtin:workflow', 'resume_failed', {
-        standalone: true,
-        all: true,
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+    await assertRejectsCode(
+      () => host.invokeAction('builtin:workflow', 'resume_failed', { standalone: true, all: true, }),
+      'validation_error', 400,
     )
   } finally {
     await host.dispose()

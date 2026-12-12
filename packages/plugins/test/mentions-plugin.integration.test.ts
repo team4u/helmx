@@ -40,7 +40,6 @@ import { join } from 'node:path'
 
 import {
   fauxAssistantMessage,
-  fauxToolCall,
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
 
@@ -48,7 +47,9 @@ import { CORE_WORKSPACE_REF_PROVIDER } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { makeFauxProvider, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { makeFauxProvider, type FauxProviderHandle,
+  fauxToolMsg,
+} from './helpers/plugin-test-env.js'
 
 import assert from 'node:assert/strict'
 
@@ -422,10 +423,7 @@ test('协作4: 点名委派真链路——subagent(agentType reviewer) 派生真
     // faux 脚本（队列按请求顺序消费）：父工具轮（显式点名委派，模拟模型读到
     // 协作目录后调用 subagent）→ 子代理回合 → 父收尾总结轮。
     env.faux.setResponses([
-      env.scriptedStep(() => fauxAssistantMessage(
-        [fauxToolCall('subagent', { agentType: 'reviewer', prompt: '审查', background: false })],
-        { stopReason: 'toolUse' },
-      )),
+      env.scriptedStep(() => fauxToolMsg('subagent', { agentType: 'reviewer', prompt: '审查', background: false })),
       env.scriptedStep(() => fauxAssistantMessage(CHILD_REPLY)),
       env.scriptedStep(() => fauxAssistantMessage('已收到审查结论，主会话总结完成')),
     ])

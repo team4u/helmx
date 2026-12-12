@@ -29,6 +29,8 @@ import {
   openSwarmRuntime,
   setSwarmRoleResponses,
   spawnSigkillSeeder,
+  fauxToolMsg,
+  swarmInvoke,
 } from './helpers/swarm-integration-env.js'
 import {
   ARCHIVED_COORDINATOR_TAG,
@@ -122,9 +124,8 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
     const faux = makeFauxProvider({ models: [{ id: 'faux-1' }] })
     setSwarmRoleResponses(faux, {
       coder: [
-        fauxAssistantMessage(
-          [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Recovered from SIGKILL and finished worktree task.' })],
-          { stopReason: 'toolUse' },
+        fauxToolMsg('swarm_board_post',
+          { to: ['coordinator'], kind: 'done', body: 'Recovered from SIGKILL and finished worktree task.' },
         ),
         fauxAssistantMessage('Worker finished after SIGKILL recovery.'),
       ],
@@ -260,9 +261,8 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
             ],
             { stopReason: 'toolUse' },
           ),
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Committed remote-a.txt on remote-wt-node.' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', body: 'Committed remote-a.txt on remote-wt-node.' },
           ),
           fauxAssistantMessage('remote_a settled.'),
         ],
@@ -276,9 +276,8 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
             ],
             { stopReason: 'toolUse' },
           ),
-          fauxAssistantMessage(
-            [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Committed remote-b.txt on remote-wt-node.' })],
-            { stopReason: 'toolUse' },
+          fauxToolMsg('swarm_board_post',
+            { to: ['coordinator'], kind: 'done', body: 'Committed remote-b.txt on remote-wt-node.' },
           ),
           fauxAssistantMessage('remote_b settled.'),
         ],
@@ -339,12 +338,7 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(readFileSync(join(wtPathB, 'remote-b.txt'), 'utf8').trim(), 'b:remote-wt-exec')
 
       // board_status records real member.nodeId & member.worktreeId
-      const liveStatus = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      const liveStatus = (await swarmInvoke(kernel, 'board_status', { groupId }, coord.id)) as BoardViewDoc
       const memberA = liveStatus.members.find((m) => m.name === 'remote_a')
       const memberB = liveStatus.members.find((m) => m.name === 'remote_b')
       assert.equal(memberA?.nodeId, 'remote-wt-node')
@@ -361,18 +355,8 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(inspectedA.record?.nodeId, 'remote-wt-node')
 
       // archive_worker({ keepWorktree: true }) preserves remote_a with nodeId: 'remote-wt-node'
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId, name: 'remote_a', keepWorktree: true },
-        { conversationId: coord.id },
-      )
-      const afterArchive = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      await swarmInvoke(kernel, 'archive_worker', { groupId, name: 'remote_a', keepWorktree: true }, coord.id)
+      const afterArchive = (await swarmInvoke(kernel, 'board_status', { groupId }, coord.id)) as BoardViewDoc
       assert.equal(afterArchive.group.retainedWorktrees?.length, 1)
       assert.equal(afterArchive.group.retainedWorktrees?.[0]?.memberName, 'remote_a')
       assert.equal(afterArchive.group.retainedWorktrees?.[0]?.nodeId, 'remote-wt-node')
@@ -380,11 +364,8 @@ describe('builtin:swarm worktree SIGKILL recovery & remote node worktrees', { co
       assert.equal(afterArchive.group.retainedWorktrees?.[0]?.commitsAhead, 1)
 
       // close_group({ keepWorktree: true }) preserves BOTH remote_a and remote_b with nodeId: 'remote-wt-node'
-      const closed = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId, keepWorktree: true, summary: 'Retain both remote worktrees' },
-        { conversationId: coord.id },
+      const closed = (await swarmInvoke(kernel, 'close_group',
+        { groupId, keepWorktree: true, summary: 'Retain both remote worktrees' }, coord.id,
       )) as {
         closed: boolean
         retainedWorktrees: Array<{ memberName: string; nodeId: string; worktreeId: string; branch: string; path: string; commitsAhead: number }>

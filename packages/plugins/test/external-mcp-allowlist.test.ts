@@ -12,8 +12,6 @@
  *   synchronously and propagate `429 acp_nested_capacity_risk` intact.
  */
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import {
@@ -45,6 +43,9 @@ import { registerWorkflowActions } from '../src/workflow/actions.js'
 import { InflightSubagentRegistry } from '../src/workflow/dispatch-core.js'
 import { createWorkflowEngineHost, WorkflowService } from '../src/workflow/runs/index.js'
 import { registerWorkflowTools, SUBAGENT_TOOL_NAME, SUBAGENT_WORKFLOW_TOOL_NAME } from '../src/workflow/tools.js'
+import { assertRejectsCode,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
 
 function createAllowlistTestCtx(opts: {
   planModeActive?: () => boolean
@@ -377,8 +378,7 @@ test('EXTERNAL_MCP_EXTRA_ACTIONS_CAPABILITY_ID merges granted protocol actions i
 })
 
 test('T10 workflow MCP parity actions: preserves native ctx.tool, defaults human action calls to background returning runId + deliverAgentReport, and propagates 429 acp_nested_capacity_risk on sync calls', async (t) => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'helmx-wf-mcp-parity-'))
-  t.onTestFinished(() => rmSync(dataDir, { recursive: true, force: true }))
+  const dataDir = useTempDir(t, 'helmx-wf-mcp-parity-')
 
   const ownershipByConv = new Map<number, 'human' | 'helmx'>([
     [1, 'human'],
@@ -558,13 +558,9 @@ test('T10 workflow MCP parity actions: preserves native ctx.tool, defaults human
   )
 
   // 4. Automated session rejects explicit `background: true`
-  await assert.rejects(
-    async () =>
-      subagentAction.handler(
-        { prompt: 'Should reject bg', background: true },
-        { conversationId: 2 },
-      ),
-    (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'background_not_allowed',
+  await assertRejectsCode(
+    async () => subagentAction.handler( { prompt: 'Should reject bg', background: true }, { conversationId: 2 }, ),
+    'background_not_allowed', 400,
   )
 
   // 5. Automated session synchronous success returns result directly

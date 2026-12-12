@@ -32,59 +32,11 @@ import {
 import type { TriggerDeliveryTarget, TriggerDispatchResult } from '../src/triggers/delivery.js'
 import { hostBackendStub } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
+import { FakeClock, MemoryDocStore, waitFor as baseWaitFor } from './helpers/plugin-test-env.js'
 
 // ---------------------------------------------------------------------------
 // 测试基建：内存 doc store + 可控时钟 + host fake
 // ---------------------------------------------------------------------------
-
-/** 可控时钟：手动推进 now；setTimeout 暂存，advance 时触发到期项（含 unref 语义）。 */
-class FakeClock {
-  private current: number
-  private seq = 0
-  private pending: Array<{ at: number; seq: number; fn: () => void; cleared: boolean }> = []
-
-  readonly api: CronClock = {
-    now: () => this.current,
-    setTimeout: (fn, ms) => {
-      const entry = { at: this.current + Math.max(0, ms), seq: this.seq++, fn, cleared: false }
-      this.pending.push(entry)
-      return {
-        clear: () => {
-          entry.cleared = true
-        },
-      }
-    },
-  }
-
-  constructor(start: number) {
-    this.current = start
-  }
-
-  /** 推进到 current+ms，依序触发沿途到期 timer（timer 回调内再排程亦可触发）。 */
-  /** 推进到 current+ms，依序触发沿途到期 timer。每个 timer 触发后让出一轮
-   * 微任务（对齐真实事件循环：tick 首个 await 会让出，后续排程得以生效）。 */
-  async advance(ms: number): Promise<void> {
-    const target = this.current + ms
-    for (;;) {
-      const due = this.pending
-        .filter((e) => !e.cleared && e.at <= target)
-        .sort((a, b) => a.at - b.at || a.seq - b.seq)[0]
-      if (!due) break
-      this.current = due.at
-      due.cleared = true
-      due.fn()
-      for (let i = 0; i < 8; i += 1) {
-        await Promise.resolve()
-      }
-    }
-    this.current = target
-  }
-
-  activeTimers(): number {
-    return this.pending.filter((e) => !e.cleared).length
-  }
-}
 
 interface Harness {
   host: PluginHost

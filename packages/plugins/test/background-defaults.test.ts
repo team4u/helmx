@@ -24,7 +24,9 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import assert from 'node:assert/strict'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { openMinimalRuntime } from './helpers/plugin-test-env.js'
+import { openMinimalRuntime,
+  fauxToolMsg,
+} from './helpers/plugin-test-env.js'
 
 type MinimalEnv = Awaited<ReturnType<typeof openMinimalRuntime>>
 type Kernel = MinimalEnv['kernel']
@@ -151,10 +153,7 @@ describe('subagent 工具 background 缺省（权威 ownership 判定）', () =>
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'bg2' })
     const cid = conv.id
     sharedEnv.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: '同步任务', background: false })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('subagent', { prompt: '同步任务', background: false }),
       fauxAssistantMessage('同步子代理回答'),
       fauxAssistantMessage('主回合完成'),
     ])
@@ -192,10 +191,7 @@ describe('subagent 工具 background 缺省（权威 ownership 判定）', () =>
     assert.ok(syncChild, '同步派生应创建子会话')
 
     sharedEnv.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: '被拒的后台任务', background: true })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('subagent', { prompt: '被拒的后台任务', background: true }),
       fauxAssistantMessage('被拒后续答'),
     ])
     await sharedEnv.kernel.conversations.submitInput(cid, '再派一个后台子代理')
@@ -224,10 +220,7 @@ describe('SubagentWorkflow 工具 background 缺省', () => {
     const conv = await sharedEnv.kernel.conversations.createConversation({ title: 'wfbg1' })
     const cid = conv.id
     sharedEnv.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('SubagentWorkflow', { script: AGENT_SCRIPT })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('SubagentWorkflow', { script: AGENT_SCRIPT }),
       ...Array.from({ length: 5 }, () => fauxAssistantMessage('良性回答')),
     ])
     await sharedEnv.kernel.conversations.submitInput(cid, '跑一个后台工作流')
@@ -277,10 +270,7 @@ describe('SubagentWorkflow 工具 background 缺省', () => {
     assert.equal((await runsOf(sharedEnv.kernel, cid)).length, 1)
 
     sharedEnv.faux.setResponses([
-      fauxAssistantMessage(
-        [fauxToolCall('SubagentWorkflow', { script: fastScript, background: true })],
-        { stopReason: 'toolUse' },
-      ),
+      fauxToolMsg('SubagentWorkflow', { script: fastScript, background: true }),
       fauxAssistantMessage('被拒续答'),
     ])
     await sharedEnv.kernel.conversations.submitInput(cid, '再跑一个后台工作流')

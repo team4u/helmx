@@ -62,27 +62,19 @@ import {
   shouldShowBtwParentTray,
 } from '../src/btw/client/models.ts'
 import { BTW_COPY, btwActionFailedNotice, btwTrayOpenAria } from '../src/btw/client/copy.ts'
+import { assertRejectsCode, makeConversationSummary } from './helpers/plugin-test-env.js'
 
-function makeConv(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
+const makeConv = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
+  makeConversationSummary({
     id,
     title: `Conv #${id}`,
-    profileId: 'assistant',
-    tags: [],
     cwd: '/repo',
     model: 'faux/faux-1',
-    thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
     completionSeq: 1,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 1_000,
     updatedAt: 1_000,
     ...overrides,
-  }
-}
+  })
 
 interface FakeTimerEntry {
   id: number
@@ -1131,10 +1123,7 @@ describe('BtwRunner lifecycle & guards', () => {
     assert.equal(idleTimers[0]!.ms, 10_000)
 
     // btw.join after hydration MUST NOT mistake pre-fork parent-a1 reply for a #btw reply
-    await assert.rejects(
-      freshRunner.join(902),
-      (err: unknown) => err instanceof HelmxError && err.code === 'btw_no_reply' && err.status === 409,
-    )
+    await assertRejectsCode(() => freshRunner.join(902), 'btw_no_reply', 409)
 
     // Reconcile reaps 901, 903, 904, 905, 907; never deletes human 906; preserves hydrated 902
     await freshRunner.reconcileOrphanedSessions()
@@ -1335,28 +1324,19 @@ describe('BtwRunner lifecycle & guards', () => {
     const h = createRunnerHarness()
 
     // No active #btw -> 404
-    await assert.rejects(
-      h.runner.join(10),
-      (err: unknown) => err instanceof HelmxError && err.code === 'btw_not_found' && err.status === 404,
-    )
+    await assertRejectsCode(() => h.runner.join(10), 'btw_not_found', 404)
 
     const cross = await h.runner.ask(10, { question: '@reviewer check edge cases', keepOpen: true, wait: false })
     const btwId = cross.btwConversationId!
 
     // Working -> 409 btw_in_flight
-    await assert.rejects(
-      h.runner.join(btwId),
-      (err: unknown) => err instanceof HelmxError && err.code === 'btw_in_flight' && err.status === 409,
-    )
+    await assertRejectsCode(() => h.runner.join(btwId), 'btw_in_flight', 409)
 
     // Idle with NO settled assistant reply yet -> 409 btw_no_reply
     h.convs.set(btwId, { ...h.convs.get(btwId)!, status: 'idle' })
     h.runner.handleTurnSettled(btwId, 'aborted')
     await new Promise((r) => setImmediate(r))
-    await assert.rejects(
-      h.runner.join(btwId),
-      (err: unknown) => err instanceof HelmxError && err.code === 'btw_no_reply' && err.status === 409,
-    )
+    await assertRejectsCode(() => h.runner.join(btwId), 'btw_no_reply', 409)
 
     // Add settled reply on #btw
     h.entriesByConv.set(btwId, [

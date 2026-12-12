@@ -20,7 +20,9 @@ import type { ConversationSummary } from '@helmx/protocol'
 import type { KernelRuntime } from '@helmx/kernel'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { createWorkflowPlugin } from '../src/workflow.js'
-import { makeFauxProvider, openMinimalRuntime, type FauxProviderHandle } from './helpers/plugin-test-env.js'
+import { makeFauxProvider, openMinimalRuntime, type FauxProviderHandle,
+  fauxToolMsg,
+} from './helpers/plugin-test-env.js'
 
 interface TurnSettledRecord {
   conversationId: number
@@ -252,10 +254,7 @@ test('human 红线（后台路径）：归属翻转 human 的子会话在 run �
   resetCase(env, 'end')
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-2' })).id
   env.parentQueue.push(
-    fauxAssistantMessage(
-      [fauxToolCall('subagent', { prompt: 'HANG-CHILD 受保护任务', background: true }, { id: 'call-bg-human' })],
-      { stopReason: 'toolUse' },
-    ),
+    fauxToolMsg('subagent', { prompt: 'HANG-CHILD 受保护任务', background: true }, { id: 'call-bg-human' }),
   )
   await env.kernel.conversations.submitInput(rootId, '派一个后台子代理')
   await env.kernel.conversations.waitForIdle(rootId)
@@ -294,10 +293,7 @@ test('human 红线（同步信号桥）：父会话 abort 不杀 human 子会话
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-3' })).id
   // 第一轮：同步 subagent（工具阻塞等子会话）；子会话转 human 后中止父会话。
   env.parentQueue.push(
-    fauxAssistantMessage(
-      [fauxToolCall('subagent', { prompt: 'HANG-CHILD 同步任务一', background: false }, { id: 'call-sync-human' })],
-      { stopReason: 'toolUse' },
-    ),
+    fauxToolMsg('subagent', { prompt: 'HANG-CHILD 同步任务一', background: false }, { id: 'call-sync-human' }),
   )
   await env.kernel.conversations.submitInput(rootId, '第一轮同步任务')
   let childA: number | undefined
@@ -317,10 +313,7 @@ test('human 红线（同步信号桥）：父会话 abort 不杀 human 子会话
 
   // 第二轮（对照）：helmx-owned 同步子会话 → 父 abort 后子会话被守卫中止。
   env.parentQueue.push(
-    fauxAssistantMessage(
-      [fauxToolCall('subagent', { prompt: 'HANG-CHILD 同步任务二', background: false }, { id: 'call-sync-helmx' })],
-      { stopReason: 'toolUse' },
-    ),
+    fauxToolMsg('subagent', { prompt: 'HANG-CHILD 同步任务二', background: false }, { id: 'call-sync-helmx' }),
   )
   await env.kernel.conversations.submitInput(rootId, '第二轮同步任务')
   let childB: number | undefined
@@ -346,9 +339,8 @@ test('多级后台：中段会话 abort 级联取消其子树 run，深层 runs/
   const rootId = (await env.kernel.conversations.createConversation({ title: 'cascade-root-4' })).id
   // 一级：rootId 派后台子代理（子会话 D 的模型调用挂起，保持后台 run 在途）。
   env.parentQueue.push(
-    fauxAssistantMessage(
-      [fauxToolCall('subagent', { prompt: 'HANG-CHILD 一级后台', background: true, maxSubagentDepth: 2 }, { id: 'call-bg-l1' })],
-      { stopReason: 'toolUse' },
+    fauxToolMsg('subagent',
+      { prompt: 'HANG-CHILD 一级后台', background: true, maxSubagentDepth: 2 }, { id: 'call-bg-l1' },
     ),
   )
   await env.kernel.conversations.submitInput(rootId, '派一级后台')
@@ -455,10 +447,7 @@ test('子代理结算汇报排队期间父会话 abort：汇报卡保留在队�
           })
         })
       }
-      return fauxAssistantMessage(
-        [fauxToolCall('subagent', { prompt: 'KEEP-CHILD 后台任务', background: true }, { id: 'call-bg-keep' })],
-        { stopReason: 'toolUse' },
-      )
+      return fauxToolMsg('subagent', { prompt: 'KEEP-CHILD 后台任务', background: true }, { id: 'call-bg-keep' })
     }),
   )
 

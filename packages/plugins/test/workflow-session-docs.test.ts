@@ -12,9 +12,13 @@
  * - 重启（新 host 同持久层）start 后最终投影与会话分片一致。
  * runner: tsx --test；每项显式 timeout: 60_000。
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import {
+  test,
+  beforeEach,
+  afterEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -40,7 +44,9 @@ import {
 } from '../src/workflow/projection.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary,
+  cleanupDir,
+} from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 const makeConversation = (id: number, parent?: number): ConversationSummary =>
@@ -69,9 +75,7 @@ beforeEach(() => {
   kv = new MemoryKvStore()
 })
 
-afterEach(() => {
-  rmSync(dataDir, { recursive: true, force: true })
-})
+afterEach(async () => { if (dataDir) await cleanupDir(dataDir) })
 
 /** 读公开会话分片（内存瞬态投影）。 */
 function readShard(host: PluginHost, convId: number): { runs: Array<{ id: string; status: string; conversationId: number }> } {

@@ -3,12 +3,10 @@
  * 动作 conversationId 冲突 —— builtin:workflow 后端修正的针对性契约测试。
  * runner: tsx --test；每项显式 timeout: 60_000 防死锁。
  */
-import { test, beforeEach, afterEach } from 'vitest'
+import { test, beforeEach, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type PluginDefinition, type PluginToolContext } from '@helmx/protocol'
+import { HelmxError, type DispatchToolsCapability, type PluginDefinition,
+  type PluginToolContext } from '@helmx/protocol'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   DISPATCH_TOOLS_CAPABILITY_ID,
@@ -17,17 +15,25 @@ import {
   type ConversationDepthCapability,
   type PlanningOrchestrationToolsCapability,
 } from '../src/contracts.js'
+import { createChangesPlugin } from '../src/changes.js'
 import { FORKED_CHILD_CONTEXT_GUIDANCE } from '../src/shared-helpers.js'
+import { createWorkflowPlugin } from '../src/workflow.js'
 import { WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME } from '../src/workflow/actions.js'
 import { WORKFLOW_FORKED_CONTEXT_SECTION } from '../src/workflow/hooks.js'
 import { resolveActionId } from '../src/workflow/runs/index.js'
+import { createWorktreePlugin } from '../src/worktree.js'
 import { PluginHost } from '@helmx/kernel'
 import { pluginToolResult } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeConversationSummary } from './helpers/plugin-test-env.js'
+import {
+  MemoryDocStore,
+  MemoryKvStore,
+  MemorySessionDocStore,
+  assertNoUnhandledRejection,
+  assertRejectsCode,
+  useTempDir,
+} from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
-
-const makeConversation = (id: number): ConversationSummary => makeConversationSummary({ id })
 
 let dataDir: string
 let backend: WorkflowPluginBackendStub
@@ -35,8 +41,9 @@ let docs: MemoryDocStore
 let sessionDocs: MemorySessionDocStore
 let kv: MemoryKvStore
 
-function makeHost(options: { deferServices?: boolean } = {}): PluginHost {
-  return new PluginHost({ buildProvider: createPluginBuildProvider(),
+function makeHost(t: TestContext, options: { deferServices?: boolean } = {}): PluginHost {
+  const host = new PluginHost({
+    buildProvider: createPluginBuildProvider(),
     dataDir,
     host: backend,
     docs,
@@ -44,7 +51,18 @@ function makeHost(options: { deferServices?: boolean } = {}): PluginHost {
     kv,
     ...(options.deferServices !== undefined ? { deferServices: options.deferServices } : {}),
   })
+  t.onTestFinished(() => host.dispose())
+  return host
 }
+
+const actionMeta = (pluginId: string, id: string, visibility?: 'public' | 'ui' | 'internal') => ({
+  pluginId,
+  id,
+  description: `${pluginId}.${id}`,
+  inputSchema: { type: 'object' },
+  outputSchema: { type: 'object' },
+  ...(visibility !== undefined ? { visibility } : {}),
+})
 
 /** 记录 prepare/start/stop 调用顺序的服务插件。 */
 function servicePlugin(id: string, log: string[], gates?: { blockPrepare?: Promise<void> }): PluginDefinition {
@@ -73,8 +91,8 @@ function toolContext(over: Partial<PluginToolContext> = {}): PluginToolContext {
   return { conversationId: 1, callId: 'call-1', ...over }
 }
 
-beforeEach(() => {
-  dataDir = mkdtempSync(join(tmpdir(), 'helmx-plugin-barrier-'))
+beforeEach((ctx) => {
+  dataDir = useTempDir(ctx, 'helmx-plugin-barrier-')
   backend = new WorkflowPluginBackendStub({
     initialConversations: [1, 2],
     awaitListeners: true,
@@ -85,17 +103,12 @@ beforeEach(() => {
   kv = new MemoryKvStore()
 })
 
-afterEach(() => {
-  rmSync(dataDir, { recursive: true, force: true })
-})
-
 // ---------------------------------------------------------------------------
 // 1. workflow skill asset and service startup barrier
 // ---------------------------------------------------------------------------
 
-test('workflow 插件启动时注册受管 workflow 技能资产', async () => {
-  const host = makeHost()
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
+test('workflow 插件启动时注册受管 workflow 技能资产', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorkflowPlugin())
   const asset = backend.ensuredSkills.find((item) => item.id === 'workflow')
   assert.ok(asset, 'workflow 插件启动后应注册 workflow 技能')
@@ -103,11 +116,10 @@ test('workflow 插件启动时注册受管 workflow 技能资产', async () => {
   assert.deepEqual(Object.keys(asset.references).sort(), ['dsl.md', 'subagents.md'])
   assert.ok(asset.references['dsl.md']?.includes('agent.withMeta'))
   assert.ok(asset.references['subagents.md']?.includes('background: false'))
-  await host.dispose()
 })
 
-test('deferServices：register 不启动服务；start() 先全部 prepare 再逐插件 start；幂等', async () => {
-  const host = makeHost({ deferServices: true })
+test('deferServices：register 不启动服务；start() 先全部 prepare 再逐插件 start；幂等', async (t) => {
+  const host = makeHost(t, { deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
   await host.register(servicePlugin('test:b', log))
@@ -117,29 +129,22 @@ test('deferServices：register 不启动服务；start() 先全部 prepare 再�
   assert.deepEqual(log, ['test:a:prepare', 'test:b:prepare', 'test:a:start', 'test:b:start'], '全局屏障：全部 prepare 完成后才开始任何 start')
   await host.start()
   assert.equal(log.filter((e: string) => e.endsWith(':start')).length, 2, 'start 幂等，不重复启动')
-  await host.dispose()
 })
 
-test('deferServices：start 前热启用插件不 start，屏障放行后即时 prepare+start', async () => {
-  const host = makeHost({ deferServices: true })
+test('deferServices：start 前热启用插件不 start，屏障放行后即时 prepare+start', async (t) => {
+  const host = makeHost(t, { deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
-  // 屏障未放行：enable 只登记
   await host.register(servicePlugin('test:c', log), { enabled: false })
   await host.enable('test:c')
   assert.deepEqual([...log], [], '屏障未放行前 enable 不得启动服务')
-  // 屏障放行：participants 快照含 test:a；test:c 已 enable 完成走即时路径？
-  // enable 在 start() 之前完成时也应包含在屏障快照中（同一语义）。
   await host.start()
-  const starts = log.filter((e: string) => e.endsWith(':start'))
-  assert.equal(starts.length, 2, `两个插件的服务都应恰好启动一次（实际 ${JSON.stringify(log)}）`)
-  const lastEvent = log.at(-1)
-  assert.ok(lastEvent !== undefined && lastEvent.endsWith(':start'), `start 阶段必须最后（实际 ${JSON.stringify(log)}）`)
-  await host.dispose()
+  assert.equal(log.filter((e: string) => e.endsWith(':start')).length, 2)
+  assert.ok(log.at(-1)?.endsWith(':start'))
 })
 
-test('deferServices：屏障后热启用走即时 prepare+start（顺序正确）', async () => {
-  const host = makeHost({ deferServices: true })
+test('deferServices：屏障后热启用走即时 prepare+start（顺序正确）', async (t) => {
+  const host = makeHost(t, { deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
   await host.start()
@@ -147,11 +152,10 @@ test('deferServices：屏障后热启用走即时 prepare+start（顺序正确�
   await host.register(servicePlugin('test:d', log), { enabled: false })
   await host.enable('test:d')
   assert.deepEqual(log, ['test:d:prepare', 'test:d:start'], '屏障完成后热启用：即时 prepare 先于 start')
-  await host.dispose()
 })
 
-test('deferServices：任一 prepare 失败则零 start 且可重试', async () => {
-  const host = makeHost({ deferServices: true })
+test('deferServices：任一 prepare 失败则零 start 且可重试', async (t) => {
+  const host = makeHost(t, { deferServices: true })
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
   let fail = true
@@ -165,78 +169,60 @@ test('deferServices：任一 prepare 失败则零 start 且可重试', async () 
           if (fail) throw new HelmxError('prepare_boom', 'prepare 阶段失败', 500)
           log.push('test:bad:prepare')
         },
-        async start() {
-          log.push('test:bad:start')
-        },
+        async start() { log.push('test:bad:start') },
         async stop() {},
       })
     },
   })
-  await assert.rejects(() => host.start(), (err: unknown) => err instanceof HelmxError && err.code === 'prepare_boom')
-  assert.equal(log.filter((e: string) => e.endsWith(':start')).length, 0, `prepare 失败：任何 start 不得执行（实际 ${JSON.stringify(log)}）`)
+  await assertRejectsCode(() => host.start(), 'prepare_boom')
+  assert.equal(log.filter((e: string) => e.endsWith(':start')).length, 0)
   fail = false
   await host.start()
-  assert.ok(log.includes('test:a:start') && log.includes('test:bad:start'), `修复后重试 start 全部启动（实际 ${JSON.stringify(log)}）`)
-  await host.dispose()
+  assert.ok(log.includes('test:a:start') && log.includes('test:bad:start'))
 })
 
-test('非 defer（宿主模式）：register/enable 即时 prepare+start（既有语义保留）', async () => {
-  const host = makeHost()
+test('非 defer（宿主模式）：register/enable 即时 prepare+start（既有语义保留）', async (t) => {
+  const host = makeHost(t)
   const log: string[] = []
   await host.register(servicePlugin('test:a', log))
   assert.deepEqual(log, ['test:a:prepare', 'test:a:start'], '默认模式 register 即时启动')
   await host.register(servicePlugin('test:b', log), { enabled: false })
   await host.enable('test:b')
   assert.deepEqual(log.slice(2), ['test:b:prepare', 'test:b:start'], '默认模式 enable 即时启动')
-  await host.dispose()
 })
 
 // ---------------------------------------------------------------------------
 // 2. 可等待 emitEvent（结算监听器错误上抛）
 // ---------------------------------------------------------------------------
 
-test('emitEvent 可等待：异步监听器完成前不返回；监听器错误上抛给发布方', async () => {
-  const host = makeHost()
+test('emitEvent 可等待：异步监听器完成前不返回；监听器错误上抛给发布方', async (t) => {
+  const host = makeHost(t)
   let release: () => void = () => {}
-  const gate = new Promise<void>((resolve) => {
-    release = resolve
-  })
+  const gate = new Promise<void>((resolve) => { release = resolve })
   let entered = false
   await host.register({
     id: 'test:listener',
     name: 'listener',
     definePlugin(ctx) {
-      void ctx.host.onEvent('workflow.settled', async () => {
-        entered = true
-        await gate
-      })
+      void ctx.host.onEvent('workflow.settled', async () => { entered = true; await gate })
     },
   })
   let settled = false
-  const emitPromise = (async () => {
-    await backend.emitEvent('workflow.settled', { id: 'wf_1' })
-    settled = true
-  })()
+  const emitPromise = (async () => { await backend.emitEvent('workflow.settled', { id: 'wf_1' }); settled = true })()
   await new Promise((resolve) => setTimeout(resolve, 50))
-  assert.ok(entered, '监听器应已进入')
-  assert.ok(!settled, '监听器完成前 emitEvent 不得返回（可等待语义）')
+  assert.ok(entered && !settled)
   release()
   await emitPromise
-  assert.ok(settled, '释放后 emitEvent 返回')
+  assert.ok(settled)
 
-  // 错误传播：监听器 throw → emitEvent reject（发布方拿到的不是静默成功）
   await host.register({
     id: 'test:bad-listener',
     name: 'bad',
     definePlugin(ctx) {
-      void ctx.host.onEvent('workflow.settled', async () => {
-        throw new Error('cleanup failed')
-      })
+      void ctx.host.onEvent('workflow.settled', async () => { throw new Error('cleanup failed') })
     },
   })
-  const emit: Promise<unknown> = backend.emitEvent('workflow.settled', { id: 'wf_2' }) as Promise<unknown>
-  await assert.rejects(emit, (err: unknown) => err instanceof Error && err.message === 'cleanup failed')
-  await host.dispose()
+  await assert.rejects(backend.emitEvent('workflow.settled', { id: 'wf_2' }) as Promise<unknown>, /cleanup failed/)
 })
 
 // ---------------------------------------------------------------------------
@@ -295,58 +281,25 @@ test('pluginToolResult：合法信封（output+structuredOutput+presentationMeta
   assert.equal(structuredOnly.details, undefined)
 })
 
-test('pluginToolResult：未声明 schema 却返回 structuredOutput / presentationMeta 或误传 details 显式拒绝（不静默丢数据）', () => {
+test('pluginToolResult：未声明 schema 却返回 structuredOutput / presentationMeta 或误传 details、isError/output 非法均显式拒绝', () => {
   const identity = (text: string) => text
-  assert.throws(
-    () =>
-      pluginToolResult(
-        { output: 'text', structuredOutput: { secret: 'data' } },
-        identity,
-        { toolName: 'subagent', callId: 'call-42' },
-      ),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'invalid_tool_result' &&
-      err.message.includes('callId=call-42') &&
-      err.message.includes('structuredOutputSchema'),
-  )
-  assert.throws(
-    () =>
-      pluginToolResult(
-        { output: 'text', presentationMeta: { ok: true } },
-        identity,
-        { toolName: 'subagent', callId: 'call-43' },
-      ),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'invalid_tool_result' &&
-      err.message.includes('callId=call-43') &&
-      err.message.includes('presentationMetaSchema'),
-  )
-  assert.throws(
-    () =>
-      pluginToolResult(
-        { output: 'text', details: { ok: true } },
-        identity,
-        { toolName: 'subagent' },
-      ),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'invalid_tool_result' &&
-      err.message.includes('presentationMeta'),
-  )
-})
-
-test('pluginToolResult：isError 非 boolean 显式拒绝（不静默忽略）', () => {
-  const identity = (text: string) => text
-  assert.throws(
-    () => pluginToolResult({ output: 'text', isError: 'yes' }, identity, { toolName: 't' }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('isError'),
-  )
-  assert.throws(
-    () => pluginToolResult({ output: 42 }, identity, { toolName: 't' }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_tool_result' && err.message.includes('output'),
-  )
+  for (const [payload, opts, requiredSubstrings] of [
+    [{ output: 'text', structuredOutput: { secret: 'data' } }, { toolName: 'subagent', callId: 'call-42' },
+      ['callId=call-42', 'structuredOutputSchema']],
+    [{ output: 'text', presentationMeta: { ok: true } }, { toolName: 'subagent', callId: 'call-43' },
+      ['callId=call-43', 'presentationMetaSchema']],
+    [{ output: 'text', details: { ok: true } }, { toolName: 'subagent' }, ['presentationMeta']],
+    [{ output: 'text', isError: 'yes' }, { toolName: 't' }, ['isError']],
+    [{ output: 42 }, { toolName: 't' }, ['output']],
+  ] as const) {
+    assert.throws(
+      () => pluginToolResult(payload, identity, opts),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'invalid_tool_result' &&
+        requiredSubstrings.every((s) => err.message.includes(s)),
+    )
+  }
 })
 
 test('pluginToolResult：structuredOutput 与 presentationMeta 均执行值级脱敏', () => {
@@ -369,48 +322,24 @@ test('pluginToolResult：structuredOutput 与 presentationMeta 均执行值级�
 // 4. UI 注册边界：replaceRow / badge / docs 末尾校验
 // ---------------------------------------------------------------------------
 
-test('addUi 校验：tool.view replaceRow 非布尔拒绝；toolNames 非法拒绝', async () => {
-  const host = makeHost()
-  await assert.rejects(
-    () =>
-      host.register({
-        id: 'test:ui-bad',
-        name: 'bad',
-        clientRoot: dataDir,
-        definePlugin(ctx) {
-          ctx.ui.toolView({
-            id: 'v1',
-            toolNames: ['subagent'],
-            replaceRow: 'true' as never,
-            client: { module: 'index.tsx', export: 'X' },
-          } as never)
-        },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec' && err.message.includes('replaceRow'),
-  )
-  await assert.rejects(
-    () =>
-      host.register({
-        id: 'test:ui-bad2',
-        name: 'bad2',
-        clientRoot: dataDir,
-        definePlugin(ctx) {
-          ctx.ui.toolView({ id: 'v2', toolNames: [], client: { module: 'index.tsx', export: 'X' } } as never)
-        },
-      }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec' && err.message.includes('toolNames'),
-  )
-  await host.dispose()
+test('addUi 校验：tool.view replaceRow 非布尔拒绝；toolNames 非法拒绝', async (t) => {
+  const host = makeHost(t)
+  for (const [id, spec, msg] of [
+    ['test:ui-bad',
+      { id: 'v1', toolNames: ['subagent'], replaceRow: 'true', client: { module: 'index.tsx', export: 'X' } },
+        'replaceRow'],
+    ['test:ui-bad2', { id: 'v2', toolNames: [], client: { module: 'index.tsx', export: 'X' } }, 'toolNames'],
+  ] as const) {
+    await assert.rejects(
+      () => host.register({ id, name: id, clientRoot: dataDir, definePlugin(ctx) { ctx.ui.toolView(spec as never) } }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec' && err.message.includes(msg),
+    )
+  }
 })
 
-test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 string/字段名非 string）', async () => {
-  const host = makeHost()
-  const badBadges: unknown[] = [
-    { doc: 'runs', count: 3 },
-    { doc: 42 },
-    { doc: 'runs', countField: 7 },
-  ]
-  for (const [i, badge] of badBadges.entries()) {
+test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 string/字段名非 string）', async (t) => {
+  const host = makeHost(t)
+  for (const [i, badge] of [{ doc: 'runs', count: 3 }, { doc: 42 }, { doc: 'runs', countField: 7 }].entries()) {
     await assert.rejects(
       () =>
         host.register({
@@ -418,23 +347,17 @@ test('addUi 校验：workbench badge 形状非法拒绝（未知字段/doc 非 s
           name: 'bad',
           definePlugin(ctx) {
             ctx.doc('runs', {}, { public: true })
-            ctx.ui.workbenchPanel({
-              id: 'p',
-              label: 'P',
-              badge: badge as never,
-              docs: ['runs'],
-              client: { module: 'index.tsx', export: 'X' },
-            } as never)
+            ctx.ui.workbenchPanel({ id: 'p', label: 'P', badge: badge as never, docs: ['runs'],
+              client: { module: 'index.tsx', export: 'X' } } as never)
           },
         }),
       (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec' && err.message.includes('badge'),
     )
   }
-  await host.dispose()
 })
 
-test('workflow run 动作：input.conversationId 与调用上下文冲突显式拒绝', async () => {
-  const host = makeHost()
+test('workflow run 动作：input.conversationId 与调用上下文冲突显式拒绝', async (t) => {
+  const host = makeHost(t)
   await host.register({
     id: WORKFLOW_PLUGIN_ID,
     name: 'wf',
@@ -446,34 +369,20 @@ test('workflow run 动作：input.conversationId 与调用上下文冲突显式�
         outputSchema: { type: 'object', properties: {}, additionalProperties: false },
         async handler(input, context) {
           const { conversationId } = input as { conversationId?: number }
-          if (
-            conversationId !== undefined &&
-            context.conversationId !== undefined &&
-            conversationId !== context.conversationId
-          ) {
-            throw new HelmxError(
-              'validation_error',
-              `conversationId 冲突：输入指定 ${conversationId} 与调用上下文 ${context.conversationId} 不一致`,
-              400,
-            )
+          if (conversationId !== undefined && context.conversationId !== undefined &&
+            conversationId !== context.conversationId) {
+            throw new HelmxError('validation_error',
+              `conversationId 冲突：输入指定 ${conversationId} 与调用上下文 ${context.conversationId} 不一致`, 400)
           }
           return {}
         },
       })
     },
   })
-  await assert.rejects(
-    () => host.invokeAction('test:x', 'probe', {}, toolContext({ conversationId: 1 })),
-    (err: unknown) => err instanceof HelmxError && err.code === 'unknown_plugin',
-  )
-  await host.dispose()
+  await assertRejectsCode(() => host.invokeAction('test:x', 'probe', {}, toolContext({ conversationId: 1 })),
+    'unknown_plugin')
 })
 
-// ---------------------------------------------------------------------------
-// 6. cleanup_worktree 工具错误信封诚实性（真实插件路径：WorktreeAllocator 自有 Git 能力）
-// ---------------------------------------------------------------------------
-
-/** 预置一条 active 受管 worktree 登记（插件私有 KV 命名空间为 `builtin:worktree` / `worktrees`）。 */
 function seedManagedWorktree(kvStore: MemoryKvStore): void {
   kvStore.setParsed('builtin:worktree', 'worktrees', 'local:/wt/x', {
     id: 'local:/wt/x', nodeId: 'local', repoRoot: '/repo', path: '/wt/x', branch: 'helmx/spawn-x',
@@ -482,504 +391,248 @@ function seedManagedWorktree(kvStore: MemoryKvStore): void {
   })
 }
 
-test('cleanup_worktree 工具：execEnv 失败真实抛错，绝不吞错或伪造空 metadata', async () => {
-  // 新契约：cleanup_worktree 通过 ctx.action + exposeAsTool 单点声明；
-  // execEnv 失败 → 显式抛出真实 HelmxError（不伪造空 worktreeId/path/branch/nodeId）。
-  const host = makeHost()
+test('cleanup_worktree 工具：execEnv 失败真实抛错，绝不吞错或伪造空 metadata', async (t) => {
+  const host = makeHost(t)
   seedManagedWorktree(kv)
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
-  const { createWorktreePlugin } = await import('../src/worktree.js')
   await host.register(createWorkflowPlugin())
   await host.register(createWorktreePlugin())
-  const spec = host.listTools().find((t) => t.name === 'cleanup_worktree')
+  const spec = host.listTools().find((tool) => tool.name === 'cleanup_worktree')
   assert.ok(spec && spec.sourceKind === 'action', 'cleanup_worktree must be derived from action')
   await assert.rejects(
-    () =>
-      host.executeTool('cleanup_worktree', { conversationId: 1 }, {
-        conversationId: 1,
-        callId: 'call-1',
-      }),
+    () => host.executeTool('cleanup_worktree', { conversationId: 1 }, toolContext()),
     (err: unknown) => err instanceof Error && err.message.includes('not a git repository'),
   )
-  await host.dispose()
 })
 
-test('cleanup_worktree 工具：无登记选择器未命中显式抛 404 not_found，不伪造 metadata', async () => {
-  const host = makeHost()
-  const { createWorktreePlugin } = await import('../src/worktree.js')
+test('cleanup_worktree 工具：无登记选择器未命中显式抛 404 not_found，不伪造 metadata', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorktreePlugin())
   await assert.rejects(
     () => host.executeTool('cleanup_worktree', { conversationId: 2 }, toolContext()),
     (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404 && err.message.includes('未找到'),
   )
-  await host.dispose()
 })
 
-// ---------------------------------------------------------------------------
-// 7. emitEvent 适配器收口：runs 投影/广播失败不得逃逸为 unhandledRejection
-// ---------------------------------------------------------------------------
-
-test('emitEvent 适配器：广播失败时引擎语义完整、显式诊断、无 unhandledRejection', async () => {
-  // 预置跨重启遗留 running RunHeader（缺失账本，init 会标 failed 并发 workflow.updated）；
-  // 广播观察面故障不能破坏已持久的恢复终态。
-  kv.put(
-    'builtin:workflow',
-    'runs',
-    'wf_a',
-    JSON.stringify({
-      id: 'wf_a',
-      kind: 'workflow',
-      name: 'a',
-      conversationId: 1,
-      status: 'running',
-      phase: 'running',
-      createdAt: 1,
-      updatedAt: 1,
-      journalPath: '/tmp/nonexistent-a.jsonl',
-    }),
-  )
-  kv.put(
-    'builtin:workflow',
-    'runs',
-    'wf_c',
-    JSON.stringify({
-      id: 'wf_c',
-      kind: 'workflow',
-      name: 'c',
-      conversationId: 1,
-      status: 'completed',
-      phase: 'settled',
-      createdAt: 2,
-      updatedAt: 2,
-      journalPath: '/tmp/nonexistent-c.jsonl',
-    }),
-  )
-  const unsubscribe = backend.onEvent('workflow.updated', async () => {
-    throw new Error('simulated broadcast failure')
-  })
-  const unhandled: unknown[] = []
-  const onUnhandled = (reason: unknown): void => {
-    unhandled.push(reason)
-  }
-  process.on('unhandledRejection', onUnhandled)
-  let host: PluginHost | undefined
-  try {
-    host = makeHost()
-    const { createWorkflowPlugin } = await import('../src/workflow.js')
+test('emitEvent 适配器：广播失败时引擎语义完整、显式诊断、无 unhandledRejection', async (t) => {
+  kv.put('builtin:workflow', 'runs', 'wf_a',
+    JSON.stringify({ id: 'wf_a', kind: 'workflow', name: 'a', conversationId: 1, status: 'running', phase: 'running',
+      createdAt: 1, updatedAt: 1, journalPath: '/tmp/nonexistent-a.jsonl' }))
+  kv.put('builtin:workflow', 'runs', 'wf_c',
+    JSON.stringify({ id: 'wf_c', kind: 'workflow', name: 'c', conversationId: 1, status: 'completed', phase: 'settled',
+      createdAt: 2, updatedAt: 2, journalPath: '/tmp/nonexistent-c.jsonl' }))
+  const unsubscribe = backend.onEvent('workflow.updated',
+    async () => { throw new Error('simulated broadcast failure') })
+  t.onTestFinished(unsubscribe)
+  await assertNoUnhandledRejection(async () => {
+    const host = makeHost(t)
     await host.register(createWorkflowPlugin())
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    assert.deepEqual(unhandled, [], '事件适配器故障不得逃逸为 unhandledRejection')
-    // wf_a 仍被 init 如实标 failed（引擎终态语义不被观察面故障破坏）。
-    const entry = kv.get('builtin:workflow', 'runs', 'wf_a')
-    assert.ok(entry !== undefined, 'wf_a RunHeader 应存在')
-    const header = JSON.parse(entry.valueJson) as { status?: string }
-    assert.equal(header.status, 'failed')
-    // 适配器收口后的显式诊断事件。
-    const notifications = backend.emitted.filter(
-      (e) =>
-        e.type === 'notification' &&
-        String((e.payload as { title?: string }).title).includes('工作流事件投影未同步'),
-    )
-    assert.ok(notifications.length > 0, `应发布投影失败诊断 notification（实际 ${JSON.stringify(backend.emitted.map((e) => e.type))}）`)
-  } finally {
-    unsubscribe()
-    process.off('unhandledRejection', onUnhandled)
-    await host?.dispose()
-  }
+  })
+  const header = JSON.parse(kv.get('builtin:workflow', 'runs', 'wf_a')!.valueJson) as { status?: string }
+  assert.equal(header.status, 'failed')
+  assert.ok(backend.emitted.some((e) => e.type === 'notification' &&
+    String((e.payload as { title?: string }).title).includes('工作流事件投影未同步')))
 })
 
-// ---------------------------------------------------------------------------
-// 8. 工作流库动作（get / save / delete）：真实插件注册 + 动作总线全链路
-// ---------------------------------------------------------------------------
-
-test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射到 workflows 子命令', async () => {
-  const host = makeHost()
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
+test('工作流库动作注册：get/save/delete 三动作登记且 CLI 映射到 workflows 子命令', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorkflowPlugin())
-  const manifests = host.listActions().filter((m) => m.pluginId === WORKFLOW_PLUGIN_ID)
-  const byId = new Map(manifests.map((m) => [m.id, m]))
-  for (const id of ['get', 'save', 'delete']) {
-    assert.ok(byId.has(id), `应注册 ${id} 动作`)
-  }
+  const byId = new Map(host.listActions().filter((m) => m.pluginId === WORKFLOW_PLUGIN_ID).map((m) => [m.id, m]))
+  for (const id of ['get', 'save', 'delete']) assert.ok(byId.has(id))
   assert.deepEqual(byId.get('get')!.cli?.command, ['workflows', 'get'])
   assert.deepEqual(byId.get('save')!.cli?.command, ['workflows', 'save'])
   assert.deepEqual(byId.get('save')!.cli?.positional, [{ field: 'name', readFileInto: 'script' }])
   assert.deepEqual(byId.get('delete')!.cli?.command, ['workflows', 'delete'])
   assert.equal(byId.has('detach'), false, 'detach 动作已移除')
-  for (const id of ['list', 'get', 'runs', 'inspect']) {
-    assert.equal(byId.get(id)?.idempotent, true, `只读动作 workflow.${id} 必须声明 idempotent: true`)
-  }
-  for (const id of ['save', 'delete', 'abort', 'run', 'steer', 'switch_model', 'resume_failed']) {
-    assert.notEqual(byId.get(id)?.idempotent, true, `写/控制动作 workflow.${id} 不得声明 idempotent: true`)
-  }
-  const resumeDesc = (
-    byId.get('run')?.inputSchema.properties as Record<string, { description?: string }> | undefined
-  )?.['resumeFromRunId']?.description ?? ''
+  for (const id of ['list', 'get', 'runs', 'inspect']) assert.equal(byId.get(id)?.idempotent, true)
+  for (const id of ['save', 'delete', 'abort', 'run', 'steer', 'switch_model',
+    'resume_failed']) assert.notEqual(byId.get(id)?.idempotent, true)
+  const resumeDesc = (byId.get('run')?.inputSchema.properties as Record<string,
+    { description?: string }> | undefined)?.['resumeFromRunId']?.description ?? ''
   assert.match(resumeDesc, /DSL workflow/i)
   assert.match(resumeDesc, /background subagent/i)
-  await host.dispose()
 })
 
-test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注册通用差异 UI 与工作树只读检视插槽', async () => {
-  const host = makeHost()
-  const { createWorktreePlugin } = await import('../src/worktree.js')
-  const { createChangesPlugin } = await import('../src/changes.js')
+test('builtin:worktree 不注册前端工作树 UI 插槽，builtin:changes 注册通用差异 UI 与工作树只读检视插槽', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorktreePlugin())
   await host.register(createChangesPlugin())
-  try {
-    const wtActions = new Map(
-      host.listActions().filter((m) => m.pluginId === 'builtin:worktree').map((m) => [m.id, m]),
-    )
-    assert.equal(wtActions.get('list_worktrees')?.idempotent, true, 'list_worktrees 必须声明 idempotent: true')
-    assert.equal(wtActions.get('inspect_worktree')?.idempotent, true, 'inspect_worktree 必须声明 idempotent: true')
-    assert.equal(wtActions.get('inspect_worktree_file')?.idempotent, true, 'inspect_worktree_file 必须声明 idempotent: true')
-    assert.notEqual(wtActions.get('cleanup_worktree')?.idempotent, true, 'cleanup_worktree 不得声明 idempotent: true')
-    const wtUi = host.listUi().filter((u) => u.pluginId === 'builtin:worktree')
-    assert.deepEqual(wtUi, [], 'builtin:worktree 仅提供纯后端能力与 CLI/工具，不贡献任何前端 UI')
+  const wtActions = new Map(host.listActions().filter((m) => m.pluginId === 'builtin:worktree').map((m) => [m.id, m]))
+  for (const id of ['list_worktrees', 'inspect_worktree',
+    'inspect_worktree_file']) assert.equal(wtActions.get(id)?.idempotent, true)
+  assert.notEqual(wtActions.get('cleanup_worktree')?.idempotent, true)
+  assert.deepEqual(host.listUi().filter((u) => u.pluginId === 'builtin:worktree'), [])
 
-    const chgActions = new Map(
-      host.listActions().filter((m) => m.pluginId === 'builtin:changes').map((m) => [m.id, m]),
-    )
-    assert.equal(chgActions.get('inspect_workspace')?.idempotent, true)
-    assert.equal(chgActions.get('inspect_workspace_file')?.idempotent, true)
-    const chgUi = host.listUi().filter((u) => u.pluginId === 'builtin:changes')
-    assert.equal(chgUi.find((u) => u.surface === 'sidebar.item'), undefined)
-    assert.equal((chgUi.find((u) => u.surface === 'screen')?.spec as { id?: string } | undefined)?.id, 'inspector')
-    assert.equal((chgUi.find((u) => u.surface === 'workbench.panel')?.spec as { id?: string } | undefined)?.id, 'changes')
-    const chgSlots = chgUi
-      .filter((u) => u.surface === 'plugin.slot')
-      .map((u) => u.spec as { id: string; target: string; client?: { module: string; export: string } })
-    assert.deepEqual(
-      chgSlots.map((s) => [s.id, s.target, s.client?.module, s.client?.export]),
-      [
-        ['workflow-worktree-inspect', 'builtin:workflow/worktree-inspect', 'slots.tsx', 'WorkflowWorktreeInspectSlot'],
-        ['workflow-trace-inspect', 'builtin:workflow/worktree-trace-inspect', 'slots.tsx', 'WorktreeTraceInspectSlot'],
-        ['swarm-worktree-actions', 'builtin:swarm/worktree-actions', 'slots.tsx', 'SwarmWorktreeActionsSlot'],
-        ['preview-file-diff', 'builtin:preview/toolbar', 'slots.tsx', 'PreviewFileDiffSlot'],
-      ],
-    )
-  } finally {
-    await host.dispose()
-  }
+  const chgActions = new Map(host.listActions().filter((m) => m.pluginId === 'builtin:changes').map((m) => [m.id, m]))
+  assert.equal(chgActions.get('inspect_workspace')?.idempotent, true)
+  assert.equal(chgActions.get('inspect_workspace_file')?.idempotent, true)
+  const chgUi = host.listUi().filter((u) => u.pluginId === 'builtin:changes')
+  assert.equal(chgUi.find((u) => u.surface === 'sidebar.item'), undefined)
+  assert.equal((chgUi.find((u) => u.surface === 'screen')?.spec as { id?: string } | undefined)?.id, 'inspector')
+  assert.equal((chgUi.find((u) => u.surface === 'workbench.panel')?.spec as { id?: string } | undefined)?.id, 'changes')
+  const chgSlots = chgUi.filter((u) => u.surface === 'plugin.slot').map((u) =>
+    u.spec as { id: string; target: string; client?: { module: string; export: string } })
+  assert.deepEqual(
+    chgSlots.map((s) => [s.id, s.target, s.client?.module, s.client?.export]),
+    [
+      ['workflow-worktree-inspect', 'builtin:workflow/worktree-inspect', 'slots.tsx', 'WorkflowWorktreeInspectSlot'],
+      ['workflow-trace-inspect', 'builtin:workflow/worktree-trace-inspect', 'slots.tsx', 'WorktreeTraceInspectSlot'],
+      ['swarm-worktree-actions', 'builtin:swarm/worktree-actions', 'slots.tsx', 'SwarmWorktreeActionsSlot'],
+      ['preview-file-diff', 'builtin:preview/toolbar', 'slots.tsx', 'PreviewFileDiffSlot'],
+    ],
+  )
 })
 
-test('工作流库动作全链路：save 真实写入 → list 携带文件事实 → get 只读源码 → delete 后 404', async () => {
-  const host = makeHost()
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
+test('工作流库动作全链路：save 真实写入 → list 携带文件事实 → get 只读源码 → delete 后 404', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorkflowPlugin())
   const script = 'export const meta = { name: "release", description: "发布流程" }\nreturn 1'
-  try {
-    // save：真实写入并返回真实摘要。
-    const saved = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script })) as {
-      created: boolean
-      workflow: { name: string; updatedAt: number; size: number; description?: string }
-    }
-    assert.equal(saved.created, true)
-    assert.equal(saved.workflow.name, 'release')
-    assert.equal(saved.workflow.description, '发布流程')
-    assert.ok(saved.workflow.updatedAt > 0 && saved.workflow.size > 0)
+  const saved = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'save',
+    { script })) as {
+      created: boolean; workflow: { name: string; updatedAt: number; size: number; description?: string } }
+  assert.equal(saved.created, true)
+  assert.equal(saved.workflow.name, 'release')
+  assert.equal(saved.workflow.description, '发布流程')
+  assert.ok(saved.workflow.updatedAt > 0 && saved.workflow.size > 0)
 
-    // 重复保存：动作边界透传 409 workflow_already_exists。
-    await assert.rejects(
-      () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'workflow_already_exists',
-    )
+  await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script }), 'workflow_already_exists')
+  await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script, bogus: 1 }), 'validation_error')
 
-    // inputSchema 边界：未知字段拒绝（additionalProperties: false）。
-    await assert.rejects(
-      () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'save', { script, bogus: 1 }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
-    )
+  const listed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list',
+    {})) as { workflows: Array<{ name: string; updatedAt: number; size: number }> }
+  assert.equal(listed.workflows.length, 1)
+  assert.equal(listed.workflows[0]!.name, 'release')
+  assert.ok(listed.workflows[0]!.updatedAt > 0 && listed.workflows[0]!.size > 0)
 
-    // list：文件事实进入摘要。
-    const listed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as {
-      workflows: Array<{ name: string; updatedAt: number; size: number }>
-    }
-    assert.equal(listed.workflows.length, 1)
-    assert.equal(listed.workflows[0]!.name, 'release')
-    assert.ok(listed.workflows[0]!.updatedAt > 0 && listed.workflows[0]!.size > 0)
+  const detail = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'get',
+    { name: 'release' })) as { workflow: { name: string; script: string } }
+  assert.equal(detail.workflow.name, 'release')
+  assert.equal(detail.workflow.script, script)
+  await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'nope' }), 'not_found')
 
-    // get：完整只读源码。
-    const detail = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'release' })) as {
-      workflow: { name: string; script: string }
-    }
-    assert.equal(detail.workflow.name, 'release')
-    assert.equal(detail.workflow.script, script)
-
-    await assert.rejects(
-      () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'get', { name: 'nope' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-    )
-
-    // delete：删除定义；再删 404；list 回空。
-    const removed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'delete', { name: 'release' })) as {
-      deleted: boolean
-      name: string
-    }
-    assert.equal(removed.deleted, true)
-    assert.equal(removed.name, 'release')
-    await assert.rejects(
-      () => host.invokeAction(WORKFLOW_PLUGIN_ID, 'delete', { name: 'release' }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'not_found',
-    )
-    const after = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: unknown[] }
-    assert.deepEqual(after.workflows, [])
-  } finally {
-    await host.dispose()
+  const removed = (await host.invokeAction(WORKFLOW_PLUGIN_ID, 'delete', { name: 'release' })) as {
+    deleted: boolean
+    name: string
+    path: string
   }
+  assert.equal(removed.deleted, true)
+  assert.equal(removed.name, 'release')
+  assert.ok(removed.path.endsWith('/release.js'))
+  await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'delete', { name: 'release' }), 'not_found')
+  assert.deepEqual(((await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: unknown[] }).workflows,
+    [])
 })
 
 test('Workflow DSL resolveActionId 拦截 visibility=ui/internal（全限定与短 id 均 403 action_visibility_forbidden）', () => {
   const host = {
     listActions: () => [
-      {
-        pluginId: 'builtin:worktree',
-        id: 'acquire_worktree',
-        description: 'internal',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        visibility: 'internal' as const,
-      },
-      {
-        pluginId: 'builtin:tiers',
-        id: 'replace',
-        description: 'ui replace',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        visibility: 'ui' as const,
-      },
-      {
-        pluginId: 'builtin:demo',
-        id: 'shared_name',
-        description: 'public shared',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        visibility: 'public' as const,
-      },
-      {
-        pluginId: 'builtin:hidden',
-        id: 'shared_name',
-        description: 'internal shared',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-        visibility: 'internal' as const,
-      },
+      actionMeta('builtin:worktree', 'acquire_worktree', 'internal'),
+      actionMeta('builtin:tiers', 'replace', 'ui'),
+      actionMeta('builtin:demo', 'shared_name', 'public'),
+      actionMeta('builtin:hidden', 'shared_name', 'internal'),
     ],
   } as unknown as Parameters<typeof resolveActionId>[0]
 
-  // Qualified and bare short IDs for internal / ui actions reject with 403 action_visibility_forbidden
-  for (const blocked of [
-    'builtin:worktree.acquire_worktree',
-    'acquire_worktree',
-    'builtin:tiers.replace',
-    'replace',
-    'builtin:hidden.shared_name',
-  ]) {
+  for (const blocked of ['builtin:worktree.acquire_worktree', 'acquire_worktree', 'builtin:tiers.replace', 'replace',
+    'builtin:hidden.shared_name']) {
     assert.throws(
       () => resolveActionId(host, blocked),
       (err: unknown) => err instanceof HelmxError && err.code === 'action_visibility_forbidden' && err.status === 403,
-      `Workflow DSL must reject ${blocked}`,
     )
   }
-
-  // Bare short ID resolves to the single public action without false ambiguity from an internal peer
-  assert.deepEqual(resolveActionId(host, 'shared_name'), {
-    pluginId: 'builtin:demo',
-    actionId: 'shared_name',
-  })
-  assert.deepEqual(resolveActionId(host, 'builtin:demo.shared_name'), {
-    pluginId: 'builtin:demo',
-    actionId: 'shared_name',
-  })
+  assert.deepEqual(resolveActionId(host, 'shared_name'), { pluginId: 'builtin:demo', actionId: 'shared_name' })
+  assert.deepEqual(resolveActionId(host, 'builtin:demo.shared_name'),
+    { pluginId: 'builtin:demo', actionId: 'shared_name' })
 })
 
 test('Workflow DSL resolveActionId excludes core:* from short-name resolution while preserving qualified core:* lookup', () => {
   const host = {
     listActions: () => [
-      {
-        pluginId: 'core:conversations',
-        id: 'search',
-        description: 'core search',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
-      {
-        pluginId: 'core:conversations',
-        id: 'list',
-        description: 'core conv list',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
-      {
-        pluginId: 'core:profiles',
-        id: 'list',
-        description: 'core profile list',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
-      {
-        pluginId: 'core:conversations',
-        id: 'withdraw',
-        description: 'core only withdraw',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
-      {
-        pluginId: 'core:env',
-        id: 'exec',
-        description: 'hypothetical core exec',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
-      {
-        pluginId: 'builtin:demo',
-        id: 'search',
-        description: 'plugin search',
-        inputSchema: { type: 'object' },
-        outputSchema: { type: 'object' },
-      },
+      actionMeta('core:conversations', 'search'),
+      actionMeta('core:conversations', 'list'),
+      actionMeta('core:profiles', 'list'),
+      actionMeta('core:conversations', 'withdraw'),
+      actionMeta('core:env', 'exec'),
+      actionMeta('builtin:demo', 'search'),
     ],
   } as unknown as Parameters<typeof resolveActionId>[0]
 
-  // Qualified core:* IDs resolve normally
-  assert.deepEqual(resolveActionId(host, 'core:conversations.search'), {
-    pluginId: 'core:conversations',
-    actionId: 'search',
-  })
-  assert.deepEqual(resolveActionId(host, 'core:conversations.withdraw'), {
-    pluginId: 'core:conversations',
-    actionId: 'withdraw',
-  })
+  assert.deepEqual(resolveActionId(host, 'core:conversations.search'),
+    { pluginId: 'core:conversations', actionId: 'search' })
+  assert.deepEqual(resolveActionId(host, 'core:conversations.withdraw'),
+    { pluginId: 'core:conversations', actionId: 'withdraw' })
+  assert.deepEqual(resolveActionId(host, 'search'), { pluginId: 'builtin:demo', actionId: 'search' })
+  assert.deepEqual(resolveActionId(host, 'exec'), { pluginId: 'env', actionId: 'exec', builtin: 'env.exec' })
 
-  // Plugin short name resolves cleanly without false ambiguity from same-named core:* actions
-  assert.deepEqual(resolveActionId(host, 'search'), {
-    pluginId: 'builtin:demo',
-    actionId: 'search',
-  })
-
-  // Built-in `exec` short name is not shadowed or made ambiguous by core:* actions
-  assert.deepEqual(resolveActionId(host, 'exec'), {
-    pluginId: 'env',
-    actionId: 'exec',
-    builtin: 'env.exec',
-  })
-
-  // Core-only short names must NEVER resolve via bare short ID (single or multiple core owners)
   assert.throws(
     () => resolveActionId(host, 'withdraw'),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'unknown_action' &&
-      err.status === 404 &&
+    (err: unknown) => err instanceof HelmxError && err.code === 'unknown_action' && err.status === 404 &&
       err.message.includes('core:conversations.withdraw'),
   )
   assert.throws(
     () => resolveActionId(host, 'list'),
-    (err: unknown) =>
-      err instanceof HelmxError &&
-      err.code === 'unknown_action' &&
-      err.status === 404 &&
-      err.message.includes('core:conversations.list') &&
-      err.message.includes('core:profiles.list'),
+    (err: unknown) => err instanceof HelmxError && err.code === 'unknown_action' && err.status === 404 &&
+      err.message.includes('core:conversations.list') && err.message.includes('core:profiles.list'),
   )
 })
 
-test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与注册工具同源），且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', async () => {
-  const host = makeHost()
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
+test('builtin:workflow 提供派工与规划阶段编排工具能力清单（与注册工具同源），且分叉上下文边界复用 FORKED_CHILD_CONTEXT_GUIDANCE', async (t) => {
+  const host = makeHost(t)
   await host.register(createWorkflowPlugin())
-  try {
-    const dispatch = host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)
-    assert.equal(dispatch.length, 1)
-    assert.equal(dispatch[0]!.pluginId, WORKFLOW_PLUGIN_ID)
-    assert.deepEqual([...dispatch[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow'])
-    const caps = host.consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
-    assert.equal(caps.length, 1)
-    assert.equal(caps[0]!.pluginId, WORKFLOW_PLUGIN_ID)
-    assert.deepEqual([...caps[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME])
-    // 能力清单里的每个名字都必须是真实注册的工具（清单不得声明幻影工具）。
-    const registered = new Set(host.listTools().map((t) => t.name))
-    for (const name of caps[0]!.impl.toolNames) assert.ok(registered.has(name), `capability tool ${name} must be registered`)
-    assert.ok(WORKFLOW_FORKED_CONTEXT_SECTION.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
+  const dispatch = host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)
+  assert.equal(dispatch.length, 1)
+  assert.equal(dispatch[0]!.pluginId, WORKFLOW_PLUGIN_ID)
+  assert.deepEqual([...dispatch[0]!.impl.toolNames], ['subagent', 'SubagentWorkflow'])
+  const caps = host.consumeCapability<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID)
+  assert.equal(caps.length, 1)
+  assert.equal(caps[0]!.pluginId, WORKFLOW_PLUGIN_ID)
+  assert.deepEqual([...caps[0]!.impl.toolNames],
+    ['subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME])
+  const registered = new Set(host.listTools().map((tool) => tool.name))
+  for (const name of caps[0]!.impl.toolNames) assert.ok(registered.has(name),
+    `capability tool ${name} must be registered`)
+  assert.ok(WORKFLOW_FORKED_CONTEXT_SECTION.includes(FORKED_CHILD_CONTEXT_GUIDANCE))
 
-    for (const toolName of ['subagent', 'SubagentWorkflow'] as const) {
-      const tool = host.listTools().find((t) => t.name === toolName)
-      assert.ok(tool, `expected ${toolName} registered`)
-      assert.equal(/swarm/i.test(tool.description), false, `${toolName}.description must not mention swarm (zero phantom prompts when swarm is disabled)`)
-      assert.equal(
-        /swarm/i.test(JSON.stringify(tool.promptGuidelines ?? [])),
-        false,
-        `${toolName}.promptGuidelines must not mention swarm (zero phantom prompts when swarm is disabled)`,
-      )
-    }
-  } finally {
-    await host.dispose()
+  for (const toolName of ['subagent', 'SubagentWorkflow'] as const) {
+    const tool = host.listTools().find((item) => item.name === toolName)
+    assert.ok(tool, `expected ${toolName} registered`)
+    assert.equal(/swarm/i.test(tool.description), false)
+    assert.equal(/swarm/i.test(JSON.stringify(tool.promptGuidelines ?? [])), false)
   }
 })
 
-test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清单 ∪ steer（含第三方派工工具，零硬编码；非叶子不动）', async () => {
-  const host = makeHost()
+test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清单 ∪ steer（含第三方派工工具，零硬编码；非叶子不动）', async (t) => {
+  const host = makeHost(t)
   await host.register({
     id: 'test:leaf-depth',
     name: 'leaf depth',
-    definePlugin(ctx) {
-      ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID, {
-        depthOf: (id) => (id === 2 ? { depth: 1, leaf: true } : undefined),
-      })
-    },
+    definePlugin(ctx) { ctx.provide<ConversationDepthCapability>(CONVERSATION_DEPTH_CAPABILITY_ID,
+      { depthOf: (id) => (id === 2 ? { depth: 1, leaf: true } : undefined) }) },
   })
   await host.register({
     id: 'test:custom-dispatch',
     name: 'custom dispatch',
-    definePlugin(ctx) {
-      ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['custom_delegate'] })
-    },
+    definePlugin(ctx) { ctx.provide(DISPATCH_TOOLS_CAPABILITY_ID, { toolNames: ['custom_delegate'] }) },
   })
-  const { createWorkflowPlugin } = await import('../src/workflow.js')
   await host.register(createWorkflowPlugin())
-  try {
-    // 自家 subagent / SubagentWorkflow 与第三方 custom_delegate 同在派工能力清单内（单一来源）。
-    const dispatch = host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID)
-    assert.deepEqual(
-      dispatch.map((entry) => [entry.pluginId, [...entry.impl.toolNames]]),
-      [
-        ['test:custom-dispatch', ['custom_delegate']],
-        [WORKFLOW_PLUGIN_ID, ['subagent', 'SubagentWorkflow']],
-      ],
-    )
+  assert.deepEqual(
+    host.consumeCapability<DispatchToolsCapability>(DISPATCH_TOOLS_CAPABILITY_ID).map((entry) => [entry.pluginId,
+      [...entry.impl.toolNames]]),
+    [['test:custom-dispatch', ['custom_delegate']], [WORKFLOW_PLUGIN_ID, ['subagent', 'SubagentWorkflow']]],
+  )
 
-    const tools = ['read', 'subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, 'custom_delegate', 'swarm_board_post'].map(
-      (name) => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) }),
-    )
-    const leaf = await host.runHook('before_turn', {
-      conversation: backend.getConversation(2),
-      inputs: [],
-      tools,
-      sections: [],
-      messages: [],
-    })
-    assert.equal(leaf?.action, 'transform', '叶子会话必须剥离派工与 steer 工具')
-    assert.deepEqual(
-      (leaf?.action === 'transform' ? leaf.value.tools : []).map((t) => t.name),
-      ['read', 'swarm_board_post'],
-      '叶子剥离的恰是派工能力清单 ∪ steer；非派工的面板工具保留',
-    )
+  const tools = ['read', 'subagent', 'SubagentWorkflow', WORKFLOW_STEER_TOOL_NAME, 'custom_delegate',
+    'swarm_board_post'].map(
+    (name) => ({ name, description: name, inputSchema: { type: 'object' }, execute: () => ({}) }),
+  )
+  const leaf = await host.runHook('before_turn',
+    { conversation: backend.getConversation(2), inputs: [], tools, sections: [], messages: [] })
+  assert.equal(leaf?.action, 'transform')
+  assert.deepEqual((leaf?.action === 'transform' ? leaf.value.tools : []).map((tool) => tool.name),
+    ['read', 'swarm_board_post'])
 
-    // dispatchPluginHook 只要有参与者就恒返回 transform（value 为最终 payload）：以工具名清单不变为准。
-    const topLevel = await host.runHook('before_turn', {
-      conversation: backend.getConversation(1),
-      inputs: [],
-      tools,
-      sections: [],
-      messages: [],
-    })
-    assert.equal(topLevel?.action, 'transform')
-    assert.deepEqual(
-      (topLevel?.action === 'transform' ? topLevel.value.tools : []).map((t) => t.name),
-      tools.map((t) => t.name),
-      '非叶子顶层会话不剥离任何工具',
-    )
-  } finally {
-    await host.dispose()
-  }
+  const topLevel = await host.runHook('before_turn',
+    { conversation: backend.getConversation(1), inputs: [], tools, sections: [], messages: [] })
+  assert.equal(topLevel?.action, 'transform')
+  assert.deepEqual((topLevel?.action === 'transform' ? topLevel.value.tools : []).map((tool) => tool.name),
+    tools.map((tool) => tool.name))
 })

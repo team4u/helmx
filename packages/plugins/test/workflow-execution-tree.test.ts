@@ -9,13 +9,15 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationSummary } from '@helmx/protocol'
-import type { WorkflowNodeState, WorkflowRunSummary } from '../src/contracts.js'
+import type { WorkflowRunSummary } from '../src/contracts.js'
 import {
   React,
   createWorkflowHostHarness,
   importWorkflowClientModule,
   importWorkflowModels,
   makeConvSummary,
+  makeWorkflowNode as node,
+  makeWorkflowRunSummary,
   mountSharedPluginNamespaces,
 } from './helpers/workflow-client-harness.js'
 
@@ -25,34 +27,16 @@ const m = await importWorkflowModels()
 const clientMod = await importWorkflowClientModule('workbench.tsx', undefined, { realHooks: true })
 const WorkflowWorkbenchPanel = clientMod['WorkflowWorkbenchPanel'] as React.ComponentType<Record<string, unknown>>
 
-function summary(
+const summary = (
   id: number,
   status: ConversationSummary['status'],
   parent?: number,
   overrides: Partial<ConversationSummary> = {},
-): ConversationSummary {
-  return makeConvSummary(id, {
-    status,
-    ...(parent !== undefined ? { parentConversationId: parent } : {}),
-    ...overrides,
-  })
-}
+): ConversationSummary =>
+  makeConvSummary(id, { status, ...(parent !== undefined ? { parentConversationId: parent } : {}), ...overrides })
 
-function node(partial: Partial<WorkflowNodeState> & { id: string }): WorkflowNodeState {
-  return { kind: 'agent', status: 'done', ...partial }
-}
-
-function run(partial: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
-  return {
-    id: 'wf_tree',
-    name: '执行树工作流',
-    conversationId: 1,
-    status: 'running',
-    createdAt: 1_000,
-    updatedAt: 2_000,
-    ...partial,
-  }
-}
+const run = (partial: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary =>
+  makeWorkflowRunSummary({ id: 'wf_tree', name: '执行树工作流', updatedAt: 2_000, ...partial })
 
 function subagentRun(
   id: string,
@@ -61,20 +45,15 @@ function subagentRun(
   status: WorkflowRunSummary['status'] = 'completed',
   overrides: Partial<WorkflowRunSummary> = {},
 ): WorkflowRunSummary {
+  const nodeStatus = status === 'running' ? 'running' : status === 'aborted' ? 'aborted' : status === 'failed'
+    ? 'failed' : 'done'
   return run({
     id,
     kind: 'subagent',
     name: 'subagent',
     conversationId: parentConversationId,
     status,
-    nodes: [
-      node({
-        id: `n-${childConversationId}`,
-        kind: 'agent',
-        status: status === 'running' ? 'running' : status === 'aborted' ? 'aborted' : status === 'failed' ? 'failed' : 'done',
-        conversationId: childConversationId,
-      }),
-    ],
+    nodes: [node({ id: `n-${childConversationId}`, status: nodeStatus, conversationId: childConversationId })],
     ...overrides,
   })
 }
@@ -84,40 +63,44 @@ function subagentRun(
 // ---------------------------------------------------------------------------
 
 test('aggregateStatuses 与 executionLightStatus：blocked > working > error > aborted > pending > done', () => {
-  assert.equal(m.aggregateStatuses([]), 'pending')
-  assert.equal(m.aggregateStatuses(['done', 'done']), 'done')
-  assert.equal(m.aggregateStatuses(['pending', 'done']), 'pending')
-  assert.equal(m.aggregateStatuses(['done', 'aborted']), 'aborted')
-  assert.equal(m.aggregateStatuses(['aborted', 'error']), 'error')
-  assert.equal(m.aggregateStatuses(['error', 'working']), 'working')
-  assert.equal(m.aggregateStatuses(['working', 'blocked']), 'blocked')
-
-  assert.equal(m.executionLightStatus('blocked'), 'blocked')
-  assert.equal(m.executionLightStatus('working'), 'running')
-  assert.equal(m.executionLightStatus('aborted'), 'aborted')
-  assert.equal(m.executionLightStatus('error'), 'failed')
-  assert.equal(m.executionLightStatus('done'), 'completed')
-  assert.equal(m.executionLightStatus('pending'), 'pending')
+  for (const [input, expected] of [
+    [[], 'pending'],
+    [['done', 'done'], 'done'],
+    [['pending', 'done'], 'pending'],
+    [['done', 'aborted'], 'aborted'],
+    [['aborted', 'error'], 'error'],
+    [['error', 'working'], 'working'],
+    [['working', 'blocked'], 'blocked'],
+  ] as const) {
+    assert.equal(m.aggregateStatuses([...input]), expected)
+  }
+  for (const [status, expected] of [
+    ['blocked', 'blocked'],
+    ['working', 'running'],
+    ['aborted', 'aborted'],
+    ['error', 'failed'],
+    ['done', 'completed'],
+    ['pending', 'pending'],
+  ] as const) {
+    assert.equal(m.executionLightStatus(status), expected)
+  }
 })
 
 test('statusFromRun / statusFromRunNode / statusFromConversation / effectiveRunStatus 诚实保留 aborted', () => {
-  assert.equal(m.statusFromRun({ status: 'running' }), 'working')
-  assert.equal(m.statusFromRun({ status: 'completed' }), 'done')
-  assert.equal(m.statusFromRun({ status: 'aborted' }), 'aborted')
-  assert.equal(m.statusFromRun({ status: 'failed' }), 'error')
-
-  assert.equal(m.statusFromRunNode({ status: 'pending' }), 'pending')
-  assert.equal(m.statusFromRunNode({ status: 'running' }), 'working')
-  assert.equal(m.statusFromRunNode({ status: 'done' }), 'done')
-  assert.equal(m.statusFromRunNode({ status: 'aborted' }), 'aborted')
-  assert.equal(m.statusFromRunNode({ status: 'failed' }), 'error')
-
+  for (const [status, expected] of [['running', 'working'], ['completed', 'done'], ['aborted', 'aborted'],
+    ['failed', 'error']] as const) {
+    assert.equal(m.statusFromRun({ status }), expected)
+  }
+  for (const [status, expected] of [['pending', 'pending'], ['running', 'working'], ['done', 'done'],
+    ['aborted', 'aborted'], ['failed', 'error']] as const) {
+    assert.equal(m.statusFromRunNode({ status }), expected)
+  }
   assert.equal(m.statusFromConversation(summary(11, 'blocked'), undefined), 'blocked')
   assert.equal(m.statusFromConversation(summary(11, 'working', undefined, { pendingAskCount: 1 }), undefined), 'blocked')
-  assert.equal(m.statusFromConversation(summary(11, 'idle'), run({ status: 'running' })), 'working')
-  assert.equal(m.statusFromConversation(summary(11, 'idle'), run({ status: 'aborted' })), 'aborted')
-  assert.equal(m.statusFromConversation(summary(11, 'idle'), run({ status: 'failed' })), 'error')
-  assert.equal(m.statusFromConversation(summary(11, 'idle'), run({ status: 'completed' })), 'done')
+  for (const [rs, expected] of [['running', 'working'], ['aborted', 'aborted'], ['failed', 'error'],
+    ['completed', 'done']] as const) {
+    assert.equal(m.statusFromConversation(summary(11, 'idle'), run({ status: rs })), expected)
+  }
   assert.equal(m.statusFromConversation(undefined, undefined), 'pending')
 
   const emptyAgg = { status: 'pending' as const, total: 0, done: 0, running: 0, blocked: 0, error: 0, aborted: 0 }
@@ -132,7 +115,7 @@ test('statusFromRun / statusFromRunNode / statusFromConversation / effectiveRunS
 // 2. runs 唯一根源：人类 fork 与无 run 会话绝不泄漏
 // ---------------------------------------------------------------------------
 
-test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进入执行树、工作台或托盘', () => {
+test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进入执行树、工作台或托盘', async () => {
   const humanFork = summary(50, 'working', 1, { ownedBy: 'human', title: '人类分叉分支', doing: '人类对话' })
   const orphanWorker = summary(60, 'working', 1, { ownedBy: 'helmx', tags: ['worker'], title: '孤儿 Worker' })
   const realSub = summary(11, 'working', 1, { ownedBy: 'helmx', title: '真子代理', doing: '跑测试' })
@@ -149,14 +132,11 @@ test('buildExecutionTree 回归：人类 fork 与无 WorkflowRun 会话绝不进
   assert.deepEqual(tray.items.map((i) => i.conversationId), [11])
 
   const h = createWorkflowHostHarness({ conversationId: 1, conversations, runsByConversation: { 1: runs } })
-  const ui = h.mountNode(e(WorkflowWorkbenchPanel, { conversation: conversations[0] }))
-  try {
+  await h.withMounted(e(WorkflowWorkbenchPanel, { conversation: conversations[0] }), (ui) => {
     assert.ok(ui.container.textContent!.includes('真子代理'))
     assert.equal(ui.container.textContent!.includes('人类分叉分支'), false)
     assert.equal(ui.container.textContent!.includes('孤儿 Worker'), false)
-  } finally {
-    ui.unmount()
-  }
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -456,89 +436,41 @@ test('buildActiveTraySummary：按固定 ID 升序排列不随状态/updatedAt �
 })
 
 test('统一列表排序规则：活跃置顶（blocked > working），其余已结束按时间倒序（failed 不插队于更新的 completed）', () => {
-  assert.equal(m.isActiveExecutionStatus('blocked'), true)
-  assert.equal(m.isActiveExecutionStatus('working'), true)
-  assert.equal(m.isActiveExecutionStatus('error'), false)
-  assert.equal(m.isActiveExecutionStatus('aborted'), false)
-  assert.equal(m.isActiveExecutionStatus('pending'), false)
-  assert.equal(m.isActiveExecutionStatus('done'), false)
-
-  assert.equal(m.executionListSortBucket('blocked'), 0)
-  assert.equal(m.executionListSortBucket('working'), 1)
-  assert.equal(m.executionListSortBucket('error'), 2)
-  assert.equal(m.executionListSortBucket('aborted'), 2)
-  assert.equal(m.executionListSortBucket('pending'), 2)
-  assert.equal(m.executionListSortBucket('done'), 2)
+  for (const [st, active, bucket] of [
+    ['blocked', true, 0],
+    ['working', true, 1],
+    ['error', false, 2],
+    ['aborted', false, 2],
+    ['pending', false, 2],
+    ['done', false, 2],
+  ] as const) {
+    assert.equal(m.isActiveExecutionStatus(st), active)
+    assert.equal(m.executionListSortBucket(st), bucket)
+  }
 
   const rootConv = summary(1, 'idle')
   const blockedChild = summary(11, 'blocked', 1, { pendingAskCount: 1, updatedAt: 50 })
   const workingChild = summary(12, 'working', 1, { updatedAt: 90 })
-  const conversationsById = new Map([
-    [1, rootConv],
-    [11, blockedChild],
-    [12, workingChild],
-  ])
+  const conversationsById = new Map([[1, rootConv], [11, blockedChild], [12, workingChild]])
 
-  const rBlocked = run({
-    id: 'wf_blocked',
-    kind: 'workflow',
-    status: 'running',
-    createdAt: 10,
-    updatedAt: 50,
-    nodes: [node({ id: 'n1', status: 'running', conversationId: 11 })],
-  })
-  const rWorking = run({
-    id: 'wf_working',
-    kind: 'workflow',
-    status: 'running',
-    createdAt: 20,
-    updatedAt: 90,
-    nodes: [node({ id: 'n1', status: 'running', conversationId: 12 })],
-  })
-  const rNewDone = run({
-    id: 'wf_done_new',
-    kind: 'workflow',
-    status: 'completed',
-    createdAt: 400,
-    updatedAt: 500,
-    nodes: [node({ id: 'n1', status: 'done' })],
-  })
-  const rOldFailed = run({
-    id: 'wf_failed_old',
-    kind: 'workflow',
-    status: 'failed',
-    createdAt: 300,
-    updatedAt: 400,
-    nodes: [node({ id: 'n1', status: 'failed' })],
-  })
-  const rOldestAborted = run({
-    id: 'wf_aborted_oldest',
-    kind: 'workflow',
-    status: 'aborted',
-    createdAt: 200,
-    updatedAt: 300,
-    nodes: [node({ id: 'n1', status: 'aborted' })],
-  })
+  const rBlocked = run({ id: 'wf_blocked', kind: 'workflow', createdAt: 10, updatedAt: 50,
+    nodes: [node({ id: 'n1', status: 'running', conversationId: 11 })] })
+  const rWorking = run({ id: 'wf_working', kind: 'workflow', createdAt: 20, updatedAt: 90,
+    nodes: [node({ id: 'n1', status: 'running', conversationId: 12 })] })
+  const rNewDone = run({ id: 'wf_done_new', kind: 'workflow', status: 'completed', createdAt: 400, updatedAt: 500,
+    nodes: [node({ id: 'n1' })] })
+  const rOldFailed = run({ id: 'wf_failed_old', kind: 'workflow', status: 'failed', createdAt: 300, updatedAt: 400,
+    nodes: [node({ id: 'n1', status: 'failed' })] })
+  const rOldestAborted = run({ id: 'wf_aborted_oldest', kind: 'workflow', status: 'aborted', createdAt: 200,
+    updatedAt: 300, nodes: [node({ id: 'n1', status: 'aborted' })] })
+  const allRuns = [rOldFailed, rOldestAborted, rWorking, rNewDone, rBlocked]
+  const expected = ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest']
 
-  const sortedRuns = m.sortWorkflowRunsForDisplay(
-    [rOldFailed, rOldestAborted, rWorking, rNewDone, rBlocked],
-    conversationsById,
-  )
+  assert.deepEqual(m.sortWorkflowRunsForDisplay(allRuns, conversationsById).map((r) => r.id), expected)
   assert.deepEqual(
-    sortedRuns.map((r) => r.id),
-    ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest'],
-    '运行列表：blocked > working > 已结束纯按时间倒序（旧 failed 不得压过新 completed）',
-  )
-
-  const tree = m.buildExecutionTree({
-    rootConversationId: 1,
-    conversations: [rootConv, blockedChild, workingChild],
-    runs: [rOldFailed, rOldestAborted, rWorking, rNewDone, rBlocked],
-  })
-  assert.deepEqual(
-    tree.map((n) => n.run?.id),
-    ['wf_blocked', 'wf_working', 'wf_done_new', 'wf_failed_old', 'wf_aborted_oldest'],
-    'buildExecutionTree 顶层：blocked > working 分桶与已结束 updatedAt 倒序，与列表排序结果一致',
+    m.buildExecutionTree({ rootConversationId: 1, conversations: [rootConv, blockedChild, workingChild],
+      runs: allRuns }).map((n) => n.run?.id),
+    expected,
   )
 })
 

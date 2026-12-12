@@ -32,6 +32,7 @@ import {
   sameRealPath,
   waitFor,
   type GitTemplate,
+  fauxToolMsg,
 } from './helpers/plugin-test-env.js'
 
 let savedHelmxModel: string | undefined
@@ -152,41 +153,20 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
       }
       if (lastMsg?.role === 'user' && lastUser.includes('写入标记文件并汇报')) {
         assert.ok(users.some((t) => t.includes('TOKEN_WT_77')), 'worktree fork 子代理必须继承父历史线索')
-        return fauxAssistantMessage(
-          [fauxToolCall('write', { path: '.forked-marker', content: 'from-fork\n' }, { id: 'call-write-1' })],
-          { stopReason: 'toolUse' },
-        )
+        return fauxToolMsg('write', { path: '.forked-marker', content: 'from-fork\n' }, { id: 'call-write-1' })
       }
       if (lastMsg?.role === 'toolResult' && lastMsg.toolName === 'write' && lastUser.includes('写入标记文件并汇报')) {
         return fauxAssistantMessage('已写入标记文件')
       }
       if (lastMsg?.role === 'user' && lastUser.includes('续接同一个分叉子代理')) {
         assert.ok(childIdForResume !== undefined)
-        return fauxAssistantMessage(
-          [
-            fauxToolCall(
-              'subagent',
-              {
-                resume: String(childIdForResume),
-                prompt: '追加续接标记',
-                background: false,
-              },
-              { id: 'call-wt-resume-1' },
-            ),
-          ],
-          { stopReason: 'toolUse' },
+        return fauxToolMsg('subagent',
+          { resume: String(childIdForResume), prompt: '追加续接标记', background: false, }, { id: 'call-wt-resume-1' },
         )
       }
       if (lastMsg?.role === 'user' && lastUser.includes('追加续接标记')) {
-        return fauxAssistantMessage(
-          [
-            fauxToolCall(
-              'write',
-              { path: '.forked-marker', content: 'from-fork\nresumed-ok\n' },
-              { id: 'call-write-2' },
-            ),
-          ],
-          { stopReason: 'toolUse' },
+        return fauxToolMsg('write',
+          { path: '.forked-marker', content: 'from-fork\nresumed-ok\n' }, { id: 'call-write-2' },
         )
       }
       if (lastMsg?.role === 'toolResult' && lastMsg.toolName === 'write' && lastUser.includes('追加续接标记')) {
@@ -322,16 +302,7 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
         return fauxAssistantMessage('已记住 BG_CLUE_99')
       }
       if (lastMsg?.role === 'user' && lastUser.includes('默认后台派发分叉子代理')) {
-        return fauxAssistantMessage(
-          [
-            fauxToolCall(
-              'subagent',
-              { prompt: '后台分叉子任务', fork: true },
-              { id: 'call-bg-fork-1' },
-            ),
-          ],
-          { stopReason: 'toolUse' },
-        )
+        return fauxToolMsg('subagent', { prompt: '后台分叉子任务', fork: true }, { id: 'call-bg-fork-1' })
       }
       if (lastMsg?.role === 'user' && lastUser.includes('后台分叉子任务')) {
         assert.ok(users.some((t) => t.includes('BG_CLUE_99')), '后台 fork 子代理必须继承父已完成上下文')
@@ -342,15 +313,8 @@ describe('subagent fork 与 Git Worktree 集成（最小 3-plugin 内核端到�
       }
       if (lastMsg?.role === 'user' && lastUser.includes('续接后台分叉')) {
         assert.ok(bgChildIdForResume !== undefined)
-        return fauxAssistantMessage(
-          [
-            fauxToolCall(
-              'subagent',
-              { resume: String(bgChildIdForResume), prompt: '后台续接核验', background: false },
-              { id: 'call-bg-resume-1' },
-            ),
-          ],
-          { stopReason: 'toolUse' },
+        return fauxToolMsg('subagent',
+          { resume: String(bgChildIdForResume), prompt: '后台续接核验', background: false }, { id: 'call-bg-resume-1' },
         )
       }
       if (lastMsg?.role === 'user' && lastUser.includes('后台续接核验')) {

@@ -16,22 +16,30 @@
  *   （exposeAsTool / CLI 命令 / oneOf 输出）冒烟；跨树会话调用拒绝。
  */
 import { strict as assert } from 'node:assert'
-import { afterAll, describe, it } from 'vitest'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary, type MaybePromise } from '@helmx/protocol'
+import { afterAll, beforeAll, describe, it } from 'vitest'
+import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest, type ConversationSummary } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../src/contracts.js'
 import { WORKFLOW_PLUGIN_ID } from '../src/contracts.js'
 import { steerBackgroundSubagent } from '../src/workflow/steer.js'
 import { isAncestorOrSelf } from '../src/workflow/lineage.js'
-import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import { createHelmx } from '../../hub/src/app.js'
+import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
 import { WORKFLOW_STEER_TOOL_NAME } from '../src/workflow/actions.js'
 import { PluginHost } from '@helmx/kernel'
-import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
+import type { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
-import { MemoryDocStore, MemoryKvStore, MemorySessionDocStore, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import {
+  MemoryDocStore,
+  MemoryKvStore,
+  MemorySessionDocStore,
+  assertRejectsCode,
+  cleanupDir,
+  fauxToolMsg,
+  makeConversationSummary,
+  makeTempDir,
+  waitFor,
+} from './helpers/plugin-test-env.js'
+import { openHelmxApp } from './helpers/hub-app-harness.js'
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 // ---------------------------------------------------------------------------
 // 纯逻辑 fixtures
@@ -54,26 +62,16 @@ interface PurePorts {
   submitBehavior?: (call: RecordedSteer) => void
 }
 
-function conv(id: number, parent: number | undefined, seq = 7): ConversationSummary {
-  return {
+const conv = (id: number, parent: number | undefined, seq = 7): ConversationSummary =>
+  makeConversationSummary({
     id,
-    title: `conv-${id}`,
-    profileId: 'assistant',
-    tags: [],
     ...(parent !== undefined ? { parentConversationId: parent } : {}),
-    cwd: '/tmp',
     model: 'x/y',
-    thinkingLevel: '',
     status: 'working',
     stateChangeSeq: seq,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 0,
     updatedAt: 0,
-  }
-}
+  })
 
 function subagentRun(over: Partial<WorkflowRunSummary> = {}): WorkflowRunSummary {
   return {
@@ -134,22 +132,8 @@ function portsOf(p: PurePorts) {
   }
 }
 
-async function rejectsWith(
-  fn: () => Promise<unknown>,
-  code: string,
-  status?: number,
-): Promise<HelmxError> {
-  let caught: unknown
-  try {
-    await fn()
-  } catch (error) {
-    caught = error
-  }
-  assert.ok(caught instanceof HelmxError, `应抛 HelmxError（实际 ${String(caught)}）`)
-  assert.equal(caught.code, code, `错误码应为 ${code}（实际 ${caught.code}: ${caught.message}）`)
-  if (status !== undefined) assert.equal(caught.status, status)
-  return caught
-}
+const rejectsWith = (fn: () => Promise<unknown>, code: string, status?: number) =>
+  assertRejectsCode(fn, code, status) as Promise<HelmxError>
 
 // ---------------------------------------------------------------------------
 // 纯逻辑：steerBackgroundSubagent（原生路径）
@@ -436,8 +420,7 @@ describe('isAncestorOrSelf', () => {
 // 插件级端到端（真实 createWorkflowPlugin + 真实 WorkflowService）
 // ---------------------------------------------------------------------------
 
-class SteerFakeBackend extends PluginHostBackendFixtureBase {
-  conversations = new Map<number, ConversationSummary>()
+class SteerFakeBackend extends WorkflowPluginBackendStub {
   ownership = new Map<number, string>()
   submitted: RecordedSteer[] = []
   spawnRequests: AgentSpawnRequest[] = []
@@ -445,14 +428,14 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
   onBeforeGuardedSubmit: (() => void) | undefined
 
   constructor() {
-    super()
+    super({ initialConversations: [] })
     this.conversations.set(1, conv(1, undefined, 3))
     this.conversations.set(2, conv(2, undefined, 5))
     this.conversations.set(42, conv(42, 1, 7))
     this.ownership.set(42, 'helmx')
   }
 
-  async spawnAgent(request: AgentSpawnRequest): Promise<unknown> {
+  override async spawnAgent(request: AgentSpawnRequest): Promise<unknown> {
     this.spawnRequests.push(request)
     // 模拟原生子会话执行行：onResolved 回传真实子会话后挂起，
     // 直到引擎 abort 信号才取消（与真实 spawn 行为一致）。
@@ -466,23 +449,13 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
     })
   }
 
-  listConversations(): ConversationSummary[] {
-    return [...this.conversations.values()]
-  }
-
-  getConversation(id: number): ConversationSummary {
-    const found = this.conversations.get(id)
-    if (found === undefined) throw new HelmxError('not_found', `会话不存在: ${id}`, 404, { conversationId: id })
-    return found
-  }
-
-  getConversationOwnership(id: number): 'helmx' | 'human' {
+  override getConversationOwnership(id: number): 'helmx' | 'human' {
     return (this.ownership.get(id) ?? 'human') as 'helmx' | 'human'
   }
 
   // 注意：宿主 host-api 对 guarded 端口采用解绑调用（const port = backend
   // .submitInputGuarded），类原型方法会丢失 this——必须用箭头函数属性。
-  submitInputGuarded = (
+  override submitInputGuarded = (
     ...args: Parameters<PluginHostBackendFixtureBase['submitInputGuarded']>
   ): ReturnType<PluginHostBackendFixtureBase['submitInputGuarded']> => {
     const [conversationId, text, opts, guard] = args
@@ -514,32 +487,15 @@ class SteerFakeBackend extends PluginHostBackendFixtureBase {
     return Promise.resolve()
   }
 
-  deliverAgentReport(): Promise<void> {
+  override abortConversationGuarded(): Promise<void> {
     return Promise.resolve()
   }
-
-  abortConversationGuarded(): Promise<void> {
-    return Promise.resolve()
-  }
-
-  invokeAction(): Promise<unknown> {
-    return Promise.resolve({})
-  }
-
-  listActions(): never[] {
-    return []
-  }
-
-  onEvent(): () => void {
-    return () => {}
-  }
-
-  emitEvent(): MaybePromise<void> {}
 }
 
 describe('workflow 插件 steer 动作（端到端）', () => {
-  const dataDir = mkdtempSync(join(tmpdir(), 'wf-steer-e2e-'))
-  afterAll(() => rmSync(dataDir, { recursive: true, force: true }))
+  let dataDir = ''
+  beforeAll(async () => { dataDir = await makeTempDir('wf-steer-e2e-') })
+  afterAll(async () => { if (dataDir) await cleanupDir(dataDir) })
 
   async function setup(): Promise<{ host: PluginHost; backend: SteerFakeBackend; runId: string }> {
     const backend = new SteerFakeBackend()
@@ -757,9 +713,7 @@ describe('workflow 插件 steer 动作（端到端）', () => {
 })
 
 it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将最终结果交回后台 run', async (t) => {
-  const dataDir = useTempDir(t, 'wf-steer-native-')
-  const faux = makeFauxProvider()
-  const app = await createHelmx({ buildProvider: createPluginBuildProvider(), dataDir, cwd: dataDir, model: 'faux/faux-1', providers: [faux.provider] })
+  const { faux, app } = await openHelmxApp({ t, prefix: 'wf-steer-native-' })
   let releaseTool!: () => void
   const toolGate = new Promise<void>((resolve) => { releaseTool = resolve })
   try {
@@ -780,7 +734,7 @@ it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将�
     })
     let sawSteer = false
     faux.setResponses([
-      fauxAssistantMessage([fauxToolCall('hold_for_steer', {})], { stopReason: 'toolUse' }),
+      fauxToolMsg('hold_for_steer', {}),
       (context) => {
         sawSteer = context.messages.some((message) => message.role === 'user' && JSON.stringify(message.content).includes('改用方案B'))
         return fauxAssistantMessage('已按方案B完成')
@@ -809,6 +763,5 @@ it('真实内核：在工具挂起期间纠偏，子代理读到新指令并将�
     assert.ok(detail.entries.some((entry) => entry.kind === 'helmx.input' && (entry.data as { meta?: { runId?: string } })?.meta?.runId === runId))
   } finally {
     releaseTool()
-    await app.close()
   }
 })

@@ -8,6 +8,7 @@
  */
 import { afterAll, beforeAll, describe, test } from 'vitest'
 import assert from 'node:assert/strict'
+import { assertRejectsCode } from './helpers/plugin-test-env.js'
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -36,6 +37,9 @@ import {
   openSwarmEnv,
   setSwarmRoleResponses,
   type SwarmTestEnv,
+  fauxToolMsg,
+  swarmInvoke,
+  waitSwarmIdle,
 } from './helpers/swarm-integration-env.js'
 import {
   COORDINATOR_TAG,
@@ -91,37 +95,28 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const coord2 = await kernel.conversations.createConversation({ title: 'Coord 2', profileId: 'assistant', cwd: env.repoDir })
       const observer = await kernel.conversations.createConversation({ title: 'Observer Chat', profileId: 'assistant', cwd: env.repoDir })
 
-      const g1 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Closed Alpha Squad',
-        objective: 'Finish alpha milestone',
-        conversationId: coord1.id,
-      })) as { groupId: string }
+      const g1 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Closed Alpha Squad', objective: 'Finish alpha milestone', conversationId: coord1.id, },
+      )) as { groupId: string }
       await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: g1.groupId }, { conversationId: coord1.id })
 
       // Ensure distinct createdAt ordering between g1 and g2
       await new Promise((r) => setTimeout(r, 10))
-      const g2 = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Active Beta Squad',
-        objective: 'Build beta feature',
-        conversationId: coord2.id,
-      })) as { groupId: string }
+      const g2 = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Active Beta Squad', objective: 'Build beta feature', conversationId: coord2.id, },
+      )) as { groupId: string }
 
       setSwarmRoleResponses(env.faux, {
         worker1: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'ready' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'ready' }),
           fauxAssistantMessage('Standing by.'),
         ],
         coordinator: [fauxAssistantMessage('Noted.')],
       })
-      const worker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { name: 'worker1', prompt: 'Stand by.' },
-        { conversationId: coord2.id },
+      const worker = (await swarmInvoke(kernel, 'dispatch_worker',
+        { name: 'worker1', prompt: 'Stand by.' }, coord2.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(worker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord2.id)
+      await waitSwarmIdle(kernel, worker.workerConversationId, coord2.id)
 
       type ListGroupsResp = {
         groups: Array<{
@@ -141,13 +136,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       }
 
       // Accessible via run_action surface from an unrelated non-swarm conversation
-      const all = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'list_groups',
-        {},
-        { conversationId: observer.id },
-        { surface: 'run_action' },
-      )) as ListGroupsResp
+      const all = (await swarmInvoke(kernel, 'list_groups', {}, observer.id,
+        { surface: 'run_action' })) as ListGroupsResp
       assert.deepEqual(
         all.groups.map((g) => g.groupId),
         [g2.groupId, g1.groupId],
@@ -164,30 +154,18 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(all.groups[1]!.coordinatorConversationId, coord1.id)
       assert.equal(typeof all.groups[1]!.closedAt, 'number')
 
-      const activeOnly = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'list_groups',
-        { status: 'active' },
-        { conversationId: observer.id },
-        { surface: 'run_action' },
+      const activeOnly = (await swarmInvoke(kernel, 'list_groups',
+        { status: 'active' }, observer.id, { surface: 'run_action' },
       )) as ListGroupsResp
       assert.deepEqual(activeOnly.groups.map((g) => g.groupId), [g2.groupId])
 
-      const closedOnly = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'list_groups',
-        { status: 'closed' },
-        { conversationId: observer.id },
-        { surface: 'run_action' },
+      const closedOnly = (await swarmInvoke(kernel, 'list_groups',
+        { status: 'closed' }, observer.id, { surface: 'run_action' },
       )) as ListGroupsResp
       assert.deepEqual(closedOnly.groups.map((g) => g.groupId), [g1.groupId])
 
-      const byCoord = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'list_groups',
-        { coordinatorConversationId: coord1.id },
-        { conversationId: observer.id },
-        { surface: 'run_action' },
+      const byCoord = (await swarmInvoke(kernel, 'list_groups',
+        { coordinatorConversationId: coord1.id }, observer.id, { surface: 'run_action' },
       )) as ListGroupsResp
       assert.deepEqual(byCoord.groups.map((g) => g.groupId), [g1.groupId])
 
@@ -197,10 +175,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       env.faux.setResponses([
         (ctx) => {
           observerMeta = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[])
-          return fauxAssistantMessage(
-            [fauxToolCall('run_action', { actionId: 'builtin:swarm.list_groups', input: { status: 'active' } })],
-            { stopReason: 'toolUse' },
-          )
+          return fauxToolMsg('run_action', { actionId: 'builtin:swarm.list_groups', input: { status: 'active' } })
         },
         fauxAssistantMessage('Listed active swarm groups via run_action.'),
       ])
@@ -292,9 +267,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         author: [
           () => {
             workerDispatched = true
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Implemented cleanly.' })],
-              { stopReason: 'toolUse' },
+            return fauxToolMsg('swarm_board_post',
+              { to: ['coordinator'], kind: 'done', body: 'Implemented cleanly.' },
             )
           },
           fauxAssistantMessage('Author finished.'),
@@ -304,8 +278,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await kernel.conversations.submitInput(coord.id, '/skill:swarm 重构鉴权模块并交叉验收')
       await kernel.conversations.waitForIdle(coord.id)
       await waitFor(() => workerDispatched)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, coord.id)
 
       assert.ok(turnMeta !== undefined)
       const coordSummary = kernel.conversations.getConversation(coord.id)
@@ -455,18 +428,17 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const { kernel } = env.app
       await kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxWorkersPerGroup: 2 })
       const coord = await kernel.conversations.createConversation({ title: 'Parallel Dispatch Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Concurrent Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Concurrent Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       setSwarmRoleResponses(env.faux, {
         alpha: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'alpha done' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'alpha done' }),
           fauxAssistantMessage('alpha settled'),
         ],
         beta: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'beta done' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'beta done' }),
           fauxAssistantMessage('beta settled'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted both done.')],
@@ -488,9 +460,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.deepEqual(errCodes, ['swarm_group_member_limit', 'swarm_member_conflict'])
 
       const workers = fulfilled.map((r) => (r as PromiseFulfilledResult<{ workerConversationId: number }>).value)
-      for (const w of workers) await kernel.conversations.waitForIdle(w.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      for (const w of workers) await waitSwarmIdle(kernel, w.workerConversationId, coord.id)
       await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId }, { conversationId: coord.id })
     } finally {
       await env.app.kernel.plugins.setConfig(SWARM_PLUGIN_ID, { maxWorkersPerGroup: 12 }).catch(() => {})
@@ -527,9 +497,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await kernel.conversations.submitInput(coord.id, 'Start single track squad')
       await kernel.conversations.waitForIdle(coord.id)
 
-      const groupsRes = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'list_groups',
+      const groupsRes = (await swarmInvoke(kernel, 'list_groups',
         { status: 'active', coordinatorConversationId: coord.id },
       )) as { groups: Array<{ groupId: string }> }
       assert.equal(groupsRes.groups.length, 1, 'swarm_create_group must succeed')
@@ -583,9 +551,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       env.faux.setResponses([
         (ctx) => {
           restoredTools = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).toolNames
-          return fauxAssistantMessage(
-            [fauxToolCall('subagent', { prompt: 'Quick read-only check', label: 'post-close-check', background: false })],
-            { stopReason: 'toolUse' },
+          return fauxToolMsg('subagent',
+            { prompt: 'Quick read-only check', label: 'post-close-check', background: false },
           )
         },
         fauxAssistantMessage('Post-close subagent check completed.'),
@@ -655,10 +622,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.deepEqual(updated.presentationMeta, { groupId, groupTitle: 'Presentation Squad v2' })
 
       env.faux.setResponses([
-        fauxAssistantMessage(
-          [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Alpha completed task' })],
-          { stopReason: 'toolUse' },
-        ),
+        fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Alpha completed task' }),
         fauxAssistantMessage('Worker alpha settled'),
         fauxAssistantMessage('Coordinator noted'),
       ])
@@ -683,9 +647,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         wake: true,
       })
 
-      await kernel.conversations.waitForIdle(workerId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, workerId, coord.id)
 
       const longBody = `Detailed handoff payload ${'x'.repeat(2048)}`
       const posted = await execSwarmDerived<{ post: BoardPost }>(
@@ -797,12 +759,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       })
 
       // Programmatic action still returns the raw BoardViewDoc directly
-      const actionStatus = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      const actionStatus = (await swarmInvoke(kernel, 'board_status', { groupId }, coord.id)) as BoardViewDoc
       assert.equal(actionStatus.group.id, groupId)
       assert.equal(actionStatus.group.status, 'closed')
     } finally {
@@ -900,10 +857,9 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(kernel.envFabric.isOnline('remote-box'), true)
 
       const coord = await kernel.conversations.createConversation({ title: 'Multi-Node Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Multi-Node Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Multi-Node Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       // 1) Remote nodeId without cwd rejects 400 validation_error with zero conversations created
       const convCountBeforeErrors = kernel.conversations.listConversations().length
@@ -953,15 +909,15 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       // 3) Online remote node dispatch succeeds with isolation: 'inherit'
       setSwarmRoleResponses(env.faux, {
         remoter: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Remote task complete' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Remote task complete' }),
           fauxAssistantMessage('Remote worker settled.'),
         ],
         remote_fork: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Remote fork complete' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Remote fork complete' }),
           fauxAssistantMessage('Remote fork settled.'),
         ],
         local_switch: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Switched back to local' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Switched back to local' }),
           fauxAssistantMessage('Local switch settled.'),
         ],
         coordinator: [
@@ -977,9 +933,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         { groupId, name: 'remoter', prompt: 'Run on remote-box', nodeId: 'remote-box', cwd: remoteWorkDir, isolation: 'inherit' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(remoter.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, remoter.workerConversationId, coord.id)
 
       const remoterConv = kernel.conversations.getConversation(remoter.workerConversationId)
       assert.equal(remoterConv.nodeId, 'remote-box')
@@ -992,9 +946,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         { groupId, name: 'remote_fork', prompt: 'Continue on same remote node', forkFrom: 'remoter', isolation: 'inherit' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(remoteFork.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, remoteFork.workerConversationId, coord.id)
 
       const remoteForkConv = kernel.conversations.getConversation(remoteFork.workerConversationId)
       assert.equal(remoteForkConv.parentConversationId, coord.id, 'forkFrom peer keeps flat coordinator parent')
@@ -1008,9 +960,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         { groupId, name: 'local_switch', prompt: 'Switch back to Hub local', forkFrom: 'remoter', nodeId: 'local', isolation: 'inherit' },
         { conversationId: coord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(localSwitch.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, localSwitch.workerConversationId, coord.id)
 
       const localSwitchConv = kernel.conversations.getConversation(localSwitch.workerConversationId)
       assert.equal(localSwitchConv.nodeId, 'local')
@@ -1035,10 +985,9 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         profileId: 'restricted-coord',
         cwd: env.repoDir,
       })
-      const { groupId: restrictedGroupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Restricted Squad',
-        conversationId: restrictedCoord.id,
-      })) as { groupId: string }
+      const { groupId: restrictedGroupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Restricted Squad', conversationId: restrictedCoord.id, },
+      )) as { groupId: string }
 
       const convCountBeforeRestricted = kernel.conversations.listConversations().length
       await assert.rejects(
@@ -1056,7 +1005,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       // Seed a local unrestricted peer inside the restricted coordinator's workspace, then try escaping via forkFrom
       setSwarmRoleResponses(env.faux, {
         local_peer: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Local peer done' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Local peer done' }),
           fauxAssistantMessage('Local peer settled.'),
         ],
         coordinator: [fauxAssistantMessage('Restricted coord noted peer.')],
@@ -1067,9 +1016,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         { groupId: restrictedGroupId, name: 'local_peer', prompt: 'Work locally', profileId: 'assistant', isolation: 'inherit' },
         { conversationId: restrictedCoord.id },
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(localPeer.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(restrictedCoord.id)
+      await waitSwarmIdle(kernel, localPeer.workerConversationId, restrictedCoord.id)
 
       const countBeforePeerEscape = kernel.conversations.listConversations().length
       await assert.rejects(
@@ -1107,40 +1054,27 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const { kernel } = env.app
       const coord = await kernel.conversations.createConversation({ title: 'Timing Coord', profileId: 'assistant', cwd: env.repoDir })
 
-      const created = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'create_group',
-        { title: 'Timing Squad', objective: 'Verify timing solidification' },
-        { conversationId: coord.id },
+      const created = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Timing Squad', objective: 'Verify timing solidification' }, coord.id,
       )) as { groupId: string }
 
       setSwarmRoleResponses(env.faux, {
         coordinator: [() => fauxAssistantMessage('Coordinator noted both deliveries.')],
         alpha: [
-          () => fauxAssistantMessage([
-            fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'alpha finished work' }),
-          ], { stopReason: 'toolUse' }),
+          () => fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'alpha finished work' }),
           () => fauxAssistantMessage('alpha done'),
         ],
         beta: [
-          () => fauxAssistantMessage([
-            fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'beta finished work' }),
-          ], { stopReason: 'toolUse' }),
+          () => fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'beta finished work' }),
           () => fauxAssistantMessage('beta done'),
         ],
       })
 
-      const dispAlpha = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: created.groupId, name: 'alpha', prompt: 'Do alpha work' },
-        { conversationId: coord.id },
+      const dispAlpha = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: created.groupId, name: 'alpha', prompt: 'Do alpha work' }, coord.id,
       )) as { workerConversationId: number }
-      const dispBeta = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: created.groupId, name: 'beta', prompt: 'Do beta work' },
-        { conversationId: coord.id },
+      const dispBeta = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: created.groupId, name: 'beta', prompt: 'Do beta work' }, coord.id,
       )) as { workerConversationId: number }
 
       await kernel.conversations.waitForIdle(dispAlpha.workerConversationId)
@@ -1148,12 +1082,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       await kernel.conversations.waitForIdle(coord.id)
 
       // Live board-view / board_status exposes timing fields and passes strict output schema
-      const liveStatus = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId: created.groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      const liveStatus = (await swarmInvoke(kernel, 'board_status', { groupId: created.groupId },
+        coord.id)) as BoardViewDoc
       const liveAlpha = liveStatus.members.find((m) => m.name === 'alpha')!
       const liveBeta = liveStatus.members.find((m) => m.name === 'beta')!
       assert.equal(typeof liveAlpha.runDurationMs, 'number')
@@ -1168,12 +1098,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       const betaTurnsBeforeClose = liveBeta.turnCount!
 
       // Archive alpha -> solidified into meta.json
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId: created.groupId, name: 'alpha' },
-        { conversationId: coord.id },
-      )
+      await swarmInvoke(kernel, 'archive_worker', { groupId: created.groupId, name: 'alpha' }, coord.id)
 
       const metaPath = join(env.dataDir, 'plugins', 'builtin%3Aswarm', 'groups', created.groupId, 'meta.json')
       const metaAfterArchive = JSON.parse(await readFile(metaPath, 'utf8')) as {
@@ -1185,11 +1110,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(metaAlpha.turnCount, alphaTurnsBeforeArchive)
 
       // Close group -> beta also solidified into meta.json and closedAt recorded
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: created.groupId, summary: 'all timing solidified' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'close_group',
+        { groupId: created.groupId, summary: 'all timing solidified' }, coord.id,
       )
       const metaAfterClose = JSON.parse(await readFile(metaPath, 'utf8')) as {
         status: string
@@ -1206,12 +1128,8 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       // Delete both worker conversations -> historical board_status still serves solidified timing!
       await kernel.conversations.deleteConversation(dispAlpha.workerConversationId)
       await kernel.conversations.deleteConversation(dispBeta.workerConversationId)
-      const historicalStatus = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        { groupId: created.groupId },
-        { conversationId: coord.id },
-      )) as BoardViewDoc
+      const historicalStatus = (await swarmInvoke(kernel, 'board_status', { groupId: created.groupId },
+        coord.id)) as BoardViewDoc
       assert.equal(historicalStatus.group.status, 'closed')
       assert.equal(typeof historicalStatus.group.closedAt, 'number')
       const histAlpha = historicalStatus.members.find((m) => m.name === 'alpha')!
@@ -1243,17 +1161,15 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         profileId: 'no-swarm-skill',
         cwd: env.repoDir,
       })
-      await assert.rejects(
+      await assertRejectsCode(
         () => kernel.conversations.submitInput(noSkillCoord.id, '/skill:swarm try orchestrating'),
-        (err: unknown) => err instanceof HelmxError && err.code === 'input_blocked',
-        'Profile with skills=[] must block /skill:swarm trigger',
+        'input_blocked',
       )
 
       // Even if create_group is called directly, active section omits phantom load_skill instruction
-      const { groupId: noSkillGroupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Direct Group No Skill',
-        conversationId: noSkillCoord.id,
-      })) as { groupId: string }
+      const { groupId: noSkillGroupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Direct Group No Skill', conversationId: noSkillCoord.id, },
+      )) as { groupId: string }
       let noSkillCoordSection = ''
       let availableActionsInCoordTurn = ''
       let coordToolsInTurn: string[] = []
@@ -1277,29 +1193,22 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
       // 2) Dispatch validation & flat forkFrom & structuredOutput tool envelope
       const coord = await kernel.conversations.createConversation({ title: 'Flat Coord', profileId: 'assistant', cwd: env.repoDir })
-      const { groupId } = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Flat Squad',
-        conversationId: coord.id,
-      })) as { groupId: string }
+      const { groupId } = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Flat Squad', conversationId: coord.id, },
+      )) as { groupId: string }
 
       // Invalid nodeId format rejects 400 validation_error; remote nodeId without cwd rejects 400 validation_error; offline remote nodeId with cwd rejects 409 node_offline
       await assert.rejects(
         () =>
-          kernel.plugins.invokeAction(
-            SWARM_PLUGIN_ID,
-            'dispatch_worker',
-            { groupId, name: 'badnode', prompt: 'Should fail', nodeId: '../bad-node' },
-            { conversationId: coord.id },
+          swarmInvoke(kernel, 'dispatch_worker',
+            { groupId, name: 'badnode', prompt: 'Should fail', nodeId: '../bad-node' }, coord.id,
           ),
         (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
       )
       await assert.rejects(
         () =>
-          kernel.plugins.invokeAction(
-            SWARM_PLUGIN_ID,
-            'dispatch_worker',
-            { groupId, name: 'nocwdnode', prompt: 'Should fail', nodeId: 'nonexistent-node' },
-            { conversationId: coord.id },
+          swarmInvoke(kernel, 'dispatch_worker',
+            { groupId, name: 'nocwdnode', prompt: 'Should fail', nodeId: 'nonexistent-node' }, coord.id,
           ),
         (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
       )
@@ -1320,19 +1229,13 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
         fauxAssistantMessage('Coordinator noted stalls'),
         fauxAssistantMessage('Coordinator noted stalls'),
       ])
-      const alpha = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'alpha', prompt: 'Seed alpha conversation' },
-        { conversationId: coord.id },
+      const alpha = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'alpha', prompt: 'Seed alpha conversation' }, coord.id,
       )) as { workerConversationId: number }
       await kernel.conversations.waitForIdle(alpha.workerConversationId)
 
-      const beta = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId, name: 'beta', prompt: 'Fork from peer alpha', forkFrom: 'alpha' },
-        { conversationId: coord.id },
+      const beta = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId, name: 'beta', prompt: 'Fork from peer alpha', forkFrom: 'alpha' }, coord.id,
       )) as { workerConversationId: number }
       await kernel.conversations.waitForIdle(beta.workerConversationId)
       assert.equal(
@@ -1364,48 +1267,32 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
       // 3) Bounded index (MAX_INDEX_CLOSED_GROUPS = 50) + lazy closed group loading for evicted archived coordinator/worker
       const evictedCoord = await kernel.conversations.createConversation({ title: 'Evicted Hist Coord', profileId: 'assistant', cwd: env.repoDir })
-      const evictedGroup = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-        title: 'Evicted Historic Group',
-        conversationId: evictedCoord.id,
-      })) as { groupId: string }
+      const evictedGroup = (await swarmInvoke(kernel, 'create_group',
+        { title: 'Evicted Historic Group', conversationId: evictedCoord.id, },
+      )) as { groupId: string }
       let evictedStep = 0
       env.faux.setResponses([
         () => {
           evictedStep += 1
           if (evictedStep === 1) {
-            return fauxAssistantMessage(
-              [fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Evicted worker done' })],
-              { stopReason: 'toolUse' },
-            )
+            return fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'done', body: 'Evicted worker done' })
           }
           return fauxAssistantMessage('Evicted worker settled')
         },
         fauxAssistantMessage('Evicted worker settled'),
         fauxAssistantMessage('Coord ack'),
       ])
-      const evictedWorker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { groupId: evictedGroup.groupId, name: 'evictedw', prompt: 'Worker in evicted group' },
-        { conversationId: evictedCoord.id },
+      const evictedWorker = (await swarmInvoke(kernel, 'dispatch_worker',
+        { groupId: evictedGroup.groupId, name: 'evictedw', prompt: 'Worker in evicted group' }, evictedCoord.id,
       )) as { workerConversationId: number }
-      await kernel.conversations.waitForIdle(evictedWorker.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(evictedCoord.id)
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'close_group',
-        { groupId: evictedGroup.groupId },
-        { conversationId: evictedCoord.id },
-      )
+      await waitSwarmIdle(kernel, evictedWorker.workerConversationId, evictedCoord.id)
+      await swarmInvoke(kernel, 'close_group', { groupId: evictedGroup.groupId }, evictedCoord.id)
 
       // Create and close 51 more groups so total closed groups = 53 > 50 (with updatedAt strictly newer)
       for (let i = 0; i < 51; i += 1) {
         const c = await kernel.conversations.createConversation({ title: `Hist ${i}`, profileId: 'assistant', cwd: env.repoDir })
-        const g = (await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'create_group', {
-          title: `Hist Group ${i}`,
-          conversationId: c.id,
-        })) as { groupId: string }
+        const g = (await swarmInvoke(kernel, 'create_group',
+          { title: `Hist Group ${i}`, conversationId: c.id, })) as { groupId: string }
         await kernel.plugins.invokeAction(SWARM_PLUGIN_ID, 'close_group', { groupId: g.groupId }, { conversationId: c.id })
       }
 
@@ -1417,21 +1304,12 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       assert.equal(idxAfterReload.groups.some((g) => g.id === evictedGroup.groupId), false, 'oldest evicted group is absent from bounded index')
 
       // Neither evicted coordinator nor evicted worker fails when viewing panel via archived scope!
-      const byArchivedCoord = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        {},
-        { conversationId: evictedCoord.id },
-      )) as BoardViewDoc
+      const byArchivedCoord = (await swarmInvoke(kernel, 'board_status', {}, evictedCoord.id)) as BoardViewDoc
       assert.equal(byArchivedCoord.group.id, evictedGroup.groupId)
       assert.ok(byArchivedCoord.posts.length >= 1, 'lazy-loaded board.jsonl restores posts for archived coordinator')
 
-      const byArchivedWorker = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'board_status',
-        {},
-        { conversationId: evictedWorker.workerConversationId },
-      )) as BoardViewDoc
+      const byArchivedWorker = (await swarmInvoke(kernel, 'board_status', {},
+        evictedWorker.workerConversationId)) as BoardViewDoc
       assert.equal(byArchivedWorker.group.id, evictedGroup.groupId)
     } finally {
       env.faux.setResponses([])
@@ -1499,9 +1377,7 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
       env.faux.setResponses([
         (ctx) => {
           preCapture.push(captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]))
-          return fauxAssistantMessage([fauxToolCall('swarm_create_group', { title: 'API Squad', objective: 'Ship v2 API' })], {
-            stopReason: 'toolUse',
-          })
+          return fauxToolMsg('swarm_create_group', { title: 'API Squad', objective: 'Ship v2 API' })
         },
         (ctx) => {
           // Same turn, very next LLM request after swarm_create_group!
@@ -1555,63 +1431,42 @@ describe('builtin:swarm lifecycle, activation & index governance', { concurrent:
 
       // Active group blocks non-force disable of builtin:swarm via inUse()
       await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await assert.rejects(
-        () => kernel.plugins.disable(SWARM_PLUGIN_ID),
-        (err: unknown) => err instanceof HelmxError && err.code === 'plugin_in_use' && err.status === 409,
-      )
+      await assertRejectsCode(() => kernel.plugins.disable(SWARM_PLUGIN_ID), 'plugin_in_use', 409)
 
       // 5) Recruit 2 members, mutate group title/objective, archive 1 member -> coordinator <active_swarm_group> stays 100% byte-identical!
       setSwarmRoleResponses(env.faux, {
         alpha: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'w1 booted' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'w1 booted' }),
           fauxAssistantMessage('w1 idle'),
         ],
         beta: [
-          fauxAssistantMessage([fauxToolCall('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'w2 booted' })], { stopReason: 'toolUse' }),
+          fauxToolMsg('swarm_board_post', { to: ['coordinator'], kind: 'comment', body: 'w2 booted' }),
           fauxAssistantMessage('w2 idle'),
         ],
         coordinator: [fauxAssistantMessage('Coordinator noted idle boot comments.')],
       })
-      const w1 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Role 1', name: 'alpha' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number; groupId: string }
-      const w2 = (await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'dispatch_worker',
-        { prompt: 'Role 2', name: 'beta' },
-        { conversationId: coord.id },
-      )) as { workerConversationId: number }
+      const w1 = (await swarmInvoke(kernel, 'dispatch_worker', { prompt: 'Role 1', name: 'alpha' },
+        coord.id)) as { workerConversationId: number; groupId: string }
+      const w2 = (await swarmInvoke(kernel, 'dispatch_worker', { prompt: 'Role 2', name: 'beta' },
+        coord.id)) as { workerConversationId: number }
       await kernel.conversations.waitForIdle(w1.workerConversationId)
-      await kernel.conversations.waitForIdle(w2.workerConversationId)
-      await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
-      await kernel.conversations.waitForIdle(coord.id)
+      await waitSwarmIdle(kernel, w2.workerConversationId, coord.id)
 
       const indexDoc = kernel.plugins.getPublicDoc(SWARM_PLUGIN_ID, 'index').value as SwarmIndexDoc
       assert.equal(indexDoc.workers.length, 2)
       assert.equal(indexDoc.workers[0]!.coordinatorConversationId, coord.id)
 
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'update_group',
-        { groupId: w1.groupId, title: 'Renamed API Squad', objective: 'Updated objective text' },
-        { conversationId: coord.id },
+      await swarmInvoke(kernel, 'update_group',
+        { groupId: w1.groupId, title: 'Renamed API Squad', objective: 'Updated objective text' }, coord.id,
       )
-      await kernel.plugins.invokeAction(
-        SWARM_PLUGIN_ID,
-        'archive_worker',
-        { groupId: w1.groupId, name: 'beta' },
-        { conversationId: coord.id },
-      )
+      await swarmInvoke(kernel, 'archive_worker', { groupId: w1.groupId, name: 'beta' }, coord.id)
 
       let sectionAfterScaling: string | undefined
       setSwarmRoleResponses(env.faux, {
         coordinator: [
           (ctx) => {
             sectionAfterScaling = captureRequestMeta(ctx.messages as unknown as Record<string, unknown>[]).sectionsById['swarm.active_group']
-            return fauxAssistantMessage([fauxToolCall('bash', { command: 'echo quick-lookup-ok' })], { stopReason: 'toolUse' })
+            return fauxToolMsg('bash', { command: 'echo quick-lookup-ok' })
           },
           fauxAssistantMessage('Quick lookup finished.'),
         ],

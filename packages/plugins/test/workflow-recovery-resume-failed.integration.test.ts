@@ -18,25 +18,14 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux'
-import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { HelmxError, type AgentSpawnRequest } from '@helmx/protocol'
-import { KernelRuntime } from '@helmx/kernel'
+import type { KernelRuntime } from '@helmx/kernel'
 import { startHub } from '@helmx/hub-http'
-import { createPlatform } from '@helmx/platform'
-import { registerClosableTempDir } from '@helmx/test-kit/node'
 import type { WorkflowRunSummary } from '../src/contracts.js'
-import { createWorkflowPlugin } from '../src/workflow.js'
-import {
-  createMemoryKvStore,
-  WorkflowService,
-  type RunDetail,
-  type RunHeader,
-  type WorkflowKvStore,
-  type WorkflowServiceHost,
-} from '../src/workflow/runs/index.js'
+import { createMemoryKvStore, WorkflowService, type RunDetail, type RunHeader } from '../src/workflow/runs/index.js'
 import { openWorkflowHubRuntime, runCli } from './helpers/workflow-recovery-harness.js'
-import { makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
-import { createEnvFabric } from '@helmx/envfabric'
+import { assertRejectsCode, makeFauxProvider, useTempDir, waitFor } from './helpers/plugin-test-env.js'
+import { makeWorkflowServiceHost, openWorkflowRuntime } from './helpers/workflow-plugin-host-harness.js'
 
 test('T5: resume_failed 批量恢复（5 失败任务拉起 4 跳过 1、二次调用幂等 0 新拉起）与真 CLI helmx workflows resume-failed 端到端', async (t) => {
   const dataDir = useTempDir(t, 'helmx-t5-batch-')
@@ -321,18 +310,16 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
   const abortedIds: number[] = []
   const settledReports: WorkflowRunSummary[] = []
   const kv = createMemoryKvStore<RunHeader>()
-  const makeMockHost = (): WorkflowServiceHost => ({
-    spawnAgent: async (req) => {
-      req.onResolved?.({ nodeId: 'local', conversationId: 66 })
-      return await new Promise<never>(() => {})
-    },
-    invokeAction: async () => ({}),
-    listActions: () => [],
-    getConversation: (id) => ({ id, title: 't', profileId: 'assistant', tags: [], cwd: dataDir, model: 'f/1', thinkingLevel: '', status: 'idle', stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: false, pendingAskCount: 0, createdAt: 0, updatedAt: 0 }),
-    abortConversationGuarded: async (id) => { abortedIds.push(id) },
-    onBackgroundAgentSettled: async (summary) => { settledReports.push(summary) },
-    emitEvent: () => {},
-  })
+  const makeMockHost = () =>
+    makeWorkflowServiceHost({
+      cwd: dataDir,
+      spawnAgent: async (req) => {
+        req.onResolved?.({ nodeId: 'local', conversationId: 66 })
+        return await new Promise<never>(() => {})
+      },
+      abortConversationGuarded: async (id) => { abortedIds.push(id) },
+      onBackgroundAgentSettled: async (summary) => { settledReports.push(summary) },
+    })
 
   // 1) 连续非优雅崩溃 3 次均可恢复（crashRecoveries = 1, 2, 3），第 4 次触发 [crash_recovery_limit] 熔断
   const svc0 = new WorkflowService({ dataDir, kv, host: makeMockHost() })
@@ -390,26 +377,11 @@ test('安全红线：crashRecoveries > 3 熔断、配置校验与 HELMX_AUTO_REC
     else process.env.HELMX_AUTO_RECOVER = prevEnv
   }
 
-  // Close BEFORE removing the dir (Windows EBUSY on open SQLite handles; a failing after hook makes
-  // node:test skip the remaining hooks and leak fs.watch handles).
-  let kCfg: KernelRuntime | undefined
-  const cfgDir = await registerClosableTempDir(t, 'helmx-cfg-invalid-', async () => {
-    await kCfg?.close()
-  })
-  const fauxCfg = makeFauxProvider()
-  kCfg = await KernelRuntime.open({
-    execution: createEnvFabric,
-    platform: createPlatform,
-    buildProvider: createPluginBuildProvider(),
-    dataDir: cfgDir,
-    cwd: cfgDir,
-    model: 'faux/faux-1',
-    providers: [fauxCfg.provider],
-    autoResume: false,
-  })
-  await kCfg.plugins.register(createWorkflowPlugin())
-  await assert.rejects(
+  const cfgDir = useTempDir(t, 'helmx-cfg-invalid-')
+  const { kernel: kCfg } = await openWorkflowRuntime({ t, dataDir: cfgDir, cwd: cfgDir, autoResume: false,
+    autoStart: false })
+  await assertRejectsCode(
     () => kCfg.plugins.setConfig('builtin:workflow', { autoRecoverOnRestart: 'not-a-boolean' as unknown as boolean }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+    'validation_error',
   )
 })

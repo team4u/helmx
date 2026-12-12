@@ -24,14 +24,30 @@ import {
 const identityRedact = (s: string): string => s
 const secretRedact = (s: string): string => s.replace(/SUPER_SECRET/g, '[REDACTED]')
 
+type NormInput = Parameters<typeof normalizeAcpToolCall>[0]
+type NormOpts = Partial<Parameters<typeof normalizeAcpToolCall>[1]>
+
+function normCall(call: Partial<NormInput> & { toolCallId: string }, opts: NormOpts = {}) {
+  return normalizeAcpToolCall(
+    { kind: 'edit', status: 'completed', ...call },
+    { afterContentIndex: 0, nodeId: 'local', redact: identityRedact, ...opts },
+  )
+}
+
+function expectValidEditResult(meta: unknown) {
+  assert.ok(meta !== undefined)
+  const validated = validateEditToolResult(meta)
+  if (!validated.ok) assert.fail(validated.error)
+  return validated.value
+}
+
 describe('ACP tool-call semantic normalization', () => {
   test('execute -> bash unwraps JSON output envelope, extracts exitCode, and strips header', () => {
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_exec_1',
         kind: 'execute',
         title: 'Run tests',
-        status: 'completed',
         startedAt: 1000,
         updatedAt: 1450,
         rawInput: JSON.stringify({ CommandLine: 'pnpm test -- secret=SUPER_SECRET', Cwd: '/srv/repo' }),
@@ -39,15 +55,11 @@ describe('ACP tool-call semantic normalization', () => {
           output: 'Command exited with code 0.\n\nCommand output:\nPASS 12 tests (SUPER_SECRET)\n',
         }),
       },
-      { afterContentIndex: 1, nodeId: 'local', redact: secretRedact },
+      { afterContentIndex: 1, redact: secretRedact },
     )
-
     assert.equal(step.callId, 'tc_exec_1')
     assert.equal(step.toolName, 'bash')
-    assert.deepEqual(step.input, {
-      command: 'pnpm test -- secret=[REDACTED]',
-      cwd: '/srv/repo',
-    })
+    assert.deepEqual(step.input, { command: 'pnpm test -- secret=[REDACTED]', cwd: '/srv/repo' })
     assert.equal(step.status, 'done')
     assert.equal(step.isError, false)
     assert.equal(step.resultText, 'PASS 12 tests ([REDACTED])\n')
@@ -59,19 +71,14 @@ describe('ACP tool-call semantic normalization', () => {
   })
 
   test('execute -> bash marks non-zero exit code as error and handles empty output cleanly', () => {
-    const step = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_exec_err',
-        kind: 'execute',
-        status: 'completed',
-        startedAt: 2000,
-        updatedAt: 2200,
-        rawInput: { cmd: ['git', 'diff', '--exit-code'] },
-        rawOutput: { output: 'Command exited with code 1.\n\nCommand output:\n' },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-
+    const step = normCall({
+      toolCallId: 'tc_exec_err',
+      kind: 'execute',
+      startedAt: 2000,
+      updatedAt: 2200,
+      rawInput: { cmd: ['git', 'diff', '--exit-code'] },
+      rawOutput: { output: 'Command exited with code 1.\n\nCommand output:\n' },
+    })
     assert.equal(step.toolName, 'bash')
     assert.deepEqual(step.input, { command: 'git diff --exit-code' })
     assert.equal(step.status, 'error')
@@ -81,7 +88,7 @@ describe('ACP tool-call semantic normalization', () => {
   })
 
   test('execute -> bash does not fabricate exitCode when unreported and preserves running status', () => {
-    const running = normalizeAcpToolCall(
+    const running = normCall(
       {
         toolCallId: 'tc_exec_run',
         kind: 'execute',
@@ -91,9 +98,8 @@ describe('ACP tool-call semantic normalization', () => {
         updatedAt: 3050,
         rawInput: { command: 'pnpm build' },
       },
-      { afterContentIndex: 2, nodeId: 'local', redact: identityRedact },
+      { afterContentIndex: 2 },
     )
-
     assert.equal(running.toolName, 'bash')
     assert.equal(running.status, 'running')
     assert.equal(running.isError, false)
@@ -103,12 +109,11 @@ describe('ACP tool-call semantic normalization', () => {
   })
 
   test('read normalizes Path/StartLine/EndLine and unwraps ACP content blocks', () => {
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_read_1',
         kind: 'read',
         title: 'Read src/app.ts',
-        status: 'completed',
         startedAt: 4000,
         updatedAt: 4120,
         rawInput: { Path: '/srv/repo/src/app.ts', StartLine: 10, EndLine: 25 },
@@ -116,9 +121,8 @@ describe('ACP tool-call semantic normalization', () => {
           { type: 'content', content: { type: 'text', text: '{"content":"export const x = 1\\nexport const y = 2\\n"}' } },
         ],
       },
-      { afterContentIndex: 3, nodeId: 'local', redact: identityRedact },
+      { afterContentIndex: 3 },
     )
-
     assert.equal(step.toolName, 'read')
     assert.deepEqual(step.input, { path: '/srv/repo/src/app.ts', offset: 10, limit: 16 })
     assert.equal(step.resultText, 'export const x = 1\nexport const y = 2\n')
@@ -128,20 +132,17 @@ describe('ACP tool-call semantic normalization', () => {
 
   test('write normalizes path + content and sets honest bytesWritten on completion', () => {
     const fileContent = 'export const hello = "world"\n'
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_write_1',
-        kind: 'edit',
         toolName: 'write_file',
-        status: 'completed',
         startedAt: 5000,
         updatedAt: 5040,
         rawInput: { TargetFile: 'src/hello.ts', CodeContent: fileContent },
         rawOutput: { output: 'Wrote file successfully' },
       },
-      { afterContentIndex: 4, nodeId: 'gpu-1', redact: identityRedact },
+      { afterContentIndex: 4, nodeId: 'gpu-1' },
     )
-
     assert.equal(step.toolName, 'write')
     assert.deepEqual(step.input, { path: 'src/hello.ts', content: fileContent })
     assert.equal(step.resultText, 'Wrote file successfully')
@@ -153,12 +154,10 @@ describe('ACP tool-call semantic normalization', () => {
   })
 
   test('edit normalizes Target/Replacement and produces schema-valid ToolEditDiff presentationMeta', () => {
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_edit_1',
-        kind: 'edit',
         title: 'Edit src/config.ts',
-        status: 'completed',
         startedAt: 6000,
         updatedAt: 6090,
         rawInput: {
@@ -169,9 +168,8 @@ describe('ACP tool-call semantic normalization', () => {
         },
         rawOutput: { content: 'Updated src/config.ts' },
       },
-      { afterContentIndex: 2, nodeId: 'local', redact: identityRedact },
+      { afterContentIndex: 2 },
     )
-
     assert.equal(step.toolName, 'edit')
     assert.deepEqual(step.input, {
       path: 'src/config.ts',
@@ -179,63 +177,40 @@ describe('ACP tool-call semantic normalization', () => {
       newText: 'const port = 3202\nconst host = "localhost"\nconst debug = true\n',
     })
     assert.equal(step.resultText, 'Updated src/config.ts')
-    assert.ok(step.presentationMeta !== undefined)
-    const validated = validateEditToolResult(step.presentationMeta)
-    assert.equal(validated.ok, true, validated.ok ? '' : validated.error)
-    if (validated.ok) {
-      assert.equal(validated.value.path, 'src/config.ts')
-      assert.equal(validated.value.nodeId, 'local')
-      assert.equal(validated.value.diff.addedLines, 2)
-      assert.equal(validated.value.diff.removedLines, 1)
-      assert.equal(validated.value.diff.firstChangedLine, 12)
-    }
+    const res = expectValidEditResult(step.presentationMeta)
+    assert.equal(res.path, 'src/config.ts')
+    assert.equal(res.nodeId, 'local')
+    assert.equal(res.diff.addedLines, 2)
+    assert.equal(res.diff.removedLines, 1)
+    assert.equal(res.diff.firstChangedLine, 12)
   })
 
   test('edit from ACP diff content block builds valid ToolEditDiff even without rawInput old/new', () => {
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_edit_diff',
-        kind: 'edit',
-        status: 'completed',
         startedAt: 6100,
         updatedAt: 6150,
-        content: [
-          {
-            type: 'diff',
-            path: 'README.md',
-            oldText: 'old title\n',
-            newText: 'new title\n',
-          },
-        ],
+        content: [{ type: 'diff', path: 'README.md', oldText: 'old title\n', newText: 'new title\n' }],
       },
-      { afterContentIndex: 1, nodeId: 'local', redact: identityRedact },
+      { afterContentIndex: 1 },
     )
-
     assert.equal(step.toolName, 'edit')
-    assert.deepEqual(step.input, {
-      path: 'README.md',
-      oldText: 'old title\n',
-      newText: 'new title\n',
-    })
-    assert.ok(step.presentationMeta !== undefined)
-    const validated = validateEditToolResult(step.presentationMeta)
-    assert.equal(validated.ok, true)
+    assert.deepEqual(step.input, { path: 'README.md', oldText: 'old title\n', newText: 'new title\n' })
+    expectValidEditResult(step.presentationMeta)
   })
 
   test('edit without diff/oldText/newText omits presentationMeta honestly while keeping input.path', () => {
-    const step = normalizeAcpToolCall(
+    const step = normCall(
       {
         toolCallId: 'tc_edit_nodiff',
-        kind: 'edit',
-        status: 'completed',
         startedAt: 6200,
         updatedAt: 6250,
         locations: [{ path: 'src/plain.ts' }],
         rawOutput: { output: 'Edited' },
       },
-      { afterContentIndex: 1, nodeId: 'local', redact: identityRedact },
+      { afterContentIndex: 1 },
     )
-
     assert.equal(step.toolName, 'edit')
     assert.deepEqual(step.input, { path: 'src/plain.ts' })
     assert.equal(step.presentationMeta, undefined)
@@ -243,21 +218,16 @@ describe('ACP tool-call semantic normalization', () => {
   })
 
   test('MCP / unknown tool prefers explicit tool name over noisy other and parses structured JSON input', () => {
-    const step = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_mcp_1',
-        kind: 'other',
-        toolName: 'mcp__helmx__helmx_action',
-        title: 'Call helmx_action',
-        status: 'completed',
-        startedAt: 7000,
-        updatedAt: 7300,
-        rawInput: '{"actionId":"builtin:notes.vaults","input":{}}',
-        rawOutput: [{ type: 'text', text: '{"result":"2 vaults found"}' }],
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-
+    const step = normCall({
+      toolCallId: 'tc_mcp_1',
+      kind: 'other',
+      toolName: 'mcp__helmx__helmx_action',
+      title: 'Call helmx_action',
+      startedAt: 7000,
+      updatedAt: 7300,
+      rawInput: '{"actionId":"builtin:notes.vaults","input":{}}',
+      rawOutput: [{ type: 'text', text: '{"result":"2 vaults found"}' }],
+    })
     assert.equal(step.toolName, 'mcp__helmx__helmx_action')
     assert.deepEqual(step.input, { actionId: 'builtin:notes.vaults', input: {} })
     assert.equal(step.resultText, '2 vaults found')
@@ -268,20 +238,16 @@ describe('ACP tool-call semantic normalization', () => {
     assert.deepEqual(parseMaybeJson('{"a":1}'), { a: 1 })
     assert.equal(parseMaybeJson('{not-json'), '{not-json')
     assert.equal(parseMaybeJson('plain text'), 'plain text')
-
-    assert.deepEqual(
-      extractBashExitHeader('Command exited with code 0.\n\nCommand output:\nline1\nline2'),
-      { exitCode: 0, output: 'line1\nline2' },
-    )
-    assert.deepEqual(
-      extractBashExitHeader('Exit code: 2\nboom'),
-      { exitCode: 2, output: 'boom' },
-    )
-
-    assert.deepEqual(
-      unwrapAcpToolOutput({ stdout: 'out', stderr: 'err', exit_code: 1 }, undefined),
-      { text: 'out\nerr', exitCode: 1, diffs: [] },
-    )
+    assert.deepEqual(extractBashExitHeader('Command exited with code 0.\n\nCommand output:\nline1\nline2'), {
+      exitCode: 0,
+      output: 'line1\nline2',
+    })
+    assert.deepEqual(extractBashExitHeader('Exit code: 2\nboom'), { exitCode: 2, output: 'boom' })
+    assert.deepEqual(unwrapAcpToolOutput({ stdout: 'out', stderr: 'err', exit_code: 1 }, undefined), {
+      text: 'out\nerr',
+      exitCode: 1,
+      diffs: [],
+    })
   })
 
   test('edit unified diff parses multi-hunk CRLF patches, redacts secrets, clamps zero-start deletions, and skips file headers', () => {
@@ -304,53 +270,39 @@ describe('ACP tool-call semantic normalization', () => {
       '-deleted2',
     ].join('\r\n')
 
-    const step = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_edit_unified_1',
-        kind: 'edit',
-        status: 'completed',
-        locations: [{ path: 'src/a.ts' }],
-        rawOutput: { output: patch },
-      },
-      { afterContentIndex: 1, nodeId: 'local', redact: secretRedact },
+    const { diff } = expectValidEditResult(
+      normCall(
+        { toolCallId: 'tc_edit_unified_1', locations: [{ path: 'src/a.ts' }], rawOutput: { output: patch } },
+        { afterContentIndex: 1, redact: secretRedact },
+      ).presentationMeta,
     )
+    assert.equal(diff.addedLines, 2)
+    assert.equal(diff.removedLines, 3)
+    assert.equal(diff.firstChangedLine, 11)
+    assert.equal(diff.truncated, false)
+    assert.deepEqual(diff.rows, [
+      { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' },
+      { kind: 'remove', oldLine: 11, text: 'const secret = "[REDACTED]"' },
+      { kind: 'add', newLine: 11, text: 'const secret = "safe"' },
+      { kind: 'add', newLine: 12, text: 'const extra = true' },
+      { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' },
+      { kind: 'remove', oldLine: 1, text: 'deleted1' },
+      { kind: 'remove', oldLine: 2, text: 'deleted2' },
+    ])
 
-    assert.ok(step.presentationMeta !== undefined)
-    const validated = validateEditToolResult(step.presentationMeta)
-    assert.equal(validated.ok, true, validated.ok ? '' : validated.error)
-    if (validated.ok) {
-      assert.equal(validated.value.diff.addedLines, 2)
-      assert.equal(validated.value.diff.removedLines, 3)
-      assert.equal(validated.value.diff.firstChangedLine, 11)
-      assert.equal(validated.value.diff.truncated, false)
-      assert.deepEqual(validated.value.diff.rows, [
-        { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' },
-        { kind: 'remove', oldLine: 11, text: 'const secret = "[REDACTED]"' },
-        { kind: 'add', newLine: 11, text: 'const secret = "safe"' },
-        { kind: 'add', newLine: 12, text: 'const extra = true' },
-        { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' },
-        { kind: 'remove', oldLine: 1, text: 'deleted1' },
-        { kind: 'remove', oldLine: 2, text: 'deleted2' },
-      ])
-    }
-
-    const deleteOnly = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_edit_unified_del',
-        kind: 'edit',
-        status: 'completed',
-        locations: [{ path: 'src/gone.ts' }],
-        rawOutput: { output: '@@ -1,2 +0,0 @@\n-line1\n-line2\n' },
-      },
-      { afterContentIndex: 1, nodeId: 'local', redact: identityRedact },
+    const del = expectValidEditResult(
+      normCall(
+        {
+          toolCallId: 'tc_edit_unified_del',
+          locations: [{ path: 'src/gone.ts' }],
+          rawOutput: { output: '@@ -1,2 +0,0 @@\n-line1\n-line2\n' },
+        },
+        { afterContentIndex: 1 },
+      ).presentationMeta,
     )
-    const delValid = validateEditToolResult(deleteOnly.presentationMeta)
-    assert.equal(delValid.ok, true, delValid.ok ? '' : delValid.error)
-    if (delValid.ok) {
-      assert.equal(delValid.value.diff.firstChangedLine, 1)
-      assert.equal(delValid.value.diff.removedLines, 2)
-      assert.equal(delValid.value.diff.addedLines, 0)
-    }
+    assert.equal(del.diff.firstChangedLine, 1)
+    assert.equal(del.diff.removedLines, 2)
+    assert.equal(del.diff.addedLines, 0)
   })
 
   test('edit unified diff rejects malformed, context-only, or unsafe-line patches and falls back to pairs', () => {
@@ -360,56 +312,34 @@ describe('ACP tool-call semantic normalization', () => {
       '@@ -1,2 +1,2 @@\nnot prefixed\n',
       '@@ -999999999999999999999,1 +1,1 @@\n-old\n+new\n',
     ]) {
-      const noPairs = normalizeAcpToolCall(
-        {
-          toolCallId: 'tc_edit_bad_only',
-          kind: 'edit',
-          status: 'completed',
-          locations: [{ path: 'src/x.ts' }],
-          rawOutput: { output: badOutput },
-        },
-        { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-      )
+      const noPairs = normCall({
+        toolCallId: 'tc_edit_bad_only',
+        locations: [{ path: 'src/x.ts' }],
+        rawOutput: { output: badOutput },
+      })
       assert.equal(noPairs.presentationMeta, undefined, `expected undefined for bad unified diff: ${badOutput}`)
 
-      const withPairs = normalizeAcpToolCall(
-        {
+      const fallback = expectValidEditResult(
+        normCall({
           toolCallId: 'tc_edit_bad_fallback',
-          kind: 'edit',
-          status: 'completed',
           rawInput: { path: 'src/x.ts', oldText: 'old\n', newText: 'new\n' },
           rawOutput: { output: badOutput },
-        },
-        { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+        }).presentationMeta,
       )
-      const valid = validateEditToolResult(withPairs.presentationMeta)
-      assert.equal(valid.ok, true, `expected pair fallback for bad unified diff: ${badOutput}`)
-      if (valid.ok) {
-        assert.equal(valid.value.diff.removedLines, 1)
-        assert.equal(valid.value.diff.addedLines, 1)
-      }
+      assert.equal(fallback.diff.removedLines, 1)
+      assert.equal(fallback.diff.addedLines, 1)
     }
   })
 
   test('edit diff enforces TOOL_DIFF_MAX_ROWS, contiguous TOOL_DIFF_MAX_TEXT_CHARS, redact-before-clamp TOOL_DIFF_MAX_ROW_CHARS, and large-edit fallback', () => {
     const manyAdds = ['@@ -0,0 +1,200 @@', ...Array.from({ length: 200 }, (_, i) => `+line ${i + 1}`)].join('\n')
-    const rowCapped = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_edit_max_rows',
-        kind: 'edit',
-        status: 'completed',
-        locations: [{ path: 'src/big.ts' }],
-        rawOutput: { output: manyAdds },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const rowValid = validateEditToolResult(rowCapped.presentationMeta)
-    assert.equal(rowValid.ok, true)
-    if (rowValid.ok) {
-      assert.equal(rowValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
-      assert.equal(rowValid.value.diff.addedLines, 200)
-      assert.equal(rowValid.value.diff.truncated, true)
-    }
+    const rowDiff = expectValidEditResult(
+      normCall({ toolCallId: 'tc_edit_max_rows', locations: [{ path: 'src/big.ts' }], rawOutput: { output: manyAdds } })
+        .presentationMeta,
+    ).diff
+    assert.equal(rowDiff.rows.length, TOOL_DIFF_MAX_ROWS)
+    assert.equal(rowDiff.addedLines, 200)
+    assert.equal(rowDiff.truncated, true)
 
     const chunkLine = 'a'.repeat(3_500)
     const charOverflow = [
@@ -417,102 +347,74 @@ describe('ACP tool-call semantic normalization', () => {
       ...Array.from({ length: 10 }, () => `+${chunkLine}`),
       '+short tail line',
     ].join('\n')
-    const charCapped = normalizeAcpToolCall(
-      {
+    const charDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_max_chars',
-        kind: 'edit',
-        status: 'completed',
         locations: [{ path: 'src/wide.ts' }],
         rawOutput: { output: charOverflow },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const charValid = validateEditToolResult(charCapped.presentationMeta)
-    assert.equal(charValid.ok, true)
-    if (charValid.ok) {
-      const totalChars = charValid.value.diff.rows.reduce((sum, r) => sum + r.text.length, 0)
-      assert.ok(totalChars <= TOOL_DIFF_MAX_TEXT_CHARS)
-      assert.equal(charValid.value.diff.rows.length, 9)
-      assert.equal(charValid.value.diff.addedLines, 11)
-      assert.equal(charValid.value.diff.truncated, true)
-      assert.ok(charValid.value.diff.rows.every((r) => r.text !== 'short tail line'))
-    }
+      }).presentationMeta,
+    ).diff
+    assert.ok(charDiff.rows.reduce((sum, r) => sum + r.text.length, 0) <= TOOL_DIFF_MAX_TEXT_CHARS)
+    assert.equal(charDiff.rows.length, 9)
+    assert.equal(charDiff.addedLines, 11)
+    assert.equal(charDiff.truncated, true)
+    assert.ok(charDiff.rows.every((r) => r.text !== 'short tail line'))
 
     const secretAtBoundary = `${'x'.repeat(TOOL_DIFF_MAX_ROW_CHARS - 4)}SUPER_SECRET_TAIL`
-    const longRowStep = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_edit_max_row_chars',
-        kind: 'edit',
-        status: 'completed',
-        rawInput: { path: 'src/long.ts', oldText: 'short\n', newText: `${secretAtBoundary}\n` },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: secretRedact },
-    )
-    const longValid = validateEditToolResult(longRowStep.presentationMeta)
-    assert.equal(longValid.ok, true)
-    if (longValid.ok) {
-      const added = longValid.value.diff.rows.find((r) => r.kind === 'add')
-      assert.ok(added !== undefined)
-      assert.equal(added.text.length, TOOL_DIFF_MAX_ROW_CHARS)
-      assert.equal(added.text.includes('SUPER_SECRET'), false)
-      assert.equal(longValid.value.diff.truncated, true)
-    }
+    const longDiff = expectValidEditResult(
+      normCall(
+        {
+          toolCallId: 'tc_edit_max_row_chars',
+          rawInput: { path: 'src/long.ts', oldText: 'short\n', newText: `${secretAtBoundary}\n` },
+        },
+        { redact: secretRedact },
+      ).presentationMeta,
+    ).diff
+    const added = longDiff.rows.find((r) => r.kind === 'add')
+    assert.ok(added !== undefined)
+    assert.equal(added.text.length, TOOL_DIFF_MAX_ROW_CHARS)
+    assert.equal(added.text.includes('SUPER_SECRET'), false)
+    assert.equal(longDiff.truncated, true)
 
     const oldHuge = ['prefix1', 'prefix2', ...Array.from({ length: 1_200 }, (_, i) => `old-${i}`), 'suffix1'].join('\n')
     const newHuge = ['prefix1', 'prefix2', ...Array.from({ length: 1_200 }, (_, i) => `new-${i}`), 'suffix1'].join('\n')
-    const hugePair = normalizeAcpToolCall(
-      {
+    const hugeDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_huge_fallback',
-        kind: 'edit',
-        status: 'completed',
         rawInput: { path: 'src/huge.ts', oldText: oldHuge, newText: newHuge },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const hugeValid = validateEditToolResult(hugePair.presentationMeta)
-    assert.equal(hugeValid.ok, true, hugeValid.ok ? '' : hugeValid.error)
-    if (hugeValid.ok) {
-      assert.equal(hugeValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
-      assert.equal(hugeValid.value.diff.addedLines, 1_200)
-      assert.equal(hugeValid.value.diff.removedLines, 1_200)
-      assert.equal(hugeValid.value.diff.firstChangedLine, 3)
-      assert.equal(hugeValid.value.diff.truncated, true)
-      assert.deepEqual(hugeValid.value.diff.rows.slice(0, 3), [
-        { kind: 'context', oldLine: 1, newLine: 1, text: 'prefix1' },
-        { kind: 'context', oldLine: 2, newLine: 2, text: 'prefix2' },
-        { kind: 'remove', oldLine: 3, text: 'old-0' },
-      ])
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(hugeDiff.rows.length, TOOL_DIFF_MAX_ROWS)
+    assert.equal(hugeDiff.addedLines, 1_200)
+    assert.equal(hugeDiff.removedLines, 1_200)
+    assert.equal(hugeDiff.firstChangedLine, 3)
+    assert.equal(hugeDiff.truncated, true)
+    assert.deepEqual(hugeDiff.rows.slice(0, 3), [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'prefix1' },
+      { kind: 'context', oldLine: 2, newLine: 2, text: 'prefix2' },
+      { kind: 'remove', oldLine: 3, text: 'old-0' },
+    ])
   })
 
   test('edit pair diff preserves blank lines, supports multi-edits and pure add/delete, and treats CRLF-only changes as no-op', () => {
-    const blankRemoval = normalizeAcpToolCall(
-      {
+    const blankDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_blank',
-        kind: 'edit',
-        status: 'completed',
         rawInput: { path: 'src/blank.ts', oldText: 'a\n\nb\n', newText: 'a\nb\n' },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const blankValid = validateEditToolResult(blankRemoval.presentationMeta)
-    assert.equal(blankValid.ok, true)
-    if (blankValid.ok) {
-      assert.equal(blankValid.value.diff.removedLines, 1)
-      assert.equal(blankValid.value.diff.addedLines, 0)
-      assert.equal(blankValid.value.diff.firstChangedLine, 2)
-      assert.deepEqual(blankValid.value.diff.rows, [
-        { kind: 'context', oldLine: 1, newLine: 1, text: 'a' },
-        { kind: 'remove', oldLine: 2, text: '' },
-        { kind: 'context', oldLine: 3, newLine: 2, text: 'b' },
-      ])
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(blankDiff.removedLines, 1)
+    assert.equal(blankDiff.addedLines, 0)
+    assert.equal(blankDiff.firstChangedLine, 2)
+    assert.deepEqual(blankDiff.rows, [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'a' },
+      { kind: 'remove', oldLine: 2, text: '' },
+      { kind: 'context', oldLine: 3, newLine: 2, text: 'b' },
+    ])
 
-    const multiEdits = normalizeAcpToolCall(
-      {
+    const multiDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_multi',
-        kind: 'edit',
-        status: 'completed',
         rawInput: {
           path: 'src/multi.ts',
           edits: [
@@ -520,30 +422,20 @@ describe('ACP tool-call semantic normalization', () => {
             { oldText: 'removed\n', newText: '', startLine: 20 },
           ],
         },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const multiValid = validateEditToolResult(multiEdits.presentationMeta)
-    assert.equal(multiValid.ok, true)
-    if (multiValid.ok) {
-      assert.equal(multiValid.value.diff.addedLines, 1)
-      assert.equal(multiValid.value.diff.removedLines, 1)
-      assert.equal(multiValid.value.diff.firstChangedLine, 4)
-      assert.deepEqual(multiValid.value.diff.rows, [
-        { kind: 'add', newLine: 4, text: 'added' },
-        { kind: 'remove', oldLine: 20, text: 'removed' },
-      ])
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(multiDiff.addedLines, 1)
+    assert.equal(multiDiff.removedLines, 1)
+    assert.equal(multiDiff.firstChangedLine, 4)
+    assert.deepEqual(multiDiff.rows, [
+      { kind: 'add', newLine: 4, text: 'added' },
+      { kind: 'remove', oldLine: 20, text: 'removed' },
+    ])
 
-    const crlfOnly = normalizeAcpToolCall(
-      {
-        toolCallId: 'tc_edit_crlf_noop',
-        kind: 'edit',
-        status: 'completed',
-        rawInput: { path: 'src/eol.ts', oldText: 'a\r\nb\r\n', newText: 'a\nb' },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
+    const crlfOnly = normCall({
+      toolCallId: 'tc_edit_crlf_noop',
+      rawInput: { path: 'src/eol.ts', oldText: 'a\r\nb\r\n', newText: 'a\nb' },
+    })
     assert.equal(crlfOnly.presentationMeta, undefined)
   })
 
@@ -560,40 +452,26 @@ describe('ACP tool-call semantic normalization', () => {
       '+new2',
     ].join('\n')
 
-    const withCompetingPairs = normalizeAcpToolCall(
-      {
+    const withPairsDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_u2028_pairs',
-        kind: 'edit',
-        status: 'completed',
         rawInput: { path: 'src/sep.ts', oldText: 'pairOld\n', newText: 'pairNew\n', StartLine: 7 },
         rawOutput: { output: patchWithSep },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const withPairsValid = validateEditToolResult(withCompetingPairs.presentationMeta)
-    assert.equal(withPairsValid.ok, true, withPairsValid.ok ? '' : withPairsValid.error)
-    if (withPairsValid.ok) {
-      assert.equal(withPairsValid.value.diff.firstChangedLine, 12)
-      assert.equal(withPairsValid.value.diff.addedLines, 2)
-      assert.equal(withPairsValid.value.diff.removedLines, 2)
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(withPairsDiff.firstChangedLine, 12)
+    assert.equal(withPairsDiff.addedLines, 2)
+    assert.equal(withPairsDiff.removedLines, 2)
 
-    const withoutPairs = normalizeAcpToolCall(
-      {
+    const withoutPairsDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_u2028_only',
-        kind: 'edit',
-        status: 'completed',
         locations: [{ path: 'src/sep.ts' }],
         rawOutput: { output: patchWithSep },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const withoutPairsValid = validateEditToolResult(withoutPairs.presentationMeta)
-    assert.equal(withoutPairsValid.ok, true, withoutPairsValid.ok ? '' : withoutPairsValid.error)
-    if (withoutPairsValid.ok) {
-      assert.equal(withoutPairsValid.value.diff.firstChangedLine, 12)
-      assert.equal(withoutPairsValid.value.diff.rows.length, 5)
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(withoutPairsDiff.firstChangedLine, 12)
+    assert.equal(withoutPairsDiff.rows.length, 5)
   })
 
   test('edit multi-pair diff applies cross-pair cell/display budgets and falls back linearly with accurate counts', () => {
@@ -602,32 +480,23 @@ describe('ACP tool-call semantic normalization', () => {
       newText: Array.from({ length: 650 }, (_, i) => `new-${p}-${i}`).join('\n'),
       startLine: p * 650 + 1,
     }))
-    const bigMulti = normalizeAcpToolCall(
-      {
+    const bigDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_multi_big_budget',
-        kind: 'edit',
-        status: 'completed',
         rawInput: { path: 'src/big-multi.ts', edits: manyBigEdits },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const bigValid = validateEditToolResult(bigMulti.presentationMeta)
-    assert.equal(bigValid.ok, true, bigValid.ok ? '' : bigValid.error)
-    if (bigValid.ok) {
-      assert.equal(bigValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
-      assert.equal(bigValid.value.diff.addedLines, 6_500)
-      assert.equal(bigValid.value.diff.removedLines, 6_500)
-      assert.equal(bigValid.value.diff.firstChangedLine, 1)
-      assert.equal(bigValid.value.diff.truncated, true)
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(bigDiff.rows.length, TOOL_DIFF_MAX_ROWS)
+    assert.equal(bigDiff.addedLines, 6_500)
+    assert.equal(bigDiff.removedLines, 6_500)
+    assert.equal(bigDiff.firstChangedLine, 1)
+    assert.equal(bigDiff.truncated, true)
 
     // Display budget caps emitted rows without disabling Myers counting for subsequent small pairs
     // while cross-pair cell budget remains available (keeps total +/- counts accurate on truncated diffs).
-    const postDisplayBudget = normalizeAcpToolCall(
-      {
+    const tailDiff = expectValidEditResult(
+      normCall({
         toolCallId: 'tc_edit_post_display_budget',
-        kind: 'edit',
-        status: 'completed',
         rawInput: {
           path: 'src/budget-tail.ts',
           edits: [
@@ -643,17 +512,12 @@ describe('ACP tool-call semantic normalization', () => {
             },
           ],
         },
-      },
-      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
-    )
-    const tailValid = validateEditToolResult(postDisplayBudget.presentationMeta)
-    assert.equal(tailValid.ok, true, tailValid.ok ? '' : tailValid.error)
-    if (tailValid.ok) {
-      assert.equal(tailValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
-      assert.equal(tailValid.value.diff.truncated, true)
-      // Myers matches unchanged `mid` inside the trailing pair, yielding exact +162/-2 totals.
-      assert.equal(tailValid.value.diff.addedLines, TOOL_DIFF_MAX_ROWS + 2)
-      assert.equal(tailValid.value.diff.removedLines, 2)
-    }
+      }).presentationMeta,
+    ).diff
+    assert.equal(tailDiff.rows.length, TOOL_DIFF_MAX_ROWS)
+    assert.equal(tailDiff.truncated, true)
+    // Myers matches unchanged `mid` inside the trailing pair, yielding exact +162/-2 totals.
+    assert.equal(tailDiff.addedLines, TOOL_DIFF_MAX_ROWS + 2)
+    assert.equal(tailDiff.removedLines, 2)
   })
 })

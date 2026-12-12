@@ -5,14 +5,32 @@
  */
 import {
   HelmxError,
+  type AgentSpawnRequest,
+  type ConversationInit,
   type ConversationSummary,
+  type EnvExecRequest,
   type EnvExecResponse,
   type MaybePromise,
   type NodePathUsage,
+  type PluginDefinition,
 } from '@helmx/protocol'
 import { PluginHostBackendFixtureBase } from '@helmx/kernel/testing'
-import type { WorkflowServiceHost } from '../../src/workflow/runs/index.js'
-import { makeConversationSummary } from './plugin-test-env.js'
+import { createWorkflowPlugin } from '../../src/workflow.js'
+import type { WorkflowHost } from '../../src/workflow/dsl/index.js'
+import {
+  createMemoryKvStore,
+  WorkflowService,
+  type RunHeader,
+  type WorkflowKvStore,
+  type WorkflowServiceHost,
+} from '../../src/workflow/runs/index.js'
+import {
+  createTempDir,
+  makeConversationSummary,
+  openMinimalRuntime,
+  type CleanupRegistrar,
+  type OpenMinimalRuntimeOptions,
+} from './plugin-test-env.js'
 
 export interface WorkflowPluginBackendStubOptions {
   initialConversations?: number[]
@@ -60,7 +78,7 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
   deliverAgentReport(): Promise<void> {
     return Promise.resolve()
   }
-  createConversation(): Promise<ConversationSummary> {
+  createConversation(_init?: ConversationInit): Promise<ConversationSummary> {
     return Promise.resolve(makeConversationSummary({ id: 99 }))
   }
   listConversations(): ConversationSummary[] {
@@ -74,16 +92,16 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
   updateConversation(id: number): Promise<ConversationSummary> {
     return Promise.resolve(this.getConversation(id))
   }
-  abortConversation(): Promise<void> {
+  abortConversation(_id?: number): Promise<void> {
     return Promise.resolve()
   }
   getConversationActivity(): { consecutiveErrors: number } {
     return { consecutiveErrors: 0 }
   }
-  getConversationOwnership(): 'helmx' | 'human' {
+  getConversationOwnership(_id?: number): 'helmx' | 'human' {
     return 'human'
   }
-  spawnAgent(): Promise<unknown> {
+  spawnAgent(_req?: AgentSpawnRequest): Promise<unknown> {
     return Promise.resolve('spawned')
   }
   runGate(): Promise<{ ok: boolean; output: string }> {
@@ -107,7 +125,7 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
       branchDeleted: false,
     })
   }
-  execEnv(): Promise<EnvExecResponse> {
+  execEnv(_req?: EnvExecRequest, _opts?: { signal?: AbortSignal }): Promise<EnvExecResponse> {
     if (this.execEnvResult === 'reject') {
       return Promise.reject(new HelmxError('unsupported', '本 fixture 不执行节点命令', 501))
     }
@@ -153,7 +171,7 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
   manageConversation(): () => void {
     return () => {}
   }
-  markConversationOwnership(): void {}
+  markConversationOwnership(_id?: number, _ownedBy?: 'human' | 'helmx'): void {}
   createAsk(): Promise<never> {
     return Promise.reject(new HelmxError('unsupported', '测试后端不提供 ask', 501))
   }
@@ -195,8 +213,9 @@ export class WorkflowPluginBackendStub extends PluginHostBackendFixtureBase {
 
 /** Minimal `WorkflowServiceHost` stub with sensible defaults for unit tests. */
 export function makeWorkflowServiceHost(
-  overrides: Partial<WorkflowServiceHost> = {},
+  overrides: Partial<WorkflowServiceHost> & { cwd?: string } = {},
 ): WorkflowServiceHost {
+  const { cwd, ...rest } = overrides
   return {
     async spawnAgent() {
       throw new Error('unexpected spawnAgent in test host')
@@ -205,12 +224,93 @@ export function makeWorkflowServiceHost(
       throw new Error('unexpected invokeAction in test host')
     },
     listActions: () => [],
-    getConversation: (id) => makeConversationSummary({ id }),
+    getConversation: (id) => makeConversationSummary({ id, ...(cwd !== undefined ? { cwd } : {}) }),
     async abortConversationGuarded() {},
     emitEvent() {},
     async runGate() {
       return { ok: true, output: '' }
     },
-    ...overrides,
+    ...rest,
   }
+}
+
+export interface FakeWorkflowHostOptions {
+  agentResult?: (prompt: string) => string
+  actionHandler?: (actionId: string, input: unknown) => unknown
+  prepareAction?: WorkflowHost['prepareAction']
+  spawnDelayMs?: number
+  runGate?: WorkflowHost['runGate']
+}
+
+export interface FakeWorkflowHostExtras {
+  calls: string[]
+  actionCalls: number
+}
+
+/** Deterministic in-memory `WorkflowHost` stub with call log & action counter. */
+export function makeFakeWorkflowHost(
+  options: FakeWorkflowHostOptions = {},
+): WorkflowHost & FakeWorkflowHostExtras {
+  const extras: FakeWorkflowHostExtras = { calls: [], actionCalls: 0 }
+  return {
+    calls: extras.calls,
+    get actionCalls(): number {
+      return extras.actionCalls
+    },
+    async spawnAgent(request) {
+      extras.calls.push(`agent:${request.index}:${request.prompt}`)
+      if (options.spawnDelayMs) await new Promise((r) => setTimeout(r, options.spawnDelayMs))
+      return {
+        ok: true,
+        text: options.agentResult ? options.agentResult(request.prompt) : `ok:${request.prompt}`,
+      }
+    },
+    abortAgent() {},
+    async invokeAction(actionId, input) {
+      extras.actionCalls++
+      extras.calls.push(`action:${actionId}:${JSON.stringify(input)}`)
+      const result = options.actionHandler ? await options.actionHandler(actionId, input) : { echoed: input }
+      return { pluginId: 'p', actionId, result }
+    },
+    ...(options.prepareAction !== undefined ? { prepareAction: options.prepareAction } : {}),
+    ...(options.runGate !== undefined ? { runGate: options.runGate } : {}),
+    loadWorkflow() {
+      return { ok: false, message: 'no nested workflows in fake host' }
+    },
+  }
+}
+
+/** Open a minimal `KernelRuntime` pre-registered with `builtin:workflow` (+ optional extra plugins). */
+export async function openWorkflowRuntime(
+  options: OpenMinimalRuntimeOptions & { extraPlugins?: readonly PluginDefinition[] } = {},
+) {
+  const { extraPlugins = [], autoStart = false, ...rest } = options
+  return openMinimalRuntime([createWorkflowPlugin(), ...extraPlugins], { autoStart, ...rest })
+}
+
+/** Create an isolated `WorkflowService` test env backed by `createTempDir(t)` with automatic `service.close()`. */
+export function makeWorkflowServiceEnv(
+  t: CleanupRegistrar,
+  spawnAgent?: WorkflowServiceHost['spawnAgent'],
+  hostOverrides?: Partial<WorkflowServiceHost>,
+  kvOverride?: WorkflowKvStore<RunHeader>,
+  prefix = 'helmx-wf-service-',
+) {
+  const dataDir = createTempDir(t, prefix)
+  const kv: WorkflowKvStore<RunHeader> = kvOverride ?? createMemoryKvStore<RunHeader>()
+  const guardedAborts: number[] = []
+  const host = makeWorkflowServiceHost({
+    ...(spawnAgent !== undefined ? { spawnAgent } : {}),
+    getConversation: (id: number) =>
+      makeConversationSummary({ id, title: '测试父会话', cwd: dataDir, createdAt: 0, updatedAt: 0 }),
+    async abortConversationGuarded(id: number) {
+      guardedAborts.push(id)
+    },
+    ...hostOverrides,
+  })
+  const service = new WorkflowService({ dataDir, kv, host })
+  t.onTestFinished(async () => {
+    await service.close().catch(() => {})
+  })
+  return { dataDir, kv, host, service, guardedAborts }
 }

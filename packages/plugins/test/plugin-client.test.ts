@@ -11,30 +11,33 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { test, beforeAll, afterAll } from 'vitest'
-import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
+import { cp, mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
-import { createPluginDoctorHost, PluginHost, type PluginHostBackend, ProcessTokenAuthority } from '@helmx/kernel'
+import { createPluginDoctorHost, PluginHost, ProcessTokenAuthority } from '@helmx/kernel'
 import { createHubHandler, type HttpEventHub, type KernelHttpTarget } from '@helmx/hub-http'
-
-import { AccountService, CredentialService, ProfileService, ProviderService, SkillService, TemplateService } from '@helmx/platform'
-import { doctorPluginDir, scanExternalPlugins, buildPluginClientBundleDir, clearClientCompilerMemoryCache, createPluginBuildProvider, installNodeChunkBridge, resolveDefaultBuiltinClientCacheDir, safeDirName, safeFileName } from '@helmx/plugin-build'
+import { AccountService } from '@helmx/platform'
+import {
+  doctorPluginDir,
+  scanExternalPlugins,
+  buildPluginClientBundleDir,
+  clearClientCompilerMemoryCache,
+  createPluginBuildProvider,
+  resolveDefaultBuiltinClientCacheDir,
+  safeDirName,
+  safeFileName,
+} from '@helmx/plugin-build'
 import { createMermaidPlugin } from '../src/mermaid.js'
-import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   HelmxError,
   PREBUILT_CLIENT_DIR_NAME,
   PREBUILT_CLIENT_MANIFEST_FILE,
   prebuiltChunkFileName,
-  type ConversationSummary,
 } from '@helmx/protocol'
-import { createMermaidLoader } from '../src/mermaid/client/mermaid-loader.js'
-import { MemoryDocStore, deferred, makeConversationSummary, waitFor } from './helpers/plugin-test-env.js'
-
-// ---------------------------------------------------------------------------
-// 测试基座（真实临时目录 + 真实 services + 真实 PluginHost）
-// ---------------------------------------------------------------------------
+import { createMermaidLoader, renderMermaidSvg } from '../src/mermaid/client/mermaid-loader.js'
+import { MemoryDocStore, assertRejectsCode, deferred, useTempDir } from './helpers/plugin-test-env.js'
+import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
 
 let dataDir: string
 let pluginHost: PluginHost
@@ -47,138 +50,7 @@ class TestEventHub implements HttpEventHub {
   }
 }
 
-const makeConversation = (id: number): ConversationSummary => makeConversationSummary({ id, profileId: 'default' })
-
-function makeBackend(): PluginHostBackend {
-  return {
-    ...createPluginHostBackendFixture(),
-    dispatchTrigger: async () => {},
-    deliverAgentReport: async () => {},
-    createConversation: async (init) => ({ ...makeConversation(42), title: init.title ?? 'new' }),
-    listConversations: () => [makeConversation(1)],
-    getConversation: (id) => makeConversation(id),
-    updateConversation: async (id) => makeConversation(id),
-    manageConversation: () => () => {},
-    markConversationOwnership: () => {},
-    createAsk: async () => ({ id: 'ask-1', status: 'answered', answers: {} }),
-    cancelAsk: async () => {},
-    onEvent: () => () => {},
-    getConversationOwnership(): 'helmx' | 'human' {
-      return 'human'
-    },
-    spawnAgent: async () => ({}),
-    runGate: async () => ({ ok: true, output: '' }),
-    execEnv: async () => { throw new HelmxError('unsupported', '本 fixture 不执行节点命令', 501) },
-    emitEvent: () => {},
-  }
-}
-
-function makeKernel(auth: AccountService, processTokens: ProcessTokenAuthority): KernelHttpTarget {
-  const kernel: KernelHttpTarget = {
-    dataDir,
-    auth,
-    processTokens,
-    events: new TestEventHub(),
-    sessionDocEvents: {
-      seq: 0,
-      openStream: (): never => {
-        throw new HelmxError('not_implemented', 'session doc stream is not wired in this test kernel', 501)
-      },
-      openMultiplexStream: (): never => {
-        throw new HelmxError('not_implemented', 'session doc multiplex stream is not wired in this test kernel', 501)
-      },
-    },
-    profiles: new ProfileService(join(dataDir, 'profiles.json')),
-    templates: new TemplateService(dataDir),
-    uiPreferences: {
-      getSnapshot: () => ({ sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } }),
-      update: async () => ({ sidebarViews: { pinnedOverrides: {}, pinnedOrder: [] } }),
-    },
-    skills: new SkillService(dataDir),
-    credentials: new CredentialService(dataDir),
-    providers: new ProviderService(dataDir),
-    artifacts: undefined as never,
-    plugins: pluginHost,
-    stash: { redact: (text: string) => text },
-    scopedSkills: {
-      listCatalog: async (input: { nodeId: string }) => ({ nodeId: input.nodeId, skills: [], shadowedNodeSkillIds: [] }),
-      readScoped: async () => ({ text: '' }),
-    },
-    conversations: {
-      alignProfileConversations: async () => {},
-      listConversations: () => [],
-      getConversation: (id: number) => makeConversation(id),
-      getConversationDetail: async (id: number) => {
-        throw new HelmxError('not_found', `会话不存在: ${id}`, 404)
-      },
-      getConversationEntry: async () => { throw new HelmxError('not_found', 'entry 不存在', 404) },
-      createConversation: async () => makeConversation(1),
-      updateConversation: async (id: number) => makeConversation(id),
-      setConversationRuntimeModel: async (id: number) => makeConversation(id),
-      deleteConversation: async () => {},
-      deleteConversations: async (ids: readonly number[]) => ({ deleted: [...ids], failures: [] }),
-      submitInput: async () => ({ submissionId: 'sub' }),
-      continueConversation: async () => ({ submissionId: 'sub' }),
-      waitForInput: async (id: number) => ({ conversationId: id, submissionId: 'sub', text: '', entry: { id: 'e', kind: 'pi.assistant' } }),
-      withdrawQueuedInput: async () => ({ status: 'withdrawn' }),
-      promoteQueuedInput: async () => ({ status: 'promoted' }),
-      abortConversation: async () => {},
-      resetConversation: async (id: number) => makeConversation(id),
-      compactConversation: async (id: number) => ({ taskId: 1, conversation: makeConversation(id) }),
-      forkConversation: async (id: number) => makeConversation(id + 100),
-      readConversationFile: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      grepConversation: async (id: number) => ({
-        conversationId: id,
-        pattern: '',
-        regex: false,
-        ignoreCase: false,
-        scopes: ['user', 'assistant', 'tool', 'thinking'],
-        hits: [],
-        scannedEntries: 0,
-        hasMore: false,
-      }),
-      search: async () => ({ hits: [], hasMore: false }),
-    },
-    asks: {
-      listAsks: () => [],
-      getAsk: () => undefined,
-      answerAsk: async () => ({}) as never,
-      cancelAsk: async () => ({}) as never,
-    },
-    models: {
-      listModels: async () => ({ models: [], thinkingLevels: {} }),
-      listModelProviders: () => [],
-      assertModelEnabled: () => {},
-      refreshModels: async () => ({ providers: [], aborted: false, errors: {}, models: [], providerCatalog: [] }),
-      setDisabledModels: async () => ({ models: [], thinkingLevels: {} }),
-      setDefaultModel: async () => {},
-      setModelThinkingDefault: async () => {},
-      reloadModels: async () => {},
-    },
-    nodes: {
-      envFabric: undefined as never,
-      listNodes: async () => [],
-      getHubAccess: () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      listNodeDirectories: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      checkNodeUpgrade: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      upgradeNode: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      retryNodeAutoUpgrade: () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      issueNodeToken: async () => ({ nodeId: 'local', token: 'local:t', createdAt: 1 }),
-      removeNode: async () => {},
-      execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
-    },
-    nodeForward: {
-      start: async () => { throw new HelmxError('not_implemented', 'fixture 未接线', 501) },
-      list: () => [],
-      get: () => undefined,
-      stop: async () => {},
-      onEvent: () => () => {},
-      onStopped: () => () => {},
-      acquireLease: () => () => {},
-    },
-  }
-  return kernel
-}
+const makeBackend = () => new WorkflowPluginBackendStub({ initialConversations: [1] })
 
 async function call(
   handler: (req: Request) => Promise<Response>,
@@ -189,13 +61,10 @@ async function call(
   const headers: Record<string, string> = { ...(opts?.headers ?? {}) }
   if (opts?.auth !== false && token !== undefined) headers.authorization = `Bearer ${token}`
   const res = await handler(new Request(`http://127.0.0.1:3202${path}`, { method, headers }))
-  const arrayBuf = await res.arrayBuffer()
-  const buffer = Buffer.from(arrayBuf)
-  const text = buffer.toString('utf8')
-  return { status: res.status, text, buffer, headers: res.headers }
+  const buffer = Buffer.from(await res.arrayBuffer())
+  return { status: res.status, text: buffer.toString('utf8'), buffer, headers: res.headers }
 }
 
-/** 真实 clientRoot 夹具：client.tsx（依赖本地 helper.tsx + react external）。 */
 let clientRoot: string
 let handler: (req: Request) => Promise<Response>
 
@@ -212,11 +81,8 @@ beforeAll(async () => {
     `import { useCounter } from './helper'\nimport { useState } from 'react'\n\nexport function Panel(props: { title: string }) {\n  const [n, bump] = useCounter()\n  const [label] = useState(props.title)\n  return label + ':' + n\n}\n`,
   )
 
-  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(),
-    dataDir,
-    host: makeBackend(),
-    docs: new MemoryDocStore(),
-  })
+  pluginHost = new PluginHost({ buildProvider: createPluginBuildProvider(), dataDir, host: makeBackend(),
+    docs: new MemoryDocStore() })
   await pluginHost.register({
     id: 'test:client-fixture',
     name: 'client 夹具插件',
@@ -226,19 +92,21 @@ beforeAll(async () => {
     },
   })
   await pluginHost.register(createMermaidPlugin())
-  // Pre-warm the two extra mermaid entrypoints in parallel so cold runs overlap esbuild work
-  // while warm runs reuse the shared content-hash-verified builtin cache.
   await Promise.all([
     pluginHost.getClientModule('builtin:mermaid', 'mermaid-loader.ts'),
     pluginHost.getClientModule('builtin:mermaid', 'MermaidPreviewModal.tsx'),
   ])
 
-  const authService = new AccountService(dataDir)
-  const kernel = makeKernel(authService, new ProcessTokenAuthority(dataDir))
-  handler = createHubHandler(kernel)
-  const createdToken = new ProcessTokenAuthority(dataDir).createProcessToken()
-  procToken = createdToken
-  token = createdToken.token
+  const processTokens = new ProcessTokenAuthority(dataDir)
+  handler = createHubHandler({
+    dataDir,
+    auth: new AccountService(dataDir),
+    processTokens,
+    events: new TestEventHub(),
+    plugins: pluginHost,
+  } as unknown as KernelHttpTarget)
+  procToken = processTokens.createProcessToken()
+  token = procToken.token
 })
 
 afterAll(async () => {
@@ -284,93 +152,69 @@ test('依赖源变化：本地依赖 helper.tsx 变更后 hash 变化（重新�
 // ---------------------------------------------------------------------------
 
 test('路径逃逸拒绝：.. 越根 / 绝对路径 / 非 ts 扩展', async () => {
-  await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', '../secrets.ts'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
-  )
-  await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', '/etc/passwd.ts'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
-  )
-  await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', 'client.js'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
-  )
-})
-
-test('符号链接逃逸拒绝：clientRoot 内符号链接指向根外文件', async () => {
-  const outsideDir = await mkdtemp(join(tmpdir(), 'helmx-plugin-client-outside-'))
-  try {
-    const outsideFile = join(outsideDir, 'evil.ts')
-    await writeFile(outsideFile, 'export const x = 1\n')
-    const linkPath = join(clientRoot, 'linked.ts')
-    await symlink(outsideFile, linkPath)
-    await assert.rejects(
-      pluginHost.getClientModule('test:client-fixture', 'linked.ts'),
-      (err: unknown) => err instanceof HelmxError && (err.code === 'client_module_out_of_root' || err.code === 'invalid_client_module'),
-    )
-  } finally {
-    await rm(outsideDir, { recursive: true, force: true })
+  for (const bad of ['../secrets.ts', '/etc/passwd.ts', 'client.js']) {
+    await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', bad), 'invalid_client_module')
   }
 })
 
-test('模块不存在：显式 400 client_root_invalid，无静默空产物', async () => {
+test('符号链接逃逸拒绝：clientRoot 内符号链接指向根外文件', async (t) => {
+  const outsideDir = useTempDir(t, 'helmx-plugin-client-outside-')
+  const outsideFile = join(outsideDir, 'evil.ts')
+  await writeFile(outsideFile, 'export const x = 1\n')
+  const linkPath = join(clientRoot, 'linked.ts')
+  await symlink(outsideFile, linkPath)
   await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', 'missing.ts'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_root_invalid',
+    pluginHost.getClientModule('test:client-fixture', 'linked.ts'),
+    (err: unknown) => err instanceof HelmxError &&
+      (err.code === 'client_module_out_of_root' || err.code === 'invalid_client_module'),
   )
 })
 
-// ---------------------------------------------------------------------------
-// 生命周期与注册边界
-// ---------------------------------------------------------------------------
+test('模块不存在：显式 400 client_root_invalid，无静默空产物', async () => {
+  await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', 'missing.ts'), 'client_root_invalid')
+})
 
 test('停用插件拒绝提供 client 模块（409）', async () => {
   await pluginHost.disable('test:client-fixture')
-  await assert.rejects(
-    pluginHost.getClientModule('test:client-fixture', 'client.tsx'),
-    (err: unknown) => err instanceof HelmxError && err.code === 'plugin_client_unavailable' && err.status === 409,
-  )
+  await assertRejectsCode(() => pluginHost.getClientModule('test:client-fixture', 'client.tsx'),
+    'plugin_client_unavailable', 409)
   await pluginHost.enable('test:client-fixture')
-  const back = await pluginHost.getClientModule('test:client-fixture', 'client.tsx')
-  assert.ok(back.code.length > 0)
+  assert.ok((await pluginHost.getClientModule('test:client-fixture', 'client.tsx')).code.length > 0)
 })
 
 test('注册边界：client 引用但插件无 clientRoot 显式拒绝', async () => {
-  await assert.rejects(
-    pluginHost.register({
-      id: 'test:no-root',
-      definePlugin(ctx) {
-        ctx.ui.screen({ id: 's', label: 's', client: { module: 'client.tsx', export: 'X' } })
-      },
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_ui_spec',
+  await assertRejectsCode(
+    () =>
+      pluginHost.register({
+        id: 'test:no-root',
+        definePlugin(ctx) {
+          ctx.ui.screen({ id: 's', label: 's', client: { module: 'client.tsx', export: 'X' } })
+        },
+      }),
+    'invalid_ui_spec',
   )
 })
 
 test('注册边界：client.module 形状非法（.. / 绝对路径 / 扩展名）拒绝', async () => {
   for (const bad of ['../x.ts', '/abs.ts', 'mod.js', 'a/../b.tsx']) {
-    await assert.rejects(
-      pluginHost.register({
-        id: `test:bad-module-${bad.replace(/[^a-z]/gi, '_')}`,
-        clientRoot,
-        definePlugin(ctx) {
-          ctx.ui.screen({ id: 's', label: 's', client: { module: bad, export: 'X' } })
-        },
-      }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
+    await assertRejectsCode(
+      () =>
+        pluginHost.register({
+          id: `test:bad-module-${bad.replace(/[^a-z]/gi, '_')}`,
+          clientRoot,
+          definePlugin(ctx) {
+            ctx.ui.screen({ id: 's', label: 's', client: { module: bad, export: 'X' } })
+          },
+        }),
+      'invalid_client_module',
     )
   }
 })
 
 test('注册边界：clientRoot 含 .. 或相对路径的插件定义拒绝', async () => {
-  await assert.rejects(
-    pluginHost.register({
-      id: 'test:bad-root-1',
-      clientRoot: 'relative/dir',
-      definePlugin() {},
-    }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
+  await assertRejectsCode(
+    () => pluginHost.register({ id: 'test:bad-root-1', clientRoot: 'relative/dir', definePlugin() {}, }),
+    'invalid_plugin_definition',
   )
 })
 
@@ -549,16 +393,10 @@ test('clientRoot 跨平台绝对路径：Windows 盘符合法、foo..bar 目录�
     clientRoot: 'C:\\helmx\\plugins\\demo\\client',
     definePlugin() {},
   })
-  // 相对路径仍拒绝
-  await assert.rejects(
-    pluginHost.register({ id: 'test:rel-root', clientRoot: 'relative/dir', definePlugin() {} }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
-  )
-  // 整段 .. 仍拒绝（真正的越根；join 会归一化掉 ..，故用字面量路径保留 .. 段）
-  await assert.rejects(
-    pluginHost.register({ id: 'test:seg-root', clientRoot: `${dataDir}/a/../b`, definePlugin() {} }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
-  )
+  await assertRejectsCode(() => pluginHost.register({ id: 'test:rel-root', clientRoot: 'relative/dir',
+    definePlugin() {} }), 'invalid_plugin_definition')
+  await assertRejectsCode(() => pluginHost.register({ id: 'test:seg-root',
+    clientRoot: `${dataDir}/a/../b`, definePlugin() {} }), 'invalid_plugin_definition')
 })
 
 test('代码分割与共享 Chunk：builtin:mermaid 主包不内联核心库且产出异步 chunk，体积大幅收敛', async () => {
@@ -756,18 +594,12 @@ test('HTTP Chunk 端点：200/gzip/immutable 缓存、304 协商、400 形状非
   assert.equal(directChunk.code, flowChunk.code)
   assert.equal(directChunk.contentHash, contentHash)
 
-  await assert.rejects(
-    pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: '../bad.js' }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_module',
-  )
-  await assert.rejects(
-    pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: flowChunkName, hash: 'badhash' }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_stale',
-  )
-  await assert.rejects(
-    pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: 'missing.js' }),
-    (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_not_found',
-  )
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: '../bad.js' }),
+    'invalid_client_module')
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx',
+    { chunk: flowChunkName, hash: 'badhash' }), 'client_chunk_stale')
+  await assertRejectsCode(() => pluginHost.getClientModule('builtin:mermaid', 'index.tsx', { chunk: 'missing.js' }),
+    'client_chunk_not_found')
 })
 
 test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（不误吞同 hash 其他 chunk）', async () => {
@@ -821,465 +653,359 @@ test('HTTP Chunk 304：只接受完整 chunk ETag，裸 contentHash 不匹配（
   assert.equal(resMainRaw.status, 200, '主模块请求裸 hash 不再返回 304')
 })
 
-test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编译主模块、chunk、CSS、gzip 与 stale hash', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-prebuilt-host-'))
+test('双轨 prebuiltClientDir：PluginHost 无 buildProvider 直接服务预编译主模块、chunk、CSS、gzip 与 stale hash', async (t) => {
+  const scratch = useTempDir(t, 'helmx-prebuilt-host-')
+  const srcRoot = join(scratch, 'client-src')
+  const outDir = join(scratch, PREBUILT_CLIENT_DIR_NAME)
+  await mkdir(srcRoot, { recursive: true })
+  await writeFile(join(srcRoot, 'styles.css'), '.prebuilt-badge { font-weight: 600 }\n')
+  await writeFile(join(srcRoot, 'lazy.ts'), 'export const answer = () => "prebuilt-chunk-ok"\n')
+  await writeFile(
+    join(srcRoot, 'index.tsx'),
+    "import './styles.css'\nexport function PrebuiltPanel() { return 'panel' }\nexport const loadChunk = async () => (await import('./lazy')).answer()\n",
+  )
+
+  const built = await buildPluginClientBundleDir({
+    pluginId: 'test:prebuilt-only',
+    clientRoot: srcRoot,
+    outDir,
+    modules: ['index.tsx'],
+  })
+  const expectedHash = built.manifest.modules['index.tsx']!.contentHash
+  const chunkNames = built.manifest.modules['index.tsx']!.chunks ?? []
+  assert.ok(chunkNames.length > 0, 'prebuild must emit lazy chunk')
+
+  // Remove source files completely and spin up a PluginHost with NO buildProvider.
+  await rm(srcRoot, { recursive: true, force: true })
+  const hostDir = join(scratch, 'host-data')
+  await mkdir(hostDir, { recursive: true })
+  const host = new PluginHost({
+    dataDir: hostDir,
+    docs: new MemoryDocStore(),
+    host: makeBackend(),
+    // Intentionally no buildProvider!
+  })
   try {
-    const srcRoot = join(scratch, 'client-src')
-    const outDir = join(scratch, PREBUILT_CLIENT_DIR_NAME)
-    await mkdir(srcRoot, { recursive: true })
-    await writeFile(join(srcRoot, 'styles.css'), '.prebuilt-badge { font-weight: 600 }\n')
-    await writeFile(join(srcRoot, 'lazy.ts'), 'export const answer = () => "prebuilt-chunk-ok"\n')
-    await writeFile(
-      join(srcRoot, 'index.tsx'),
-      "import './styles.css'\nexport function PrebuiltPanel() { return 'panel' }\nexport const loadChunk = async () => (await import('./lazy')).answer()\n",
-    )
+    await host.register({
+      id: 'test:prebuilt-only',
+      name: 'Prebuilt Only',
+      version: '0.1.0',
+      prebuiltClientDir: outDir,
+      definePlugin(ctx) {
+        ctx.ui.screen({
+          id: 'main',
+          label: 'Main',
+          client: { module: 'index.tsx', export: 'PrebuiltPanel' },
+        })
+      },
+    }, { enabled: true })
 
-    const built = await buildPluginClientBundleDir({
-      pluginId: 'test:prebuilt-only',
-      clientRoot: srcRoot,
-      outDir,
-      modules: ['index.tsx'],
+    const summary = host.list().find((p) => p.id === 'test:prebuilt-only')
+    assert.deepEqual(summary?.clientHashes, { 'index.tsx': expectedHash })
+
+    const mainBundle = await host.getClientModule('test:prebuilt-only', 'index.tsx', { hash: expectedHash })
+    assert.equal(mainBundle.contentHash, expectedHash)
+    assert.match(mainBundle.code, /PrebuiltPanel/)
+    assert.match(mainBundle.code, /prebuilt-badge/)
+    assert.ok(mainBundle.gzipped && mainBundle.gzipped.length > 0)
+    assert.equal(gunzipSync(mainBundle.gzipped!).toString('utf-8'), mainBundle.code)
+
+    const chunkBundle = await host.getClientModule('test:prebuilt-only', 'index.tsx', {
+      chunk: chunkNames[0]!,
+      hash: expectedHash,
     })
-    const expectedHash = built.manifest.modules['index.tsx']!.contentHash
-    const chunkNames = built.manifest.modules['index.tsx']!.chunks ?? []
-    assert.ok(chunkNames.length > 0, 'prebuild must emit lazy chunk')
+    assert.match(chunkBundle.code, /prebuilt-chunk-ok/)
+    assert.ok(chunkBundle.gzipped && chunkBundle.gzipped.length > 0)
 
-    // Remove source files completely and spin up a PluginHost with NO buildProvider.
-    await rm(srcRoot, { recursive: true, force: true })
-    const hostDir = join(scratch, 'host-data')
-    await mkdir(hostDir, { recursive: true })
-    const host = new PluginHost({
-      dataDir: hostDir,
+    await assertRejectsCode(() => host.getClientModule('test:prebuilt-only', 'index.tsx', { hash: 'stale-hash' }),
+      'client_module_stale', 409)
+    await assertRejectsCode(() => host.getClientModule('test:prebuilt-only', 'index.tsx',
+      { chunk: 'missing.js', hash: 'stale-hash' }), 'client_chunk_stale', 409)
+    await assertRejectsCode(() => host.getClientModule('test:prebuilt-only', 'index.tsx',
+      { chunk: 'missing.js', hash: expectedHash }), 'client_chunk_not_found', 404)
+  } finally {
+    await host.dispose()
+  }
+})
+
+test('损坏/缺失/符号链接逃逸的 dist-client 必须显式报错，绝不静默降级回 clientRoot', async (t) => {
+  const scratch = useTempDir(t, 'helmx-prebuilt-strict-')
+  const srcRoot = join(scratch, 'client-src')
+  const outDir = join(scratch, PREBUILT_CLIENT_DIR_NAME)
+  await mkdir(srcRoot, { recursive: true })
+  await writeFile(join(srcRoot, 'lazy.ts'), 'export const val = 1\n')
+  await writeFile(
+    join(srcRoot, 'index.tsx'),
+    'export function GoodExport() { return "ok" }\nexport const load = () => import("./lazy")\n',
+  )
+  const built = await buildPluginClientBundleDir({
+    pluginId: 'test:strict-prebuilt',
+    clientRoot: srcRoot,
+    outDir,
+    modules: ['index.tsx'],
+  })
+
+  const makeHostWithProvider = async (suffix: string) => {
+    const dir = join(scratch, suffix)
+    await mkdir(dir, { recursive: true })
+    return new PluginHost({
+      dataDir: dir,
       docs: new MemoryDocStore(),
       host: makeBackend(),
-      // Intentionally no buildProvider!
+      buildProvider: createPluginBuildProvider(),
     })
+  }
+
+  const expectStrictReject = async (suffix: string, id: string, prebuiltDir: string, expName: string, code: string) => {
+    const h = await makeHostWithProvider(suffix)
     try {
-      await host.register({
-        id: 'test:prebuilt-only',
-        name: 'Prebuilt Only',
-        version: '0.1.0',
-        prebuiltClientDir: outDir,
-        definePlugin(ctx) {
-          ctx.ui.screen({
-            id: 'main',
-            label: 'Main',
-            client: { module: 'index.tsx', export: 'PrebuiltPanel' },
-          })
-        },
-      }, { enabled: true })
-
-      const summary = host.list().find((p) => p.id === 'test:prebuilt-only')
-      assert.deepEqual(summary?.clientHashes, { 'index.tsx': expectedHash })
-
-      const mainBundle = await host.getClientModule('test:prebuilt-only', 'index.tsx', { hash: expectedHash })
-      assert.equal(mainBundle.contentHash, expectedHash)
-      assert.match(mainBundle.code, /PrebuiltPanel/)
-      assert.match(mainBundle.code, /prebuilt-badge/)
-      assert.ok(mainBundle.gzipped && mainBundle.gzipped.length > 0)
-      assert.equal(gunzipSync(mainBundle.gzipped!).toString('utf-8'), mainBundle.code)
-
-      const chunkBundle = await host.getClientModule('test:prebuilt-only', 'index.tsx', {
-        chunk: chunkNames[0]!,
-        hash: expectedHash,
-      })
-      assert.match(chunkBundle.code, /prebuilt-chunk-ok/)
-      assert.ok(chunkBundle.gzipped && chunkBundle.gzipped.length > 0)
-
-      await assert.rejects(
-        () => host.getClientModule('test:prebuilt-only', 'index.tsx', { hash: 'stale-hash' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'client_module_stale' && err.status === 409,
-      )
-      await assert.rejects(
-        () => host.getClientModule('test:prebuilt-only', 'index.tsx', { chunk: 'missing.js', hash: 'stale-hash' }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_stale' && err.status === 409,
-      )
-      await assert.rejects(
-        () => host.getClientModule('test:prebuilt-only', 'index.tsx', { chunk: 'missing.js', hash: expectedHash }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'client_chunk_not_found' && err.status === 404,
+      await assertRejectsCode(
+        () =>
+          h.register({
+            id,
+            name: 'Strict',
+            version: '0.1.0',
+            clientRoot: srcRoot,
+            prebuiltClientDir: prebuiltDir,
+            definePlugin(ctx) {
+              ctx.ui.screen({ id: 's', label: 'S', client: { module: 'index.tsx', export: expName } })
+            },
+          }),
+        code,
       )
     } finally {
-      await host.dispose()
+      await h.dispose()
     }
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
   }
+
+  // 1. Export not present in prebuilt manifest -> rejects with invalid_client_export
+  await expectStrictReject('h1', 'test:strict-prebuilt', outDir, 'MissingExport', 'invalid_client_export')
+
+  // Copy prebuilt outDir before step 2 mutates it so step 3 tests symlink escape on the same real bundle.
+  const outDirSym = join(scratch, 'dist-client-sym')
+  await cp(outDir, outDirSym, { recursive: true })
+
+  // 2. Deleted chunk file -> rejects with prebuilt_client_invalid
+  const entry = built.manifest.modules['index.tsx']!
+  await rm(join(outDir, prebuiltChunkFileName(entry.entryFile, entry.chunks![0]!)))
+  await expectStrictReject('h2', 'test:strict-prebuilt', outDir, 'GoodExport', 'prebuilt_client_invalid')
+
+  // 3. Symlink escape on entryFile -> rejects with client_module_out_of_root
+  const outsideFile = join(scratch, 'outside-secret.mjs')
+  await writeFile(outsideFile, 'export function GoodExport() { return "evil" }\n')
+  const symEntry = JSON.parse(await readFile(join(outDirSym, PREBUILT_CLIENT_MANIFEST_FILE), 'utf8'))
+  const entryRel = symEntry.modules['index.tsx'].entryFile
+  await rm(join(outDirSym, entryRel))
+  await symlink(outsideFile, join(outDirSym, entryRel))
+  await expectStrictReject('h3', 'test:strict-sym', outDirSym, 'GoodExport', 'client_module_out_of_root')
 })
 
-test('损坏/缺失/符号链接逃逸的 dist-client 必须显式报错，绝不静默降级回 clientRoot', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-prebuilt-strict-'))
+test('外部插件 dist-client-only 分发：无源码无 node_modules 无 buildProvider 下 doctor/load/enable/serve 全通', async (t) => {
+  const scratch = useTempDir(t, 'helmx-ext-prebuilt-')
+  const buildSrc = join(scratch, 'author-client')
+  await mkdir(buildSrc, { recursive: true })
+  await writeFile(
+    join(buildSrc, 'index.tsx'),
+    'export function ExtScreen() { return "ext-prebuilt" }\n',
+  )
+
+  const pluginDir = join(scratch, 'data', 'installed-plugins', 'my-prebuilt-ext')
+  await mkdir(pluginDir, { recursive: true })
+  await writeFile(
+    join(pluginDir, 'plugin.json'),
+    JSON.stringify({ id: 'my-prebuilt-ext', main: 'index.mjs', clientDist: 'custom-dist' }, null, 2),
+  )
+  await writeFile(
+    join(pluginDir, 'index.mjs'),
+    `export default {
+      id: 'my-prebuilt-ext',
+      name: 'My Prebuilt Ext',
+      version: '0.1.0',
+      definePlugin(ctx) {
+        ctx.ui.screen({ id: 'home', label: 'Home', client: { module: 'index.tsx', export: 'ExtScreen' } })
+      },
+    }\n`,
+  )
+  await buildPluginClientBundleDir({
+    pluginId: 'my-prebuilt-ext',
+    clientRoot: buildSrc,
+    outDir: join(pluginDir, 'custom-dist'),
+    modules: ['index.tsx'],
+  })
+
+  // Doctor WITHOUT buildProvider succeeds!
+  const okReport = await doctorPluginDir(pluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
+  assert.equal(okReport.ok, true, `expected doctor ok without buildProvider, got: ${JSON.stringify(okReport)}`)
+
+  // Load and enable on PluginHost WITHOUT buildProvider!
+  const hostDataDir = join(scratch, 'data')
+  const host = new PluginHost({
+    dataDir: hostDataDir,
+    docs: new MemoryDocStore(),
+    host: makeBackend(),
+  })
   try {
-    const srcRoot = join(scratch, 'client-src')
-    const outDir = join(scratch, PREBUILT_CLIENT_DIR_NAME)
-    await mkdir(srcRoot, { recursive: true })
-    await writeFile(join(srcRoot, 'lazy.ts'), 'export const val = 1\n')
-    await writeFile(
-      join(srcRoot, 'index.tsx'),
-      'export function GoodExport() { return "ok" }\nexport const load = () => import("./lazy")\n',
-    )
-    const built = await buildPluginClientBundleDir({
-      pluginId: 'test:strict-prebuilt',
-      clientRoot: srcRoot,
-      outDir,
-      modules: ['index.tsx'],
-    })
-
-    const makeHostWithProvider = async (suffix: string) => {
-      const dir = join(scratch, suffix)
-      await mkdir(dir, { recursive: true })
-      return new PluginHost({
-        dataDir: dir,
-        docs: new MemoryDocStore(),
-        host: makeBackend(),
-        buildProvider: createPluginBuildProvider(),
-      })
-    }
-
-    // 1. Export not present in prebuilt manifest -> rejects with invalid_client_export (no fallback to buildProvider).
-    const h1 = await makeHostWithProvider('h1')
-    try {
-      await assert.rejects(
-        () => h1.register({
-          id: 'test:strict-prebuilt',
-          name: 'Strict',
-          version: '0.1.0',
-          clientRoot: srcRoot,
-          prebuiltClientDir: outDir,
-          definePlugin(ctx) {
-            ctx.ui.screen({ id: 's', label: 'S', client: { module: 'index.tsx', export: 'MissingExport' } })
-          },
-        }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'invalid_client_export',
-      )
-    } finally {
-      await h1.dispose()
-    }
-
-    // Copy prebuilt outDir before step 2 mutates it so step 3 tests symlink escape on the same real bundle
-    // without repeating an identical esbuild pass.
-    const { cp, readFile: readFileP } = await import('node:fs/promises')
-    const outDirSym = join(scratch, 'dist-client-sym')
-    await cp(outDir, outDirSym, { recursive: true })
-
-    // 2. Deleted chunk file -> rejects with prebuilt_client_invalid (no fallback to buildProvider).
-    const entry = built.manifest.modules['index.tsx']!
-    const chunkRel = prebuiltChunkFileName(entry.entryFile, entry.chunks![0]!)
-    await rm(join(outDir, chunkRel))
-    const h2 = await makeHostWithProvider('h2')
-    try {
-      await assert.rejects(
-        () => h2.register({
-          id: 'test:strict-prebuilt',
-          name: 'Strict',
-          version: '0.1.0',
-          clientRoot: srcRoot,
-          prebuiltClientDir: outDir,
-          definePlugin(ctx) {
-            ctx.ui.screen({ id: 's', label: 'S', client: { module: 'index.tsx', export: 'GoodExport' } })
-          },
-        }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'prebuilt_client_invalid',
-      )
-    } finally {
-      await h2.dispose()
-    }
-
-    // 3. Symlink escape on entryFile -> rejects with client_module_out_of_root.
-    const outsideFile = join(scratch, 'outside-secret.mjs')
-    await writeFile(outsideFile, 'export function GoodExport() { return "evil" }\n')
-    const symEntry = JSON.parse(await readFileP(join(outDirSym, PREBUILT_CLIENT_MANIFEST_FILE), 'utf8'))
-    const entryRel = symEntry.modules['index.tsx'].entryFile
-    await rm(join(outDirSym, entryRel))
-    await symlink(outsideFile, join(outDirSym, entryRel))
-    const h3 = await makeHostWithProvider('h3')
-    try {
-      await assert.rejects(
-        () => h3.register({
-          id: 'test:strict-sym',
-          name: 'Strict Sym',
-          version: '0.1.0',
-          clientRoot: srcRoot,
-          prebuiltClientDir: outDirSym,
-          definePlugin(ctx) {
-            ctx.ui.screen({ id: 's', label: 'S', client: { module: 'index.tsx', export: 'GoodExport' } })
-          },
-        }),
-        (err: unknown) => err instanceof HelmxError && err.code === 'client_module_out_of_root',
-      )
-    } finally {
-      await h3.dispose()
-    }
+    await scanExternalPlugins({ dataDir: hostDataDir, host })
+    await host.enable('my-prebuilt-ext')
+    const mod = await host.getClientModule('my-prebuilt-ext', 'index.tsx')
+    assert.match(mod.code, /ExtScreen/)
   } finally {
-    await rm(scratch, { recursive: true, force: true })
+    await host.dispose()
   }
+
+  // Escaping clientDist symlink must fail doctor explicitly.
+  const outsideDist = join(scratch, 'outside-dist')
+  await mkdir(outsideDist, { recursive: true })
+  await writeFile(join(outsideDist, PREBUILT_CLIENT_MANIFEST_FILE), JSON.stringify({ version: 1, modules: {} }))
+  const escapePluginDir = join(scratch, 'escape-ext')
+  await mkdir(escapePluginDir, { recursive: true })
+  await writeFile(join(escapePluginDir, 'plugin.json'), JSON.stringify({ id: 'escape-ext', main: 'index.mjs' }))
+  await writeFile(join(escapePluginDir, 'index.mjs'),
+    'export default { id: "escape-ext", name: "E", version: "0.1.0", definePlugin() {} }\n')
+  await symlink(outsideDist, join(escapePluginDir, PREBUILT_CLIENT_DIR_NAME))
+  const escapeReport = await doctorPluginDir(escapePluginDir,
+    { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
+  assert.equal(escapeReport.ok, false)
+  assert.ok(escapeReport.checks.some((c) => c.error?.code === 'invalid_plugin_definition'))
 })
 
-test('外部插件 dist-client-only 分发：无源码无 node_modules 无 buildProvider 下 doctor/load/enable/serve 全通', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-ext-prebuilt-'))
-  try {
-    const buildSrc = join(scratch, 'author-client')
-    await mkdir(buildSrc, { recursive: true })
-    await writeFile(
-      join(buildSrc, 'index.tsx'),
-      'export function ExtScreen() { return "ext-prebuilt" }\n',
-    )
-
-    const pluginDir = join(scratch, 'data', 'installed-plugins', 'my-prebuilt-ext')
-    await mkdir(pluginDir, { recursive: true })
-    await writeFile(
-      join(pluginDir, 'plugin.json'),
-      JSON.stringify({ id: 'my-prebuilt-ext', main: 'index.mjs', clientDist: 'custom-dist' }, null, 2),
-    )
-    await writeFile(
-      join(pluginDir, 'index.mjs'),
-      `export default {
-        id: 'my-prebuilt-ext',
-        name: 'My Prebuilt Ext',
-        version: '0.1.0',
-        definePlugin(ctx) {
-          ctx.ui.screen({ id: 'home', label: 'Home', client: { module: 'index.tsx', export: 'ExtScreen' } })
-        },
-      }\n`,
-    )
-    await buildPluginClientBundleDir({
-      pluginId: 'my-prebuilt-ext',
-      clientRoot: buildSrc,
-      outDir: join(pluginDir, 'custom-dist'),
-      modules: ['index.tsx'],
-    })
-
-    // Doctor WITHOUT buildProvider succeeds!
-    const okReport = await doctorPluginDir(pluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
-    assert.equal(okReport.ok, true, `expected doctor ok without buildProvider, got: ${JSON.stringify(okReport)}`)
-
-    // Load and enable on PluginHost WITHOUT buildProvider!
-    const hostDataDir = join(scratch, 'data')
-    const host = new PluginHost({
-      dataDir: hostDataDir,
-      docs: new MemoryDocStore(),
-      host: makeBackend(),
-    })
-    try {
-      await scanExternalPlugins({ dataDir: hostDataDir, host })
-      await host.enable('my-prebuilt-ext')
-      const mod = await host.getClientModule('my-prebuilt-ext', 'index.tsx')
-      assert.match(mod.code, /ExtScreen/)
-    } finally {
-      await host.dispose()
-    }
-
-    // Escaping clientDist symlink must fail doctor explicitly.
-    const outsideDist = join(scratch, 'outside-dist')
-    await mkdir(outsideDist, { recursive: true })
-    await writeFile(join(outsideDist, PREBUILT_CLIENT_MANIFEST_FILE), JSON.stringify({ version: 1, modules: {} }))
-    const escapePluginDir = join(scratch, 'escape-ext')
-    await mkdir(escapePluginDir, { recursive: true })
-    await writeFile(join(escapePluginDir, 'plugin.json'), JSON.stringify({ id: 'escape-ext', main: 'index.mjs' }))
-    await writeFile(join(escapePluginDir, 'index.mjs'), 'export default { id: "escape-ext", name: "E", version: "0.1.0", definePlugin() {} }\n')
-    await symlink(outsideDist, join(escapePluginDir, PREBUILT_CLIENT_DIR_NAME))
-    const escapeReport = await doctorPluginDir(escapePluginDir, { createDoctorHost: (dataDir) => createPluginDoctorHost(dataDir) })
-    assert.equal(escapeReport.ok, false)
-    assert.ok(escapeReport.checks.some((c) => c.error?.code === 'invalid_plugin_definition'))
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
-})
-
-test('createPluginBuildProvider builtinCacheDir：显式共享、false 关闭、非法空串拒绝、源码修改 sha256 即时失效且隔离临时 builtin 夹具', async () => {
+test('createPluginBuildProvider builtinCacheDir：显式共享、false 关闭、非法空串拒绝、源码修改 sha256 即时失效且隔离临时 builtin 夹具', async (t) => {
   assert.throws(
     () => createPluginBuildProvider({ builtinCacheDir: '   ' }),
     (err: unknown) => err instanceof HelmxError && err.code === 'invalid_plugin_definition',
   )
 
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-builtin-cache-opt-'))
-  try {
-    const srcRoot = join(scratch, 'client-src')
-    const sharedCache = join(scratch, 'shared-cache')
-    const hostA = join(scratch, 'host-a')
-    const hostB = join(scratch, 'host-b')
-    await mkdir(srcRoot, { recursive: true })
-    await writeFile(join(srcRoot, 'index.tsx'), 'export const version = "v1"\n')
+  const scratch = useTempDir(t, 'helmx-builtin-cache-opt-')
+  const srcRoot = join(scratch, 'client-src')
+  const sharedCache = join(scratch, 'shared-cache')
+  const hostA = join(scratch, 'host-a')
+  const hostB = join(scratch, 'host-b')
+  await mkdir(srcRoot, { recursive: true })
+  await writeFile(join(srcRoot, 'index.tsx'), 'export const version = "v1"\n')
 
-    // 1. Explicit builtinCacheDir routes builtin:* into sharedCache while non-builtin stays in request.cacheDir.
-    const provider = createPluginBuildProvider({ builtinCacheDir: sharedCache })
-    const first = await provider.compileClientModule({
-      pluginId: 'builtin:cache-routing-test',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: hostA,
-      npmRoots: [],
-    })
-    const ext = await provider.compileClientModule({
-      pluginId: 'ext:cache-routing-test',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: hostA,
-      npmRoots: [],
-    })
+  const provider = createPluginBuildProvider({ builtinCacheDir: sharedCache })
+  const compile = (p: ReturnType<typeof createPluginBuildProvider>, pluginId: string, cacheDir: string) =>
+    p.compileClientModule({ pluginId, clientRoot: srcRoot, moduleRef: 'index.tsx', cacheDir, npmRoots: [] })
+  const first = await compile(provider, 'builtin:cache-routing-test', hostA)
+  const ext = await compile(provider, 'ext:cache-routing-test', hostA)
 
-    const baseName = safeFileName('index.tsx')
-    assert.ok(
-      existsSync(join(sharedCache, 'plugin-staging', safeDirName('builtin:cache-routing-test'), `${baseName}.deps.json`)),
-      'builtin:* must populate explicit builtinCacheDir',
-    )
-    assert.equal(
-      existsSync(join(hostA, 'plugin-staging', safeDirName('builtin:cache-routing-test'))),
-      false,
-      'builtin:* must not duplicate staging into per-host dataDir when builtinCacheDir is set',
-    )
-    assert.ok(
-      existsSync(join(hostA, 'plugin-staging', safeDirName('ext:cache-routing-test'), `${baseName}.deps.json`)),
-      'external plugins must remain isolated inside request.cacheDir',
-    )
-    assert.equal(ext.contentHash, first.contentHash)
+  const baseName = safeFileName('index.tsx')
+  assert.ok(existsSync(join(sharedCache, 'plugin-staging', safeDirName('builtin:cache-routing-test'),
+    `${baseName}.deps.json`)))
+  assert.equal(existsSync(join(hostA, 'plugin-staging', safeDirName('builtin:cache-routing-test'))), false)
+  assert.ok(existsSync(join(hostA, 'plugin-staging', safeDirName('ext:cache-routing-test'), `${baseName}.deps.json`)))
+  assert.equal(ext.contentHash, first.contentHash)
 
-    // 2. Different host dataDir reuses the shared disk cache after clearing memory cache, and source edits invalidate via sha256.
-    clearClientCompilerMemoryCache()
-    const warmFromHostB = await provider.compileClientModule({
-      pluginId: 'builtin:cache-routing-test',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: hostB,
-      npmRoots: [],
-    })
-    assert.equal(warmFromHostB.contentHash, first.contentHash)
-    assert.equal(warmFromHostB.code, first.code)
-    assert.equal(existsSync(join(hostB, 'plugin-staging')), false)
+  clearClientCompilerMemoryCache()
+  const warmFromHostB = await compile(provider, 'builtin:cache-routing-test', hostB)
+  assert.equal(warmFromHostB.contentHash, first.contentHash)
+  assert.equal(warmFromHostB.code, first.code)
+  assert.equal(existsSync(join(hostB, 'plugin-staging')), false)
 
-    await writeFile(join(srcRoot, 'index.tsx'), 'export const version = "v2"\n')
-    clearClientCompilerMemoryCache()
-    const edited = await provider.compileClientModule({
-      pluginId: 'builtin:cache-routing-test',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: hostB,
-      npmRoots: [],
-    })
-    assert.notEqual(edited.contentHash, first.contentHash, 'source edit must invalidate shared disk cache via sha256')
-    assert.match(edited.code, /v2/)
+  await writeFile(join(srcRoot, 'index.tsx'), 'export const version = "v2"\n')
+  clearClientCompilerMemoryCache()
+  const edited = await compile(provider, 'builtin:cache-routing-test', hostB)
+  assert.notEqual(edited.contentHash, first.contentHash)
+  assert.match(edited.code, /v2/)
 
-    // 3. builtinCacheDir: false and default workspace provider keep temporary synthetic builtin:* fixtures isolated in request.cacheDir.
-    const defaultCache = resolveDefaultBuiltinClientCacheDir()
-    assert.ok(defaultCache && defaultCache.includes('helmx-plugin-clients'), 'workspace checkout should detect default builtin cache dir')
-    const isolatedDir = join(scratch, 'host-isolated')
-    const disabledDir = join(scratch, 'host-disabled')
-    await createPluginBuildProvider().compileClientModule({
-      pluginId: 'builtin:temp-outside-workspace',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: isolatedDir,
-      npmRoots: [],
-    })
-    assert.ok(
-      existsSync(join(isolatedDir, 'plugin-staging', safeDirName('builtin:temp-outside-workspace'), `${baseName}.deps.json`)),
-      'default provider must not share cache for synthetic builtin:* outside packages/plugins/src',
-    )
-    await createPluginBuildProvider({ builtinCacheDir: false }).compileClientModule({
-      pluginId: 'builtin:disabled-cache',
-      clientRoot: srcRoot,
-      moduleRef: 'index.tsx',
-      cacheDir: disabledDir,
-      npmRoots: [],
-    })
-    assert.ok(
-      existsSync(join(disabledDir, 'plugin-staging', safeDirName('builtin:disabled-cache'), `${baseName}.deps.json`)),
-      'builtinCacheDir: false must write into request.cacheDir',
-    )
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
-  }
+  const defaultCache = resolveDefaultBuiltinClientCacheDir()
+  assert.ok(defaultCache && defaultCache.includes('helmx-plugin-clients'))
+  const isolatedDir = join(scratch, 'host-isolated')
+  const disabledDir = join(scratch, 'host-disabled')
+  await compile(createPluginBuildProvider(), 'builtin:temp-outside-workspace', isolatedDir)
+  assert.ok(existsSync(join(isolatedDir, 'plugin-staging', safeDirName('builtin:temp-outside-workspace'),
+    `${baseName}.deps.json`)))
+  await compile(createPluginBuildProvider({ builtinCacheDir: false }), 'builtin:disabled-cache', disabledDir)
+  assert.ok(existsSync(join(disabledDir, 'plugin-staging', safeDirName('builtin:disabled-cache'),
+    `${baseName}.deps.json`)))
 })
 
-test('跨进程并发冷编译共享缓存：自动回收死 PID 残留锁、无竞态碰撞且零锁/临时文件残留', async () => {
-  const scratch = await mkdtemp(join(tmpdir(), 'helmx-multiprocess-cache-'))
-  try {
-    const srcRoot = join(scratch, 'client-src')
-    const sharedCache = join(scratch, 'shared-cache')
-    const pluginId = 'builtin:mp-lock-test'
-    await mkdir(srcRoot, { recursive: true })
-    await writeFile(join(srcRoot, 'lazy.ts'), 'export const lazyValue = () => "mp-chunk-ok"\n')
-    await writeFile(
-      join(srcRoot, 'index.tsx'),
-      'export const load = async () => (await import("./lazy")).lazyValue()\nexport const tag = "mp-ok"\n',
-    )
+test('跨进程并发冷编译共享缓存：自动回收死 PID 残留锁、无竞态碰撞且零锁/临时文件残留', async (t) => {
+  const scratch = useTempDir(t, 'helmx-multiprocess-cache-')
+  const srcRoot = join(scratch, 'client-src')
+  const sharedCache = join(scratch, 'shared-cache')
+  const pluginId = 'builtin:mp-lock-test'
+  await mkdir(srcRoot, { recursive: true })
+  await writeFile(join(srcRoot, 'lazy.ts'), 'export const lazyValue = () => "mp-chunk-ok"\n')
+  await writeFile(
+    join(srcRoot, 'index.tsx'),
+    'export const load = async () => (await import("./lazy")).lazyValue()\nexport const tag = "mp-ok"\n',
+  )
 
-    // Obtain a genuinely exited child PID to plant a realistic stale lockfile (no guessed PIDs).
-    const deadPid = await new Promise<number>((resolvePid, rejectPid) => {
-      const probe = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
-      probe.once('error', rejectPid)
-      probe.once('exit', () => resolvePid(probe.pid!))
-    })
-    const stagingDir = join(sharedCache, 'plugin-staging', safeDirName(pluginId))
-    const baseName = safeFileName('index.tsx')
-    await mkdir(stagingDir, { recursive: true })
-    await writeFile(
-      join(stagingDir, `.${baseName}.compile.lock`),
-      `${deadPid} stale-dead-holder\n`,
-    )
+  // Obtain a genuinely exited child PID to plant a realistic stale lockfile (no guessed PIDs).
+  const deadPid = await new Promise<number>((resolvePid, rejectPid) => {
+    const probe = spawn(process.execPath, ['-e', 'process.exit(0)'], { stdio: 'ignore' })
+    probe.once('error', rejectPid)
+    probe.once('exit', () => resolvePid(probe.pid!))
+  })
+  const stagingDir = join(sharedCache, 'plugin-staging', safeDirName(pluginId))
+  const baseName = safeFileName('index.tsx')
+  await mkdir(stagingDir, { recursive: true })
+  await writeFile(
+    join(stagingDir, `.${baseName}.compile.lock`),
+    `${deadPid} stale-dead-holder\n`,
+  )
 
-    const pluginBuildEntry = import.meta.resolve('@helmx/plugin-build')
-    const workerScript = [
-      `import { compilePluginClientModule } from ${JSON.stringify(pluginBuildEntry)};`,
-      `const res = await compilePluginClientModule(${JSON.stringify(pluginId)}, ${JSON.stringify(srcRoot)}, 'index.tsx', ${JSON.stringify(sharedCache)});`,
-      'process.stdout.write(JSON.stringify({ hash: res.contentHash, len: res.code.length, chunks: Object.keys(res.chunks ?? {}).sort() }));',
-    ].join('\n')
+  const pluginBuildEntry = import.meta.resolve('@helmx/plugin-build')
+  const workerScript = [
+    `import { compilePluginClientModule } from ${JSON.stringify(pluginBuildEntry)};`,
+    `const res = await compilePluginClientModule(${JSON.stringify(pluginId)}, ${JSON.stringify(srcRoot)}, 'index.tsx',
+      ${JSON.stringify(sharedCache)});`,
+    'process.stdout.write(JSON.stringify({ hash: res.contentHash, len: res.code.length, chunks: Object.keys(res.chunks ?? {}).sort() }));',
+  ].join('\n')
 
-    const runWorker = (): Promise<{ hash: string; len: number; chunks: string[] }> =>
-      new Promise((resolveWorker, rejectWorker) => {
-        const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
-          stdio: ['ignore', 'pipe', 'pipe'],
-        })
-        let stdout = ''
-        let stderr = ''
-        child.stdout.on('data', (chunk) => {
-          stdout += String(chunk)
-        })
-        child.stderr.on('data', (chunk) => {
-          stderr += String(chunk)
-        })
-        child.once('error', rejectWorker)
-        child.once('close', (code) => {
-          if (code !== 0) {
-            rejectWorker(new Error(`worker exited ${code}: ${stderr}`))
-            return
-          }
-          try {
-            resolveWorker(JSON.parse(stdout) as { hash: string; len: number; chunks: string[] })
-          } catch (err) {
-            rejectWorker(new Error(`invalid worker output ${stdout}: ${String(err)}`))
-          }
-        })
+  const runWorker = (): Promise<{ hash: string; len: number; chunks: string[] }> =>
+    new Promise((resolveWorker, rejectWorker) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', workerScript], {
+        stdio: ['ignore', 'pipe', 'pipe'],
       })
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (chunk) => {
+        stdout += String(chunk)
+      })
+      child.stderr.on('data', (chunk) => {
+        stderr += String(chunk)
+      })
+      child.once('error', rejectWorker)
+      child.once('close', (code) => {
+        if (code !== 0) {
+          rejectWorker(new Error(`worker exited ${code}: ${stderr}`))
+          return
+        }
+        try {
+          resolveWorker(JSON.parse(stdout) as { hash: string; len: number; chunks: string[] })
+        } catch (err) {
+          rejectWorker(new Error(`invalid worker output ${stdout}: ${String(err)}`))
+        }
+      })
+    })
 
-    const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()])
-    const first = results[0]!
-    assert.ok(first.hash.length === 24 && first.len > 0 && first.chunks.length > 0)
-    for (const r of results) {
-      assert.equal(r.hash, first.hash)
-      assert.equal(r.len, first.len)
-      assert.deepEqual(r.chunks, first.chunks)
-    }
-
-    const files = readdirSync(stagingDir)
-    assert.ok(
-      !files.some((f) => f.endsWith('.compile.lock') || f.endsWith('.tmp')),
-      `stagingDir must not retain lock or temp files: ${files.join(', ')}`,
-    )
-    assert.ok(existsSync(join(stagingDir, `${baseName}.deps.json`)))
-  } finally {
-    await rm(scratch, { recursive: true, force: true })
+  const results = await Promise.all([runWorker(), runWorker(), runWorker(), runWorker()])
+  const first = results[0]!
+  assert.ok(first.hash.length === 24 && first.len > 0 && first.chunks.length > 0)
+  for (const r of results) {
+    assert.equal(r.hash, first.hash)
+    assert.equal(r.len, first.len)
+    assert.deepEqual(r.chunks, first.chunks)
   }
+
+  const files = readdirSync(stagingDir)
+  assert.ok(
+    !files.some((f) => f.endsWith('.compile.lock') || f.endsWith('.tmp')),
+    `stagingDir must not retain lock or temp files: ${files.join(', ')}`,
+  )
+  assert.ok(existsSync(join(stagingDir, `${baseName}.deps.json`)))
 })
 
 test('mermaid-loader: renderMermaidSvg 串行化并发 mermaid.render 调用且仅在主题变化时调用 initialize', async () => {
-  const { createMermaidLoader: makeLoader, renderMermaidSvg } = await import('../src/mermaid/client/mermaid-loader.js')
   const initThemes: string[] = []
   let activeRenders = 0
   let maxConcurrentRenders = 0
   const gates = [deferred(), deferred(), deferred()]
   let callIndex = 0
 
-  const loader = makeLoader(async () => ({
+  const loader = createMermaidLoader(async () => ({
     default: {
       initialize(cfg: Record<string, unknown>) {
         initThemes.push(String(cfg['theme']))

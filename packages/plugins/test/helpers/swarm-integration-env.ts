@@ -14,6 +14,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
+import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
 
 import { HelmxError } from '@helmx/protocol'
 import { KernelRuntime, type PluginHost } from '@helmx/kernel'
@@ -22,13 +23,16 @@ import { isForcedKillExit, type CleanupRegistrar } from '@helmx/test-kit/node'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createHelmx } from '../../../hub/src/app.js'
 import { createMentionsPlugin } from '../../src/mentions.js'
-import { createSwarmPlugin, SWARM_PLUGIN_ID } from '../../src/swarm.js'
+import { createSwarmPlugin, SWARM_PLUGIN_ID, type BoardPost } from '../../src/swarm.js'
 import { createWorkflowPlugin } from '../../src/workflow.js'
 import { createWorktreePlugin } from '../../src/worktree.js'
 import {
+  cleanupDir,
   cleanupWorktreeLikeUser,
   makeFauxProvider,
+  makeTempDir,
   sanitizedHostEnv,
+  waitFor,
   type FauxProviderHandle,
   type GitTemplate,
 } from './plugin-test-env.js'
@@ -301,7 +305,99 @@ export interface SwarmTestEnv {
   repoDir: string
   faux: FauxProviderHandle
   app: SwarmRuntimeApp
+  invoke<T = unknown>(
+    actionId: string,
+    input?: Record<string, unknown>,
+    conversationId?: number,
+    callOpts?: Record<string, unknown>,
+  ): Promise<T>
+  createCoord(title?: string, extra?: Record<string, unknown>): Promise<{ id: number; cwd?: string }>
+  createGroup(
+    conversationId: number,
+    title: string,
+    extra?: Record<string, unknown>,
+  ): Promise<{ groupId: string }>
+  waitIdle(conversationId: number): Promise<void>
+  waitSwarmSettled(timeoutMs?: number): Promise<void>
   close(): Promise<void>
+}
+
+export function fauxToolMsg(name: string, args: Record<string, unknown>) {
+  return fauxAssistantMessage([fauxToolCall(name, args as Parameters<typeof fauxToolCall>[1])], {
+    stopReason: 'toolUse',
+  })
+}
+
+export function fauxBoardPost(
+  to: string[],
+  kind: string,
+  body: string,
+  extra: Record<string, unknown> = {},
+) {
+  return fauxToolMsg('swarm_board_post', { to, kind, body, ...extra })
+}
+
+export async function swarmInvoke<T = unknown>(
+  kernel: Pick<KernelRuntime, 'plugins'>,
+  actionId: string,
+  input: Record<string, unknown> = {},
+  conversationId?: number,
+  callOpts?: Record<string, unknown>,
+): Promise<T> {
+  return (await kernel.plugins.invokeAction(
+    SWARM_PLUGIN_ID,
+    actionId,
+    input,
+    conversationId !== undefined ? { conversationId } : undefined,
+    callOpts as never,
+  )) as T
+}
+
+export async function readBoardPosts(
+  kernel: Pick<KernelRuntime, 'plugins'>,
+  groupId: string,
+  extra: Record<string, unknown> = {},
+): Promise<BoardPost[]> {
+  return ((await swarmInvoke<{ posts: BoardPost[] }>(kernel, 'board_read', { groupId, ...extra }))).posts
+}
+
+export async function waitBoardPost(
+  kernel: Pick<KernelRuntime, 'plugins'>,
+  groupId: string,
+  predicate: (posts: BoardPost[]) => boolean,
+  timeoutMs = 15_000,
+): Promise<BoardPost[]> {
+  let latest: BoardPost[] = []
+  await waitFor(async () => {
+    latest = await readBoardPosts(kernel, groupId)
+    return predicate(latest)
+  }, { timeoutMs })
+  return latest
+}
+
+export async function waitSwarmIdle(
+  kernel: Pick<KernelRuntime, 'conversations' | 'plugins'>,
+  ...conversationIds: number[]
+): Promise<void> {
+  for (const id of conversationIds) await kernel.conversations.waitForIdle(id)
+  await waitFor(() => kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0)
+  for (const id of conversationIds) await kernel.conversations.waitForIdle(id)
+}
+
+export async function createSwarmSquad(
+  kernel: Pick<KernelRuntime, 'conversations' | 'plugins'>,
+  cwd: string,
+  coordTitle: string,
+  groupTitle: string,
+  extraGroup: Record<string, unknown> = {},
+): Promise<{ coordId: number; groupId: string }> {
+  const coord = await kernel.conversations.createConversation({ title: coordTitle, profileId: 'assistant', cwd })
+  const { groupId } = await swarmInvoke<{ groupId: string }>(kernel, 'create_group', {
+    title: groupTitle,
+    conversationId: coord.id,
+    ...extraGroup,
+  })
+  return { coordId: coord.id, groupId }
 }
 
 export async function openSwarmEnv(
@@ -323,13 +419,54 @@ export async function openSwarmEnv(
     ...(options?.fullHub !== undefined ? { fullHub: options.fullHub } : {}),
   })
   faux.setResponses([])
+  const invoke = async <T = unknown>(
+    actionId: string,
+    input: Record<string, unknown> = {},
+    conversationId?: number,
+    callOpts?: Record<string, unknown>,
+  ): Promise<T> =>
+    (await app.kernel.plugins.invokeAction(
+      SWARM_PLUGIN_ID,
+      actionId,
+      input,
+      conversationId !== undefined ? { conversationId } : undefined,
+      callOpts as never,
+    )) as T
   return {
     dataDir,
     repoDir,
     faux,
     app,
+    invoke,
+    createCoord: (title = 'Coord', extra = {}) =>
+      app.kernel.conversations.createConversation({ title, profileId: 'assistant', cwd: repoDir, ...extra }),
+    createGroup: (conversationId, title, extra = {}) =>
+      invoke<{ groupId: string }>('create_group', { title, conversationId, ...extra }),
+    waitIdle: (conversationId) => app.kernel.conversations.waitForIdle(conversationId),
+    waitSwarmSettled: (timeoutMs) =>
+      waitFor(
+        () => app.kernel.plugins.activeTaskCount(SWARM_PLUGIN_ID) === 0,
+        timeoutMs !== undefined ? { timeoutMs } : undefined,
+      ),
     async close() {
       await app.close()
+    },
+  }
+}
+
+export async function openTempSwarmEnv(
+  gitTemplate: GitTemplate,
+  prefix: string,
+  options?: { hubPlatform?: () => string | undefined; fullHub?: boolean },
+): Promise<SwarmTestEnv & { root: string }> {
+  const root = await makeTempDir(prefix)
+  const env = await openSwarmEnv(root, gitTemplate, options)
+  return {
+    ...env,
+    root,
+    async close() {
+      await env.close().catch(() => {})
+      await cleanupDir(root)
     },
   }
 }
