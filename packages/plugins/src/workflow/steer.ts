@@ -18,7 +18,7 @@
  */
 import { HelmxError, type ConversationSummary } from '@helmx/protocol'
 import { type WorkflowRunSummary } from '../contracts.js'
-import { isAncestorOrSelf } from './lineage.js'
+import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
 
 /** 后台子代理插话纠偏的 timeline.renderer 标记（meta.renderer 精确匹配，宿主零业务特判）。 */
 export const SUBAGENT_STEER_RENDERER = 'workflow:subagent-steer'
@@ -131,26 +131,19 @@ export async function steerBackgroundSubagent(
     )
   }
 
-  const parentOf = (id: number): number | undefined => {
-    try {
-      return ports.getConversation(id).parentConversationId
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'not_found') return undefined
-      throw error
-    }
-  }
+  const parentOf = createSafeParentLookup((id) => ports.getConversation(id))
 
   // 5) caller → run 授权证明：会话上下文调用必须是 run 发起会话的自身或
   //    祖先（跨树控制拒绝）；人工 HTTP/CLI 无会话上下文不受限。
   const caller = context.conversationId
-  if (caller !== undefined && !isAncestorOrSelf(parentConvId, caller, parentOf)) {
-    throw steerError(
-      'steer_out_of_scope',
-      `会话 ${caller} 无权插话运行 ${runId}：运行由会话 ${parentConvId} 发起，仅其自身或祖先（或人工 HTTP/CLI）可插话`,
-      403,
-      { callerConversationId: caller, runConversationId: parentConvId, runId },
-    )
-  }
+  assertCallerInRunScope(
+    'steer',
+    runId,
+    caller,
+    parentConvId,
+    parentOf,
+    `会话 ${caller} 无权插话运行 ${runId}：运行由会话 ${parentConvId} 发起，仅其自身或祖先（或人工 HTTP/CLI）可插话`,
+  )
 
   // 6) run → 目标解析：只认 run 记录内已解析且仍在执行的原生子会话 agent 节点，
   //    不接受调用方传入的任何 conversationId（不猜）。
@@ -191,41 +184,32 @@ export async function steerBackgroundSubagent(
 
   // 7) run → child 后代证明：子会话父链必须可达 run 发起会话（记录漂移或
   //    伪装的 conversationId 在此拦截）；子会话已删除则 not_found 透传。
-  const childSummary = ports.getConversation(childId)
-  if (childId === parentConvId || !isAncestorOrSelf(childId, parentConvId, parentOf)) {
-    throw steerError(
-      'steer_lineage_mismatch',
-      `子会话 ${childId} 不在运行 ${runId} 发起会话 ${parentConvId} 的后代树内（记录与真实会话树不一致），拒绝插话`,
-      403,
-      { runId, conversationId: childId, runConversationId: parentConvId },
-    )
-  }
-
   // 8) 归属红线：human 一律拒绝（人类直连会话严禁自动化插话）；
   //    内核提交点仍会原子兜底复核，此处的现读只是 fail-fast。
-  const ownership = ports.getConversationOwnership(childId)
-  if (ownership === 'human') {
-    throw steerError(
-      'steer_human_owned',
-      `子会话 ${childId} 归属 human（人类直连会话），禁止自动化插话（看门狗红线；仅 helmx 归属的后台会话可 steer）`,
-      403,
-      { runId, conversationId: childId, ownership },
-    )
-  }
-
-  // run 可能仍在验收 Gate 或刚完成环境创建；此时不能把指导当成新任务提交。
-  // 执行态现读与下方 CAS 共用同一水位，异步提交期间回合结束会被内核拒绝。
-  if (childSummary.status !== 'working' && childSummary.status !== 'blocked') {
-    throw steerError(
-      'steer_subagent_not_running',
-      `子会话 ${childId} 当前状态为 ${childSummary.status}，没有可插话的在途回合`,
-      409,
-      { runId, conversationId: childId, status: childSummary.status },
-    )
-  }
-  if (ports.isConversationCancelling(childId)) {
-    throw steerError('steer_run_cancelling', `子会话 ${childId} 正在取消，拒绝插话`, 409, { runId, conversationId: childId })
-  }
+  //    活跃回合现读与下方 CAS 共用同一水位，异步提交期间回合结束会被内核拒绝。
+  const { childSummary, ownership } = assertEligibleHelmxChild(ports, {
+    prefix: 'steer',
+    runId,
+    childId,
+    lineageRoot: parentConvId,
+    parentOf,
+    lineageMessage: (id, root) =>
+      `子会话 ${id} 不在运行 ${runId} 发起会话 ${root} 的后代树内（记录与真实会话树不一致），拒绝插话`,
+    humanOwnedMessage: (id) =>
+      `子会话 ${id} 归属 human（人类直连会话），禁止自动化插话（看门狗红线；仅 helmx 归属的后台会话可 steer）`,
+    cancellingMessage: (id) => `子会话 ${id} 正在取消，拒绝插话`,
+    checkSummary: (summary) => {
+      // run 可能仍在验收 Gate 或刚完成环境创建；此时不能把指导当成新任务提交。
+      if (summary.status !== 'working' && summary.status !== 'blocked') {
+        throw steerError(
+          'steer_subagent_not_running',
+          `子会话 ${childId} 当前状态为 ${summary.status}，没有可插话的在途回合`,
+          409,
+          { runId, conversationId: childId, status: summary.status },
+        )
+      }
+    },
+  })
 
   // 9) 探针事实现读 + 内核原子复核：expectedOwnership/expectedStateSeq 为
   //    本刻事实，ctx.host.submitInputGuarded 在会话串行域内、SDK submit

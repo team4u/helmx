@@ -67,7 +67,7 @@ export interface AgentWithMetaResult<T = unknown> {
   gate?: WorkflowGateResult
 }
 
-export type JournalWriteInput = JournalScope & (
+type JournalEntryBody =
   | {
       type: 'agent'
       index: number
@@ -82,7 +82,6 @@ export type JournalWriteInput = JournalScope & (
       prompt?: string
       error?: string
       timedOut?: boolean
-      seq?: number
     }
   | {
       type: 'agent_started'
@@ -91,13 +90,11 @@ export type JournalWriteInput = JournalScope & (
       attempt?: number
       requestId: string
       execution: JournalAgentExecution
-      seq?: number
     }
   | {
       type: 'action_started'
       index: number
       key: string
-      seq?: number
       idempotent?: true
     }
   | {
@@ -107,7 +104,6 @@ export type JournalWriteInput = JournalScope & (
       ok: boolean
       result?: unknown
       error?: string
-      seq?: number
       idempotent?: true
     }
   | {
@@ -116,7 +112,6 @@ export type JournalWriteInput = JournalScope & (
       key: string
       startedAt: number
       durationMs: number
-      seq?: number
     }
   | {
       type: 'sleep'
@@ -124,76 +119,11 @@ export type JournalWriteInput = JournalScope & (
       key: string
       ok: true
       durationMs: number
-      seq?: number
     }
-)
 
-export type WorkflowJournalEntry = JournalScope & (
-  | {
-      type: 'agent'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      ok: boolean
-      text?: string
-      resumed?: true
-      model?: string
-      execution?: JournalAgentExecution
-      gate?: WorkflowGateResult
-      attempt?: number
-      prompt?: string
-      error?: string
-      timedOut?: boolean
-    }
-  | {
-      type: 'agent_started'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      attempt?: number
-      requestId: string
-      execution: JournalAgentExecution
-    }
-  | {
-      type: 'action_started'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      idempotent?: true
-    }
-  | {
-      type: 'action'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      ok: boolean
-      result?: unknown
-      error?: string
-      idempotent?: true
-    }
-  | {
-      type: 'sleep_started'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      startedAt: number
-      durationMs: number
-    }
-  | {
-      type: 'sleep'
-      v: 1
-      seq: number
-      index: number
-      key: string
-      ok: true
-      durationMs: number
-    }
-)
+export type JournalWriteInput = JournalScope & JournalEntryBody & { seq?: number }
+
+export type WorkflowJournalEntry = JournalScope & JournalEntryBody & { v: 1; seq: number }
 
 export interface CompiledSchema {
   readonly schema: Record<string, unknown>
@@ -345,50 +275,43 @@ export interface WorkflowRunResult {
   journalIoErrors?: string[]
 }
 
-export interface WorkerAgentCallPayload {
-  workflowRootPath: string
+interface WorkerCallMetaBase {
+  ambientPhaseIndex?: number
+  ambientPhaseTitle?: string
+  scopePrefix?: string
+}
+
+interface WorkerScopedPayloadBase extends WorkerCallMetaBase {
   scopePath: string
   scopeCallIndex: number
+}
+
+export interface WorkerAgentCallPayload extends WorkerScopedPayloadBase {
+  workflowRootPath: string
   prompt: unknown
   opts: unknown
   withMeta?: boolean
   goalMode?: boolean
-  ambientPhaseIndex?: number
-  ambientPhaseTitle?: string
-  scopePrefix?: string
 }
 
-export interface WorkerActionCallPayload {
-  scopePath: string
-  scopeCallIndex: number
+export interface WorkerActionCallPayload extends WorkerScopedPayloadBase {
   actionId: unknown
   input: unknown
   opts: unknown
   withMeta?: boolean
-  ambientPhaseIndex?: number
-  ambientPhaseTitle?: string
-  scopePrefix?: string
 }
 
-export interface WorkerSleepCallPayload {
-  scopePath: string
-  scopeCallIndex: number
+export interface WorkerSleepCallPayload extends WorkerScopedPayloadBase {
   ms: unknown
   opts: unknown
-  ambientPhaseIndex?: number
-  ambientPhaseTitle?: string
-  scopePrefix?: string
 }
 
-export interface WorkerWorkflowCallPayload {
+export interface WorkerWorkflowCallPayload extends WorkerCallMetaBase {
   scopePath?: string
   scopeCallIndex?: number
   ref: WorkflowScriptRef
   args?: unknown
   opts?: unknown
-  ambientPhaseIndex?: number
-  ambientPhaseTitle?: string
-  scopePrefix?: string
 }
 
 export type WorkerMessage =

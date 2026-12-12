@@ -62,28 +62,38 @@ function resolveResultPreviewLine(summary: WorkflowRunSummary): string | undefin
   return firstNonEmptyLine(raw)
 }
 
+function buildStandaloneNotice(
+  runId: string,
+  level: NotificationEvent['level'],
+  title: LocalizedText,
+  body: LocalizedText,
+  browser = true,
+): NotificationEvent {
+  return {
+    type: 'notification',
+    level,
+    title,
+    body,
+    view: standaloneRunViewTarget(runId),
+    tag: standaloneRunNoticeTag(runId),
+    browser,
+    suppressWhenViewing: true,
+  }
+}
+
 /** Build a localized `NotificationEvent` when a standalone workflow run starts, or `null` if ineligible. */
 export function buildStandaloneLaunchNotification(summary: WorkflowRunSummary): NotificationEvent | null {
   if (summary.kind !== 'workflow' || summary.conversationId !== undefined) return null
   if (summary.status !== 'running') return null
 
   const displayName = resolveDisplayName(summary)
-  return {
-    type: 'notification',
-    level: 'info',
-    title: {
-      en: `Workflow started: ${displayName}`,
-      'zh-CN': `工作流已启动：${displayName}`,
-    },
-    body: {
-      en: `Run ${summary.id}`,
-      'zh-CN': `运行 ID：${summary.id}`,
-    },
-    view: standaloneRunViewTarget(summary.id),
-    tag: standaloneRunNoticeTag(summary.id),
-    browser: false,
-    suppressWhenViewing: true,
-  }
+  return buildStandaloneNotice(
+    summary.id,
+    'info',
+    { en: `Workflow started: ${displayName}`, 'zh-CN': `工作流已启动：${displayName}` },
+    { en: `Run ${summary.id}`, 'zh-CN': `运行 ID：${summary.id}` },
+    false,
+  )
 }
 
 /** Build a localized `NotificationEvent` for a settled standalone workflow run, or `null` if ineligible. */
@@ -96,8 +106,6 @@ export function buildStandaloneSettlementNotification(summary: WorkflowRunSummar
     summary.settledAt !== undefined && summary.settledAt >= summary.createdAt
       ? formatCompactDuration(summary.settledAt - summary.createdAt)
       : undefined
-  const view = standaloneRunViewTarget(summary.id)
-  const tag = standaloneRunNoticeTag(summary.id)
 
   if (summary.status === 'completed') {
     const preview = resolveResultPreviewLine(summary)
@@ -109,37 +117,22 @@ export function buildStandaloneSettlementNotification(summary: WorkflowRunSummar
         : duration !== undefined
           ? { en: `Finished in ${duration}`, 'zh-CN': `已结束 · 耗时 ${duration}` }
           : { en: 'Finished', 'zh-CN': '已完成' }
-    return {
-      type: 'notification',
-      level: 'info',
-      title: {
-        en: `Workflow completed: ${displayName}`,
-        'zh-CN': `工作流已完成：${displayName}`,
-      },
+    return buildStandaloneNotice(
+      summary.id,
+      'info',
+      { en: `Workflow completed: ${displayName}`, 'zh-CN': `工作流已完成：${displayName}` },
       body,
-      view,
-      tag,
-      browser: true,
-      suppressWhenViewing: true,
-    }
+    )
   }
 
   if (summary.status === 'failed') {
     const errorLine = firstNonEmptyLine(summary.error)
-    const body: LocalizedText = errorLine ?? { en: 'Execution failed', 'zh-CN': '执行失败' }
-    return {
-      type: 'notification',
-      level: 'error',
-      title: {
-        en: `Workflow failed: ${displayName}`,
-        'zh-CN': `工作流执行失败：${displayName}`,
-      },
-      body,
-      view,
-      tag,
-      browser: true,
-      suppressWhenViewing: true,
-    }
+    return buildStandaloneNotice(
+      summary.id,
+      'error',
+      { en: `Workflow failed: ${displayName}`, 'zh-CN': `工作流执行失败：${displayName}` },
+      errorLine ?? { en: 'Execution failed', 'zh-CN': '执行失败' },
+    )
   }
 
   // status === 'aborted'
@@ -149,19 +142,12 @@ export function buildStandaloneSettlementNotification(summary: WorkflowRunSummar
     (duration !== undefined
       ? { en: `Aborted after ${duration}`, 'zh-CN': `运行已中止 · 耗时 ${duration}` }
       : { en: 'Run aborted', 'zh-CN': '运行已中止' })
-  return {
-    type: 'notification',
-    level: 'warning',
-    title: {
-      en: `Workflow aborted: ${displayName}`,
-      'zh-CN': `工作流已中止：${displayName}`,
-    },
+  return buildStandaloneNotice(
+    summary.id,
+    'warning',
+    { en: `Workflow aborted: ${displayName}`, 'zh-CN': `工作流已中止：${displayName}` },
     body,
-    view,
-    tag,
-    browser: true,
-    suppressWhenViewing: true,
-  }
+  )
 }
 
 /** Find the active standalone workflow run that owns `conversationId` (carrier or agent node). */
@@ -183,17 +169,10 @@ export function buildStandalonePendingAskNotification(
   ask: Pick<AskSpec, 'id' | 'title'>,
 ): NotificationEvent {
   const displayName = resolveDisplayName(run)
-  return {
-    type: 'notification',
-    level: 'warning',
-    title: {
-      en: `Workflow awaiting approval: ${displayName}`,
-      'zh-CN': `工作流等待审批：${displayName}`,
-    },
-    body: ask.title,
-    view: standaloneRunViewTarget(run.id),
-    tag: standaloneRunNoticeTag(run.id),
-    browser: true,
-    suppressWhenViewing: true,
-  }
+  return buildStandaloneNotice(
+    run.id,
+    'warning',
+    { en: `Workflow awaiting approval: ${displayName}`, 'zh-CN': `工作流等待审批：${displayName}` },
+    ask.title,
+  )
 }

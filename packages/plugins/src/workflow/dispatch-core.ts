@@ -48,21 +48,16 @@ export function executionOf(info: AgentExecutionInfo): Record<string, unknown> {
 
 export function presentationExecutionOf(info: AgentExecutionInfo): Record<string, unknown> | undefined {
   const full = executionOf(info)
-  const out: Record<string, unknown> = {}
-  if (full['nodeId'] !== undefined) out['nodeId'] = full['nodeId']
-  if (full['conversationId'] !== undefined) out['conversationId'] = full['conversationId']
-  if (full['executionId'] !== undefined) out['executionId'] = full['executionId']
-  if (full['effectiveCwd'] !== undefined) out['effectiveCwd'] = full['effectiveCwd']
   const wt = full['worktree']
   if (wt !== null && typeof wt === 'object' && !Array.isArray(wt)) {
     const wtRec = wt as Record<string, unknown>
-    out['worktree'] = {
+    full['worktree'] = {
       ...(typeof wtRec['id'] === 'string' && wtRec['id'] !== '' ? { id: wtRec['id'] } : {}),
       path: wtRec['path'],
       branch: wtRec['branch'],
     }
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  return Object.keys(full).length > 0 ? full : undefined
 }
 
 interface SubagentSignatureInput {
@@ -708,32 +703,39 @@ export async function executeSubagentDispatch(
 
   let resolved: AgentExecutionInfo | undefined
   try {
+    const baseSpawnRequest: AgentSpawnRequest = {
+      parentConversationId: execCtx.conversationId,
+      ...(execCtx.callId !== undefined ? { parentToolCallId: execCtx.callId } : {}),
+      prompt: String(args['prompt']),
+      ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
+      ...(args['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
+      ...(args['schema'] !== undefined ? { schema: args['schema'] as Record<string, unknown> } : {}),
+      ...(args['gate'] !== undefined ? { gate: String(args['gate']) } : {}),
+      ...(args['maxSubagentDepth'] !== undefined
+        ? { meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: Number(args['maxSubagentDepth']) }) }
+        : {}),
+      onResolved: (info) => {
+        resolved = info
+        execCtx.onResolved?.(info)
+      },
+      signal: execCtx.signal,
+    }
+    const freshSpawnFields: Partial<AgentSpawnRequest> = {
+      ...(nodeId !== undefined ? { nodeId } : {}),
+      ...(args['cwd'] !== undefined ? { cwd: String(args['cwd']) } : {}),
+      ...(args['fork'] === true ? { fork: true } : {}),
+      ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
+      ...(args['model'] !== undefined ? { model: String(args['model']) } : {}),
+      ...(args['effort'] !== undefined ? { effort: String(args['effort']) } : {}),
+      ...(Array.isArray(args['attachments']) ? { attachments: args['attachments'] as string[] } : {}),
+    }
+
     if (backgroundChoice.background) {
       assertCanSpawn(execCtx.conversationId)
       const request: AgentSpawnRequest = {
-        parentConversationId: execCtx.conversationId,
-        ...(execCtx.callId !== undefined ? { parentToolCallId: execCtx.callId } : {}),
-        prompt: String(args['prompt']),
+        ...baseSpawnRequest,
+        ...freshSpawnFields,
         ...(label !== undefined && resolvedResume === undefined ? { title: label } : {}),
-        ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
-        ...(nodeId !== undefined ? { nodeId } : {}),
-        ...(args['cwd'] !== undefined ? { cwd: String(args['cwd']) } : {}),
-        ...(args['fork'] === true ? { fork: true } : {}),
-        ...(args['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
-        ...(args['schema'] !== undefined ? { schema: args['schema'] as Record<string, unknown> } : {}),
-        ...(args['gate'] !== undefined ? { gate: String(args['gate']) } : {}),
-        ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
-        ...(args['model'] !== undefined ? { model: String(args['model']) } : {}),
-        ...(args['effort'] !== undefined ? { effort: String(args['effort']) } : {}),
-        ...(args['maxSubagentDepth'] !== undefined
-          ? { meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: Number(args['maxSubagentDepth']) }) }
-          : {}),
-        ...(Array.isArray(args['attachments']) ? { attachments: args['attachments'] as string[] } : {}),
-        onResolved: (info) => {
-          resolved = info
-          execCtx.onResolved?.(info)
-        },
-        signal: execCtx.signal,
       }
       const started = await workflows.startBackgroundAgent(request, {
         parentToolCallId: execCtx.callId,
@@ -756,17 +758,8 @@ export async function executeSubagentDispatch(
           : deriveSubagentNameFromPrompt(String(args['prompt']), redact)
         : undefined
     const syncRequest: AgentSpawnRequest = {
-      parentConversationId: execCtx.conversationId,
-      ...(execCtx.callId !== undefined ? { parentToolCallId: execCtx.callId } : {}),
+      ...baseSpawnRequest,
       ...(requestId !== undefined ? { requestId } : {}),
-      prompt: String(args['prompt']),
-      ...(effectiveAgentType !== undefined ? { agentType: effectiveAgentType } : {}),
-      ...(args['isolation'] !== undefined ? { isolation: 'worktree' } : {}),
-      ...(args['schema'] !== undefined ? { schema: args['schema'] as Record<string, unknown> } : {}),
-      ...(args['gate'] !== undefined ? { gate: String(args['gate']) } : {}),
-      ...(args['maxSubagentDepth'] !== undefined
-        ? { meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: Number(args['maxSubagentDepth']) }) }
-        : {}),
       ...(existingChild !== undefined
         ? {
             reattach: {
@@ -775,20 +768,9 @@ export async function executeSubagentDispatch(
             },
           }
         : {
+            ...freshSpawnFields,
             ...(syncTitle !== undefined ? { title: syncTitle } : {}),
-            ...(nodeId !== undefined ? { nodeId } : {}),
-            ...(args['cwd'] !== undefined ? { cwd: String(args['cwd']) } : {}),
-            ...(args['fork'] === true ? { fork: true } : {}),
-            ...(resolvedResume !== undefined ? { resume: resolvedResume } : {}),
-            ...(args['model'] !== undefined ? { model: String(args['model']) } : {}),
-            ...(args['effort'] !== undefined ? { effort: String(args['effort']) } : {}),
-            ...(Array.isArray(args['attachments']) ? { attachments: args['attachments'] as string[] } : {}),
           }),
-      onResolved: (info) => {
-        resolved = info
-        execCtx.onResolved?.(info)
-      },
-      signal: execCtx.signal,
     }
     const raw = await ctx.host.spawnAgent(syncRequest)
     return {

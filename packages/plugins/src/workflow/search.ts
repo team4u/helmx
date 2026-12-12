@@ -11,12 +11,13 @@
  *   never crowded out, and declarative in-place `secondaryAction` (`actionId: 'run'`) for one-step
  *   notification-mode execution without opening drawers or leaving the current view.
  */
-import type {
-  PluginSearchItem,
-  PluginSearchItemActionConfirm,
-  PluginSearchProvider,
-  PluginSearchQuery,
-  PluginSearchSuggestQuery,
+import {
+  isPlainObject,
+  type PluginSearchItem,
+  type PluginSearchItemActionConfirm,
+  type PluginSearchProvider,
+  type PluginSearchQuery,
+  type PluginSearchSuggestQuery,
 } from '@helmx/protocol'
 import { WORKFLOW_PLUGIN_ID, type SavedWorkflowSummary, type WorkflowPresetView, type WorkflowRunSummary } from '../contracts.js'
 import {
@@ -49,20 +50,14 @@ type SearchCandidate =
   | { kind: 'workflow'; wf: SavedWorkflowSummary }
   | { kind: 'run'; run: WorkflowRunSummary }
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false
-  const proto = Object.getPrototypeOf(value)
-  return proto === Object.prototype || proto === null
-}
-
 function canQuickRunFromSchema(inputSchema: Record<string, unknown> | undefined): boolean {
   if (inputSchema === undefined) return true
   const rawRequired = inputSchema['required']
   if (!Array.isArray(rawRequired) || rawRequired.length === 0) return true
-  const properties = isPlainRecord(inputSchema['properties']) ? inputSchema['properties'] : undefined
+  const properties = isPlainObject(inputSchema['properties']) ? inputSchema['properties'] : undefined
   for (const fieldName of rawRequired) {
     if (typeof fieldName !== 'string') return false
-    const prop = properties !== undefined && isPlainRecord(properties[fieldName]) ? properties[fieldName] : undefined
+    const prop = properties !== undefined && isPlainObject(properties[fieldName]) ? properties[fieldName] : undefined
     if (prop === undefined || prop['default'] === undefined) return false
   }
   return true
@@ -72,15 +67,15 @@ function extractSchemaSearchTokens(
   inputSchema: Record<string, unknown> | undefined,
   redact: (text: string) => string,
 ): string[] {
-  if (!isPlainRecord(inputSchema)) return []
+  if (!isPlainObject(inputSchema)) return []
   const properties = inputSchema['properties']
-  if (!isPlainRecord(properties)) return []
+  if (!isPlainObject(properties)) return []
   const tokens: string[] = []
   for (const [key, rawProp] of Object.entries(properties)) {
     if (tokens.length >= MAX_SCHEMA_SEARCH_TOKENS) break
     const cleanKey = compactOneLine(redact(key), MAX_TOKEN_CHARS)
     if (cleanKey !== undefined) tokens.push(cleanKey)
-    if (isPlainRecord(rawProp)) {
+    if (isPlainObject(rawProp)) {
       if (typeof rawProp['title'] === 'string' && tokens.length < MAX_SCHEMA_SEARCH_TOKENS) {
         const cleanTitle = compactOneLine(redact(rawProp['title']), MAX_TOKEN_CHARS)
         if (cleanTitle !== undefined && cleanTitle !== cleanKey) tokens.push(cleanTitle)
@@ -98,7 +93,7 @@ function extractArgSearchTokens(
   args: Record<string, unknown> | undefined,
   redact: (text: string) => string,
 ): string[] {
-  if (!isPlainRecord(args)) return []
+  if (!isPlainObject(args)) return []
   const tokens: string[] = []
   const visit = (value: unknown, depth: number): void => {
     if (tokens.length >= MAX_ARG_SEARCH_TOKENS || depth > 2 || value === null || value === undefined) return
@@ -118,7 +113,7 @@ function extractArgSearchTokens(
       }
       return
     }
-    if (isPlainRecord(value)) {
+    if (isPlainObject(value)) {
       for (const [key, entry] of Object.entries(value)) {
         if (tokens.length >= MAX_ARG_SEARCH_TOKENS) break
         const cleanKey = compactOneLine(redact(key), MAX_TOKEN_CHARS)

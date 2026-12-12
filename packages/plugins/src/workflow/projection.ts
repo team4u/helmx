@@ -390,6 +390,20 @@ export function createRunsProjection(deps: {
     hydrated = true
   }
 
+  function computeConversationTreeFingerprint(
+    conversations: ReadonlyArray<{ id: number; parentConversationId?: number }>,
+  ): string {
+    return JSON.stringify(
+      conversations.map((c) => [c.id, c.parentConversationId ?? null] as const).sort((a, b) => a[0] - b[0]),
+    )
+  }
+
+  function clearBadgeEntry(convId: number, key = String(convId)): void {
+    delete badgesByConv[key]
+    writtenBadgeJsonByConv.delete(convId)
+    badgeUpdatedAtByConv.delete(convId)
+  }
+
   function refreshConversationTree(): void {
     parentByConv.clear()
     childrenByConv.clear()
@@ -408,11 +422,7 @@ export function createRunsProjection(deps: {
         children.add(c.id)
       }
     }
-    conversationTreeFingerprint = JSON.stringify(
-      conversations
-        .map((c) => [c.id, c.parentConversationId ?? null] as const)
-        .sort((a, b) => a[0] - b[0]),
-    )
+    conversationTreeFingerprint = computeConversationTreeFingerprint(conversations)
   }
 
   function ancestorsOf(convId: number): number[] {
@@ -468,9 +478,7 @@ export function createRunsProjection(deps: {
     const key = String(convId)
     if (!parentByConv.has(convId)) {
       if (key in badgesByConv) {
-        delete badgesByConv[key]
-        writtenBadgeJsonByConv.delete(convId)
-        badgeUpdatedAtByConv.delete(convId)
+        clearBadgeEntry(convId, key)
         return true
       }
       return false
@@ -492,9 +500,7 @@ export function createRunsProjection(deps: {
     if (next !== undefined) badgeUpdatedAtByConv.set(convId, latestMs)
     if (writtenBadgeJsonByConv.get(convId) === nextJson) return false
     if (next === undefined) {
-      delete badgesByConv[key]
-      writtenBadgeJsonByConv.delete(convId)
-      badgeUpdatedAtByConv.delete(convId)
+      clearBadgeEntry(convId, key)
     } else {
       badgesByConv[key] = next
       writtenBadgeJsonByConv.set(convId, nextJson)
@@ -515,10 +521,7 @@ export function createRunsProjection(deps: {
     for (let i = 0; i < terminalKeys.length && i < excess; i += 1) {
       const key = terminalKeys[i]
       if (key === undefined) continue
-      const convId = Number(key)
-      delete badgesByConv[key]
-      writtenBadgeJsonByConv.delete(convId)
-      badgeUpdatedAtByConv.delete(convId)
+      clearBadgeEntry(Number(key), key)
       evicted = true
     }
     return evicted
@@ -578,35 +581,24 @@ export function createRunsProjection(deps: {
     }
     const prev = runsById.get(run.id)
     const prevConvId = indexRun(run)
-    if (run.conversationId !== undefined) {
-      if (!parentByConv.has(run.conversationId)) {
-        refreshConversationTree()
-      }
+    if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) {
+      refreshConversationTree()
+    }
+    const changedConvs = [run.conversationId, prevConvId].filter((id): id is number => id !== undefined)
+    if (changedConvs.length > 0) {
       const affectedShards = new Set<number>()
-      if (parentByConv.has(run.conversationId)) {
-        affectedShards.add(run.conversationId)
-        for (const anc of ancestorsOf(run.conversationId)) affectedShards.add(anc)
+      for (const convId of changedConvs) {
+        if (parentByConv.has(convId)) {
+          affectedShards.add(convId)
+          for (const anc of ancestorsOf(convId)) affectedShards.add(anc)
+        }
       }
-      if (prevConvId !== undefined && parentByConv.has(prevConvId)) {
-        affectedShards.add(prevConvId)
-        for (const anc of ancestorsOf(prevConvId)) affectedShards.add(anc)
+      for (const convId of affectedShards) writeRunsShard(convId)
+      let badgeDirty = false
+      for (const convId of changedConvs) {
+        if (updateBadgeForConversation(convId)) badgeDirty = true
       }
-      for (const convId of affectedShards) {
-        writeRunsShard(convId)
-      }
-      let badgeDirty = updateBadgeForConversation(run.conversationId)
-      if (prevConvId !== undefined && updateBadgeForConversation(prevConvId)) badgeDirty = true
       flushBadges(badgeDirty)
-    } else if (prevConvId !== undefined) {
-      const affectedShards = new Set<number>()
-      if (parentByConv.has(prevConvId)) {
-        affectedShards.add(prevConvId)
-        for (const anc of ancestorsOf(prevConvId)) affectedShards.add(anc)
-      }
-      for (const convId of affectedShards) {
-        writeRunsShard(convId)
-      }
-      flushBadges(updateBadgeForConversation(prevConvId))
     }
     const immediateSignal =
       prev === undefined ||
@@ -619,12 +611,7 @@ export function createRunsProjection(deps: {
   function reprojectOnConversationTreeChange(): void {
     if (stopping) return
     try {
-      const fingerprint = JSON.stringify(
-        deps
-          .listConversations()
-          .map((c) => [c.id, c.parentConversationId ?? null] as const)
-          .sort((a, b) => a[0] - b[0]),
-      )
+      const fingerprint = computeConversationTreeFingerprint(deps.listConversations())
       if (fingerprint === conversationTreeFingerprint) return
       if (!hydrated) hydrateFromListRuns()
       projectAll()

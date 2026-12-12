@@ -9,8 +9,6 @@ import { closeSync, fsyncSync, mkdirSync, openSync, unlinkSync } from 'node:fs'
 import {
   HelmxError,
   errorMessageOf,
-  isAbsoluteTargetPath,
-  isValidNodeId,
   redactJsonValue,
   type AgentExecutionInfo,
   type AgentSpawnRequest,
@@ -51,10 +49,15 @@ import { DslRunDriver } from './dsl-driver.js'
 import { PresetStore, WorkflowLibrary } from './library-store.js'
 import { inspectRunResumability, StartupRecoveryCoordinator, type ResumabilityContext } from './recovery.js'
 import {
+  applyNodeModelSpec,
+  assertValidAbsoluteCwd,
+  assertValidNodeIdOption,
+  assertValidProfileId,
   childIdsOfHeader,
   containsRedactedMarker,
   createMemoryKvStore,
   newRunId,
+  presetLastRunOfHeader,
   RunRepository,
   type AnyWorkflowKvStore,
   type WorkflowKvStore,
@@ -62,7 +65,6 @@ import {
 import {
   deriveScriptPathLabel,
   isProfileRestrictedToCwd,
-  readNodeScriptFile,
   readSkillScript,
   resolveWorkflowScriptSource,
 } from './script-source.js'
@@ -391,6 +393,33 @@ export class RunCoordinatorCore {
     resolver?.()
   }
 
+  async registerAndPersistActiveRun(
+    header: RunHeader,
+    detail: RunDetail,
+    options?: {
+      writer?: JournalWriter
+      initialNode?: WorkflowNodeState
+      onRollback?: (headerSaved: boolean) => Promise<void> | void
+    },
+  ): Promise<ActiveRun> {
+    const run = this.createActiveRun(header, detail, options?.writer)
+    if (options?.initialNode !== undefined) run.nodesByIndex.set(0, options.initialNode)
+    this.active.set(run.runId, run)
+    let headerSaved = false
+    try {
+      await this.deps.repo.saveDetail(detail)
+      headerSaved = true
+      this.deps.repo.saveHeader(header)
+      await this.deps.repo.flush()
+      return run
+    } catch (error) {
+      await options?.onRollback?.(headerSaved)
+      this.active.delete(run.runId)
+      this.resolveActiveDone(run)
+      throw error
+    }
+  }
+
   orderedNodesOf(run: ActiveRun): WorkflowNodeState[] {
     return [...run.nodesByIndex.entries()].sort(([a], [b]) => a - b).map(([, n]) => n)
   }
@@ -560,20 +589,6 @@ function validatePositiveCap(name: string, value: number): number {
     throw new HelmxError('validation_error', `WorkflowService ${name} 必须为正整数，实得 ${value}`, 400)
   }
   return value
-}
-
-function assertValidNodeIdOption(nodeId: string | undefined): void {
-  if (nodeId !== undefined && !isValidNodeId(nodeId)) {
-    throw new HelmxError('validation_error', `nodeId 格式非法：${String(nodeId)}`, 400, { nodeId })
-  }
-}
-
-function assertValidAbsoluteCwd(cwd: string | undefined): string | undefined {
-  if (cwd === undefined) return undefined
-  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteTargetPath(cwd)) {
-    throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(cwd)}）`, 400, { cwd })
-  }
-  return cwd
 }
 
 export class WorkflowService {
@@ -760,14 +775,7 @@ export class WorkflowService {
       if (header.kind !== 'workflow' || header.presetId === undefined) continue
       const existing = latest.get(header.presetId)
       if (existing === undefined || header.createdAt >= existing.createdAt) {
-        latest.set(header.presetId, {
-          id: header.id,
-          status: header.status,
-          createdAt: header.createdAt,
-          updatedAt: header.updatedAt,
-          ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
-          ...(header.error !== undefined ? { error: header.error } : {}),
-        })
+        latest.set(header.presetId, presetLastRunOfHeader(header, false))
       }
     }
     return latest
@@ -1008,11 +1016,8 @@ export class WorkflowService {
       spec.thinkingLevel !== undefined && spec.thinkingLevel.trim() !== '' && spec.thinkingLevel.trim() !== 'off'
         ? spec.thinkingLevel.trim()
         : undefined
-    const applyPatch = (node: WorkflowNodeState): void => {
-      if (cleanModel !== '') node.model = cleanModel
-      if (cleanThinking !== undefined) node.thinkingLevel = cleanThinking
-      else delete node.thinkingLevel
-    }
+    const applyPatch = (node: WorkflowNodeState): void =>
+      applyNodeModelSpec(node, cleanModel !== '' ? cleanModel : undefined, cleanThinking)
     const patchNodes = (nodes: WorkflowNodeState[] | undefined, copy: boolean): { nodes?: WorkflowNodeState[]; touched: boolean } => {
       if (nodes === undefined) return { touched: false }
       let touched = false
@@ -1169,18 +1174,14 @@ export class WorkflowService {
 
     assertValidNodeIdOption(request.nodeId)
     const normalizedCwd = assertValidAbsoluteCwd(request.cwd)
-    let normalizedProfileId: string | undefined
-    if (request.profileId !== undefined) {
-      if (typeof request.profileId !== 'string' || request.profileId.trim() === '') {
-        throw new HelmxError('validation_error', `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`, 400, {
-          profileId: request.profileId,
-        })
-      }
-      normalizedProfileId = request.profileId.trim()
-      await this.assertProfileExists(normalizedProfileId, `profileId 不存在：${normalizedProfileId}`, {
-        profileId: normalizedProfileId,
-      })
-    }
+    const normalizedProfileId = await assertValidProfileId(
+      request.profileId,
+      this.host.hasProfile !== undefined ? (id) => this.host.hasProfile!(id) : undefined,
+      {
+        emptyMessage: `profileId 必须为非空字符串（收到 ${String(request.profileId)}）`,
+        emptyDetails: { profileId: request.profileId },
+      },
+    )
 
     const explicitSources = [request.name, request.script, request.scriptPath, request.skill].filter((v) => v !== undefined)
     const specialModes = [
@@ -1429,30 +1430,29 @@ export class WorkflowService {
       savedName = request.name
       scriptPath = this.library.resolveSavedName(request.name)
       script = this.library.readScriptFile(scriptPath)
-    } else if (request.scriptPath !== undefined) {
-      const restrictToCwd = await isProfileRestrictedToCwd(this.host, parent !== undefined ? parent.profileId : effectiveProfileId)
-      const loaded = await readNodeScriptFile({
-        rawPath: request.scriptPath,
+    } else if (request.scriptPath !== undefined || request.skill !== undefined) {
+      const restrictToCwd =
+        request.scriptPath !== undefined
+          ? await isProfileRestrictedToCwd(this.host, parent !== undefined ? parent.profileId : effectiveProfileId)
+          : false
+      const resolved = await resolveWorkflowScriptSource({
+        source: {
+          ...(request.scriptPath !== undefined ? { scriptPath: request.scriptPath } : {}),
+          ...(request.skill !== undefined ? { skill: request.skill } : {}),
+        },
+        allowSavedName: false,
+        ...(conversationId !== undefined ? { conversationId } : {}),
         nodeId: sourceNodeId,
         ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
+        ...(sourceProfileId !== undefined ? { profileId: sourceProfileId } : {}),
         ...(restrictToCwd ? { restrictToCwd: true } : {}),
         host: this.host,
         library: this.library,
         redact: this.redact,
       })
-      scriptPath = loaded.resolvedPath
-      script = loaded.script
-    } else if (request.skill !== undefined) {
-      const loaded = await readSkillScript({
-        rawSkill: request.skill,
-        ...(conversationId !== undefined ? { conversationId } : {}),
-        nodeId: sourceNodeId,
-        ...(sourceCwd !== undefined ? { cwd: sourceCwd } : {}),
-        ...(sourceProfileId !== undefined ? { profileId: sourceProfileId } : {}),
-        host: this.host,
-      })
-      script = loaded.script
-      skillSource = loaded.skillSource
+      script = resolved.script
+      scriptPath = resolved.scriptPath
+      skillSource = resolved.skillSource
     } else if (replayHeader === undefined) {
       throw new HelmxError('validation_error', '必须提供 name、script、scriptPath、skill、preset 或 rerunFromRunId 之一', 400)
     }
@@ -1603,17 +1603,7 @@ export class WorkflowService {
       if (conversationId !== undefined) this.cancellation.assertNotCancelling(conversationId)
       if (carrierConversationId !== undefined) this.cancellation.assertNotCancelling(carrierConversationId)
       if (isNodeRuntime) {
-        const run = this.core.createActiveRun(header, detail)
-        this.core.active.set(runId, run)
-        try {
-          await this.repo.saveDetail(detail)
-          this.repo.saveHeader(header)
-          await this.repo.flush()
-        } catch (error) {
-          this.core.active.delete(runId)
-          this.core.resolveActiveDone(run)
-          throw error
-        }
+        const run = await this.core.registerAndPersistActiveRun(header, detail)
         this.dslDriver.driveNodeScriptRun(run, parent, {
           script,
           args,
@@ -1632,27 +1622,19 @@ export class WorkflowService {
         closeSync(journalFd)
       }
       const writer = new JournalWriter(journalPath)
-      const run = this.core.createActiveRun(header, detail, writer)
-      this.core.active.set(runId, run)
-      let headerSaved = false
-      try {
-        await this.repo.saveDetail(detail)
-        headerSaved = true
-        this.repo.saveHeader(header)
-        await this.repo.flush()
-      } catch (error) {
-        await writer.close().catch(() => {})
-        if (!headerSaved) {
-          try {
-            unlinkSync(journalPath)
-          } catch {
-            // Best-effort cleanup of unreferenced empty journal when detail write fails before header save.
+      const run = await this.core.registerAndPersistActiveRun(header, detail, {
+        writer,
+        onRollback: async (headerSaved) => {
+          await writer.close().catch(() => {})
+          if (!headerSaved) {
+            try {
+              unlinkSync(journalPath)
+            } catch {
+              // Best-effort cleanup of unreferenced empty journal when detail write fails before header save.
+            }
           }
-        }
-        this.core.active.delete(runId)
-        this.core.resolveActiveDone(run)
-        throw error
-      }
+        },
+      })
       const startedSummary = this.core.liveSummaryOf(run)
       this.core.emitEventSafe('workflow.updated', { run: startedSummary })
       await this.core.notifyRunStarted(startedSummary)

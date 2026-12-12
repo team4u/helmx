@@ -81,8 +81,8 @@ function skipWhitespaceAndComments(source: string, start: number): number {
   return i
 }
 
-/** Find the first real (non-comment, non-string, top-level) `export const meta =` declaration. */
-function findMetaDeclaration(source: string): { exportAt: number; afterEquals: number } | undefined {
+/** Scan top-level JS code (outside comments, strings, templates, `{...}`) until `onTopLevel` hits. */
+function scanTopLevelCode<T>(source: string, onTopLevel: (i: number, c: string) => T | undefined): T | undefined {
   let i = 0
   let braceDepth = 0
   while (i < source.length) {
@@ -126,21 +126,27 @@ function findMetaDeclaration(source: string): { exportAt: number; afterEquals: n
       i++
       continue
     }
-    if (braceDepth === 0 && source.startsWith('export', i) && !isIdentChar(source[i - 1]) && !isIdentChar(source[i + 6])) {
-      const p1 = skipWhitespaceAndComments(source, i + 6)
-      if (source.startsWith('const', p1) && !isIdentChar(source[p1 + 5])) {
-        const p2 = skipWhitespaceAndComments(source, p1 + 5)
-        if (source.startsWith('meta', p2) && !isIdentChar(source[p2 + 4])) {
-          const p3 = skipWhitespaceAndComments(source, p2 + 4)
-          if (source[p3] === '=' && source[p3 + 1] !== '=') {
-            return { exportAt: i, afterEquals: p3 + 1 }
-          }
-        }
-      }
+    if (braceDepth === 0) {
+      const hit = onTopLevel(i, c)
+      if (hit !== undefined) return hit
     }
     i++
   }
   return undefined
+}
+
+/** Find the first real (non-comment, non-string, top-level) `export const meta =` declaration. */
+function findMetaDeclaration(source: string): { exportAt: number; afterEquals: number } | undefined {
+  return scanTopLevelCode(source, (i) => {
+    if (!source.startsWith('export', i) || isIdentChar(source[i - 1]) || isIdentChar(source[i + 6])) return undefined
+    const p1 = skipWhitespaceAndComments(source, i + 6)
+    if (!source.startsWith('const', p1) || isIdentChar(source[p1 + 5])) return undefined
+    const p2 = skipWhitespaceAndComments(source, p1 + 5)
+    if (!source.startsWith('meta', p2) || isIdentChar(source[p2 + 4])) return undefined
+    const p3 = skipWhitespaceAndComments(source, p2 + 4)
+    if (source[p3] === '=' && source[p3 + 1] !== '=') return { exportAt: i, afterEquals: p3 + 1 }
+    return undefined
+  })
 }
 
 export function hasMetaDeclaration(source: string): boolean {
@@ -344,58 +350,16 @@ function assertPhases(value: unknown): WorkflowPhaseMeta[] | undefined {
 
 /** Returns true when `source` contains a real (non-comment, non-string, top-level) `export default` declaration. */
 export function hasDefaultExport(source: string): boolean {
-  let i = 0
-  let braceDepth = 0
-  while (i < source.length) {
-    const c = source[i]!
-    const next = source[i + 1]
-    if (c === '/' && next === '/') {
-      i += 2
-      while (i < source.length && source[i] !== '\n') i++
-      continue
-    }
-    if (c === '/' && next === '*') {
-      i += 2
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) i++
-      i += 2
-      continue
-    }
-    if (c === "'" || c === '"') {
-      const quote = c
-      i++
-      while (i < source.length && source[i] !== quote && source[i] !== '\n') {
-        i += source[i] === '\\' ? 2 : 1
+  return (
+    scanTopLevelCode(source, (i, c) => {
+      if (c !== 'e' || !source.startsWith('export', i) || isIdentChar(source[i - 1]) || isIdentChar(source[i + 6])) {
+        return undefined
       }
-      i++
-      continue
-    }
-    if (c === '`') {
-      i++
-      while (i < source.length && source[i] !== '`') {
-        i += source[i] === '\\' ? 2 : 1
-      }
-      i++
-      continue
-    }
-    if (c === '{') {
-      braceDepth++
-      i++
-      continue
-    }
-    if (c === '}') {
-      if (braceDepth > 0) braceDepth--
-      i++
-      continue
-    }
-    if (braceDepth === 0 && c === 'e' && source.startsWith('export', i) && !isIdentChar(source[i - 1]) && !isIdentChar(source[i + 6])) {
       const afterExport = skipWhitespaceAndComments(source, i + 6)
-      if (source.startsWith('default', afterExport) && !isIdentChar(source[afterExport + 7])) {
-        return true
-      }
-    }
-    i++
-  }
-  return false
+      if (source.startsWith('default', afterExport) && !isIdentChar(source[afterExport + 7])) return true
+      return undefined
+    }) === true
+  )
 }
 
 export function extractMeta(source: string): MetaExtraction {

@@ -19,6 +19,7 @@ import {
   compareCodeUnit,
   errorMessageOf,
   HelmxError,
+  isAbsoluteTargetPath,
   isValidNodeId,
   redactJsonValue,
   type PluginKvHandle,
@@ -33,7 +34,7 @@ import {
   type WorkflowRunStatus,
   type WorkflowRunSummary,
 } from '../../contracts.js'
-import type { RunDetail, RunHeader, RunPhase } from './types.js'
+import type { DslWorkflowRunHeader, RunDetail, RunHeader, RunPhase } from './types.js'
 
 export const REDACTED_VALUE_MARKER = '[REDACTED]'
 
@@ -237,77 +238,117 @@ export function createMemoryKvStore<T = unknown>(): PluginKvHandle<T> {
   }
 }
 
+export function assertValidNodeIdOption(nodeId: unknown): string | undefined {
+  if (nodeId === undefined) return undefined
+  if (!isValidNodeId(nodeId)) {
+    throw new HelmxError('validation_error', `nodeId 格式非法：${String(nodeId)}`, 400, { nodeId })
+  }
+  return nodeId
+}
+
+export function assertValidAbsoluteCwd(cwd: unknown): string | undefined {
+  if (cwd === undefined) return undefined
+  if (typeof cwd !== 'string' || cwd.trim() === '' || !isAbsoluteTargetPath(cwd)) {
+    throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(cwd)}）`, 400, { cwd })
+  }
+  return cwd
+}
+
+export async function assertValidProfileId(
+  profileId: unknown,
+  hasProfile: ((id: string) => boolean | Promise<boolean>) | undefined,
+  options?: { emptyMessage?: string; emptyDetails?: Record<string, unknown> },
+): Promise<string | undefined> {
+  if (profileId === undefined) return undefined
+  if (typeof profileId !== 'string' || profileId.trim() === '') {
+    throw new HelmxError(
+      'validation_error',
+      options?.emptyMessage ?? 'profileId 必须为非空字符串',
+      400,
+      options?.emptyDetails,
+    )
+  }
+  const trimmed = profileId.trim()
+  if (hasProfile !== undefined && !(await hasProfile(trimmed))) {
+    throw new HelmxError('validation_error', `profileId 不存在：${trimmed}`, 400, { profileId: trimmed })
+  }
+  return trimmed
+}
+
+export function applyNodeModelSpec(
+  node: WorkflowNodeState,
+  model: string | undefined,
+  thinkingLevel: string | undefined,
+): void {
+  if (model !== undefined) node.model = model
+  if (thinkingLevel !== undefined) node.thinkingLevel = thinkingLevel
+  else delete node.thinkingLevel
+}
+
+export function recordCompletedResult(header: RunHeader, detail: RunDetail, value: unknown): void {
+  detail.result = value
+  header.hasResult = true
+  const preview = formatResultPreview(value)
+  if (preview !== '') header.resultPreview = preview
+  else delete header.resultPreview
+}
+
+export function presetLastRunOfHeader(
+  header: DslWorkflowRunHeader,
+  includePreview = true,
+): WorkflowPresetLastRun {
+  return {
+    id: header.id,
+    status: header.status,
+    createdAt: header.createdAt,
+    updatedAt: header.updatedAt,
+    ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
+    ...(includePreview && header.resultPreview !== undefined ? { resultPreview: header.resultPreview } : {}),
+    ...(header.error !== undefined ? { error: header.error } : {}),
+  }
+}
+
 function validateHeader(key: string, value: unknown): RunHeader {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header is not an object`, 500, { runId: key })
+  const fail = (detail: string): never => {
+    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header ${detail}`, 500, { runId: key })
   }
+  const isPosInt = (v: unknown): boolean => Number.isInteger(v) && (v as number) >= 1
+  const isNonEmptyStr = (v: unknown): boolean => typeof v === 'string' && v.trim() !== ''
+
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('is not an object')
   const r = value as Record<string, unknown>
-  if (r['id'] !== key) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header id mismatch`, 500, { runId: key })
-  }
-  if (typeof r['name'] !== 'string') {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header name invalid`, 500, { runId: key })
-  }
-  if (r['kind'] !== 'workflow' && r['kind'] !== 'subagent') {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header kind invalid`, 500, { runId: key })
-  }
+  if (r['id'] !== key) fail('id mismatch')
+  if (typeof r['name'] !== 'string') fail('name invalid')
+  if (r['kind'] !== 'workflow' && r['kind'] !== 'subagent') fail('kind invalid')
   if (r['kind'] === 'subagent') {
-    if (!Number.isInteger(r['conversationId']) || (r['conversationId'] as number) < 1) {
-      throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header conversationId invalid`, 500, { runId: key })
-    }
-  } else if (
-    r['conversationId'] !== undefined &&
-    (!Number.isInteger(r['conversationId']) || (r['conversationId'] as number) < 1)
-  ) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header conversationId invalid`, 500, { runId: key })
+    if (!isPosInt(r['conversationId'])) fail('conversationId invalid')
+  } else if (r['conversationId'] !== undefined && !isPosInt(r['conversationId'])) {
+    fail('conversationId invalid')
   }
+  if (r['carrierConversationId'] !== undefined && !isPosInt(r['carrierConversationId'])) {
+    fail('carrierConversationId invalid')
+  }
+  if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) fail('nodeId invalid')
+  for (const field of ['cwd', 'profileId', 'presetId', 'presetName']) {
+    if (r[field] !== undefined && !isNonEmptyStr(r[field])) fail(`${field} invalid`)
+  }
+  if (typeof r['status'] !== 'string' || !VALID_STATUSES.has(r['status'])) fail('status invalid')
+  if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) fail('phase invalid')
+  if (typeof r['createdAt'] !== 'number' || !Number.isFinite(r['createdAt'])) fail('createdAt invalid')
+  if (typeof r['updatedAt'] !== 'number' || !Number.isFinite(r['updatedAt'])) fail('updatedAt invalid')
   if (
-    r['carrierConversationId'] !== undefined &&
-    (!Number.isInteger(r['carrierConversationId']) || (r['carrierConversationId'] as number) < 1)
+    r['settledAt'] !== undefined &&
+    (typeof r['settledAt'] !== 'number' || !Number.isFinite(r['settledAt']) || r['settledAt'] < 0)
   ) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header carrierConversationId invalid`, 500, { runId: key })
+    fail('settledAt invalid')
   }
-  if (r['nodeId'] !== undefined && !isValidNodeId(r['nodeId'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header nodeId invalid`, 500, { runId: key })
-  }
-  if (r['cwd'] !== undefined && (typeof r['cwd'] !== 'string' || r['cwd'].trim() === '')) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header cwd invalid`, 500, { runId: key })
-  }
-  if (r['profileId'] !== undefined && (typeof r['profileId'] !== 'string' || r['profileId'].trim() === '')) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header profileId invalid`, 500, { runId: key })
-  }
-  if (r['presetId'] !== undefined && (typeof r['presetId'] !== 'string' || r['presetId'].trim() === '')) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header presetId invalid`, 500, { runId: key })
-  }
-  if (r['presetName'] !== undefined && (typeof r['presetName'] !== 'string' || r['presetName'].trim() === '')) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header presetName invalid`, 500, { runId: key })
-  }
-  if (typeof r['status'] !== 'string' || !VALID_STATUSES.has(r['status'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header status invalid`, 500, { runId: key })
-  }
-  if (typeof r['phase'] !== 'string' || !VALID_PHASES.has(r['phase'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header phase invalid`, 500, { runId: key })
-  }
-  if (typeof r['createdAt'] !== 'number' || !Number.isFinite(r['createdAt'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header createdAt invalid`, 500, { runId: key })
-  }
-  if (typeof r['updatedAt'] !== 'number' || !Number.isFinite(r['updatedAt'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header updatedAt invalid`, 500, { runId: key })
-  }
-  if (r['settledAt'] !== undefined && (typeof r['settledAt'] !== 'number' || !Number.isFinite(r['settledAt']) || r['settledAt'] < 0)) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header settledAt invalid`, 500, { runId: key })
-  }
-  if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header errorCode invalid`, 500, { runId: key })
-  }
-  if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header resumable invalid`, 500, { runId: key })
-  }
+  if (r['errorCode'] !== undefined && typeof r['errorCode'] !== 'string') fail('errorCode invalid')
+  if (r['resumable'] !== undefined && typeof r['resumable'] !== 'boolean') fail('resumable invalid')
   if (r['nonResumableCode'] !== undefined && !isWorkflowNonResumableCode(r['nonResumableCode'])) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header nonResumableCode invalid`, 500, { runId: key })
+    fail('nonResumableCode invalid')
   }
   if (r['kind'] === 'workflow' && (typeof r['journalPath'] !== 'string' || r['journalPath'] === '')) {
-    throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header journalPath invalid`, 500, { runId: key })
+    fail('journalPath invalid')
   }
   if (r['skillSource'] !== undefined) {
     const s = r['skillSource']
@@ -315,12 +356,10 @@ function validateHeader(key: string, value: unknown): RunHeader {
       s === null ||
       typeof s !== 'object' ||
       Array.isArray(s) ||
-      typeof (s as Record<string, unknown>)['skillId'] !== 'string' ||
-      ((s as Record<string, unknown>)['skillId'] as string).trim() === '' ||
-      typeof (s as Record<string, unknown>)['path'] !== 'string' ||
-      ((s as Record<string, unknown>)['path'] as string).trim() === ''
+      !isNonEmptyStr((s as Record<string, unknown>)['skillId']) ||
+      !isNonEmptyStr((s as Record<string, unknown>)['path'])
     ) {
-      throw new HelmxError('workflow_record_corrupt', `workflow run ${key} header skillSource invalid`, 500, { runId: key })
+      fail('skillSource invalid')
     }
   }
   return value as RunHeader
@@ -580,31 +619,30 @@ export class RunRepository {
       return cached
     }
     const path = this.detailPathFor(header.id)
+    const fail: (message: string) => never = (message) => {
+      throw new HelmxError('workflow_record_corrupt', message, 500, { runId: header.id, path })
+    }
     let raw: string
     try {
       raw = readFileSync(path, 'utf-8')
     } catch (error) {
       const err = error as NodeJS.ErrnoException
       if (err.code === 'ENOENT') return { id: header.id }
-      throw new HelmxError('workflow_record_corrupt', `failed to read workflow detail ${path}: ${err.message}`, 500, {
-        runId: header.id,
-        path,
-      })
+      fail(`failed to read workflow detail ${path}: ${err.message}`)
     }
     let parsed: unknown
     try {
       parsed = JSON.parse(raw)
     } catch (error) {
-      throw new HelmxError('workflow_record_corrupt', `workflow detail ${path} is invalid JSON: ${errorMessageOf(error)}`, 500, {
-        runId: header.id,
-        path,
-      })
+      fail(`workflow detail ${path} is invalid JSON: ${errorMessageOf(error)}`)
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed as Record<string, unknown>)['id'] !== header.id) {
-      throw new HelmxError('workflow_record_corrupt', `workflow detail ${path} has corrupted shape or id mismatch`, 500, {
-        runId: header.id,
-        path,
-      })
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      (parsed as Record<string, unknown>)['id'] !== header.id
+    ) {
+      fail(`workflow detail ${path} has corrupted shape or id mismatch`)
     }
     const detail = parsed as RunDetail
     if (
@@ -612,10 +650,7 @@ export class RunRepository {
       detail.subagentSpec.nodeId !== undefined &&
       !isValidNodeId(detail.subagentSpec.nodeId)
     ) {
-      throw new HelmxError('workflow_record_corrupt', `workflow detail ${path} has invalid subagentSpec.nodeId`, 500, {
-        runId: header.id,
-        path,
-      })
+      fail(`workflow detail ${path} has invalid subagentSpec.nodeId`)
     }
     this.cacheDetail(detail)
     return detail
@@ -718,15 +753,7 @@ export class RunRepository {
       if (header.kind !== 'workflow' || header.presetId === undefined) continue
       const existing = latest.get(header.presetId)
       if (existing === undefined || header.createdAt > existing.createdAt) {
-        latest.set(header.presetId, {
-          id: header.id,
-          status: header.status,
-          createdAt: header.createdAt,
-          updatedAt: header.updatedAt,
-          ...(header.settledAt !== undefined ? { settledAt: header.settledAt } : {}),
-          ...(header.resultPreview !== undefined ? { resultPreview: header.resultPreview } : {}),
-          ...(header.error !== undefined ? { error: header.error } : {}),
-        })
+        latest.set(header.presetId, presetLastRunOfHeader(header))
       }
     }
     return latest

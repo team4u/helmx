@@ -38,61 +38,38 @@ export interface AgentJournalKeyInput {
   nodeId?: string
 }
 
+const AGENT_KEY_OPTIONAL_FIELDS = [
+  'label', 'model', 'agentType', 'effort', 'isolation', 'gate',
+  'resume', 'attachments', 'schema', 'maxSubagentDepth', 'cwd', 'nodeId',
+] as const
+
+function sha256Prefix(value: unknown): string {
+  return createHash('sha256').update(canonicalJsonStringify(value)).digest('hex').slice(0, 32)
+}
+
 /** Stable v5 canonical-object fingerprint: key-order invariant, distinguishing omitted vs empty attachments. */
 export function agentJournalKey(input: AgentJournalKeyInput): string {
-  const payload: Record<string, unknown> = {
-    v: 5,
-    prompt: input.prompt,
+  const payload: Record<string, unknown> = { v: 5, prompt: input.prompt }
+  for (const field of AGENT_KEY_OPTIONAL_FIELDS) {
+    if (input[field] !== undefined) payload[field] = input[field]
   }
-  if (input.label !== undefined) payload['label'] = input.label
-  if (input.model !== undefined) payload['model'] = input.model
-  if (input.agentType !== undefined) payload['agentType'] = input.agentType
-  if (input.effort !== undefined) payload['effort'] = input.effort
-  if (input.isolation !== undefined) payload['isolation'] = input.isolation
-  if (input.gate !== undefined) payload['gate'] = input.gate
-  if (input.resume !== undefined) payload['resume'] = input.resume
-  if (input.attachments !== undefined) payload['attachments'] = input.attachments
-  if (input.schema !== undefined) payload['schema'] = input.schema
-  if (input.maxSubagentDepth !== undefined) payload['maxSubagentDepth'] = input.maxSubagentDepth
-  if (input.cwd !== undefined) payload['cwd'] = input.cwd
-  if (input.nodeId !== undefined) payload['nodeId'] = input.nodeId
-  return createHash('sha256').update(canonicalJsonStringify(payload)).digest('hex').slice(0, 32)
+  return sha256Prefix(payload)
 }
 
 export function actionJournalKey(actionId: string, input: unknown): string {
-  return createHash('sha256')
-    .update(canonicalJsonStringify(['action', actionId, input ?? {}]))
-    .digest('hex')
-    .slice(0, 32)
+  return sha256Prefix(['action', actionId, input ?? {}])
 }
 
 export function sleepJournalKey(durationMs: number): string {
-  return createHash('sha256')
-    .update(canonicalJsonStringify(['sleep', durationMs]))
-    .digest('hex')
-    .slice(0, 32)
+  return sha256Prefix(['sleep', durationMs])
 }
 
 export function nodeScriptJournalKey(input: {
-  name: string
-  script: string
-  args: unknown
-  nodeId?: string
-  cwd?: string
+  name: string; script: string; args: unknown; nodeId?: string; cwd?: string
 }): string {
-  return createHash('sha256')
-    .update(
-      canonicalJsonStringify([
-        'node-script',
-        input.name,
-        input.script,
-        input.args ?? null,
-        input.nodeId ?? null,
-        input.cwd ?? null,
-      ]),
-    )
-    .digest('hex')
-    .slice(0, 32)
+  return sha256Prefix([
+    'node-script', input.name, input.script, input.args ?? null, input.nodeId ?? null, input.cwd ?? null,
+  ])
 }
 
 export function journalCoordKey(scope: JournalScope, attempt = 1): string {
@@ -500,24 +477,26 @@ export class JournalReplay {
     return this.settled.get(journalCoordKey(scope, attempt))
   }
 
-  startedSleep(scope: JournalScope, key?: string): StartedSleepEntry | undefined {
-    if (this.isBroken(scope.scopePath)) return undefined
-    const coord = journalCoordKey(scope, 1)
-    if (this.settled.has(coord)) return undefined
-    const started = this.startedSleeps.get(coord)
-    if (started === undefined) return undefined
-    if (key !== undefined && started.key !== key) return undefined
-    return started
-  }
-
-  startedAgent(scope: JournalScope, attempt = 1, key?: string): StartedAgentEntry | undefined {
+  private lookupStarted<T extends { key: string }>(
+    map: Map<string, T>,
+    scope: JournalScope,
+    attempt: number,
+    key?: string,
+  ): T | undefined {
     if (this.isBroken(scope.scopePath)) return undefined
     const coord = journalCoordKey(scope, attempt)
     if (this.settled.has(coord)) return undefined
-    const started = this.startedAgents.get(coord)
-    if (started === undefined) return undefined
-    if (key !== undefined && started.key !== key) return undefined
+    const started = map.get(coord)
+    if (started === undefined || (key !== undefined && started.key !== key)) return undefined
     return started
+  }
+
+  startedSleep(scope: JournalScope, key?: string): StartedSleepEntry | undefined {
+    return this.lookupStarted(this.startedSleeps, scope, 1, key)
+  }
+
+  startedAgent(scope: JournalScope, attempt = 1, key?: string): StartedAgentEntry | undefined {
+    return this.lookupStarted(this.startedAgents, scope, attempt, key)
   }
 
   unsettledStartedAgents(): StartedAgentEntry[] {

@@ -487,6 +487,17 @@ function assertObjectRecord(value: unknown, message: string): Record<string, unk
   return value as Record<string, unknown>
 }
 
+function assertAllowedKeys(
+  obj: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  formatError: (key: string) => string,
+  extraAllowed?: string,
+): void {
+  for (const key of Object.keys(obj)) {
+    if (key !== extraAllowed && !allowed.has(key)) throw new ScriptCallOptionError(formatError(key))
+  }
+}
+
 /** Single-source option validation for `agent()`, `agent.withMeta()`, and `goal()`. */
 export function validateAgentCallOptions(
   rawPrompt: unknown,
@@ -497,12 +508,13 @@ export function validateAgentCallOptions(
   let optsObj: Record<string, unknown>
   if (goalMode) {
     const spec = assertObjectRecord(rawOpts, 'goal(spec) expects an options object.')
-    for (const key of Object.keys(spec)) {
-      if (key === 'objective' || AGENT_OPTION_KEYS.has(key)) continue
-      throw new ScriptCallOptionError(
-        `goal() spec.${key} is not a recognised option. Supported: objective, ${[...AGENT_OPTION_KEYS].join(', ')}.`,
-      )
-    }
+    const supported = `objective, ${[...AGENT_OPTION_KEYS].join(', ')}`
+    assertAllowedKeys(
+      spec,
+      AGENT_OPTION_KEYS,
+      (k) => `goal() spec.${k} is not a recognised option. Supported: ${supported}.`,
+      'objective',
+    )
     promptSource = requireOptionText(spec['objective'], 'goal() spec.objective')
     optsObj = {}
     for (const [k, v] of Object.entries(spec)) {
@@ -515,13 +527,12 @@ export function validateAgentCallOptions(
       rawOpts === undefined || rawOpts === null
         ? {}
         : assertObjectRecord(rawOpts, 'agent(prompt, opts) expects opts to be an object.')
-    for (const key of Object.keys(optsObj)) {
-      if (!AGENT_OPTION_KEYS.has(key)) {
-        throw new ScriptCallOptionError(
-          `agent() opts.${key} is not a recognised option. Supported: ${[...AGENT_OPTION_KEYS].join(', ')}.`,
-        )
-      }
-    }
+    const supported = [...AGENT_OPTION_KEYS].join(', ')
+    assertAllowedKeys(
+      optsObj,
+      AGENT_OPTION_KEYS,
+      (k) => `agent() opts.${k} is not a recognised option. Supported: ${supported}.`,
+    )
   }
 
   const label = optionalOptionText(optsObj['label'], 'agent() opts.label')
@@ -655,13 +666,8 @@ export function validateActionCallOptions(
   let phase: string | undefined
   if (rawOpts !== undefined) {
     const opts = assertObjectRecord(rawOpts, 'action(actionId, input, opts) expects opts to be an object.')
-    for (const k of Object.keys(opts)) {
-      if (!ACTION_OPTION_KEYS.has(k)) {
-        throw new ScriptCallOptionError(
-          `action() unknown option '${k}'. Allowed: ${[...ACTION_OPTION_KEYS].join(', ')}.`,
-        )
-      }
-    }
+    const allowed = [...ACTION_OPTION_KEYS].join(', ')
+    assertAllowedKeys(opts, ACTION_OPTION_KEYS, (k) => `action() unknown option '${k}'. Allowed: ${allowed}.`)
     idempotent = optionalBoolOption(opts['idempotent'], 'action() opts.idempotent must be a boolean.')
     if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'action() opts.label')
     if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'action() opts.phase')
@@ -696,11 +702,11 @@ export function validateSleepCallOptions(rawMs: unknown, rawOpts: unknown): Vali
   let phase: string | undefined
   if (rawOpts !== undefined) {
     const opts = assertObjectRecord(rawOpts, 'sleep() opts must be an object.')
-    for (const key of Object.keys(opts)) {
-      if (!SLEEP_OPTION_KEYS.has(key)) {
-        throw new ScriptCallOptionError(`sleep() opts contains unknown key '${key}' (allowed: label, phase).`)
-      }
-    }
+    assertAllowedKeys(
+      opts,
+      SLEEP_OPTION_KEYS,
+      (k) => `sleep() opts contains unknown key '${k}' (allowed: label, phase).`,
+    )
     if (opts['label'] !== undefined) label = requireOptionText(opts['label'], 'sleep() opts.label')
     if (opts['phase'] !== undefined) phase = requireOptionText(opts['phase'], 'sleep() opts.phase')
   }
@@ -719,13 +725,12 @@ export interface ValidatedNodeWorkflowCallOptions {
 export function validateNodeWorkflowCallOptions(rawOpts: unknown): ValidatedNodeWorkflowCallOptions {
   if (rawOpts === undefined) return {}
   const opts = assertObjectRecord(rawOpts, 'workflow() opts must be an object.')
-  for (const key of Object.keys(opts)) {
-    if (!NODE_WORKFLOW_OPTION_KEYS.has(key)) {
-      throw new ScriptCallOptionError(
-        `workflow() opts contains unknown key '${key}' (allowed: nodeId, cwd, timeoutMs, idempotent, label, phase).`,
-      )
-    }
-  }
+  const allowed = 'nodeId, cwd, timeoutMs, idempotent, label, phase'
+  assertAllowedKeys(
+    opts,
+    NODE_WORKFLOW_OPTION_KEYS,
+    (k) => `workflow() opts contains unknown key '${k}' (allowed: ${allowed}).`,
+  )
   let nodeId: string | undefined
   if (opts['nodeId'] !== undefined) {
     if (typeof opts['nodeId'] !== 'string' || !isValidNodeId(opts['nodeId'])) {

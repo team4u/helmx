@@ -21,7 +21,6 @@ import {
 import { join, resolve } from 'node:path'
 import {
   HelmxError,
-  isAbsoluteTargetPath,
   isPlainObject,
   isValidNodeId,
   redactJsonValue,
@@ -47,7 +46,13 @@ import {
   validateWorkflowInputArgs,
   type WorkflowMeta,
 } from '../dsl/index.js'
-import { containsRedactedMarker, type WorkflowKvStore } from './run-repository.js'
+import {
+  assertValidAbsoluteCwd,
+  assertValidNodeIdOption,
+  assertValidProfileId,
+  containsRedactedMarker,
+  type WorkflowKvStore,
+} from './run-repository.js'
 
 export const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 export const SAFE_PRESET_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -547,33 +552,10 @@ export class PresetStore {
       })
     }
 
-    let nodeId: string | undefined
-    if (payload.nodeId !== undefined) {
-      if (!isValidNodeId(payload.nodeId)) {
-        throw new HelmxError('validation_error', `nodeId 格式非法：${String(payload.nodeId)}`, 400, { nodeId: payload.nodeId })
-      }
-      if (payload.nodeId !== 'local') nodeId = payload.nodeId
-    }
-
-    let cwd: string | undefined
-    if (payload.cwd !== undefined) {
-      if (typeof payload.cwd !== 'string' || payload.cwd.trim() === '' || !isAbsoluteTargetPath(payload.cwd)) {
-        throw new HelmxError('validation_error', `cwd 必须是非空绝对路径（收到 ${String(payload.cwd)}）`, 400, { cwd: payload.cwd })
-      }
-      cwd = payload.cwd
-    }
-
-    let profileId: string | undefined
-    if (payload.profileId !== undefined) {
-      if (typeof payload.profileId !== 'string' || payload.profileId.trim() === '') {
-        throw new HelmxError('validation_error', 'profileId 必须为非空字符串', 400)
-      }
-      const trimmedProfile = payload.profileId.trim()
-      if (this.hasProfile !== undefined && !(await this.hasProfile(trimmedProfile))) {
-        throw new HelmxError('validation_error', `profileId 不存在：${trimmedProfile}`, 400, { profileId: trimmedProfile })
-      }
-      profileId = trimmedProfile
-    }
+    const validatedNodeId = assertValidNodeIdOption(payload.nodeId)
+    const nodeId = validatedNodeId !== undefined && validatedNodeId !== 'local' ? validatedNodeId : undefined
+    const cwd = assertValidAbsoluteCwd(payload.cwd)
+    const profileId = await assertValidProfileId(payload.profileId, this.hasProfile)
 
     let normalizedArgs: Record<string, unknown> | undefined
     if (payload.args !== undefined) {

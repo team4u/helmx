@@ -856,6 +856,19 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
   })
 
+  const requireTargetConversationId = (inputConvId: number | undefined, contextConvId: number | undefined): number => {
+    assertConversationIdConsistent(inputConvId, contextConvId)
+    const targetConversationId = inputConvId ?? contextConvId
+    if (targetConversationId === undefined) {
+      throw new HelmxError(
+        'validation_error',
+        '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）',
+        400,
+      )
+    }
+    return targetConversationId
+  }
+
   ctx.action<Infer<typeof SUBAGENT_ACTION_INPUT_SCHEMA>, unknown>({
     id: 'subagent',
     description:
@@ -870,15 +883,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
-      assertConversationIdConsistent(inputConvId, context.conversationId)
-      const targetConversationId = inputConvId ?? context.conversationId
-      if (targetConversationId === undefined) {
-        throw new HelmxError(
-          'validation_error',
-          '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）',
-          400,
-        )
-      }
+      const targetConversationId = requireTargetConversationId(inputConvId, context.conversationId)
       const outcome = await executeSubagentDispatch(ctx, dispatchDeps, rest as Record<string, unknown>, {
         conversationId: targetConversationId,
         ...(context.signal !== undefined ? { signal: context.signal } : {}),
@@ -902,15 +907,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
     },
     async handler(input, context) {
       const { conversationId: inputConvId, ...rest } = input
-      assertConversationIdConsistent(inputConvId, context.conversationId)
-      const targetConversationId = inputConvId ?? context.conversationId
-      if (targetConversationId === undefined) {
-        throw new HelmxError(
-          'validation_error',
-          '缺少目标会话 conversationId（需在会话或 MCP 上下文调用，或显式传入 conversationId / --current）',
-          400,
-        )
-      }
+      const targetConversationId = requireTargetConversationId(inputConvId, context.conversationId)
       const outcome = await executeWorkflowGraphDispatch(dispatchDeps, rest as Record<string, unknown>, {
         conversationId: targetConversationId,
         ...(context.signal !== undefined ? { signal: context.signal } : {}),

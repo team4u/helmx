@@ -33,7 +33,7 @@ import {
   writeRedactedStderr,
   type RunCoordinatorCore,
 } from './run-coordinator.js'
-import { childIdsOfHeader, formatResultPreview, newRunId } from './run-repository.js'
+import { applyNodeModelSpec, childIdsOfHeader, newRunId, recordCompletedResult } from './run-repository.js'
 import {
   abortChildConversation,
   deriveSubagentNameFromPrompt,
@@ -50,6 +50,25 @@ import type {
 
 const SUBAGENT_RESUME_PROMPT = '前次执行中断或未通过验收，请检查当前工作区状态并继续完成原任务。'
 const SUBAGENT_MODEL_SWITCH_PROMPT = '模型已切换，请基于当前工作区与会话上下文继续完成原任务。'
+
+function baseSpawnFromSpec(spec: PersistedSubagentSpec, runId?: string): Partial<AgentSpawnRequest> {
+  const hasMeta = runId !== undefined || spec.maxSubagentDepth !== undefined
+  return {
+    ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
+    ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
+    ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
+    ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
+    ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
+    ...(hasMeta
+      ? {
+          meta: withWorkflowSpawnMeta(undefined, {
+            ...(runId !== undefined ? { runId } : {}),
+            ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
+          }),
+        }
+      : {}),
+  }
+}
 
 export type SubagentSpawnMode =
   | { isReattach: false; originalRequest: AgentSpawnRequest }
@@ -83,7 +102,7 @@ export class SubagentRunDriver {
       replayedFrom?: string
     },
   ): Promise<{ run: WorkflowRunSummary; execution?: AgentExecutionInfo }> {
-    const { host, repo, cancellation, redact } = this.core.deps
+    const { host, cancellation, redact } = this.core.deps
     this.core.assertNotClosed()
     host.getConversation(request.parentConversationId)
     if (request.signal?.aborted) throw new HelmxError('aborted', 'spawn 请求在创建前已取消', 409)
@@ -156,18 +175,7 @@ export class SubagentRunDriver {
       nodes: [node],
     }
 
-    const run = this.core.createActiveRun(header, detail)
-    run.nodesByIndex.set(0, node)
-    this.core.active.set(runId, run)
-    try {
-      await repo.saveDetail(detail)
-      repo.saveHeader(header)
-      await repo.flush()
-    } catch (error) {
-      this.core.active.delete(runId)
-      this.core.resolveActiveDone(run)
-      throw error
-    }
+    const run = await this.core.registerAndPersistActiveRun(header, detail, { initialNode: node })
     this.core.emitEventSafe('workflow.updated', { run: this.core.liveSummaryOf(run) })
 
     const { horizonGate, preResolveError, getExecution } = this.driveSubagentRun(run, node, spec, {
@@ -228,14 +236,7 @@ export class SubagentRunDriver {
         parentConversationId: replayHeader.conversationId,
         prompt: SUBAGENT_RESUME_PROMPT,
         resume: resumeRef,
-        ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
-        ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
-        ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
-        ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
-        ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
-        ...(spec.maxSubagentDepth !== undefined
-          ? { meta: withWorkflowSpawnMeta(undefined, { maxSubagentDepth: spec.maxSubagentDepth }) }
-          : {}),
+        ...baseSpawnFromSpec(spec),
       }
       const started = await this.startBackgroundAgent(spawnReq, {
         ...(opts.parentToolCallId !== undefined ? { parentToolCallId: opts.parentToolCallId } : {}),
@@ -371,9 +372,11 @@ export class SubagentRunDriver {
       if (info.conversationId !== undefined) {
         node.conversationId = info.conversationId
         const resolvedSpec = readConversationModelSpec(host, info.conversationId)
-        if (resolvedSpec.model !== undefined) node.model = redact(resolvedSpec.model)
-        if (resolvedSpec.thinkingLevel !== undefined) node.thinkingLevel = resolvedSpec.thinkingLevel
-        else delete node.thinkingLevel
+        applyNodeModelSpec(
+          node,
+          resolvedSpec.model !== undefined ? redact(resolvedSpec.model) : undefined,
+          resolvedSpec.thinkingLevel,
+        )
         run.childConversations.add(info.conversationId)
         if (run.abort.signal.aborted && !this.core.isRunSuspending(run)) {
           abortChildConversation(host, run, info.conversationId)
@@ -462,24 +465,27 @@ export class SubagentRunDriver {
     }
 
     const convId = mode.isReattach ? header.execution?.conversationId : undefined
+    const sharedDriverFields = {
+      parentConversationId: header.conversationId,
+      agentId: spec.agentId,
+      ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
+      ...baseSpawnFromSpec(spec, run.runId),
+      onResolved,
+      ...(spec.gate !== undefined ? { onGateResult } : {}),
+    }
     const buildInitialProto = (signal: AbortSignal): AgentSpawnRequest =>
       mode.isReattach
         ? {
-            parentConversationId: header.conversationId,
+            ...sharedDriverFields,
             prompt: spec.prompt,
-            agentId: spec.agentId,
             requestId: spec.requestId,
-            ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
-            ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
-            ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
-            ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
-            ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
-            ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
             ...(convId !== undefined
               ? {
                   reattach: {
                     conversationId: convId,
-                    ...(header.execution?.effectiveCwd !== undefined ? { effectiveCwd: header.execution.effectiveCwd } : {}),
+                    ...(header.execution?.effectiveCwd !== undefined
+                      ? { effectiveCwd: header.execution.effectiveCwd }
+                      : {}),
                   },
                 }
               : {
@@ -491,12 +497,6 @@ export class SubagentRunDriver {
                   ...(spec.attachments !== undefined ? { attachments: spec.attachments } : {}),
                   ...(spec.resume !== undefined ? { resume: spec.resume } : {}),
                 }),
-            meta: withWorkflowSpawnMeta(undefined, {
-              runId: run.runId,
-              ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
-            }),
-            onResolved,
-            ...(spec.gate !== undefined ? { onGateResult } : {}),
             signal,
           }
         : {
@@ -557,9 +557,7 @@ export class SubagentRunDriver {
               const applied = await restartReq.options.applyModelUpdate(childId)
               const nextAttempt = (node.attempt ?? 1) + 1
               node.attempt = nextAttempt
-              node.model = redact(applied.model)
-              if (applied.thinkingLevel !== undefined) node.thinkingLevel = applied.thinkingLevel
-              else delete node.thinkingLevel
+              applyNodeModelSpec(node, redact(applied.model), applied.thinkingLevel)
               delete node.error
               gateResult = undefined
               spec.model = redact(applied.model)
@@ -578,25 +576,12 @@ export class SubagentRunDriver {
               if (run.abort.signal.aborted) currentTurnAbort.abort()
               const resumePrompt = restartReq.options.prompt ?? SUBAGENT_MODEL_SWITCH_PROMPT
               currentProto = {
-                parentConversationId: header.conversationId,
+                ...sharedDriverFields,
                 prompt: resumePrompt,
                 resume: String(childId),
-                agentId: spec.agentId,
                 requestId: `${spec.requestId}:restart:${nextAttempt}`,
-                ...(header.parentToolCallId !== undefined ? { parentToolCallId: header.parentToolCallId } : {}),
-                ...(spec.agentType !== undefined ? { agentType: spec.agentType } : {}),
-                ...(spec.isolation !== undefined ? { isolation: spec.isolation } : {}),
-                ...(spec.gate !== undefined ? { gate: spec.gate } : {}),
-                ...(spec.gateTimeoutMs !== undefined ? { gateTimeoutMs: spec.gateTimeoutMs } : {}),
-                ...(spec.schema !== undefined ? { schema: spec.schema } : {}),
                 model: applied.model,
                 ...(applied.thinkingLevel !== undefined ? { effort: applied.thinkingLevel } : {}),
-                meta: withWorkflowSpawnMeta(undefined, {
-                  runId: run.runId,
-                  ...(spec.maxSubagentDepth !== undefined ? { maxSubagentDepth: spec.maxSubagentDepth } : {}),
-                }),
-                onResolved,
-                ...(spec.gate !== undefined ? { onGateResult } : {}),
                 signal: currentTurnAbort.signal,
               }
               run.restartingInPlace = false
@@ -699,11 +684,7 @@ export class SubagentRunDriver {
           node.output = redactedVal
           header.status = 'completed'
           header.phase = 'settled'
-          header.hasResult = true
-          const preview = formatResultPreview(redactedVal)
-          if (preview !== '') header.resultPreview = preview
-          else delete header.resultPreview
-          run.detail.result = redactedVal
+          recordCompletedResult(header, run.detail, redactedVal)
           delete header.error
           delete header.errorCode
           delete header.resumable
@@ -731,9 +712,11 @@ export class SubagentRunDriver {
         }
         if (node.conversationId !== undefined) {
           const settledSpec = readConversationModelSpec(this.core.deps.host, node.conversationId)
-          if (settledSpec.model !== undefined) node.model = redact(settledSpec.model)
-          if (settledSpec.thinkingLevel !== undefined) node.thinkingLevel = settledSpec.thinkingLevel
-          else delete node.thinkingLevel
+          applyNodeModelSpec(
+            node,
+            settledSpec.model !== undefined ? redact(settledSpec.model) : undefined,
+            settledSpec.thinkingLevel,
+          )
         }
         header.nodes = [node]
         run.detail.nodes = [node]

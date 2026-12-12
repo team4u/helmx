@@ -24,7 +24,7 @@ import {
   type GuardedMutationExpectation,
 } from '@helmx/protocol'
 import type { WorkflowNodeState, WorkflowRunSummary } from '../contracts.js'
-import { isAncestorOrSelf } from './lineage.js'
+import { assertCallerInRunScope, assertEligibleHelmxChild, createSafeParentLookup } from './lineage.js'
 import {
   normalizeWorkflowThinkingLevel,
   type InPlaceSubagentRestartOptions,
@@ -118,68 +118,66 @@ export async function switchWorkflowModel(
 
   const run = ports.getRun(runId)
   const parentConvId = run.conversationId
-  const parentOf = (id: number): number | undefined => {
-    try {
-      return ports.getConversation(id).parentConversationId
-    } catch (error) {
-      if (error instanceof HelmxError && error.code === 'not_found') return undefined
-      throw error
-    }
-  }
+  const parentOf = createSafeParentLookup((id) => ports.getConversation(id))
 
   const caller = context.conversationId
-  if (caller !== undefined) {
-    if (parentConvId === undefined || !isAncestorOrSelf(parentConvId, caller, parentOf)) {
-      throw swErr(
-        'switch_model_out_of_scope',
-        `会话 ${caller} 无权切换运行 ${runId} 的模型：运行由会话 ${String(parentConvId ?? 'standalone')} 发起，仅其自身或祖先（或人工 HTTP/CLI）可操作`,
-        403,
-        { callerConversationId: caller, runConversationId: parentConvId, runId },
-      )
-    }
-  }
+  assertCallerInRunScope(
+    'switch_model',
+    runId,
+    caller,
+    parentConvId,
+    parentOf,
+    `会话 ${caller} 无权切换运行 ${runId} 的模型：运行由会话 ${String(parentConvId ?? 'standalone')} 发起，仅其自身或祖先（或人工 HTTP/CLI）可操作`,
+  )
 
   if (parentConvId !== undefined && ports.isConversationCancelling(parentConvId)) {
-    throw swErr(
-      'switch_model_run_cancelling',
-      `运行 ${runId} 所在子树正在级联取消，拒绝切换模型`,
-      409,
-      { runId, conversationId: parentConvId },
-    )
+    throw swErr('switch_model_run_cancelling', `运行 ${runId} 所在子树正在级联取消，拒绝切换模型`, 409, {
+      runId,
+      conversationId: parentConvId,
+    })
   }
 
   const lineageRoot = parentConvId ?? run.carrierConversationId
-  const assertChildEligible = (childId: number): ConversationSummary => {
-    const childSummary = ports.getConversation(childId)
-    if (lineageRoot !== undefined && (childId === lineageRoot || !isAncestorOrSelf(childId, lineageRoot, parentOf))) {
-      throw swErr(
-        'switch_model_lineage_mismatch',
-        `子会话 ${childId} 不在运行 ${runId} 发起会话 ${lineageRoot} 的后代树内，拒绝切换模型`,
-        403,
-        { runId, conversationId: childId, runConversationId: lineageRoot },
-      )
-    }
-    const ownership = ports.getConversationOwnership(childId)
-    if (ownership === 'human') {
-      throw swErr(
-        'switch_model_human_owned',
-        `子会话 ${childId} 归属 human（人类直连会话），拒绝经 workflow 自动化切换模型`,
-        403,
-        { runId, conversationId: childId, ownership },
-      )
-    }
-    if (ports.isConversationCancelling(childId)) {
-      throw swErr('switch_model_run_cancelling', `子会话 ${childId} 正在取消，拒绝切换模型`, 409, {
-        runId,
-        conversationId: childId,
-      })
-    }
-    return childSummary
-  }
+  const assertChildEligible = (childId: number): ConversationSummary =>
+    assertEligibleHelmxChild(ports, {
+      prefix: 'switch_model',
+      runId,
+      childId,
+      lineageRoot,
+      parentOf,
+      lineageMessage: (id, root) => `子会话 ${id} 不在运行 ${runId} 发起会话 ${root} 的后代树内，拒绝切换模型`,
+      humanOwnedMessage: (id) => `子会话 ${id} 归属 human（人类直连会话），拒绝经 workflow 自动化切换模型`,
+      cancellingMessage: (id) => `子会话 ${id} 正在取消，拒绝切换模型`,
+    }).childSummary
 
   const patch: ConversationPatch = {
     model,
     ...(effort !== undefined ? { thinkingLevel: effort } : {}),
+  }
+
+  const applyGuardedModelSwitch = async (
+    childId: number,
+    nodeId: string,
+    appliedMode: 'live' | 'idle',
+  ): Promise<SwitchModelActionOutput> => {
+    const updated = await ports.updateConversationGuarded(childId, patch, {
+      expectedOwnership: 'helmx',
+      rejectIfPendingAsk: true,
+    })
+    const effectiveEffort = normalizeWorkflowThinkingLevel(updated.thinkingLevel)
+    await ports.syncNodeModel(runId, nodeId, {
+      model: updated.model,
+      ...(effectiveEffort !== undefined ? { thinkingLevel: effectiveEffort } : {}),
+    })
+    return {
+      switched: true,
+      runId,
+      nodeId,
+      conversationId: childId,
+      model: updated.model,
+      ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
+      appliedMode,
+    }
   }
 
   const nodes = run.nodes ?? []
@@ -223,24 +221,7 @@ export async function switchWorkflowModel(
           { runId, status: run.status },
         )
       }
-      const updated = await ports.updateConversationGuarded(childId, patch, {
-        expectedOwnership: 'helmx',
-        rejectIfPendingAsk: true,
-      })
-      const effectiveEffort = normalizeWorkflowThinkingLevel(updated.thinkingLevel)
-      await ports.syncNodeModel(runId, targetNode.id, {
-        model: updated.model,
-        ...(effectiveEffort !== undefined ? { thinkingLevel: effectiveEffort } : {}),
-      })
-      return {
-        switched: true,
-        runId,
-        nodeId: targetNode.id,
-        conversationId: childId,
-        model: updated.model,
-        ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-        appliedMode: 'idle',
-      }
+      return applyGuardedModelSwitch(childId, targetNode.id, 'idle')
     }
 
     if (restart) {
@@ -271,24 +252,7 @@ export async function switchWorkflowModel(
       }
     }
 
-    const updated = await ports.updateConversationGuarded(childId, patch, {
-      expectedOwnership: 'helmx',
-      rejectIfPendingAsk: true,
-    })
-    const effectiveEffort = normalizeWorkflowThinkingLevel(updated.thinkingLevel)
-    await ports.syncNodeModel(runId, targetNode.id, {
-      model: updated.model,
-      ...(effectiveEffort !== undefined ? { thinkingLevel: effectiveEffort } : {}),
-    })
-    return {
-      switched: true,
-      runId,
-      nodeId: targetNode.id,
-      conversationId: childId,
-      model: updated.model,
-      ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-      appliedMode: 'live',
-    }
+    return applyGuardedModelSwitch(childId, targetNode.id, 'live')
   }
 
   // ---- DSL workflow run (kind !== 'subagent') ----
@@ -373,23 +337,5 @@ export async function switchWorkflowModel(
 
   const childId = targetNode.conversationId!
   assertChildEligible(childId)
-
-  const updated = await ports.updateConversationGuarded(childId, patch, {
-    expectedOwnership: 'helmx',
-    rejectIfPendingAsk: true,
-  })
-  const effectiveEffort = normalizeWorkflowThinkingLevel(updated.thinkingLevel)
-  await ports.syncNodeModel(runId, targetNode.id, {
-    model: updated.model,
-    ...(effectiveEffort !== undefined ? { thinkingLevel: effectiveEffort } : {}),
-  })
-  return {
-    switched: true,
-    runId,
-    nodeId: targetNode.id,
-    conversationId: childId,
-    model: updated.model,
-    ...(effectiveEffort !== undefined ? { effort: effectiveEffort } : {}),
-    appliedMode: 'live',
-  }
+  return applyGuardedModelSwitch(childId, targetNode.id, 'live')
 }

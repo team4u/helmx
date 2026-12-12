@@ -17,7 +17,7 @@ import {
 import { runTargetNodeScript, type RunNodeScriptOutput } from './node-script-runner.js'
 import { applyTerminalResumability, classifyRunFailureCode } from './recovery.js'
 import { parseDslNodeIndex, writeRedactedStderr, type RunCoordinatorCore } from './run-coordinator.js'
-import { formatResultPreview } from './run-repository.js'
+import { recordCompletedResult } from './run-repository.js'
 import { isProfileRestrictedToCwd, resolveWorkflowScriptSource } from './script-source.js'
 import { buildEngineHost } from './spawn-bridge.js'
 import type { ActiveRun, DslWorkflowRunHeader, RunDetail } from './types.js'
@@ -382,13 +382,7 @@ export class DslRunDriver {
             delete header.errorCode
             delete header.resumable
             delete header.nonResumableCode
-            if (result.result !== undefined) {
-              run.detail.result = result.result
-              header.hasResult = true
-              const preview = formatResultPreview(result.result)
-              if (preview !== '') header.resultPreview = preview
-              else delete header.resultPreview
-            }
+            if (result.result !== undefined) recordCompletedResult(header, run.detail, result.result)
             if (result.output !== '') run.detail.liveOutput = result.output
           } else {
             const isAborted =
@@ -455,12 +449,7 @@ export class DslRunDriver {
             delete header.errorCode
           }
           if (result.value !== undefined) {
-            const redactedVal = redactJsonValue(result.value, redact)
-            run.detail.result = redactedVal
-            header.hasResult = true
-            const preview = formatResultPreview(redactedVal)
-            if (preview !== '') header.resultPreview = preview
-            else delete header.resultPreview
+            recordCompletedResult(header, run.detail, redactJsonValue(result.value, redact))
           }
         } else {
           header.status = hostClosing ? 'aborted' : 'failed'

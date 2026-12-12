@@ -110,6 +110,29 @@ function parseStructuredOutput(text: string, compiled: CompiledSchema | undefine
   }
 }
 
+function applyModelAndThinking(node: WorkflowNodeState, model?: string, thinkingLevel?: string): void {
+  if (model !== undefined && model.trim() !== '') node.model = model.trim()
+  if (thinkingLevel !== undefined) {
+    const trimmed = thinkingLevel.trim()
+    if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
+    else delete node.thinkingLevel
+  }
+}
+
+function setNodeOutput(
+  node: WorkflowNodeState,
+  text: string,
+  compiledSchema: CompiledSchema | undefined,
+): unknown {
+  const parsedOutput = parseStructuredOutput(text, compiledSchema)
+  if (compiledSchema !== undefined) {
+    if (parsedOutput !== null) node.output = parsedOutput
+  } else if (text.trim() !== '') {
+    node.output = text
+  }
+  return parsedOutput
+}
+
 function applyExecutionToNode(
   node: WorkflowNodeState,
   info: AgentExecutionInfo | JournalAgentExecution,
@@ -120,12 +143,7 @@ function applyExecutionToNode(
   if (info.conversationId !== undefined) node.conversationId = info.conversationId
   if (info.executionId !== undefined) node.executionId = info.executionId
   if (info.effectiveCwd !== undefined) node.effectiveCwd = info.effectiveCwd
-  if (resolvedModel !== undefined && resolvedModel.trim() !== '') node.model = resolvedModel.trim()
-  if (resolvedThinkingLevel !== undefined) {
-    const trimmed = resolvedThinkingLevel.trim()
-    if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
-    else delete node.thinkingLevel
-  }
+  applyModelAndThinking(node, resolvedModel, resolvedThinkingLevel)
   if ('meta' in info && info.meta !== undefined) {
     const wt = extractWorktreeExecutionMeta(info)
     if (wt.worktree !== undefined) node.worktree = wt.worktree
@@ -459,12 +477,7 @@ async function replayCachedSuccess(
   node.settledAt = at
   node.durationMs = 0
   const replayedText = replayedEntry.text ?? ''
-  const parsedOutput = parseStructuredOutput(replayedText, compiledSchema)
-  if (compiledSchema !== undefined) {
-    if (parsedOutput !== null) node.output = parsedOutput
-  } else if (replayedText.trim() !== '') {
-    node.output = replayedText
-  }
+  const parsedOutput = setNodeOutput(node, replayedText, compiledSchema)
   ctx.incrementReplayedCount()
 
   const nativeResumeRef =
@@ -654,12 +667,7 @@ async function launchAgentAttempt(
     if (result.executionInfo !== undefined) {
       applyExecutionToNode(node, result.executionInfo, result.model, result.thinkingLevel)
     } else {
-      if (result.model !== undefined && result.model.trim() !== '') node.model = result.model.trim()
-      if (result.thinkingLevel !== undefined) {
-        const trimmed = result.thinkingLevel.trim()
-        if (trimmed !== '' && trimmed !== 'off') node.thinkingLevel = trimmed
-        else delete node.thinkingLevel
-      }
+      applyModelAndThinking(node, result.model, result.thinkingLevel)
     }
     if (result.gate !== undefined && node.gate === undefined) node.gate = result.gate
     if (result.ok) {
@@ -762,13 +770,8 @@ async function executeAndSettleAgent(
 
     if (result.ok) {
       const text = result.text ?? ''
-      const parsedOutput = parseStructuredOutput(text, compiledSchema)
       node.status = 'done'
-      if (compiledSchema !== undefined) {
-        if (parsedOutput !== null) node.output = parsedOutput
-      } else if (text.trim() !== '') {
-        node.output = text
-      }
+      const parsedOutput = setNodeOutput(node, text, compiledSchema)
       ctx.emitNode(index, node)
       await recordAttempt({
         index: state.index,
