@@ -58,8 +58,9 @@ const MAX_INPUT_STRING_CHARS = 16_384
 const MAX_INPUT_ARRAY_ITEMS = 64
 const MAX_INPUT_OBJECT_KEYS = 48
 const MAX_INPUT_DEPTH = 6
-// Bounded Myers edit budget (4x display row cap) so huge edits fall back in ~10ms without stalling the Hub.
-const MAX_PAIR_DIFF_EDIT_LENGTH = TOOL_DIFF_MAX_ROWS * 4
+// Deterministic cross-pair cell & Myers edit budgets so large/multi-pair replacements fall back in O(N) without stalling the Hub.
+const MAX_PAIR_DIFF_CELLS = 120_000
+const MAX_PAIR_DIFF_EDIT_LENGTH = TOOL_DIFF_MAX_ROWS * 2
 const MAX_PAIR_DIFF_TIMEOUT_MS = 250
 
 const BASH_TOOL_NAMES = new Set([
@@ -583,6 +584,9 @@ function createToolDiffBuilder(redact: (s: string) => string) {
       if (kind !== 'add') oldLine += 1
       if (kind !== 'remove') newLine += 1
     },
+    isBudgetExhausted(): boolean {
+      return budgetExhausted || rows.length >= TOOL_DIFF_MAX_ROWS
+    },
     markTruncated(): void {
       truncated = true
     },
@@ -614,6 +618,7 @@ function buildEditDiffFromPairs(
 ): ToolEditDiff | undefined {
   if (pairs.length === 0) return undefined
   const diff = createToolDiffBuilder(redact)
+  let remainingDiffCells = MAX_PAIR_DIFF_CELLS
 
   for (const pair of pairs) {
     if (pair.oldText === pair.newText) continue
@@ -622,25 +627,6 @@ function buildEditDiffFromPairs(
     const startLine = pair.startLine ?? fallbackStartLine ?? 1
     diff.seek(startLine, startLine)
 
-    const changes: ReadonlyArray<{ added?: boolean; removed?: boolean; value: readonly string[] }> | undefined =
-      oldLines.length > 0 && newLines.length > 0
-        ? diffArrays(oldLines, newLines, {
-            maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
-            timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
-          })
-        : [
-            { removed: true, value: oldLines },
-            { added: true, value: newLines },
-          ]
-    if (changes !== undefined) {
-      for (const change of changes) {
-        const kind = change.added ? 'add' : change.removed ? 'remove' : 'context'
-        for (const line of change.value) diff.push(kind, line)
-      }
-      continue
-    }
-
-    diff.markTruncated()
     let prefix = 0
     while (prefix < oldLines.length && prefix < newLines.length && oldLines[prefix] === newLines[prefix]) {
       prefix += 1
@@ -653,10 +639,38 @@ function buildEditDiffFromPairs(
     ) {
       suffix += 1
     }
+
     for (let i = 0; i < prefix; i += 1) diff.push('context', oldLines[i]!)
-    for (let i = prefix; i < oldLines.length - suffix; i += 1) diff.push('remove', oldLines[i]!)
-    for (let i = prefix; i < newLines.length - suffix; i += 1) diff.push('add', newLines[i]!)
-    for (let i = oldLines.length - suffix; i < oldLines.length; i += 1) diff.push('context', oldLines[i]!)
+
+    const midOldEnd = oldLines.length - suffix
+    const midNewEnd = newLines.length - suffix
+    const midOldLen = midOldEnd - prefix
+    const midNewLen = midNewEnd - prefix
+    let usedDiff = false
+    if (midOldLen > 0 && midNewLen > 0) {
+      const cells = midOldLen * midNewLen
+      if (!diff.isBudgetExhausted() && cells <= remainingDiffCells) {
+        remainingDiffCells -= cells
+        const changes = diffArrays(oldLines.slice(prefix, midOldEnd), newLines.slice(prefix, midNewEnd), {
+          maxEditLength: MAX_PAIR_DIFF_EDIT_LENGTH,
+          timeout: MAX_PAIR_DIFF_TIMEOUT_MS,
+        })
+        if (changes !== undefined) {
+          usedDiff = true
+          for (const change of changes) {
+            const kind = change.added ? 'add' : change.removed ? 'remove' : 'context'
+            for (const line of change.value) diff.push(kind, line)
+          }
+        }
+      }
+      if (!usedDiff) diff.markTruncated()
+    }
+    if (!usedDiff) {
+      for (let i = prefix; i < midOldEnd; i += 1) diff.push('remove', oldLines[i]!)
+      for (let i = prefix; i < midNewEnd; i += 1) diff.push('add', newLines[i]!)
+    }
+
+    for (let i = midOldEnd; i < oldLines.length; i += 1) diff.push('context', oldLines[i]!)
   }
 
   return diff.finish()

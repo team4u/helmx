@@ -36,7 +36,7 @@ export interface NameStatusEntry {
 }
 
 const COMMIT_SHA_RE = /^[0-9a-f]{7,64}$/i
-const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/
+const HUNK_HEADER_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
 
 /** Validate a repo-relative POSIX path from client/action input; rejects absolute paths, backslashes, traversal, and control chars. */
 export function validateRelativeGitPath(rawPath: unknown, fieldName = 'filePath'): string {

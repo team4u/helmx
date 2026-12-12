@@ -546,4 +546,114 @@ describe('ACP tool-call semantic normalization', () => {
     )
     assert.equal(crlfOnly.presentationMeta, undefined)
   })
+
+  test('edit unified diff accepts U+2028/U+2029 in hunk section headers without losing patches or falling back to pairs', () => {
+    const patchWithSep = [
+      '@@ -12,2 +12,2 @@ function demo(\u2028) {',
+      '-oldLine',
+      '+newLine',
+      ' keepLine',
+      '--- a/next.ts',
+      '+++ b/next.ts',
+      '@@ -25,1 +25,1 @@ section\u2029end',
+      '-old2',
+      '+new2',
+    ].join('\n')
+
+    const withCompetingPairs = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_u2028_pairs',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/sep.ts', oldText: 'pairOld\n', newText: 'pairNew\n', StartLine: 7 },
+        rawOutput: { output: patchWithSep },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const withPairsValid = validateEditToolResult(withCompetingPairs.presentationMeta)
+    assert.equal(withPairsValid.ok, true, withPairsValid.ok ? '' : withPairsValid.error)
+    if (withPairsValid.ok) {
+      assert.equal(withPairsValid.value.diff.firstChangedLine, 12)
+      assert.equal(withPairsValid.value.diff.addedLines, 2)
+      assert.equal(withPairsValid.value.diff.removedLines, 2)
+    }
+
+    const withoutPairs = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_u2028_only',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/sep.ts' }],
+        rawOutput: { output: patchWithSep },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const withoutPairsValid = validateEditToolResult(withoutPairs.presentationMeta)
+    assert.equal(withoutPairsValid.ok, true, withoutPairsValid.ok ? '' : withoutPairsValid.error)
+    if (withoutPairsValid.ok) {
+      assert.equal(withoutPairsValid.value.diff.firstChangedLine, 12)
+      assert.equal(withoutPairsValid.value.diff.rows.length, 5)
+    }
+  })
+
+  test('edit multi-pair diff applies cross-pair cell/display budgets and falls back linearly with accurate counts', () => {
+    const manyBigEdits = Array.from({ length: 10 }, (_, p) => ({
+      oldText: Array.from({ length: 650 }, (_, i) => `old-${p}-${i}`).join('\n'),
+      newText: Array.from({ length: 650 }, (_, i) => `new-${p}-${i}`).join('\n'),
+      startLine: p * 650 + 1,
+    }))
+    const bigMulti = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_multi_big_budget',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/big-multi.ts', edits: manyBigEdits },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const bigValid = validateEditToolResult(bigMulti.presentationMeta)
+    assert.equal(bigValid.ok, true, bigValid.ok ? '' : bigValid.error)
+    if (bigValid.ok) {
+      assert.equal(bigValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
+      assert.equal(bigValid.value.diff.addedLines, 6_500)
+      assert.equal(bigValid.value.diff.removedLines, 6_500)
+      assert.equal(bigValid.value.diff.firstChangedLine, 1)
+      assert.equal(bigValid.value.diff.truncated, true)
+    }
+
+    // Once pair 1 exhausts the 160-row display budget, pair 2 bypasses Myers diff and falls back to
+    // linear middle counting while still trimming its common prefix/suffix and keeping truncated=true.
+    const postDisplayBudget = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_post_display_budget',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: {
+          path: 'src/budget-tail.ts',
+          edits: [
+            {
+              oldText: '',
+              newText: Array.from({ length: TOOL_DIFF_MAX_ROWS }, (_, i) => `head-${i}`).join('\n'),
+              startLine: 1,
+            },
+            {
+              oldText: 'commonPrefix\na\nmid\nb\ncommonSuffix\n',
+              newText: 'commonPrefix\nx\nmid\ny\ncommonSuffix\n',
+              startLine: 300,
+            },
+          ],
+        },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const tailValid = validateEditToolResult(postDisplayBudget.presentationMeta)
+    assert.equal(tailValid.ok, true, tailValid.ok ? '' : tailValid.error)
+    if (tailValid.ok) {
+      assert.equal(tailValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
+      assert.equal(tailValid.value.diff.truncated, true)
+      // Linear fallback trims commonPrefix/commonSuffix, counting middle 3 lines (`a, mid, b` -> `x, mid, y`).
+      assert.equal(tailValid.value.diff.addedLines, TOOL_DIFF_MAX_ROWS + 3)
+      assert.equal(tailValid.value.diff.removedLines, 3)
+    }
+  })
 })

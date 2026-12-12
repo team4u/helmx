@@ -204,6 +204,37 @@ describe('git-diff validators and -z parsers', () => {
     ])
   })
 
+  it('parseUnifiedDiffHunks accepts U+2028/U+2029 in hunk section headers while preserving file header boundaries', () => {
+    const patch = [
+      '--- a/sep.ts',
+      '+++ b/sep.ts',
+      '@@ -12,2 +12,2 @@ function demo(\u2028) {',
+      '-oldA',
+      '+newA',
+      ' keepA',
+      '--- a/sep2.ts',
+      '+++ b/sep2.ts',
+      '@@ -20,1 +20,1 @@ label\u2029tail',
+      '-oldB',
+      '+newB',
+      '',
+    ].join('\n')
+    const hunks = parseUnifiedDiffHunks(patch)
+    assert.equal(hunks.length, 2)
+    assert.equal(hunks[0]!.oldStart, 12)
+    assert.equal(hunks[0]!.header, '@@ -12,2 +12,2 @@ function demo(\u2028) {')
+    assert.deepEqual(hunks[0]!.rows, [
+      { kind: 'remove', oldLine: 12, text: 'oldA' },
+      { kind: 'add', newLine: 12, text: 'newA' },
+      { kind: 'context', oldLine: 13, newLine: 13, text: 'keepA' },
+    ])
+    assert.equal(hunks[1]!.oldStart, 20)
+    assert.deepEqual(hunks[1]!.rows, [
+      { kind: 'remove', oldLine: 20, text: 'oldB' },
+      { kind: 'add', newLine: 20, text: 'newB' },
+    ])
+  })
+
   it('computeWordDiffSegments reconstructs lines verbatim and returns undefined above char budget', () => {
     const oldText = 'const answer = oldValue + 1'
     const newText = 'const answer = newValue + 2'
