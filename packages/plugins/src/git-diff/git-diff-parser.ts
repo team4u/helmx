@@ -338,7 +338,7 @@ export function parseGitLogZ(
   }
 }
 
-/** Parse a single-file unified diff patch into structured hunks with real old/new line numbers. */
+/** Parse a unified diff patch into structured hunks with real old/new line numbers. */
 export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
   const normalized = patch.replace(/\r\n/g, '\n')
   const lines = normalized.split('\n')
@@ -346,6 +346,8 @@ export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
   let current: GitDiffHunk | undefined
   let oldLine = 0
   let newLine = 0
+  let oldRemaining = 0
+  let newRemaining = 0
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!
@@ -357,6 +359,8 @@ export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
       const newLines = hunkMatch[4] !== undefined ? Number.parseInt(hunkMatch[4], 10) : 1
       oldLine = oldStart
       newLine = newStart
+      oldRemaining = oldLines
+      newRemaining = newLines
       current = {
         oldStart,
         oldLines,
@@ -371,20 +375,37 @@ export function parseUnifiedDiffHunks(patch: string): GitDiffHunk[] {
     if (current === undefined) continue
     // Ignore trailing split empty string after final newline.
     if (i === lines.length - 1 && line === '') continue
+    // Close the active hunk on subsequent file headers while preserving removed `-- ...` / added `++ ...` hunk lines.
+    if (
+      line.startsWith('diff --git ') ||
+      (line.startsWith('--- ') &&
+        (oldRemaining <= 0 ||
+          ((lines[i + 1]?.startsWith('+++ ') ?? false) &&
+            HUNK_HEADER_RE.test(lines[i + 2] ?? '') &&
+            (oldRemaining !== 1 || newRemaining !== 1)))) ||
+      (line.startsWith('+++ ') && newRemaining <= 0)
+    ) {
+      current = undefined
+      continue
+    }
     if (line.startsWith('\\ ')) continue
     if (line.startsWith('+')) {
       const row: GitDiffHunkRow = { kind: 'add', newLine, text: line.slice(1) }
       current.rows.push(row)
       newLine += 1
+      newRemaining -= 1
     } else if (line.startsWith('-')) {
       const row: GitDiffHunkRow = { kind: 'remove', oldLine, text: line.slice(1) }
       current.rows.push(row)
       oldLine += 1
+      oldRemaining -= 1
     } else if (line.startsWith(' ')) {
       const row: GitDiffHunkRow = { kind: 'context', oldLine, newLine, text: line.slice(1) }
       current.rows.push(row)
       oldLine += 1
       newLine += 1
+      oldRemaining -= 1
+      newRemaining -= 1
     }
   }
 

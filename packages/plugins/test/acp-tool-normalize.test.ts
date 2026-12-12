@@ -8,7 +8,12 @@
  */
 import assert from 'node:assert/strict'
 import { describe, test } from 'vitest'
-import { validateEditToolResult } from '@helmx/protocol'
+import {
+  TOOL_DIFF_MAX_ROW_CHARS,
+  TOOL_DIFF_MAX_ROWS,
+  TOOL_DIFF_MAX_TEXT_CHARS,
+  validateEditToolResult,
+} from '@helmx/protocol'
 import {
   extractBashExitHeader,
   normalizeAcpToolCall,
@@ -277,5 +282,268 @@ describe('ACP tool-call semantic normalization', () => {
       unwrapAcpToolOutput({ stdout: 'out', stderr: 'err', exit_code: 1 }, undefined),
       { text: 'out\nerr', exitCode: 1, diffs: [] },
     )
+  })
+
+  test('edit unified diff parses multi-hunk CRLF patches, redacts secrets, clamps zero-start deletions, and skips file headers', () => {
+    const patch = [
+      'diff --git a/src/a.ts b/src/a.ts',
+      '--- a/src/a.ts',
+      '+++ b/src/a.ts',
+      '@@ -10,3 +10,4 @@ function demo() {',
+      ' const keep = 1',
+      '-const secret = "SUPER_SECRET"',
+      '+const secret = "safe"',
+      '+const extra = true',
+      ' return keep',
+      '\\ No newline at end of file',
+      'diff --git a/src/b.ts b/src/b.ts',
+      '--- a/src/b.ts',
+      '+++ b/src/b.ts',
+      '@@ -1,2 +0,0 @@',
+      '-deleted1',
+      '-deleted2',
+    ].join('\r\n')
+
+    const step = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_unified_1',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/a.ts' }],
+        rawOutput: { output: patch },
+      },
+      { afterContentIndex: 1, nodeId: 'local', redact: secretRedact },
+    )
+
+    assert.ok(step.presentationMeta !== undefined)
+    const validated = validateEditToolResult(step.presentationMeta)
+    assert.equal(validated.ok, true, validated.ok ? '' : validated.error)
+    if (validated.ok) {
+      assert.equal(validated.value.diff.addedLines, 2)
+      assert.equal(validated.value.diff.removedLines, 3)
+      assert.equal(validated.value.diff.firstChangedLine, 11)
+      assert.equal(validated.value.diff.truncated, false)
+      assert.deepEqual(validated.value.diff.rows, [
+        { kind: 'context', oldLine: 10, newLine: 10, text: 'const keep = 1' },
+        { kind: 'remove', oldLine: 11, text: 'const secret = "[REDACTED]"' },
+        { kind: 'add', newLine: 11, text: 'const secret = "safe"' },
+        { kind: 'add', newLine: 12, text: 'const extra = true' },
+        { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' },
+        { kind: 'remove', oldLine: 1, text: 'deleted1' },
+        { kind: 'remove', oldLine: 2, text: 'deleted2' },
+      ])
+    }
+
+    const deleteOnly = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_unified_del',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/gone.ts' }],
+        rawOutput: { output: '@@ -1,2 +0,0 @@\n-line1\n-line2\n' },
+      },
+      { afterContentIndex: 1, nodeId: 'local', redact: identityRedact },
+    )
+    const delValid = validateEditToolResult(deleteOnly.presentationMeta)
+    assert.equal(delValid.ok, true, delValid.ok ? '' : delValid.error)
+    if (delValid.ok) {
+      assert.equal(delValid.value.diff.firstChangedLine, 1)
+      assert.equal(delValid.value.diff.removedLines, 2)
+      assert.equal(delValid.value.diff.addedLines, 0)
+    }
+  })
+
+  test('edit unified diff rejects malformed, context-only, or unsafe-line patches and falls back to pairs', () => {
+    for (const badOutput of [
+      'Updated @@ marker without hunk header',
+      '@@ -1,2 +1,2 @@\n same1\n same2\n',
+      '@@ -1,2 +1,2 @@\nnot prefixed\n',
+      '@@ -999999999999999999999,1 +1,1 @@\n-old\n+new\n',
+    ]) {
+      const noPairs = normalizeAcpToolCall(
+        {
+          toolCallId: 'tc_edit_bad_only',
+          kind: 'edit',
+          status: 'completed',
+          locations: [{ path: 'src/x.ts' }],
+          rawOutput: { output: badOutput },
+        },
+        { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+      )
+      assert.equal(noPairs.presentationMeta, undefined, `expected undefined for bad unified diff: ${badOutput}`)
+
+      const withPairs = normalizeAcpToolCall(
+        {
+          toolCallId: 'tc_edit_bad_fallback',
+          kind: 'edit',
+          status: 'completed',
+          rawInput: { path: 'src/x.ts', oldText: 'old\n', newText: 'new\n' },
+          rawOutput: { output: badOutput },
+        },
+        { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+      )
+      const valid = validateEditToolResult(withPairs.presentationMeta)
+      assert.equal(valid.ok, true, `expected pair fallback for bad unified diff: ${badOutput}`)
+      if (valid.ok) {
+        assert.equal(valid.value.diff.removedLines, 1)
+        assert.equal(valid.value.diff.addedLines, 1)
+      }
+    }
+  })
+
+  test('edit diff enforces TOOL_DIFF_MAX_ROWS, contiguous TOOL_DIFF_MAX_TEXT_CHARS, redact-before-clamp TOOL_DIFF_MAX_ROW_CHARS, and large-edit fallback', () => {
+    const manyAdds = ['@@ -0,0 +1,200 @@', ...Array.from({ length: 200 }, (_, i) => `+line ${i + 1}`)].join('\n')
+    const rowCapped = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_max_rows',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/big.ts' }],
+        rawOutput: { output: manyAdds },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const rowValid = validateEditToolResult(rowCapped.presentationMeta)
+    assert.equal(rowValid.ok, true)
+    if (rowValid.ok) {
+      assert.equal(rowValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
+      assert.equal(rowValid.value.diff.addedLines, 200)
+      assert.equal(rowValid.value.diff.truncated, true)
+    }
+
+    const chunkLine = 'a'.repeat(3_500)
+    const charOverflow = [
+      '@@ -0,0 +1,11 @@',
+      ...Array.from({ length: 10 }, () => `+${chunkLine}`),
+      '+short tail line',
+    ].join('\n')
+    const charCapped = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_max_chars',
+        kind: 'edit',
+        status: 'completed',
+        locations: [{ path: 'src/wide.ts' }],
+        rawOutput: { output: charOverflow },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const charValid = validateEditToolResult(charCapped.presentationMeta)
+    assert.equal(charValid.ok, true)
+    if (charValid.ok) {
+      const totalChars = charValid.value.diff.rows.reduce((sum, r) => sum + r.text.length, 0)
+      assert.ok(totalChars <= TOOL_DIFF_MAX_TEXT_CHARS)
+      assert.equal(charValid.value.diff.rows.length, 9)
+      assert.equal(charValid.value.diff.addedLines, 11)
+      assert.equal(charValid.value.diff.truncated, true)
+      assert.ok(charValid.value.diff.rows.every((r) => r.text !== 'short tail line'))
+    }
+
+    const secretAtBoundary = `${'x'.repeat(TOOL_DIFF_MAX_ROW_CHARS - 4)}SUPER_SECRET_TAIL`
+    const longRowStep = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_max_row_chars',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/long.ts', oldText: 'short\n', newText: `${secretAtBoundary}\n` },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: secretRedact },
+    )
+    const longValid = validateEditToolResult(longRowStep.presentationMeta)
+    assert.equal(longValid.ok, true)
+    if (longValid.ok) {
+      const added = longValid.value.diff.rows.find((r) => r.kind === 'add')
+      assert.ok(added !== undefined)
+      assert.equal(added.text.length, TOOL_DIFF_MAX_ROW_CHARS)
+      assert.equal(added.text.includes('SUPER_SECRET'), false)
+      assert.equal(longValid.value.diff.truncated, true)
+    }
+
+    const oldHuge = ['prefix1', 'prefix2', ...Array.from({ length: 1_200 }, (_, i) => `old-${i}`), 'suffix1'].join('\n')
+    const newHuge = ['prefix1', 'prefix2', ...Array.from({ length: 1_200 }, (_, i) => `new-${i}`), 'suffix1'].join('\n')
+    const hugePair = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_huge_fallback',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/huge.ts', oldText: oldHuge, newText: newHuge },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const hugeValid = validateEditToolResult(hugePair.presentationMeta)
+    assert.equal(hugeValid.ok, true, hugeValid.ok ? '' : hugeValid.error)
+    if (hugeValid.ok) {
+      assert.equal(hugeValid.value.diff.rows.length, TOOL_DIFF_MAX_ROWS)
+      assert.equal(hugeValid.value.diff.addedLines, 1_200)
+      assert.equal(hugeValid.value.diff.removedLines, 1_200)
+      assert.equal(hugeValid.value.diff.firstChangedLine, 3)
+      assert.equal(hugeValid.value.diff.truncated, true)
+      assert.deepEqual(hugeValid.value.diff.rows.slice(0, 3), [
+        { kind: 'context', oldLine: 1, newLine: 1, text: 'prefix1' },
+        { kind: 'context', oldLine: 2, newLine: 2, text: 'prefix2' },
+        { kind: 'remove', oldLine: 3, text: 'old-0' },
+      ])
+    }
+  })
+
+  test('edit pair diff preserves blank lines, supports multi-edits and pure add/delete, and treats CRLF-only changes as no-op', () => {
+    const blankRemoval = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_blank',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/blank.ts', oldText: 'a\n\nb\n', newText: 'a\nb\n' },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const blankValid = validateEditToolResult(blankRemoval.presentationMeta)
+    assert.equal(blankValid.ok, true)
+    if (blankValid.ok) {
+      assert.equal(blankValid.value.diff.removedLines, 1)
+      assert.equal(blankValid.value.diff.addedLines, 0)
+      assert.equal(blankValid.value.diff.firstChangedLine, 2)
+      assert.deepEqual(blankValid.value.diff.rows, [
+        { kind: 'context', oldLine: 1, newLine: 1, text: 'a' },
+        { kind: 'remove', oldLine: 2, text: '' },
+        { kind: 'context', oldLine: 3, newLine: 2, text: 'b' },
+      ])
+    }
+
+    const multiEdits = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_multi',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: {
+          path: 'src/multi.ts',
+          edits: [
+            { oldText: '', newText: 'added\n', startLine: 4 },
+            { oldText: 'removed\n', newText: '', startLine: 20 },
+          ],
+        },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    const multiValid = validateEditToolResult(multiEdits.presentationMeta)
+    assert.equal(multiValid.ok, true)
+    if (multiValid.ok) {
+      assert.equal(multiValid.value.diff.addedLines, 1)
+      assert.equal(multiValid.value.diff.removedLines, 1)
+      assert.equal(multiValid.value.diff.firstChangedLine, 4)
+      assert.deepEqual(multiValid.value.diff.rows, [
+        { kind: 'add', newLine: 4, text: 'added' },
+        { kind: 'remove', oldLine: 20, text: 'removed' },
+      ])
+    }
+
+    const crlfOnly = normalizeAcpToolCall(
+      {
+        toolCallId: 'tc_edit_crlf_noop',
+        kind: 'edit',
+        status: 'completed',
+        rawInput: { path: 'src/eol.ts', oldText: 'a\r\nb\r\n', newText: 'a\nb' },
+      },
+      { afterContentIndex: 0, nodeId: 'local', redact: identityRedact },
+    )
+    assert.equal(crlfOnly.presentationMeta, undefined)
   })
 })

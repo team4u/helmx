@@ -153,6 +153,57 @@ describe('git-diff validators and -z parsers', () => {
     assert.deepEqual(hunks[0]!.rows[4], { kind: 'context', oldLine: 12, newLine: 13, text: 'return keep' })
   })
 
+  it('parseUnifiedDiffHunks preserves --/++ hunk lines while closing hunks on subsequent file headers', () => {
+    const sqlPatch = [
+      'diff --git a/query.sql b/query.sql',
+      '--- a/query.sql',
+      '+++ b/query.sql',
+      '@@ -1,3 +1,3 @@',
+      ' SELECT 1;',
+      '--- old sql comment',
+      '+++ new marker',
+      ' SELECT 2;',
+      '--- a/second.sql',
+      '+++ b/second.sql',
+      '@@ -5,1 +5,1 @@',
+      '-DROP TABLE a;',
+      '+DROP TABLE b;',
+      'diff --git a/third.sql b/third.sql',
+      'index 111..222 100644',
+      '--- a/third.sql',
+      '+++ b/third.sql',
+      '@@ -1,4 +1,4 @@',
+      '-truncated old',
+      '+truncated new',
+      '--- a/fourth.sql',
+      '+++ b/fourth.sql',
+      '@@ -2,1 +2,1 @@',
+      '-x',
+      '+y',
+      '',
+    ].join('\n')
+    const hunks = parseUnifiedDiffHunks(sqlPatch)
+    assert.equal(hunks.length, 4)
+    assert.deepEqual(hunks[0]!.rows, [
+      { kind: 'context', oldLine: 1, newLine: 1, text: 'SELECT 1;' },
+      { kind: 'remove', oldLine: 2, text: '-- old sql comment' },
+      { kind: 'add', newLine: 2, text: '++ new marker' },
+      { kind: 'context', oldLine: 3, newLine: 3, text: 'SELECT 2;' },
+    ])
+    assert.deepEqual(hunks[1]!.rows, [
+      { kind: 'remove', oldLine: 5, text: 'DROP TABLE a;' },
+      { kind: 'add', newLine: 5, text: 'DROP TABLE b;' },
+    ])
+    assert.deepEqual(hunks[2]!.rows, [
+      { kind: 'remove', oldLine: 1, text: 'truncated old' },
+      { kind: 'add', newLine: 1, text: 'truncated new' },
+    ])
+    assert.deepEqual(hunks[3]!.rows, [
+      { kind: 'remove', oldLine: 2, text: 'x' },
+      { kind: 'add', newLine: 2, text: 'y' },
+    ])
+  })
+
   it('computeWordDiffSegments reconstructs lines verbatim and returns undefined above char budget', () => {
     const oldText = 'const answer = oldValue + 1'
     const newText = 'const answer = newValue + 2'
