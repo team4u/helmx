@@ -36,6 +36,7 @@ import {
   ACP_AGENTS_DOC,
   ACP_DEFAULT_IDLE_TIMEOUT_SEC,
   ACP_DEFAULT_MAX_CONCURRENT_SESSIONS,
+  ACP_EFFORT_ORDER,
   ACP_EXECUTIONS_KV,
   ACP_INSPECT_INPUT_SCHEMA,
   ACP_INSPECT_OUTPUT_SCHEMA,
@@ -70,6 +71,7 @@ import {
   type AcpAgentsDoc,
   type AcpApprovalMode,
   type AcpContextOccupancy,
+  type AcpEffortLevel,
   type AcpExecutionRecord,
   type AcpInspectInput,
   type AcpInspectOutput,
@@ -120,6 +122,7 @@ import {
 
 export {
   ACP_AGENTS_DOC,
+  ACP_EFFORT_ORDER,
   ACP_EXECUTIONS_KV,
   ACP_PLUGIN_ID,
   ACP_PROVIDER_ID,
@@ -138,6 +141,7 @@ export {
   type AcpBindingSummary,
   type AcpContextOccupancy,
   type AcpConversationBinding,
+  type AcpEffortLevel,
   type AcpExecutionRecord,
   type AcpInspectInput,
   type AcpInspectOutput,

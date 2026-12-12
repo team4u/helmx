@@ -38,16 +38,22 @@ import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import type { AssistantMessage, Message } from '@earendil-works/pi-ai'
 import {
   ACP_CLIENT_NAME,
+  ACP_EFFORT_ORDER,
   assertValidOptionalCwd,
   resolveAcpRequestedTarget,
   resolveAgentModelAndThinking,
   sanitizeAgentsDoc,
   type AcpAgentConfig,
+  type AcpModelOption,
 } from '../src/acp/contracts.js'
 import {
   AGY_SOFT_ERROR_MARKER,
+  aggregateEffortModelFamilies,
   buildInitializeParams,
+  closestEffort,
   extractAgySoftErrorDetail,
+  extractConfigOptionsState,
+  extractInlineModelEffort,
   findReadOnlySessionModeId,
   isAgyCommand,
   isAgentConfigDirtyForPool,
@@ -58,6 +64,7 @@ import {
   parseSessionOpenResult,
   prepareAcpLaunch,
   resolveDefaultSessionModeId,
+  sanitizeModelOptions,
   settleAcpUsage,
 } from '../src/acp/dialects.js'
 import { AcpJsonRpcTransport } from '../src/acp/protocol.js'
@@ -1012,5 +1019,288 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     })
     assert.equal(mcpChangedRoute.kind, 'fresh_new')
     assert.equal(mcpChangedRoute.reason, 'mcp_allow_changed')
+  })
+})
+
+describe('acp inline effort suffix lock, family aggregation, and configOptions extraction', () => {
+  test('extractInlineModelEffort & closestEffort handle case-insensitivity and tie-breaking toward higher effort', () => {
+    assert.deepEqual(ACP_EFFORT_ORDER, ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+    assert.deepEqual(extractInlineModelEffort('gemini-4-hydrogen-high'), {
+      baseId: 'gemini-4-hydrogen',
+      effort: 'high',
+    })
+    assert.deepEqual(extractInlineModelEffort('Gemini-4-Hydrogen-XHIGH'), {
+      baseId: 'Gemini-4-Hydrogen',
+      effort: 'xhigh',
+    })
+    assert.deepEqual(extractInlineModelEffort('gpt-oss-120b-medium'), {
+      baseId: 'gpt-oss-120b',
+      effort: 'medium',
+    })
+    assert.equal(extractInlineModelEffort('claude-opus-4-6'), undefined)
+    assert.equal(extractInlineModelEffort('high'), undefined)
+    assert.equal(extractInlineModelEffort('-high'), undefined)
+    assert.equal(extractInlineModelEffort('   -low'), undefined)
+
+    // Exact match preserves original casing
+    assert.equal(closestEffort('high', ['low', 'HIGH']), 'HIGH')
+    // Tie between low (idx 1) and high (idx 3) for medium (idx 2) breaks toward higher effort ('high')
+    assert.equal(closestEffort('medium', ['low', 'high']), 'high')
+    assert.equal(closestEffort('medium', ['high', 'low']), 'high')
+    // Out-of-range clamps cleanly
+    assert.equal(closestEffort('minimal', ['low', 'high']), 'low')
+    assert.equal(closestEffort('max', ['low', 'medium', 'high']), 'high')
+    assert.equal(closestEffort('xhigh', ['minimal', 'high']), 'high')
+    // Unknown or empty returns undefined
+    assert.equal(closestEffort('ultra', ['low', 'high']), undefined)
+    assert.equal(closestEffort('', ['low', 'high']), undefined)
+    assert.equal(closestEffort('high', []), undefined)
+  })
+
+  test('sanitizeModelOptions & projectAcpModels lock inline-suffixed models without effortModelIds to reasoning: false', () => {
+    const pollutedSavedModels: AcpModelOption[] = [
+      {
+        id: 'gemini-4-hydrogen-high',
+        displayName: 'Gemini 4 Hydrogen (High)',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'medium', 'high'],
+        contextWindow: 1_000_000,
+      },
+      {
+        id: 'gpt-oss-120b-medium',
+        displayName: 'GPT OSS 120B (Medium)',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'medium', 'high'],
+      },
+      {
+        id: 'gemini-4-argon',
+        displayName: 'Gemini 4 Argon',
+        thinkingOptionId: 'thought_level',
+        supportedThinkingValues: ['low', 'high'],
+      },
+      {
+        id: 'gemini-4-lithium',
+        displayName: 'Gemini 4 Lithium',
+        supportedThinkingValues: ['low', 'high'],
+        effortModelIds: { low: 'gemini-4-lithium-low', high: 'gemini-4-lithium-high' },
+        defaultEffort: 'high',
+      },
+    ]
+
+    const sanitized = sanitizeModelOptions(pollutedSavedModels)
+    assert.equal(sanitized[0]!.thinkingOptionId, undefined)
+    assert.equal(sanitized[0]!.supportedThinkingValues, undefined)
+    assert.equal(sanitized[0]!.contextWindow, 1_000_000)
+    assert.equal(sanitized[1]!.thinkingOptionId, undefined)
+    assert.equal(sanitized[1]!.supportedThinkingValues, undefined)
+    assert.deepEqual(sanitized[2]!.supportedThinkingValues, ['low', 'high'])
+    assert.deepEqual(sanitized[3]!.effortModelIds, {
+      low: 'gemini-4-lithium-low',
+      high: 'gemini-4-lithium-high',
+    })
+    assert.equal(sanitized[3]!.defaultEffort, 'high')
+
+    // Even if an already-saved unsanitized config is projected directly, projectAcpModels enforces the lock
+    const rawAgent: AcpAgentConfig = {
+      id: 'ext',
+      name: 'External',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: 'ext-cli',
+      args: ['acp'],
+      env: {},
+      secretEnvKeys: [],
+      approvalMode: 'auto',
+      idleTimeoutSec: 600,
+      maxConcurrentSessions: 4,
+      selectedModels: pollutedSavedModels,
+    }
+    const projected = projectAcpModels([rawAgent])
+    const hydro = projected.find((m) => m.id === 'ext/gemini-4-hydrogen-high')!
+    const gptOss = projected.find((m) => m.id === 'ext/gpt-oss-120b-medium')!
+    const argon = projected.find((m) => m.id === 'ext/gemini-4-argon')!
+    const lithium = projected.find((m) => m.id === 'ext/gemini-4-lithium')!
+
+    assert.equal(hydro.reasoning, false)
+    assert.equal(hydro.thinkingLevelMap, undefined)
+    assert.deepEqual(getSupportedThinkingLevels(hydro), ['off'])
+    assert.equal(gptOss.reasoning, false)
+    assert.equal(gptOss.thinkingLevelMap, undefined)
+    assert.deepEqual(getSupportedThinkingLevels(gptOss), ['off'])
+    assert.equal(argon.reasoning, true)
+    assert.deepEqual(getSupportedThinkingLevels(argon), ['off', 'low', 'high'])
+    assert.equal(lithium.reasoning, true)
+    assert.deepEqual(getSupportedThinkingLevels(lithium), ['off', 'low', 'high'])
+
+    // resolveAgentModelAndThinking ignores conversation default effort on locked inline-suffixed models
+    const resolvedLocked = resolveAgentModelAndThinking(
+      { ...rawAgent, selectedModels: sanitized, defaultThinkingLevel: 'medium' },
+      'gemini-4-hydrogen-high',
+      'medium',
+    )
+    assert.equal(resolvedLocked.modelOption.id, 'gemini-4-hydrogen-high')
+    assert.equal(resolvedLocked.thinkingLevel, undefined)
+
+    // resolveAgentModelAndThinking resolves closestEffort on effortModelIds families
+    const resolvedFamily = resolveAgentModelAndThinking(
+      { ...rawAgent, selectedModels: sanitized },
+      'gemini-4-lithium',
+      'medium',
+    )
+    assert.equal(resolvedFamily.modelOption.id, 'gemini-4-lithium')
+    assert.equal(resolvedFamily.thinkingLevel, 'high')
+  })
+
+  test('parseSessionOpenResult & aggregateEffortModelFamilies avoid suffixed pollution, collapse multi-variant families, and lock standalone variants', () => {
+    // 1. Bare family in configOptions.model is NOT polluted by suffixed variants in models.availableModels
+    const bareCatalog = parseSessionOpenResult({
+      sessionId: 'sess_bare_1',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-argon',
+          options: [
+            { value: 'gemini-4-argon', name: 'Gemini 4 Argon' },
+            { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+      models: {
+        currentModelId: 'gemini-4-argon',
+        availableModels: [
+          { id: 'gemini-4-argon-low', contextWindow: 1_000_000 },
+          { id: 'gemini-4-argon-high', contextWindow: 1_000_000 },
+          { id: 'gpt-oss-120b-medium', contextWindow: 128_000 },
+        ],
+      },
+    })
+    assert.deepEqual(
+      bareCatalog.models.map((m) => m.id),
+      ['gemini-4-argon', 'gpt-oss-120b-medium'],
+    )
+    assert.deepEqual(bareCatalog.models[0]!.supportedThinkingValues, ['low', 'high'])
+    assert.equal(bareCatalog.models[0]!.contextWindow, 1_000_000)
+    // thought_level MUST NOT be broadcast onto inline-suffixed gpt-oss-120b-medium
+    assert.equal(bareCatalog.models[1]!.supportedThinkingValues, undefined)
+    assert.equal(bareCatalog.models[1]!.thinkingOptionId, undefined)
+    assert.equal(bareCatalog.models[1]!.contextWindow, 128_000)
+
+    // 2. Flat probed suffixed variants collapse into clean families (>= 2 distinct efforts, no bare baseId)
+    const flatCatalog = parseSessionOpenResult({
+      sessionId: 'sess_flat_1',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-hydrogen-high',
+          options: [
+            { value: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+            { value: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+            { value: 'model-beta-low', name: 'Model Beta (Low)' },
+            { value: 'model-beta-medium', name: 'Model Beta (Medium)' },
+            { value: 'model-gamma-minimal', name: 'Model Gamma (Minimal)' },
+            { value: 'model-gamma-xhigh', name: 'Model Gamma (XHigh)' },
+            { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
+          ],
+        },
+      ],
+      models: {
+        availableModels: [
+          { id: 'gemini-4-hydrogen-high', contextWindow: 1_048_576 },
+          { id: 'gemini-4-hydrogen-low', contextWindow: 1_048_576 },
+        ],
+      },
+    })
+    assert.deepEqual(
+      flatCatalog.models.map((m) => m.id),
+      ['gemini-4-hydrogen', 'model-beta', 'model-gamma', 'gpt-oss-120b-medium'],
+    )
+    const hydroFamily = flatCatalog.models[0]!
+    assert.equal(hydroFamily.displayName, 'Gemini 4 Hydrogen')
+    assert.deepEqual(hydroFamily.supportedThinkingValues, ['low', 'high'])
+    assert.deepEqual(hydroFamily.effortModelIds, {
+      low: 'gemini-4-hydrogen-low',
+      high: 'gemini-4-hydrogen-high',
+    })
+    assert.equal(hydroFamily.defaultEffort, 'high')
+    assert.equal(hydroFamily.contextWindow, 1_048_576)
+
+    // defaultEffort preference: high > medium > last
+    assert.equal(flatCatalog.models[1]!.defaultEffort, 'medium')
+    assert.equal(flatCatalog.models[2]!.defaultEffort, 'xhigh')
+
+    // Standalone single-variant suffixed model remains untouched and locked
+    const standalone = flatCatalog.models[3]!
+    assert.equal(standalone.id, 'gpt-oss-120b-medium')
+    assert.equal(standalone.effortModelIds, undefined)
+    assert.equal(standalone.supportedThinkingValues, undefined)
+
+    // 3. aggregateEffortModelFamilies does not collapse when bare baseId is already present
+    const withBare = aggregateEffortModelFamilies([
+      { id: 'foo', displayName: 'Foo' },
+      { id: 'foo-low', displayName: 'Foo (Low)' },
+      { id: 'foo-high', displayName: 'Foo (High)' },
+    ])
+    assert.deepEqual(
+      withBare.map((m) => m.id),
+      ['foo', 'foo-low', 'foo-high'],
+    )
+  })
+
+  test('extractConfigOptionsState extracts structured state and clears thought_level when omitted from updated options', () => {
+    assert.equal(extractConfigOptionsState(undefined), undefined)
+    assert.equal(extractConfigOptionsState({}), undefined)
+
+    const full = extractConfigOptionsState({
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'm1',
+          options: [
+            { group: 'G1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }] },
+          ],
+        },
+        {
+          id: 'effort',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [{ value: 'low' }, { value: 'high' }],
+        },
+      ],
+    })
+    assert.deepEqual(full, {
+      modelConfigOptionId: 'model',
+      modelOptionValues: ['m1', 'm2'],
+      currentModelId: 'm1',
+      thinkingConfigOptionId: 'effort',
+      thinkingValues: ['low', 'high'],
+      currentThinkingValue: 'high',
+    })
+
+    const withoutThought = extractConfigOptionsState([
+      {
+        id: 'model',
+        category: 'model',
+        currentValue: 'm2',
+        options: [{ value: 'm1' }, { value: 'm2' }],
+      },
+    ])
+    assert.deepEqual(withoutThought, {
+      modelConfigOptionId: 'model',
+      modelOptionValues: ['m1', 'm2'],
+      currentModelId: 'm2',
+    })
   })
 })

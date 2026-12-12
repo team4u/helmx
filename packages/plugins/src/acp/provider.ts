@@ -41,9 +41,11 @@ import {
 } from '@helmx/protocol'
 import {
   ACP_DEFAULT_MODEL_SEGMENT,
+  ACP_EFFORT_ORDER,
   ACP_PLUGIN_ID,
   ACP_PROVIDER_ID,
   isAgentDefaultModelAllowed,
+  isLockedInlineEffortModel,
   parseAcpModelId,
   resolveAgentModelAndThinking,
   type AcpAgentConfig,
@@ -90,8 +92,6 @@ const ACP_COMPAT_DEFAULT_CONTEXT_WINDOW = 128_000
 const ACP_COMPAT_DEFAULT_MAX_TOKENS = 16_384
 const MAX_DISPATCHED_TASK_IDS = 512
 const MAX_STORED_TOOL_CALLS_PER_TURN = 60
-
-const PI_STANDARD_THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 
 const INTERRUPTION_RECOVERY_NOTICE =
   '<interruption_recovery>The previous turn in this conversation was interrupted mid-flight by a host restart. Check the current workspace state before continuing.</interruption_recovery>'
@@ -145,7 +145,7 @@ function buildThinkingLevelMap(
   }
   const map: Record<string, string | null> = {}
   let matchedAny = false
-  for (const level of PI_STANDARD_THINKING_LEVELS) {
+  for (const level of ACP_EFFORT_ORDER) {
     const matched = byLower.get(level)
     if (matched !== undefined) {
       map[level] = matched
@@ -185,7 +185,9 @@ export function projectAcpModels(agents: readonly AcpAgentConfig[]): PiAcpModel[
           typeof opt.contextWindow === 'number' &&
           Number.isSafeInteger(opt.contextWindow) &&
           opt.contextWindow > 0
-        const thinking = buildThinkingLevelMap(opt.supportedThinkingValues)
+        const thinking = isLockedInlineEffortModel(opt)
+          ? { reasoning: false }
+          : buildThinkingLevelMap(opt.supportedThinkingValues)
         const model: PiAcpModel = {
           id: `${agent.id}/${opt.id}`,
           name: opt.displayName?.trim() || `${agent.name} · ${opt.id}`,
@@ -735,7 +737,11 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     const startedAt = Date.now()
     const conversationId = turnCtx.conversationId
     const turnId = `acp_turn_${conversationId}_${turnCtx.taskId}_${turnCtx.attempt}`
-    const requestedEffort = typeof options?.reasoning === 'string' ? options.reasoning : undefined
+    const requestedEffort =
+      typeof options?.reasoning === 'string' &&
+      (model.reasoning || model.id.endsWith(`/${ACP_DEFAULT_MODEL_SEGMENT}`))
+        ? options.reasoning
+        : undefined
     const canonicalModelRef = `${ACP_PROVIDER_ID}/${model.id}`
 
     const partial: AssistantMessage = {

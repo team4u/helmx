@@ -31,6 +31,7 @@ import {
   ACP_PROBE_TIMEOUT_MS,
   assertValidOptionalCwd,
   boundExecutionRecord,
+  effortOrderIndex,
   secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentStatusCounts,
@@ -47,7 +48,10 @@ import {
 import type { AcpMcpStatus } from './session-doc-types.js'
 import {
   buildInitializeParams,
+  closestEffort,
   extractAgySoftErrorDetail,
+  extractConfigOptionsState,
+  extractInlineModelEffort,
   findReadOnlySessionModeId,
   orderAuthMethodsForHeadless,
   parseAcpContextOccupancy,
@@ -95,8 +99,13 @@ export interface AcpSessionSlot {
   acpSessionId: string
   transport: AcpJsonRpcTransport
   initInfo: ParsedInitializeInfo
+  hasLiveConfigOptions?: boolean
   modelConfigOptionId?: string
+  modelOptionValues?: string[]
   thinkingConfigOptionId?: string
+  currentThinkingValues?: string[]
+  currentModelId?: string
+  currentThinkingValue?: string
   availableModes?: AcpSessionModeOption[]
   defaultModeId?: string
   currentModeId?: string
@@ -817,28 +826,132 @@ export class AcpProcessPool {
         { sessionId: slot.acpSessionId, ...params },
         { timeoutMs: ACP_PIPE_OPEN_TIMEOUT_MS, signal },
       )
-    if (!isSyntheticDefault) {
-      // Agents expose either a discovered config option or the legacy `session/set_model`; fall back on method-not-found.
-      const setModel: [string, Record<string, unknown>] = ['session/set_model', { modelId: modelOption.id }]
-      const setConfigOption = (configId: string): [string, Record<string, unknown>] => [
-        'session/set_config_option',
-        { configId, value: modelOption.id },
-      ]
-      const [primaryMethod, primaryParams] = slot.modelConfigOptionId
-        ? setConfigOption(slot.modelConfigOptionId)
-        : setModel
-      const [fallbackMethod, fallbackParams] = slot.modelConfigOptionId ? setModel : setConfigOption('model')
+
+    const setConfigOption = async (configId: string, value: string): Promise<boolean> => {
+      const resp = await request('session/set_config_option', { configId, value })
+      return this.applyConfigOptionsUpdate(slot, resp)
+    }
+
+    const setModelViaConfigOrLegacy = async (modelId: string, preferSetModel = false): Promise<void> => {
+      const modelConfigId = slot.modelConfigOptionId
+      if (!preferSetModel && modelConfigId) {
+        try {
+          const updated = await setConfigOption(modelConfigId, modelId)
+          if (!updated) slot.currentModelId = modelId
+          return
+        } catch (err) {
+          if (!isMethodNotFoundError(err)) throw err
+        }
+        const resp = await request('session/set_model', { modelId })
+        if (!this.applyConfigOptionsUpdate(slot, resp)) slot.currentModelId = modelId
+        return
+      }
+
       try {
-        await request(primaryMethod, primaryParams)
+        const resp = await request('session/set_model', { modelId })
+        if (!this.applyConfigOptionsUpdate(slot, resp)) slot.currentModelId = modelId
       } catch (err) {
         if (!isMethodNotFoundError(err)) throw err
-        await request(fallbackMethod, fallbackParams)
+        const updated = await setConfigOption(modelConfigId ?? 'model', modelId)
+        if (!updated) slot.currentModelId = modelId
       }
     }
 
-    if (thinkingLevel !== undefined && thinkingLevel !== '') {
+    const applyLiveThoughtLevel = async (requestedEffort: string): Promise<void> => {
+      const values = slot.currentThinkingValues
+      if (!values || values.length === 0) return
+      const resolved = closestEffort(requestedEffort, values)
+      if (!resolved) return
+      const configId = slot.thinkingConfigOptionId ?? modelOption.thinkingOptionId ?? 'thought_level'
+      const updated = await setConfigOption(configId, resolved)
+      if (!updated) slot.currentThinkingValue = resolved
+    }
+
+    const trimmedThinking = thinkingLevel?.trim() ?? ''
+    const lowerThinking = trimmedThinking.toLowerCase()
+    const hasRequestedThinking =
+      trimmedThinking !== '' && lowerThinking !== 'off' && lowerThinking !== 'none'
+
+    if (isSyntheticDefault) {
+      if (hasRequestedThinking) {
+        if (slot.hasLiveConfigOptions) {
+          await applyLiveThoughtLevel(trimmedThinking)
+        } else {
+          const configId = modelOption.thinkingOptionId ?? slot.thinkingConfigOptionId ?? 'thought_level'
+          await setConfigOption(configId, trimmedThinking)
+        }
+      }
+      return
+    }
+
+    // Path A: aggregated effort-suffixed model family (`modelOption.effortModelIds`).
+    const effortMap: Record<string, string> = {}
+    if (modelOption.effortModelIds) {
+      for (const [k, v] of Object.entries(modelOption.effortModelIds)) {
+        const key = k.trim().toLowerCase()
+        const val = typeof v === 'string' ? v.trim() : ''
+        if (key !== '' && val !== '') effortMap[key] = val
+      }
+    }
+    const availableEfforts = Object.keys(effortMap).sort((a, b) => {
+      const ai = effortOrderIndex(a)
+      const bi = effortOrderIndex(b)
+      if (ai === -1 && bi === -1) return 0
+      if (ai === -1) return 1
+      if (bi === -1) return -1
+      return ai - bi
+    })
+    if (availableEfforts.length > 0) {
+      const defaultKey = modelOption.defaultEffort?.trim().toLowerCase()
+      const fallbackEffort =
+        defaultKey !== undefined && effortMap[defaultKey] !== undefined
+          ? defaultKey
+          : availableEfforts[0]!
+      const resolvedEffort = hasRequestedThinking
+        ? (closestEffort(lowerThinking, availableEfforts) ?? fallbackEffort)
+        : fallbackEffort
+      const targetModelId = effortMap[resolvedEffort]!
+      const liveModels = slot.modelOptionValues
+
+      if (liveModels?.includes(targetModelId)) {
+        await setModelViaConfigOrLegacy(targetModelId)
+      } else if (liveModels?.includes(modelOption.id)) {
+        await setModelViaConfigOrLegacy(modelOption.id)
+        await applyLiveThoughtLevel(resolvedEffort)
+      } else {
+        const preferSetModel = (liveModels !== undefined && liveModels.length > 0) || !slot.modelConfigOptionId
+        await setModelViaConfigOrLegacy(targetModelId, preferSetModel)
+      }
+      return
+    }
+
+    // Path B: locked inline-suffixed model ID (e.g. `gemini-4-hydrogen-high`).
+    // Conversation `thinkingLevel` is ignored completely so session defaults never downgrade it.
+    const inline = extractInlineModelEffort(modelOption.id)
+    if (inline !== undefined) {
+      const { baseId, effort: inlineEffort } = inline
+      const liveModels = slot.modelOptionValues
+      if (liveModels?.includes(modelOption.id)) {
+        await setModelViaConfigOrLegacy(modelOption.id)
+      } else if (liveModels?.includes(baseId)) {
+        await setModelViaConfigOrLegacy(baseId)
+        await applyLiveThoughtLevel(inlineEffort)
+      } else {
+        await setModelViaConfigOrLegacy(modelOption.id, true)
+      }
+      return
+    }
+
+    // Path C: bare model without inline suffix or `effortModelIds`.
+    await setModelViaConfigOrLegacy(modelOption.id)
+    if (!hasRequestedThinking) return
+
+    if (slot.hasLiveConfigOptions) {
+      await applyLiveThoughtLevel(trimmedThinking)
+    } else if (modelOption.supportedThinkingValues !== undefined && modelOption.supportedThinkingValues.length > 0) {
+      const resolved = closestEffort(trimmedThinking, modelOption.supportedThinkingValues) ?? trimmedThinking
       const configId = modelOption.thinkingOptionId ?? slot.thinkingConfigOptionId ?? 'thought_level'
-      await request('session/set_config_option', { configId, value: thinkingLevel })
+      await setConfigOption(configId, resolved)
     }
   }
 
@@ -1083,6 +1196,9 @@ export class AcpProcessPool {
           if (nextMode !== undefined) {
             slot.currentModeId = nextMode
           }
+        } else if (kind === 'config_option_update') {
+          const rawConfig = Array.isArray(update['configOptions']) ? update['configOptions'] : obj?.['configOptions']
+          this.applyConfigOptionsUpdate(slot, rawConfig)
         } else if (kind === 'usage_update' || kind === 'usage') {
           const occupancy = parseAcpContextOccupancy(update)
           if (occupancy !== undefined) {
@@ -1377,9 +1493,18 @@ export class AcpProcessPool {
         signal: params.signal,
       })
       let openOccupancy: AcpContextOccupancy | undefined
+      let openConfigOptionsRaw: unknown
       let openedSlot: AcpSessionSlot | undefined
       transport.setHandlers({
         onNotification: (method, notifParams) => {
+          const configRaw = extractConfigOptionUpdatePayload(method, notifParams, openedSlot?.acpSessionId)
+          if (configRaw !== undefined) {
+            if (openedSlot !== undefined) {
+              this.applyConfigOptionsUpdate(openedSlot, configRaw)
+            } else {
+              openConfigOptionsRaw = configRaw
+            }
+          }
           const occupancy = extractUsageUpdateOccupancy(method, notifParams, openedSlot?.acpSessionId)
           if (occupancy === undefined) return
           if (openedSlot !== undefined) {
@@ -1424,6 +1549,7 @@ export class AcpProcessPool {
 
       const defaultModeId = resolveDefaultSessionModeId(catalog.availableModes, catalog.currentModeId)
 
+      const configState = catalog.hasConfigOptions ? catalog.configOptionsState : undefined
       const slot: AcpSessionSlot = {
         executionId: params.executionId,
         agentId: params.agent.id,
@@ -1434,8 +1560,21 @@ export class AcpProcessPool {
         acpSessionId: catalog.sessionId,
         transport,
         initInfo,
-        ...(catalog.modelConfigOptionId ? { modelConfigOptionId: catalog.modelConfigOptionId } : {}),
-        ...(catalog.thinkingConfigOptionId ? { thinkingConfigOptionId: catalog.thinkingConfigOptionId } : {}),
+        ...(catalog.hasConfigOptions ? { hasLiveConfigOptions: true } : {}),
+        ...(configState?.modelConfigOptionId ?? catalog.modelConfigOptionId
+          ? { modelConfigOptionId: configState?.modelConfigOptionId ?? catalog.modelConfigOptionId }
+          : {}),
+        ...(configState?.modelOptionValues !== undefined ? { modelOptionValues: configState.modelOptionValues } : {}),
+        ...(configState?.thinkingConfigOptionId ?? catalog.thinkingConfigOptionId
+          ? { thinkingConfigOptionId: configState?.thinkingConfigOptionId ?? catalog.thinkingConfigOptionId }
+          : {}),
+        ...(configState?.thinkingValues !== undefined ? { currentThinkingValues: configState.thinkingValues } : {}),
+        ...(configState?.currentModelId ?? catalog.currentModelId
+          ? { currentModelId: configState?.currentModelId ?? catalog.currentModelId }
+          : {}),
+        ...(configState?.currentThinkingValue !== undefined
+          ? { currentThinkingValue: configState.currentThinkingValue }
+          : {}),
         ...(catalog.availableModes !== undefined ? { availableModes: catalog.availableModes } : {}),
         ...(defaultModeId !== undefined ? { defaultModeId } : {}),
         ...(catalog.currentModeId !== undefined ? { currentModeId: catalog.currentModeId } : {}),
@@ -1451,6 +1590,9 @@ export class AcpProcessPool {
         ...(params.onContextOccupancyUpdate !== undefined
           ? { onContextOccupancyUpdate: params.onContextOccupancyUpdate }
           : {}),
+      }
+      if (!slot.hasLiveConfigOptions && openConfigOptionsRaw !== undefined) {
+        this.applyConfigOptionsUpdate(slot, openConfigOptionsRaw)
       }
       openedSlot = slot
       this.installIdleSlotHandlers(slot)
@@ -1707,6 +1849,27 @@ export class AcpProcessPool {
     return dropped > 0
   }
 
+  private applyConfigOptionsUpdate(slot: AcpSessionSlot, raw: unknown): boolean {
+    const state = extractConfigOptionsState(raw)
+    if (state === undefined) return false
+    const rawArr = Array.isArray(raw)
+      ? raw
+      : isJsonObject(raw) && Array.isArray(raw['configOptions'])
+        ? raw['configOptions']
+        : []
+    if (rawArr.length === 0 && !slot.hasLiveConfigOptions) {
+      return false
+    }
+    slot.hasLiveConfigOptions = true
+    slot.modelConfigOptionId = state.modelConfigOptionId
+    slot.modelOptionValues = state.modelOptionValues
+    slot.thinkingConfigOptionId = state.thinkingConfigOptionId
+    slot.currentThinkingValues = state.thinkingValues
+    slot.currentModelId = state.currentModelId
+    slot.currentThinkingValue = state.currentThinkingValue
+    return true
+  }
+
   private recordSlotContextOccupancy(slot: AcpSessionSlot, occupancy: AcpContextOccupancy): void {
     slot.contextOccupancy = occupancy
     try {
@@ -1719,6 +1882,16 @@ export class AcpProcessPool {
   private installIdleSlotHandlers(slot: AcpSessionSlot): void {
     slot.transport.setHandlers({
       onNotification: (method, params) => {
+        const configRaw = extractConfigOptionUpdatePayload(method, params, slot.acpSessionId)
+        if (configRaw !== undefined) {
+          this.applyConfigOptionsUpdate(slot, configRaw)
+          return
+        }
+        const modeId = extractCurrentModeUpdate(method, params, slot.acpSessionId)
+        if (modeId !== undefined) {
+          slot.currentModeId = modeId
+          return
+        }
         const occupancy = extractUsageUpdateOccupancy(method, params, slot.acpSessionId)
         if (occupancy !== undefined) {
           this.recordSlotContextOccupancy(slot, occupancy)
@@ -1771,11 +1944,11 @@ export class AcpProcessPool {
   }
 }
 
-function extractUsageUpdatePayload(
+function extractSessionUpdateEnvelope(
   method: string,
   params: unknown,
   expectedSessionId?: string,
-): Record<string, unknown> | undefined {
+): { obj: Record<string, unknown>; update: Record<string, unknown>; kind: string } | undefined {
   if (method !== 'session/update') return undefined
   const obj = isJsonObject(params) ? params : undefined
   if (!obj) return undefined
@@ -1788,13 +1961,48 @@ function extractUsageUpdatePayload(
     return undefined
   }
   const update = isJsonObject(obj['update']) ? obj['update'] : obj
-  const kind = typeof update['sessionUpdate'] === 'string'
-    ? update['sessionUpdate']
-    : typeof update['type'] === 'string'
-      ? update['type']
-      : ''
-  if (kind !== 'usage_update' && kind !== 'usage') return undefined
-  return update
+  const kind =
+    typeof update['sessionUpdate'] === 'string'
+      ? update['sessionUpdate']
+      : typeof update['type'] === 'string'
+        ? update['type']
+        : ''
+  return { obj, update, kind }
+}
+
+function extractConfigOptionUpdatePayload(
+  method: string,
+  params: unknown,
+  expectedSessionId?: string,
+): unknown[] | undefined {
+  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
+  if (!env || env.kind !== 'config_option_update') return undefined
+  if (Array.isArray(env.update['configOptions'])) return env.update['configOptions']
+  if (Array.isArray(env.obj['configOptions'])) return env.obj['configOptions']
+  return undefined
+}
+
+function extractCurrentModeUpdate(
+  method: string,
+  params: unknown,
+  expectedSessionId?: string,
+): string | undefined {
+  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
+  if (!env || env.kind !== 'current_mode_update') return undefined
+  return typeof env.update['currentModeId'] === 'string' && env.update['currentModeId'].trim() !== ''
+    ? env.update['currentModeId'].trim()
+    : undefined
+}
+
+function extractUsageUpdatePayload(
+  method: string,
+  params: unknown,
+  expectedSessionId?: string,
+): Record<string, unknown> | undefined {
+  const env = extractSessionUpdateEnvelope(method, params, expectedSessionId)
+  if (!env) return undefined
+  if (env.kind !== 'usage_update' && env.kind !== 'usage') return undefined
+  return env.update
 }
 
 function extractUsageUpdateOccupancy(
@@ -1823,16 +2031,19 @@ function applyProbedContextWindow(
   if (probedContextSize === undefined || probedContextSize <= 0 || models.length === 0) {
     return [...models]
   }
-  const targetId = currentModelId !== undefined && models.some((m) => m.id === currentModelId)
-    ? currentModelId
-    : models.length === 1
-      ? models[0]!.id
-      : undefined
-  if (targetId === undefined) {
+  const matchesModel = (m: AcpModelOption, id: string): boolean =>
+    m.id === id || (m.effortModelIds !== undefined && Object.values(m.effortModelIds).includes(id))
+  const targetModel =
+    currentModelId !== undefined
+      ? models.find((m) => matchesModel(m, currentModelId))
+      : models.length === 1
+        ? models[0]
+        : undefined
+  if (targetModel === undefined) {
     return [...models]
   }
   return models.map((m) =>
-    m.id === targetId && m.contextWindow === undefined
+    m.id === targetModel.id && m.contextWindow === undefined
       ? { ...m, contextWindow: probedContextSize }
       : m,
   )

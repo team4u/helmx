@@ -161,6 +161,8 @@ async function saveFakeAcpAgent(
       displayName?: string
       thinkingOptionId?: string
       supportedThinkingValues?: string[]
+      effortModelIds?: Record<string, string>
+      defaultEffort?: string
       contextWindow?: number
     }>
   },
@@ -1450,6 +1452,89 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       assert.equal(forkT1AfterParentDelete?.turns.length, 1)
       assert.equal(forkT1AfterParentDelete?.turns[0]!.toolSteps.length, 2)
       assert.equal(forkLatestAfterParentDelete?.turns.length, 2)
+    } finally {
+      await stack.close()
+    }
+  })
+
+  test('T18: inline-suffixed lock strips thinking dropdown in real Hub catalog, ignores conversation default medium, and switches warm models cleanly across dynamic configOptions', async () => {
+    const stack = await openHubStack('helmx-acp-t13-')
+    const stateFile = join(stack.rootDir, 't13-state.json')
+    try {
+      const { kernel } = stack
+
+      // Set global default thinkingLevel to 'medium' (simulating normal user settings)
+      await kernel.models.setDefaultModel('faux/faux-1', 'medium')
+
+      await saveFakeAcpAgent(kernel, {
+        id: 'effort-hub',
+        env: {
+          FAKE_ACP_STATE_FILE: stateFile,
+          FAKE_ACP_EFFORT_MODE: 'bare_dynamic',
+          FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response',
+        },
+        selectedModels: [
+          {
+            id: 'gemini-4-hydrogen-high',
+            displayName: 'Gemini 4 Hydrogen (High)',
+            // Polluted legacy metadata must be stripped on save & projection
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'medium', 'high'],
+          },
+          {
+            id: 'gemini-4-hydrogen',
+            displayName: 'Gemini 4 Hydrogen',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+          {
+            id: 'claude-fast',
+            displayName: 'Claude Fast',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+        ],
+      })
+
+      const catalog = await kernel.models.listModels()
+      // Locked inline-suffixed model exposes ONLY ['off'] (no thinking dropdown!)
+      assert.deepEqual(catalog.thinkingLevels['acp/effort-hub/gemini-4-hydrogen-high'], ['off'])
+      // Bare family model exposes ['off', 'low', 'high']
+      assert.deepEqual(catalog.thinkingLevels['acp/effort-hub/gemini-4-hydrogen'], ['off', 'low', 'high'])
+
+      // Create conversation with global default thinkingLevel ('medium') targeting locked `gemini-4-hydrogen-high`
+      const conv = await kernel.conversations.createConversation({
+        title: 't13-inline-lock',
+        model: 'acp/effort-hub/gemini-4-hydrogen-high',
+      })
+      await kernel.conversations.submitInput(conv.id, 'check inline effort lock')
+      const afterT1 = await waitForConvIdle(kernel, conv.id, 1)
+      assert.equal(afterT1.status, 'done')
+
+      const detailT1 = await kernel.conversations.getConversationDetail(conv.id)
+      const assistantT1 = detailT1.entries.find((e) => e.kind === 'pi.assistant')
+      assert.ok(assistantT1 !== undefined)
+      // bare_dynamic resolves inline-suffixed `gemini-4-hydrogen-high` -> bare `gemini-4-hydrogen` + thought_level='high'
+      const eventsT1 = readStateEvents(stateFile)
+      const prompt1 = eventsT1.find((e) => e['event'] === 'session/prompt')!
+      assert.equal(prompt1['model'], 'gemini-4-hydrogen')
+      assert.equal(prompt1['thinking'], 'high')
+
+      // Switch conversation on the same warm slot to `claude-fast` (which drops thought_level dynamically)
+      await kernel.conversations.updateConversation(conv.id, {
+        model: 'acp/effort-hub/claude-fast',
+        thinkingLevel: 'high',
+      })
+      await kernel.conversations.submitInput(conv.id, 'switch to model without thought_level')
+      const afterT2 = await waitForConvIdle(kernel, conv.id, 2)
+      assert.equal(afterT2.status, 'done')
+
+      const eventsT2 = readStateEvents(stateFile)
+      const prompts = eventsT2.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(prompts.length, 2)
+      assert.equal(prompts[1]!['sessionId'], prompts[0]!['sessionId'], 'warm slot must stay alive across model switch')
+      assert.equal(prompts[1]!['model'], 'claude-fast')
+      assert.equal(prompts[1]!['thinking'], '')
     } finally {
       await stack.close()
     }

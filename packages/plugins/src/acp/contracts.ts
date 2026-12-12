@@ -28,6 +28,9 @@ export const ACP_CLIENT_VERSION = '0.1.0' as const
 export const ACP_APPROVAL_MODES = ['auto', 'ask'] as const
 export type AcpApprovalMode = (typeof ACP_APPROVAL_MODES)[number]
 
+export const ACP_EFFORT_ORDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type AcpEffortLevel = (typeof ACP_EFFORT_ORDER)[number]
+
 export const ACP_AGENT_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const ACP_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/
 
@@ -58,6 +61,10 @@ export interface AcpModelOption {
   /** Upstream configOption ID & supported values for thinking/reasoning level (populated by probe). */
   thinkingOptionId?: string
   supportedThinkingValues?: string[]
+  /** Effort-level to concrete upstream modelId mapping for aggregated effort-suffixed model families. */
+  effortModelIds?: Record<string, string>
+  /** Default effort level for an aggregated effort-suffixed model family. */
+  defaultEffort?: string
   /** Recorded only when upstream explicitly reports a positive integer context window. */
   contextWindow?: number
 }
@@ -207,6 +214,8 @@ export const ACP_MODEL_OPTION_SCHEMA = s.object({
   displayName: s.optional(s.string()),
   thinkingOptionId: s.optional(s.string()),
   supportedThinkingValues: s.optional(s.array(s.string())),
+  effortModelIds: s.optional(s.record(s.string())),
+  defaultEffort: s.optional(s.string()),
   contextWindow: s.optional(s.integer({ minimum: 1 })),
 })
 
@@ -516,6 +525,78 @@ export function assertNoSecretEnvFromConversation(
   }
 }
 
+const INLINE_MODEL_EFFORT_RE = /^(.+)-(minimal|low|medium|high|xhigh|max)$/i
+
+export function extractInlineModelEffort(
+  modelId: string,
+): { baseId: string; effort: string } | undefined {
+  const trimmed = modelId.trim()
+  if (trimmed === '') return undefined
+  const match = INLINE_MODEL_EFFORT_RE.exec(trimmed)
+  if (!match) return undefined
+  const baseId = match[1]!.trim()
+  if (baseId === '') return undefined
+  return {
+    baseId,
+    effort: match[2]!.toLowerCase(),
+  }
+}
+
+export function effortOrderIndex(effort: string): number {
+  return (ACP_EFFORT_ORDER as readonly string[]).indexOf(effort.trim().toLowerCase())
+}
+
+/**
+ * Pick the closest effort value in `supported` to `requested` according to `ACP_EFFORT_ORDER`,
+ * breaking ties toward higher effort. Preserves the original string casing from `supported`.
+ */
+export function closestEffort(
+  requested: string,
+  supported: readonly string[],
+): string | undefined {
+  const reqNorm = requested.trim().toLowerCase()
+  if (reqNorm === '' || supported.length === 0) return undefined
+
+  for (const candidate of supported) {
+    if (candidate.trim().toLowerCase() === reqNorm) {
+      return candidate
+    }
+  }
+
+  const targetIdx = effortOrderIndex(reqNorm)
+  if (targetIdx === -1) return undefined
+
+  let best: string | undefined
+  let bestIdx = -1
+  let bestDistance = Number.POSITIVE_INFINITY
+
+  for (const candidate of supported) {
+    const idx = effortOrderIndex(candidate)
+    if (idx === -1) continue
+    const distance = Math.abs(idx - targetIdx)
+    if (distance < bestDistance || (distance === bestDistance && idx > bestIdx)) {
+      best = candidate
+      bestIdx = idx
+      bestDistance = distance
+    }
+  }
+
+  return best
+}
+
+export function hasEffortModelIds(model: Pick<AcpModelOption, 'effortModelIds'>): boolean {
+  if (!model.effortModelIds || typeof model.effortModelIds !== 'object') return false
+  return Object.entries(model.effortModelIds).some(
+    ([k, v]) => k.trim() !== '' && typeof v === 'string' && v.trim() !== '',
+  )
+}
+
+export function isLockedInlineEffortModel(
+  model: Pick<AcpModelOption, 'id' | 'effortModelIds'>,
+): boolean {
+  return extractInlineModelEffort(model.id) !== undefined && !hasEffortModelIds(model)
+}
+
 export function sanitizeModelOptions(models: readonly AcpModelOption[]): AcpModelOption[] {
   const seen = new Set<string>()
   const out: AcpModelOption[] = []
@@ -527,12 +608,31 @@ export function sanitizeModelOptions(models: readonly AcpModelOption[]): AcpMode
     if (typeof m.displayName === 'string' && m.displayName.trim() !== '') {
       option.displayName = m.displayName.trim()
     }
-    if (typeof m.thinkingOptionId === 'string' && m.thinkingOptionId.trim() !== '') {
-      option.thinkingOptionId = m.thinkingOptionId.trim()
+    if (typeof m.effortModelIds === 'object' && m.effortModelIds !== null && !Array.isArray(m.effortModelIds)) {
+      const sanitizedMap: Record<string, string> = {}
+      for (const [k, v] of Object.entries(m.effortModelIds)) {
+        const key = k.trim().toLowerCase()
+        const val = typeof v === 'string' ? v.trim() : ''
+        if (key !== '' && val !== '') {
+          sanitizedMap[key] = val
+        }
+      }
+      if (Object.keys(sanitizedMap).length > 0) {
+        option.effortModelIds = sanitizedMap
+      }
     }
-    if (Array.isArray(m.supportedThinkingValues)) {
-      const vals = [...new Set(m.supportedThinkingValues.map((v) => v.trim()).filter((v) => v.length > 0))]
-      if (vals.length > 0) option.supportedThinkingValues = vals
+    const lockedInline = isLockedInlineEffortModel(option)
+    if (!lockedInline) {
+      if (typeof m.thinkingOptionId === 'string' && m.thinkingOptionId.trim() !== '') {
+        option.thinkingOptionId = m.thinkingOptionId.trim()
+      }
+      if (Array.isArray(m.supportedThinkingValues)) {
+        const vals = [...new Set(m.supportedThinkingValues.map((v) => v.trim()).filter((v) => v.length > 0))]
+        if (vals.length > 0) option.supportedThinkingValues = vals
+      }
+      if (typeof m.defaultEffort === 'string' && m.defaultEffort.trim() !== '') {
+        option.defaultEffort = m.defaultEffort.trim().toLowerCase()
+      }
     }
     if (typeof m.contextWindow === 'number' && Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0) {
       option.contextWindow = m.contextWindow
@@ -636,11 +736,20 @@ export function resolveAgentModelAndThinking(
     )
   }
 
+  if (isLockedInlineEffortModel(modelOption)) {
+    return { modelOption, isSyntheticDefault: false }
+  }
+
   if (rawEffort === undefined || rawEffort.toLowerCase() === 'off' || rawEffort.toLowerCase() === 'none') {
     return { modelOption, isSyntheticDefault: false }
   }
 
-  const supported = modelOption.supportedThinkingValues
+  const supported =
+    modelOption.supportedThinkingValues !== undefined && modelOption.supportedThinkingValues.length > 0
+      ? modelOption.supportedThinkingValues
+      : hasEffortModelIds(modelOption)
+        ? Object.keys(modelOption.effortModelIds!)
+        : undefined
   if (supported === undefined || supported.length === 0) {
     if (requestedEffort !== undefined && requestedEffort.trim() !== '') {
       throw new HelmxError(
@@ -653,8 +762,10 @@ export function resolveAgentModelAndThinking(
     return { modelOption, isSyntheticDefault: false }
   }
 
-  const matched = supported.find((v) => v === rawEffort) ??
-    supported.find((v) => v.toLowerCase() === rawEffort.toLowerCase())
+  const matched =
+    supported.find((v) => v === rawEffort) ??
+    supported.find((v) => v.toLowerCase() === rawEffort.toLowerCase()) ??
+    (hasEffortModelIds(modelOption) ? closestEffort(rawEffort, supported) : undefined)
   if (matched === undefined) {
     throw new HelmxError(
       'validation_error',

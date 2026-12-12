@@ -495,6 +495,9 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
         displayName?: string
         thinkingOptionId?: string
         supportedThinkingValues?: string[]
+        effortModelIds?: Record<string, string>
+        defaultEffort?: string
+        contextWindow?: number
       }>
     },
   ) {
@@ -1334,5 +1337,325 @@ describe('builtin:acp provider runtime, priority:250 inheritance & swarm driver'
     const authEvents = readTrace(unauthTrace).filter((e) => e['event'] === 'authenticate')
     assert.equal(authEvents.length, 1)
     assert.equal((authEvents[0]!['params'] as Record<string, unknown>)['methodId'], 'codex-api-key')
+  })
+
+  test('effort routing Path A/B/C: probe aggregation, inline suffix lock without downgrade, bare fallback, and dynamic configOptions refresh', async () => {
+    const { host, tmp, runProviderTurn } = await setupHost()
+
+    // 1. Probe flat_variants: collapses gemini-4-hydrogen-low/high into family, keeps gpt-oss-120b-medium locked,
+    //    and attributes usage_update.size contextWindow to the aggregated family!
+    const flatProbe = (await host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      nodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: {
+        FAKE_ACP_EFFORT_MODE: 'flat_variants',
+        FAKE_ACP_USAGE_WINDOW: '1000000',
+      },
+    })) as { availableModels: Array<Record<string, unknown>> }
+    assert.deepEqual(
+      flatProbe.availableModels.map((m) => m['id']),
+      ['gemini-4-hydrogen', 'gpt-oss-120b-medium', 'claude-fast'],
+    )
+    const probedFamily = flatProbe.availableModels[0]!
+    assert.deepEqual(probedFamily['effortModelIds'], {
+      low: 'gemini-4-hydrogen-low',
+      high: 'gemini-4-hydrogen-high',
+    })
+    assert.equal(probedFamily['defaultEffort'], 'high')
+    assert.equal(probedFamily['contextWindow'], 1_000_000)
+    assert.equal(flatProbe.availableModels[1]!['supportedThinkingValues'], undefined)
+
+    // 2. Path A (effortModelIds family) + Path B (inline-suffixed locked model) against flat_variants CLI
+    //    (flat_variants rejects ANY thought_level call with -32602!)
+    const flatTrace = join(tmp, 'flat-variants-trace.json')
+    await saveFakeAgent(host, 'flat-agent', {
+      env: { FAKE_ACP_STATE_FILE: flatTrace, FAKE_ACP_EFFORT_MODE: 'flat_variants' },
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          supportedThinkingValues: ['low', 'high'],
+          effortModelIds: { low: 'gemini-4-hydrogen-low', high: 'gemini-4-hydrogen-high' },
+          defaultEffort: 'high',
+        },
+        {
+          id: 'gemini-4-hydrogen-high',
+          displayName: 'Gemini 4 Hydrogen (High)',
+          // Simulate stale polluted saved config: must be stripped & ignored!
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high'],
+        },
+        {
+          id: 'gpt-oss-120b-medium',
+          displayName: 'GPT OSS 120B (Medium)',
+        },
+      ],
+    })
+
+    // Path A with 'off' -> falls back to defaultEffort ('high') -> selects gemini-4-hydrogen-high without thought_level
+    const fa1 = await runProviderTurn({
+      conversationId: 101,
+      agentId: 'flat-agent',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'off',
+      prompt: 'path A off fallback',
+    })
+    assert.equal(fa1.stopReason, 'stop')
+    assert.ok(assistantTextOf(fa1).includes('model=gemini-4-hydrogen-high'))
+
+    // Path A with 'low' -> selects gemini-4-hydrogen-low without thought_level
+    const fa2 = await runProviderTurn({
+      conversationId: 101,
+      agentId: 'flat-agent',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'low',
+      history: [{ role: 'user', content: 'path A off fallback', timestamp: 1 }, fa1],
+      prompt: 'path A low',
+    })
+    assert.equal(fa2.stopReason, 'stop')
+    assert.ok(assistantTextOf(fa2).includes('model=gemini-4-hydrogen-low'))
+
+    // Path A with 'medium' -> closestEffort('medium', ['low', 'high']) = 'high' -> gemini-4-hydrogen-high
+    const fa3 = await runProviderTurn({
+      conversationId: 101,
+      agentId: 'flat-agent',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'medium',
+      history: [
+        { role: 'user', content: 'path A off fallback', timestamp: 1 },
+        fa1,
+        { role: 'user', content: 'path A low', timestamp: 2 },
+        fa2,
+      ],
+      prompt: 'path A closestEffort medium->high',
+    })
+    assert.equal(fa3.stopReason, 'stop')
+    assert.ok(assistantTextOf(fa3).includes('model=gemini-4-hydrogen-high'))
+
+    // Path B (locked inline-suffixed): conversation reasoning='medium' is IGNORED, no downgrade, no thought_level!
+    const fb1 = await runProviderTurn({
+      conversationId: 102,
+      agentId: 'flat-agent',
+      modelId: 'gemini-4-hydrogen-high',
+      reasoning: 'medium',
+      prompt: 'path B locked inline high',
+    })
+    assert.equal(fb1.stopReason, 'stop')
+    assert.ok(assistantTextOf(fb1).includes('model=gemini-4-hydrogen-high'))
+    assert.equal(fb1.providerThinkingLevel, undefined)
+
+    const flatThoughtCalls = readTrace(flatTrace).filter(
+      (e) =>
+        e['event'] === 'session/set_config_option' &&
+        (e['params'] as Record<string, unknown>)['configId'] === 'thought_level',
+    )
+    assert.equal(flatThoughtCalls.length, 0, 'flat_variants must never receive conflicting thought_level')
+
+    // 3. Path A2 & Path B2 & Path C against bare_dynamic CLI (via RPC response refresh):
+    //    - configOptions.model lists bare `gemini-4-hydrogen` + `claude-fast` (no suffixed variants)
+    //    - switching to `claude-fast` REMOVES thought_level; sending thought_level to claude-fast fails with -32602!
+    const dynRespTrace = join(tmp, 'dyn-resp-trace.json')
+    await saveFakeAgent(host, 'dyn-resp', {
+      env: {
+        FAKE_ACP_STATE_FILE: dynRespTrace,
+        FAKE_ACP_EFFORT_MODE: 'bare_dynamic',
+        FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response',
+      },
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high'],
+        },
+        {
+          id: 'gemini-4-hydrogen-high',
+          displayName: 'Gemini 4 Hydrogen (High)',
+        },
+        {
+          id: 'claude-fast',
+          displayName: 'Claude Fast',
+          // Pretend stale config still claims thinking support; live configOptions must override & skip!
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'high'],
+        },
+      ],
+    })
+
+    // Path A2: effortModelIds family when live configOptions.model lists bare baseId (`gemini-4-hydrogen`)
+    await saveFakeAgent(host, 'dyn-family', {
+      env: {
+        FAKE_ACP_EFFORT_MODE: 'bare_dynamic',
+        FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response',
+      },
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          supportedThinkingValues: ['low', 'high'],
+          effortModelIds: { low: 'gemini-4-hydrogen-low', high: 'gemini-4-hydrogen-high' },
+          defaultEffort: 'high',
+        },
+      ],
+    })
+    const da2 = await runProviderTurn({
+      conversationId: 206,
+      agentId: 'dyn-family',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'off',
+      prompt: 'path A2 bare baseId with defaultEffort high',
+    })
+    assert.equal(da2.stopReason, 'stop')
+    assert.ok(assistantTextOf(da2).includes('model=gemini-4-hydrogen'))
+    assert.ok(assistantTextOf(da2).includes('thinking=high'))
+
+    // Path B2: inline-suffixed `gemini-4-hydrogen-high` falls back to bare `gemini-4-hydrogen` + thought_level='high'
+    //          even when conversation passes reasoning='low' (MUST NOT downgrade 'high' to 'low'!)
+    const db1 = await runProviderTurn({
+      conversationId: 201,
+      agentId: 'dyn-resp',
+      modelId: 'gemini-4-hydrogen-high',
+      reasoning: 'low',
+      prompt: 'path B2 bare fallback with inlineEffort high',
+    })
+    assert.equal(db1.stopReason, 'stop')
+    assert.ok(assistantTextOf(db1).includes('model=gemini-4-hydrogen'))
+    assert.ok(assistantTextOf(db1).includes('thinking=high'))
+
+    // Path C: bare `gemini-4-hydrogen` with reasoning='medium' -> closestEffort('medium', ['low', 'high']) = 'high'
+    const dc1 = await runProviderTurn({
+      conversationId: 202,
+      agentId: 'dyn-resp',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'medium',
+      prompt: 'path C closestEffort on live configOptions',
+    })
+    assert.equal(dc1.stopReason, 'stop')
+    assert.ok(assistantTextOf(dc1).includes('model=gemini-4-hydrogen'))
+    assert.ok(assistantTextOf(dc1).includes('thinking=high'))
+
+    // Path C on same warm slot: switch to `claude-fast` (removes thought_level in response) with reasoning='high'
+    // -> MUST silently skip thought_level (otherwise fake CLI throws -32602!)
+    const dc2 = await runProviderTurn({
+      conversationId: 202,
+      agentId: 'dyn-resp',
+      modelId: 'claude-fast',
+      reasoning: 'high',
+      history: [{ role: 'user', content: 'path C closestEffort on live configOptions', timestamp: 1 }, dc1],
+      prompt: 'path C switched to model without thought_level',
+    })
+    assert.equal(dc2.stopReason, 'stop')
+    assert.ok(assistantTextOf(dc2).includes('model=claude-fast'))
+    assert.ok(assistantTextOf(dc2).includes('thinking= '))
+
+    // 4. Dynamic `config_option_update` notifications in BOTH idle (on set_config_option) AND active turn handlers!
+    const dynNotifTrace = join(tmp, 'dyn-notif-trace.json')
+    await saveFakeAgent(host, 'dyn-notif', {
+      env: {
+        FAKE_ACP_STATE_FILE: dynNotifTrace,
+        FAKE_ACP_EFFORT_MODE: 'bare_dynamic',
+        FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'notification',
+        FAKE_ACP_ACTIVE_TURN_CONFIG_UPDATE: '1',
+      },
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          displayName: 'Gemini 4 Hydrogen',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        },
+        {
+          id: 'claude-fast',
+          displayName: 'Claude Fast',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'high'],
+        },
+      ],
+    })
+
+    // Turn 1: during active turn, fake CLI emits `config_option_update` changing thought_level to ['minimal', 'xhigh']
+    const dn1 = await runProviderTurn({
+      conversationId: 203,
+      agentId: 'dyn-notif',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'high',
+      prompt: 'turn 1 triggers active-turn config_option_update',
+    })
+    assert.equal(dn1.stopReason, 'stop')
+    assert.ok(assistantTextOf(dn1).includes('thinking=high'))
+
+    // Turn 2: warm reuse with reasoning='medium' -> refreshed active-turn options ['minimal', 'xhigh']
+    //         -> closestEffort('medium', ['minimal', 'xhigh']) = 'xhigh' (dist 2 vs dist 2, tie breaks higher!)
+    const dn2 = await runProviderTurn({
+      conversationId: 203,
+      agentId: 'dyn-notif',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'medium',
+      history: [{ role: 'user', content: 'turn 1 triggers active-turn config_option_update', timestamp: 1 }, dn1],
+      prompt: 'turn 2 uses updated active-turn options',
+    })
+    assert.equal(dn2.stopReason, 'stop')
+    assert.ok(assistantTextOf(dn2).includes('thinking=xhigh'))
+
+    // Turn 3: warm reuse switching to claude-fast via notification delivery -> silently skips thought_level!
+    const dn3 = await runProviderTurn({
+      conversationId: 203,
+      agentId: 'dyn-notif',
+      modelId: 'claude-fast',
+      reasoning: 'high',
+      history: [
+        { role: 'user', content: 'turn 1 triggers active-turn config_option_update', timestamp: 1 },
+        dn1,
+        { role: 'user', content: 'turn 2 uses updated active-turn options', timestamp: 2 },
+        dn2,
+      ],
+      prompt: 'turn 3 notification removes thought_level',
+    })
+    assert.equal(dn3.stopReason, 'stop')
+    assert.ok(assistantTextOf(dn3).includes('model=claude-fast'))
+
+    // 5. Legacy agent without configOptions: Path A3 & Path B3 fall back to `session/set_model` and skip `thought_level`
+    const legacyTrace = join(tmp, 'legacy-trace.json')
+    await saveFakeAgent(host, 'legacy-agent', {
+      env: { FAKE_ACP_STATE_FILE: legacyTrace, FAKE_ACP_EFFORT_MODE: 'legacy_no_config' },
+      selectedModels: [
+        {
+          id: 'gemini-4-hydrogen',
+          supportedThinkingValues: ['low', 'high'],
+          effortModelIds: { low: 'gemini-4-hydrogen-low', high: 'gemini-4-hydrogen-high' },
+          defaultEffort: 'high',
+        },
+        {
+          id: 'gpt-oss-120b-medium',
+        },
+      ],
+    })
+    const leg1 = await runProviderTurn({
+      conversationId: 204,
+      agentId: 'legacy-agent',
+      modelId: 'gemini-4-hydrogen',
+      reasoning: 'low',
+      prompt: 'legacy path A3',
+    })
+    assert.equal(leg1.stopReason, 'stop')
+    assert.ok(assistantTextOf(leg1).includes('model=gemini-4-hydrogen-low'))
+
+    const leg2 = await runProviderTurn({
+      conversationId: 205,
+      agentId: 'legacy-agent',
+      modelId: 'gpt-oss-120b-medium',
+      reasoning: 'high',
+      prompt: 'legacy path B3',
+    })
+    assert.equal(leg2.stopReason, 'stop')
+    assert.ok(assistantTextOf(leg2).includes('model=gpt-oss-120b-medium'))
+
+    const legacyEvents = readTrace(legacyTrace)
+    assert.ok(legacyEvents.some((e) => e['event'] === 'session/set_model'))
+    assert.equal(
+      legacyEvents.filter((e) => e['event'] === 'session/set_config_option').length,
+      0,
+    )
   })
 })

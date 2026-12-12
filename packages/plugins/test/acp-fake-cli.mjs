@@ -18,6 +18,32 @@ const grokMeta = env['FAKE_ACP_GROK_META'] === '1'
 const advertiseModes = env['FAKE_ACP_MODES'] === '1'
 const stateFile = env['FAKE_ACP_STATE_FILE']
 const usageWindow = env['FAKE_ACP_USAGE_WINDOW'] ? Number(env['FAKE_ACP_USAGE_WINDOW']) : 0
+const effortMode = env['FAKE_ACP_EFFORT_MODE'] || ''
+const configUpdateDelivery = env['FAKE_ACP_CONFIG_UPDATE_DELIVERY'] || 'response'
+const activeTurnConfigUpdate = env['FAKE_ACP_ACTIVE_TURN_CONFIG_UPDATE'] === '1'
+let dynamicThoughtValues = ['low', 'high']
+
+function buildBareDynamicConfigOptions(modelId, thinkingVal) {
+  const modelOpt = {
+    id: 'model',
+    category: 'model',
+    currentValue: modelId,
+    options: [
+      { value: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+      { value: 'claude-fast', name: 'Claude Fast' },
+    ],
+  }
+  if (modelId === 'claude-fast') {
+    return [modelOpt]
+  }
+  const thoughtOpt = {
+    id: 'thought_level',
+    category: 'thought_level',
+    currentValue: thinkingVal || dynamicThoughtValues[dynamicThoughtValues.length - 1] || 'high',
+    options: dynamicThoughtValues.map((v) => ({ value: v, name: v })),
+  }
+  return [modelOpt, thoughtOpt]
+}
 
 function emitUsageUpdate(sessionId, used, size = usageWindow) {
   const update = {
@@ -199,6 +225,75 @@ async function handleRequest(id, method, params) {
             },
           }
         : {}
+      if (effortMode === 'flat_variants') {
+        currentModel = 'gemini-4-hydrogen-high'
+        currentThinking = ''
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            sessionId,
+            ...modesPayload,
+            configOptions: [
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: 'gemini-4-hydrogen-high',
+                options: [
+                  { value: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+                  { value: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+                  { value: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
+                  { value: 'claude-fast', name: 'Claude Fast' },
+                ],
+              },
+            ],
+          },
+        })
+        return
+      }
+      if (effortMode === 'bare_dynamic') {
+        currentModel = 'gemini-4-hydrogen'
+        currentThinking = ''
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            sessionId,
+            ...modesPayload,
+            configOptions: buildBareDynamicConfigOptions(currentModel, 'high'),
+            models: {
+              currentModelId: 'gemini-4-hydrogen',
+              availableModels: [
+                { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)', contextWindow: 1_000_000 },
+                { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)', contextWindow: 1_000_000 },
+                { id: 'claude-fast', name: 'Claude Fast', contextWindow: 200_000 },
+              ],
+            },
+          },
+        })
+        return
+      }
+      if (effortMode === 'legacy_no_config') {
+        currentModel = 'gemini-4-hydrogen-high'
+        currentThinking = ''
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            sessionId,
+            ...modesPayload,
+            models: {
+              currentModelId: 'gemini-4-hydrogen-high',
+              availableModels: [
+                { id: 'gemini-4-hydrogen-low', name: 'Gemini 4 Hydrogen (Low)' },
+                { id: 'gemini-4-hydrogen-high', name: 'Gemini 4 Hydrogen (High)' },
+                { id: 'gpt-oss-120b-medium', name: 'GPT OSS 120B (Medium)' },
+              ],
+            },
+          },
+        })
+        return
+      }
       if (env['FAKE_ACP_NO_MODELS'] === '1') {
         send({
           jsonrpc: '2.0',
@@ -309,6 +404,54 @@ async function handleRequest(id, method, params) {
 
     if (method === 'session/set_config_option') {
       recordEvent({ event: 'session/set_config_option', params })
+      if (effortMode === 'flat_variants') {
+        if (params?.configId === 'thought_level') {
+          send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'thought_level not supported in flat_variants mode' } })
+          return
+        }
+        if (params?.configId === 'model') {
+          currentModel = String(params.value)
+          currentThinking = ''
+        }
+        send({ jsonrpc: '2.0', id, result: {} })
+        return
+      }
+      if (effortMode === 'bare_dynamic') {
+        if (params?.configId === 'model') {
+          currentModel = String(params.value)
+          currentThinking = ''
+          const nextOpts = buildBareDynamicConfigOptions(currentModel, currentThinking)
+          if (configUpdateDelivery === 'notification') {
+            notify('session/update', {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'config_option_update', configOptions: nextOpts },
+            })
+            send({ jsonrpc: '2.0', id, result: {} })
+          } else {
+            send({ jsonrpc: '2.0', id, result: { configOptions: nextOpts } })
+          }
+          return
+        }
+        if (params?.configId === 'thought_level') {
+          const val = String(params.value)
+          if (currentModel === 'claude-fast' || !dynamicThoughtValues.includes(val)) {
+            send({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: `Invalid thought_level '${val}' for model '${currentModel}'` },
+            })
+            return
+          }
+          currentThinking = val
+          const nextOpts = buildBareDynamicConfigOptions(currentModel, currentThinking)
+          send({ jsonrpc: '2.0', id, result: { configOptions: nextOpts } })
+          return
+        }
+      }
+      if (effortMode === 'legacy_no_config' && params?.configId === 'thought_level') {
+        send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'thought_level not supported in legacy_no_config mode' } })
+        return
+      }
       if (params?.configId === 'model') currentModel = String(params.value)
       if (params?.configId === 'thought_level') currentThinking = String(params.value)
       send({ jsonrpc: '2.0', id, result: {} })
@@ -929,6 +1072,17 @@ async function handleRequest(id, method, params) {
       if (env['FAKE_ACP_DELAY_MS']) {
         const ms = Number(env['FAKE_ACP_DELAY_MS'])
         await new Promise((r) => setTimeout(r, ms))
+      }
+
+      if (activeTurnConfigUpdate && effortMode === 'bare_dynamic' && turnCount === 1) {
+        dynamicThoughtValues = ['minimal', 'xhigh']
+        notify('session/update', {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: 'config_option_update',
+            configOptions: buildBareDynamicConfigOptions(currentModel, currentThinking),
+          },
+        })
       }
 
       notify('session/update', {

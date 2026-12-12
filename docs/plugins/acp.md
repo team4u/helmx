@@ -66,6 +66,7 @@ helmx acp remove --id agy
 
 - `builtin:acp` 通过 `ctx.provider(acpProvider, { executionMode: 'agent_turn', disableAutoCompaction: true, statelessCompletionErrorCode: 'acp_stateless_completion_unsupported', turnTrace: { liveDoc: 'acp_runtime', archiveDoc: 'acp_turns' } })` 注册单一供应商 `acp`。
 - `acp.probe` 会捕获探测期间上游发出的 `usage_update.size` 并回填至对应激活/唯一模型的 `contextWindow`；上游未上报真实窗口大小时，内部填占位正数并打标 `helmxContextWindowKnown: false`，对外 `ModelCatalogEntry` 省略 `contextWindow`，绝不伪造上下文百分比；同时透出 `helmxDefaultNodeId` / `helmxDefaultCwd` 供待命页无耦合初始化节点与目录。
+- **内联思考档位锁定、家族聚合与动态 `configOptions` 协商**：探测阶段永不把会话级 `thought_level` 广播到带内联档位后缀（`-(minimal|low|medium|high|xhigh|max)`）的模型上；当上游扁平列表存在同一基础模型的 `>= 2` 个不同档位后缀变体且无裸模型 ID 时自动聚合为单一家族模型（记录 `effortModelIds` 与 `defaultEffort`），单变体后缀模型保持锁定为 `reasoning: false`（即便已保存旧配置也会剥离多余思考档位）。运行时按槽位实时跟踪 `session/new` / `load` / `resume` / `set_config_option` 响应与 `config_option_update` 通知，对家族模型、内联锁定模型（忽略会话默认 `thinkingLevel`，避免降级）和裸模型（仅在最新 `configOptions` 声明 `thought_level` 时经 `closestEffort` 协商，无该项时静默跳过）走三路确定性路由。
 - `completeSimple` / `ctx.host.completeText` 等无状态补全入口（`ctx.host.resolveTurnRequest(signal)` 为 `undefined`）一律拒绝并返回 **`409 acp_stateless_completion_unsupported`**，绝不拉起子进程；`defaultCompactionModel` 拒绝 `agent_turn` 模型（`400 compaction_model_unsupported`），自动阈值压缩对 `acp/*` 动态关闭。
 - 若将全局 `defaultModel` 设为 `acp/*`，建议同时在设置中配置一个可用 LLM 作为 `defaultCompactionModel`（以及按需为 `builtin:title` / `builtin:btw` 配置独立 LLM）。
 
