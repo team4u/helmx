@@ -13,7 +13,8 @@ import {
 import { computeStallWatermark, evaluateGroupQuiescence, evaluateSilentExit, type MemberRuntimeSnapshot } from './board-stall.js'
 import { countPausedUnreadWakeups, maxActionablePostSeq, selectPostsForMemberWakeup } from './board-router.js'
 import {
-  classifyInflightIntent, classifyMemberDetailOutcome, collectMemberLastReplySummary, type InflightIntentStatus,
+  classifyInflightIntent, classifyMemberDetailOutcome, collectMemberLastReplySummary,
+  isWakeCompletionLatchInFlight, type InflightIntentStatus,
 } from './recovery.js'
 import { isIgnorableWorktreeError, releaseWorktreeHold } from './worktree-bridge.js'
 import type { WakeDispatcher } from './wake-dispatcher.js'
@@ -61,14 +62,17 @@ function applyWakeCompletionSeq(
   status: InflightIntentStatus,
   baseCompletionSeq: number,
   liveCompletionSeq: number | undefined,
+  requestId: string,
 ): void {
   if (status === 'active') {
     target.lastWakeCompletionSeq = Math.max(baseCompletionSeq, liveCompletionSeq ?? baseCompletionSeq)
+    target.lastWakeRequestId = requestId
   } else if (
     (status === 'settled' || status === 'uncommitted' || status === 'unanswered') &&
     target.lastWakeCompletionSeq === baseCompletionSeq
   ) {
     delete target.lastWakeCompletionSeq
+    delete target.lastWakeRequestId
   }
 }
 
@@ -76,6 +80,7 @@ function clearMemberTaskFields(target: GroupMemberState, includeWakeup = false):
   delete target.lastWakeTaskSeq
   delete target.silentExitNudgeSeq
   delete target.lastWakeCompletionSeq
+  delete target.lastWakeRequestId
   delete target.inflightNudge
   delete target.nudgeRecovery
   if (includeWakeup) {
@@ -117,7 +122,7 @@ function applyRecoveredWakeup(
     }
     delete target.wakeupRecovery
   }
-  applyWakeCompletionSeq(target, status, inf.baseCompletionSeq, liveCompletionSeq)
+  applyWakeCompletionSeq(target, status, inf.baseCompletionSeq, liveCompletionSeq, inf.requestId)
 
   let exhausted: { fromSeq: number; toSeq: number } | undefined
   if (status === 'unanswered') {
@@ -140,7 +145,7 @@ function applyRecoveredNudge(
   const inf = target.inflightNudge
   if (!inf) return undefined
   if (status === 'active' || status === 'settled') delete target.nudgeRecovery
-  applyWakeCompletionSeq(target, status, inf.baseCompletionSeq, liveCompletionSeq)
+  applyWakeCompletionSeq(target, status, inf.baseCompletionSeq, liveCompletionSeq, inf.requestId)
   if (status === 'uncommitted' && target.silentExitNudgeSeq === inf.taskSeq) delete target.silentExitNudgeSeq
 
   let exhausted: { taskSeq: number } | undefined
@@ -262,11 +267,13 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const nudgeStatus = m.inflightNudge
       ? await classifyInflightIntent(ports.ctx.host, m.conversationId, summary, m.inflightNudge)
       : undefined
-    const clearStale =
+    const hasLatch =
       !wakeStatus && !nudgeStatus && summary !== undefined && !isActiveStatus(summary.status) &&
-      m.pendingWakeupSeq <= m.readCursorSeq && m.lastWakeCompletionSeq !== undefined &&
-      summary.completionSeq <= m.lastWakeCompletionSeq &&
-      (m.lastWakeTaskSeq === undefined || (m.lastPostSeq ?? 0) >= m.lastWakeTaskSeq)
+      m.lastWakeCompletionSeq !== undefined && summary.completionSeq <= m.lastWakeCompletionSeq
+    const clearStale =
+      hasLatch &&
+      (m.lastWakeTaskSeq === undefined || (m.lastPostSeq ?? 0) >= m.lastWakeTaskSeq) &&
+      !(await isWakeCompletionLatchInFlight(ports.ctx.host, m, summary))
     if (!wakeStatus && !nudgeStatus && !clearStale) return
 
     let wakeupExhausted: { fromSeq: number; toSeq: number } | undefined
@@ -275,7 +282,10 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     await store.updateMember(groupId, m.name, (t) => {
       if (wakeStatus) wakeupExhausted = applyRecoveredWakeup(t, wakeStatus, summary?.completionSeq, groupId, ports.logDiagnostic, groupPosts)
       if (nudgeStatus) nudgeExhausted = applyRecoveredNudge(t, nudgeStatus, summary?.completionSeq, groupId, ports.logDiagnostic)
-      if (clearStale) delete t.lastWakeCompletionSeq
+      if (clearStale) {
+        delete t.lastWakeCompletionSeq
+        delete t.lastWakeRequestId
+      }
     })
 
     if (wakeupExhausted) {
@@ -381,6 +391,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
           delete t.nudgeRecovery
           t.lastWakeCompletionSeq = baseCompletionSeq
+          t.lastWakeRequestId = requestId
         })
         return
       } catch (err) {
@@ -391,7 +402,10 @@ export function createMemberHealing(ports: MemberHealingPorts) {
           else {
             if (t.inflightNudge?.requestId === requestId) delete t.inflightNudge
             if (t.silentExitNudgeSeq === taskSeq) delete t.silentExitNudgeSeq
-            if (t.lastWakeCompletionSeq === baseCompletionSeq) delete t.lastWakeCompletionSeq
+            if (t.lastWakeCompletionSeq === baseCompletionSeq && t.lastWakeRequestId === requestId) {
+              delete t.lastWakeCompletionSeq
+              delete t.lastWakeRequestId
+            }
           }
         }).catch(() => {})
         if (teardown) return
@@ -510,16 +524,41 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const coord = ports.getCoordinator()
     const convId = member.conversationId
     const summary = coord.readConversationOrUndefined(convId)
+
+    let staleLatch = false
+    if (
+      summary !== undefined && !isActiveStatus(summary.status) &&
+      member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq
+    ) {
+      if (await isWakeCompletionLatchInFlight(ports.ctx.host, member, summary)) return
+      if (!ports.isAlive()) return
+      staleLatch = true
+    }
+
+    const clearStaleLatch = async (): Promise<void> => {
+      if (!staleLatch || member.lastWakeCompletionSeq === undefined) return
+      const staleSeq = member.lastWakeCompletionSeq
+      const staleReqId = member.lastWakeRequestId
+      await store.updateMember(groupId, member.name, (t) => {
+        if (t.lastWakeCompletionSeq === staleSeq && t.lastWakeRequestId === staleReqId) {
+          delete t.lastWakeCompletionSeq
+          delete t.lastWakeRequestId
+        }
+      })
+    }
+
+    const hasUnresolvedTask = member.lastWakeTaskSeq !== undefined && (member.lastPostSeq ?? 0) < member.lastWakeTaskSeq
     const hasUnsettledRun =
       summary !== undefined && !isActiveStatus(summary.status) &&
       (summary.status === 'error' || (member.lastWakeCompletionSeq !== undefined && summary.completionSeq > member.lastWakeCompletionSeq))
 
     if (member.pendingWakeupSeq > member.readCursorSeq) {
-      if (!hasUnsettledRun) {
+      if (!hasUnsettledRun && !(staleLatch && hasUnresolvedTask)) {
+        await clearStaleLatch()
         if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
         return
       }
-    } else if (member.lastWakeTaskSeq === undefined || (member.lastPostSeq ?? 0) >= member.lastWakeTaskSeq) {
+    } else if (!hasUnresolvedTask) {
       return
     }
     if (!summary || isActiveStatus(summary.status)) return
@@ -548,6 +587,7 @@ export function createMemberHealing(ports: MemberHealingPorts) {
     const memberForClassify = deliveredTaskSeq === member.lastWakeTaskSeq ? member : { ...member, ...(deliveredTaskSeq !== undefined ? { lastWakeTaskSeq: deliveredTaskSeq } : {}) }
     const classified = classifyMemberDetailOutcome(entries, summary, groupId, memberForClassify)
     if (classified.kind === 'pending_queue') {
+      await clearStaleLatch()
       if (hasPendingDeliverableWakeup(member)) void dispatcher.deliverWorkerWakeup(groupId, member.name)
       return
     }

@@ -4179,3 +4179,204 @@ test('swarm board_read filters posts by q, from, and kind before applying sinceS
   const byQWithSince = await handlers.boardRead({ groupId: group.id, q: 'login', sinceSeq: 1, limit: 1 }, 10)
   assert.deepEqual(byQWithSince.posts.map((p) => p.seq), [2])
 })
+
+test('swarm wake-dispatcher: authoritative pi_submissions latch blocks queued/placed double-wake and clears stale unanswered/done/missing latches', async () => {
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, status: 'idle', completionSeq: 1 }],
+    [11, { id: 11, status: 'idle', completionSeq: 0 }],
+  ])
+  const group = makeGroup({
+    id: 'grp_latch_live',
+    coordinatorConversationId: 1,
+    headSeq: 2,
+    members: [
+      makeMember({
+        name: 'worker',
+        conversationId: 11,
+        readCursorSeq: 1,
+        pendingWakeupSeq: 2,
+        lastWakeCompletionSeq: 0,
+        lastWakeRequestId: 'swarm-wakeup:grp_latch_live:worker:1-1',
+      }),
+    ],
+  })
+  const posts: BoardPost[] = [
+    makePost(1, { groupId: group.id, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'], kind: 'brief', wake: true, body: 'initial brief' }),
+    makePost(2, { groupId: group.id, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'], kind: 'brief', wake: true, body: 'follow-up brief #2' }),
+  ]
+
+  let submissionStatus: 'queued' | 'placed' | 'unanswered' | 'done' | undefined = 'queued'
+  const submitted: Array<{ id: number; requestId?: string; text: string }> = []
+  const fakeCtx = {
+    host: {
+      redact: (t: string) => t,
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      getConversationSubmission: async (_id: number, reqId: string) =>
+        submissionStatus !== undefined ? { id: reqId, status: submissionStatus } : undefined,
+      submitInputGuarded: async (id: number, text: string, opts?: { requestId?: string }) => {
+        submitted.push({ id, requestId: opts?.requestId, text })
+      },
+      deliverAgentReport: async () => {},
+      getConversationDetail: async () => ({ entries: [] }),
+    },
+  } as never
+
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts })
+  const { dispatcher } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
+    resolveMemberLive: () => ({ liveState: 'idle' }),
+  })
+
+  // 1) Submission still 'queued' -> double-wake guard holds, zero delivery, latch preserved
+  await dispatcher.deliverWorkerWakeup(group.id, 'worker')
+  assert.equal(submitted.length, 0, 'queued submission must block double-wake')
+  assert.equal(group.members[0]!.lastWakeCompletionSeq, 0)
+  assert.equal(group.members[0]!.lastWakeRequestId, 'swarm-wakeup:grp_latch_live:worker:1-1')
+
+  // 2) Submission 'placed' -> still blocked
+  submissionStatus = 'placed'
+  await dispatcher.deliverWorkerWakeup(group.id, 'worker')
+  assert.equal(submitted.length, 0, 'placed submission must block double-wake')
+
+  // 3) Submission 'unanswered' -> clears stale latch and immediately delivers post #2
+  submissionStatus = 'unanswered'
+  await dispatcher.deliverWorkerWakeup(group.id, 'worker')
+  assert.equal(submitted.length, 1, 'unanswered submission must clear stale latch and wake immediately')
+  assert.equal(submitted[0]!.requestId, 'swarm-wakeup:grp_latch_live:worker:2-2')
+  assert.equal(group.members[0]!.readCursorSeq, 2)
+  assert.equal(group.members[0]!.lastWakeCompletionSeq, 0)
+  assert.equal(group.members[0]!.lastWakeRequestId, 'swarm-wakeup:grp_latch_live:worker:2-2')
+
+  // 4) Submission undefined (missing / purged after /reset) -> clears stale latch and delivers post #3
+  posts.push(makePost(3, { groupId: group.id, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'], kind: 'brief', wake: true, body: 'brief #3' }))
+  group.headSeq = 3
+  group.members[0]!.pendingWakeupSeq = 3
+  submissionStatus = undefined
+  await dispatcher.deliverWorkerWakeup(group.id, 'worker')
+  assert.equal(submitted.length, 2, 'missing submission must clear stale latch and wake')
+  assert.equal(submitted[1]!.requestId, 'swarm-wakeup:grp_latch_live:worker:3-3')
+
+  // 5) Submission 'done' while completionSeq still <= lastWakeCompletionSeq -> clears stale latch and delivers post #4
+  posts.push(makePost(4, { groupId: group.id, from: 'coordinator', to: ['worker'], resolvedTargets: ['worker'], kind: 'brief', wake: true, body: 'brief #4' }))
+  group.headSeq = 4
+  group.members[0]!.pendingWakeupSeq = 4
+  submissionStatus = 'done'
+  await dispatcher.deliverWorkerWakeup(group.id, 'worker')
+  assert.equal(submitted.length, 3, 'done submission must clear stale latch and wake')
+  assert.equal(submitted[2]!.requestId, 'swarm-wakeup:grp_latch_live:worker:4-4')
+})
+
+test('swarm boot recovery: crash-interrupted worker (status=idle, completionSeq=0, lastWakeCompletionSeq=0) clears stale latch with and without pendingWakeupSeq while respecting queued/placed', async () => {
+  const convs = new Map<number, Record<string, unknown>>([
+    [1, { id: 1, status: 'idle', completionSeq: 1 }],
+    [11, { id: 11, status: 'idle', completionSeq: 0 }], // crash-interrupted without pendingWakeup (unresolved task, input placed)
+    [12, { id: 12, status: 'idle', completionSeq: 0 }], // stale latch with pendingWakeup & resolved task
+    [13, { id: 13, status: 'idle', completionSeq: 0 }], // stale latch with pendingWakeup & unresolved task, withdrawn before placement (pending_queue)
+    [14, { id: 14, status: 'idle', completionSeq: 0 }], // genuinely queued submission with pendingWakeup -> must wait for kernel
+  ])
+  const group = makeGroup({
+    id: 'grp_latch_boot',
+    coordinatorConversationId: 1,
+    headSeq: 6,
+    members: [
+      makeMember({
+        name: 'crashed_no_pending',
+        conversationId: 11,
+        readCursorSeq: 1,
+        pendingWakeupSeq: 1,
+        lastWakeTaskSeq: 1,
+        lastWakeCompletionSeq: 0,
+        lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1',
+      }),
+      makeMember({
+        name: 'stale_with_pending_answered',
+        conversationId: 12,
+        readCursorSeq: 2,
+        pendingWakeupSeq: 5,
+        lastWakeTaskSeq: 2,
+        lastPostSeq: 2,
+        lastWakeCompletionSeq: 0,
+        lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:stale_with_pending_answered:1-2',
+      }),
+      makeMember({
+        name: 'stale_with_pending_withdrawn',
+        conversationId: 13,
+        readCursorSeq: 3,
+        pendingWakeupSeq: 6,
+        lastWakeTaskSeq: 3,
+        lastWakeCompletionSeq: 0,
+        lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:1-3',
+      }),
+      makeMember({
+        name: 'genuinely_queued',
+        conversationId: 14,
+        readCursorSeq: 4,
+        pendingWakeupSeq: 6,
+        lastWakeTaskSeq: 4,
+        lastWakeCompletionSeq: 0,
+        lastWakeRequestId: 'swarm-wakeup:grp_latch_boot:genuinely_queued:1-4',
+      }),
+    ],
+  })
+  const posts: BoardPost[] = [
+    makePost(1, { groupId: group.id, from: 'coordinator', to: ['crashed_no_pending'], resolvedTargets: ['crashed_no_pending'], kind: 'brief', wake: true, body: 'task 1' }),
+    makePost(2, { groupId: group.id, from: 'coordinator', to: ['stale_with_pending_answered'], resolvedTargets: ['stale_with_pending_answered'], kind: 'brief', wake: true, body: 'task 2' }),
+    makePost(3, { groupId: group.id, from: 'coordinator', to: ['stale_with_pending_withdrawn'], resolvedTargets: ['stale_with_pending_withdrawn'], kind: 'brief', wake: true, body: 'task 3' }),
+    makePost(4, { groupId: group.id, from: 'coordinator', to: ['genuinely_queued'], resolvedTargets: ['genuinely_queued'], kind: 'brief', wake: true, body: 'task 4' }),
+    makePost(5, { groupId: group.id, from: 'coordinator', to: ['stale_with_pending_answered'], resolvedTargets: ['stale_with_pending_answered'], kind: 'brief', wake: true, body: 'new task 5' }),
+    makePost(6, { groupId: group.id, from: 'coordinator', to: ['stale_with_pending_withdrawn', 'genuinely_queued'], resolvedTargets: ['stale_with_pending_withdrawn', 'genuinely_queued'], kind: 'brief', wake: true, body: 'new task 6' }),
+  ]
+
+  const submissions = new Map<string, { id: string; status: 'queued' | 'placed' | 'unanswered' | 'done' }>([
+    ['11:swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1', { id: 'swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1', status: 'unanswered' }],
+    ['12:swarm-wakeup:grp_latch_boot:stale_with_pending_answered:1-2', { id: 'swarm-wakeup:grp_latch_boot:stale_with_pending_answered:1-2', status: 'unanswered' }],
+    ['13:swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:1-3', { id: 'swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:1-3', status: 'unanswered' }],
+    ['14:swarm-wakeup:grp_latch_boot:genuinely_queued:1-4', { id: 'swarm-wakeup:grp_latch_boot:genuinely_queued:1-4', status: 'queued' }],
+  ])
+  const entriesByConv = new Map<number, Array<Record<string, unknown>>>([
+    // Conv 11 crashed after helmx.input was placed, leaving no terminal assistant reply -> aborted
+    [11, [{ kind: 'helmx.input', data: { id: 'swarm-wakeup:grp_latch_boot:crashed_no_pending:1-1' } }]],
+    // Conv 13 submission was withdrawn before placement -> empty entries -> pending_queue
+    [13, []],
+    [14, []],
+  ])
+  const submitted: Array<{ id: number; requestId?: string }> = []
+  const fakeCtx = {
+    host: {
+      redact: (t: string) => t,
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      getConversationSubmission: async (id: number, reqId: string) => submissions.get(`${id}:${reqId}`),
+      getConversationDetail: async (id: number) => ({ entries: entriesByConv.get(id) ?? [] }),
+      submitInputGuarded: async (id: number, _text: string, opts?: { requestId?: string }) => {
+        submitted.push({ id, requestId: opts?.requestId })
+      },
+      deliverAgentReport: async () => {},
+    },
+  } as never
+
+  const fakeCoordinator = makeFakeGroupCoordinator(group, convs, { posts })
+  const { dispatcher, healing } = makeFakeHealingPair(fakeCtx, fakeCoordinator, group, posts, {
+    resolveMemberLive: () => ({ liveState: 'idle' }),
+  })
+
+  await healing.reconcileSingleRecoveredGroup(group.id)
+  await dispatcher.drain()
+
+  const m11 = group.members.find((m) => m.name === 'crashed_no_pending')!
+  assert.equal(m11.lastWakeCompletionSeq, undefined, 'crash-interrupted member without pendingWakeup must clear stale latch')
+  assert.equal(m11.lastWakeRequestId, undefined)
+  assert.equal(m11.lastWakeTaskSeq, undefined)
+
+  const m12 = group.members.find((m) => m.name === 'stale_with_pending_answered')!
+  assert.equal(m12.readCursorSeq, 5, 'answered member with stale latch and pendingWakeup must wake immediately')
+  assert.ok(submitted.some((s) => s.id === 12 && s.requestId === 'swarm-wakeup:grp_latch_boot:stale_with_pending_answered:3-5'))
+
+  const m13 = group.members.find((m) => m.name === 'stale_with_pending_withdrawn')!
+  assert.equal(m13.readCursorSeq, 6, 'pending_queue member with stale latch must clear latch and wake immediately')
+  assert.ok(submitted.some((s) => s.id === 13 && s.requestId === 'swarm-wakeup:grp_latch_boot:stale_with_pending_withdrawn:4-6'))
+
+  const m14 = group.members.find((m) => m.name === 'genuinely_queued')!
+  assert.equal(m14.readCursorSeq, 4, 'genuinely queued member must stay blocked waiting for kernel')
+  assert.equal(m14.lastWakeCompletionSeq, 0)
+  assert.equal(m14.lastWakeRequestId, 'swarm-wakeup:grp_latch_boot:genuinely_queued:1-4')
+  assert.equal(submitted.some((s) => s.id === 14), false, 'genuinely queued member must not double-wake')
+})

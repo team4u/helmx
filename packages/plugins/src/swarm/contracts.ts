@@ -317,6 +317,7 @@ export const memberStateSchema = s.object({
   lastWakeTaskSeq: s.optional(s.integer({ minimum: 1 })),
   silentExitNudgeSeq: s.optional(s.integer({ minimum: 1 })),
   lastWakeCompletionSeq: s.optional(s.integer({ minimum: 0 })),
+  lastWakeRequestId: s.optional(nonEmptyStr()),
   lastOutboundEdge: s.optional(
     s.object({
       seq: s.integer({ minimum: 1 }),

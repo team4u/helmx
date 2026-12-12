@@ -97,6 +97,38 @@ export async function classifyInflightIntent(
   }
 }
 
+/**
+ * Authoritatively check whether a non-active member's `lastWakeCompletionSeq` double-wake latch
+ * corresponds to a submission still queued/placed in `pi_submissions`.
+ *
+ * Fast path (zero I/O): returns `false` immediately when `lastWakeCompletionSeq` is absent or
+ * `summary.completionSeq > lastWakeCompletionSeq`.
+ * Slow path: returns `true` ONLY when `lastWakeRequestId` resolves to `queued | placed` in
+ * `pi_submissions`; stale latches (crash-interrupted turn, withdrawn compaction queue item,
+ * `/reset`, or legacy `meta.json` lacking `lastWakeRequestId`) return `false`.
+ */
+export async function isWakeCompletionLatchInFlight(
+  host: Pick<HelmxHostApi, 'getConversationSubmission'>,
+  member: Pick<GroupMemberState, 'conversationId' | 'lastWakeCompletionSeq' | 'lastWakeRequestId'>,
+  summary: Pick<ConversationSummary, 'status' | 'completionSeq'>,
+): Promise<boolean> {
+  if (member.lastWakeCompletionSeq === undefined || summary.completionSeq > member.lastWakeCompletionSeq) {
+    return false
+  }
+  if (summary.status === 'working' || summary.status === 'blocked') {
+    return true
+  }
+  const requestId = member.lastWakeRequestId
+  if (!requestId) return false
+  try {
+    const sub = await host.getConversationSubmission(member.conversationId, requestId)
+    return sub?.status === 'queued' || sub?.status === 'placed'
+  } catch (err) {
+    if (isConversationNotFoundError(err)) return false
+    throw err
+  }
+}
+
 export type MemberSettledClassification =
   | { kind: 'pending_queue' }
   | { kind: 'aborted' }

@@ -23,7 +23,7 @@ export interface GroupMemberState {
   name: string; conversationId: number; profileId: string; access: WorkerAccess; isolation: WorkerIsolation
   nodeId: string; cwd: string; model?: string; thinkingLevel?: string; worktreeId?: string; forked?: boolean; lifecycle: 'active' | 'archived'
   readCursorSeq: number; pendingWakeupSeq: number; lastPostSeq?: number; lastWakeTaskSeq?: number
-  silentExitNudgeSeq?: number; lastWakeCompletionSeq?: number
+  silentExitNudgeSeq?: number; lastWakeCompletionSeq?: number; lastWakeRequestId?: string
   lastOutboundEdge?: { seq: number; to: string[]; kind: BoardPostKind }
   dispatchKey?: string; briefPostSeq?: number; inflightWakeup?: InflightWakeupIntent; inflightNudge?: InflightNudgeIntent
   wakeupRecovery?: UnansweredRecoveryState; nudgeRecovery?: UnansweredRecoveryState

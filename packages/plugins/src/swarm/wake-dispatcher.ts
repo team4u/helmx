@@ -15,6 +15,7 @@ import {
   formatWorkerWakeupEnvelope, maxActionablePostSeq, selectPostsForCoordinatorReport,
   selectPostsForMemberWakeup, shouldFlushCoordinatorReport, synthesizeBoardView,
 } from './board-router.js'
+import { isWakeCompletionLatchInFlight } from './recovery.js'
 
 export interface WakeDispatcherPorts {
   readonly ctx: HelmxPluginContext
@@ -76,9 +77,22 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
     const memberKey = memberRuntimeKeyOf(member)
     if (
       !summary || summary.status === 'working' || summary.status === 'blocked' ||
-      (!fromTurnSettled && coord.settlingWorkers.has(memberKey)) ||
-      (member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq)
+      (!fromTurnSettled && coord.settlingWorkers.has(memberKey))
     ) return
+
+    if (member.lastWakeCompletionSeq !== undefined && summary.completionSeq <= member.lastWakeCompletionSeq) {
+      if (await isWakeCompletionLatchInFlight(ports.ctx.host, member, summary)) return
+      if (!ports.isAlive()) return
+      const staleSeq = member.lastWakeCompletionSeq
+      const staleReqId = member.lastWakeRequestId
+      await ports.updateMember(groupId, memberName, (t) => {
+        if (t.lastWakeCompletionSeq === staleSeq && t.lastWakeRequestId === staleReqId) {
+          delete t.lastWakeCompletionSeq
+          delete t.lastWakeRequestId
+        }
+      })
+      if (!ports.isAlive()) return
+    }
 
     const fromSeq = member.readCursorSeq + 1
     const toSeq = member.pendingWakeupSeq
@@ -116,6 +130,7 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
         t.readCursorSeq = Math.max(t.readCursorSeq, toSeq)
         if (maxActionableSeq !== undefined) t.lastWakeTaskSeq = Math.max(t.lastWakeTaskSeq ?? 0, maxActionableSeq)
         t.lastWakeCompletionSeq = baseCompletionSeq
+        t.lastWakeRequestId = requestId
         delete t.inflightWakeup
         delete t.wakeupRecovery
       })
@@ -124,7 +139,10 @@ export function createWakeDispatcher(ports: WakeDispatcherPorts) {
       const casConflict = isStateSeqConflictError(err)
       await ports.updateMember(groupId, memberName, (t) => {
         if (t.inflightWakeup?.requestId === requestId) delete t.inflightWakeup
-        if (t.lastWakeCompletionSeq === baseCompletionSeq) delete t.lastWakeCompletionSeq
+        if (t.lastWakeCompletionSeq === baseCompletionSeq && t.lastWakeRequestId === requestId) {
+          delete t.lastWakeCompletionSeq
+          delete t.lastWakeRequestId
+        }
         if (!teardown && !casConflict && attempt > 0) t.wakeupRecovery = { toSeq, nextAttempt: attempt, exhausted: true }
       }).catch(() => {})
       if (!teardown && casConflict) {

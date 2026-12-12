@@ -129,6 +129,7 @@ export function archiveMemberDraft(
     delete m.lastWakeTaskSeq
     delete m.silentExitNudgeSeq
     delete m.lastWakeCompletionSeq
+    delete m.lastWakeRequestId
     delete m.inflightWakeup
     delete m.inflightNudge
   }
