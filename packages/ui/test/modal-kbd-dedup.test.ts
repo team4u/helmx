@@ -1,28 +1,23 @@
 /**
- * Round 2 UI foundation primitives tests (SSR + happy-dom):
- * - ModalDialog: open/close, size tiers (sm/md/lg/fullscreen), flushBody,
- *   icon/titleExtra/description/headerActions/footer, aria-describedby wiring,
- *   default container focus vs custom onOpenAutoFocus, closeDisabled gating
- *   (button + Escape), and UI_SHARED_EXPORTS registration;
- * - Kbd: default/sm/desktopOnly classes, ref forwarding, and manifest locking;
- * - TabsList scrollable: ResizeObserver + scroll listener syncing
- *   data-overflow-left / data-overflow-right;
- * - DropdownMenuItem structured slots: icon (string & ReactNode), description,
- *   shortcut, trailing, checked (true/false), danger, and plain-children
- *   compatibility;
- * - SearchBox surface ('default' | 'subtle' | 'frameless') & MultiSelect
- *   internal subtle SearchBox;
- * - DataTable empty state rendering `<EmptyState compact title={emptyLabel} />`.
+ * UI foundation primitives tests (SSR + happy-dom):
+ * ModalDialog, Kbd, TabsList scrollable overflow masks, DropdownMenuItem structured slots,
+ * SearchBox surface variants, MultiSelect subtle SearchBox, DataTable EmptyState compact.
  */
 import './helpers/register-happy-dom.js'
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import React from 'react'
+import { renderToString } from 'react-dom/server'
+import { UI_SHARED_EXPORTS } from '@helmx/protocol'
+import {
+  actClick,
+  actEvent,
+  actKey,
+  actRender,
+  actType,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 
-const { act } = await import('react')
-const { renderToString } = await import('react-dom/server')
-const { createRoot } = await import('react-dom/client')
-const { UI_SHARED_EXPORTS } = await import('@helmx/protocol')
 const {
   DataTable,
   DropdownMenu,
@@ -39,20 +34,12 @@ const {
 
 const e = React.createElement
 
-// ---------------------------------------------------------------------------
-// 1. ModalDialog
-// ---------------------------------------------------------------------------
-
 test('ModalDialog SSR: open=false renders empty; open=true renders all composable slots and size tiers', () => {
-  assert.ok(
-    (UI_SHARED_EXPORTS as readonly string[]).includes('ModalDialog'),
-    'UI_SHARED_EXPORTS must include ModalDialog',
+  assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('ModalDialog'))
+  assert.equal(
+    renderToString(e(ModalDialog, { open: false, onClose: () => {}, title: 'Hidden', children: 'Body' })),
+    '',
   )
-
-  const closedHtml = renderToString(
-    e(ModalDialog, { open: false, onClose: () => {}, title: 'Hidden', children: 'Body' }),
-  )
-  assert.equal(closedHtml, '', 'closed ModalDialog renders no markup')
 
   const fullHtml = renderToString(
     e(ModalDialog, {
@@ -73,16 +60,20 @@ test('ModalDialog SSR: open=false renders empty; open=true renders all composabl
       children: e('div', null, 'Shortcut table'),
     }),
   )
-  assert.ok(fullHtml.includes('helmx-modal-backdrop custom-backdrop'))
-  assert.ok(fullHtml.includes('helmx-modal helmx-modal-lg custom-modal'))
-  assert.ok(fullHtml.includes('helmx-modal-icon'))
-  assert.ok(fullHtml.includes('helmx-modal-title'))
-  assert.ok(fullHtml.includes('badge badge-neutral'))
-  assert.ok(fullHtml.includes('helmx-modal-desc'))
-  assert.ok(fullHtml.includes('Global and panel shortcuts.'))
-  assert.ok(fullHtml.includes('helmx-modal-header-actions'))
-  assert.ok(fullHtml.includes('helmx-modal-body helmx-modal-body-flush custom-body'))
-  assert.ok(fullHtml.includes('helmx-modal-footer'))
+  for (const snippet of [
+    'helmx-modal-backdrop custom-backdrop',
+    'helmx-modal helmx-modal-lg custom-modal',
+    'helmx-modal-icon',
+    'helmx-modal-title',
+    'badge badge-neutral',
+    'helmx-modal-desc',
+    'Global and panel shortcuts.',
+    'helmx-modal-header-actions',
+    'helmx-modal-body helmx-modal-body-flush custom-body',
+    'helmx-modal-footer',
+  ]) {
+    assert.ok(fullHtml.includes(snippet), `missing ${snippet}`)
+  }
 
   const fullscreenHtml = renderToString(
     e(ModalDialog, {
@@ -96,81 +87,57 @@ test('ModalDialog SSR: open=false renders empty; open=true renders all composabl
   )
   assert.ok(fullscreenHtml.includes('helmx-modal-backdrop helmx-modal-backdrop-fullscreen'))
   assert.ok(fullscreenHtml.includes('helmx-modal helmx-modal-fullscreen'))
-  assert.ok(!fullscreenHtml.includes('helmx-modal-desc'))
-  assert.ok(!fullscreenHtml.includes('helmx-modal-footer'))
-  assert.ok(!fullscreenHtml.includes('aria-describedby='), 'omitted description should not emit aria-describedby')
+  assert.ok(!fullscreenHtml.includes('helmx-modal-desc') && !fullscreenHtml.includes('helmx-modal-footer'))
+  assert.ok(!fullscreenHtml.includes('aria-describedby='))
 })
 
-test('ModalDialog DOM: focuses container by default, funnels close button & Escape once, respects closeDisabled and custom onOpenAutoFocus', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
+test('ModalDialog DOM: container focus, close button/Escape, closeDisabled, custom onOpenAutoFocus', async () => {
   let closeCount = 0
-  const getCloseCount = () => closeCount
+  await withMountedRoot(
+    e(ModalDialog, {
+      open: true,
+      inline: true,
+      onClose: () => (closeCount += 1),
+      title: 'Save preset',
+      description: 'Store current tier mapping for reuse.',
+      closeLabel: 'Close modal',
+      children: e('input', { type: 'text', id: 'preset-name' }),
+    }),
+    async ({ host, rerender }) => {
+      const content = host.querySelector<HTMLElement>('.helmx-modal')!
+      const closeBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close modal"]')!
+      const descEl = host.querySelector<HTMLElement>('.helmx-modal-desc')!
+      assert.ok(content && closeBtn && descEl)
+      assert.equal(content.getAttribute('aria-describedby'), descEl.id)
+      assert.ok(document.activeElement === content)
 
-  try {
-    await act(async () => {
-      root.render(
-        e(ModalDialog, {
-          open: true,
-          inline: true,
-          onClose: () => { closeCount += 1 },
-          title: 'Save preset',
-          description: 'Store current tier mapping for reuse.',
-          closeLabel: 'Close modal',
-          children: e('input', { type: 'text', id: 'preset-name' }),
-        }),
-      )
-    })
+      await actClick(closeBtn)
+      assert.equal(closeCount, 1)
+      await actKey(content, 'Escape')
+      assert.equal(closeCount, 2)
 
-    const content = container.querySelector<HTMLElement>('.helmx-modal')
-    const closeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Close modal"]')
-    const descEl = container.querySelector<HTMLElement>('.helmx-modal-desc')
-    assert.ok(content !== null && closeBtn !== null && descEl !== null)
-    assert.equal(content.getAttribute('aria-describedby'), descEl.id, 'mounted ModalDialog with description links aria-describedby')
-    assert.ok(document.activeElement === content, 'default open focus targets modal container, not close button')
-
-    await act(async () => {
-      closeBtn.click()
-    })
-    assert.equal(getCloseCount(), 1, 'close button fires onClose once')
-
-    await act(async () => {
-      content.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(getCloseCount(), 2, 'Escape fires onClose once')
-
-    await act(async () => {
-      root.render(
+      await rerender(
         e(ModalDialog, {
           open: true,
           inline: true,
           closeDisabled: true,
-          onClose: () => { closeCount += 1 },
+          onClose: () => (closeCount += 1),
           title: 'Saving preset',
           closeLabel: 'Close modal',
           children: e('div', null, 'Saving...'),
         }),
       )
-    })
-    const disabledCloseBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Close modal"]')
-    const lockedContent = container.querySelector<HTMLElement>('.helmx-modal')
-    assert.ok(disabledCloseBtn !== null && lockedContent !== null)
-    assert.equal(lockedContent.getAttribute('aria-describedby'), null, 'ModalDialog without description omits aria-describedby')
-    assert.equal(disabledCloseBtn.disabled, true, 'close button is disabled when closeDisabled=true')
-    await act(async () => {
-      disabledCloseBtn.click()
-      lockedContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(getCloseCount(), 2, 'closeDisabled prevents close button and Escape from firing onClose')
+      const disabledCloseBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Close modal"]')!
+      const lockedContent = host.querySelector<HTMLElement>('.helmx-modal')!
+      assert.equal(lockedContent.getAttribute('aria-describedby'), null)
+      assert.equal(disabledCloseBtn.disabled, true)
+      await actClick(disabledCloseBtn)
+      await actKey(lockedContent, 'Escape')
+      assert.equal(closeCount, 2)
 
-    await act(async () => {
-      root.render(e('div'))
-    })
-    const inputRef = React.createRef<HTMLInputElement>()
-    await act(async () => {
-      root.render(
+      await rerender(e('div'))
+      const inputRef = React.createRef<HTMLInputElement>()
+      await rerender(
         e(ModalDialog, {
           open: true,
           inline: true,
@@ -183,65 +150,28 @@ test('ModalDialog DOM: focuses container by default, funnels close button & Esca
           children: e('input', { ref: inputRef, type: 'text' }),
         }),
       )
-    })
-    assert.ok(document.activeElement === inputRef.current, 'custom onOpenAutoFocus moves focus to target input')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+      assert.ok(document.activeElement === inputRef.current)
+    },
+  )
 })
 
-// ---------------------------------------------------------------------------
-// 2. Kbd
-// ---------------------------------------------------------------------------
-
 test('Kbd SSR + DOM: renders unified .helmx-kbd badge with size/desktopOnly modifiers and forwards ref', async () => {
-  assert.ok(
-    (UI_SHARED_EXPORTS as readonly string[]).includes('Kbd'),
-    'UI_SHARED_EXPORTS must include Kbd',
-  )
-
-  const defaultHtml = renderToString(e(Kbd, null, '⌘K'))
-  assert.equal(defaultHtml, '<kbd class="helmx-kbd">⌘K</kbd>')
-
-  const compactDesktopHtml = renderToString(
-    e(Kbd, { size: 'sm', desktopOnly: true, className: 'extra-kbd' }, 'Esc'),
-  )
+  assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('Kbd'))
+  assert.equal(renderToString(e(Kbd, null, '⌘K')), '<kbd class="helmx-kbd">⌘K</kbd>')
   assert.equal(
-    compactDesktopHtml,
+    renderToString(e(Kbd, { size: 'sm', desktopOnly: true, className: 'extra-kbd' }, 'Esc')),
     '<kbd class="helmx-kbd helmx-kbd-sm helmx-kbd-desktop-only extra-kbd">Esc</kbd>',
   )
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   const kbdRef = React.createRef<HTMLElement>()
-  try {
-    await act(async () => {
-      root.render(e(Kbd, { ref: kbdRef, title: 'Shortcut' }, 'Enter'))
-    })
+  await withMountedRoot(e(Kbd, { ref: kbdRef, title: 'Shortcut' }, 'Enter'), () => {
     assert.ok(kbdRef.current !== null && kbdRef.current.tagName === 'KBD')
     assert.equal(kbdRef.current.textContent, 'Enter')
     assert.equal(kbdRef.current.getAttribute('title'), 'Shortcut')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+  })
 })
 
-// ---------------------------------------------------------------------------
-// 3. TabsList scrollable overflow masks
-// ---------------------------------------------------------------------------
-
-test('TabsList scrollable DOM: updates data-overflow-left and data-overflow-right on mount, scroll, and ResizeObserver', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
+test('TabsList scrollable DOM: updates data-overflow-left/right on scroll and ResizeObserver', async () => {
   let resizeCallback: ResizeObserverCallback | null = null
   const OriginalResizeObserver = globalThis.ResizeObserver
   class MockResizeObserver {
@@ -255,73 +185,55 @@ test('TabsList scrollable DOM: updates data-overflow-left and data-overflow-righ
   globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver
 
   try {
-    await act(async () => {
-      root.render(
+    await withMountedRoot(
+      e(
+        Tabs,
+        { value: 't1', variant: 'underline', size: 'sm' },
         e(
-          Tabs,
-          { value: 't1', variant: 'underline', size: 'sm' },
-          e(
-            TabsList,
-            { scrollable: true, 'aria-label': 'Workbench tabs' },
-            e(TabsTrigger, { value: 't1' }, 'Artifacts'),
-            e(TabsTrigger, { value: 't2' }, 'Changes'),
-            e(TabsTrigger, { value: 't3' }, 'Plan'),
-          ),
+          TabsList,
+          { scrollable: true, 'aria-label': 'Workbench tabs' },
+          e(TabsTrigger, { value: 't1' }, 'Artifacts'),
+          e(TabsTrigger, { value: 't2' }, 'Changes'),
+          e(TabsTrigger, { value: 't3' }, 'Plan'),
         ),
-      )
-    })
+      ),
+      async ({ host }) => {
+        const listEl = host.querySelector<HTMLElement>('.tabs-bar.helmx-tabs-scrollable')!
+        assert.ok(listEl !== null)
+        let mockScrollLeft = 0
+        let mockClientWidth = 120
+        const mockScrollWidth = 300
+        Object.defineProperty(listEl, 'scrollLeft', { configurable: true, get: () => mockScrollLeft })
+        Object.defineProperty(listEl, 'clientWidth', { configurable: true, get: () => mockClientWidth })
+        Object.defineProperty(listEl, 'scrollWidth', { configurable: true, get: () => mockScrollWidth })
 
-    const listEl = container.querySelector<HTMLElement>('.tabs-bar.helmx-tabs-scrollable')
-    assert.ok(listEl !== null, 'TabsList scrollable renders .tabs-bar.helmx-tabs-scrollable')
+        await actRender(() => resizeCallback?.([], {} as ResizeObserver))
+        assert.equal(listEl.getAttribute('data-overflow-left'), null)
+        assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
 
-    let mockScrollLeft = 0
-    let mockClientWidth = 120
-    let mockScrollWidth = 300
-    Object.defineProperty(listEl, 'scrollLeft', { configurable: true, get: () => mockScrollLeft })
-    Object.defineProperty(listEl, 'clientWidth', { configurable: true, get: () => mockClientWidth })
-    Object.defineProperty(listEl, 'scrollWidth', { configurable: true, get: () => mockScrollWidth })
+        mockScrollLeft = 60
+        await actEvent(listEl, new Event('scroll'))
+        assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
+        assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
 
-    await act(async () => {
-      resizeCallback?.([], {} as ResizeObserver)
-    })
-    assert.equal(listEl.getAttribute('data-overflow-left'), null)
-    assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
+        mockScrollLeft = 180
+        await actEvent(listEl, new Event('scroll'))
+        assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
+        assert.equal(listEl.getAttribute('data-overflow-right'), null)
 
-    mockScrollLeft = 60
-    await act(async () => {
-      listEl.dispatchEvent(new Event('scroll'))
-    })
-    assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
-    assert.equal(listEl.getAttribute('data-overflow-right'), 'true')
-
-    mockScrollLeft = 180
-    await act(async () => {
-      listEl.dispatchEvent(new Event('scroll'))
-    })
-    assert.equal(listEl.getAttribute('data-overflow-left'), 'true')
-    assert.equal(listEl.getAttribute('data-overflow-right'), null)
-
-    mockScrollLeft = 0
-    mockClientWidth = 320
-    await act(async () => {
-      resizeCallback?.([], {} as ResizeObserver)
-    })
-    assert.equal(listEl.getAttribute('data-overflow-left'), null)
-    assert.equal(listEl.getAttribute('data-overflow-right'), null)
+        mockScrollLeft = 0
+        mockClientWidth = 320
+        await actRender(() => resizeCallback?.([], {} as ResizeObserver))
+        assert.equal(listEl.getAttribute('data-overflow-left'), null)
+        assert.equal(listEl.getAttribute('data-overflow-right'), null)
+      },
+    )
   } finally {
     globalThis.ResizeObserver = OriginalResizeObserver
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
   }
 })
 
-// ---------------------------------------------------------------------------
-// 4. DropdownMenuItem structured slots
-// ---------------------------------------------------------------------------
-
-test('DropdownMenuItem SSR: supports structured slots (icon/description/shortcut/trailing/checked/danger) and preserves plain children', () => {
+test('DropdownMenuItem SSR: supports structured slots and preserves plain children', () => {
   const html = renderToString(
     e(
       DropdownMenu,
@@ -343,68 +255,54 @@ test('DropdownMenuItem SSR: supports structured slots (icon/description/shortcut
         ),
         e(
           DropdownMenuItem,
-          {
-            icon: e('span', { className: 'custom-icon' }, '*'),
-            checked: false,
-            danger: true,
-          },
+          { icon: e('span', { className: 'custom-icon' }, '*'), checked: false, danger: true },
           'Delete thread',
         ),
       ),
     ),
   )
 
-  assert.ok(html.includes('>Plain item<'), 'plain children stay unwrapped')
-  assert.ok(html.includes('helmx-dropdown-item-has-desc'))
-  assert.ok(html.includes('helmx-dropdown-item-icon'))
-  assert.ok(html.includes('helmx-dropdown-item-body'))
-  assert.ok(html.includes('helmx-dropdown-item-label">Plan mode<'))
-  assert.ok(html.includes('helmx-dropdown-item-desc">Read-only planning before edits<'))
-  assert.ok(html.includes('helmx-dropdown-item-trailing'))
-  assert.ok(html.includes('helmx-dropdown-item-shortcut'))
-  assert.ok(html.includes('helmx-kbd helmx-kbd-sm'))
-  assert.ok(html.includes('helmx-dropdown-item-check'))
-  assert.ok(html.includes('data-checked="true"'))
-  assert.ok(html.includes('data-checked="false"'))
-  assert.ok(html.includes('custom-icon'))
-  assert.ok(html.includes('helmx-dropdown-item-danger'))
+  for (const snippet of [
+    '>Plain item<',
+    'helmx-dropdown-item-has-desc',
+    'helmx-dropdown-item-icon',
+    'helmx-dropdown-item-body',
+    'helmx-dropdown-item-label">Plan mode<',
+    'helmx-dropdown-item-desc">Read-only planning before edits<',
+    'helmx-dropdown-item-trailing',
+    'helmx-dropdown-item-shortcut',
+    'helmx-kbd helmx-kbd-sm',
+    'helmx-dropdown-item-check',
+    'data-checked="true"',
+    'data-checked="false"',
+    'custom-icon',
+    'helmx-dropdown-item-danger',
+  ]) {
+    assert.ok(html.includes(snippet), `missing ${snippet}`)
+  }
 })
 
-// ---------------------------------------------------------------------------
-// 5. SearchBox surface + MultiSelect subtle SearchBox
-// ---------------------------------------------------------------------------
-
-test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and composes with size="sm" and className', () => {
+test('SearchBox SSR: surface="default|subtle|frameless" maps cleanly and composes with size and className', () => {
   const defHtml = renderToString(
     e(SearchBox, { value: '', onChange: () => {}, surface: 'default', className: 'extra' }),
   )
   assert.ok(defHtml.includes('class="search-box extra"'))
   assert.ok(!defHtml.includes('search-box-subtle') && !defHtml.includes('search-box-frameless'))
 
-  const subtleHtml = renderToString(
-    e(SearchBox, { value: '', onChange: () => {}, size: 'sm', surface: 'subtle' }),
-  )
-  assert.ok(subtleHtml.includes('class="search-box search-box-subtle search-box-sm"'))
-
-  const framelessHtml = renderToString(
-    e(SearchBox, { value: '', onChange: () => {}, surface: 'frameless', className: 'palette-search-box' }),
-  )
-  assert.ok(framelessHtml.includes('class="search-box search-box-frameless palette-search-box"'))
-
-  // Default variant (no surface): className composes on top of the container class.
-  const layoutHtml = renderToString(
-    e(SearchBox, { value: '', onChange: () => {}, size: 'sm', className: 'flex-1' }),
-  )
-  assert.ok(
-    layoutHtml.includes('class="search-box flex-1 search-box-sm"'),
-    'default variant must append className after the container class, never replace it',
-  )
+  for (const [props, expected] of [
+    [{ size: 'sm', surface: 'subtle' }, 'class="search-box search-box-subtle search-box-sm"'],
+    [
+      { surface: 'frameless', className: 'palette-search-box' },
+      'class="search-box search-box-frameless palette-search-box"',
+    ],
+    [{ size: 'sm', className: 'flex-1' }, 'class="search-box flex-1 search-box-sm"'],
+  ] as const) {
+    const html = renderToString(e(SearchBox, { value: '', onChange: () => {}, ...props }))
+    assert.ok(html.includes(expected), `expected ${expected}`)
+  }
 })
 
-test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle") and filters + clears options', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle") and filters + clears', async () => {
   const options = [
     { value: 'a', label: 'Alpha' },
     { value: 'b', label: 'Beta' },
@@ -412,77 +310,35 @@ test('MultiSelect DOM: internal search uses SearchBox(size="sm", surface="subtle
     { value: 'd', label: 'Delta' },
     { value: 'e', label: 'Echo' },
   ]
-  try {
-    await act(async () => {
-      root.render(
-        e(MultiSelect, {
-          open: true,
-          inline: true,
-          value: [],
-          options,
-          'aria-label': 'Pick items',
-        }),
-      )
-    })
+  await withMountedRoot(
+    e(MultiSelect, { open: true, inline: true, value: [], options, 'aria-label': 'Pick items' }),
+    async ({ host }) => {
+      const searchBox = host.querySelector<HTMLElement>(
+        '.helmx-select-search .search-box.search-box-subtle.search-box-sm',
+      )!
+      assert.ok(searchBox !== null)
+      const input = searchBox.querySelector<HTMLInputElement>('input[type="text"][role="combobox"]')!
+      assert.ok(input !== null)
 
-    const searchBox = container.querySelector<HTMLElement>('.helmx-select-search .search-box.search-box-subtle.search-box-sm')
-    assert.ok(searchBox !== null, 'MultiSelect search should render <SearchBox size="sm" surface="subtle" />')
-    const input = searchBox.querySelector<HTMLInputElement>('input[type="text"][role="combobox"]')
-    assert.ok(input !== null, 'SearchBox inner input preserves type="text" and role="combobox"')
+      await actType(input, 'char')
+      assert.equal(host.querySelectorAll('[role="option"]').length, 1)
 
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      const tracker = (input as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-      const prev = tracker?.getValue() ?? ''
-      setter.call(input, 'char')
-      tracker?.setValue(prev)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    assert.equal(container.querySelectorAll('[role="option"]').length, 1)
-
-    const clearBtn = searchBox.querySelector<HTMLButtonElement>('.search-box-clear')
-    assert.ok(clearBtn !== null, 'SearchBox renders single clear button when query is non-empty')
-    await act(async () => {
-      clearBtn.click()
-    })
-    assert.equal(container.querySelectorAll('[role="option"]').length, 5)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+      await actClick(searchBox.querySelector('.search-box-clear'))
+      assert.equal(host.querySelectorAll('[role="option"]').length, 5)
+    },
+  )
 })
 
-// ---------------------------------------------------------------------------
-// 6. DataTable EmptyState compact
-// ---------------------------------------------------------------------------
-
 test('DataTable DOM: empty row renders <EmptyState compact title={emptyLabel} /> inside td.table-empty', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  try {
-    await act(async () => {
-      root.render(
-        e(DataTable, {
-          empty: true,
-          columns: 3,
-          emptyLabel: 'Nothing matched',
-          children: null,
-        }),
-      )
-    })
-    const td = container.querySelector<HTMLTableCellElement>('td.table-empty')
-    assert.ok(td !== null)
-    assert.equal(td.colSpan, 3)
-    const emptyState = td.querySelector<HTMLElement>('.empty-state.empty-state-compact')
-    assert.ok(emptyState !== null, 'DataTable empty cell must render <EmptyState compact>')
-    assert.equal(emptyState.querySelector('.empty-state-title')?.textContent, 'Nothing matched')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+  await withMountedRoot(
+    e(DataTable, { empty: true, columns: 3, emptyLabel: 'Nothing matched', children: null }),
+    ({ host }) => {
+      const td = host.querySelector<HTMLTableCellElement>('td.table-empty')!
+      assert.ok(td !== null)
+      assert.equal(td.colSpan, 3)
+      const emptyState = td.querySelector<HTMLElement>('.empty-state.empty-state-compact')!
+      assert.ok(emptyState !== null)
+      assert.equal(emptyState.querySelector('.empty-state-title')?.textContent, 'Nothing matched')
+    },
+  )
 })

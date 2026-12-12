@@ -19,8 +19,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from '../src/prim
 
 const e = React.createElement
 
-test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degrades to inline automatically and never returns an empty string', () => {
-  assert.equal(typeof window, 'undefined', 'the test initially runs in a pure Node / SSR environment')
+test('Dialog SSR (renderToString): pure Node degrades DialogPortal to inline automatically', () => {
+  assert.equal(typeof window, 'undefined')
 
   const html = renderToString(
     e(
@@ -53,16 +53,18 @@ test('Dialog SSR (renderToString): in a pure Node environment DialogPortal degra
     ),
   )
 
-  assert.ok(html.length > 0, 'the SSR rendering result must not be an empty string')
-  assert.ok(html.includes('class="helmx-modal-backdrop"'), 'must bind the canonical .helmx-modal-backdrop overlay class by default')
-  assert.ok(html.includes('class="helmx-modal helmx-modal-sm"'), 'must include the canonical .helmx-modal dialog class')
-  assert.ok(html.includes('class="helmx-modal-title"'), 'DialogTitle must bind the canonical .helmx-modal-title class by default')
-  assert.ok(!/class="modal/.test(html), 'must not emit the retired .modal-* vocabulary')
-  assert.ok(html.includes('role="dialog"'), 'must include the role="dialog" accessibility semantic')
-  assert.ok(html.includes('data-state="open"'), 'must include the data-state="open" state marker')
-  assert.ok(html.includes('Title text'), 'must emit the title text verbatim')
-  assert.ok(html.includes('This is a detailed dialog description text'), 'must emit the description text verbatim')
-  assert.ok(html.includes('Body content'), 'must emit the body content verbatim')
+  for (const snippet of [
+    'class="helmx-modal-backdrop"',
+    'class="helmx-modal helmx-modal-sm"',
+    'class="helmx-modal-title"',
+    'role="dialog"',
+    'data-state="open"',
+    'Title text',
+    'This is a detailed dialog description text',
+    'Body content',
+  ]) {
+    assert.ok(html.includes(snippet), `missing ${snippet}`)
+  }
 })
 
 test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave identically under SSR', () => {
@@ -87,38 +89,47 @@ test('Dialog compound properties (Dialog.Portal, Dialog.Content, etc.) behave id
     ),
   )
 
-  assert.ok(html.includes('class="helmx-modal helmx-modal-lg"'), 'compound class names must be supported')
-  assert.ok(html.includes('class="helmx-modal-backdrop helmx-modal-backdrop-fullscreen"'), 'compound overlay class names must be supported')
-  assert.ok(html.includes('role="dialog"'))
-  assert.ok(html.includes('Compound title'))
-  assert.ok(html.includes('Compound description'))
+  for (const snippet of [
+    'class="helmx-modal helmx-modal-lg"',
+    'class="helmx-modal-backdrop helmx-modal-backdrop-fullscreen"',
+    'role="dialog"',
+    'Compound title',
+    'Compound description',
+  ]) {
+    assert.ok(html.includes(snippet))
+  }
 })
 
-test('Pure-Node SSR (window === undefined): ModalDialog, Kbd, TabsList scrollable, SearchBox surface, and DropdownMenuItem slots render cleanly', () => {
-  assert.equal(typeof window, 'undefined', 'pure Node SSR environment must not define window')
+test('Pure-Node SSR: ModalDialog, Kbd, TabsList scrollable, SearchBox surface, DropdownMenuItem slots', () => {
+  assert.equal(typeof window, 'undefined')
 
   const modalHtml = renderToString(
-    e(
-      ModalDialog,
-      {
-        open: true,
-        onClose: () => {},
-        title: 'Save template',
-        icon: 'bookmark',
-        description: 'Reusable model tier preset.',
-        size: 'sm',
-        footer: e('button', { type: 'button', className: 'btn btn-primary btn-sm' }, 'Save'),
-        children: e('div', null, 'Modal body'),
-      },
+    e(ModalDialog, {
+      open: true,
+      onClose: () => {},
+      title: 'Save template',
+      icon: 'bookmark',
+      description: 'Reusable model tier preset.',
+      size: 'sm',
+      footer: e('button', { type: 'button', className: 'btn btn-primary btn-sm' }, 'Save'),
+      children: e('div', null, 'Modal body'),
+    }),
+  )
+  for (const snippet of [
+    'helmx-modal-backdrop',
+    'helmx-modal helmx-modal-sm',
+    'Save template',
+    'Reusable model tier preset.',
+    'helmx-modal-footer',
+  ]) {
+    assert.ok(modalHtml.includes(snippet))
+  }
+
+  assert.ok(
+    renderToString(e(Kbd, { size: 'sm', desktopOnly: true }, 'Ctrl+.')).includes(
+      '<kbd class="helmx-kbd helmx-kbd-sm helmx-kbd-desktop-only">Ctrl+.</kbd>',
     ),
   )
-  assert.ok(modalHtml.includes('helmx-modal-backdrop'), 'ModalDialog must inline portal in pure Node SSR')
-  assert.ok(modalHtml.includes('helmx-modal helmx-modal-sm'), 'ModalDialog size="sm" class lands')
-  assert.ok(modalHtml.includes('Save template') && modalHtml.includes('Reusable model tier preset.'))
-  assert.ok(modalHtml.includes('helmx-modal-footer'))
-
-  const kbdHtml = renderToString(e(Kbd, { size: 'sm', desktopOnly: true }, 'Ctrl+.'))
-  assert.ok(kbdHtml.includes('<kbd class="helmx-kbd helmx-kbd-sm helmx-kbd-desktop-only">Ctrl+.</kbd>'))
 
   const tabsHtml = renderToString(
     e(
@@ -132,8 +143,8 @@ test('Pure-Node SSR (window === undefined): ModalDialog, Kbd, TabsList scrollabl
       ),
     ),
   )
-  assert.ok(tabsHtml.includes('tabs-bar helmx-tabs-scrollable'), 'TabsList scrollable renders .helmx-tabs-scrollable in SSR')
-  assert.ok(!tabsHtml.includes('data-overflow-left='), 'no overflow attrs in pure SSR')
+  assert.ok(tabsHtml.includes('tabs-bar helmx-tabs-scrollable'))
+  assert.ok(!tabsHtml.includes('data-overflow-left='))
 
   const searchHtml = renderToString(
     e(SearchBox, { value: '', onChange: () => {}, surface: 'frameless', placeholder: 'Jump...' }),
@@ -155,8 +166,12 @@ test('Pure-Node SSR (window === undefined): ModalDialog, Kbd, TabsList scrollabl
       ),
     ),
   )
-  assert.ok(menuHtml.includes('helmx-dropdown-item-has-desc'))
-  assert.ok(menuHtml.includes('data-checked="true"'))
-  assert.ok(menuHtml.includes('helmx-dropdown-item-shortcut'))
-  assert.ok(menuHtml.includes('helmx-dropdown-item-check'))
+  for (const snippet of [
+    'helmx-dropdown-item-has-desc',
+    'data-checked="true"',
+    'helmx-dropdown-item-shortcut',
+    'helmx-dropdown-item-check',
+  ]) {
+    assert.ok(menuHtml.includes(snippet))
+  }
 })

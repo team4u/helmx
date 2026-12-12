@@ -1,21 +1,18 @@
 /**
  * `useArrowItemNavigation` + roving tabindex + dialog focus return contracts:
- * - vertical lists: ArrowUp/ArrowDown walk DOM order without wrap, Home/End jump, disabled and
- *   inert rows are skipped, modifier chords (Alt+ArrowUp) and IME composition are ignored, and
- *   key events outside an item (a sibling switch) never move focus;
- * - grid mode: all four arrows pick the spatially nearest item from mocked rects;
- * - roving: exactly one item owns `tabIndex=0` (initially the `aria-current` item, then the
- *   focused one) and Tab order is otherwise untouched; `CardGrid` gets grid roving built-in;
- * - `DialogContent` restores focus to the element focused before the dialog opened (the
- *   trigger-less, URL-driven case Radix ≥ 1.3 drops to `<body>`), unless the consumer prevents it.
+ * vertical/horizontal/grid arrow nav, roving tabIndex, CardGrid/List built-in nav,
+ * `useListKeyboardNav`, and `DialogContent` trigger-less / unmounted / passive-region focus return.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
+import {
+  actRender,
+  flushMacrotask,
+  resetHappyDom,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 import {
   CardGrid,
   Dialog,
@@ -29,246 +26,232 @@ import {
   useArrowItemNavigation,
   useListKeyboardNav,
 } from '../src/index.js'
-import { applyRovingTabIndex, resolveGridNavigationNeighbor } from '../src/primitives/use-arrow-item-navigation.js'
+import {
+  applyRovingTabIndex,
+  resolveGridNavigationNeighbor,
+} from '../src/primitives/use-arrow-item-navigation.js'
 
 const e = React.createElement
 
-let container: HTMLDivElement | null = null
-let root: Root | null = null
-
 afterEach(() => {
-  if (root) {
-    act(() => {
-      root?.unmount()
-    })
-    root = null
-  }
-  container?.remove()
-  container = null
   resetHappyDom()
 })
 
-function mount(node: React.ReactElement): HTMLDivElement {
-  ensureHappyDom()
-  container = document.createElement('div')
-  document.body.appendChild(container)
-  root = createRoot(container)
-  act(() => {
-    root?.render(node)
-  })
-  return container
-}
+const tabIndexOf = (el: HTMLElement): number => el.tabIndex
+const rect = (left: number, top: number, width = 100, height = 40) => ({ left, top, width, height })
 
-/** Fresh read per call: `assert.ok` narrowing must not pin a stale literal type on later reads. */
-function tabIndexOf(el: HTMLElement): number {
-  return el.tabIndex
-}
-
-function key(el: Element, init: KeyboardEventInit): KeyboardEvent {
+async function key(el: Element, init: KeyboardEventInit): Promise<KeyboardEvent> {
   const event = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init })
-  act(() => {
+  await actRender(() => {
     el.dispatchEvent(event)
   })
   return event
 }
 
-interface RovingListProps {
+function RovingList({
+  items,
+  orientation = 'vertical',
+}: {
   items: Array<{ id: string; disabled?: boolean; current?: boolean }>
   orientation?: 'vertical' | 'grid'
-}
-
-function RovingList({ items, orientation = 'vertical' }: RovingListProps): React.ReactElement {
+}): React.ReactElement {
   const nav = useArrowItemNavigation<HTMLDivElement>({ itemSelector: '.item', orientation, roving: true })
   return e(
     'div',
-    { ref: nav.containerRef, className: 'list', 'data-testid': 'list', onFocusCapture: nav.onFocusCapture, onKeyDown: nav.onKeyDown },
+    {
+      ref: nav.containerRef,
+      className: 'list',
+      'data-testid': 'list',
+      onFocusCapture: nav.onFocusCapture,
+      onKeyDown: nav.onKeyDown,
+    },
     items.map((item) =>
       e(
         'div',
         { key: item.id, className: 'row' },
-        e('button', { type: 'button', className: 'item', disabled: item.disabled, 'aria-current': item.current ? 'page' : undefined }, item.id),
+        e(
+          'button',
+          {
+            type: 'button',
+            className: 'item',
+            disabled: item.disabled,
+            'aria-current': item.current ? 'page' : undefined,
+          },
+          item.id,
+        ),
         e('input', { type: 'checkbox', className: 'sibling', 'aria-label': `toggle ${item.id}` }),
       ),
     ),
   )
 }
 
-const rect = (left: number, top: number, width = 100, height = 40) => ({ left, top, width, height })
-
-test('useArrowItemNavigation: vertical roving walks DOM order, clamps at the ends, jumps with Home/End and skips disabled rows', () => {
-  const host = mount(
+test('useArrowItemNavigation: vertical roving walks DOM order, clamps ends, Home/End, skips disabled', async () => {
+  await withMountedRoot(
     e(RovingList, {
-      items: [
-        { id: 'a' },
-        { id: 'b', current: true },
-        { id: 'c', disabled: true },
-        { id: 'd' },
-      ],
+      items: [{ id: 'a' }, { id: 'b', current: true }, { id: 'c', disabled: true }, { id: 'd' }],
     }),
+    async ({ host }) => {
+      const [a, b, , d] = Array.from(host.querySelectorAll<HTMLButtonElement>('.item')) as [
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+      ]
+      assert.ok(tabIndexOf(b) === 0 && tabIndexOf(a) === -1 && tabIndexOf(d) === -1)
+
+      await actRender(() => b.focus())
+      assert.ok(document.activeElement === b)
+      assert.ok((await key(b, { key: 'ArrowDown' })).defaultPrevented === true)
+      assert.ok(document.activeElement === d, 'ArrowDown skips disabled row c')
+      assert.ok(tabIndexOf(d) === 0 && tabIndexOf(b) === -1)
+
+      await key(d, { key: 'ArrowDown' })
+      assert.ok(document.activeElement === d, 'no wrap at the end')
+
+      assert.ok((await key(d, { key: 'ArrowUp', altKey: true })).defaultPrevented === false)
+      assert.ok(document.activeElement === d)
+      assert.ok((await key(d, { key: 'ArrowUp', isComposing: true })).defaultPrevented === false)
+      assert.ok(document.activeElement === d)
+      const sibling = host.querySelector<HTMLInputElement>('.sibling')!
+      assert.ok((await key(sibling, { key: 'ArrowDown' })).defaultPrevented === false)
+      assert.ok(document.activeElement === d)
+
+      await actRender(() => d.focus())
+      await key(d, { key: 'ArrowUp' })
+      assert.ok(document.activeElement === b)
+
+      await key(b, { key: 'Home' })
+      assert.ok(document.activeElement === a)
+      await key(b, { key: 'Home' })
+      assert.ok(document.activeElement === a)
+      await key(a, { key: 'End' })
+      assert.ok(document.activeElement === d)
+
+      await actRender(() => a.focus())
+      assert.ok((await key(a, { key: 'ArrowUp' })).defaultPrevented === false)
+      assert.ok(document.activeElement === a)
+    },
   )
-  const list = host.querySelector<HTMLElement>('[data-testid="list"]')!
-  const items = Array.from(list.querySelectorAll<HTMLButtonElement>('.item'))
-  const [a, b, c, d] = items as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
-
-  // Initial roving stop: the aria-current item owns the single Tab entry.
-  assert.ok(tabIndexOf(b) === 0)
-  assert.ok(tabIndexOf(a) === -1 && tabIndexOf(d) === -1)
-
-  act(() => {
-    b.focus()
-  })
-  assert.ok(document.activeElement === b)
-  const evDown = key(b, { key: 'ArrowDown' })
-  assert.ok(evDown.defaultPrevented === true)
-  assert.ok(document.activeElement === d, 'ArrowDown skips the disabled row c')
-  assert.ok(tabIndexOf(d) === 0 && tabIndexOf(b) === -1, 'the tab stop follows focus')
-
-  key(d, { key: 'ArrowDown' })
-  assert.ok(document.activeElement === d, 'no wrap at the end')
-
-  const evAlt = key(d, { key: 'ArrowUp', altKey: true })
-  assert.ok(evAlt.defaultPrevented === false)
-  assert.ok(document.activeElement === d, 'modifier chords stay free for host shortcuts')
-
-  const evComposing = key(d, { key: 'ArrowUp', isComposing: true })
-  assert.ok(evComposing.defaultPrevented === false)
-  assert.ok(document.activeElement === d, 'IME composition never roves')
-
-  const evSibling = key(host.querySelector<HTMLInputElement>('.sibling')!, { key: 'ArrowDown' })
-  assert.ok(evSibling.defaultPrevented === false)
-  assert.ok(document.activeElement === d, 'key events outside an item never move focus')
-
-  act(() => {
-    d.focus()
-  })
-  key(d, { key: 'ArrowUp' })
-  assert.ok(document.activeElement === b, 'ArrowUp skips the disabled row c')
-
-  key(b, { key: 'Home' })
-  assert.ok(document.activeElement === a)
-  key(b, { key: 'Home' })
-  assert.ok(document.activeElement === a)
-  key(a, { key: 'End' })
-  assert.ok(document.activeElement === d)
-  act(() => {
-    a.focus()
-  })
-  const evUp = key(a, { key: 'ArrowUp' })
-  assert.ok(evUp.defaultPrevented === false)
-  assert.ok(document.activeElement === a, 'no wrap at the start')
 })
 
-test('useArrowItemNavigation: grid mode picks the spatially nearest item for all four arrows', () => {
-  const host = mount(
-    e(RovingList, {
-      orientation: 'grid',
-      items: [{ id: 'tl' }, { id: 'tr' }, { id: 'bl' }, { id: 'br' }],
-    }),
-  )
-  const items = Array.from(host.querySelectorAll<HTMLButtonElement>('.item'))
-  const rects = [rect(0, 0), rect(120, 0), rect(0, 60), rect(120, 60, 100, 80)]
-  items.forEach((item, index) => {
-    item.getBoundingClientRect = () => rects[index]! as DOMRect
-  })
-  const [tl, tr, bl, br] = items as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
+test('useArrowItemNavigation: grid mode picks the spatially nearest item for all four arrows', async () => {
+  await withMountedRoot(
+    e(RovingList, { orientation: 'grid', items: [{ id: 'tl' }, { id: 'tr' }, { id: 'bl' }, { id: 'br' }] }),
+    async ({ host }) => {
+      const items = Array.from(host.querySelectorAll<HTMLButtonElement>('.item'))
+      const rects = [rect(0, 0), rect(120, 0), rect(0, 60), rect(120, 60, 100, 80)]
+      items.forEach((item, index) => {
+        item.getBoundingClientRect = () => rects[index]! as DOMRect
+      })
+      const [tl, tr, bl, br] = items as [
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+      ]
 
-  act(() => {
-    tl.focus()
-  })
-  key(tl, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === tr)
-  key(tr, { key: 'ArrowDown' })
-  assert.ok(document.activeElement === br)
-  key(br, { key: 'ArrowLeft' })
-  assert.ok(document.activeElement === bl)
-  key(bl, { key: 'ArrowUp' })
-  assert.ok(document.activeElement === tl)
-  const ev = key(tl, { key: 'ArrowUp' })
-  assert.ok(ev.defaultPrevented === false)
-  assert.ok(document.activeElement === tl, 'nothing above the first row: the event is left untouched')
+      await actRender(() => tl.focus())
+      await key(tl, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === tr)
+      await key(tr, { key: 'ArrowDown' })
+      assert.ok(document.activeElement === br)
+      await key(br, { key: 'ArrowLeft' })
+      assert.ok(document.activeElement === bl)
+      await key(bl, { key: 'ArrowUp' })
+      assert.ok(document.activeElement === tl)
+      assert.ok((await key(tl, { key: 'ArrowUp' })).defaultPrevented === false)
+      assert.ok(document.activeElement === tl)
 
-  // Pure neighbour resolution: a taller card below never steals the focus from the card directly beneath.
-  const neighbour = resolveGridNavigationNeighbor(
-    [
-      { element: tl, ...rect(0, 0) },
-      { element: tr, ...rect(120, 0) },
-      { element: bl, ...rect(0, 60) },
-      { element: br, ...rect(120, 60, 100, 160) },
-    ],
-    { element: tr, ...rect(120, 0) },
-    'ArrowDown',
+      const neighbour = resolveGridNavigationNeighbor(
+        [
+          { element: tl, ...rect(0, 0) },
+          { element: tr, ...rect(120, 0) },
+          { element: bl, ...rect(0, 60) },
+          { element: br, ...rect(120, 60, 100, 160) },
+        ],
+        { element: tr, ...rect(120, 0) },
+        'ArrowDown',
+      )
+      assert.ok(neighbour === br)
+    },
   )
-  assert.ok(neighbour === br)
 })
 
-test('applyRovingTabIndex: preferred wins, then aria-current, then the previous stop, then the first item', () => {
-  const host = mount(
+test('applyRovingTabIndex: preferred wins, then aria-current, then previous stop, then first item', async () => {
+  await withMountedRoot(
     e('div', null, [
-      e('button', { className: 'i', 'aria-current': 'page' }, 'x'),
-      e('button', { className: 'i' }, 'y'),
-      e('button', { className: 'i' }, 'z'),
+      e('button', { key: 'x', className: 'i', 'aria-current': 'page' }, 'x'),
+      e('button', { key: 'y', className: 'i' }, 'y'),
+      e('button', { key: 'z', className: 'i' }, 'z'),
     ]),
+    ({ host }) => {
+      const [x, y, z] = Array.from(host.querySelectorAll<HTMLButtonElement>('.i')) as [
+        HTMLButtonElement,
+        HTMLButtonElement,
+        HTMLButtonElement,
+      ]
+      assert.ok(applyRovingTabIndex([x, y, z]) === x)
+      assert.ok(tabIndexOf(x) === 0 && tabIndexOf(y) === -1 && tabIndexOf(z) === -1)
+      assert.ok(applyRovingTabIndex([x, y, z], z) === z)
+      assert.ok(tabIndexOf(z) === 0 && tabIndexOf(x) === -1)
+      assert.ok(applyRovingTabIndex([x, y, z]) === x)
+      x.removeAttribute('aria-current')
+      assert.ok(applyRovingTabIndex([x, y, z], y) === y)
+      assert.ok(applyRovingTabIndex([x, y, z]) === y)
+      assert.ok(applyRovingTabIndex([]) === null)
+    },
   )
-  const [x, y, z] = Array.from(host.querySelectorAll<HTMLButtonElement>('.i')) as [HTMLButtonElement, HTMLButtonElement, HTMLButtonElement]
-  assert.ok(applyRovingTabIndex([x, y, z]) === x, 'aria-current item becomes the stop')
-  assert.ok(tabIndexOf(x) === 0 && tabIndexOf(y) === -1 && tabIndexOf(z) === -1)
-  assert.ok(applyRovingTabIndex([x, y, z], z) === z, 'the focused item is preferred')
-  assert.ok(tabIndexOf(z) === 0 && tabIndexOf(x) === -1)
-  assert.ok(applyRovingTabIndex([x, y, z]) === x, 'without a focused preference the active item reclaims the stop')
-  x.removeAttribute('aria-current')
-  assert.ok(applyRovingTabIndex([x, y, z], y) === y)
-  assert.ok(applyRovingTabIndex([x, y, z]) === y, 'no active item: the current stop is kept')
-  assert.ok(applyRovingTabIndex([]) === null)
 })
 
-test('CardGrid: roving tabindex + SelectCard actions via ArrowRight/ArrowLeft + spatial grid navigation + keyboardNav opt-out', () => {
-  const host = mount(
+test('CardGrid: roving tabindex + SelectCard actions + spatial grid nav + Shift+Arrow opt-out', async () => {
+  await withMountedRoot(
     e(
       CardGrid,
       { minWidth: 'sm' },
       ['one', 'two', 'three'].map((id) =>
-        e(SelectCard, { key: id, title: id, onSelect: () => undefined, actions: e('button', { type: 'button', className: 'extra' }, 'act') }),
+        e(SelectCard, {
+          key: id,
+          title: id,
+          onSelect: () => undefined,
+          actions: e('button', { type: 'button', className: 'extra' }, 'act'),
+        }),
       ),
     ),
+    async ({ host }) => {
+      const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-select-card-trigger'))
+      const actions = Array.from(host.querySelectorAll<HTMLButtonElement>('.extra'))
+      assert.ok(triggers.length === 3 && actions.length === 3)
+      const rects = [rect(0, 0), rect(120, 0), rect(120, 60)]
+      triggers.forEach((item, index) => {
+        item.getBoundingClientRect = () => rects[index]! as DOMRect
+      })
+
+      assert.ok(tabIndexOf(triggers[0]!) === 0 && tabIndexOf(triggers[1]!) === -1 && tabIndexOf(triggers[2]!) === -1)
+      assert.ok(actions.every((btn) => tabIndexOf(btn) === -1))
+
+      await actRender(() => triggers[0]!.focus())
+      await key(triggers[0]!, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === actions[0])
+      await key(actions[0]!, { key: 'ArrowLeft' })
+      assert.ok(document.activeElement === triggers[0])
+      await key(triggers[0]!, { key: 'ArrowRight' })
+      await key(actions[0]!, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === triggers[1])
+      assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
+      await key(triggers[1]!, { key: 'ArrowDown' })
+      assert.ok(document.activeElement === triggers[2])
+      await key(triggers[2]!, { key: 'ArrowUp' })
+      assert.ok(document.activeElement === triggers[1])
+
+      assert.equal((await key(triggers[1]!, { key: 'ArrowDown', shiftKey: true })).defaultPrevented, false)
+      assert.ok(document.activeElement === triggers[1])
+    },
   )
-  const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-select-card-trigger'))
-  const actions = Array.from(host.querySelectorAll<HTMLButtonElement>('.extra'))
-  assert.ok(triggers.length === 3 && actions.length === 3)
-  const rects = [rect(0, 0), rect(120, 0), rect(120, 60)]
-  triggers.forEach((item, index) => {
-    item.getBoundingClientRect = () => rects[index]! as DOMRect
-  })
-
-  // Roving tabindex: single Tab entry on first trigger; trailing actions are tabIndex=-1
-  assert.ok(tabIndexOf(triggers[0]!) === 0 && tabIndexOf(triggers[1]!) === -1 && tabIndexOf(triggers[2]!) === -1)
-  assert.ok(actions.every((btn) => tabIndexOf(btn) === -1))
-
-  act(() => {
-    triggers[0]!.focus()
-  })
-  // First ArrowRight enters card 0's trailing action; second ArrowRight moves to card 1's trigger
-  key(triggers[0]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === actions[0], 'ArrowRight enters card trailing action')
-  key(actions[0]!, { key: 'ArrowLeft' })
-  assert.ok(document.activeElement === triggers[0], 'ArrowLeft returns to primary card trigger')
-  key(triggers[0]!, { key: 'ArrowRight' })
-  key(actions[0]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === triggers[1], 'ArrowRight from last card action advances to right neighbor card')
-  assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
-  key(triggers[1]!, { key: 'ArrowDown' })
-  assert.ok(document.activeElement === triggers[2])
-  key(triggers[2]!, { key: 'ArrowUp' })
-  assert.ok(document.activeElement === triggers[1])
-
-  // Shift+Arrow is never hijacked
-  const shiftEv = key(triggers[1]!, { key: 'ArrowDown', shiftKey: true })
-  assert.equal(shiftEv.defaultPrevented, false)
-  assert.ok(document.activeElement === triggers[1])
 })
 
-test('List: built-in vertical roving + trailing row actions via ArrowRight/ArrowLeft + no stopPropagation on actions + keyboardNav opt-out', () => {
+test('List: built-in vertical roving + trailing row actions + no stopPropagation on actions', async () => {
   const observedAtParent: string[] = []
-  const host = mount(
+  await withMountedRoot(
     e(
       'div',
       { onKeyDown: (ev: React.KeyboardEvent) => observedAtParent.push(ev.key) },
@@ -289,36 +272,34 @@ test('List: built-in vertical roving + trailing row actions via ArrowRight/Arrow
         }),
       ),
     ),
+    async ({ host }) => {
+      const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger'))
+      const switchBtn = host.querySelector<HTMLButtonElement>('[role="switch"]')!
+      const delButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.row-del'))
+
+      assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
+      assert.ok(tabIndexOf(switchBtn) === -1 && delButtons.every((b) => tabIndexOf(b) === -1))
+
+      await actRender(() => triggers[0]!.focus())
+      await key(triggers[0]!, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === switchBtn)
+      await key(switchBtn, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === delButtons[0])
+      await key(delButtons[0]!, { key: 'ArrowDown' })
+      assert.ok(document.activeElement === triggers[1])
+      await key(triggers[1]!, { key: 'ArrowRight' })
+      assert.ok(document.activeElement === delButtons[1])
+      await key(delButtons[1]!, { key: 'ArrowLeft' })
+      assert.ok(document.activeElement === triggers[1])
+
+      observedAtParent.length = 0
+      await key(delButtons[1]!, { key: 'k', metaKey: true })
+      assert.deepEqual(observedAtParent, ['k'])
+    },
   )
-  const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.helmx-list-row-trigger'))
-  const switchBtn = host.querySelector<HTMLButtonElement>('[role="switch"]')!
-  const delButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('.row-del'))
-
-  // Initial roving stop recognizes aria-pressed="true" (selected Rule 2)
-  assert.ok(tabIndexOf(triggers[1]!) === 0 && tabIndexOf(triggers[0]!) === -1)
-  assert.ok(tabIndexOf(switchBtn) === -1 && delButtons.every((b) => tabIndexOf(b) === -1))
-
-  act(() => {
-    triggers[0]!.focus()
-  })
-  key(triggers[0]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === switchBtn, 'ArrowRight enters first trailing control')
-  key(switchBtn, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === delButtons[0], 'second ArrowRight advances to row action')
-  key(delButtons[0]!, { key: 'ArrowDown' })
-  assert.ok(document.activeElement === triggers[1], 'ArrowDown from trailing action moves to next row trigger')
-  key(triggers[1]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === delButtons[1])
-  key(delButtons[1]!, { key: 'ArrowLeft' })
-  assert.ok(document.activeElement === triggers[1], 'ArrowLeft returns to row primary trigger')
-
-  // Keydown from row actions bubbles up to parent (zero unconditional stopPropagation)
-  observedAtParent.length = 0
-  key(delButtons[1]!, { key: 'k', metaKey: true })
-  assert.deepEqual(observedAtParent, ['k'])
 })
 
-test('useArrowItemNavigation: horizontal mode, [hidden] filtering, aria-selected stop, and useListKeyboardNav modifiers + isDisabled', () => {
+test('useArrowItemNavigation: horizontal mode, [hidden] skip, aria-selected stop, and useListKeyboardNav', async () => {
   function HorizontalBar() {
     const nav = useArrowItemNavigation<HTMLDivElement>({
       itemSelector: '.tool-btn',
@@ -335,20 +316,18 @@ test('useArrowItemNavigation: horizontal mode, [hidden] filtering, aria-selected
     )
   }
 
-  const host = mount(e(HorizontalBar))
-  const btns = Array.from(host.querySelectorAll<HTMLButtonElement>('.tool-btn'))
-  assert.ok(tabIndexOf(btns[2]!) === 0 && tabIndexOf(btns[0]!) === -1 && tabIndexOf(btns[3]!) === -1)
-  act(() => {
-    btns[0]!.focus()
+  await withMountedRoot(e(HorizontalBar), async ({ host }) => {
+    const btns = Array.from(host.querySelectorAll<HTMLButtonElement>('.tool-btn'))
+    assert.ok(tabIndexOf(btns[2]!) === 0 && tabIndexOf(btns[0]!) === -1 && tabIndexOf(btns[3]!) === -1)
+    await actRender(() => btns[0]!.focus())
+    await key(btns[0]!, { key: 'ArrowRight' })
+    assert.ok(document.activeElement === btns[2])
+    await key(btns[2]!, { key: 'ArrowRight' })
+    assert.ok(document.activeElement === btns[3])
+    await key(btns[3]!, { key: 'ArrowLeft' })
+    assert.ok(document.activeElement === btns[2])
   })
-  key(btns[0]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === btns[2], 'horizontal ArrowRight skips [hidden] item')
-  key(btns[2]!, { key: 'ArrowRight' })
-  assert.ok(document.activeElement === btns[3])
-  key(btns[3]!, { key: 'ArrowLeft' })
-  assert.ok(document.activeElement === btns[2])
 
-  // Verify useListKeyboardNav ignores defaultPrevented/modifiers and skips disabled indices
   const selected: number[] = []
   let latestNav: ReturnType<typeof useListKeyboardNav> | null = null
   function ListNavHarness() {
@@ -360,7 +339,7 @@ test('useArrowItemNavigation: horizontal mode, [hidden] filtering, aria-selected
     })
     return e('div', { 'data-active': latestNav.activeIndex })
   }
-  mount(e(ListNavHarness))
+
   const makeEv = (init: Partial<Parameters<ReturnType<typeof useListKeyboardNav>['onKeyDown']>[0]>) => {
     let prevented = Boolean(init.defaultPrevented)
     return {
@@ -374,96 +353,60 @@ test('useArrowItemNavigation: horizontal mode, [hidden] filtering, aria-selected
       },
     }
   }
-  act(() => {
-    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', shiftKey: true }))
-    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', ctrlKey: true }))
-    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', defaultPrevented: true }))
+
+  await withMountedRoot(e(ListNavHarness), async () => {
+    await actRender(() => {
+      latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', shiftKey: true }))
+      latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', ctrlKey: true }))
+      latestNav!.onKeyDown(makeEv({ key: 'ArrowDown', defaultPrevented: true }))
+    })
+    assert.equal(latestNav!.activeIndex, 0)
+    await actRender(() => latestNav!.onKeyDown(makeEv({ key: 'ArrowDown' })))
+    assert.equal(latestNav!.activeIndex, 2)
+    await actRender(() => latestNav!.onKeyDown(makeEv({ key: 'End' })))
+    assert.equal(latestNav!.activeIndex, 2)
+    await actRender(() => latestNav!.onKeyDown(makeEv({ key: 'Enter' })))
+    assert.deepEqual(selected, [2])
   })
-  assert.equal(latestNav!.activeIndex, 0, 'modifier and defaultPrevented events ignored')
-  act(() => {
-    latestNav!.onKeyDown(makeEv({ key: 'ArrowDown' }))
-  })
-  assert.equal(latestNav!.activeIndex, 2, 'ArrowDown skips disabled index 1')
-  act(() => {
-    latestNav!.onKeyDown(makeEv({ key: 'End' }))
-  })
-  assert.equal(latestNav!.activeIndex, 2, 'End lands on last enabled index 2 (skipping disabled 3)')
-  act(() => {
-    latestNav!.onKeyDown(makeEv({ key: 'Enter' }))
-  })
-  assert.deepEqual(selected, [2])
 })
 
-test('DialogContent: when previously focused trigger unmounts before close, falls back to surviving sibling or main#helmx-main (never body)', async () => {
-  let state = { open: false, showFirst: true, showSecond: true }
-  const Harness = (): React.ReactElement =>
+test('DialogContent: unmounted trigger falls back to surviving sibling or main#helmx-main (never body)', async () => {
+  const mk = (open: boolean, showFirst: boolean, showSecond: boolean) =>
     e(
       'main',
       { id: 'helmx-main', tabIndex: -1 },
       e(
         'div',
         { role: 'list' },
-        state.showFirst ? e('button', { type: 'button', className: 'row-a' }, 'Row A') : null,
-        state.showSecond ? e('button', { type: 'button', className: 'row-b' }, 'Row B') : null,
+        showFirst ? e('button', { type: 'button', className: 'row-a' }, 'Row A') : null,
+        showSecond ? e('button', { type: 'button', className: 'row-b' }, 'Row B') : null,
       ),
       e(
         Dialog,
-        { open: state.open, onOpenChange: () => undefined },
-        e(
-          DialogPortal,
-          null,
-          e(
-            DialogContent,
-            { className: 'helmx-modal' },
-            e(DialogTitle, null, 'Delete item'),
-          ),
-        ),
+        { open, onOpenChange: () => undefined },
+        e(DialogPortal, null, e(DialogContent, { className: 'helmx-modal' }, e(DialogTitle, null, 'Delete item'))),
       ),
     )
 
-  const host = mount(e(Harness))
-  const rerender = () => {
-    act(() => {
-      root?.render(e(Harness))
-    })
-  }
+  await withMountedRoot(mk(false, true, true), async ({ host, rerender }) => {
+    const rowA = host.querySelector<HTMLButtonElement>('.row-a')!
+    await actRender(() => rowA.focus())
+    await rerender(mk(true, true, true))
+    await rerender(mk(false, false, true))
+    await flushMacrotask(20)
+    const rowB = host.querySelector<HTMLButtonElement>('.row-b')!
+    assert.ok(document.activeElement === rowB)
 
-  // Case 1: Row A deleted while dialog open -> focus falls back to surviving sibling Row B
-  const rowA = host.querySelector<HTMLButtonElement>('.row-a')!
-  act(() => {
-    rowA.focus()
+    await actRender(() => rowB.focus())
+    await rerender(mk(true, false, true))
+    await rerender(mk(false, false, false))
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === host.querySelector('main#helmx-main'))
   })
-  state = { open: true, showFirst: true, showSecond: true }
-  rerender()
-  state = { open: false, showFirst: false, showSecond: true }
-  rerender()
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  const rowB = host.querySelector<HTMLButtonElement>('.row-b')!
-  assert.ok(document.activeElement === rowB, 'focus falls back to surviving sibling when trigger unmounts')
-
-  // Case 2: All items deleted -> focus falls back to main#helmx-main (never document.body)
-  act(() => {
-    rowB.focus()
-  })
-  state = { open: true, showFirst: false, showSecond: true }
-  rerender()
-  state = { open: false, showFirst: false, showSecond: false }
-  rerender()
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  const mainEl = host.querySelector<HTMLElement>('main#helmx-main')!
-  assert.ok(document.activeElement === mainEl, 'focus falls back to main#helmx-main instead of document.body')
 })
 
-test('DialogContent: closing a trigger-less dialog returns focus to the previously focused element unless prevented', async () => {
-  const controls = {
-    open: false,
-    onCloseAutoFocus: undefined as ((event: Event) => void) | undefined,
-  }
-  const DialogHost = (): React.ReactElement =>
+test('DialogContent: trigger-less dialog returns focus to opener unless prevented', async () => {
+  const mk = (open: boolean, onCloseAutoFocus?: (event: Event) => void) =>
     e(
       'div',
       null,
@@ -471,63 +414,48 @@ test('DialogContent: closing a trigger-less dialog returns focus to the previous
       e('button', { type: 'button', className: 'other' }, 'Other'),
       e(
         Dialog,
-        { open: controls.open, onOpenChange: (value: boolean) => setOpen(value) },
+        { open, onOpenChange: () => undefined },
         e(
           DialogPortal,
           null,
           e(
             DialogContent,
-            { className: 'helmx-modal', onCloseAutoFocus: controls.onCloseAutoFocus },
+            { className: 'helmx-modal', onCloseAutoFocus },
             e(DialogTitle, null, 'Details'),
             e('button', { type: 'button', className: 'inside' }, 'Inside'),
           ),
         ),
       ),
     )
-  const host = mount(e(DialogHost))
-  const opener = host.querySelector<HTMLButtonElement>('.opener')!
-  const other = host.querySelector<HTMLButtonElement>('.other')!
-  const setOpen = (value: boolean): void => {
-    controls.open = value
-    act(() => {
-      root?.render(e(DialogHost))
-    })
-  }
 
-  act(() => {
-    opener.focus()
-  })
-  assert.ok(document.activeElement === opener)
-  setOpen(true)
-  const content = host.ownerDocument.querySelector<HTMLElement>('[role="dialog"]')!
-  assert.ok(content !== null)
-  assert.ok(document.activeElement === content, 'open focuses the dialog container')
+  await withMountedRoot(mk(false), async ({ host, rerender }) => {
+    const opener = host.querySelector<HTMLButtonElement>('.opener')!
+    const other = host.querySelector<HTMLButtonElement>('.other')!
 
-  setOpen(false)
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  assert.ok(document.activeElement === opener, 'focus returns to the element focused before the dialog opened')
+    await actRender(() => opener.focus())
+    assert.ok(document.activeElement === opener)
+    await rerender(mk(true))
+    const content = host.ownerDocument.querySelector<HTMLElement>('[role="dialog"]')!
+    assert.ok(content !== null && document.activeElement === content)
 
-  // Consumer opt-out: a handler that prevents default keeps its own focus choice.
-  controls.onCloseAutoFocus = (event) => {
-    event.preventDefault()
-    other.focus()
-  }
-  act(() => {
-    other.focus()
+    await rerender(mk(false))
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === opener)
+
+    const preventToOther = (event: Event) => {
+      event.preventDefault()
+      other.focus()
+    }
+    await actRender(() => other.focus())
+    await rerender(mk(true, preventToOther))
+    await rerender(mk(false, preventToOther))
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === other)
   })
-  setOpen(true)
-  setOpen(false)
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  assert.ok(document.activeElement === other, 'prevented close auto-focus keeps the consumer choice')
 })
 
-test('DialogContent: passive scroll region restores to enclosing pane after pointer focus, but directly when keyboard focus-visible', async () => {
-  let open = false
-  const DialogHost = (): React.ReactElement =>
+test('DialogContent: passive scroll region returns to pane on pointer focus, directly on focus-visible', async () => {
+  const mk = (open: boolean) =>
     e(
       'main',
       { id: 'helmx-main', tabIndex: -1 },
@@ -538,7 +466,7 @@ test('DialogContent: passive scroll region restores to enclosing pane after poin
       ),
       e(
         Dialog,
-        { open, onOpenChange: (value: boolean) => setOpen(value) },
+        { open, onOpenChange: () => undefined },
         e(
           DialogPortal,
           null,
@@ -552,49 +480,27 @@ test('DialogContent: passive scroll region restores to enclosing pane after poin
       ),
     )
 
-  const host = mount(e(DialogHost))
-  const pane = host.querySelector<HTMLElement>('.helmx-primary-pane')!
-  const scrollRegion = host.querySelector<HTMLElement>('.timeline-scroll')!
-  const setOpen = (value: boolean): void => {
-    open = value
-    act(() => {
-      root?.render(e(DialogHost))
-    })
-  }
+  await withMountedRoot(mk(false), async ({ host, rerender }) => {
+    const pane = host.querySelector<HTMLElement>('.helmx-primary-pane')!
+    const scrollRegion = host.querySelector<HTMLElement>('.timeline-scroll')!
+    let focusVisible = false
+    const originalMatches = scrollRegion.matches.bind(scrollRegion)
+    scrollRegion.matches = (selector: string) =>
+      selector === ':focus-visible' ? focusVisible : originalMatches(selector)
 
-  let focusVisible = false
-  const originalMatches = scrollRegion.matches.bind(scrollRegion)
-  scrollRegion.matches = (selector: string) =>
-    selector === ':focus-visible' ? focusVisible : originalMatches(selector)
+    await actRender(() => scrollRegion.focus())
+    assert.ok(document.activeElement === scrollRegion)
+    await rerender(mk(true))
+    await rerender(mk(false))
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === pane)
 
-  // 1) Pointer focus (:focus-visible === false) on passive scroll region -> returns to enclosing pane
-  act(() => {
-    scrollRegion.focus()
+    focusVisible = true
+    await actRender(() => scrollRegion.focus())
+    assert.ok(document.activeElement === scrollRegion)
+    await rerender(mk(true))
+    await rerender(mk(false))
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === scrollRegion)
   })
-  assert.ok(document.activeElement === scrollRegion)
-  setOpen(true)
-  setOpen(false)
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  assert.ok(
-    document.activeElement === pane,
-    'closing dialog returns pointer-focused passive scroll region to enclosing panel container',
-  )
-
-  // 2) Keyboard focus (:focus-visible === true) on passive scroll region -> restores directly to scroll region
-  focusVisible = true
-  act(() => {
-    scrollRegion.focus()
-  })
-  assert.ok(document.activeElement === scrollRegion)
-  setOpen(true)
-  setOpen(false)
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  })
-  assert.ok(
-    document.activeElement === scrollRegion,
-    'closing dialog restores keyboard focus-visible scroll region directly',
-  )
 })

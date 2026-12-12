@@ -1,35 +1,9 @@
-/**
- * @helmx/plugin-client standalone package contract tests (no web/kernel
- * implementation dependency):
- * 1. Export symbols are bidirectionally locked against the protocol
- *    PLUGIN_CLIENT_SHARED_EXPORTS list (every listed symbol actually exists at
- *    runtime; plugin-facing symbols are never undefined);
- * 2. Host port Provider contract: usePluginDoc / usePluginSessionDoc /
- *    useConversations / useConversation / usePlugins / usePluginContext all
- *    fetch data through the port injected via PluginClientHostContext; a
- *    missing port throws explicitly (never silently degraded);
- * 3. createPluginClientContext port-forwarding contract: callAction
- *    cross-plugin addressing, submitInput origin=agent payload, and
- *    navigation / notification / doc methods each forwarding to the real port;
- * 4. PluginSlot port contract: short-name qualification, single first item,
- *    fallback, and explicit cycle warning;
- * 5. MarkdownView / CodeBlockView port delegation: renders the host-injected
- *    implementations;
- * 6. ToolCallDetails: shared inline tool-call details primitive renders the
- *    raw input/output via host trace classes and forwards the artifact button
- *    to the host previewer.
- *
- * Note: error-message regexes below pin the exact English messages thrown by
- * host-port.ts / plugin-context.ts so that explicit failure behavior remains
- * covered.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
+import { afterEach, test } from 'vitest'
 import {
   PLUGIN_CLIENT_SHARED_EXPORTS,
   UI_SHARED_EXPORTS,
@@ -47,25 +21,31 @@ import {
 import { CopyButton } from '@helmx/ui'
 import * as SDK from '../src/index.js'
 import * as PureSDK from '../src/pure.js'
+import {
+  actClick,
+  actRender,
+  flushMacrotask,
+  mountDomRoot,
+  resetHappyDom,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 
 const e = React.createElement
+afterEach(() => resetHappyDom())
 
 // ---------------------------------------------------------------------------
 // 1. Bidirectional export-list locking
 // ---------------------------------------------------------------------------
 
-test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS actually exists in this package runtime namespace and zero @helmx/ui primitives are re-exported', () => {
-  const exportedNames = new Set(Object.keys(SDK))
-  for (const name of PLUGIN_CLIENT_SHARED_EXPORTS) {
-    assert.ok(exportedNames.has(name), `@helmx/plugin-client is missing manifest symbol ${name} (PLUGIN_CLIENT_SHARED_EXPORTS drifted from the implementation)`)
-    assert.ok((SDK as Record<string, unknown>)[name] !== undefined, `symbol ${name} must not be undefined`)
-  }
+test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS exists and zero @helmx/ui primitives are re-exported', () => {
+  const exported = new Set(Object.keys(SDK))
   const uiSet = new Set<string>(UI_SHARED_EXPORTS)
   for (const name of PLUGIN_CLIENT_SHARED_EXPORTS) {
-    assert.equal(uiSet.has(name), false, `PLUGIN_CLIENT_SHARED_EXPORTS must not overlap with UI_SHARED_EXPORTS (${name})`)
+    assert.ok(exported.has(name), `missing manifest symbol ${name}`)
+    assert.ok((SDK as Record<string, unknown>)[name] !== undefined, `symbol ${name} must not be undefined`)
+    assert.equal(uiSet.has(name), false, `overlap with UI_SHARED_EXPORTS (${name})`)
   }
-  // Zero UI primitive re-exports: UI primitives belong strictly to @helmx/ui.
-  for (const forbidden of [
+  const forbidden = [
     'Button', 'IconButton', 'Badge', 'Kbd', 'Stack', 'Input', 'Textarea', 'Field',
     'Card', 'SelectCard', 'CardGrid', 'List', 'ListRow', 'MonoId', 'SearchBox',
     'EmptyState', 'LoadingState', 'Screen', 'ScreenSection', 'ScreenToolbar',
@@ -74,12 +54,11 @@ test('every symbol in PLUGIN_CLIENT_SHARED_EXPORTS actually exists in this packa
     'Switch', 'Checkbox', 'Select', 'MultiSelect', 'Tabs', 'SegmentedControl',
     'StatusLight', 'Callout', 'ViewBoundary', 'CopyButton', 'copyToClipboard',
     'HelmxIcon', 'ScreenHostContext', 'useScreenHost', 'formatTime', 'formatDurationMs',
-  ]) {
-    assert.equal(exportedNames.has(forbidden), false, `@helmx/plugin-client must not re-export @helmx/ui symbol ${forbidden}`)
-  }
+  ]
+  for (const name of forbidden) assert.equal(exported.has(name), false, `must not re-export @helmx/ui ${name}`)
 })
 
-test('default-chain model helper is in the SDK export manifest and shared by the component and pure entries', () => {
+test('default-chain model helper is in the SDK export manifest and shared by component and pure entries', () => {
   assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes('resolveDefaultChainThinkingLevel'))
   assert.equal(typeof SDK.resolveDefaultChainThinkingLevel, 'function')
   assert.ok(SDK.resolveDefaultChainThinkingLevel === PureSDK.resolveDefaultChainThinkingLevel)
@@ -87,33 +66,18 @@ test('default-chain model helper is in the SDK export manifest and shared by the
 
 test('host-facing symbols (port / context / factory / explicit-addressing hooks) are really exported', () => {
   for (const name of [
-    'PluginClientHostContext',
-    'usePluginClientHost',
-    'PluginClientContext',
-    'usePluginContext',
-    'createPluginClientContext',
-    'resolveWorkbenchPanelTabId',
-    'usePluginDocValue',
-    'usePluginDocValueState',
-    'usePluginSessionDocDiagnostics',
-    'usePluginSessionDocValue',
-    'ToolActivityContext',
-    'useToolActivity',
-    'TimelineToolCallsContext',
-    'createTimelineToolCallsStore',
-    'useTimelineToolCalls',
-    'ComposerCommandContext',
-    'createComposerCommandRegistry',
-    'useComposerCommand',
-    'ScreenParamsContext',
+    'PluginClientHostContext', 'usePluginClientHost', 'PluginClientContext', 'usePluginContext',
+    'createPluginClientContext', 'resolveWorkbenchPanelTabId', 'usePluginDocValue', 'usePluginDocValueState',
+    'usePluginSessionDocDiagnostics', 'usePluginSessionDocValue', 'ToolActivityContext', 'useToolActivity',
+    'TimelineToolCallsContext', 'createTimelineToolCallsStore', 'useTimelineToolCalls',
+    'ComposerCommandContext', 'createComposerCommandRegistry', 'useComposerCommand', 'ScreenParamsContext',
   ] as const) {
-    assert.ok(name in SDK, `host-facing symbol ${name} must be exported`)
-    assert.ok((SDK as Record<string, unknown>)[name] !== undefined, `host-facing symbol ${name} must not be undefined`)
+    assert.ok(name in SDK && (SDK as Record<string, unknown>)[name] !== undefined, `${name} must be exported`)
   }
 })
 
 // ---------------------------------------------------------------------------
-// Test port (a behavioral minimal double: records calls and returns deterministic data)
+// Test port & provider helpers
 // ---------------------------------------------------------------------------
 
 interface PortLog {
@@ -158,18 +122,41 @@ interface ReactiveTestPort {
   setPluginDoc: (docKey: string, next: unknown) => void
 }
 
-function makePortLog(): PortLog {
-  return { actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
-}
+const makePortLog = (): PortLog => ({
+  actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [],
+})
+
+const makeSummary = (id: number, title = `c${id}`): ConversationSummary =>
+  ({ id, title, tags: [], profileId: 'p' }) as unknown as ConversationSummary
+
+const makeDetail = (id: number): ConversationDetail =>
+  ({ id, entries: [] }) as unknown as ConversationDetail
 
 const EMPTY_TEST_ASKS: AskSpec[] = Object.freeze([]) as unknown as AskSpec[]
+
+const withHost = (port: SDK.PluginClientHostPort, ...children: React.ReactNode[]) =>
+  e(SDK.PluginClientHostContext.Provider, { value: port }, ...children)
+
+const withPlugin = (
+  port: SDK.PluginClientHostPort,
+  pluginId: string,
+  conversationId: number | undefined,
+  ...children: React.ReactNode[]
+) =>
+  withHost(
+    port,
+    e(
+      SDK.PluginClientContext.Provider,
+      { value: SDK.createPluginClientContext(port, pluginId, conversationId) },
+      ...children,
+    ),
+  )
 
 function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTestPort {
   let authenticated = init.authenticated ?? true
   let theme: 'light' | 'dark' = init.theme ?? 'dark'
   let locale: SDK.HelmxLocale | undefined = init.locale === null ? undefined : (init.locale ?? 'zh-CN')
-  let conversations: ConversationSummary[] =
-    init.conversations ?? [{ id: 7, title: 'c7', tags: [], profileId: 'p' } as unknown as ConversationSummary]
+  let conversations = init.conversations ?? [makeSummary(7)]
   const details: Record<number, ConversationDetail | undefined> = { ...(init.conversationDetails ?? {}) }
   const lives: Record<number, ConversationLive | undefined> = { ...(init.conversationLives ?? {}) }
   let pendingAsks: AskSpec[] = init.pendingAsks ?? []
@@ -178,8 +165,8 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
     const grouped = new Map<number, AskSpec[]>()
     for (const ask of pendingAsks) {
       const list = grouped.get(ask.conversationId)
-      if (list === undefined) grouped.set(ask.conversationId, [ask])
-      else list.push(ask)
+      if (list) list.push(ask)
+      else grouped.set(ask.conversationId, [ask])
     }
     const touched = new Set<number>([...pendingAsksByConv.keys(), ...grouped.keys()])
     pendingAsksByConv.clear()
@@ -189,82 +176,76 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
   rebuildPendingAsks()
 
   const loadErrors: Record<string, string | undefined> = { ...(init.loadErrors ?? {}) }
-  let pluginsSnapshot: UsePluginsResult = {
-    plugins: init.plugins ?? [],
-    screens: init.screens ?? [],
-  }
-  const pluginDocs: Record<string, unknown> = {
-    ...(init.pluginDocs ?? { 'p1/state': { ok: 1 } }),
-  }
+  let pluginsSnapshot: UsePluginsResult = { plugins: init.plugins ?? [], screens: init.screens ?? [] }
+  const pluginDocs: Record<string, unknown> = { ...(init.pluginDocs ?? { 'p1/state': { ok: 1 } }) }
 
-  const authListeners = new Set<() => void>()
-  const prefsListeners = new Set<() => void>()
-  const conversationsListeners = new Set<() => void>()
-  const pluginsListeners = new Set<() => void>()
-  const summaryListeners = new Map<number, Set<() => void>>()
-  const detailListeners = new Map<number, Set<() => void>>()
-  const liveListeners = new Map<number, Set<() => void>>()
-  const askListeners = new Map<number, Set<() => void>>()
-  const errorListeners = new Map<string, Set<() => void>>()
-  const docListeners = new Map<string, Set<() => void>>()
+  const authL = new Set<() => void>()
+  const prefsL = new Set<() => void>()
+  const convsL = new Set<() => void>()
+  const pluginsL = new Set<() => void>()
+  const summaryL = new Map<number, Set<() => void>>()
+  const detailL = new Map<number, Set<() => void>>()
+  const liveL = new Map<number, Set<() => void>>()
+  const askL = new Map<number, Set<() => void>>()
+  const errL = new Map<string, Set<() => void>>()
+  const docL = new Map<string, Set<() => void>>()
 
-  const subSet = (set: Set<() => void>) => (listener: () => void): (() => void) => {
-    set.add(listener)
-    return () => set.delete(listener)
+  const subSet = (set: Set<() => void>) => (l: () => void) => {
+    set.add(l)
+    return () => set.delete(l)
   }
-  const subKey = <K>(map: Map<K, Set<() => void>>, key: K, listener: () => void): (() => void) => {
+  const subKey = <K>(map: Map<K, Set<() => void>>, key: K, l: () => void) => {
     let set = map.get(key)
-    if (set === undefined) {
-      set = new Set()
-      map.set(key, set)
-    }
-    set.add(listener)
+    if (!set) map.set(key, (set = new Set()))
+    set.add(l)
     return () => {
       const cur = map.get(key)
       if (!cur) return
-      cur.delete(listener)
+      cur.delete(l)
       if (cur.size === 0) map.delete(key)
     }
   }
-  const notifySet = (set: Set<() => void>) => {
-    for (const fn of [...set]) fn()
-  }
+  const notifySet = (set: Set<() => void>) => { for (const fn of [...set]) fn() }
   const notifyKey = <K>(map: Map<K, Set<() => void>>, key: K) => {
     const set = map.get(key)
-    if (set !== undefined) notifySet(set)
+    if (set) notifySet(set)
   }
 
-  const slotRender = (item: SDK.PluginSlotPortItem, options: { slotProps?: Record<string, unknown>; label: string }): React.ReactNode =>
-    e('div', { 'data-slot': `${item.pluginId}/${item.contributionId}`, 'data-label': options.label }, JSON.stringify(options.slotProps ?? null))
+  const slotRender = (
+    item: SDK.PluginSlotPortItem,
+    options: { slotProps?: Record<string, unknown>; label: string },
+  ): React.ReactNode =>
+    e(
+      'div',
+      { 'data-slot': `${item.pluginId}/${item.contributionId}`, 'data-label': options.label },
+      JSON.stringify(options.slotProps ?? null),
+    )
 
   const port: SDK.PluginClientHostPort = {
     getAuthenticated: () => authenticated,
-    subscribeAuthenticated: subSet(authListeners),
+    subscribeAuthenticated: subSet(authL),
     getTheme: () => theme,
     ...(init.locale === null ? {} : { getLocale: () => locale ?? 'en' }),
     ...(init.translate === null
       ? {}
-      : {
-          getTranslate: () =>
-            init.translate ?? ((text) => resolveLocalizedText(text, locale ?? 'en')),
-        }),
-    subscribePrefs: subSet(prefsListeners),
+      : { getTranslate: () => init.translate ?? ((text) => resolveLocalizedText(text, locale ?? 'en')) }),
+    subscribePrefs: subSet(prefsL),
     getConversations: () => conversations,
-    subscribeConversations: subSet(conversationsListeners),
+    subscribeConversations: subSet(convsL),
     getConversationSummary: (id) => conversations.find((c) => c.id === id),
-    subscribeConversationSummary: (id, listener) => subKey(summaryListeners, id, listener),
+    subscribeConversationSummary: (id, l) => subKey(summaryL, id, l),
     getConversationDetail: (id) => details[id],
-    subscribeConversationDetail: (id, listener) => subKey(detailListeners, id, listener),
+    subscribeConversationDetail: (id, l) => subKey(detailL, id, l),
     getConversationLive: (id) => lives[id],
-    subscribeConversationLive: (id, listener) => subKey(liveListeners, id, listener),
+    subscribeConversationLive: (id, l) => subKey(liveL, id, l),
     getConversationPendingAsks: (id) => pendingAsksByConv.get(id) ?? EMPTY_TEST_ASKS,
-    subscribeConversationPendingAsks: (id, listener) => subKey(askListeners, id, listener),
+    subscribeConversationPendingAsks: (id, l) => subKey(askL, id, l),
     getLoadError: (key) => loadErrors[key],
-    subscribeLoadError: (key, listener) => subKey(errorListeners, key, listener),
+    subscribeLoadError: (key, l) => subKey(errL, key, l),
     getPluginsSnapshot: () => pluginsSnapshot,
-    subscribePlugins: subSet(pluginsListeners),
+    subscribePlugins: subSet(pluginsL),
     getPluginDocValue: (docKey) => (Object.hasOwn(pluginDocs, docKey) ? pluginDocs[docKey] : undefined),
-    subscribePluginDoc: (docKey, listener) => subKey(docListeners, docKey, listener),
+    subscribePluginDoc: (docKey, l) => subKey(docL, docKey, l),
     ensurePluginDoc: (pluginId, docName) => {
       log.docs.push({ pluginId, docName })
       return Promise.resolve({ ok: 1 })
@@ -288,32 +269,20 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
       log.inputs.push({ conversationId, ...input, origin: input.origin, whenBusy: input.whenBusy })
       return Promise.resolve()
     },
-    openTarget: (target, options) => {
-      log.targets.push({ target, split: options?.split })
-    },
+    openTarget: (target, options) => { log.targets.push({ target, split: options?.split }) },
     openAgentStandby: (profileId, options) => {
       log.standbyCalls ??= []
       log.standbyCalls.push({ profileId, ...(options !== undefined ? { options } : {}) })
     },
-    openConversationDrawer: (conversationId) => {
-      log.drawers.push(conversationId)
-    },
-    openArtifactPreview: (artifactId, conversationId) => {
-      log.artifacts.push({ artifactId, conversationId })
-    },
-    setWorkbenchOpen: (open) => {
-      log.workbench.push(open)
-    },
-    setWorkbenchTab: (tab) => {
-      log.workbench.push(tab)
-    },
-    notify: (message, tone, conversationId) => {
-      log.notices.push({ message, tone, conversationId })
-    },
+    openConversationDrawer: (conversationId) => { log.drawers.push(conversationId) },
+    openArtifactPreview: (artifactId, conversationId) => { log.artifacts.push({ artifactId, conversationId }) },
+    setWorkbenchOpen: (open) => { log.workbench.push(open) },
+    setWorkbenchTab: (tab) => { log.workbench.push(tab) },
+    notify: (message, tone, conversationId) => { log.notices.push({ message, tone, conversationId }) },
     loadConversationDetail: () => Promise.resolve(undefined),
     slots: {
-      collectItems: (qualifiedName) =>
-        qualifiedName === 'owner/zone'
+      collectItems: (q) =>
+        q === 'owner/zone'
           ? [
               {
                 pluginId: 'p2',
@@ -331,15 +300,25 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
     },
     markdown: {
       view: ({ text, workspaceBaseDir, className, onLinkClick, resolveImage }) =>
-        e('div', {
-          'data-md': 'host',
-          'data-base-dir': workspaceBaseDir ?? '',
-          'data-has-resolve-image': resolveImage !== undefined ? 'true' : 'false',
-          className,
-        },
+        e(
+          'div',
+          {
+            'data-md': 'host',
+            'data-base-dir': workspaceBaseDir ?? '',
+            'data-has-resolve-image': resolveImage !== undefined ? 'true' : 'false',
+            className,
+          },
           onLinkClick
-            ? e('a', { href: '#custom-ref', onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick('#custom-ref', ev) }, text)
-            : text),
+            ? e(
+                'a',
+                {
+                  href: '#custom-ref',
+                  onClick: (ev: React.MouseEvent<HTMLAnchorElement>) => onLinkClick('#custom-ref', ev),
+                },
+                text,
+              )
+            : text,
+        ),
       codeBlock: ({ code, language }) => e('pre', { 'data-code': 'host', 'data-lang': language }, code),
     },
     ...(init.overrides ?? {}),
@@ -347,73 +326,43 @@ function createReactivePort(log: PortLog, init: PortStateInit = {}): ReactiveTes
 
   return {
     port,
-    setAuthenticated: (next) => {
-      authenticated = next
-      notifySet(authListeners)
-    },
-    setTheme: (next) => {
-      theme = next
-      notifySet(prefsListeners)
-    },
-    setLocale: (next) => {
-      locale = next
-      notifySet(prefsListeners)
-    },
+    setAuthenticated: (next) => { authenticated = next; notifySet(authL) },
+    setTheme: (next) => { theme = next; notifySet(prefsL) },
+    setLocale: (next) => { locale = next; notifySet(prefsL) },
     setConversations: (next) => {
       const prevIds = new Set(conversations.map((c) => c.id))
       conversations = next
-      notifySet(conversationsListeners)
-      for (const id of new Set([...prevIds, ...next.map((c) => c.id)])) {
-        notifyKey(summaryListeners, id)
-      }
+      notifySet(convsL)
+      for (const id of new Set([...prevIds, ...next.map((c) => c.id)])) notifyKey(summaryL, id)
     },
-    setConversationDetail: (id, next) => {
-      details[id] = next
-      notifyKey(detailListeners, id)
-    },
-    setConversationLive: (id, next) => {
-      lives[id] = next
-      notifyKey(liveListeners, id)
-    },
+    setConversationDetail: (id, next) => { details[id] = next; notifyKey(detailL, id) },
+    setConversationLive: (id, next) => { lives[id] = next; notifyKey(liveL, id) },
     setPendingAsks: (next) => {
       pendingAsks = next
-      const touched = rebuildPendingAsks()
-      for (const id of touched) notifyKey(askListeners, id)
+      for (const id of rebuildPendingAsks()) notifyKey(askL, id)
     },
-    setLoadError: (key, next) => {
-      loadErrors[key] = next
-      notifyKey(errorListeners, key)
-    },
+    setLoadError: (key, next) => { loadErrors[key] = next; notifyKey(errL, key) },
     setPlugins: (next, nextScreens) => {
       pluginsSnapshot = { plugins: next, screens: nextScreens ?? pluginsSnapshot.screens }
-      notifySet(pluginsListeners)
+      notifySet(pluginsL)
     },
     setPluginDoc: (docKey, next) => {
       if (next === undefined) delete pluginDocs[docKey]
       else pluginDocs[docKey] = next
-      notifyKey(docListeners, docKey)
+      notifyKey(docL, docKey)
     },
   }
 }
 
-function makePort(log: PortLog, init: PortStateInit = {}): SDK.PluginClientHostPort {
-  return createReactivePort(log, init).port
-}
-
-function mount(tree: React.ReactNode): { host: HTMLElement; root: Root } {
-  const host = document.createElement('div')
-  const root = createRoot(host)
-  act(() => root.render(tree))
-  return { host, root }
-}
+const makePort = (log: PortLog, init: PortStateInit = {}): SDK.PluginClientHostPort =>
+  createReactivePort(log, init).port
 
 // ---------------------------------------------------------------------------
 // 2. Hooks fetch through the port; missing port throws explicitly
 // ---------------------------------------------------------------------------
 
-test('usePluginDoc / useConversations / usePlugins fetch through the port; first access auto-triggers ensurePluginDoc', () => {
-  const log = makePortLog()
-  const port = makePort(log)
+test('usePluginDoc / useConversations / usePlugins fetch through the port', async () => {
+  const port = makePort(makePortLog())
   let docValue: unknown = 'unset'
   let conversations: unknown[] | undefined
   let screens: unknown[] | undefined
@@ -423,360 +372,345 @@ test('usePluginDoc / useConversations / usePlugins fetch through the port; first
     screens = SDK.usePlugins().screens
     return e('div', null, 'probe')
   }
-  const { host, root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(Probe))),
-  )
-  assert.deepEqual(docValue, { ok: 1 }, 'public doc comes from port pluginDocs')
-  assert.equal(conversations?.length, 1, 'conversation summaries come from port conversations')
-  assert.deepEqual(screens, [], 'screens come from the port')
-  act(() => { void root.unmount() })
-  void host
+  await withMountedRoot(withPlugin(port, 'p1', 7, e(Probe)), () => {
+    assert.deepEqual(docValue, { ok: 1 })
+    assert.equal(conversations?.length, 1)
+    assert.deepEqual(screens, [])
+  })
 })
 
-// ---------------------------------------------------------------------------
-// 1b. Screen params scope (host ScreenHost bridge)
-// ---------------------------------------------------------------------------
-
-test('useScreenParams: null outside a provided scope; inside it forwards params / isSplit and routes setParams verbatim', () => {
+test('useScreenParams: null outside provided scope; inside forwards params, isSplit, and setParams', async () => {
   const writes: Array<{ patch: Record<string, string | undefined>; options?: { push?: boolean } }> = []
   const scope: SDK.ScreenParamsScope = {
     params: { view: 'main', tab: 'all' },
     isSplit: true,
-    setParams: (patch, options) => {
-      writes.push({ patch, options })
-    },
+    setParams: (patch, options) => { writes.push({ patch, options }) },
   }
   let outside: SDK.ScreenParamsScope | null | undefined
   let inside: SDK.ScreenParamsScope | null | undefined
-  function OutsideProbe(): React.ReactNode {
+  const OutsideProbe = () => {
     outside = SDK.useScreenParams()
     return e('div', null, 'outside')
   }
-  function InsideProbe(): React.ReactNode {
+  const InsideProbe = () => {
     inside = SDK.useScreenParams()
     return e('div', null, 'inside')
   }
-  const { host, root } = mount(
-    e(SDK.ScreenParamsContext.Provider, { value: scope },
-      e(InsideProbe)),
-  )
-  mount(e(OutsideProbe))
-  assert.equal(outside, null, 'outside a fullscreen screen the scope is honestly null, never a fabricated no-op')
-  assert.equal(inside, scope, 'inside the provided scope the hook returns the host-established scope')
-  assert.deepEqual(inside?.params, { view: 'main', tab: 'all' })
-  assert.equal(inside?.isSplit, true)
-  act(() => {
-    inside?.setParams({ view: undefined, tab: 'pinned' }, { push: true })
+
+  await withMountedRoot(e(OutsideProbe), () => {
+    assert.equal(outside, null)
   })
-  assert.deepEqual(writes, [{ patch: { view: undefined, tab: 'pinned' }, options: { push: true } }], 'setParams forwards patch and options verbatim (single write path)')
-  act(() => { void root.unmount() })
-  void host
+  await withMountedRoot(e(SDK.ScreenParamsContext.Provider, { value: scope }, e(InsideProbe)), async () => {
+    assert.equal(inside, scope)
+    assert.deepEqual(inside?.params, { view: 'main', tab: 'all' })
+    assert.equal(inside?.isSplit, true)
+    await actRender(() => { inside?.setParams({ view: undefined, tab: 'pinned' }, { push: true }) })
+    assert.deepEqual(writes, [{ patch: { view: undefined, tab: 'pinned' }, options: { push: true } }])
+  })
 })
 
-test('useHostModels: throws explicitly without host context; absent capability reports unknown (undefined, never fabricated)', () => {
-  const log = makePortLog()
-  function Probe(): React.ReactNode {
-    void SDK.useHostModels()
-    return null
-  }
+test('useHostModels: throws explicitly without host context; absent capability reports undefined', async () => {
   assert.throws(
-    () => renderToString(e(Probe)),
+    () =>
+      renderToString(
+        e(() => {
+          void SDK.useHostModels()
+          return null
+        }),
+      ),
     /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/,
-    'useHostModels outside host context throws explicitly (never silently degraded)',
   )
   const seen: { slice?: SDK.HostModelsSlice } = {}
-  const readSlice = (): SDK.HostModelsSlice | undefined => seen.slice
-  function AbsentProbe(): React.ReactNode {
+  const AbsentProbe = () => {
     seen.slice = SDK.useHostModels()
     return null
   }
-  const { root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: makePort(log) }, e(AbsentProbe)),
-  )
-  assert.ok(readSlice() === undefined, 'a host that injects no model capability reports unknown (undefined), never an empty catalog')
-  act(() => { void root.unmount() })
+  await withMountedRoot(withHost(makePort(makePortLog()), e(AbsentProbe)), () => {
+    assert.ok(seen.slice === undefined)
+  })
 })
 
-test('useHostModels: catalog revisions re-render exactly once; three-state semantics honest', () => {
-  const log = makePortLog()
+test('useHostModels: catalog revisions re-render exactly once; three-state semantics honest', async () => {
   const entries: ReadonlyArray<SDK.HostModelEntry> = [
     { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off', 'high'] },
-    { id: 'anthropic/claude', provider: 'anthropic', modelId: 'claude', available: false, disabled: true, label: 'Claude', thinkingLevels: ['off'] },
+    {
+      id: 'anthropic/claude',
+      provider: 'anthropic',
+      modelId: 'claude',
+      available: false,
+      disabled: true,
+      label: 'Claude',
+      thinkingLevels: ['off'],
+    },
   ]
   const loading: SDK.HostModelsSlice = { models: entries, defaultModel: 'openai/gpt-4o' }
-  const loaded: SDK.HostModelsSlice = { models: [...entries], defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'off' }
+  const loaded: SDK.HostModelsSlice = {
+    models: [...entries],
+    defaultModel: 'openai/gpt-4o',
+    defaultThinkingLevel: 'off',
+  }
   const empty: SDK.HostModelsSlice = { models: [] }
   let current: SDK.HostModelsSlice | undefined
   const listeners = new Set<() => void>()
-  const port = makePort(log, {
+  const emit = () => actRender(() => { for (const l of [...listeners]) l() })
+  const port = makePort(makePortLog(), {
     overrides: {
       getModels: () => current,
-      subscribeModels: (listener) => {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
+      subscribeModels: (l) => {
+        listeners.add(l)
+        return () => listeners.delete(l)
       },
     },
   })
   let renders = 0
   const seen: { slice?: SDK.HostModelsSlice } = {}
-  const readSlice = (): SDK.HostModelsSlice | undefined => seen.slice
-  const Probe = React.memo(function ModelsProbe(): React.ReactNode {
+  const Probe = React.memo(() => {
     renders += 1
     seen.slice = SDK.useHostModels()
     return null
   })
-  const { root } = mount(e(SDK.PluginClientHostContext.Provider, { value: port }, e(Probe)))
-  assert.equal(renders, 1, 'initial mount renders once')
-  assert.ok(readSlice() === undefined, 'pre-first-load snapshot is unknown (undefined), never an empty catalog')
 
-  // Same-reference notification: useSyncExternalStore re-checks the snapshot and skips re-rendering.
-  current = loading
-  assert.ok(port.getModels?.() === loading && port.getModels?.() === loading, 'repeated getModels calls return the same reference for the same underlying state')
-  act(() => { for (const listener of [...listeners]) listener() })
-  assert.equal(renders, 2, 'a catalog revision with a new reference re-renders exactly once')
-  assert.ok(readSlice() === loading, 'the revision forwards the new slice reference verbatim')
-  assert.deepEqual(readSlice()?.defaultModel, 'openai/gpt-4o', 'the default chain rides the slice (faithful GET /api/models view)')
-  act(() => { for (const listener of [...listeners]) listener() })
-  assert.equal(renders, 2, 'a repeated notification without a reference change does not re-render')
+  await withMountedRoot(withHost(port, e(Probe)), async () => {
+    assert.equal(renders, 1)
+    assert.ok(seen.slice === undefined)
 
-  current = loaded
-  act(() => { for (const listener of [...listeners]) listener() })
-  assert.equal(renders, 3)
-  assert.ok(readSlice() === loaded, 'a new revision reference propagates')
-  current = empty
-  act(() => { for (const listener of [...listeners]) listener() })
-  const emptyRead = readSlice()
-  assert.ok(emptyRead === empty && emptyRead.models.length === 0, 'a loaded-but-empty catalog is a slice with models: [] — strictly distinct from the unknown state')
-  act(() => { void root.unmount() })
+    current = loading
+    assert.ok(port.getModels?.() === loading && port.getModels?.() === loading)
+    await emit()
+    assert.equal(renders, 2)
+    assert.ok(seen.slice === loading)
+    assert.deepEqual(seen.slice?.defaultModel, 'openai/gpt-4o')
+    await emit()
+    assert.equal(renders, 2)
+
+    current = loaded
+    await emit()
+    assert.equal(renders, 3)
+    assert.ok(seen.slice === loaded)
+
+    current = empty
+    await emit()
+    assert.ok(seen.slice === empty && seen.slice.models.length === 0)
+  })
 })
 
-test('useHostNodes & useHostProfiles: throw without host context, report undefined when absent/unloaded/SSR, and stay isolated from unrelated domain updates', () => {
+test('useHostNodes & useHostProfiles: throw without host, undefined when absent/SSR, stay isolated', async () => {
   const log = makePortLog()
   assert.throws(
-    () => renderToString(e(function OutsideNodes() { void SDK.useHostNodes(); return null })),
+    () =>
+      renderToString(
+        e(() => {
+          void SDK.useHostNodes()
+          return null
+        }),
+      ),
     /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/,
-    'useHostNodes outside host context throws explicitly',
   )
   assert.throws(
-    () => renderToString(e(function OutsideProfiles() { void SDK.useHostProfiles(); return null })),
+    () =>
+      renderToString(
+        e(() => {
+          void SDK.useHostProfiles()
+          return null
+        }),
+      ),
     /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/,
-    'useHostProfiles outside host context throws explicitly',
   )
 
-  // Absent capabilities on host port -> strictly undefined (never fabricated empty array)
   let absentNodes: SDK.HostNodesSlice | undefined = []
   let absentProfiles: SDK.HostProfilesSlice | undefined = []
-  function AbsentProbe(): React.ReactNode {
-    absentNodes = SDK.useHostNodes()
-    absentProfiles = SDK.useHostProfiles()
-    return null
-  }
-  const absentMount = mount(e(SDK.PluginClientHostContext.Provider, { value: makePort(log) }, e(AbsentProbe)))
-  assert.ok(absentNodes === undefined, 'unwired getNodes reports undefined, never []')
-  assert.ok(absentProfiles === undefined, 'unwired getProfiles reports undefined, never []')
-  act(() => { void absentMount.root.unmount() })
+  await withMountedRoot(
+    withHost(
+      makePort(log),
+      e(() => {
+        absentNodes = SDK.useHostNodes()
+        absentProfiles = SDK.useHostProfiles()
+        return null
+      }),
+    ),
+    () => {
+      assert.ok(absentNodes === undefined)
+      assert.ok(absentProfiles === undefined)
+    },
+  )
 
-  // Wired capabilities: three-state lifecycle + SSR honesty + strict render isolation
   const localNode: NodeInfo = { id: 'local', kind: 'local', online: true }
   const gpuNode: NodeInfo = { id: 'gpu-1', kind: 'byom', online: true }
   const assistantProfile: Profile = { id: 'assistant', name: 'Assistant' } as Profile
   const coderProfile: Profile = { id: 'coder', name: 'Coder' } as Profile
-
-  let currentNodes: SDK.HostNodesSlice | undefined
-  let currentProfiles: SDK.HostProfilesSlice | undefined
-  const nodeListeners = new Set<() => void>()
-  const profileListeners = new Set<() => void>()
+  let currentNodes: SDK.HostNodesSlice | undefined = [localNode]
+  let currentProfiles: SDK.HostProfilesSlice | undefined = [assistantProfile]
+  const nodeL = new Set<() => void>()
+  const profileL = new Set<() => void>()
+  const emit = (set: Set<() => void>) => actRender(() => { for (const fn of [...set]) fn() })
 
   const reactive = createReactivePort(log, {
     overrides: {
       getNodes: () => currentNodes,
-      subscribeNodes: (listener) => {
-        nodeListeners.add(listener)
-        return () => nodeListeners.delete(listener)
+      subscribeNodes: (l) => {
+        nodeL.add(l)
+        return () => nodeL.delete(l)
       },
       getProfiles: () => currentProfiles,
-      subscribeProfiles: (listener) => {
-        profileListeners.add(listener)
-        return () => profileListeners.delete(listener)
+      subscribeProfiles: (l) => {
+        profileL.add(l)
+        return () => profileL.delete(l)
       },
     },
   })
 
-  // SSR snapshot stays undefined even when populated (consistent with useHostModels)
-  currentNodes = [localNode]
-  currentProfiles = [assistantProfile]
   let ssrNodes: SDK.HostNodesSlice | undefined = [localNode]
   let ssrProfiles: SDK.HostProfilesSlice | undefined = [assistantProfile]
   renderToString(
-    e(SDK.PluginClientHostContext.Provider, { value: reactive.port }, e(function SsrProbe() {
-      ssrNodes = SDK.useHostNodes()
-      ssrProfiles = SDK.useHostProfiles()
-      return null
-    })),
+    withHost(
+      reactive.port,
+      e(() => {
+        ssrNodes = SDK.useHostNodes()
+        ssrProfiles = SDK.useHostProfiles()
+        return null
+      }),
+    ),
   )
-  assert.ok(ssrNodes === undefined, 'useHostNodes SSR snapshot stays honestly undefined')
-  assert.ok(ssrProfiles === undefined, 'useHostProfiles SSR snapshot stays honestly undefined')
+  assert.ok(ssrNodes === undefined)
+  assert.ok(ssrProfiles === undefined)
 
-  // Reset to pre-load undefined for client lifecycle assertions
   currentNodes = undefined
   currentProfiles = undefined
   let nodeRenders = 0
   let profileRenders = 0
   const seen: { nodes?: SDK.HostNodesSlice; profiles?: SDK.HostProfilesSlice } = {}
-  const readNodes = (): SDK.HostNodesSlice | undefined => seen.nodes
-  const readProfiles = (): SDK.HostProfilesSlice | undefined => seen.profiles
-
-  const NodesProbe = React.memo(function NodesProbe(): React.ReactNode {
+  const NodesProbe = React.memo(() => {
     nodeRenders += 1
     seen.nodes = SDK.useHostNodes()
     return null
   })
-  const ProfilesProbe = React.memo(function ProfilesProbe(): React.ReactNode {
+  const ProfilesProbe = React.memo(() => {
     profileRenders += 1
     seen.profiles = SDK.useHostProfiles()
     return null
   })
 
-  const mounted = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: reactive.port }, e(NodesProbe), e(ProfilesProbe)),
-  )
-  try {
+  await withMountedRoot(withHost(reactive.port, e(NodesProbe), e(ProfilesProbe)), async () => {
     assert.equal(nodeRenders, 1)
     assert.equal(profileRenders, 1)
-    assert.ok(readNodes() === undefined, 'pre-load nodes slice is undefined')
-    assert.ok(readProfiles() === undefined, 'pre-load profiles slice is undefined')
+    assert.ok(seen.nodes === undefined && seen.profiles === undefined)
 
-    // Unrelated updates must trigger zero re-renders
-    act(() => {
-      reactive.setConversationLive(7, { conversationId: 7, text: 'streaming', tools: [], updatedAt: 10 } as ConversationLive)
+    await actRender(() => {
+      reactive.setConversationLive(7, {
+        conversationId: 7,
+        text: 'streaming',
+        tools: [],
+        updatedAt: 10,
+      } as ConversationLive)
       reactive.setPluginDoc('p1/state', { ok: 2 })
       reactive.setTheme('light')
       reactive.setLocale('en')
     })
-    assert.equal(nodeRenders, 1, 'unrelated host domains must not re-render useHostNodes')
-    assert.equal(profileRenders, 1, 'unrelated host domains must not re-render useHostProfiles')
+    assert.equal(nodeRenders, 1)
+    assert.equal(profileRenders, 1)
 
-    // Loaded-empty transitions: strictly distinct from undefined
     const emptyNodes: SDK.HostNodesSlice = []
     currentNodes = emptyNodes
-    act(() => { for (const fn of [...nodeListeners]) fn() })
+    await emit(nodeL)
     assert.equal(nodeRenders, 2)
-    assert.equal(profileRenders, 1, 'nodes revision must not re-render useHostProfiles')
-    const nodesAfterEmpty = readNodes()
-    assert.ok(nodesAfterEmpty === emptyNodes && nodesAfterEmpty.length === 0)
+    assert.equal(profileRenders, 1)
+    assert.ok(seen.nodes === emptyNodes && seen.nodes.length === 0)
 
     const emptyProfiles: SDK.HostProfilesSlice = []
     currentProfiles = emptyProfiles
-    act(() => { for (const fn of [...profileListeners]) fn() })
+    await emit(profileL)
     assert.equal(profileRenders, 2)
-    assert.equal(nodeRenders, 2, 'profiles revision must not re-render useHostNodes')
-    const profilesAfterEmpty = readProfiles()
-    assert.ok(profilesAfterEmpty === emptyProfiles && profilesAfterEmpty.length === 0)
+    assert.equal(nodeRenders, 2)
+    assert.ok(seen.profiles === emptyProfiles && seen.profiles.length === 0)
 
-    // Same-reference notification triggers zero re-renders
-    act(() => {
-      for (const fn of [...nodeListeners]) fn()
-      for (const fn of [...profileListeners]) fn()
+    await actRender(() => {
+      for (const fn of [...nodeL]) fn()
+      for (const fn of [...profileL]) fn()
     })
     assert.equal(nodeRenders, 2)
     assert.equal(profileRenders, 2)
 
-    // Populated updates forward the exact reference
     const twoNodes: SDK.HostNodesSlice = [localNode, gpuNode]
     currentNodes = twoNodes
-    act(() => { for (const fn of [...nodeListeners]) fn() })
+    await emit(nodeL)
     assert.equal(nodeRenders, 3)
-    assert.ok(readNodes() === twoNodes)
+    assert.ok(seen.nodes === twoNodes)
 
     const twoProfiles: SDK.HostProfilesSlice = [assistantProfile, coderProfile]
     currentProfiles = twoProfiles
-    act(() => { for (const fn of [...profileListeners]) fn() })
+    await emit(profileL)
     assert.equal(profileRenders, 3)
-    assert.ok(readProfiles() === twoProfiles)
-  } finally {
-    act(() => { void mounted.root.unmount() })
-  }
+    assert.ok(seen.profiles === twoProfiles)
+  })
 })
 
-test('usePluginDoc auto-triggers ensurePluginDoc for a missing key (port forwarding)', () => {
+test('usePluginDoc auto-triggers ensurePluginDoc for a missing key', async () => {
   const log = makePortLog()
   const port = makePort(log)
-  function Probe(): React.ReactNode {
-    const value = SDK.usePluginDoc('missing')
-    return e('div', null, String(value))
-  }
-  const { root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(Probe))),
-  )
-  assert.equal(log.docs.length, 1, 'a missing doc triggers exactly one ensurePluginDoc through the port')
-  assert.deepEqual(log.docs[0], { pluginId: 'p1', docName: 'missing' })
-  act(() => { void root.unmount() })
+  const Probe = () => e('div', null, String(SDK.usePluginDoc('missing')))
+  await withMountedRoot(withPlugin(port, 'p1', 7, e(Probe)), () => {
+    assert.equal(log.docs.length, 1)
+    assert.deepEqual(log.docs[0], { pluginId: 'p1', docName: 'missing' })
+  })
 })
 
-test('usePluginSessionDoc: inherits the ctx conversation; explicit override wins; no conversation returns undefined', () => {
+test('usePluginSessionDoc: inherits ctx conversation; override wins; no conversation -> undefined', async () => {
   const seen: string[] = []
-  const log = makePortLog()
-  const port = makePort(log)
-  const states = new Map<string, unknown>()
+  const port = makePort(makePortLog())
+  const states = new Map<string, SDK.PluginSessionDocState>()
   port.getSessionDocState = (key) => {
-    seen.push(`${key.pluginId}/${key.docName}/${key.conversationId}`)
-    const cacheKey = `${key.pluginId}/${key.docName}/${key.conversationId}`
-    // Snapshot references stay stable (consistent with the real host cache):
-    // useSyncExternalStore compares with Object.is
-    let snapshot = states.get(cacheKey)
-    if (snapshot === undefined) {
-      snapshot = { hasValue: true, deleted: false, connected: true, value: 42 }
-      states.set(cacheKey, snapshot)
-    }
-    return snapshot as SDK.PluginSessionDocState
+    const k = `${key.pluginId}/${key.docName}/${key.conversationId}`
+    seen.push(k)
+    let snap = states.get(k)
+    if (!snap) states.set(k, (snap = { hasValue: true, deleted: false, connected: true, value: 42 }))
+    return snap
   }
   let inherited: unknown = 'unset'
   let overridden: unknown = 'unset'
   let none: unknown = 'unset'
-  // Three probes render under different context Providers (no conditional hook
-  // calls within one component)
-  function InheritedProbe(): React.ReactNode {
+  const InheritedProbe = () => {
     inherited = SDK.usePluginSessionDoc('runs')
     return e('div', null, 'probe')
   }
-  function OverriddenProbe(): React.ReactNode {
+  const OverriddenProbe = () => {
     overridden = SDK.usePluginSessionDoc('runs', { conversationId: 9, pluginId: 'other' })
     return e('div', null, 'probe')
   }
-  function NoneProbe(): React.ReactNode {
+  const NoneProbe = () => {
     none = SDK.usePluginSessionDoc('runs')
     return e('div', null, 'probe')
   }
-  mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(InheritedProbe)),
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(OverriddenProbe)),
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', undefined) },
-        e(NoneProbe))),
+
+  await withMountedRoot(
+    withHost(
+      port,
+      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) }, e(InheritedProbe)),
+      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) }, e(OverriddenProbe)),
+      e(
+        SDK.PluginClientContext.Provider,
+        { value: SDK.createPluginClientContext(port, 'p1', undefined) },
+        e(NoneProbe),
+      ),
+    ),
+    () => {
+      assert.equal(inherited, 42)
+      assert.equal(overridden, 42)
+      assert.equal(none, undefined)
+      assert.deepEqual([...new Set(seen)], ['p1/runs/7', 'other/runs/9'])
+    },
   )
-  assert.equal(inherited, 42, 'subscribed value inheriting ctx.conversationId=7')
-  assert.equal(overridden, 42, 'explicit override conversationId=9 / pluginId=other')
-  assert.equal(none, undefined, 'no conversation context opens no stream and returns undefined')
-  assert.deepEqual([...new Set(seen)], ['p1/runs/7', 'other/runs/9'], 'subscription tuples resolve by inheritance and override (no tuple without conversation context)')
 })
 
 test('hooks throw explicitly without a host port (never silently degraded)', () => {
-  function Probe(): React.ReactNode {
-    SDK.useConversations()
-    return e('div', null, 'probe')
-  }
-  // The pinned message is thrown by host-port.ts, which is outside the SDK
-  // anglicization scope — the regex must keep matching it verbatim.
   assert.throws(
-    () => renderToString(e(Probe)),
-    /usePluginClientHost must be called inside <PluginClientHostContext.Provider>/,
-    'useConversations throws explicitly when the port is missing',
+    () =>
+      renderToString(
+        e(() => {
+          SDK.useConversations()
+          return e('div', null, 'probe')
+        }),
+      ),
+    /usePluginClientHost must be called inside <PluginClientHostContext\.Provider>/,
   )
 })
 
@@ -784,106 +718,83 @@ test('hooks throw explicitly without a host port (never silently degraded)', () 
 // 3. createPluginClientContext port forwarding
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext: actions / input / navigation / notifications / docs each forward to the port', async () => {
-  const log: PortLog = { actions: [], inputs: [], targets: [], standbyCalls: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [] }
+test('createPluginClientContext: actions, input, nav, notifications, docs forward to port', async () => {
+  const log: PortLog = { ...makePortLog(), standbyCalls: [] }
   const port = makePort(log)
-  const ctx = SDK.createPluginClientContext(port, 'p1', 7, { draft: '', attachments: [], sending: false, setDraft() {}, insertText() {}, submit: () => Promise.resolve() })
+  const ctx = SDK.createPluginClientContext(port, 'p1', 7, {
+    draft: '', attachments: [], sending: false, setDraft() {}, insertText() {}, submit: () => Promise.resolve(),
+  })
   assert.equal(ctx.pluginId, 'p1')
   assert.equal(ctx.conversationId, 7)
   assert.equal(ctx.theme, 'dark')
-  assert.equal(ctx.locale, 'zh-CN', 'locale is injected by the port')
-  assert.equal(ctx.translate('plain'), 'plain', 'translator passes plain strings through')
-  assert.equal(ctx.translate({ en: 'Hi', 'zh-CN': '你好' }), '你好', 'translator resolves display text for the current locale')
-  assert.equal(ctx.translate({ en: 'Hi' }), 'Hi', 'translator falls back to the default locale when the current locale is missing')
-  assert.ok(ctx.composer !== undefined, 'an explicitly provided composer is passed through')
+  assert.equal(ctx.locale, 'zh-CN')
+  assert.equal(ctx.translate('plain'), 'plain')
+  assert.equal(ctx.translate({ en: 'Hi', 'zh-CN': '你好' }), '你好')
+  assert.equal(ctx.translate({ en: 'Hi' }), 'Hi')
+  assert.ok(ctx.composer !== undefined)
 
   await ctx.callAction('reload', { x: 1 })
   await ctx.callAction('reload', { x: 2 }, { pluginId: 'p2', conversationId: 9 })
   assert.deepEqual(log.actions, [
     { pluginId: 'p1', actionId: 'reload', input: { x: 1 }, conversationId: 7 },
     { pluginId: 'p2', actionId: 'reload', input: { x: 2 }, conversationId: 9 },
-  ], 'callAction defaults to the current plugin and conversation; explicit parameters win')
+  ])
 
   await ctx.submitInput('hello', { whenBusy: 'followUp' })
-  assert.deepEqual(log.inputs, [{ conversationId: 7, text: 'hello', origin: 'agent', whenBusy: 'followUp' }], 'submitInput goes through the port with origin=agent')
+  assert.deepEqual(log.inputs, [{ conversationId: 7, text: 'hello', origin: 'agent', whenBusy: 'followUp' }])
 
   ctx.openScreen('conversation:1')
   ctx.openSplitScreen('screen:builtin:herdr/overview')
-  assert.equal(ctx.closeScreen, undefined, 'closeScreen is omitted when host port does not implement closeTarget')
+  assert.equal(ctx.closeScreen, undefined)
   const sampleRef: SDK.ContextReference = {
-    provider: 'core:workspace',
-    id: 'topics/overview.md#L10-L25',
-    label: 'Overview',
-    hint: 'topics',
-    icon: 'file-text',
+    provider: 'core:workspace', id: 'topics/overview.md#L10-L25', label: 'Overview', hint: 'topics', icon: 'file-text',
   }
-  ctx.openAgentStandby('  notes  ', {
+  const standbyOpts: SDK.OpenAgentStandbyOptions = {
     split: true,
     references: [sampleRef],
     appendText: '[Overview](topics/overview.md)\n',
     dedupeToken: '(topics/overview.md)',
-  })
+  }
+  ctx.openAgentStandby('  notes  ', standbyOpts)
   assert.deepEqual(log.targets, [
     { target: 'conversation:1', split: undefined },
     { target: 'screen:builtin:herdr/overview', split: true },
-  ], 'openScreen / openSplitScreen go through port openTarget')
-  assert.deepEqual(log.standbyCalls, [
-    {
-      profileId: 'notes',
-      options: {
-        split: true,
-        references: [sampleRef],
-        appendText: '[Overview](topics/overview.md)\n',
-        dedupeToken: '(topics/overview.md)',
-      },
-    },
-  ], 'openAgentStandby trims profileId and forwards options (including references) through port.openAgentStandby')
+  ])
+  assert.deepEqual(log.standbyCalls, [{ profileId: 'notes', options: standbyOpts }])
 
   ctx.openConversationDrawer(3)
   ctx.openArtifact('art-1')
   ctx.openWorkbench('plugin:builtin:memory/main')
   ctx.openWorkbench('tasks')
 
-  // openScreen forwards tabMode/history options and closeScreen forwards target/force when closeTarget is wired.
   const navCalls: Array<{ op: 'open' | 'close'; target: string; options?: unknown }> = []
   const ctxWithTabNav = SDK.createPluginClientContext(
     {
       ...port,
-      openTarget: (target, options) => {
-        navCalls.push({ op: 'open', target, options })
-      },
-      closeTarget: (target, options) => {
-        navCalls.push({ op: 'close', target, options })
-      },
+      openTarget: (target, options) => { navCalls.push({ op: 'open', target, options }) },
+      closeTarget: (target, options) => { navCalls.push({ op: 'close', target, options }) },
     },
     'builtin:notes',
     undefined,
   )
-  ctxWithTabNav.openScreen('screen:builtin:notes/library?path=a.md', {
-    tabMode: 'preview',
-    history: 'push',
-  })
+  ctxWithTabNav.openScreen('screen:builtin:notes/library?path=a.md', { tabMode: 'preview', history: 'push' })
   ctxWithTabNav.closeScreen?.('screen:builtin:notes/library?path=a.md', { force: true })
   assert.deepEqual(navCalls, [
-    {
-      op: 'open',
-      target: 'screen:builtin:notes/library?path=a.md',
-      options: { tabMode: 'preview', history: 'push' },
-    },
-    {
-      op: 'close',
-      target: 'screen:builtin:notes/library?path=a.md',
-      options: { force: true },
-    },
+    { op: 'open', target: 'screen:builtin:notes/library?path=a.md', options: { tabMode: 'preview', history: 'push' } },
+    { op: 'close', target: 'screen:builtin:notes/library?path=a.md', options: { force: true } },
   ])
+
   ctx.openWorkbench('artifacts')
   ctx.closeWorkbench()
   assert.deepEqual(log.drawers, [3])
-  assert.deepEqual(log.artifacts, [{ artifactId: 'art-1', conversationId: 7 }], 'artifact preview inherits the current conversation')
+  assert.deepEqual(log.artifacts, [{ artifactId: 'art-1', conversationId: 7 }])
   assert.deepEqual(log.workbench, [
-    true, 'plugin:builtin:memory/main',
-    true, 'plugin:p1/tasks',
-    true, 'artifacts',
+    true,
+    'plugin:builtin:memory/main',
+    true,
+    'plugin:p1/tasks',
+    true,
+    'artifacts',
     false,
   ])
 
@@ -897,21 +808,18 @@ test('createPluginClientContext: actions / input / navigation / notifications / 
     { pluginId: 'p1', docName: 'state' },
     { pluginId: 'p2', docName: 'state' },
     { pluginId: 'p1', docName: 'runs', conversationId: 8 },
-  ], 'doc reads go through the port (cross-plugin and explicit conversation win)')
+  ])
 })
 
-test('createPluginClientContext: submitInput without conversation context rejects explicitly; invalid conversation IDs throw', async () => {
-  const log = makePortLog()
-  const port = makePort(log)
-  const ctx = SDK.createPluginClientContext(port, 'p1', undefined)
-  // The host and context implementations reject these cases explicitly.
-  await assert.rejects(() => ctx.submitInput('x'), /submitInput has no target conversation/, 'without a conversation, never drop silently')
-  assert.throws(() => ctx.openAgentStandby('   '), /non-empty profileId/, 'blank profileId is rejected explicitly')
-  assert.throws(() => { void ctx.callAction('a', 1, { conversationId: 0 }) }, /must be a positive integer/, 'invalid conversation ID rejected synchronously')
+test('createPluginClientContext: submitInput without conv rejects; invalid conv IDs throw', async () => {
+  const ctx = SDK.createPluginClientContext(makePort(makePortLog()), 'p1', undefined)
+  await assert.rejects(() => ctx.submitInput('x'), /submitInput has no target conversation/)
+  assert.throws(() => ctx.openAgentStandby('   '), /non-empty profileId/)
+  assert.throws(() => { void ctx.callAction('a', 1, { conversationId: 0 }) }, /must be a positive integer/)
   await assert.rejects(() => ctx.getPluginSessionDoc('runs'), /getPluginSessionDoc has no target conversation/)
 })
 
-test('createPluginClientContext.fetchRoute: strictly validates paths, delegates to port.fetchPluginRoute, returns raw Response, and rejects when unwired', async () => {
+test('createPluginClientContext.fetchRoute: validates paths, delegates to port, returns Response', async () => {
   const log = makePortLog()
   const routeCalls: Array<{ pluginId: string; path: string; init?: RequestInit }> = []
   const streamBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
@@ -932,59 +840,28 @@ test('createPluginClientContext.fetchRoute: strictly validates paths, delegates 
   const res = await ctx.fetchRoute('/items/123?limit=20&next=../ok', init)
   assert.equal(res.status, 201)
   assert.equal(res.headers.get('X-Route-Echo'), '/items/123?limit=20&next=../ok')
-  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), streamBytes, 'raw binary Response passes through untouched')
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), streamBytes)
   assert.equal(routeCalls.length, 1)
   assert.equal(routeCalls[0]!.pluginId, 'builtin:demo')
   assert.equal(routeCalls[0]!.path, '/items/123?limit=20&next=../ok')
   assert.ok(routeCalls[0]!.init === init)
 
-  // Encoded slash inside a single :param segment is valid (matches kernel route-match.ts)
-  const encodedRes = await ctx.fetchRoute('/files/dir%2Fsub.bin?download=1')
-  assert.equal(encodedRes.status, 201)
-  const orgRes = await ctx.fetchRoute('/orgs/acme%2Fcorp/items/it-42')
-  assert.equal(orgRes.status, 201)
+  assert.equal((await ctx.fetchRoute('/files/dir%2Fsub.bin?download=1')).status, 201)
+  assert.equal((await ctx.fetchRoute('/orgs/acme%2Fcorp/items/it-42')).status, 201)
   assert.equal(routeCalls.length, 3)
 
-  // Every invalid / traversal / non-namespaced path must reject BEFORE hitting the host port
   const invalidPaths = [
-    '',
-    'items',
-    'http://evil.example/items',
-    '/',
-    '/?a=1',
-    '//evil.example/items',
-    '/items//sub',
-    '/items/',
-    '/items\\sub',
-    '/items#frag',
-    '/items?a=1#frag',
-    '/.',
-    '/..',
-    '/items/../secret',
-    '/items/./sub',
-    '/items/%2e%2e/secret',
-    '/items/%2E/sub',
-    '/%2e%2e%2fconfig',
-    '/items/%2e%2e%2fsecret',
-    '/items/%2e%2fsub',
-    '/items/foo%2f..%2fbar',
-    '/items/%5c/sub',
-    '/items/%zz',
-    '/items\nbad',
-    '/foo%00bar',
-    '/foo%0abar',
-    '/foo%7fbar',
+    '', 'items', 'http://evil.example/items', '/', '/?a=1', '//evil.example/items', '/items//sub',
+    '/items/', '/items\\sub', '/items#frag', '/items?a=1#frag', '/.', '/..', '/items/../secret',
+    '/items/./sub', '/items/%2e%2e/secret', '/items/%2E/sub', '/%2e%2e%2fconfig',
+    '/items/%2e%2e%2fsecret', '/items/%2e%2fsub', '/items/foo%2f..%2fbar', '/items/%5c/sub',
+    '/items/%zz', '/items\nbad', '/foo%00bar', '/foo%0abar', '/foo%7fbar',
   ]
   for (const bad of invalidPaths) {
-    await assert.rejects(
-      () => ctx.fetchRoute(bad),
-      /fetchRoute path/,
-      `invalid path ${JSON.stringify(bad)} must be rejected explicitly`,
-    )
+    await assert.rejects(() => ctx.fetchRoute(bad), /fetchRoute path/, `invalid ${JSON.stringify(bad)}`)
   }
-  assert.equal(routeCalls.length, 3, 'invalid paths must never reach port.fetchPluginRoute')
+  assert.equal(routeCalls.length, 3)
 
-  // Unwired host port rejects explicitly (never falls back to global fetch)
   const unwiredCtx = SDK.createPluginClientContext(makePort(log), 'builtin:demo', 7)
   await assert.rejects(
     () => unwiredCtx.fetchRoute('/items'),
@@ -992,16 +869,10 @@ test('createPluginClientContext.fetchRoute: strictly validates paths, delegates 
   )
 })
 
-test('createPluginClientContext.openWorkbench: resolves short local panelId, preserves host/explicit tabs, and forwards params atomically to port.openWorkbench', () => {
+test('createPluginClientContext.openWorkbench: resolves short local panelId and forwards params atomically', () => {
   const log = makePortLog()
   const openCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> } | undefined> = []
-  const port = makePort(log, {
-    overrides: {
-      openWorkbench: (options) => {
-        openCalls.push(options)
-      },
-    },
-  })
+  const port = makePort(log, { overrides: { openWorkbench: (options) => { openCalls.push(options) } } })
   const ctx = SDK.createPluginClientContext(port, 'builtin:workflow', 42)
   ctx.openWorkbench('tasks', { runId: 'wf_1', nodeId: 'n1' })
   ctx.openWorkbench('files')
@@ -1016,17 +887,16 @@ test('createPluginClientContext.openWorkbench: resolves short local panelId, pre
     { tab: 'plugin:builtin:swarm/groups', conversationId: 42, params: { groupId: 'g1' } },
     { conversationId: 42 },
   ])
-  assert.deepEqual(log.workbench, [], 'when port.openWorkbench is provided, legacy two-step open/tab setters are skipped')
+  assert.deepEqual(log.workbench, [])
 })
 
-test('usePluginDocState & usePluginSessionDocState: loading / ready / error transitions and manual retry', () => {
-  const log = makePortLog()
+test('usePluginDocState & usePluginSessionDocState: loading / ready / error transitions and manual retry', async () => {
   const retriedPublic: Array<{ pluginId: string; docName: string }> = []
   const retriedSession: SDK.PluginSessionDocKey[] = []
   let sessionSnapshot: SDK.PluginSessionDocState = { hasValue: false, deleted: false, connected: false }
-  const sessionListeners = new Set<() => void>()
+  const sessionL = new Set<() => void>()
 
-  const reactive = createReactivePort(log, {
+  const reactive = createReactivePort(makePortLog(), {
     pluginDocs: {},
     overrides: {
       hasPluginDoc: (docKey) => docKey === 'p1/ready' || reactive.port.getPluginDocValue(docKey) !== undefined,
@@ -1036,15 +906,15 @@ test('usePluginDocState & usePluginSessionDocState: loading / ready / error tran
         reactive.setPluginDoc(`${pluginId}/${docName}`, { recovered: true })
         return Promise.resolve({ recovered: true })
       },
-      subscribeSessionDoc: (_key, listener) => {
-        sessionListeners.add(listener)
-        return () => sessionListeners.delete(listener)
+      subscribeSessionDoc: (_key, l) => {
+        sessionL.add(l)
+        return () => sessionL.delete(l)
       },
       getSessionDocState: () => sessionSnapshot,
       retrySessionDoc: (key) => {
         retriedSession.push(key)
         sessionSnapshot = { hasValue: true, deleted: false, connected: true, value: { seq: 9 } }
-        for (const fn of [...sessionListeners]) fn()
+        for (const fn of [...sessionL]) fn()
       },
     },
   })
@@ -1055,222 +925,186 @@ test('usePluginDocState & usePluginSessionDocState: loading / ready / error tran
   let sessThin: { seq?: number } | undefined
   let noConvState: SDK.PluginDocState<unknown> | undefined
 
-  function Probe(): React.ReactNode {
+  const Probe = () => {
     docState = SDK.usePluginDocState<{ recovered?: boolean }>('items')
     docThin = SDK.usePluginDoc<{ recovered?: boolean }>('items')
     sessState = SDK.usePluginSessionDocState<{ seq?: number }>('runs', 12)
     sessThin = SDK.usePluginSessionDoc<{ seq?: number }>('runs', { conversationId: 12 })
     return e('div', null, `${docState.status}:${sessState.status}`)
   }
-  function NoConvProbe(): React.ReactNode {
+  const NoConvProbe = () => {
     noConvState = SDK.usePluginSessionDocState('runs')
     return e('div', null, noConvState.status)
   }
 
-  const host = document.createElement('div')
-  let root: Root | undefined
-  act(() => {
-    root = createRoot(host)
-    root.render(
+  await withMountedRoot(
+    withHost(
+      reactive.port,
+      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(reactive.port, 'p1', 7) }, e(Probe)),
       e(
-        SDK.PluginClientHostContext.Provider,
-        { value: reactive.port },
-        e(
-          SDK.PluginClientContext.Provider,
-          { value: SDK.createPluginClientContext(reactive.port, 'p1', 7) },
-          e(Probe),
-        ),
-        e(
-          SDK.PluginClientContext.Provider,
-          { value: SDK.createPluginClientContext(reactive.port, 'p1', undefined) },
-          e(NoConvProbe),
-        ),
+        SDK.PluginClientContext.Provider,
+        { value: SDK.createPluginClientContext(reactive.port, 'p1', undefined) },
+        e(NoConvProbe),
       ),
-    )
-  })
+    ),
+    async () => {
+      assert.equal(docState?.status, 'loading')
+      assert.equal(docState?.data, undefined)
+      assert.equal(docThin, undefined)
+      assert.equal(sessState?.status, 'loading')
+      assert.equal(sessState?.data, undefined)
+      assert.equal(sessThin, undefined)
+      assert.equal(noConvState?.status, 'ready')
+      assert.equal(noConvState?.data, undefined)
 
-  try {
-    // 1. Initial loading state before values arrive
-    assert.equal(docState?.status, 'loading')
-    assert.equal(docState?.data, undefined)
-    assert.equal(docThin, undefined)
-    assert.equal(sessState?.status, 'loading')
-    assert.equal(sessState?.data, undefined)
-    assert.equal(sessThin, undefined)
-    assert.equal(noConvState?.status, 'ready', 'without conversation context, no stream opens and status is ready')
-    assert.equal(noConvState?.data, undefined)
+      await actRender(() => {
+        reactive.setLoadError('doc:p1/items', 'HTTP 503')
+        sessionSnapshot = { hasValue: false, deleted: false, connected: false, error: 'stream broken' }
+        for (const fn of [...sessionL]) fn()
+      })
+      assert.equal(docState?.status, 'error')
+      assert.equal(docState?.error, 'HTTP 503')
+      assert.equal(sessState?.status, 'error')
+      assert.equal(sessState?.error, 'stream broken')
+      assert.equal(sessThin, undefined)
 
-    // 2. Error transitions for both public doc and session doc
-    act(() => {
-      reactive.setLoadError('doc:p1/items', 'HTTP 503')
-      sessionSnapshot = { hasValue: false, deleted: false, connected: false, error: 'stream broken' }
-      for (const fn of [...sessionListeners]) fn()
-    })
-    assert.equal(docState?.status, 'error')
-    assert.equal(docState?.error, 'HTTP 503')
-    assert.equal(sessState?.status, 'error')
-    assert.equal(sessState?.error, 'stream broken')
-    assert.equal(sessThin, undefined)
-
-    // 3. Explicit manual retry recovers both to ready
-    act(() => {
-      docState!.retry()
-      sessState!.retry()
-    })
-    assert.deepEqual(retriedPublic, [{ pluginId: 'p1', docName: 'items' }])
-    assert.deepEqual(retriedSession, [{ pluginId: 'p1', docName: 'runs', conversationId: 12 }])
-    assert.equal(docState?.status, 'ready')
-    assert.deepEqual(docState?.data, { recovered: true })
-    assert.deepEqual(docThin, { recovered: true })
-    assert.equal(sessState?.status, 'ready')
-    assert.deepEqual(sessState?.data, { seq: 9 })
-    assert.deepEqual(sessThin, { seq: 9 })
-  } finally {
-    act(() => root?.unmount())
-  }
+      await actRender(() => { docState!.retry(); sessState!.retry() })
+      assert.deepEqual(retriedPublic, [{ pluginId: 'p1', docName: 'items' }])
+      assert.deepEqual(retriedSession, [{ pluginId: 'p1', docName: 'runs', conversationId: 12 }])
+      assert.equal(docState?.status, 'ready')
+      assert.deepEqual(docState?.data, { recovered: true })
+      assert.deepEqual(docThin, { recovered: true })
+      assert.equal(sessState?.status, 'ready')
+      assert.deepEqual(sessState?.data, { seq: 9 })
+      assert.deepEqual(sessThin, { seq: 9 })
+    },
+  )
 })
 
 // ---------------------------------------------------------------------------
-// 4. PluginSlot port contract
+// 4. Locale, ToolCallDetails & PluginSlot port contract
 // ---------------------------------------------------------------------------
 
-test('createPluginClientContext: missing port locale falls back to the default locale and derives a translator', () => {
-  const log = makePortLog()
-  const port = makePort(log, { locale: null, translate: null })
-  const ctx = SDK.createPluginClientContext(port, 'p1', 7)
-  assert.equal(ctx.locale, 'en', 'missing port locale falls back to DEFAULT_HELMX_LOCALE')
-  assert.equal(ctx.translate({ en: 'Hi', 'zh-CN': '你好' }), 'Hi', 'derived translator resolves using the fallback locale')
-  assert.equal(ctx.translate({ 'zh-CN': '你好' }), '你好', 'derived translator falls back to the only declared locale')
+test('createPluginClientContext: missing port locale falls back to default locale and derives translator', () => {
+  const ctx = SDK.createPluginClientContext(makePort(makePortLog(), { locale: null, translate: null }), 'p1', 7)
+  assert.equal(ctx.locale, 'en')
+  assert.equal(ctx.translate({ en: 'Hi', 'zh-CN': '你好' }), 'Hi')
+  assert.equal(ctx.translate({ 'zh-CN': '你好' }), '你好')
 })
 
-test('usePluginLocale / usePluginTranslator: context takes precedence over port, then default', () => {
-  const log = makePortLog()
-  const port = makePort(log)
+test('usePluginLocale / usePluginTranslator: context takes precedence over port, then default', async () => {
+  const port = makePort(makePortLog())
   const seen: Array<{ locale: string; translated: string }> = []
-
-  function CtxProbe(): React.ReactNode {
-    const translator = SDK.usePluginTranslator()
-    seen.push({ locale: String(SDK.usePluginLocale()), translated: translator({ en: 'Hi', 'zh-CN': '你好' }) })
+  const Probe = () => {
+    seen.push({
+      locale: String(SDK.usePluginLocale()),
+      translated: SDK.usePluginTranslator()({ en: 'Hi', 'zh-CN': '你好' }),
+    })
     return e('div', null, 'probe')
   }
-  function PortProbe(): React.ReactNode {
-    const translator = SDK.usePluginTranslator()
-    seen.push({ locale: String(SDK.usePluginLocale()), translated: translator({ en: 'Hi', 'zh-CN': '你好' }) })
-    return e('div', null, 'probe')
-  }
-  function BareProbe(): React.ReactNode {
+  const BareProbe = () => {
     seen.push({ locale: String(SDK.usePluginLocale()), translated: SDK.usePluginTranslator()('plain') })
     return e('div', null, 'probe')
   }
-
-  mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) }, e(CtxProbe)),
-      e(PortProbe)),
+  await withMountedRoot(
+    withHost(
+      port,
+      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) }, e(Probe)),
+      e(Probe),
+    ),
+    () => {},
   )
-  mount(e(BareProbe))
+  await withMountedRoot(e(BareProbe), () => {})
   assert.deepEqual(seen, [
-    { locale: 'zh-CN', translated: '你好' }, // context wins
-    { locale: 'zh-CN', translated: '你好' }, // host port fallback
-    { locale: 'en', translated: 'plain' },   // neither provider: default locale
+    { locale: 'zh-CN', translated: '你好' },
+    { locale: 'zh-CN', translated: '你好' },
+    { locale: 'en', translated: 'plain' },
   ])
 })
 
 test('ToolCallDetails: bootstraps artifact trigger via @helmx/ui Button variant="inline" (SSR)', () => {
-  const log = makePortLog()
-  const port = makePort(log, { locale: 'en' })
-  const pluginCtx = SDK.createPluginClientContext(port, 'builtin:workflow', 7)
-
+  const pluginCtx = SDK.createPluginClientContext(makePort(makePortLog(), { locale: 'en' }), 'builtin:workflow', 7)
   const withArtifact = renderToString(
-    e(
-      SDK.PluginClientContext.Provider,
-      { value: pluginCtx },
-      e(SDK.ToolCallDetails, { input: { cmd: 'ls' }, result: 'ok', artifactRef: 'art_42', defaultOpen: true }),
-    ),
+    e(SDK.PluginClientContext.Provider, { value: pluginCtx },
+      e(SDK.ToolCallDetails, { input: { cmd: 'ls' }, result: 'ok', artifactRef: 'art_42', defaultOpen: true })),
   )
   assert.match(
     withArtifact,
-    /<button[^>]*type="button"[^>]*class="btn btn-inline"[^>]*title="art_42"[^>]*><svg[^>]*>[\s\S]*<\/svg><span class="btn-label">Open full artifact<\/span><\/button>/,
-    'ToolCallDetails artifact button must render through @helmx/ui Button variant="inline" with icon and title',
-  )
-  assert.doesNotMatch(withArtifact, /#art_42/, 'ToolCallDetails artifact button label must not embed raw artifact ID')
-
-  const withoutArtifact = renderToString(
-    e(
-      SDK.PluginClientContext.Provider,
-      { value: pluginCtx },
-      e(SDK.ToolCallDetails, { input: { cmd: 'ls' }, result: 'ok', artifactRef: '' }),
+    new RegExp(
+      '<button[^>]*type="button"[^>]*class="btn btn-inline"[^>]*title="art_42"[^>]*>' +
+        '<svg[^>]*>[\\s\\S]*<\\/svg><span class="btn-label">Open full artifact<\\/span><\\/button>',
     ),
   )
-  assert.doesNotMatch(withoutArtifact, /<button/, 'empty artifactRef must not render an artifact button')
+  assert.doesNotMatch(withArtifact, /#art_42/)
+
+  const withoutArtifact = renderToString(
+    e(SDK.PluginClientContext.Provider, { value: pluginCtx },
+      e(SDK.ToolCallDetails, { input: { cmd: 'ls' }, result: 'ok', artifactRef: '' })),
+  )
+  assert.doesNotMatch(withoutArtifact, /<button/)
 })
 
-test('PluginSlot: short names qualify, lists render all matches, singles render the first, fallbacks render when empty, and missing owners warn', () => {
+test('PluginSlot: short names qualify, list/single/fallback/inline/className, missing owners warn', async () => {
   const log = makePortLog()
   const portEn = makePort(log, { locale: 'en' })
   const portZh = makePort(log, { locale: 'zh-CN' })
   const tree = (name: string, extra: Record<string, unknown> = {}, fallback?: React.ReactNode, port = portEn) =>
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'owner', undefined) },
-        e(SDK.PluginSlot, { name, ...extra, ...(fallback !== undefined ? { fallback } : {}) })))
+    withPlugin(
+      port,
+      'owner',
+      undefined,
+      e(SDK.PluginSlot, { name, ...extra, ...(fallback !== undefined ? { fallback } : {}) }),
+    )
 
-  const all = mount(tree('zone', { slotProps: { z: 1 } }))
-  assert.equal(all.host.querySelectorAll('[data-slot]').length, 2, 'list mode renders every matched item')
-  assert.equal(all.host.querySelector('[data-slot="p2/badge"]')?.getAttribute('data-label'), 'Slot owner/zone/badge', 'the render label carries the fully qualified name')
-  assert.equal(all.host.querySelector('[data-slot="p2/badge"]')?.textContent, '{"z":1}', 'slotProps pass through to the host renderer')
-  const defaultAnchor = all.host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')
-  assert.ok(defaultAnchor !== null, 'default slot renders stable data-helmx-slot anchor')
-  assert.equal(defaultAnchor.tagName, 'DIV')
-  assert.equal(defaultAnchor.style.display, 'contents', 'unclassed slot avoids adding an extra CSS layout box')
-  act(() => { void all.root.unmount() })
+  await withMountedRoot(tree('zone', { slotProps: { z: 1 } }), ({ host }) => {
+    assert.equal(host.querySelectorAll('[data-slot]').length, 2)
+    assert.equal(host.querySelector('[data-slot="p2/badge"]')?.getAttribute('data-label'), 'Slot owner/zone/badge')
+    assert.equal(host.querySelector('[data-slot="p2/badge"]')?.textContent, '{"z":1}')
+    const anchor = host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')!
+    assert.ok(anchor !== null)
+    assert.equal(anchor.tagName, 'DIV')
+    assert.equal(anchor.style.display, 'contents')
+  })
 
-  const classed = mount(tree('zone', { className: 'custom-slot' }))
-  const classedAnchor = classed.host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')
-  assert.ok(classedAnchor !== null && classedAnchor.classList.contains('custom-slot'))
-  assert.equal(classedAnchor.style.display, '', 'classed slot preserves caller CSS display rules')
-  act(() => { void classed.root.unmount() })
+  await withMountedRoot(tree('zone', { className: 'custom-slot' }), ({ host }) => {
+    const anchor = host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')!
+    assert.ok(anchor !== null && anchor.classList.contains('custom-slot'))
+    assert.equal(anchor.style.display, '')
+  })
 
-  const inlineSlot = mount(tree('zone', { inline: true }))
-  const inlineAnchor = inlineSlot.host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')
-  assert.ok(inlineAnchor !== null)
-  assert.equal(inlineAnchor.tagName, 'SPAN', 'inline slot renders <span>')
-  assert.equal(inlineAnchor.style.display, 'contents')
-  act(() => { void inlineSlot.root.unmount() })
+  await withMountedRoot(tree('zone', { inline: true }), ({ host }) => {
+    const anchor = host.querySelector<HTMLElement>('[data-helmx-slot="owner/zone"]')!
+    assert.ok(anchor !== null)
+    assert.equal(anchor.tagName, 'SPAN')
+    assert.equal(anchor.style.display, 'contents')
+  })
 
-  const single = mount(tree('zone', { mode: 'single' }))
-  assert.equal(single.host.querySelectorAll('[data-slot]').length, 1, 'single mode renders only the first item')
-  act(() => { void single.root.unmount() })
+  await withMountedRoot(tree('zone', { mode: 'single' }), ({ host }) => {
+    assert.equal(host.querySelectorAll('[data-slot]').length, 1)
+  })
 
-  const empty = mount(tree('nope', {}, e('div', null, 'fallback-here')))
-  assert.equal(empty.host.textContent, 'fallback-here', 'no matches render the fallback')
-  assert.ok(empty.host.querySelector('[data-helmx-slot]') === null, 'empty slot renders no wrapper anchor')
-  act(() => { void empty.root.unmount() })
+  await withMountedRoot(tree('nope', {}, e('div', null, 'fallback-here')), ({ host }) => {
+    assert.equal(host.textContent, 'fallback-here')
+    assert.ok(host.querySelector('[data-helmx-slot]') === null)
+  })
 
-  const noOwnerEn = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: portEn }, e(SDK.PluginSlot, { name: 'zone' })))
-  assert.match(noOwnerEn.host.textContent ?? '', /no host plugin context/, 'missing owner warns explicitly in English')
-  act(() => { void noOwnerEn.root.unmount() })
-
-  const noOwnerZh = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: portZh }, e(SDK.PluginSlot, { name: 'zone' })))
-  assert.match(noOwnerZh.host.textContent ?? '', /缺少宿主插件上下文/, 'missing owner warns in zh-CN when locale is zh-CN')
-  act(() => { void noOwnerZh.root.unmount() })
-
-  const badTarget = mount(tree('a/b/c', {}, undefined, portZh))
-  assert.match(badTarget.host.textContent ?? '', /非法/, 'invalid slot target warns explicitly in active locale')
-  act(() => { void badTarget.root.unmount() })
+  await withMountedRoot(withHost(portEn, e(SDK.PluginSlot, { name: 'zone' })), ({ host }) => {
+    assert.match(host.textContent ?? '', /no host plugin context/)
+  })
+  await withMountedRoot(withHost(portZh, e(SDK.PluginSlot, { name: 'zone' })), ({ host }) => {
+    assert.match(host.textContent ?? '', /缺少宿主插件上下文/)
+  })
+  await withMountedRoot(tree('a/b/c', {}, undefined, portZh), ({ host }) => {
+    assert.match(host.textContent ?? '', /非法/)
+  })
 })
 
-test('PluginSlot: reappearing contribution on the render chain warns of a cycle and nesting beyond depth 16 aborts', () => {
+test('PluginSlot: reappearing contribution warns of cycle and nesting beyond depth 16 aborts', async () => {
   const log = makePortLog()
-  const portEn = makePort(log, { locale: 'en' })
-  const portZh = makePort(log, { locale: 'zh-CN' })
-  // The host render implementation renders the same slot again (equivalent to
-  // a real cycle where the contribution component nests a same-named slot)
   const attachCycleSlot = (port: SDK.PluginClientHostPort) => {
     port.slots = {
-      collectItems: (qualifiedName) =>
-        qualifiedName === 'owner/loop'
+      collectItems: (q) =>
+        q === 'owner/loop'
           ? [
               {
                 pluginId: 'p2',
@@ -1279,69 +1113,53 @@ test('PluginSlot: reappearing contribution on the render chain warns of a cycle 
               },
             ]
           : [],
-      renderItem: (item) =>
-        e(SDK.PluginClientHostContext.Provider, { value: port },
-          e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, item.pluginId, undefined) },
-            e(SDK.PluginSlot, { name: 'owner/loop' }))),
+      renderItem: (item) => withPlugin(port, item.pluginId, undefined, e(SDK.PluginSlot, { name: 'owner/loop' })),
     }
+    return port
   }
-  attachCycleSlot(portEn)
-  attachCycleSlot(portZh)
+  const portEn = attachCycleSlot(makePort(log, { locale: 'en' }))
+  const portZh = attachCycleSlot(makePort(log, { locale: 'zh-CN' }))
 
-  const cycleEn = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: portEn },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(portEn, 'owner', undefined) },
-        e(SDK.PluginSlot, { name: 'loop' }))))
-  assert.match(cycleEn.host.textContent ?? '', /cycle detected/, 'a cycle warns explicitly instead of a stack overflow')
-  act(() => { void cycleEn.root.unmount() })
+  await withMountedRoot(withPlugin(portEn, 'owner', undefined, e(SDK.PluginSlot, { name: 'loop' })), ({ host }) => {
+    assert.match(host.textContent ?? '', /cycle detected/)
+  })
+  await withMountedRoot(withPlugin(portZh, 'owner', undefined, e(SDK.PluginSlot, { name: 'loop' })), ({ host }) => {
+    assert.match(host.textContent ?? '', /循环引用/)
+  })
 
-  const cycleZh = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: portZh },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(portZh, 'owner', undefined) },
-        e(SDK.PluginSlot, { name: 'loop' }))))
-  assert.match(cycleZh.host.textContent ?? '', /循环引用/, 'cycle warning localizes to zh-CN')
-  act(() => { void cycleZh.root.unmount() })
-
-  // Distinct contribution IDs along a 17-step chain hit MAX_SLOT_DEPTH=16 cleanly
   const deepPort = makePort(log, { locale: 'en' })
   deepPort.slots = {
-    collectItems: (qualifiedName) => {
-      const m = /^owner\/step-(\d+)$/.exec(qualifiedName)
+    collectItems: (q) => {
+      const m = /^owner\/step-(\d+)$/.exec(q)
       if (!m) return []
       const idx = Number(m[1])
       return [
         {
           pluginId: `p-${idx}`,
           contributionId: `c-${idx}`,
-          spec: { id: `c-${idx}`, target: qualifiedName, client: { module: 's.tsx', export: 'S' } },
+          spec: { id: `c-${idx}`, target: q, client: { module: 's.tsx', export: 'S' } },
         },
       ]
     },
     renderItem: (item) => {
-      const m = /^p-(\d+)$/.exec(item.pluginId)
-      const next = Number(m![1]) + 1
-      return e(SDK.PluginClientHostContext.Provider, { value: deepPort },
-        e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(deepPort, item.pluginId, undefined) },
-          e(SDK.PluginSlot, { name: `owner/step-${next}` })))
+      const next = Number(/^p-(\d+)$/.exec(item.pluginId)![1]) + 1
+      return withPlugin(deepPort, item.pluginId, undefined, e(SDK.PluginSlot, { name: `owner/step-${next}` }))
     },
   }
-  const deep = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: deepPort },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(deepPort, 'owner', undefined) },
-        e(SDK.PluginSlot, { name: 'step-0' }))))
-  assert.match(deep.host.textContent ?? '', /exceeded the maximum depth of 16/, 'max depth 16 aborts cleanly')
-  act(() => { void deep.root.unmount() })
+  await withMountedRoot(withPlugin(deepPort, 'owner', undefined, e(SDK.PluginSlot, { name: 'step-0' })), ({ host }) => {
+    assert.match(host.textContent ?? '', /exceeded the maximum depth of 16/)
+  })
 })
 
 // ---------------------------------------------------------------------------
-// 5. MarkdownView / CodeBlockView port delegation
+// 5. MarkdownView / CodeBlockView / MarkdownText
 // ---------------------------------------------------------------------------
 
-test('MarkdownView / CodeBlockView render the host-port injected implementations (SSR safe) and forward className/onLinkClick', () => {
-  const log = makePortLog()
-  const port = makePort(log)
+test('MarkdownView / CodeBlockView render host-port implementations (SSR safe) and forward props', async () => {
+  const port = makePort(makePortLog())
   const html = renderToString(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
+    withHost(
+      port,
       e('div', null,
         e(SDK.MarkdownView, {
           text: '# hi',
@@ -1349,88 +1167,64 @@ test('MarkdownView / CodeBlockView render the host-port injected implementations
           className: 'custom-md-class',
           resolveImage: async () => null,
         }),
-        e(SDK.CodeBlockView, { code: 'let x = 1', language: 'ts' }))))
-  assert.match(html, /data-md="host"/, 'MarkdownView delegates to the host view')
-  assert.match(html, /data-base-dir="docs\/sub"/, 'MarkdownView forwards workspaceBaseDir to host view')
-  assert.match(html, /data-has-resolve-image="true"/, 'MarkdownView forwards resolveImage to host view')
-  assert.match(html, /custom-md-class/, 'MarkdownView forwards className to host view')
+        e(SDK.CodeBlockView, { code: 'let x = 1', language: 'ts' })),
+    ),
+  )
+  assert.match(html, /data-md="host"/)
+  assert.match(html, /data-base-dir="docs\/sub"/)
+  assert.match(html, /data-has-resolve-image="true"/)
+  assert.match(html, /custom-md-class/)
   assert.match(html, /# hi/)
-  assert.match(html, /data-code="host"/, 'CodeBlockView delegates to the host codeBlock')
+  assert.match(html, /data-code="host"/)
   assert.match(html, /data-lang="ts"/)
 
   const clicked: string[] = []
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  try {
-    act(() => {
-      root.render(
-        e(SDK.PluginClientHostContext.Provider, { value: port },
-          e(SDK.MarkdownView, {
-            text: '# ref',
-            onLinkClick: (href, ev) => {
-              ev.preventDefault()
-              clicked.push(href)
-            },
-          })),
-      )
-    })
-    const anchor = host.querySelector('a')
-    assert.ok(anchor !== null, 'host view rendered link')
-    act(() => {
-      anchor.click()
-    })
-    assert.deepEqual(clicked, ['#custom-ref'], 'MarkdownView forwards onLinkClick to host view')
-  } finally {
-    act(() => {
-      root.unmount()
-    })
-    host.remove()
-  }
+  await withMountedRoot(
+    withHost(
+      port,
+      e(SDK.MarkdownView, {
+        text: '# ref',
+        onLinkClick: (href, ev) => {
+          ev.preventDefault()
+          clicked.push(href)
+        },
+      }),
+    ),
+    async ({ host }) => {
+      const anchor = host.querySelector('a')
+      assert.ok(anchor !== null)
+      await actClick(anchor)
+      assert.deepEqual(clicked, ['#custom-ref'])
+    },
+  )
 })
 
-test('MarkdownText enforces strict standard URL filtering without leaking artifact:, file:, Windows drive, or unsafe protocols', () => {
+test('MarkdownText enforces strict standard URL filtering without leaking unsafe protocols', () => {
   const md = [
-    '[Ext](https://example.com/a)',
-    '[Guide](docs/guide.md#L5)',
-    '[Art](artifact:art-1)',
-    '[File](file:///repo/README.md#L10)',
-    '[Win](C:/repo/src/App.tsx#L10)',
-    '[Js](javascript:alert(1))',
-    '[Data](data:text/html,<script>alert(1)</script>)',
-    '[Vbs](vbscript:msgbox(1))',
-    '[Custom](custom:foo)',
+    '[Ext](https://example.com/a)', '[Guide](docs/guide.md#L5)', '[Art](artifact:art-1)',
+    '[File](file:///repo/README.md#L10)', '[Win](C:/repo/src/App.tsx#L10)', '[Js](javascript:alert(1))',
+    '[Data](data:text/html,<script>alert(1)</script>)', '[Vbs](vbscript:msgbox(1))', '[Custom](custom:foo)',
   ].join(' ')
   const html = renderToString(e(SDK.MarkdownText, { text: md }))
-
   assert.match(html, /<a href="https:\/\/example\.com\/a">/)
   assert.match(html, /<a href="docs\/guide\.md#L5">/)
   for (const forbidden of [
-    'artifact:art-1',
-    'file:///repo/README.md#L10',
-    'C:/repo/src/App.tsx#L10',
-    'javascript:alert(1)',
-    'data:text/html',
-    'vbscript:msgbox(1)',
-    'custom:foo',
+    'artifact:art-1', 'file:///repo/README.md#L10', 'C:/repo/src/App.tsx#L10',
+    'javascript:alert(1)', 'data:text/html', 'vbscript:msgbox(1)', 'custom:foo',
   ]) {
-    assert.equal(html.includes(forbidden), false, `MarkdownText output must not leak ${forbidden}`)
+    assert.equal(html.includes(forbidden), false, `must not leak ${forbidden}`)
   }
 })
 
 // ---------------------------------------------------------------------------
-// 6. useConversation lazy detail option & useSharedNowMs shared ticker
+// 6. useConversation & useSharedNowMs
 // ---------------------------------------------------------------------------
 
-test('useConversation: includeDetail defaults to true, skips auto-load when false while preserving cached detail and manual reload', () => {
+test('useConversation: includeDetail defaults true; false skips auto-load, keeps detail/reload', async () => {
   const loadCalls: Array<{ id: number; force?: boolean }> = []
-  const log = makePortLog()
-  const cachedDetail = { id: 8, entries: [] } as unknown as ConversationDetail
-  const port = makePort(log, {
-    conversations: [
-      { id: 7, title: 'c7', tags: [], profileId: 'p' } as unknown as ConversationSummary,
-      { id: 8, title: 'c8', tags: [], profileId: 'p' } as unknown as ConversationSummary,
-    ],
+  const cachedDetail = makeDetail(8)
+  const port = makePort(makePortLog(), {
+    conversations: [makeSummary(7), makeSummary(8)],
     conversationDetails: { 8: cachedDetail },
     conversationLives: { 7: { conversationId: 7, status: 'working' } as unknown as ConversationLive },
     pendingAsks: [{ id: 'ask-7', conversationId: 7 } as unknown as AskSpec],
@@ -1444,44 +1238,32 @@ test('useConversation: includeDetail defaults to true, skips auto-load when fals
 
   let view7!: SDK.ConversationHookResult
   let view8!: SDK.ConversationHookResult
-  function Probe({ includeDetail }: { includeDetail?: boolean }): React.ReactNode {
+  const Probe = ({ includeDetail }: { includeDetail?: boolean }) => {
     view7 = SDK.useConversation(7, includeDetail === undefined ? undefined : { includeDetail })
     view8 = SDK.useConversation(8, { includeDetail: false })
     return e('div', null, 'probe')
   }
 
-  // 1. includeDetail: false skips auto-load, still returns summary/live/pendingAsks and already-cached detail.
-  const { root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port }, e(Probe, { includeDetail: false })),
-  )
-  try {
-    assert.deepEqual(loadCalls, [], 'includeDetail: false must not auto-call loadConversationDetail')
+  await withMountedRoot(withHost(port, e(Probe, { includeDetail: false })), async ({ rerender }) => {
+    assert.deepEqual(loadCalls, [])
     assert.equal(view7.summary?.id, 7)
     assert.equal(view7.detail, undefined)
     assert.equal(view7.live?.conversationId, 7)
     assert.equal(view7.pendingAsks.length, 1)
-    assert.ok(view8.detail === cachedDetail, 'already-cached detail is still returned when includeDetail is false')
+    assert.ok(view8.detail === cachedDetail)
 
-    // Manual reload still forces a detail fetch even when includeDetail is false.
-    act(() => view7.reload())
+    await actRender(() => view7.reload())
     assert.deepEqual(loadCalls, [{ id: 7, force: true }])
 
-    // 2. Flipping includeDetail to default/true triggers auto-load on missing detail.
-    act(() => root.render(e(SDK.PluginClientHostContext.Provider, { value: port }, e(Probe, {}))))
-    assert.deepEqual(loadCalls, [
-      { id: 7, force: true },
-      { id: 7, force: undefined },
-    ])
-  } finally {
-    act(() => root.unmount())
-  }
+    await rerender(withHost(port, e(Probe, {})))
+    assert.deepEqual(loadCalls, [{ id: 7, force: true }, { id: 7, force: undefined }])
+  })
 })
 
-test('useConversation: includeLive: false skips live subscription and keeps live undefined', () => {
+test('useConversation: includeLive: false skips live subscription and keeps live undefined', async () => {
   const liveSubscriptions: number[] = []
-  const log = makePortLog()
-  const port = makePort(log, {
-    conversations: [{ id: 7, title: 'c7', tags: [], profileId: 'p' } as unknown as ConversationSummary],
+  const port = makePort(makePortLog(), {
+    conversations: [makeSummary(7)],
     conversationLives: { 7: { conversationId: 7, text: 'streaming...' } as unknown as ConversationLive },
     overrides: {
       subscribeConversationLive: (id) => {
@@ -1490,207 +1272,173 @@ test('useConversation: includeLive: false skips live subscription and keeps live
       },
     },
   })
-
   let latestView: SDK.ConversationHookResult | undefined
-  const readView = (): SDK.ConversationHookResult => {
-    assert.ok(latestView !== undefined)
-    return latestView
-  }
-  function Probe({ includeLive }: { includeLive?: boolean }): React.ReactNode {
+  const Probe = ({ includeLive }: { includeLive?: boolean }) => {
     latestView = SDK.useConversation(7, { includeDetail: false, includeLive })
     return e('div', null, 'probe')
   }
+  await withMountedRoot(withHost(port, e(Probe, { includeLive: false })), async ({ rerender }) => {
+    assert.deepEqual(liveSubscriptions, [])
+    assert.equal(latestView?.summary?.id, 7)
+    assert.equal(latestView?.live, undefined)
 
-  const { root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port }, e(Probe, { includeLive: false })),
-  )
-  try {
-    assert.deepEqual(liveSubscriptions, [], 'includeLive: false must not subscribe to conversationLives')
-    assert.equal(readView().summary?.id, 7)
-    assert.equal(readView().live, undefined)
-
-    act(() => root.render(e(SDK.PluginClientHostContext.Provider, { value: port }, e(Probe, { includeLive: true }))))
+    await rerender(withHost(port, e(Probe, { includeLive: true })))
     assert.deepEqual(liveSubscriptions, [7])
-    assert.equal(readView().live?.text, 'streaming...')
-  } finally {
-    act(() => root.unmount())
-  }
+    assert.equal(latestView?.live?.text, 'streaming...')
+  })
 })
 
-test('useSharedNowMs: SSR returns undefined, 20 concurrent active consumers share one setInterval, and deactivation/unmount clears timer immediately', async () => {
-  // 1. SSR deterministic first frame returns undefined even when active=true.
+test('useSharedNowMs: SSR undefined, 20 consumers share one interval, unmount clears timer', async () => {
   let ssrValue: number | undefined = 123
-  function SsrProbe(): React.ReactNode {
-    ssrValue = SDK.useSharedNowMs(true, 25)
-    return e('span', null, String(ssrValue))
-  }
-  const html = renderToString(e(SsrProbe))
+  const html = renderToString(
+    e(() => {
+      ssrValue = SDK.useSharedNowMs(true, 25)
+      return e('span', null, String(ssrValue))
+    }),
+  )
   assert.equal(ssrValue, undefined)
   assert.equal(html, '<span>undefined</span>')
 
-  // 2. Client shared ticker: 20 subscribers with same intervalMs create only 1 setInterval.
   const origSetInterval = globalThis.setInterval
   const origClearInterval = globalThis.clearInterval
-  let setIntervalCount = 0
-  let clearIntervalCount = 0
+  let setCount = 0
+  let clearCount = 0
   const activeTimers = new Set<unknown>()
-
   globalThis.setInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    setIntervalCount += 1
+    setCount += 1
     const handle = origSetInterval(handler, timeout, ...args)
     activeTimers.add(handle)
     return handle
   }) as typeof setInterval
   globalThis.clearInterval = ((handle?: ReturnType<typeof setInterval>) => {
-    if (activeTimers.delete(handle)) {
-      clearIntervalCount += 1
-    }
+    if (activeTimers.delete(handle)) clearCount += 1
     origClearInterval(handle)
   }) as typeof clearInterval
 
-  let mounted: ReturnType<typeof mount> | undefined
+  let mounted: Awaited<ReturnType<typeof mountDomRoot>> | undefined
   try {
     const latest = new Array<number | undefined>(20).fill(undefined)
     let fastValue: number | undefined
-    function Card({ idx, active }: { idx: number; active: boolean }): React.ReactNode {
+    const Card = ({ idx, active }: { idx: number; active: boolean }) => {
       latest[idx] = SDK.useSharedNowMs(active, 25)
       return e('span', null, String(latest[idx]))
     }
-    function FastCard({ active }: { active: boolean }): React.ReactNode {
+    const FastCard = ({ active }: { active: boolean }) => {
       fastValue = SDK.useSharedNowMs(active, 40)
       return e('span', null, String(fastValue))
     }
-    const buildTree = (active20: boolean, activeFast: boolean) =>
-      e('div', null,
-        ...Array.from({ length: 20 }, (_, idx) => e(Card, { key: idx, idx, active: active20 })),
-        e(FastCard, { active: activeFast }),
+    const buildTree = (a20: boolean, aFast: boolean) =>
+      e(
+        'div',
+        null,
+        ...Array.from({ length: 20 }, (_, idx) => e(Card, { key: idx, idx, active: a20 })),
+        e(FastCard, { active: aFast }),
       )
 
-    // Inactive mount creates zero timers.
-    mounted = mount(buildTree(false, false))
-    assert.equal(setIntervalCount, 0)
+    mounted = await mountDomRoot(buildTree(false, false))
+    assert.equal(setCount, 0)
     assert.equal(activeTimers.size, 0)
     assert.ok(latest.every((v) => v === undefined))
 
-    // Activating all 20 (interval=25ms) + 1 (interval=40ms) creates exactly 2 timers total.
-    act(() => mounted!.root.render(buildTree(true, true)))
-    assert.equal(setIntervalCount, 2, '20 cards at 25ms share 1 timer + 1 card at 40ms = 2 timers total')
+    await mounted.rerender(buildTree(true, true))
+    assert.equal(setCount, 2)
     assert.equal(activeTimers.size, 2)
-    assert.ok(latest.every((v) => typeof v === 'number'), 'all active hooks initialize Date.now() immediately')
+    assert.ok(latest.every((v) => typeof v === 'number'))
     assert.equal(typeof fastValue, 'number')
     const initialSample = latest[0]!
 
-    // Wait for shared tick to advance all 20 subscribers together to the exact same timestamp.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 70))
-    })
-    assert.ok(latest[0]! > initialSample, 'shared ticker advances nowMs')
-    assert.ok(latest.every((v) => v === latest[0]), 'all 20 subscribers receive identical tick timestamp')
+    await flushMacrotask(70)
+    assert.ok(latest[0]! > initialSample)
+    assert.ok(latest.every((v) => v === latest[0]))
 
-    // Deactivating the 20 cards clears the 25ms timer immediately while keeping the 40ms timer alive.
-    act(() => mounted!.root.render(buildTree(false, true)))
-    assert.ok(latest.every((v) => v === undefined), 'active -> false immediately resets return value to undefined')
-    assert.equal(clearIntervalCount, 1)
+    await mounted.rerender(buildTree(false, true))
+    assert.ok(latest.every((v) => v === undefined))
+    assert.equal(clearCount, 1)
     assert.equal(activeTimers.size, 1)
 
-    // Unmounting cleans up the remaining 40ms timer with zero leaks.
-    act(() => mounted!.root.unmount())
+    await mounted.unmount()
     mounted = undefined
-    assert.equal(clearIntervalCount, 2)
+    assert.equal(clearCount, 2)
     assert.equal(activeTimers.size, 0)
   } finally {
-    const remaining = mounted
-    if (remaining) act(() => remaining.root.unmount())
+    if (mounted) await mounted.unmount()
     globalThis.setInterval = origSetInterval
     globalThis.clearInterval = origClearInterval
   }
 })
 
-test('useSharedNowMs: consumes optional host port.getServerNow(), preserves this-binding and shared ticks, and falls back safely without Provider or on error', async () => {
-  const log = makePortLog()
+test('useSharedNowMs: consumes port.getServerNow(), keeps this-binding, falls back on error', async () => {
   let fakeServerNow = 1_700_000_000_000
   let serverNowCalls = 0
-  const basePort = makePort(log)
+  const basePort = makePort(makePortLog())
   const portWithClock: SDK.PluginClientHostPort = {
     ...basePort,
     getServerNow() {
-      // Verify `this` binding is preserved (points to portWithClock).
-      assert.ok(this === portWithClock, 'getServerNow must be invoked with host port as `this`')
+      assert.ok(this === portWithClock)
       serverNowCalls += 1
       return fakeServerNow
     },
   }
 
-  // 1. SSR inside Provider still returns undefined and never calls getServerNow().
   let ssrVal: number | undefined = 999
-  function SsrWithPort(): React.ReactNode {
-    ssrVal = SDK.useSharedNowMs(true, 20)
-    return e('span', null, String(ssrVal))
-  }
-  const ssrHtml = renderToString(e(SDK.PluginClientHostContext.Provider, { value: portWithClock }, e(SsrWithPort)))
+  const ssrHtml = renderToString(
+    withHost(
+      portWithClock,
+      e(() => {
+        ssrVal = SDK.useSharedNowMs(true, 20)
+        return e('span', null, String(ssrVal))
+      }),
+    ),
+  )
   assert.equal(ssrVal, undefined)
   assert.equal(ssrHtml, '<span>undefined</span>')
   assert.equal(serverNowCalls, 0)
 
-  // 2. Multiple consumers under the same Provider share one getServerNow() sample per tick.
   const seenA: Array<number | undefined> = []
   const seenB: Array<number | undefined> = []
-  function Consumer({ bucket }: { bucket: Array<number | undefined> }): React.ReactNode {
+  const Consumer = ({ bucket }: { bucket: Array<number | undefined> }) => {
     const now = SDK.useSharedNowMs(true, 20)
     bucket.push(now)
     return e('span', null, String(now))
   }
-  const mounted = mount(
-    e(
-      SDK.PluginClientHostContext.Provider,
-      { value: portWithClock },
-      e('div', null, e(Consumer, { bucket: seenA }), e(Consumer, { bucket: seenB })),
-    ),
+  await withMountedRoot(
+    withHost(portWithClock, e('div', null, e(Consumer, { bucket: seenA }), e(Consumer, { bucket: seenB }))),
+    async () => {
+      assert.equal(seenA.at(-1), 1_700_000_000_000)
+      assert.equal(seenB.at(-1), 1_700_000_000_000)
+      const callsAfterMount = serverNowCalls
+      fakeServerNow = 1_700_000_005_000
+      await flushMacrotask(45)
+      assert.equal(seenA.at(-1), 1_700_000_005_000)
+      assert.equal(seenB.at(-1), 1_700_000_005_000)
+      assert.ok(serverNowCalls > callsAfterMount)
+    },
   )
-  try {
-    assert.equal(seenA[seenA.length - 1], 1_700_000_000_000)
-    assert.equal(seenB[seenB.length - 1], 1_700_000_000_000)
-    const callsAfterMount = serverNowCalls
-    fakeServerNow = 1_700_000_005_000
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 45))
-    })
-    assert.equal(seenA[seenA.length - 1], 1_700_000_005_000)
-    assert.equal(seenB[seenB.length - 1], 1_700_000_005_000)
-    assert.ok(serverNowCalls > callsAfterMount, 'shared ticker samples getServerNow on interval ticks')
-  } finally {
-    act(() => mounted.root.unmount())
-  }
 
-  // 3. Throwing or non-finite getServerNow silently falls back to Date.now() without crashing.
-  for (const broken of [
-    () => { throw new Error('clock fault') },
-    () => Number.NaN,
-    () => Number.POSITIVE_INFINITY,
-  ]) {
-    const badPort: SDK.PluginClientHostPort = { ...basePort, getServerNow: broken }
+  for (const broken of [() => { throw new Error('clock fault') }, () => Number.NaN, () => Number.POSITIVE_INFINITY]) {
     let observed: number | undefined
-    function BadClockProbe(): React.ReactNode {
-      observed = SDK.useSharedNowMs(true, 50)
-      return e('span', null, String(observed))
-    }
     const before = Date.now()
-    const m = mount(e(SDK.PluginClientHostContext.Provider, { value: badPort }, e(BadClockProbe)))
-    const after = Date.now()
-    try {
-      assert.ok(typeof observed === 'number' && observed >= before && observed <= after, 'broken getServerNow must fall back to Date.now()')
-    } finally {
-      act(() => m.root.unmount())
-    }
+    await withMountedRoot(
+      withHost(
+        { ...basePort, getServerNow: broken },
+        e(() => {
+          observed = SDK.useSharedNowMs(true, 50)
+          return e('span', null, String(observed))
+        }),
+      ),
+      () => {
+        const after = Date.now()
+        assert.ok(typeof observed === 'number' && observed >= before && observed <= after)
+      },
+    )
   }
 })
 
 // ---------------------------------------------------------------------------
-// 7. usePluginConfig contract
+// 7. usePluginConfig & ToolCallDetails
 // ---------------------------------------------------------------------------
 
-test('usePluginConfig: returns current plugin publicConfig, falls back to stable empty object when absent, and updates reactively', () => {
-  const log = makePortLog()
+test('usePluginConfig: returns publicConfig, falls back to stable empty object, and updates reactively', async () => {
   const initialPlugins: PluginSummary[] = [
     {
       id: 'p1',
@@ -1701,169 +1449,143 @@ test('usePluginConfig: returns current plugin publicConfig, falls back to stable
       tools: [],
       publicConfig: { slidingWindowMs: 1500, mode: 'auto' },
     },
-    {
-      id: 'p2',
-      name: 'P2',
-      enabled: true,
-      hooks: [],
-      actions: [],
-      tools: [],
-    },
+    { id: 'p2', name: 'P2', enabled: true, hooks: [], actions: [], tools: [] },
   ]
-  const reactive = createReactivePort(log, { plugins: initialPlugins })
-
+  const reactive = createReactivePort(makePortLog(), { plugins: initialPlugins })
   const p1Seen: Array<{ slidingWindowMs?: number; mode?: string; apiKey?: string }> = []
   const p2Seen: Array<Record<string, unknown>> = []
 
-  const P1Probe = React.memo(function P1Probe(): React.ReactNode {
+  const P1Probe = React.memo(() => {
     const cfg = SDK.usePluginConfig<{ slidingWindowMs?: number; mode?: string; apiKey?: string }>()
     p1Seen.push(cfg)
     return e('div', null, `${cfg.slidingWindowMs ?? 'none'}:${cfg.apiKey ?? 'no-secret'}`)
   })
-
-  const P2Probe = React.memo(function P2Probe(): React.ReactNode {
+  const P2Probe = React.memo(() => {
     const cfg = SDK.usePluginConfig()
     p2Seen.push(cfg)
     return e('div', null, JSON.stringify(cfg))
   })
-
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root: Root = createRoot(host)
   const ctx1 = SDK.createPluginClientContext(reactive.port, 'p1', undefined)
   const ctx2 = SDK.createPluginClientContext(reactive.port, 'p2', undefined)
 
-  try {
-    act(() => {
-      root.render(
-        e(SDK.PluginClientHostContext.Provider, { value: reactive.port },
-          e(SDK.PluginClientContext.Provider, { value: ctx1 }, e(P1Probe)),
-          e(SDK.PluginClientContext.Provider, { value: ctx2 }, e(P2Probe))),
-      )
-    })
-    assert.deepEqual(p1Seen.at(-1), { slidingWindowMs: 1500, mode: 'auto' })
-    assert.equal(p1Seen.at(-1)?.apiKey, undefined)
-    assert.deepEqual(p2Seen.at(-1), {})
-    const firstEmptyRef = p2Seen.at(-1)
-    const p2RendersBefore = p2Seen.length
+  await withMountedRoot(
+    withHost(
+      reactive.port,
+      e(SDK.PluginClientContext.Provider, { value: ctx1 }, e(P1Probe)),
+      e(SDK.PluginClientContext.Provider, { value: ctx2 }, e(P2Probe)),
+    ),
+    async () => {
+      assert.deepEqual(p1Seen.at(-1), { slidingWindowMs: 1500, mode: 'auto' })
+      assert.equal(p1Seen.at(-1)?.apiKey, undefined)
+      assert.deepEqual(p2Seen.at(-1), {})
+      const firstEmptyRef = p2Seen.at(-1)
+      const p2RendersBefore = p2Seen.length
 
-    act(() => {
-      reactive.setPlugins([
-        {
-          ...initialPlugins[0]!,
-          publicConfig: { slidingWindowMs: 2500, mode: 'fast' },
-        },
-        initialPlugins[1]!,
-      ])
-    })
-    assert.deepEqual(p1Seen.at(-1), { slidingWindowMs: 2500, mode: 'fast' })
-    assert.ok(p2Seen.at(-1) === firstEmptyRef, 'absent publicConfig reuses a referentially stable empty object')
-    assert.equal(p2Seen.length, p2RendersBefore, 'unchanged plugin config does not re-render unrelated usePluginConfig subscriber')
-  } finally {
-    act(() => root.unmount())
-    host.remove()
-  }
+      await actRender(() => {
+        reactive.setPlugins([
+          { ...initialPlugins[0]!, publicConfig: { slidingWindowMs: 2500, mode: 'fast' } },
+          initialPlugins[1]!,
+        ])
+      })
+      assert.deepEqual(p1Seen.at(-1), { slidingWindowMs: 2500, mode: 'fast' })
+      assert.ok(p2Seen.at(-1) === firstEmptyRef)
+      assert.equal(p2Seen.length, p2RendersBefore)
+    },
+  )
 })
 
 test('usePluginConfig: throws explicitly when called outside <PluginUiView>', () => {
-  const log = makePortLog()
-  const port = makePort(log)
-  function OutsideProbe(): React.ReactNode {
-    SDK.usePluginConfig()
-    return e('div', null, 'probe')
-  }
+  const port = makePort(makePortLog())
   assert.throws(
-    () => renderToString(e(SDK.PluginClientHostContext.Provider, { value: port }, e(OutsideProbe))),
+    () =>
+      renderToString(
+        withHost(
+          port,
+          e(() => {
+            SDK.usePluginConfig()
+            return e('div', null, 'probe')
+          }),
+        ),
+      ),
     /usePluginContext/,
-    'usePluginConfig throws outside <PluginUiView>',
   )
 })
 
-// ---------------------------------------------------------------------------
-// 6. ToolCallDetails: shared inline tool-call details primitive
-// ---------------------------------------------------------------------------
-
-test('ToolCallDetails: renders raw input/output with host trace classes; the artifact button forwards ctx.openArtifact and labels localize', async () => {
+test('ToolCallDetails: raw input/output, openArtifact, localization, defaultOpen/omitted props', async () => {
   const log = makePortLog()
   const reactive = createReactivePort(log, { locale: 'zh-CN' })
-  const ctx = SDK.createPluginClientContext(reactive.port, 'p1', 7)
-  const { host, root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: reactive.port },
-      e(SDK.PluginClientContext.Provider, { value: ctx },
-        e(SDK.ToolCallDetails, { input: { resume: 11 }, result: 'done text', artifactRef: 'art_full' }))),
+  await withMountedRoot(
+    withPlugin(
+      reactive.port,
+      'p1',
+      7,
+      e(SDK.ToolCallDetails, { input: { resume: 11 }, result: 'done text', artifactRef: 'art_full' }),
+    ),
+    async ({ host }) => {
+      const details = host.querySelector<HTMLDetailsElement>('details.tool-call-details')!
+      assert.ok(details !== null)
+      assert.equal(details.open, false)
+      assert.equal(details.querySelector('summary')?.textContent, '调用详情')
+      assert.deepEqual([...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent), ['输入', '输出'])
+      assert.equal(details.querySelector('.trace-expanded-body')?.classList.contains('selectable'), true)
+      assert.match(details.textContent!, /"resume": 11/)
+      assert.match(details.textContent!, /done text/)
+      const artifact = details.querySelector('button')!
+      assert.ok(artifact !== null)
+      assert.equal(artifact.textContent, '打开完整产物')
+      assert.equal(artifact.title, 'art_full')
+      assert.equal(artifact.classList.contains('btn-inline'), true)
+      await actClick(artifact)
+      assert.deepEqual(log.artifacts, [{ artifactId: 'art_full', conversationId: 7 }])
+      await actRender(() => reactive.setLocale('en'))
+      assert.equal(host.querySelector('summary')?.textContent, 'Call details')
+      assert.equal(artifact.textContent, 'Open full artifact')
+      assert.deepEqual(
+        [...host.querySelectorAll('.trace-section-label')].map((n) => n.textContent),
+        ['Input', 'Output'],
+      )
+    },
   )
-  try {
-    const details = host.querySelector('details.tool-call-details') as HTMLDetailsElement | null
-    assert.ok(details !== null, 'renders a details.tool-call-details (host public trace vocabulary)')
-    assert.equal(details.open, false, 'collapsed by default when defaultOpen is omitted')
-    assert.equal(details.querySelector('summary')?.textContent, '调用详情')
-    assert.deepEqual(
-      [...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent),
-      ['输入', '输出'],
-    )
-    assert.ok(details.querySelector('.trace-expanded-body')?.classList.contains('selectable') === true)
-    assert.match(details.textContent!, /"resume": 11/, 'object input is pretty-printed as JSON')
-    assert.match(details.textContent!, /done text/, 'string result passes through verbatim')
-    const artifact = details.querySelector('button')
-    assert.ok(artifact !== null, 'artifactRef renders an open-artifact button')
-    assert.equal(artifact.textContent, '打开完整产物')
-    assert.equal(artifact.title, 'art_full')
-    assert.equal(artifact.classList.contains('btn-inline'), true)
-    await act(async () => {
-      artifact!.click()
-    })
-    assert.deepEqual(log.artifacts, [{ artifactId: 'art_full', conversationId: 7 }], 'the button forwards to the host artifact previewer via the port (bound to the context conversation)')
-    act(() => reactive.setLocale('en'))
-    assert.equal(host.querySelector('summary')?.textContent, 'Call details')
-    assert.equal(artifact.textContent, 'Open full artifact')
-    assert.deepEqual(
-      [...host.querySelectorAll('.trace-section-label')].map((n) => n.textContent),
-      ['Input', 'Output'],
-    )
-  } finally {
-    act(() => root.unmount())
-  }
-})
 
-test('ToolCallDetails: defaultOpen=true renders expanded on first mount without requiring a second click', () => {
-  const log = makePortLog()
-  const port = makePort(log)
-  const { host, root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(SDK.ToolCallDetails, { input: { prompt: 'hello' }, result: 'world', defaultOpen: true }))),
+  await withMountedRoot(
+    withPlugin(
+      reactive.port,
+      'p1',
+      7,
+      e(SDK.ToolCallDetails, { input: { prompt: 'hello' }, result: 'world', defaultOpen: true }),
+    ),
+    ({ host }) => {
+      const details = host.querySelector<HTMLDetailsElement>('details.tool-call-details')
+      assert.ok(details !== null && details.open === true)
+    },
   )
-  try {
-    const details = host.querySelector('details.tool-call-details') as HTMLDetailsElement | null
-    assert.ok(details !== null)
-    assert.equal(details.open, true, 'starts expanded when defaultOpen=true')
-  } finally {
-    act(() => root.unmount())
-  }
+
+  await withMountedRoot(
+    withPlugin(makePort(makePortLog()), 'p1', 7, e(SDK.ToolCallDetails, { result: { ok: true }, artifactRef: '' })),
+    ({ host }) => {
+      const details = host.querySelector('details.tool-call-details')!
+      assert.ok(details !== null)
+      assert.deepEqual([...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent), ['输出'])
+      assert.match(details.textContent!, /"ok": true/)
+      assert.equal(details.querySelectorAll('button').length, 0)
+    },
+  )
 })
 
 // ---------------------------------------------------------------------------
-// 8. Fine-grained domain & keyed subscription isolation (streaming frames)
+// 8. Fine-grained domain & keyed subscription isolation
 // ---------------------------------------------------------------------------
 
-test('streaming conversationLives frames only re-render the matching useConversation subscriber and never unrelated SDK hooks or controls', () => {
+test('streaming conversationLives frames only re-render the matching useConversation subscriber', async () => {
   const log = makePortLog()
   const reactive = createReactivePort(log, {
     authenticated: false,
     theme: 'dark',
     locale: 'en',
-    conversations: [
-      { id: 1, title: 'c1', tags: [], profileId: 'p' } as unknown as ConversationSummary,
-      { id: 2, title: 'c2', tags: [], profileId: 'p' } as unknown as ConversationSummary,
-    ],
-    conversationDetails: {
-      1: { id: 1, entries: [] } as unknown as ConversationDetail,
-      2: { id: 2, entries: [] } as unknown as ConversationDetail,
-    },
+    conversations: [makeSummary(1), makeSummary(2)],
+    conversationDetails: { 1: makeDetail(1), 2: makeDetail(2) },
     pluginDocs: { 'p1/state': { v: 1 }, 'p2/other': { v: 2 } },
   })
-  const ctx = SDK.createPluginClientContext(reactive.port, 'p1', 1)
-
   const counts = {
     conv1: 0,
     conv2: 0,
@@ -1880,170 +1602,128 @@ test('streaming conversationLives frames only re-render the matching useConversa
   let observedLocale: SDK.HelmxLocale | undefined
   let observedConv1Text: string | undefined
 
-  const Conv1Probe = React.memo(function Conv1Probe(): React.ReactNode {
+  const Conv1Probe = React.memo(() => {
     counts.conv1 += 1
     observedConv1Text = SDK.useConversation(1).live?.text
     return null
   })
-  const Conv2Probe = React.memo(function Conv2Probe(): React.ReactNode {
+  const Conv2Probe = React.memo(() => {
     counts.conv2 += 1
     void SDK.useConversation(2)
     return null
   })
-  const ConvsListProbe = React.memo(function ConvsListProbe(): React.ReactNode {
+  const ConvsListProbe = React.memo(() => {
     counts.convsList += 1
     void SDK.useConversations()
     return null
   })
-  const PluginsProbe = React.memo(function PluginsProbe(): React.ReactNode {
+  const PluginsProbe = React.memo(() => {
     counts.plugins += 1
     void SDK.usePlugins()
     return null
   })
-  const DocP1Probe = React.memo(function DocP1Probe(): React.ReactNode {
+  const DocP1Probe = React.memo(() => {
     counts.docP1 += 1
     void SDK.usePluginDoc('state')
     return null
   })
-  const DocMissingProbe = React.memo(function DocMissingProbe(): React.ReactNode {
+  const DocMissingProbe = React.memo(() => {
     counts.docMissing += 1
     void SDK.usePluginDoc('lazy')
     return null
   })
-  const LocaleProbe = React.memo(function LocaleProbe(): React.ReactNode {
+  const LocaleProbe = React.memo(() => {
     counts.locale += 1
     observedLocale = SDK.usePluginLocale()
     return null
   })
-  const PluginCtxProbe = React.memo(function PluginCtxProbe(): React.ReactNode {
+  const PluginCtxProbe = React.memo(() => {
     counts.pluginCtx += 1
-    const c = SDK.usePluginContext()
-    observedTheme = c.theme
+    observedTheme = SDK.usePluginContext().theme
     return null
   })
-  const SlotProbe = React.memo(function SlotProbe(): React.ReactNode {
+  const SlotProbe = React.memo(() => {
     counts.slot += 1
     return e(SDK.PluginSlot, { name: 'owner/zone', ownerPluginId: 'owner', conversationId: 1 })
   })
-  const CopyBtnProbe = React.memo(function CopyBtnProbe(): React.ReactNode {
+  const CopyBtnProbe = React.memo(() => {
     counts.copyBtn += 1
     return e(CopyButton, { text: 'hello' })
   })
 
-  const { root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: reactive.port },
-      e(SDK.PluginClientContext.Provider, { value: ctx },
-        e(Conv1Probe),
-        e(Conv2Probe),
-        e(ConvsListProbe),
-        e(PluginsProbe),
-        e(DocP1Probe),
-        e(DocMissingProbe),
-        e(LocaleProbe),
-        e(PluginCtxProbe),
-        e(SlotProbe),
-        e(CopyBtnProbe))),
+  await withMountedRoot(
+    withPlugin(
+      reactive.port, 'p1', 1,
+      e(Conv1Probe), e(Conv2Probe), e(ConvsListProbe), e(PluginsProbe), e(DocP1Probe),
+      e(DocMissingProbe), e(LocaleProbe), e(PluginCtxProbe), e(SlotProbe), e(CopyBtnProbe),
+    ),
+    async () => {
+      assert.deepEqual(log.docs, [])
+      const base = { ...counts }
+
+      for (let i = 1; i <= 10; i += 1) {
+        await actRender(() => {
+          reactive.setConversationLive(1, {
+            conversationId: 1,
+            text: `tok-${i}`,
+            tools: [],
+            updatedAt: i,
+          } as ConversationLive)
+        })
+      }
+      assert.equal(observedConv1Text, 'tok-10')
+      assert.equal(counts.conv1, base.conv1 + 10)
+      for (const k of ['conv2', 'convsList', 'plugins', 'docP1', 'locale', 'pluginCtx', 'slot', 'copyBtn'] as const) {
+        assert.equal(counts[k], base[k], `${k} isolated from #1 live frames`)
+      }
+
+      await actRender(() => reactive.setPluginDoc('p2/other', { v: 99 }))
+      assert.equal(counts.docP1, base.docP1)
+
+      await actRender(() => reactive.setTheme('light'))
+      assert.equal(observedTheme, 'light')
+      assert.equal(counts.pluginCtx, base.pluginCtx + 1)
+      assert.equal(counts.locale, base.locale)
+      assert.equal(counts.docP1, base.docP1)
+
+      await actRender(() => reactive.setLocale('zh-CN'))
+      assert.equal(observedLocale, 'zh-CN')
+      assert.equal(counts.locale, base.locale + 1)
+      assert.equal(counts.docP1, base.docP1)
+
+      await actRender(() => reactive.setAuthenticated(true))
+      assert.deepEqual(log.docs, [{ pluginId: 'p1', docName: 'lazy' }])
+    },
   )
-  try {
-    // Auth gate: while authenticated=false, missing doc must NOT call ensurePluginDoc.
-    assert.deepEqual(log.docs, [], 'unauthenticated state must not fire ensurePluginDoc')
-    const baseline = { ...counts }
-
-    // Burst 10 streaming token frames for conversation #1.
-    for (let i = 1; i <= 10; i += 1) {
-      act(() => {
-        reactive.setConversationLive(1, { conversationId: 1, text: `tok-${i}`, tools: [], updatedAt: i } as ConversationLive)
-      })
-    }
-    assert.equal(observedConv1Text, 'tok-10', 'conversation #1 live subscriber receives every streaming delta')
-    assert.equal(counts.conv1, baseline.conv1 + 10, 'only conversation #1 subscriber re-rendered per live delta')
-    assert.equal(counts.conv2, baseline.conv2, 'conversation #2 subscriber is isolated from #1 live frames')
-    assert.equal(counts.convsList, baseline.convsList, 'useConversations is isolated from live frames')
-    assert.equal(counts.plugins, baseline.plugins, 'usePlugins is isolated from live frames')
-    assert.equal(counts.docP1, baseline.docP1, 'usePluginDoc is isolated from live frames')
-    assert.equal(counts.locale, baseline.locale, 'usePluginLocale is isolated from live frames')
-    assert.equal(counts.pluginCtx, baseline.pluginCtx, 'usePluginContext is isolated from live frames')
-    assert.equal(counts.slot, baseline.slot, 'PluginSlot is isolated from live frames')
-    assert.equal(counts.copyBtn, baseline.copyBtn, 'SDK UI controls (CopyButton) are isolated from live frames')
-
-    // Unrelated plugin doc update never wakes p1/state subscriber.
-    act(() => reactive.setPluginDoc('p2/other', { v: 99 }))
-    assert.equal(counts.docP1, baseline.docP1, 'updating p2/other does not re-render p1/state subscriber')
-
-    // Theme-only change updates usePluginContext().theme without re-rendering usePluginLocale or usePluginDoc.
-    act(() => reactive.setTheme('light'))
-    assert.equal(observedTheme, 'light', 'usePluginContext tracks theme reactively through subscribePrefs')
-    assert.equal(counts.pluginCtx, baseline.pluginCtx + 1)
-    assert.equal(counts.locale, baseline.locale, 'theme-only change does not re-render usePluginLocale')
-    assert.equal(counts.docP1, baseline.docP1, 'theme-only change does not re-render data-only usePluginDoc')
-
-    // Locale change updates usePluginLocale & usePluginContext without waking doc subscribers.
-    act(() => reactive.setLocale('zh-CN'))
-    assert.equal(observedLocale, 'zh-CN')
-    assert.equal(counts.locale, baseline.locale + 1)
-    assert.equal(counts.docP1, baseline.docP1)
-
-    // Flipping authenticated false -> true triggers ensurePluginDoc once for missing doc.
-    act(() => reactive.setAuthenticated(true))
-    assert.deepEqual(log.docs, [{ pluginId: 'p1', docName: 'lazy' }], 'auth transition triggers ensurePluginDoc for missing doc')
-  } finally {
-    act(() => root.unmount())
-  }
-})
-
-test('ToolCallDetails: omitted facts render no section and no artifact button (never fabricates empty blocks)', () => {
-  const log = makePortLog()
-  const port = makePort(log)
-  const { host, root } = mount(
-    e(SDK.PluginClientHostContext.Provider, { value: port },
-      e(SDK.PluginClientContext.Provider, { value: SDK.createPluginClientContext(port, 'p1', 7) },
-        e(SDK.ToolCallDetails, { result: { ok: true }, artifactRef: '' }))))
-  try {
-    const details = host.querySelector('details.tool-call-details')
-    assert.ok(details !== null)
-    assert.deepEqual([...details.querySelectorAll('.trace-section-label')].map((n) => n.textContent), ['输出'], 'no Input section when input is undefined (makePort locale is zh-CN)')
-    assert.match(details.textContent!, /"ok": true/)
-    assert.equal(details.querySelectorAll('button').length, 0, 'an empty artifactRef renders no button')
-  } finally {
-    act(() => root.unmount())
-  }
 })
 
 // ---------------------------------------------------------------------------
-// 7. TimelineToolCallsContext / useTimelineToolCalls: per-toolName sharded store
+// 9. TimelineToolCallsContext / useTimelineToolCalls
 // ---------------------------------------------------------------------------
 
-test('useTimelineToolCalls: returns a referentially stable frozen empty array outside Provider and on SSR', () => {
+test('useTimelineToolCalls: returns referentially stable frozen empty array outside Provider and on SSR', async () => {
   const snapshots: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
-  function OutsideProbe({ toolName }: { toolName: string }): React.ReactNode {
+  const OutsideProbe = ({ toolName }: { toolName: string }) => {
     const calls = SDK.useTimelineToolCalls(toolName)
     snapshots.push(calls)
     return e('div', { 'data-count': calls.length }, String(calls.length))
   }
 
-  // SSR outside Provider
-  const html = renderToString(e(OutsideProbe, { toolName: 'subagent' }))
-  assert.match(html, /data-count="0"/)
+  assert.match(renderToString(e(OutsideProbe, { toolName: 'subagent' })), /data-count="0"/)
   assert.equal(snapshots.length, 1)
   assert.deepEqual(snapshots[0], [])
-  assert.ok(Object.isFrozen(snapshots[0]), 'empty fallback array must be frozen')
+  assert.ok(Object.isFrozen(snapshots[0]))
 
-  // Client mount + re-render + switching toolName outside Provider
-  const { host, root } = mount(e(OutsideProbe, { toolName: 'subagent' }))
-  try {
+  await withMountedRoot(e(OutsideProbe, { toolName: 'subagent' }), async ({ host, rerender }) => {
     assert.equal(host.querySelector('[data-count="0"]')?.textContent, '0')
-    act(() => root.render(e(OutsideProbe, { toolName: 'bash' })))
-    act(() => root.render(e(OutsideProbe, { toolName: '' })))
+    await rerender(e(OutsideProbe, { toolName: 'bash' }))
+    await rerender(e(OutsideProbe, { toolName: '' }))
     assert.ok(snapshots.length >= 4)
-    for (const snap of snapshots) {
-      assert.ok(snap === snapshots[0], 'all outside-Provider snapshots must share the exact same empty array reference')
-    }
-  } finally {
-    act(() => root.unmount())
-  }
+    for (const snap of snapshots) assert.ok(snap === snapshots[0])
+  })
 })
 
-test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger zero re-renders and preserve unchanged references', () => {
+test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger zero re-renders', async () => {
   const inputSub1 = { prompt: 'audit', resume: 11 }
   const metaSub1 = { runId: 'wf_1', status: 'running' }
   const inputBash1 = { command: 'ls' }
@@ -2055,144 +1735,160 @@ test('useTimelineToolCalls: shards by toolName so unrelated tool updates trigger
     { callId: 'c2', toolName: 'bash', index: 1, status: 'running', input: inputBash1 },
   ])
 
-  let subagentRenders = 0
+  let subRenders = 0
   let bashRenders = 0
-  const subagentSnapshots: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
-  const bashSnapshots: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
-
-  function SubagentProbe(): React.ReactNode {
-    subagentRenders += 1
+  const subSnaps: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
+  const bashSnaps: Array<ReadonlyArray<SDK.TimelineToolCallSummary>> = []
+  const SubProbe = () => {
+    subRenders += 1
     const calls = SDK.useTimelineToolCalls('subagent')
-    subagentSnapshots.push(calls)
+    subSnaps.push(calls)
     return e('div', { 'data-subagent': calls.map((c) => `${c.callId}:${c.status}`).join(',') })
   }
-
-  function BashProbe(): React.ReactNode {
+  const BashProbe = () => {
     bashRenders += 1
     const calls = SDK.useTimelineToolCalls('bash')
-    bashSnapshots.push(calls)
+    bashSnaps.push(calls)
     return e('div', { 'data-bash': calls.map((c) => `${c.callId}:${c.status}`).join(',') })
   }
 
-  const { root } = mount(
-    e(
-      SDK.TimelineToolCallsContext.Provider,
-      { value: store },
-      e(SubagentProbe),
-      e(BashProbe),
-    ),
-  )
-
-  try {
-    assert.equal(subagentRenders, 1)
+  await withMountedRoot(
+    e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SubProbe), e(BashProbe)),
+    async () => {
+    assert.equal(subRenders, 1)
     assert.equal(bashRenders, 1)
-    const initialSubagentRef = subagentSnapshots[0]!
-    assert.equal(initialSubagentRef.length, 1)
-    assert.equal(initialSubagentRef[0]!.callId, 'c1')
-    assert.equal(initialSubagentRef[0]!.index, 0)
-    assert.ok(Object.isFrozen(initialSubagentRef))
-    assert.ok(Object.isFrozen(initialSubagentRef[0]))
+    const initialSubRef = subSnaps[0]!
+    assert.equal(initialSubRef.length, 1)
+    assert.equal(initialSubRef[0]!.callId, 'c1')
+    assert.equal(initialSubRef[0]!.index, 0)
+    assert.ok(Object.isFrozen(initialSubRef) && Object.isFrozen(initialSubRef[0]))
 
-    // Update bash and add read — subagent summary fields/refs are unchanged (fresh wrapper object).
-    act(() => {
-      const changed = store.update([
-        { callId: 'c1', toolName: 'subagent', index: 0, status: 'running', input: inputSub1, presentationMeta: metaSub1 },
-        { callId: 'c2', toolName: 'bash', index: 1, status: 'done', input: inputBash1, presentationMeta: metaBash1 },
-        { callId: 'c3', toolName: 'read', index: 2, status: 'done', input: inputRead1 },
-      ])
-      assert.equal(changed, true)
-    })
-
-    assert.equal(subagentRenders, 1, 'unrelated toolName updates must NOT re-render subagent subscriber')
-    assert.equal(bashRenders, 2, 'bash status/meta change must re-render bash subscriber')
-    assert.ok(store.getSnapshot('subagent') === initialSubagentRef, 'unchanged shard preserves array reference')
-    assert.equal(bashSnapshots.at(-1)?.[0]?.status, 'done')
-    assert.deepEqual(bashSnapshots.at(-1)?.[0]?.presentationMeta, metaBash1)
-
-    // Identical update (rebuilt wrapper objects, same values/refs) notifies no one.
-    act(() => {
-      const changed = store.update(
-        new Map<string, ReadonlyArray<SDK.TimelineToolCallSummary>>([
-          ['subagent', [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'running', input: inputSub1, presentationMeta: metaSub1 }]],
-          ['bash', [{ callId: 'c2', toolName: 'bash', index: 1, status: 'done', input: inputBash1, presentationMeta: metaBash1 }]],
-          ['read', [{ callId: 'c3', toolName: 'read', index: 2, status: 'done', input: inputRead1 }]],
+    await actRender(() => {
+      assert.equal(
+        store.update([
+          {
+          callId: 'c1',
+          toolName: 'subagent',
+          index: 0,
+          status: 'running',
+          input: inputSub1,
+          presentationMeta: metaSub1,
+        },
+          { callId: 'c2', toolName: 'bash', index: 1, status: 'done', input: inputBash1, presentationMeta: metaBash1 },
+          { callId: 'c3', toolName: 'read', index: 2, status: 'done', input: inputRead1 },
         ]),
+        true,
       )
-      assert.equal(changed, false)
     })
-    assert.equal(subagentRenders, 1)
+    assert.equal(subRenders, 1)
+    assert.equal(bashRenders, 2)
+    assert.ok(store.getSnapshot('subagent') === initialSubRef)
+    assert.equal(bashSnaps.at(-1)?.[0]?.status, 'done')
+    assert.deepEqual(bashSnaps.at(-1)?.[0]?.presentationMeta, metaBash1)
+
+    await actRender(() => {
+      assert.equal(
+        store.update(
+          new Map<string, ReadonlyArray<SDK.TimelineToolCallSummary>>([
+            [
+              'subagent',
+              [
+                {
+                  callId: 'c1',
+                  toolName: 'subagent',
+                  index: 0,
+                  status: 'running',
+                  input: inputSub1,
+                  presentationMeta: metaSub1,
+                },
+              ],
+            ],
+            [
+              'bash',
+              [
+                {
+                  callId: 'c2',
+                  toolName: 'bash',
+                  index: 1,
+                  status: 'done',
+                  input: inputBash1,
+                  presentationMeta: metaBash1,
+                },
+              ],
+            ],
+            ['read', [{ callId: 'c3', toolName: 'read', index: 2, status: 'done', input: inputRead1 }]],
+          ]),
+        ),
+        false,
+      )
+    })
+    assert.equal(subRenders, 1)
     assert.equal(bashRenders, 2)
 
-    // Append a second subagent call: subagent re-renders and reuses unchanged prefix element identity.
-    const metaSub2 = { runId: 'wf_2', status: 'done' }
-    act(() => {
+    await actRender(() => {
       store.update([
-        { callId: 'c1', toolName: 'subagent', index: 0, status: 'running', input: inputSub1, presentationMeta: metaSub1 },
+        {
+          callId: 'c1',
+          toolName: 'subagent',
+          index: 0,
+          status: 'running',
+          input: inputSub1,
+          presentationMeta: metaSub1,
+        },
         { callId: 'c2', toolName: 'bash', index: 1, status: 'done', input: inputBash1, presentationMeta: metaBash1 },
-        { callId: 'c4', toolName: 'subagent', index: 2, status: 'done', presentationMeta: metaSub2 },
+        {
+          callId: 'c4',
+          toolName: 'subagent',
+          index: 2,
+          status: 'done',
+          presentationMeta: { runId: 'wf_2', status: 'done' },
+        },
       ])
     })
-    assert.equal(subagentRenders, 2)
-    assert.equal(bashRenders, 2, 'removing read / adding subagent must NOT re-render bash subscriber')
-    const nextSubagentRef = subagentSnapshots.at(-1)!
-    assert.equal(nextSubagentRef.length, 2)
-    assert.ok(nextSubagentRef[0] === initialSubagentRef[0], 'unchanged prefix summary keeps element reference')
-    assert.equal(nextSubagentRef[1]!.callId, 'c4')
-    assert.equal(nextSubagentRef[1]!.index, 2)
+    assert.equal(subRenders, 2)
+    assert.equal(bashRenders, 2)
+    const nextSubRef = subSnaps.at(-1)!
+    assert.equal(nextSubRef.length, 2)
+    assert.ok(nextSubRef[0] === initialSubRef[0])
+    assert.equal(nextSubRef[1]!.callId, 'c4')
+    assert.equal(nextSubRef[1]!.index, 2)
 
-    // Clear all calls: both shards reset to empty and notify once; subsequent empty update notifies no one.
-    act(() => {
-      assert.equal(store.update([]), true)
-    })
-    assert.equal(subagentRenders, 3)
+    await actRender(() => { assert.equal(store.update([]), true) })
+    assert.equal(subRenders, 3)
     assert.equal(bashRenders, 3)
-    assert.deepEqual(subagentSnapshots.at(-1), [])
-    assert.deepEqual(bashSnapshots.at(-1), [])
-    act(() => {
-      assert.equal(store.update(new Map([['subagent', []]])), false)
-    })
-    assert.equal(subagentRenders, 3)
+    assert.deepEqual(subSnaps.at(-1), [])
+    assert.deepEqual(bashSnaps.at(-1), [])
+    await actRender(() => { assert.equal(store.update(new Map([['subagent', []]])), false) })
+    assert.equal(subRenders, 3)
     assert.equal(bashRenders, 3)
-  } finally {
-    act(() => root.unmount())
-  }
+  })
 })
 
-test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR inside Provider', () => {
+test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR inside Provider', async () => {
   const store = SDK.createTimelineToolCallsStore([
     { callId: 's1', toolName: 'subagent', index: 0, status: 'done' },
     { callId: 'b1', toolName: 'bash', index: 1, status: 'running' },
   ])
-
   let latest: ReadonlyArray<SDK.TimelineToolCallSummary> = []
   let renders = 0
-  function SwitchProbe({ toolName }: { toolName: string }): React.ReactNode {
+  const SwitchProbe = ({ toolName }: { toolName: string }) => {
     renders += 1
     latest = SDK.useTimelineToolCalls(toolName)
     return e('div', { 'data-ids': latest.map((c) => c.callId).join(',') })
   }
+  const tree = (toolName: string) =>
+    e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SwitchProbe, { toolName }))
 
-  const ssrHtml = renderToString(
-    e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SwitchProbe, { toolName: 'subagent' })),
-  )
-  assert.match(ssrHtml, /data-ids="s1"/)
-
+  assert.match(renderToString(tree('subagent')), /data-ids="s1"/)
   renders = 0
-  const { root } = mount(
-    e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SwitchProbe, { toolName: 'subagent' })),
-  )
-  try {
+  await withMountedRoot(tree('subagent'), async ({ rerender }) => {
     assert.deepEqual(latest.map((c) => c.callId), ['s1'])
 
-    // Switch subscribed toolName to 'bash'
-    act(() => {
-      root.render(e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SwitchProbe, { toolName: 'bash' })))
-    })
+    await rerender(tree('bash'))
     assert.deepEqual(latest.map((c) => c.callId), ['b1'])
     const rendersBeforeUnrelated = renders
 
-    // Updates to 'subagent' no longer affect this subscriber after switching to 'bash'
-    act(() => {
+    await actRender(() => {
       store.update([
         { callId: 's1', toolName: 'subagent', index: 0, status: 'error' },
         { callId: 'b1', toolName: 'bash', index: 1, status: 'running' },
@@ -2200,69 +1896,47 @@ test('useTimelineToolCalls: dynamic toolName switching, empty toolName, and SSR 
     })
     assert.equal(renders, rendersBeforeUnrelated)
 
-    // Empty toolName falls back to stable empty array and ignores store updates
-    act(() => {
-      root.render(e(SDK.TimelineToolCallsContext.Provider, { value: store }, e(SwitchProbe, { toolName: '' })))
-    })
+    await rerender(tree(''))
     assert.deepEqual(latest, [])
     const rendersWhenEmpty = renders
-    act(() => {
-      store.update([])
-    })
+    await actRender(() => { store.update([]) })
     assert.equal(renders, rendersWhenEmpty)
-  } finally {
-    act(() => root.unmount())
-  }
+  })
 })
 
-test('createTimelineToolCallsStore: enforces lightweight summary boundary, prototype safety, and atomic rejection', () => {
-  const initialCall: SDK.TimelineToolCallSummary = {
-    callId: 'keep-1',
-    toolName: 'subagent',
-    index: 0,
-    status: 'done',
-    presentationMeta: { runId: 'wf_keep' },
-  }
-  const store = SDK.createTimelineToolCallsStore([initialCall])
+test('createTimelineToolCallsStore: lightweight summary boundary, prototype safety, atomic reject', () => {
+  const store = SDK.createTimelineToolCallsStore([
+    { callId: 'keep-1', toolName: 'subagent', index: 0, status: 'done', presentationMeta: { runId: 'wf_keep' } },
+  ])
   let listenerCalls = 0
-  const unsub = store.subscribe('subagent', () => {
-    listenerCalls += 1
-  })
-  // Double unsubscribe must be safe and idempotent when called later
+  const unsub = store.subscribe('subagent', () => { listenerCalls += 1 })
   const unsubTemp = store.subscribe('bash', () => {})
   unsubTemp()
   unsubTemp()
 
   try {
-    const invalidCases: Array<{ label: string; input: unknown }> = [
-      { label: 'bulky result string', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', result: 'huge output' }] },
-      { label: 'bulky resultText', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', resultText: 'huge' }] },
-      { label: 'bulky resultTruncation', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', resultTruncation: { truncated: true } }] },
-      { label: 'bulky structuredOutput', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', structuredOutput: { ok: true } }] },
-      { label: 'empty callId', input: [{ callId: '', toolName: 'subagent', index: 0, status: 'done' }] },
-      { label: 'empty toolName', input: [{ callId: 'c1', toolName: '', index: 0, status: 'done' }] },
-      { label: 'negative index', input: [{ callId: 'c1', toolName: 'subagent', index: -1, status: 'done' }] },
-      { label: 'non-integer index', input: [{ callId: 'c1', toolName: 'subagent', index: 1.5, status: 'done' }] },
-      { label: 'invalid status', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'unknown' }] },
-      { label: 'array presentationMeta', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', presentationMeta: ['bad'] }] },
-      { label: 'null presentationMeta', input: [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done', presentationMeta: null }] },
-      { label: 'mismatched map shard key', input: new Map([['bash', [{ callId: 'c1', toolName: 'subagent', index: 0, status: 'done' }]]]) },
+    const base = { callId: 'c1', toolName: 'subagent', index: 0, status: 'done' }
+    const invalidCases: Array<[string, unknown]> = [
+      ['bulky result', [{ ...base, result: 'huge output' }]],
+      ['bulky resultText', [{ ...base, resultText: 'huge' }]],
+      ['bulky resultTruncation', [{ ...base, resultTruncation: { truncated: true } }]],
+      ['bulky structuredOutput', [{ ...base, structuredOutput: { ok: true } }]],
+      ['empty callId', [{ ...base, callId: '' }]],
+      ['empty toolName', [{ ...base, toolName: '' }]],
+      ['negative index', [{ ...base, index: -1 }]],
+      ['non-integer index', [{ ...base, index: 1.5 }]],
+      ['invalid status', [{ ...base, status: 'unknown' }]],
+      ['array presentationMeta', [{ ...base, presentationMeta: ['bad'] }]],
+      ['null presentationMeta', [{ ...base, presentationMeta: null }]],
+      ['mismatched map shard key', new Map([['bash', [base]]])],
     ]
-
-    for (const c of invalidCases) {
-      assert.throws(
-        () => store.update(c.input as SDK.TimelineToolCallsInput),
-        TypeError,
-        `${c.label} must be explicitly rejected`,
-      )
+    for (const [label, input] of invalidCases) {
+      assert.throws(() => store.update(input as SDK.TimelineToolCallsInput), TypeError, label)
     }
-
-    // Atomic validation failure must leave existing shards untouched and notify nobody
     assert.equal(listenerCalls, 0)
     assert.equal(store.getSnapshot('subagent').length, 1)
     assert.equal(store.getSnapshot('subagent')[0]!.callId, 'keep-1')
 
-    // Unexpected extra own properties are stripped so stored summaries only expose allowed protocol fields
     store.update([
       {
         callId: 'c-clean',
@@ -2277,7 +1951,6 @@ test('createTimelineToolCallsStore: enforces lightweight summary boundary, proto
     assert.equal('extraLeak' in stored, false)
     assert.equal(listenerCalls, 1)
 
-    // Prototype-key tool names do not collide with Object.prototype
     for (const protoTool of ['__proto__', 'constructor', 'toString']) {
       assert.deepEqual(store.getSnapshot(protoTool), [])
       store.update([{ callId: `id-${protoTool}`, toolName: protoTool, index: 0, status: 'done' }])
@@ -2290,15 +1963,13 @@ test('createTimelineToolCallsStore: enforces lightweight summary boundary, proto
 })
 
 // ---------------------------------------------------------------------------
-// 7. ComposerCommandContext / createComposerCommandRegistry / useComposerCommand
+// 10. ComposerCommandContext / createComposerCommandRegistry / useComposerCommand
 // ---------------------------------------------------------------------------
 
-test('createComposerCommandRegistry: version transitions, LIFO stacking, token-safe unregister, and unregistered invoke', () => {
+test('createComposerCommandRegistry: version transitions, LIFO stacking, token-safe unregister, and yield', () => {
   const registry = SDK.createComposerCommandRegistry()
   let listenerCalls = 0
-  const unsub = registry.subscribe(() => {
-    listenerCalls += 1
-  })
+  const unsub = registry.subscribe(() => { listenerCalls += 1 })
   const unsubNoop = registry.subscribe(() => {})
   unsubNoop()
   unsubNoop()
@@ -2308,47 +1979,34 @@ test('createComposerCommandRegistry: version transitions, LIFO stacking, token-s
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
     assert.deepEqual(registry.invoke('builtin:plan', 'toggle-plan'), { handled: false })
 
-    // Invalid empty pluginId / commandId returns safe no-op
-    const invalidRelease = registry.register('', 'toggle-plan', () => {})
-    invalidRelease()
+    registry.register('', 'toggle-plan', () => {})()
     assert.equal(registry.getVersion(), 0)
 
     const calls: string[] = []
-    // First mount: 0 -> 1 bumps version & notifies once
-    const rel1 = registry.register('builtin:plan', 'toggle-plan', () => {
-      calls.push('first')
-    })
+    const rel1 = registry.register('builtin:plan', 'toggle-plan', () => { calls.push('first') })
     assert.equal(registry.getVersion(), 1)
     assert.equal(listenerCalls, 1)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), true)
 
-    // Second stacked mount on same key: version stays stable, LIFO invokes newest
-    const rel2 = registry.register('builtin:plan', 'toggle-plan', () => {
-      calls.push('second')
-    })
+    const rel2 = registry.register('builtin:plan', 'toggle-plan', () => { calls.push('second') })
     assert.equal(registry.getVersion(), 1)
     assert.equal(listenerCalls, 1)
-    const firstInvoke = registry.invoke('builtin:plan', 'toggle-plan')
-    assert.equal(firstInvoke.handled, true)
+    assert.equal(registry.invoke('builtin:plan', 'toggle-plan').handled, true)
     assert.deepEqual(calls, ['second'])
 
-    // Token-scoped unregister: releasing rel2 keeps rel1 active without bumping version; double release is idempotent
     rel2()
     rel2()
     assert.equal(registry.getVersion(), 1)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), true)
-    const secondInvoke = registry.invoke('builtin:plan', 'toggle-plan')
-    assert.equal(secondInvoke.handled, true)
+    assert.equal(registry.invoke('builtin:plan', 'toggle-plan').handled, true)
     assert.deepEqual(calls, ['second', 'first'])
 
-    // Last release (1 -> 0): deletes key, bumps version & notifies once
     rel1()
     assert.equal(registry.getVersion(), 2)
     assert.equal(listenerCalls, 2)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
     assert.deepEqual(registry.invoke('builtin:plan', 'toggle-plan'), { handled: false })
 
-    // Returning false explicitly declines handling and yields back to host default dispatch
     const relYield = registry.register('builtin:btw', 'btw', (meta) => {
       if ((meta?.args?.trim() ?? '') === '') return false
       calls.push(`btw:${meta?.args}`)
@@ -2359,106 +2017,60 @@ test('createComposerCommandRegistry: version transitions, LIFO stacking, token-s
       handled: true,
       result: undefined,
     })
-    assert.equal(calls[calls.length - 1], 'btw:why?')
+    assert.equal(calls.at(-1), 'btw:why?')
     relYield()
   } finally {
     unsub()
   }
 })
 
-test('useComposerCommand: registers under PluginClientContext, keeps fresh closure without version churn, unregisters on unmount or undefined handler', () => {
-  const { port } = createReactivePort({
-    actions: [], inputs: [], targets: [], drawers: [], artifacts: [], workbench: [], notices: [], docs: [],
-  })
+test('useComposerCommand: registers under PluginClientContext, keeps fresh closure, unregisters', async () => {
+  const { port } = createReactivePort(makePortLog())
   const ctx = SDK.createPluginClientContext(port, 'builtin:plan', 7)
   const registry = SDK.createComposerCommandRegistry()
-
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
   const observed: string[] = []
 
-  function Probe({ label, enabled = true }: { label: string; enabled?: boolean }) {
+  const Probe = ({ label, enabled = true }: { label: string; enabled?: boolean }) => {
     SDK.useComposerCommand('toggle-plan', enabled ? () => { observed.push(label) } : undefined)
     return null
   }
+  const wrap = (label: string, enabled = true) =>
+    e(SDK.ComposerCommandContext.Provider, { value: registry },
+      e(SDK.PluginClientContext.Provider, { value: ctx }, e(Probe, { label, enabled })))
 
+  const mounted = await mountDomRoot(e(Probe, { label: 'bare' }))
   try {
-    // No-op safely outside ComposerCommandContext & PluginClientContext
-    act(() => {
-      root.render(e(Probe, { label: 'bare' }))
-    })
     assert.equal(registry.getVersion(), 0)
 
-    act(() => {
-      root.render(
-        e(
-          SDK.ComposerCommandContext.Provider,
-          { value: registry },
-          e(SDK.PluginClientContext.Provider, { value: ctx }, e(Probe, { label: 'v1' })),
-        ),
-      )
-    })
+    await mounted.rerender(wrap('v1'))
     assert.equal(registry.getVersion(), 1)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), true)
     registry.invoke('builtin:plan', 'toggle-plan')
     assert.deepEqual(observed, ['v1'])
 
-    // Re-rendering with a new handler closure updates latest handler WITHOUT bumping version
-    act(() => {
-      root.render(
-        e(
-          SDK.ComposerCommandContext.Provider,
-          { value: registry },
-          e(SDK.PluginClientContext.Provider, { value: ctx }, e(Probe, { label: 'v2' })),
-        ),
-      )
-    })
+    await mounted.rerender(wrap('v2'))
     assert.equal(registry.getVersion(), 1)
     registry.invoke('builtin:plan', 'toggle-plan')
     assert.deepEqual(observed, ['v1', 'v2'])
 
-    // Passing handler = undefined unregisters cleanly
-    act(() => {
-      root.render(
-        e(
-          SDK.ComposerCommandContext.Provider,
-          { value: registry },
-          e(SDK.PluginClientContext.Provider, { value: ctx }, e(Probe, { label: 'v3', enabled: false })),
-        ),
-      )
-    })
+    await mounted.rerender(wrap('v3', false))
     assert.equal(registry.getVersion(), 2)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
 
-    // Re-enabling registers again and unmounting releases cleanly
-    act(() => {
-      root.render(
-        e(
-          SDK.ComposerCommandContext.Provider,
-          { value: registry },
-          e(SDK.PluginClientContext.Provider, { value: ctx }, e(Probe, { label: 'v4', enabled: true })),
-        ),
-      )
-    })
+    await mounted.rerender(wrap('v4', true))
     assert.equal(registry.getVersion(), 3)
     assert.equal(registry.has('builtin:plan', 'toggle-plan'), true)
-    act(() => {
-      root.unmount()
-    })
-    assert.equal(registry.getVersion(), 4)
-    assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
   } finally {
-    host.remove()
+    await mounted.unmount()
   }
+  assert.equal(registry.getVersion(), 4)
+  assert.equal(registry.has('builtin:plan', 'toggle-plan'), false)
 })
 
-test('createPluginClientContext: openWorkspaceFile forwards valid requests and rejects missing conversationId or empty path', async () => {
+test('createPluginClientContext: openWorkspaceFile forwards valid requests, rejects missing/empty', async () => {
   const log = makePortLog()
   const opened: Array<{ conversationId: number; path: string; startLine?: number; endLine?: number }> = []
-  const portWithout = makePort(log)
-  const ctxWithout = SDK.createPluginClientContext(portWithout, 'builtin:changes', 7)
-  assert.equal(ctxWithout.openWorkspaceFile, undefined, 'omits openWorkspaceFile when host port does not supply it')
+  assert.equal(SDK.createPluginClientContext(makePort(log), 'builtin:changes', 7).openWorkspaceFile, undefined)
 
   const port = makePort(log, {
     overrides: {
@@ -2470,7 +2082,10 @@ test('createPluginClientContext: openWorkspaceFile forwards valid requests and r
   })
   const ctxWithConv = SDK.createPluginClientContext(port, 'builtin:changes', 7)
   assert.equal(await ctxWithConv.openWorkspaceFile?.({ path: '  src/app.ts  ', startLine: 12 }), true)
-  assert.equal(await ctxWithConv.openWorkspaceFile?.({ conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 }), true)
+  assert.equal(
+    await ctxWithConv.openWorkspaceFile?.({ conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 }),
+    true,
+  )
   assert.deepEqual(opened, [
     { conversationId: 7, path: 'src/app.ts', startLine: 12 },
     { conversationId: 9, path: '/repo/a.ts', startLine: 3, endLine: 8 },
@@ -2479,11 +2094,8 @@ test('createPluginClientContext: openWorkspaceFile forwards valid requests and r
     () => ctxWithConv.openWorkspaceFile!({ path: '   ' }),
     /openWorkspaceFile requires a non-empty path/,
   )
-
-  const ctxNoConv = SDK.createPluginClientContext(port, 'builtin:changes')
   await assert.rejects(
-    () => ctxNoConv.openWorkspaceFile!({ path: 'src/app.ts' }),
+    () => SDK.createPluginClientContext(port, 'builtin:changes').openWorkspaceFile!({ path: 'src/app.ts' }),
     /openWorkspaceFile has no target conversation/,
   )
 })
-

@@ -1,20 +1,8 @@
-/**
- * Shared `<DirectoryPickerModal />`, `<DirectoryInput />`, and `directory-picker-model` tests:
- * - Manifest bidirectional lock (`PLUGIN_CLIENT_SHARED_EXPORTS`);
- * - Pure helpers (`splitPathBreadcrumbs`, `ancestorPathsOf`, `filterDirectoryEntries`,
- *   protocol-neutral `isMissingDirectoryError`, 5-state `resolveBrowseNodeTarget`, bilingual copy);
- * - DOM behavior: `PluginClientNodesPort.listNodeDirs` wiring, absent capability honesty,
- *   no nested `<form>` (Enter jump inside outer `<form>` does not trigger outer submit),
- *   inline `copy` stability (no refetch loops), `FieldContext` isolation inside `<ModalDialog>`,
- *   `size="sm"` height parity, and `disabled` / `resetKey` auto-close.
- */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'vitest'
 import * as React from 'react'
-import { act } from 'react'
-import * as ReactDOMClient from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
+import { afterEach, test } from 'vitest'
 import {
   PLUGIN_CLIENT_SHARED_EXPORTS,
   type HostNodesSlice,
@@ -37,58 +25,37 @@ import {
   resolveBrowseNodeTooltip,
   resolveDirectoryPickerCopy,
   splitPathBreadcrumbs,
-  type PluginClientHostPort,
 } from '../src/index.js'
-import { ensureHappyDom, resetHappyDom } from './helpers/dom-harness.js'
 import { resolveInitialDirectoryProbe } from '../src/ui/directory-picker-model.js'
-
-ensureHappyDom()
+import {
+  actClick,
+  actKey,
+  actRender,
+  actType,
+  flushMacrotask,
+  makeStubHostPort,
+  resetHappyDom,
+  waitForCondition,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 
 const e = React.createElement
-
-async function waitForCondition(predicate: () => boolean, maxAttempts = 80): Promise<void> {
-  for (let i = 0; i < maxAttempts; i += 1) {
-    if (predicate()) return
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    })
-  }
-  assert.fail('condition was not met in time')
-}
-
-function setInputVal(input: HTMLInputElement, value: string): void {
-  const proto = Object.getPrototypeOf(input)
-  const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set
-  setter?.call(input, value)
-  const reactPropsKey = Object.keys(input).find((k) => k.startsWith('__reactProps$'))
-  assert.ok(reactPropsKey !== undefined, 'expected React props handle on input')
-  const props = (input as unknown as Record<string, Record<string, unknown>>)[reactPropsKey]!
-  ;(props['onChange'] as (ev: { target: Element; currentTarget: Element }) => void)({
-    target: input,
-    currentTarget: input,
-  })
-}
-
-afterEach(async () => {
-  resetHappyDom()
-})
+afterEach(() => resetHappyDom())
 
 test('directory picker symbols are locked in PLUGIN_CLIENT_SHARED_EXPORTS and really exported', () => {
-  for (const name of [
+  const exported = [
     'DirectoryPickerModal',
     'DirectoryInput',
     'resolveBrowseNodeTarget',
     'resolveDirectoryPickerCopy',
-  ] as const) {
-    assert.ok(
-      (PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes(name),
-      `PLUGIN_CLIENT_SHARED_EXPORTS must include ${name}`,
-    )
-    assert.equal(typeof (SDK as Record<string, unknown>)[name], 'function', `@helmx/plugin-client must export ${name}`)
+  ] as const
+  for (const name of exported) {
+    assert.ok((PLUGIN_CLIENT_SHARED_EXPORTS as readonly string[]).includes(name))
+    assert.equal(typeof (SDK as Record<string, unknown>)[name], 'function')
   }
 })
 
-test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol-neutral errors, and 5-state node resolution', () => {
+test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, errors, and 5-state node resolution', () => {
   assert.deepEqual(splitPathBreadcrumbs('/', 'posix'), [{ label: '/', path: '/' }])
   assert.deepEqual(splitPathBreadcrumbs('/root/code/helm/', 'posix'), [
     { label: '/', path: '/' },
@@ -107,17 +74,12 @@ test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol
     { label: 'projects', path: '\\\\srv\\share\\projects' },
     { label: 'app', path: '\\\\srv\\share\\projects\\app' },
   ])
-
   assert.deepEqual(ancestorPathsOf('/a/b/c/d/e', 'posix', 4), ['/a/b/c/d', '/a/b/c', '/a/b', '/a'])
   assert.deepEqual(ancestorPathsOf('C:\\Users\\alice\\repo', 'win32', 4), ['C:\\Users\\alice', 'C:\\Users', 'C:\\'])
   assert.deepEqual(ancestorPathsOf('relative/path'), [])
 
   const filtered = filterDirectoryEntries(
-    [
-      { name: 'alpha', path: '/w/alpha' },
-      { name: '.git', path: '/w/.git' },
-      { name: '.helmx', path: '/w/.helmx' },
-    ],
+    [{ name: 'alpha', path: '/w/alpha' }, { name: '.git', path: '/w/.git' }, { name: '.helmx', path: '/w/.helmx' }],
     { query: '', showHidden: false },
   )
   assert.equal(filtered.hiddenCount, 2)
@@ -150,103 +112,63 @@ test('directory-picker-model: breadcrumbs, ancestors, hidden filtering, protocol
   assert.equal(enCopy.browse, 'Browse')
   assert.equal(zhCopy.browse, '浏览')
 
-  const unavailLocal = resolveBrowseNodeTarget('', nodes, { hasListDirs: false })
-  assert.equal(unavailLocal.status, 'unavailable')
-  assert.equal(unavailLocal.isUnavailable, true)
-  assert.equal(unavailLocal.canBrowse, false)
-  assert.equal(resolveBrowseNodeTooltip(unavailLocal, enCopy), enCopy.nodeUnavailableTooltip)
+  const unavail = resolveBrowseNodeTarget('', nodes, { hasListDirs: false })
+  assert.ok(unavail.status === 'unavailable' && unavail.isUnavailable && !unavail.canBrowse)
+  assert.equal(resolveBrowseNodeTooltip(unavail, enCopy), enCopy.nodeUnavailableTooltip)
 
-  const loadingRemote = resolveBrowseNodeTarget('gpu-1', undefined, { hasListDirs: true })
-  assert.equal(loadingRemote.status, 'loading')
-  assert.equal(loadingRemote.isLoading, true)
-  assert.equal(loadingRemote.isUnknown, false, 'loading node slice must not be misreported as unknown')
-  assert.equal(loadingRemote.canBrowse, false)
-  assert.match(resolveBrowseNodeTooltip(loadingRemote, enCopy), /Loading target node gpu-1/)
+  const loading = resolveBrowseNodeTarget('gpu-1', undefined, { hasListDirs: true })
+  assert.ok(loading.status === 'loading' && loading.isLoading && !loading.isUnknown && !loading.canBrowse)
+  assert.match(resolveBrowseNodeTooltip(loading, enCopy), /Loading target node gpu-1/)
 
-  const offlineRemote = resolveBrowseNodeTarget('gpu-off', nodes)
-  assert.equal(offlineRemote.status, 'offline')
-  assert.equal(offlineRemote.isOffline, true)
-  assert.equal(offlineRemote.canBrowse, false)
+  const offline = resolveBrowseNodeTarget('gpu-off', nodes)
+  assert.ok(offline.status === 'offline' && offline.isOffline && !offline.canBrowse)
 
-  const unknownRemote = resolveBrowseNodeTarget('ghost', nodes)
-  assert.equal(unknownRemote.status, 'unknown')
-  assert.equal(unknownRemote.isUnknown, true)
-  assert.equal(unknownRemote.canBrowse, false)
+  const unknown = resolveBrowseNodeTarget('ghost', nodes)
+  assert.ok(unknown.status === 'unknown' && unknown.isUnknown && !unknown.canBrowse)
 
-  const readyRemote = resolveBrowseNodeTarget('gpu-1', nodes)
-  assert.equal(readyRemote.status, 'ready')
-  assert.equal(readyRemote.canBrowse, true)
-  assert.equal(resolveBrowseNodeTooltip(readyRemote, zhCopy, '挑选目录'), '挑选目录')
+  const ready = resolveBrowseNodeTarget('gpu-1', nodes)
+  assert.ok(ready.status === 'ready' && ready.canBrowse)
+  assert.equal(resolveBrowseNodeTooltip(ready, zhCopy, '挑选目录'), '挑选目录')
 })
 
-test('DirectoryPickerModal: SSR safe, reads host listNodeDirs, fails honestly when absent, avoids nested form & inline copy refetch', async () => {
+test('DirectoryPickerModal: SSR safe, listNodeDirs, absent error, no nested form & copy refetch', async () => {
   const ssrHtml = renderToString(
-    e(DirectoryInput, {
-      nodeId: 'local',
-      value: '/srv/app',
-      locale: 'zh-CN',
-      onChange: () => {},
-    }),
+    e(DirectoryInput, { nodeId: 'local', value: '/srv/app', locale: 'zh-CN', onChange: () => {} }),
   )
   assert.match(ssrHtml, /value="\/srv\/app"/)
   assert.match(ssrHtml, /浏览/)
 
-  // 1. Missing listNodeDirs capability renders honest error and omits Retry button
-  const noCapContainer = document.createElement('div')
-  document.body.appendChild(noCapContainer)
-  const noCapRoot = ReactDOMClient.createRoot(noCapContainer)
-  try {
-    await act(async () => {
-      noCapRoot.render(
-        e(DirectoryPickerModal, {
-          open: true,
-          inline: true,
-          nodeId: 'local',
-          locale: 'en',
-          onClose: () => {},
-          onSelect: () => {},
-        }),
-      )
-    })
-    assert.match(noCapContainer.textContent ?? '', /Directory browsing is unavailable in this host/)
-    const buttons = [...noCapContainer.querySelectorAll('button')].map((b) => b.textContent?.trim())
-    assert.equal(buttons.includes('Retry'), false)
-  } finally {
-    await act(async () => {
-      noCapRoot.unmount()
-    })
-    noCapContainer.remove()
-  }
+  await withMountedRoot(
+    e(DirectoryPickerModal, {
+      open: true,
+      inline: true,
+      nodeId: 'local',
+      locale: 'en',
+      onClose: () => {},
+      onSelect: () => {},
+    }),
+    ({ host }) => {
+      assert.match(host.textContent ?? '', /Directory browsing is unavailable in this host/)
+      assert.equal([...host.querySelectorAll('button')].map((b) => b.textContent?.trim()).includes('Retry'), false)
+    },
+  )
 
-  // 2. Outer <form> submission is never triggered by Enter path jump; inline copy prop never causes refetch
   const calls: Array<{ nodeId: string; path?: string }> = []
   let outerSubmitted = false
-
-  const port = {
-    getLocale: () => 'en',
-    subscribePrefs: () => () => {},
-    getNodes: (): HostNodesSlice => [{ id: 'local', kind: 'local', online: true }],
-    subscribeNodes: () => () => {},
+  const stableNodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }]
+  const port = makeStubHostPort({
+    getNodes: () => stableNodes,
     listNodeDirs: async (nodeId: string, opts?: { path?: string }): Promise<NodeDirectoryListing> => {
       calls.push({ nodeId, ...(opts?.path !== undefined ? { path: opts.path } : {}) })
       const cur = opts?.path ?? '/root'
       return {
-        nodeId,
-        platform: 'posix',
-        path: cur,
-        parent: '/',
-        home: '/root',
-        entries: [{ name: 'repo', path: `${cur === '/' ? '' : cur}/repo` }],
-        truncated: false,
+        nodeId, platform: 'posix', path: cur, parent: '/', home: '/root',
+        entries: [{ name: 'repo', path: `${cur === '/' ? '' : cur}/repo` }], truncated: false,
       }
     },
-  } as unknown as PluginClientHostPort
+  })
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
   let rerenderTick!: () => void
-
   function FormHost() {
     const [tick, setTick] = React.useState(0)
     rerenderTick = () => setTick((n) => n + 1)
@@ -255,94 +177,60 @@ test('DirectoryPickerModal: SSR safe, reads host listNodeDirs, fails honestly wh
       { value: port },
       e(
         'form',
-        {
-          onSubmit: (ev: React.FormEvent) => {
-            ev.preventDefault()
-            outerSubmitted = true
-          },
-        },
+        { onSubmit: (ev: React.FormEvent) => { ev.preventDefault(); outerSubmitted = true } },
         e(DirectoryPickerModal, {
-          open: true,
-          inline: true,
-          nodeId: 'local',
-          initialPath: '/root',
-          copy: { title: `Pick dir ${tick}` },
-          onClose: () => {},
-          onSelect: () => {},
+          open: true, inline: true, nodeId: 'local', initialPath: '/root',
+          copy: { title: `Pick dir ${tick}` }, onClose: () => {}, onSelect: () => {},
         }),
       ),
     )
   }
 
-  try {
-    await act(async () => {
-      root.render(e(FormHost))
-    })
-    await waitForCondition(() => calls.length === 1 && (container.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/root')
+  await withMountedRoot(e(FormHost), async ({ host }) => {
+    await waitForCondition(
+      () => calls.length === 1 && host.querySelector('.dir-picker-footer-path')?.textContent === '/root',
+    )
+    assert.equal(host.querySelectorAll('.dir-picker-modal form').length, 0)
 
-    // Zero nested <form> elements inside ModalDialog
-    assert.equal(container.querySelectorAll('.dir-picker-modal form').length, 0, 'must not nest <form> elements')
+    await actRender(() => rerenderTick())
+    assert.equal(calls.length, 1)
 
-    // Changing inline copy prop must not re-trigger initial listNodeDirs fetch
-    await act(async () => {
-      rerenderTick()
-    })
-    assert.equal(calls.length, 1, 'inline copy object change must not re-fetch directory listing')
-
-    // Typing path + Enter jumps directories without submitting outer <form>
-    const pathInput = container.querySelector('.dir-picker-path-input') as HTMLInputElement | null
+    const pathInput = host.querySelector<HTMLInputElement>('.dir-picker-path-input')!
     assert.ok(pathInput !== null)
-    await act(async () => {
-      setInputVal(pathInput, '/var/log')
-    })
-    await act(async () => {
-      pathInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await waitForCondition(() => calls.length === 2 && (container.querySelector('.dir-picker-footer-path')?.textContent ?? '') === '/var/log')
-    assert.equal(outerSubmitted, false, 'path jump Enter must never submit enclosing <form>')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+    await actType(pathInput, '/var/log')
+    await actKey(pathInput, 'Enter')
+    await waitForCondition(
+      () => calls.length === 2 && host.querySelector('.dir-picker-footer-path')?.textContent === '/var/log',
+    )
+    assert.equal(outerSubmitted, false)
+  })
 })
 
-test('DirectoryInput: isolates FieldContext across ModalDialog, matches size="sm", and closes on resetKey / disabled / loading remote node', async () => {
+test('DirectoryInput: isolates FieldContext across ModalDialog, size="sm", closes on reset/disabled', async () => {
   const nodeListeners = new Set<() => void>()
   let currentNodes: HostNodesSlice | undefined = [{ id: 'local', kind: 'local', online: true }]
-
-  const port = {
-    getLocale: () => 'en',
-    subscribePrefs: () => () => {},
+  const port = makeStubHostPort({
     getNodes: () => currentNodes,
-    subscribeNodes: (listener: () => void) => {
-      nodeListeners.add(listener)
-      return () => nodeListeners.delete(listener)
+    subscribeNodes: (l: () => void) => {
+      nodeListeners.add(l)
+      return () => nodeListeners.delete(l)
     },
     listNodeDirs: async (nodeId: string, opts?: { path?: string }): Promise<NodeDirectoryListing> => ({
-      nodeId,
-      platform: 'posix',
-      path: opts?.path ?? '/home/user',
-      parent: '/home',
-      home: '/home/user',
-      entries: [{ name: 'project', path: '/home/user/project' }],
-      truncated: false,
+      nodeId, platform: 'posix', path: opts?.path ?? '/home/user', parent: '/home', home: '/home/user',
+      entries: [{ name: 'project', path: '/home/user/project' }], truncated: false,
     }),
-  } as unknown as PluginClientHostPort
+  })
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
   let setProps!: (patch: Partial<{ nodeId: string; disabled: boolean; resetKey: string; size: 'sm' | 'md' }>) => void
-
   function TestHarness() {
     const [cwd, setCwd] = React.useState('/home/user')
-    const [extra, setExtra] = React.useState<{ nodeId: string; disabled: boolean; resetKey: string; size: 'sm' | 'md' }>({
-      nodeId: 'local',
-      disabled: false,
-      resetKey: 'item-1',
-      size: 'sm',
+    const [extra, setExtra] = React.useState<{
+      nodeId: string
+      disabled: boolean
+      resetKey: string
+      size: 'sm' | 'md'
+    }>({
+      nodeId: 'local', disabled: false, resetKey: 'item-1', size: 'sm',
     })
     setProps = (patch) => setExtra((prev) => ({ ...prev, ...patch }))
     return e(
@@ -351,137 +239,50 @@ test('DirectoryInput: isolates FieldContext across ModalDialog, matches size="sm
       e(
         Field,
         { label: 'Workspace', htmlFor: 'my-cwd', error: 'Path required', required: true },
-        e(DirectoryInput, {
-          nodeId: extra.nodeId,
-          value: cwd,
-          size: extra.size,
-          disabled: extra.disabled,
-          resetKey: extra.resetKey,
-          inline: true,
-          onChange: setCwd,
-        }),
+        e(DirectoryInput, { ...extra, value: cwd, inline: true, onChange: setCwd }),
       ),
     )
   }
 
-  try {
-    await act(async () => {
-      root.render(e(TestHarness))
-    })
-
-    const outerInput = container.querySelector('input#my-cwd') as HTMLInputElement | null
-    const browseBtn = container.querySelector('button.cwd-picker-trigger') as HTMLButtonElement | null
-    assert.ok(outerInput !== null)
-    assert.ok(browseBtn !== null)
-    assert.equal(outerInput.classList.contains('input-sm'), true, 'size="sm" applies input-sm class')
-    assert.equal(browseBtn.classList.contains('btn-sm'), true, 'size="sm" applies btn-sm class')
+  await withMountedRoot(e(TestHarness), async ({ host }) => {
+    const outerInput = host.querySelector<HTMLInputElement>('input#my-cwd')!
+    const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
+    assert.ok(outerInput && browseBtn)
+    assert.equal(outerInput.classList.contains('input-sm'), true)
+    assert.equal(browseBtn.classList.contains('btn-sm'), true)
     assert.equal(outerInput.getAttribute('aria-invalid'), 'true')
     assert.equal(outerInput.required, true)
 
-    // Open picker modal inside <Field> and confirm FieldContext is isolated at ModalDialog boundary
-    await act(async () => {
-      browseBtn.click()
-    })
-    await waitForCondition(() => container.querySelector('.dir-picker-modal') !== null)
-    assert.equal(container.querySelectorAll('#my-cwd').length, 1, 'Field controlId must not duplicate onto modal inputs')
-    const pathInput = container.querySelector('.dir-picker-path-input') as HTMLInputElement | null
-    const filterInput = container.querySelector('.dir-picker-search input') as HTMLInputElement | null
-    assert.ok(pathInput !== null && filterInput !== null)
+    await actClick(browseBtn)
+    await waitForCondition(() => host.querySelector('.dir-picker-modal') !== null)
+    assert.equal(host.querySelectorAll('#my-cwd').length, 1)
+    const pathInput = host.querySelector<HTMLInputElement>('.dir-picker-path-input')!
+    const filterInput = host.querySelector<HTMLInputElement>('.dir-picker-search input')!
     assert.ok(pathInput.id !== 'my-cwd' && filterInput.id !== 'my-cwd')
     assert.ok(pathInput.getAttribute('aria-invalid') !== 'true' && filterInput.getAttribute('aria-invalid') !== 'true')
     assert.equal(pathInput.required, false)
     assert.equal(filterInput.required, false)
 
-    // resetKey change closes open modal automatically
-    await act(async () => {
-      setProps({ resetKey: 'item-2' })
-    })
-    assert.ok(container.querySelector('.dir-picker-modal') === null, 'changing resetKey closes open DirectoryPickerModal')
+    await actRender(() => setProps({ resetKey: 'item-2' }))
+    assert.ok(host.querySelector('.dir-picker-modal') === null)
 
-    // Re-open, then disabled=true closes it
-    await act(async () => {
-      browseBtn.click()
-    })
-    await waitForCondition(() => container.querySelector('.dir-picker-modal') !== null)
-    await act(async () => {
-      setProps({ disabled: true })
-    })
-    assert.ok(container.querySelector('.dir-picker-modal') === null, 'disabled=true closes open DirectoryPickerModal')
+    await actClick(browseBtn)
+    await waitForCondition(() => host.querySelector('.dir-picker-modal') !== null)
+    await actRender(() => setProps({ disabled: true }))
+    assert.ok(host.querySelector('.dir-picker-modal') === null)
 
-    // Re-enable and switch to remote node while nodes slice is undefined (loading state)
     currentNodes = undefined
-    await act(async () => {
+    await actRender(() => {
       setProps({ disabled: false, nodeId: 'gpu-1' })
-      for (const listener of nodeListeners) listener()
+      for (const l of nodeListeners) l()
     })
     assert.equal(browseBtn.disabled, true)
     assert.match(browseBtn.title, /Loading target node gpu-1/)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+  })
 })
 
-function makeFilePickerHostPort(opts: {
-  nodes: HostNodesSlice
-  listNodeDirs: NonNullable<PluginClientHostPort['listNodeDirs']>
-}): PluginClientHostPort {
-  const noopUnsub = () => () => {}
-  const emptyConversations: [] = []
-  const emptyPlugins = { plugins: [], screens: [] }
-  const emptyAsks: [] = []
-  return {
-    getAuthenticated: () => true,
-    subscribeAuthenticated: noopUnsub,
-    getTheme: () => 'dark',
-    subscribePrefs: noopUnsub,
-    getLoadError: () => undefined,
-    subscribeLoadError: noopUnsub,
-    getConversations: () => emptyConversations,
-    subscribeConversations: noopUnsub,
-    getConversationSummary: () => undefined,
-    subscribeConversationSummary: noopUnsub,
-    getConversationDetail: () => undefined,
-    subscribeConversationDetail: noopUnsub,
-    getConversationLive: () => undefined,
-    subscribeConversationLive: noopUnsub,
-    getConversationPendingAsks: () => emptyAsks,
-    subscribeConversationPendingAsks: noopUnsub,
-    loadConversationDetail: () => undefined,
-    getPluginsSnapshot: () => emptyPlugins,
-    subscribePlugins: noopUnsub,
-    getNodes: () => opts.nodes,
-    subscribeNodes: noopUnsub,
-    listNodeDirs: opts.listNodeDirs,
-    getPluginDocValue: () => undefined,
-    subscribePluginDoc: noopUnsub,
-    ensurePluginDoc: async () => undefined,
-    getPluginSessionDoc: async () => undefined,
-    subscribeSessionDoc: noopUnsub,
-    getSessionDocState: () => ({ hasValue: false, deleted: false, connected: false }),
-    invokePluginAction: async () => undefined,
-    submitConversationInput: async () => undefined,
-    openTarget: () => {},
-    openAgentStandby: () => {},
-    openConversationDrawer: () => {},
-    openArtifactPreview: () => {},
-    setWorkbenchOpen: () => {},
-    setWorkbenchTab: () => {},
-    notify: () => {},
-    slots: { collectItems: () => [], renderItem: () => null },
-    markdown: {
-      view: ({ text }) => e('div', null, text),
-      codeBlock: ({ code }) => e('pre', null, code),
-    },
-  }
-}
-
 test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirectoryError, findMatchingFileEntry', () => {
-  // Runtime robustness against a listing entry lacking `kind` (outside the declared `NodeDirectoryListing.items` shape).
-  const kindlessEntry = {} as Pick<NodeDirectoryListing['entries'][number], 'kind'>
-  assert.equal(isFileDirectoryEntry(kindlessEntry), false)
+  assert.equal(isFileDirectoryEntry({} as Pick<NodeDirectoryListing['entries'][number], 'kind'>), false)
   assert.equal(isFileDirectoryEntry({ kind: 'directory' }), false)
   assert.equal(isFileDirectoryEntry({ kind: 'file' }), true)
 
@@ -508,163 +309,101 @@ test('directory-picker-model (file helpers): isFileDirectoryEntry, isNotDirector
   assert.equal(findMatchingFileEntry(winEntries, 'c:\\work\\repo', 'win32'), undefined)
 })
 
-test('DirectoryPickerModal (mode="file"): silent parent fallback for existing files, folder navigation without Use, file selection, Cmd+Enter, and path jump', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
+test('DirectoryPickerModal (mode="file"): parent fallback, folder nav, file select, Cmd+Enter, jump', async () => {
   const listCalls: Array<{ nodeId: string; path?: string; includeFiles?: boolean }> = []
   const listings: Record<string, NodeDirectoryListing> = {
     '/srv/work': {
-      nodeId: 'local',
-      platform: 'posix',
-      home: '/srv',
-      path: '/srv/work',
-      parent: '/srv',
+      nodeId: 'local', platform: 'posix', home: '/srv', path: '/srv/work', parent: '/srv', truncated: false,
       entries: [
         { name: 'nested', path: '/srv/work/nested', kind: 'directory' },
         { name: 'config.json', path: '/srv/work/config.json', kind: 'file' },
         { name: 'other.txt', path: '/srv/work/other.txt', kind: 'file' },
         { name: '.env', path: '/srv/work/.env', kind: 'file' },
       ],
-      truncated: false,
     },
     '/srv/work/nested': {
-      nodeId: 'local',
-      platform: 'posix',
-      home: '/srv',
-      path: '/srv/work/nested',
-      parent: '/srv/work',
+      nodeId: 'local', platform: 'posix', home: '/srv', path: '/srv/work/nested', parent: '/srv/work', truncated: false,
       entries: [{ name: 'deep.yaml', path: '/srv/work/nested/deep.yaml', kind: 'file' }],
-      truncated: false,
     },
   }
-
   const stableNodes: HostNodesSlice = [{ id: 'local', kind: 'local', online: true }]
-  const port = makeFilePickerHostPort({
-    nodes: stableNodes,
-    listNodeDirs: async (nodeId, opts) => {
+  const port = makeStubHostPort({
+    getNodes: () => stableNodes,
+    listNodeDirs: async (nodeId: string, opts?: { path?: string; includeFiles?: boolean }) => {
       listCalls.push({ nodeId, path: opts?.path, includeFiles: opts?.includeFiles })
       const p = opts?.path ?? '/srv/work'
       if (p === '/srv/work/.env' || p === '/srv/work/other.txt') {
         throw Object.assign(new Error('not directory'), { code: 'not_directory', status: 400 })
       }
       const hit = listings[p]
-      if (hit === undefined) {
-        throw Object.assign(new Error('not found'), { code: 'not_found', status: 404 })
-      }
+      if (!hit) throw Object.assign(new Error('not found'), { code: 'not_found', status: 404 })
       return hit
     },
   })
-
   const selected: string[] = []
-  const renderModal = (initialPath?: string) =>
+
+  await withMountedRoot(
     e(
       PluginClientHostContext.Provider,
       { value: port },
       e(DirectoryPickerModal, {
-        open: true,
-        inline: true,
-        mode: 'file',
-        nodeId: 'local',
-        initialPath,
-        onSelect: (p) => selected.push(p),
-        onClose: () => {},
+        open: true, inline: true, mode: 'file', nodeId: 'local', initialPath: '/srv/work/.env',
+        onSelect: (p) => selected.push(p), onClose: () => {},
       }),
-    )
+    ),
+    async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.dir-picker-body')?.textContent?.includes('.env') === true)
+      assert.deepEqual(listCalls[0], { nodeId: 'local', path: '/srv/work/.env', includeFiles: true })
+      assert.deepEqual(listCalls[1], { nodeId: 'local', path: '/srv/work', includeFiles: true })
+      assert.ok(host.querySelector('.callout-warn') === null)
+      assert.equal(host.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/.env')
+      assert.equal(
+        host.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')?.disabled,
+        false,
+      )
 
-  try {
-    // 1. Existing hidden file initialPath: silent fallback to parent, auto-reveals .env, no warning callout
-    await act(async () => {
-      root.render(renderModal('/srv/work/.env'))
-    })
-    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('.env') === true)
-    assert.deepEqual(listCalls[0], { nodeId: 'local', path: '/srv/work/.env', includeFiles: true })
-    assert.deepEqual(listCalls[1], { nodeId: 'local', path: '/srv/work', includeFiles: true })
-    assert.ok(container.querySelector('.callout-warn') === null, 'existing file path must not trigger missing-dir warning')
-    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/.env')
-    const primaryBtn = container.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement | null
-    assert.ok(primaryBtn !== null && primaryBtn.disabled === false)
+      const rowOf = (name: string) =>
+        [...host.querySelectorAll('.helmx-list-row')].find((r) => r.textContent?.includes(name))!
+      const nestedRow = rowOf('nested')
+      const configRow = rowOf('config.json')
+      assert.ok(nestedRow.querySelector('.helmx-list-row-actions button') === null)
+      assert.ok(configRow.querySelector('.helmx-list-row-actions button') !== null)
 
-    // Folder row has NO Use button in file mode; file row has Use button
-    const nestedRow = [...container.querySelectorAll('.helmx-list-row')].find((r) => r.textContent?.includes('nested'))
-    assert.ok(nestedRow !== undefined)
-    assert.ok(nestedRow.querySelector('.helmx-list-row-actions button') === null, 'folder row must not have Use button in file mode')
-    const configRow = [...container.querySelectorAll('.helmx-list-row')].find((r) =>
-      r.textContent?.includes('config.json'),
-    )
-    assert.ok(configRow !== undefined)
-    assert.ok(configRow.querySelector('.helmx-list-row-actions button') !== null, 'file row keeps Use quick-pick')
+      await actClick(configRow.querySelector('.helmx-list-row-trigger'))
+      assert.equal(host.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/config.json')
+      assert.equal(selected.length, 0)
 
-    // Click file row -> selects in footer without closing; Cmd+Enter confirms
-    const configTrigger = configRow.querySelector('.helmx-list-row-trigger') as HTMLButtonElement | null
-    assert.ok(configTrigger !== null)
-    await act(async () => {
-      configTrigger.click()
-    })
-    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '/srv/work/config.json')
-    assert.equal(selected.length, 0)
+      await actKey(host.querySelector<HTMLInputElement>('.dir-picker-search input')!, 'Enter', { metaKey: true })
+      assert.deepEqual(selected, ['/srv/work/config.json'])
 
-    const filterInput = container.querySelector('.dir-picker-search input') as HTMLInputElement | null
-    assert.ok(filterInput !== null)
-    await act(async () => {
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
-    })
-    assert.deepEqual(selected, ['/srv/work/config.json'])
+      await actClick(nestedRow.querySelector('.helmx-list-row-trigger'))
+      await waitForCondition(() => host.querySelector('.dir-picker-body')?.textContent?.includes('deep.yaml') === true)
+      assert.equal(host.querySelector('.dir-picker-footer-path')?.textContent, '--')
+      assert.equal(
+        host.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')?.disabled,
+        true,
+      )
 
-    // Click folder row -> navigates into nested folder; empty directory has disabled primary confirm
-    const nestedTrigger = nestedRow.querySelector('.helmx-list-row-trigger') as HTMLButtonElement | null
-    assert.ok(nestedTrigger !== null)
-    await act(async () => {
-      nestedTrigger.click()
-    })
-    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('deep.yaml') === true)
-    assert.equal(container.querySelector('.dir-picker-footer-path')?.textContent, '--')
-    assert.equal((container.querySelector('.dir-picker-footer-actions button.btn-primary') as HTMLButtonElement).disabled, true)
+      await actType(host.querySelector<HTMLInputElement>('.dir-picker-path-input')!, '/srv/work/other.txt')
+      await actClick(host.querySelector('.dir-picker-path-form button'))
+      await waitForCondition(() => host.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work/other.txt')
+      assert.ok(host.querySelector('.callout-warn') === null)
+      await actClick(rowOf('other.txt').querySelector('.helmx-list-row-actions button'))
+      assert.deepEqual(selected, ['/srv/work/config.json', '/srv/work/other.txt'])
 
-    // Manual path jump to a file path silently lands on parent and selects that file
-    const pathInput = container.querySelector('.dir-picker-path-input') as HTMLInputElement | null
-    const goBtn = container.querySelector('.dir-picker-path-form button') as HTMLButtonElement | null
-    assert.ok(pathInput !== null && goBtn !== null)
-    await act(async () => {
-      setInputVal(pathInput, '/srv/work/other.txt')
-    })
-    await act(async () => {
-      goBtn.click()
-    })
-    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work/other.txt')
-    assert.ok(container.querySelector('.callout-warn') === null)
-    const useOtherBtn = [...container.querySelectorAll('.helmx-list-row')].find((r) =>
-      r.textContent?.includes('other.txt'),
-    )?.querySelector('.helmx-list-row-actions button') as HTMLButtonElement | null
-    assert.ok(useOtherBtn !== null)
-    await act(async () => {
-      useOtherBtn.click()
-    })
-    assert.deepEqual(selected, ['/srv/work/config.json', '/srv/work/other.txt'])
-
-    // Standalone DirectoryInput with mode="file" SSR + browse ARIA label
-    const html = renderToString(
-      e(
-        PluginClientHostContext.Provider,
-        { value: port },
-        e(DirectoryInput, {
-          mode: 'file',
-          value: '/srv/work/config.json',
-          onChange: () => {},
-        }),
-      ),
-    )
-    assert.match(html, /Browse file/)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+      const html = renderToString(
+        e(
+          PluginClientHostContext.Provider,
+          { value: port },
+          e(DirectoryInput, { mode: 'file', value: '/srv/work/config.json', onChange: () => {} }),
+        ),
+      )
+      assert.match(html, /Browse file/)
+    },
+  )
 })
 
-test('resolveInitialDirectoryProbe walks up at most 4 missing parents and falls back to node home honestly', async () => {
+test('resolveInitialDirectoryProbe walks up at most 4 missing parents and falls back to node home', async () => {
   const visited: Array<string | undefined> = []
   const result = await resolveInitialDirectoryProbe('/a/b/c/d/e/f', {
     isFileMode: false,
@@ -678,140 +417,89 @@ test('resolveInitialDirectoryProbe walks up at most 4 missing parents and falls 
   })
   assert.equal(result.listing.path, '/home/dev')
   assert.equal(result.fellBackFrom, '/a/b/c/d/e/f')
-  // Initial path + up to 4 ancestors + final undefined (home) probe
   assert.equal(visited.length, 6)
   assert.equal(visited.at(-1), undefined)
 })
 
-test('DirectoryPickerModal supports Backspace (empty filter) and ArrowLeft to navigate up, ignores modifier chords, and DirectoryInput restores focus to input after selection', async () => {
+test('DirectoryPickerModal supports Backspace/ArrowLeft up nav, ignores modifiers, restores focus', async () => {
   const dirs: Record<string, NodeDirectoryListing> = {
     '/srv/work/sub': {
-      nodeId: 'local',
-      platform: 'posix',
-      path: '/srv/work/sub',
-      parent: '/srv/work',
-      home: '/srv',
+      nodeId: 'local', platform: 'posix', path: '/srv/work/sub', parent: '/srv/work', home: '/srv', truncated: false,
       entries: [
         { name: 'alpha', path: '/srv/work/sub/alpha', kind: 'directory' },
         { name: 'beta', path: '/srv/work/sub/beta', kind: 'directory' },
       ],
-      truncated: false,
     },
     '/srv/work': {
-      nodeId: 'local',
-      platform: 'posix',
-      path: '/srv/work',
-      parent: '/srv',
-      home: '/srv',
+      nodeId: 'local', platform: 'posix', path: '/srv/work', parent: '/srv', home: '/srv', truncated: false,
       entries: [{ name: 'sub', path: '/srv/work/sub', kind: 'directory' }],
-      truncated: false,
     },
     '/srv': {
-      nodeId: 'local',
-      platform: 'posix',
-      path: '/srv',
-      parent: '/',
-      home: '/srv',
+      nodeId: 'local', platform: 'posix', path: '/srv', parent: '/', home: '/srv', truncated: false,
       entries: [{ name: 'work', path: '/srv/work', kind: 'directory' }],
-      truncated: false,
     },
   }
   const visited: Array<string | undefined> = []
-  const listDirs = async (_nodeId: string, opts?: { path?: string }): Promise<NodeDirectoryListing> => {
-    visited.push(opts?.path)
-    return dirs[opts?.path ?? '/srv/work/sub'] ?? dirs['/srv/work/sub']!
-  }
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-  const port = {
-    listNodeDirs: listDirs,
-  } as unknown as PluginClientHostPort
+  const port = makeStubHostPort({
+    listNodeDirs: async (_nodeId: string, opts?: { path?: string }) => {
+      visited.push(opts?.path)
+      return dirs[opts?.path ?? '/srv/work/sub'] ?? dirs['/srv/work/sub']!
+    },
+  })
 
   function Harness() {
     const [val, setVal] = React.useState('/srv/work/sub')
     return e(
       PluginClientHostContext.Provider,
       { value: port },
-      e(DirectoryInput, {
-        inline: true,
-        value: val,
-        onChange: setVal,
-        ariaLabel: 'Working directory',
-      }),
+      e(DirectoryInput, { inline: true, value: val, onChange: setVal, ariaLabel: 'Working directory' }),
     )
   }
 
-  try {
-    await act(async () => {
-      root.render(e(Harness))
-    })
+  await withMountedRoot(e(Harness), async ({ host }) => {
+    const pathField = host.querySelector<HTMLInputElement>('input.cwd-picker-input')!
+    const browseBtn = host.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
+    browseBtn.focus()
+    await actClick(browseBtn)
+    await waitForCondition(() => host.querySelector('.dir-picker-body')?.textContent?.includes('alpha') === true)
 
-    const pathField = container.querySelector<HTMLInputElement>('input.cwd-picker-input')!
-    const browseBtn = container.querySelector<HTMLButtonElement>('button.cwd-picker-trigger')!
-    await act(async () => {
-      browseBtn.focus()
-      browseBtn.click()
-    })
-
-    await waitForCondition(() => container.querySelector('.dir-picker-body')?.textContent?.includes('alpha') === true)
-    const filterInput = container.querySelector<HTMLInputElement>('.dir-picker-search input')!
-
-    // Modifier chords on arrows / Backspace must NOT navigate or move highlight
-    await act(async () => {
+    const filterInput = host.querySelector<HTMLInputElement>('.dir-picker-search input')!
+    await actRender(() => {
       filterInput.focus()
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }))
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }))
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', metaKey: true, bubbles: true, cancelable: true }))
+      filterInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', ctrlKey: true, bubbles: true, cancelable: true }),
+      )
+      filterInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true, cancelable: true }),
+      )
+      filterInput.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Backspace', metaKey: true, bubbles: true, cancelable: true }),
+      )
     })
-    assert.ok(container.querySelector('.helmx-list-row.is-selected') === null)
+    assert.ok(host.querySelector('.helmx-list-row.is-selected') === null)
     assert.equal(visited.length, 1)
 
-    // Non-empty filter: Backspace and ArrowLeft do NOT navigate up
-    await act(async () => {
-      setInputVal(filterInput, 'al')
-    })
-    await act(async () => {
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
-    })
-    assert.equal(visited.length, 1, 'non-empty filter must not navigate up on Backspace or ArrowLeft')
+    await actType(filterInput, 'al')
+    await actKey(filterInput, 'Backspace')
+    await actKey(filterInput, 'ArrowLeft')
+    assert.equal(visited.length, 1)
 
-    // Empty filter: Backspace navigates up to /srv/work
-    await act(async () => {
-      setInputVal(filterInput, '')
-    })
-    await act(async () => {
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }))
-    })
-    await waitForCondition(() => visited.includes('/srv/work'))
-    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work')
+    await actType(filterInput, '')
+    await actKey(filterInput, 'Backspace')
+    await waitForCondition(
+      () => visited.includes('/srv/work') && host.querySelector('.dir-picker-footer-path')?.textContent === '/srv/work',
+    )
 
-    // ArrowLeft navigates up again to /srv
-    await act(async () => {
-      filterInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
-    })
-    await waitForCondition(() => visited.includes('/srv'))
-    await waitForCondition(() => container.querySelector('.dir-picker-footer-path')?.textContent === '/srv')
+    await actKey(filterInput, 'ArrowLeft')
+    await waitForCondition(
+      () => visited.includes('/srv') && host.querySelector('.dir-picker-footer-path')?.textContent === '/srv',
+    )
 
-    // Confirming selection closes modal and returns focus cleanly to DirectoryInput's input element
-    const confirmBtn = container.querySelector<HTMLButtonElement>('.dir-picker-footer-actions button.btn-primary')!
-    await act(async () => {
-      confirmBtn.click()
-    })
+    await actClick(host.querySelector('.dir-picker-footer-actions button.btn-primary'))
     assert.equal(pathField.value, '/srv')
-    assert.ok(document.activeElement === pathField, 'DirectoryInput must immediately focus input after selection')
+    assert.ok(document.activeElement === pathField)
 
-    // Survives Radix FocusScope's deferred setTimeout(0) unmount focus restoration
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20))
-    })
-    assert.ok(document.activeElement === pathField, 'DirectoryInput focus must remain on input after FocusScope timer')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+    await flushMacrotask(20)
+    assert.ok(document.activeElement === pathField)
+  })
 })

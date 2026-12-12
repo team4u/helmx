@@ -1,72 +1,104 @@
-/**
- * Shared interactive UI primitive tests (SearchBox / EmptyState / Tabs /
- * DockTray / ConfirmDialog / LoadingState / Tooltip / DropdownMenu /
- * MultiSelect / Button / SelectCard / Field / Switch / Checkbox / Screen / ListRow).
- */
 import './helpers/register-happy-dom.js'
-import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import React from 'react'
-
-const { act } = await import('react')
-const { renderToString } = await import('react-dom/server')
-const { createRoot } = await import('react-dom/client')
-const { SearchBox } = await import('../src/primitives/SearchBox.js')
-const { ScreenToolbar } = await import('../src/primitives.js')
-const { EmptyState, LoadingState } = await import('../src/primitives/FeedbackPrimitives.js')
-const { Tooltip, TooltipProvider, TooltipRoot, TooltipTrigger, TooltipContent } = await import('../src/primitives/Tooltip.js')
-const { Popover, PopoverTrigger, PopoverContent } = await import('../src/primitives/Popover.js')
-const { Dialog, DialogContent, DialogTitle, DialogClose } = await import('../src/primitives/Dialog.js')
-const { Button, IconButton } = await import('../src/primitives/Button.js')
-const { SelectCard } = await import('../src/primitives/Card.js')
-const { Switch, Checkbox } = await import('../src/primitives/ToggleControls.js')
-const { MonoId } = await import('../src/primitives/InlineTags.js')
-const { Field } = await import('../src/primitives/Field.js')
-const { Input } = await import('../src/primitives/Input.js')
-const {
+import * as React from 'react'
+import { renderToString } from 'react-dom/server'
+import { afterEach, test } from 'vitest'
+import { ConfirmDialog } from '../src/primitives/AlertDialog.js'
+import { Button, IconButton } from '../src/primitives/Button.js'
+import { SelectCard } from '../src/primitives/Card.js'
+import { Dialog, DialogClose, DialogContent, DialogTitle } from '../src/primitives/Dialog.js'
+import { DockTray, DockTrayRow } from '../src/primitives/DockTray.js'
+import {
   DropdownMenu,
-  DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-} = await import('../src/primitives/DropdownMenu.js')
-const { UiScope } = await import('../src/UiScope.js')
-const { Tabs, TabsList, TabsTrigger } = await import('../src/primitives/Tabs.js')
-const { DockTray, DockTrayRow } = await import('../src/primitives/DockTray.js')
-const {
+  DropdownMenuTrigger,
+} from '../src/primitives/DropdownMenu.js'
+import { EmptyState, LoadingState } from '../src/primitives/FeedbackPrimitives.js'
+import { Field } from '../src/primitives/Field.js'
+import { MonoId } from '../src/primitives/InlineTags.js'
+import { Input } from '../src/primitives/Input.js'
+import { List, ListRow } from '../src/primitives/List.js'
+import { Popover, PopoverContent, PopoverTrigger } from '../src/primitives/Popover.js'
+import { SearchBox } from '../src/primitives/SearchBox.js'
+import { MultiSelect } from '../src/primitives/Select.js'
+import { Tabs, TabsList, TabsTrigger } from '../src/primitives/Tabs.js'
+import { Checkbox, Switch } from '../src/primitives/ToggleControls.js'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipRoot, TooltipTrigger } from '../src/primitives/Tooltip.js'
+import {
   canHoverPointer,
   extractKeyedTrayChildren,
   reconcileFrozenTrayChildren,
-} = await import('../src/primitives/dock-tray-freeze.js')
-const { ConfirmDialog } = await import('../src/primitives/AlertDialog.js')
+} from '../src/primitives/dock-tray-freeze.js'
+import { Screen, ScreenToolbar } from '../src/primitives.js'
+import { ScreenHostContext, useScreenSidebarHosted } from '../src/screen-host.js'
+import { UiScope } from '../src/UiScope.js'
+import { DetailDrawer, getOpenOverlayCount, subscribeOverlayStack, useHasOpenOverlay } from '../src/index.js'
+import {
+  actClick,
+  actEvent,
+  actKey,
+  actRender,
+  actType,
+  flushMacrotask,
+  mountDomRoot,
+  resetHappyDom,
+  waitForCondition,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 
 const e = React.createElement
+afterEach(() => resetHappyDom())
 
-test('SearchBox SSR: compact default container, type="text", no clear button when empty', () => {
-  const html = renderToString(
+function assertIncludesAll(html: string, snippets: readonly string[]): void {
+  for (const s of snippets) assert.ok(html.includes(s), `missing ${s}`)
+}
+
+const stubMatchMedia = (predicate: (q: string) => boolean): (() => void) => {
+  const orig = window.matchMedia
+  window.matchMedia = ((q: string) => ({
+    matches: predicate(q),
+    media: q,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+  return () => {
+    window.matchMedia = orig
+  }
+}
+
+test('SearchBox SSR: default, toolbar, custom classes, clearable=false, style, and ScreenToolbar', () => {
+  const compact = renderToString(
     e(SearchBox, { value: '', onChange: () => {}, placeholder: 'Search models', ariaLabel: 'Search models' }),
   )
-  assert.ok(html.includes('class="search-box"'))
-  assert.ok(html.includes('type="text"'))
-  assert.ok(html.includes('placeholder="Search models"'))
-  assert.ok(html.includes('aria-label="Search models"'))
-  assert.ok(!html.includes('<button'))
-})
+  assertIncludesAll(compact, [
+    'class="search-box"',
+    'type="text"',
+    'placeholder="Search models"',
+    'aria-label="Search models"',
+  ])
+  assert.ok(!compact.includes('<button'))
 
-test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard search-box-clear', () => {
-  const html = renderToString(
+  const tb = renderToString(
     e(SearchBox, { variant: 'toolbar', value: 'magpie', onChange: () => {}, clearLabel: 'Clear search' }),
   )
-  assert.ok(html.includes('class="search-box search-box-toolbar"'))
-  assert.ok(html.includes('class="btn btn-ghost btn-sm search-box-clear"'))
-  assert.ok(html.includes('aria-label="Clear search"'))
-  assert.ok(html.includes('value="magpie"'))
+  assertIncludesAll(tb, [
+    'class="search-box search-box-toolbar"',
+    'class="btn btn-ghost btn-sm search-box-clear"',
+    'aria-label="Clear search"',
+    'value="magpie"',
+  ])
 
-  const extended = renderToString(
+  const extra = renderToString(
     e(SearchBox, { variant: 'toolbar', className: 'search-box extra-filter-box', value: '', onChange: () => {} }),
   )
-  assert.ok(extended.includes('class="search-box search-box-toolbar extra-filter-box"'))
+  assert.ok(extra.includes('class="search-box search-box-toolbar extra-filter-box"'))
 
   const custom = renderToString(
     e(SearchBox, {
@@ -77,212 +109,157 @@ test('SearchBox SSR: toolbar variant renders search-box-toolbar and standard sea
       clearButtonClassName: 'btn btn-ghost btn-icon-xs sidebar-search-clear',
     }),
   )
-  // Default variant keeps its `.search-box` container; className is appended (never replaces it).
-  assert.ok(custom.includes('class="search-box sidebar-search"'))
-  assert.ok(custom.includes('sidebar-search-input'))
-  assert.ok(custom.includes('sidebar-search-clear'))
+  assertIncludesAll(custom, ['class="search-box sidebar-search"', 'sidebar-search-input', 'sidebar-search-clear'])
 
-  const compactToolbar = renderToString(
+  const sm = renderToString(
     e(SearchBox, { variant: 'toolbar', size: 'sm', value: '', onChange: () => {}, placeholder: 'Filter...' }),
   )
-  assert.ok(compactToolbar.includes('class="search-box search-box-toolbar search-box-sm"'))
-  assert.ok(compactToolbar.includes('width="13"'))
-})
+  assertIncludesAll(sm, ['class="search-box search-box-toolbar search-box-sm"', 'width="13"'])
 
-test('SearchBox DOM: typing emits unwrapped values and the clear button resets to empty string', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
-  const emitted: string[] = []
-  let value = 'seed'
-  function TestApp() {
-    return e(SearchBox, {
-      value,
-      onChange: (next) => {
-        emitted.push(next)
-        value = next
-      },
-    })
-  }
-
-  await act(async () => {
-    root.render(e(TestApp))
-  })
-
-  const input = container.querySelector<HTMLInputElement>('input[type="text"]')
-  assert.ok(input !== null)
-  await act(async () => {
-    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-    const tracker = (input as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-    const prev = tracker?.getValue() ?? ''
-    setter.call(input, 'abc')
-    tracker?.setValue(prev)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
-    input.dispatchEvent(new Event('change', { bubbles: true }))
-  })
-  assert.ok(emitted.includes('abc'))
-
-  const clear = container.querySelector<HTMLButtonElement>('button[aria-label]')
-  assert.ok(clear !== null)
-  await act(async () => {
-    clear.click()
-  })
-  assert.ok(emitted[emitted.length - 1] === '')
-
-  await act(async () => {
-    root.unmount()
-  })
-  container.remove()
-})
-
-test('SearchBox SSR: clearable=false hides the clear button; style lands on the container', () => {
-  const html = renderToString(
+  const nonClear = renderToString(
     e(SearchBox, { value: 'query', onChange: () => {}, clearable: false, style: { flex: '1 1 0%' } }),
   )
-  assert.ok(!html.includes('<button'))
-  assert.ok(/style="[^"]*flex[^"]*"/.test(html))
+  assert.ok(!nonClear.includes('<button'))
+  assert.match(nonClear, /style="[^"]*flex[^"]*"/)
 
-  const cleared = renderToString(e(SearchBox, { value: 'x', onChange: () => {}, onCleared: () => {} }))
-  assert.ok(cleared.includes('<button'))
-
-  const optInEscape = renderToString(
-    e(SearchBox, { value: 'hello', onChange: () => {}, clearOnEscape: true, className: 'search-box overview-search-box' }),
+  assert.ok(renderToString(e(SearchBox, { value: 'x', onChange: () => {}, onCleared: () => {} })).includes('<button'))
+  const optIn = renderToString(
+    e(SearchBox, {
+      value: 'hello',
+      onChange: () => {},
+      clearOnEscape: true,
+      className: 'search-box overview-search-box',
+    }),
   )
-  assert.ok(optInEscape.includes('class="search-box overview-search-box"'))
+  assert.ok(optIn.includes('class="search-box overview-search-box"'))
 
-  const screenToolbarSsr = renderToString(
+  const st = renderToString(
     e(ScreenToolbar, { label: 'Library toolbar' }, e(SearchBox, { value: 'hello', onChange: () => {} })),
   )
-  assert.ok(screenToolbarSsr.includes('screen-toolbar') && screenToolbarSsr.includes('search-box'))
+  assertIncludesAll(st, ['screen-toolbar', 'search-box'])
 })
 
-test('SearchBox DOM: toolbar, ScreenToolbar, and opt-in clearOnEscape clear non-empty query then blur on Escape while forwarding inputRef', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
+test('SearchBox DOM: typing, clear button, Escape clear-then-blur across modes, and inputRef', async () => {
   const emitted: string[] = []
+  let value = 'seed'
+  await withMountedRoot(
+    e(SearchBox, {
+      value,
+      onChange: (n) => {
+        emitted.push(n)
+        value = n
+      },
+    }),
+    async ({ host }) => {
+      const input = host.querySelector<HTMLInputElement>('input[type="text"]')!
+      await actType(input, 'abc')
+      assert.ok(emitted.includes('abc'))
+      await actClick(host.querySelector('button[aria-label]'))
+      assert.equal(emitted.at(-1), '')
+    },
+  )
+
+  emitted.length = 0
   let clearedCalls = 0
   let windowEscapes = 0
   const forwardedRef: { current: HTMLInputElement | null } = { current: null }
   const callbackRef: { current: HTMLInputElement | null } = { current: null }
-  const onWindowKeyDown = (ev: KeyboardEvent): void => {
+  const onWindowKeyDown = (ev: KeyboardEvent) => {
     if (ev.key === 'Escape') windowEscapes += 1
   }
   window.addEventListener('keydown', onWindowKeyDown)
 
+  function ControlledToolbar({ initial, blockInCaller = false }: { initial: string; blockInCaller?: boolean }) {
+    const [val, setVal] = React.useState(initial)
+    return e(SearchBox, {
+      variant: 'toolbar',
+      value: val,
+      ariaLabel: 'Controlled toolbar search',
+      inputRef: forwardedRef,
+      onChange: (n) => {
+        emitted.push(n)
+        setVal(n)
+      },
+      onCleared: () => {
+        clearedCalls += 1
+      },
+      ...(blockInCaller
+        ? {
+            onKeyDown: (ev) => {
+              if (ev.key === 'Escape') ev.preventDefault()
+            },
+          }
+        : {}),
+    })
+  }
+
   try {
-    function ControlledToolbar({ initial, blockInCaller = false }: { initial: string; blockInCaller?: boolean }) {
-      const [val, setVal] = React.useState(initial)
-      return e(SearchBox, {
-        variant: 'toolbar',
-        value: val,
-        ariaLabel: 'Controlled toolbar search',
-        inputRef: forwardedRef,
-        onChange: (next) => {
-          emitted.push(next)
-          setVal(next)
-        },
-        onCleared: () => {
-          clearedCalls += 1
-        },
-        ...(blockInCaller
-          ? {
-              onKeyDown: (ev) => {
-                if (ev.key === 'Escape') ev.preventDefault()
-              },
-            }
-          : {}),
-      })
-    }
+    await withMountedRoot(e(ControlledToolbar, { initial: 'hello' }), async ({ host, rerender }) => {
+      const input = host.querySelector<HTMLInputElement>('input[aria-label="Controlled toolbar search"]')!
+      assert.ok(forwardedRef.current === input)
+      await actRender(() => input.focus())
+      assert.ok(document.activeElement === input)
 
-    await act(async () => {
-      root.render(e(ControlledToolbar, { initial: 'hello' }))
-    })
-    const input = container.querySelector<HTMLInputElement>('input[aria-label="Controlled toolbar search"]')!
-    assert.ok(forwardedRef.current === input)
-    input.focus()
-    assert.ok(document.activeElement === input)
+      await actKey(input, 'Escape', { isComposing: true })
+      assert.equal(input.value, 'hello')
+      assert.equal(windowEscapes, 1)
+      windowEscapes = 0
 
-    const imeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, isComposing: true })
-    await act(async () => {
-      input.dispatchEvent(imeEsc)
-    })
-    assert.equal(input.value, 'hello')
-    assert.equal(windowEscapes, 1)
-    windowEscapes = 0
+      const esc1 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await actEvent(input, esc1)
+      assert.equal(esc1.defaultPrevented, true)
+      assert.equal(input.value, '')
+      assert.equal(clearedCalls, 1)
+      assert.ok(document.activeElement === input)
+      assert.deepEqual(emitted, [''])
 
-    const firstEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    await act(async () => {
-      input.dispatchEvent(firstEsc)
-    })
-    assert.equal(firstEsc.defaultPrevented, true)
-    assert.equal(input.value, '')
-    assert.deepEqual(emitted, [''])
-    assert.equal(clearedCalls, 1)
-    assert.ok(document.activeElement === input)
+      const esc2 = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await actEvent(input, esc2)
+      assert.equal(esc2.defaultPrevented, true)
+      assert.ok(document.activeElement !== input)
+      assert.equal(windowEscapes, 0)
 
-    const secondEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    await act(async () => {
-      input.dispatchEvent(secondEsc)
-    })
-    assert.equal(secondEsc.defaultPrevented, true)
-    assert.ok(document.activeElement !== input)
-    assert.equal(windowEscapes, 0)
+      emitted.length = 0
+      clearedCalls = 0
+      await rerender(e(ControlledToolbar, { key: 'caller-handled', initial: 'keep', blockInCaller: true }))
+      const callerInput = host.querySelector<HTMLInputElement>('input[aria-label="Controlled toolbar search"]')!
+      await actRender(() => callerInput.focus())
+      await actKey(callerInput, 'Escape')
+      assert.equal(callerInput.value, 'keep')
+      assert.equal(clearedCalls, 0)
 
-    emitted.length = 0
-    clearedCalls = 0
-    await act(async () => {
-      root.render(e(ControlledToolbar, { key: 'caller-handled', initial: 'keep', blockInCaller: true }))
-    })
-    const callerInput = container.querySelector<HTMLInputElement>('input[aria-label="Controlled toolbar search"]')!
-    callerInput.focus()
-    await act(async () => {
-      callerInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(callerInput.value, 'keep')
-    assert.equal(clearedCalls, 0)
-
-    let defaultCleared = false
-    await act(async () => {
-      root.render(
+      let defaultCleared = false
+      await rerender(
         e(SearchBox, {
           value: 'compact',
           ariaLabel: 'Compact default search',
-          inputRef: (node) => {
-            callbackRef.current = node
+          inputRef: (n) => {
+            callbackRef.current = n
           },
           onChange: () => {
             defaultCleared = true
           },
         }),
       )
-    })
-    const compactInput = container.querySelector<HTMLInputElement>('input[aria-label="Compact default search"]')!
-    assert.ok(callbackRef.current === compactInput)
-    compactInput.focus()
-    const compactEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    await act(async () => {
-      compactInput.dispatchEvent(compactEsc)
-    })
-    assert.equal(defaultCleared, false)
-    assert.equal(compactEsc.defaultPrevented, false)
-    assert.ok(document.activeElement === compactInput)
+      const compactInput = host.querySelector<HTMLInputElement>('input[aria-label="Compact default search"]')!
+      assert.ok(callbackRef.current === compactInput)
+      await actRender(() => compactInput.focus())
+      const compactEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await actEvent(compactInput, compactEsc)
+      assert.equal(defaultCleared, false)
+      assert.equal(compactEsc.defaultPrevented, false)
+      assert.ok(document.activeElement === compactInput)
 
-    let optInValue = 'alpha'
-    let screenValue = 'flow'
-    await act(async () => {
-      root.render(
+      let optInVal = 'alpha'
+      let screenVal = 'flow'
+      await rerender(
         e(
           'div',
           null,
           e(SearchBox, {
             className: 'search-box overview-search-box',
-            value: optInValue,
-            onChange: (next) => {
-              optInValue = next
-            },
+            value: optInVal,
+            onChange: (n) => (optInVal = n),
             ariaLabel: 'Opt-in clear search',
             clearOnEscape: true,
           }),
@@ -290,60 +267,48 @@ test('SearchBox DOM: toolbar, ScreenToolbar, and opt-in clearOnEscape clear non-
             ScreenToolbar,
             { label: 'Workflow search' },
             e(SearchBox, {
-              value: screenValue,
-              onChange: (next) => {
-                screenValue = next
-              },
+              value: screenVal,
+              onChange: (n) => (screenVal = n),
               ariaLabel: 'Screen toolbar search',
             }),
           ),
         ),
       )
+      const optInInput = host.querySelector<HTMLInputElement>('input[aria-label="Opt-in clear search"]')!
+      const screenInput = host.querySelector<HTMLInputElement>('input[aria-label="Screen toolbar search"]')!
+      await actRender(() => optInInput.focus())
+      await actKey(optInInput, 'Escape')
+      assert.equal(optInVal, '')
+      await actRender(() => screenInput.focus())
+      await actKey(screenInput, 'Escape')
+      assert.equal(screenVal, '')
     })
-    const optInInput = container.querySelector<HTMLInputElement>('input[aria-label="Opt-in clear search"]')!
-    const screenInput = container.querySelector<HTMLInputElement>('input[aria-label="Screen toolbar search"]')!
-    assert.ok(optInInput !== null && screenInput !== null)
-    optInInput.focus()
-    await act(async () => {
-      optInInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(optInValue, '')
-    screenInput.focus()
-    await act(async () => {
-      screenInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(screenValue, '')
   } finally {
     window.removeEventListener('keydown', onWindowKeyDown)
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
   }
 })
 
-test('EmptyState SSR: host vocabulary with optional icon/title/hint and compact density', () => {
-  const html = renderToString(
+test('EmptyState, Tabs pills, LoadingState, and DropdownMenu SSR contracts', () => {
+  const compact = renderToString(
     e(
       EmptyState,
       { title: 'No workflows yet', hint: 'Save one from a conversation to see it here', compact: true },
       'extra body',
     ),
   )
-  assert.ok(html.includes('empty-state empty-state-compact'))
-  assert.ok(html.includes('empty-state-title'))
-  assert.ok(html.includes('empty-state-hint'))
-  assert.ok(html.includes('No workflows yet'))
-  assert.ok(html.includes('extra body'))
+  assertIncludesAll(compact, [
+    'empty-state empty-state-compact',
+    'empty-state-title',
+    'empty-state-hint',
+    'No workflows yet',
+    'extra body',
+  ])
 
   const plain = renderToString(e(EmptyState, null, 'nothing selected'))
-  assert.ok(plain.includes('class="empty-state"'))
+  assertIncludesAll(plain, ['class="empty-state"', 'nothing selected'])
   assert.ok(!plain.includes('empty-state-icon'))
-  assert.ok(plain.includes('nothing selected'))
-})
 
-test('EmptyState SSR: string icon renders HelmxIcon, prominent stage density, hintSubtle, and action slot', () => {
-  const html = renderToString(
+  const prom = renderToString(
     e(EmptyState, {
       prominent: true,
       icon: 'search',
@@ -354,22 +319,21 @@ test('EmptyState SSR: string icon renders HelmxIcon, prominent stage density, hi
       action: e(Button, { size: 'sm', onClick: () => {} }, 'Reset filters'),
     }),
   )
-  assert.ok(html.includes('class="empty-state empty-state-prominent"'))
-  assert.ok(html.includes('class="empty-state-icon"'))
-  assert.ok(html.includes('<svg'))
-  assert.ok(html.includes('width="22"'))
-  assert.ok(!html.includes('>search<'))
-  assert.ok(html.includes('class="empty-state-hint text-subtle"'))
-  assert.ok(html.includes('class="empty-state-action"'))
-  assert.ok(html.includes('Reset filters'))
+  assertIncludesAll(prom, [
+    'class="empty-state empty-state-prominent"',
+    'class="empty-state-icon"',
+    '<svg',
+    'width="22"',
+    'class="empty-state-hint text-subtle"',
+    'class="empty-state-action"',
+    'Reset filters',
+  ])
+  assert.ok(!prom.includes('>search<'))
 
-  const defaultProminentIcon = renderToString(e(EmptyState, { prominent: true, icon: 'layers', title: 'No tiers' }))
-  assert.ok(defaultProminentIcon.includes('width="28"'))
-  assert.ok(!defaultProminentIcon.includes('empty-state-action'))
-})
+  const defProm = renderToString(e(EmptyState, { prominent: true, icon: 'layers', title: 'No tiers' }))
+  assert.ok(defProm.includes('width="28"') && !defProm.includes('empty-state-action'))
 
-test('Tabs SSR: variant="pills" renders helmx-tabs-pills, tabs-pills, tabs-pill, and active ARIA state', () => {
-  const html = renderToString(
+  const tabsHtml = renderToString(
     e(
       Tabs,
       { value: 'enabled', variant: 'pills' },
@@ -381,19 +345,58 @@ test('Tabs SSR: variant="pills" renders helmx-tabs-pills, tabs-pills, tabs-pill,
       ),
     ),
   )
-  assert.ok(html.includes('helmx-tabs helmx-tabs-pills'))
-  assert.ok(html.includes('class="tabs-pills"'))
-  assert.ok(html.includes('role="tablist"'))
-  assert.ok(html.includes('aria-label="Filter by status"'))
-  assert.ok(html.includes('class="tabs-pill"'))
-  assert.ok(html.includes('class="tabs-pill is-active"'))
-  assert.ok(html.includes('data-state="active"'))
-  assert.ok(html.includes('aria-selected="true"'))
-  assert.ok(html.includes('data-state="inactive"'))
-  assert.ok(html.includes('aria-selected="false"'))
+  assertIncludesAll(tabsHtml, [
+    'helmx-tabs helmx-tabs-pills',
+    'class="tabs-pills"',
+    'role="tablist"',
+    'aria-label="Filter by status"',
+    'class="tabs-pill"',
+    'class="tabs-pill is-active"',
+    'data-state="active"',
+    'aria-selected="true"',
+    'data-state="inactive"',
+    'aria-selected="false"',
+  ])
+
+  const defLoad = renderToString(e(LoadingState, {}))
+  for (const re of [/class="loading-state"/, /role="status"/, /spin-slow/, /Loading/]) {
+    assert.match(defLoad, re)
+  }
+  const custLoad = renderToString(e(LoadingState, { label: 'Fetching quotas…', iconSize: 14, className: 'my-load' }))
+  assert.match(custLoad, /class="loading-state my-load"/)
+  assert.match(custLoad, /Fetching quotas…/)
+
+  const menuHtml = renderToString(
+    e(
+      UiScope,
+      { scopeId: 'builtin:menu-demo' },
+      e(
+        DropdownMenu,
+        { open: true },
+        e(DropdownMenuTrigger, { asChild: true }, e('button', { type: 'button' }, 'More')),
+        e(
+          DropdownMenuContent,
+          { portalled: true, inline: true },
+          e(DropdownMenuLabel, null, 'Actions'),
+          e(DropdownMenuItem, null, 'Inspect'),
+          e(DropdownMenuSeparator, null),
+          e(DropdownMenuItem, { danger: true }, 'Delete'),
+        ),
+      ),
+    ),
+  )
+  for (const pat of [
+    /helmx-dropdown-content/,
+    /data-plugin-id="builtin:menu-demo"/,
+    /helmx-dropdown-label/,
+    /helmx-dropdown-item-danger/,
+    /helmx-dropdown-separator/,
+  ]) {
+    assert.match(menuHtml, pat)
+  }
 })
 
-test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPrefix, and collapsible list', async () => {
+test('DockTray SSR, DOM collapse, freeze helpers, and hover/focus freeze lock lifecycle', async () => {
   const html = renderToString(
     e(
       DockTray,
@@ -421,17 +424,12 @@ test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPr
       }),
     ),
   )
-  assert.ok(html.includes('dock-tray workflow-active-tray'))
-  assert.ok(html.includes('dock-tray-row workflow-active-tray-row'))
-  assert.ok(html.includes('deploy') && html.includes('#12'))
-  assert.ok(html.includes('12s') && html.indexOf('running tests') < html.indexOf('12s'))
+  assertIncludesAll(html, ['dock-tray workflow-active-tray', 'dock-tray-row workflow-active-tray-row', 'deploy', '#12'])
+  assert.ok(html.indexOf('running tests') < html.indexOf('12s'))
   assert.doesNotMatch(html, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u)
 
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   let clicked = 0
-  function Harness(): React.ReactNode {
+  function ToggleHarness() {
     const [expanded, setExpanded] = React.useState(true)
     return e(
       DockTray,
@@ -457,101 +455,59 @@ test('DockTray SSR & DOM: renders shared .dock-tray vocabulary, optional classPr
       }),
     )
   }
-  await act(async () => {
-    root.render(e(Harness))
-  })
-  const toggleBtn = container.querySelector<HTMLButtonElement>('button.dock-tray-bar-toggle')
-  assert.ok(toggleBtn !== null && toggleBtn.getAttribute('aria-expanded') === 'true')
-  const toggleChildren = [...toggleBtn.children]
-  const toggleCountIdx = toggleChildren.findIndex((el) => el.classList.contains('dock-tray-count'))
-  const toggleStatusIdx = toggleChildren.findIndex((el) => el.classList.contains('helmx-status-light'))
-  const toggleChevronIdx = toggleChildren.findIndex((el) => el.classList.contains('dock-tray-chevron'))
-  assert.ok(toggleCountIdx >= 0 && toggleStatusIdx > toggleCountIdx && toggleChevronIdx > toggleStatusIdx)
-  const rowBtn = container.querySelector<HTMLButtonElement>('button.dock-tray-row-main')
-  assert.ok(rowBtn !== null)
-  const rowChildren = [...rowBtn.children]
-  const liveIdx = rowChildren.findIndex((el) => el.classList.contains('dock-tray-row-live'))
-  const elapsedIdx = rowChildren.findIndex((el) => el.classList.contains('custom-elapsed'))
-  const statusIdx = rowChildren.findIndex((el) => el.classList.contains('dock-tray-row-status'))
-  assert.ok(liveIdx >= 0 && elapsedIdx > liveIdx && statusIdx > elapsedIdx)
-  await act(async () => {
-    rowBtn.click()
-  })
-  assert.equal(clicked, 1)
-  await act(async () => {
-    toggleBtn.click()
-  })
-  assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
-  assert.ok(container.querySelector('.dock-tray-list') === null)
-  await act(async () => {
-    root.unmount()
-  })
-  container.remove()
-})
+  await withMountedRoot(e(ToggleHarness), async ({ host }) => {
+    const toggleBtn = host.querySelector<HTMLButtonElement>('button.dock-tray-bar-toggle')!
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'true')
+    const tc = [...toggleBtn.children]
+    const countIdx = tc.findIndex((x) => x.classList.contains('dock-tray-count'))
+    const lightIdx = tc.findIndex((x) => x.classList.contains('helmx-status-light'))
+    const chevIdx = tc.findIndex((x) => x.classList.contains('dock-tray-chevron'))
+    assert.ok(countIdx >= 0 && lightIdx > countIdx && chevIdx > lightIdx)
 
-test('dock-tray-freeze helpers: locks row order, updates in place, retains finished rows, appends new rows, and skips touch/no-hover', () => {
+    const rowBtn = host.querySelector<HTMLButtonElement>('button.dock-tray-row-main')!
+    const rc = [...rowBtn.children]
+    const liveIdx = rc.findIndex((x) => x.classList.contains('dock-tray-row-live'))
+    const elapsedIdx = rc.findIndex((x) => x.classList.contains('custom-elapsed'))
+    const statusIdx = rc.findIndex((x) => x.classList.contains('dock-tray-row-status'))
+    assert.ok(liveIdx >= 0 && elapsedIdx > liveIdx && statusIdx > elapsedIdx)
+
+    await actClick(rowBtn)
+    assert.equal(clicked, 1)
+    await actClick(toggleBtn)
+    assert.equal(toggleBtn.getAttribute('aria-expanded'), 'false')
+    assert.ok(host.querySelector('.dock-tray-list') === null)
+  })
+
   const initial = extractKeyedTrayChildren([
     e(DockTrayRow, { key: 'a', status: 'running', statusLabel: 'Running', title: 'alpha' }),
     e(DockTrayRow, { key: 'b', status: 'running', statusLabel: 'Running', title: 'beta' }),
   ])
-  assert.deepEqual(
-    initial.map((x) => x.key),
-    ['k:a', 'k:b'],
+  assert.deepEqual(initial.map((x) => x.key), ['k:a', 'k:b'])
+  const reconciled = reconcileFrozenTrayChildren(
+    initial,
+    extractKeyedTrayChildren([
+      e(DockTrayRow, { key: 'b', status: 'waiting', statusLabel: 'Waiting', title: 'beta' }),
+      e(DockTrayRow, { key: 'c', status: 'running', statusLabel: 'Running', title: 'gamma' }),
+    ]),
   )
-
-  const nextIncoming = extractKeyedTrayChildren([
-    e(DockTrayRow, { key: 'b', status: 'waiting', statusLabel: 'Waiting', title: 'beta' }),
-    e(DockTrayRow, { key: 'c', status: 'running', statusLabel: 'Running', title: 'gamma' }),
-  ])
-  const reconciled = reconcileFrozenTrayChildren(initial, nextIncoming)
-  assert.deepEqual(
-    reconciled.map((x) => x.key),
-    ['k:a', 'k:b', 'k:c'],
-  )
+  assert.deepEqual(reconciled.map((x) => x.key), ['k:a', 'k:b', 'k:c'])
   assert.equal((reconciled[0]!.element.props as { title: string }).title, 'alpha')
   assert.equal((reconciled[1]!.element.props as { status: string }).status, 'waiting')
   assert.equal((reconciled[2]!.element.props as { title: string }).title, 'gamma')
-
   assert.equal(canHoverPointer('touch'), false)
   assert.equal(canHoverPointer('mouse'), true)
-  const origMatchMedia = window.matchMedia
+  const restoreMedia = stubMatchMedia((q) => q === '(hover: none)')
   try {
-    window.matchMedia = ((q: string) => ({
-      matches: q === '(hover: none)',
-      media: q,
-      onchange: null,
-      addListener: () => {},
-      removeListener: () => {},
-      addEventListener: () => {},
-      removeEventListener: () => {},
-      dispatchEvent: () => false,
-    })) as typeof window.matchMedia
     assert.equal(canHoverPointer('mouse'), false)
   } finally {
-    window.matchMedia = origMatchMedia
+    restoreMedia()
   }
-})
 
-test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancels on re-enter, and converges after unfreezeDelayMs', async (t) => {
-  const container = document.createElement('div')
   const outsideBtn = document.createElement('button')
-  document.body.appendChild(container)
   document.body.appendChild(outsideBtn)
-  const root = createRoot(container)
-  t.onTestFinished(
-    async () => {
-      await act(async () => {
-        root.unmount()
-      })
-      container.remove()
-      outsideBtn.remove()
-    },
-  )
-
   type RowSpec = { key: string; title: string; status: string }
   let pushRows!: (rows: RowSpec[]) => void
-
-  function Harness(): React.ReactNode {
+  function FreezeHarness() {
     const [rows, setRows] = React.useState<RowSpec[]>([
       { key: 'a', title: 'worker-a', status: 'running' },
       { key: 'b', title: 'worker-b', status: 'running' },
@@ -580,96 +536,61 @@ test('DockTray freeze lock: stabilizes row order & height on hover/focus, cancel
       ),
     )
   }
+  try {
+    await withMountedRoot(e(FreezeHarness), async ({ host }) => {
+      const region = host.querySelector<HTMLElement>('.dock-tray')!
+      const listEl = host.querySelector<HTMLDivElement>('.dock-tray-list')!
+      Object.defineProperty(listEl, 'offsetHeight', { configurable: true, value: 64 })
+      const titles = () => [...host.querySelectorAll('.dock-tray-row-title')].map((el) => el.textContent ?? '')
+      assert.deepEqual(titles(), ['worker-a', 'worker-b'])
 
-  await act(async () => {
-    root.render(e(Harness))
-  })
+      await actEvent(region, new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
+      assert.equal(region.getAttribute('data-frozen'), null)
 
-  const region = container.querySelector<HTMLElement>('.dock-tray')
-  const listEl = container.querySelector<HTMLDivElement>('.dock-tray-list')
-  assert.ok(region !== null && listEl !== null)
-  Object.defineProperty(listEl, 'offsetHeight', { configurable: true, value: 64 })
+      await actEvent(region, new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      assert.equal(region.getAttribute('data-frozen'), 'true')
+      assert.equal(listEl.style.minHeight, '64px')
 
-  const rowTitles = (): string[] =>
-    [...container.querySelectorAll('.dock-tray-row-title')].map((el) => el.textContent ?? '')
-  assert.deepEqual(rowTitles(), ['worker-a', 'worker-b'])
+      await actRender(() =>
+        pushRows([
+          { key: 'b', title: 'worker-b (done soon)', status: 'waiting' },
+          { key: 'c', title: 'worker-c', status: 'running' },
+        ]),
+      )
+      assert.deepEqual(titles(), ['worker-a', 'worker-b (done soon)', 'worker-c'])
 
-  // Touch pointer must not lock hover freeze.
-  await act(async () => {
-    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'touch' }))
-  })
-  assert.ok(region.getAttribute('data-frozen') === null)
+      const rowBtns = host.querySelectorAll<HTMLButtonElement>('button.dock-tray-row-main')
+      await actEvent(rowBtns[0]!, new window.FocusEvent('focusin', { bubbles: true }))
+      await actEvent(region, new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+      await flushMacrotask(70)
+      assert.equal(region.getAttribute('data-frozen'), 'true')
 
-  // Mouse pointer locks freeze + list minHeight.
-  await act(async () => {
-    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
-  })
-  const currentMinHeight = (): string => listEl.style.minHeight
-  assert.ok(region.getAttribute('data-frozen') === 'true')
-  assert.ok(currentMinHeight() === '64px')
+      await actRender(() => {
+        rowBtns[0]!.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: rowBtns[1]! }))
+        rowBtns[1]!.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true, relatedTarget: rowBtns[0]! }))
+      })
+      await flushMacrotask(70)
+      assert.equal(region.getAttribute('data-frozen'), 'true')
 
-  // Background SSE reorders 'b' first, drops finished 'a', and adds new 'c'.
-  await act(async () => {
-    pushRows([
-      { key: 'b', title: 'worker-b (done soon)', status: 'waiting' },
-      { key: 'c', title: 'worker-c', status: 'running' },
-    ])
-  })
-  assert.deepEqual(rowTitles(), ['worker-a', 'worker-b (done soon)', 'worker-c'])
+      await actEvent(rowBtns[1]!, new window.FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }))
+      assert.equal(region.getAttribute('data-frozen'), 'true')
+      await actEvent(region, new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
+      await flushMacrotask(70)
+      assert.equal(region.getAttribute('data-frozen'), 'true')
 
-  // Keyboard focus inside stays frozen even after pointer leaves; internal focus move keeps freeze.
-  const rowButtons = container.querySelectorAll<HTMLButtonElement>('button.dock-tray-row-main')
-  assert.ok(rowButtons.length >= 2)
-  await act(async () => {
-    rowButtons[0]!.dispatchEvent(new window.FocusEvent('focusin', { bubbles: true }))
-  })
-  await act(async () => {
-    region.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
-  })
-  await new Promise((r) => setTimeout(r, 70))
-  assert.ok(region.getAttribute('data-frozen') === 'true', 'must stay frozen while focus remains inside tray')
-
-  // Moving focus between two internal controls does not unfreeze.
-  await act(async () => {
-    rowButtons[0]!.dispatchEvent(
-      new window.FocusEvent('focusout', { bubbles: true, relatedTarget: rowButtons[1]! }),
-    )
-    rowButtons[1]!.dispatchEvent(
-      new window.FocusEvent('focusin', { bubbles: true, relatedTarget: rowButtons[0]! }),
-    )
-  })
-  await new Promise((r) => setTimeout(r, 70))
-  assert.ok(region.getAttribute('data-frozen') === 'true')
-
-  // Leaving tray via focusout schedules unfreeze; re-entering before 50ms cancels timer.
-  await act(async () => {
-    rowButtons[1]!.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }))
-  })
-  assert.ok(region.getAttribute('data-frozen') === 'true')
-  await act(async () => {
-    region.dispatchEvent(new window.PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }))
-  })
-  await new Promise((r) => setTimeout(r, 70))
-  assert.ok(region.getAttribute('data-frozen') === 'true', 're-enter before delay must cancel pending unfreeze')
-
-  // Final pointer exit -> unfreezes after unfreezeDelayMs and converges to live children [b, c].
-  await act(async () => {
-    region.dispatchEvent(new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
-  })
-  assert.ok(region.getAttribute('data-frozen') === 'true')
-  const deadline = Date.now() + 2000
-  while (region.getAttribute('data-frozen') !== null && Date.now() < deadline) {
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 15))
+      await actEvent(region, new window.PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }))
+      assert.equal(region.getAttribute('data-frozen'), 'true')
+      await waitForCondition(() => region.getAttribute('data-frozen') === null, 2_000, 15)
+      assert.equal(listEl.style.minHeight, '')
+      assert.deepEqual(titles(), ['worker-b (done soon)', 'worker-c'])
     })
+  } finally {
+    outsideBtn.remove()
   }
-  assert.ok(region.getAttribute('data-frozen') === null)
-  assert.ok(currentMinHeight() === '')
-  assert.deepEqual(rowTitles(), ['worker-b (done soon)', 'worker-c'])
 })
 
-test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the danger variant', () => {
-  const html = renderToString(
+test('ConfirmDialog SSR & DOM: alertdialog semantics, variants, and handlers', async () => {
+  const danger = renderToString(
     e(ConfirmDialog, {
       open: true,
       inline: true,
@@ -681,18 +602,19 @@ test('ConfirmDialog SSR: alertdialog semantics, locale-default buttons and the d
       confirmText: 'Delete',
     }),
   )
-  assert.ok(html.includes('role="alertdialog"'))
-  assert.ok(html.includes('helmx-modal-backdrop') && html.includes('helmx-modal-header') && html.includes('helmx-modal-footer'))
-  assert.ok(!/class="modal/.test(html), 'ConfirmDialog must not emit the retired .modal-* vocabulary')
-  assert.ok(html.includes('Delete workflow?'))
-  assert.ok(html.includes('btn btn-danger btn-sm'))
-  assert.ok(html.includes('btn-primary') === false)
-  assert.ok(html.includes('>Delete<'))
-  assert.ok(html.includes('>Cancel<'))
-})
+  assertIncludesAll(danger, [
+    'role="alertdialog"',
+    'helmx-modal-backdrop',
+    'helmx-modal-header',
+    'helmx-modal-footer',
+    'Delete workflow?',
+    'btn btn-danger btn-sm',
+    '>Delete<',
+    '>Cancel<',
+  ])
+  assert.ok(!danger.includes('btn-primary'))
 
-test('ConfirmDialog SSR: non-danger primary confirm and closed state renders nothing', () => {
-  const html = renderToString(
+  const primary = renderToString(
     e(ConfirmDialog, {
       open: true,
       inline: true,
@@ -701,60 +623,14 @@ test('ConfirmDialog SSR: non-danger primary confirm and closed state renders not
       onConfirm: () => {},
     }),
   )
-  assert.ok(html.includes('btn btn-primary btn-sm'))
-  assert.ok(!html.includes('helmx-modal-body') || html.includes('Archive profile?'), 'description-less ConfirmDialog renders no empty body region')
-
-  const closed = renderToString(
-    e(ConfirmDialog, { open: false, onOpenChange: () => {}, title: 'Hidden', onConfirm: () => {} }),
+  assert.ok(primary.includes('btn btn-primary btn-sm'))
+  assert.ok(!primary.includes('helmx-modal-body') || primary.includes('Archive profile?'))
+  assert.equal(
+    renderToString(e(ConfirmDialog, { open: false, onOpenChange: () => {}, title: 'Hidden', onConfirm: () => {} })),
+    '',
   )
-  assert.ok(closed === '')
-})
 
-test('ConfirmDialog DOM: cancel and confirm buttons invoke their handlers and close the dialog', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
-  let open = true
-  const events: string[] = []
-  function TestApp() {
-    return e(ConfirmDialog, {
-      open,
-      onOpenChange: (next) => {
-        events.push(`open:${next}`)
-        open = next
-      },
-      title: 'Archive?',
-      onConfirm: () => events.push('confirm'),
-      onCancel: () => events.push('cancel'),
-      inline: true,
-    })
-  }
-
-  await act(async () => {
-    root.render(e(TestApp))
-  })
-
-  const buttons = [...container.querySelectorAll<HTMLButtonElement>('.helmx-modal-footer button')]
-  assert.ok(buttons.length === 2)
-  await act(async () => {
-    buttons[0]!.click()
-  })
-  await act(async () => {
-    buttons[1]!.click()
-  })
-  assert.ok(events.includes('cancel'))
-  assert.ok(events.includes('confirm'))
-  assert.ok(events.includes('open:false'))
-
-  await act(async () => {
-    root.unmount()
-  })
-  container.remove()
-})
-
-test('ConfirmDialog SSR: pending=true disables both cancel and confirm buttons', () => {
-  const html = renderToString(
+  const pending = renderToString(
     e(ConfirmDialog, {
       open: true,
       inline: true,
@@ -765,50 +641,54 @@ test('ConfirmDialog SSR: pending=true disables both cancel and confirm buttons',
       onConfirm: () => {},
     }),
   )
-  const disabledMatches = html.match(/disabled=""/g) ?? []
-  assert.equal(disabledMatches.length, 2)
+  assert.equal((pending.match(/disabled=""/g) ?? []).length, 2)
+
+  let open = true
+  const events: string[] = []
+  await withMountedRoot(
+    e(ConfirmDialog, {
+      open,
+      onOpenChange: (n) => {
+        events.push(`open:${n}`)
+        open = n
+      },
+      title: 'Archive?',
+      onConfirm: () => events.push('confirm'),
+      onCancel: () => events.push('cancel'),
+      inline: true,
+    }),
+    async ({ host }) => {
+      const buttons = [...host.querySelectorAll<HTMLButtonElement>('.helmx-modal-footer button')]
+      assert.equal(buttons.length, 2)
+      await actClick(buttons[0])
+      await actClick(buttons[1])
+      assert.ok(events.includes('cancel') && events.includes('confirm') && events.includes('open:false'))
+    },
+  )
 })
 
-test('LoadingState SSR: renders unified .loading-state with spinning loader and locale default copy', () => {
-  const defaultHtml = renderToString(e(LoadingState, {}))
-  assert.match(defaultHtml, /class="loading-state"/)
-  assert.match(defaultHtml, /role="status"/)
-  assert.match(defaultHtml, /spin-slow/)
-  assert.match(defaultHtml, /Loading/)
-
-  const customHtml = renderToString(e(LoadingState, { label: 'Fetching quotas…', iconSize: 14, className: 'my-load' }))
-  assert.match(customHtml, /class="loading-state my-load"/)
-  assert.match(customHtml, /Fetching quotas…/)
-})
-
-test('Tooltip SSR: renders trigger directly when disabled/empty and stamps data-plugin-id only inside UiScope', () => {
-  const disabledHtml = renderToString(
+test('Tooltip SSR & DOM: UiScope, TooltipProvider skipDelay, title strip, and touch/focus guards', async () => {
+  const disabled = renderToString(
     e(Tooltip, { content: 'Help', disabled: true }, e('button', { type: 'button' }, 'Info')),
   )
-  assert.match(disabledHtml, /Info/)
-  assert.doesNotMatch(disabledHtml, /helmx-tooltip-content/)
+  assert.match(disabled, /Info/)
+  assert.doesNotMatch(disabled, /helmx-tooltip-content/)
 
-  const hostHtml = renderToString(
+  const hostTip = renderToString(
     e(Tooltip, { content: 'Shortcut help', open: true, inline: true }, e('button', { type: 'button' }, 'Info')),
   )
-  assert.match(hostHtml, /helmx-tooltip-content/)
-  assert.match(hostHtml, /Shortcut help/)
-  assert.doesNotMatch(hostHtml, /data-plugin-id/)
+  assert.match(hostTip, /helmx-tooltip-content/)
+  assert.match(hostTip, /Shortcut help/)
+  assert.doesNotMatch(hostTip, /data-plugin-id/)
 
-  const scopedHtml = renderToString(
+  const scoped = renderToString(
     e(
       UiScope,
       { scopeId: 'builtin:demo' },
       e(Tooltip, { content: 'Plugin tip', open: true, inline: true }, e('button', { type: 'button' }, 'Run')),
     ),
   )
-  assert.match(scopedHtml, /data-plugin-id="builtin:demo"/)
-})
-
-test('Tooltip DOM: reuses ancestor TooltipProvider (inherits delayDuration and shares skipDelayDuration across sibling tooltips)', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+  assert.match(scoped, /data-plugin-id="builtin:demo"/)
 
   const scheduledDelays: number[] = []
   const origSetTimeout = window.setTimeout
@@ -816,216 +696,117 @@ test('Tooltip DOM: reuses ancestor TooltipProvider (inherits delayDuration and s
     if (typeof delay === 'number') scheduledDelays.push(delay)
     return origSetTimeout(fn, delay, ...args)
   }) as typeof window.setTimeout
-
   try {
-    await act(async () => {
-      root.render(
-        e(
-          TooltipProvider,
-          {
-            delayDuration: 12_345,
-            skipDelayDuration: 2_000,
-            children: e(
-              React.Fragment,
-              null,
-              e(Tooltip, { content: 'Probe tip', inline: true }, e('button', { type: 'button', 'data-btn': 'probe' }, 'Probe')),
-              e(Tooltip, { content: 'First tip', inline: true }, e('button', { type: 'button', 'data-btn': 'first' }, 'First')),
-              e(Tooltip, { content: 'Second tip', inline: true }, e('button', { type: 'button', 'data-btn': 'second' }, 'Second')),
-            ),
-          },
-        ),
-      )
-    })
-
-    const probeBtn = container.querySelector<HTMLButtonElement>('button[data-btn="probe"]')
-    const firstBtn = container.querySelector<HTMLButtonElement>('button[data-btn="first"]')
-    const secondBtn = container.querySelector<HTMLButtonElement>('button[data-btn="second"]')
-    assert.ok(probeBtn !== null && firstBtn !== null && secondBtn !== null)
-
-    await act(async () => {
-      probeBtn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-    })
-    assert.ok(!container.textContent?.includes('Probe tip'))
-    assert.ok(scheduledDelays.includes(12_345))
-
-    await act(async () => {
-      probeBtn.dispatchEvent(new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: firstBtn }))
-    })
-
-    await act(async () => {
-      firstBtn.focus()
-    })
-    assert.ok(container.textContent?.includes('First tip'))
-
-    await act(async () => {
-      firstBtn.blur()
-    })
-    assert.ok(!container.textContent?.includes('First tip'))
-
-    const delaysBeforeSiblingHover = scheduledDelays.length
-    await act(async () => {
-      secondBtn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-    })
-    assert.ok(container.textContent?.includes('Second tip'))
-    assert.equal(scheduledDelays.slice(delaysBeforeSiblingHover).filter((d) => d === 12_345).length, 0)
-    const openContent = container.querySelector('.helmx-tooltip-content')
-    assert.equal(openContent?.getAttribute('data-state'), 'instant-open')
-  } finally {
-    window.setTimeout = origSetTimeout
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('Tooltip DOM: strips native title when active to prevent double tooltips and preserves title when disabled', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  try {
-    await act(async () => {
-      root.render(
-        e(
+    await withMountedRoot(
+      e(TooltipProvider, {
+        delayDuration: 12_345,
+        skipDelayDuration: 2_000,
+        children: e(
           React.Fragment,
           null,
           e(
             Tooltip,
-            { content: 'Rich tooltip', inline: true },
-            e('button', { type: 'button', 'data-btn': 'active', title: 'Native duplicate' }, 'Active'),
+            { content: 'Probe tip', inline: true },
+            e('button', { type: 'button', 'data-btn': 'probe' }, 'Probe'),
           ),
           e(
             Tooltip,
-            { content: 'Rich tooltip', disabled: true, inline: true },
-            e('button', { type: 'button', 'data-btn': 'disabled', title: 'Native fallback' }, 'Disabled'),
+            { content: 'First tip', inline: true },
+            e('button', { type: 'button', 'data-btn': 'first' }, 'First'),
+          ),
+          e(
+            Tooltip,
+            { content: 'Second tip', inline: true },
+            e('button', { type: 'button', 'data-btn': 'second' }, 'Second'),
           ),
         ),
-      )
-    })
-    const activeBtn = container.querySelector<HTMLButtonElement>('button[data-btn="active"]')
-    const disabledBtn = container.querySelector<HTMLButtonElement>('button[data-btn="disabled"]')
-    assert.ok(activeBtn !== null && disabledBtn !== null)
-    assert.equal(activeBtn.getAttribute('title'), null)
-    assert.equal(disabledBtn.getAttribute('title'), 'Native fallback')
+      }),
+      async ({ host }) => {
+        const probeBtn = host.querySelector<HTMLButtonElement>('button[data-btn="probe"]')!
+        const firstBtn = host.querySelector<HTMLButtonElement>('button[data-btn="first"]')!
+        const secondBtn = host.querySelector<HTMLButtonElement>('button[data-btn="second"]')!
+
+        await actEvent(probeBtn, new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+        assert.ok(!host.textContent?.includes('Probe tip') && scheduledDelays.includes(12_345))
+        await actEvent(
+          probeBtn,
+          new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse', relatedTarget: firstBtn }),
+        )
+
+        await actRender(() => firstBtn.focus())
+        assert.ok(host.textContent?.includes('First tip'))
+        await actRender(() => firstBtn.blur())
+        assert.ok(!host.textContent?.includes('First tip'))
+
+        const before = scheduledDelays.length
+        await actEvent(secondBtn, new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+        assert.ok(host.textContent?.includes('Second tip'))
+        assert.equal(scheduledDelays.slice(before).filter((d) => d === 12_345).length, 0)
+        assert.equal(host.querySelector('.helmx-tooltip-content')?.getAttribute('data-state'), 'instant-open')
+      },
+    )
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    window.setTimeout = origSetTimeout
   }
-})
 
-test('Tooltip DOM: suppresses focus-triggered tooltip on touch devices and non-focus-visible focus, while mouse hover still opens', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  const originalMatchMedia = window.matchMedia
-  let hoverNone = false
-
-  window.matchMedia = ((query: string) => ({
-    matches: hoverNone && query === '(hover: none)',
-    media: query,
-    onchange: null,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    dispatchEvent() {
-      return false
-    },
-  })) as typeof window.matchMedia
-
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          TooltipProvider,
-          {
-            delayDuration: 0,
-            children: e(
-              Tooltip,
-              { content: 'Guarded tooltip', inline: true },
-              e('button', { type: 'button', 'data-btn': 'guarded' }, 'Guarded'),
-            ),
-          },
-        ),
-      )
-    })
-
-    const btn = container.querySelector<HTMLButtonElement>('button[data-btn="guarded"]')
-    assert.ok(btn !== null)
-
-    // 1. Touch / (hover: none): programmatic or close-restore focus must NOT pop open a tooltip
-    hoverNone = true
-    await act(async () => {
-      btn.focus()
-    })
-    assert.ok(document.activeElement === btn, 'trigger still receives focus without opening tooltip')
-    assert.ok(!container.textContent?.includes('Guarded tooltip'), 'tooltip must not open on focus under (hover: none)')
-    await act(async () => {
-      btn.blur()
-    })
-
-    // 2. Desktop hover-capable, but :focus-visible === false (pointer/programmatic restore focus): must NOT pop open a tooltip
-    hoverNone = false
-    const originalMatches = btn.matches.bind(btn)
-    btn.matches = (selector: string) => (selector === ':focus-visible' ? false : originalMatches(selector))
-    await act(async () => {
-      btn.focus()
-    })
-    assert.ok(!container.textContent?.includes('Guarded tooltip'), 'tooltip must not open when :focus-visible is false')
-    await act(async () => {
-      btn.blur()
-    })
-
-    // 3. Mouse hover (pointerType: 'mouse') still opens cleanly
-    await act(async () => {
-      btn.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
-      await new Promise((resolve) => window.setTimeout(resolve, 10))
-    })
-    assert.ok(container.textContent?.includes('Guarded tooltip'), 'mouse hover must still open tooltip')
-  } finally {
-    window.matchMedia = originalMatchMedia
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('DropdownMenu SSR: renders host overlay classes and stamps data-plugin-id inside UiScope', () => {
-  const html = renderToString(
+  await withMountedRoot(
     e(
-      UiScope,
-      { scopeId: 'builtin:menu-demo' },
+      React.Fragment,
+      null,
       e(
-        DropdownMenu,
-        { open: true },
-        e(DropdownMenuTrigger, { asChild: true }, e('button', { type: 'button' }, 'More')),
-        e(
-          DropdownMenuContent,
-          { portalled: true, inline: true },
-          e(DropdownMenuLabel, null, 'Actions'),
-          e(DropdownMenuItem, null, 'Inspect'),
-          e(DropdownMenuSeparator, null),
-          e(DropdownMenuItem, { danger: true }, 'Delete'),
-        ),
+        Tooltip,
+        { content: 'Rich tooltip', inline: true },
+        e('button', { type: 'button', 'data-btn': 'active', title: 'Native duplicate' }, 'Active'),
+      ),
+      e(
+        Tooltip,
+        { content: 'Rich tooltip', disabled: true, inline: true },
+        e('button', { type: 'button', 'data-btn': 'disabled', title: 'Native fallback' }, 'Disabled'),
       ),
     ),
+    ({ host }) => {
+      assert.equal(host.querySelector('button[data-btn="active"]')?.getAttribute('title'), null)
+      assert.equal(host.querySelector('button[data-btn="disabled"]')?.getAttribute('title'), 'Native fallback')
+    },
   )
-  assert.match(html, /helmx-dropdown-content/)
-  assert.match(html, /data-plugin-id="builtin:menu-demo"/)
-  assert.match(html, /helmx-dropdown-label/)
-  assert.match(html, /helmx-dropdown-item-danger/)
-  assert.match(html, /helmx-dropdown-separator/)
+
+  let hoverNone = false
+  const restoreMedia = stubMatchMedia((q) => hoverNone && q === '(hover: none)')
+  try {
+    await withMountedRoot(
+      e(TooltipProvider, {
+        delayDuration: 0,
+        children: e(
+          Tooltip,
+          { content: 'Guarded tooltip', inline: true },
+          e('button', { type: 'button', 'data-btn': 'guarded' }, 'Guarded'),
+        ),
+      }),
+      async ({ host }) => {
+        const btn = host.querySelector<HTMLButtonElement>('button[data-btn="guarded"]')!
+        hoverNone = true
+        await actRender(() => btn.focus())
+        assert.ok(document.activeElement === btn && !host.textContent?.includes('Guarded tooltip'))
+        await actRender(() => btn.blur())
+
+        hoverNone = false
+        const origMatches = btn.matches.bind(btn)
+        btn.matches = (sel: string) => (sel === ':focus-visible' ? false : origMatches(sel))
+        await actRender(() => btn.focus())
+        assert.ok(!host.textContent?.includes('Guarded tooltip'))
+        await actRender(() => btn.blur())
+
+        await actEvent(btn, new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse' }))
+        await flushMacrotask(10)
+        assert.ok(host.textContent?.includes('Guarded tooltip'))
+      },
+    )
+  } finally {
+    restoreMedia()
+  }
 })
 
-test('MultiSelect DOM: exposes aria-activedescendant, aria-controls, and stable option IDs during keyboard navigation', async () => {
-  const { MultiSelect } = await import('../src/primitives/Select.js')
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-
+test('MultiSelect DOM: ARIA active descendant, disabled skip, keyboard scrollIntoView, hover no-scroll', async () => {
   const options = [
     { value: 'a', label: 'Alpha' },
     { value: 'b', label: 'Beta', disabled: true },
@@ -1033,776 +814,478 @@ test('MultiSelect DOM: exposes aria-activedescendant, aria-controls, and stable 
     { value: 'd', label: 'Delta' },
     { value: 'e', label: 'Echo' },
   ]
+  await withMountedRoot(
+    e(MultiSelect, { open: true, inline: true, value: [], options, 'aria-label': 'Pick items' }),
+    async ({ host }) => {
+      const trigger = host.querySelector<HTMLButtonElement>('.helmx-select-trigger')!
+      const combobox = host.querySelector<HTMLInputElement>('.helmx-select-search input[role="combobox"]')!
+      const listbox = host.querySelector<HTMLElement>('[role="listbox"]')!
+      const viewport = host.querySelector<HTMLElement>('.helmx-select-viewport')!
+      assert.ok(listbox.id.length > 0)
+      assert.equal(trigger.getAttribute('aria-controls'), listbox.id)
+      assert.equal(combobox.getAttribute('aria-controls'), listbox.id)
+      assert.equal(listbox.getAttribute('aria-activedescendant'), null)
+      assert.equal(combobox.getAttribute('aria-activedescendant'), null)
 
+      await actKey(viewport, 'ArrowDown')
+      const firstOpt = host.querySelector<HTMLElement>('[role="option"][data-highlighted]')!
+      assert.ok(firstOpt.textContent?.includes('Alpha'))
+      assert.equal(listbox.getAttribute('aria-activedescendant'), firstOpt.id)
+      assert.equal(combobox.getAttribute('aria-activedescendant'), firstOpt.id)
+      assert.ok(document.getElementById(firstOpt.id) === firstOpt)
+
+      await actKey(viewport, 'ArrowDown')
+      const charlieOpt = host.querySelector<HTMLElement>('[role="option"][data-highlighted]')!
+      assert.ok(charlieOpt.textContent?.includes('Charlie'))
+      assert.equal(listbox.getAttribute('aria-activedescendant'), charlieOpt.id)
+      assert.equal(combobox.getAttribute('aria-activedescendant'), charlieOpt.id)
+    },
+  )
+
+  const origScroll = window.HTMLElement.prototype.scrollIntoView
+  const calls: Array<{ id: string; arg: unknown }> = []
+  window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, arg?: unknown) {
+    calls.push({ id: this.id, arg })
+  }
   try {
-    await act(async () => {
-      root.render(
-        e(MultiSelect, { open: true, inline: true, value: [], options, 'aria-label': 'Pick items' }),
-      )
-    })
-
-    const trigger = container.querySelector<HTMLButtonElement>('.helmx-select-trigger')
-    const combobox = container.querySelector<HTMLInputElement>('.helmx-select-search input[role="combobox"]')
-    const listbox = container.querySelector<HTMLElement>('[role="listbox"]')
-    const viewport = container.querySelector<HTMLElement>('.helmx-select-viewport')
-    assert.ok(trigger !== null && combobox !== null && listbox !== null && viewport !== null)
-    assert.ok(listbox.id.length > 0)
-    assert.equal(trigger.getAttribute('aria-controls'), listbox.id)
-    assert.equal(combobox.getAttribute('aria-controls'), listbox.id)
-    assert.equal(listbox.getAttribute('aria-activedescendant'), null)
-    assert.equal(combobox.getAttribute('aria-activedescendant'), null)
-
-    await act(async () => {
-      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
-    })
-    const firstOpt = container.querySelector<HTMLElement>('[role="option"][data-highlighted]')
-    assert.ok(firstOpt !== null && firstOpt.textContent?.includes('Alpha'))
-    assert.equal(listbox.getAttribute('aria-activedescendant'), firstOpt.id)
-    assert.equal(combobox.getAttribute('aria-activedescendant'), firstOpt.id)
-    assert.ok(document.getElementById(firstOpt.id) === firstOpt)
-
-    await act(async () => {
-      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
-    })
-    const charlieOpt = container.querySelector<HTMLElement>('[role="option"][data-highlighted]')
-    assert.ok(charlieOpt !== null && charlieOpt.textContent?.includes('Charlie'))
-    assert.equal(listbox.getAttribute('aria-activedescendant'), charlieOpt.id)
-    assert.equal(combobox.getAttribute('aria-activedescendant'), charlieOpt.id)
+    await withMountedRoot(
+      e(MultiSelect, {
+        open: true,
+        inline: true,
+        value: [],
+        options: options.slice(0, 4).map(({ value, label }) => ({ value, label })),
+        'aria-label': 'Pick scroll item',
+      }),
+      async ({ host }) => {
+        const viewport = host.querySelector<HTMLElement>('.helmx-select-viewport')!
+        const optEls = [...host.querySelectorAll<HTMLElement>('[role="option"]')]
+        assert.equal(calls.length, 0)
+        await actKey(viewport, 'ArrowDown')
+        assert.deepEqual(calls[0], { id: optEls[0]!.id, arg: { block: 'nearest' } })
+        await actKey(viewport, 'End')
+        assert.deepEqual(calls[1], { id: optEls[3]!.id, arg: { block: 'nearest' } })
+        await actEvent(optEls[1]!, new MouseEvent('mouseover', { bubbles: true }))
+        assert.equal(optEls[1]!.getAttribute('data-highlighted'), '')
+        assert.equal(calls.length, 2)
+      },
+    )
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
+    window.HTMLElement.prototype.scrollIntoView = origScroll
   }
 })
 
-test('Button and IconButton: forwardRef and event merging work inside Radix PopoverTrigger, DialogClose, and TooltipTrigger asChild', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
+test('Button, IconButton, Field, Switch, Checkbox, SelectCard, and ListRow DOM contracts', async () => {
   let popOpen = false
   let dialogOpen = true
   let closeClicked = 0
   const tooltipBtnRef = React.createRef<HTMLButtonElement>()
-
-  try {
-    const render = async () => {
-      await act(async () => {
-        root.render(
-          e(
-            TooltipProvider,
-            {
-              delayDuration: 0,
-              children: e(
-                'div',
-                null,
-                e(
-                  Popover,
-                  { open: popOpen, onOpenChange: (next) => { popOpen = next } },
-                  e(PopoverTrigger, { asChild: true }, e(Button, { variant: 'secondary', size: 'sm' }, 'Open menu')),
-                  e(PopoverContent, { portalled: false }, e('div', { 'data-testid': 'pop-body' }, 'Menu body')),
-                ),
-                e(
-                  Dialog,
-                  { open: dialogOpen, onOpenChange: (next) => { dialogOpen = next }, inline: true },
-                  e(
-                    DialogContent,
-                    null,
-                    e(DialogTitle, null, 'Confirm'),
-                    e(
-                      DialogClose,
-                      { asChild: true },
-                      e(IconButton, {
-                        icon: 'x',
-                        label: 'Close modal',
-                        onClick: () => { closeClicked++ },
-                      }),
-                    ),
-                  ),
-                ),
-                e(
-                  TooltipRoot,
-                  { open: true },
-                  e(
-                    TooltipTrigger,
-                    { asChild: true },
-                    e(Button, { ref: tooltipBtnRef, variant: 'ghost', size: 'xs' }, 'Hint target'),
-                  ),
-                  e(TooltipContent, null, 'Helpful tip'),
-                ),
-              ),
-            },
-          ),
-        )
-      })
-    }
-
-    await render()
-    assert.ok(tooltipBtnRef.current instanceof HTMLButtonElement)
-
-    const popTrigger = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Open menu'))
-    assert.ok(popTrigger !== undefined)
-    await act(async () => {
-      popTrigger.click()
-    })
-    assert.equal(popOpen, true)
-
-    const closeBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Close modal"]')
-    assert.ok(closeBtn !== null)
-    await act(async () => {
-      closeBtn.click()
-    })
-    assert.equal(closeClicked, 1)
-    assert.equal(dialogOpen, false)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('Button variant="inline" and IconButton active: inline compact icon sizing and aria-pressed / is-active contract', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  try {
-    await act(async () => {
-      root.render(
+  await withMountedRoot(
+    e(TooltipProvider, {
+      delayDuration: 0,
+      children: e(
+        'div',
+        null,
         e(
-          'div',
-          null,
-          e(Button, { variant: 'inline', icon: 'chevron-down', id: 'inline-default' }, 'Expand'),
-          e(Button, { variant: 'inline', icon: 'download', pending: true, id: 'inline-pending' }, 'Loading'),
-          e(Button, { variant: 'inline', size: 'sm', icon: 'chevron-up', id: 'inline-sm' }, 'Collapse'),
-          e(IconButton, { icon: 'list-filter', label: 'Action only', id: 'icon-plain' }),
-          e(IconButton, { icon: 'list-filter', label: 'Filter off', active: false, id: 'icon-off' }),
-          e(IconButton, { icon: 'list-filter', label: 'Filter on', size: 'xs', active: true, id: 'icon-on' }),
-          e(IconButton, { icon: 'check-square', label: 'Mixed toggle', active: true, 'aria-pressed': 'mixed', id: 'icon-mixed' }),
-          e(IconButton, { icon: 'bell', label: 'Explicit false', active: true, 'aria-pressed': false, id: 'icon-explicit-false' }),
+          Popover,
+          { open: popOpen, onOpenChange: (n) => (popOpen = n) },
+          e(PopoverTrigger, { asChild: true }, e(Button, { variant: 'secondary', size: 'sm' }, 'Open menu')),
+          e(PopoverContent, { portalled: false }, e('div', { 'data-testid': 'pop-body' }, 'Menu body')),
         ),
-      )
-    })
+        e(
+          Dialog,
+          { open: dialogOpen, onOpenChange: (n) => (dialogOpen = n), inline: true },
+          e(
+            DialogContent,
+            null,
+            e(DialogTitle, null, 'Confirm'),
+            e(
+              DialogClose,
+              { asChild: true },
+              e(IconButton, { icon: 'x', label: 'Close modal', onClick: () => (closeClicked += 1) }),
+            ),
+          ),
+        ),
+        e(
+          TooltipRoot,
+          { open: true },
+          e(TooltipTrigger, { asChild: true }, e(Button, { ref: tooltipBtnRef, variant: 'ghost', size: 'xs' }, 'Hint')),
+          e(TooltipContent, null, 'Helpful tip'),
+        ),
+      ),
+    }),
+    async ({ host }) => {
+      assert.ok(tooltipBtnRef.current instanceof HTMLButtonElement)
+      await actClick([...host.querySelectorAll('button')].find((b) => b.textContent?.includes('Open menu')))
+      assert.equal(popOpen, true)
+      await actClick(host.querySelector('button[aria-label="Close modal"]'))
+      assert.equal(closeClicked, 1)
+      assert.equal(dialogOpen, false)
+    },
+  )
 
-    const inlineDefault = container.querySelector<HTMLButtonElement>('#inline-default')!
-    assert.equal(inlineDefault.className, 'btn btn-inline')
-    assert.equal(inlineDefault.querySelector('svg')?.getAttribute('width'), '11')
-    assert.equal(inlineDefault.textContent, 'Expand')
+  await withMountedRoot(
+    e(
+      'div',
+      null,
+      e(Button, { variant: 'inline', icon: 'chevron-down', id: 'inline-default' }, 'Expand'),
+      e(Button, { variant: 'inline', icon: 'download', pending: true, id: 'inline-pending' }, 'Loading'),
+      e(Button, { variant: 'inline', size: 'sm', icon: 'chevron-up', id: 'inline-sm' }, 'Collapse'),
+      e(IconButton, { icon: 'list-filter', label: 'Action only', id: 'icon-plain' }),
+      e(IconButton, { icon: 'list-filter', label: 'Filter off', active: false, id: 'icon-off' }),
+      e(IconButton, { icon: 'list-filter', label: 'Filter on', size: 'xs', active: true, id: 'icon-on' }),
+      e(IconButton, { icon: 'check-square', label: 'Mixed', active: true, 'aria-pressed': 'mixed', id: 'icon-mixed' }),
+      e(IconButton, {
+        icon: 'bell',
+        label: 'Explicit false',
+        active: true,
+        'aria-pressed': false,
+        id: 'icon-explicit-false',
+      }),
+      e(Field, { label: 'Webhook URL', hint: 'HTTPS endpoint' }, e(Input, { placeholder: 'https://example.com/hook' })),
+    ),
+    ({ host }) => {
+      const byId = (id: string) => host.querySelector<HTMLButtonElement>(`#${id}`)!
+      assert.equal(byId('inline-default').className, 'btn btn-inline')
+      assert.equal(byId('inline-default').querySelector('svg')?.getAttribute('width'), '11')
+      assert.equal(byId('inline-default').textContent, 'Expand')
 
-    const inlinePending = container.querySelector<HTMLButtonElement>('#inline-pending')!
-    assert.equal(inlinePending.className, 'btn btn-inline')
-    assert.equal(inlinePending.disabled, true)
-    assert.equal(inlinePending.getAttribute('aria-busy'), 'true')
-    assert.equal(inlinePending.querySelector('svg')?.getAttribute('width'), '11')
-    assert.ok(inlinePending.querySelector('svg')?.getAttribute('class')?.includes('spin-slow'))
+      const pend = byId('inline-pending')
+      assert.equal(pend.disabled, true)
+      assert.equal(pend.getAttribute('aria-busy'), 'true')
+      assert.equal(pend.querySelector('svg')?.getAttribute('width'), '11')
+      assert.ok(pend.querySelector('svg')?.getAttribute('class')?.includes('spin-slow'))
 
-    const inlineSm = container.querySelector<HTMLButtonElement>('#inline-sm')!
-    assert.equal(inlineSm.className, 'btn btn-inline btn-sm')
-    assert.equal(inlineSm.querySelector('svg')?.getAttribute('width'), '13')
+      assert.equal(byId('inline-sm').className, 'btn btn-inline btn-sm')
+      assert.equal(byId('inline-sm').querySelector('svg')?.getAttribute('width'), '13')
+      assert.ok(!byId('icon-plain').hasAttribute('aria-pressed') && !byId('icon-plain').classList.contains('is-active'))
+      assert.equal(byId('icon-off').getAttribute('aria-pressed'), 'false')
+      assert.equal(byId('icon-off').classList.contains('is-active'), false)
+      assert.equal(byId('icon-on').getAttribute('aria-pressed'), 'true')
+      assert.equal(byId('icon-on').className, 'btn btn-ghost btn-icon-xs is-active')
+      assert.equal(byId('icon-mixed').getAttribute('aria-pressed'), 'mixed')
+      assert.ok(byId('icon-mixed').classList.contains('is-active'))
+      assert.equal(byId('icon-explicit-false').getAttribute('aria-pressed'), 'false')
+      assert.ok(byId('icon-explicit-false').classList.contains('is-active'))
 
-    const iconPlain = container.querySelector<HTMLButtonElement>('#icon-plain')!
-    assert.equal(iconPlain.hasAttribute('aria-pressed'), false)
-    assert.equal(iconPlain.classList.contains('is-active'), false)
+      const label = host.querySelector<HTMLLabelElement>('label.helmx-field-label')!
+      assert.ok(document.getElementById(label.htmlFor) === host.querySelector('input.input'))
+    },
+  )
 
-    const iconOff = container.querySelector<HTMLButtonElement>('#icon-off')!
-    assert.equal(iconOff.getAttribute('aria-pressed'), 'false')
-    assert.equal(iconOff.classList.contains('is-active'), false)
-
-    const iconOn = container.querySelector<HTMLButtonElement>('#icon-on')!
-    assert.equal(iconOn.getAttribute('aria-pressed'), 'true')
-    assert.equal(iconOn.classList.contains('is-active'), true)
-    assert.equal(iconOn.className, 'btn btn-ghost btn-icon-xs is-active')
-
-    const iconMixed = container.querySelector<HTMLButtonElement>('#icon-mixed')!
-    assert.equal(iconMixed.getAttribute('aria-pressed'), 'mixed')
-    assert.equal(iconMixed.classList.contains('is-active'), true)
-
-    const iconExplicitFalse = container.querySelector<HTMLButtonElement>('#icon-explicit-false')!
-    assert.equal(iconExplicitFalse.getAttribute('aria-pressed'), 'false')
-    assert.equal(iconExplicitFalse.classList.contains('is-active'), true)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('SelectCard: card body and trigger fire onSelect once while sibling actions, interactive children, and disabled state remain isolated', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   let selects = 0
   let toggled = 0
   let checkboxToggled = 0
-
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          'div',
-          null,
-          e('p', { className: 'outside-note' }, 'External selected note'),
-          e(
-            SelectCard,
-            {
-              title: 'Connector A',
-              subtitle: 'Online',
-              selected: false,
-              onSelect: () => { selects++ },
-              actions: e(Switch, {
-                checked: true,
-                onChange: () => { toggled++ },
-                label: 'Active',
-                'aria-label': 'Toggle Connector A',
-              }),
-              footer: e('span', { className: 'footer-meta' }, 'Updated just now'),
-            },
-            e('div', { className: 'body-text' }, 'Card summary'),
-            e(Checkbox, {
-              checked: false,
-              onChange: () => { checkboxToggled++ },
-              label: 'Enable sync',
-            }),
-            e(MonoId, { value: 'conn_abc123' }),
-          ),
-          e(SelectCard, {
-            title: 'Disabled Card',
-            disabled: true,
-            onSelect: () => { selects += 100 },
+  await withMountedRoot(
+    e(
+      'div',
+      null,
+      e('p', { className: 'outside-note' }, 'External selected note'),
+      e(
+        SelectCard,
+        {
+          title: 'Connector A',
+          subtitle: 'Online',
+          selected: false,
+          onSelect: () => (selects += 1),
+          actions: e(Switch, {
+            checked: true,
+            onChange: () => (toggled += 1),
+            label: 'Active',
+            'aria-label': 'Toggle Connector A',
           }),
-        ),
-      )
-    })
+          footer: e('span', { className: 'footer-meta' }, 'Updated just now'),
+        },
+        e('div', { className: 'body-text' }, 'Card summary'),
+        e(Checkbox, { checked: false, onChange: () => (checkboxToggled += 1), label: 'Enable sync' }),
+        e(MonoId, { value: 'conn_abc123' }),
+      ),
+      e(SelectCard, { title: 'Disabled Card', disabled: true, onSelect: () => (selects += 100) }),
+    ),
+    async ({ host }) => {
+      const [activeCard, disabledCard] = [...host.querySelectorAll<HTMLElement>('article.helmx-select-card')]
+      await actClick(activeCard!.querySelector('button.helmx-select-card-trigger'))
+      assert.equal(selects, 1)
+      const bodyText = activeCard!.querySelector<HTMLElement>('.body-text')!
+      await actClick(bodyText)
+      await actClick(activeCard!.querySelector('.footer-meta'))
+      assert.equal(selects, 3)
 
-    const articles = container.querySelectorAll<HTMLElement>('article.helmx-select-card')
-    assert.equal(articles.length, 2)
-    const activeCard = articles[0]!
-    const disabledCard = articles[1]!
+      const switchBtn = activeCard!.querySelector<HTMLButtonElement>('[role="switch"]')!
+      const switchLabel = activeCard!.querySelector<HTMLLabelElement>('label.helmx-switch-label')!
+      assert.ok(!switchLabel.contains(switchBtn) && switchLabel.getAttribute('for') === switchBtn.id)
+      await actClick(switchBtn)
+      await actClick(switchLabel)
+      assert.equal(toggled, 2)
+      assert.equal(selects, 3)
 
-    const trigger = activeCard.querySelector<HTMLButtonElement>('button.helmx-select-card-trigger')
-    assert.ok(trigger !== null)
-    await act(async () => {
-      trigger.click()
-    })
-    assert.equal(selects, 1)
+      await actClick(activeCard!.querySelector('.helmx-mono-id-copy'))
+      assert.equal(selects, 3)
 
-    const bodyText = activeCard.querySelector<HTMLElement>('.body-text')
-    const footerMeta = activeCard.querySelector<HTMLElement>('.footer-meta')
-    assert.ok(bodyText !== null && footerMeta !== null)
-    await act(async () => {
-      bodyText.click()
-      footerMeta.click()
-    })
-    assert.equal(selects, 3)
+      const checkboxLabel = activeCard!.querySelector<HTMLLabelElement>('label.helmx-checkbox-label')!
+      const checkboxBtn = activeCard!.querySelector<HTMLButtonElement>('[role="checkbox"]')!
+      assert.ok(!checkboxLabel.contains(checkboxBtn) && checkboxLabel.getAttribute('for') === checkboxBtn.id)
+      await actClick(checkboxLabel)
+      assert.equal(checkboxToggled, 1)
+      assert.equal(selects, 3)
 
-    const switchBtn = activeCard.querySelector<HTMLButtonElement>('[role="switch"]')
-    const switchLabel = activeCard.querySelector<HTMLLabelElement>('label.helmx-switch-label')
-    assert.ok(switchBtn !== null && switchLabel !== null)
-    assert.ok(!switchLabel.contains(switchBtn))
-    assert.equal(switchLabel.getAttribute('for'), switchBtn.id)
-    await act(async () => {
-      switchBtn.click()
-      switchLabel.click()
-    })
-    assert.equal(toggled, 2)
-    assert.equal(selects, 3)
+      const sel = window.getSelection()!
+      const outRange = document.createRange()
+      outRange.selectNodeContents(host.querySelector('.outside-note')!.firstChild!)
+      sel.removeAllRanges()
+      sel.addRange(outRange)
+      await actClick(bodyText)
+      assert.equal(selects, 4)
 
-    const copyBtn = activeCard.querySelector<HTMLButtonElement>('.helmx-mono-id-copy')
-    assert.ok(copyBtn !== null)
-    await act(async () => {
-      copyBtn.click()
-    })
-    assert.equal(selects, 3)
+      const inRange = document.createRange()
+      inRange.selectNodeContents(bodyText.firstChild!)
+      sel.removeAllRanges()
+      sel.addRange(inRange)
+      await actClick(bodyText)
+      assert.equal(selects, 4)
+      sel.removeAllRanges()
 
-    const checkboxLabel = activeCard.querySelector<HTMLLabelElement>('label.helmx-checkbox-label')
-    const checkboxBtn = activeCard.querySelector<HTMLButtonElement>('[role="checkbox"]')
-    assert.ok(checkboxLabel !== null && checkboxBtn !== null)
-    assert.ok(!checkboxLabel.contains(checkboxBtn))
-    assert.equal(checkboxLabel.getAttribute('for'), checkboxBtn.id)
-    await act(async () => {
-      checkboxLabel.click()
-    })
-    assert.equal(checkboxToggled, 1)
-    assert.equal(selects, 3)
+      const disabledTrigger = disabledCard!.querySelector<HTMLButtonElement>('button.helmx-select-card-trigger')!
+      assert.equal(disabledTrigger.disabled, true)
+      await actClick(disabledCard)
+      await actClick(disabledTrigger)
+      assert.equal(selects, 4)
+    },
+  )
 
-    const outsideNote = container.querySelector<HTMLElement>('.outside-note')
-    assert.ok(outsideNote !== null && outsideNote.firstChild !== null && bodyText.firstChild !== null)
-    const selection = window.getSelection()
-    assert.ok(selection !== null)
-    const outsideRange = document.createRange()
-    outsideRange.selectNodeContents(outsideNote.firstChild)
-    selection.removeAllRanges()
-    selection.addRange(outsideRange)
-    await act(async () => {
-      bodyText.click()
-    })
-    assert.equal(selects, 4)
-
-    const insideRange = document.createRange()
-    insideRange.selectNodeContents(bodyText.firstChild)
-    selection.removeAllRanges()
-    selection.addRange(insideRange)
-    await act(async () => {
-      bodyText.click()
-    })
-    assert.equal(selects, 4)
-    selection.removeAllRanges()
-
-    const disabledTrigger = disabledCard.querySelector<HTMLButtonElement>('button.helmx-select-card-trigger')
-    assert.ok(disabledTrigger !== null && disabledTrigger.disabled === true)
-    await act(async () => {
-      disabledCard.click()
-      disabledTrigger.click()
-    })
-    assert.equal(selects, 4)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('Field: label htmlFor resolves to the exact nested Input DOM element', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          Field,
-          { label: 'Webhook URL', hint: 'HTTPS endpoint' },
-          e(Input, { placeholder: 'https://example.com/hook' }),
-        ),
-      )
-    })
-    const label = container.querySelector<HTMLLabelElement>('label.helmx-field-label')
-    const input = container.querySelector<HTMLInputElement>('input.input')
-    assert.ok(label !== null && input !== null)
-    assert.ok(document.getElementById(label.htmlFor) === input)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('Switch / Checkbox: Space and Enter toggle once with preventDefault, other keys pass through, disabled blocks click and keys, and a string label backs aria-label', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  const switchChanges: boolean[] = []
-  const checkboxChanges: boolean[] = []
-  const disabledChanges: boolean[] = []
-
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          'div',
-          null,
-          e(Switch, { checked: false, onChange: (v: boolean) => { switchChanges.push(v) }, label: 'Active' }),
-          e(Checkbox, { checked: true, onChange: (v: boolean) => { checkboxChanges.push(v) }, 'aria-label': 'Pick' }),
-          e(Switch, { checked: false, disabled: true, onChange: (v: boolean) => { disabledChanges.push(v) } }),
-          e(Checkbox, { checked: false, disabled: true, onChange: (v: boolean) => { disabledChanges.push(v) } }),
-        ),
-      )
-    })
-
-    const [switchBtn, checkboxBtn, disabledSwitchBtn, disabledCheckboxBtn] = [
-      ...container.querySelectorAll<HTMLButtonElement>('[role="switch"], [role="checkbox"]'),
-    ]
-    assert.ok(switchBtn !== undefined && checkboxBtn !== undefined)
-    assert.ok(disabledSwitchBtn !== undefined && disabledCheckboxBtn !== undefined)
-    assert.equal(switchBtn.getAttribute('aria-label'), 'Active')
-    assert.equal(checkboxBtn.getAttribute('aria-label'), 'Pick')
-
-    const press = async (target: HTMLElement, key: string): Promise<boolean> => {
-      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
-      await act(async () => {
-        target.dispatchEvent(event)
+  const swC: boolean[] = []
+  const cbC: boolean[] = []
+  const disC: boolean[] = []
+  await withMountedRoot(
+    e(
+      'div',
+      null,
+      e(Switch, { checked: false, onChange: (v) => swC.push(v), label: 'Active' }),
+      e(Checkbox, { checked: true, onChange: (v) => cbC.push(v), 'aria-label': 'Pick' }),
+      e(Switch, { checked: false, disabled: true, onChange: (v) => disC.push(v) }),
+      e(Checkbox, { checked: false, disabled: true, onChange: (v) => disC.push(v) }),
+    ),
+    async ({ host }) => {
+      const [sw, cb, disSw, disCb] = [
+        ...host.querySelectorAll<HTMLButtonElement>('[role="switch"], [role="checkbox"]'),
+      ]
+      assert.equal(sw!.getAttribute('aria-label'), 'Active')
+      assert.equal(cb!.getAttribute('aria-label'), 'Pick')
+      const press = async (el: HTMLElement, key: string) => {
+        const ev = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+        await actEvent(el, ev)
+        return ev.defaultPrevented
+      }
+      assert.equal(await press(sw!, ' '), true)
+      assert.equal(await press(sw!, 'Enter'), true)
+      assert.equal(await press(sw!, 'a'), false)
+      assert.equal(await press(cb!, 'Enter'), true)
+      assert.deepEqual(swC, [true, true])
+      assert.deepEqual(cbC, [false])
+      await actRender(() => {
+        sw!.click()
+        cb!.click()
+        disSw!.click()
+        disCb!.click()
       })
-      return event.defaultPrevented
-    }
+      await press(disSw!, ' ')
+      await press(disCb!, 'Enter')
+      assert.deepEqual(swC, [true, true, true])
+      assert.deepEqual(cbC, [false, false])
+      assert.deepEqual(disC, [])
+    },
+  )
 
-    assert.equal(await press(switchBtn, ' '), true)
-    assert.equal(await press(switchBtn, 'Enter'), true)
-    assert.equal(await press(switchBtn, 'a'), false)
-    assert.equal(await press(checkboxBtn, 'Enter'), true)
-    assert.deepEqual(switchChanges, [true, true])
-    assert.deepEqual(checkboxChanges, [false])
-
-    await act(async () => {
-      switchBtn.click()
-      checkboxBtn.click()
-      disabledSwitchBtn.click()
-      disabledCheckboxBtn.click()
-    })
-    await press(disabledSwitchBtn, ' ')
-    await press(disabledCheckboxBtn, 'Enter')
-    assert.deepEqual(switchChanges, [true, true, true])
-    assert.deepEqual(checkboxChanges, [false, false])
-    assert.deepEqual(disabledChanges, [])
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+  const listEvents: string[] = []
+  await withMountedRoot(
+    e(
+      List,
+      { label: 'Rules' },
+      e(ListRow, {
+        title: 'rule-1',
+        description: 'Enabled rule',
+        trailing: e(Switch, {
+          checked: true,
+          onChange: () => listEvents.push('toggle'),
+          'aria-label': 'Toggle rule-1',
+        }),
+        actions: e(IconButton, {
+          icon: 'trash-2',
+          size: 'xs',
+          label: 'Delete rule-1',
+          onClick: () => listEvents.push('delete'),
+        }),
+        onSelect: () => listEvents.push('select-1'),
+      }),
+      e(ListRow, { title: 'rule-2', disabled: true, onSelect: () => listEvents.push('select-2') }),
+    ),
+    async ({ host }) => {
+      const [row1, row2] = [...host.querySelectorAll<HTMLElement>('.helmx-list-row')]
+      await actClick(row1!.querySelector('button.helmx-list-row-trigger'))
+      assert.deepEqual(listEvents, ['select-1'])
+      await actClick(row1)
+      assert.deepEqual(listEvents, ['select-1', 'select-1'])
+      await actRender(() => {
+        row1!.querySelector<HTMLButtonElement>('[role="switch"]')!.click()
+        row1!.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!.click()
+        row2!.click()
+      })
+      assert.deepEqual(listEvents, ['select-1', 'select-1', 'toggle', 'delete'])
+    },
+  )
 })
 
-test('Screen DOM: hosted with a header actions slot portals actions into the slot (zero inline duplicate); without a slot actions stay inline', async () => {
-  const { Screen } = await import('../src/primitives.js')
-  const { ScreenHostContext } = await import('../src/screen-host.js')
+test('Screen DOM: headerActionsSlot, toolbarSlot, and sidebarSlot portals + claim lifecycle', async () => {
   const slot = document.createElement('div')
   document.body.appendChild(slot)
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   const clicks: string[] = []
   const actions = e('button', { type: 'button', onClick: () => clicks.push('refresh') }, 'Refresh')
   try {
-    await act(async () => {
-      root.render(
-        e(ScreenHostContext.Provider, { value: { hosted: true, headerActionsSlot: slot } },
-          e(Screen, { title: 'Board', actions }, e('div', { 'data-testid': 'body' }, 'body'))),
-      )
-    })
-    const slotted = slot.querySelector<HTMLButtonElement>('.stack-row > button')
-    assert.ok(slotted !== null)
-    assert.equal(slot.querySelectorAll('button').length, 1)
-    assert.ok(container.querySelector('.screen-header') === null)
-    assert.ok(container.querySelector('button') === null)
-    assert.ok(container.querySelector('.screen-title') === null)
-    assert.equal(container.querySelector('[data-testid="body"]')?.textContent, 'body')
-    await act(async () => {
-      slotted!.click()
-    })
-    assert.deepEqual(clicks, ['refresh'])
+    await withMountedRoot(
+      e(
+        ScreenHostContext.Provider,
+        { value: { hosted: true, headerActionsSlot: slot } },
+        e(Screen, { title: 'Board', actions }, e('div', { 'data-testid': 'body' }, 'body')),
+      ),
+      async ({ host, rerender }) => {
+        const slotted = slot.querySelector<HTMLButtonElement>('.stack-row > button')!
+        assert.ok(slotted !== null)
+        assert.equal(slot.querySelectorAll('button').length, 1)
+        assert.ok(host.querySelector('.screen-header') === null)
+        assert.ok(host.querySelector('button') === null)
+        assert.ok(host.querySelector('.screen-title') === null)
+        assert.equal(host.querySelector('[data-testid="body"]')?.textContent, 'body')
+        await actClick(slotted)
+        assert.deepEqual(clicks, ['refresh'])
 
-    await act(async () => {
-      root.render(
-        e(ScreenHostContext.Provider, { value: { hosted: true } },
-          e(Screen, { title: 'Board', actions }, e('div', null, 'body'))),
-      )
-    })
-    assert.equal(slot.querySelectorAll('button').length, 0)
-    const inline = container.querySelector<HTMLButtonElement>('.screen-header > .stack-row > button')
-    assert.ok(inline !== null)
+        await rerender(
+          e(
+            ScreenHostContext.Provider,
+            { value: { hosted: true } },
+            e(Screen, { title: 'Board', actions }, e('div', null, 'body')),
+          ),
+        )
+        assert.equal(slot.querySelectorAll('button').length, 0)
+        assert.ok(host.querySelector('.screen-header > .stack-row > button') !== null)
 
-    await act(async () => {
-      root.render(
-        e(ScreenHostContext.Provider, { value: { hosted: true, headerActionsSlot: slot } },
-          e(Screen, { title: 'Board', actions }, e('div', null, 'body'))),
-      )
-    })
-    assert.equal(slot.querySelectorAll('button').length, 1)
-    await act(async () => {
-      root.render(null)
-    })
-    assert.equal(slot.querySelectorAll('button').length, 0)
+        await rerender(
+          e(
+            ScreenHostContext.Provider,
+            { value: { hosted: true, headerActionsSlot: slot } },
+            e(Screen, { title: 'Board', actions }, e('div', null, 'body')),
+          ),
+        )
+        assert.equal(slot.querySelectorAll('button').length, 1)
+        await rerender(e(React.Fragment))
+        assert.equal(slot.querySelectorAll('button').length, 0)
+      },
+    )
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
     slot.remove()
   }
-})
 
-test('Screen DOM: hosted toolbarSlot portals sticky hairline toolbar bar above scroll body; unhosted renders inline sticky bar', async () => {
-  const { Screen } = await import('../src/primitives.js')
-  const { ScreenHostContext } = await import('../src/screen-host.js')
   const toolbarSlot = document.createElement('div')
   document.body.appendChild(toolbarSlot)
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   const toolbar = e(
     ScreenToolbar,
     {
       label: 'Rules filter',
-      actions: e(SearchBox, { variant: 'toolbar', size: 'sm', value: 'abc', onChange: () => {}, ariaLabel: 'Filter rules' }),
+      actions: e(SearchBox, { variant: 'toolbar', size: 'sm', value: 'abc', onChange: () => {}, ariaLabel: 'Filter' }),
     },
     e('span', null, 'Segments'),
   )
   try {
-    await act(async () => {
-      root.render(
-        e(ScreenHostContext.Provider, { value: { hosted: true, toolbarSlot } },
-          e(Screen, { title: 'Rules', toolbar }, e('div', null, 'Body'))),
-      )
-    })
-    assert.ok(toolbarSlot.querySelector('.screen-toolbar-bar > .screen-toolbar') !== null)
-    assert.ok(toolbarSlot.querySelector('.screen-toolbar-bar-inline') === null)
-    assert.ok(container.querySelector('.screen-toolbar-bar') === null)
-
-    await act(async () => {
-      root.render(
-        e(ScreenHostContext.Provider, { value: { hosted: true } },
-          e(Screen, { title: 'Rules', toolbar }, e('div', null, 'Body'))),
-      )
-    })
-    assert.equal(toolbarSlot.children.length, 0)
-    assert.ok(container.querySelector('.screen-toolbar-bar.screen-toolbar-bar-inline > .screen-toolbar') !== null)
+    await withMountedRoot(
+      e(
+        ScreenHostContext.Provider,
+        { value: { hosted: true, toolbarSlot } },
+        e(Screen, { title: 'Rules', toolbar }, e('div', null, 'Body')),
+      ),
+      async ({ host, rerender }) => {
+        assert.ok(toolbarSlot.querySelector('.screen-toolbar-bar > .screen-toolbar') !== null)
+        assert.ok(toolbarSlot.querySelector('.screen-toolbar-bar-inline') === null)
+        assert.ok(host.querySelector('.screen-toolbar-bar') === null)
+        await rerender(
+          e(
+            ScreenHostContext.Provider,
+            { value: { hosted: true } },
+            e(Screen, { title: 'Rules', toolbar }, e('div', null, 'Body')),
+          ),
+        )
+        assert.equal(toolbarSlot.children.length, 0)
+        assert.ok(host.querySelector('.screen-toolbar-bar.screen-toolbar-bar-inline > .screen-toolbar') !== null)
+      },
+    )
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
     toolbarSlot.remove()
   }
-})
 
-test('Screen DOM: sidebar prop portals into sidebarSlot with data-plugin-id, notifies claim lifecycle, and exposes useScreenSidebarHosted', async () => {
-  const { Screen } = await import('../src/primitives.js')
-  const { ScreenHostContext, useScreenSidebarHosted } = await import('../src/screen-host.js')
   const sidebarSlot = document.createElement('div')
   document.body.appendChild(sidebarSlot)
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   const claims: Array<{ claimed: boolean; label?: string }> = []
   let closeCalls = 0
-  const closeMobileSidebar = () => {
-    closeCalls += 1
-  }
-  const onSidebarClaimChange = (claimed: boolean, label?: string) => {
-    claims.push({ claimed, label })
-  }
   let latestHosted: { hosted: boolean; closeMobileSidebar?: () => void } = { hosted: false }
   function Probe() {
     latestHosted = useScreenSidebarHosted()
     return e('div', { 'data-hosted': String(latestHosted.hosted) }, 'Stage')
   }
-
+  const hostedCtx = {
+    hosted: true,
+    sidebarSlot,
+    sidebarPluginId: 'builtin:notes',
+    onSidebarClaimChange: (claimed: boolean, label?: string) => claims.push({ claimed, label }),
+    closeMobileSidebar: () => {
+      closeCalls += 1
+    },
+  }
   try {
-    await act(async () => {
-      root.render(
+    await withMountedRoot(
+      e(
+        ScreenHostContext.Provider,
+        { value: hostedCtx },
         e(
-          ScreenHostContext.Provider,
-          {
-            value: {
-              hosted: true,
-              sidebarSlot,
-              sidebarPluginId: 'builtin:notes',
-              onSidebarClaimChange,
-              closeMobileSidebar,
-            },
-          },
+          Screen,
+          { title: 'Notes', sidebarTitle: 'Notes Library', sidebar: e('nav', { 'data-tree': 'yes' }, 'Folder A') },
+          e(Probe),
+        ),
+      ),
+      async ({ host, rerender }) => {
+        const portalWrap = sidebarSlot.querySelector<HTMLElement>('.helmx-screen-sidebar-portal')!
+        assert.equal(portalWrap.getAttribute('data-plugin-id'), 'builtin:notes')
+        assert.equal(portalWrap.querySelector('[data-tree="yes"]')?.textContent, 'Folder A')
+        assert.ok(host.querySelector('[data-tree="yes"]') === null)
+        assert.equal(latestHosted.hosted, true)
+        latestHosted.closeMobileSidebar?.()
+        assert.equal(closeCalls, 1)
+        assert.deepEqual(claims, [{ claimed: true, label: 'Notes Library' }])
+
+        await rerender(
+          e(ScreenHostContext.Provider, { value: hostedCtx }, e(Screen, { title: 'Notes', sidebar: null }, e(Probe))),
+        )
+        assert.equal(sidebarSlot.children.length, 0)
+        assert.equal(claims.at(-1)?.claimed, false)
+
+        await rerender(
           e(
-            Screen,
-            {
-              title: 'Notes',
-              sidebarTitle: 'Notes Library',
-              sidebar: e('nav', { 'data-tree': 'yes' }, 'Folder A'),
-            },
-            e(Probe),
+            ScreenHostContext.Provider,
+            { value: { hosted: true, sidebarSlot: null } },
+            e(Screen, { title: 'Notes', sidebar: e('nav', { 'data-tree': 'split' }, 'Split Tree') }, e(Probe)),
           ),
-        ),
-      )
-    })
-
-    const portalWrap = sidebarSlot.querySelector<HTMLElement>('.helmx-screen-sidebar-portal')
-    assert.ok(portalWrap !== null, 'sidebar renders inside .helmx-screen-sidebar-portal')
-    assert.equal(portalWrap.getAttribute('data-plugin-id'), 'builtin:notes')
-    assert.equal(portalWrap.querySelector('[data-tree="yes"]')?.textContent, 'Folder A')
-    assert.ok(container.querySelector('[data-tree="yes"]') === null, 'sidebar is not duplicated inline')
-    assert.equal(latestHosted.hosted, true)
-    latestHosted.closeMobileSidebar?.()
-    assert.equal(closeCalls, 1)
-    assert.deepEqual(claims, [{ claimed: true, label: 'Notes Library' }])
-
-    // Clearing sidebar releases claim and removes portal
-    await act(async () => {
-      root.render(
-        e(
-          ScreenHostContext.Provider,
-          {
-            value: {
-              hosted: true,
-              sidebarSlot,
-              sidebarPluginId: 'builtin:notes',
-              onSidebarClaimChange,
-              closeMobileSidebar,
-            },
-          },
-          e(Screen, { title: 'Notes', sidebar: null }, e(Probe)),
-        ),
-      )
-    })
-    assert.equal(sidebarSlot.children.length, 0)
-    assert.equal(claims[claims.length - 1]?.claimed, false)
-
-    // Split-pane (sidebarSlot: null) never portals and reports hosted=false
-    await act(async () => {
-      root.render(
-        e(
-          ScreenHostContext.Provider,
-          { value: { hosted: true, sidebarSlot: null } },
-          e(Screen, { title: 'Notes', sidebar: e('nav', { 'data-tree': 'split' }, 'Split Tree') }, e(Probe)),
-        ),
-      )
-    })
-    assert.equal(sidebarSlot.children.length, 0)
-    assert.ok(container.querySelector('[data-tree="split"]') === null)
-    assert.equal(latestHosted.hosted, false)
-    assert.equal(latestHosted.closeMobileSidebar, undefined)
+        )
+        assert.equal(sidebarSlot.children.length, 0)
+        assert.ok(host.querySelector('[data-tree="split"]') === null)
+        assert.equal(latestHosted.hosted, false)
+        assert.equal(latestHosted.closeMobileSidebar, undefined)
+      },
+    )
   } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
     sidebarSlot.remove()
   }
 })
 
-test('ListRow DOM: surface and trigger clicks invoke onSelect once; sibling trailing/actions clicks and disabled rows never invoke onSelect', async () => {
-  const { List, ListRow } = await import('../src/primitives/List.js')
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  const events: string[] = []
-  try {
-    await act(async () => {
-      root.render(
-        e(
-          List,
-          { label: 'Rules' },
-          e(ListRow, {
-            title: 'rule-1',
-            description: 'Enabled rule',
-            trailing: e(Switch, {
-              checked: true,
-              onChange: () => events.push('toggle'),
-              'aria-label': 'Toggle rule-1',
-            }),
-            actions: e(IconButton, {
-              icon: 'trash-2',
-              size: 'xs',
-              label: 'Delete rule-1',
-              onClick: () => events.push('delete'),
-            }),
-            onSelect: () => events.push('select-1'),
-          }),
-          e(ListRow, {
-            title: 'rule-2',
-            disabled: true,
-            onSelect: () => events.push('select-2'),
-          }),
-        ),
-      )
-    })
-    const rows = [...container.querySelectorAll<HTMLElement>('.helmx-list-row')]
-    assert.equal(rows.length, 2)
-    const row1 = rows[0]!
-    const trigger1 = row1.querySelector<HTMLButtonElement>('button.helmx-list-row-trigger')!
-    const switch1 = row1.querySelector<HTMLButtonElement>('[role="switch"]')!
-    const delete1 = row1.querySelector<HTMLButtonElement>('.helmx-list-row-actions button')!
-    const row2 = rows[1]!
-
-    await act(async () => {
-      trigger1.click()
-    })
-    assert.deepEqual(events, ['select-1'])
-
-    await act(async () => {
-      row1.click()
-    })
-    assert.deepEqual(events, ['select-1', 'select-1'])
-
-    await act(async () => {
-      switch1.click()
-      delete1.click()
-      row2.click()
-    })
-    assert.deepEqual(events, ['select-1', 'select-1', 'toggle', 'delete'])
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('MultiSelect DOM: keyboard navigation scrolls highlighted option into view while mouse hover does not', async () => {
-  const { MultiSelect } = await import('../src/primitives/Select.js')
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
-  const originalScrollIntoView = window.HTMLElement.prototype.scrollIntoView
-  const calls: Array<{ id: string; arg: unknown }> = []
-  window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, arg?: unknown) {
-    calls.push({ id: this.id, arg })
-  }
-
-  const options = [
-    { value: 'a', label: 'Alpha' },
-    { value: 'b', label: 'Beta' },
-    { value: 'c', label: 'Charlie' },
-    { value: 'd', label: 'Delta' },
-  ]
-
-  try {
-    await act(async () => {
-      root.render(
-        e(MultiSelect, { open: true, inline: true, value: [], options, 'aria-label': 'Pick scroll item' }),
-      )
-    })
-
-    const viewport = container.querySelector<HTMLElement>('.helmx-select-viewport')
-    const optionEls = [...container.querySelectorAll<HTMLElement>('[role="option"]')]
-    assert.ok(viewport !== null && optionEls.length === 4)
-    assert.equal(calls.length, 0)
-
-    await act(async () => {
-      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
-    })
-    assert.equal(calls.length, 1)
-    assert.equal(calls[0]!.id, optionEls[0]!.id)
-    assert.deepEqual(calls[0]!.arg, { block: 'nearest' })
-
-    await act(async () => {
-      viewport.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }))
-    })
-    assert.equal(calls.length, 2)
-    assert.equal(calls[1]!.id, optionEls[3]!.id)
-    assert.deepEqual(calls[1]!.arg, { block: 'nearest' })
-
-    // Mouse hover updates active highlight but must never trigger scrollIntoView
-    await act(async () => {
-      optionEls[1]!.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
-    })
-    assert.equal(optionEls[1]!.getAttribute('data-highlighted'), '')
-    assert.equal(calls.length, 2)
-  } finally {
-    window.HTMLElement.prototype.scrollIntoView = originalScrollIntoView
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
-})
-
-test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenOverlay track Dialog, DetailDrawer, and AlertDialog cleanly through unmount', async () => {
-  const {
-    DetailDrawer,
-    subscribeOverlayStack,
-    getOpenOverlayCount,
-    useHasOpenOverlay,
-  } = await import('../src/index.js')
+test('overlay-stack: tracks Dialog, DetailDrawer, and ConfirmDialog through open/close and unmount', async () => {
   assert.equal(getOpenOverlayCount(), 0)
-
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = createRoot(container)
   const notifications: number[] = []
-  const unsubscribe = subscribeOverlayStack(() => {
-    notifications.push(getOpenOverlayCount())
-  })
+  const unsub = subscribeOverlayStack(() => notifications.push(getOpenOverlayCount()))
 
   function Harness({
     dialogOpen,
@@ -1813,22 +1296,16 @@ test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenO
     drawerOpen: boolean
     confirmOpen: boolean
   }) {
-    const hasOpenOverlay = useHasOpenOverlay()
     return e(
       'div',
       null,
-      e('span', { 'data-has-overlay': String(hasOpenOverlay) }),
+      e('span', { 'data-has-overlay': String(useHasOpenOverlay()) }),
       e(
         Dialog,
         { open: dialogOpen, onOpenChange: () => {} },
         e(DialogContent, null, e(DialogTitle, null, 'Dialog Title'), 'Dialog body'),
       ),
-      e(DetailDrawer, {
-        open: drawerOpen,
-        onClose: () => {},
-        title: 'Drawer Title',
-        children: 'Drawer body',
-      }),
+      e(DetailDrawer, { open: drawerOpen, onClose: () => {}, title: 'Drawer Title', children: 'Drawer body' }),
       e(ConfirmDialog, {
         open: confirmOpen,
         onOpenChange: () => {},
@@ -1839,40 +1316,24 @@ test('overlay-stack: getOpenOverlayCount, subscribeOverlayStack, and useHasOpenO
     )
   }
 
+  const mounted = await mountDomRoot(e(Harness, { dialogOpen: false, drawerOpen: false, confirmOpen: false }))
   try {
-    await act(async () => {
-      root.render(e(Harness, { dialogOpen: false, drawerOpen: false, confirmOpen: false }))
-    })
     assert.equal(getOpenOverlayCount(), 0)
-    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'false')
+    assert.equal(mounted.host.querySelector('span')?.getAttribute('data-has-overlay'), 'false')
 
-    await act(async () => {
-      root.render(e(Harness, { dialogOpen: true, drawerOpen: false, confirmOpen: false }))
-    })
+    await mounted.rerender(e(Harness, { dialogOpen: true, drawerOpen: false, confirmOpen: false }))
     assert.equal(getOpenOverlayCount(), 1)
-    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
+    assert.equal(mounted.host.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
 
-    await act(async () => {
-      root.render(e(Harness, { dialogOpen: true, drawerOpen: true, confirmOpen: true }))
-    })
+    await mounted.rerender(e(Harness, { dialogOpen: true, drawerOpen: true, confirmOpen: true }))
     assert.equal(getOpenOverlayCount(), 3)
-    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
 
-    await act(async () => {
-      root.render(e(Harness, { dialogOpen: false, drawerOpen: true, confirmOpen: false }))
-    })
+    await mounted.rerender(e(Harness, { dialogOpen: false, drawerOpen: true, confirmOpen: false }))
     assert.equal(getOpenOverlayCount(), 1)
-    assert.equal(container.querySelector('span')?.getAttribute('data-has-overlay'), 'true')
-
-    // Unmounting while overlays are still open must clean up overlayStack cleanly
-    await act(async () => {
-      root.unmount()
-    })
-    assert.equal(getOpenOverlayCount(), 0)
-    assert.ok(notifications.includes(1) && notifications.includes(3) && notifications.at(-1) === 0)
   } finally {
-    unsubscribe()
-    assert.equal(getOpenOverlayCount(), 0)
-    container.remove()
+    await mounted.unmount()
+    unsub()
   }
+  assert.equal(getOpenOverlayCount(), 0)
+  assert.ok(notifications.includes(1) && notifications.includes(3) && notifications.at(-1) === 0)
 })

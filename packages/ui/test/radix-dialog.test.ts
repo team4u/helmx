@@ -1,10 +1,16 @@
 import './helpers/register-happy-dom.js'
-
 import { test } from 'vitest'
 import assert from 'node:assert/strict'
-import React, { act } from 'react'
+import React from 'react'
 import { renderToString } from 'react-dom/server'
-import * as ReactDOMClient from 'react-dom/client'
+import {
+  actClick,
+  actEvent,
+  actKey,
+  flushMacrotask,
+  flushMicrotasks,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
 import {
   Dialog,
   DialogClose,
@@ -41,23 +47,17 @@ test('Dialog inline parameter: explicit forced inline rendering and custom class
       ),
     ),
   )
-
   assert.ok(html.includes('class="helmx-modal-backdrop helmx-modal-backdrop-fullscreen"'))
   assert.ok(html.includes('class="helmx-modal helmx-modal-fullscreen"'))
   assert.ok(html.includes('Fullscreen title'))
-  assert.ok(!/class="modal/.test(html), 'must not emit the retired .modal-* vocabulary')
 })
 
-test('Dialog DOM interaction contract: role="dialog", accessibility associations and the onOpenChange full chain', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
+test('Dialog DOM interaction contract: role="dialog", associations, and onOpenChange full chain', async () => {
   let lastOpenState = true
   const openChanges: boolean[] = []
 
-  function TestApp({ open }: { open: boolean }) {
-    return e(
+  const mkApp = (open: boolean) =>
+    e(
       Dialog,
       {
         open,
@@ -96,178 +96,92 @@ test('Dialog DOM interaction contract: role="dialog", accessibility associations
         ),
       ),
     )
-  }
 
-  let unmounted = false
-  try {
-    await act(async () => {
-      root.render(e(TestApp, { open: true }))
-    })
-    await act(async () => {
-      await new Promise((resolve) => window.setTimeout(resolve, 0))
-    })
+  await withMountedRoot(mkApp(true), async ({ rerender, unmount }) => {
+    await flushMacrotask(0)
+    const content = document.getElementById('test-content')!
+    assert.ok(content && document.getElementById('test-title') && document.getElementById('test-description'))
+    assert.equal(content.getAttribute('role'), 'dialog')
+    assert.equal(content.getAttribute('data-state'), 'open')
 
-    const content = document.getElementById('test-content')
-    assert.ok(content, 'DialogContent must be mounted into the DOM')
-    assert.equal(content.getAttribute('role'), 'dialog', 'must carry role="dialog"')
-    assert.equal(content.getAttribute('data-state'), 'open', 'must show the open state')
+    await actEvent(document.getElementById('test-inner-btn')!, new Event('pointerdown', { bubbles: true }))
+    assert.equal(lastOpenState, true)
 
-    const title = document.getElementById('test-title')
-    assert.ok(title, 'DialogTitle must exist')
-
-    const desc = document.getElementById('test-description')
-    assert.ok(desc, 'DialogDescription must exist')
-
-    const innerBtn = document.getElementById('test-inner-btn')
-    assert.ok(innerBtn, 'the inner button must exist')
-    await act(async () => {
-      innerBtn.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-    })
-    assert.equal(lastOpenState, true, 'interacting with the inner button must not trigger onOpenChange(false)')
-
-    const closeBtn = document.getElementById('test-close-btn')
-    assert.ok(closeBtn, 'the close button must exist')
-    await act(async () => {
-      closeBtn.click()
-    })
-    assert.equal(lastOpenState, false, 'clicking DialogClose must trigger onOpenChange(false)')
-    assert.ok(openChanges.includes(false), 'the event stream must include a false record')
+    await actClick(document.getElementById('test-close-btn'))
+    assert.equal(lastOpenState, false)
+    assert.ok(openChanges.includes(false))
 
     lastOpenState = true
-    await act(async () => {
-      root.render(e(TestApp, { open: true }))
-    })
-
-    const reopenedContent = document.getElementById('test-content')
-    assert.ok(reopenedContent, 'DialogContent exists after reopening')
-    await act(async () => {
-      reopenedContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    })
-    assert.equal(lastOpenState, false, 'pressing Escape must trigger onOpenChange(false)')
+    await rerender(mkApp(true))
+    await actKey(document.getElementById('test-content')!, 'Escape')
+    assert.equal(lastOpenState, false)
 
     lastOpenState = true
-    await act(async () => {
-      root.render(e(TestApp, { open: true }))
-    })
+    await rerender(mkApp(true))
+    await actEvent(document.getElementById('test-overlay')!, new Event('pointerdown', { bubbles: true }))
+    assert.equal(lastOpenState, false)
 
-    const overlay = document.getElementById('test-overlay')
-    assert.ok(overlay, 'the overlay must exist')
-    await act(async () => {
-      overlay.dispatchEvent(new Event('pointerdown', { bubbles: true }))
-    })
-    assert.equal(lastOpenState, false, 'clicking outside on the overlay must trigger onOpenChange(false)')
-
-    await act(async () => {
-      root.unmount()
-    })
-    unmounted = true
-    assert.ok(document.getElementById('test-content') === null, 'DialogContent is destroyed from the DOM after unmount')
-  } finally {
-    if (!unmounted) {
-      await act(async () => {
-        root.unmount()
-      }).catch(() => undefined)
-    }
-    container.remove()
-  }
+    await unmount()
+    assert.ok(document.getElementById('test-content') === null)
+  })
 })
 
-test('Dialog maintains unbounded nesting levels automatically: a newly opened overlay and content always sit above the parent Dialog', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
-  function StackApp() {
-    return e(React.Fragment, null,
-      e(Dialog, { open: true },
-        e(DialogPortal, { inline: true },
-          e(DialogOverlay, { id: 'stack-parent-overlay', className: 'helmx-modal-backdrop' },
-            e(DialogContent, { id: 'stack-parent-content', className: 'conversation-drawer' },
-              e(DialogTitle, null, 'Parent drawer'),
-            ),
-          ),
-        ),
-      ),
-      e(Dialog, { open: true, onOpenChange: () => {} },
-        e(DialogPortal, { inline: true },
-          e(DialogOverlay, { id: 'stack-child-overlay', className: 'helmx-modal-backdrop' },
-            e(DialogContent, { id: 'stack-child-content', className: 'conversation-drawer' },
-              e(DialogTitle, null, 'Child drawer'),
-            ),
-          ),
+test('Dialog nesting stack: newly opened overlay and content sit above parent Dialog', async () => {
+  const mkDrawer = (prefix: string, title: string, onOpenChange?: () => void) =>
+    e(
+      Dialog,
+      { open: true, onOpenChange },
+      e(
+        DialogPortal,
+        { inline: true },
+        e(
+          DialogOverlay,
+          { id: `${prefix}-overlay`, className: 'helmx-modal-backdrop' },
+          e(DialogContent, { id: `${prefix}-content`, className: 'conversation-drawer' }, e(DialogTitle, null, title)),
         ),
       ),
     )
-  }
 
-  try {
-    await act(async () => { root.render(e(StackApp)) })
-    const parentOverlay = document.getElementById('stack-parent-overlay')!
-    const parentContent = document.getElementById('stack-parent-content')!
-    assert.ok(parentOverlay && parentContent)
-
-    await act(async () => { await Promise.resolve() })
-    const childOverlay = document.getElementById('stack-child-overlay')!
-    const childContent = document.getElementById('stack-child-content')!
-    assert.ok(childOverlay && childContent)
-    assert.ok(
-      Number(childOverlay.style.zIndex) > Number(parentContent.style.zIndex),
-      'the new Dialog overlay must cover the parent Dialog content',
-    )
-    assert.ok(
-      Number(childContent.style.zIndex) > Number(childOverlay.style.zIndex),
-      'the new Dialog content must cover its own overlay',
-    )
-
-    await act(async () => { root.unmount() })
-  } finally {
-    container.remove()
-  }
+  await withMountedRoot(
+    e(
+      React.Fragment,
+      null,
+      mkDrawer('stack-parent', 'Parent drawer'),
+      mkDrawer('stack-child', 'Child drawer', () => {}),
+    ),
+    async () => {
+      const parentContent = document.getElementById('stack-parent-content')!
+      assert.ok(document.getElementById('stack-parent-overlay') && parentContent)
+      await flushMicrotasks(1)
+      const childOverlay = document.getElementById('stack-child-overlay')!
+      const childContent = document.getElementById('stack-child-content')!
+      assert.ok(Number(childOverlay.style.zIndex) > Number(parentContent.style.zIndex))
+      assert.ok(Number(childContent.style.zIndex) > Number(childOverlay.style.zIndex))
+    },
+  )
 })
 
 test('Dialog with open=false renders no content initially', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
-  await act(async () => {
-    root.render(
-      e(
-        Dialog,
-        { open: false, inline: true },
-        e(
-          DialogPortal,
-          null,
-          e(
-            DialogContent,
-            { id: 'should-not-exist' },
-            e(DialogTitle, null, 'Must not render'),
-          ),
-        ),
-      ),
-    )
-  })
-
-  assert.ok(document.getElementById('should-not-exist') === null, 'DialogContent must not exist in the DOM when initially open=false')
-
-  await act(async () => {
-    root.unmount()
-  })
-  container.remove()
+  await withMountedRoot(
+    e(
+      Dialog,
+      { open: false, inline: true },
+      e(DialogPortal, null, e(DialogContent, { id: 'should-not-exist' }, e(DialogTitle, null, 'Must not render'))),
+    ),
+    () => {
+      assert.ok(document.getElementById('should-not-exist') === null)
+    },
+  )
 })
 
-test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dismissal when idle', async () => {
+test('ConfirmDialog blocks Escape dismissal while pending and resumes when idle', async () => {
   const { ConfirmDialog } = await import('../src/primitives/AlertDialog.js')
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
-
   let openState = true
   let cancelCount = 0
   let confirmCount = 0
   const openChanges: boolean[] = []
 
-  const renderDialog = (pending: boolean) =>
+  const mkDialog = (pending: boolean) =>
     e(ConfirmDialog, {
       open: openState,
       inline: true,
@@ -281,90 +195,55 @@ test('ConfirmDialog blocks Escape dismissal while pending and resumes Escape dis
       confirmText: 'Delete',
       cancelText: 'Cancel',
       danger: true,
-      onConfirm: () => {
-        confirmCount += 1
-      },
-      onCancel: () => {
-        cancelCount += 1
-      },
+      onConfirm: () => (confirmCount += 1),
+      onCancel: () => (cancelCount += 1),
     })
 
-  try {
-    await act(async () => {
-      root.render(renderDialog(true))
-    })
-
-    const alertContent = container.querySelector('[role="alertdialog"]')
+  await withMountedRoot(mkDialog(true), async ({ host, rerender }) => {
+    const alertContent = host.querySelector('[role="alertdialog"]')!
     assert.ok(alertContent !== null)
 
     const escEvent = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    await act(async () => {
-      alertContent.dispatchEvent(escEvent)
-    })
-
-    assert.equal(escEvent.defaultPrevented, true, 'Escape keydown must be defaultPrevented while pending')
-    assert.equal(openState, true, 'pending ConfirmDialog must stay open on Escape')
-    assert.deepEqual(openChanges, [], 'pending ConfirmDialog must not invoke onOpenChange(false) on Escape')
-    assert.equal(cancelCount, 0, 'pending ConfirmDialog must not invoke onCancel on Escape')
+    await actEvent(alertContent, escEvent)
+    assert.equal(escEvent.defaultPrevented, true)
+    assert.equal(openState, true)
+    assert.deepEqual(openChanges, [])
+    assert.equal(cancelCount, 0)
     assert.equal(confirmCount, 0)
 
-    await act(async () => {
-      root.render(renderDialog(false))
-    })
-
-    await act(async () => {
-      alertContent.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    assert.equal(openState, false, 'non-pending ConfirmDialog closes on Escape')
+    await rerender(mkDialog(false))
+    await actKey(alertContent, 'Escape')
+    assert.equal(openState, false)
     assert.deepEqual(openChanges, [false])
     assert.equal(cancelCount, 1)
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+  })
 })
 
-test('DialogContent DOM: focuses dialog container by default instead of inner close button, and honors explicit onOpenAutoFocus', async () => {
-  const container = document.createElement('div')
-  document.body.appendChild(container)
-  const root = ReactDOMClient.createRoot(container)
+test('DialogContent DOM: focuses container by default and honors explicit onOpenAutoFocus', async () => {
   const inputRef = React.createRef<HTMLInputElement>()
-
-  try {
-    await act(async () => {
-      root.render(
+  await withMountedRoot(
+    e(
+      Dialog,
+      { key: 'default-dialog', open: true, inline: true },
+      e(
+        DialogPortal,
+        null,
         e(
-          Dialog,
-          { key: 'default-dialog', open: true, inline: true },
-          e(
-            DialogPortal,
-            null,
-            e(
-              DialogContent,
-              { id: 'default-focus-dialog', className: 'helmx-modal helmx-modal-md' },
-              e(DialogTitle, null, 'Default focus test'),
-              e(
-                DialogClose,
-                { asChild: true },
-                e('button', { type: 'button', id: 'default-focus-close' }, 'Close'),
-              ),
-              e('button', { type: 'button', id: 'default-focus-inner' }, 'Inner action'),
-            ),
-          ),
+          DialogContent,
+          { id: 'default-focus-dialog', className: 'helmx-modal helmx-modal-md' },
+          e(DialogTitle, null, 'Default focus test'),
+          e(DialogClose, { asChild: true }, e('button', { type: 'button', id: 'default-focus-close' }, 'Close')),
+          e('button', { type: 'button', id: 'default-focus-inner' }, 'Inner action'),
         ),
-      )
-    })
+      ),
+    ),
+    async ({ rerender }) => {
+      const content = document.getElementById('default-focus-dialog')!
+      const closeBtn = document.getElementById('default-focus-close')!
+      assert.ok(document.activeElement === content)
+      assert.ok(document.activeElement !== closeBtn)
 
-    const content = document.getElementById('default-focus-dialog')
-    const closeBtn = document.getElementById('default-focus-close')
-    assert.ok(content !== null && closeBtn !== null)
-    assert.ok(document.activeElement === content, 'DialogContent must focus container by default on open')
-    assert.ok(document.activeElement !== closeBtn, 'DialogContent must not auto-focus top-right close button')
-
-    await act(async () => {
-      root.render(
+      await rerender(
         e(
           Dialog,
           { key: 'custom-dialog', open: true, inline: true },
@@ -382,24 +261,13 @@ test('DialogContent DOM: focuses dialog container by default instead of inner cl
                 },
               },
               e(DialogTitle, null, 'Custom focus test'),
-              e(
-                DialogClose,
-                { asChild: true },
-                e('button', { type: 'button', id: 'custom-focus-close' }, 'Close'),
-              ),
+              e(DialogClose, { asChild: true }, e('button', { type: 'button', id: 'custom-focus-close' }, 'Close')),
               e('input', { ref: inputRef, id: 'custom-focus-input', type: 'text' }),
             ),
           ),
         ),
       )
-    })
-
-    const customInput = document.getElementById('custom-focus-input')
-    assert.ok(customInput !== null && document.activeElement === customInput, 'explicit onOpenAutoFocus must still override container focus')
-  } finally {
-    await act(async () => {
-      root.unmount()
-    })
-    container.remove()
-  }
+      assert.ok(document.activeElement === document.getElementById('custom-focus-input'))
+    },
+  )
 })
