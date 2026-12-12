@@ -566,12 +566,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
       )
 
       // -----------------------------------------------------------------------
-      // `before_turn` & `turn_settled`: when a non-`acp/*` LLM runs and archived ACP turns have not been
-      // handed over yet, inject a concise <= 2 KiB read-only workspace summary; zero injection otherwise.
-      // The receiving run is identified by its first input: `before_turn` runs on every model request of that
-      // run (the summary stays), while a later run that starts before the receiving run's settlement hook
-      // has run gets nothing twice. Only the receiving run settles the hand-over: a completed run confirms
-      // it durably, a failed or aborted one releases it for the next LLM run.
+      // `before_turn`: when a non-`acp/*` LLM runs and archived ACP turns have not been handed over yet,
+      // inject a concise <= 2 KiB read-only workspace summary; zero injection otherwise. The hand-over is
+      // recorded on the archived turns before the summary leaves, so no later run can receive them twice,
+      // however soon it starts. The receiving run keeps the summary on each of its model requests
+      // (`completionSeq` only advances when a run settles); a failed or aborted run counts as handed over.
       // -----------------------------------------------------------------------
 
       ctx.hook.onBeforeTurn(
@@ -585,7 +584,7 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               : { action: 'continue' }
           }
 
-          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.inputs)
+          const summary = providerHandle?.buildBeforeTurnHandoffSection(turn.conversation.id, turn.conversation)
           if (summary === undefined) {
             return hadHandoff
               ? { action: 'transform', value: { ...turn, sections: withoutHandoff } }
@@ -602,10 +601,6 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         },
         { priority: -100 },
       )
-
-      ctx.hook.onTurnSettled(async (payload) => {
-        await providerHandle?.settleLlmTurn(payload.conversation.id, payload.outcome === 'completed', payload.inputs)
-      })
 
       // -----------------------------------------------------------------------
       // Swarm Member Driver Capability (`helmx.swarm-member-driver`)

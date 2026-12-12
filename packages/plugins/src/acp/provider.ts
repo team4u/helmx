@@ -33,6 +33,7 @@ import {
   HelmxError,
   errorMessageOf,
   type ConversationActionGuardCapability,
+  type ConversationSummary,
   type ExternalTurnToolStep,
   type HelmxPluginContext,
   type PluginSessionDocHandle,
@@ -125,8 +126,7 @@ export interface AcpProviderHandle {
   readonly handleConversationRewind: (conversationId: number, omittedEntryIds: readonly string[]) => void
   readonly inheritForkedTurns: (childId: number, sourceId: number, forkEntryId?: number) => Promise<void>
   readonly forgetConversation: (conversationId: number) => void
-  readonly buildBeforeTurnHandoffSection: (conversationId: number, inputs: readonly { id: string }[]) => string | undefined
-  readonly settleLlmTurn: (conversationId: number, completed: boolean, inputs: readonly { id: string }[]) => Promise<void>
+  readonly buildBeforeTurnHandoffSection: (conversationId: number, conversation: ConversationSummary) => string | undefined
   readonly resetDispatchedGuards: () => void
 }
 
@@ -355,11 +355,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
   const dispatchedTaskIds = new Set<number>()
   const forkInheritedIds = new Set<number>()
   /**
-   * Hand-over of archived turns to the LLM run currently receiving them, keyed by that run's first input.
-   * `turn_settled` hooks can run after the next run has started, so the hand-over is recorded when the
-   * summary is injected and only the receiving run may confirm it (completed) or release it (failed).
+   * Range of archived turns handed over by the LLM run that started at `atCompletionSeq` (the count only
+   * advances when a run settles), so that run keeps its summary on every one of its model requests.
    */
-  const pendingLlmHandoff = new Map<number, { throughTurnId: string; receiver: string }>()
+  const lastHandoff = new Map<number, { fromTurnId: string; throughTurnId: string; atCompletionSeq: number }>()
   const activeTurnOccupancyHandlers = new Map<number, (occupancy: AcpContextOccupancy) => void>()
 
   const syncModels = (): PiAcpModel[] => {
@@ -469,7 +468,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const handleConversationReset = (conversationId: number): void => {
     forkInheritedIds.add(conversationId)
-    pendingLlmHandoff.delete(conversationId)
+    lastHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -507,7 +506,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     conversationId: number,
     omittedEntryIds: readonly string[],
   ): void => {
-    pendingLlmHandoff.delete(conversationId)
+    lastHandoff.delete(conversationId)
     const slot = pool.getConversationSlot(conversationId)
     if (slot) {
       slot.contextOccupancy = undefined
@@ -590,7 +589,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
   const forgetConversation = (conversationId: number): void => {
     forkInheritedIds.delete(conversationId)
-    pendingLlmHandoff.delete(conversationId)
+    lastHandoff.delete(conversationId)
   }
 
   const makeSlotOccupancyObserver = (
@@ -1614,50 +1613,63 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       startTurnStream(model, context, options),
   }
 
-  /** Identity of a model run: its first input survives the steering inputs added while it runs. */
-  const firstInputOf = (inputs: readonly { id: string }[]): string => inputs[0]?.id ?? ''
-
   const getUnsyncedTurnsForLlm = (conversationId: number): AcpTurnTrace[] => {
     const doc = ignoreConversationNotFound(() => turnsDoc.get(conversationId))
     return doc?.turns.filter((turn) => turn.llmHandedOver !== true) ?? []
   }
 
-  const buildBeforeTurnHandoffSection = (conversationId: number, inputs: readonly { id: string }[]): string | undefined => {
-    const unsynced = getUnsyncedTurnsForLlm(conversationId)
-    if (unsynced.length === 0) return undefined
-    const pending = pendingLlmHandoff.get(conversationId)
-    const newest = unsynced[unsynced.length - 1]!.turnId
-    // A later run that starts before the receiving run's settlement hook has run must not get the same
-    // turns twice. The receiving run itself keeps the summary on every one of its model requests.
-    if (pending !== undefined && pending.receiver !== firstInputOf(inputs) && newest === pending.throughTurnId) {
-      return undefined
-    }
-    pendingLlmHandoff.set(conversationId, { throughTurnId: newest, receiver: firstInputOf(inputs) })
-    return buildAcpWorkspaceHandoffSummary(unsynced, (s) => ctx.host.redact(s))
+  const turnsWithin = (conversationId: number, fromTurnId: string, throughTurnId: string): AcpTurnTrace[] => {
+    const turns = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns ?? []
+    const from = turns.findIndex((turn) => turn.turnId === fromTurnId)
+    const through = turns.findIndex((turn) => turn.turnId === throughTurnId)
+    return from === -1 || through < from ? [] : turns.slice(from, through + 1)
   }
 
-  /** Only the run that received the summary settles it: a completed run confirms it on the archived turns, a failed one releases them. */
-  const settleLlmTurn = async (conversationId: number, completed: boolean, inputs: readonly { id: string }[]): Promise<void> => {
-    const pending = pendingLlmHandoff.get(conversationId)
-    const consumed = inputs.map((input) => input.id)
-    if (!pending || !(pending.receiver === '' ? consumed.length === 0 : consumed.includes(pending.receiver))) return
-    pendingLlmHandoff.delete(conversationId)
-    if (!completed) return
-    let flush = false
-    ignoreConversationNotFound(() => {
-      const doc = turnsDoc.get(conversationId)
-      if (!doc) return
-      const idx = doc.turns.findIndex((turn) => turn.turnId === pending.throughTurnId)
-      if (idx === -1 || doc.turns.slice(0, idx + 1).every((turn) => turn.llmHandedOver === true)) return
-      turnsDoc.set(conversationId, {
-        ...doc,
-        turns: doc.turns.map((turn, i): AcpTurnTrace => (i <= idx && turn.llmHandedOver !== true ? { ...turn, llmHandedOver: true } : turn)),
+  /** Flags a contiguous range of archived turns; a full archive drops its oldest turn first (the existing cap policy). */
+  const markHandedOver = (conversationId: number, fromTurnId: string, throughTurnId: string): void => {
+    try {
+      ignoreConversationNotFound(() => {
+        const doc = turnsDoc.get(conversationId)
+        if (!doc) return
+        const from = doc.turns.findIndex((turn) => turn.turnId === fromTurnId)
+        const through = doc.turns.findIndex((turn) => turn.turnId === throughTurnId)
+        if (from === -1 || through < from) return
+        const turns = doc.turns.map((turn, i): AcpTurnTrace =>
+          i >= from && i <= through && turn.llmHandedOver !== true ? { ...turn, llmHandedOver: true } : turn,
+        )
+        let next = { ...doc, turns }
+        try {
+          turnsDoc.set(conversationId, next)
+        } catch (error) {
+          if (!(error instanceof HelmxError && error.code === 'plugin_doc_too_large') || turns.length <= 1) throw error
+          next = { ...next, turns: turns.slice(1) }
+          turnsDoc.set(conversationId, next)
+        }
+        void turnsDoc.flush().catch(() => {})
       })
-      flush = true
-    })
-    if (flush) await ignoreConversationNotFound(turnsDoc.flush()).catch(() => {})
+    } catch {
+      // The archive cannot record it (full, closing, ...): the summary still goes out and may repeat once more.
+    }
   }
 
+  const buildBeforeTurnHandoffSection = (conversationId: number, conversation: ConversationSummary): string | undefined => {
+    const previous = lastHandoff.get(conversationId)
+    const sameRun = previous !== undefined && conversation.completionSeq === previous.atCompletionSeq
+    const carried = sameRun ? turnsWithin(conversationId, previous.fromTurnId, previous.throughTurnId) : []
+    const fresh = getUnsyncedTurnsForLlm(conversationId)
+    if (fresh.length > 0) {
+      // Recorded before the summary leaves: a later run, however soon it starts, sees these turns as handed over.
+      const throughTurnId = fresh[fresh.length - 1]!.turnId
+      markHandedOver(conversationId, fresh[0]!.turnId, throughTurnId)
+      lastHandoff.set(conversationId, {
+        fromTurnId: carried[0]?.turnId ?? fresh[0]!.turnId,
+        throughTurnId,
+        atCompletionSeq: conversation.completionSeq,
+      })
+    }
+    const turns = [...carried, ...fresh]
+    return turns.length === 0 ? undefined : buildAcpWorkspaceHandoffSummary(turns, (s) => ctx.host.redact(s))
+  }
   return {
     provider,
     syncModels,
@@ -1669,11 +1681,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     inheritForkedTurns,
     forgetConversation,
     buildBeforeTurnHandoffSection,
-    settleLlmTurn,
     resetDispatchedGuards: () => {
       dispatchedTaskIds.clear()
       forkInheritedIds.clear()
-      pendingLlmHandoff.clear()
+      lastHandoff.clear()
     },
   }
 }
