@@ -18,7 +18,7 @@ import type {
   ConversationScopeTarget,
   ConversationSummary,
 } from '@helmx/protocol/browser'
-import { isImeComposingEvent } from '@helmx/ui'
+import { isImeComposing } from '../lib/ime.js'
 import type { QualifiedUiSpec } from '../lib/types.js'
 import { useStableCallback } from '../lib/use-stable-callback.js'
 import { replaceSlashToken } from '../lib/commands-model.js'
@@ -226,7 +226,7 @@ export function useComposerPopovers(input: UseComposerPopoversInput): UseCompose
 
   const shouldDeferKeyToPopover = useCallback((e: React.KeyboardEvent<HTMLTextAreaElement>): boolean =>
     (slashOpen || completionOpen) &&
-    !isImeComposingEvent(e) &&
+    !isImeComposing(e) &&
     !e.altKey &&
     !e.shiftKey &&
     !e.ctrlKey &&

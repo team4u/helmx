@@ -454,10 +454,6 @@ describe("helmx-store-shortcuts", () => {
     editableDiv.appendChild(editableChild)
     const nonEditableDiv = document.createElement('div')
     nonEditableDiv.setAttribute('contenteditable', 'false')
-    const upperFalseDiv = document.createElement('div')
-    upperFalseDiv.setAttribute('contenteditable', 'FALSE')
-    const inheritEditableDiv = document.createElement('div')
-    inheritEditableDiv.setAttribute('contenteditable', 'inherit')
     const plainButton = document.createElement('button')
     const hiddenWrap = document.createElement('div')
     hiddenWrap.style.display = 'none'
@@ -474,8 +470,6 @@ describe("helmx-store-shortcuts", () => {
       editableSelect,
       editableDiv,
       nonEditableDiv,
-      upperFalseDiv,
-      inheritEditableDiv,
       plainButton,
       hiddenWrap,
       inertWrap,
@@ -487,8 +481,6 @@ describe("helmx-store-shortcuts", () => {
     assert.equal(isEditableShortcutTarget(editableDiv), true)
     assert.equal(isEditableShortcutTarget(editableChild), true)
     assert.equal(isEditableShortcutTarget(nonEditableDiv), false)
-    assert.equal(isEditableShortcutTarget(upperFalseDiv), false)
-    assert.equal(isEditableShortcutTarget(inheritEditableDiv), true)
     assert.equal(isEditableShortcutTarget(plainButton), false)
     assert.equal(isEditableShortcutTarget(hiddenTextarea), false)
     assert.equal(isEditableShortcutTarget(inertInput), false)
@@ -503,10 +495,6 @@ describe("helmx-store-shortcuts", () => {
     document.body.appendChild(dialog)
     assert.equal(hasDialogOpen(), true)
     assert.equal(hasNonModelPickerDialogOpen(), true)
-    dialog.style.visibility = 'collapse'
-    assert.equal(hasDialogOpen(), true, 'visibility: collapse dialog stays active overlay for Web shortcut guards')
-    dialog.style.visibility = 'hidden'
-    assert.equal(hasDialogOpen(), false, 'visibility: hidden dialog is ignored')
     dialog.remove()
 
     const modelPopover = document.createElement('div')

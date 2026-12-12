@@ -3,7 +3,7 @@
  * 本模块只导出 hook 与纯类型（无组件），保持 .ts Fast Refresh 约定。
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { isElementVisibleInDocument, useHasOpenOverlay } from '@helmx/ui'
+import { useHasOpenOverlay } from '@helmx/ui'
 import {
   EMPTY_COMPOSER_DIRTY_SUMMARY,
   getComposerDirtySummary,
@@ -21,6 +21,7 @@ import {
   subscribeStandbyDrafts,
 } from '../conversation/standby-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { activeRightStageFrame } from '../lib/right-stage-model.js'
 import {
   useActiveModal,

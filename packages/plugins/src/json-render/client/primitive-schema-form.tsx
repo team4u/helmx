@@ -3,7 +3,7 @@
  * Renders JSON Schema (`type: 'object'`) via `@helmx/plugin-client` `<SchemaForm />` and dispatches actions.
  */
 import { useId, useMemo, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import { Button, Callout, Card, isImeComposingEvent } from '@helmx/ui'
+import { Button, Callout, Card } from '@helmx/ui'
 import {
   SchemaForm,
   buildSchemaFormInitialState,
@@ -115,7 +115,7 @@ export function SchemaFormImpl({ node, ctx }: { node: NormalizedSpecNode; ctx: S
 
   const handleFormKeyDown = (event: KeyboardEvent<HTMLFormElement>): void => {
     if (event.defaultPrevented) return
-    if (isImeComposingEvent(event)) return
+    if (event.nativeEvent?.isComposing || event.keyCode === 229 || event.nativeEvent?.keyCode === 229) return
     if (event.key !== 'Enter' || event.altKey || event.shiftKey) return
     if (event.metaKey === event.ctrlKey) return
     event.preventDefault()

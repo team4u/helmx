@@ -8,10 +8,10 @@ import {
   DialogTitle,
   EmptyState,
   HelmxIcon,
-  isImeComposingEvent,
   LoadingState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
@@ -360,7 +360,7 @@ export function OmniboxModal({
   }, [close, invokePluginCommand, previewMatchingCommand])
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (search.composingRef.current || isImeComposingEvent(e)) return
+    if (search.composingRef.current || isImeComposing(e)) return
     const targetNode = e.target instanceof Node ? e.target : null
     const insidePreview = previewCmd !== null && targetNode !== null && previewRef.current?.contains(targetNode) === true
 
@@ -512,7 +512,7 @@ export function OmniboxModal({
 
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     const action = resolveOmniboxEscapeAction({
-      isComposing: search.composingRef.current || isImeComposingEvent(event),
+      isComposing: search.composingRef.current || isImeComposing(event),
       hasPreview: previewCmd !== null,
       query: search.query,
       contextOnly,

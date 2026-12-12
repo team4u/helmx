@@ -12,8 +12,7 @@
  *   或触摸起点落在代码块/表格/输入框/横向滚动容器/touch-action:none/data-swipe-ignore 内时放行。
  */
 
-import { isElementVisibleInDocument } from '@helmx/ui'
-import { hasVisibleOverlayElement } from '../lib/dom-visibility.js'
+import { hasVisibleOverlayElement, isElementVisibleInDocument } from '../lib/dom-visibility.js'
 
 /** 左右系统边缘让位宽度（避开 iOS 左边缘返回与 Android 双侧全面屏返回）。 */
 export const SWIPE_EDGE_GUARD_PX = 28

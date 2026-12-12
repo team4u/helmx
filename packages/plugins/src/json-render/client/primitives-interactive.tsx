@@ -15,7 +15,6 @@ import {
   Tabs,
   TabsList,
   TabsTrigger,
-  isImeComposingEvent,
   type ButtonVariant,
 } from '@helmx/ui'
 import { PluginSlot } from '@helmx/plugin-client'
@@ -74,7 +73,7 @@ export function TextInputImpl({ node, ctx }: PrimitiveProps) {
           autoComplete="off"
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (isImeComposingEvent(e)) return
+            if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
             if (
               e.key === 'Enter' &&
               !e.metaKey &&
