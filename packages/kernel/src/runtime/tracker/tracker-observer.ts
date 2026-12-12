@@ -297,7 +297,7 @@ export class TrackerObserver {
     this.compaction.noteFailure(id, live)
     this.summary.noteUsageBoundary(id, view, prev, live)
 
-    const lastEntryAdvanced = this.adoptSnapshotEntries(id, mirror, view, prev, live)
+    const { lastEntryAdvanced, hasNewSteer } = this.adoptSnapshotEntries(id, mirror, view, prev, live)
     const prevRun = prev?.run
     const runContinued = prevRun !== undefined && isContinuedRun(prevRun, live?.run)
     const settledInAdopt = this.settlement.settleEndedRun(id, { mirror, view, prevRun, live, runContinued })
@@ -314,6 +314,9 @@ export class TrackerObserver {
     }
     this.activity.syncMirror(mirror)
     this.activity.noteMutation()
+    if (hasNewSteer && live?.run !== undefined) {
+      this.live.notifySteerAvailable(id)
+    }
   }
 
   private adoptSnapshotEntries(
@@ -322,7 +325,7 @@ export class TrackerObserver {
     view: ConversationView,
     prev: LiveStateShape | undefined,
     live: LiveStateShape | undefined,
-  ): boolean {
+  ): { lastEntryAdvanced: boolean; hasNewSteer: boolean } {
     const latestAssistant = findLatestAssistantEntry(view.entries)
     if (latestAssistant !== undefined) {
       this.summary.forwardAssistantEntry(id, latestAssistant)
@@ -339,8 +342,10 @@ export class TrackerObserver {
           : mirror.runFirstEntry
       this.inputs.adoptFromEntries(id, view.entries, minEntryId)
     }
+    const prevInbox = mirror.inbox
     const inbox = view.docs['pi.inbox'] as { items?: InboxItemShape[] } | undefined
     const inboxItems = inbox?.items ?? []
+    const hasNewSteer = hasNewSteerItem(prevInbox, inboxItems)
     mirror.inbox = inboxItems
     this.inputs.adoptFromInbox(id, inboxItems)
 
@@ -360,7 +365,7 @@ export class TrackerObserver {
       this.core.lastEntryIds.set(id, nextLastEntryId)
       this.core.store.setLastEntryId?.(id, nextLastEntryId)
     }
-    return lastEntryAdvanced
+    return { lastEntryAdvanced, hasNewSteer }
   }
 
   /** Newly persisted entries: advance watermark by ascending ID, emitting each exactly once. */
@@ -381,4 +386,20 @@ export class TrackerObserver {
     }
     if (advanced && mirror !== undefined) mirror.lastEmittedEntry = watermark
   }
+}
+
+/** True iff `nextInbox` contains at least one `mode === 'steer'` submission ID that was not a `steer` in `prevInbox`. */
+function hasNewSteerItem(
+  prevInbox: ReadonlyArray<InboxItemShape> | undefined,
+  nextInbox: ReadonlyArray<InboxItemShape>,
+): boolean {
+  if (nextInbox.length === 0) return false
+  const prevSteerIds = new Set<number>()
+  for (const item of prevInbox ?? []) {
+    if (item.mode === 'steer') prevSteerIds.add(item.id)
+  }
+  for (const item of nextInbox) {
+    if (item.mode === 'steer' && !prevSteerIds.has(item.id)) return true
+  }
+  return false
 }

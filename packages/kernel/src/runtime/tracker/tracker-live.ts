@@ -12,9 +12,10 @@
  *   observer end / stopObserving / close so no ghost frame follows deletion.
  */
 
-import type { ConversationLive, QueuedConversationInput } from '@helmx/protocol'
+import type { ConversationLive, QueuedConversationInput, QueuedTurnSteer } from '@helmx/protocol'
 import { sameConversationLiveContent, sameQueuedInputs } from '@helmx/protocol'
 import { deriveConversationLive, deriveQueuedInputs } from '../entries.js'
+import { peekQueuedTurnSteers } from '../turn-steer.js'
 import type { ConversationMirror, LiveStateShape } from '../conversation-mirror.js'
 import type { TrackerCore } from './tracker-core.js'
 
@@ -130,6 +131,59 @@ export class TrackerLive {
     if (timer !== undefined && mirror !== undefined) {
       clearTimeout(timer)
       mirror.liveTimer = undefined
+    }
+  }
+
+  /** Read-only snapshot of currently queued `steer` inputs in arrival order (excludes `followUp` and `write`). */
+  peekQueuedSteers(conversationId: number, now = Date.now()): readonly QueuedTurnSteer[] {
+    return peekQueuedTurnSteers(this.core.mirrors.get(conversationId)?.inbox, now)
+  }
+
+  /**
+   * Register a listener notified when one or more `steer` items arrive or are promoted in `pi.inbox`.
+   * If a `steer` item is already queued at subscription time, schedules one microtask notification
+   * (guarded against early unsubscribe/consumption) so callers never miss a pre-subscription arrival.
+   */
+  onSteerAvailable(conversationId: number, listener: () => void): () => void {
+    const mirror = this.core.mirrorOf(conversationId)
+    mirror.steerListeners.add(listener)
+    let active = true
+    if (this.peekQueuedSteers(conversationId).length > 0) {
+      queueMicrotask(() => {
+        if (!active) return
+        if (!this.core.mirrors.get(conversationId)?.steerListeners.has(listener)) return
+        if (this.peekQueuedSteers(conversationId).length === 0) return
+        this.invokeSteerListener(conversationId, listener)
+      })
+    }
+    return () => {
+      if (!active) return
+      active = false
+      this.core.mirrors.get(conversationId)?.steerListeners.delete(listener)
+    }
+  }
+
+  /** Invoke all active steer arrival listeners for `conversationId`, isolating individual listener failures. */
+  notifySteerAvailable(conversationId: number): void {
+    const listeners = this.core.mirrors.get(conversationId)?.steerListeners
+    if (listeners === undefined || listeners.size === 0) return
+    for (const listener of [...listeners]) {
+      if (!listeners.has(listener)) continue
+      this.invokeSteerListener(conversationId, listener)
+    }
+  }
+
+  private invokeSteerListener(conversationId: number, listener: () => void): void {
+    try {
+      listener()
+    } catch (error) {
+      this.core.reportDiagnostic({
+        level: 'warn',
+        source: 'tracker_live.steer_listener',
+        message: `steer listener failed for conversation ${conversationId}`,
+        error,
+        conversationId,
+      })
     }
   }
 

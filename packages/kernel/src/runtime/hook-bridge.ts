@@ -16,6 +16,7 @@ import {
 } from '@earendil-works/pi-durable'
 import type {
   BeforeTurnHookPayload,
+  ConsumedTurnSteer,
   ConversationSummary,
   ConversationTurnContextEvent,
   HookName,
@@ -23,6 +24,7 @@ import type {
   HookResult,
   JsonSchema,
   MaybePromise,
+  QueuedTurnSteer,
   TurnRequestContext,
 } from '@helmx/protocol'
 import {
@@ -123,6 +125,17 @@ interface HookBridgeOptions {
   readonly prefixEpoch?: () => number
   /** Optional diagnostic sink for non-fatal hook bridge boundary errors. */
   readonly onHookDiagnostic?: (info: { source: string; message: string; error: unknown }) => void
+  /** Optional generic mid-turn steer relay port attached to `TurnRequestContext` for active generation requests. */
+  readonly steerRelay?: {
+    readonly onSteerAvailable: (conversationId: number, listener: () => void) => () => void
+    readonly peekQueuedSteers: (conversationId: number) => readonly QueuedTurnSteer[]
+    readonly consumeQueuedSteers: (options: {
+      readonly conversationId: number
+      readonly taskId: number
+      readonly submissionIds?: readonly number[]
+      readonly signal?: AbortSignal
+    }) => Promise<readonly ConsumedTurnSteer[]>
+  }
 }
 
 export class HookBridge {
@@ -130,6 +143,7 @@ export class HookBridge {
   private readonly lastConvergedPrefixes = new Map<number, ConvergedPromptPrefix>()
   private readonly frozenPrefixes = new Map<number, ConvergedPromptPrefix>()
   private readonly activeTurnRequests = new WeakMap<AbortSignal, TurnRequestContext>()
+  private readonly activeTurnCleanups = new Map<number, { conversationId: number; cleanup: () => void }>()
 
   constructor(options: HookBridgeOptions) {
     this.options = options
@@ -163,10 +177,16 @@ export class HookBridge {
     return true
   }
 
-  /** Clear cached and frozen prompt prefixes when a conversation is deleted or reset. */
+  /** Clear cached and frozen prompt prefixes (and any lingering turn steer listeners) when a conversation is deleted or reset. */
   clearPromptPrefix(conversationId: number): void {
     this.lastConvergedPrefixes.delete(conversationId)
     this.frozenPrefixes.delete(conversationId)
+    for (const [taskId, entry] of [...this.activeTurnCleanups]) {
+      if (entry.conversationId === conversationId) {
+        this.activeTurnCleanups.delete(taskId)
+        entry.cleanup()
+      }
+    }
   }
 
   /** Install the SDK hook extension once during initialization. */
@@ -258,6 +278,71 @@ export class HookBridge {
               if (!summary) return undefined
               if (signal !== undefined) {
                 const attempt = Math.max(1, this.options.generationAttemptOf?.(conversationId) ?? 1)
+                this.activeTurnCleanups.get(api.taskId)?.cleanup()
+                let cleaned = false
+                const steerUnsubs = new Set<() => void>()
+                const cleanupTurn = (): void => {
+                  if (cleaned) return
+                  cleaned = true
+                  signal.removeEventListener('abort', cleanupTurn)
+                  const current = this.activeTurnCleanups.get(api.taskId)
+                  if (current?.cleanup === cleanupTurn) {
+                    this.activeTurnCleanups.delete(api.taskId)
+                  }
+                  for (const unsub of [...steerUnsubs]) {
+                    try {
+                      unsub()
+                    } catch {
+                      // ignore cleanup error
+                    }
+                  }
+                  steerUnsubs.clear()
+                }
+                this.activeTurnCleanups.set(api.taskId, { conversationId, cleanup: cleanupTurn })
+                if (signal.aborted) {
+                  cleanupTurn()
+                } else {
+                  signal.addEventListener('abort', cleanupTurn, { once: true })
+                }
+
+                const steerRelay = this.options.steerRelay
+                const steerMethods =
+                  steerRelay === undefined
+                    ? {}
+                    : {
+                        onSteerAvailable: (listener: () => void): (() => void) => {
+                          if (cleaned || signal.aborted) return () => {}
+                          let active = true
+                          const rawUnsub = steerRelay.onSteerAvailable(conversationId, () => {
+                            if (!active || cleaned || signal.aborted) return
+                            listener()
+                          })
+                          const wrappedUnsub = (): void => {
+                            if (!active) return
+                            active = false
+                            steerUnsubs.delete(wrappedUnsub)
+                            rawUnsub()
+                          }
+                          steerUnsubs.add(wrappedUnsub)
+                          return wrappedUnsub
+                        },
+                        peekQueuedSteers: (): readonly QueuedTurnSteer[] => {
+                          if (cleaned || signal.aborted) return Object.freeze([])
+                          return steerRelay.peekQueuedSteers(conversationId)
+                        },
+                        consumeQueuedSteers: (
+                          submissionIds?: readonly number[],
+                        ): Promise<readonly ConsumedTurnSteer[]> => {
+                          if (cleaned || signal.aborted) return Promise.resolve(Object.freeze([]))
+                          return steerRelay.consumeQueuedSteers({
+                            conversationId,
+                            taskId: api.taskId,
+                            submissionIds,
+                            signal,
+                          })
+                        },
+                      }
+
                 this.activeTurnRequests.set(
                   signal,
                   Object.freeze({
@@ -271,12 +356,14 @@ export class HookBridge {
                       ? { parentConversationId: summary.parentConversationId }
                       : {}),
                     ownedBy: summary.ownedBy ?? 'human',
+                    ...steerMethods,
                   }),
                 )
               }
               return this.transformBeforeTurn(request, summary, conversationId, api.taskId)
             },
             afterResponse: (message, api) => {
+              this.activeTurnCleanups.get(api.taskId)?.cleanup()
               const hasToolCalls =
                 message.stopReason === 'toolUse' &&
                 message.content.some((part) => part.type === 'toolCall')

@@ -71,6 +71,7 @@ import { NodeManager } from './node-manager.js'
 import { ModelRegistry } from './model-registry.js'
 import { ModelStreamObserver } from './stream-observer.js'
 import { HookBridge, prepareToolResultWith } from './hook-bridge.js'
+import { consumeQueuedTurnSteers } from './turn-steer.js'
 import { RuntimeToolRegistry } from './tool-registry.js'
 import { AssetReloader } from './asset-reloader.js'
 import { requireConv } from './conversation-require.js'
@@ -554,6 +555,18 @@ export function assembleRuntimeServices(
     prefixEpoch: () => pluginPrefixEpoch,
     onHookDiagnostic: ({ source, message, error }) => {
       init.emitDiagnostic({ level: 'warn', source, message, error })
+    },
+    steerRelay: {
+      onSteerAvailable: (conversationId, listener) => tracker.onSteerAvailable(conversationId, listener),
+      peekQueuedSteers: (conversationId) => tracker.peekQueuedSteers(conversationId),
+      consumeQueuedSteers: ({ conversationId, taskId, submissionIds, signal }) =>
+        consumeQueuedTurnSteers({
+          harness: init.harness,
+          conversationId,
+          taskId,
+          submissionIds,
+          signal,
+        }),
     },
   })
 

@@ -46,6 +46,7 @@ export interface LiveStateShape {
 export interface InboxItemShape {
   id: number
   mode: 'steer' | 'followUp' | 'write'
+  content?: unknown
   entry?: { kind?: string; data?: unknown }
 }
 
@@ -128,6 +129,8 @@ export interface ConversationMirror {
   lastIndexedAssistantEntryId: number | undefined
   /** Count of pending AskDocs (drives blocked status and CAS watermarks). */
   pendingAskCount: number
+  /** Active in-turn steer arrival listeners registered via `TurnRequestContext.onSteerAvailable` (sole writer: TrackerLive). */
+  steerListeners: Set<() => void>
   /** Cached O(1) busy-counter contributions for `ConversationTracker.activitySnapshot()`. */
   busyActive: 0 | 1
   busyCompactions: number
@@ -165,6 +168,7 @@ export function createConversationMirror(): ConversationMirror {
     lastAssistant: undefined,
     lastIndexedAssistantEntryId: undefined,
     pendingAskCount: 0,
+    steerListeners: new Set(),
     busyActive: 0,
     busyCompactions: 0,
     busyQueued: 0,

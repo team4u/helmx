@@ -46,6 +46,7 @@ import type {
   ConversationLive,
   ConversationSummary,
   HubActivityCounts,
+  QueuedTurnSteer,
   TurnOutcome,
 } from '@helmx/protocol'
 import type { KernelDiagnosticSink } from './diagnostics.js'
@@ -214,6 +215,16 @@ export class ConversationTracker {
   /** Live views for SSE snapshot: only conversations with an active run, streaming generation, or non-empty queue. */
   listLiveViews(): ConversationLive[] {
     return this.live.listViews()
+  }
+
+  /** Read-only snapshot of currently queued `steer` inputs in arrival order (excludes `followUp` and `write`). */
+  peekQueuedSteers(conversationId: number): readonly QueuedTurnSteer[] {
+    return this.live.peekQueuedSteers(conversationId)
+  }
+
+  /** Subscribe to queued `steer` arrival / promotion notifications for `conversationId`; returns idempotent unsubscribe. */
+  onSteerAvailable(conversationId: number, listener: () => void): () => void {
+    return this.live.onSteerAvailable(conversationId, listener)
   }
 
   /** Abort settlement (called by runtime.abortConversation; guards against double reporting with the observe path). */

@@ -13,7 +13,7 @@
  * | TrackerCore           | (creates the mirror; owns `mirrors` and `lastEntryIds` registries)                          |
  * | TrackerObserve        | detach, live, inbox, observeGeneration, lastEmittedEntry, lastSeenEntryId                    |
  * | TrackerInputs         | trackedInputs, submissionIndex, consumedInputs                                              |
- * | TrackerLive           | pendingLive, liveDirty, liveTimer, lastEmittedLive, lastEmittedInbox                        |
+ * | TrackerLive           | pendingLive, liveDirty, liveTimer, lastEmittedLive, lastEmittedInbox, steerListeners        |
  * | TrackerActivity       | busyActive, busyCompactions, busyQueued, busySettling                                       |
  * | TrackerSummary        | lastSummaryKey, pendingAskCount, lastAssistant, lastIndexedAssistantEntryId                 |
  * | TrackerSettlement     | settledRunOrder, lastSettledRun, runTaskId, runFirstEntry, settledInflight, settledError, settledWaiters |
