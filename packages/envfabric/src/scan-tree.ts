@@ -1,12 +1,10 @@
 /**
  * Single-RPC bounded directory tree snapshot (`scanNodeTree`) with 0ms offline fail-fast
- * and graceful fallback to bounded concurrent `listDir` walks for older daemons lacking `envScanTree`.
+ * and explicit `501 node_capability_unsupported` rejection when a remote daemon lacks `envScanTree`.
  */
 import { BACKGROUND_CONTEXT, withAbortSignal } from '@earendil-works/chord/context'
 import type { ExecutionEnv, FileError } from '@earendil-works/pi-durable/env'
 import {
-  matchesExtension,
-  normalizeExtensionSet,
   scanLocalDirectoryTree,
   validateScanTreeOptions,
   type DirScanFailure,
@@ -16,9 +14,7 @@ import {
   compileValidator,
   formatValidationIssues,
   normalizeTargetPath,
-  pathRulesForShape,
   s,
-  targetPathShape,
   targetPlatformOf,
   type EnvScanTreeEntry,
   type EnvScanTreeOptions,
@@ -28,7 +24,6 @@ import {
 } from '@helmx/protocol'
 
 const REMOTE_SCAN_TREE_TIMEOUT_MS = 30_000
-const FALLBACK_WALK_CONCURRENCY = 6
 
 export interface ScanNodeTreeDeps {
   isOnline(nodeId: string): boolean
@@ -195,130 +190,39 @@ async function raceWithAbortAndTimeout<T>(
   })
 }
 
-/**
- * Fallback bounded concurrent `listDir` BFS walk for older connected daemons that do not implement `envScanTree`.
- */
-async function fallbackScanTreeViaListDir(
-  deps: ScanNodeTreeDeps,
-  nodeId: string,
-  rootPath: string,
-  shape: 'posix' | 'win32',
-  opts: {
-    ignoreDirs?: string[]
-    ignoreHidden: boolean
-    extensions?: string[]
-    includeDirs: boolean
-    maxEntries: number
-  },
-  signal?: AbortSignal,
-): Promise<EnvScanTreeResult> {
-  const ctx = signal !== undefined ? withAbortSignal(signal, BACKGROUND_CONTEXT) : BACKGROUND_CONTEXT
-  const env = deps.envFor(nodeId, rootPath)
-  const rules = pathRulesForShape(shape)
-  const ignoreDirSet = new Set(opts.ignoreDirs ?? [])
-  const extSet = normalizeExtensionSet(opts.extensions)
-
-  const checkReachable = (): void => {
-    if (signal?.aborted) {
-      throw new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId, path: rootPath })
-    }
-    if (nodeId !== 'local' && !deps.isOnline(nodeId)) {
-      throw new HelmxError('node_offline', `node ${nodeId} went offline during directory tree scan`, 409, { nodeId })
-    }
+function errorMessageOf(error: unknown): string {
+  if (error instanceof Error) return error.message
+  if (typeof error === 'object' && error !== null && typeof (error as { message?: unknown }).message === 'string') {
+    return (error as { message: string }).message
   }
-
-  checkReachable()
-  const rootRes = await env.listDir(rootPath, ctx)
-  if (!rootRes.ok) {
-    throw mapFileErrorToHelmxError(rootRes.error, nodeId, rootPath)
-  }
-
-  const entries: EnvScanTreeEntry[] = []
-  const dirs: string[] | undefined = opts.includeDirs ? [] : undefined
-  let truncated = false
-  let frontier: Array<{ absDir: string; relPrefix: string }> = []
-
-  const processListing = (
-    parentAbs: string,
-    relPrefix: string,
-    items: readonly { name: string; kind: string; size: number; mtimeMs: number }[],
-    nextDirs: Array<{ absDir: string; relPrefix: string }>,
-  ): void => {
-    const sorted = [...items].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
-    for (const item of sorted) {
-      if (truncated) return
-      const name = item.name
-      if (!name || name === '.' || name === '..') continue
-      if (opts.ignoreHidden && name.startsWith('.')) continue
-      if (item.kind === 'symlink') continue
-
-      const relPath = relPrefix === '' ? name : `${relPrefix}/${name}`
-      if (item.kind === 'directory') {
-        if (ignoreDirSet.has(name)) continue
-        if (dirs !== undefined) {
-          if (dirs.length >= opts.maxEntries) {
-            truncated = true
-            return
-          }
-          dirs.push(relPath)
-        }
-        nextDirs.push({ absDir: rules.join(parentAbs, name), relPrefix: relPath })
-        continue
-      }
-      if (item.kind !== 'file') continue
-      if (!matchesExtension(name, extSet)) continue
-      if (entries.length >= opts.maxEntries) {
-        truncated = true
-        return
-      }
-      entries.push({ relPath, size: item.size, mtimeMs: item.mtimeMs })
-    }
-  }
-
-  processListing(rootPath, '', rootRes.value, frontier)
-
-  while (frontier.length > 0 && !truncated) {
-    const batch = frontier
-    frontier = []
-    const nextLevelDirs: Array<{ absDir: string; relPrefix: string }> = []
-
-    for (let i = 0; i < batch.length && !truncated; i += FALLBACK_WALK_CONCURRENCY) {
-      checkReachable()
-      const slice = batch.slice(i, i + FALLBACK_WALK_CONCURRENCY)
-      const results = await Promise.all(
-        slice.map(async (dir) => {
-          const listed = await env.listDir(dir.absDir, ctx)
-          return { dir, listed }
-        }),
-      )
-      for (const { dir, listed } of results) {
-        if (truncated) break
-        if (!listed.ok) {
-          if (listed.error.code === 'aborted') {
-            throw mapFileErrorToHelmxError(listed.error, nodeId, rootPath)
-          }
-          continue
-        }
-        processListing(dir.absDir, dir.relPrefix, listed.value, nextLevelDirs)
-      }
-    }
-    frontier = nextLevelDirs
-  }
-
-  return { entries, ...(dirs === undefined ? {} : { dirs }), truncated }
+  return String(error)
 }
 
 function isBirpcMissingMethodError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
+  const message = errorMessageOf(error)
   return message.includes('[birpc] function') && message.includes('not found')
+}
+
+function envScanTreeUnsupported(nodeId: string, cause?: string): HelmxError {
+  const suffix = cause !== undefined && cause !== '' ? ` (${cause})` : ''
+  return new HelmxError(
+    'node_capability_unsupported',
+    `node ${nodeId} daemon does not support envScanTree${suffix}`,
+    501,
+    {
+      nodeId,
+      capability: 'envScanTree',
+      ...(cause !== undefined && cause !== '' ? { cause } : {}),
+    },
+  )
 }
 
 /**
  * Scan a directory tree on `nodeId`:
  * - 0ms offline fail-fast (`409 node_offline`) for offline remote nodes;
  * - Local node executes `scanLocalDirectoryTree` in-process;
- * - Remote node invokes single-RPC `envScanTree` with timeout/abort, falling back cleanly to
- *   bounded concurrent `listDir` walk when talking to an older daemon without `envScanTree`.
+ * - Remote node invokes single-RPC `envScanTree` with timeout/abort and fails explicitly with
+ *   `501 node_capability_unsupported` when the connected daemon lacks `envScanTree`.
  */
 export async function scanNodeTree(
   deps: ScanNodeTreeDeps,
@@ -347,7 +251,6 @@ export async function scanNodeTree(
     }
     effectivePath = normalized.path
   }
-  const shape: 'posix' | 'win32' = targetPlatform ?? targetPathShape(effectivePath) ?? 'posix'
 
   if (nodeId === 'local') {
     let localTarget = effectivePath
@@ -376,15 +279,16 @@ export async function scanNodeTree(
     throw new HelmxError('node_offline', `node ${nodeId} is offline; cannot scan directory tree`, 409, { nodeId })
   }
 
-  const rpcFn = rpc.envScanTree
-  if (rpcFn === undefined) {
-    return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
+  // Runtime guard: birpc proxies expose every property as a callable, while partial/stubbed
+  // non-proxy RPC objects may still omit `envScanTree` despite the required TS contract.
+  if (typeof rpc.envScanTree !== 'function') {
+    throw envScanTreeUnsupported(nodeId)
   }
 
   let rawResult: RpcResult<EnvScanTreeResult> | undefined
   try {
     rawResult = await raceWithAbortAndTimeout(
-      rpcFn({
+      rpc.envScanTree({
         path: effectivePath,
         ...(validated.ignoreDirs === undefined ? {} : { ignoreDirs: validated.ignoreDirs }),
         ignoreHidden: validated.ignoreHidden,
@@ -398,19 +302,31 @@ export async function scanNodeTree(
     )
   } catch (error) {
     if (error instanceof HelmxError) throw error
+    const message = errorMessageOf(error)
     if (isBirpcMissingMethodError(error)) {
-      return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
+      throw envScanTreeUnsupported(nodeId, message)
     }
-    const message = error instanceof Error ? error.message : String(error)
     throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree RPC failed: ${message}`, 502, {
       nodeId,
       cause: message,
     })
   }
 
-  // Older daemons without `envScanTree`: birpc gateway may resolve to undefined/null.
-  if (rawResult === undefined || rawResult === null) {
-    return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
+  // Over WS, birpc gateway `onGeneralError` absorbs remote rejections (including older daemons
+  // rejecting missing `envScanTree` as JSON-serialized `{}`) into `undefined`. Distinguish a
+  // mid-call disconnect (`$closed` / offline) from an online daemon lacking the method.
+  if (rawResult === undefined) {
+    const closed = (rpc as { readonly $closed?: boolean }).$closed === true
+    if (closed || !deps.isOnline(nodeId)) {
+      throw new HelmxError('node_offline', `node ${nodeId} went offline during envScanTree RPC`, 409, { nodeId })
+    }
+    throw envScanTreeUnsupported(nodeId)
+  }
+
+  if (rawResult === null || typeof rawResult !== 'object') {
+    throw new HelmxError('node_scan_tree_failed', `node ${nodeId} envScanTree returned invalid RPC envelope`, 502, {
+      nodeId,
+    })
   }
 
   const envelope = rawResult as { ok?: unknown; value?: unknown; error?: unknown }
@@ -427,7 +343,7 @@ export async function scanNodeTree(
         ? errObj.message
         : `envScanTree failed (${code})`
     if (code === 'not_supported') {
-      return fallbackScanTreeViaListDir(deps, nodeId, effectivePath, shape, validated, signal)
+      throw envScanTreeUnsupported(nodeId, message)
     }
     throw mapScanFailureToHelmxError(
       {

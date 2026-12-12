@@ -2,8 +2,9 @@
  * Workspace file scanning, short-lived caching, and query ranking for `builtin:mentions`.
  *
  * Uses the shared cross-node `scanNodeTree` primitive (`envScanTree` single-RPC snapshot
- * on remote nodes with automatic legacy `listDir` fallback) so completion works uniformly
- * across POSIX, Windows, and remote nodes without requiring `rg` or shell tools.
+ * on remote nodes, failing explicitly with `501 node_capability_unsupported` when unsupported)
+ * so completion works uniformly across POSIX, Windows, and remote nodes without requiring
+ * `rg` or shell tools.
  */
 import {
   CORE_WORKSPACE_REF_PROVIDER,
@@ -264,7 +265,13 @@ function mapScanTreeError(error: unknown, nodeId: string, cwd: string, redact: (
   const safeCwd = redact(cwd)
   if (error instanceof HelmxError) {
     if (error.code === 'aborted') return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
-    if (error.code === 'node_offline' || error.code === 'cwd_not_found') return error
+    if (
+      error.code === 'node_offline' ||
+      error.code === 'cwd_not_found' ||
+      error.code === 'node_capability_unsupported'
+    ) {
+      return error
+    }
     const safeMsg = redact(error.message ?? '')
     if (error.code === 'not_found' || error.code === 'not_a_directory') {
       return cwdNotFoundError(nodeId, cwd, { ...(safeMsg ? { reason: safeMsg } : {}), redact })

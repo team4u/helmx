@@ -82,7 +82,7 @@
 
 | 机制原语 | 职责与核心不变量 |
 | :--- | :--- |
-| **`scanTree` / `ctx.host.scanNodeTree`** | 单次 `envScanTree` RPC 在远端节点本地完成有界目录遍历（默认上限 5,000 项，忽略隐藏项与 `ignoreDirs`，跳过符号链接，返回 POSIX `relPath`）；兼容旧版节点自动降级为有界并发 `listDir` 遍历。 |
+| **`scanTree` / `ctx.host.scanNodeTree`** | 单次 `envScanTree` RPC 在远端节点本地完成有界目录遍历（默认上限 5,000 项，忽略隐藏项与 `ignoreDirs`，跳过符号链接，返回 POSIX `relPath`）；不支持 `envScanTree` 的节点显式报错 `501 node_capability_unsupported`，不回退 `listDir` 遍历。 |
 | **`withTargetLock` / `ctx.host.withTargetLock`** | 基于 `KeyedAsyncMutex` 按 `(nodeId, canonical-or-normalized-path)` 串行化逻辑写锁；远端路径严格按目标 OS 规则归一化，**绝不对远端路径调用本地 `fs.realpath`**。 |
 | **`scopedFs` / `ctx.host.scopedFs`** | 受限于 `(nodeId, rootPath)` 根目录边界的通用文件句柄：跨 OS（Linux Hub 操作 Windows/POSIX 远端）规范化、逐级校验符号链接逃逸（`403 path_escape`）、锁内原子 CAS 写（`writeTextCas` 冲突报 `409 conflict`）与独占创建（`createExclusive` 报 `409 already_exists`）、`writeBinary` / `removeFile`、以及基于 `openBinaryReader(..., { noFollow: true })` 的 **`openBinaryStream`**（1 MiB 分块 `ReadableStream` + 头部魔数 `sniffBinaryMime` + 非安全类型强制 `attachment` 下载，杜绝 20 MiB Base64 单帧堆峰值）。 |
 | **`readOnlyGitHistory` / `ctx.host.readOnlyGitHistory`** | 经 `ExecutionEnv.exec`（argv 数组、10s 超时）提供跨节点 `detectRepo`、`listFileHistory`（`git log --follow`）、`readFileRevision`（严格校验 `^[0-9a-f]{7,40}$` 后执行只读 `git show`）、安全按需 `initRepo`（仅 `canInitGit === true`）与追加式自有仓库快照 `commitPaths`（锁内严格校验 `isOwnRepo === true`，嵌套外仓拒收 `409 git_not_own_repo`，仅显式暂存校验过的路径列表，永不执行 `git checkout` / `git reset`）。 |

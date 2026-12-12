@@ -173,7 +173,7 @@ export interface ExecutionPort {
    * Single-RPC bounded directory tree snapshot on `nodeId`:
    * - 0ms `409 node_offline` fail-fast for offline remote nodes (never waits 30s or falls back to local);
    * - `local` executes `scanLocalDirectoryTree` in-process;
-   * - remote invokes `envScanTree` RPC and falls back cleanly to bounded concurrent `listDir` walk on older daemons.
+   * - remote invokes `envScanTree` RPC and fails explicitly with `501 node_capability_unsupported` on daemons lacking it.
    */
   scanTree(nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal): Promise<EnvScanTreeResult>
   /**

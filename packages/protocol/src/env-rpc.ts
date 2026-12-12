@@ -620,9 +620,9 @@ export interface NodeEnvRpcFunctions {
   /**
    * Single-RPC bounded directory tree snapshot executed locally on the node (ignores hidden entries
    * when `ignoreHidden !== false`, skips `ignoreDirs` and symlinks safely, normalizes `relPath` to POSIX `/`).
-   * Optional on older daemons: callers fall back cleanly to bounded concurrent `listDir` walks.
+   * Daemons lacking this RPC fail explicitly with `501 node_capability_unsupported`.
    */
-  envScanTree?(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
+  envScanTree(input: EnvScanTreeRequest): Promise<RpcResult<EnvScanTreeResult>>
   envCanonicalPath(input: { path: string; cwd?: string }): Promise<RpcResult<string>>
   envExists(input: { path: string; cwd?: string }): Promise<RpcResult<boolean>>
 

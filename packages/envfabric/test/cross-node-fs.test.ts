@@ -1,7 +1,7 @@
 /**
  * Unit & RPC integration tests for `@helmx/envfabric` cross-node FS foundation:
- * - `scanTree`: local, real remote `@helmx/node` 1-RPC `envScanTree`, legacy remote daemon
- *   fallback to bounded concurrent `listDir` walk, and 0ms offline fail-fast (`409 node_offline`);
+ * - `scanTree`: local, real remote `@helmx/node` 1-RPC `envScanTree`, explicit `501 node_capability_unsupported`
+ *   when a remote daemon lacks `envScanTree` (never falling back to `envListDir`), and 0ms offline fail-fast (`409 node_offline`);
  * - `withTargetLock`: local symlink alias locking + remote Windows/POSIX normalization without local `fs.realpath`;
  * - `ScopedNodeFs`: local real FS + mocked remote POSIX & Windows (`D:\Docs`) targets covering
  *   0ms `409 node_offline`, symlink `403 path_escape`, CAS `409 conflict`, `createExclusive` `409 already_exists`,
@@ -19,7 +19,12 @@ import { WebSocket } from 'ws'
 import { createBirpc } from 'birpc'
 import type { BinaryReader, ExecutionEnv, FileInfo, Result } from '@earendil-works/pi-durable/env'
 import { FileError, ok, err } from '@earendil-works/pi-durable/env'
-import { HelmxError, type NodeRegisterInput, type NodeRegisterResult } from '@helmx/protocol'
+import {
+  HelmxError,
+  type NodeEnvRpcFunctions,
+  type NodeRegisterInput,
+  type NodeRegisterResult,
+} from '@helmx/protocol'
 import { createNodeDaemon, type NodeDaemon, type NodeIdentity } from '@helmx/node'
 import { deferred } from '@helmx/test-kit'
 import { useTempDir } from '@helmx/test-kit/node'
@@ -82,7 +87,7 @@ async function readStreamAll(stream: ReadableStream<Uint8Array>): Promise<{ chun
   return { chunks, bytes }
 }
 
-test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy daemon listDir fallback', async (t) => {
+test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and 501 node_capability_unsupported when daemon lacks envScanTree', async (t) => {
   const root = useTempDir(t, 'helmx-scan-tree-rpc-')
   await mkdir(path.join(root, 'sub', 'deep'), { recursive: true })
   await mkdir(path.join(root, 'node_modules'), { recursive: true })
@@ -136,7 +141,7 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
 
   await daemon.close()
 
-  // 3. Legacy connected daemon lacking `envScanTree` falls back cleanly to bounded `listDir` walk.
+  // 3. Connected daemon lacking `envScanTree` over real WS fails explicitly with 501 and never calls `envListDir`.
   const legacyHub = await startTestHub('node-legacy', 'secret-legacy')
   t.onTestFinished(async () => {
     await legacyHub.close()
@@ -157,32 +162,10 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
     Record<string, (...args: unknown[]) => unknown>
   >(
     {
-      // Deliberately omit `envScanTree` to emulate an older daemon.
+      // Deliberately omit `envScanTree` to verify missing-method RPC fails explicitly without `envListDir` fallback.
       envListDir: async (input: unknown) => {
-        const dir = (input as { path: string }).path
-        listDirCalls.push(dir)
-        if (dir === '/vault') {
-          return {
-            ok: true,
-            value: [
-              { name: 'top.md', path: '/vault/top.md', kind: 'file', size: 10, mtimeMs: 100 },
-              { name: '.hidden.md', path: '/vault/.hidden.md', kind: 'file', size: 5, mtimeMs: 100 },
-              { name: 'sym.md', path: '/vault/sym.md', kind: 'symlink', size: 5, mtimeMs: 100 },
-              { name: 'sub', path: '/vault/sub', kind: 'directory', size: 0, mtimeMs: 100 },
-              { name: 'node_modules', path: '/vault/node_modules', kind: 'directory', size: 0, mtimeMs: 100 },
-            ],
-          }
-        }
-        if (dir === '/vault/sub') {
-          return {
-            ok: true,
-            value: [
-              { name: 'child.md', path: '/vault/sub/child.md', kind: 'file', size: 20, mtimeMs: 200 },
-              { name: 'pic.png', path: '/vault/sub/pic.png', kind: 'file', size: 30, mtimeMs: 200 },
-            ],
-          }
-        }
-        return { ok: false, error: { code: 'not_found', message: 'not found' } }
+        listDirCalls.push((input as { path: string }).path)
+        return { ok: true, value: [] }
       },
     },
     {
@@ -203,16 +186,23 @@ test('scanTree: 0ms offline fail-fast, real remote envScanTree RPC, and legacy d
   const regResult: NodeRegisterResult = await legacyRpc.register(regInput)
   assert.equal(regResult.ok, true)
 
-  const fallbackTree = await legacyHub.fabric.execution.scanTree('node-legacy', '/vault', {
-    ignoreDirs: ['node_modules'],
-    extensions: ['.md'],
-  })
-  assert.equal(fallbackTree.truncated, false)
-  assert.deepEqual(
-    fallbackTree.entries.map((e) => e.relPath),
-    ['top.md', 'sub/child.md'],
+  await assert.rejects(
+    () =>
+      legacyHub.fabric.execution.scanTree('node-legacy', '/vault', {
+        ignoreDirs: ['node_modules'],
+        extensions: ['.md'],
+      }),
+    (e: unknown) => {
+      assert.ok(e instanceof HelmxError, `expected HelmxError, got ${String(e)}`)
+      assert.equal(e.code, 'node_capability_unsupported')
+      assert.equal(e.status, 501)
+      const details = e.details as { nodeId?: string; capability?: string } | undefined
+      assert.equal(details?.nodeId, 'node-legacy')
+      assert.equal(details?.capability, 'envScanTree')
+      return true
+    },
   )
-  assert.deepEqual(listDirCalls, ['/vault', '/vault/sub'])
+  assert.deepEqual(listDirCalls, [], 'missing envScanTree must never fall back to envListDir')
 })
 
 test('withTargetLock: serializes remote Windows path aliases without touching local fs.realpath', async () => {
@@ -688,4 +678,132 @@ test('scanNodeTree: RPC snapshot tolerates extra fields, normalizes backslashes,
       (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
     )
   }
+})
+
+test('scanNodeTree: unsupported/missing envScanTree errors map to 501 node_capability_unsupported while transport, envelope, offline, and abort semantics remain distinct', async () => {
+  const makeDeps = (rpc: unknown, isOnline: () => boolean = () => true) => ({
+    isOnline,
+    nodePlatformOf: () => 'linux',
+    envFor: () => {
+      throw new Error('envFor must not be called for remote scanTree')
+    },
+    getNodeEnvRpc: () => rpc as NodeEnvRpcFunctions,
+  })
+
+  const assertUnsupported = (e: unknown, expectedCause?: string): boolean => {
+    assert.ok(e instanceof HelmxError, `expected HelmxError, got ${String(e)}`)
+    assert.equal(e.code, 'node_capability_unsupported')
+    assert.equal(e.status, 501)
+    const details = e.details as { nodeId?: string; capability?: string; cause?: string } | undefined
+    assert.equal(details?.nodeId, 'node-a')
+    assert.equal(details?.capability, 'envScanTree')
+    if (expectedCause !== undefined) assert.equal(details?.cause, expectedCause)
+    return true
+  }
+
+  // 1. Runtime missing method on non-proxy RPC stub -> 501 node_capability_unsupported
+  await assert.rejects(
+    () => scanNodeTree(makeDeps({}), 'node-a', '/repo'),
+    (e: unknown) => assertUnsupported(e),
+  )
+
+  // 2. Explicit birpc missing-method rejection -> 501 node_capability_unsupported (not 502)
+  await assert.rejects(
+    () =>
+      scanNodeTree(
+        makeDeps({
+          envScanTree: async () => {
+            throw new Error('[birpc] function "envScanTree" not found')
+          },
+        }),
+        'node-a',
+        '/repo',
+      ),
+    (e: unknown) => assertUnsupported(e, '[birpc] function "envScanTree" not found'),
+  )
+
+  // 3. RPC error envelope with code `not_supported` -> 501 node_capability_unsupported (not 502)
+  await assert.rejects(
+    () =>
+      scanNodeTree(
+        makeDeps({
+          envScanTree: async () => ({
+            ok: false,
+            error: { code: 'not_supported', message: 'envScanTree disabled on daemon' },
+          }),
+        }),
+        'node-a',
+        '/repo',
+      ),
+    (e: unknown) => assertUnsupported(e, 'envScanTree disabled on daemon'),
+  )
+
+  // 4. Mid-call disconnect (`undefined` reply while transport closed / offline) -> 409 node_offline (not 501)
+  let online = true
+  await assert.rejects(
+    () =>
+      scanNodeTree(
+        makeDeps(
+          {
+            $closed: true,
+            envScanTree: async () => {
+              online = false
+              return undefined
+            },
+          },
+          () => online,
+        ),
+        'node-a',
+        '/repo',
+      ),
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_offline' && e.status === 409,
+  )
+
+  // 5. Generic RPC transport error and malformed envelopes (`null`, non-boolean `ok`) -> 502 node_scan_tree_failed
+  await assert.rejects(
+    () =>
+      scanNodeTree(
+        makeDeps({
+          envScanTree: async () => {
+            throw new Error('socket reset')
+          },
+        }),
+        'node-a',
+        '/repo',
+      ),
+    (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+  )
+
+  for (const badEnvelope of [null, 'garbage', { ok: 'yes' }]) {
+    await assert.rejects(
+      () =>
+        scanNodeTree(
+          makeDeps({
+            envScanTree: async () => badEnvelope,
+          }),
+          'node-a',
+          '/repo',
+        ),
+      (e: unknown) => e instanceof HelmxError && e.code === 'node_scan_tree_failed' && e.status === 502,
+    )
+  }
+
+  // 6. AbortSignal cancels an in-flight remote envScanTree with 499 aborted
+  const gate = deferred<unknown>()
+  const ac = new AbortController()
+  const inflight = scanNodeTree(
+    makeDeps({
+      envScanTree: () => gate.promise,
+    }),
+    'node-a',
+    '/repo',
+    undefined,
+    ac.signal,
+  )
+  ac.abort()
+  await assert.rejects(
+    () => inflight,
+    (e: unknown) => e instanceof HelmxError && e.code === 'aborted' && e.status === 499,
+  )
+  gate.resolve({ ok: true, value: { entries: [], truncated: false } })
 })

@@ -702,11 +702,17 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
   }
 })
 
-test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线支持 Windows 路径规范化）', async () => {
+test('list_workspace_files：远端节点诚实性（离线报 409 node_offline、缺能力透传 501 node_capability_unsupported；在线支持 Windows 路径规范化）', async () => {
   const scanCalls: Array<{ nodeId: string; cwd: string }> = []
   const env = await makeEnv([], false, {
-    onlineNodes: new Set(['remote-win']),
+    onlineNodes: new Set(['remote-win', 'remote-legacy']),
     scanNodeTreeImpl: async (nodeId, rootPath) => {
+      if (nodeId === 'remote-legacy') {
+        throw new HelmxError('node_capability_unsupported', `node ${nodeId} daemon does not support envScanTree`, 501, {
+          nodeId,
+          capability: 'envScanTree',
+        })
+      }
       scanCalls.push({ nodeId, cwd: rootPath })
       return { entries: [{ relPath: 'README.md', size: 10, mtimeMs: 1 }, { relPath: 'src/main.ts', size: 20, mtimeMs: 1 }], truncated: false }
     },
@@ -714,6 +720,7 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
   try {
     env.backend.conversations.set(10, makeConversation(10, { nodeId: 'remote-offline', cwd: '/srv/project' }))
     env.backend.conversations.set(11, makeConversation(11, { nodeId: 'remote-win', cwd: 'C:\\repo\\app' }))
+    env.backend.conversations.set(12, makeConversation(12, { nodeId: 'remote-legacy', cwd: '/srv/legacy' }))
     await seedProfile(env.profiles, env.dataDir, { id: 'remote-standby', name: '远端待命', nodeId: 'remote-offline', cwd: '/srv/project' })
 
     await assert.rejects(
@@ -721,6 +728,14 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
       (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409 && (err.details as { nodeId?: string } | undefined)?.nodeId === 'remote-offline',
     )
     await assertHelmxReject(() => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { profileId: 'remote-standby' }), 'node_offline', 409)
+    await assert.rejects(
+      () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 12 }),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'node_capability_unsupported' &&
+        err.status === 501 &&
+        (err.details as { nodeId?: string; capability?: string } | undefined)?.capability === 'envScanTree',
+    )
     assert.equal(scanCalls.length, 0)
 
     const online = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 11 })) as {

@@ -30,7 +30,7 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
     await server.dispose()
   })
 
-  const res = await server.envScanTree!({
+  const res = await server.envScanTree({
     path: root,
     ignoreDirs: ['ignored-dir'],
     extensions: ['.md'],
@@ -44,7 +44,7 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
   )
   assert.deepEqual(res.value.dirs, ['empty-folder', 'notes', 'empty-folder/nested', 'notes/daily'])
 
-  const capped = await server.envScanTree!({
+  const capped = await server.envScanTree({
     path: root,
     ignoreDirs: ['ignored-dir'],
     maxEntries: 2,
@@ -54,11 +54,11 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
   assert.equal(capped.value.entries.length, 2)
 
   // Missing directory -> not_found; file -> not_directory.
-  const missing = await server.envScanTree!({ path: path.join(root, 'nope') })
+  const missing = await server.envScanTree({ path: path.join(root, 'nope') })
   assert.equal(missing.ok, false)
   assert.equal(missing.error.code, 'not_found')
 
-  const notDir = await server.envScanTree!({ path: path.join(root, 'index.md') })
+  const notDir = await server.envScanTree({ path: path.join(root, 'index.md') })
   assert.equal(notDir.ok, false)
   assert.equal(notDir.error.code, 'not_directory')
 
@@ -70,11 +70,11 @@ test('envScanTree RPC: scans nested tree in one call, respects filters/cap, skip
   assert.equal(unknownField.ok, false)
   assert.equal(unknownField.error?.code, 'invalid')
 
-  const nulPath = await server.envScanTree!({ path: `${root}\u0000bad` })
+  const nulPath = await server.envScanTree({ path: `${root}\u0000bad` })
   assert.equal(nulPath.ok, false)
   assert.equal(nulPath.error.code, 'invalid')
 
-  const badCap = await server.envScanTree!({ path: root, maxEntries: 0 })
+  const badCap = await server.envScanTree({ path: root, maxEntries: 0 })
   assert.equal(badCap.ok, false)
   assert.equal(badCap.error.code, 'invalid')
 })
