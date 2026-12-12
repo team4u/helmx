@@ -2,8 +2,9 @@
  * Workspace file scanning, short-lived caching, and query ranking for `builtin:mentions`.
  *
  * Uses the shared cross-node `scanNodeTree` primitive (`envScanTree` single-RPC snapshot
- * on remote nodes with automatic legacy `listDir` fallback) so completion works uniformly
- * across POSIX, Windows, and remote nodes without requiring `rg` or shell tools.
+ * on remote nodes, failing explicitly with redacted `501 node_capability_unsupported` when
+ * unsupported) so completion works uniformly across POSIX, Windows, and remote nodes without
+ * requiring `rg` or shell tools.
  */
 import {
   CORE_WORKSPACE_REF_PROVIDER,
@@ -260,12 +261,42 @@ export type WorkspaceTreeScanner = (
   signal?: AbortSignal,
 ) => Promise<EnvScanTreeResult>
 
+function sanitizeCapabilityUnsupportedError(
+  error: HelmxError,
+  nodeId: string,
+  safeMsg: string,
+  redact: (text: string) => string,
+): HelmxError {
+  const rawDetails =
+    error.details !== null && typeof error.details === 'object' && !Array.isArray(error.details)
+      ? (error.details as Record<string, unknown>)
+      : undefined
+  const readRedactedDetail = (key: 'capability' | 'cause'): string => {
+    if (rawDetails === undefined || !Object.hasOwn(rawDetails, key)) return ''
+    const raw = rawDetails[key]
+    if (typeof raw !== 'string') return ''
+    const trimmed = raw.trim()
+    return trimmed !== '' ? redact(trimmed).trim() : ''
+  }
+  const capability = readRedactedDetail('capability') || 'envScanTree'
+  const cause = readRedactedDetail('cause')
+  const message = safeMsg.trim() || `node ${nodeId} daemon does not support ${capability}`
+  return new HelmxError('node_capability_unsupported', message, 501, {
+    nodeId,
+    capability,
+    ...(cause !== '' ? { cause } : {}),
+  })
+}
+
 function mapScanTreeError(error: unknown, nodeId: string, cwd: string, redact: (text: string) => string): HelmxError {
   const safeCwd = redact(cwd)
   if (error instanceof HelmxError) {
     if (error.code === 'aborted') return new HelmxError('aborted', 'workspace file listing cancelled', 499, { nodeId })
     if (error.code === 'node_offline' || error.code === 'cwd_not_found') return error
     const safeMsg = redact(error.message ?? '')
+    if (error.code === 'node_capability_unsupported') {
+      return sanitizeCapabilityUnsupportedError(error, nodeId, safeMsg, redact)
+    }
     if (error.code === 'not_found' || error.code === 'not_a_directory') {
       return cwdNotFoundError(nodeId, cwd, { ...(safeMsg ? { reason: safeMsg } : {}), redact })
     }

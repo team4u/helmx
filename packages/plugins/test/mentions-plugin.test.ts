@@ -97,6 +97,7 @@ type BackendOpts = {
   onlineNodes?: Set<string>
   executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv
   scanNodeTreeImpl?: (nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal) => Promise<EnvScanTreeResult>
+  redact?: (text: string) => string
 }
 
 function makeControlledBackend(options: BackendOpts = {}): ControlledBackend {
@@ -105,6 +106,7 @@ function makeControlledBackend(options: BackendOpts = {}): ControlledBackend {
   const notifications: Array<{ title: string; body: string; level: string }> = []
   return {
     ...createPluginHostBackendFixture(),
+    ...(options.redact !== undefined ? { redact: options.redact } : {}),
     conversations,
     notifications,
     nodeIpc: {
@@ -171,7 +173,11 @@ async function makeEnv(extraPlugins: PluginDefinition[] = [], withSessionDocs = 
   const dataDir = mkdtempSync(join(tmpdir(), 'helmx-profile-collab-'))
   const profiles = new ProfileService(dataDir)
   await profiles.ensureDefault()
-  const backend = Object.assign(makeControlledBackend(backendOpts), createProfileFileHost(dataDir, profiles))
+  const backend = Object.assign(
+    makeControlledBackend(backendOpts),
+    createProfileFileHost(dataDir, profiles),
+    backendOpts?.redact !== undefined ? { redact: backendOpts.redact } : {},
+  )
   const host = new PluginHost({
     buildProvider: createPluginBuildProvider(),
     dataDir,
@@ -702,11 +708,33 @@ test('list_workspace_files：本地真实目录扫描、忽略目录、短缓存
   }
 })
 
-test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 绝不回退本机；在线支持 Windows 路径规范化）', async () => {
+test('list_workspace_files：远端节点诚实性（离线报 409 node_offline、缺能力脱敏保留 501 node_capability_unsupported；在线支持 Windows 路径规范化）', async () => {
+  const marker = 'TOP-SENSITIVE-VALUE-9911'
   const scanCalls: Array<{ nodeId: string; cwd: string }> = []
+  const upstreamWithSecret = new HelmxError(
+    'node_capability_unsupported',
+    `node remote-legacy-cause daemon does not support envScanTree (token=${marker})`,
+    501,
+    {
+      nodeId: 'spoofed-node',
+      capability: 'envScanTree',
+      cause: `token=${marker}`,
+      extraLeak: marker,
+    },
+  )
   const env = await makeEnv([], false, {
-    onlineNodes: new Set(['remote-win']),
+    onlineNodes: new Set(['remote-win', 'remote-legacy', 'remote-legacy-cause']),
+    redact: (text) => text.replaceAll(marker, '[REDACTED]'),
     scanNodeTreeImpl: async (nodeId, rootPath) => {
+      if (nodeId === 'remote-legacy') {
+        throw new HelmxError('node_capability_unsupported', `node ${nodeId} daemon does not support envScanTree`, 501, {
+          nodeId,
+          capability: 'envScanTree',
+        })
+      }
+      if (nodeId === 'remote-legacy-cause') {
+        throw upstreamWithSecret
+      }
       scanCalls.push({ nodeId, cwd: rootPath })
       return { entries: [{ relPath: 'README.md', size: 10, mtimeMs: 1 }, { relPath: 'src/main.ts', size: 20, mtimeMs: 1 }], truncated: false }
     },
@@ -714,6 +742,8 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
   try {
     env.backend.conversations.set(10, makeConversation(10, { nodeId: 'remote-offline', cwd: '/srv/project' }))
     env.backend.conversations.set(11, makeConversation(11, { nodeId: 'remote-win', cwd: 'C:\\repo\\app' }))
+    env.backend.conversations.set(12, makeConversation(12, { nodeId: 'remote-legacy', cwd: '/srv/legacy' }))
+    env.backend.conversations.set(13, makeConversation(13, { nodeId: 'remote-legacy-cause', cwd: '/srv/legacy-cause' }))
     await seedProfile(env.profiles, env.dataDir, { id: 'remote-standby', name: '远端待命', nodeId: 'remote-offline', cwd: '/srv/project' })
 
     await assert.rejects(
@@ -721,6 +751,33 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
       (err: unknown) => err instanceof HelmxError && err.code === 'node_offline' && err.status === 409 && (err.details as { nodeId?: string } | undefined)?.nodeId === 'remote-offline',
     )
     await assertHelmxReject(() => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', { profileId: 'remote-standby' }), 'node_offline', 409)
+    await assert.rejects(
+      () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 12 }),
+      (err: unknown) => {
+        assert.ok(err instanceof HelmxError)
+        assert.equal(err.code, 'node_capability_unsupported')
+        assert.equal(err.status, 501)
+        assert.deepEqual(err.details, { nodeId: 'remote-legacy', capability: 'envScanTree' })
+        return true
+      },
+    )
+    await assert.rejects(
+      () => env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 13 }),
+      (err: unknown) => {
+        assert.ok(err instanceof HelmxError)
+        assert.notEqual(err, upstreamWithSecret, '不得把未脱敏的原始 501 错误对象直接透传给进程内调用者')
+        assert.equal(err.code, 'node_capability_unsupported')
+        assert.equal(err.status, 501)
+        assert.equal(err.message.includes(marker), false, '501 message 不得泄漏机密原文')
+        assert.ok(err.message.includes('[REDACTED]'))
+        assert.deepEqual(err.details, {
+          nodeId: 'remote-legacy-cause',
+          capability: 'envScanTree',
+          cause: 'token=[REDACTED]',
+        })
+        return true
+      },
+    )
     assert.equal(scanCalls.length, 0)
 
     const online = (await env.host.invokeAction(MENTIONS_PLUGIN_ID, 'list_workspace_files', {}, { conversationId: 11 })) as {
@@ -737,4 +794,135 @@ test('list_workspace_files：远端节点诚实性（离线报 409 node_offline 
   } finally {
     await env.close()
   }
+})
+
+test('scanWorkspaceFiles 错误边界：501 能力错误白名单脱敏重建，node_offline/aborted/timeout 语义保持不变', async () => {
+  const marker = 'TOP-SENSITIVE-VALUE-8822'
+  const redact = (text: string) => text.replaceAll(marker, '[REDACTED]')
+
+  // 1. 含未脱敏 message、capability、cause、额外字段与 Error.cause 的 501 错误会被安全重建
+  const tainted = new HelmxError(
+    'node_capability_unsupported',
+    `daemon rejected envScanTree: ${marker}`,
+    500,
+    {
+      nodeId: `other-${marker}`,
+      capability: `cap-${marker}`,
+      cause: `rpc=${marker}`,
+      raw: marker,
+    },
+  )
+  ;(tainted as Error & { cause?: unknown }).cause = new Error(`inner-${marker}`)
+
+  await assert.rejects(
+    () => scanWorkspaceFiles(async () => { throw tainted }, 'remote-a', `/srv/${marker}`, { redact }),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.notEqual(err, tainted)
+      assert.equal(err.code, 'node_capability_unsupported')
+      assert.equal(err.status, 501)
+      assert.equal(err.message, 'daemon rejected envScanTree: [REDACTED]')
+      assert.equal((err as Error & { cause?: unknown }).cause, undefined)
+      assert.deepEqual(err.details, {
+        nodeId: 'remote-a',
+        capability: 'cap-[REDACTED]',
+        cause: 'rpc=[REDACTED]',
+      })
+      return true
+    },
+  )
+
+  // 2. 空 message、非对象/非字符串 cause 或脱敏后为空的 cause 走安全缺省且不崩
+  await assert.rejects(
+    () =>
+      scanWorkspaceFiles(
+        async () => {
+          throw new HelmxError('node_capability_unsupported', '   ', 501, {
+            capability: 42,
+            cause: { nested: marker },
+          })
+        },
+        'remote-b',
+        '/srv/app',
+        { redact },
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'node_capability_unsupported')
+      assert.equal(err.status, 501)
+      assert.equal(err.message, 'node remote-b daemon does not support envScanTree')
+      assert.deepEqual(err.details, { nodeId: 'remote-b', capability: 'envScanTree' })
+      return true
+    },
+  )
+
+  await assert.rejects(
+    () =>
+      scanWorkspaceFiles(
+        async () => {
+          throw new HelmxError('node_capability_unsupported', 'missing envScanTree', 501, {
+            nodeId: 'remote-b',
+            capability: 'envScanTree',
+            cause: marker,
+          })
+        },
+        'remote-b',
+        '/srv/app',
+        { redact: (text) => text.replaceAll(marker, '') },
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'node_capability_unsupported')
+      assert.equal(err.status, 501)
+      assert.deepEqual(err.details, { nodeId: 'remote-b', capability: 'envScanTree' })
+      return true
+    },
+  )
+
+  // 3. node_offline / aborted / timeout 保持既有语义不变
+  const offlineErr = new HelmxError('node_offline', 'node remote-a is offline', 409, { nodeId: 'remote-a' })
+  await assert.rejects(
+    () => scanWorkspaceFiles(async () => { throw offlineErr }, 'remote-a', '/srv/app', { redact }),
+    (err: unknown) => err === offlineErr && err instanceof HelmxError && err.code === 'node_offline' && err.status === 409,
+  )
+
+  await assert.rejects(
+    () =>
+      scanWorkspaceFiles(
+        async () => {
+          throw new HelmxError('aborted', 'directory tree scan cancelled', 499, { nodeId: 'remote-a' })
+        },
+        'remote-a',
+        '/srv/app',
+        { redact },
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'aborted')
+      assert.equal(err.status, 499)
+      assert.equal(err.message, 'workspace file listing cancelled')
+      assert.deepEqual(err.details, { nodeId: 'remote-a' })
+      return true
+    },
+  )
+
+  await assert.rejects(
+    () =>
+      scanWorkspaceFiles(
+        async () => {
+          throw new HelmxError('timeout', `node remote-a envScanTree timed out (${marker})`, 504, { nodeId: 'remote-a' })
+        },
+        'remote-a',
+        `/srv/${marker}`,
+        { redact },
+      ),
+    (err: unknown) => {
+      assert.ok(err instanceof HelmxError)
+      assert.equal(err.code, 'workspace_scan_failed')
+      assert.equal(err.status, 502)
+      assert.equal(err.message.includes(marker), false)
+      assert.deepEqual(err.details, { nodeId: 'remote-a', cwd: '/srv/[REDACTED]' })
+      return true
+    },
+  )
 })
