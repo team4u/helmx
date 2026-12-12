@@ -510,11 +510,23 @@ describe('env-io atomic-write: unified atomic write primitives (fsync + 0600 + b
       const ac = new AbortController()
       ac.abort()
       const abortedPath = join(dir, 'aborted.txt')
-      const abortRes = await writeHostFileAtomically(abortedPath, 'nope', ac.signal)
+      const abortRes = await writeHostFileAtomically(abortedPath, 'nope', { signal: ac.signal })
       assert.equal(abortRes.ok, false)
       if (!abortRes.ok) {
         assert.equal(abortRes.error.code, 'aborted')
+        assert.equal(abortRes.error.message, 'aborted')
         assert.equal(abortRes.error.path, abortedPath)
+      }
+      const customAbortRes = await writeHostFileAtomically(abortedPath, 'nope', {
+        signal: ac.signal,
+        abortedMessage: 'Operation aborted',
+        includeAbortName: true,
+      })
+      assert.equal(customAbortRes.ok, false)
+      if (!customAbortRes.ok) {
+        assert.equal(customAbortRes.error.code, 'aborted')
+        assert.equal(customAbortRes.error.message, 'Operation aborted')
+        assert.equal(customAbortRes.error.path, abortedPath)
       }
       assert.equal(fs.existsSync(abortedPath), false)
     } finally {

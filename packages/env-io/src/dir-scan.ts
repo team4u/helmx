@@ -101,11 +101,13 @@ const DEFAULT_IO: DirScanIo = {
 export interface ClassifyFileIoErrorOptions {
   /** Map `ELOOP` (symlink cycle) to `'invalid'` (used by symlink-following writes and `noFollow` checks). */
   includeEloop?: boolean
+  /** Map name-only `AbortError` (`name === 'AbortError'` without `code === 'ABORT_ERR'`) to `'aborted'`. */
+  includeAbortName?: boolean
 }
 
 /**
- * Map an unexpected I/O error to a structured failure (`AbortError`, Node errno table, and optional
- * `ELOOP -> 'invalid'`; `path` prefers the errno error's own `path`).
+ * Map an unexpected I/O error to a structured failure (Node errno table, with optional `ELOOP -> 'invalid'`
+ * and name-only `AbortError -> 'aborted'` opt-ins; `path` prefers the errno error's own `path`).
  */
 export function classifyFileIoError(
   error: unknown,
@@ -116,7 +118,12 @@ export function classifyFileIoError(
   const errnoError =
     error instanceof Error && 'code' in error ? (error as NodeJS.ErrnoException) : undefined
   const path = typeof errnoError?.path === 'string' ? errnoError.path : fallbackPath
-  if (typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError') {
+  if (
+    options?.includeAbortName === true &&
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { name?: unknown }).name === 'AbortError'
+  ) {
     return { code: 'aborted', message: cause.message, path, cause }
   }
   const errno = errnoError?.code

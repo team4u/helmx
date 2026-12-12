@@ -474,7 +474,10 @@ test('LocalExecutionEnv: writeFile preserves mode, follows symlinks, maps EISDIR
   aborted.abort();
   const abortedWrite = await env.writeFile('aborted.txt', 'nope', aborted.signal);
   assert.equal(abortedWrite.ok, false);
-  if (!abortedWrite.ok) assert.equal(abortedWrite.error.code, 'aborted');
+  if (!abortedWrite.ok) {
+    assert.equal(abortedWrite.error.code, 'aborted');
+    assert.equal(abortedWrite.error.message, 'aborted');
+  }
   assert.equal(existsSync(path.join(dir, 'aborted.txt')), false);
 });
 

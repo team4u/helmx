@@ -346,7 +346,11 @@ export class LocalExecutionEnv {
 
   async writeFile(path: string, content: string | Uint8Array, signal?: AbortSignal): Promise<Result<void, FileError>> {
     return this.withResolvedPath(path, async (resolved) => {
-      const written = await writeHostFileAtomically(resolved, content, signal);
+      const written = await writeHostFileAtomically(
+        resolved,
+        content,
+        signal === undefined ? undefined : { signal },
+      );
       return written.ok ? ok(undefined) : err(toFileError(written.error));
     });
   }

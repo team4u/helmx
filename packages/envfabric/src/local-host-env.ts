@@ -147,7 +147,11 @@ export class LocalHostExecutionEnv extends NodeExecutionEnv implements Execution
   ): Promise<Result<void, FileError>> {
     const resolved = await super.absolutePath(path, context)
     if (!resolved.ok) return resolved
-    const written = await writeHostFileAtomically(resolved.value, content, context.abortSignal)
+    const written = await writeHostFileAtomically(resolved.value, content, {
+      ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
+      abortedMessage: 'Operation aborted',
+      includeAbortName: true,
+    })
     return written.ok ? ok(undefined) : err(toFileError(written.error))
   }
 
