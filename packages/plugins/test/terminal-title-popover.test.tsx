@@ -12,23 +12,19 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
-import { act, useCallback, useMemo, useState } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { ensureHappyDom, resetHappyDom } from '@helmx/test-kit/dom'
+import { useCallback, useMemo, useState } from 'react'
+import { resetHappyDom } from '@helmx/test-kit/dom'
+import { ScreenFrame, ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import {
-  ScreenFrame,
-  ScreenHostContext,
-  UiLocaleProvider,
-  UiScope,
-  UiStateProvider,
-  UiStateScope,
-  type ScreenHostState,
-} from '@helmx/ui'
-import { PluginClientContext, PluginClientHostContext } from '@helmx/plugin-client'
-import {
+  actClick,
+  actFlush,
   createFakeXtermAddonConstructors,
   createTerminalHostPort as createHarness,
+  makeTerminalSession,
+  makeTerminalViewItem,
+  mustQuery,
   registerTerminalCssStub,
+  withMountedTerminal,
 } from './helpers/terminal-test-harness.js'
 
 registerTerminalCssStub()
@@ -44,7 +40,6 @@ const {
 } = await import('../src/terminal/client/types.ts')
 const { TerminalTitlePopover } = await import('../src/terminal/client/TerminalTitlePopover.tsx')
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
-import type { TerminalListItem } from '../src/terminal/client/types.ts'
 
 const createMinimalXtermCtors = () => createFakeXtermAddonConstructors().ctors
 
@@ -107,60 +102,15 @@ function HostedScreenShell({
   )
 }
 
-async function flushMicroAndMacro(): Promise<void> {
-  await act(async () => {
-    await new Promise((r) => setTimeout(r, 15))
-  })
-}
-
-let activeRoot: Root | null = null
-let activeContainer: HTMLElement | null = null
-
 afterEach(() => {
-  if (activeRoot !== null) {
-    act(() => {
-      activeRoot?.unmount()
-    })
-    activeRoot = null
-  }
-  activeContainer?.remove()
-  activeContainer = null
   resetHappyDom()
 })
 
-function mountInProviders(
-  harness: ReturnType<typeof createHarness>,
-  element: React.ReactNode,
-): HTMLElement {
-  ensureHappyDom()
-  activeContainer = document.createElement('div')
-  document.body.appendChild(activeContainer)
-  activeRoot = createRoot(activeContainer)
-  act(() => {
-    activeRoot?.render(
-      <UiLocaleProvider locale={harness.locale}>
-        <UiStateProvider store={harness.uiStore}>
-          <UiStateScope owner={`plugin:${TERMINAL_PLUGIN_ID}`}>
-            <UiScope pluginId={TERMINAL_PLUGIN_ID}>
-              <PluginClientHostContext.Provider value={harness.hostPort}>
-                <PluginClientContext.Provider value={harness.ctx}>
-                  {element}
-                </PluginClientContext.Provider>
-              </PluginClientHostContext.Provider>
-            </UiScope>
-          </UiStateScope>
-        </UiStateProvider>
-      </UiLocaleProvider>,
-    )
-  })
-  return activeContainer
-}
-
 describe('TerminalTitlePopover & topbar title popover', () => {
-  test('TerminalTitlePopover renders full metadata rows, status light, warn highlight, and offline note', () => {
+  test('TerminalTitlePopover renders full metadata rows, status light, warn highlight, and offline note', async () => {
     const createdAt = Date.UTC(2026, 3, 10, 9, 15, 30)
     const lastActivityAt = Date.UTC(2026, 3, 10, 10, 45, 5)
-    const terminal: TerminalListItem = {
+    const terminal = makeTerminalViewItem({
       id: 'term-42',
       nodeId: 'gpu-1',
       cwd: '/workspace/helmx',
@@ -171,8 +121,6 @@ describe('TerminalTitlePopover & topbar title popover', () => {
       generation: 2,
       conversationId: 88,
       createdAt,
-      desiredState: 'open',
-      processState: 'running',
       agentSignal: {
         kind: 'needs_attention',
         source: 'hook',
@@ -188,85 +136,83 @@ describe('TerminalTitlePopover & topbar title popover', () => {
       rows: 42,
       lastActivityAt,
       nodeOnline: false,
-    }
-    const nodeNames = new Map<string, string>([['gpu-1', 'gpu-box']])
+    })
     const harness = createHarness({ locale: 'zh-CN' })
-    const host = mountInProviders(
-      harness,
+    await withMountedTerminal(
       <TerminalTitlePopover
         terminal={terminal}
         presets={BUILTIN_DEFAULT_PRESETS}
-        nodeNames={nodeNames}
+        nodeNames={new Map([['gpu-1', 'gpu-box']])}
       />,
+      harness,
+      ({ container: host }) => {
+        assert.equal(host.querySelector('.pane-title-popover-heading')?.textContent, 'Claude Refactor')
+        const meta = mustQuery(host, '.kv-grid.pane-title-popover-meta', '应渲染 .kv-grid.pane-title-popover-meta')
+        const statusVal = mustQuery(meta, '.term-title-popover-status', '状态行应使用 .term-title-popover-status')
+        assert.equal(
+          statusVal.classList.contains('pane-title-meta-warn'),
+          true,
+          'needs_attention 状态应附带 .pane-title-meta-warn',
+        )
+        assert.ok(statusVal.querySelector('.helmx-status-light') !== null, '活跃状态应渲染 StatusLight')
+        assert.ok((statusVal.textContent ?? '').includes('待确认'))
+        assert.ok((statusVal.textContent ?? '').includes('Approve git push'))
+
+        const text = meta.textContent ?? ''
+        for (const [needle, msg] of [
+          ['term-42', '应显示终端 ID'],
+          ['gpu-box (gpu-1)', '节点名称不同时应显示 name (id)'],
+          ['离线', '节点离线时应显示离线注记'],
+          ['/workspace/helmx', '应显示工作目录'],
+          ['Claude Code', '应显示预设显示名'],
+          ['claude-sonnet-4-6', '应显示模型'],
+          ['claude', '应显示前台进程'],
+          ['Claude Code — helmx', 'paneTitle 与 title 不同时应显示窗格标题'],
+          ['140 × 42', '应显示终端尺寸'],
+          ['helmx_term_42', '应显示 tmux 会话名'],
+          ['2', '应显示连接数'],
+          ['#88', '应显示关联会话 ID'],
+          [formatTerminalFullTimestamp(createdAt), '应显示创建时间'],
+          [formatTerminalFullTimestamp(lastActivityAt), '应显示最近活动时间'],
+        ] as const) {
+          assert.ok(text.includes(needle), msg)
+        }
+      },
     )
-
-    assert.equal(host.querySelector('.pane-title-popover-heading')?.textContent, 'Claude Refactor')
-    const meta = host.querySelector<HTMLElement>('.kv-grid.pane-title-popover-meta')
-    assert.ok(meta !== null, '应渲染 .kv-grid.pane-title-popover-meta')
-
-    const statusVal = meta.querySelector<HTMLElement>('.term-title-popover-status')
-    assert.ok(statusVal !== null, '状态行应使用 .term-title-popover-status')
-    assert.equal(
-      statusVal.classList.contains('pane-title-meta-warn'),
-      true,
-      'needs_attention 状态应附带 .pane-title-meta-warn',
-    )
-    assert.ok(statusVal.querySelector('.helmx-status-light') !== null, '活跃状态应渲染 StatusLight')
-    assert.ok((statusVal.textContent ?? '').includes('待确认'))
-    assert.ok((statusVal.textContent ?? '').includes('Approve git push'))
-
-    const text = meta.textContent ?? ''
-    assert.ok(text.includes('term-42'), '应显示终端 ID')
-    assert.ok(text.includes('gpu-box (gpu-1)'), '节点名称不同时应显示 name (id)')
-    assert.ok(text.includes('离线'), '节点离线时应显示离线注记')
-    assert.ok(text.includes('/workspace/helmx'), '应显示工作目录')
-    assert.ok(text.includes('Claude Code'), '应显示预设显示名')
-    assert.ok(text.includes('claude-sonnet-4-6'), '应显示模型')
-    assert.ok(text.includes('claude'), '应显示前台进程')
-    assert.ok(text.includes('Claude Code — helmx'), 'paneTitle 与 title 不同时应显示窗格标题')
-    assert.ok(text.includes('140 × 42'), '应显示终端尺寸')
-    assert.ok(text.includes('helmx_term_42'), '应显示 tmux 会话名')
-    assert.ok(text.includes('2'), '应显示连接数')
-    assert.ok(text.includes('#88'), '应显示关联会话 ID')
-    assert.ok(text.includes(formatTerminalFullTimestamp(createdAt)), '应显示创建时间')
-    assert.ok(text.includes(formatTerminalFullTimestamp(lastActivityAt)), '应显示最近活动时间')
   })
 
-  test('TerminalTitlePopover omits paneTitle when identical to title and stays calm when idle', () => {
-    const terminal: TerminalListItem = {
+  test('TerminalTitlePopover omits paneTitle when identical to title and stays calm when idle', async () => {
+    const terminal = makeTerminalViewItem({
       id: 'term-idle',
-      nodeId: 'local',
       cwd: '/home/dev',
       title: 'zsh',
-      presetId: 'shell',
-      generation: 1,
       createdAt: 0,
-      desiredState: 'open',
-      processState: 'running',
       agentSignal: defaultAgentSignal('unknown'),
-      unreadAttention: false,
       attachedClients: 0,
       paneTitle: 'zsh',
-      nodeOnline: true,
-    }
+    })
     const harness = createHarness({ locale: 'en' })
-    const host = mountInProviders(
-      harness,
+    await withMountedTerminal(
       <TerminalTitlePopover
         terminal={terminal}
         presets={BUILTIN_DEFAULT_PRESETS}
         nodeNames={new Map([['local', 'local']])}
       />,
+      harness,
+      ({ container: host }) => {
+        const statusVal = mustQuery(host, '.term-title-popover-status')
+        assert.equal(statusVal.classList.contains('pane-title-meta-warn'), false)
+        assert.ok(statusVal.querySelector('.helmx-status-light') === null, '静默空闲态不渲染 StatusLight')
+        assert.equal(statusVal.textContent, 'Running')
+        for (const [label, msg] of [
+          ['Pane title', 'paneTitle 与 title 相同应隐藏'],
+          ['Model', '无模型时隐藏模型行'],
+          ['Size', '无尺寸时隐藏尺寸行'],
+        ] as const) {
+          assert.equal((host.textContent ?? '').includes(label), false, msg)
+        }
+      },
     )
-
-    const statusVal = host.querySelector<HTMLElement>('.term-title-popover-status')
-    assert.ok(statusVal !== null)
-    assert.equal(statusVal.classList.contains('pane-title-meta-warn'), false)
-    assert.ok(statusVal.querySelector('.helmx-status-light') === null, '静默空闲态不渲染 StatusLight')
-    assert.equal(statusVal.textContent, 'Running')
-    assert.equal((host.textContent ?? '').includes('Pane title'), false, 'paneTitle 与 title 相同应隐藏')
-    assert.equal((host.textContent ?? '').includes('Model'), false, '无模型时隐藏模型行')
-    assert.equal((host.textContent ?? '').includes('Size'), false, '无尺寸时隐藏尺寸行')
   })
 
   test('TerminalWorkspaceScreen: active terminal title clicks open popover and hydrates via list; Overview stays non-clickable', async () => {
@@ -275,7 +221,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     const docs: Record<string, unknown> = {
       [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SESSIONS_DOC}`]: {
         items: [
-          {
+          makeTerminalSession({
             id: 'term-1',
             nodeId: 'gpu-1',
             cwd: '/srv/app',
@@ -283,10 +229,8 @@ describe('TerminalTitlePopover & topbar title popover', () => {
             presetId: 'agy',
             model: 'gemini-4-neon-high',
             tmuxSessionName: 'helmx_api_1',
-            generation: 1,
             createdAt,
-            desiredState: 'open',
-          },
+          }),
         ],
       },
       [`${TERMINAL_PLUGIN_ID}/${TERMINAL_SUMMARY_DOC}`]: {
@@ -294,13 +238,7 @@ describe('TerminalTitlePopover & topbar title popover', () => {
         attentionTone: 'neutral',
         hasWorking: true,
         items: [
-          {
-            id: 'term-1',
-            processState: 'running',
-            signalKind: 'working',
-            unreadAttention: false,
-            attachedClients: 1,
-          },
+          { id: 'term-1', processState: 'running', signalKind: 'working', unreadAttention: false, attachedClients: 1 },
         ],
       },
       [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PRESETS_DOC}`]: { items: [] },
@@ -309,165 +247,108 @@ describe('TerminalTitlePopover & topbar title popover', () => {
     const harness = createHarness({
       locale: 'zh-CN',
       docs,
-      onAction: (actionId) => {
-        if (actionId === 'list') {
-          return {
-            items: [
-              {
-                id: 'term-1',
-                processState: 'running',
-                agentSignal: {
-                  kind: 'working',
-                  source: 'output_heuristic',
-                  confidence: 'medium',
-                  summary: 'Running tests',
-                  updatedAt: lastActivityAt,
+      onAction: (actionId) =>
+        actionId === 'list'
+          ? {
+              items: [
+                {
+                  id: 'term-1',
+                  processState: 'running',
+                  agentSignal: {
+                    kind: 'working',
+                    source: 'output_heuristic',
+                    confidence: 'medium',
+                    summary: 'Running tests',
+                    updatedAt: lastActivityAt,
+                  },
+                  foregroundCommand: 'pnpm test',
+                  paneTitle: 'vitest watch',
+                  cols: 120,
+                  rows: 36,
+                  attachedClients: 3,
+                  lastActivityAt,
+                  nodeOnline: true,
                 },
-                foregroundCommand: 'pnpm test',
-                paneTitle: 'vitest watch',
-                cols: 120,
-                rows: 36,
-                attachedClients: 3,
-                lastActivityAt,
-                nodeOnline: true,
-              },
-            ],
-          }
-        }
-        return { ok: true }
-      },
+              ],
+            }
+          : { ok: true },
     })
 
-    const host = mountInProviders(
-      harness,
+    await withMountedTerminal(
       <HostedScreenShell title="终端" multiDocHosted>
         <TerminalWorkspaceScreen
           params={{ id: 'term-1' }}
           inlineDrawer
           wsOptionsOverride={{
-            // Avoid real WebSocket/network attempts in unit test
-            fetchTicket: async () => {
-              throw new Error('offline-test')
-            },
+            fetchTicket: async () => { throw new Error('offline-test') },
             reconnect: false,
           }}
           xtermCtors={createMinimalXtermCtors()}
         />
       </HostedScreenShell>,
-    )
-    await flushMicroAndMacro()
-
-    const titleGroup = host.querySelector<HTMLElement>('.pane-topbar .pane-title-group')
-    assert.ok(titleGroup !== null)
-    assert.ok(titleGroup.querySelector('span.pane-title') === null, '活动终端应隐藏静态标题 span')
-    const triggerBtn = titleGroup.querySelector<HTMLButtonElement>(
-      'button.pane-title.pane-title-btn[data-testid="screen-title-popover-trigger"]',
-    )
-    assert.ok(triggerBtn !== null, '活动终端顶栏应渲染可点击的标题按钮')
-    assert.equal(triggerBtn.textContent, 'API Server')
-
-    const listCallsBefore = harness.actionCalls.filter((c) => c.actionId === 'list').length
-    assert.equal(listCallsBefore, 0, '打开标题浮层前不应触发 list 补水')
-
-    await act(async () => {
-      triggerBtn.click()
-    })
-    await flushMicroAndMacro()
-
-    const listCallsAfter = harness.actionCalls.filter((c) => c.actionId === 'list').length
-    assert.equal(listCallsAfter, 1, '打开标题详情浮层后应触发一次 list 补水')
-
-    const popover = document.body.querySelector<HTMLElement>('.pane-title-popover')
-    assert.ok(popover !== null, '点击标题后应渲染 .pane-title-popover')
-    const popText = popover.textContent ?? ''
-    assert.ok(popText.includes('API Server'))
-    assert.ok(popText.includes('term-1'))
-    assert.ok(popText.includes('gpu-box (gpu-1)'))
-    assert.ok(popText.includes('/srv/app'))
-    assert.ok(popText.includes('Antigravity (agy)'))
-    assert.ok(popText.includes('gemini-4-neon-high'))
-    assert.ok(popText.includes('pnpm test'), 'list 补水后应显示最新 foregroundCommand')
-    assert.ok(popText.includes('vitest watch'), 'list 补水后应显示最新 paneTitle')
-    assert.ok(popText.includes('120 × 36'), 'list 补水后应显示最新 cols × rows')
-    assert.ok(popText.includes('helmx_api_1'))
-    assert.ok(popText.includes(formatTerminalFullTimestamp(createdAt)))
-    assert.ok(popText.includes(formatTerminalFullTimestamp(lastActivityAt)))
-
-    // Inline Rename & 1-click Copy buttons (Terminal ID / Working dir / tmux session)
-    assert.ok(popover.querySelector('[data-testid="terminal-title-popover-rename"]') !== null)
-    const copyIdBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-testid="terminal-title-popover-copy-id"]',
-    )
-    const copyCwdBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-testid="terminal-title-popover-copy-cwd"]',
-    )
-    const copyTmuxBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-testid="terminal-title-popover-copy-tmux"]',
-    )
-    assert.ok(copyIdBtn !== null)
-    assert.ok(copyCwdBtn !== null)
-    assert.ok(copyTmuxBtn !== null)
-
-    const copiedTexts: string[] = []
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copiedTexts.push(text)
-        },
-      },
-    })
-    await act(async () => {
-      copyIdBtn.click()
-      copyCwdBtn.click()
-      copyTmuxBtn.click()
-    })
-    assert.deepEqual(copiedTexts, ['term-1', '/srv/app', 'helmx_api_1'])
-
-    const renameBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-testid="terminal-title-popover-rename"]',
-    )!
-    await act(async () => {
-      renameBtn.click()
-    })
-    await flushMicroAndMacro()
-    assert.ok(
-      document.body.querySelector('[data-testid="terminal-rename-dialog-input"]') !== null ||
-        document.body.querySelector('input[value="API Server"]') !== null,
-      '点击标题浮层内的重命名按钮应打开重命名弹窗',
-    )
-
-    // Unmount and mount Overview mode (multiDocHosted without params.id)
-    act(() => {
-      activeRoot?.unmount()
-    })
-    activeRoot = null
-    activeContainer?.remove()
-    activeContainer = null
-    document.body.innerHTML = ''
-
-    const overviewHost = mountInProviders(
       harness,
-      <HostedScreenShell title="终端" multiDocHosted>
-        <TerminalWorkspaceScreen
-          params={{}}
-          inlineDrawer
-          xtermCtors={createMinimalXtermCtors()}
-        />
-      </HostedScreenShell>,
-    )
-    await flushMicroAndMacro()
+      async ({ container: host }) => {
+        await actFlush(15)
+        const titleGroup = mustQuery(host, '.pane-topbar .pane-title-group')
+        assert.ok(titleGroup.querySelector('span.pane-title') === null, '活动终端应隐藏静态标题 span')
+        const triggerBtn = mustQuery<HTMLButtonElement>(
+          titleGroup,
+          'button.pane-title.pane-title-btn[data-testid="screen-title-popover-trigger"]',
+          '活动终端顶栏应渲染可点击的标题按钮',
+        )
+        assert.equal(triggerBtn.textContent, 'API Server')
+        assert.equal(harness.actionCalls.filter((c) => c.actionId === 'list').length, 0, '打开标题浮层前不应触发 list 补水')
 
-    const overviewTitleGroup = overviewHost.querySelector<HTMLElement>(
-      '.pane-topbar .pane-title-group',
+        await actClick(triggerBtn, 15)
+        assert.equal(harness.actionCalls.filter((c) => c.actionId === 'list').length, 1, '打开标题详情浮层后应触发一次 list 补水')
+
+        const popover = mustQuery(document.body, '.pane-title-popover', '点击标题后应渲染 .pane-title-popover')
+        const popText = popover.textContent ?? ''
+        for (const needle of [
+          'API Server', 'term-1', 'gpu-box (gpu-1)', '/srv/app', 'Antigravity (agy)',
+          'gemini-4-neon-high', 'pnpm test', 'vitest watch', '120 × 36', 'helmx_api_1',
+          formatTerminalFullTimestamp(createdAt), formatTerminalFullTimestamp(lastActivityAt),
+        ]) {
+          assert.ok(popText.includes(needle), `expected popover to include ${needle}`)
+        }
+
+        const copyIdBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-copy-id"]')
+        const copyCwdBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-copy-cwd"]')
+        const copyTmuxBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-copy-tmux"]')
+        const renameBtn = mustQuery<HTMLButtonElement>(popover, '[data-testid="terminal-title-popover-rename"]')
+
+        const copiedTexts: string[] = []
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: async (text: string) => { copiedTexts.push(text) } },
+        })
+        await actClick(copyIdBtn)
+        await actClick(copyCwdBtn)
+        await actClick(copyTmuxBtn)
+        assert.deepEqual(copiedTexts, ['term-1', '/srv/app', 'helmx_api_1'])
+
+        await actClick(renameBtn, 15)
+        assert.ok(
+          document.body.querySelector('[data-testid="terminal-rename-dialog-input"]') !== null ||
+            document.body.querySelector('input[value="API Server"]') !== null,
+          '点击标题浮层内的重命名按钮应打开重命名弹窗',
+        )
+      },
     )
-    assert.ok(overviewTitleGroup !== null)
-    assert.ok(
-      overviewTitleGroup.querySelector('.pane-title-btn') === null,
-      'Overview 模式下顶栏标题不得可点击',
+
+    document.body.innerHTML = ''
+    await withMountedTerminal(
+      <HostedScreenShell title="终端" multiDocHosted>
+        <TerminalWorkspaceScreen params={{}} inlineDrawer xtermCtors={createMinimalXtermCtors()} />
+      </HostedScreenShell>,
+      harness,
+      async ({ container: overviewHost }) => {
+        await actFlush(15)
+        const overviewTitleGroup = mustQuery(overviewHost, '.pane-topbar .pane-title-group')
+        assert.ok(overviewTitleGroup.querySelector('.pane-title-btn') === null, 'Overview 模式下顶栏标题不得可点击')
+        const staticTitle = mustQuery(overviewTitleGroup, 'span.pane-title', 'Overview 模式下应保留静态 span.pane-title')
+        assert.equal(staticTitle.textContent, '终端')
+      },
     )
-    const staticTitle = overviewTitleGroup.querySelector<HTMLElement>('span.pane-title')
-    assert.ok(staticTitle !== null, 'Overview 模式下应保留静态 span.pane-title')
-    assert.equal(staticTitle.textContent, '终端')
   })
 })

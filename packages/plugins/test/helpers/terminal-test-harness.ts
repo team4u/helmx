@@ -7,6 +7,7 @@
  * stay free of DOM globals; DOM test files must keep `import './register-happy-dom.js'`
  * as their very first static import, and `mountTerminalTestUi()` calls `ensureHappyDom()`.
  */
+import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { registerHooks } from 'node:module'
@@ -50,16 +51,20 @@ import {
   type TerminalPipeProvider,
 } from '../../src/terminal/actor.js'
 import type {
+  NodeTmuxCapabilities,
   TerminalIdentityDoc,
+  TerminalKeybinding,
   TerminalLaunchDoc,
   TerminalPresetsDoc,
   TerminalServerControlMessage,
+  TerminalSession,
   TerminalSessionsDoc,
   TerminalSummaryDoc,
 } from '../../src/terminal/contracts.js'
 import { TERMINAL_PLUGIN_ID } from '../../src/terminal/contracts.js'
 import { tmuxSocketName } from '../../src/terminal/tmux-commands.js'
-import type { WebSocketLike } from '../../src/terminal/client/ws-client.ts'
+import type { TerminalListItem } from '../../src/terminal/client/types.ts'
+import type { TerminalWsClientOptions, WebSocketLike } from '../../src/terminal/client/ws-client.ts'
 import type { XtermAddonConstructors } from '../../src/terminal/client/xterm-manager.ts'
 
 const utf8Decoder = new TextDecoder('utf-8')
@@ -417,6 +422,231 @@ export function createTestTerminalManager(
   })
 
   return { manager, identityDoc, sessionsDoc, presetsDoc, launchDoc, summaryDoc }
+}
+
+export function makeTerminalSession(overrides: Partial<TerminalSession> = {}): TerminalSession {
+  const id = overrides.id ?? 'term-1'
+  return {
+    id,
+    nodeId: 'local',
+    cwd: '/repo',
+    title: 'shell',
+    presetId: 'shell',
+    tmuxSessionName: `helmx_${id.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+    ownerId: 'owner_test',
+    generation: 1,
+    createdAt: 1000,
+    desiredState: 'open',
+    ...overrides,
+  }
+}
+
+export function makeNodeTmuxCapabilities(
+  overrides: Partial<NodeTmuxCapabilities> = {},
+): NodeTmuxCapabilities {
+  return {
+    platform: 'linux',
+    supported: true,
+    tmuxAvailable: true,
+    tmuxVersion: 'tmux 3.5a',
+    supportsControlMode: true,
+    supportsExtendedKeys: true,
+    supportsAllowPassthrough: true,
+    supportsSubscription: false,
+    supportsPauseAfter: false,
+    supportsSendKeysHexUtf8: true,
+    installedBinaries: {},
+    probedAt: Date.now(),
+    ...overrides,
+  }
+}
+
+export function makeProbeStdout(opts?: {
+  found?: boolean
+  version?: string
+  subscription?: boolean
+  pauseAfter?: boolean
+  sendKeysHex?: boolean
+  bins?: Record<string, boolean>
+}): string {
+  const lines = [`TMUX_FOUND=${opts?.found === false ? 0 : 1}`]
+  if (opts?.found !== false) {
+    lines.push(`TMUX_VERSION=${opts?.version ?? 'tmux 3.5a'}`)
+    if (opts?.subscription !== undefined) lines.push(`CAP_SUBSCRIPTION=${opts.subscription ? 1 : 0}`)
+    if (opts?.pauseAfter !== undefined) lines.push(`CAP_PAUSE_AFTER=${opts.pauseAfter ? 1 : 0}`)
+    if (opts?.sendKeysHex !== undefined) lines.push(`CAP_SEND_KEYS_HEX=${opts.sendKeysHex ? 1 : 0}`)
+  }
+  for (const [bin, ok] of Object.entries(opts?.bins ?? {})) {
+    lines.push(`BIN:${bin}=${ok ? 1 : 0}`)
+  }
+  return lines.join('\n') + '\n'
+}
+
+export function tmuxCmdReply(
+  seq: number,
+  body = '',
+  opts?: { ts?: number; flags?: number; error?: boolean },
+): string {
+  const ts = opts?.ts ?? 1700000000
+  const flags = opts?.flags ?? 1
+  const endTag = opts?.error ? '%error' : '%end'
+  const payload = body.length > 0 ? `${body}\n` : ''
+  return `%begin ${ts} ${seq} ${flags}\n${payload}${endTag} ${ts} ${seq} ${flags}\n`
+}
+
+export function tmuxPaneMetaLine(opts?: {
+  paneId?: string
+  alt?: number
+  cursorX?: number
+  cursorY?: number
+  cursorFlag?: number
+  width?: number
+  height?: number
+  dead?: number
+  deadStatus?: string
+  fgCmd?: string
+  title?: string
+  hook?: string
+  panePid?: number
+}): string {
+  const cols = [
+    opts?.paneId ?? '%0',
+    String(opts?.alt ?? 0),
+    String(opts?.cursorX ?? 0),
+    String(opts?.cursorY ?? 0),
+    String(opts?.cursorFlag ?? 1),
+    String(opts?.width ?? 100),
+    String(opts?.height ?? 30),
+    String(opts?.dead ?? 0),
+    opts?.deadStatus ?? '',
+    opts?.fgCmd ?? 'bash',
+    opts?.title ?? 'shell',
+    opts?.hook ?? '',
+  ]
+  if (opts?.panePid !== undefined) cols.push(String(opts.panePid))
+  return cols.join('\t')
+}
+
+export interface FakeTmuxProviderOptions {
+  nodes?: Record<string, TerminalNodeDescriptor>
+  getNodeInfo?: (nodeId: string) => TerminalNodeDescriptor | undefined
+  probeStdout?: string | ((nodeId: string) => string)
+  paneMeta?: string | ((sessionName: string) => string)
+  captureBody?: string | ((cmdLine: string, sessionName: string) => string)
+  onCommand?: (
+    cmdLine: string,
+    seq: number,
+    pipe: FakePipeHandle,
+    reply: (body?: string, opts?: { error?: boolean }) => void,
+    sessionName: string,
+  ) => boolean | void
+  onOpenPipe?: (nodeId: string, input: TerminalPipeOpenInput) => TerminalPipeHandle | Promise<TerminalPipeHandle>
+  onExec?: (
+    nodeId: string,
+    command: string,
+    args: readonly string[],
+    options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; detachable?: boolean },
+  ) => TerminalExecResult | undefined | Promise<TerminalExecResult | undefined>
+  execEnv?: TerminalPipeProvider['execEnv']
+}
+
+export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
+  provider: TerminalPipeProvider
+  pipes: FakePipeHandle[]
+  pipesBySession: Map<string, FakePipeHandle>
+  lastPipe: () => FakePipeHandle | undefined
+  openCalls: Array<{ nodeId: string; input: TerminalPipeOpenInput }>
+  execCalls: Array<{
+    nodeId: string
+    command: string
+    args: readonly string[]
+    options?: Parameters<TerminalPipeProvider['exec']>[3]
+  }>
+} {
+  const pipes: FakePipeHandle[] = []
+  const pipesBySession = new Map<string, FakePipeHandle>()
+  const openCalls: Array<{ nodeId: string; input: TerminalPipeOpenInput }> = []
+  const execCalls: Array<{
+    nodeId: string
+    command: string
+    args: readonly string[]
+    options?: Parameters<TerminalPipeProvider['exec']>[3]
+  }> = []
+  let cmdSeq = 1
+  const nodes = opts.nodes ?? { local: { id: 'local', online: true, platform: 'linux' } }
+
+  const provider: TerminalPipeProvider = {
+    getNodeInfo(nodeId: string): TerminalNodeDescriptor | undefined {
+      return opts.getNodeInfo ? opts.getNodeInfo(nodeId) : nodes[nodeId]
+    },
+    async openPipeProcess(nodeId, input) {
+      openCalls.push({ nodeId, input })
+      const args = input.args ?? []
+      const tIdx = args.indexOf('-t')
+      const sessionName = (tIdx >= 0 ? (args[tIdx + 1] ?? '') : '').replace(/^=/, '')
+      if (opts.onOpenPipe) {
+        const custom = await opts.onOpenPipe(nodeId, input)
+        if (custom instanceof FakePipeHandle) {
+          pipes.push(custom)
+          if (sessionName) pipesBySession.set(sessionName, custom)
+        }
+        return custom
+      }
+      const pipe = new FakePipeHandle((cmdLine, p) => {
+        const seq = cmdSeq++
+        const reply = (body = '', replyOpts?: { error?: boolean }) =>
+          p.pushStdout(tmuxCmdReply(seq, body, replyOpts))
+        if (opts.onCommand?.(cmdLine, seq, p, reply, sessionName) === true) return
+        if (cmdLine.startsWith('display-message')) {
+          const meta =
+            typeof opts.paneMeta === 'function'
+              ? opts.paneMeta(sessionName)
+              : (opts.paneMeta ?? tmuxPaneMetaLine())
+          reply(meta)
+        } else if (cmdLine.startsWith('capture-pane')) {
+          const body =
+            typeof opts.captureBody === 'function'
+              ? opts.captureBody(cmdLine, sessionName)
+              : (opts.captureBody ?? 'initial snapshot line')
+          reply(body)
+        } else {
+          reply()
+        }
+      })
+      pipes.push(pipe)
+      if (sessionName) pipesBySession.set(sessionName, pipe)
+      return pipe
+    },
+    async exec(nodeId, command, args, execOpts) {
+      execCalls.push({ nodeId, command, args, options: execOpts })
+      if (opts.onExec) {
+        const custom = await opts.onExec(nodeId, command, args, execOpts)
+        if (custom !== undefined) return custom
+      }
+      if (command === '/bin/sh' || command === 'sh') {
+        const stdout =
+          typeof opts.probeStdout === 'function'
+            ? opts.probeStdout(nodeId)
+            : (opts.probeStdout ??
+              makeProbeStdout({ subscription: false, pauseAfter: false, sendKeysHex: true }))
+        return { stdout, stderr: '', exitCode: 0 }
+      }
+      if (command === 'tmux' && args.includes('new-session')) {
+        return { stdout: '%0\n', stderr: '', exitCode: 0 }
+      }
+      return { stdout: '', stderr: '', exitCode: 0 }
+    },
+    ...(opts.execEnv ? { execEnv: opts.execEnv } : {}),
+  }
+
+  return {
+    provider,
+    pipes,
+    pipesBySession,
+    lastPipe: () => pipes[pipes.length - 1],
+    openCalls,
+    execCalls,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1081,4 +1311,244 @@ export function setNativeControlValue(
     }
   }
   el.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+export function makeTerminalViewItem(
+  overrides: Partial<TerminalListItem> = {},
+): TerminalListItem {
+  const id = overrides.id ?? 'term-1'
+  return {
+    id,
+    nodeId: 'local',
+    cwd: '/workspace/app',
+    title: 'shell @ app',
+    presetId: 'shell',
+    tmuxSessionName: `helmx_${id.replace(/[^a-zA-Z0-9_]/g, '_')}`,
+    ownerId: 'owner_test',
+    generation: 1,
+    createdAt: 1000,
+    desiredState: 'open',
+    processState: 'running',
+    agentSignal: {
+      kind: 'unknown',
+      source: 'none',
+      confidence: 'low',
+      updatedAt: 0,
+    },
+    unreadAttention: false,
+    attachedClients: 1,
+    nodeOnline: true,
+    ...overrides,
+  }
+}
+
+export function makeKeybindingItem(
+  overrides: Partial<TerminalKeybinding> = {},
+): TerminalKeybinding {
+  return {
+    id: 'kb-custom-1',
+    label: 'Custom',
+    icon: 'terminal',
+    steps: [{ kind: 'text', value: 'echo hi' }],
+    showInDesktop: true,
+    ...overrides,
+  }
+}
+
+export function makeWsOptions(
+  opts?: {
+    ticket?: string
+    sockets?: FakeTerminalWs[]
+  } & Partial<TerminalWsClientOptions>,
+): {
+  sockets: FakeTerminalWs[]
+  wsOptionsOverride: Partial<TerminalWsClientOptions>
+} {
+  const { ticket = 'tkt-test', sockets = [], ...extra } = opts ?? {}
+  return {
+    sockets,
+    wsOptionsOverride: {
+      requestTicket: async () => ticket,
+      webSocketFactory: (url) => {
+        const ws = new FakeTerminalWs(url)
+        sockets.push(ws)
+        return ws
+      },
+      ...extra,
+    },
+  }
+}
+
+export function makeTouchEvent(
+  type: string,
+  touches: Array<{ clientX: number; clientY: number }>,
+  changedTouches = touches,
+): TouchEvent {
+  const ev = new Event(type, { bubbles: true, cancelable: true }) as unknown as TouchEvent
+  Object.defineProperty(ev, 'touches', {
+    value: touches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+  })
+  Object.defineProperty(ev, 'changedTouches', {
+    value: changedTouches.map((p) => ({ ...p, screenX: p.clientX, screenY: p.clientY })),
+  })
+  return ev
+}
+
+export function mustQuery<T extends Element = HTMLElement>(
+  root: ParentNode,
+  selector: string,
+  message?: string,
+): T {
+  const el = root.querySelector<T>(selector)
+  assert.ok(el !== null, message ?? `Expected element matching ${selector}`)
+  return el
+}
+
+export async function actFlush(ms = 0): Promise<void> {
+  await act(async () => {
+    if (ms > 0) await new Promise((r) => setTimeout(r, ms))
+    else await Promise.resolve()
+  })
+}
+
+export async function actClick(el: HTMLElement, flushMs = 0): Promise<void> {
+  await act(async () => {
+    el.click()
+    if (flushMs > 0) await new Promise((r) => setTimeout(r, flushMs))
+  })
+}
+
+export async function actType(
+  el: HTMLInputElement | HTMLTextAreaElement,
+  value: string,
+  flushMs = 0,
+): Promise<void> {
+  await act(async () => {
+    setNativeControlValue(el, value)
+    if (flushMs > 0) await new Promise((r) => setTimeout(r, flushMs))
+  })
+}
+
+export async function actKey(
+  target: EventTarget,
+  key: string,
+  init: KeyboardEventInit = {},
+  type: 'keydown' | 'keyup' = 'keydown',
+): Promise<KeyboardEvent> {
+  const ev = new KeyboardEvent(type, { key, bubbles: true, cancelable: true, ...init })
+  await act(async () => {
+    target.dispatchEvent(ev)
+  })
+  return ev
+}
+
+export async function withMountedTerminal<T>(
+  element: React.ReactElement,
+  harness: TerminalHostHarness,
+  fn: (mounted: Awaited<ReturnType<typeof mountTerminalTestUi>>) => Promise<T> | T,
+  screenHost?: Partial<ScreenHostState>,
+): Promise<T> {
+  const mounted = await mountTerminalTestUi(element, harness, screenHost)
+  try {
+    return await fn(mounted)
+  } finally {
+    await mounted.unmount()
+  }
+}
+
+export function stubResizeObserver(): {
+  callbacks: Array<
+    (entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>) => void
+  >
+  observed: Element[]
+  trigger: (width: number, height: number, index?: number) => void
+  triggerEl: (...els: Element[]) => void
+  clearObserved: () => void
+  restore: () => void
+} {
+  const orig = (globalThis as Record<string, unknown>).ResizeObserver
+  const callbacks: Array<
+    (entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>) => void
+  > = []
+  const observed: Element[] = []
+  const byEl = new Map<Element, Array<() => void>>()
+  class StubResizeObserver {
+    private cb: (
+      entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>,
+    ) => void
+    constructor(
+      cb: (
+        entries: Array<{ target?: Element; contentRect: { width: number; height: number } }>,
+      ) => void,
+    ) {
+      this.cb = cb
+      callbacks.push(cb)
+    }
+    observe(el: Element): void {
+      observed.push(el)
+      const list = byEl.get(el) ?? []
+      list.push(() => {
+        const r = el.getBoundingClientRect()
+        this.cb([{ target: el, contentRect: { width: r.width, height: r.height } }])
+      })
+      byEl.set(el, list)
+    }
+    unobserve(): void {}
+    disconnect(): void {}
+  }
+  ;(globalThis as Record<string, unknown>).ResizeObserver = StubResizeObserver
+  return {
+    callbacks,
+    observed,
+    trigger: (width, height, index) => {
+      const targets =
+        index !== undefined
+          ? callbacks[index]
+            ? [callbacks[index]!]
+            : []
+          : callbacks
+      for (const cb of targets) cb([{ contentRect: { width, height } }])
+    },
+    triggerEl: (...els) => {
+      for (const el of els) for (const fn of byEl.get(el) ?? []) fn()
+    },
+    clearObserved: () => {
+      observed.length = 0
+      byEl.clear()
+    },
+    restore: () => {
+      ;(globalThis as Record<string, unknown>).ResizeObserver = orig
+    },
+  }
+}
+
+export function stubMatchMedia(
+  matcher: boolean | ((query: string) => boolean),
+  opts?: { innerWidth?: number },
+): { restore: () => void } {
+  const origMatchMedia = window.matchMedia
+  const origInnerWidth = window.innerWidth
+  const matchFn = typeof matcher === 'function' ? matcher : () => matcher
+  if (opts?.innerWidth !== undefined) {
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: opts.innerWidth })
+  }
+  window.matchMedia = ((query: string) =>
+    ({
+      matches: matchFn(query),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    }) as unknown as MediaQueryList) as typeof window.matchMedia
+  return {
+    restore: () => {
+      window.matchMedia = origMatchMedia
+      if (opts?.innerWidth !== undefined) {
+        Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      }
+    },
+  }
 }
