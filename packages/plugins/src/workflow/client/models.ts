@@ -159,6 +159,30 @@ export function statusFromRunNode(node: Pick<WorkflowNodeState, 'status'>): Exec
   return 'pending'
 }
 
+const EXECUTION_TO_NODE_STATUS: Record<ExecutionStatus, WorkflowNodeState['status']> = {
+  working: 'running',
+  blocked: 'running',
+  done: 'done',
+  aborted: 'aborted',
+  error: 'failed',
+  pending: 'pending',
+}
+
+export function toSyntheticWorkflowNode(
+  node: ExecutionNode,
+  options?: { includeRunError?: boolean },
+): WorkflowNodeState {
+  if (node.runNode !== undefined) return node.runNode
+  return {
+    id: node.key,
+    kind: node.kind === 'action' ? 'action' : 'agent',
+    label: node.label ?? node.run?.name ?? node.key,
+    status: EXECUTION_TO_NODE_STATUS[node.status],
+    ...(node.conversationId !== undefined ? { conversationId: node.conversationId } : {}),
+    ...(options?.includeRunError && node.run?.error !== undefined ? { error: node.run.error } : {}),
+  }
+}
+
 export function resolveRunDisplayStatus(
   run: Pick<WorkflowRunSummary, 'status' | 'carrierConversationId' | 'nodes'>,
   conversationsById?: ReadonlyMap<number, Pick<ConversationSummary, 'status' | 'pendingAskCount'>>,

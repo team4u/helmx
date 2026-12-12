@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode } from 'react'
-import type { ConversationSummary, ScreenProps } from '@helmx/protocol/browser'
+import type { ScreenProps } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -44,7 +44,6 @@ import {
   usePersistedState,
 } from '@helmx/ui'
 import {
-  useConversations,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
@@ -53,7 +52,7 @@ import {
 import type { WorkflowPresetView, WorkflowRunStatus, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowArgsForm, WorkflowTargetFields } from './WorkflowArgsForm.js'
 import { WorkflowPresetDrawer, type PresetDraftSeed } from './WorkflowPresetDrawer.js'
-import { WorkflowRunListRow } from './WorkflowRunDetail.js'
+import { RetryableErrorCallout, WorkflowRunListSection } from './WorkflowRunDetail.js'
 import { WorkflowRunDrawer } from './WorkflowRunDrawer.js'
 import {
   COPY,
@@ -80,23 +79,21 @@ import {
   libSubtitle,
   presetRunConfirmDesc,
   statusLabel,
-  workbenchResumeAllSkipped,
-  workbenchResumeInvalidResult,
-  workbenchResumeStarted,
 } from './copy.js'
 import {
   PROFILE_DEFAULT_OPTION,
+  useConversationsById,
+  useResumeFailedRuns,
   useWorkflowArgsState,
   useWorkflowLibrary,
   useWorkflowPresets,
   useWorkflowRunsQuery,
   useWorkflowRunsSignal,
-  useWorkflowTargetOptions,
 } from './hooks.js'
 import {
+  executionLightStatus,
   extractSchemaFormFields,
-  resolveRunDisplayStatus,
-  sortWorkflowRunsForDisplay,
+  statusFromRun,
 } from './models.js'
 import {
   asPlainRecord,
@@ -107,7 +104,6 @@ import {
   filterWorkflowPresets,
   filterWorkflowRuns,
   firstLineOf,
-  parseResumeFailedResult,
   parseWorkflowDetail,
   parseWorkflowRunResult,
   parseWorkflowSaveResult,
@@ -134,30 +130,17 @@ const VALID_RUNS_STATUS_FILTERS = new Set<RunsStatusFilter>([
   'aborted',
 ])
 
-function parseRunsModeFilter(raw: unknown): RunsModeFilter | undefined {
-  return typeof raw === 'string' && VALID_RUNS_MODE_FILTERS.has(raw as RunsModeFilter)
-    ? (raw as RunsModeFilter)
-    : undefined
-}
+const parseEnum =
+  <T extends string>(valid: ReadonlySet<T>) =>
+  (raw: unknown): T | undefined =>
+    typeof raw === 'string' && valid.has(raw as T) ? (raw as T) : undefined
 
-function parseRunsStatusFilter(raw: unknown): RunsStatusFilter | undefined {
-  return typeof raw === 'string' && VALID_RUNS_STATUS_FILTERS.has(raw as RunsStatusFilter)
-    ? (raw as RunsStatusFilter)
-    : undefined
-}
+const parseRunsModeFilter = parseEnum(VALID_RUNS_MODE_FILTERS)
+const parseRunsStatusFilter = parseEnum(VALID_RUNS_STATUS_FILTERS)
 
 const NEW_PRESET_DRAWER_TOKEN = '__new__'
 const MAX_IMPORT_SCRIPT_CHARS = 524_288
 const MAX_IMPORT_SCRIPT_BYTES = MAX_IMPORT_SCRIPT_CHARS * 4
-
-function presetStatusLight(preset: WorkflowPresetView): 'ok' | 'warn' | 'err' | 'working' | 'idle' {
-  if (preset.health.status !== 'ok') return 'warn'
-  if (preset.lastRun === undefined) return 'idle'
-  if (preset.lastRun.status === 'running') return 'working'
-  if (preset.lastRun.status === 'completed') return 'ok'
-  if (preset.lastRun.status === 'failed') return 'err'
-  return 'warn'
-}
 
 function shortPathLabel(cwd: string): string {
   const normalized = cwd.replace(/[\\/]+$/, '')
@@ -231,8 +214,7 @@ function WorkflowLibraryDrawer(props: {
   const [confirmOpen, setConfirmOpen] = useState(false)
 
   const generation = useRef(0)
-  const conversations = useConversations()
-  const { nodeOptions, profileOptions, nodesLoading } = useWorkflowTargetOptions()
+  const { conversations, conversationsById } = useConversationsById()
   const signal = useWorkflowRunsSignal()
 
   const ctxRef = useRef(ctx)
@@ -312,17 +294,6 @@ function WorkflowLibraryDrawer(props: {
     enabled: drawerTab === 'runs',
     refreshKey: signal?.rev ?? 0,
   })
-  const conversationsById = useMemo(
-    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
-    [conversations],
-  )
-  const sortedDefRuns = useMemo(
-    () =>
-      defRunsQuery.runs === undefined
-        ? undefined
-        : sortWorkflowRunsForDisplay(defRunsQuery.runs, conversationsById),
-    [defRunsQuery.runs, conversationsById],
-  )
 
   const conversationOptions = useMemo(() => buildWorkflowRunTargetOptions(conversations), [conversations])
 
@@ -515,11 +486,8 @@ function WorkflowLibraryDrawer(props: {
               <WorkflowTargetFields
                 nodeId={targetNodeId}
                 onNodeIdChange={setTargetNodeId}
-                nodeOptions={nodeOptions}
-                nodesLoading={nodesLoading}
                 profileId={targetProfileId}
                 onProfileIdChange={setTargetProfileId}
-                profileOptions={profileOptions}
                 cwd={targetCwd}
                 onCwdChange={setTargetCwd}
                 resetKey={item.name}
@@ -548,20 +516,7 @@ function WorkflowLibraryDrawer(props: {
           </div>
 
           <div className="wf-drawer-section flex-col gap-2">
-            <WorkflowArgsForm
-              fields={argsState.fields}
-              mode={argsState.mode}
-              onModeChange={argsState.onModeChange}
-              jsonDraft={argsState.jsonDraft}
-              onJsonDraftChange={argsState.onJsonDraftChange}
-              formValues={argsState.formValues}
-              onFieldChange={argsState.onFieldChange}
-              fieldErrors={argsState.fieldErrors}
-              error={argsState.error}
-              inline={props.inline}
-              browseNodeId={effectiveBrowseNodeId}
-              onNotice={(message, tone) => ctx.notify(message, tone)}
-            />
+            <WorkflowArgsForm state={argsState} inline={props.inline} browseNodeId={effectiveBrowseNodeId} />
           </div>
 
           <div className="wf-lib-run-actions">
@@ -596,34 +551,16 @@ function WorkflowLibraryDrawer(props: {
         </TabsContent>
 
         <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-          {defRunsQuery.loading && defRunsQuery.runs === undefined ? (
-            <LoadingState label={t(COPY.loading)} />
-          ) : null}
-          {defRunsQuery.error ? (
-            <Callout tone="err">
-              <div>{defRunsQuery.error}</div>
-              <Button size="xs" onClick={() => void defRunsQuery.reload()}>
-                {t(COPY.retry)}
-              </Button>
-            </Callout>
-          ) : null}
-          {sortedDefRuns !== undefined && sortedDefRuns.length === 0 && !defRunsQuery.error ? (
-            <EmptyState compact title={t(COPY.libRunsNoDefRuns)} />
-          ) : null}
-          {sortedDefRuns !== undefined && sortedDefRuns.length > 0 ? (
-            <List label={t(COPY.libDrawerTabRuns)}>
-              {sortedDefRuns.map((run) => (
-                <WorkflowRunListRow
-                  key={run.id}
-                  run={run}
-                  effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
-                  selected={false}
-                  locale={locale}
-                  onSelect={onOpenRun}
-                />
-              ))}
-            </List>
-          ) : null}
+          <WorkflowRunListSection
+            runs={defRunsQuery.runs}
+            loading={defRunsQuery.loading}
+            error={defRunsQuery.error}
+            onRetry={() => void defRunsQuery.reload()}
+            conversationsById={conversationsById}
+            listLabel={t(COPY.libDrawerTabRuns)}
+            emptyState={<EmptyState compact title={t(COPY.libRunsNoDefRuns)} />}
+            onSelectRun={onOpenRun}
+          />
         </TabsContent>
 
         <TabsContent value="source" className="wf-lib-tab-panel flex-col gap-3">
@@ -643,14 +580,7 @@ function WorkflowLibraryDrawer(props: {
               </Button>
             </div>
             {detailLoading && detail === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-            {detailError ? (
-              <Callout tone="err">
-                <div>{detailError}</div>
-                <Button size="xs" onClick={() => void loadDetail()}>
-                  {t(COPY.retry)}
-                </Button>
-              </Callout>
-            ) : null}
+            {detailError ? <RetryableErrorCallout error={detailError} onRetry={() => void loadDetail()} /> : null}
             {detail !== undefined ? (
               <>
                 <pre className="code-block-pre wf-lib-source selectable">
@@ -683,11 +613,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const { items, error, loading, reload } = useWorkflowLibrary()
   const signal = useWorkflowRunsSignal()
   const presetsQuery = useWorkflowPresets(signal?.rev ?? 0)
-  const conversations = useConversations()
-  const conversationsById = useMemo(
-    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
-    [conversations],
-  )
+  const { conversationsById } = useConversationsById()
 
   const activeTab: LibraryScreenTab = props.params['tab'] === 'runs' ? 'runs' : 'definitions'
   const queryParam = props.params['q'] ?? ''
@@ -770,10 +696,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   const importInputRef = useRef<HTMLInputElement | null>(null)
   const [localImportError, setLocalImportError] = useState<string | undefined>(undefined)
 
-  const batchResumeCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) => actionFailedNotice(t(COPY.resume), err instanceof Error ? err.message : String(err), locale),
-  })
+  const batchResume = useResumeFailedRuns()
   const importCtl = usePluginAction({
     notifyError: false,
     formatError: (err) =>
@@ -798,6 +721,11 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     inputEl.click()
   }
 
+  const failImport = (message: string): void => {
+    setLocalImportError(message)
+    ctx.notify(message, 'error')
+  }
+
   const submitImportScript = (script: string, overwrite: boolean, fallbackName: string): void => {
     void importCtl.run(
       'save',
@@ -807,9 +735,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           setPendingOverwriteImport(undefined)
           const parsed = parseWorkflowSaveResult(raw)
           if (parsed === undefined) {
-            const message = libImportInvalidResponse(locale)
-            setLocalImportError(message)
-            ctx.notify(message, 'error')
+            failImport(libImportInvalidResponse(locale))
             void reload()
             return
           }
@@ -838,34 +764,23 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     if (file === undefined) return
     clearImportError()
     if (file.size > MAX_IMPORT_SCRIPT_BYTES) {
-      const message = libImportTooLarge(file.name, locale)
-      setLocalImportError(message)
-      ctx.notify(message, 'error')
+      failImport(libImportTooLarge(file.name, locale))
       return
     }
     let script: string
     try {
       script = await file.text()
     } catch (readErr) {
-      const message = libImportReadFailed(
-        file.name,
-        readErr instanceof Error ? readErr.message : String(readErr),
-        locale,
-      )
-      setLocalImportError(message)
-      ctx.notify(message, 'error')
+      const msg = readErr instanceof Error ? readErr.message : String(readErr)
+      failImport(libImportReadFailed(file.name, msg, locale))
       return
     }
     if (script.trim() === '') {
-      const message = libImportEmptyFile(file.name, locale)
-      setLocalImportError(message)
-      ctx.notify(message, 'error')
+      failImport(libImportEmptyFile(file.name, locale))
       return
     }
     if (script.length > MAX_IMPORT_SCRIPT_CHARS) {
-      const message = libImportTooLarge(file.name, locale)
-      setLocalImportError(message)
-      ctx.notify(message, 'error')
+      failImport(libImportTooLarge(file.name, locale))
       return
     }
     submitImportScript(script, false, file.name.replace(/\.(?:m?js)$/i, ''))
@@ -880,11 +795,8 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     [items, queryDraft],
   )
   const filteredRuns = useMemo(
-    () =>
-      runsQuery.runs === undefined
-        ? undefined
-        : sortWorkflowRunsForDisplay(filterWorkflowRuns(runsQuery.runs, queryDraft), conversationsById),
-    [runsQuery.runs, queryDraft, conversationsById],
+    () => (runsQuery.runs === undefined ? undefined : filterWorkflowRuns(runsQuery.runs, queryDraft)),
+    [runsQuery.runs, queryDraft],
   )
 
   const resumableStandaloneCount = useMemo(
@@ -931,22 +843,19 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     presetDrawer.openItem(NEW_PRESET_DRAWER_TOKEN, clearOtherDrawerParams('preset', true))
   }
 
-  const executePresetRun = (preset: WorkflowPresetView): void => {
-    void quickRunCtl.run(
-      'run',
-      { preset: preset.id },
-      {
-        key: `preset:${preset.id}`,
-        onSuccess: (raw) => {
-          const started = parseWorkflowRunResult(raw)
-          if (started !== undefined) {
-            setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
-          }
-          void presetsQuery.reload()
-        },
+  const runQuickAction = (key: string, input: Record<string, unknown>, onAfter?: () => void): void => {
+    void quickRunCtl.run('run', input, {
+      key,
+      onSuccess: (raw) => {
+        const started = parseWorkflowRunResult(raw)
+        if (started !== undefined) setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
+        onAfter?.()
       },
-    )
+    })
   }
+
+  const executePresetRun = (preset: WorkflowPresetView): void =>
+    runQuickAction(`preset:${preset.id}`, { preset: preset.id }, () => void presetsQuery.reload())
 
   const handlePresetQuickRunClick = (preset: WorkflowPresetView): void => {
     if (preset.confirmBeforeRun) {
@@ -956,52 +865,36 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
     executePresetRun(preset)
   }
 
-  const handleWorkflowQuickRun = (item: SavedWorkflowView): void => {
-    void quickRunCtl.run(
-      'run',
-      { name: item.name },
-      {
-        key: `wf:${item.name}`,
-        onSuccess: (raw) => {
-          const started = parseWorkflowRunResult(raw)
-          if (started !== undefined) {
-            setCachedRunsById((prev) => ({ ...prev, [started.id]: started }))
-          }
-        },
-      },
-    )
-  }
+  const handleWorkflowQuickRun = (item: SavedWorkflowView): void =>
+    runQuickAction(`wf:${item.name}`, { name: item.name })
 
-  const handleSaveRunAsPreset = (run: WorkflowRunSummary): void => {
-    if (run.savedName === undefined) return
-    if (run.argsRedacted === true) {
-      ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
-    }
+  const extractRunTargetSeed = (run: WorkflowRunSummary) => {
+    if (run.argsRedacted === true) ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
     const rawArgs = !run.argsRedacted ? asPlainRecord(run.args) : undefined
-    handleOpenNewPreset({
-      name: run.presetName ?? run.savedName,
-      workflowName: run.savedName,
+    return {
       ...(run.nodeId !== undefined ? { nodeId: run.nodeId } : {}),
       ...(run.cwd !== undefined ? { cwd: run.cwd } : {}),
       ...(run.profileId !== undefined ? { profileId: run.profileId } : {}),
       ...(rawArgs !== undefined ? { args: rawArgs } : {}),
+    }
+  }
+
+  const handleSaveRunAsPreset = (run: WorkflowRunSummary): void => {
+    if (run.savedName === undefined) return
+    handleOpenNewPreset({
+      name: run.presetName ?? run.savedName,
+      workflowName: run.savedName,
+      ...extractRunTargetSeed(run),
     })
   }
 
   const handleEditRerun = (run: WorkflowRunSummary): void => {
     if (run.savedName === undefined) return
-    if (run.argsRedacted === true) {
-      ctx.notify(t(COPY.runArgsRedactedNotice), 'warning')
-    }
-    const rawArgs = !run.argsRedacted ? asPlainRecord(run.args) : undefined
     setRunDraftSeed({
       workflowName: run.savedName,
       mode: run.conversationId !== undefined ? 'conversation' : 'standalone',
       ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
-      ...(run.nodeId !== undefined ? { nodeId: run.nodeId } : {}),
-      ...(run.cwd !== undefined ? { cwd: run.cwd } : {}),
-      ...(run.profileId !== undefined ? { profileId: run.profileId } : {}),
-      ...(rawArgs !== undefined ? { args: rawArgs } : {}),
+      ...extractRunTargetSeed(run),
       ...(run.argsRedacted === true ? { argsRedacted: true } : {}),
       nonce: ++runSeedNonceRef.current,
     })
@@ -1009,25 +902,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
   }
 
   const handleResumeFailedStandalone = (): void => {
-    void batchResumeCtl.run(
-      'resume_failed',
-      { standalone: true },
-      {
-        onSuccess: (raw) => {
-          const parsed = parseResumeFailedResult(raw)
-          if (parsed === undefined) {
-            ctx.notify(workbenchResumeInvalidResult(locale), 'error')
-            return
-          }
-          if (parsed.resumedCount > 0) {
-            ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale))
-          } else {
-            ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
-          }
-          void runsQuery.reload()
-        },
-      },
-    )
+    batchResume.resumeFailed({ standalone: true }, { onDone: () => void runsQuery.reload() })
   }
 
   const statusOptions = useMemo(
@@ -1156,12 +1031,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
       {activeTab === 'definitions' ? (
         <>
           {presetsQuery.error ? (
-            <Callout tone="err">
-              <div>{presetsQuery.error}</div>
-              <Button variant="secondary" size="xs" onClick={() => void presetsQuery.reload()}>
-                {t(COPY.retry)}
-              </Button>
-            </Callout>
+            <RetryableErrorCallout error={presetsQuery.error} onRetry={() => void presetsQuery.reload()} />
           ) : null}
 
           {presetsQuery.presets !== undefined &&
@@ -1181,9 +1051,17 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                 {filteredPresets.map((preset) => {
                   const unhealthy = preset.health.status !== 'ok'
                   const runningThis = quickRunCtl.pendingKey === `preset:${preset.id}`
-                  const light = presetStatusLight(preset)
                   const targetText = presetTargetSummary(preset)
                   const lastRun = preset.lastRun
+                  const lastRunExecStatus = lastRun !== undefined ? statusFromRun(lastRun) : undefined
+                  const light =
+                    unhealthy
+                      ? 'warn'
+                      : lastRun === undefined
+                        ? 'idle'
+                        : lastRun.status === 'aborted'
+                          ? 'warn'
+                          : executionLightStatus(lastRunExecStatus!)
                   return (
                     <ListRow
                       key={preset.id}
@@ -1215,17 +1093,8 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                           aria-label={
                             unhealthy
                               ? t(COPY.presetsBadgeUnhealthy)
-                              : preset.lastRun !== undefined
-                                ? statusLabel(
-                                    preset.lastRun.status === 'running'
-                                      ? 'working'
-                                      : preset.lastRun.status === 'completed'
-                                        ? 'done'
-                                        : preset.lastRun.status === 'aborted'
-                                          ? 'aborted'
-                                          : 'error',
-                                    locale,
-                                  )
+                              : lastRunExecStatus !== undefined
+                                ? statusLabel(lastRunExecStatus, locale)
                                 : t(COPY.presetsNeverRun)
                           }
                         />
@@ -1256,14 +1125,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
           ) : null}
 
           {loading && items === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-          {error ? (
-            <Callout tone="err">
-              <div>{error}</div>
-              <Button variant="secondary" size="xs" onClick={() => void reload()}>
-                {t(COPY.retry)}
-              </Button>
-            </Callout>
-          ) : null}
+          {error ? <RetryableErrorCallout error={error} onRetry={() => void reload()} /> : null}
           {items !== undefined && items.length === 0 && !error ? (
             <EmptyState
               icon={<HelmxIcon name="workflow" size={20} />}
@@ -1414,7 +1276,7 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
                   variant="secondary"
                   size="sm"
                   icon="rotate-cw"
-                  pending={batchResumeCtl.pending}
+                  pending={batchResume.pending}
                   title={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
                   aria-label={libRunsResumeFailedStandaloneLabel(resumableStandaloneCount, locale)}
                   onClick={handleResumeFailedStandalone}
@@ -1427,40 +1289,29 @@ export function WorkflowLibraryScreen(props: WorkflowLibraryScreenProps): ReactN
             }
           />
 
-          {runsQuery.loading && runsQuery.runs === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
-          {runsQuery.error ? (
-            <Callout tone="err">
-              <div>{runsQuery.error}</div>
-              <Button variant="secondary" size="xs" onClick={() => void runsQuery.reload()}>
-                {t(COPY.retry)}
-              </Button>
-            </Callout>
-          ) : null}
-          {runsQuery.runs !== undefined && runsQuery.runs.length === 0 && !runsQuery.error ? (
-            <EmptyState
-              icon={<HelmxIcon name="workflow" size={20} />}
-              title={t(COPY.libRunsEmptyTitle)}
-              hint={t(COPY.libRunsEmptyHint)}
-            />
-          ) : null}
-          {filteredRuns !== undefined && filteredRuns.length === 0 && queryDraft.trim() !== '' ? (
-            <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} />
-          ) : null}
-
-          {filteredRuns !== undefined && filteredRuns.length > 0 ? (
-            <List label={t(COPY.libTabRuns)}>
-              {filteredRuns.map((run) => (
-                <WorkflowRunListRow
-                  key={run.id}
-                  run={run}
-                  effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
-                  selected={selectedRunId === run.id}
-                  locale={locale}
-                  onSelect={handleOpenRun}
-                />
-              ))}
-            </List>
-          ) : null}
+          <WorkflowRunListSection
+            runs={filteredRuns}
+            rawRunsCount={runsQuery.runs?.length}
+            loading={runsQuery.loading}
+            error={runsQuery.error}
+            onRetry={() => void runsQuery.reload()}
+            conversationsById={conversationsById}
+            listLabel={t(COPY.libTabRuns)}
+            emptyState={
+              <EmptyState
+                icon={<HelmxIcon name="workflow" size={20} />}
+                title={t(COPY.libRunsEmptyTitle)}
+                hint={t(COPY.libRunsEmptyHint)}
+              />
+            }
+            noMatchState={
+              queryDraft.trim() !== '' ? (
+                <EmptyState compact title={libRunsNoMatch(queryDraft.trim(), locale)} />
+              ) : undefined
+            }
+            selectedRunId={selectedRunId}
+            onSelectRun={handleOpenRun}
+          />
         </>
       )}
 

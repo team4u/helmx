@@ -6,16 +6,19 @@
  * - `useWorkflowArgsState` & `useWorkflowTargetOptions`: shared form/target state for Library & Preset drawers.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { resolveLocalizedText, type HelmxLocale } from '@helmx/ui'
+import { resolveLocalizedText, usePersistedState, type HelmxLocale } from '@helmx/ui'
 import {
+  useConversations,
   useHostNodes,
   useHostProfiles,
+  usePluginAction,
   usePluginContext,
   usePluginDoc,
   usePluginLocale,
   usePluginSessionDocState,
   type PluginDocLoadStatus,
 } from '@helmx/plugin-client'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import type {
   WorkflowNodeState,
   WorkflowPresetView,
@@ -23,7 +26,15 @@ import type {
   WorkflowRunSummary,
   WorkflowRunsSignalDocState,
 } from '../../contracts-types.js'
-import { COPY, formHydrateError, libListInvalid } from './copy.js'
+import {
+  COPY,
+  actionFailedNotice,
+  formHydrateError,
+  libListInvalid,
+  workbenchResumeAllSkipped,
+  workbenchResumeInvalidResult,
+  workbenchResumeStarted,
+} from './copy.js'
 import {
   buildInitialFormState,
   compileFormValuesToArgs,
@@ -35,6 +46,8 @@ import {
 } from './models.js'
 import {
   asPlainRecord,
+  extractWorkflowRunId,
+  parseResumeFailedResult,
   parseSavedWorkflowList,
   parseWorkflowArgsInput,
   parseWorkflowPresetList,
@@ -45,6 +58,150 @@ import {
 export const PROFILE_DEFAULT_OPTION = '__default__'
 const RUNS_SIGNAL_DOC_NAME = 'runs-signal'
 const EMPTY_RUNS: ReadonlyArray<WorkflowRunSummary> = Object.freeze([])
+const EMPTY_ID_LIST: string[] = []
+const DEFAULT_MAX_PERSISTED_IDS = 64
+
+export function useConversationsById(): {
+  conversations: ReadonlyArray<ConversationSummary>
+  conversationsById: ReadonlyMap<number, ConversationSummary>
+} {
+  const conversations = useConversations()
+  const conversationsById = useMemo(
+    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
+    [conversations],
+  )
+  return { conversations, conversationsById }
+}
+
+function sanitizePersistedIdList(ids: readonly string[], max: number): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const trimmed = id.trim()
+    if (trimmed === '' || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= max) break
+  }
+  return out
+}
+
+function parsePersistedIds(raw: unknown, max = DEFAULT_MAX_PERSISTED_IDS): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return sanitizePersistedIdList(raw.filter((item): item is string => typeof item === 'string'), max)
+}
+
+export function usePersistedIdList(
+  key: string,
+  options: { scopeKey: string | undefined; enabled: boolean; max?: number },
+): {
+  ids: string[]
+  idSet: ReadonlySet<string>
+  add: (id: string) => void
+  remove: (id: string) => void
+  toggle: (id: string) => void
+} {
+  const max = options.max ?? DEFAULT_MAX_PERSISTED_IDS
+  const parse = useCallback((raw: unknown) => parsePersistedIds(raw, max), [max])
+  const [ids, setIds, clearIds] = usePersistedState<string[]>(key, EMPTY_ID_LIST, {
+    tier: 'session',
+    scopeKey: options.scopeKey,
+    enabled: options.enabled,
+    parse,
+  })
+  const idsRef = useRef(ids)
+  idsRef.current = ids
+  const idSet = useMemo(() => new Set(ids), [ids])
+
+  const add = useCallback(
+    (id: string): void => {
+      const trimmed = id.trim()
+      if (trimmed === '' || idsRef.current.includes(trimmed)) return
+      const next = sanitizePersistedIdList([...idsRef.current, trimmed], max)
+      idsRef.current = next
+      setIds(next)
+    },
+    [max, setIds],
+  )
+  const remove = useCallback(
+    (id: string): void => {
+      if (!idsRef.current.includes(id)) return
+      const next = idsRef.current.filter((item) => item !== id)
+      idsRef.current = next
+      if (next.length === 0) clearIds()
+      else setIds(next)
+    },
+    [clearIds, setIds],
+  )
+  const toggle = useCallback((id: string): void => (idsRef.current.includes(id) ? remove(id) : add(id)), [add, remove])
+  return { ids, idSet, add, remove, toggle }
+}
+
+export function launchExistingWorkflowRun(
+  actionCtl: Pick<ReturnType<typeof usePluginAction>, 'run'>,
+  opts: {
+    run: Pick<WorkflowRunSummary, 'id' | 'conversationId'>
+    kind: 'resume' | 'replay' | 'rerun'
+    args?: unknown
+    onSuccess?: (newRunId: string | undefined, raw: unknown) => void
+    onError?: (message: string) => void
+  },
+): void {
+  const { run, kind, args, onSuccess, onError } = opts
+  const payload = {
+    [kind === 'rerun' ? 'rerunFromRunId' : 'resumeFromRunId']: run.id,
+    ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
+    ...(args !== undefined ? { args } : {}),
+  }
+  void actionCtl.run('run', payload, {
+    key: `${kind}:${run.id}`,
+    onSuccess: (raw) => onSuccess?.(extractWorkflowRunId(raw), raw),
+    ...(onError !== undefined ? { onError } : {}),
+  })
+}
+
+export function useResumeFailedRuns(): {
+  pending: boolean
+  resumeFailed: (
+    input: Record<string, unknown>,
+    opts?: { notifyNoneAsInfo?: boolean; onDone?: () => void },
+  ) => void
+} {
+  const ctx = usePluginContext()
+  const locale = usePluginLocale()
+  const ctl = usePluginAction({
+    notifyError: true,
+    formatError: (err) =>
+      actionFailedNotice(
+        resolveLocalizedText(COPY.resume, locale),
+        err instanceof Error ? err.message : String(err),
+        locale,
+      ),
+  })
+  const resumeFailed = (
+    input: Record<string, unknown>,
+    opts?: { notifyNoneAsInfo?: boolean; onDone?: () => void },
+  ): void => {
+    void ctl.run('resume_failed', input, {
+      onSuccess: (raw) => {
+        const parsed = parseResumeFailedResult(raw)
+        if (parsed === undefined) {
+          ctx.notify(workbenchResumeInvalidResult(locale), 'error')
+          return
+        }
+        if (parsed.resumedCount > 0) {
+          ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale))
+        } else if (opts?.notifyNoneAsInfo && parsed.skippedCount === 0) {
+          ctx.notify(resolveLocalizedText(COPY.workbenchResumeNone, locale))
+        } else {
+          ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
+        }
+        opts?.onDone?.()
+      },
+    })
+  }
+  return { pending: ctl.pending, resumeFailed }
+}
 
 export interface WorkflowRunsDocResult {
   runs: ReadonlyArray<WorkflowRunSummary>

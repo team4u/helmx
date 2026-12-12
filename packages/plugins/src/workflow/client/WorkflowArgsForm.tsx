@@ -13,42 +13,23 @@ import {
   Select,
   resolveLocalizedText,
 } from '@helmx/ui'
-import { DirectoryInput, SchemaForm, usePluginLocale } from '@helmx/plugin-client'
+import { DirectoryInput, SchemaForm, usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import { COPY } from './copy.js'
-import type { ArgsFormFieldSpec, ArgsFormValue } from './models.js'
+import { useWorkflowTargetOptions, type WorkflowArgsStateResult } from './hooks.js'
 
 export type ArgsInputMode = 'form' | 'json'
 
 export interface WorkflowArgsFormProps {
-  fields: ReadonlyArray<ArgsFormFieldSpec>
-  mode: ArgsInputMode
-  onModeChange: (next: ArgsInputMode) => void
-  jsonDraft: string
-  onJsonDraftChange: (next: string) => void
-  formValues: Readonly<Record<string, ArgsFormValue>>
-  onFieldChange: (key: string, value: ArgsFormValue) => void
-  fieldErrors: Readonly<Record<string, string>>
-  error?: string
+  state: WorkflowArgsStateResult
   inline?: boolean
   browseNodeId?: string
-  onNotice?: (message: string, tone: 'info' | 'warning' | 'error') => void
 }
 
 export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
-  const {
-    fields,
-    mode,
-    onModeChange,
-    jsonDraft,
-    onJsonDraftChange,
-    formValues,
-    onFieldChange,
-    fieldErrors,
-    error,
-    inline,
-    browseNodeId,
-    onNotice,
-  } = props
+  const { state, inline, browseNodeId } = props
+  const { fields, mode, onModeChange, jsonDraft, onJsonDraftChange, formValues, onFieldChange, fieldErrors, error } =
+    state
+  const ctx = usePluginContext()
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const formCopy = useMemo(() => ({ unsetLabel: resolveLocalizedText(COPY.libArgsEnumUnset, locale) }), [locale])
@@ -86,7 +67,7 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
           browseNodeId={browseNodeId}
           locale={locale}
           copy={formCopy}
-          onNotice={onNotice}
+          onNotice={(message, tone) => ctx.notify(message, tone)}
         />
       ) : (
         <div className="wf-args-json-wrap flex-col gap-1">
@@ -111,13 +92,11 @@ export function WorkflowArgsForm(props: WorkflowArgsFormProps): ReactNode {
 export interface WorkflowTargetFieldsProps {
   nodeId: string
   onNodeIdChange: (next: string) => void
-  nodeOptions: Array<{ value: string; label: string }>
-  nodesLoading?: boolean
   profileId: string
   onProfileIdChange: (next: string) => void
-  profileOptions: Array<{ value: string; label: string }>
   cwd: string
   onCwdChange: (next: string) => void
+  showUnknownNode?: boolean
   resetKey?: string
   selectSize?: 'sm' | 'md'
   inline?: boolean
@@ -127,19 +106,18 @@ export function WorkflowTargetFields(props: WorkflowTargetFieldsProps): ReactNod
   const {
     nodeId,
     onNodeIdChange,
-    nodeOptions,
-    nodesLoading = false,
     profileId,
     onProfileIdChange,
-    profileOptions,
     cwd,
     onCwdChange,
+    showUnknownNode = false,
     resetKey,
     selectSize = 'md',
     inline,
   } = props
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
+  const { nodeOptions, profileOptions, nodesLoading } = useWorkflowTargetOptions(showUnknownNode ? nodeId : undefined)
 
   return (
     <div className="wf-target-fields flex-col gap-2">

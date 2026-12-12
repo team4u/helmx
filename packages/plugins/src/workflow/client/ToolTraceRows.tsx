@@ -74,6 +74,7 @@ import {
   asPlainRecord,
   backgroundReportPreview,
   cleanInlineMarkdown,
+  inspectString,
   isBackgroundReportDefaultOpen,
   isPlaceholderRunName,
   parseBackgroundReportEntry,
@@ -83,6 +84,36 @@ import {
   subagentSteerPreview,
   type BackgroundReportView,
 } from './parsers.js'
+
+function safeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
+}
+
+function TraceExpandedCardBody(props: {
+  id: string
+  open: boolean
+  invalid?: { callout: string; rawText: string }
+  children?: ReactNode
+}): ReactNode {
+  return (
+    <div id={props.id} hidden={!props.open}>
+      {props.open ? (
+        <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
+          {props.invalid !== undefined ? (
+            <>
+              <Callout tone="err">{props.invalid.callout}</Callout>
+              <pre className="code-block-pre wf-pre selectable">
+                <code>{props.invalid.rawText}</code>
+              </pre>
+            </>
+          ) : (
+            props.children
+          )}
+        </div>
+      ) : null}
+    </div>
+  )
+}
 
 // ---------------------------------------------------------------------------
 // 1. SubagentToolView (`subagent` tool call)
@@ -242,16 +273,13 @@ export function SubagentToolView(props: ToolViewProps): ReactNode {
   const traceNodeId =
     execMeta?.nodeId ?? (childSummary?.nodeId && childSummary.nodeId !== '' ? childSummary.nodeId : undefined)
   const inputRec = asPlainRecord(props.input)
-  const inputAgentType =
-    typeof inputRec?.['agentType'] === 'string' && inputRec['agentType'].trim() !== ''
-      ? inputRec['agentType'].trim()
-      : undefined
+  const inputAgentType = inputRec !== undefined ? inspectString(inputRec, 'agentType') : undefined
   const externalExecutionId = childId === undefined ? (execMeta?.executionId ?? execInfo?.executionId) : undefined
   const externalAgentType = execMeta?.agentType ?? inputAgentType
 
   const subagentModelSpec = useMemo(() => {
-    const inputModel = typeof inputRec?.['model'] === 'string' ? inputRec['model'].trim() : undefined
-    const inputEffort = typeof inputRec?.['effort'] === 'string' ? inputRec['effort'].trim() : undefined
+    const inputModel = inputRec !== undefined ? inspectString(inputRec, 'model') : undefined
+    const inputEffort = inputRec !== undefined ? inspectString(inputRec, 'effort') : undefined
     const runNode = backgroundRun?.nodes?.[0]
     return resolveNodeModelSpec(
       {
@@ -588,26 +616,19 @@ export function BackgroundReportCard(props: TimelineRendererProps): ReactNode {
         )}
       />
 
-      <div id={bodyId} hidden={!open}>
-        {open ? (
-          <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
-            {view.invalid ? (
-              <>
-                <Callout tone="err">{t(COPY.reportInvalidCallout)}</Callout>
-                <pre className="code-block-pre wf-pre selectable">
-                  <code>{view.rawText}</code>
-                </pre>
-              </>
-            ) : (
-              <ReportExpandedBody
-                view={view}
-                conversationId={convId ?? props.conversationId ?? ctx.conversationId}
-                onOpenChild={convId !== undefined ? () => ctx.openConversationDrawer(convId) : undefined}
-              />
-            )}
-          </div>
+      <TraceExpandedCardBody
+        id={bodyId}
+        open={open}
+        invalid={view.invalid ? { callout: t(COPY.reportInvalidCallout), rawText: view.rawText } : undefined}
+      >
+        {!view.invalid ? (
+          <ReportExpandedBody
+            view={view}
+            conversationId={convId ?? props.conversationId ?? ctx.conversationId}
+            onOpenChild={convId !== undefined ? () => ctx.openConversationDrawer(convId) : undefined}
+          />
         ) : null}
-      </div>
+      </TraceExpandedCardBody>
     </div>
   )
 }
@@ -668,32 +689,25 @@ export function SubagentSteerCard(props: TimelineRendererProps): ReactNode {
         actions={<TimelineRowAction><CopyButton text={view.invalid ? view.rawText : view.guidance} /></TimelineRowAction>}
       />
 
-      <div id={bodyId} hidden={!open}>
-        {open ? (
-          <div className="trace-expanded-body wf-report-expanded flex-col gap-2 selectable">
-            {view.invalid ? (
-              <>
-                <Callout tone="err">{t(COPY.steerInvalidCallout)}</Callout>
-                <pre className="code-block-pre wf-pre selectable">
-                  <code>{view.rawText}</code>
-                </pre>
-              </>
-            ) : (
-              <>
-                <KvGrid items={kvItems} />
-                <div className="wf-detail-block flex-col gap-1">
-                  <div className="trace-section-label">{t(COPY.steerGuidanceSection)}</div>
-                  <MarkdownView
-                    text={view.guidance}
-                    conversationId={props.conversationId ?? ctx.conversationId}
-                    className="wf-result-markdown"
-                  />
-                </div>
-              </>
-            )}
-          </div>
+      <TraceExpandedCardBody
+        id={bodyId}
+        open={open}
+        invalid={view.invalid ? { callout: t(COPY.steerInvalidCallout), rawText: view.rawText } : undefined}
+      >
+        {!view.invalid ? (
+          <>
+            <KvGrid items={kvItems} />
+            <div className="wf-detail-block flex-col gap-1">
+              <div className="trace-section-label">{t(COPY.steerGuidanceSection)}</div>
+              <MarkdownView
+                text={view.guidance}
+                conversationId={props.conversationId ?? ctx.conversationId}
+                className="wf-result-markdown"
+              />
+            </div>
+          </>
         ) : null}
-      </div>
+      </TraceExpandedCardBody>
     </div>
   )
 }
@@ -710,26 +724,13 @@ export function WorkflowSwitchModelToolView(props: ToolViewProps): ReactNode {
   const presentationMeta = useMemo(() => readToolPresentationMeta(props), [props])
   const inputRec = useMemo(() => asPlainRecord(props.input), [props.input])
 
-  const targetConvId =
-    typeof presentationMeta?.['conversationId'] === 'number' && Number.isSafeInteger(presentationMeta['conversationId'])
-      ? presentationMeta['conversationId']
-      : typeof inputRec?.['conversationId'] === 'number' && Number.isSafeInteger(inputRec['conversationId'])
-        ? inputRec['conversationId']
-        : undefined
-  const targetRunId =
-    typeof presentationMeta?.['runId'] === 'string' && presentationMeta['runId'].trim() !== ''
-      ? presentationMeta['runId'].trim()
-      : typeof inputRec?.['runId'] === 'string' && inputRec['runId'].trim() !== ''
-        ? inputRec['runId'].trim()
-        : undefined
-  const model =
-    (typeof presentationMeta?.['model'] === 'string' ? presentationMeta['model'].trim() : undefined) ||
-    (typeof inputRec?.['model'] === 'string' ? inputRec['model'].trim() : undefined) ||
-    undefined
-  const effort =
-    (typeof presentationMeta?.['effort'] === 'string' ? presentationMeta['effort'].trim() : undefined) ||
-    (typeof inputRec?.['effort'] === 'string' ? inputRec['effort'].trim() : undefined) ||
-    undefined
+  const metaOrInputStr = (key: string): string | undefined =>
+    (presentationMeta !== undefined ? inspectString(presentationMeta, key) : undefined) ??
+    (inputRec !== undefined ? inspectString(inputRec, key) : undefined)
+  const targetConvId = safeInt(presentationMeta?.['conversationId']) ?? safeInt(inputRec?.['conversationId'])
+  const targetRunId = metaOrInputStr('runId')
+  const model = metaOrInputStr('model')
+  const effort = metaOrInputStr('effort')
   const appliedMode =
     presentationMeta?.['appliedMode'] === 'live' ||
     presentationMeta?.['appliedMode'] === 'restarted' ||

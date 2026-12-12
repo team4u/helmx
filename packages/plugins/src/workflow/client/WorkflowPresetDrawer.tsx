@@ -5,7 +5,6 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { KeyboardEvent, ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -15,8 +14,6 @@ import {
   EmptyState,
   Field,
   Input,
-  List,
-  LoadingState,
   MonoId,
   Select,
   Stack,
@@ -30,14 +27,13 @@ import {
   resolveLocalizedText,
 } from '@helmx/ui'
 import {
-  useConversations,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
 } from '@helmx/plugin-client'
 import type { WorkflowPresetView, WorkflowRunSummary } from '../../contracts-types.js'
 import { WorkflowArgsForm, WorkflowTargetFields } from './WorkflowArgsForm.js'
-import { WorkflowRunListRow } from './WorkflowRunDetail.js'
+import { WorkflowRunListSection } from './WorkflowRunDetail.js'
 import {
   COPY,
   actionFailedNotice,
@@ -47,12 +43,11 @@ import {
 } from './copy.js'
 import {
   PROFILE_DEFAULT_OPTION,
+  useConversationsById,
   useWorkflowArgsState,
   useWorkflowRunsQuery,
   useWorkflowRunsSignal,
-  useWorkflowTargetOptions,
 } from './hooks.js'
-import { resolveRunDisplayStatus, sortWorkflowRunsForDisplay } from './models.js'
 import { parseWorkflowPresetSaveResult, type SavedWorkflowView } from './parsers.js'
 
 export interface PresetDraftSeed {
@@ -82,6 +77,27 @@ export interface WorkflowPresetDrawerProps {
 
 type PresetDrawerTab = 'config' | 'runs'
 
+function buildPresetDraft(
+  preset: WorkflowPresetView | undefined,
+  initialDraft: PresetDraftSeed | undefined,
+  savedWorkflows: ReadonlyArray<SavedWorkflowView>,
+) {
+  return {
+    name: preset?.name ?? initialDraft?.name ?? '',
+    description: preset?.description ?? initialDraft?.description ?? '',
+    workflowName:
+      preset?.workflowName ??
+      initialDraft?.workflowName ??
+      savedWorkflows.find((w) => w.metadataError === undefined)?.name ??
+      '',
+    targetNodeId: preset?.nodeId ?? initialDraft?.nodeId ?? 'local',
+    targetCwd: preset?.cwd ?? initialDraft?.cwd ?? '',
+    targetProfileId: preset?.profileId ?? initialDraft?.profileId ?? PROFILE_DEFAULT_OPTION,
+    confirmBeforeRun: preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false,
+    pinned: preset?.pinned ?? initialDraft?.pinned ?? false,
+  }
+}
+
 export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNode {
   const {
     preset,
@@ -98,54 +114,27 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
 
   const isCreate = preset === undefined
-  const defaultWorkflowName =
-    preset?.workflowName ??
-    initialDraft?.workflowName ??
-    savedWorkflows.find((w) => w.metadataError === undefined)?.name ??
-    ''
-
   const [drawerTab, setDrawerTab] = useState<PresetDrawerTab>('config')
-  const [name, setName] = useState(preset?.name ?? initialDraft?.name ?? '')
-  const [description, setDescription] = useState(preset?.description ?? initialDraft?.description ?? '')
-  const [workflowName, setWorkflowName] = useState(defaultWorkflowName)
-  const [targetNodeId, setTargetNodeId] = useState(preset?.nodeId ?? initialDraft?.nodeId ?? 'local')
-  const [targetCwd, setTargetCwd] = useState(preset?.cwd ?? initialDraft?.cwd ?? '')
-  const [targetProfileId, setTargetProfileId] = useState(
-    preset?.profileId ?? initialDraft?.profileId ?? PROFILE_DEFAULT_OPTION,
-  )
-  const [confirmBeforeRun, setConfirmBeforeRun] = useState(
-    preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false,
-  )
-  const [pinned, setPinned] = useState(preset?.pinned ?? initialDraft?.pinned ?? false)
+  const [draft, setDraft] = useState(() => buildPresetDraft(preset, initialDraft, savedWorkflows))
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
+  const { name, description, workflowName, targetNodeId, targetCwd, targetProfileId, confirmBeforeRun, pinned } = draft
+  const patchDraft = (patch: Partial<typeof draft>): void => setDraft((prev) => ({ ...prev, ...patch }))
 
   const selectedWorkflow = useMemo(
     () => savedWorkflows.find((w) => w.name === workflowName),
     [savedWorkflows, workflowName],
   )
   const argsState = useWorkflowArgsState(selectedWorkflow?.inputSchema, preset?.args ?? initialDraft?.args)
-  const { nodeOptions, profileOptions, nodesLoading } = useWorkflowTargetOptions(targetNodeId)
-  const conversations = useConversations()
+  const { conversationsById } = useConversationsById()
   const signal = useWorkflowRunsSignal()
 
   // Reset local state whenever switching between presets or opening a new create draft.
   const resetIdentity = preset?.id ?? `new:${initialDraft?.workflowName ?? ''}:${initialDraft?.name ?? ''}`
   useEffect(() => {
-    const nextWorkflowName =
-      preset?.workflowName ??
-      initialDraft?.workflowName ??
-      savedWorkflows.find((w) => w.metadataError === undefined)?.name ??
-      ''
-    const wf = savedWorkflows.find((w) => w.name === nextWorkflowName)
+    const next = buildPresetDraft(preset, initialDraft, savedWorkflows)
+    const wf = savedWorkflows.find((w) => w.name === next.workflowName)
     setDrawerTab('config')
-    setName(preset?.name ?? initialDraft?.name ?? '')
-    setDescription(preset?.description ?? initialDraft?.description ?? '')
-    setWorkflowName(nextWorkflowName)
-    setTargetNodeId(preset?.nodeId ?? initialDraft?.nodeId ?? 'local')
-    setTargetCwd(preset?.cwd ?? initialDraft?.cwd ?? '')
-    setTargetProfileId(preset?.profileId ?? initialDraft?.profileId ?? PROFILE_DEFAULT_OPTION)
-    setConfirmBeforeRun(preset?.confirmBeforeRun ?? initialDraft?.confirmBeforeRun ?? false)
-    setPinned(preset?.pinned ?? initialDraft?.pinned ?? false)
+    setDraft(next)
     argsState.reset(wf?.inputSchema, preset?.args ?? initialDraft?.args)
     setDeleteConfirmOpen(false)
   }, [resetIdentity])
@@ -165,17 +154,6 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
     enabled: !isCreate && drawerTab === 'runs',
     refreshKey: signal?.rev ?? 0,
   })
-  const conversationsById = useMemo(
-    () => new Map<number, ConversationSummary>(conversations.map((c) => [c.id, c])),
-    [conversations],
-  )
-  const sortedPresetRuns = useMemo(
-    () =>
-      presetRunsQuery.runs === undefined
-        ? undefined
-        : sortWorkflowRunsForDisplay(presetRunsQuery.runs, conversationsById),
-    [presetRunsQuery.runs, conversationsById],
-  )
 
   const workflowOptions = useMemo(() => {
     const opts = savedWorkflows.map((wf) => ({
@@ -192,7 +170,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
   }, [savedWorkflows, workflowName, locale])
 
   const handleWorkflowChange = (nextWorkflowName: string): void => {
-    setWorkflowName(nextWorkflowName)
+    patchDraft({ workflowName: nextWorkflowName })
     const wf = savedWorkflows.find((w) => w.name === nextWorkflowName)
     argsState.reset(wf?.inputSchema, undefined)
   }
@@ -297,7 +275,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             value={name}
             placeholder={t(COPY.presetsFieldNamePlaceholder)}
             onChange={(e) => {
-              setName(e.target.value)
+              patchDraft({ name: e.target.value })
               argsState.setError(undefined)
             }}
           />
@@ -308,7 +286,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             size="md"
             value={description}
             placeholder={t(COPY.presetsFieldDescPlaceholder)}
-            onChange={(e) => setDescription(e.target.value)}
+            onChange={(e) => patchDraft({ description: e.target.value })}
           />
         </Field>
 
@@ -326,33 +304,18 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
 
         <WorkflowTargetFields
           nodeId={targetNodeId}
-          onNodeIdChange={setTargetNodeId}
-          nodeOptions={nodeOptions}
-          nodesLoading={nodesLoading}
+          onNodeIdChange={(v) => patchDraft({ targetNodeId: v })}
           profileId={targetProfileId}
-          onProfileIdChange={setTargetProfileId}
-          profileOptions={profileOptions}
+          onProfileIdChange={(v) => patchDraft({ targetProfileId: v })}
           cwd={targetCwd}
-          onCwdChange={setTargetCwd}
+          onCwdChange={(v) => patchDraft({ targetCwd: v })}
+          showUnknownNode
           resetKey={resetIdentity}
           selectSize="md"
           inline={inline}
         />
 
-        <WorkflowArgsForm
-          fields={argsState.fields}
-          mode={argsState.mode}
-          onModeChange={argsState.onModeChange}
-          jsonDraft={argsState.jsonDraft}
-          onJsonDraftChange={argsState.onJsonDraftChange}
-          formValues={argsState.formValues}
-          onFieldChange={argsState.onFieldChange}
-          fieldErrors={argsState.fieldErrors}
-          error={argsState.error}
-          inline={inline}
-          browseNodeId={targetNodeId || 'local'}
-          onNotice={(message, tone) => ctx.notify(message, tone)}
-        />
+        <WorkflowArgsForm state={argsState} inline={inline} browseNodeId={targetNodeId || 'local'} />
 
         <Field htmlFor={false} hint={t(COPY.presetsFieldConfirmHint)}>
           <div className="wf-preset-confirm-row flex-between">
@@ -360,7 +323,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             <Switch
               checked={confirmBeforeRun}
               aria-label={t(COPY.presetsFieldConfirm)}
-              onChange={setConfirmBeforeRun}
+              onChange={(v) => patchDraft({ confirmBeforeRun: v })}
             />
           </div>
         </Field>
@@ -371,7 +334,7 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
             <Switch
               checked={pinned}
               aria-label={t(COPY.presetsFieldPinned)}
-              onChange={setPinned}
+              onChange={(v) => patchDraft({ pinned: v })}
             />
           </div>
         </Field>
@@ -473,34 +436,17 @@ export function WorkflowPresetDrawer(props: WorkflowPresetDrawerProps): ReactNod
           </TabsContent>
 
           <TabsContent value="runs" className="wf-lib-tab-panel flex-col gap-3">
-            {presetRunsQuery.loading && presetRunsQuery.runs === undefined ? (
-              <LoadingState label={t(COPY.loading)} />
-            ) : null}
-            {presetRunsQuery.error ? (
-              <Callout tone="err">
-                <div>{presetRunsQuery.error}</div>
-                <Button size="xs" onClick={() => void presetRunsQuery.reload()}>
-                  {t(COPY.retry)}
-                </Button>
-              </Callout>
-            ) : null}
-            {sortedPresetRuns !== undefined && sortedPresetRuns.length === 0 && !presetRunsQuery.error ? (
-              <EmptyState compact title={t(COPY.presetsNoRuns)} />
-            ) : null}
-            {sortedPresetRuns !== undefined && sortedPresetRuns.length > 0 ? (
-              <List label={t(COPY.presetsTabRuns)}>
-                {sortedPresetRuns.map((run) => (
-                  <WorkflowRunListRow
-                    key={run.id}
-                    run={run}
-                    effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
-                    locale={locale}
-                    showSavedName={false}
-                    onSelect={onOpenRun}
-                  />
-                ))}
-              </List>
-            ) : null}
+            <WorkflowRunListSection
+              runs={presetRunsQuery.runs}
+              loading={presetRunsQuery.loading}
+              error={presetRunsQuery.error}
+              onRetry={() => void presetRunsQuery.reload()}
+              conversationsById={conversationsById}
+              listLabel={t(COPY.presetsTabRuns)}
+              emptyState={<EmptyState compact title={t(COPY.presetsNoRuns)} />}
+              showSavedName={false}
+              onSelectRun={onOpenRun}
+            />
           </TabsContent>
         </Tabs>
       )}

@@ -8,7 +8,6 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -26,10 +25,10 @@ import {
   LoadingState,
   ModalDialog,
   StatusLight,
+  isImeComposingEvent,
   resolveLocalizedText,
 } from '@helmx/ui'
 import {
-  useConversations,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
@@ -47,7 +46,7 @@ import {
   statusLabel,
 } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
-import { WorkflowRunDetail } from './WorkflowRunDetail.js'
+import { RetryableErrorCallout, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   buildExecutionTree,
   canReplayWorkflowRun,
@@ -57,7 +56,7 @@ import {
   resolveRunDisplayStatus,
   type ExecutionNode,
 } from './models.js'
-import { useWorkflowRunsSignal } from './hooks.js'
+import { launchExistingWorkflowRun, useConversationsById, useWorkflowRunsSignal } from './hooks.js'
 import { asPlainRecord, buildDiscussRunPrompt, parseWorkflowArgsInput, parseWorkflowRunResult } from './parsers.js'
 
 export interface WorkflowRunDrawerProps {
@@ -106,7 +105,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
   localeRef.current = locale
 
   const signal = useWorkflowRunsSignal()
-  const conversations = useConversations()
+  const { conversations, conversationsById } = useConversationsById()
 
   const [inspectedRun, setInspectedRun] = useState<WorkflowRunSummary | undefined>(undefined)
   const [loading, setLoading] = useState(true)
@@ -190,12 +189,6 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       ),
   })
 
-  const conversationsById = useMemo(() => {
-    const map = new Map<number, ConversationSummary>()
-    for (const c of conversations) map.set(c.id, c)
-    return map
-  }, [conversations])
-
   const ownerConvId = displayRun?.conversationId ?? displayRun?.carrierConversationId
 
   const { childrenByNodeId, descendantNodes } = useMemo(() => {
@@ -245,45 +238,25 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     )
   }
 
-  const handleResume = (): void => {
+  const runFromCurrent = (
+    kind: 'resume' | 'rerun',
+    formatNotice: (id: string | undefined, loc: typeof locale) => string,
+  ): void => {
     if (displayRun === undefined) return
-    void actionCtl.run(
-      'run',
-      {
-        resumeFromRunId: displayRun.id,
-        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
+    launchExistingWorkflowRun(actionCtl, {
+      run: displayRun,
+      kind,
+      onSuccess: (_id, raw) => {
+        const nextRun = parseWorkflowRunResult(raw)
+        ctx.notify(formatNotice(nextRun?.id, locale))
+        onMutated?.()
+        if (nextRun?.id !== undefined) onSelectRun?.(nextRun.id)
       },
-      {
-        key: `resume:${displayRun.id}`,
-        onSuccess: (raw) => {
-          const resumed = parseWorkflowRunResult(raw)
-          ctx.notify(resumeInitiatedNotice(resumed?.id, locale))
-          onMutated?.()
-          if (resumed?.id !== undefined) onSelectRun?.(resumed.id)
-        },
-      },
-    )
+    })
   }
 
-  const handleFreshRerun = (): void => {
-    if (displayRun === undefined) return
-    void actionCtl.run(
-      'run',
-      {
-        rerunFromRunId: displayRun.id,
-        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
-      },
-      {
-        key: `rerun:${displayRun.id}`,
-        onSuccess: (raw) => {
-          const restarted = parseWorkflowRunResult(raw)
-          ctx.notify(rerunAcceptedNotice(restarted?.id, locale))
-          onMutated?.()
-          if (restarted?.id !== undefined) onSelectRun?.(restarted.id)
-        },
-      },
-    )
-  }
+  const handleResume = (): void => runFromCurrent('resume', resumeInitiatedNotice)
+  const handleFreshRerun = (): void => runFromCurrent('rerun', rerunAcceptedNotice)
 
   const handleReplaySubmit = (): void => {
     if (displayRun === undefined) return
@@ -293,27 +266,21 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       return
     }
     setReplayError(undefined)
-    void actionCtl.run(
-      'run',
-      {
-        resumeFromRunId: displayRun.id,
-        ...(displayRun.conversationId !== undefined ? { conversationId: displayRun.conversationId } : {}),
-        ...(parsed.args !== undefined ? { args: parsed.args } : {}),
+    launchExistingWorkflowRun(actionCtl, {
+      run: displayRun,
+      kind: 'replay',
+      args: parsed.args,
+      onSuccess: (_id, raw) => {
+        const replayed = parseWorkflowRunResult(raw)
+        if (replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale))
+        setReplayModalOpen(false)
+        setReplayArgs('')
+        setReplayError(undefined)
+        onMutated?.()
+        if (replayed?.id !== undefined) onSelectRun?.(replayed.id)
       },
-      {
-        key: `replay:${displayRun.id}`,
-        onSuccess: (raw) => {
-          const replayed = parseWorkflowRunResult(raw)
-          if (replayed !== undefined) ctx.notify(replayAcceptedNotice(replayed.id, locale))
-          setReplayModalOpen(false)
-          setReplayArgs('')
-          setReplayError(undefined)
-          onMutated?.()
-          if (replayed?.id !== undefined) onSelectRun?.(replayed.id)
-        },
-        onError: (msg) => setReplayError(msg),
-      },
-    )
+      onError: (msg) => setReplayError(msg),
+    })
   }
 
   const handleDiscussInConversation = async (): Promise<void> => {
@@ -384,6 +351,21 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
   const hasResult = displayRun !== undefined && (displayRun.result !== undefined || displayRun.hasResult === true)
   const hasResolvedResult = displayRun !== undefined && displayRun.result !== undefined
 
+  const renderRerunButton = (variant: 'primary' | 'secondary'): ReactNode =>
+    canFreshRerun && displayRun !== undefined ? (
+      <Button
+        variant={variant}
+        size="sm"
+        icon="play"
+        pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
+        disabled={actionCtl.pending || displayRun.argsRedacted === true}
+        title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
+        onClick={handleFreshRerun}
+      >
+        {t(COPY.rerun)}
+      </Button>
+    ) : null
+
   return (
     <DetailDrawer
       open
@@ -392,28 +374,20 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       className="wf-lib-drawer wf-run-drawer"
       title={title}
       titleExtra={
-        displayRun !== undefined ? (
-          <>
-            {displayRun.runtime === 'node' ? (
-              <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge>
-            ) : null}
-            <Badge tone={displayRun.conversationId === undefined ? 'neutral' : 'ok'}>
-              {modeLabel}
-            </Badge>
-            <WorkflowTimingClock run={displayRun} />
-            <StatusLight
-              size="sm"
-              status={executionLightStatus(headerStatus)}
-              aria-label={statusLabel(headerStatus, locale)}
-            />
-          </>
-        ) : (
+        <>
+          {displayRun !== undefined ? (
+            <>
+              {displayRun.runtime === 'node' ? <Badge tone="neutral">{t(COPY.runtimeNodeBadge)}</Badge> : null}
+              <Badge tone={displayRun.conversationId === undefined ? 'neutral' : 'ok'}>{modeLabel}</Badge>
+              <WorkflowTimingClock run={displayRun} />
+            </>
+          ) : null}
           <StatusLight
             size="sm"
             status={executionLightStatus(headerStatus)}
             aria-label={statusLabel(headerStatus, locale)}
           />
-        )
+        </>
       }
       meta={runId}
       closeLabel={t(COPY.close)}
@@ -517,19 +491,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
             <div className="flex-1" />
             {canResume && displayRun !== undefined ? (
               <>
-                {canFreshRerun ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon="play"
-                    pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
-                    disabled={actionCtl.pending || displayRun.argsRedacted === true}
-                    title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
-                    onClick={handleFreshRerun}
-                  >
-                    {t(COPY.rerun)}
-                  </Button>
-                ) : null}
+                {renderRerunButton('secondary')}
                 <Button
                   variant="primary"
                   size="sm"
@@ -553,19 +515,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                 >
                   {t(COPY.runDrawerDiscuss)}
                 </Button>
-                {canFreshRerun ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon="play"
-                    pending={actionCtl.pendingKey === `rerun:${displayRun.id}`}
-                    disabled={actionCtl.pending || displayRun.argsRedacted === true}
-                    title={displayRun.argsRedacted === true ? t(COPY.runArgsRedactedNotice) : undefined}
-                    onClick={handleFreshRerun}
-                  >
-                    {t(COPY.rerun)}
-                  </Button>
-                ) : null}
+                {renderRerunButton('primary')}
               </>
             ) : null}
           </>
@@ -633,7 +583,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
                   placeholder={t(COPY.replayArgsPlaceholder)}
                   className="mono"
                   onKeyDown={(e) => {
-                    if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                    if (isImeComposingEvent(e)) return
                     if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !actionCtl.pending) {
                       e.preventDefault()
                       handleReplaySubmit()
@@ -649,12 +599,7 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
       {loading && displayRun === undefined ? <LoadingState label={t(COPY.loading)} /> : null}
 
       {loadError ? (
-        <Callout tone="err">
-          <div>{loadError}</div>
-          <Button size="xs" onClick={() => setRefreshNonce((n) => n + 1)}>
-            {t(COPY.retry)}
-          </Button>
-        </Callout>
+        <RetryableErrorCallout error={loadError} onRetry={() => setRefreshNonce((n) => n + 1)} />
       ) : null}
 
       {discussError ? <Callout tone="err">{discussError}</Callout> : null}

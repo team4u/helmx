@@ -168,35 +168,31 @@ export function parseSubagentExecutionInfo(presentationMeta: unknown): SubagentE
   const envelope = asPlainRecord(presentationMeta)
   if (envelope === undefined) return undefined
   if (envelope['execution'] === undefined && envelope['runId'] === undefined) return undefined
-  const info: SubagentExecutionInfo = {}
   const exec = asPlainRecord(envelope['execution'])
-  if (exec !== undefined) {
-    const nodeId = inspectString(exec, 'nodeId')
-    if (nodeId !== undefined) info.nodeId = nodeId
-    const convId = exec['conversationId']
-    if (typeof convId === 'number' && Number.isSafeInteger(convId) && convId > 0) info.conversationId = convId
-    const executionId = inspectString(exec, 'executionId')
-    if (executionId !== undefined) info.executionId = executionId
-    const effectiveCwd = inspectString(exec, 'effectiveCwd')
-    if (effectiveCwd !== undefined) info.effectiveCwd = effectiveCwd
-    const wt = asPlainRecord(exec['worktree'])
-    if (wt !== undefined && typeof wt['path'] === 'string' && wt['path'] !== '' && typeof wt['branch'] === 'string') {
-      const id = inspectString(wt, 'id')
-      const baseCommit = inspectString(wt, 'baseCommit')
-      info.worktree = {
-        path: wt['path'],
-        branch: wt['branch'],
-        ...(id !== undefined ? { id } : {}),
-        ...(baseCommit !== undefined ? { baseCommit } : {}),
-      }
-    }
+  const wt = exec !== undefined ? asPlainRecord(exec['worktree']) : undefined
+  const worktree =
+    wt !== undefined && typeof wt['path'] === 'string' && wt['path'] !== '' && typeof wt['branch'] === 'string'
+      ? {
+          path: wt['path'],
+          branch: wt['branch'],
+          ...opt('id', inspectString(wt, 'id')),
+          ...opt('baseCommit', inspectString(wt, 'baseCommit')),
+        }
+      : undefined
+  const info: SubagentExecutionInfo = {
+    ...(exec !== undefined
+      ? {
+          ...opt('nodeId', inspectString(exec, 'nodeId')),
+          ...opt('conversationId', isSafePositiveInt(exec['conversationId']) ? exec['conversationId'] : undefined),
+          ...opt('executionId', inspectString(exec, 'executionId')),
+          ...opt('effectiveCwd', inspectString(exec, 'effectiveCwd')),
+          ...opt('worktree', worktree),
+        }
+      : {}),
+    ...opt('runId', inspectString(envelope, 'runId')),
+    ...opt('background', typeof envelope['background'] === 'boolean' ? envelope['background'] : undefined),
+    ...opt('status', inspectString(envelope, 'status')),
   }
-  const runId = inspectString(envelope, 'runId')
-  if (runId !== undefined) info.runId = runId
-  if (typeof envelope['background'] === 'boolean') info.background = envelope['background']
-  const status = inspectString(envelope, 'status')
-  if (status !== undefined) info.status = status
-
   return info.conversationId !== undefined ||
     info.executionId !== undefined ||
     info.worktree !== undefined ||
@@ -261,7 +257,7 @@ function invalidTraceEntry(entry: ConversationEntry): BackgroundReportInvalidVie
   const createdAt = extractEntryCreatedAt(entry, rec)
   return {
     invalid: true,
-    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...opt('createdAt', createdAt),
     rawText: text,
   }
 }
@@ -312,9 +308,9 @@ export function parseBackgroundReportEntry(entry: ConversationEntry): Background
     invalid: false,
     kind,
     runId: backgroundRunId,
-    ...(name !== undefined ? { name } : {}),
+    ...opt('name', name),
     status: r['status'] as BackgroundReportStatus,
-    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...opt('createdAt', createdAt),
     hasResult: Object.hasOwn(r, 'result'),
     result: r['result'],
     error: typeof r['error'] === 'string' ? r['error'] : undefined,
@@ -385,9 +381,9 @@ export function parseSubagentSteerEntry(entry: ConversationEntry): SubagentSteer
     invalid: false,
     runId,
     guidance,
-    ...(parentConversationId !== undefined ? { parentConversationId } : {}),
-    ...(callerConversationId !== undefined ? { callerConversationId } : {}),
-    ...(createdAt !== undefined ? { createdAt } : {}),
+    ...opt('parentConversationId', parentConversationId),
+    ...opt('callerConversationId', callerConversationId),
+    ...opt('createdAt', createdAt),
     rawText: d['text'],
   }
 }
@@ -472,14 +468,22 @@ export function parseWorkflowDetail(raw: unknown): SavedWorkflowDetailView | und
   return { ...entry, script: wf['script'] }
 }
 
+function parseCreatedEnvelope<K extends string, T>(
+  raw: unknown,
+  key: K,
+  parseItem: (item: unknown) => T | undefined,
+): ({ created: boolean } & Record<K, T>) | undefined {
+  const rec = asPlainRecord(raw)
+  if (rec === undefined || typeof rec['created'] !== 'boolean') return undefined
+  const item = parseItem(rec[key])
+  if (item === undefined) return undefined
+  return { created: rec['created'], [key]: item } as { created: boolean } & Record<K, T>
+}
+
 export function parseWorkflowSaveResult(
   raw: unknown,
 ): { created: boolean; workflow: SavedWorkflowView } | undefined {
-  const rec = asPlainRecord(raw)
-  if (rec === undefined || typeof rec['created'] !== 'boolean') return undefined
-  const workflow = parseSavedWorkflowEntry(rec['workflow'])
-  if (workflow === undefined) return undefined
-  return { created: rec['created'], workflow }
+  return parseCreatedEnvelope(raw, 'workflow', parseSavedWorkflowEntry)
 }
 
 export function parseWorkflowArgsInput(
@@ -563,6 +567,11 @@ export function parseWorkflowRunResult(raw: unknown): WorkflowRunSummary | undef
   return parseWorkflowRunSummary(rec['run'])
 }
 
+export function extractWorkflowRunId(raw: unknown): string | undefined {
+  const run = asPlainRecord(asPlainRecord(raw)?.['run'])
+  return run !== undefined ? inspectString(run, 'id') : undefined
+}
+
 export function filterWorkflowRuns(runs: ReadonlyArray<WorkflowRunSummary>, query: string): WorkflowRunSummary[] {
   const q = query.trim().toLowerCase()
   if (q === '') return [...runs]
@@ -633,19 +642,16 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
       status: lastRunRec['status'] as WorkflowRunStatus,
       createdAt: lastRunRec['createdAt'],
       updatedAt: lastRunRec['updatedAt'],
-      ...(typeof lastRunRec['settledAt'] === 'number' ? { settledAt: lastRunRec['settledAt'] } : {}),
-      ...(typeof lastRunRec['resultPreview'] === 'string' && lastRunRec['resultPreview'].trim() !== ''
-        ? { resultPreview: lastRunRec['resultPreview'] }
-        : {}),
-      ...(typeof lastRunRec['error'] === 'string' ? { error: lastRunRec['error'] } : {}),
+      ...opt('settledAt', typeof lastRunRec['settledAt'] === 'number' ? lastRunRec['settledAt'] : undefined),
+      ...opt(
+        'resultPreview',
+        typeof lastRunRec['resultPreview'] === 'string' && lastRunRec['resultPreview'].trim() !== ''
+          ? lastRunRec['resultPreview']
+          : undefined,
+      ),
+      ...opt('error', typeof lastRunRec['error'] === 'string' ? lastRunRec['error'] : undefined),
     }
   }
-
-  const description = inspectString(rec, 'description')
-  const nodeId = inspectString(rec, 'nodeId')
-  const cwd = inspectString(rec, 'cwd')
-  const profileId = inspectString(rec, 'profileId')
-  const args = asPlainRecord(rec['args'])
 
   return {
     id,
@@ -653,18 +659,15 @@ export function parseWorkflowPresetView(raw: unknown): WorkflowPresetView | unde
     workflowName,
     createdAt: rec['createdAt'],
     updatedAt: rec['updatedAt'],
-    ...(description !== undefined ? { description } : {}),
-    ...(nodeId !== undefined ? { nodeId } : {}),
-    ...(cwd !== undefined ? { cwd } : {}),
-    ...(profileId !== undefined ? { profileId } : {}),
-    ...(args !== undefined ? { args } : {}),
-    ...(rec['confirmBeforeRun'] === true ? { confirmBeforeRun: true } : {}),
-    ...(rec['pinned'] === true ? { pinned: true } : {}),
-    health: {
-      status: healthStatus,
-      ...(healthMessage !== undefined ? { message: healthMessage } : {}),
-    },
-    ...(lastRun !== undefined ? { lastRun } : {}),
+    ...opt('description', inspectString(rec, 'description')),
+    ...opt('nodeId', inspectString(rec, 'nodeId')),
+    ...opt('cwd', inspectString(rec, 'cwd')),
+    ...opt('profileId', inspectString(rec, 'profileId')),
+    ...opt('args', asPlainRecord(rec['args'])),
+    ...opt('confirmBeforeRun', rec['confirmBeforeRun'] === true ? true : undefined),
+    ...opt('pinned', rec['pinned'] === true ? true : undefined),
+    health: { status: healthStatus, ...opt('message', healthMessage) },
+    ...opt('lastRun', lastRun),
   }
 }
 
@@ -674,11 +677,7 @@ export const parseWorkflowPresetList = (raw: unknown): WorkflowPresetView[] | un
 export function parseWorkflowPresetSaveResult(
   raw: unknown,
 ): { created: boolean; preset: WorkflowPresetView } | undefined {
-  const rec = asPlainRecord(raw)
-  if (rec === undefined || typeof rec['created'] !== 'boolean') return undefined
-  const preset = parseWorkflowPresetView(rec['preset'])
-  if (preset === undefined) return undefined
-  return { created: rec['created'], preset }
+  return parseCreatedEnvelope(raw, 'preset', parseWorkflowPresetView)
 }
 
 export function filterWorkflowPresets(

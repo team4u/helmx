@@ -43,7 +43,7 @@ import {
   worktreeBadgeTitle,
 } from './copy.js'
 import { ElapsedClock } from './ElapsedClock.js'
-import { useInspectedRun } from './hooks.js'
+import { launchExistingWorkflowRun, useInspectedRun } from './hooks.js'
 import {
   canResumeSubagentRun,
   executionLightStatus,
@@ -55,6 +55,7 @@ import {
   resolveNodeTitle,
   statusFromConversation,
   statusFromRunNode,
+  toSyntheticWorkflowNode,
   type ExecutionNode,
   type ExecutionStatus,
 } from './models.js'
@@ -479,35 +480,17 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
 
         {childrenNodes.length > 0 ? (
           <div className="wf-node-children flex-col gap-1">
-            {childrenNodes.map((child) => {
-              const syntheticNode: WorkflowNodeState = child.runNode ?? {
-                id: child.key,
-                kind: child.kind === 'action' ? 'action' : 'agent',
-                label: child.label ?? child.run?.name ?? child.key,
-                status:
-                  child.status === 'working' || child.status === 'blocked'
-                    ? 'running'
-                    : child.status === 'done'
-                      ? 'done'
-                      : child.status === 'aborted'
-                        ? 'aborted'
-                        : child.status === 'error'
-                          ? 'failed'
-                          : 'pending',
-                ...(child.conversationId !== undefined ? { conversationId: child.conversationId } : {}),
-              }
-              return (
-                <ExecutionNodeRow
-                  key={child.key}
-                  node={syntheticNode}
-                  run={child.run}
-                  parentConversationId={convId ?? parentConversationId}
-                  childrenNodes={child.children}
-                  standalone={child.run?.kind === 'subagent' && child.run !== run}
-                  depth={depth + 1}
-                />
-              )
-            })}
+            {childrenNodes.map((child) => (
+              <ExecutionNodeRow
+                key={child.key}
+                node={toSyntheticWorkflowNode(child)}
+                run={child.run}
+                parentConversationId={convId ?? parentConversationId}
+                childrenNodes={child.children}
+                standalone={child.run?.kind === 'subagent' && child.run !== run}
+                depth={depth + 1}
+              />
+            ))}
           </div>
         ) : null}
       </div>
@@ -568,17 +551,11 @@ export function ExecutionNodeRow(props: ExecutionNodeRowProps): ReactNode {
                 label={t(COPY.resume)}
                 title={t(COPY.resume)}
                 onClick={() =>
-                  void actionCtl.run(
-                    'run',
-                    { resumeFromRunId: run.id, ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}) },
-                    {
-                      key: `resume:${run.id}`,
-                      onSuccess: (raw) => {
-                        const newId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
-                        ctx.notify(resumeInitiatedNotice(typeof newId === 'string' ? newId : undefined, locale))
-                      },
-                    },
-                  )
+                  launchExistingWorkflowRun(actionCtl, {
+                    run,
+                    kind: 'resume',
+                    onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale)),
+                  })
                 }
               />
             ) : null}

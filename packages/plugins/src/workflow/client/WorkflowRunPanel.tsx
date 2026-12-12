@@ -4,13 +4,12 @@
  * `<WorkflowReplayPopover>` components.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ConversationSummary, WorkbenchPanelProps } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
-  Callout,
   EmptyState,
   ExecutionCard,
   HelmxIcon,
@@ -20,10 +19,8 @@ import {
   Stack,
   StatusLight,
   resolveLocalizedText,
-  usePersistedState,
 } from '@helmx/ui'
 import {
-  useConversations,
   usePluginAction,
   usePluginContext,
   usePluginLocale,
@@ -37,14 +34,11 @@ import {
   resumeInitiatedNotice,
   selfVsSubtreeAriaLabel,
   statusLabel,
-  workbenchResumeAllSkipped,
   workbenchResumeFailedButton,
-  workbenchResumeInvalidResult,
-  workbenchResumeStarted,
 } from './copy.js'
 import { WorkflowTimingClock } from './ElapsedClock.js'
 import { ExecutionNodeRow } from './ExecutionNodeRow.js'
-import { WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
+import { RetryableErrorCallout, WorkflowReplayPopover, WorkflowRunDetail } from './WorkflowRunDetail.js'
 import {
   aggregateExecutionNodes,
   buildExecutionTree,
@@ -56,36 +50,19 @@ import {
   resolveRunDisplayName,
   resolveRunModelSpecs,
   statusFromRun,
+  toSyntheticWorkflowNode,
   type ExecutionNode,
 } from './models.js'
-import { useInspectedRun, useWorkflowRunsDoc } from './hooks.js'
-import { asPlainRecord, parseResumeFailedResult } from './parsers.js'
+import {
+  launchExistingWorkflowRun,
+  useConversationsById,
+  useInspectedRun,
+  usePersistedIdList,
+  useResumeFailedRuns,
+  useWorkflowRunsDoc,
+} from './hooks.js'
 
 const MAX_RUN_MODEL_BADGES = 3
-const MAX_PERSISTED_EXPANDED_RUNS = 64
-const EMPTY_RUN_ID_LIST: string[] = []
-
-function sanitizeRunIdList(ids: readonly string[]): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const id of ids) {
-    const trimmed = id.trim()
-    if (trimmed === '' || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-    if (out.length >= MAX_PERSISTED_EXPANDED_RUNS) break
-  }
-  return out
-}
-
-function parsePersistedRunIdList(raw: unknown): string[] | undefined {
-  if (!Array.isArray(raw)) return undefined
-  const candidates: string[] = []
-  for (const item of raw) {
-    if (typeof item === 'string') candidates.push(item)
-  }
-  return sanitizeRunIdList(candidates)
-}
 
 function nodeMatchesRunId(node: ExecutionNode, targetRunId: string): boolean {
   if (node.run?.id === targetRunId) return true
@@ -209,20 +186,11 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                 label={t(COPY.resume)}
                 title={t(COPY.resume)}
                 onClick={() =>
-                  void actionCtl.run(
-                    'run',
-                    {
-                      resumeFromRunId: run.id,
-                      ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
-                    },
-                    {
-                      key: `resume:${run.id}`,
-                      onSuccess: (raw) => {
-                        const newId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
-                        ctx.notify(resumeInitiatedNotice(typeof newId === 'string' ? newId : undefined, locale))
-                      },
-                    },
-                  )
+                  launchExistingWorkflowRun(actionCtl, {
+                    run,
+                    kind: 'resume',
+                    onSuccess: (newId) => ctx.notify(resumeInitiatedNotice(newId, locale)),
+                  })
                 }
               />
             ) : null}
@@ -235,27 +203,18 @@ function WorkflowRunCard(props: WorkflowRunCardProps): ReactNode {
                 popoverAlign="end"
                 pending={actionCtl.pendingKey === `replay:${run.id}`}
                 disabled={actionCtl.pending}
-                onSubmitArgs={(args, callbacks) => {
-                  void actionCtl.run(
-                    'run',
-                    {
-                      resumeFromRunId: run.id,
-                      ...(run.conversationId !== undefined ? { conversationId: run.conversationId } : {}),
-                      ...(args !== undefined ? { args } : {}),
+                onSubmitArgs={(args, callbacks) =>
+                  launchExistingWorkflowRun(actionCtl, {
+                    run,
+                    kind: 'replay',
+                    args,
+                    onSuccess: (newRunId) => {
+                      if (newRunId !== undefined) ctx.notify(replayAcceptedNotice(newRunId, locale))
+                      callbacks.resetAndClose()
                     },
-                    {
-                      key: `replay:${run.id}`,
-                      onSuccess: (raw) => {
-                        const newRunId = asPlainRecord(asPlainRecord(raw)?.['run'])?.['id']
-                        if (typeof newRunId === 'string') {
-                          ctx.notify(replayAcceptedNotice(newRunId, locale))
-                        }
-                        callbacks.resetAndClose()
-                      },
-                      onError: (msg) => callbacks.setError(msg),
-                    },
-                  )
-                }}
+                    onError: (msg) => callbacks.setError(msg),
+                  })
+                }
               />
             ) : null}
           </>
@@ -325,7 +284,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
   const locale = usePluginLocale()
   const t = (text: { en: string; 'zh-CN': string }) => resolveLocalizedText(text, locale)
   const conversationId = props?.conversation?.id ?? ctx.conversationId
-  const conversations = useConversations()
+  const { conversations, conversationsById } = useConversationsById()
   const { runs, status: runsStatus, retry: retryRuns } = useWorkflowRunsDoc(conversationId)
 
   const requestedRunId =
@@ -333,72 +292,15 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
   const [focusedRunId, setFocusedRunId] = useState<string | undefined>(requestedRunId)
 
   const stateScopeKey = conversationId !== undefined ? `conv:${conversationId}` : undefined
-  const [expandedRunIds, setExpandedRunIds, clearExpandedRunIds] = usePersistedState<string[]>(
-    'expanded-run-ids',
-    EMPTY_RUN_ID_LIST,
-    {
-      tier: 'session',
-      scopeKey: stateScopeKey,
-      enabled: conversationId !== undefined,
-      parse: parsePersistedRunIdList,
-    },
-  )
-  const [resultOpenRunIds, setResultOpenRunIds, clearResultOpenRunIds] = usePersistedState<string[]>(
-    'result-open-run-ids',
-    EMPTY_RUN_ID_LIST,
-    {
-      tier: 'session',
-      scopeKey: stateScopeKey,
-      enabled: conversationId !== undefined,
-      parse: parsePersistedRunIdList,
-    },
-  )
-  const expandedRunIdsRef = useRef(expandedRunIds)
-  expandedRunIdsRef.current = expandedRunIds
-  const resultOpenRunIdsRef = useRef(resultOpenRunIds)
-  resultOpenRunIdsRef.current = resultOpenRunIds
-
-  const expandedRunIdSet = useMemo(() => new Set(expandedRunIds), [expandedRunIds])
-  const resultOpenRunIdSet = useMemo(() => new Set(resultOpenRunIds), [resultOpenRunIds])
-
-  const addExpandedRunId = useCallback(
-    (id: string): void => {
-      const trimmed = id.trim()
-      if (trimmed === '' || expandedRunIdsRef.current.includes(trimmed)) return
-      const next = sanitizeRunIdList([...expandedRunIdsRef.current, trimmed])
-      expandedRunIdsRef.current = next
-      setExpandedRunIds(next)
-    },
-    [setExpandedRunIds],
-  )
-
-  const removeExpandedRunId = useCallback(
-    (id: string): void => {
-      if (!expandedRunIdsRef.current.includes(id)) return
-      const next = expandedRunIdsRef.current.filter((item) => item !== id)
-      expandedRunIdsRef.current = next
-      if (next.length === 0) clearExpandedRunIds()
-      else setExpandedRunIds(next)
-    },
-    [clearExpandedRunIds, setExpandedRunIds],
-  )
-
-  const toggleResultOpenRunId = useCallback(
-    (id: string): void => {
-      const current = resultOpenRunIdsRef.current
-      if (current.includes(id)) {
-        const next = current.filter((item) => item !== id)
-        resultOpenRunIdsRef.current = next
-        if (next.length === 0) clearResultOpenRunIds()
-        else setResultOpenRunIds(next)
-      } else {
-        const next = sanitizeRunIdList([...current, id])
-        resultOpenRunIdsRef.current = next
-        setResultOpenRunIds(next)
-      }
-    },
-    [clearResultOpenRunIds, setResultOpenRunIds],
-  )
+  const expanded = usePersistedIdList('expanded-run-ids', {
+    scopeKey: stateScopeKey,
+    enabled: conversationId !== undefined,
+  })
+  const resultOpen = usePersistedIdList('result-open-run-ids', {
+    scopeKey: stateScopeKey,
+    enabled: conversationId !== undefined,
+  })
+  const addExpandedRunId = expanded.add
 
   const nodeRefs = useRef<Record<string, HTMLDivElement | null>>({})
   const consumedFocusTokenRef = useRef<{
@@ -448,7 +350,6 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
         : [],
     [conversationId, conversations, runs],
   )
-  const conversationsById = useMemo(() => new Map(conversations.map((c) => [c.id, c])), [conversations])
 
   useEffect(() => {
     if (conversationId === undefined || focusedRunId === undefined) return
@@ -468,33 +369,11 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
     [runs, conversationId],
   )
 
-  const batchResumeCtl = usePluginAction({
-    notifyError: true,
-    formatError: (err) => actionFailedNotice(t(COPY.resume), err instanceof Error ? err.message : String(err), locale),
-  })
+  const batchResume = useResumeFailedRuns()
 
   const handleResumeFailed = (): void => {
     if (conversationId === undefined) return
-    void batchResumeCtl.run(
-      'resume_failed',
-      { conversationId },
-      {
-        onSuccess: (raw) => {
-          const parsed = parseResumeFailedResult(raw)
-          if (parsed === undefined) {
-            ctx.notify(workbenchResumeInvalidResult(locale), 'error')
-            return
-          }
-          if (parsed.resumedCount === 0 && parsed.skippedCount > 0) {
-            ctx.notify(workbenchResumeAllSkipped(parsed.skippedCount, locale), 'warning')
-          } else if (parsed.resumedCount === 0) {
-            ctx.notify(t(COPY.workbenchResumeNone))
-          } else {
-            ctx.notify(workbenchResumeStarted(parsed.resumedCount, parsed.skippedCount, locale))
-          }
-        },
-      },
-    )
+    batchResume.resumeFailed({ conversationId }, { notifyNoneAsInfo: true })
   }
 
   return (
@@ -510,7 +389,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
             <Button
               size="xs"
               icon="rotate-cw"
-              pending={batchResumeCtl.pending}
+              pending={batchResume.pending}
               title={t(COPY.workbenchResumeTitle)}
               onClick={handleResumeFailed}
             >
@@ -532,12 +411,7 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
       ) : runsStatus === 'loading' && runs.length === 0 ? (
         <LoadingState label={t(COPY.loading)} />
       ) : runsStatus === 'error' && runs.length === 0 ? (
-        <Callout tone="err">
-          <div>{t(COPY.workbenchLoadError)}</div>
-          <Button size="xs" onClick={retryRuns}>
-            {t(COPY.retry)}
-          </Button>
-        </Callout>
+        <RetryableErrorCallout error={t(COPY.workbenchLoadError)} onRetry={retryRuns} />
       ) : tree.length === 0 ? (
         <EmptyState compact title={t(COPY.workbenchNoRuns)} />
       ) : (
@@ -547,10 +421,10 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
             const itemKey = run?.id ?? node.key
             const isFocused = focusedRunId !== undefined && nodeMatchesRunId(node, focusedRunId)
             // 展开态只由用户操作决定：进行中卡片与已结束卡片一样默认收起，不随状态变化自动展开或收起。
-            const isOpen = expandedRunIdSet.has(itemKey) || pendingFocusRunId === itemKey
+            const isOpen = expanded.idSet.has(itemKey) || pendingFocusRunId === itemKey
             const toggleOpen = () => {
-              if (isOpen) removeExpandedRunId(itemKey)
-              else addExpandedRunId(itemKey)
+              if (isOpen) expanded.remove(itemKey)
+              else expanded.add(itemKey)
             }
 
             return (
@@ -569,30 +443,12 @@ export function WorkflowWorkbenchPanel(props?: Partial<WorkbenchPanelProps>): Re
                     conversationsById={conversationsById}
                     open={isOpen}
                     onToggle={toggleOpen}
-                    resultOpen={resultOpenRunIdSet.has(run.id)}
-                    onToggleResult={() => toggleResultOpenRunId(run.id)}
+                    resultOpen={resultOpen.idSet.has(run.id)}
+                    onToggleResult={() => resultOpen.toggle(run.id)}
                   />
                 ) : (
                   <ExecutionNodeRow
-                    node={
-                      node.runNode ?? {
-                        id: node.key,
-                        kind: node.kind === 'action' ? 'action' : 'agent',
-                        label: node.label ?? run?.name ?? node.key,
-                        status:
-                          node.status === 'working' || node.status === 'blocked'
-                            ? 'running'
-                            : node.status === 'done'
-                              ? 'done'
-                              : node.status === 'aborted'
-                                ? 'aborted'
-                                : node.status === 'error'
-                                  ? 'failed'
-                                  : 'pending',
-                        ...(node.conversationId !== undefined ? { conversationId: node.conversationId } : {}),
-                        ...(run?.error !== undefined ? { error: run.error } : {}),
-                      }
-                    }
+                    node={toSyntheticWorkflowNode(node, { includeRunError: true })}
                     run={run}
                     parentConversationId={conversationId}
                     childrenNodes={node.children}

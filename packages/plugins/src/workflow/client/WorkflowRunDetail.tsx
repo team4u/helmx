@@ -16,6 +16,7 @@ import {
   IconButton,
   Input,
   KvGrid,
+  List,
   ListRow,
   LoadingState,
   ModelBadge,
@@ -27,6 +28,7 @@ import {
   formatCompactTimestamp,
   formatDurationMs,
   formatOffsetMs,
+  isImeComposingEvent,
   resolveLocalizedText,
   type HelmxLocale,
 } from '@helmx/ui'
@@ -49,7 +51,9 @@ import {
   executionLightStatus,
   extractWorkflowLogs,
   resolveRunDisplayName,
+  resolveRunDisplayStatus,
   resolveRunModelSpecs,
+  sortWorkflowRunsForDisplay,
   statusFromRun,
   type ExecutionNode,
   type ExecutionStatus,
@@ -151,7 +155,7 @@ export function WorkflowReplayPopover(props: WorkflowReplayPopoverProps): ReactN
                 setReplayError(undefined)
               }}
               onKeyDown={(e) => {
-                if (e.nativeEvent?.isComposing || e.keyCode === 229 || e.nativeEvent?.keyCode === 229) return
+                if (isImeComposingEvent(e)) return
                 if (e.key === 'Enter' && !e.altKey && !e.shiftKey && !e.metaKey && !e.ctrlKey && !pending) {
                   e.preventDefault()
                   handleReplay()
@@ -277,28 +281,23 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
 
   const metaKv = useMemo(() => {
     const items: Array<{ key: ReactNode; value: ReactNode }> = []
+    const modeRow = {
+      key: t(COPY.runDrawerMode),
+      value:
+        run.conversationId !== undefined ? (
+          <Button variant="inline" size="xs" onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}>
+            {`#${run.conversationId}`}
+          </Button>
+        ) : (
+          t(COPY.libRunsStandaloneBadge)
+        ),
+    }
     if (!drawerMode) {
       items.push(
         { key: t(COPY.runKvRunId), value: <MonoId value={run.id} /> },
         { key: t(COPY.runKvStatus), value: runStatusLabel(run.status, locale) },
       )
-      if (showModeRow) {
-        items.push({
-          key: t(COPY.runDrawerMode),
-          value:
-            run.conversationId !== undefined ? (
-              <Button
-                variant="inline"
-                size="xs"
-                onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
-              >
-                {`#${run.conversationId}`}
-              </Button>
-            ) : (
-              t(COPY.libRunsStandaloneBadge)
-            ),
-        })
-      }
+      if (showModeRow) items.push(modeRow)
       items.push({
         key: t(COPY.runKvCreatedAt),
         value: <span className="tabular-nums">{formatCompactTimestamp(run.createdAt)}</span>,
@@ -310,18 +309,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         })
       }
     } else if (run.conversationId !== undefined) {
-      items.push({
-        key: t(COPY.runDrawerMode),
-        value: (
-          <Button
-            variant="inline"
-            size="xs"
-            onClick={() => ctx.openScreen(`conversation:${run.conversationId}`)}
-          >
-            {`#${run.conversationId}`}
-          </Button>
-        ),
-      })
+      items.push(modeRow)
     }
     if (run.presetId !== undefined || run.presetName !== undefined) {
       const presetLabel = run.presetName ?? run.presetId!
@@ -395,31 +383,19 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         ),
       })
     }
+    const runIdValue = (id: string): ReactNode =>
+      onSelectRun !== undefined ? (
+        <Button variant="inline" size="xs" onClick={() => onSelectRun(id)}>
+          {id}
+        </Button>
+      ) : (
+        <MonoId value={id} />
+      )
     if (run.replayedFrom !== undefined) {
-      items.push({
-        key: t(COPY.runKvSourceRun),
-        value:
-          onSelectRun !== undefined ? (
-            <Button variant="inline" size="xs" onClick={() => onSelectRun(run.replayedFrom!)}>
-              {run.replayedFrom}
-            </Button>
-          ) : (
-            <MonoId value={run.replayedFrom} />
-          ),
-      })
+      items.push({ key: t(COPY.runKvSourceRun), value: runIdValue(run.replayedFrom) })
     }
     if (run.resumedByRunId !== undefined) {
-      items.push({
-        key: t(COPY.runKvResumedBy),
-        value:
-          onSelectRun !== undefined ? (
-            <Button variant="inline" size="xs" onClick={() => onSelectRun(run.resumedByRunId!)}>
-              {run.resumedByRunId}
-            </Button>
-          ) : (
-            <MonoId value={run.resumedByRunId} />
-          ),
-      })
+      items.push({ key: t(COPY.runKvResumedBy), value: runIdValue(run.resumedByRunId) })
     } else if (run.resumable === false && run.nonResumableCode !== undefined) {
       items.push({
         key: t(COPY.runKvResumability),
@@ -462,14 +438,7 @@ export function WorkflowRunDetail(props: WorkflowRunDetailProps): ReactNode {
         ) : inspectLoading ? (
           <LoadingState label={t(COPY.loading)} />
         ) : inspectError ? (
-          <Callout tone="err">
-            <div>{inspectError}</div>
-            {onRetryInspect !== undefined ? (
-              <Button size="xs" onClick={onRetryInspect}>
-                {t(COPY.retry)}
-              </Button>
-            ) : null}
-          </Callout>
+          <RetryableErrorCallout error={inspectError} onRetry={onRetryInspect} />
         ) : typeof resolvedResult === 'string' ? (
           <MarkdownView
             text={resolvedResult}
@@ -726,5 +695,83 @@ export function WorkflowRunListRow(props: WorkflowRunListRowProps): ReactNode {
       status={<StatusLight status={executionLightStatus(execStatus)} aria-label={statusLabel(execStatus, locale)} />}
       onSelect={() => onSelect(run)}
     />
+  )
+}
+
+export function RetryableErrorCallout(props: { error: string; onRetry?: () => void }): ReactNode {
+  const locale = usePluginLocale()
+  return (
+    <Callout tone="err">
+      <div>{props.error}</div>
+      {props.onRetry !== undefined ? (
+        <Button size="xs" onClick={props.onRetry}>
+          {resolveLocalizedText(COPY.retry, locale)}
+        </Button>
+      ) : null}
+    </Callout>
+  )
+}
+
+export interface WorkflowRunListSectionProps {
+  runs: ReadonlyArray<WorkflowRunSummary> | undefined
+  /** Unfiltered runs length when caller filters `runs`; defaults to `runs?.length`. */
+  rawRunsCount?: number
+  loading: boolean
+  error: string | undefined
+  onRetry: () => void
+  conversationsById: ReadonlyMap<number, ConversationSummary>
+  listLabel: string
+  emptyState: ReactNode
+  noMatchState?: ReactNode
+  selectedRunId?: string
+  showSavedName?: boolean
+  onSelectRun: (run: WorkflowRunSummary) => void
+}
+
+/** Shared runs-list body (loading / retryable error / empty / sorted List) across Library & Drawers. */
+export function WorkflowRunListSection(props: WorkflowRunListSectionProps): ReactNode {
+  const {
+    runs,
+    rawRunsCount,
+    loading,
+    error,
+    onRetry,
+    conversationsById,
+    listLabel,
+    emptyState,
+    noMatchState,
+    selectedRunId,
+    showSavedName = true,
+    onSelectRun,
+  } = props
+  const locale = usePluginLocale()
+  const sortedRuns = useMemo(
+    () => (runs === undefined ? undefined : sortWorkflowRunsForDisplay(runs, conversationsById)),
+    [runs, conversationsById],
+  )
+  const effectiveRawCount = rawRunsCount ?? sortedRuns?.length
+
+  return (
+    <>
+      {loading && runs === undefined ? <LoadingState label={resolveLocalizedText(COPY.loading, locale)} /> : null}
+      {error ? <RetryableErrorCallout error={error} onRetry={onRetry} /> : null}
+      {effectiveRawCount === 0 && !error ? emptyState : null}
+      {sortedRuns !== undefined && sortedRuns.length === 0 && noMatchState !== undefined ? noMatchState : null}
+      {sortedRuns !== undefined && sortedRuns.length > 0 ? (
+        <List label={listLabel}>
+          {sortedRuns.map((run) => (
+            <WorkflowRunListRow
+              key={run.id}
+              run={run}
+              effectiveStatus={resolveRunDisplayStatus(run, conversationsById)}
+              selected={selectedRunId === run.id}
+              locale={locale}
+              showSavedName={showSavedName}
+              onSelect={onSelectRun}
+            />
+          ))}
+        </List>
+      ) : null}
+    </>
   )
 }
