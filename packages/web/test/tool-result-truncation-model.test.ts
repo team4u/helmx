@@ -1,16 +1,14 @@
 /**
  * 服务端截断预览纯函数单测（零 DOM）：
- * - readResultTruncation 边界收窄（truncated 必须 true；totalChars/totalLines 非法丢弃）；
- * - buildTimelineItems 把 marker 随 toolResult 消息归一到 ToolTrace（配对与独立行），
- *   并携带 resultEntryId 精确定位；全文条目重建后截断标记自然消失（回填闭环）；
- * - readBodyData 始终读取原始 resultText 通道（不消费 presentationMeta.content 死通道）；
- * - truncationPreviewNote 绝不把预览行数冒充全文总量；
+ * - readResultTruncation 边界收窄；buildTimelineItems 归一与回填闭环；
+ * - readBodyData 始终读取原始 resultText 通道；truncationPreviewNote 绝不把预览行数冒充全文总量；
  * - conversationsApi.getEntry：数字字符串转正整数入 URL；非法 entryId 显式抛错不发请求。
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry } from '@helmx/protocol'
-import { conversationsApi, ApiClientError } from '../src/lib/api.js'
+import { withFetchJson } from './helpers/fetch-stub.js'
+import { ApiClientError, conversationsApi } from '../src/lib/api.js'
 import {
   buildTimelineItems,
   readResultTruncation,
@@ -21,12 +19,20 @@ import { createWebTranslator } from '../src/i18n/catalog.js'
 
 const enT = createWebTranslator('en')
 
-function entry(id: string, kind: string, extra: { data?: unknown; model?: unknown[] } = {}): ConversationEntry {
-  return { id, kind, ...(extra.data !== undefined ? { data: extra.data } : {}), ...(extra.model !== undefined ? { model: extra.model } : {}) }
-}
+const entry = (id: string, kind: string, extra: { data?: unknown; model?: unknown[] } = {}): ConversationEntry => ({
+  id,
+  kind,
+  ...(extra.data !== undefined ? { data: extra.data } : {}),
+  ...(extra.model !== undefined ? { model: extra.model } : {}),
+})
 
-function truncatedResultEntry(id: string, callId: string, preview: string, totals: { totalChars?: number; totalLines?: number } = {}): ConversationEntry {
-  return entry(id, 'pi.tool-result', {
+const truncatedResultEntry = (
+  id: string,
+  callId: string,
+  preview: string,
+  totals: { totalChars?: number; totalLines?: number } = {},
+): ConversationEntry =>
+  entry(id, 'pi.tool-result', {
     model: [{
       role: 'toolResult',
       toolCallId: callId,
@@ -37,7 +43,6 @@ function truncatedResultEntry(id: string, callId: string, preview: string, total
       ...(totals.totalLines !== undefined ? { totalLines: totals.totalLines } : {}),
     }],
   })
-}
 
 function collectToolTraces(items: ReturnType<typeof buildTimelineItems>): ToolTrace[] {
   const traces: ToolTrace[] = []
@@ -57,7 +62,7 @@ test('readResultTruncation：truncated 必须 true，totals 仅收窄有限非�
   assert.equal(readResultTruncation(null), undefined)
   assert.equal(readResultTruncation('x'), undefined)
   assert.equal(readResultTruncation({}), undefined)
-  assert.equal(readResultTruncation({ truncated: false }), undefined, '显式 false = 完整原文')
+  assert.equal(readResultTruncation({ truncated: false }), undefined)
   assert.deepEqual(readResultTruncation({ truncated: true }), { truncated: true })
   assert.deepEqual(
     readResultTruncation({ truncated: true, totalChars: 2048, totalLines: 64 }),
@@ -66,27 +71,29 @@ test('readResultTruncation：truncated 必须 true，totals 仅收窄有限非�
   assert.deepEqual(
     readResultTruncation({ truncated: true, totalChars: -1, totalLines: Number.POSITIVE_INFINITY }),
     { truncated: true },
-    '非法总量丢弃：未知不伪造',
   )
 })
 
 test('buildTimelineItems：marker 随 toolResult 消息归一到配对 ToolTrace，携带 entry id', () => {
   const items = buildTimelineItems([
     entry('1', 'helmx.input', { data: { text: 'run', origin: 'human' } }),
-    entry('2', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }] }] }),
+    entry('2', 'pi.assistant', {
+      model: [{
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pnpm test' } }],
+      }],
+    }),
     truncatedResultEntry('3', 'call-1', '预览输出', { totalChars: 9000, totalLines: 300 }),
   ])
   const traces = collectToolTraces(items)
   assert.equal(traces.length, 1)
-  const tool = traces[0]!
-  assert.equal(tool.resultText, '预览输出')
-  assert.deepEqual(tool.resultTruncation, { truncated: true, totalChars: 9000, totalLines: 300 })
-  assert.equal(tool.resultEntryId, '3', '按 ConversationEntry.id 精确定位')
+  assert.equal(traces[0]!.resultText, '预览输出')
+  assert.deepEqual(traces[0]!.resultTruncation, { truncated: true, totalChars: 9000, totalLines: 300 })
+  assert.equal(traces[0]!.resultEntryId, '3')
 })
 
 test('buildTimelineItems：无配对 toolCall 的独立工具行同样携带 marker 与 entry id', () => {
-  const items = buildTimelineItems([truncatedResultEntry('9', 'call-x', '独立结果预览')])
-  const traces = collectToolTraces(items)
+  const traces = collectToolTraces(buildTimelineItems([truncatedResultEntry('9', 'call-x', '独立结果预览')]))
   assert.equal(traces.length, 1)
   assert.equal(traces[0]!.resultTruncation?.truncated, true)
   assert.equal(traces[0]!.resultEntryId, '9')
@@ -94,12 +101,21 @@ test('buildTimelineItems：无配对 toolCall 的独立工具行同样携带 mar
 
 test('回填闭环：全文条目（无 marker）重建后截断标记消失、resultText 为全文', () => {
   const fullText = Array.from({ length: 40 }, (_, i) => `line-${i}`).join('\n')
-  const fullEntry = entry('3', 'pi.tool-result', {
-    model: [{ role: 'toolResult', toolCallId: 'call-1', toolName: 'bash', content: [{ type: 'text', text: fullText }] }],
-  })
   const items = buildTimelineItems([
-    entry('2', 'pi.assistant', { model: [{ role: 'assistant', content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } }] }] }),
-    fullEntry,
+    entry('2', 'pi.assistant', {
+      model: [{
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'ls' } }],
+      }],
+    }),
+    entry('3', 'pi.tool-result', {
+      model: [{
+        role: 'toolResult',
+        toolCallId: 'call-1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: fullText }],
+      }],
+    }),
   ])
   const tool = collectToolTraces(items)[0]!
   assert.equal(tool.resultTruncation, undefined)
@@ -108,7 +124,10 @@ test('回填闭环：全文条目（无 marker）重建后截断标记消失、r
 
 test('readBodyData：始终读取 resultText（不消费 presentationMeta.content），path 优先来自 presentationMeta', () => {
   const withMeta = readBodyData({
-    key: 't', toolName: 'read', status: 'done', isError: false,
+    key: 't',
+    toolName: 'read',
+    status: 'done',
+    isError: false,
     resultText: '预览',
     resultTruncation: { truncated: true, totalLines: 99 },
     presentationMeta: { path: '/a.ts', nodeId: 'local', content: '不应被读取的 details.content' },
@@ -117,7 +136,10 @@ test('readBodyData：始终读取 resultText（不消费 presentationMeta.conten
   assert.equal(withMeta.language, 'typescript')
 
   const raw = readBodyData({
-    key: 't', toolName: 'read', status: 'done', isError: false,
+    key: 't',
+    toolName: 'read',
+    status: 'done',
+    isError: false,
     resultText: '预览',
     resultTruncation: { truncated: true, totalLines: 99 },
   })
@@ -126,50 +148,38 @@ test('readBodyData：始终读取 resultText（不消费 presentationMeta.conten
 
 test('truncationPreviewNote：总量未知不伪造，绝不把预览行数当全文', () => {
   assert.equal(truncationPreviewNote({ truncated: true }, enT), 'Output too long; showing a preview only')
-  assert.equal(truncationPreviewNote({ truncated: true, totalLines: 300 }, enT), 'Output too long; showing a preview only (300 lines in total)')
-  assert.equal(truncationPreviewNote({ truncated: true, totalChars: 9000 }, enT), 'Output too long; showing a preview only (9000 chars in total)')
+  assert.equal(
+    truncationPreviewNote({ truncated: true, totalLines: 300 }, enT),
+    'Output too long; showing a preview only (300 lines in total)',
+  )
+  assert.equal(
+    truncationPreviewNote({ truncated: true, totalChars: 9000 }, enT),
+    'Output too long; showing a preview only (9000 chars in total)',
+  )
 })
 
-// ---------------------------------------------------------------------------
-// conversationsApi.getEntry
-// ---------------------------------------------------------------------------
-
-interface CapturedRequest { path: string }
-
-function stubFetch(t: { onTestFinished: (fn: () => void) => void }, reply: () => unknown, status = 200): CapturedRequest[] {
-  const captured: CapturedRequest[] = []
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    captured.push({ path: String(input) })
-    return new Response(JSON.stringify(reply()), { status, headers: { 'Content-Type': 'application/json' } })
-  }) as typeof fetch
-  t.onTestFinished(() => { globalThis.fetch = originalFetch })
-  return captured
-}
-
-test('getEntry 请求 /api/conversations/:id/entries/:entryId，数字字符串转正整数', async (t) => {
+test('getEntry 请求 /api/conversations/:id/entries/:entryId，数字字符串转正整数', async () => {
   const full = { id: '42', kind: 'pi.tool-result', model: [] }
-  const captured = stubFetch(t, () => full)
-  const got = await conversationsApi.getEntry(7, '42')
-  assert.equal(captured[0]!.path, '/api/conversations/7/entries/42')
-  assert.deepEqual(got, full)
+  await withFetchJson({ '/api/conversations/7/entries/42': full }, async ({ calls }) => {
+    const got = await conversationsApi.getEntry(7, '42')
+    assert.equal(calls[0]!.url, '/api/conversations/7/entries/42')
+    assert.deepEqual(got, full)
+  })
 })
 
 test('getEntry 对非法 entryId 显式抛错，不发出请求', async () => {
-  let fetched = false
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () => { fetched = true; return new Response('{}') }) as typeof fetch
-  try {
+  await withFetchJson({}, async ({ calls }) => {
     for (const bad of ['3oops', ' 3', '-1', '1e2', 3.5, 0, '', String(Number.MAX_SAFE_INTEGER + 1)]) {
-      await assert.rejects(async () => conversationsApi.getEntry(7, bad as string), (err: unknown) => {
-        assert.ok(err instanceof ApiClientError)
-        assert.equal(err.code, 'validation_error')
-        assert.equal(err.status, 400)
-        return true
-      })
+      await assert.rejects(
+        async () => conversationsApi.getEntry(7, bad as string),
+        (err: unknown) => {
+          assert.ok(err instanceof ApiClientError)
+          assert.equal(err.code, 'validation_error')
+          assert.equal(err.status, 400)
+          return true
+        },
+      )
     }
-    assert.equal(fetched, false, '校验失败绝不发请求')
-  } finally {
-    globalThis.fetch = originalFetch
-  }
+    assert.equal(calls.length, 0, '校验失败绝不发请求')
+  })
 })

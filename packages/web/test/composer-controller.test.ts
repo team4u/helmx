@@ -1,47 +1,16 @@
 /**
- * ComposerController and plugin command derivation tests (real React DOM mount + intercepted fetch):
- * - controller reads the real draft / attachments / sending (nothing fabricated);
- * - setDraft / insertText caret insertion and draft sync;
- * - submit(undefined) reuses the host send chain (validation / whenBusy / attachments / failure restore);
- * - submit(explicitText) consumes no draft / edit anchor / attachments and rejects honestly on failure;
- * - the slash menu merges plugin commands; unknown slash words never swallow the draft;
- *   cross-plugin actionPluginId routing;
- * - ⌘K and '/' share the same command behavior (icon / description / scope).
- *
- * The store is a minimal test double (real data, real behavior assertions); the fetch
- * interception captures real request bodies.
+ * ComposerController and plugin command derivation tests (real React DOM mount + intercepted fetch).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
-import { HostStoreProviders } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
-
-// Critical ordering constraint: synthetic event delegation with happy-dom + react-dom 19
-// requires the happy-dom globals to be registered before importing react-dom/client; otherwise
-// react-dom caches the original addEventListener reference and delegated listeners on the root
-// container never receive dispatched events (onChange never fires; verified by probe).
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-
-// Synthetic onChange of a controlled textarea needs the native value tracker to notice programmatic
-// assignment: a direct ta.value= does not advance react-dom's _valueTracker, so onChange is judged
-// unchanged and never fires.
-const { act } = await import('react')
-const { createRoot } = await import('react-dom/client')
+import { act } from 'react'
 import type { ComposerController, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
-import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { usePluginContext } from '@helmx/plugin-client'
-import { groupUiContributions } from '../src/lib/types.js'
+import { seedPluginClientModule } from '../src/lib/plugin-client.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { busyEnterMode } from '../src/conversation/composer-model.js'
-import {
-  findVisibleComposerEditor,
-  readComposerText,
-  setComposerSelection,
-  setComposerText,
-  waitForComposerEditor,
-} from './helpers/composer-editor-harness.js'
 import {
   buildSlashMenuItems,
   commandActionPluginId,
@@ -55,86 +24,93 @@ import {
   removeTokenBeforeCaret,
   replaceSlashToken,
 } from '../src/lib/commands-model.js'
+import {
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerSelection,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
+import { actClick, actKey, flushAct, withMountedRoot } from './helpers/dom-harness.js'
+import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
+import { HostStoreProviders } from './helpers/host-store.js'
+import { makeTestStore } from './helpers/store.js'
 
-/** Wait helper + typing path for WYSIWYG Composer prose root. */
-const typeInto = setComposerText
+Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
+const { Composer } = await import('../src/conversation/Composer.js')
 
-// ---------------------------------------------------------------------------
-// Pure functions: commands-model
-// ---------------------------------------------------------------------------
-
-const conv = (id: number, tags: string[] = []): ConversationSummary => ({
-  id, title: `会话 ${id}`, profileId: 'coder', tags, cwd: '/tmp', model: 'p/m',
-  thinkingLevel: 'off', status: 'idle', stateChangeSeq: 1, completionSeq: 0,
-  unread: false, pinned: false, pendingAskCount: 0, createdAt: 0, updatedAt: 0,
-})
-
+const conv = (id: number, tags: string[] = []): ConversationSummary =>
+  makeConversation(id, {
+    title: `会话 ${id}`,
+    profileId: 'coder',
+    tags,
+    cwd: '/tmp',
+    model: 'p/m',
+    thinkingLevel: 'off',
+    createdAt: 0,
+    updatedAt: 0,
+  })
+const summary = (id: number, status: ConversationSummary['status'] = 'idle'): ConversationSummary =>
+  ({ ...conv(id), status })
 const cmd = (pluginId: string, spec: Record<string, unknown>) => ({
   pluginId,
   spec: { id: `cmd-${pluginId}`, title: `命令 ${pluginId}`, ...spec },
 })
 
+// ---------------------------------------------------------------------------
+// Pure functions: commands-model
+// ---------------------------------------------------------------------------
+
 test('isValidPluginSlash: reserved words and the skill: prefix are rejected; valid lowercase triggers pass', () => {
-  assert.equal(isValidPluginSlash('archive'), true)
-  assert.equal(isValidPluginSlash('run-tests2'), true)
-  assert.equal(isValidPluginSlash('a:b_c-d'), true)
-  assert.equal(isValidPluginSlash('new'), false, 'host reserved word')
-  assert.equal(isValidPluginSlash('clear'), false)
-  assert.equal(isValidPluginSlash('compact'), false)
-  assert.equal(isValidPluginSlash('skill:foo'), false, 'the skill: namespace is reserved')
-  assert.equal(isValidPluginSlash('Archive'), false, 'uppercase rejected')
-  assert.equal(isValidPluginSlash(''), false)
-  assert.equal(isValidPluginSlash('/x'), false)
+  for (const ok of ['archive', 'run-tests2', 'a:b_c-d']) assert.equal(isValidPluginSlash(ok), true)
+  for (const bad of ['new', 'clear', 'compact', 'skill:foo', 'Archive', '', '/x']) {
+    assert.equal(isValidPluginSlash(bad), false)
+  }
 })
 
 test('pluginSlashCommandsFor: only commands declaring slash+actionId and matching scope; duplicate slash takes the first', () => {
   const commands = [
     cmd('p1', { slash: 'archive', actionId: 'archive' }),
-    cmd('p1', { slash: 'noop' }), // no actionId: nothing to execute, excluded from completion
-    cmd('p2', { slash: 'archive', actionId: 'archive2' }), // duplicate slash: first wins
+    cmd('p1', { slash: 'noop' }),
+    cmd('p2', { slash: 'archive', actionId: 'archive2' }),
     cmd('p3', { slash: 'worker-only', actionId: 'w', scope: { tags: ['worker'] } }),
-    cmd('p4', { slash: 'new', actionId: 'x' }), // reserved word: defensively skipped
-    cmd('builtin:plan', { id: 'toggle-plan', slash: 'plan', actionId: 'toggle', scope: { topLevelOnly: true, ownedBy: 'human' } }),
+    cmd('p4', { slash: 'new', actionId: 'x' }),
+    cmd(
+      'builtin:plan',
+      { id: 'toggle-plan', slash: 'plan', actionId: 'toggle', scope: { topLevelOnly: true, ownedBy: 'human' } },
+    ),
     cmd('builtin:title', { id: 'generate-title', slash: 'title', actionId: 'generate', scope: {} }),
   ]
-  const hit = pluginSlashCommandsFor(commands, conv(1))
-  assert.deepEqual(hit.map((c) => c.spec.slash), ['archive', 'plan', 'title'])
-  const workerHit = pluginSlashCommandsFor(commands, conv(2, ['worker']))
-  assert.deepEqual(workerHit.map((c) => c.spec.slash), ['archive', 'worker-only', 'plan', 'title'])
+  const slashes = (c?: ConversationSummary, opts?: Parameters<typeof pluginSlashCommandsFor>[2]) =>
+    pluginSlashCommandsFor(commands, c, opts).map((x) => x.spec.slash)
 
-  // Subagent and helmx-owned conversations exclude { topLevelOnly: true, ownedBy: 'human' }
-  const subagentConv: ConversationSummary = { ...conv(3), parentConversationId: 1 }
-  assert.deepEqual(pluginSlashCommandsFor(commands, subagentConv).map((c) => c.spec.slash), ['archive', 'title'])
-  const helmxConv: ConversationSummary = { ...conv(4), ownedBy: 'helmx' }
-  assert.deepEqual(pluginSlashCommandsFor(commands, helmxConv).map((c) => c.spec.slash), ['archive', 'title'])
-
-  // No conversation context & no standby options: only scope-free commands
-  assert.deepEqual(pluginSlashCommandsFor(commands, undefined).map((c) => c.spec.slash), ['archive'])
-
-  // Standby draft: includes scoped commands ONLY when standbyTarget matches AND a local composer handler is registered
-  const standbyHit = pluginSlashCommandsFor(commands, undefined, {
-    standbyTarget: { profileId: 'assistant', tags: [], ownedBy: 'human', model: 'openai/gpt-5' },
-    hasLocalHandler: (pluginId, commandId) => pluginId === 'builtin:plan' && commandId === 'toggle-plan',
-  })
-  assert.deepEqual(standbyHit.map((c) => c.spec.slash), ['archive', 'plan'])
-
-  // Standby draft without matching local handler excludes /plan and server-only /title, while excluding non-matching tags too
-  const mismatchedStandby = pluginSlashCommandsFor(commands, undefined, {
-    standbyTarget: { profileId: 'assistant', tags: [], ownedBy: 'human' },
-    hasLocalHandler: (pluginId) => pluginId === 'p3',
-  })
-  assert.deepEqual(mismatchedStandby.map((c) => c.spec.slash), ['archive'])
+  assert.deepEqual(slashes(conv(1)), ['archive', 'plan', 'title'])
+  assert.deepEqual(slashes(conv(2, ['worker'])), ['archive', 'worker-only', 'plan', 'title'])
+  assert.deepEqual(slashes({ ...conv(3), parentConversationId: 1 }), ['archive', 'title'])
+  assert.deepEqual(slashes({ ...conv(4), ownedBy: 'helmx' }), ['archive', 'title'])
+  assert.deepEqual(slashes(undefined), ['archive'])
+  assert.deepEqual(
+    slashes(undefined, {
+      standbyTarget: { profileId: 'assistant', tags: [], ownedBy: 'human', model: 'openai/gpt-5' },
+      hasLocalHandler: (pluginId, commandId) => pluginId === 'builtin:plan' && commandId === 'toggle-plan',
+    }),
+    ['archive', 'plan'],
+  )
+  assert.deepEqual(
+    slashes(undefined, {
+      standbyTarget: { profileId: 'assistant', tags: [], ownedBy: 'human' },
+      hasLocalHandler: (pluginId) => pluginId === 'p3',
+    }),
+    ['archive'],
+  )
 })
 
 test('buildSlashMenuItems: three-source merge; plugin commands run without write-back', () => {
   const executed: string[] = []
   const items = buildSlashMenuItems(
     [
-      {
-        id: 'review',
-        name: '代码审查',
-        description: `审查当前改动。\n逐文件核对 ${'x'.repeat(200)} 一致性`,
-      },
+      { id: 'review', name: '代码审查', description: `审查当前改动。\n逐文件核对 ${'x'.repeat(200)} 一致性` },
       { id: 'bare', name: '裸技能' },
     ],
     [cmd('p1', { slash: 'archive', actionId: 'archive', title: '归档' })],
@@ -146,28 +122,28 @@ test('buildSlashMenuItems: three-source merge; plugin commands run without write
     ['/new', '/clear', '/compact', 'plugin:p1/cmd-p1', '/skill:review', '/skill:bare'],
   )
   const pluginItem = items[3]!
-  assert.equal(pluginItem!.label, '/archive')
-  assert.equal(pluginItem!.apply, undefined, 'plugin commands never write the trigger word back')
-  pluginItem!.run!()
+  assert.equal(pluginItem.label, '/archive')
+  assert.equal(pluginItem.apply, undefined)
+  pluginItem.run!()
   assert.deepEqual(executed, ['p1'])
-  // 技能 hint：优先描述摘要（换行折叠为空格、超长截断加省略号），无描述回落 name
+
   const reviewItem = items[4]!
-  assert.equal(reviewItem!.label, '/skill:review')
-  assert.ok(reviewItem!.hint!.startsWith('审查当前改动。 逐文件核对 x'))
-  assert.ok(reviewItem!.hint!.endsWith('…'), '超长描述截断加省略号')
-  assert.ok(Array.from(reviewItem!.hint!).length <= 120, '摘要不超过 120 字符')
-  assert.ok(!reviewItem!.hint!.includes('\n'), '块标量换行折叠为单行')
-  assert.equal(items[5]!.hint, '裸技能', '无描述回落技能名')
-  // Accepts-args plugin commands write `/<slash> ` back into the draft instead of firing immediately.
+  assert.equal(reviewItem.label, '/skill:review')
+  assert.ok(reviewItem.hint!.startsWith('审查当前改动。 逐文件核对 x'))
+  assert.ok(reviewItem.hint!.endsWith('…'))
+  assert.ok(Array.from(reviewItem.hint!).length <= 120)
+  assert.ok(!reviewItem.hint!.includes('\n'))
+  assert.equal(items[5]!.hint, '裸技能')
+
   const argItems = buildSlashMenuItems(
     [],
     [cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask' })],
-    (c) => { executed.push(`run:${c.pluginId}`) },
+    (c) => executed.push(`run:${c.pluginId}`),
     'en',
   )
   const argPluginItem = argItems.find((i) => i.id === 'plugin:p2/cmd-p2')
   assert.equal(argPluginItem?.label, '/btw')
-  assert.equal(argPluginItem?.apply, '/btw ', 'acceptsArgs plugin command inserts `/btw ` into draft')
+  assert.equal(argPluginItem?.apply, '/btw ')
   assert.equal(argPluginItem?.run, undefined)
 })
 
@@ -179,52 +155,50 @@ test('matchPluginSlash: exact hit by default; accepts trailing args only when ac
   assert.equal(matchPluginSlash('/archive', commands)?.cmd.pluginId, 'p1')
   assert.equal(matchPluginSlash('  /archive  ', commands)?.cmd.pluginId, 'p1')
   assert.equal(matchPluginSlash('  /archive  ', commands)?.args, '')
-  assert.equal(matchPluginSlash('/archive extra', commands), undefined, 'with arguments it never hits without acceptsArgs')
+  assert.equal(matchPluginSlash('/archive extra', commands), undefined)
   assert.equal(matchPluginSlash('/btw', commands)?.cmd.pluginId, 'p2')
   assert.equal(matchPluginSlash('/btw', commands)?.args, '')
   assert.equal(matchPluginSlash('  /btw  what is 2+2?  ', commands)?.cmd.pluginId, 'p2')
   assert.equal(matchPluginSlash('  /btw  what is 2+2?  ', commands)?.args, 'what is 2+2?')
   assert.equal(matchPluginSlash('/archivex', commands), undefined)
-  assert.equal(matchPluginSlash('/new', commands), undefined, 'reserved words never hit plugin commands')
+  assert.equal(matchPluginSlash('/new', commands), undefined)
 })
 
 test('insertAtCaret / removeTokenBeforeCaret / replaceSlashToken: caret insertion and trigger-token replacement', () => {
   assert.deepEqual(insertAtCaret('hello', 5, '@a1 '), { next: 'hello@a1 ', nextCaret: 9 })
   assert.deepEqual(insertAtCaret('hello', 0, 'x'), { next: 'xhello', nextCaret: 1 })
-  assert.deepEqual(insertAtCaret('hello', 99, '!'), { next: 'hello!', nextCaret: 6 }, 'out-of-range clamps to the end')
-  assert.deepEqual(insertAtCaret('hello', -3, '!'), { next: '!hello', nextCaret: 1 }, 'negative clamps to 0')
-  // Trigger cleanup: removes only the nearest token before the caret (same token regex as applyPopover:
-  // leading whitespace included); the rest of the draft is kept verbatim
+  assert.deepEqual(insertAtCaret('hello', 99, '!'), { next: 'hello!', nextCaret: 6 })
+  assert.deepEqual(insertAtCaret('hello', -3, '!'), { next: '!hello', nextCaret: 1 })
   assert.deepEqual(removeTokenBeforeCaret('/ar rest', 3), { next: ' rest', nextCaret: 0 })
   assert.deepEqual(removeTokenBeforeCaret('text /archi', 10), { next: 'text i', nextCaret: 5 })
-  assert.deepEqual(removeTokenBeforeCaret('plain', 5), { next: 'plain', nextCaret: 5 }, 'no token: the draft is not swallowed')
+  assert.deepEqual(removeTokenBeforeCaret('plain', 5), { next: 'plain', nextCaret: 5 })
   assert.deepEqual(replaceSlashToken('/rev', 4, '/skill:review '), { next: '/skill:review ', nextCaret: 14 })
-  assert.deepEqual(replaceSlashToken('请用 /rev 检查', 7, '/skill:review '), { next: '请用 /skill:review  检查', nextCaret: 17 })
+  assert.deepEqual(
+    replaceSlashToken('请用 /rev 检查', 7, '/skill:review '),
+    { next: '请用 /skill:review  检查', nextCaret: 17 },
+  )
   assert.deepEqual(replaceSlashToken('plain', 5, '/new'), { next: 'plain/new', nextCaret: 9 })
 })
 
 test('executePluginSlashAction: unified success/failure notices, optional conversationId, and argField merge', async () => {
   const notices: Array<{ level: string; title: string; target?: unknown }> = []
   const invoked: Array<{ pluginId: string; actionId: string; input?: unknown; conversationId?: number | undefined }> = []
+  const invoke = async (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
+    invoked.push({ pluginId, actionId, input, conversationId })
+    return { ok: true }
+  }
   await executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), {
-    invokePluginAction: async (pluginId, actionId, input, conversationId) => {
-      invoked.push({ pluginId, actionId, input, conversationId })
-      return { ok: true }
-    },
-    pushNotice: (n) => { notices.push(n) },
+    invokePluginAction: invoke,
+    pushNotice: (n) => notices.push(n),
     locale: 'en',
   })
-  assert.deepEqual(invoked.length, 1)
-  assert.deepEqual(invoked[0], { pluginId: 'p1', actionId: 'ping', input: undefined, conversationId: undefined })
+  assert.deepEqual(invoked, [{ pluginId: 'p1', actionId: 'ping', input: undefined, conversationId: undefined }])
 
   await executePluginSlashAction(
     cmd('p2', { slash: 'btw', acceptsArgs: true, argField: 'question', actionId: 'ask', input: { source: 'slash' } }),
     {
-      invokePluginAction: async (pluginId, actionId, input, conversationId) => {
-        invoked.push({ pluginId, actionId, input, conversationId })
-        return { ok: true }
-      },
-      pushNotice: (n) => { notices.push(n) },
+      invokePluginAction: invoke,
+      pushNotice: (n) => notices.push(n),
       locale: 'en',
       conversationId: 9,
       args: 'check lint',
@@ -241,8 +215,10 @@ test('executePluginSlashAction: unified success/failure notices, optional conver
 
   await assert.rejects(
     executePluginSlashAction(cmd('p1', { slash: 'ping', title: '诊断', actionId: 'ping' }), {
-      invokePluginAction: async () => { throw new Error('offline') },
-      pushNotice: (n) => { notices.push(n) },
+      invokePluginAction: async () => {
+        throw new Error('offline')
+      },
+      pushNotice: (n) => notices.push(n),
       locale: 'en',
       conversationId: 7,
     }),
@@ -263,7 +239,6 @@ test('commandActionPluginId / commandHint: cross-plugin routing and hint derivat
 })
 
 test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，纯字符串透传', async () => {
-  // commandHint：description 地图按 locale 解析；空解析回落 action 寻址
   const localizedSpec = {
     id: 'x',
     title: { en: 'Archive', 'zh-CN': '归档会话' },
@@ -272,13 +247,17 @@ test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，�
   } as never
   assert.equal(commandHint(localizedSpec, 'p1', 'zh-CN'), '归档当前会话。')
   assert.equal(commandHint(localizedSpec, 'p1', 'en'), 'Archive the current conversation.')
-  assert.equal(commandHint({ id: 'x', title: 't', description: { en: '' } } as never, 'p1', 'zh-CN'), 'p1', '空描述回落 action 寻址')
+  assert.equal(commandHint({ id: 'x', title: 't', description: { en: '' } } as never, 'p1', 'zh-CN'), 'p1')
 
-  // buildSlashMenuItems：hint 优先解析后的 description，缺省回落解析后的 title
   const items = buildSlashMenuItems(
     [],
     [
-      cmd('p1', { slash: 'archive', actionId: 'archive', title: { en: 'Archive', 'zh-CN': '归档' }, description: { en: 'Archive it.', 'zh-CN': '归档它。' } }),
+      cmd('p1', {
+        slash: 'archive',
+        actionId: 'archive',
+        title: { en: 'Archive', 'zh-CN': '归档' },
+        description: { en: 'Archive it.', 'zh-CN': '归档它。' },
+      }),
       cmd('p2', { slash: 'clean', actionId: 'clean', title: { en: 'Clean', 'zh-CN': '清理' } }),
     ],
     () => {},
@@ -298,28 +277,24 @@ test('LocalizedText 命令元数据：hint 与通知正文按 locale 解析，�
   assert.equal(enItems.find((i) => i.id === '/new')?.hint, 'Start new topic')
   assert.equal(enItems.find((i) => i.id === 'plugin:p2/cmd-p2')?.hint, 'Clean')
 
-  // executePluginSlashAction：成功/失败通知标题与正文按注入 locale 解析
   const notices: Array<{ level: string; title: string; body?: string }> = []
-  await executePluginSlashAction(
-    cmd('p3', { slash: 'ping', actionId: 'ping', title: { en: 'Ping', 'zh-CN': '探测' } }),
-    {
-      invokePluginAction: async () => undefined,
-      pushNotice: (n) => { notices.push(n as { level: string; title: string; body?: string }) },
-      locale: 'zh-CN',
-    },
-  )
+  const pingCmd = cmd('p3', { slash: 'ping', actionId: 'ping', title: { en: 'Ping', 'zh-CN': '探测' } })
+  await executePluginSlashAction(pingCmd, {
+    invokePluginAction: async () => undefined,
+    pushNotice: (n) => notices.push(n as { level: string; title: string; body?: string }),
+    locale: 'zh-CN',
+  })
   assert.equal(notices.length, 1)
   assert.equal(notices[0]!.title, '命令已执行')
-  assert.equal(notices[0]!.body, '/ping · 探测', '通知正文消费解析后的 title 显示文案')
+  assert.equal(notices[0]!.body, '/ping · 探测')
   await assert.rejects(
-    executePluginSlashAction(
-      cmd('p3', { slash: 'ping', actionId: 'ping', title: { en: 'Ping', 'zh-CN': '探测' } }),
-      {
-        invokePluginAction: async () => { throw new Error('down') },
-        pushNotice: (n) => { notices.push(n as { level: string; title: string; body?: string }) },
-        locale: 'zh-CN',
+    executePluginSlashAction(pingCmd, {
+      invokePluginAction: async () => {
+        throw new Error('down')
       },
-    ),
+      pushNotice: (n) => notices.push(n as { level: string; title: string; body?: string }),
+      locale: 'zh-CN',
+    }),
     /down/,
   )
   assert.equal(notices.length, 2)
@@ -342,250 +317,85 @@ test('commandsForConversation: ⌘K and / share the same scope filtering', () =>
 // Interaction: real mounted Composer + controller
 // ---------------------------------------------------------------------------
 
-function summary(id: number, status: ConversationSummary['status'] = 'idle'): ConversationSummary {
-  return { ...conv(id), title: `会话 ${id}`, status }
-}
-
 interface CapturedRequest {
   method: string
   path: string
   body: Record<string, unknown>
 }
 
-/** 真实 external store + 动作捕获（invokePluginAction 换 spy、notices 经可观察状态读取）。 */
-function makeStore(
-  conversation: ConversationSummary,
-  ui: PluginUiContribution[] = [],
-): HelmxExternalStore & { actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> } {
-  const actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }> = []
+type SpyStore = HelmxExternalStore & {
+  actionCalls: Array<{ pluginId: string; actionId: string; input: unknown; conversationId?: number }>
+}
+
+function makeStore(conversation: ConversationSummary, ui: PluginUiContribution[] = []): SpyStore {
+  const actionCalls: SpyStore['actionCalls'] = []
   const store = makeTestStore({
     conversations: [conversation],
     uiContributions: ui,
     primaryTarget: { kind: 'conversation', conversationId: conversation.id },
   })
-  ;(store.actions as unknown as { invokePluginAction: (pluginId: string, actionId: string, input: unknown, conversationId?: number) => Promise<unknown> }).invokePluginAction =
-    async (pluginId: string, actionId: string, input: unknown, conversationId?: number) => {
-      actionCalls.push({ pluginId, actionId, input, conversationId })
-      return { ok: true }
-    }
+  ;(store.actions as unknown as {
+    invokePluginAction: (p: string, a: string, i: unknown, cid?: number) => Promise<unknown>
+  }).invokePluginAction = async (pluginId, actionId, input, conversationId) => {
+    actionCalls.push({ pluginId, actionId, input, conversationId })
+    return { ok: true }
+  }
   return Object.assign(store, { actionCalls })
 }
 
-/** Intercept global fetch to capture /api/conversations/:id/input bodies; reply controls success/failure. */
-function stubFetch(captured: CapturedRequest[], ok: boolean): () => void {
-  const original = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+const makeInputFetch = (captured: CapturedRequest[], okRef: { ok: boolean }): typeof fetch =>
+  async (input, init) => {
     const path = String(input)
     if (path.includes('/client.mjs')) return new Response('', { headers: { 'x-helmx-client-hash': 'seeded' } })
     if (path.startsWith('/api/skills/scoped/catalog')) {
-      return new Response(JSON.stringify({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      return jsonOk({ nodeId: 'local', skills: [], shadowedNodeSkillIds: [] })
     }
-    captured.push({ method: String(init?.method ?? 'GET'), path, body: init?.body ? JSON.parse(String(init.body)) : {} })
-    if (!ok) {
-      return new Response(JSON.stringify({ error: { code: 'validation_error', message: '服务端拒绝' } }), {
-        status: 400, headers: { 'Content-Type': 'application/json' },
-      })
-    }
-    return new Response(JSON.stringify({ submissionId: 's1' }), {
-      status: 202, headers: { 'Content-Type': 'application/json' },
+    captured.push({
+      method: String(init?.method ?? 'GET'),
+      path,
+      body: init?.body ? JSON.parse(String(init.body)) : {},
     })
-  }) as typeof fetch
-  return () => {
-    globalThis.fetch = original
+    return okRef.ok
+      ? jsonOk({ submissionId: 's1' }, 202)
+      : jsonOk({ error: { code: 'validation_error', message: '服务端拒绝' } }, 400)
   }
-}
 
-const { Composer } = await import('../src/conversation/Composer.js')
-
-/** Mount the real Composer tree (real user-path assertions: WYSIWYG typing + keyboard/buttons + fetch capture). */
-async function mountComposer(
+async function withComposer(
   conversation: ConversationSummary,
   ui: PluginUiContribution[],
-): Promise<{ host: HTMLElement; store: ReturnType<typeof makeStore>; unmount: () => void }> {
+  fn: (ctx: {
+    host: HTMLElement
+    ta: HTMLElement
+    store: SpyStore
+    captured: CapturedRequest[]
+    okRef: { ok: boolean }
+  }) => Promise<void>,
+  initialOk = true,
+): Promise<void> {
+  const captured: CapturedRequest[] = []
+  const okRef = { ok: initialOk }
   const store = makeStore(conversation, ui)
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  let root: ReturnType<typeof createRoot> | undefined
-  act(() => {
-    root = createRoot(host)
-    root.render(
+  await withFetchStub(makeInputFetch(captured, okRef), async () => {
+    await withMountedRoot(
       React.createElement(
         HostStoreProviders,
         { value: store },
         React.createElement(Composer, { conversation, prefill: null }),
       ),
+      async ({ host }) => {
+        await waitForComposerEditor(host)
+        const ta = findVisibleComposerEditor(host)!
+        assert.ok(ta !== null, 'the input must render')
+        await fn({ host, ta, store, captured, okRef })
+      },
     )
   })
-  await waitForComposerEditor(host)
-  return {
-    host,
-    store,
-    unmount: () => {
-      act(() => root?.unmount())
-      host.remove()
-    },
-  }
 }
 
-const textareaOf = (host: HTMLElement): HTMLElement => {
-  const el = findVisibleComposerEditor(host)
-  assert.ok(el !== null, 'the input must render')
-  return el
+const typeDraft = async (ta: HTMLElement, text: string): Promise<void> => {
+  await act(async () => setComposerText(ta, text))
 }
-
-const sendButtonOf = (host: HTMLElement): HTMLButtonElement => {
-  for (const btn of host.querySelectorAll<HTMLButtonElement>('button')) {
-    if ((btn.getAttribute('aria-label') ?? '').includes('发送')) return btn
-  }
-  assert.fail('send button not found')
-}
-
-test('interaction: type a draft and submit; the draft clears and the request body is correct; failure restores it', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const conversation = summary(1, 'idle')
-  const { host, unmount } = await mountComposer(conversation, [])
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '你好，世界')
-    })
-    assert.equal(readComposerText(ta), '你好，世界')
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(captured.length, 1)
-    assert.equal(captured[0]!.path, '/api/conversations/1/input')
-    assert.equal(captured[0]!.body.text, '你好，世界')
-    assert.equal(captured[0]!.body.origin, 'human')
-    assert.equal(readComposerText(ta), '', 'the draft clears after submit')
-  } finally {
-    unmount()
-    restore()
-  }
-})
-
-test('interaction: draft restore on send failure (rollback after optimistic clear); the error stays visible', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, false)
-  const conversation = summary(2, 'idle')
-  const { host, unmount } = await mountComposer(conversation, [])
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '会失败的消息')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    assert.equal(captured.length, 1)
-    assert.equal(readComposerText(ta), '会失败的消息', 'the live draft was untouched by the user, so the restore rolls back')
-  } finally {
-    unmount()
-    restore()
-  }
-})
-
-test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter queues (followUp)', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const conversation = summary(3, 'working')
-  const { host, unmount } = await mountComposer(conversation, [])
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '插话')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(captured[0]!.body.whenBusy, 'steer', 'busy defaults to steering')
-    await act(async () => {
-      typeInto(ta, '排队')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', metaKey: true, bubbles: true, cancelable: true }))
-    })
-    assert.equal(captured[1]!.body.whenBusy, 'followUp', '⌘Enter queues the send')
-  } finally {
-    unmount()
-    restore()
-  }
-})
-
-test('interaction: /new without a host callback neither resets nor lands input; /clear still resets the context immediately', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const { host, unmount } = await mountComposer(summary(4, 'idle'), [])
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '/new')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    // The first Enter is captured by the slash popover: it writes the picked '/new' back and closes
-    await act(async () => {})
-    assert.equal(readComposerText(ta), '/new')
-    // The second Enter submits: /new is the new-topic entry; without a host callback it notifies
-    // explicitly — no reset of the original conversation and no input landing
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0, 'management commands never submit via input')
-    assert.equal(captured.some((c) => c.path.endsWith('/reset')), false, '/new no longer triggers reset')
-
-    // /clear keeps the original reset semantics
-    await act(async () => {
-      typeInto(ta, '/clear')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    assert.equal(captured.some((c) => c.path.endsWith('/reset')), true, '/clear triggers reset')
-    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0, '/clear does not submit via input')
-  } finally {
-    unmount()
-    restore()
-  }
-})
-
-test('interaction: unknown slash words never swallow the draft; they submit as plain text', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const { host, unmount } = await mountComposer(summary(5, 'idle'), [])
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '/definitely-not-registered')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    // The first Enter is captured by the slash popover (with no matches it closes without write-back)
-    await act(async () => {})
-    // The second Enter submits: the unknown slash word goes as plain text
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    assert.equal(captured[0]!.body.text, '/definitely-not-registered', 'unknown slash submits as plain text; the draft is not swallowed')
-  } finally {
-    unmount()
-    restore()
-  }
-})
+const pressEnter = (ta: HTMLElement, init?: KeyboardEventInit) => actKey(ta, 'Enter', init)
 
 const archiveCommandUi: PluginUiContribution[] = [
   {
@@ -604,257 +414,291 @@ const archiveCommandUi: PluginUiContribution[] = [
   {
     pluginId: 'p2',
     surface: 'commandPalette',
-    spec: {
-      id: 'cross',
-      title: '跨插件路由命令',
-      slash: 'cross-route',
-      actionId: 'target-action',
-      actionPluginId: 'p9',
-    },
+    spec: { id: 'cross', title: '跨插件路由命令', slash: 'cross-route', actionId: 'target-action', actionPluginId: 'p9' },
   },
 ]
 
+test('interaction: type a draft and submit; the draft clears and the request body is correct; failure restores it', async () => {
+  await withComposer(summary(1, 'idle'), [], async ({ ta, captured }) => {
+    await typeDraft(ta, '你好，世界')
+    assert.equal(readComposerText(ta), '你好，世界')
+    await pressEnter(ta)
+    assert.equal(captured.length, 1)
+    assert.equal(captured[0]!.path, '/api/conversations/1/input')
+    assert.equal(captured[0]!.body.text, '你好，世界')
+    assert.equal(captured[0]!.body.origin, 'human')
+    assert.equal(readComposerText(ta), '')
+  })
+})
+
+test('interaction: draft restore on send failure (rollback after optimistic clear); the error stays visible', async () => {
+  await withComposer(
+    summary(2, 'idle'),
+    [],
+    async ({ ta, captured }) => {
+      await typeDraft(ta, '会失败的消息')
+      await pressEnter(ta)
+      await flushAct()
+      assert.equal(captured.length, 1)
+      assert.equal(readComposerText(ta), '会失败的消息')
+    },
+    false,
+  )
+})
+
+test('interaction: busy conversation Enter steers (whenBusy=steer); ⌘Enter queues (followUp)', async () => {
+  await withComposer(summary(3, 'working'), [], async ({ ta, captured }) => {
+    await typeDraft(ta, '插话')
+    await pressEnter(ta)
+    assert.equal(captured[0]!.body.whenBusy, 'steer')
+    await typeDraft(ta, '排队')
+    await pressEnter(ta, { metaKey: true })
+    assert.equal(captured[1]!.body.whenBusy, 'followUp')
+  })
+})
+
+test('interaction: /new without a host callback neither resets nor lands input; /clear still resets the context immediately', async () => {
+  await withComposer(summary(4, 'idle'), [], async ({ ta, captured }) => {
+    await typeDraft(ta, '/new')
+    await pressEnter(ta)
+    await flushAct()
+    assert.equal(readComposerText(ta), '/new')
+    await pressEnter(ta)
+    await flushAct()
+    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0)
+    assert.equal(captured.some((c) => c.path.endsWith('/reset')), false)
+
+    await typeDraft(ta, '/clear')
+    await pressEnter(ta)
+    await flushAct()
+    await pressEnter(ta)
+    await flushAct()
+    assert.equal(captured.some((c) => c.path.endsWith('/reset')), true)
+    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0)
+  })
+})
+
+test('interaction: unknown slash words never swallow the draft; they submit as plain text', async () => {
+  await withComposer(summary(5, 'idle'), [], async ({ ta, captured }) => {
+    await typeDraft(ta, '/definitely-not-registered')
+    await pressEnter(ta)
+    await flushAct()
+    await pressEnter(ta)
+    await flushAct()
+    assert.equal(captured[0]!.body.text, '/definitely-not-registered')
+  })
+})
+
 test('interaction: a draft whose first token hits a plugin command executes the action (context carries the conversation id) and clears', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const { host, unmount } = await mountComposer(summary(6, 'idle'), archiveCommandUi)
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '/archive')
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    // The first Enter is captured by the slash popover: the plugin command runs on pick (no draft write-back) and the popover closes
-    await act(async () => {})
-  // Note: never assert.equal(element, null) — on failure node would serialize the whole DOM+Fiber cyclic
-  // tree and once blew a single-process heap past 20GB+.
-    assert.ok(host.querySelector('.composer-popover') === null, 'the popover closes after executing the plugin command')
-    // The second Enter: the draft is already empty, no submit happens (nothing lands in input)
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {})
-    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0, 'a plugin command hit never submits via input')
-    assert.equal(readComposerText(ta), '', 'the draft clears after picking the plugin command')
-  } finally {
-    unmount()
-    restore()
-  }
+  await withComposer(summary(6, 'idle'), archiveCommandUi, async ({ host, ta, captured }) => {
+    await typeDraft(ta, '/archive')
+    await pressEnter(ta)
+    await flushAct()
+    assert.ok(host.querySelector('.composer-popover') === null)
+    await pressEnter(ta)
+    await flushAct()
+    assert.equal(captured.filter((c) => c.path.endsWith('/input')).length, 0)
+    assert.equal(readComposerText(ta), '')
+  })
 })
 
 test('action routing: actionPluginId cross-plugin routing + conversationId as the fourth argument', async () => {
   const store = makeStore(summary(7, 'idle'), archiveCommandUi)
-  const commands = store.getGroupedUi().commands
-  const cross = commands.find((c: { spec: { id: string } }) => c.spec.id === 'cross')!
+  const cross = store.getGroupedUi().commands.find((c: { spec: { id: string } }) => c.spec.id === 'cross')!
   await store.actions.invokePluginAction(commandActionPluginId(cross), cross.spec.actionId!, cross.spec.input, 7)
-  assert.equal(store.actionCalls[0]!.pluginId, 'p9')
-  assert.equal(store.actionCalls[0]!.actionId, 'target-action')
-  assert.equal(store.actionCalls[0]!.conversationId, 7)
+  assert.deepEqual(
+    store.actionCalls[0],
+    { pluginId: 'p9', actionId: 'target-action', input: undefined, conversationId: 7 },
+  )
 })
 
 test('the slash popover merges plugin commands: typing /ar pops /archive; picking runs without write-back', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const { host, unmount } = await mountComposer(summary(8, 'idle'), archiveCommandUi)
-  try {
-    const ta = textareaOf(host)
-    await act(async () => {
-      typeInto(ta, '/')
-    })
-    await act(async () => {})
+  await withComposer(summary(8, 'idle'), archiveCommandUi, async ({ host, ta }) => {
+    await typeDraft(ta, '/')
+    await flushAct()
     const popover = host.querySelector('.composer-popover')
-    assert.ok(popover !== null, "'/' prefix opens the slash popover")
-    assert.match(popover.textContent!, /\/archive/, 'plugin commands enter the popover')
-    assert.match(popover.textContent!, /跨插件路由命令|\/cross-route/, 'the second plugin command enters the popover')
-    // Keep typing ar to filter
-    await act(async () => {
-      typeInto(ta, '/ar')
-    })
-    await act(async () => {})
+    assert.ok(popover !== null)
+    assert.match(popover.textContent!, /\/archive/)
+    assert.match(popover.textContent!, /跨插件路由命令|\/cross-route/)
+    await typeDraft(ta, '/ar')
+    await flushAct()
     assert.match(host.querySelector('.composer-popover')!.textContent!, /\/archive/)
-  } finally {
-    unmount()
-    restore()
-  }
+  })
 })
 
-async function mountControllerProbe(conversation: ConversationSummary) {
+async function withControllerProbe(
+  conversation: ConversationSummary,
+  fn: (ctx: {
+    host: HTMLElement
+    ta: HTMLElement
+    controller: ComposerController
+    captured: CapturedRequest[]
+    okRef: { ok: boolean }
+  }) => Promise<void>,
+  initialOk = true,
+): Promise<void> {
   let controller: ComposerController | undefined
   function Probe(props: { composer: ComposerController }) {
     controller = usePluginContext().composer
-    assert.equal(controller, props.composer, 'props and the shared SDK context use the same controller')
+    assert.equal(controller, props.composer)
     return React.createElement('span', null, 'controller probe')
   }
   seedPluginClientModule('test:controller', 'probe.tsx', { Probe })
-  const mounted = await mountComposer(conversation, [{ pluginId: 'test:controller', surface: 'plugin.slot', spec: {
-    id: 'probe', target: 'builtin:composer/dock', client: { module: 'probe.tsx', export: 'Probe' },
-  } }])
-  assert.ok(controller)
-  return { ...mounted, controller: controller! }
+  const ui: PluginUiContribution[] = [
+    {
+      pluginId: 'test:controller',
+      surface: 'plugin.slot',
+      spec: { id: 'probe', target: 'builtin:composer/dock', client: { module: 'probe.tsx', export: 'Probe' } },
+    },
+  ]
+  await withComposer(
+    conversation,
+    ui,
+    async (ctx) => {
+      assert.ok(controller)
+      await fn({ ...ctx, controller: controller! })
+    },
+    initialOk,
+  )
 }
 
 test('controller real integration: setDraft then submit in the same event uses the newest draft; a reject busy policy never becomes steer', async () => {
-  const captured: CapturedRequest[] = []
-  const restore = stubFetch(captured, true)
-  const app = await mountControllerProbe(summary(31, 'working'))
-  try {
+  await withControllerProbe(summary(31, 'working'), async ({ controller, captured }) => {
     await act(async () => {
-      app.controller.setDraft('立即提交的新草稿')
-      assert.equal(app.controller.draft, '立即提交的新草稿')
-      await app.controller.submit(undefined, { whenBusy: 'reject' })
+      controller.setDraft('立即提交的新草稿')
+      assert.equal(controller.draft, '立即提交的新草稿')
+      await controller.submit(undefined, { whenBusy: 'reject' })
     })
     assert.equal(captured.length, 1)
     assert.equal(captured[0]!.body.text, '立即提交的新草稿')
     assert.equal(captured[0]!.body.whenBusy, 'reject')
-  } finally { app.unmount(); restore() }
+  })
 })
 
 test('controller real integration: failure rejects and restores the draft; explicit text consumes no draft; insertion replaces the selection', async () => {
-  const captured: CapturedRequest[] = []
-  let restore = stubFetch(captured, false)
-  const app = await mountControllerProbe(summary(32))
-  try {
-    await act(async () => {
-      app.controller.setDraft('abcdef')
-      await assert.rejects(app.controller.submit(), /服务端拒绝/)
-    })
-    assert.equal(readComposerText(textareaOf(app.host)), 'abcdef')
-    restore()
-    restore = stubFetch(captured, true)
-    await act(async () => { await app.controller.submit('独立消息') })
-    assert.equal(readComposerText(textareaOf(app.host)), 'abcdef')
-    assert.equal(captured.at(-1)!.body.text, '独立消息')
-    await act(async () => {
-      setComposerSelection(textareaOf(app.host), 1, 4)
-      app.controller.insertText('X')
-    })
-    assert.equal(readComposerText(textareaOf(app.host)), 'aXef')
-  } finally { app.unmount(); restore() }
+  await withControllerProbe(
+    summary(32),
+    async ({ ta, controller, captured, okRef }) => {
+      await act(async () => {
+        controller.setDraft('abcdef')
+        await assert.rejects(controller.submit(), /服务端拒绝/)
+      })
+      assert.equal(readComposerText(ta), 'abcdef')
+      okRef.ok = true
+      await act(async () => {
+        await controller.submit('独立消息')
+      })
+      assert.equal(readComposerText(ta), 'abcdef')
+      assert.equal(captured.at(-1)!.body.text, '独立消息')
+      await act(async () => {
+        setComposerSelection(ta, 1, 4)
+        controller.insertText('X')
+      })
+      assert.equal(readComposerText(ta), 'aXef')
+    },
+    false,
+  )
 })
 
 test('a failing plugin slash keeps the original draft and diagnoses explicitly', async () => {
-  const restore = stubFetch([], true)
-  const app = await mountComposer(summary(33), [{ pluginId: 'test:slash', surface: 'commandPalette', spec: {
-    id: 'archive', title: '归档', slash: 'archive', actionId: 'archive',
-  } }])
-  ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = async () => { throw new Error('action unavailable') }
-  try {
-    await act(async () => { typeInto(textareaOf(app.host), '/archive') })
-    await act(async () => {
-      textareaOf(app.host).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(readComposerText(textareaOf(app.host)), '/archive')
-    assert.ok(app.store.getNotices().some((notice: { title: string }) => String(notice.title).includes('Command failed')))
-  } finally { app.unmount(); restore() }
+  const ui: PluginUiContribution[] = [
+    {
+      pluginId: 'test:slash',
+      surface: 'commandPalette',
+      spec: { id: 'archive', title: '归档', slash: 'archive', actionId: 'archive' },
+    },
+  ]
+  await withComposer(summary(33), ui, async ({ ta, store }) => {
+    ;(store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = async () => {
+      throw new Error('action unavailable')
+    }
+    await typeDraft(ta, '/archive')
+    await pressEnter(ta)
+    assert.equal(readComposerText(ta), '/archive')
+    assert.ok(store.getNotices().some((n: { title: string }) => String(n.title).includes('Command failed')))
+  })
 })
 
 test('plugin slash pick clears partial token optimistically, shows in-flight banner + spinner, and settles cleanly', async () => {
-  const restore = stubFetch([], true)
-  const app = await mountComposer(summary(34, 'idle'), archiveCommandUi)
-  let resolveAction!: () => void
-  const actionPromise = new Promise<void>((r) => { resolveAction = r })
-  ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => actionPromise
-  try {
-    const ta = textareaOf(app.host)
-    await act(async () => { typeInto(ta, '备注 /arch') })
-    assert.ok(app.host.querySelector('.composer-popover') !== null, 'partial slash opens popover')
-
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(readComposerText(ta), '备注 ', 'partial /arch token is cleared immediately while action is in-flight')
-    assert.ok(app.host.querySelector('.composer-popover') === null, 'popover closes on pick')
-    const banner = app.host.querySelector('.composer-command-banner')
-    assert.ok(banner !== null, 'in-flight command banner renders while pending')
-    assert.match(banner.textContent ?? '', /\/archive/)
-    assert.ok(banner.querySelector('.spin-slow') !== null, 'banner renders spinning loader')
-    const sendBtn = app.host.querySelector<HTMLButtonElement>('button.btn-send')
-    assert.ok(sendBtn !== null)
-    assert.equal(sendBtn.disabled, true, 'send button is disabled while command runs')
-    assert.ok(sendBtn.querySelector('.spin-slow') !== null, 'send button shows spinner while command runs')
-
-    await act(async () => {
-      resolveAction()
-      await actionPromise
-    })
-    assert.ok(app.host.querySelector('.composer-command-banner') === null, 'banner clears on completion')
+  await withComposer(summary(34, 'idle'), archiveCommandUi, async ({ host, ta, store }) => {
+    const action = deferred<void>()
+    ;(store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () =>
+      action.promise
+    await typeDraft(ta, '备注 /arch')
+    assert.ok(host.querySelector('.composer-popover') !== null)
+    await pressEnter(ta)
     assert.equal(readComposerText(ta), '备注 ')
-    assert.ok(app.store.getNotices().some((n: { level: string; body?: string }) => n.level === 'info' && String(n.body).includes('/archive')))
-  } finally { app.unmount(); restore() }
+    assert.ok(host.querySelector('.composer-popover') === null)
+    const banner = host.querySelector('.composer-command-banner')!
+    assert.ok(banner !== null)
+    assert.match(banner.textContent ?? '', /\/archive/)
+    assert.ok(banner.querySelector('.spin-slow') !== null)
+    const sendBtn = host.querySelector<HTMLButtonElement>('button.btn-send')!
+    assert.ok(sendBtn !== null && sendBtn.disabled && sendBtn.querySelector('.spin-slow') !== null)
+
+    await act(async () => {
+      action.resolve()
+      await action.promise
+    })
+    assert.ok(host.querySelector('.composer-command-banner') === null)
+    assert.equal(readComposerText(ta), '备注 ')
+    assert.ok(store.getNotices().some((n: { level: string; body?: string }) => n.level === 'info' && String(n.body).includes('/archive')))
+  })
 })
 
 test('failing plugin slash rolls back untouched draft but preserves user edits made during execution', async () => {
-  const restore = stubFetch([], true)
-  const appA = await mountComposer(summary(35, 'idle'), archiveCommandUi)
-  let rejectA!: (err: Error) => void
-  const promiseA = new Promise<void>((_res, rej) => { rejectA = rej })
-  ;(appA.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => promiseA
-  try {
-    const ta = textareaOf(appA.host)
-    await act(async () => { typeInto(ta, '草稿前缀 /arch') })
+  await withComposer(summary(35, 'idle'), archiveCommandUi, async ({ host, ta, store }) => {
+    const action = deferred<void>()
+    ;(store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () =>
+      action.promise
+    await typeDraft(ta, '草稿前缀 /arch')
+    await pressEnter(ta)
+    assert.equal(readComposerText(ta), '草稿前缀 ')
+    assert.ok(host.querySelector('.composer-command-banner') !== null)
     await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+      action.reject(new Error('boom'))
+      await action.promise.catch(() => {})
     })
-    assert.equal(readComposerText(ta), '草稿前缀 ', 'clears optimistically while pending')
-    assert.ok(appA.host.querySelector('.composer-command-banner') !== null)
-    await act(async () => {
-      rejectA(new Error('boom'))
-      await promiseA.catch(() => {})
-    })
-    assert.equal(readComposerText(ta), '草稿前缀 /arch', 'untouched draft rolls back on failure')
-    assert.ok(appA.host.querySelector('.composer-command-banner') === null, 'banner clears on failure')
-  } finally { appA.unmount(); restore() }
+    assert.equal(readComposerText(ta), '草稿前缀 /arch')
+    assert.ok(host.querySelector('.composer-command-banner') === null)
+  })
 
-  const restoreB = stubFetch([], true)
-  const appB = await mountComposer(summary(36, 'idle'), archiveCommandUi)
-  let rejectB!: (err: Error) => void
-  const promiseB = new Promise<void>((_res, rej) => { rejectB = rej })
-  ;(appB.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => promiseB
-  try {
-    const ta = textareaOf(appB.host)
-    await act(async () => { typeInto(ta, '/arch') })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
+  await withComposer(summary(36, 'idle'), archiveCommandUi, async ({ host, ta, store }) => {
+    const action = deferred<void>()
+    ;(store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () =>
+      action.promise
+    await typeDraft(ta, '/arch')
+    await pressEnter(ta)
     assert.equal(readComposerText(ta), '')
-    await act(async () => { typeInto(ta, '新内容') })
+    await typeDraft(ta, '新内容')
     await act(async () => {
-      rejectB(new Error('boom'))
-      await promiseB.catch(() => {})
+      action.reject(new Error('boom'))
+      await action.promise.catch(() => {})
     })
-    assert.equal(readComposerText(ta), '新内容', 'failure never overwrites user input typed while command ran')
-    assert.ok(appB.host.querySelector('.composer-command-banner') === null)
-  } finally { appB.unmount(); restoreB() }
+    assert.equal(readComposerText(ta), '新内容')
+    assert.ok(host.querySelector('.composer-command-banner') === null)
+  })
 })
 
 test('direct plugin slash Enter on working conversation clears optimistically, shows banner, and keeps abort button enabled', async () => {
-  const restore = stubFetch([], true)
-  const app = await mountComposer(summary(37, 'working'), archiveCommandUi)
-  let resolveAction!: () => void
-  const actionPromise = new Promise<void>((r) => { resolveAction = r })
-  ;(app.store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () => actionPromise
-  try {
-    const ta = textareaOf(app.host)
-    await act(async () => { typeInto(ta, '/archive') })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(readComposerText(ta), '', 'exact slash clears optimistically on Enter')
-    assert.ok(app.host.querySelector('.composer-command-banner') !== null)
-    const abortBtn = app.host.querySelector<HTMLButtonElement>('.composer-abort-button')
-    assert.ok(abortBtn !== null && !abortBtn.disabled, 'abort button remains enabled while plugin command runs')
+  await withComposer(summary(37, 'working'), archiveCommandUi, async ({ host, ta, store }) => {
+    const action = deferred<void>()
+    ;(store.actions as unknown as { invokePluginAction: () => Promise<unknown> }).invokePluginAction = () =>
+      action.promise
+    await typeDraft(ta, '/archive')
+    await actKey(ta, 'Escape')
+    await pressEnter(ta)
+    assert.equal(readComposerText(ta), '')
+    assert.ok(host.querySelector('.composer-command-banner') !== null)
+    const abortBtn = host.querySelector<HTMLButtonElement>('.composer-abort-button')
+    assert.ok(abortBtn !== null && !abortBtn.disabled)
 
     await act(async () => {
-      resolveAction()
-      await actionPromise
+      action.resolve()
+      await action.promise
     })
-    assert.ok(app.host.querySelector('.composer-command-banner') === null)
-  } finally { app.unmount(); restore() }
+    assert.ok(host.querySelector('.composer-command-banner') === null)
+  })
 })
 
 test('busyEnterMode: Enter steers by default, ⌘/Ctrl+Enter queues', () => {
@@ -863,8 +707,7 @@ test('busyEnterMode: Enter steers by default, ⌘/Ctrl+Enter queues', () => {
 })
 
 test('host unified acceptsArgs prefill: declarative command without frontend handler prefills /<slash> + trailing space across shortcut and bare Enter, preserves unrelated drafts, and skips empty RPC', async () => {
-  const restore = stubFetch([], true)
-  const grepCommandUi: PluginUiContribution[] = [
+  const grepUi: PluginUiContribution[] = [
     {
       pluginId: 'ext:search',
       surface: 'commandPalette',
@@ -878,95 +721,66 @@ test('host unified acceptsArgs prefill: declarative command without frontend han
       },
     },
   ]
-  const app = await mountComposer(summary(38, 'idle'), grepCommandUi)
-  const invokedActions: Array<{ pluginId: string; actionId: string; input: unknown }> = []
-  ;(app.store.actions as unknown as {
-    invokePluginAction: (pluginId: string, actionId: string, input: unknown) => Promise<unknown>
-  }).invokePluginAction = async (pluginId, actionId, input) => {
-    invokedActions.push({ pluginId, actionId, input })
-    return { ok: true }
-  }
-  try {
-    const ta = textareaOf(app.host)
+  await withComposer(summary(38, 'idle'), grepUi, async ({ host, ta, store }) => {
+    const fireGrep = () =>
+      act(async () => {
+        window.dispatchEvent(
+          new CustomEvent('helmx:shortcut', {
+            detail: {
+              action: 'run-plugin-command',
+              panel: 'primary',
+              pluginId: 'ext:search',
+              commandId: 'grep',
+              source: 'shortcut',
+            },
+          }),
+        )
+      })
 
-    // 1. Triggering via shortcut/palette event on empty draft -> prefills '/grep ' with trailing space, zero RPC
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('helmx:shortcut', {
-          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
-        }),
-      )
-    })
+    await fireGrep()
     assert.equal(readComposerText(ta), '/grep ')
-    assert.ok(document.activeElement === ta, 'shortcut prefill focuses composer textarea')
-    assert.equal(invokedActions.length, 0)
+    assert.ok(document.activeElement === ta)
+    assert.equal(store.actionCalls.length, 0)
 
-    // 1b. Clicking from the `+` menu on empty draft -> prefills '/grep ' with trailing space and hands focus back to textarea
-    await act(async () => { typeInto(ta, '') })
-    const plusBtn = app.host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
-    assert.ok(plusBtn !== null)
+    await typeDraft(ta, '')
+    const plusBtn = host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
     await act(async () => {
       plusBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }))
       plusBtn.click()
     })
-    const grepMenuItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+    const grepItem = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
       (el.textContent ?? '').includes('Search workspace'),
-    )
-    assert.ok(grepMenuItem !== undefined, '+ menu exposes declarative acceptsArgs command')
-    await act(async () => {
-      grepMenuItem.click()
-    })
+    )!
+    assert.ok(grepItem !== undefined)
+    await actClick(grepItem)
     assert.equal(readComposerText(ta), '/grep ')
-    assert.ok(document.activeElement === ta, '+ menu prefill hands focus back to composer textarea')
-    assert.equal(invokedActions.length, 0)
+    assert.ok(document.activeElement === ta)
+    assert.equal(store.actionCalls.length, 0)
 
-    // 2. When draft is bare '/grep' (missing trailing space) -> appends ' ' without hitting backend
-    await act(async () => { typeInto(ta, '/grep') })
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('helmx:shortcut', {
-          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
-        }),
-      )
-    })
+    await typeDraft(ta, '/grep')
+    await fireGrep()
     assert.equal(readComposerText(ta), '/grep ')
-    assert.equal(invokedActions.length, 0)
+    assert.equal(store.actionCalls.length, 0)
 
-    // 3. When draft already has args '/grep foo' -> keeps draft intact without calling backend
-    await act(async () => { typeInto(ta, '/grep foo') })
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('helmx:shortcut', {
-          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
-        }),
-      )
-    })
+    await typeDraft(ta, '/grep foo')
+    await fireGrep()
     assert.equal(readComposerText(ta), '/grep foo')
-    assert.equal(invokedActions.length, 0)
+    assert.equal(store.actionCalls.length, 0)
 
-    // 4. When draft has unrelated content -> preserves draft and emits unified host notice
-    await act(async () => { typeInto(ta, 'keep my message') })
-    await act(async () => {
-      window.dispatchEvent(
-        new CustomEvent('helmx:shortcut', {
-          detail: { action: 'run-plugin-command', panel: 'primary', pluginId: 'ext:search', commandId: 'grep', source: 'shortcut' },
-        }),
-      )
-    })
+    await typeDraft(ta, 'keep my message')
+    await fireGrep()
     assert.equal(readComposerText(ta), 'keep my message')
-    assert.equal(invokedActions.length, 0)
-    assert.ok(app.store.getNotices().some((n: { level: string; title?: string }) => n.level === 'info' && String(n.title).includes('/grep')))
+    assert.equal(store.actionCalls.length, 0)
+    assert.ok(store.getNotices().some((n: { level: string; title?: string }) => n.level === 'info' && String(n.title).includes('/grep')))
 
-    // 5. Submitting '/grep lock' with real args -> invokes backend action with { query: 'lock' }
-    await act(async () => { typeInto(ta, '/grep lock') })
-    await act(async () => {
-      ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
-    })
-    assert.equal(invokedActions.length, 1)
-    assert.deepEqual(invokedActions[0], {
+    await typeDraft(ta, '/grep lock')
+    await pressEnter(ta)
+    assert.equal(store.actionCalls.length, 1)
+    assert.deepEqual(store.actionCalls[0], {
       pluginId: 'ext:search',
       actionId: 'grep',
       input: { query: 'lock' },
+      conversationId: 38,
     })
-  } finally { app.unmount(); restore() }
+  })
 })

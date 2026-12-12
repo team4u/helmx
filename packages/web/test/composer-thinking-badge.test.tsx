@@ -1,70 +1,61 @@
 /**
  * DOM regression for the Composer model badge and thinking-level control
  * selection state (real mount + Radix Popover interaction).
- *
- * Contract (pure entity levels, what you see is what you get):
- * - the badge and the effective model row's inline level chips authoritatively
- *   show the effective level;
- * - the fake "default" pseudo-level is removed; the selection is what you see;
- * - when the effective level is outside the catalog's supported list, it
- *   clamps to the nearest supported level exactly like the kernel (upward
- *   first, then downward; an explicit off passes).
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { afterEach, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
-import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-
-const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { makeTestStore } = await import('./helpers/store.js')
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const { createRoot } = await import('react-dom/client')
-const { Composer } = await import('../src/conversation/Composer.js')
-const { formatModelShortName } = await import('@helmx/plugin-client')
+import { formatModelShortName } from '@helmx/plugin-client'
+import { HostStoreProviders } from './helpers/host-store.js'
+import { makeTestStore } from './helpers/store.js'
+import { resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { makeConversation } from './helpers/fixtures.js'
+import { Composer } from '../src/conversation/Composer.js'
 
 const e = React.createElement
-
-function conv(partial: Partial<ConversationSummary>): ConversationSummary {
-  return {
-    id: 1, title: '会话 1', profileId: 'assistant', tags: [], cwd: '/tmp',
-    model: 'faux-cap-b/model-b', thinkingLevel: 'high', status: 'idle',
-    stateChangeSeq: 1, completionSeq: 0, unread: false, pinned: false,
-    pendingAskCount: 0, createdAt: 0, updatedAt: 0, ...partial,
-  }
-}
+afterEach(() => resetHappyDom())
 
 type TestModelList = NonNullable<NonNullable<Parameters<typeof makeTestStore>[0]>['models']>
 
-function makeStore(conversation: ConversationSummary, extraModels: TestModelList = []): HelmxExternalStore {
-  return makeTestStore({
+const conv = (partial: Partial<ConversationSummary>): ConversationSummary =>
+  makeConversation({
+    id: 1,
+    title: '会话 1',
+    profileId: 'assistant',
+    cwd: '/tmp',
+    model: 'faux-cap-b/model-b',
+    thinkingLevel: 'high',
+    ...partial,
+  })
+
+function withComposer(
+  conversation: ConversationSummary,
+  fn: (host: HTMLElement) => void | Promise<void>,
+  extraModels: TestModelList = [],
+): Promise<void> {
+  const store = makeTestStore({
     conversations: [conversation],
     models: [
-      // The catalog explicitly caps B at high (aligned with the kernel's convergence).
-      { id: 'faux-cap-b/model-b', provider: 'faux-cap-b', modelId: 'model-b', available: true, thinkingLevels: ['minimal', 'low', 'medium', 'high'] },
+      {
+        id: 'faux-cap-b/model-b',
+        provider: 'faux-cap-b',
+        modelId: 'model-b',
+        available: true,
+        thinkingLevels: ['minimal', 'low', 'medium', 'high'],
+      },
       ...extraModels,
     ],
     primaryTarget: { kind: 'conversation', conversationId: conversation.id },
   })
+  return withMountedRoot(
+    e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })),
+    ({ host }) => fn(host),
+  )
 }
 
-async function mountComposer(
-  conversation: ConversationSummary,
-  extraModels: TestModelList = [],
-): Promise<{ host: HTMLElement; unmount: () => void }> {
-  const store = makeStore(conversation, extraModels)
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  await act(async () => {
-    root.render(e(HostStoreProviders, { value: store }, e(Composer, { conversation, prefill: null })))
-  })
-  return { host, unmount: () => { act(() => root.unmount()); host.remove() } }
-}
-
-/** Open the model popover (a real Radix PopoverTrigger click); returns the popover content root. */
 function openModelPopover(host: HTMLElement): HTMLElement {
   const btn = host.querySelector<HTMLButtonElement>('button.composer-model-button')
   assert.ok(btn, 'the model button must render')
@@ -74,61 +65,40 @@ function openModelPopover(host: HTMLElement): HTMLElement {
   return popover
 }
 
-/** The effective model's row (marked aria-current on its main button). */
-function activeRowOf(popover: HTMLElement): HTMLElement | null {
-  return Array.from(popover.querySelectorAll<HTMLElement>('.composer-model-row'))
-    .find((row) => row.querySelector('.composer-model-row-main')?.getAttribute('aria-current') === 'true') ?? null
-}
+const activeRowOf = (popover: HTMLElement): HTMLElement | null =>
+  Array.from(popover.querySelectorAll<HTMLElement>('.composer-model-row')).find(
+    (row) => row.querySelector('.composer-model-row-main')?.getAttribute('aria-current') === 'true',
+  ) ?? null
 
-/** Selected level chip text on the effective model's row (a concrete level; empty string when none). */
-function selectedLevel(popover: HTMLElement): string {
-  const active = activeRowOf(popover)?.querySelector('.composer-model-level-chip[aria-pressed="true"]') ?? null
-  return active?.textContent?.trim() ?? ''
-}
+const selectedLevel = (popover: HTMLElement): string =>
+  activeRowOf(popover)?.querySelector('.composer-model-level-chip[aria-pressed="true"]')?.textContent?.trim() ?? ''
 
-/** Badge text (e.g. '· high'); null when not rendered. */
-function badgeOf(host: HTMLElement): string | null {
-  return host.querySelector('.composer-model-level')?.textContent ?? null
-}
+const badgeOf = (host: HTMLElement): string | null =>
+  host.querySelector('.composer-model-level')?.textContent ?? null
 
 test('DOM: B=high, override=max, effective=high -> badge and control selection both high', async () => {
-  const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'high', thinkingLevelOverride: 'max' }))
-  try {
-    // The badge is authoritative on the effective level; the override's max never shows.
+  await withComposer(conv({ thinkingLevel: 'high', thinkingLevelOverride: 'max' }), (host) => {
     assert.equal(badgeOf(host), '· high')
     const popover = openModelPopover(host)
-    // The effective model's inline chips highlight the effective level high directly.
     assert.equal(selectedLevel(popover), 'high')
     const chips = Array.from(activeRowOf(popover)!.querySelectorAll('.composer-model-level-chip'))
-    assert.equal(chips.length, 4, 'four inline level chips minimal/low/medium/high (fake default removed)')
-    assert.equal(chips.filter((b) => b.getAttribute('aria-pressed') === 'true').length, 1, 'exactly one selected chip')
-  } finally {
-    unmount()
-  }
+    assert.equal(chips.length, 4)
+    assert.equal(chips.filter((b) => b.getAttribute('aria-pressed') === 'true').length, 1)
+  })
 })
 
 test('DOM: without an override the control highlights the effective high and the badge shows high', async () => {
-  const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'high' }))
-  try {
+  await withComposer(conv({ thinkingLevel: 'high' }), (host) => {
     assert.equal(badgeOf(host), '· high')
-    const popover = openModelPopover(host)
-    assert.equal(selectedLevel(popover), 'high')
-  } finally {
-    unmount()
-  }
+    assert.equal(selectedLevel(openModelPopover(host)), 'high')
+  })
 })
 
-test('DOM: when the catalog rejects the effective level (max), clamp to the nearest supported level like the kernel (high)', async () => {
-  const { host, unmount } = await mountComposer(conv({ thinkingLevel: 'max' }))
-  try {
-    // Kernel parity: max on a model capped at high runs at high (search upward first, then downward),
-    // so the badge and the highlighted chip show high, never the lowest supported level.
-    assert.equal(badgeOf(host), '· high', 'clamps to the nearest valid level for display')
-    const popover = openModelPopover(host)
-    assert.equal(selectedLevel(popover), 'high')
-  } finally {
-    unmount()
-  }
+test('DOM: when the catalog rejects max, clamp to the nearest supported level like the kernel (high)', async () => {
+  await withComposer(conv({ thinkingLevel: 'max' }), (host) => {
+    assert.equal(badgeOf(host), '· high')
+    assert.equal(selectedLevel(openModelPopover(host)), 'high')
+  })
 })
 
 test('model picker display helper: formatModelShortName extracts short model name cleanly', () => {
@@ -138,40 +108,51 @@ test('model picker display helper: formatModelShortName extracts short model nam
   assert.equal(formatModelShortName(undefined), '')
 })
 
-test('DOM: popover rows display the short model name consistent with the trigger button and keep provider/route in source', async () => {
-  const { host, unmount } = await mountComposer(
+test('DOM: popover rows display short model name consistent with trigger button and keep provider/route in source', async () => {
+  await withComposer(
     conv({ model: 'magpie/auto/deepseek-v4.1-flash', thinkingLevel: 'high' }),
+    (host) => {
+      assert.equal(host.querySelector('.composer-model-label')?.textContent, 'deepseek-v4.1-flash')
+      const popover = openModelPopover(host)
+      const rows = Array.from(popover.querySelectorAll<HTMLElement>('.composer-model-row')).map((row) => ({
+        name: row.querySelector('.composer-model-row-name')?.textContent ?? '',
+        source: row.querySelector('.composer-model-row-source')?.textContent ?? '',
+        title: row.querySelector<HTMLButtonElement>('.composer-model-row-main')?.title ?? '',
+        isCurrent:
+          row.querySelector<HTMLButtonElement>('.composer-model-row-main')?.getAttribute('aria-current') === 'true',
+        hasCheck: row.querySelector('.composer-model-row-check') !== null,
+        hasActiveBg: row.classList.contains('popover-item-active'),
+      }))
+      const deepseek = rows.find((r) => r.title.includes('magpie/auto/deepseek-v4.1-flash'))
+      const gemini = rows.find((r) => r.title.includes('magpie/antigravity-bridge/gemini-4-neon'))
+      assert.ok(deepseek)
+      assert.equal(deepseek.name, 'deepseek-v4.1-flash')
+      assert.equal(deepseek.source, 'magpie/auto')
+      assert.equal(deepseek.isCurrent, true)
+      assert.equal(deepseek.hasCheck, true)
+      assert.equal(deepseek.hasActiveBg, false)
+      assert.ok(gemini)
+      assert.equal(gemini.name, 'gemini-4-neon')
+      assert.equal(gemini.source, 'magpie/antigravity-bridge')
+      assert.equal(gemini.isCurrent, false)
+      assert.equal(gemini.hasCheck, false)
+      assert.equal(gemini.hasActiveBg, false)
+    },
     [
-      { id: 'magpie/auto/deepseek-v4.1-flash', provider: 'magpie', modelId: 'auto/deepseek-v4.1-flash', available: true, thinkingLevels: ['off', 'low', 'high', 'max'] },
-      { id: 'magpie/antigravity-bridge/gemini-4-neon', provider: 'magpie', modelId: 'antigravity-bridge/gemini-4-neon', available: true, thinkingLevels: ['xhigh'] },
+      {
+        id: 'magpie/auto/deepseek-v4.1-flash',
+        provider: 'magpie',
+        modelId: 'auto/deepseek-v4.1-flash',
+        available: true,
+        thinkingLevels: ['off', 'low', 'high', 'max'],
+      },
+      {
+        id: 'magpie/antigravity-bridge/gemini-4-neon',
+        provider: 'magpie',
+        modelId: 'antigravity-bridge/gemini-4-neon',
+        available: true,
+        thinkingLevels: ['xhigh'],
+      },
     ],
   )
-  try {
-    assert.equal(host.querySelector('.composer-model-label')?.textContent, 'deepseek-v4.1-flash')
-    const popover = openModelPopover(host)
-    const rows = Array.from(popover.querySelectorAll<HTMLElement>('.composer-model-row')).map((row) => ({
-      name: row.querySelector('.composer-model-row-name')?.textContent ?? '',
-      source: row.querySelector('.composer-model-row-source')?.textContent ?? '',
-      title: row.querySelector<HTMLButtonElement>('.composer-model-row-main')?.title ?? '',
-      isCurrent: row.querySelector<HTMLButtonElement>('.composer-model-row-main')?.getAttribute('aria-current') === 'true',
-      hasCheck: row.querySelector('.composer-model-row-check') !== null,
-      hasActiveBg: row.classList.contains('popover-item-active'),
-    }))
-    const deepseek = rows.find((r) => r.title.includes('magpie/auto/deepseek-v4.1-flash'))
-    const gemini = rows.find((r) => r.title.includes('magpie/antigravity-bridge/gemini-4-neon'))
-    assert.ok(deepseek, 'deepseek row must render with full canonical id in title')
-    assert.equal(deepseek.name, 'deepseek-v4.1-flash')
-    assert.equal(deepseek.source, 'magpie/auto')
-    assert.equal(deepseek.isCurrent, true)
-    assert.equal(deepseek.hasCheck, true)
-    assert.equal(deepseek.hasActiveBg, false, 'current model row must not get a default popover-item-active highlight')
-    assert.ok(gemini, 'gemini row must render with full canonical id in title')
-    assert.equal(gemini.name, 'gemini-4-neon')
-    assert.equal(gemini.source, 'magpie/antigravity-bridge')
-    assert.equal(gemini.isCurrent, false)
-    assert.equal(gemini.hasCheck, false)
-    assert.equal(gemini.hasActiveBg, false)
-  } finally {
-    unmount()
-  }
 })

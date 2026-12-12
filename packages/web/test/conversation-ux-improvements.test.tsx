@@ -1,15 +1,9 @@
 /**
- * DOM & helper tests covering P0/P1/P2 WebUI message rendering and interaction
- * improvements across mobile and desktop:
- * - Narrow-viewport fork opening (no forced split <= 860px vs desktop split);
- * - Markdown GFM task lists, local ImageLightboxModal, nested link button guard;
- * - CodeBlock soft-wrap toggle and Markdown table horizontal overflow fade attrs;
- * - Bash copy gate and Edit/Write/Read clickable workspace paths;
- * - ThinkingRow explicit userOverride preservation & streaming stick-to-bottom;
- * - Timeline scroll-bottom pill, editing entry highlight, long-human clamp,
- *   attachment-only human pill/copy omission, lastEditableHumanInput;
- * - AssistantTurnView multi-segment Copy all + Radix metadata popover;
- * - Composer image thumbnail preview + pure-attachment-only send enablement.
+ * DOM & helper tests covering WebUI message rendering and interaction improvements
+ * across mobile and desktop: fork viewport routing, GFM tasks/lightbox, soft-wrap/tables,
+ * Bash copy gate + clickable tool paths, ThinkingRow override/stick-to-bottom,
+ * scroll-bottom pill/editing/clamping, AssistantTurn copy/meta, Composer thumbnails/plus,
+ * zoom plane, and leading /skill + structured references.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
@@ -18,6 +12,7 @@ import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationSummary, Profile, ToolEditDiff } from '@helmx/protocol/browser'
 import {
+  actClick,
   ensureHappyDom,
   flushMacrotask,
   flushMicrotasks,
@@ -26,13 +21,15 @@ import {
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
-import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
-import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
+import { withFetchStub } from './helpers/fetch-stub.js'
 import {
-  EMPTY_STANDBY_DRAFT,
-  resetStandbyDrafts,
-  type StandbyDraftState,
-} from '../src/conversation/standby-model.js'
+  makeConversation as makeBaseConv,
+  makeSkill,
+  makeTestStore,
+  type TestStoreOverrides,
+} from './helpers/fixtures.js'
+import { firstChangedDiffLine } from '../src/conversation/tool-body-model.js'
+import { EMPTY_STANDBY_DRAFT, resetStandbyDrafts, type StandbyDraftState } from '../src/conversation/standby-model.js'
 import {
   lastEditableHumanInput,
   shouldClampSettledHumanText,
@@ -61,27 +58,20 @@ const { FilePreviewBody } = await import('../src/conversation/FilePreviewBody.js
 
 const e = React.createElement
 const mountedRoots: MountedDomRoot[] = []
+const noop = () => {}
+const asyncNoop = async () => {}
 
-function makeConversation(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
+const makeConversation = (overrides: Partial<ConversationSummary> = {}) =>
+  makeBaseConv({
     id: 1,
     title: 'Test Conversation',
-    profileId: 'assistant',
-    tags: [],
     cwd: '/repo',
     model: 'openai/gpt-5',
     thinkingLevel: 'off',
-    status: 'idle',
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_060_000,
     ...overrides,
-  }
-}
+  })
 
 function makeMountedStore(overrides: TestStoreOverrides = {}) {
   const conv = makeConversation()
@@ -93,10 +83,7 @@ function makeMountedStore(overrides: TestStoreOverrides = {}) {
   })
 }
 
-async function mountWithStore(
-  node: React.ReactElement,
-  overrides: TestStoreOverrides = {},
-) {
+async function mountWithStore(node: React.ReactElement, overrides: TestStoreOverrides = {}) {
   const store = makeMountedStore(overrides)
   const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, node))
   mountedRoots.push(mounted)
@@ -104,11 +91,90 @@ async function mountWithStore(
   return { store, ...mounted }
 }
 
+async function withMockClipboard<T>(fn: (copied: string[]) => Promise<T>): Promise<T> {
+  const orig = navigator.clipboard
+  const copied: string[] = []
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied.push(text) } },
+  })
+  try {
+    return await fn(copied)
+  } finally {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: orig })
+  }
+}
+
+const humanRow = (
+  item: HumanInputItem,
+  conversation: ConversationSummary,
+  extra: Partial<React.ComponentProps<typeof TimelineHumanMessage>> = {},
+) =>
+  e(TimelineHumanMessage, {
+    item,
+    conversation,
+    onRequestEdit: noop,
+    onForkFromHere: asyncNoop,
+    onWithdrawQueuedEdit: asyncNoop,
+    ...extra,
+  })
+
+function makeShellProps(
+  overrides: Partial<React.ComponentProps<typeof ComposerInputShell>> = {},
+): React.ComponentProps<typeof ComposerInputShell> {
+  return {
+    attachments: [],
+    draft: {
+      textareaRef: React.createRef<HTMLTextAreaElement | null>(),
+      ariaLabel: 'Message',
+      value: '',
+      placeholder: 'Ask',
+      onTextChange: noop,
+      onKeyUp: noop,
+      onClick: noop,
+      onKeyDown: noop,
+      onPaste: noop,
+    },
+    dnd: { dragging: false, onDragEnter: noop, onDragOver: noop, onDragLeave: noop, onDrop: noop },
+    plusMenu: {
+      fileInputRef: React.createRef<HTMLInputElement | null>(),
+      uploadButtonLabel: 'Upload',
+      onOpenFilePicker: noop,
+      onFileInputChange: noop,
+    },
+    completions: {
+      slashOpen: false,
+      popoverQuery: '',
+      slashMenuItems: [],
+      onPickSlash: noop,
+      onCloseSlash: noop,
+      completionOpen: false,
+      completionTrigger: '@',
+      completionSnapshot: { hasSources: false, items: [], total: 0, truncated: false, loading: false, errors: [] },
+      onPickCompletion: noop,
+      onCloseCompletion: noop,
+    },
+    slots: {
+      modelPicker: e('span', null, 'model'),
+      sendControls: e(ComposerSendControls, {
+        working: false,
+        editingEntryId: null,
+        sending: false,
+        uploading: 0,
+        envBlocker: { blocked: false, reason: null },
+        text: '',
+        hasAttachments: false,
+        send: asyncNoop,
+        abortTurn: asyncNoop,
+      }),
+    },
+    ...overrides,
+  }
+}
+
 describe('WebUI conversation UX improvements', () => {
   afterEach(() => {
-    for (const root of mountedRoots.splice(0)) {
-      root.unmount()
-    }
+    for (const root of mountedRoots.splice(0)) root.unmount()
     resetStandbyDrafts()
     resetHappyDom()
   })
@@ -120,14 +186,14 @@ describe('WebUI conversation UX improvements', () => {
 
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
-      value: (query: string) => ({
-        matches: isNarrow && query.includes('860px'),
-        media: query,
+      value: (media: string) => ({
+        matches: isNarrow && media.includes('860px'),
+        media,
         onchange: null,
-        addListener: () => {},
-        removeListener: () => {},
-        addEventListener: () => {},
-        removeEventListener: () => {},
+        addListener: noop,
+        removeListener: noop,
+        addEventListener: noop,
+        removeEventListener: noop,
         dispatchEvent: () => false,
       }),
     })
@@ -136,24 +202,17 @@ describe('WebUI conversation UX improvements', () => {
 
     try {
       const conv = makeConversation()
-      const store = makeMountedStore({
-        conversations: [conv],
-        rightTarget: null,
-      })
+      const store = makeMountedStore({ conversations: [conv], rightTarget: null })
       const openCalls: Array<{ target: unknown; opts: unknown }> = []
       const origOpenTarget = store.actions.openTarget
-      ;(store.actions as unknown as { openTarget: (t: unknown, o?: unknown) => void }).openTarget = (
-        target,
-        opts,
-      ) => {
+      ;(store.actions as unknown as { openTarget: (t: unknown, o?: unknown) => void }).openTarget = (target, opts) => {
         openCalls.push({ target, opts })
         origOpenTarget(target as Parameters<typeof origOpenTarget>[0], opts as Parameters<typeof origOpenTarget>[1])
       }
 
       let triggerFork: ((entryId: string) => Promise<void>) | undefined
       function Harness() {
-        const actions = useTimelineEntryActions(conv, () => {})
-        triggerFork = actions.forkFromHere
+        triggerFork = useTimelineEntryActions(conv, noop).forkFromHere
         return e('div', null, 'harness')
       }
 
@@ -161,22 +220,12 @@ describe('WebUI conversation UX improvements', () => {
       mountedRoots.push(mounted)
       await flushMicrotasks()
 
-      await act(async () => {
-        await triggerFork?.('e1')
-      })
-      assert.deepEqual(openCalls[0], {
-        target: { kind: 'conversation', conversationId: 99 },
-        opts: { split: false },
-      })
+      await act(async () => { await triggerFork?.('e1') })
+      assert.deepEqual(openCalls[0], { target: { kind: 'conversation', conversationId: 99 }, opts: { split: false } })
 
       isNarrow = false
-      await act(async () => {
-        await triggerFork?.('e2')
-      })
-      assert.deepEqual(openCalls[1], {
-        target: { kind: 'conversation', conversationId: 99 },
-        opts: { split: true },
-      })
+      await act(async () => { await triggerFork?.('e2') })
+      assert.deepEqual(openCalls[1], { target: { kind: 'conversation', conversationId: 99 }, opts: { split: true } })
     } finally {
       Object.defineProperty(window, 'matchMedia', { configurable: true, value: origMatchMedia })
       ;(conversationsApi as unknown as { fork: typeof conversationsApi.fork }).fork = origFork
@@ -193,119 +242,68 @@ describe('WebUI conversation UX improvements', () => {
       '[![Linked Thumb](https://example.com/thumb.png)](https://example.com/target)',
     ].join('\n')
 
-    const { store, host } = await mountWithStore(
-      e(MarkdownView, { text: markdown, conversationId: 1 }),
-    )
+    const { store, host } = await mountWithStore(e(MarkdownView, { text: markdown, conversationId: 1 }))
 
-    const taskList = host.querySelector('ul.contains-task-list')
-    assert.ok(taskList !== null, 'GFM task list container rendered')
-    const taskCheckboxes = host.querySelectorAll('li.task-list-item input[type="checkbox"]')
-    assert.equal(taskCheckboxes.length, 2)
-    assert.equal((taskCheckboxes[0] as HTMLInputElement).checked, true)
-    assert.equal((taskCheckboxes[1] as HTMLInputElement).checked, false)
+    assert.ok(host.querySelector('ul.contains-task-list') !== null)
+    const boxes = [...host.querySelectorAll<HTMLInputElement>('li.task-list-item input[type="checkbox"]')]
+    assert.deepEqual(boxes.map((b) => b.checked), [true, false])
 
-    // Linked image stays a plain <img> inside <a> — no nested <button>
-    const outerLink = host.querySelector('a[href="https://example.com/target"]')
-    assert.ok(outerLink !== null, 'outer link rendered')
-    assert.ok(outerLink.querySelector('button') === null)
+    const outerLink = host.querySelector('a[href="https://example.com/target"]')!
+    assert.ok(outerLink !== null && outerLink.querySelector('button') === null)
     assert.ok(outerLink.querySelector('img[alt="Linked Thumb"]') !== null)
 
-    // Standalone external image wraps in .msg-md-img-btn and opens local lightbox
-    const imgBtn = host.querySelector('button.msg-md-img-btn') as HTMLButtonElement | null
-    assert.ok(imgBtn !== null, 'external standalone image button rendered')
-
-    await act(async () => {
-      imgBtn.click()
-      await flushMicrotasks()
-    })
-
-    const lightboxStage = document.body.querySelector('.image-lightbox-stage')
-    assert.ok(lightboxStage !== null, 'local ImageLightboxModal opened in portal')
-    assert.equal(store.getSnapshot().activeModal, null, 'URL-hash activeModal unchanged')
-
-    const openOrigLink = document.body.querySelector('a.image-lightbox-open-link') as HTMLAnchorElement | null
-    assert.equal(openOrigLink?.getAttribute('href'), 'https://example.com/arch.png')
+    await actClick(host.querySelector<HTMLButtonElement>('button.msg-md-img-btn'))
+    await flushMicrotasks()
+    assert.ok(document.body.querySelector('.image-lightbox-stage') !== null)
+    assert.equal(store.getSnapshot().activeModal, null)
+    assert.equal(
+      document.body.querySelector<HTMLAnchorElement>('a.image-lightbox-open-link')?.getAttribute('href'),
+      'https://example.com/arch.png',
+    )
   })
 
   it('toggles soft line wrap in StandardCodeBlock and updates MarkdownTableWrap overflow attrs', async () => {
     const code = 'const veryLongLine = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
-    const md = [
-      '| ColA | ColB | ColC |',
-      '| --- | --- | --- |',
-      '| 1 | 2 | 3 |',
-    ].join('\n')
+    const md = '| ColA | ColB | ColC |\n| --- | --- | --- |\n| 1 | 2 | 3 |'
 
-    const { host } = await mountWithStore(
-      e('div', null,
-        e(StandardCodeBlock, { language: 'ts', code }),
-        e(MarkdownView, { text: md, conversationId: 1 }),
-      ),
-    )
+    const { host } = await mountWithStore(e(
+      'div',
+      null,
+      e(StandardCodeBlock, { language: 'ts', code }),
+      e(MarkdownView, { text: md, conversationId: 1 }),
+    ))
 
-    const wrapBtn = host.querySelector('button.code-block-wrap-btn') as HTMLButtonElement | null
-    const pre = host.querySelector('.code-block-wrap pre')
-    assert.ok(wrapBtn !== null && pre !== null)
+    const wrapBtn = host.querySelector<HTMLButtonElement>('button.code-block-wrap-btn')!
+    const pre = host.querySelector('.code-block-wrap pre')!
     assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
     assert.equal(pre.classList.contains('code-block-pre-wrap'), false)
 
-    await act(async () => {
-      wrapBtn.click()
-      await flushMicrotasks()
-    })
+    await actClick(wrapBtn)
+    await flushMicrotasks()
     assert.equal(wrapBtn.getAttribute('aria-pressed'), 'true')
     assert.equal(pre.classList.contains('code-block-pre-wrap'), true)
 
-    const tableWrap = host.querySelector('.msg-md-table-wrap')
-    const tableScroll = host.querySelector('.msg-md-table-scroll') as HTMLDivElement | null
-    assert.ok(tableWrap !== null && tableScroll !== null, 'table wrapped in overflow container')
-
+    const tableWrap = host.querySelector('.msg-md-table-wrap')!
+    const tableScroll = host.querySelector<HTMLDivElement>('.msg-md-table-scroll')!
     let currentScrollLeft = 0
     Object.defineProperties(tableScroll, {
       clientWidth: { configurable: true, get: () => 200 },
       scrollWidth: { configurable: true, get: () => 500 },
-      scrollLeft: {
-        configurable: true,
-        get: () => currentScrollLeft,
-        set: (v: number) => { currentScrollLeft = v },
-      },
+      scrollLeft: { configurable: true, get: () => currentScrollLeft, set: (v: number) => { currentScrollLeft = v } },
     })
 
-    await act(async () => {
-      tableScroll.dispatchEvent(new Event('scroll'))
-      await flushMicrotasks()
-    })
-    assert.equal(tableWrap.getAttribute('data-overflow-left'), null)
-    assert.equal(tableWrap.getAttribute('data-overflow-right'), 'true')
-
-    currentScrollLeft = 40
-    await act(async () => {
-      tableScroll.dispatchEvent(new Event('scroll'))
-      await flushMicrotasks()
-    })
-    assert.equal(tableWrap.getAttribute('data-overflow-left'), 'true')
-    assert.equal(tableWrap.getAttribute('data-overflow-right'), 'true')
-
-    currentScrollLeft = 300
-    await act(async () => {
-      tableScroll.dispatchEvent(new Event('scroll'))
-      await flushMicrotasks()
-    })
-    assert.equal(tableWrap.getAttribute('data-overflow-left'), 'true')
-    assert.equal(tableWrap.getAttribute('data-overflow-right'), null)
+    for (const [pos, left, right] of [[0, null, 'true'], [40, 'true', 'true'], [300, 'true', null]] as const) {
+      currentScrollLeft = pos
+      await act(async () => {
+        tableScroll.dispatchEvent(new Event('scroll'))
+        await flushMicrotasks()
+      })
+      assert.equal(tableWrap.getAttribute('data-overflow-left'), left)
+      assert.equal(tableWrap.getAttribute('data-overflow-right'), right)
+    }
   })
 
   it('enforces Bash copy gate and renders clickable workspace paths on Edit/Write/Read', async () => {
-    const origClipboard = navigator.clipboard
-    const copiedTexts: string[] = []
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (txt: string) => {
-          copiedTexts.push(txt)
-        },
-      },
-    })
-
     const diff: ToolEditDiff = {
       rows: [
         { kind: 'context', oldLine: 10, newLine: 10, text: 'context' },
@@ -318,48 +316,41 @@ describe('WebUI conversation UX improvements', () => {
     }
     assert.equal(firstChangedDiffLine(diff), 11)
 
-    try {
+    await withMockClipboard(async (copiedTexts) => {
       const { store, host } = await mountWithStore(
-        e('div', null,
-          e('div', { className: 'case-bash-ok' },
-            e(ToolExpandedBody, {
-              conversationId: 1,
-              tool: {
-                key: 'bash-ok',
-                toolName: 'bash',
-                input: { command: 'echo hi' },
-                resultText: 'full output\n',
-                isError: false,
-                status: 'done',
-              },
-            }),
-          ),
-          e('div', { className: 'case-bash-trunc' },
-            e(ToolExpandedBody, {
-              conversationId: 1,
-              tool: {
-                key: 'bash-trunc',
-                toolName: 'bash',
-                input: { command: 'cat huge' },
-                resultText: 'partial...',
-                resultTruncation: { truncated: true, totalLines: 100, totalChars: 9999 },
-                isError: false,
-                status: 'done',
-              },
-            }),
-          ),
+        e(
+          'div',
+          null,
+          e('div', { className: 'case-bash-ok' }, e(ToolExpandedBody, {
+            conversationId: 1,
+            tool: {
+              key: 'bash-ok',
+              toolName: 'bash',
+              input: { command: 'echo hi' },
+              resultText: 'full output\n',
+              isError: false,
+              status: 'done',
+            },
+          })),
+          e('div', { className: 'case-bash-trunc' }, e(ToolExpandedBody, {
+            conversationId: 1,
+            tool: {
+              key: 'bash-trunc',
+              toolName: 'bash',
+              input: { command: 'cat huge' },
+              resultText: 'partial...',
+              resultTruncation: { truncated: true, totalLines: 100, totalChars: 9999 },
+              isError: false,
+              status: 'done',
+            },
+          })),
           e(ToolExpandedBody, {
             conversationId: 1,
             tool: {
               key: 'edit-1',
               toolName: 'edit',
               input: { path: '/repo/src/app.ts' },
-              presentationMeta: {
-                path: '/repo/src/app.ts',
-                nodeId: 'local',
-                replaced: true,
-                diff,
-              },
+              presentationMeta: { path: '/repo/src/app.ts', nodeId: 'local', replaced: true, diff },
               isError: false,
               status: 'done',
             },
@@ -388,27 +379,21 @@ describe('WebUI conversation UX improvements', () => {
         ),
       )
 
-      const okCopyBtn = host.querySelector('.case-bash-ok .trace-code-head button') as HTMLButtonElement | null
-      const truncCopyBtn = host.querySelector('.case-bash-trunc .trace-code-head button') as HTMLButtonElement | null
-      assert.ok(okCopyBtn !== null && truncCopyBtn !== null)
+      const okCopyBtn = host.querySelector<HTMLButtonElement>('.case-bash-ok .trace-code-head button')!
+      const truncCopyBtn = host.querySelector<HTMLButtonElement>('.case-bash-trunc .trace-code-head button')!
       assert.equal(okCopyBtn.disabled, false)
       assert.equal(truncCopyBtn.disabled, true)
 
-      await act(async () => {
-        okCopyBtn.click()
-        await flushMicrotasks()
-      })
+      await actClick(okCopyBtn)
+      await flushMicrotasks()
       assert.deepEqual(copiedTexts, ['full output\n'])
 
-      const pathLinks = host.querySelectorAll('button.trace-path-link')
-      assert.equal(pathLinks.length, 3, 'all workspace and outside-cwd node paths (/repo/src/app.ts, /outside/secret.txt & src/index.ts) are clickable')
+      const pathLinks = host.querySelectorAll<HTMLButtonElement>('button.trace-path-link')
+      assert.equal(pathLinks.length, 3)
       assert.ok(host.textContent?.includes('/outside/secret.txt'))
 
-      const origFetch = globalThis.fetch
-      globalThis.fetch = (async (input: RequestInfo | URL) => {
-        const url = String(input)
-        const isIndex = url.includes('src%2Findex.ts')
-        const rel = isIndex ? 'src/index.ts' : 'src/app.ts'
+      await withFetchStub(async (input) => {
+        const rel = String(input).includes('src%2Findex.ts') ? 'src/index.ts' : 'src/app.ts'
         return new Response(new Blob(['export const a = 1\n'], { type: 'text/plain; charset=utf-8' }), {
           status: 200,
           headers: {
@@ -417,79 +402,48 @@ describe('WebUI conversation UX improvements', () => {
             'x-helmx-workspace-path': encodeURIComponent(rel),
           },
         })
-      }) as typeof fetch
-      try {
-        await act(async () => {
-          ;(pathLinks[0] as HTMLButtonElement).click()
-          await flushMicrotasks()
-        })
+      }, async () => {
+        await actClick(pathLinks[0])
+        await flushMicrotasks()
         assert.equal(store.getSnapshot().activeModal, null)
-        assert.deepEqual(store.getSnapshot().rightStage.tabs, [
-          {
-            kind: 'file',
-            conversationId: 1,
-            path: 'src/app.ts',
-            startLine: 11,
-          },
-        ])
+        assert.deepEqual(
+          store.getSnapshot().rightStage.tabs,
+          [{ kind: 'file', conversationId: 1, path: 'src/app.ts', startLine: 11 }],
+        )
         assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/app.ts')
 
-        await act(async () => {
-          ;(pathLinks[2] as HTMLButtonElement).click()
-          await flushMicrotasks()
-        })
+        await actClick(pathLinks[2])
+        await flushMicrotasks()
         assert.equal(store.getSnapshot().activeModal, null)
-        assert.deepEqual(store.getSnapshot().rightStage.tabs, [
-          {
-            kind: 'file',
-            conversationId: 1,
-            path: 'src/index.ts',
-            startLine: 42,
-          },
-        ])
+        assert.deepEqual(
+          store.getSnapshot().rightStage.tabs,
+          [{ kind: 'file', conversationId: 1, path: 'src/index.ts', startLine: 42 }],
+        )
         assert.equal(store.getSnapshot().rightStage.previewKey, 'file:1:src/index.ts')
-      } finally {
-        globalThis.fetch = origFetch
-      }
-    } finally {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
-    }
+      })
+    })
   })
 
   it('preserves explicit ThinkingRow user expansion across settlement and sticks to bottom while streaming', async () => {
-    const mounted = await mountWithStore(
+    const pairUi = (t1: string, t2: string, active: boolean) =>
       e('div', null,
-        e(ThinkingRow, {
-          text: 'initial reasoning',
-          conversationId: 1,
-          active: true,
-          defaultOpen: false,
-        }),
-        e(ThinkingRow, {
-          text: 'auto reasoning',
-          conversationId: 1,
-          active: true,
-          defaultOpen: false,
-        }),
-      ),
-    )
+        e(ThinkingRow, { text: t1, conversationId: 1, active, defaultOpen: false }),
+        e(ThinkingRow, { text: t2, conversationId: 1, active, defaultOpen: false }),
+      )
+    const mounted = await mountWithStore(pairUi('initial reasoning', 'auto reasoning', true))
     const { store } = mounted
-
-    const getTriggers = () => mounted.host.querySelectorAll('.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body')
+    const getTriggers = () =>
+      mounted.host.querySelectorAll(
+        '.trace-group > .helmx-timeline-row-container .helmx-timeline-row button.helmx-timeline-row-body'
+      )
     const getBodies = () => mounted.host.querySelectorAll('.thinking-expanded-body')
 
-    // Active rows start expanded (userOverride === null). Collapse then re-open row 0
-    // so row 0 holds explicit userOverride === true while row 1 remains untouched (null).
     assert.equal(getBodies().length, 2)
-    await act(async () => {
-      ;(getTriggers()[0] as HTMLElement).click()
-      await flushMicrotasks()
-    })
+    await actClick(getTriggers()[0])
+    await flushMicrotasks()
     assert.equal(getBodies().length, 1)
-    await act(async () => {
-      ;(getTriggers()[0] as HTMLElement).click()
-      await flushMicrotasks()
-    })
+    await actClick(getTriggers()[0])
+    await flushMicrotasks()
     assert.equal(getBodies().length, 2)
 
     const userOpenedBody = getBodies()[0] as HTMLDivElement
@@ -498,87 +452,39 @@ describe('WebUI conversation UX improvements', () => {
     Object.defineProperties(userOpenedBody, {
       clientHeight: { configurable: true, get: () => 200 },
       scrollHeight: { configurable: true, get: () => mockScrollHeight },
-      scrollTop: {
-        configurable: true,
-        get: () => mockScrollTop,
-        set: (v: number) => { mockScrollTop = v },
-      },
+      scrollTop: { configurable: true, get: () => mockScrollTop, set: (v: number) => { mockScrollTop = v } },
     })
 
-    // Streaming appends text -> sticks to bottom
     mockScrollHeight = 700
-    await mounted.rerender(
-      e(HostStoreProviders, { value: store },
-        e('div', null,
-          e(ThinkingRow, {
-            text: 'initial reasoning\nmore streaming tokens',
-            conversationId: 1,
-            active: true,
-            defaultOpen: false,
-          }),
-          e(ThinkingRow, {
-            text: 'auto reasoning\nmore auto tokens',
-            conversationId: 1,
-            active: true,
-            defaultOpen: false,
-          }),
-        ),
-      ),
-    )
+    await mounted.rerender(e(
+      HostStoreProviders,
+      { value: store },
+      pairUi('initial reasoning\nmore streaming tokens', 'auto reasoning\nmore auto tokens', true),
+    ))
     await flushMicrotasks()
-    assert.equal(mockScrollTop, 700, 'scrolls to bottom while stickToBottom is true')
+    assert.equal(mockScrollTop, 700)
 
-    // User scrolls away > 24px -> pauses stick-to-bottom
     mockScrollTop = 100
     await act(async () => {
       userOpenedBody.dispatchEvent(new Event('scroll'))
       await flushMicrotasks()
     })
     mockScrollHeight = 900
-    await mounted.rerender(
-      e(HostStoreProviders, { value: store },
-        e('div', null,
-          e(ThinkingRow, {
-            text: 'initial reasoning\neven more tokens',
-            conversationId: 1,
-            active: true,
-            defaultOpen: false,
-          }),
-          e(ThinkingRow, {
-            text: 'auto reasoning\nmore auto tokens',
-            conversationId: 1,
-            active: true,
-            defaultOpen: false,
-          }),
-        ),
-      ),
-    )
+    await mounted.rerender(e(
+      HostStoreProviders,
+      { value: store },
+      pairUi('initial reasoning\neven more tokens', 'auto reasoning\nmore auto tokens', true),
+    ))
     await flushMicrotasks()
-    assert.equal(mockScrollTop, 100, 'does not yank scrollTop when user scrolled up')
+    assert.equal(mockScrollTop, 100)
 
-    // Transition active: true -> false:
-    // - first row (explicit userOverride === true) stays expanded!
-    // - second row (untouched userOverride === null) auto-collapses!
-    await mounted.rerender(
-      e(HostStoreProviders, { value: store },
-        e('div', null,
-          e(ThinkingRow, {
-            text: 'initial reasoning\neven more tokens',
-            conversationId: 1,
-            active: false,
-            defaultOpen: false,
-          }),
-          e(ThinkingRow, {
-            text: 'auto reasoning\nmore auto tokens',
-            conversationId: 1,
-            active: false,
-            defaultOpen: false,
-          }),
-        ),
-      ),
-    )
+    await mounted.rerender(e(
+      HostStoreProviders,
+      { value: store },
+      pairUi('initial reasoning\neven more tokens', 'auto reasoning\nmore auto tokens', false),
+    ))
     await flushMicrotasks()
-    assert.equal(getBodies().length, 1, 'explicit user expansion preserved; untouched active thinking collapsed')
+    assert.equal(getBodies().length, 1)
     assert.ok(getBodies()[0]?.textContent?.includes('initial reasoning'))
   })
 
@@ -596,12 +502,7 @@ describe('WebUI conversation UX improvements', () => {
         createdAt: 1_700_000_001_000,
         data: { text: 'Editable target message', origin: 'human' },
       },
-      {
-        kind: 'helmx.input',
-        id: '11',
-        createdAt: 1_700_000_002_000,
-        data: { text: longText, origin: 'human' },
-      },
+      { kind: 'helmx.input', id: '11', createdAt: 1_700_000_002_000, data: { text: longText, origin: 'human' } },
       {
         kind: 'helmx.input',
         id: '12',
@@ -613,34 +514,22 @@ describe('WebUI conversation UX improvements', () => {
         },
       },
     ]
-
-    const editableLatest = lastEditableHumanInput(entries)
-    assert.deepEqual(editableLatest, {
+    assert.deepEqual(lastEditableHumanInput(entries), {
       text: '',
       entryId: 12,
       attachments: [{ id: 'att-only', name: 'only.png', mimeType: 'image/png', size: 123 }],
     })
 
     const { host } = await mountWithStore(
-      e(ConversationTimeline, {
-        conversation: conv,
-        detailEntries: entries,
-        editingEntryId: 10,
-        onRequestEdit: () => {},
-      }),
-      {
-        conversations: [conv],
-        conversationDetails: { 1: { ...conv, entries } },
-      },
+      e(ConversationTimeline, { conversation: conv, detailEntries: entries, editingEntryId: 10, onRequestEdit: noop }),
+      { conversations: [conv], conversationDetails: { 1: { ...conv, entries } } },
     )
 
-    // Scroll timeline away from bottom (wheel up + scroll >240px from bottom) to reveal status pill
-    const timelineEl = host.querySelector('.timeline-scroll') as HTMLDivElement | null
-    assert.ok(timelineEl !== null)
+    const timelineEl = host.querySelector<HTMLDivElement>('.timeline-scroll')!
     Object.defineProperties(timelineEl, {
       clientHeight: { configurable: true, get: () => 300 },
       scrollHeight: { configurable: true, get: () => 1200 },
-      scrollTop: { configurable: true, get: () => 50, set: () => {} },
+      scrollTop: { configurable: true, get: () => 50, set: noop },
     })
     await act(async () => {
       timelineEl.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
@@ -648,40 +537,31 @@ describe('WebUI conversation UX improvements', () => {
       await flushMicrotasks()
     })
 
-    const pillBtn = host.querySelector('.timeline-scroll-bottom-btn')
-    assert.ok(pillBtn !== null, 'scroll bottom button visible')
-    assert.ok(pillBtn.classList.contains('timeline-scroll-bottom-btn--pill'), 'shows compact pill when working/unread')
+    const pillBtn = host.querySelector('.timeline-scroll-bottom-btn')!
+    assert.ok(pillBtn.classList.contains('timeline-scroll-bottom-btn--pill'))
     assert.ok(pillBtn.querySelector('.timeline-scroll-bottom-dot') !== null)
     assert.ok(pillBtn.querySelector('.timeline-scroll-bottom-label') !== null)
 
-    // Editing highlight + released containment
-    const editingRow = host.querySelector('.timeline-human-wrap[data-entry-id="10"]')
-    assert.ok(editingRow?.querySelector('.msg-human-pill-editing') !== null)
-    assert.ok(editingRow?.querySelector('.msg-editing-tag') !== null)
+    const editingRow = host.querySelector('.timeline-human-wrap[data-entry-id="10"]')!
+    assert.ok(editingRow.querySelector('.msg-human-pill-editing') !== null)
+    assert.ok(editingRow.querySelector('.msg-editing-tag') !== null)
 
-    // Long settled human message clamped by default, expands on click
-    const longRow = host.querySelector('.timeline-human-wrap[data-entry-id="11"]')
-    assert.ok(longRow?.querySelector('.msg-human-body-clamped') !== null)
-    const clampBtn = longRow?.querySelector('.msg-human-clamp-btn') as HTMLButtonElement | null
-    assert.ok(clampBtn !== null)
+    const longRow = host.querySelector('.timeline-human-wrap[data-entry-id="11"]')!
+    assert.ok(longRow.querySelector('.msg-human-body-clamped') !== null)
+    const clampBtn = longRow.querySelector<HTMLButtonElement>('.msg-human-clamp-btn')!
     assert.equal(clampBtn.getAttribute('aria-expanded'), 'false')
-    await act(async () => {
-      clampBtn.click()
-      await flushMicrotasks()
-    })
+    await actClick(clampBtn)
+    await flushMicrotasks()
     assert.equal(clampBtn.getAttribute('aria-expanded'), 'true')
-    assert.ok(longRow?.querySelector('.msg-human-body-clamped') === null)
+    assert.ok(longRow.querySelector('.msg-human-body-clamped') === null)
 
-    // Attachment-only human message omits empty .msg-human-pill and Copy button
-    const attachOnlyRow = host.querySelector('.timeline-human-wrap[data-entry-id="12"]')
-    assert.ok(attachOnlyRow !== null)
+    const attachOnlyRow = host.querySelector('.timeline-human-wrap[data-entry-id="12"]')!
     assert.ok(attachOnlyRow.querySelector('.msg-human-pill') === null)
     assert.ok(attachOnlyRow.querySelector('.msg-attachments-wrap') !== null)
     assert.ok(attachOnlyRow.querySelector('.msg-hover-bar button[aria-label="Copy"]') === null)
   })
 
   it('auto-expands clamped human message on highlight and leaves queued agent collapse untouched', async () => {
-    const longText = 'z'.repeat(950)
     const conv = makeConversation()
     const queuedItem: HumanInputItem = {
       kind: 'human',
@@ -697,56 +577,26 @@ describe('WebUI conversation UX improvements', () => {
       kind: 'human',
       key: 'h1',
       entryId: '20',
-      text: longText,
+      text: 'z'.repeat(950),
       origin: 'human',
       fallback: false,
     }
 
-    const { host } = await mountWithStore(
-      e('div', null,
-        e(TimelineHumanMessage, {
-          item: settledItem,
-          conversation: conv,
-          isHighlighted: true,
-          onRequestEdit: () => {},
-          onForkFromHere: async () => {},
-          onWithdrawQueuedEdit: async () => {},
-        }),
-        e(TimelineHumanMessage, {
-          item: queuedItem,
-          conversation: conv,
-          onRequestEdit: () => {},
-          onForkFromHere: async () => {},
-          onWithdrawQueuedEdit: async () => {},
-        }),
-      ),
-    )
-
-    // Highlighted settled message expanded automatically
+    const { host } = await mountWithStore(e(
+      'div',
+      null,
+      humanRow(settledItem, conv, { isHighlighted: true }),
+      humanRow(queuedItem, conv),
+    ))
     const rows = host.querySelectorAll('.msg-human-row')
-    assert.ok(rows[0] !== undefined)
-    assert.ok(rows[0].querySelector('.msg-human-body-clamped') === null)
-    assert.equal(rows[0].querySelector('.msg-human-clamp-btn')?.getAttribute('aria-expanded'), 'true')
-
-    // Queued agent message still uses .msg-human-pill-collapsible (unchanged mechanism)
-    assert.ok(rows[1] !== undefined)
-    assert.ok(rows[1].querySelector('.msg-human-pill-collapsible') !== null)
-    assert.ok(rows[1].querySelector('.msg-human-clamp-btn') === null)
+    assert.ok(rows[0]!.querySelector('.msg-human-body-clamped') === null)
+    assert.equal(rows[0]!.querySelector('.msg-human-clamp-btn')?.getAttribute('aria-expanded'), 'true')
+    assert.ok(rows[1]!.querySelector('.msg-human-pill-collapsible') !== null)
+    assert.ok(rows[1]!.querySelector('.msg-human-clamp-btn') === null)
   })
 
   it('renders integrated CopyButton dropdown on multi-segment AssistantTurnView and metadata Popover', async () => {
-    const origClipboard = navigator.clipboard
-    const copied: string[] = []
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copied.push(text)
-        },
-      },
-    })
-
-    try {
+    await withMockClipboard(async (copied) => {
       const conv = makeConversation()
       const multiTurn: AssistantTurn = {
         kind: 'assistant',
@@ -763,162 +613,86 @@ describe('WebUI conversation UX improvements', () => {
         ],
       }
 
-      const { store, host, rerender } = await mountWithStore(
-        e(AssistantTurnView, {
-          turn: multiTurn,
-          conversation: conv,
-          onForkFromHere: async () => {},
-        }),
-      )
+      const { store, host, rerender } = await mountWithStore(e(
+        AssistantTurnView,
+        { turn: multiTurn, conversation: conv, onForkFromHere: asyncNoop },
+      ))
 
-      // Single copy button (merged menu trigger), zero separate .msg-copy-all-btn
       assert.ok(host.querySelector('button.msg-copy-all-btn') === null)
-      const menuTrigger = host.querySelector('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger') as HTMLButtonElement | null
-      assert.ok(menuTrigger !== null)
+      const menuTrigger =
+        host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button.helmx-copy-menu-trigger')!
       assert.equal(menuTrigger.getAttribute('aria-haspopup'), 'menu')
 
-      await act(async () => {
-        menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-        await flushMicrotasks()
-      })
-      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
-      const firstMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      assert.ok(firstMenuItems[0]?.textContent?.includes('Copy final reply'))
-      assert.ok(firstMenuItems[1]?.textContent?.includes('Copy full response'))
+      const openCopyMenu = async () => {
+        await act(async () => {
+          menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+          await flushMicrotasks()
+        })
+        await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
+        return [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      }
 
-      await act(async () => {
-        firstMenuItems[0]!.click()
-        await flushMicrotasks()
-      })
+      const firstItems = await openCopyMenu()
+      assert.ok(firstItems[0]?.textContent?.includes('Copy final reply'))
+      assert.ok(firstItems[1]?.textContent?.includes('Copy full response'))
+      await actClick(firstItems[0])
+      await flushMicrotasks()
       assert.equal(copied[0], 'Final answer')
-      // Radix closes the menu and returns focus to the trigger from a deferred `setTimeout(0)`; let that finish
-      // before re-opening, otherwise the pending close swallows the next pointerdown and the menu never reappears.
       await flushMacrotask()
 
-      await act(async () => {
-        menuTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
-        await flushMicrotasks()
-      })
-      await waitForCondition(() => document.body.querySelectorAll('[role="menuitem"]').length === 2)
-      const secondMenuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
-      await act(async () => {
-        secondMenuItems[1]!.click()
-        await flushMicrotasks()
-      })
+      const secondItems = await openCopyMenu()
+      await actClick(secondItems[1])
+      await flushMicrotasks()
       assert.equal(copied[1], 'First step intro\n\nFinal answer')
-      // Radix FocusScope returns focus to the closed menu's trigger from a deferred `setTimeout(0)`; flush that
-      // macrotask now so the late `focusin` cannot land after the Popover opens and dismiss it as "focus outside".
       await flushMacrotask()
 
-      const metaTrigger = host.querySelector('button.msg-meta-trigger') as HTMLButtonElement | null
-      assert.ok(metaTrigger !== null)
-      await act(async () => {
-        metaTrigger.click()
-        await flushMicrotasks()
-      })
-
+      await actClick(host.querySelector<HTMLButtonElement>('button.msg-meta-trigger'))
+      await flushMicrotasks()
       await waitForCondition(() => document.body.querySelector('.msg-meta-popover') !== null)
-      const pop = document.body.querySelector('.msg-meta-popover')
-      assert.ok(pop?.textContent?.includes('openai/gpt-5'))
-      assert.ok(pop?.textContent?.includes('high'))
+      const pop = document.body.querySelector('.msg-meta-popover')!
+      assert.ok(pop.textContent?.includes('openai/gpt-5') && pop.textContent?.includes('high'))
 
-      // Single-segment AssistantTurnView collapses back to direct one-click copy
       const singleTurn: AssistantTurn = {
         ...multiTurn,
         key: 't2',
         segments: [{ kind: 'text', key: 's1', text: 'Only reply' }],
       }
-      await rerender(
-        e(HostStoreProviders, { value: store },
-          e(AssistantTurnView, {
-            turn: singleTurn,
-            conversation: conv,
-            onForkFromHere: async () => {},
-          }),
-        ),
-      )
+      await rerender(e(
+        HostStoreProviders,
+        { value: store },
+        e(AssistantTurnView, { turn: singleTurn, conversation: conv, onForkFromHere: asyncNoop }),
+      ))
       await flushMicrotasks()
-      const directCopyBtn = host.querySelector('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]') as HTMLButtonElement | null
-      assert.ok(directCopyBtn !== null)
+      const directCopyBtn =
+        host.querySelector<HTMLButtonElement>('.msg-ai-footer .msg-hover-bar button[aria-label="Copy"]')!
       assert.equal(directCopyBtn.getAttribute('aria-haspopup'), null)
-      await act(async () => {
-        directCopyBtn.click()
-        await flushMicrotasks()
-      })
+      await actClick(directCopyBtn)
+      await flushMicrotasks()
       assert.equal(copied[2], 'Only reply')
-    } finally {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
-    }
+    })
   })
 
   it('previews Composer image thumbnail in ImageLightboxModal and enables pure-attachment sends', async () => {
     const emptyDraft: StandbyDraftState = {
       ...EMPTY_STANDBY_DRAFT,
       model: 'openai/gpt-5',
-      uploaded: [
-        { artifactId: 'up-1', name: 'snap.png', size: 512, mimeType: 'image/png' },
-      ],
+      uploaded: [{ artifactId: 'up-1', name: 'snap.png', size: 512, mimeType: 'image/png' }],
     }
-
     const profile: Profile = { id: 'assistant', name: 'Assistant' }
-    const textareaRef = React.createRef<HTMLTextAreaElement | null>()
 
     const { host } = await mountWithStore(
-      e('div', null,
-        e(ComposerInputShell, {
-          attachments: [
-            {
-              key: 'img-1',
-              name: 'preview.png',
-              size: 4096,
-              icon: 'image',
-              previewUrl: 'blob:local-preview',
-              onRemove: () => {},
-            },
-          ],
-          draft: {
-            textareaRef,
-            ariaLabel: 'Message',
-            value: '',
-            placeholder: 'Ask',
-            onTextChange: () => {},
-            onKeyUp: () => {},
-            onClick: () => {},
-            onKeyDown: () => {},
-            onPaste: () => {},
-          },
-          dnd: {
-            dragging: false,
-            onDragEnter: () => {},
-            onDragOver: () => {},
-            onDragLeave: () => {},
-            onDrop: () => {},
-          },
-          plusMenu: {
-            fileInputRef: React.createRef<HTMLInputElement | null>(),
-            uploadButtonLabel: 'Upload',
-            onOpenFilePicker: () => {},
-            onFileInputChange: () => {},
-          },
-          completions: {
-            slashOpen: false,
-            popoverQuery: '',
-            slashMenuItems: [],
-            onPickSlash: () => {},
-            onCloseSlash: () => {},
-            completionOpen: false,
-            completionTrigger: '@',
-            completionSnapshot: {
-              hasSources: false,
-              items: [],
-              total: 0,
-              truncated: false,
-              loading: false,
-              errors: [],
-            },
-            onPickCompletion: () => {},
-            onCloseCompletion: () => {},
-          },
+      e(
+        'div',
+        null,
+        e(ComposerInputShell, makeShellProps({
+          attachments: [{
+            key: 'img-1',
+            name: 'preview.png',
+            size: 4096,
+            icon: 'image',
+            previewUrl: 'blob:local-preview',
+            onRemove: noop,
+          }],
           slots: {
             modelPicker: e('span', null, 'model'),
             sendControls: e(ComposerSendControls, {
@@ -929,11 +703,11 @@ describe('WebUI conversation UX improvements', () => {
               envBlocker: { blocked: false, reason: null },
               text: '',
               hasAttachments: true,
-              send: async () => {},
-              abortTurn: async () => {},
+              send: asyncNoop,
+              abortTurn: asyncNoop,
             }),
           },
-        }),
+        })),
         e(StandbyComposer, {
           draftKey: 'primary:assistant',
           draft: emptyDraft,
@@ -944,37 +718,34 @@ describe('WebUI conversation UX improvements', () => {
           anchoredConversation: undefined,
           runningCommand: null,
           slashPluginCommands: [],
-          onRunPluginCommand: () => {},
+          onRunPluginCommand: noop,
           textareaRef: React.createRef<HTMLTextAreaElement | null>(),
-          onSend: () => {},
-          onAddFiles: () => {},
-          onResetEnvToDefault: () => {},
+          onSend: noop,
+          onAddFiles: noop,
+          onResetEnvToDefault: noop,
         }),
       ),
       {
         profiles: [profile],
-        models: [{ id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', available: true, thinkingLevels: ['off', 'high'] }],
+        models: [{
+          id: 'openai/gpt-5',
+          provider: 'openai',
+          modelId: 'gpt-5',
+          available: true,
+          thinkingLevels: ['off', 'high'],
+        }],
       },
     )
 
-    // Thumbnail preview button opens local ImageLightboxModal
-    const thumbPreviewBtn = host.querySelector('button.composer-att-thumb-btn') as HTMLButtonElement | null
-    assert.ok(thumbPreviewBtn !== null, 'image thumbnail preview button rendered')
-    await act(async () => {
-      thumbPreviewBtn.click()
-      await flushMicrotasks()
-    })
-    assert.ok(document.body.querySelector('.image-lightbox-stage') !== null, 'composer preview opens ImageLightboxModal')
+    await actClick(host.querySelector<HTMLButtonElement>('button.composer-att-thumb-btn'))
+    await flushMicrotasks()
+    assert.ok(document.body.querySelector('.image-lightbox-stage') !== null)
 
-    // Both active ComposerSendControls and StandbyComposer allow empty-text send when attachments exist
-    const sendBtns = host.querySelectorAll('button.btn-send')
-    assert.equal(sendBtns.length, 2)
-    assert.equal((sendBtns[0] as HTMLButtonElement).disabled, false)
-    assert.equal((sendBtns[1] as HTMLButtonElement).disabled, false)
+    const sendBtns = [...host.querySelectorAll<HTMLButtonElement>('button.btn-send')]
+    assert.deepEqual(sendBtns.map((b) => b.disabled), [false, false])
   })
 
   it('P2-3：折叠长人类消息保留可见预览区非 inert，并在内部可聚焦控件聚焦时自动展开', async () => {
-    const conv = makeConversation()
     const clampedWithLink: HumanInputItem = {
       kind: 'human',
       key: 'h-focus',
@@ -983,105 +754,36 @@ describe('WebUI conversation UX improvements', () => {
       origin: 'human',
       fallback: false,
     }
-    const { host } = await mountWithStore(
-      e(TimelineHumanMessage, {
-        item: clampedWithLink,
-        conversation: conv,
-        onRequestEdit: () => {},
-        onForkFromHere: async () => {},
-        onWithdrawQueuedEdit: async () => {},
-      }),
-    )
-    const bodyWrap = host.querySelector<HTMLElement>('.msg-human-body-wrap')
-    const clampBtn = host.querySelector<HTMLButtonElement>('.msg-human-clamp-btn')
-    const link = host.querySelector<HTMLAnchorElement>('.msg-human-body-wrap a')
-    assert.ok(bodyWrap !== null && clampBtn !== null && link !== null)
+    const { host } = await mountWithStore(humanRow(clampedWithLink, makeConversation()))
+    const bodyWrap = host.querySelector<HTMLElement>('.msg-human-body-wrap')!
+    const clampBtn = host.querySelector<HTMLButtonElement>('.msg-human-clamp-btn')!
+    const link = host.querySelector<HTMLAnchorElement>('.msg-human-body-wrap a')!
     assert.ok(bodyWrap.classList.contains('msg-human-body-clamped'))
-    assert.equal(bodyWrap.hasAttribute('inert'), false, '可见预览区不得加 inert')
+    assert.equal(bodyWrap.hasAttribute('inert'), false)
     assert.equal(clampBtn.getAttribute('aria-expanded'), 'false')
 
     await act(async () => {
       link.focus()
       await flushMicrotasks()
     })
-    assert.equal(clampBtn.getAttribute('aria-expanded'), 'true', '内部链接获得焦点时应自动展开')
+    assert.equal(clampBtn.getAttribute('aria-expanded'), 'true')
     assert.equal(bodyWrap.classList.contains('msg-human-body-clamped'), false)
   })
 
   it('P3-1：Composer + 触发器回归 IconButton size="sm" 共享 28px 档位且保留 .composer-plus-trigger', async () => {
-    const { host } = await mountWithStore(
-      e(ComposerInputShell, {
-        attachments: [],
-        shortcuts: { panel: 'primary', active: true },
-        draft: {
-          textareaRef: React.createRef<HTMLTextAreaElement | null>(),
-          ariaLabel: 'Draft',
-          value: '',
-          placeholder: 'Type…',
-          onTextChange: () => {},
-          onKeyUp: () => {},
-          onClick: () => {},
-          onKeyDown: () => {},
-          onPaste: () => {},
-        },
-        dnd: {
-          dragging: false,
-          onDragEnter: () => {},
-          onDragOver: () => {},
-          onDragLeave: () => {},
-          onDrop: () => {},
-        },
-        plusMenu: {
-          fileInputRef: React.createRef<HTMLInputElement | null>(),
-          uploadButtonLabel: 'Upload',
-          onOpenFilePicker: () => {},
-          onFileInputChange: () => {},
-          renderSlot: () => null,
-        },
-        completions: {
-          slashOpen: false,
-          popoverQuery: '',
-          slashMenuItems: [],
-          onPickSlash: () => {},
-          onCloseSlash: () => {},
-          completionOpen: false,
-          completionTrigger: '@',
-          completionSnapshot: {
-            hasSources: false,
-            items: [],
-            total: 0,
-            truncated: false,
-            loading: false,
-            errors: [],
-          },
-          onPickCompletion: () => {},
-          onCloseCompletion: () => {},
-        },
-        slots: {
-          modelPicker: e('span', null, 'model'),
-          sendControls: e(ComposerSendControls, {
-            working: false,
-            editingEntryId: null,
-            sending: false,
-            uploading: 0,
-            envBlocker: { blocked: false, reason: null },
-            text: '',
-            hasAttachments: false,
-            send: async () => {},
-            abortTurn: async () => {},
-          }),
-        },
-      }),
-    )
-    const plusBtn = host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')
-    assert.ok(plusBtn !== null)
-    assert.equal(plusBtn.classList.contains('composer-icon-button'), false, '不再携带旧 26px 覆写类')
-    assert.equal(plusBtn.classList.contains('btn-icon-sm'), true, '使用共享 IconButton size="sm" 28px 档位')
+    const base = makeShellProps({ shortcuts: { panel: 'primary', active: true } })
+    const { host } = await mountWithStore(e(
+      ComposerInputShell,
+      { ...base, plusMenu: { ...base.plusMenu, renderSlot: () => null } },
+    ))
+    const plusBtn = host.querySelector<HTMLButtonElement>('button.composer-plus-trigger')!
+    assert.equal(plusBtn.classList.contains('composer-icon-button'), false)
+    assert.equal(plusBtn.classList.contains('btn-icon-sm'), true)
   })
 
   it('zooms ImageLightboxModal and FilePreviewBody images via crisp layout dimensions instead of CSS scale() bitmap stretch', async () => {
-    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
-    const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const origW = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    const origH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
     Object.defineProperties(HTMLElement.prototype, {
       clientWidth: { configurable: true, get: () => 1048 },
       clientHeight: { configurable: true, get: () => 648 },
@@ -1089,13 +791,10 @@ describe('WebUI conversation UX improvements', () => {
 
     try {
       const { host } = await mountWithStore(
-        e('div', null,
-          e(ImageLightboxModal, {
-            src: 'blob:lightbox-hires',
-            alt: 'Architecture HD',
-            inline: true,
-            onClose: () => {},
-          }),
+        e(
+          'div',
+          null,
+          e(ImageLightboxModal, { src: 'blob:lightbox-hires', alt: 'Architecture HD', inline: true, onClose: noop }),
           e(FilePreviewBody, {
             name: 'chart.png',
             mime: 'image/png',
@@ -1113,15 +812,12 @@ describe('WebUI conversation UX improvements', () => {
 
       const lightboxImg = host.querySelector<HTMLImageElement>('img.image-lightbox-img')!
       const artifactImg = host.querySelector<HTMLImageElement>('img.preview-modal-image')!
-      assert.ok(lightboxImg !== null && artifactImg !== null)
-
       for (const img of [lightboxImg, artifactImg]) {
-        Object.defineProperties(img, {
-          naturalWidth: { configurable: true, value: 2400 },
-          naturalHeight: { configurable: true, value: 1200 },
-        })
+        Object.defineProperties(
+          img,
+          { naturalWidth: { configurable: true, value: 2400 }, naturalHeight: { configurable: true, value: 1200 } },
+        )
       }
-
       await act(async () => {
         lightboxImg.dispatchEvent(new Event('load'))
         artifactImg.dispatchEvent(new Event('load'))
@@ -1130,31 +826,25 @@ describe('WebUI conversation UX improvements', () => {
 
       const lightboxPlane = host.querySelector<HTMLDivElement>('.image-lightbox-stage .helmx-zoom-plane')!
       const artifactPlane = host.querySelector<HTMLDivElement>('.preview-modal-image-stage .helmx-zoom-plane')!
-      assert.ok(lightboxPlane.classList.contains('helmx-zoom-plane-sized'), 'lightbox switches to layout-sized plane')
-      assert.ok(artifactPlane.classList.contains('helmx-zoom-plane-sized'), 'file preview switches to layout-sized plane')
-      assert.equal(lightboxPlane.style.width, '1000px')
-      assert.equal(lightboxPlane.style.height, '500px')
-      assert.equal(lightboxPlane.style.transform, 'translate(0px, 0px)')
+      for (const plane of [lightboxPlane, artifactPlane]) {
+        assert.ok(plane.classList.contains('helmx-zoom-plane-sized'))
+        assert.equal(plane.style.width, '1000px')
+        assert.equal(plane.style.height, '500px')
+        assert.equal(plane.style.transform, 'translate(0px, 0px)')
+      }
 
-      const lightboxZoomIn = host.querySelector<HTMLButtonElement>('.image-lightbox-stage button[aria-label*="Zoom in"], .image-lightbox-stage button[aria-label*="放大"]')!
-      const artifactZoomIn = host.querySelector<HTMLButtonElement>('.preview-modal-image-stage button[aria-label*="Zoom in"], .preview-modal-image-stage button[aria-label*="放大"]')!
-      assert.ok(lightboxZoomIn !== null && artifactZoomIn !== null)
-
-      await act(async () => {
-        lightboxZoomIn.click()
-        artifactZoomIn.click()
-      })
-
-      assert.equal(lightboxPlane.style.width, '1200px', 'lightbox zoom-in expands layout width directly (1000 * 1.2)')
-      assert.equal(lightboxPlane.style.height, '600px', 'lightbox zoom-in expands layout height directly (500 * 1.2)')
-      assert.equal(lightboxPlane.style.transform, 'translate(0px, 0px)', 'lightbox transform keeps pure translate without scale()')
-      assert.equal(artifactPlane.style.width, '1200px', 'artifact zoom-in expands layout width directly (1000 * 1.2)')
-      assert.equal(artifactPlane.style.height, '600px', 'artifact zoom-in expands layout height directly (500 * 1.2)')
-      assert.equal(artifactPlane.style.transform, 'translate(0px, 0px)', 'artifact transform keeps pure translate without scale()')
+      const zoomInSel = 'button[aria-label*="Zoom in"], button[aria-label*="放大"]'
+      await actClick(host.querySelector<HTMLButtonElement>(`.image-lightbox-stage ${zoomInSel}`))
+      await actClick(host.querySelector<HTMLButtonElement>(`.preview-modal-image-stage ${zoomInSel}`))
+      for (const plane of [lightboxPlane, artifactPlane]) {
+        assert.equal(plane.style.width, '1200px')
+        assert.equal(plane.style.height, '600px')
+        assert.equal(plane.style.transform, 'translate(0px, 0px)')
+      }
     } finally {
-      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+      if (origW) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origW)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
-      if (origClientHeight) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+      if (origH) Object.defineProperty(HTMLElement.prototype, 'clientHeight', origH)
       else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientHeight
     }
   })
@@ -1163,41 +853,72 @@ describe('WebUI conversation UX improvements', () => {
     const conv = makeConversation({ id: 77 })
     const openedTargets: Array<{ target: unknown; opts: unknown }> = []
     const editRequests: EditRequestTarget[] = []
-    const origClipboard = navigator.clipboard
-    const copiedTexts: string[] = []
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copiedTexts.push(text)
-        },
-      },
-    })
 
-    try {
+    await withMockClipboard(async (copiedTexts) => {
       const store = makeMountedStore({
         locale: 'zh-CN',
         conversations: [conv],
         skills: [
-          {
-            id: 'git-commit',
-            name: 'Git Commit',
-            description: 'Generate commit message',
-            references: [],
-            source: 'data',
-          },
-          {
-            id: 'review',
-            name: 'Code Review',
-            description: 'Review changes',
-            references: [],
-            source: 'data',
-          },
+          makeSkill({ id: 'git-commit', name: 'Git Commit', description: 'Generate commit message', source: 'data' }),
+          makeSkill({ id: 'review', name: 'Code Review', description: 'Review changes', source: 'data' }),
         ],
       })
-      store.actions.openTarget = ((target: unknown, opts: unknown) => {
-        openedTargets.push({ target, opts })
-      }) as typeof store.actions.openTarget
+      store.actions.openTarget =
+        ((
+          target: unknown,
+          opts: unknown,
+        ) => { openedTargets.push({ target, opts }) }) as typeof store.actions.openTarget
+
+      const items: HumanInputItem[] = [
+        {
+          kind: 'human',
+          key: 'h-skill-with-body',
+          entryId: '101',
+          text: '/skill:git-commit 请帮我检查 staged diff',
+          origin: 'human',
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-skill-multi',
+          entryId: '102',
+          text: '/skill:git-commit /skill:review 请审查',
+          origin: 'human',
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-skill-bare',
+          entryId: '103',
+          text: '/skill:git-commit',
+          origin: 'human',
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-skill-unknown-id',
+          entryId: '104',
+          text: '/skill:unknown-skill do it',
+          origin: 'human',
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-skill-mid-sentence',
+          entryId: '105',
+          text: '请看 /skill:git-commit',
+          origin: 'human',
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-agent-raw',
+          entryId: '106',
+          text: '/skill:git-commit automated report',
+          origin: 'agent',
+          fallback: false,
+        },
+      ]
 
       const mounted = await mountDomRoot(
         e(
@@ -1206,177 +927,72 @@ describe('WebUI conversation UX improvements', () => {
           e(
             'div',
             { 'data-helmx-panel': 'split' },
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-with-body',
-                entryId: '101',
-                text: '/skill:git-commit 请帮我检查 staged diff',
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-multi',
-                entryId: '102',
-                text: '/skill:git-commit /skill:review 请审查',
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-bare',
-                entryId: '103',
-                text: '/skill:git-commit',
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-unknown-id',
-                entryId: '104',
-                text: '/skill:unknown-skill do it',
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-mid-sentence',
-                entryId: '105',
-                text: '请看 /skill:git-commit',
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-agent-raw',
-                entryId: '106',
-                text: '/skill:git-commit automated report',
-                origin: 'agent',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: () => {},
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
+            ...items.map((item) => humanRow(item, conv, { onRequestEdit: (t) => editRequests.push(t) })),
           ),
         ),
       )
       mountedRoots.push(mounted)
       await flushMicrotasks()
-      const { host } = mounted
 
-      const rows = host.querySelectorAll('.msg-human-row')
+      const rows = mounted.host.querySelectorAll('.msg-human-row')
       assert.equal(rows.length, 6)
 
-      // 1. Single skill + remainder: chip renders in .msg-human-leading-chips above the body, body shows only remainder
-      const row1 = rows[0]!
-      const chipsRow1 = row1.querySelector('.msg-human-leading-chips')
-      assert.ok(chipsRow1 !== null, 'skill chip renders in .msg-human-leading-chips above the body')
-      const chip1 = chipsRow1.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
-      assert.ok(chip1 !== null, 'renders .msg-human-skill-chip inside .msg-human-leading-chips')
+      const chip1 = rows[0]!.querySelector<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')!
       assert.equal(chip1.textContent?.trim(), 'Git Commit (git-commit)')
       assert.equal(chip1.title, '查看技能：/skill:git-commit')
-      const body1 = row1.querySelector('.msg-ai-body')
-      assert.ok(body1 !== null, 'renders remainder Markdown body')
-      assert.ok(body1.querySelector('.msg-human-skill-chip') === null, 'skill chip does not render inside .msg-ai-body')
+      const body1 = rows[0]!.querySelector('.msg-ai-body')!
+      assert.ok(body1.querySelector('.msg-human-skill-chip') === null)
       assert.equal(body1.textContent?.trim(), '请帮我检查 staged diff')
-      assert.ok(!body1.textContent?.includes('/skill:'), 'the leading /skill: token is stripped from the displayed body')
 
-      await act(async () => {
-        chip1.click()
-      })
-      assert.equal(openedTargets.length, 0, 'skill chip click opens preview modal instead of navigating directly')
-      assert.deepEqual(store.getSnapshot().activeModal, {
-        kind: 'skill-preview',
-        skillId: 'git-commit',
-        conversationId: 77,
-      })
+      await actClick(chip1)
+      assert.equal(openedTargets.length, 0)
+      assert.deepEqual(
+        store.getSnapshot().activeModal,
+        { kind: 'skill-preview', skillId: 'git-commit', conversationId: 77 },
+      )
 
-      // Copy & Edit remain 100% lossless (original text including the raw token)
-      const copyBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]')
-      assert.ok(copyBtn !== null, 'copy button present')
-      await act(async () => {
-        copyBtn.click()
-      })
+      await actClick(
+        rows[0]!.querySelector<HTMLButtonElement>(
+          '.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]'
+        )
+      )
       assert.equal(copiedTexts[0], '/skill:git-commit 请帮我检查 staged diff')
 
-      const editBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]')
-      assert.ok(editBtn !== null, 'edit button present')
-      await act(async () => {
-        editBtn.click()
-      })
-      assert.deepEqual(editRequests[0], {
-        text: '/skill:git-commit 请帮我检查 staged diff',
-        entryId: 101,
-      })
+      await actClick(
+        rows[0]!.querySelector<HTMLButtonElement>(
+          '.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]'
+        )
+      )
+      assert.deepEqual(editRequests[0], { text: '/skill:git-commit 请帮我检查 staged diff', entryId: 101 })
 
-      // 2. Multiple leading skills: chips in invocation order inside .msg-human-leading-chips, body keeps only the task text
-      const row2 = rows[1]!
-      const chips2 = [...row2.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
-      assert.equal(chips2.length, 2)
-      assert.equal(chips2[0]!.textContent?.trim(), 'Git Commit (git-commit)')
-      assert.equal(chips2[0]!.title, '查看技能：/skill:git-commit')
-      assert.equal(chips2[1]!.textContent?.trim(), 'Code Review (review)')
-      assert.equal(chips2[1]!.title, '查看技能：/skill:review')
-      assert.equal(row2.querySelector('.msg-ai-body')?.textContent?.trim(), '请审查')
+      const chips2 =
+        [...rows[1]!.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
+      assert.deepEqual(chips2.map((c) => [c.textContent?.trim(), c.title]), [
+        ['Git Commit (git-commit)', '查看技能：/skill:git-commit'],
+        ['Code Review (review)', '查看技能：/skill:review'],
+      ])
+      assert.equal(rows[1]!.querySelector('.msg-ai-body')?.textContent?.trim(), '请审查')
 
-      // 3. Bare /skill:git-commit renders only the leading chips row, without an empty Markdown body
-      const row3 = rows[2]!
-      const chips3 = [...row3.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
+      const chips3 =
+        [...rows[2]!.querySelectorAll<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')]
       assert.equal(chips3.length, 1)
       assert.equal(chips3[0]!.textContent?.trim(), 'Git Commit (git-commit)')
-      assert.ok(row3.querySelector('.msg-ai-body') === null)
+      assert.ok(rows[2]!.querySelector('.msg-ai-body') === null)
 
-      // 4. Unknown skill id still renders a chip labelled with the raw id in .msg-human-leading-chips
-      const chip4 = rows[3]!.querySelector<HTMLButtonElement>('.msg-human-leading-chips button.msg-human-skill-chip')
-      assert.ok(chip4 !== null)
-      assert.equal(chip4.textContent?.trim(), 'unknown-skill')
+      assert.equal(
+        rows[3]!.querySelector<HTMLButtonElement>(
+          '.msg-human-leading-chips button.msg-human-skill-chip'
+        )?.textContent?.trim(),
+        'unknown-skill',
+      )
       assert.equal(rows[3]!.querySelector('.msg-ai-body')?.textContent?.trim(), 'do it')
 
-      // 5. Mid-sentence /skill: is never converted (no chip, raw text kept)
-      const row5 = rows[4]!
-      assert.ok(row5.querySelector('button.msg-human-skill-chip') === null)
-      assert.equal(row5.querySelector('.msg-ai-body')?.textContent?.trim(), '请看 /skill:git-commit')
+      assert.ok(rows[4]!.querySelector('button.msg-human-skill-chip') === null)
+      assert.equal(rows[4]!.querySelector('.msg-ai-body')?.textContent?.trim(), '请看 /skill:git-commit')
 
-      // 6. origin='agent' never converts a leading /skill: into a chip
-      const row6 = rows[5]!
-      assert.ok(row6.querySelector('button.msg-human-skill-chip') === null)
-      assert.equal(row6.querySelector('.msg-ai-body')?.textContent?.trim(), '/skill:git-commit automated report')
-    } finally {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
-    }
+      assert.ok(rows[5]!.querySelector('button.msg-human-skill-chip') === null)
+      assert.equal(rows[5]!.querySelector('.msg-ai-body')?.textContent?.trim(), '/skill:git-commit automated report')
+    })
   })
 
   it('TimelineHumanMessage renders structured references alongside .msg-human-skill-chip, opens workspace preview and target split nav, and preserves Copy/Edit', async () => {
@@ -1384,37 +1000,22 @@ describe('WebUI conversation UX improvements', () => {
     const previewRequests: Array<Record<string, unknown>> = []
     const openTargetRequests: Array<{ target: unknown; opts: unknown }> = []
     const editRequests: EditRequestTarget[] = []
-    const origClipboard = navigator.clipboard
-    const copiedTexts: string[] = []
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: {
-        writeText: async (text: string) => {
-          copiedTexts.push(text)
-        },
-      },
-    })
 
-    try {
+    await withMockClipboard(async (copiedTexts) => {
       const store = makeMountedStore({
         locale: 'zh-CN',
         conversations: [conv],
-        skills: [
-          {
-            id: 'git-commit',
-            name: 'Git Commit',
-            description: 'Generate commit message',
-            references: [],
-            source: 'data',
-          },
-        ],
+        skills: [makeSkill({
+          id: 'git-commit',
+          name: 'Git Commit',
+          description: 'Generate commit message',
+          source: 'data',
+        })],
       })
-      ;(store.actions as unknown as { openFilePreview: (req: Record<string, unknown>) => void }).openFilePreview = (req) => {
-        previewRequests.push(req)
-      }
-      ;(store.actions as unknown as { openTarget: (target: unknown, opts?: unknown) => void }).openTarget = (target, opts) => {
-        openTargetRequests.push({ target, opts })
-      }
+      ;(store.actions as unknown as { openFilePreview: (req: Record<string, unknown>) => void }).openFilePreview =
+        (req) => { previewRequests.push(req) }
+      ;(store.actions as unknown as { openTarget: (target: unknown, opts?: unknown) => void }).openTarget =
+        (target, opts) => { openTargetRequests.push({ target, opts }) }
 
       const workspaceRef = {
         provider: 'core:workspace',
@@ -1431,13 +1032,37 @@ describe('WebUI conversation UX improvements', () => {
         icon: 'book-open',
         target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
       }
-      const staticRef = {
-        provider: 'plugin:misc',
-        id: 'item-1',
-        label: 'Static Ref',
-      }
+      const staticRef = { provider: 'plugin:misc', id: 'item-1', label: 'Static Ref' }
       const combinedText = '/skill:git-commit\n请检查改动'
-      const externalText = '[Docs](https://example.com/docs)\n\nCheck online'
+
+      const items: HumanInputItem[] = [
+        {
+          kind: 'human',
+          key: 'h-skill-and-refs',
+          entryId: '201',
+          text: combinedText,
+          origin: 'human',
+          references: [workspaceRef, pluginTargetRef],
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-ref-only',
+          entryId: '202',
+          text: '',
+          origin: 'human',
+          references: [pluginTargetRef, staticRef],
+          fallback: false,
+        },
+        {
+          kind: 'human',
+          key: 'h-external',
+          entryId: '203',
+          text: '[Docs](https://example.com/docs)\n\nCheck online',
+          origin: 'human',
+          fallback: false,
+        },
+      ]
 
       const mounted = await mountDomRoot(
         e(
@@ -1446,80 +1071,30 @@ describe('WebUI conversation UX improvements', () => {
           e(
             'div',
             { 'data-helmx-panel': 'split' },
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-skill-and-refs',
-                entryId: '201',
-                text: combinedText,
-                origin: 'human',
-                references: [workspaceRef, pluginTargetRef],
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: (target) => editRequests.push(target),
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-ref-only',
-                entryId: '202',
-                text: '',
-                origin: 'human',
-                references: [pluginTargetRef, staticRef],
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: () => {},
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
-            e(TimelineHumanMessage, {
-              item: {
-                kind: 'human',
-                key: 'h-external',
-                entryId: '203',
-                text: externalText,
-                origin: 'human',
-                fallback: false,
-              },
-              conversation: conv,
-              onRequestEdit: () => {},
-              onForkFromHere: async () => {},
-              onWithdrawQueuedEdit: async () => {},
-            }),
+            ...items.map((item) => humanRow(item, conv, { onRequestEdit: (t) => editRequests.push(t) })),
           ),
         ),
       )
       mountedRoots.push(mounted)
       await flushMicrotasks()
-      const { host } = mounted
-      const rows = host.querySelectorAll('.msg-human-row')
+
+      const rows = mounted.host.querySelectorAll('.msg-human-row')
       assert.equal(rows.length, 3)
 
-      // 1. Skill chip and reference chips render together in .msg-human-leading-chips above the body
-      const row1 = rows[0]!
-      const chipsRow = row1.querySelector('.msg-human-leading-chips')
-      assert.ok(chipsRow !== null)
-      const skillChip = chipsRow.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')
-      assert.ok(skillChip !== null, 'renders .msg-human-skill-chip inside .msg-human-leading-chips')
-      assert.equal(skillChip.textContent?.trim(), 'Git Commit (git-commit)')
+      const chipsRow = rows[0]!.querySelector('.msg-human-leading-chips')!
+      assert.equal(
+        chipsRow.querySelector<HTMLButtonElement>('button.msg-human-skill-chip')?.textContent?.trim(),
+        'Git Commit (git-commit)',
+      )
       const refChips = [...chipsRow.querySelectorAll<HTMLButtonElement>('button.msg-human-file-chip')]
-      assert.equal(refChips.length, 2, 'renders both reference chips')
-      assert.equal(refChips[0]!.textContent?.trim(), 'App Entry')
-      assert.equal(refChips[0]!.getAttribute('title'), 'App Entry — src/app.ts')
-      assert.equal(refChips[1]!.textContent?.trim(), 'Vault Overview')
-      assert.equal(refChips[1]!.getAttribute('title'), 'Vault Overview — Docs · topics/overview.md')
-      const body1 = row1.querySelector('.msg-ai-body')
-      assert.ok(body1 !== null, 'renders Markdown body')
-      assert.ok(body1.querySelector('.msg-human-skill-chip') === null, 'skill chip does not render inside .msg-ai-body')
-      assert.equal(body1.textContent?.trim(), '请检查改动')
+      assert.deepEqual(refChips.map((c) => [c.textContent?.trim(), c.getAttribute('title')]), [
+        ['App Entry', 'App Entry — src/app.ts'],
+        ['Vault Overview', 'Vault Overview — Docs · topics/overview.md'],
+      ])
+      const body1 = rows[0]!.querySelector('.msg-ai-body')!
+      assert.ok(body1.querySelector('.msg-human-skill-chip') === null && body1.textContent?.trim() === '请检查改动')
 
-      // Clicking core:workspace ref prefetches and calls openFilePreview with parsed line range
-      const origFetch = globalThis.fetch
-      globalThis.fetch = (async () =>
+      await withFetchStub(async () =>
         new Response(new Blob(['export {}\n'], { type: 'text/plain; charset=utf-8' }), {
           status: 200,
           headers: {
@@ -1527,64 +1102,43 @@ describe('WebUI conversation UX improvements', () => {
             'x-helmx-inside-cwd': '1',
             'x-helmx-workspace-path': encodeURIComponent('src/app.ts'),
           },
-        })) as typeof fetch
-      try {
-        await act(async () => {
-          refChips[0]!.click()
-          await flushMicrotasks()
-        })
-      } finally {
-        globalThis.fetch = origFetch
-      }
-      assert.deepEqual(previewRequests[0], {
-        conversationId: 77,
-        path: 'src/app.ts',
-        startLine: 10,
-        endLine: 20,
+        }),
+      async () => {
+        await actClick(refChips[0])
+        await flushMicrotasks()
       })
+      assert.deepEqual(previewRequests[0], { conversationId: 77, path: 'src/app.ts', startLine: 10, endLine: 20 })
 
-      // Clicking target-bearing ref calls openTarget(target, { split: true })
-      await act(async () => {
-        refChips[1]!.click()
-      })
-      assert.deepEqual(openTargetRequests[0], {
-        target: 'screen:plugin:docs/library?path=topics%2Foverview.md',
-        opts: { split: true },
-      })
+      await actClick(refChips[1])
+      assert.deepEqual(
+        openTargetRequests[0],
+        { target: 'screen:plugin:docs/library?path=topics%2Foverview.md', opts: { split: true } },
+      )
 
-      const copyBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]')
-      assert.ok(copyBtn !== null)
-      await act(async () => {
-        copyBtn.click()
-      })
+      await actClick(
+        rows[0]!.querySelector<HTMLButtonElement>(
+          '.msg-hover-bar button[aria-label*="复制"], .msg-hover-bar button[aria-label*="Copy"]'
+        )
+      )
       assert.equal(copiedTexts[0], combinedText)
+      await actClick(
+        rows[0]!.querySelector<HTMLButtonElement>(
+          '.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]'
+        )
+      )
+      assert.deepEqual(
+        editRequests[0],
+        { text: combinedText, entryId: 201, references: [workspaceRef, pluginTargetRef] },
+      )
 
-      const editBtn = row1.querySelector<HTMLButtonElement>('.msg-hover-bar button[aria-label*="编辑"], .msg-hover-bar button[aria-label*="Edit"]')
-      assert.ok(editBtn !== null)
-      await act(async () => {
-        editBtn.click()
-      })
-      assert.deepEqual(editRequests[0], {
-        text: combinedText,
-        entryId: 201,
-        references: [workspaceRef, pluginTargetRef],
-      })
-
-      // 2. Reference-only message renders pill with chips, static chip for targetless ref, and no empty Markdown body
-      const row2 = rows[1]!
-      assert.equal(row2.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
-      const staticChip = row2.querySelector<HTMLElement>('span.msg-human-file-chip-static')
-      assert.ok(staticChip !== null, 'targetless reference renders static span instead of dead button')
+      assert.equal(rows[1]!.querySelector('button.msg-human-file-chip')?.textContent?.trim(), 'Vault Overview')
+      const staticChip = rows[1]!.querySelector<HTMLElement>('span.msg-human-file-chip-static')!
       assert.equal(staticChip.textContent?.trim(), 'Static Ref')
       assert.equal(staticChip.getAttribute('title'), 'item-1')
-      assert.ok(row2.querySelector('.msg-ai-body') === null)
+      assert.ok(rows[1]!.querySelector('.msg-ai-body') === null)
 
-      // 3. External link stays in Markdown body (never promoted to reference chip)
-      const row3 = rows[2]!
-      assert.ok(row3.querySelector('.msg-human-file-chip') === null)
-      assert.ok(row3.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
-    } finally {
-      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: origClipboard })
-    }
+      assert.ok(rows[2]!.querySelector('.msg-human-file-chip') === null)
+      assert.ok(rows[2]!.querySelector('.msg-ai-body a[href="https://example.com/docs"]') !== null)
+    })
   })
 })

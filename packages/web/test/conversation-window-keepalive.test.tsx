@@ -1,108 +1,86 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { describe, afterEach, test } from 'vitest'
+import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { Root } from 'react-dom/client'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
 import { hangingEventStream, type SseFrameSender } from './helpers/sse-stream.js'
-import { flushMicrotasks } from './helpers/dom-harness.js'
-import { findVisibleComposerEditor, readComposerText, setComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
+import { actClick, flushMicrotasks, mountDomRoot, type MountedDomRoot } from './helpers/dom-harness.js'
+import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
+import {
+  findVisibleComposerEditor,
+  readComposerText,
+  setComposerText,
+  waitForComposerEditor,
+} from './helpers/composer-editor-harness.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import type { ResolvedTarget } from '../src/lib/types.js'
 
-/**
- * 会话窗口保活（primary 槽位 Activity 缓存）聚焦测试：
- * - A→B→A 的时间线滚动容器 DOM 实例与阅读位置保留（含模拟真实浏览器 display:none
- *   丢弃 scrollTop 后的唤醒恢复）、Composer 草稿保留；
- * - 超过缓存上限后 LRU 淘汰最旧窗口（真实卸载），重新打开为全新实例；
- * - StrictMode 双挂载下同样成立；
- * - 切到非 conversation 目标再返回不丢窗口；
- * - split 面板与 primary 窗口池不串实例；
- * - Activity 隐藏期间 Composer 草稿脏状态经窗口帧桥接保持（版本自动刷新挂起判定不失真），
- *   窗口被淘汰后脏报告清空。
- */
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-const { createRoot } = await import('react-dom/client')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
-const {
-  DEFAULT_CONVERSATION_WINDOW_LIMIT,
-  touchConversationWindows,
-} = await import('../src/conversation/conversation-window-model.js')
+const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await import(
+  '../src/conversation/conversation-window-model.js'
+)
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
 const { HelmxExternalStoreContext, useHelmxStore } = await import('../src/lib/store-context.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
-const originalFetch = globalThis.fetch
 
-let root: Root | undefined
-let host: HTMLElement | undefined
+let mounted: MountedDomRoot | undefined
+let restoreFetch: (() => void) | undefined
 let sendEvent: SseFrameSender | undefined
 let navigateTo: ((target: ResolvedTarget, opts?: { split?: boolean }) => void) | undefined
 let storeRef: HelmxExternalStore | undefined
 const detailFetchLog: number[] = []
 let detailEntriesOverride: Record<number, ConversationEntry[]> = {}
 
-function summary(id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
-    id,
-    title: `keepalive-c${id}`,
-    profileId: 'assistant',
-    tags: [],
-    ownedBy: 'human',
-    cwd: '/tmp',
-    model: 'faux/model',
-    thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
-    completionSeq: 0,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: id,
-    updatedAt: id,
-    ...overrides,
-  }
-}
+const summary = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
+  makeConversation(id, { title: `keepalive-c${id}`, cwd: '/tmp', model: 'faux/model', createdAt: id, updatedAt: id, ...overrides })
 
 const conversations = [summary(1), summary(2), summary(3), summary(4)]
 
 function installFetch(): void {
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  restoreFetch?.()
+  restoreFetch = stubFetch(async (input, init) => {
     const url = String(input)
     const method = init?.method ?? 'GET'
-    if (url === '/api/auth/status') {
-      return new Response(JSON.stringify({ configured: true, authenticated: true }), { status: 200 })
-    }
+    if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
     if (url === '/api/events') {
-      return new Response(hangingEventStream((send) => {
-        sendEvent = send
-        send(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({
-          bootId: 'test-boot',
-          seq: 1,
-          conversations,
-          pendingAsks: [],
-          plugins: [],
-          ui: [],
-        })}\n\n`))
-      }, { signal: init?.signal, onTeardown: () => { sendEvent = undefined } }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
+      return new Response(
+        hangingEventStream(
+          (send) => {
+            sendEvent = send
+            send(
+              new TextEncoder().encode(
+                `event: snapshot\ndata: ${JSON.stringify({
+                  bootId: 'test-boot',
+                  seq: 1,
+                  conversations,
+                  pendingAsks: [],
+                  plugins: [],
+                  ui: [],
+                })}\n\n`,
+              ),
+            )
+          },
+          { signal: init?.signal, onTeardown: () => { sendEvent = undefined } },
+        ),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      )
     }
-    const artifactMatch = /^\/api\/conversations\/(\d+)\/artifacts$/.exec(url)
-    if (artifactMatch && method === 'GET') {
-      return new Response(JSON.stringify([]), { status: 200 })
-    }
+    if (/^\/api\/conversations\/(\d+)\/artifacts$/.test(url) && method === 'GET') return jsonOk([])
     const detailMatch = /^\/api\/conversations\/(\d+)/.exec(url)
     if (detailMatch && method === 'GET') {
-      const conversationId = Number(detailMatch[1])
-      detailFetchLog.push(conversationId)
-      const found = conversations.find((item) => item.id === conversationId)
-      return new Response(JSON.stringify({ ...(found ?? summary(conversationId)), entries: detailEntriesOverride[conversationId] ?? [] }), { status: 200 })
+      const cid = Number(detailMatch[1])
+      detailFetchLog.push(cid)
+      const found = conversations.find((item) => item.id === cid)
+      return jsonOk({ ...(found ?? summary(cid)), entries: detailEntriesOverride[cid] ?? [] })
     }
-    if (method === 'GET') return new Response(JSON.stringify([]), { status: 200 })
-    return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
-  }) as typeof fetch
+    return method === 'GET' ? jsonOk([]) : jsonOk({})
+  })
 }
 
 function Harness({ limit }: { limit?: number }) {
@@ -110,39 +88,22 @@ function Harness({ limit }: { limit?: number }) {
   storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
   navigateTo = (target, opts) => store.openTarget(target, opts)
   const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
-  return e(React.Fragment, null,
-    e('div', { className: 'helmx-primary-pane' },
-      e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) })),
+  return e(
+    React.Fragment,
+    null,
+    e(
+      'div',
+      { className: 'helmx-primary-pane' },
+      e(ConversationWindowStage, { activeConversationId, ...(limit !== undefined ? { limit } : {}) }),
+    ),
     store.rightTarget !== null && store.rightTarget.kind === 'conversation'
-      ? e('div', { className: 'helmx-split-pane' },
-          e(ConversationPane, {
-            key: `split-conv-${store.rightTarget.conversationId}`,
-            conversationId: store.rightTarget.conversationId,
-            isSplit: true,
-          }))
+      ? e(
+          'div',
+          { className: 'helmx-split-pane' },
+          e(ConversationPane, { key: `split-conv-${store.rightTarget.conversationId}`, conversationId: store.rightTarget.conversationId, isSplit: true }),
+        )
       : null,
   )
-}
-
-async function mount(hash: string, options: { strictMode?: boolean; limit?: number } = {}): Promise<void> {
-  window.history.replaceState(null, '', hash)
-  host = document.createElement('div')
-  document.body.appendChild(host)
-  installFetch()
-  const tree = e(Harness, options.limit !== undefined ? { limit: options.limit } : {})
-  const wrapped = e(HelmxStoreProvider, null, options.strictMode === true ? e(React.StrictMode, null, tree) : tree)
-  await act(async () => {
-    root = createRoot(host!)
-    root.render(wrapped)
-  })
-  await settle()
-  if (host.querySelector('.composer-editor-host') !== null) {
-    await waitForVisiblePaneEditors()
-  }
-}
-
-async function settle(): Promise<void> {
-  await flushMicrotasks()
 }
 
 async function waitForVisiblePaneEditors(): Promise<void> {
@@ -153,608 +114,451 @@ async function waitForVisiblePaneEditors(): Promise<void> {
   }
 }
 
-function findPane(conversationId: number): HTMLElement | null {
-  return [...document.querySelectorAll<HTMLElement>('.helmx-pane')].find(
-    (pane) => pane.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${conversationId}`) === true,
+async function mountTree(hash: string, tree: React.ReactElement): Promise<void> {
+  window.history.replaceState(null, '', hash)
+  installFetch()
+  mounted = await mountDomRoot(tree)
+  await flushMicrotasks()
+  if (mounted.host.querySelector('.composer-editor-host') !== null) await waitForVisiblePaneEditors()
+}
+
+const mount = (hash: string, options: { strictMode?: boolean; limit?: number } = {}) => {
+  const tree = e(Harness, options.limit !== undefined ? { limit: options.limit } : {})
+  return mountTree(hash, e(HelmxStoreProvider, null, options.strictMode ? e(React.StrictMode, null, tree) : tree))
+}
+const mountRealApp = (hash: string) => mountTree(hash, e(HelmxApp))
+
+const findPane = (cid: number): HTMLElement | null =>
+  [...document.querySelectorAll<HTMLElement>('.helmx-pane')].find((p) =>
+    p.querySelector('.pane-title-btn')?.textContent?.includes(`keepalive-c${cid}`),
   ) ?? null
+const paneScroller = (pane: HTMLElement): HTMLElement => {
+  const s = pane.querySelector<HTMLElement>('.timeline-scroll')!
+  assert.ok(s)
+  return s
 }
-
-function paneScroller(pane: HTMLElement): HTMLElement {
-  const scroller = pane.querySelector<HTMLElement>('.timeline-scroll')
-  assert.ok(scroller, '会话窗格应有 .timeline-scroll 滚动容器')
-  return scroller
+const paneTextarea = (pane: HTMLElement): HTMLElement => {
+  const ed = findVisibleComposerEditor(pane)!
+  assert.ok(ed)
+  return ed
 }
-
-function paneTextarea(pane: HTMLElement): HTMLElement {
-  const editor = findVisibleComposerEditor(pane)
-  assert.ok(editor, '会话窗格应有 Composer 输入框')
-  return editor
+const defineScrollerMetrics = (scroller: HTMLElement, scrollHeight = 1000, clientHeight = 400): void => {
+  Object.defineProperties(scroller, {
+    scrollHeight: { get: () => scrollHeight, configurable: true },
+    clientHeight: { get: () => clientHeight, configurable: true },
+  })
 }
-
-/** happy-dom 不做布局：给定固定滚动几何，并模拟真实浏览器隐藏后 scrollTop 被丢弃。 */
-function defineScrollerMetrics(scroller: HTMLElement, scrollHeight = 1000, clientHeight = 400): void {
-  Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true })
-  Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true })
-}
-
-/** 模拟用户上滑离开底部：方向键释放贴底（含初始贴底窗口），再写入滚动位置并派发 scroll。 */
-function scrollUpTo(scroller: HTMLElement, top: number): void {
+const scrollUpTo = (scroller: HTMLElement, top: number): void => {
   act(() => {
     scroller.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
     scroller.scrollTop = top
     scroller.dispatchEvent(new Event('scroll'))
   })
 }
-
-function stageElement(): HTMLElement {
-  const stage = document.querySelector<HTMLElement>('.conversation-window-stage')
-  assert.ok(stage, '应渲染会话窗口保活舞台')
-  return stage
+const stageElement = (): HTMLElement => {
+  const s = document.querySelector<HTMLElement>('.conversation-window-stage')!
+  assert.ok(s)
+  return s
 }
-
-function windowCount(): number {
-  return Number(stageElement().getAttribute('data-conversation-windows'))
-}
+const windowCount = (): number => Number(stageElement().getAttribute('data-conversation-windows'))
 
 async function openConversation(conversationId: number): Promise<void> {
   assert.ok(navigateTo)
-  await act(async () => {
-    navigateTo!({ kind: 'conversation', conversationId })
-  })
-  await settle()
+  await act(async () => navigateTo!({ kind: 'conversation', conversationId }))
+  await flushMicrotasks()
   const pane = findPane(conversationId)
-  if (pane !== null && pane.querySelector('.composer-editor-host') !== null) {
-    await waitForComposerEditor(pane)
-  }
+  if (pane !== null && pane.querySelector('.composer-editor-host') !== null) await waitForComposerEditor(pane)
 }
 
-async function mountRealApp(hash: string): Promise<void> {
-  window.history.replaceState(null, '', hash)
-  host = document.createElement('div')
-  document.body.appendChild(host)
-  installFetch()
-  await act(async () => {
-    root = createRoot(host!)
-    root.render(e(HelmxApp))
-  })
-  await settle()
-  if (host.querySelector('.composer-editor-host') !== null) {
-    await waitForVisiblePaneEditors()
-  }
-}
-
-/** 经真实 App 的 hash 导航（hashchange -> applyExternalLocation 单一写回边界）驱动主屏切换。 */
 async function navigateHash(hash: string): Promise<void> {
   await act(async () => {
     window.location.hash = hash
     window.dispatchEvent(new Event('hashchange'))
   })
-  await settle()
-  if (host !== undefined) {
-    await waitForVisiblePaneEditors()
-  }
+  await flushMicrotasks()
+  if (mounted !== undefined) await waitForVisiblePaneEditors()
 }
 
-function reset(): void {
-  if (root !== undefined) act(() => root?.unmount())
-  root = undefined
-  host?.remove()
-  host = undefined
-  document.body.innerHTML = ''
-  window.history.replaceState(null, '', '/')
-  globalThis.fetch = originalFetch
-  sendEvent = undefined
-  navigateTo = undefined
-  storeRef = undefined
-  detailEntriesOverride = {}
+const eventFrame = (seq: number, event: unknown): Uint8Array =>
+  new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
+const pushEvent = async (seq: number, event: unknown): Promise<void> => {
+  await act(async () => sendEvent!(eventFrame(seq, event)))
+  await flushMicrotasks()
 }
 
-function eventFrame(seq: number, event: unknown): Uint8Array {
-  return new TextEncoder().encode(`event: message\ndata: ${JSON.stringify({ seq, event })}\n\n`)
-}
-describe("conversation-window-keepalive", () => {
-
+describe('conversation-window-keepalive', () => {
   afterEach(() => {
-    reset()
+    mounted?.unmount()
+    mounted = undefined
+    document.body.innerHTML = ''
+    window.history.replaceState(null, '', '/')
+    restoreFetch?.()
+    restoreFetch = undefined
+    sendEvent = undefined
+    navigateTo = undefined
+    storeRef = undefined
+    detailEntriesOverride = {}
   })
 
   test('keeps timeline scroller instance, reading offset and composer draft across A -> B -> A', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
+    const paneA = findPane(1)!
     assert.ok(paneA)
     const scrollerA = paneScroller(paneA)
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 300)
-    assert.ok(scrollerA.scrollTop === 300, '上滑后应停在 300')
+    assert.ok(scrollerA.scrollTop === 300)
 
     const editorHostA = paneA.querySelector('.composer-editor-host')
     const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'keep-alive draft') })
+    await act(async () => setComposerText(textareaA, 'keep-alive draft'))
     assert.ok(readComposerText(textareaA) === 'keep-alive draft')
-    assert.ok(getComposerDirtySummary().anyDirty === true, '草稿存在时版本刷新挂起判定应为脏')
-    const detailFetchesForABefore = detailFetchLog.filter((id) => id === 1).length
+    assert.ok(getComposerDirtySummary().anyDirty === true)
+    const before = detailFetchLog.filter((id) => id === 1).length
 
     await openConversation(2)
-    assert.ok(paneA.style.display === 'none', '切走后 A 窗口应被 Activity 隐藏（display:none）')
-    assert.ok(windowCount() === 2, '舞台应缓存 A 与 B 两个窗口')
-    assert.ok(findPane(2) !== null && findPane(2)!.style.display !== 'none', 'B 窗口应可见')
-    assert.ok(getComposerDirtySummary().anyDirty === true, '隐藏期间脏草稿应经窗口帧桥接保持')
+    assert.ok(paneA.style.display === 'none')
+    assert.ok(windowCount() === 2)
+    assert.ok(findPane(2) !== null && findPane(2)!.style.display !== 'none')
+    assert.ok(getComposerDirtySummary().anyDirty === true)
 
-    // 模拟真实浏览器行为：display:none 子树的 scrollTop 被丢弃为 0。
     scrollerA.scrollTop = 0
-
     await openConversation(1)
-    const paneAAgain = findPane(1)
-    assert.ok(paneAAgain === paneA, 'A 窗口 DOM 实例应保留（Activity 未卸载）')
-    const scrollerAAgain = paneScroller(paneA)
-    assert.ok(scrollerAAgain === scrollerA, '时间线滚动容器 DOM 实例应保留')
-    assert.ok(scrollerA.scrollTop === 300, '唤醒应在 paint 前恢复阅读位置 300，而不是重置贴底')
-    assert.ok(paneA.style.display !== 'none', '唤醒后 A 窗口应可见')
-    assert.ok(paneA.querySelector('.composer-editor-host') === editorHostA, 'Composer 宿主 DOM 实例应保留')
+    assert.ok(findPane(1) === paneA)
+    assert.ok(paneScroller(paneA) === scrollerA)
+    assert.ok(scrollerA.scrollTop === 300)
+    assert.ok(paneA.style.display !== 'none')
+    assert.ok(paneA.querySelector('.composer-editor-host') === editorHostA)
     const textareaAAgain = paneTextarea(paneA)
-    assert.ok(readComposerText(textareaAAgain) === 'keep-alive draft', 'Composer 草稿应保留')
+    assert.ok(readComposerText(textareaAAgain) === 'keep-alive draft')
+    assert.ok(detailFetchLog.filter((id) => id === 1).length > before)
 
-    const detailFetchesForAAfter = detailFetchLog.filter((id) => id === 1).length
-    assert.ok(detailFetchesForAAfter > detailFetchesForABefore, '唤醒应静默刷新会话详情（隐藏窗口不在可见集内）')
-
-    await act(async () => { setComposerText(textareaAAgain, '') })
-    assert.ok(getComposerDirtySummary().anyDirty === false, '清空草稿后脏判定应恢复干净')
+    await act(async () => setComposerText(textareaAAgain, ''))
+    assert.ok(getComposerDirtySummary().anyDirty === false)
   })
 
   test('evicts the least-recently-used window beyond the limit and reopens fresh', async () => {
     await mount('#/c/1', { limit: 2 })
-    const paneA = findPane(1)
-    assert.ok(paneA)
-    const scrollerA = paneScroller(paneA)
-    defineScrollerMetrics(scrollerA)
-    scrollUpTo(scrollerA, 300)
-    const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'doomed draft') })
+    const paneA = findPane(1)!
+    defineScrollerMetrics(paneScroller(paneA))
+    scrollUpTo(paneScroller(paneA), 300)
+    await act(async () => setComposerText(paneTextarea(paneA), 'doomed draft'))
     assert.ok(getComposerDirtySummary().anyDirty === true)
 
     await openConversation(2)
     await openConversation(3)
-    assert.ok(windowCount() === 2, '上限 2 时舞台只保留 B 与 C')
-    assert.ok(paneA.isConnected === false, '最旧的 A 窗口应被真实卸载')
-    assert.ok(getComposerDirtySummary().anyDirty === false, '淘汰卸载后脏报告应清空')
-    assert.ok(findPane(2) !== null && findPane(3) !== null, 'B 与 C 窗口仍在舞台上')
+    assert.ok(windowCount() === 2 && !paneA.isConnected && !getComposerDirtySummary().anyDirty)
+    assert.ok(findPane(2) !== null && findPane(3) !== null)
 
     await openConversation(1)
-    const paneANew = findPane(1)
-    assert.ok(paneANew !== null && paneANew !== paneA, '重新打开的 A 应是全新实例')
-    const textareaANew = paneTextarea(paneANew!)
-    assert.ok(readComposerText(textareaANew) === '', '重新打开的 A 不应保留被淘汰实例的草稿')
-    assert.ok(windowCount() === 2, '重开 A 后 LRU 淘汰 B，窗口数仍为 2')
+    const paneANew = findPane(1)!
+    assert.ok(paneANew !== null && paneANew !== paneA)
+    assert.ok(readComposerText(paneTextarea(paneANew)) === '')
+    assert.ok(windowCount() === 2)
   })
 
   test('StrictMode double-mount keeps window retention working', async () => {
     await mount('#/c/1', { strictMode: true })
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const scrollerA = paneScroller(paneA)
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 260)
-    const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'strict draft') })
+    await act(async () => setComposerText(paneTextarea(paneA), 'strict draft'))
 
     await openConversation(2)
     scrollerA.scrollTop = 0
     await openConversation(1)
-    assert.ok(findPane(1) === paneA, 'StrictMode 下 A 窗口实例仍应保留')
-    assert.ok(scrollerA.scrollTop === 260, 'StrictMode 下唤醒仍应恢复阅读位置')
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'strict draft', 'StrictMode 下草稿仍应保留')
+    assert.ok(findPane(1) === paneA && scrollerA.scrollTop === 260)
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'strict draft')
   })
 
   test('survives switching to a non-conversation target and back', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const scrollerA = paneScroller(paneA)
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 320)
-    const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'screen round-trip') })
+    await act(async () => setComposerText(paneTextarea(paneA), 'screen round-trip'))
 
-    assert.ok(navigateTo)
-    await act(async () => { navigateTo!({ kind: 'plugins' }) })
-    await settle()
+    await act(async () => navigateTo!({ kind: 'plugins' }))
+    await flushMicrotasks()
     const stage = stageElement()
-    assert.ok(stage.classList.contains('is-idle'), '非会话主屏目标下舞台应折叠')
-    assert.ok(windowCount() === 1, '窗口缓存应保留（不卸载）')
-    assert.ok(stage.querySelector('.helmx-pane') !== null, '隐藏窗口仍在舞台内')
-    assert.ok(findPane(1) === paneA, '非会话目标往返不应卸载 A 窗口')
+    assert.ok(stage.classList.contains('is-idle') && windowCount() === 1)
+    assert.ok(stage.querySelector('.helmx-pane') !== null && findPane(1) === paneA)
 
     await openConversation(1)
-    assert.ok(stageElement().classList.contains('is-idle') === false, '返回会话后舞台应恢复')
-    assert.ok(scrollerA.scrollTop === 320, '返回后阅读位置应恢复')
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'screen round-trip', '返回后草稿应保留')
+    assert.ok(!stageElement().classList.contains('is-idle') && scrollerA.scrollTop === 320)
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'screen round-trip')
   })
 
   test('split pane instances stay separate from the primary window pool', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const scrollerA = paneScroller(paneA)
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 280)
 
-    assert.ok(navigateTo)
-    await act(async () => { navigateTo!({ kind: 'conversation', conversationId: 2 }, { split: true }) })
-    await settle()
-
-    const splitHost = document.querySelector<HTMLElement>('.helmx-split-pane')
-    assert.ok(splitHost, '分屏容器应渲染')
-    const paneSplit = splitHost!.querySelector<HTMLElement>('.helmx-pane')
-    assert.ok(paneSplit, '分屏会话窗格应渲染')
-    assert.ok(paneSplit!.closest('.conversation-window-stage') === null, '分屏窗格不属于 primary 窗口池')
-    assert.ok(windowCount() === 1, '分屏会话不进入 primary 窗口池')
-    assert.ok(paneA.style.display !== 'none', 'primary A 窗口仍可见')
-    assert.ok(scrollerA.scrollTop === 280, '分屏打开不影响 primary 阅读位置')
-    assert.ok(paneSplit!.querySelector('.timeline-scroll') !== scrollerA, '分屏与 primary 不共享滚动容器实例')
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 2 }, { split: true }))
+    await flushMicrotasks()
+    const splitHost = document.querySelector<HTMLElement>('.helmx-split-pane')!
+    const paneSplit = splitHost.querySelector<HTMLElement>('.helmx-pane')!
+    assert.ok(splitHost && paneSplit && paneSplit.closest('.conversation-window-stage') === null)
+    assert.ok(windowCount() === 1 && paneA.style.display !== 'none' && scrollerA.scrollTop === 280)
+    assert.ok(paneSplit.querySelector('.timeline-scroll') !== scrollerA)
 
     await openConversation(3)
-    assert.ok(splitHost!.querySelector('.helmx-pane') === paneSplit, 'primary 切换不影响分屏窗格实例')
-    assert.ok(scrollerA.scrollTop === 280, 'primary 切换后 A 缓存窗口阅读位置不变')
-    assert.ok(findPane(3) !== null, 'primary 已切换到 C 窗口')
+    assert.ok(splitHost.querySelector('.helmx-pane') === paneSplit && scrollerA.scrollTop === 280 &&
+      findPane(3) !== null)
   })
 
   test('deleting a hidden conversation prunes its kept-alive window and dirty report', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
-    const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'hidden doomed draft') })
-
+    const paneA = findPane(1)!
+    await act(async () => setComposerText(paneTextarea(paneA), 'hidden doomed draft'))
     await openConversation(2)
-    assert.ok(paneA.isConnected === true, '隐藏窗口在删除前仍在缓存中')
-    assert.ok(getComposerDirtySummary().anyDirty === true)
+    assert.ok(paneA.isConnected && getComposerDirtySummary().anyDirty)
 
-    assert.ok(sendEvent)
-    await act(async () => {
-      sendEvent!(eventFrame(2, { type: 'conversation.deleted', conversationId: 1 }))
-    })
-    await settle()
-    assert.ok(!paneA.isConnected, '会话删除后其隐藏窗口应被卸载')
-    const dirtyAfterDelete = getComposerDirtySummary().anyDirty
-    assert.ok(dirtyAfterDelete === false, '删除清理后脏报告应清空')
-    assert.ok(windowCount() === 1, '窗口池只剩 B')
+    await pushEvent(2, { type: 'conversation.deleted', conversationId: 1 })
+    assert.ok(!paneA.isConnected && !getComposerDirtySummary().anyDirty && windowCount() === 1)
   })
 
   test('logout live-state reset clears the whole window pool and dirty reports', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
-    const textareaA = paneTextarea(paneA)
-    await act(async () => { setComposerText(textareaA, 'logout draft') })
+    const paneA = findPane(1)!
+    await act(async () => setComposerText(paneTextarea(paneA), 'logout draft'))
     await openConversation(2)
-    assert.ok(windowCount() === 2)
-    assert.ok(getComposerDirtySummary().anyDirty === true)
+    assert.ok(windowCount() === 2 && getComposerDirtySummary().anyDirty)
 
-    // 登出走 store 的单一重置管道（helmx:unauthorized / 用户登出共用），live 被清空为空列表。
-    await act(async () => {
-      window.dispatchEvent(new Event('helmx:unauthorized'))
-    })
-    await settle()
-    assert.ok(windowCount() === 0, '登出清空 live 后窗口池应整体卸载')
-    assert.ok(paneA.isConnected === false, '隐藏窗口不应残留内存')
-    assert.ok(getComposerDirtySummary().anyDirty === false, '登出后脏报告应清空')
+    await act(async () => window.dispatchEvent(new Event('helmx:unauthorized')))
+    await flushMicrotasks()
+    assert.ok(windowCount() === 0 && !paneA.isConnected && !getComposerDirtySummary().anyDirty)
   })
 
   test('typing then switching in the same tick keeps the dirty guard (render-phase sink mirror)', async () => {
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const textareaA = paneTextarea(paneA)
-
-    assert.ok(navigateTo)
     await act(async () => {
       setComposerText(textareaA, 'instant switch')
       navigateTo!({ kind: 'conversation', conversationId: 2 })
     })
-    await settle()
-    assert.ok(getComposerDirtySummary().anyDirty === true, '同拍切换也应经渲染期镜像保住脏判定')
-
+    await flushMicrotasks()
+    assert.ok(getComposerDirtySummary().anyDirty)
     await openConversation(1)
-    assert.ok(readComposerText(paneTextarea(paneA)) === 'instant switch', '同拍切换不丢草稿')
+    assert.ok(readComposerText(paneTextarea(paneA)) === 'instant switch')
   })
 
   test('real App shell keeps conversation windows alive across hash navigation', async () => {
     await mountRealApp('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const scrollerA = paneScroller(paneA)
     defineScrollerMetrics(scrollerA)
     scrollUpTo(scrollerA, 240)
 
     await navigateHash('#/c/2')
-    assert.ok(paneA.style.display === 'none', '真实 App 中切走后 A 窗口应隐藏')
+    assert.ok(paneA.style.display === 'none')
     scrollerA.scrollTop = 0
     await navigateHash('#/c/1')
-    assert.ok(findPane(1) === paneA, '真实 App 中 A 窗口实例应保留')
-    assert.ok(scrollerA.scrollTop === 240, '真实 App hash 往返后阅读位置应恢复')
+    assert.ok(findPane(1) === paneA && scrollerA.scrollTop === 240)
 
     await navigateHash('#/settings/plugins')
-    // Settings screens are React.lazy chunks; wait for the Suspense transition to commit under Vite transform.
     for (let i = 0; i < 40 && !stageElement().classList.contains('is-idle'); i += 1) {
-      await act(async () => { await new Promise((r) => setTimeout(r, 25)) })
+      await act(async () => new Promise((r) => setTimeout(r, 25)))
     }
-    assert.ok(stageElement().classList.contains('is-idle'), '设置中心下舞台应折叠')
+    assert.ok(stageElement().classList.contains('is-idle'))
     await navigateHash('#/c/1')
-    assert.ok(stageElement().classList.contains('is-idle') === false, '返回会话后舞台应恢复')
-    assert.ok(scrollerA.scrollTop === 240, '设置中心往返后阅读位置应恢复')
+    assert.ok(!stageElement().classList.contains('is-idle') && scrollerA.scrollTop === 240)
   })
 
   test('consumed edit prefill does not resurrect in composer after sending or clearing across A -> B -> A', async () => {
-    detailEntriesOverride = {
-      1: [{ id: '42', kind: 'helmx.input', data: { text: 'steer message', origin: 'human' } }],
-    }
+    detailEntriesOverride = { 1: [{ id: '42', kind: 'helmx.input', data: { text: 'steer message', origin: 'human' } }] }
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
+    const paneA = findPane(1)!
     const textareaA = paneTextarea(paneA)
-    const editButton = (): HTMLButtonElement => {
-      const btn = paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')
-      assert.ok(btn, '应渲染 Edit and resend 按钮')
-      return btn
-    }
+    const editBtn = () => paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!
 
-    // 1. Trigger prefill -> send -> switch A -> B -> A -> textarea must stay empty.
-    await act(async () => { editButton().click() })
-    await settle()
-    assert.equal(readComposerText(textareaA), 'steer message', '点击编辑后应回填内容')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '应进入历史编辑态')
+    await actClick(editBtn())
+    await flushMicrotasks()
+    assert.equal(readComposerText(textareaA), 'steer message')
+    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
 
-    const sendButton = paneA.querySelector<HTMLButtonElement>('.btn-send')
-    assert.ok(sendButton)
-    await act(async () => { sendButton.click() })
-    await settle()
-    assert.equal(readComposerText(textareaA), '', '发送后输入框应清空')
+    await actClick(paneA.querySelector<HTMLButtonElement>('.btn-send')!)
+    await flushMicrotasks()
+    assert.equal(readComposerText(textareaA), '')
 
     await openConversation(2)
     await openConversation(1)
-    const textareaAAgain = paneTextarea(paneA)
-    assert.equal(readComposerText(textareaAAgain), '', '切走再切回后，已发送的 prefill 不得复活到输入框')
-    assert.ok(paneA.querySelector('.composer-edit-banner') === null, '切走再切回后不应复活编辑横幅')
+    assert.equal(readComposerText(paneTextarea(paneA)), '')
+    assert.ok(paneA.querySelector('.composer-edit-banner') === null)
 
-    // 2. Trigger prefill again -> manually clear -> switch A -> B -> A -> textarea must stay empty.
-    await act(async () => { editButton().click() })
-    await settle()
-    assert.equal(readComposerText(paneTextarea(paneA)), 'steer message', '再次点击编辑仍可正常回填')
-    await act(async () => { setComposerText(paneTextarea(paneA), '') })
-    assert.equal(readComposerText(paneTextarea(paneA)), '', '手工清空输入框')
+    await actClick(editBtn())
+    await flushMicrotasks()
+    assert.equal(readComposerText(paneTextarea(paneA)), 'steer message')
+    await act(async () => setComposerText(paneTextarea(paneA), ''))
+    assert.equal(readComposerText(paneTextarea(paneA)), '')
 
     await openConversation(2)
     await openConversation(1)
-    assert.equal(readComposerText(paneTextarea(paneA)), '', '手工清空后切走再切回，旧 prefill 仍不得重复出现')
+    assert.equal(readComposerText(paneTextarea(paneA)), '')
   })
 
   test('in-progress history edit mode survives A -> B -> A Activity wake', async () => {
-    detailEntriesOverride = {
-      1: [{ id: '42', kind: 'helmx.input', data: { text: 'pending edit', origin: 'human' } }],
-    }
+    detailEntriesOverride = { 1: [{ id: '42', kind: 'helmx.input', data: { text: 'pending edit', origin: 'human' } }] }
     await mount('#/c/1')
-    const paneA = findPane(1)
-    assert.ok(paneA)
-    const textareaA = paneTextarea(paneA)
-    const editButton = paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')
-    assert.ok(editButton)
-
-    await act(async () => { editButton.click() })
-    await settle()
-    assert.equal(readComposerText(textareaA), 'pending edit')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '进入历史编辑态')
+    const paneA = findPane(1)!
+    await actClick(paneA.querySelector<HTMLButtonElement>('button[title="Edit and resend"]')!)
+    await flushMicrotasks()
+    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit')
+    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
 
     await openConversation(2)
     await openConversation(1)
-    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit', '唤醒后编辑草稿应保留')
-    assert.ok(paneA.querySelector('.composer-edit-banner') !== null, '唤醒后历史编辑态横幅应保留')
+    assert.equal(readComposerText(paneTextarea(paneA)), 'pending edit')
+    assert.ok(paneA.querySelector('.composer-edit-banner') !== null)
   })
 
   test('hidden window clears busy dirty state immediately when in-flight send finishes in the background', async () => {
-    let resolveSubmit!: () => void
-    let rejectSubmit!: (err: Error) => void
+    const firstSubmit = deferred<void>()
+    const secondSubmit = deferred<void>()
     let submitAttempt = 0
     await mount('#/c/1')
     const baseFetch = globalThis.fetch
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input)
-      if (url === '/api/conversations/1/input' && init?.method === 'POST') {
+      if (String(input) === '/api/conversations/1/input' && init?.method === 'POST') {
         submitAttempt += 1
         if (submitAttempt === 1) {
-          await new Promise<void>((resolve) => {
-            resolveSubmit = resolve
-          })
-          return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+          await firstSubmit.promise
+          return jsonOk({})
         }
-        await new Promise<void>((_, reject) => {
-          rejectSubmit = reject
-        })
+        await secondSubmit.promise
       }
       return baseFetch(input, init)
     }) as typeof fetch
 
-    const paneA = findPane(1)
-    assert.ok(paneA)
-    const textareaA = paneTextarea(paneA)
-    const sendBtnA = paneA.querySelector<HTMLButtonElement>('.btn-send')
-    assert.ok(sendBtnA)
+    const paneA = findPane(1)!
+    const sendBtnA = paneA.querySelector<HTMLButtonElement>('.btn-send')!
 
-    // 1. Send succeeds while conversation 1 is hidden -> busy guard must clear without revisiting conv 1.
-    await act(async () => { setComposerText(textareaA, 'in-flight ok') })
-    await act(async () => { sendBtnA.click() })
-    await openConversation(2)
-    assert.equal(getComposerDirtySummary().anyDirty, true, '发送在途切走期间应保持挂起保护')
-
-    await act(async () => {
-      resolveSubmit()
-      await Promise.resolve()
-    })
-    await settle()
-    assert.equal(getComposerDirtySummary().anyDirty, false, '后台发送完成后无需切回原会话，脏判定应自动解除')
-
-    // 2. Send fails while conversation 1 is hidden -> restored draft must keep dirty guard active.
-    await openConversation(1)
-    await act(async () => { setComposerText(paneTextarea(paneA), 'in-flight fail') })
-    await act(async () => { sendBtnA.click() })
+    await act(async () => setComposerText(paneTextarea(paneA), 'in-flight ok'))
+    await actClick(sendBtnA)
     await openConversation(2)
     assert.equal(getComposerDirtySummary().anyDirty, true)
 
     await act(async () => {
-      rejectSubmit(new Error('network timeout'))
+      firstSubmit.resolve()
       await Promise.resolve()
     })
-    await settle()
-    assert.equal(getComposerDirtySummary().anyDirty, true, '后台发送失败回滚草稿后，仍应保持脏保护不丢失草稿')
+    await flushMicrotasks()
+    assert.equal(getComposerDirtySummary().anyDirty, false)
+
+    await openConversation(1)
+    await act(async () => setComposerText(paneTextarea(paneA), 'in-flight fail'))
+    await actClick(sendBtnA)
+    await openConversation(2)
+    assert.equal(getComposerDirtySummary().anyDirty, true)
+
+    await act(async () => {
+      secondSubmit.reject(new Error('network timeout'))
+      await Promise.resolve()
+    })
+    await flushMicrotasks()
+    assert.equal(getComposerDirtySummary().anyDirty, true)
   })
 
   test('window eviction prunes store details & artifacts while split protection preserves until closed', async () => {
     await mount('#/c/1', { limit: 2 })
-    assert.ok(storeRef)
-    assert.ok(storeRef!.getConversationDetail(1) !== undefined)
-    assert.ok(storeRef!.getConversationArtifactsMap()[1] !== undefined)
+    assert.ok(storeRef!.getConversationDetail(1) !== undefined &&
+      storeRef!.getConversationArtifactsMap()[1] !== undefined)
 
     await openConversation(2)
     await openConversation(3)
     assert.equal(windowCount(), 2)
-    assert.equal(storeRef!.getConversationDetail(1), undefined, '被窗口池 LRU 淘汰的会话 detail 应同步回收')
-    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined, '被窗口池 LRU 淘汰的会话 artifacts 应同步回收')
+    assert.equal(storeRef!.getConversationDetail(1), undefined)
+    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined)
     assert.ok(storeRef!.getConversationDetail(2) !== undefined && storeRef!.getConversationDetail(3) !== undefined)
 
-    // Keep #1 absent from primary window pool (pool holds #2 and #3), then open #1 in right split
-    // so only right-stage protection retains its detail & artifacts until closeRightStage().
-    assert.ok(navigateTo)
-    await act(async () => {
-      navigateTo!({ kind: 'conversation', conversationId: 1 }, { split: true })
-    })
-    await settle()
-    assert.equal(windowCount(), 2, 'primary 窗口池仍只保留 #2 与 #3，不含 #1')
-    assert.ok(storeRef!.getConversationDetail(1) !== undefined, '分屏中的 #1 即使不在 primary 窗口池也必须受保护保留')
-    assert.ok(storeRef!.getConversationArtifactsMap()[1] !== undefined)
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 1 }, { split: true }))
+    await flushMicrotasks()
+    assert.equal(windowCount(), 2)
+    assert.ok(storeRef!.getConversationDetail(1) !== undefined &&
+      storeRef!.getConversationArtifactsMap()[1] !== undefined)
 
-    await act(async () => {
-      storeRef!.actions.closeRightStage()
-    })
-    await settle()
-    assert.equal(storeRef!.getConversationDetail(1), undefined, '关闭分屏后不受保护的 #1 detail 应立即回收')
-    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined, '关闭分屏后不受保护的 #1 artifacts 应立即回收')
+    await act(async () => storeRef!.actions.closeRightStage())
+    await flushMicrotasks()
+    assert.equal(storeRef!.getConversationDetail(1), undefined)
+    assert.equal(storeRef!.getConversationArtifactsMap()[1], undefined)
   })
 
   test('pendingEntries ignores unloaded idle conversations and clears on detail abort or HTTP failure', async () => {
     await mount('#/c/1', { limit: 2 })
     assert.ok(storeRef && sendEvent)
 
-    // 1. Unloaded background conversation #4 must not accumulate pendingEntries.
-    await act(async () => {
-      sendEvent!(eventFrame(2, {
-        type: 'conversation.entry',
-        conversationId: 4,
-        entry: { id: '401', kind: 'pi.assistant' },
-      }))
-    })
-    await settle()
+    await pushEvent(2, { type: 'conversation.entry', conversationId: 4, entry: { id: '401', kind: 'pi.assistant' } })
     assert.equal(storeRef!.getLiveState().seq, 2)
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries, {}, '未加载且未在途的会话不得堆积 pendingEntries')
+    assert.deepEqual(storeRef!.getLiveState().pendingEntries, {})
 
-    // 2. While GET /api/conversations/4 is in flight, SSE entries buffer into pendingEntries and merge on resolve.
-    let resolveConv4!: (res: Response) => void
+    const conv4Deferred = deferred<Response>()
     let conv3Mode: 'hang' | 'fail' = 'hang'
-    let rejectConv3!: (err: Error) => void
     const baseFetch = globalThis.fetch
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
-      if (/^\/api\/conversations\/4(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') {
-        return new Promise<Response>((resolve) => {
-          resolveConv4 = resolve
-        })
-      }
+      if (/^\/api\/conversations\/4(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') return conv4Deferred.promise
       if (/^\/api\/conversations\/3(\?|$)/.test(url) && (init?.method ?? 'GET') === 'GET') {
-        if (conv3Mode === 'fail') {
-          return new Response(JSON.stringify({ error: { message: 'boom' } }), { status: 500 })
-        }
-        return new Promise<Response>((_resolve, reject) => {
-          rejectConv3 = reject
-          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        if (conv3Mode === 'fail') return jsonOk({ error: { message: 'boom' } }, 500)
+        return new Promise<Response>((_res, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true },
+          )
         })
       }
       return baseFetch(input, init)
     }) as typeof fetch
 
-    await act(async () => {
-      navigateTo!({ kind: 'conversation', conversationId: 4 })
-    })
-    await settle()
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 4 }))
+    await flushMicrotasks()
     assert.equal(storeRef!.requests.loadingDetailIds.has(4), true)
-    await act(async () => {
-      sendEvent!(eventFrame(3, {
-        type: 'conversation.entry',
-        conversationId: 4,
-        entry: { id: '402', kind: 'pi.assistant' },
-      }))
-    })
-    await settle()
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries[4]?.map((e) => e.id), ['402'])
+    await pushEvent(3, { type: 'conversation.entry', conversationId: 4, entry: { id: '402', kind: 'pi.assistant' } })
+    assert.deepEqual(storeRef!.getLiveState().pendingEntries[4]?.map((x) => x.id), ['402'])
 
-    await act(async () => {
-      resolveConv4(new Response(JSON.stringify({ ...summary(4), entries: [{ id: '401', kind: 'helmx.input' }] }), { status: 200 }))
-    })
-    await settle()
-    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((e) => e.id), ['401', '402'])
+    await act(async () => conv4Deferred.resolve(jsonOk({
+      ...summary(4),
+      entries: [{ id: '401', kind: 'helmx.input' }],
+    })))
+    await flushMicrotasks()
+    assert.deepEqual(storeRef!.getConversationDetail(4)?.entries.map((x) => x.id), ['401', '402'])
     assert.equal(storeRef!.getLiveState().pendingEntries[4], undefined)
 
-    // 3. Aborting an in-flight detail load clears buffered pendingEntries.
-    await act(async () => {
-      navigateTo!({ kind: 'conversation', conversationId: 3 })
-    })
-    await settle()
-    await act(async () => {
-      sendEvent!(eventFrame(4, {
-        type: 'conversation.entry',
-        conversationId: 3,
-        entry: { id: '301', kind: 'pi.assistant' },
-      }))
-    })
-    await settle()
-    assert.deepEqual(storeRef!.getLiveState().pendingEntries[3]?.map((e) => e.id), ['301'])
+    await act(async () => navigateTo!({ kind: 'conversation', conversationId: 3 }))
+    await flushMicrotasks()
+    await pushEvent(4, { type: 'conversation.entry', conversationId: 3, entry: { id: '301', kind: 'pi.assistant' } })
+    assert.deepEqual(storeRef!.getLiveState().pendingEntries[3]?.map((x) => x.id), ['301'])
 
     await openConversation(2)
     assert.equal(storeRef!.requests.loadingDetailIds.has(3), false)
-    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined, '中止详情请求必须清空 pendingEntries')
-    void rejectConv3
+    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
 
-    // 4. Failed detail load clears any buffered pendingEntries.
     conv3Mode = 'fail'
     await act(async () => {
       const pending = storeRef!.actions.loadConversationDetail(3, true)
-      sendEvent!(eventFrame(5, {
-        type: 'conversation.entry',
-        conversationId: 3,
-        entry: { id: '302', kind: 'pi.assistant' },
-      }))
+      sendEvent!(eventFrame(
+        5,
+        { type: 'conversation.entry', conversationId: 3, entry: { id: '302', kind: 'pi.assistant' } },
+      ))
       await pending
     })
-    await settle()
-    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined, '失败详情请求不得残留 pendingEntries')
+    await flushMicrotasks()
+    assert.equal(storeRef!.getLiveState().pendingEntries[3], undefined)
   })
 
   test('pure conversation-window-model: default limit is 16 and two-tier LRU evicts idle before busy while strictly capping pool size', () => {
     assert.equal(DEFAULT_CONVERSATION_WINDOW_LIMIT, 16)
     let windows = touchConversationWindows([], 1, 2, new Set([1]))
     windows = touchConversationWindows(windows, 2, 2, new Set([1]))
-    // Opening 3 with limit=2 must evict newer idle 2 before older busy 1
     windows = touchConversationWindows(windows, 3, 2, new Set([1]))
-    assert.deepEqual(
-      windows.map((w) => w.conversationId),
-      [1, 3],
-      'idle conversation 2 must be evicted before older busy conversation 1',
-    )
-
-    // When all non-active windows are busy, evicts oldest busy window so pool never exceeds limit
+    assert.deepEqual(windows.map((w) => w.conversationId), [1, 3])
     windows = touchConversationWindows(windows, 4, 2, new Set([1, 3]))
     assert.equal(windows.length, 2)
-    assert.deepEqual(
-      windows.map((w) => w.conversationId),
-      [3, 4],
-      'oldest busy conversation 1 must be evicted once no idle candidate remains',
-    )
+    assert.deepEqual(windows.map((w) => w.conversationId), [3, 4])
   })
 })

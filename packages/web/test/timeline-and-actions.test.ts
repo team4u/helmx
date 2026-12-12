@@ -6,66 +6,40 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import type {
-  ConversationSummary,
-  PluginSummary,
-  PluginUiContribution,
-  SettingsPanelSpec,
-} from '@helmx/protocol'
-import { ensureHappyDom } from './helpers/dom-harness.js'
-
-ensureHappyDom()
-
-const React = (await import('react')).default
-const { act } = await import('react')
-const { createRoot } = await import('react-dom/client')
-const { renderToString } = await import('react-dom/server')
-const { groupUiContributions } = await import('../src/lib/types.js')
-const {
+import { afterEach, test } from 'vitest'
+import * as React from 'react'
+import { renderToString } from 'react-dom/server'
+import type { PluginUiContribution, SettingsPanelSpec } from '@helmx/protocol'
+import { resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
+import { makeTestStore } from './helpers/store.js'
+import { HostStoreProviders } from './helpers/host-store.js'
+import { groupUiContributions } from '../src/lib/types.js'
+import {
   findToolView,
   humanItemEntryKind,
   matchTimelineRenderer,
   sortByPriorityDescStable,
-} = await import('../src/conversation/timeline-model.js')
-const { makeTestStore } = await import('./helpers/store.js')
-const { HostStoreProviders } = await import('./helpers/host-store.js')
-const { pluginsApi } = await import('../src/lib/api.js')
-const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
-const { PluginDetailDrawer } = await import('../src/plugins/PluginDetailDrawer.js')
+} from '../src/conversation/timeline-model.js'
+import { pluginsApi } from '../src/lib/api.js'
+import { ConversationRowActionsMenu } from '../src/ui/ConversationRowActionsMenu.js'
+import { PluginDetailDrawer } from '../src/plugins/PluginDetailDrawer.js'
 
 const e = React.createElement
+afterEach(() => resetHappyDom())
 
-function conv(partial: Partial<ConversationSummary> & { id: number }): ConversationSummary {
-  return {
-    title: `会话 ${partial.id}`,
-    profileId: 'coder',
-    tags: [],
-    cwd: '/tmp',
-    model: 'zhipu/glm-4.6',
-    thinkingLevel: '',
-    status: 'idle',
-    stateChangeSeq: 1,
-    completionSeq: 1,
-    unread: false,
-    pinned: false,
-    pendingAskCount: 0,
-    createdAt: partial.id * 1000,
-    updatedAt: partial.id * 1000,
-    ...partial,
-  }
-}
+const humanConv = makeConversation({ id: 10, title: '会话 10', profileId: 'coder', cwd: '/tmp', model: 'zhipu/glm-4.6' })
+const helmxConv = makeConversation({
+  id: 21,
+  title: '会话 21',
+  profileId: 'coder',
+  ownedBy: 'helmx',
+  cwd: '/tmp',
+  model: 'zhipu/glm-4.6',
+})
 
-const humanConv = conv({ id: 10 })
-const helmxConv = conv({ id: 21, ownedBy: 'helmx' })
-
-function entry(id: string, kind: string, extra: Record<string, unknown> = {}) {
-  return { id, kind, ...extra } as Parameters<typeof matchTimelineRenderer>[0]
-}
-
-// ---------------------------------------------------------------------------
-// 1. priority 降序稳定裁决
-// ---------------------------------------------------------------------------
+const entry = (id: string, kind: string, extra: Record<string, unknown> = {}) =>
+  ({ id, kind, ...extra }) as Parameters<typeof matchTimelineRenderer>[0]
 
 test('sortByPriorityDescStable：priority 降序，同优先级保持贡献顺序', () => {
   const items = [
@@ -75,8 +49,7 @@ test('sortByPriorityDescStable：priority 降序，同优先级保持贡献顺�
     { pluginId: 'd', spec: { id: 'd1', priority: 10 } },
     { pluginId: 'e', spec: { id: 'e1', priority: -5 } },
   ]
-  const sorted = sortByPriorityDescStable(items)
-  assert.deepEqual(sorted.map((i) => i.pluginId), ['b', 'd', 'a', 'c', 'e'])
+  assert.deepEqual(sortByPriorityDescStable(items).map((i) => i.pluginId), ['b', 'd', 'a', 'c', 'e'])
   assert.deepEqual(items.map((i) => i.pluginId), ['a', 'b', 'c', 'd', 'e'])
 })
 
@@ -86,8 +59,7 @@ test('findToolView：priority 高者胜，同优先级先注册先命中', () =>
     { pluginId: 'plugin-b', spec: { id: 'vb', toolNames: ['bash'], priority: 10 } },
   ]
   assert.equal(findToolView('bash', views)?.pluginId, 'plugin-b')
-  const withoutB = views.filter((v) => v.pluginId !== 'plugin-b')
-  assert.equal(findToolView('bash', withoutB)?.pluginId, 'plugin-a')
+  assert.equal(findToolView('bash', views.filter((v) => v.pluginId !== 'plugin-b'))?.pluginId, 'plugin-a')
   const samePriority = [
     { pluginId: 'first', spec: { id: 'f', toolNames: ['bash'] } },
     { pluginId: 'second', spec: { id: 's', toolNames: ['bash'], priority: 0 } },
@@ -127,96 +99,101 @@ test('matchTimelineRenderer：priority 降序 + kinds/matchMeta 组合裁决', (
 })
 
 test('humanItemEntryKind：helmx.input 归一化优先，兜底 pi.user', () => {
-  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: false }), 'helmx.input')
-  assert.equal(humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: true }), 'pi.user')
+  assert.equal(
+    humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: false }),
+    'helmx.input',
+  )
+  assert.equal(
+    humanItemEntryKind({ kind: 'human', key: 'k', entryId: '1', text: 't', origin: 'human', fallback: true }),
+    'pi.user',
+  )
 })
-
-// ---------------------------------------------------------------------------
-// 2. PluginDetailDrawer：同插件多 settings.panel 全量按 order 渲染
-// ---------------------------------------------------------------------------
 
 test('groupedUi.settingsPanels 排序与 PluginDetailDrawer 多面板全量渲染', async () => {
   const contributions: PluginUiContribution[] = [
-    { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p2', label: '第二面板', order: 20 } satisfies SettingsPanelSpec },
-    { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p1', label: '第一面板', order: 10 } satisfies SettingsPanelSpec },
+    {
+      pluginId: 'plugin-c',
+      surface: 'settings.panel',
+      spec: { id: 'p2', label: '第二面板', order: 20 } satisfies SettingsPanelSpec,
+    },
+    {
+      pluginId: 'plugin-c',
+      surface: 'settings.panel',
+      spec: { id: 'p1', label: '第一面板', order: 10 } satisfies SettingsPanelSpec,
+    },
     { pluginId: 'plugin-c', surface: 'settings.panel', spec: { id: 'p0', label: '缺省顺序' } satisfies SettingsPanelSpec },
-    { pluginId: 'plugin-d', surface: 'settings.panel', spec: { id: 'other', label: '其他插件' } satisfies SettingsPanelSpec },
+    {
+      pluginId: 'plugin-d',
+      surface: 'settings.panel',
+      spec: { id: 'other', label: '其他插件' } satisfies SettingsPanelSpec,
+    },
   ]
   const grouped = groupUiContributions(contributions)
-  const pluginCPanels = grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-c')
-  assert.deepEqual(pluginCPanels.map((p) => p.spec.id), ['p1', 'p2', 'p0'])
+  assert.deepEqual(
+    grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-c').map((p) => p.spec.id),
+    ['p1', 'p2', 'p0'],
+  )
   assert.equal(grouped.settingsPanels.filter((p) => p.pluginId === 'plugin-d').length, 1)
 
   const originalGetConfig = pluginsApi.getConfig
   pluginsApi.getConfig = async () => ({ values: {}, schema: {} })
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  const plugin: PluginSummary = {
-    id: 'plugin-c',
-    name: '多面板测试插件',
-    version: '1.0.0',
-    enabled: true,
-    hooks: [],
-    actions: [],
-    tools: [],
-  }
+  const plugin = makePlugin({ id: 'plugin-c', name: '多面板测试插件', version: '1.0.0', enabled: true })
   const store = makeTestStore({ uiContributions: contributions })
   try {
-    await act(async () => {
-      root.render(
-        e(
-          HostStoreProviders,
-          { value: store },
-          e(PluginDetailDrawer, {
-            plugin,
-            open: true,
-            inline: true,
-            onClose: () => {},
-            onToggleEnabled: async () => {},
-            toggling: false,
-          }),
-        ),
-      )
-    })
-    const text = host.textContent ?? ''
-    const idx1 = text.indexOf('第一面板')
-    const idx2 = text.indexOf('第二面板')
-    const idx0 = text.indexOf('缺省顺序')
-    assert.ok(idx1 >= 0 && idx2 > idx1 && idx0 > idx2, '同插件多个 settings.panel 应按 order 升序全部渲染')
-    assert.ok(!text.includes('其他插件'), '不渲染其他插件的 settings.panel')
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(PluginDetailDrawer, {
+          plugin,
+          open: true,
+          inline: true,
+          onClose: () => {},
+          onToggleEnabled: async () => {},
+          toggling: false,
+        }),
+      ),
+      ({ host }) => {
+        const text = host.textContent ?? ''
+        const idx1 = text.indexOf('第一面板')
+        const idx2 = text.indexOf('第二面板')
+        const idx0 = text.indexOf('缺省顺序')
+        assert.ok(idx1 >= 0 && idx2 > idx1 && idx0 > idx2, '同插件多个 settings.panel 应按 order 升序全部渲染')
+        assert.ok(!text.includes('其他插件'), '不渲染其他插件的 settings.panel')
+      },
+    )
   } finally {
-    act(() => root.unmount())
-    host.remove()
     pluginsApi.getConfig = originalGetConfig
   }
 })
 
-// ---------------------------------------------------------------------------
-// 3. ConversationRowActionsMenu：人类自有根会话渲染、helmx 托管零残留与本地化
-// ---------------------------------------------------------------------------
-
 test('ConversationRowActionsMenu：仅在人类自有根会话时渲染菜单入口', () => {
-  const humanStore = makeTestStore({ conversations: [humanConv] })
   const humanHtml = renderToString(
-    e(HostStoreProviders, { value: humanStore }, e(ConversationRowActionsMenu, { conversation: humanConv })),
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ conversations: [humanConv] }) },
+      e(ConversationRowActionsMenu, { conversation: humanConv }),
+    ),
   )
   assert.match(humanHtml, /Conversation actions/)
 
-  const helmxStore = makeTestStore({ conversations: [helmxConv] })
   const emptyHtml = renderToString(
-    e(HostStoreProviders, { value: helmxStore }, e(ConversationRowActionsMenu, { conversation: helmxConv })),
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ conversations: [helmxConv] }) },
+      e(ConversationRowActionsMenu, { conversation: helmxConv }),
+    ),
   )
   assert.equal(emptyHtml, '', '无可渲染动作时零渲染、零视觉残留')
 })
 
 test('ConversationRowActionsMenu localizes copy in zh-CN', () => {
-  const storeZh = makeTestStore({
-    locale: 'zh-CN',
-    conversations: [humanConv],
-  })
   const rowHtmlZh = renderToString(
-    e(HostStoreProviders, { value: storeZh }, e(ConversationRowActionsMenu, { conversation: humanConv })),
+    e(
+      HostStoreProviders,
+      { value: makeTestStore({ locale: 'zh-CN', conversations: [humanConv] }) },
+      e(ConversationRowActionsMenu, { conversation: humanConv }),
+    ),
   )
   assert.match(rowHtmlZh, /会话操作/)
 })

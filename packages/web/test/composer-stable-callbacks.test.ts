@@ -1,32 +1,18 @@
 /**
- * Composer stable-callback and await-snapshot discipline tests (real DOM: createRoot + act, happy-dom):
- * - after an attachment-upload await completes, state syncs from liveDraftRef live values:
- *   the stale text/anchor from the render snapshot that started the upload must never
- *   flow back into the live draft (the subsequent send carries the full text + attachments);
- * - switching A -> B while A's upload is in flight (production remounts on the `composer-<id>`
- *   key): the upload still targets A and never leaks attachments into B's draft;
- * - switching A -> B while A's send is in flight: the submit lands on A only (with A's draft
- *   snapshot); B's draft is not polluted by the write-back;
- * - after switching A -> B, B's draft is fresh: B's prefill lands normally; onlyIfEmpty
- *   refusals never leak A residue;
- * - unrelated re-renders while the slash popover is open never re-bind its global keyboard
- *   listeners (onPick/onClose/visible identities stay stable).
+ * Composer stable-callback and await-snapshot discipline tests.
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
-import { HostStoreProviders } from './helpers/host-store.js'
-import { makeTestStore } from './helpers/store.js'
-
-Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
-
-const { act } = await import('react')
-const { createRoot } = await import('react-dom/client')
+import { act } from 'react'
 import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol'
 import { conversationsApi } from '../src/lib/api.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
-import type { ToastNotice } from '../src/lib/types.js'
+import { actKey, actType, flushAct, mountDomRoot } from './helpers/dom-harness.js'
+import { deferred, makeConversation } from './helpers/fixtures.js'
+import { HostStoreProviders } from './helpers/host-store.js'
+import { makeTestStore } from './helpers/store.js'
 import {
   findVisibleComposerEditor,
   readComposerText,
@@ -34,20 +20,19 @@ import {
   waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
 
+Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { Composer } = await import('../src/conversation/Composer.js')
+const e = React.createElement
 
-const conv = (id: number): ConversationSummary => ({
-  id, title: `会话 ${id}`, profileId: 'coder', tags: [], cwd: '/w', model: 'p/m',
-  thinkingLevel: 'off', status: 'idle', stateChangeSeq: 1, completionSeq: 0,
-  unread: false, pinned: false, pendingAskCount: 0, createdAt: 0, updatedAt: 0,
-})
+const conv = (id: number): ConversationSummary =>
+  makeConversation(id, { title: `会话 ${id}`, profileId: 'coder', cwd: '/w', model: 'p/m', thinkingLevel: 'off', createdAt: 0, updatedAt: 0 })
 const convA = conv(1)
 const convB = conv(2)
+type Prefill = NonNullable<React.ComponentProps<typeof Composer>['prefill']>
 
-function makeStore(opts?: { detail?: boolean }): { store: HelmxExternalStore; notices: () => ToastNotice[] } {
+function makeStore(opts?: { detail?: boolean }) {
   const store = makeTestStore({
     conversations: [convA, convB],
-    // Empty entries + idle: the empty conversation shows the starting-environment bar (SessionEnvBar)
     conversationDetails: opts?.detail === true ? { 1: { ...convA, entries: [] } } : {},
     conversationArtifacts: { 1: [], 2: [] },
     primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -55,138 +40,89 @@ function makeStore(opts?: { detail?: boolean }): { store: HelmxExternalStore; no
   return { store, notices: () => store.getNotices() }
 }
 
-type Prefill = NonNullable<React.ComponentProps<typeof Composer>['prefill']>
-
-interface Harness {
-  host: HTMLElement
-  show: (key: string, conversation: ConversationSummary, prefill?: Prefill | null) => Promise<void>
-  ta: () => HTMLElement
-  chips: () => HTMLElement[]
-  slashPopover: () => HTMLElement | null
-  unmount: () => void
-}
-
-function mountComposer(store: HelmxExternalStore, onSendingChange?: (sending: boolean) => void): Harness {
-  const host = document.createElement('div')
-  document.body.appendChild(host)
-  const root = createRoot(host)
-  const show = async (key: string, conversation: ConversationSummary, prefill: Prefill | null = null): Promise<void> => {
-    act(() => {
-      root.render(
-        React.createElement(
-          HostStoreProviders,
-          { value: store },
-          React.createElement(Composer, {
-            key,
-            conversation,
-            prefill,
-            ...(onSendingChange !== undefined ? { onSendingChange } : {}),
-          }),
-        ),
-      )
-    })
-    await waitForComposerEditor(host)
-  }
+async function mountComposer(store: HelmxExternalStore, onSendingChange?: (sending: boolean) => void) {
+  const tree = (key: string, conversation: ConversationSummary, prefill: Prefill | null = null) =>
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(Composer, { key, conversation, prefill, ...(onSendingChange ? { onSendingChange } : {}) }),
+    )
+  const m = await mountDomRoot(tree('composer-1', convA))
+  await waitForComposerEditor(m.host)
   return {
-    host,
-    show,
-    ta: () => findVisibleComposerEditor(host)!,
-    chips: () => Array.from(host.querySelectorAll('.attachment-chip')),
-    slashPopover: () => host.querySelector('.composer-popover'),
-    unmount: () => {
-      act(() => root.unmount())
-      host.remove()
+    host: m.host,
+    show: async (key: string, conversation: ConversationSummary, prefill: Prefill | null = null) => {
+      await m.rerender(tree(key, conversation, prefill))
+      await waitForComposerEditor(m.host)
     },
+    ta: () => findVisibleComposerEditor(m.host)!,
+    chips: () => [...m.host.querySelectorAll<HTMLElement>('.attachment-chip')],
+    slashPopover: () => m.host.querySelector<HTMLElement>('.composer-popover'),
+    unmount: m.unmount,
   }
 }
 
-const type = async (ta: HTMLElement, text: string): Promise<void> => {
-  await act(async () => { setComposerText(ta, text) })
+const type = async (ta: HTMLElement, text: string) => act(async () => setComposerText(ta, text))
+const enter = async (ta: HTMLElement) => {
+  await actKey(ta, 'Enter')
+  await flushAct()
 }
-
-const enter = async (ta: HTMLElement): Promise<void> => {
-  await act(async () => {
-    ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+const paste = async (ta: HTMLElement, files: File[]) =>
+  act(async () => {
+    const ev = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(ev, 'clipboardData', { value: { files } })
+    ta.dispatchEvent(ev)
   })
-  await act(async () => {})
-}
+const testFile = (): File => new File(['x'], '笔记.txt', { type: 'text/plain' })
 
-/** Synthesize a pasted file: React synthetic ClipboardEvents read clipboardData.files off the native event. */
-function pasteFiles(ta: HTMLElement, files: File[]): void {
-  const ev = new Event('paste', { bubbles: true, cancelable: true })
-  Object.defineProperty(ev, 'clipboardData', { value: { files } })
-  ta.dispatchEvent(ev)
-}
-
-const paste = async (ta: HTMLElement, files: File[]): Promise<void> => {
-  await act(async () => { pasteFiles(ta, files) })
-}
-
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((res) => { resolve = res })
-  return { promise, resolve }
-}
-
-interface SubmitCall { id: number; payload: Record<string, unknown> }
-
-function stubApi(opts?: { uploadGate?: Promise<void>; submitGate?: Promise<void> }): {
-  uploads: Array<{ id: number; name: string }>
-  submits: SubmitCall[]
-  restore: () => void
-} {
-  const originalUpload = conversationsApi.uploadArtifact
-  const originalSubmit = conversationsApi.submitInput
-  const uploadsSeen: Array<{ id: number; name: string }> = []
-  const submitsSeen: SubmitCall[] = []
+function stubApi(opts?: { uploadGate?: Promise<void>; submitGate?: Promise<void> }) {
+  const origUpload = conversationsApi.uploadArtifact
+  const origSubmit = conversationsApi.submitInput
+  const uploads: Array<{ id: number; name: string }> = []
+  const submits: Array<{ id: number; payload: Record<string, unknown> }> = []
   conversationsApi.uploadArtifact = (async (id: number, file: File) => {
-    uploadsSeen.push({ id, name: file.name })
-    if (opts?.uploadGate !== undefined) await opts.uploadGate
-    const meta: ArtifactMetadata = {
-      id: `art-${id}`, conversationId: id, kind: 'upload', name: file.name,
-      path: `artifacts/${id}/${file.name}`, mimeType: file.type || 'application/octet-stream',
-      size: file.size, createdAt: 1,
-    }
-    return meta
+    uploads.push({ id, name: file.name })
+    if (opts?.uploadGate) await opts.uploadGate
+    return {
+      id: `art-${id}`,
+      conversationId: id,
+      kind: 'upload',
+      name: file.name,
+      path: `artifacts/${id}/${file.name}`,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+      createdAt: 1,
+    } satisfies ArtifactMetadata
   }) as typeof conversationsApi.uploadArtifact
   conversationsApi.submitInput = (async (id: number, payload: Record<string, unknown>) => {
-    submitsSeen.push({ id, payload })
-    if (opts?.submitGate !== undefined) await opts.submitGate
+    submits.push({ id, payload })
+    if (opts?.submitGate) await opts.submitGate
     return { submissionId: 's1' }
   }) as unknown as typeof conversationsApi.submitInput
   return {
-    uploads: uploadsSeen,
-    submits: submitsSeen,
+    uploads,
+    submits,
     restore: () => {
-      conversationsApi.uploadArtifact = originalUpload
-      conversationsApi.submitInput = originalSubmit
+      conversationsApi.uploadArtifact = origUpload
+      conversationsApi.submitInput = origSubmit
     },
   }
 }
-
-const flush = async (): Promise<void> => {
-  await act(async () => {})
-}
-
-const testFile = (): File => new File(['x'], '笔记.txt', { type: 'text/plain' })
 
 test('upload completion syncs the live draft: stale snapshot text never flows back after the await; the next send carries full text and attachments', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
-  const { store } = makeStore()
-  const app = mountComposer(store)
+  const app = await mountComposer(makeStore().store)
   try {
-    await app.show('composer-1', convA)
     await type(app.ta(), 'hello')
     await paste(app.ta(), [testFile()])
-    // Keep typing while the upload is in flight: the stale text in the upload callback closure must never overwrite this live draft
     await type(app.ta(), 'hello world')
-    await act(async () => { gate.resolve() })
-    await flush()
-    assert.equal(app.chips().length, 1, 'the attachment chip appears once the upload completes')
-    assert.equal(readComposerText(app.ta()), 'hello world', 'the live draft text is not overwritten by the stale snapshot from upload start')
+    await act(async () => gate.resolve())
+    await flushAct()
+    assert.equal(app.chips().length, 1)
+    assert.equal(readComposerText(app.ta()), 'hello world')
     await enter(app.ta())
-    assert.equal(api.submits.length, 1, 'a complete draft sends')
+    assert.equal(api.submits.length, 1)
     assert.equal(api.submits[0]!.id, 1)
     assert.deepEqual(
       {
@@ -195,7 +131,6 @@ test('upload completion syncs the live draft: stale snapshot text never flows ba
         attachments: api.submits[0]!.payload.attachments,
       },
       { text: 'hello world', origin: 'human', attachments: ['art-1'] },
-      'the send carries the full text and the uploaded attachment',
     )
   } finally {
     api.restore()
@@ -206,26 +141,23 @@ test('upload completion syncs the live draft: stale snapshot text never flows ba
 test('switching A -> B mid-upload: the upload stays bound to A and never leaks attachments into B', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
-  const { store } = makeStore()
-  const app = mountComposer(store)
+  const app = await mountComposer(makeStore().store)
   try {
-    await app.show('composer-1', convA)
     await type(app.ta(), 'a 草稿')
     await paste(app.ta(), [testFile()])
-    // Production mounts on the composer-<id> key: switching conversations remounts; B is a fresh instance
     await app.show('composer-2', convB)
-    assert.equal(readComposerText(app.ta()), '', 'B starts with a fresh blank draft')
-    await act(async () => { gate.resolve() })
-    await flush()
-    assert.deepEqual(api.uploads, [{ id: 1, name: '笔记.txt' }], 'the upload still targets conversation A where it started')
-    assert.equal(app.chips().length, 0, 'A in-flight attachments never pollute B draft')
-    assert.equal(readComposerText(app.ta()), '', 'B text is untouched by A instance write-backs')
+    assert.equal(readComposerText(app.ta()), '')
+    await act(async () => gate.resolve())
+    await flushAct()
+    assert.deepEqual(api.uploads, [{ id: 1, name: '笔记.txt' }])
+    assert.equal(app.chips().length, 0)
+    assert.equal(readComposerText(app.ta()), '')
     await type(app.ta(), 'b 草稿')
     await enter(app.ta())
     assert.equal(api.submits.length, 1)
-    assert.equal(api.submits[0]!.id, 2, 'B send lands on B only')
+    assert.equal(api.submits[0]!.id, 2)
     assert.equal(api.submits[0]!.payload.text, 'b 草稿')
-    assert.equal(api.submits[0]!.payload.attachments, undefined, 'B submit carries none of A attachments')
+    assert.equal(api.submits[0]!.payload.attachments, undefined)
   } finally {
     api.restore()
     app.unmount()
@@ -235,22 +167,20 @@ test('switching A -> B mid-upload: the upload stays bound to A and never leaks a
 test('switching A -> B mid-send: the submit lands on A only; B draft stays unpolluted by A write-backs', async () => {
   const gate = deferred<void>()
   const api = stubApi({ submitGate: gate.promise })
-  const { store } = makeStore()
   const sending: boolean[] = []
-  const app = mountComposer(store, (s) => { sending.push(s) })
+  const app = await mountComposer(makeStore().store, (s) => sending.push(s))
   try {
-    await app.show('composer-1', convA)
     await type(app.ta(), 'msg-a')
     await enter(app.ta())
-    assert.deepEqual(sending, [true], 'in-flight feedback opens honestly')
+    assert.deepEqual(sending, [true])
     await app.show('composer-2', convB)
-    await act(async () => { gate.resolve() })
-    await flush()
+    await act(async () => gate.resolve())
+    await flushAct()
     assert.equal(api.submits.length, 1)
-    assert.equal(api.submits[0]!.id, 1, 'the submit targets conversation A where it started, never re-routed to B')
+    assert.equal(api.submits[0]!.id, 1)
     assert.equal(api.submits[0]!.payload.text, 'msg-a')
-    assert.deepEqual(sending, [true, false], 'in-flight feedback closes honestly, never dangling')
-    assert.equal(readComposerText(app.ta()), '', 'B draft stays blank')
+    assert.deepEqual(sending, [true, false])
+    assert.equal(readComposerText(app.ta()), '')
     assert.equal(app.chips().length, 0)
   } finally {
     api.restore()
@@ -261,32 +191,23 @@ test('switching A -> B mid-send: the submit lands on A only; B draft stays unpol
 test('after switching A -> B the B draft is fresh: prefill lands normally; onlyIfEmpty refusals never leak A residue', async () => {
   const api = stubApi()
   const { store, notices: readNotices } = makeStore()
-  const app = mountComposer(store)
+  const app = await mountComposer(store)
   try {
-    await app.show('composer-1', convA)
     await type(app.ta(), 'a 草稿')
-    // Switch to B (the production Pane also remounts on the conversation key; prefill state resets to null with it)
     await app.show('composer-2', convB)
-    assert.equal(readComposerText(app.ta()), '', 'B inherits nothing of the A draft')
-    // Trigger a starter prefill inside B
+    assert.equal(readComposerText(app.ta()), '')
     await app.show('composer-2', convB, { text: 'B 引导词', tick: 1, onlyIfEmpty: true })
-    await flush()
-    assert.equal(readComposerText(app.ta()), 'B 引导词', 'the B prefill lands normally')
-    // With a non-empty draft the onlyIfEmpty prefill is refused: the warning belongs to B; the text stays
+    await flushAct()
+    assert.equal(readComposerText(app.ta()), 'B 引导词')
     await app.show('composer-2', convB, { text: '另一个引导词', tick: 2, onlyIfEmpty: true })
-    await flush()
-    assert.equal(readComposerText(app.ta()), 'B 引导词', 'the non-empty draft is not overwritten')
+    await flushAct()
+    assert.equal(readComposerText(app.ta()), 'B 引导词')
     const notices = readNotices()
     assert.equal(notices.length, 1)
-    assert.deepEqual(
-      notices[0]!.target,
-      { kind: 'conversation', conversationId: 2 },
-      'the refusal warning belongs to the current conversation B',
-    )
+    assert.deepEqual(notices[0]!.target, { kind: 'conversation', conversationId: 2 })
     assert.match(String(notices[0]!.title), /Handle the current draft before picking a starter/)
-    // Switch back to A: a fresh draft, no old A text nor B residue
     await app.show('composer-1', convA)
-    assert.equal(readComposerText(app.ta()), '', 'switching back to A also yields a fresh draft (remounted on the conversation key)')
+    assert.equal(readComposerText(app.ta()), '')
     assert.equal(app.chips().length, 0)
   } finally {
     api.restore()
@@ -296,36 +217,20 @@ test('after switching A -> B the B draft is fresh: prefill lands normally; onlyI
 
 test('the env-bar block state never loops on unrelated re-renders: the blocker callback outlet keeps a stable identity', async () => {
   const api = stubApi()
-  const { store } = makeStore({ detail: true })
-  const app = mountComposer(store)
+  const app = await mountComposer(makeStore({ detail: true }).store)
   try {
-    await app.show('composer-1', convA)
-    const envBar = app.host.querySelector('.composer-env-bar')
-    assert.notEqual(envBar, null, 'the empty conversation shows the starting-environment bar')
-    // Editing the cwd draft -> dirty -> blocker={blocked:true}, a fresh object per render:
-    // if onBlockerChange were unstable, SessionEnvBar's blocker effect would re-run every render and loop
-    const cwdInput = envBar!.querySelector<HTMLInputElement>('input[aria-label="Conversation working directory"]')!
-    await act(async () => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
-      const tracker = (cwdInput as unknown as { _valueTracker?: { getValue(): string; setValue(v: string): void } })._valueTracker
-      const prev = tracker?.getValue() ?? ''
-      setter.call(cwdInput, '/tmp/work')
-      tracker?.setValue(prev)
-      cwdInput.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-    await flush()
-    const sendBtn = app.host.querySelector<HTMLButtonElement>('button.btn-send')!
-    assert.equal(sendBtn.disabled, true, 'sending is blocked while environment edits are unsaved')
-    // Unrelated re-renders (text input) must not re-run/loop the blocker effect; a loop would throw Maximum update depth exceeded
+    const envBar = app.host.querySelector('.composer-env-bar')!
+    assert.notEqual(envBar, null)
+    const cwdInput = envBar.querySelector<HTMLInputElement>('input[aria-label="Conversation working directory"]')!
+    await actType(cwdInput, '/tmp/work')
+    await flushAct()
+    assert.equal(app.host.querySelector<HTMLButtonElement>('button.btn-send')!.disabled, true)
     await type(app.ta(), 'hello')
     await type(app.ta(), 'hello world')
-    assert.equal(app.host.querySelector<HTMLButtonElement>('button.btn-send')!.disabled, true, 'the block persists and the state stays stable')
-    // Escape cancels -> the block lifts
-    await act(async () => {
-      cwdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
-    })
-    await flush()
-    assert.equal(app.host.querySelector<HTMLButtonElement>('button.btn-send')!.disabled, false, 'sending recovers after cancel')
+    assert.equal(app.host.querySelector<HTMLButtonElement>('button.btn-send')!.disabled, true)
+    await actKey(cwdInput, 'Escape')
+    await flushAct()
+    assert.equal(app.host.querySelector<HTMLButtonElement>('button.btn-send')!.disabled, false)
   } finally {
     api.restore()
     app.unmount()
@@ -335,37 +240,29 @@ test('the env-bar block state never loops on unrelated re-renders: the blocker c
 test('unrelated re-renders while the slash popover is open never re-bind its global keyboard listeners (boundary callback identities stay stable)', async () => {
   const gate = deferred<void>()
   const api = stubApi({ uploadGate: gate.promise })
-  const { store } = makeStore()
-  const app = mountComposer(store)
-  // Count only after mounting: observe the popover own listeners, excluding unrelated mount-time ones
   const originalAdd = window.addEventListener.bind(window)
-  const originalRemove = window.removeEventListener.bind(window)
   let keydownAdds = 0
-  ;(window as unknown as Record<string, unknown>).addEventListener = function patchedAdd(
-    this: Window, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions,
+  ;(window as unknown as Record<string, unknown>).addEventListener = function (
+    type: string,
+    listener: EventListenerOrEventListenerObject,
+    options?: boolean | AddEventListenerOptions,
   ) {
     if (type === 'keydown') keydownAdds += 1
     return originalAdd(type, listener, options)
   } as unknown as typeof window.addEventListener
-  ;(window as unknown as Record<string, unknown>).removeEventListener = function patchedRemove(
-    this: Window, type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions,
-  ) {
-    return originalRemove(type, listener, options)
-  } as unknown as typeof window.removeEventListener
+  const app = await mountComposer(makeStore().store)
   try {
-    await app.show('composer-1', convA)
+    keydownAdds = 0
     await type(app.ta(), '/')
-    assert.notEqual(app.slashPopover(), null, 'the slash popover is open')
-    assert.equal(keydownAdds, 1, 'the popover global keyboard listener binds exactly once')
-    // Unrelated state updates (upload count) trigger re-renders: the item set is unchanged, so listeners must not re-bind
+    assert.notEqual(app.slashPopover(), null)
+    assert.equal(keydownAdds, 1)
     await paste(app.ta(), [testFile()])
-    await flush()
-    assert.equal(keydownAdds, 1, 'unrelated re-renders never re-bind the keyboard listeners (onPick/onClose/visible identities stay stable)')
-    await act(async () => { gate.resolve() })
-    await flush()
+    await flushAct()
+    assert.equal(keydownAdds, 1)
+    await act(async () => gate.resolve())
+    await flushAct()
   } finally {
     ;(window as unknown as Record<string, unknown>).addEventListener = originalAdd as unknown as typeof window.addEventListener
-    ;(window as unknown as Record<string, unknown>).removeEventListener = originalRemove as unknown as typeof window.removeEventListener
     api.restore()
     app.unmount()
   }
