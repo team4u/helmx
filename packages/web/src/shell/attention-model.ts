@@ -49,6 +49,7 @@ import {
 } from './conversation-status-model.js'
 import {
   collectExcludedScreenItemIds,
+  resolveScreenActivitySource,
   resolveScreenAggregateDocStatus,
   resolveScreenBadgeDocStatus,
 } from './screen-status-model.js'
@@ -416,9 +417,9 @@ export function collectMobileNavAttentionDocs(
   }
   for (const entry of entries) {
     const matchedScreen = screenByCoord.get(`${entry.target.pluginId}/${entry.target.screenId}`)
-    const itemStatusDoc = matchedScreen?.spec.workspaceTabs?.itemStatus?.doc
-    if (matchedScreen !== undefined && itemStatusDoc !== undefined && itemStatusDoc !== '') {
-      pushRef(matchedScreen.pluginId, itemStatusDoc)
+    const activitySource = matchedScreen !== undefined ? resolveScreenActivitySource(matchedScreen.spec) : null
+    if (matchedScreen !== undefined && activitySource !== null) {
+      pushRef(matchedScreen.pluginId, activitySource.doc)
       continue
     }
     if (entry.badge !== undefined) {
@@ -430,9 +431,9 @@ export function collectMobileNavAttentionDocs(
 
 /**
  * 聚合一组插件屏入口的视野外状态灯与诚实摘要（Activity Rail 视图空间与移动端汉堡按钮共用，零插件 ID 特判）：
- * 1. 优先通过 `ScreenSpec.workspaceTabs.itemStatus` 做成员级视野外排除（正在看的文档条目不反点亮入口，
+ * 1. 优先通过 `ScreenSpec.activity` 或 `ScreenSpec.workspaceTabs.itemStatus` 做成员级视野外排除（正在看的条目不反点亮入口，
  *    同屏未查看的后台条目照常上浮；停留在目录总览页时整屏视为视野内）；
- * 2. 无 `itemStatus` 的单页插件屏回退用 screen 级在场排除 + `sidebar.item` `badge`；
+ * 2. 无离散活动源的单页插件屏回退用 screen 级在场排除 + `sidebar.item` `badge`；
  * 3. 按共享 `STATUS_LIGHT_PRIORITY` 裁决最高灯色，静息态（rank <= 0）忽略。
  */
 export function buildScreenEntriesAttention(input: {
@@ -458,18 +459,18 @@ export function buildScreenEntriesAttention(input: {
     seenCoords.add(coord)
 
     const matchedScreen = screenByCoord.get(coord)
-    const wsSpec = matchedScreen?.spec.workspaceTabs
-    if (matchedScreen !== undefined && wsSpec?.itemStatus !== undefined) {
+    const activitySource = matchedScreen !== undefined ? resolveScreenActivitySource(matchedScreen.spec) : null
+    if (matchedScreen !== undefined && activitySource !== null) {
       const { wholeScreenViewed, excludedItemIds } = collectExcludedScreenItemIds(
         matchedScreen.pluginId,
         matchedScreen.spec.id,
-        wsSpec,
+        activitySource,
         input.viewedScreenTargets,
       )
       if (wholeScreenViewed) continue
       const resolved = resolveScreenAggregateDocStatus(
         matchedScreen.pluginId,
-        wsSpec,
+        activitySource,
         input.pluginDocs,
         input.locale,
         { excludedItemIds },

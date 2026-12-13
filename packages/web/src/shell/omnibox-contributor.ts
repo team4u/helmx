@@ -11,6 +11,7 @@ import type { LocalePreference } from '../lib/types.js'
 import type { OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/domain-module.js'
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
+import { buildGlobalActivityOmniboxItems } from './activity-model.js'
 import {
   formatAltShiftShortcut,
   formatModShiftShortcut,
@@ -176,8 +177,68 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         : t('shell.theme.currentDark')
   const localeBadgeLabel =
     localePref === 'auto' ? t('shell.locale.auto') : localePref === 'en' ? 'English' : '简体中文'
+  const activityTotal = ctx.globalActivity?.counts.total ?? 0
+  const activityTone = ctx.globalActivity?.highestTone ?? null
+  const activityBadgeTone =
+    activityTone === 'failed' || activityTone === 'blocked'
+      ? ('warn' as const)
+      : activityTone === 'done'
+        ? ('ok' as const)
+        : ('accent' as const)
 
   return [
+    {
+      id: 'builtin:open-activity',
+      kind: 'command',
+      scope: 'commands',
+      group: 'commands',
+      title: t('modals.palette.cmd.openActivity'),
+      icon: 'activity',
+      ...(activityTotal > 0
+        ? {
+            statusBadge: {
+              label: activityTotal > 99 ? '99+' : String(activityTotal),
+              tone: activityBadgeTone,
+            },
+          }
+        : {}),
+      emptyStateVisible: true,
+      recentEligible: true,
+      searchTerms: {
+        primary: dedupeStrings([
+          t('modals.palette.cmd.openActivity'),
+          'Show global activity',
+          'Global activity',
+          '查看全局活动',
+          '全局活动',
+        ]),
+        aliases: [
+          'activity',
+          'running',
+          'pending',
+          'attention',
+          'status',
+          'tasks',
+          '活动',
+          '运行中',
+          '待处理',
+          '总览',
+        ],
+      },
+      intent: {
+        type: 'run',
+        skipCloseAutoFocus: true,
+        run: () => {
+          if (typeof window === 'undefined') return
+          const detail: HelmxShortcutDetail = {
+            action: 'toggle-activity',
+            panel: ctx.activePanel,
+            source: 'palette',
+          }
+          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+        },
+      },
+    },
     {
       id: 'builtin:open-shortcuts',
       kind: 'command',
@@ -418,6 +479,7 @@ export const shellOmniboxModule: OmniboxDomainModule = {
   buildOpenTabItems: buildWorkspaceOpenTabItems,
   buildClosedTabItems: buildWorkspaceClosedTabItems,
   buildTabGroups: buildWorkspaceOmniboxTabGroups,
+  buildPageItems: (ctx) => buildGlobalActivityOmniboxItems(ctx.globalActivity),
   buildContextCommands: buildShellContextCommands,
   buildCommandItems: buildShellUtilityCommands,
 }

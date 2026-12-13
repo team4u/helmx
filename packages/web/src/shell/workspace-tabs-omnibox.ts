@@ -75,7 +75,7 @@ function resolveTabAffinity(
   }
 }
 
-function buildStatusSearchAliases(
+export function buildStatusSearchAliases(
   statusTone: StatusLightTone | undefined,
   dirty: boolean,
   preview: boolean,

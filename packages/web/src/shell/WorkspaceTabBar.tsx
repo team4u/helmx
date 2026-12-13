@@ -44,6 +44,7 @@ import {
   SPLIT_NARROW_MAX_WIDTH,
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
+import { GlobalActivityPopover } from './GlobalActivityPopover.js'
 import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import {
@@ -223,13 +224,19 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       </Tooltip>
     )
     if (rightOpen) {
-      return <div className="workspace-tab-split-controls">{focusButton}</div>
+      return (
+        <div className="workspace-tab-split-controls">
+          <GlobalActivityPopover />
+          {focusButton}
+        </div>
+      )
     }
     if (rightStage.tabs.length > 0) {
       const label = t('shell.split.expandRight', { count: rightStage.tabs.length })
       const tooltip = t('shell.split.expandRightWithShortcut', { shortcut: modJ })
       return (
         <div className="workspace-tab-split-controls">
+          <GlobalActivityPopover />
           <Tooltip content={tooltip} side="bottom">
             <IconButton
               variant="ghost"
@@ -248,6 +255,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     }
     return (
       <div className="workspace-tab-split-controls">
+        <GlobalActivityPopover />
         <SplitOpenMenu
           triggerIcon="panel-right"
           triggerLabel={t('shell.split.openPicker')}

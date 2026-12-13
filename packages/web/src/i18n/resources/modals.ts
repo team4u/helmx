@@ -94,6 +94,7 @@ export const modalsMessages = {
   'modals.palette.cmd.expandSidebar': { en: 'Expand desktop sidebar', 'zh-CN': '展开桌面侧栏' },
   'modals.palette.cmd.collapseSidebar': { en: 'Collapse desktop sidebar', 'zh-CN': '收起桌面侧栏' },
   'modals.palette.cmd.openOverview': { en: 'Open conversation overview', 'zh-CN': '打开会话总览' },
+  'modals.palette.cmd.openActivity': { en: 'Show global activity', 'zh-CN': '查看全局活动' },
   'modals.palette.cmd.openAgent': { en: 'Open agent: {name}', 'zh-CN': '打开智能体：{name}' },
   'modals.palette.cmd.openProfiles': { en: 'Open agent profile center', 'zh-CN': '打开智能体角色中心' },
   'modals.palette.cmd.openModels': {

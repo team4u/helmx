@@ -37,6 +37,7 @@
 
 import {
   WORKSPACE_TAB_STATUS_TONES,
+  parseLocalizedText,
   resolveLocalizedText,
   type ConversationSummary,
   type HelmxLocale,
@@ -49,6 +50,11 @@ import { MAX_ANCESTRY_DEPTH } from '../conversation/ancestry-model.js'
 import type { QualifiedUiSpec, ResolvedTarget } from '../lib/types.js'
 import { formatLocationHash } from '../lib/url-hash-model.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
+import {
+  buildScreenActivityTargetParams,
+  collectScreenActivityDocs,
+  resolveScreenActivitySource,
+} from './screen-status-model.js'
 
 /** Browser notification permission: the standard three states plus host-unsupported (happy-dom / old environments without Notification). */
 export type BrowserNotificationPermission = 'default' | 'granted' | 'denied' | 'unsupported'
@@ -331,14 +337,14 @@ export interface ScreenItemQuietEntry {
   pluginId: string
   screenId: string
   screenLabel: LocalizedText
-  /** Query param key identifying this document item (e.g. `'id'`). */
-  keyParam: string
+  /** Safe deep-link `sp.*` query params for navigating to this item. */
+  targetParams: Record<string, string>
   itemId: string
-  /** Optional discrete display title from `WorkspaceTabStatusItem.title`. */
-  itemTitle?: string
+  /** Optional discrete display title from `ScreenActivityItem.title`. */
+  itemTitle?: LocalizedText
   /** Validated live status tone (`null` = calm). */
   statusTone: WorkspaceTabStatusTone | null
-  /** Optional localized status label from `WorkspaceTabStatusItem.statusLabel`. */
+  /** Optional localized status label from `ScreenActivityItem.statusLabel`. */
   statusLabel?: LocalizedText
 }
 
@@ -359,24 +365,17 @@ export interface ScreenItemNotificationDraft {
   url: string
 }
 
-/** Collect unique public doc refs declared via `ScreenSpec.workspaceTabs.itemStatus` across enabled screens. */
+/** Collect unique public doc refs for enabled screens opted into host quiet notifications (`workspaceTabs.itemStatus` or `activity.quietNotify: true`). */
 export function collectScreenItemStatusDocs(
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
 ): ScreenItemQuietDocRef[] {
-  const refs: ScreenItemQuietDocRef[] = []
-  const seen = new Set<string>()
-  for (const entry of screens) {
-    const doc = entry.spec.workspaceTabs?.itemStatus?.doc
-    if (typeof doc !== 'string' || doc === '') continue
-    const key = `${entry.pluginId}/${doc}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    refs.push({ pluginId: entry.pluginId, doc })
-  }
-  return refs
+  return collectScreenActivityDocs(screens, { quietNotifyOnly: true }).map((ref) => ({
+    pluginId: ref.pluginId,
+    doc: ref.doc,
+  }))
 }
 
-/** Resolve all declarative multi-document screen item states from host `pluginDocs` (zero plugin ID special-casing). */
+/** Resolve all quiet-notify-eligible declarative screen item states from host `pluginDocs` (zero plugin ID special-casing). */
 export function resolveScreenItemActivitySnapshot(input: {
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
   pluginDocs: Readonly<Record<string, unknown>>
@@ -386,21 +385,17 @@ export function resolveScreenItemActivitySnapshot(input: {
   const declaredDocKeys = new Set<string>()
 
   for (const screen of input.screens) {
-    const wsSpec = screen.spec.workspaceTabs
-    const itemStatus = wsSpec?.itemStatus
-    if (wsSpec === undefined || itemStatus === undefined || itemStatus.doc === '') continue
-    const keyParam = itemStatus.keyParam ?? wsSpec.keyParams[0]
-    if (typeof keyParam !== 'string' || keyParam === '') continue
+    const source = resolveScreenActivitySource(screen.spec)
+    if (source === null || !source.quietNotify) continue
 
-    const docKey = `${screen.pluginId}/${itemStatus.doc}`
+    const docKey = `${screen.pluginId}/${source.doc}`
     declaredDocKeys.add(docKey)
     if (!Object.hasOwn(input.pluginDocs, docKey)) continue
     loadedDocKeys.add(docKey)
 
     const rawDoc = input.pluginDocs[docKey]
     if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
-    const itemsField = itemStatus.itemsField ?? 'items'
-    const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
+    const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
     if (!Array.isArray(rawItems)) continue
 
     for (const rawEntry of rawItems) {
@@ -417,14 +412,21 @@ export function resolveScreenItemActivitySnapshot(input: {
           ? (rawTone as WorkspaceTabStatusTone)
           : null
       const rawTitle = record['title']
-      const itemTitle =
-        typeof rawTitle === 'string' && rawTitle.trim() !== '' ? rawTitle.trim() : undefined
+      const itemTitle: LocalizedText | undefined =
+        typeof rawTitle === 'string'
+          ? rawTitle.trim() !== ''
+            ? rawTitle.trim()
+            : undefined
+          : parseLocalizedText(rawTitle) !== undefined
+            ? (rawTitle as LocalizedText)
+            : undefined
       const rawLabel = record['statusLabel']
       const statusLabel =
         rawLabel !== undefined && rawLabel !== null && (typeof rawLabel === 'string' || typeof rawLabel === 'object')
           ? (rawLabel as LocalizedText)
           : undefined
 
+      const targetParams = buildScreenActivityTargetParams(source, itemId, record['params']) ?? {}
       const key = `${screen.pluginId}/${screen.spec.id}:${itemId}`
       items.set(key, {
         key,
@@ -432,7 +434,7 @@ export function resolveScreenItemActivitySnapshot(input: {
         pluginId: screen.pluginId,
         screenId: screen.spec.id,
         screenLabel: screen.spec.label,
-        keyParam,
+        targetParams,
         itemId,
         ...(itemTitle !== undefined ? { itemTitle } : {}),
         statusTone,
@@ -460,7 +462,8 @@ export function composeScreenItemNotification(input: {
         ? t('shell.quiet.screenFailedTitle', { screen: screenName })
         : t('shell.quiet.screenDoneTitle', { screen: screenName })
 
-  const displayName = item.itemTitle ?? item.itemId
+  const displayName =
+    (item.itemTitle !== undefined ? resolveLocalizedText(item.itemTitle, locale).trim() : '') || item.itemId
   const resolvedStatusLabel =
     item.statusLabel !== undefined ? resolveLocalizedText(item.statusLabel, locale).trim() : ''
   const body =
@@ -472,7 +475,7 @@ export function composeScreenItemNotification(input: {
     kind: 'screen',
     pluginId: item.pluginId,
     screenId: item.screenId,
-    params: { [item.keyParam]: item.itemId },
+    ...(Object.keys(item.targetParams).length > 0 ? { params: item.targetParams } : {}),
   }
   const url = `/${formatLocationHash({ primaryTarget: target, rightFrame: null, activeModal: null })}`
   return {

@@ -33,6 +33,7 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { CENTER_TARGETS, type ResolvedTarget } from '../lib/types.js'
+import { resolveTabsButtonStatusLight } from './activity-model.js'
 import {
   activeMobileBottomNavTab,
   formatMobileNavTabCount,
@@ -42,6 +43,7 @@ import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
 import { buildAgentStandings, type SidebarViewItem } from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
+import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
 import { resolveBackgroundTabsStatusLight } from './workspace-tabs-model.js'
 
@@ -95,6 +97,7 @@ export function MobileBottomNav({
   } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
+  const { summary: activitySummary } = useGlobalActivity()
 
   const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
   const settingsRef = useRef<HTMLButtonElement>(null)
@@ -115,10 +118,13 @@ export function MobileBottomNav({
   const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBackgroundStatus = useMemo(
     () =>
-      tabCount > 0
-        ? resolveBackgroundTabsStatusLight(workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey)
-        : null,
-    [tabCount, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
+      resolveTabsButtonStatusLight(
+        tabCount > 0
+          ? resolveBackgroundTabsStatusLight(workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey)
+          : null,
+        activitySummary,
+      ),
+    [tabCount, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activitySummary],
   )
 
   const appEntries = useMemo<SidebarViewItem[]>(

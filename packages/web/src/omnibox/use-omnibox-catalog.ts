@@ -56,6 +56,7 @@ import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { useGlobalActivity } from '../shell/use-global-activity.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
@@ -158,6 +159,7 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
+  const { summary: globalActivity } = useGlobalActivity()
   const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
@@ -298,6 +300,7 @@ export function useOmniboxCatalog({
         workspaceTabs,
         openWorkspaceTabKeys,
         reopenableWorkspaceTab,
+        globalActivity,
         primaryTarget,
         locale,
         t,
@@ -347,6 +350,7 @@ export function useOmniboxCatalog({
       workspaceTabs,
       openWorkspaceTabKeys,
       reopenableWorkspaceTab,
+      globalActivity,
       primaryTarget,
       locale,
       t,

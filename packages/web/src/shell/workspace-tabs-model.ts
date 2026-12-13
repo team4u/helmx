@@ -68,9 +68,11 @@ import {
 } from './conversation-status-model.js'
 import { isEffectiveQuickEntry, screenKeyOf } from './rail-views-preference.js'
 import {
+  resolveScreenActivitySource,
   resolveScreenAggregateDocStatus,
   resolveScreenBadgeDocStatus,
   resolveScreenItemDocStatus,
+  type ResolvedScreenActivitySource,
 } from './screen-status-model.js'
 
 export const MAX_PERSISTED_WORKSPACE_TABS = 64
@@ -538,8 +540,8 @@ export function collectScreenItemStatusDocKeys(
 ): Set<string> {
   const keys = new Set<string>()
   for (const entry of screens) {
-    const doc = entry.spec.workspaceTabs?.itemStatus?.doc
-    if (doc) keys.add(`${entry.pluginId}/${doc}`)
+    const source = resolveScreenActivitySource(entry.spec)
+    if (source !== null) keys.add(`${entry.pluginId}/${source.doc}`)
   }
   for (const item of sidebarItems) {
     if (item.spec.badge?.doc && item.spec.target?.startsWith('screen:')) {
@@ -584,11 +586,16 @@ export function collectMissingWorkspaceTabStatusDocs(
   sidebarItems: SidebarEntries = [],
   extraKeys?: Iterable<string>,
 ): Array<{ pluginId: string; doc: string }> {
-  const screenByCoord = new Map(
-    screens
-      .filter((e) => e.spec.workspaceTabs?.itemStatus !== undefined)
-      .map((e) => [`${e.pluginId}/${e.spec.id}`, e] as const),
-  )
+  const screenSourceByCoord = new Map<string, { pluginId: string; doc: string }>()
+  for (const entry of screens) {
+    const source = resolveScreenActivitySource(entry.spec)
+    if (source !== null) {
+      screenSourceByCoord.set(`${entry.pluginId}/${entry.spec.id}`, {
+        pluginId: entry.pluginId,
+        doc: source.doc,
+      })
+    }
+  }
   const seen = new Set<string>()
   const missing: Array<{ pluginId: string; doc: string }> = []
   const considerDoc = (pluginId: string, doc: string): void => {
@@ -600,10 +607,9 @@ export function collectMissingWorkspaceTabStatusDocs(
   const considerKey = (key: string, includeBadge: boolean): void => {
     const parsed = parseScreenTabKey(key)
     if (parsed === null) return
-    const matched = screenByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
-    const itemDoc = matched?.spec.workspaceTabs?.itemStatus?.doc
-    if (matched !== undefined && itemDoc !== undefined) {
-      considerDoc(matched.pluginId, itemDoc)
+    const matched = screenSourceByCoord.get(`${parsed.pluginId}/${parsed.screenId}`)
+    if (matched !== undefined) {
+      considerDoc(matched.pluginId, matched.doc)
     } else if (includeBadge && !hasParams(parsed.params) && sidebarItems.length > 0) {
       const badgeRef = findSidebarBadgeForScreen(parsed.pluginId, parsed.screenId, sidebarItems)
       if (badgeRef !== undefined) considerDoc(badgeRef.pluginId, badgeRef.badge.doc)
@@ -636,11 +642,11 @@ export function hasPersistedWorkspaceTabsChanged(
 function collectDirectoryExcludedItemIds(
   pluginId: string,
   screenId: string,
-  wsSpec: ScreenWorkspaceTabsSpec,
+  source: ResolvedScreenActivitySource,
   activeKey: string | undefined,
   viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>> | undefined,
 ): Set<string> {
-  const matchKey = wsSpec.itemStatus?.keyParam ?? wsSpec.keyParams[0]
+  const matchKey = source.itemParam
   const excluded = new Set<string>()
   if (matchKey === undefined) return excluded
   const sources = [
@@ -649,6 +655,13 @@ function collectDirectoryExcludedItemIds(
   ]
   for (const src of sources) {
     if (src?.pluginId === pluginId && src.screenId === screenId) {
+      if (
+        source.kind === 'activity' &&
+        source.defaultParams !== undefined &&
+        !Object.entries(source.defaultParams).every(([k, v]) => src.params?.[k] === v)
+      ) {
+        continue
+      }
       const itemId = src.params?.[matchKey]
       if (typeof itemId === 'string' && itemId !== '') excluded.add(itemId)
     }
@@ -699,14 +712,15 @@ export function buildWorkspaceTabItem(
     const trimmedPersisted = persistedLabel?.trim() || ''
     const rawTitle = isDocTab && wsSpec?.titleParam !== undefined ? parsed?.params?.[wsSpec.titleParam] : undefined
     const screenLabel = matched !== undefined ? resolveLocalizedText(matched.spec.label, catalog.locale).trim() : ''
+    const activitySource = matched !== undefined ? resolveScreenActivitySource(matched.spec) : null
     const docStatus = isDocTab
       ? resolveScreenItemDocStatus(pluginId, wsSpec, parsed?.params, catalog.pluginDocs, catalog.locale, isActive)
-      : wsSpec?.itemStatus !== undefined
-        ? resolveScreenAggregateDocStatus(pluginId, wsSpec, catalog.pluginDocs, catalog.locale, {
+      : activitySource !== null
+        ? resolveScreenAggregateDocStatus(pluginId, activitySource, catalog.pluginDocs, catalog.locale, {
             excludedItemIds: collectDirectoryExcludedItemIds(
               pluginId,
               screenId,
-              wsSpec,
+              activitySource,
               activeKey,
               catalog.viewedScreenTargets,
             ),

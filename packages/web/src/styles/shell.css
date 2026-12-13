@@ -579,3 +579,291 @@
     );
   }
 }
+
+/* Global Activity Overview: Desktop WorkspaceTabBar trigger, Popover & shared Activity list */
+.workspace-activity-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: var(--control-h-sm);
+  border-radius: var(--control-radius-sm);
+  font-size: var(--control-font-sm);
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.workspace-activity-trigger.is-quiet {
+  width: var(--control-h-sm);
+  padding: 0;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fg-muted);
+}
+
+.workspace-activity-trigger.is-active {
+  padding: 0 8px;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--fg);
+}
+
+.workspace-activity-trigger.is-active[data-status-tone='failed'] {
+  border-color: var(--err-border);
+}
+
+.workspace-activity-trigger.is-active[data-status-tone='blocked'] {
+  border-color: var(--warn-border);
+}
+
+.workspace-activity-trigger.is-open {
+  background: var(--bg-muted);
+  color: var(--fg);
+}
+
+.workspace-activity-trigger.is-quiet:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+.workspace-activity-trigger.is-active:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
+.workspace-activity-label {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.workspace-activity-count {
+  font-weight: 600;
+  font-size: 11.5px;
+  color: var(--fg-secondary);
+}
+
+@media (max-width: 1024px) {
+  .workspace-activity-label {
+    display: none;
+  }
+}
+
+.helmx-popover-content.workspace-activity-popover {
+  width: min(380px, calc(100vw - 24px));
+  max-width: min(380px, calc(100vw - 24px), var(--radix-popover-content-available-width, calc(100vw - 24px)));
+  max-height: min(480px, 72dvh, var(--radix-popover-content-available-height, 480px));
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.workspace-activity-popover .popover-header {
+  flex-shrink: 0;
+  padding: 10px 12px;
+}
+
+.activity-list-root {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.activity-list-search {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-list-empty {
+  padding: 20px 12px;
+}
+
+.activity-list-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-list-group + .activity-list-group {
+  margin-top: 6px;
+}
+
+.activity-list-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--line-2);
+  margin-bottom: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--fg-muted);
+}
+
+.activity-list-group-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-list-group-count {
+  font-size: 11px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.activity-list-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: var(--radius-sm);
+  padding-right: 4px;
+  min-height: 40px;
+  transition: background-color 0.12s ease;
+}
+
+.activity-list-row:has(.activity-list-item:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
+.activity-list-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 4px 6px 8px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.activity-list-item:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.activity-list-icon {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+
+.activity-list-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.activity-list-line1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.activity-list-title {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.activity-list-meta {
+  font-size: 11px;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.activity-list-open-cue {
+  font-size: 10.5px;
+  line-height: 1.2;
+  color: var(--fg-muted);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 1px 4px;
+  flex-shrink: 0;
+}
+
+.activity-list-line2 {
+  font-size: 11.5px;
+  line-height: 1.3;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-list-status {
+  width: 14px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.activity-list-split-btn {
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.activity-list-row:focus-within .activity-list-split-btn {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .workspace-activity-trigger.is-quiet:hover {
+    background: var(--bg-muted);
+    color: var(--fg);
+  }
+  .workspace-activity-trigger.is-active:hover {
+    background: var(--bg-subtle);
+  }
+  .activity-list-row:hover {
+    background: var(--bg-subtle);
+  }
+  .activity-list-row:hover .activity-list-split-btn {
+    opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .activity-list-split-btn {
+    opacity: 1;
+  }
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .activity-list-row {
+    min-height: 44px;
+  }
+}

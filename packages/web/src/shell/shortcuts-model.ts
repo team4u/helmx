@@ -41,6 +41,7 @@ export type HelmxShortcutAction =
   | 'focus-composer'
   | 'open-shortcuts'
   | 'toggle-focus-mode'
+  | 'toggle-activity'
 
 export interface HelmxShortcutDetail {
   action: HelmxShortcutAction

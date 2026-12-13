@@ -31,6 +31,7 @@ import type {
   ResolvedTarget,
   ThemePreference,
 } from '../lib/types.js'
+import type { GlobalActivitySummary } from '../shell/activity-model.js'
 import type { ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import type { WorkspaceTabsControllerState } from '../shell/workspace-tabs-model.js'
 import type { OmniboxItem, OmniboxItemAffinity, OmniboxSectionOrderKey, OmniboxTabGroupBucket } from './types.js'
@@ -82,6 +83,7 @@ export interface OmniboxDomainBuildContext {
   workspaceTabs?: WorkspaceTabsControllerState
   openWorkspaceTabKeys?: ReadonlySet<string>
   reopenableWorkspaceTab?: { key: string; label: string } | null
+  globalActivity?: GlobalActivitySummary
   primaryTarget?: ResolvedTarget
   locale: HelmxLocale
   t: WebMessageTranslator

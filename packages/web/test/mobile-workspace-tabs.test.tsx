@@ -597,7 +597,10 @@ describe('mobile-workspace-tabs', () => {
     // 1. Single open tab with no recently closed history: NO `...` menu and NO footer
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const switcherSingle = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.equal(switcherSingle.querySelector('.helmx-tab-switcher-count')?.textContent, '1')
+    assert.equal(
+      switcherSingle.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim(),
+      '1',
+    )
     assert.ok(switcherSingle.querySelector('.helmx-tab-switcher-footer') === null)
     assert.ok(switcherSingle.querySelector('.helmx-tab-switcher-more-btn') === null)
 
@@ -610,7 +613,10 @@ describe('mobile-workspace-tabs', () => {
 
     await clickAndFlush(host.querySelector<HTMLButtonElement>('.helmx-tab-count-btn')!)
     const switcherMulti = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
-    assert.equal(switcherMulti.querySelector('.helmx-tab-switcher-count')?.textContent, '2')
+    assert.equal(
+      switcherMulti.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim(),
+      '2',
+    )
     assert.ok(switcherMulti.querySelector('.helmx-tab-switcher-footer') === null)
 
     const moreBtn = switcherMulti.querySelector<HTMLButtonElement>('.helmx-tab-switcher-more-btn')!
@@ -711,7 +717,10 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
     const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(switcher !== null)
-    assert.equal(switcher.querySelector('.helmx-tab-switcher-count')?.textContent, '0')
+    assert.equal(
+      switcher.querySelector('.helmx-tab-switcher-modes .helmx-tab-count')?.textContent?.trim(),
+      '0',
+    )
     assert.ok(switcher.textContent?.includes('No open tabs') === true)
     assert.ok(switcher.querySelector('.mobile-tab-switcher-new-topic') !== null)
   })

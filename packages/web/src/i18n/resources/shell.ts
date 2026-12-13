@@ -90,6 +90,9 @@ export const shellMessages = {
   'shell.tabs.newTopicWithProfile': { en: 'New topic · {profile}', 'zh-CN': '新话题 · {profile}' },
   'shell.tabs.reopenClosed': { en: 'Reopen closed tab', 'zh-CN': '重新打开关闭的标签页' },
   'shell.tabs.switcherTitle': { en: 'Open tabs', 'zh-CN': '已打开标签页' },
+  'shell.tabs.modeTabs': { en: 'Tabs', 'zh-CN': '标签页' },
+  'shell.tabs.modeActivity': { en: 'Activity', 'zh-CN': '活动' },
+  'shell.tabs.modesAria': { en: 'Switch tabs or activity', 'zh-CN': '切换标签页或活动' },
   'shell.tabs.searchPlaceholder': { en: 'Search open tabs...', 'zh-CN': '搜索已打开标签页...' },
   'shell.tabs.noMatchingTabs': { en: 'No matching tabs', 'zh-CN': '没有匹配的标签页' },
   'shell.tabs.emptyTabs': { en: 'No open tabs', 'zh-CN': '暂无已打开标签页' },
@@ -295,6 +298,25 @@ export const shellMessages = {
   'shell.attention.needsCount': { en: '{count} need attention', 'zh-CN': '{count} 项待处理' },
   'shell.attention.runningCount': { en: '{count} running', 'zh-CN': '{count} 项运行中' },
   'shell.attention.unreadCount': { en: '{count} unread completed', 'zh-CN': '{count} 个未读完成' },
+
+  // Global activity overview (desktop WorkspaceTabBar popover & mobile TabSwitcherDialog activity segment)
+  'shell.activity.title': { en: 'Global activity', 'zh-CN': '全局活动' },
+  'shell.activity.triggerLabel': { en: 'Activity', 'zh-CN': '活动' },
+  'shell.activity.triggerQuiet': { en: 'Global activity · All quiet', 'zh-CN': '全局活动 · 一切安静' },
+  'shell.activity.triggerWithSummary': { en: 'Global activity · {summary}', 'zh-CN': '全局活动 · {summary}' },
+  'shell.activity.bucketNeeds': { en: 'Needs attention', 'zh-CN': '需处理' },
+  'shell.activity.bucketDone': { en: 'Completed', 'zh-CN': '刚完成' },
+  'shell.activity.bucketRunning': { en: 'Running', 'zh-CN': '正在运行' },
+  'shell.activity.openCue': { en: 'Open', 'zh-CN': '已打开' },
+  'shell.activity.openOverview': { en: 'Overview', 'zh-CN': '会话总览' },
+  'shell.activity.splitAction': { en: 'Open {title} in right panel', 'zh-CN': '在右侧分屏打开 {title}' },
+  'shell.activity.searchPlaceholder': { en: 'Search activity...', 'zh-CN': '搜索活动...' },
+  'shell.activity.emptyTitle': { en: 'All quiet', 'zh-CN': '一切安静' },
+  'shell.activity.emptyDesc': {
+    en: 'No active or pending items right now',
+    'zh-CN': '当前没有运行中或待处理的活动',
+  },
+  'shell.activity.noMatches': { en: 'No matching activity', 'zh-CN': '没有匹配的活动' },
 
   // Conversation overview (read-only host stage, #/overview)
   'shell.overview.title': { en: 'Conversation overview', 'zh-CN': '会话总览' },

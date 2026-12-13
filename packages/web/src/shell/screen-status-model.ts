@@ -13,13 +13,47 @@ import {
   resolveLocalizedText,
   type HelmxLocale,
   type LocalizedText,
+  type ScreenSpec,
   type ScreenWorkspaceTabsSpec,
   type SidebarBadgeTone,
   type SidebarItemBadgeSpec,
 } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type StatusLightTone } from '@helmx/ui'
 import { activeRightStageFrame, type RightStageState } from '../lib/right-stage-model.js'
-import type { ResolvedTarget } from '../lib/types.js'
+import { isPrototypeParamKey, type QualifiedUiSpec, type ResolvedTarget } from '../lib/types.js'
+
+/** 归一化的插件屏离散活动源（同时覆盖 `ScreenSpec.activity` 与 `ScreenSpec.workspaceTabs.itemStatus`）。 */
+export interface ResolvedScreenActivitySource {
+  readonly kind: 'activity' | 'itemStatus'
+  readonly doc: string
+  readonly itemsField: string
+  readonly itemParam?: string
+  readonly defaultParams?: Readonly<Record<string, string>>
+  readonly quietNotify: boolean
+}
+
+/** 需订阅的插件屏活动 public doc 引用。 */
+export interface ScreenActivityDocRef {
+  readonly pluginId: string
+  readonly doc: string
+}
+
+/** 经安全校验与本地化解析的活跃插件屏条目（静息态已剔除）。 */
+export interface ResolvedScreenActivityItem {
+  readonly pluginId: string
+  readonly screenId: string
+  readonly screenLabel: string
+  readonly docKey: string
+  readonly source: ResolvedScreenActivitySource
+  readonly itemId: string
+  readonly title: string
+  readonly subtitle?: string
+  readonly icon?: string
+  readonly statusTone: Exclude<StatusLightTone, 'aborted' | 'pending' | 'idle'>
+  readonly statusLabel?: string
+  readonly conversationId?: number
+  readonly target: Extract<ResolvedTarget, { kind: 'screen' }>
+}
 
 /** 将 sidebar.item 徽标语义 tone 映射为共享 StatusLightTone（零手写圆点样式）。 */
 export const SIDEBAR_BADGE_STATUS_TONE: Readonly<Record<SidebarBadgeTone, StatusLightTone>> = {
@@ -59,6 +93,200 @@ const VALID_WORKSPACE_TAB_STATUS_TONES: ReadonlySet<string> = new Set<string>(
 function readDocTopLevelField(docValue: unknown, field: string): unknown {
   if (docValue === null || typeof docValue !== 'object' || Array.isArray(docValue)) return undefined
   return (docValue as Record<string, unknown>)[field]
+}
+
+/** 安全解析 `LocalizedText | string` 为去首尾空白的展示文案。 */
+function resolveOptionalLocalizedString(raw: unknown, locale: HelmxLocale): string | undefined {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    return trimmed !== '' ? trimmed : undefined
+  }
+  if (parseLocalizedText(raw) !== undefined) {
+    const resolved = resolveLocalizedText(raw as LocalizedText, locale).trim()
+    return resolved !== '' ? resolved : undefined
+  }
+  return undefined
+}
+
+/** 归一化 `ScreenSpec.activity` 或 `ScreenSpec.workspaceTabs.itemStatus` 为统一活动源。 */
+export function resolveScreenActivitySource(spec: ScreenSpec): ResolvedScreenActivitySource | null {
+  if (spec.activity !== undefined && spec.activity.doc !== '') {
+    const act = spec.activity
+    return {
+      kind: 'activity',
+      doc: act.doc,
+      itemsField: act.itemsField ?? 'items',
+      ...(typeof act.itemParam === 'string' && act.itemParam !== '' ? { itemParam: act.itemParam } : {}),
+      ...(act.defaultParams !== undefined ? { defaultParams: act.defaultParams } : {}),
+      quietNotify: act.quietNotify === true,
+    }
+  }
+  const ws = spec.workspaceTabs
+  const is = ws?.itemStatus
+  if (ws !== undefined && is !== undefined && is.doc !== '') {
+    const itemParam = is.keyParam ?? ws.keyParams[0]
+    return {
+      kind: 'itemStatus',
+      doc: is.doc,
+      itemsField: is.itemsField ?? 'items',
+      ...(typeof itemParam === 'string' && itemParam !== '' ? { itemParam } : {}),
+      quietNotify: true,
+    }
+  }
+  return null
+}
+
+function normalizeActivitySource(
+  sourceOrWsSpec: ResolvedScreenActivitySource | ScreenWorkspaceTabsSpec | undefined,
+): ResolvedScreenActivitySource | null {
+  if (sourceOrWsSpec === undefined) return null
+  if ('kind' in sourceOrWsSpec && 'doc' in sourceOrWsSpec) {
+    return sourceOrWsSpec
+  }
+  const is = sourceOrWsSpec.itemStatus
+  if (is === undefined || is.doc === '') return null
+  const itemParam = is.keyParam ?? sourceOrWsSpec.keyParams[0]
+  return {
+    kind: 'itemStatus',
+    doc: is.doc,
+    itemsField: is.itemsField ?? 'items',
+    ...(typeof itemParam === 'string' && itemParam !== '' ? { itemParam } : {}),
+    quietNotify: true,
+  }
+}
+
+/**
+ * 安全构建声明式活动条目的深链 `sp.*` 参数：
+ * 合并顺序 `defaultParams` -> `{ [itemParam]: itemId }` -> 校验后的 `item.params`，
+ * 拒绝原型链污染键与空/非字符串值。
+ */
+export function buildScreenActivityTargetParams(
+  source: ResolvedScreenActivitySource,
+  itemId: string,
+  rawItemParams: unknown,
+): Record<string, string> | undefined {
+  const params: Record<string, string> = {}
+  if (source.defaultParams !== undefined) {
+    for (const [key, value] of Object.entries(source.defaultParams)) {
+      if (key === '' || isPrototypeParamKey(key) || typeof value !== 'string' || value === '') continue
+      params[key] = value
+    }
+  }
+  if (
+    source.itemParam !== undefined &&
+    source.itemParam !== '' &&
+    !isPrototypeParamKey(source.itemParam) &&
+    itemId !== ''
+  ) {
+    params[source.itemParam] = itemId
+  }
+  if (rawItemParams !== null && typeof rawItemParams === 'object' && !Array.isArray(rawItemParams)) {
+    for (const [key, value] of Object.entries(rawItemParams as Record<string, unknown>)) {
+      if (key === '' || isPrototypeParamKey(key) || typeof value !== 'string' || value === '') continue
+      params[key] = value
+    }
+  }
+  return Object.keys(params).length > 0 ? params : undefined
+}
+
+/** 收集所有启用插件屏声明的活动 public doc（覆盖 `activity` 与 `workspaceTabs.itemStatus`，按 `${pluginId}/${doc}` 去重）。 */
+export function collectScreenActivityDocs(
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+  options?: { quietNotifyOnly?: boolean },
+): ScreenActivityDocRef[] {
+  const refs: ScreenActivityDocRef[] = []
+  const seen = new Set<string>()
+  for (const entry of screens) {
+    const source = resolveScreenActivitySource(entry.spec)
+    if (source === null) continue
+    if (options?.quietNotifyOnly === true && !source.quietNotify) continue
+    const key = `${entry.pluginId}/${source.doc}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    refs.push({ pluginId: entry.pluginId, doc: source.doc })
+  }
+  return refs
+}
+
+/**
+ * 从全局 `pluginDocs` 提取所有启用插件屏的活跃条目（静息态 `STATUS_LIGHT_PRIORITY <= 0` 排除，
+ * 按 `(pluginId, screenId, itemId)` 去重，安全构造深链 `target` 并本地化标题/副标题/状态标签）。
+ */
+export function resolveScreenActivityItems(input: {
+  screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>
+  pluginDocs: Readonly<Record<string, unknown>> | undefined
+  locale: HelmxLocale
+}): ResolvedScreenActivityItem[] {
+  if (input.pluginDocs === undefined) return []
+  const items: ResolvedScreenActivityItem[] = []
+  const seenKeys = new Set<string>()
+
+  for (const screen of input.screens) {
+    const source = resolveScreenActivitySource(screen.spec)
+    if (source === null) continue
+    const docKey = `${screen.pluginId}/${source.doc}`
+    if (!Object.hasOwn(input.pluginDocs, docKey)) continue
+    const rawDoc = input.pluginDocs[docKey]
+    if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) continue
+    const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
+    if (!Array.isArray(rawItems)) continue
+
+    const screenLabel = resolveLocalizedText(screen.spec.label, input.locale).trim() || screen.spec.id
+
+    for (const entry of rawItems) {
+      if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const record = entry as Record<string, unknown>
+      const rawId = record['id']
+      const itemId =
+        typeof rawId === 'string' ? rawId.trim() : typeof rawId === 'number' ? String(rawId) : ''
+      if (itemId === '') continue
+
+      const dedupKey = `${screen.pluginId}/${screen.spec.id}:${itemId}`
+      if (seenKeys.has(dedupKey)) continue
+
+      const rawTone = record['statusTone']
+      if (typeof rawTone !== 'string' || !VALID_WORKSPACE_TAB_STATUS_TONES.has(rawTone)) continue
+      const tone = rawTone as StatusLightTone
+      if ((STATUS_LIGHT_PRIORITY[tone] ?? 0) <= 0) continue
+
+      seenKeys.add(dedupKey)
+      const title = resolveOptionalLocalizedString(record['title'], input.locale) ?? itemId
+      const subtitle = resolveOptionalLocalizedString(record['subtitle'], input.locale)
+      const rawIcon = record['icon']
+      const icon = typeof rawIcon === 'string' && rawIcon.trim() !== '' ? rawIcon.trim() : undefined
+      const statusLabel = resolveOptionalLocalizedString(record['statusLabel'], input.locale)
+      const rawConvId = record['conversationId']
+      const conversationId =
+        typeof rawConvId === 'number' && Number.isSafeInteger(rawConvId) && rawConvId > 0
+          ? rawConvId
+          : undefined
+      const params = buildScreenActivityTargetParams(source, itemId, record['params'])
+      const target: Extract<ResolvedTarget, { kind: 'screen' }> = {
+        kind: 'screen',
+        pluginId: screen.pluginId,
+        screenId: screen.spec.id,
+        ...(params !== undefined ? { params } : {}),
+      }
+
+      items.push({
+        pluginId: screen.pluginId,
+        screenId: screen.spec.id,
+        screenLabel,
+        docKey,
+        source,
+        itemId,
+        title,
+        ...(subtitle !== undefined ? { subtitle } : {}),
+        ...(icon !== undefined ? { icon } : {}),
+        statusTone: tone as Exclude<StatusLightTone, 'aborted' | 'pending' | 'idle'>,
+        ...(statusLabel !== undefined ? { statusLabel } : {}),
+        ...(conversationId !== undefined ? { conversationId } : {}),
+        target,
+      })
+    }
+  }
+
+  return items
 }
 
 /**
@@ -160,9 +388,7 @@ export function resolveScreenItemDocStatus(
     const idStr =
       typeof rawId === 'string' ? rawId : typeof rawId === 'number' ? String(rawId) : ''
     if (idStr !== matchValue) continue
-    const rawTitle = record['title']
-    const itemTitle =
-      typeof rawTitle === 'string' && rawTitle.trim() !== '' ? rawTitle.trim() : undefined
+    const itemTitle = resolveOptionalLocalizedString(record['title'], locale)
     const rawTone = record['statusTone']
     if (typeof rawTone !== 'string' || !VALID_WORKSPACE_TAB_STATUS_TONES.has(rawTone)) {
       return {
@@ -195,14 +421,14 @@ export function resolveScreenItemDocStatus(
 }
 
 /**
- * 按 `STATUS_LIGHT_PRIORITY` 聚合 `ScreenSpec.workspaceTabs.itemStatus` 列表中的最高优先级活跃灯色：
+ * 按 `STATUS_LIGHT_PRIORITY` 聚合 `ScreenSpec.activity` 或 `ScreenSpec.workspaceTabs.itemStatus` 列表中的最高优先级活跃灯色：
  * - 静息态（`idle` / `pending` / `aborted`，优先级 0）不参与聚合；
  * - 支持 `excludedItemIds` 成员级视野外排除（避免当前正在查看的条目反向点亮入口或后台目录 Tab）；
  * - 支持 `suppressDone`（目录根页自身处于前台激活态时抑制绿色 `done` 灯）。
  */
 export function resolveScreenAggregateDocStatus(
   pluginId: string,
-  wsSpec: ScreenWorkspaceTabsSpec | undefined,
+  sourceOrWsSpec: ResolvedScreenActivitySource | ScreenWorkspaceTabsSpec | undefined,
   pluginDocs: Readonly<Record<string, unknown>> | undefined,
   locale: HelmxLocale,
   options?: {
@@ -210,12 +436,11 @@ export function resolveScreenAggregateDocStatus(
     suppressDone?: boolean
   },
 ): ResolvedScreenDocStatus {
-  if (wsSpec === undefined) return { hasDoc: false }
-  const itemStatus = wsSpec.itemStatus
-  if (itemStatus === undefined || pluginDocs === undefined) {
+  const source = normalizeActivitySource(sourceOrWsSpec)
+  if (source === null || pluginDocs === undefined) {
     return { hasDoc: false }
   }
-  const docKey = `${pluginId}/${itemStatus.doc}`
+  const docKey = `${pluginId}/${source.doc}`
   if (!Object.hasOwn(pluginDocs, docKey)) {
     return { hasDoc: false }
   }
@@ -223,8 +448,7 @@ export function resolveScreenAggregateDocStatus(
   if (rawDoc === null || typeof rawDoc !== 'object' || Array.isArray(rawDoc)) {
     return { hasDoc: true, activeCount: 0 }
   }
-  const itemsField = itemStatus.itemsField ?? 'items'
-  const rawItems = (rawDoc as Record<string, unknown>)[itemsField]
+  const rawItems = (rawDoc as Record<string, unknown>)[source.itemsField]
   if (!Array.isArray(rawItems)) {
     return { hasDoc: true, activeCount: 0 }
   }
@@ -288,21 +512,31 @@ export function collectViewedScreenTargets(input: {
 
 /**
  * 推导当前屏幕正在查看某插件屏的视野覆盖范围：
- * - 若有任意可见目标正停留在不带 `keyParam` 的目录/总览根页：`wholeScreenViewed = true`；
- * - 若可见目标指向具体文档条目：将其 `params[keyParam]` 收集进 `excludedItemIds`（成员级排除）。
+ * - 对于 `ScreenSpec.activity`：须全部 `defaultParams` 匹配才视为在视野内（如查看 Workflow Definitions 不会屏蔽 Runs 信号）；
+ *   若 `itemParam` 存在值则加入 `excludedItemIds`（成员级排除），否则 `wholeScreenViewed = true`；
+ * - 对于 `ScreenSpec.workspaceTabs.itemStatus`：不带 `keyParam` 的目录/总览根页为 `wholeScreenViewed = true`，
+ *   指向具体文档条目时将 `params[keyParam]` 收集进 `excludedItemIds`。
  */
 export function collectExcludedScreenItemIds(
   pluginId: string,
   screenId: string,
-  wsSpec: ScreenWorkspaceTabsSpec,
+  sourceOrWsSpec: ResolvedScreenActivitySource | ScreenWorkspaceTabsSpec,
   viewedScreenTargets: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>,
 ): { wholeScreenViewed: boolean; excludedItemIds: Set<string> } {
-  const matchKey = wsSpec.itemStatus?.keyParam ?? wsSpec.keyParams[0]
+  const source = normalizeActivitySource(sourceOrWsSpec)
+  const matchKey = source?.itemParam ?? ('keyParams' in sourceOrWsSpec ? sourceOrWsSpec.keyParams[0] : undefined)
   const excludedItemIds = new Set<string>()
   let wholeScreenViewed = false
 
   for (const target of viewedScreenTargets) {
     if (target.pluginId !== pluginId || target.screenId !== screenId) continue
+    if (
+      source?.kind === 'activity' &&
+      source.defaultParams !== undefined &&
+      !Object.entries(source.defaultParams).every(([k, v]) => target.params?.[k] === v)
+    ) {
+      continue
+    }
     const val = matchKey !== undefined ? target.params?.[matchKey] : undefined
     if (typeof val === 'string' && val !== '') {
       excludedItemIds.add(val)

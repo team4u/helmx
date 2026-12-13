@@ -231,14 +231,15 @@ describe('mobile-bottom-nav', () => {
     assert.equal(isSwipeExcludedTarget(chatsBtn, host), true)
     assert.equal(chatsBtn.getAttribute('aria-current'), 'page')
 
-    // Tabs button reflects initial count (1) and updates to (2) + background status when opening #/c/2 then returning
+    // Tabs button reflects initial count (1) + unviewed blocked activity (#2), clears while viewing #2, and restores when returning to #1
     const tabsBtn = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
     assert.equal(tabsBtn.getAttribute('data-tab-count'), '1')
-    assert.ok(tabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
+    assert.ok(tabsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
     window.history.replaceState(null, '', '#/c/2')
     await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
     await waitForCondition(() => tabsBtn.getAttribute('data-tab-count') === '2')
+    await waitForCondition(() => tabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
 
     window.history.replaceState(null, '', '#/c/1')
     await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
@@ -350,7 +351,10 @@ describe('mobile-bottom-nav', () => {
       await actClick(zeroTabsBtn)
       const emptySwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
       assert.ok(emptySwitcher !== null)
-      assert.equal(emptySwitcher.querySelector('.helmx-tab-switcher-count')?.textContent, '0')
+      const modeCounts = [...emptySwitcher.querySelectorAll<HTMLElement>('.helmx-tab-switcher-modes .helmx-tab-count')].map(
+        (el) => el.textContent?.trim(),
+      )
+      assert.deepEqual(modeCounts, ['0', '0'])
       assert.ok(emptySwitcher.textContent?.includes('No open tabs') === true)
       await actKey(emptySwitcher, 'Escape')
       await flushMacrotask(0)
