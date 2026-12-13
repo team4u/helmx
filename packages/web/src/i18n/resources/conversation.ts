@@ -22,6 +22,10 @@ export const conversationMessages = {
     en: 'Unavailable: plugin or view is disabled ({target})',
     'zh-CN': '不可用：插件未启用或视图不存在（{target}）',
   },
+  'conv.attachment.targetChecking': {
+    en: 'Checking plugin availability ({target})',
+    'zh-CN': '正在检查插件状态（{target}）',
+  },
   'conv.attachment.fallbackLabel': { en: 'Artifacts', 'zh-CN': '产物' },
   'conv.attachment.workspaceFileFallback': { en: 'File', 'zh-CN': '文件' },
   'conv.attachment.disallowedFileLabel': { en: 'Local file (unavailable)', 'zh-CN': '本地文件（不可访问）' },

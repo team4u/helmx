@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
+import { KeepAliveBoundary, ModalMinimizedBar, ModalWindowProvider } from '@helmx/ui'
 import {
   CORE_CONVERSATION_REF_PROVIDER,
   CORE_WORKSPACE_REF_PROVIDER,
@@ -23,6 +24,7 @@ import {
 } from '../src/conversation/code-block-model.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
+import { ConversationVisibilityContext } from '../src/conversation/conversation-visibility-context.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { countNewTimelineMessages, resolveActiveReadingContext } from '../src/conversation/reading-context-model.js'
 import { StandardCodeBlock } from '../src/conversation/StandardCodeBlock.js'
@@ -88,13 +90,13 @@ class FakeIO {
   }
 }
 
-function stubCreateObjectUrl(): { calls: Array<{ size: number; type: string }>; restore: () => void } {
+function stubCreateObjectUrl(): { calls: Blob[]; restore: () => void } {
   const origCreate = URL.createObjectURL
   const origRevoke = URL.revokeObjectURL
   const origClick = HTMLAnchorElement.prototype.click
-  const calls: Array<{ size: number; type: string }> = []
+  const calls: Blob[] = []
   URL.createObjectURL = ((blob: Blob) => {
-    calls.push({ size: blob.size, type: blob.type })
+    calls.push(blob)
     return `blob:test/${calls.length}`
   }) as typeof URL.createObjectURL
   URL.revokeObjectURL = (() => {}) as typeof URL.revokeObjectURL
@@ -228,6 +230,29 @@ describe('reading-experience', () => {
     assert.equal(metrics.rows, 2)
     assert.equal(metrics.cols, 2)
     assert.equal(metrics.csv, 'Col A,"""Quoted"", B"\n1,"a, b"')
+    table.rows[1]!.cells[0]!.textContent = 'before\rafter\r\nnext\nlast'
+    assert.equal(extractTableMetrics(table).csv, 'Col A,"""Quoted"", B"\nbefore after next last,"a, b"')
+  })
+
+  test('counts only tail entries when history prepends, compaction ends, and steered input rekeys a turn', () => {
+    const prevEntries = [humanEntry('ask', 'Current question'), assistantEntry('reply', 'Answer')]
+    const older = [humanEntry('earlier', 'Earlier question'), assistantEntry('earlier-reply', 'Earlier answer')]
+    const newInput = humanEntry('steer', 'New context', { origin: 'agent' })
+    const prevItems = buildTimelineItems(prevEntries, { compacting: true })
+    const settled = prevItems.find((item) => item.kind === 'assistant')!
+    const [question] = prevItems
+    const [steer] = buildTimelineItems([newInput])
+    assert.ok(settled.kind === 'assistant' && question !== undefined && steer !== undefined)
+    const split = { ...settled, key: `turn:${steer.key}` }
+    assert.equal(countNewTimelineMessages(prevItems, [question, settled, steer, split], prevEntries, [...prevEntries, newInput]), 1)
+    assert.equal(countNewTimelineMessages(prevItems, [question, steer, split], prevEntries, [...prevEntries, newInput]), 1)
+    assert.equal(countNewTimelineMessages(
+      prevItems, [...buildTimelineItems(older), question, steer, split], prevEntries, [...older, ...prevEntries, newInput],
+    ), 1)
+    const unsaved = { ...settled, entryIds: [], live: true }
+    assert.equal(countNewTimelineMessages([question, unsaved], [question, unsaved, steer, {
+      ...split, entryIds: [], live: true, turnKey: unsaved.key,
+    }]), 1)
   })
 
   test('ConversationTimeline reading bar: sticky question, long-reply outline popover, jump & return point', async () => {
@@ -252,6 +277,7 @@ describe('reading-experience', () => {
     }
 
     let scrollTop = 0
+    let historyHeight = 0
     try {
       const mounted = await mountDomRoot(
         e(
@@ -299,7 +325,7 @@ describe('reading-experience', () => {
             return { top, bottom: top + 28, left: 0, right: 800, width: 800, height: 28, x: 0, y: top, toJSON: () => ({}) } as DOMRect
           }
           if (this === headings[1]) {
-            const top = 800 - scrollTop
+            const top = 800 + historyHeight - scrollTop
             return { top, bottom: top + 28, left: 0, right: 800, width: 800, height: 28, x: 0, y: top, toJSON: () => ({}) } as DOMRect
           }
           if (this === headings[2]) {
@@ -343,8 +369,10 @@ describe('reading-experience', () => {
 
         const returnBtn = mounted.host.querySelector<HTMLButtonElement>('.timeline-reading-return-btn')
         assert.ok(returnBtn !== null, 'return button appears after reading jump')
+        historyHeight = 240
+        scrollTop = 1600
         await actClick(returnBtn)
-        assert.equal(scrollTop, 820, 'return button restores previous reading scrollTop')
+        assert.equal(scrollTop, 1060, 'return follows the original heading after layout above it changes')
         assert.ok(mounted.host.querySelector('.timeline-reading-return-btn') === null)
       } finally {
         mounted.unmount()
@@ -498,9 +526,8 @@ describe('reading-experience', () => {
   test('MarkdownView wide table: hidden on narrow tables, expands dockable fullscreen ModalDialog & CSV export on wide tables', async () => {
     const store = makeTestStore()
     const md = '| A | B | C | D |\n|---|---|---|---|\n| 1 | 2 | 3 | "hi,all" |'
-    const mounted = await mountDomRoot(
-      e(HostStoreProviders, { value: store }, e(MarkdownView, { text: md, conversationId: 1 })),
-    )
+    const tree = (text: string) => e(HostStoreProviders, { value: store }, e(MarkdownView, { text, conversationId: 1, streaming: true }))
+    const mounted = await mountDomRoot(tree(md))
     const dlStub = stubCreateObjectUrl()
     try {
       const scroller = mounted.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
@@ -528,6 +555,10 @@ describe('reading-experience', () => {
       assert.equal(scrollRegion.dataset.freezeFirstCol, undefined)
       await actClick(toggleChips[1]!)
       assert.equal(scrollRegion.dataset.wrapCells, 'true')
+      await mounted.rerender(tree(`${md}\n| 4 | 5 | 6 | streamed |`))
+      assert.ok(document.querySelector('.helmx-modal-fullscreen') === modal)
+      assert.match(modal.textContent ?? '', /4 cols × 3 rows/)
+      assert.match(scrollRegion.textContent ?? '', /streamed/)
 
       const downloadBtn = [...modal.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
         b.getAttribute('aria-label')?.includes('Download CSV'),
@@ -536,8 +567,59 @@ describe('reading-experience', () => {
       await actClick(downloadBtn)
       assert.equal(dlStub.calls.length, 1)
       assert.match(dlStub.calls[0]!.type, /text\/csv/)
+      assert.equal(await dlStub.calls[0]!.text(), 'A,B,C,D\n1,2,3,"""hi,all"""\n4,5,6,streamed')
     } finally {
       dlStub.restore()
+      mounted.unmount()
+    }
+  })
+
+  test('wide table closes on Activity hide and inert split, unregisters minimized windows and returns focus', async () => {
+    const store = makeTestStore()
+    const md = '| Name | Result |\n|---|---|\n| 1 | Wide |'
+    const tree = (staged: boolean, inert = false) => e(
+      HostStoreProviders, { value: store },
+      e(ModalWindowProvider, null,
+        e(KeepAliveBoundary, { active: staged,
+          children: e(ConversationVisibilityContext.Provider, { value: { conversationId: 1, staged } },
+            e('section', { inert, 'data-conversation-staged': staged ? 'true' : 'false' },
+              e(MarkdownView, { text: md, conversationId: 1 }),
+            ),
+          ),
+        }),
+        e('button', { type: 'button', 'data-helmx-panel': 'primary', tabIndex: 0 }, 'Other pane'),
+        e(ModalMinimizedBar),
+      ),
+    )
+    const mounted = await mountDomRoot(tree(true))
+    try {
+      const scroller = mounted.host.querySelector<HTMLElement>('.msg-md-table-scroll')!
+      Object.defineProperties(scroller, { clientWidth: { value: 280 }, scrollWidth: { value: 680 } })
+      await act(async () => { window.dispatchEvent(new Event('resize')) })
+      const expand = mounted.host.querySelector<HTMLButtonElement>('.msg-md-table-expand-btn')!
+      const expandTable = async () => {
+        await act(async () => expand.focus())
+        await actClick(expand)
+        assert.ok(document.querySelector('.helmx-modal-fullscreen') !== null)
+      }
+      await expandTable()
+      await mounted.rerender(tree(false))
+      assert.ok(document.querySelector('.helmx-modal-fullscreen') === null)
+      await act(async () => { await flushMacrotask() })
+      assert.ok(document.activeElement === mounted.host.querySelector('[data-helmx-panel]'))
+      await mounted.rerender(tree(true))
+      assert.ok(document.querySelector('.helmx-modal-fullscreen') === null, 'waking does not reopen the table')
+      await expandTable()
+      const minimize = document.querySelector<HTMLButtonElement>('.helmx-modal-fullscreen button[aria-label="Minimize"]')!
+      assert.ok(minimize !== null)
+      await actClick(minimize)
+      assert.ok(document.querySelector('[data-modal-restore-id]') !== null)
+      await mounted.rerender(tree(true, true))
+      await act(async () => { await flushMacrotask() })
+      assert.ok(document.querySelector('[data-modal-restore-id]') === null)
+      await mounted.rerender(tree(true))
+      await expandTable()
+    } finally {
       mounted.unmount()
     }
   })

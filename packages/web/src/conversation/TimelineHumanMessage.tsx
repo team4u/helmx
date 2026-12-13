@@ -16,6 +16,7 @@ import {
   useOptionalGroupedUi,
   useOptionalPlugins,
   useOptionalSkills,
+  usePluginCatalogReady,
   useStoreActions,
 } from '../lib/store-context.js'
 import {
@@ -90,11 +91,12 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openArtifactPreview, openTarget, pushNotice } = useStoreActions()
+  const { openArtifactPreview, openRightWorkbench, openTarget, pushNotice } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
   const groupedUi = useOptionalGroupedUi()
+  const pluginCatalogReady = usePluginCatalogReady()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -272,15 +274,17 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                 const tooltip = contextReferenceTooltip(ref)
                 const iconName = ref.icon ?? 'file-text'
                 const key = `${contextReferenceKey(ref)}:${idx}`
-                const action = resolveContextReferenceAction(ref, plugins, groupedUi)
-                if (action.kind === 'target' && action.unavailable) {
+                const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
+                if ((action.kind === 'target' || action.kind === 'workbench') && action.availability !== 'available') {
+                  const pending = action.availability === 'pending'
                   return (
                     <span
                       key={key}
                       className="msg-human-file-chip msg-human-file-chip-static msg-human-file-chip-unavailable"
                       role="link"
                       aria-disabled="true"
-                      title={t('conv.attachment.targetUnavailable', { target: action.target })}
+                      aria-busy={pending || undefined}
+                      title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: action.target })}
                     >
                       <HelmxIcon name={iconName} size={11} />
                       <span className="msg-human-file-chip-label">{ref.label}</span>
@@ -317,6 +321,10 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                       conversationId: conversation.id,
                       ...(pinned ? { mode: 'pinned' as const } : {}),
                     })
+                    return
+                  }
+                  if (action.kind === 'workbench') {
+                    openRightWorkbench({ tab: action.target, conversationId: conversation.id })
                     return
                   }
                   openTarget(action.target, pinned ? { tabMode: 'pinned', history: 'push' } : { split: true })

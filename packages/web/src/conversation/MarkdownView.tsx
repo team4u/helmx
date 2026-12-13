@@ -1,4 +1,4 @@
-import { Children, createContext, Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Children, createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import Markdown, { defaultUrlTransform, type Components, type Options } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -19,6 +19,7 @@ import {
   ModalDialog,
   PaneToolbar,
   ToggleChip,
+  useKeepAliveBoundary,
   type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
@@ -28,6 +29,7 @@ import {
   useConversationTreeWorkspaces,
   useOptionalGroupedUi,
   useOptionalPlugins,
+  usePluginCatalogReady,
   useStoreActions,
 } from '../lib/store-context.js'
 import { LazyMount } from '../ui/LazyMount.js'
@@ -39,6 +41,7 @@ import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
 import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
 import { useBeforeAnchorJump } from './timeline-reading-jump-context.js'
+import { useConversationVisibility } from './conversation-visibility-context.js'
 import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
@@ -470,15 +473,49 @@ function triggerCsvDownload(filename: string, csv: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
+function isTableHostHidden(element: HTMLElement): boolean {
+  return element.closest('[hidden], [inert], [data-conversation-staged="false"]') !== null
+}
+
+function MarkdownTableWrap({ children, conversationId }: { children: ReactNode; conversationId?: number }): ReactNode {
   const { t } = useWebLocale()
+  const visibility = useConversationVisibility()
+  const boundary = useKeepAliveBoundary()
+  const ownerId = visibility?.conversationId ?? conversationId
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const tableRef = useRef<HTMLTableElement | null>(null)
   const [overflow, setOverflow] = useState({ left: false, right: false, wide: false })
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState<{ ownerId: number | undefined } | null>(null)
   const [freezeFirstCol, setFreezeFirstCol] = useState(true)
   const [wrapCells, setWrapCells] = useState(false)
   const [metrics, setMetrics] = useState<TableMetrics>({ rows: 0, cols: 0, csv: '' })
+  const open = expanded !== null && expanded.ownerId === ownerId && visibility?.staged !== false
+
+  useLayoutEffect(() => {
+    if (!open) {
+      if (expanded !== null) setExpanded(null)
+      return
+    }
+    const host = scrollRef.current
+    if (host === null) return
+    const closeIfHidden = (): void => {
+      if (boundary?.isHidden() === true || isTableHostHidden(host)) setExpanded(null)
+    }
+    closeIfHidden()
+    const observer = typeof MutationObserver === 'function' ? new MutationObserver(closeIfHidden) : null
+    // The split or mobile drawer can make an otherwise staged pane inert.
+    for (let node: HTMLElement | null = host; node !== null; node = node.parentElement) {
+      observer?.observe(node, { attributes: true, attributeFilter: ['hidden', 'inert'] })
+    }
+    return () => {
+      observer?.disconnect()
+      if (boundary?.isHidden() === true) setExpanded(null)
+    }
+  }, [open, expanded, boundary])
+
+  useLayoutEffect(() => {
+    if (open) setMetrics(extractTableMetrics(tableRef.current))
+  }, [children, open])
 
   const syncOverflow = useRef<() => void>(() => {})
   syncOverflow.current = () => {
@@ -515,8 +552,9 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
   }, [children])
 
   const openExpandedTable = (): void => {
-    setMetrics(extractTableMetrics(tableRef.current))
-    setExpanded(true)
+    const host = scrollRef.current
+    if (host === null || isTableHostHidden(host) || boundary?.isHidden() === true) return
+    setExpanded({ ownerId })
   }
 
   return (
@@ -541,7 +579,7 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
       <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>
       </div>
-      {expanded ? (
+      {open ? (
         <ModalDialog
           open
           dockable
@@ -549,7 +587,24 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
           flushBody
           icon="table"
           title={t('conv.markdown.wideTableTitle')}
-          onClose={() => setExpanded(false)}
+          onClose={() => setExpanded(null)}
+          onCloseAutoFocus={(event) => {
+            const host = scrollRef.current
+            if (host?.isConnected && !isTableHostHidden(host) && boundary?.isHidden() !== true) return
+            const doc = (event.target as HTMLElement | null)?.ownerDocument ?? document
+            const active = doc.activeElement
+            event.preventDefault()
+            if (active instanceof HTMLElement && active !== doc.body && active !== doc.documentElement &&
+              !isTableHostHidden(active)) return
+            const candidates = doc.querySelectorAll<HTMLElement>(
+              '[data-conversation-staged="true"] .timeline-scroll, [data-helmx-panel][tabindex]',
+            )
+            for (const candidate of candidates) {
+              if (isTableHostHidden(candidate) || candidate.closest('[aria-hidden="true"]') !== null) continue
+              candidate.focus({ preventScroll: true })
+              if (doc.activeElement === candidate) break
+            }
+          }}
           toolbar={
             <PaneToolbar
               surface="transparent"
@@ -587,7 +642,6 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
                       text={metrics.csv}
                       label={t('conv.markdown.copyCsv')}
                       responsiveLabel
-                      className="btn btn-secondary btn-sm"
                     />
                     <Button
                       variant="secondary"
@@ -674,24 +728,26 @@ function HelmxTargetLink({
   const { openTarget } = useStoreActions()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
+  const pluginCatalogReady = usePluginCatalogReady()
   const { t } = useWebLocale()
 
   let iconName = target.kind === 'agent' ? 'bot' : target.kind === 'conversation' ? 'message-square' : 'file-text'
-  let unavailable = false
-
+  let availability: ReturnType<typeof resolveScreenTargetMeta>['availability'] = 'available'
   if (target.kind === 'screen') {
-    const meta = resolveScreenTargetMeta(target, plugins, groupedUi)
+    const meta = resolveScreenTargetMeta(target, pluginCatalogReady ? plugins : undefined, groupedUi)
     iconName = meta.iconName
-    unavailable = meta.unavailable
+    availability = meta.availability
   }
 
-  if (unavailable) {
+  if (availability !== 'available') {
+    const pending = availability === 'pending'
     return (
       <span
         className="attachment-chip helmx-target-link helmx-target-link--unavailable"
         role="link"
         aria-disabled="true"
-        title={t('conv.attachment.targetUnavailable', { target: rawHref })}
+        aria-busy={pending || undefined}
+        title={t(pending ? 'conv.attachment.targetChecking' : 'conv.attachment.targetUnavailable', { target: rawHref })}
       >
         <HelmxIcon name={iconName} size={11} />
         <span>{children}</span>
@@ -858,7 +914,7 @@ export const MarkdownView = memo(function MarkdownView({
           </div>
         )
       },
-      table: ({ children }) => <MarkdownTableWrap>{children}</MarkdownTableWrap>,
+      table: ({ children }) => <MarkdownTableWrap conversationId={conversationId}>{children}</MarkdownTableWrap>,
       a: ({ href, children, id, className, ...rest }) => {
         const extraProps = rest as Record<string, unknown>
 

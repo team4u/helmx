@@ -37,29 +37,37 @@ const USER_CANCEL_EVENTS = ['wheel', 'pointerdown', 'touchstart', 'keydown'] as 
 
 /**
  * Start the final anchor calibration for `target` inside `scroller`; returns an idempotent cancel.
- * Only call right after issuing `scrollIntoView({ behavior: 'smooth' })`.
+ * Call just after starting a smooth scroll to the target alignment.
  */
 export function calibrateAnchorAfterSmoothScroll(opts: {
   scroller: HTMLElement
   target: HTMLElement
   alignment: AnchorAlignment
+  /** Saved position of a reading anchor relative to the top of its scroller. */
+  offset?: number
+  onSettled?: () => void
 }): () => void {
-  const { scroller, target, alignment } = opts
+  const { scroller, target, alignment, offset = 0, onSettled } = opts
   let finished = false
   let corrections = 0
   let frame = 0
-  const finish = (): void => {
+  const cancel = (): void => {
     if (finished) return
     finished = true
     if (frame !== 0) cancelAnimationFrame(frame)
-    for (const type of USER_CANCEL_EVENTS) scroller.removeEventListener(type, finish)
+    for (const type of USER_CANCEL_EVENTS) scroller.removeEventListener(type, cancel)
   }
-  for (const type of USER_CANCEL_EVENTS) scroller.addEventListener(type, finish, { passive: true })
+  for (const type of USER_CANCEL_EVENTS) scroller.addEventListener(type, cancel, { passive: true })
+
+  const finish = (): void => {
+    cancel()
+    onSettled?.()
+  }
 
   const measureDelta = (): number => {
     const t = target.getBoundingClientRect()
     const s = scroller.getBoundingClientRect()
-    return alignment === 'center' ? (t.top + t.height / 2) - (s.top + s.height / 2) : t.top - s.top
+    return alignment === 'center' ? (t.top + t.height / 2) - (s.top + s.height / 2) : t.top - s.top - offset
   }
 
   let lastTop = scroller.scrollTop
@@ -69,7 +77,7 @@ export function calibrateAnchorAfterSmoothScroll(opts: {
   const tick = (): void => {
     if (finished) return
     if (!target.isConnected) {
-      finish()
+      cancel()
       return
     }
     frames += 1
@@ -99,7 +107,7 @@ export function calibrateAnchorAfterSmoothScroll(opts: {
     if (!finished) frame = requestAnimationFrame(tick)
   }
   frame = requestAnimationFrame(tick)
-  return finish
+  return cancel
 }
 
 // ---------------------------------------------------------------------------

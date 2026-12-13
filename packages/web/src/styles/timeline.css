@@ -26,13 +26,14 @@
   z-index: var(--z-sticky);
 }
 .timeline-scroll {
+  --timeline-top-padding: var(--reading-pad-y, 20px);
   flex: 1;
   min-width: 0;
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
   overflow-anchor: auto;
-  padding: var(--reading-pad-y, 20px) max(var(--conversation-gutter), env(safe-area-inset-right)) 28px max(var(--conversation-gutter), env(safe-area-inset-left));
+  padding: var(--timeline-top-padding) max(var(--conversation-gutter), env(safe-area-inset-right)) 28px max(var(--conversation-gutter), env(safe-area-inset-left));
   display: flex;
   flex-direction: column;
   gap: var(--reading-turn-gap, 14px);
@@ -809,7 +810,7 @@
 }
 
 @media (max-height: 500px) and (orientation: landscape) {
-  .timeline-scroll { padding-top: 10px; padding-bottom: 14px; gap: 10px; }
+  .timeline-scroll { --timeline-top-padding: 10px; padding-bottom: 14px; gap: 10px; }
   .timeline-reading-bar { top: 6px; }
   .timeline-reading-pill,
   .timeline-reading-return-group { height: 26px; }

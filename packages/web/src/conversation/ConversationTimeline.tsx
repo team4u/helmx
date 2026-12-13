@@ -261,7 +261,7 @@ export function ConversationTimeline({
   const latestProcessTurnKey = useMemo(() => findLatestProcessTurnKey(visibleItems), [visibleItems])
   latestProcessTurnKeyRef.current = latestProcessTurnKey
 
-  const lastTurnSummary = useMemo(() => {
+  const renderedTailFingerprint = useMemo(() => {
     const last = items[items.length - 1]
     if (last?.kind !== 'assistant') return ''
     return last.segments
@@ -269,7 +269,7 @@ export function ConversationTimeline({
       .join(',')
   }, [items])
 
-  const contentFingerprint = `${items.length}:${detailEntries.length}:${conversation.status}:${isCompacting ? 1 : 0}:${lastTurnSummary}:${live?.updatedAt ?? 0}:${live?.thinking?.length ?? 0}:${live?.text.length ?? 0}:${live?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
+  const contentFingerprint = `${conversation.status}:${isCompacting ? 1 : 0}:${live?.updatedAt ?? 0}:${live?.thinking?.length ?? 0}:${live?.text.length ?? 0}:${live?.queuedInputs?.map((q) => `${q.id}:${q.mode}`).join(',') ?? ''}`
   const detailsReady = conversationDetail !== undefined
   const anchorSignature = useMemo(() => visibleItems.map((item) => timelineAnchorId(item)).join('\n'), [visibleItems])
   const clearProcessToggle = useCallback(() => setProcessToggle(null), [])
@@ -294,6 +294,7 @@ export function ConversationTimeline({
     isError: conversation.status === 'error',
     hasLiveTurn,
     contentFingerprint,
+    renderedTailFingerprint,
     lastHumanKey,
     anchorSignature,
     highlightedEntry,

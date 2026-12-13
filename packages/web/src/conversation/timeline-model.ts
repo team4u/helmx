@@ -342,6 +342,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
         }
       : undefined
 
+  const turnKey = `turn:${items.at(-1)?.key ?? fallbackPrevKey}`
   const pushAssistantChunk = (
     segments: AssistantSegment[],
     chunkLive: boolean,
@@ -351,6 +352,7 @@ function flushTurn(acc: TurnAcc | null, items: TimelineItem[], live: boolean, fa
     items.push({
       kind: 'assistant',
       key: `turn:${prevKey}`,
+      ...(hasSteeredSplits ? { turnKey } : {}),
       entryIds: [...acc.entryIds],
       segments,
       live: chunkLive,
