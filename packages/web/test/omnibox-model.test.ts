@@ -53,7 +53,17 @@ import {
   resolveSubtitleHighlightSegments,
   resolveTitleHighlightSegments,
 } from '../src/omnibox/matcher.js'
-import { buildAsyncWorkspaceFileItems } from '../src/omnibox/workspace-files.js'
+import {
+  buildAsyncWorkspaceFileItems,
+  resolveWorkspaceFileSearchProviders,
+} from '../src/omnibox/workspace-files.js'
+import { getCharPinyins, matchChinesePinyin } from '../src/omnibox/pinyin.js'
+import { fetchWorkspaceFilePreviewHead, OMNIBOX_PREVIEW_MAX_FILE_BYTES } from '../src/omnibox/preview-model.js'
+import { modalsMessages } from '../src/i18n/resources/modals.js'
+import { commonMessages } from '../src/i18n/resources/common.js'
+import { conversationMessages } from '../src/i18n/resources/conversation.js'
+import { shellMessages } from '../src/i18n/resources/shell.js'
+import { stubFetch } from './helpers/fetch-stub.js'
 import { buildAsyncPluginResourceItems } from '../src/omnibox/plugin-resources.js'
 import {
   clearOmniboxQueryHistory,
@@ -1576,5 +1586,226 @@ describe('omnibox-model', () => {
       closedSearch.sections.some((s) => s.key === 'closed-tabs' && s.items.some((i) => i.workspaceTabKey === 'c/2')),
       'recently closed tabs should surface in All search results',
     )
+  })
+
+  test('Pinyin dictionary avoids ICU boundary shifts, covers #153 regressions + polyphones + UI corpus', () => {
+    const regressions: Array<[word: string, queries: string[]]> = [
+      ['失败', ['shibai', 'sb']],
+      ['加载', ['jiazai', 'jz']],
+      ['升级', ['shengji', 'sj']],
+      ['层级', ['cengji', 'cj']],
+      ['私有', ['siyou', 'sy']],
+      ['左边', ['zuobian', 'zb']],
+      ['注册', ['zhuce', 'zc']],
+      ['地址', ['dizhi', 'dz']],
+      ['了解', ['liaojie', 'lj']],
+      ['地方', ['difang', 'df']],
+      ['落地', ['luodi', 'ld']],
+      ['好了', ['haole', 'hl']],
+      ['明了', ['mingliao', 'ml']],
+      ['点击', ['dianji', 'dj']],
+      ['垃圾', ['laji', 'lj']],
+      ['剔除', ['tichu', 'tc']],
+      ['数据帧', ['shujuzhen', 'shujuzheng', 'sjz']],
+      ['嗯好', ['enhao', 'eh']],
+      ['工作流', ['gongzuoliu', 'gzl']],
+      ['重命名', ['chongmingming', 'zhongmingming', 'cmm', 'zmm']],
+    ]
+    for (const [word, queries] of regressions) {
+      for (const q of queries) {
+        const hit = matchChinesePinyin(word, q)
+        assert.ok(hit !== null, `expected "${q}" to match "${word}" (chars: ${[...word].map((c) => `${c}:${getCharPinyins(c).join('/')}`).join(', ')})`)
+      }
+    }
+
+    assert.ok(getCharPinyins('失').includes('shi'))
+    assert.ok(getCharPinyins('加').includes('jia'))
+    assert.ok(getCharPinyins('击').includes('ji'))
+    assert.ok(getCharPinyins('圾').includes('ji'))
+    assert.ok(getCharPinyins('哒').includes('da'))
+    assert.ok(getCharPinyins('剔').includes('ti'))
+    assert.ok(getCharPinyins('嗯').includes('en'))
+    assert.deepEqual(getCharPinyins('地').slice(0, 2), ['di', 'de'])
+    assert.deepEqual(getCharPinyins('了').slice(0, 2), ['le', 'liao'])
+
+    // Every CJK character used in core UI i18n bundles must resolve non-empty readings deterministically
+    const bundles = [modalsMessages, commonMessages, conversationMessages, shellMessages]
+    const seenChars = new Set<string>()
+    for (const bundle of bundles) {
+      for (const entry of Object.values(bundle)) {
+        const zh = (entry as { 'zh-CN'?: string })['zh-CN']
+        if (typeof zh !== 'string') continue
+        for (const m of zh.matchAll(/[\u4e00-\u9fff]/g)) {
+          seenChars.add(m[0])
+        }
+      }
+    }
+    assert.ok(seenChars.size > 300)
+    for (const ch of seenChars) {
+      assert.ok(getCharPinyins(ch).length > 0, `expected non-empty pinyin reading for UI char "${ch}"`)
+    }
+  })
+
+  test('resolveWorkspaceFileSearchProviders discovers active in-scope purpose=workspace-files providers without plugin-ID hardcoding', () => {
+    const conv = makeConv(1, { profileId: 'coder', nodeId: 'local' })
+    const customPlugin = makeBasePlugin({ id: 'custom:indexer', name: { en: 'Indexer', 'zh-CN': '索引' }, enabled: true })
+    const disabledPlugin = makeBasePlugin({ id: 'custom:disabled', name: { en: 'Disabled', 'zh-CN': '停用' }, enabled: false })
+    const actions: ActionManifest[] = [
+      {
+        id: 'search_files',
+        pluginId: 'custom:indexer',
+        description: 'Search files',
+        visibility: 'public',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+      {
+        id: 'search_files',
+        pluginId: 'custom:disabled',
+        description: 'Search files',
+        visibility: 'public',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+      {
+        id: 'mutating_action',
+        pluginId: 'custom:indexer',
+        description: 'Mutate',
+        visibility: 'public',
+        idempotent: false,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+    ]
+
+    const providers = resolveWorkspaceFileSearchProviders({
+      activeConversation: conv,
+      plugins: [customPlugin, disabledPlugin],
+      actions,
+      composerCompleters: [
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'ws-files',
+            label: 'Files',
+            trigger: '@',
+            priority: 60,
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'no-purpose',
+            label: 'Other',
+            trigger: '@',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'out-of-scope',
+            label: 'Scoped',
+            trigger: '@',
+            scope: { profileIds: ['other'] },
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'non-idempotent',
+            label: 'Bad',
+            trigger: '@',
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'mutating_action' },
+          },
+        },
+        {
+          pluginId: 'custom:disabled',
+          spec: {
+            id: 'disabled-ws',
+            label: 'Disabled',
+            trigger: '@',
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+      ],
+    })
+
+    assert.deepEqual(providers, [{ pluginId: 'custom:indexer', actionId: 'search_files', priority: 60 }])
+  })
+
+  test('fetchWorkspaceFilePreviewHead cancels streaming oversized files at byte cap and binary responses immediately', async () => {
+    let pulledChunks = 0
+    let cancelled = false
+    const restore = stubFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('big.ts')) {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulledChunks += 1
+            if (pulledChunks > 10) {
+              controller.close()
+              return
+            }
+            const chunk = new Uint8Array(32 * 1024)
+            chunk.fill(65) // 'A'
+            controller.enqueue(chunk)
+          },
+          cancel() {
+            cancelled = true
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': String(320 * 1024),
+          },
+        })
+      }
+      const binStream = new ReadableStream<Uint8Array>({
+        pull() {
+          pulledChunks += 1
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+      return new Response(binStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/png',
+          'Content-Length': '524288',
+        },
+      })
+    })
+    try {
+      const big = await fetchWorkspaceFilePreviewHead(1, 'big.ts')
+      assert.equal(big.status, 'ready')
+      if (big.status === 'ready') {
+        assert.equal(big.truncated, true)
+        assert.equal(big.text.length, OMNIBOX_PREVIEW_MAX_FILE_BYTES)
+      }
+      assert.equal(cancelled, true, 'oversized text stream must be cancelled at maxBytes')
+      assert.ok(pulledChunks <= 3, `expected stream cancellation before draining 10 chunks (pulled ${pulledChunks})`)
+
+      pulledChunks = 0
+      cancelled = false
+      const bin = await fetchWorkspaceFilePreviewHead(1, 'pic.png')
+      assert.deepEqual(bin, { status: 'binary', size: 524288 })
+      assert.equal(cancelled, true, 'binary response stream must be cancelled immediately')
+      // Web Streams pre-invokes pull() once at construction time for HWM=1; no extra chunks are pulled.
+      assert.ok(pulledChunks <= 1, `binary response body must not be drained (pulled ${pulledChunks})`)
+    } finally {
+      restore()
+    }
   })
 })

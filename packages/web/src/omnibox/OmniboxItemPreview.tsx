@@ -9,9 +9,8 @@ import { canSplitOmniboxItem } from './item-helpers.js'
 import { resolveSnippetHighlightSegments } from './matcher.js'
 import {
   extractOmniboxPreviewTurns,
+  fetchWorkspaceFilePreviewHead,
   formatPreviewByteSize,
-  isLikelyTextBlob,
-  slicePreviewFileText,
   type OmniboxPreviewTurn,
 } from './preview-model.js'
 import type { OmniboxItem } from './types.js'
@@ -29,16 +28,17 @@ export interface OmniboxItemPreviewProps {
 }
 
 type FilePreviewState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; text: string; truncated: boolean; shownLines: number; resolvedPath?: string }
-  | { status: 'binary'; size: number }
-  | { status: 'error'; message: string }
+  | { status: 'idle'; targetKey: string }
+  | { status: 'loading'; targetKey: string }
+  | { status: 'ready'; targetKey: string; text: string; truncated: boolean; shownLines: number; resolvedPath?: string }
+  | { status: 'binary'; targetKey: string; size: number }
+  | { status: 'error'; targetKey: string; message: string }
 
 type ConvPreviewState =
-  | { status: 'idle' }
-  | { status: 'loading' }
-  | { status: 'ready'; turns: OmniboxPreviewTurn[] }
+  | { status: 'idle'; targetKey: string }
+  | { status: 'loading'; targetKey: string }
+  | { status: 'ready'; targetKey: string; turns: OmniboxPreviewTurn[] }
+  | { status: 'error'; targetKey: string; message: string }
 
 function resolvePreviewConvId(item: OmniboxItem): number | undefined {
   if (item.conv !== undefined) return item.conv.id
@@ -59,78 +59,86 @@ export function OmniboxItemPreview({
   onCloseTab,
   onCopyText,
 }: OmniboxItemPreviewProps): React.JSX.Element {
-  const [fileState, setFileState] = useState<FilePreviewState>({ status: 'idle' })
-  const [convState, setConvState] = useState<ConvPreviewState>({ status: 'idle' })
+  const [fileState, setFileState] = useState<FilePreviewState>({ status: 'idle', targetKey: item.id })
+  const [convState, setConvState] = useState<ConvPreviewState>({ status: 'idle', targetKey: item.id })
 
   const fileIntent = item.intent.type === 'workspace-file' ? item.intent : null
   const previewConvId = fileIntent === null ? resolvePreviewConvId(item) : undefined
+  const previewConvRevision =
+    previewConvId !== undefined
+      ? `${previewConvId}:${item.conv?.lastEntryId ?? ''}:${item.conv?.completionSeq ?? ''}:${item.conv?.stateChangeSeq ?? ''}:${item.conv?.updatedAt ?? ''}`
+      : ''
 
   useEffect(() => {
     if (fileIntent === null) {
-      setFileState({ status: 'idle' })
+      setFileState({ status: 'idle', targetKey: item.id })
       return
     }
+    const targetKey = item.id
     const controller = new AbortController()
-    setFileState({ status: 'loading' })
-    conversationsApi
-      .fetchWorkspaceFile(fileIntent.conversationId, fileIntent.path, {
-        inline: true,
-        scope: 'node',
-        signal: controller.signal,
-      })
-      .then(async (res) => {
+    setFileState({ status: 'loading', targetKey })
+    fetchWorkspaceFilePreviewHead(fileIntent.conversationId, fileIntent.path, controller.signal)
+      .then((res) => {
         if (controller.signal.aborted) return
-        if (!isLikelyTextBlob(res.blob)) {
-          setFileState({ status: 'binary', size: res.blob.size })
-          return
-        }
-        const rawText = await res.blob.text()
-        if (controller.signal.aborted) return
-        if (rawText.includes('\u0000')) {
-          setFileState({ status: 'binary', size: res.blob.size })
-          return
-        }
-        const sliced = slicePreviewFileText(rawText)
-        setFileState({
-          status: 'ready',
-          ...sliced,
-          ...(res.resolvedPath !== undefined ? { resolvedPath: res.resolvedPath } : {}),
-        })
+        setFileState({ ...res, targetKey })
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) return
         setFileState({
           status: 'error',
+          targetKey,
           message: err instanceof Error ? err.message : String(err),
         })
       })
     return () => {
       controller.abort()
     }
-  }, [fileIntent?.conversationId, fileIntent?.path])
+  }, [item.id, fileIntent?.conversationId, fileIntent?.path])
 
   useEffect(() => {
     if (previewConvId === undefined) {
-      setConvState({ status: 'idle' })
+      setConvState({ status: 'idle', targetKey: item.id })
       return
     }
+    const targetKey = item.id
     const controller = new AbortController()
-    setConvState({ status: 'loading' })
+    setConvState((prev) =>
+      prev.targetKey === targetKey && prev.status === 'ready'
+        ? prev
+        : { status: 'loading', targetKey },
+    )
     conversationsApi
       .getDetail(previewConvId, { limit: 8, signal: controller.signal })
       .then((detail) => {
         if (controller.signal.aborted) return
         const entries = Array.isArray(detail?.entries) ? detail.entries : []
-        setConvState({ status: 'ready', turns: extractOmniboxPreviewTurns(entries) })
+        setConvState({ status: 'ready', targetKey, turns: extractOmniboxPreviewTurns(entries) })
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || isAbortError(err)) return
-        setConvState({ status: 'ready', turns: [] })
+        setConvState({
+          status: 'error',
+          targetKey,
+          message: err instanceof Error ? err.message : String(err),
+        })
       })
     return () => {
       controller.abort()
     }
-  }, [previewConvId])
+  }, [item.id, previewConvId, previewConvRevision])
+
+  const effectiveFileState: FilePreviewState =
+    fileState.targetKey === item.id
+      ? fileState
+      : fileIntent !== null
+        ? { status: 'loading', targetKey: item.id }
+        : { status: 'idle', targetKey: item.id }
+  const effectiveConvState: ConvPreviewState =
+    convState.targetKey === item.id
+      ? convState
+      : previewConvId !== undefined
+        ? { status: 'loading', targetKey: item.id }
+        : { status: 'idle', targetKey: item.id }
 
   const canSplit = canSplitOmniboxItem(item)
   const canRename = item.conv !== undefined && onStartRename !== undefined
@@ -215,29 +223,29 @@ export function OmniboxItemPreview({
                 />
               )}
             </div>
-            {fileState.status === 'loading' && (
+            {effectiveFileState.status === 'loading' && (
               <LoadingState label={t('modals.omnibox.previewLoading')} iconSize={13} />
             )}
-            {fileState.status === 'error' && (
+            {effectiveFileState.status === 'error' && (
               <EmptyState
                 compact
-                title={t('modals.omnibox.previewLoadFailed', { error: fileState.message })}
+                title={t('modals.omnibox.previewLoadFailed', { error: effectiveFileState.message })}
               />
             )}
-            {fileState.status === 'binary' && (
+            {effectiveFileState.status === 'binary' && (
               <EmptyState
                 compact
                 title={t('modals.omnibox.previewBinaryOrLarge', {
-                  size: formatPreviewByteSize(fileState.size),
+                  size: formatPreviewByteSize(effectiveFileState.size),
                 })}
               />
             )}
-            {fileState.status === 'ready' && (
+            {effectiveFileState.status === 'ready' && (
               <>
-                <pre className="omnibox-preview-code mono">{fileState.text}</pre>
-                {fileState.truncated && (
+                <pre className="omnibox-preview-code mono">{effectiveFileState.text}</pre>
+                {effectiveFileState.truncated && (
                   <div className="omnibox-preview-note">
-                    {t('modals.omnibox.previewTruncated', { lines: fileState.shownLines })}
+                    {t('modals.omnibox.previewTruncated', { lines: effectiveFileState.shownLines })}
                   </div>
                 )}
               </>
@@ -276,12 +284,18 @@ export function OmniboxItemPreview({
               </div>
             )}
 
-            {convState.status === 'loading' && (
+            {effectiveConvState.status === 'loading' && (
               <LoadingState label={t('modals.omnibox.previewLoading')} iconSize={13} />
             )}
-            {convState.status === 'ready' && convState.turns.length > 0 && (
+            {effectiveConvState.status === 'error' && (
+              <EmptyState
+                compact
+                title={t('modals.omnibox.previewLoadFailed', { error: effectiveConvState.message })}
+              />
+            )}
+            {effectiveConvState.status === 'ready' && effectiveConvState.turns.length > 0 && (
               <div className="omnibox-preview-turns">
-                {convState.turns.map((turn) => (
+                {effectiveConvState.turns.map((turn) => (
                   <div key={turn.id} className={`omnibox-preview-turn is-${turn.role}`}>
                     <span className="omnibox-preview-turn-role" aria-hidden="true">
                       <HelmxIcon name={turn.role === 'user' ? 'user' : 'bot'} size={12} />
@@ -291,7 +305,7 @@ export function OmniboxItemPreview({
                 ))}
               </div>
             )}
-            {convState.status === 'ready' && convState.turns.length === 0 && snippetSegments.length === 0 && (
+            {effectiveConvState.status === 'ready' && effectiveConvState.turns.length === 0 && snippetSegments.length === 0 && (
               <div className="omnibox-preview-note">{t('modals.omnibox.previewNoMessages')}</div>
             )}
           </div>

@@ -83,7 +83,7 @@ export interface BuildOmniboxViewInput {
   conversationItems: ReadonlyArray<OmniboxItem>
   /** 200ms asynchronous plugin resource items from `/api/omnibox/search`. */
   asyncPluginItems: ReadonlyArray<OmniboxItem>
-  /** 200ms asynchronous workspace file items from `builtin:mentions.list_workspace_files`. */
+  /** 200ms asynchronous workspace file items from declared `purpose: 'workspace-files'` contributors. */
   asyncFileItems?: ReadonlyArray<OmniboxItem>
   /** 200ms asynchronous FTS message items from `/api/omnibox/search`. */
   asyncMessageItems: ReadonlyArray<OmniboxItem>

@@ -2,6 +2,8 @@
  * Pure data formatting & text extraction helpers for `OmniboxItemPreview` (zero React/DOM deps).
  */
 import type { ConversationEntry } from '@helmx/protocol/browser'
+import { shouldDecodeText } from '../conversation/artifact-preview-text.js'
+import { coreRpc } from '../lib/api.js'
 
 export interface OmniboxPreviewTurn {
   readonly id: string
@@ -11,6 +13,114 @@ export interface OmniboxPreviewTurn {
 
 export const OMNIBOX_PREVIEW_MAX_FILE_BYTES = 64 * 1024
 export const OMNIBOX_PREVIEW_MAX_FILE_LINES = 120
+
+export type WorkspaceFileHeadPreviewResult =
+  | {
+      status: 'ready'
+      text: string
+      truncated: boolean
+      shownLines: number
+      resolvedPath?: string
+    }
+  | { status: 'binary'; size: number }
+
+function decodeHeaderPath(raw: string | null): string | undefined {
+  if (raw === null || raw.trim() === '') return undefined
+  try {
+    return decodeURIComponent(raw.trim())
+  } catch {
+    return raw.trim()
+  }
+}
+
+/**
+ * Fetch only the leading bytes of a workspace file for Omnibox preview:
+ * - Cancels the HTTP stream immediately on binary responses or once `maxBytes`
+ *   is reached so giant files are never downloaded or decoded in full before truncating.
+ * - Falls back to bounded `blob.slice(0, maxBytes)` when `response.body` is unavailable.
+ */
+export async function fetchWorkspaceFilePreviewHead(
+  conversationId: number,
+  path: string,
+  signal?: AbortSignal,
+  maxBytes: number = OMNIBOX_PREVIEW_MAX_FILE_BYTES,
+): Promise<WorkspaceFileHeadPreviewResult> {
+  const res = await coreRpc.requestRaw(
+    'GET',
+    `/api/conversations/${conversationId}/files/content?path=${encodeURIComponent(path)}&inline=1`,
+    {
+      headers: { 'X-Helmx-File-Scope': 'node' },
+      ...(signal !== undefined ? { signal } : {}),
+    },
+  )
+  const resolvedPath = decodeHeaderPath(res.headers.get('x-helmx-resolved-path'))
+  const contentType = (res.headers.get('content-type') ?? '').trim()
+  const declaredLenRaw = Number(res.headers.get('content-length') ?? '')
+  const declaredSize = Number.isFinite(declaredLenRaw) && declaredLenRaw >= 0 ? declaredLenRaw : 0
+
+  if (!shouldDecodeText({ name: path }, contentType)) {
+    await res.body?.cancel().catch(() => {})
+    return { status: 'binary', size: declaredSize }
+  }
+
+  let headBytes: Uint8Array
+  let reachedByteLimit = false
+
+  if (res.body !== null && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let collected = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value === undefined || value.byteLength === 0) continue
+        const remaining = maxBytes - collected
+        if (value.byteLength > remaining) {
+          if (remaining > 0) {
+            chunks.push(value.subarray(0, remaining))
+            collected += remaining
+          }
+          reachedByteLimit = true
+          await reader.cancel().catch(() => {})
+          break
+        }
+        chunks.push(value)
+        collected += value.byteLength
+        if (collected >= maxBytes && declaredSize > maxBytes) {
+          reachedByteLimit = true
+          await reader.cancel().catch(() => {})
+          break
+        }
+      }
+    } finally {
+      reader.releaseLock?.()
+    }
+    headBytes = new Uint8Array(collected)
+    let offset = 0
+    for (const chunk of chunks) {
+      headBytes.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+  } else {
+    const blob = await res.blob()
+    reachedByteLimit = blob.size > maxBytes
+    const headBlob = reachedByteLimit ? blob.slice(0, maxBytes) : blob
+    headBytes = new Uint8Array(await headBlob.arrayBuffer())
+  }
+
+  if (headBytes.includes(0)) {
+    return { status: 'binary', size: declaredSize > 0 ? declaredSize : headBytes.byteLength }
+  }
+
+  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(headBytes)
+  const sliced = slicePreviewFileText(decoded, reachedByteLimit)
+  return {
+    status: 'ready',
+    ...sliced,
+    ...(resolvedPath !== undefined ? { resolvedPath } : {}),
+  }
+}
 
 function extractTextFromModelContent(content: unknown): string {
   if (typeof content === 'string') return content
@@ -67,19 +177,23 @@ export function formatPreviewByteSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
-export function slicePreviewFileText(raw: string): {
+export function slicePreviewFileText(
+  raw: string,
+  forceTruncated = false,
+): {
   text: string
   truncated: boolean
   shownLines: number
 } {
   const lines = raw.split(/\r?\n/)
-  if (lines.length <= OMNIBOX_PREVIEW_MAX_FILE_LINES) {
+  if (lines.length <= OMNIBOX_PREVIEW_MAX_FILE_LINES && !forceTruncated) {
     return { text: raw, truncated: false, shownLines: lines.length }
   }
+  const visibleLines = lines.slice(0, OMNIBOX_PREVIEW_MAX_FILE_LINES)
   return {
-    text: lines.slice(0, OMNIBOX_PREVIEW_MAX_FILE_LINES).join('\n'),
+    text: visibleLines.join('\n'),
     truncated: true,
-    shownLines: OMNIBOX_PREVIEW_MAX_FILE_LINES,
+    shownLines: visibleLines.length,
   }
 }
 

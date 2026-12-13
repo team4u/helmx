@@ -19,7 +19,7 @@ import { coreRpc, omniboxApi } from '../lib/api.js'
 import { isAbortError } from '../lib/request-manager.js'
 import { parseOmniboxQuery } from './matcher.js'
 import { isSurfaceSuggestEligible, serializeSurfaceCacheKey } from './surface-protocol.js'
-import type { OmniboxWorkspaceFileHit } from './workspace-files.js'
+import type { OmniboxWorkspaceFileHit, ResolvedWorkspaceFileProvider } from './workspace-files.js'
 
 export const OMNIBOX_SUGGEST_CACHE_TTL_MS = 30_000
 export const OMNIBOX_SUGGEST_CACHE_MAX_ENTRIES = 16
@@ -202,8 +202,10 @@ export interface UseOmniboxSearchOptions {
   conversationId: number | undefined
   /** Workspace cache identity (`<conversationId>:<nodeId>:<cwd>`) for scoping workspace file searches. */
   workspaceKey?: string
-  /** Whether `builtin:mentions` (providing `list_workspace_files`) is currently enabled. */
-  mentionsEnabled?: boolean
+  /** Dynamically discovered active workspace-file search providers (`purpose: 'workspace-files'`). */
+  workspaceFileProviders?: ReadonlyArray<ResolvedWorkspaceFileProvider>
+  /** Authenticated session flag (when `false`, aborts in-flight requests and purges cached results). */
+  authenticated?: boolean
   surface: OmniboxSurfaceContext
   contextOnly: boolean
   /** When true, fetches up to `OMNIBOX_EXPANDED_REMOTE_LIMIT` (100) with zero debounce and carries current results while loading. */
@@ -238,13 +240,16 @@ export interface OmniboxSearchState {
   suggestFailedPlugins: string[]
 }
 
+const EMPTY_WORKSPACE_PROVIDERS: ReadonlyArray<ResolvedWorkspaceFileProvider> = []
+
 export function useOmniboxSearch({
   inputEl,
   searchDebounceMs,
   locale,
   conversationId,
   workspaceKey = '',
-  mentionsEnabled = false,
+  workspaceFileProviders = EMPTY_WORKSPACE_PROVIDERS,
+  authenticated = true,
   surface,
   contextOnly,
   expanded = false,
@@ -269,12 +274,63 @@ export function useOmniboxSearch({
   const remoteQuery = parsedQuery.exactConversationId !== null ? '' : parsedQuery.searchText
   const effectiveContextOnly = contextOnly && parsedQuery.prefixMode === null
 
+  const workspaceProviderKey = useMemo(
+    () => workspaceFileProviders.map((p) => `${p.pluginId}/${p.actionId}`).join('|'),
+    [workspaceFileProviders],
+  )
+  const workspaceProvidersRef = useRef(workspaceFileProviders)
+  workspaceProvidersRef.current = workspaceFileProviders
+
   const surfaceCacheKey = useMemo(
     () => serializeSurfaceCacheKey(surface, locale, conversationId),
     [surface, locale, conversationId],
   )
   const suggestCacheKey = `${surfaceCacheKey}\0${enabledPluginsKey}`
-  const currentModeKey = `${effectiveContextOnly ? '1' : '0'}\0${surfaceCacheKey}\0${enabledPluginsKey}\0${workspaceKey}`
+  const currentModeKey = `${effectiveContextOnly ? '1' : '0'}\0${parsedQuery.prefixMode ?? ''}\0${surfaceCacheKey}\0${enabledPluginsKey}\0${workspaceKey}\0${workspaceProviderKey}`
+
+  const prevEnabledPluginsKeyRef = useRef(enabledPluginsKey)
+  const prevWorkspaceProviderKeyRef = useRef(workspaceProviderKey)
+
+  // Purge in-memory caches and abort in-flight work immediately on logout;
+  // also drop cached suggest/workspace snapshots whenever enabled plugins or
+  // workspace-file providers change (e.g. plugin deactivation or swap).
+  useEffect(() => {
+    const enabledChanged = prevEnabledPluginsKeyRef.current !== enabledPluginsKey
+    const providerChanged = prevWorkspaceProviderKeyRef.current !== workspaceProviderKey
+    prevEnabledPluginsKeyRef.current = enabledPluginsKey
+    prevWorkspaceProviderKeyRef.current = workspaceProviderKey
+
+    if (!authenticated) {
+      clearOmniboxSuggestCache()
+      suggestAbortRef.current?.abort()
+      suggestAbortRef.current = null
+      searchAbortRef.current?.abort()
+      searchAbortRef.current = null
+      suggestGenRef.current += 1
+      searchGenRef.current += 1
+      settledQueryRef.current = ''
+      settledModeRef.current = ''
+      setSuggestSnap(INITIAL_SUGGEST)
+      setSearchSnap(INITIAL_SEARCH)
+      return
+    }
+    if (enabledChanged) {
+      suggestCache.clear()
+      suggestAbortRef.current?.abort()
+      suggestAbortRef.current = null
+      suggestGenRef.current += 1
+    }
+    if (providerChanged || workspaceProviderKey === '') {
+      workspaceSnapshotCache.clear()
+      if (workspaceProviderKey === '') {
+        setSearchSnap((prev) =>
+          prev.workspaceFiles.length === 0 && !prev.workspaceFilesUnavailable
+            ? prev
+            : { ...prev, workspaceFiles: EMPTY_WORKSPACE_FILES, workspaceFilesUnavailable: false },
+        )
+      }
+    }
+  }, [authenticated, enabledPluginsKey, workspaceProviderKey])
 
   const surfaceRef = useRef(surface)
   surfaceRef.current = surface
@@ -309,10 +365,10 @@ export function useOmniboxSearch({
     suggestAbortRef.current = null
 
     const currentSurface = surfaceRef.current
-    if (!isEmptyQuery || !isSurfaceSuggestEligible(currentSurface)) {
+    if (!authenticated || !isEmptyQuery || !isSurfaceSuggestEligible(currentSurface)) {
       suggestGenRef.current += 1
       setSuggestSnap((prev) =>
-        isSurfaceSuggestEligible(currentSurface) ? { ...prev, loading: false } : INITIAL_SUGGEST,
+        authenticated && isSurfaceSuggestEligible(currentSurface) ? { ...prev, loading: false } : INITIAL_SUGGEST,
       )
       return
     }
@@ -380,14 +436,14 @@ export function useOmniboxSearch({
       suggestAbortRef.current?.abort()
       suggestAbortRef.current = null
     }
-  }, [isEmptyQuery, suggestCacheKey, locale, conversationId])
+  }, [authenticated, isEmptyQuery, suggestCacheKey, locale, conversationId])
 
   // Debounced `/api/omnibox/search` carrying active `surface` & `contextOnly`
   useEffect(() => {
     searchAbortRef.current?.abort()
     searchAbortRef.current = null
 
-    if (remoteQuery === '') {
+    if (!authenticated || remoteQuery === '') {
       searchGenRef.current += 1
       settledQueryRef.current = ''
       settledModeRef.current = ''
@@ -444,12 +500,13 @@ export function useOmniboxSearch({
         signal: controller.signal,
       })
 
+      const activeProviders = workspaceProvidersRef.current
       const shouldSearchWorkspaceFiles =
-        mentionsEnabled &&
+        activeProviders.length > 0 &&
         conversationId !== undefined &&
         parsedQuery.prefixMode === null &&
         parsedQuery.exactConversationId === null
-      const wsSnapshotKey = workspaceKey || `conv:${conversationId ?? ''}`
+      const wsSnapshotKey = `${workspaceProviderKey}\0${workspaceKey || `conv:${conversationId ?? ''}`}`
       const cachedWsSnap = shouldSearchWorkspaceFiles ? readWorkspaceSnapshotCache(wsSnapshotKey) : undefined
       const needsWsSnapshot =
         shouldSearchWorkspaceFiles &&
@@ -459,42 +516,67 @@ export function useOmniboxSearch({
 
       const workspaceFilesPromise: Promise<{ items: OmniboxWorkspaceFileHit[]; unavailable: boolean }> =
         shouldSearchWorkspaceFiles
-          ? Promise.allSettled([
-              coreRpc.invokeAction<RawWorkspaceFileResponse>(
-                'builtin:mentions',
-                'list_workspace_files',
-                { query: remoteQuery, conversationId },
-                conversationId,
-                { signal: controller.signal },
-              ),
-              needsWsSnapshot
-                ? coreRpc.invokeAction<RawWorkspaceFileResponse>(
-                    'builtin:mentions',
-                    'list_workspace_files',
-                    { query: '', conversationId },
+          ? Promise.all(
+              activeProviders.map((provider) =>
+                Promise.allSettled([
+                  coreRpc.invokeAction<RawWorkspaceFileResponse>(
+                    provider.pluginId,
+                    provider.actionId,
+                    { query: remoteQuery, conversationId },
                     conversationId,
                     { signal: controller.signal },
-                  )
-                : Promise.resolve(undefined),
-            ]).then(([queryRes, snapRes]) => {
-              if (queryRes.status === 'rejected' && isAbortError(queryRes.reason)) {
-                throw queryRes.reason
+                  ),
+                  needsWsSnapshot
+                    ? coreRpc.invokeAction<RawWorkspaceFileResponse>(
+                        provider.pluginId,
+                        provider.actionId,
+                        { query: '', conversationId },
+                        conversationId,
+                        { signal: controller.signal },
+                      )
+                    : Promise.resolve(undefined),
+                ]).then(([queryRes, snapRes]) => {
+                  if (queryRes.status === 'rejected' && isAbortError(queryRes.reason)) {
+                    throw queryRes.reason
+                  }
+                  const queryHits =
+                    queryRes.status === 'fulfilled'
+                      ? normalizeWorkspaceFileItems(queryRes.value, conversationId!)
+                      : []
+                  const snapHits =
+                    snapRes.status === 'fulfilled' && snapRes.value !== undefined
+                      ? normalizeWorkspaceFileItems(snapRes.value, conversationId!)
+                      : undefined
+                  return {
+                    queryHits,
+                    snapHits,
+                    failed: queryRes.status === 'rejected',
+                  }
+                }),
+              ),
+            ).then((outcomes) => {
+              let mergedQueryHits: OmniboxWorkspaceFileHit[] = []
+              let freshSnapHits: OmniboxWorkspaceFileHit[] = []
+              let hasFreshSnap = false
+              let allFailed = outcomes.length > 0
+              for (const outcome of outcomes) {
+                if (!outcome.failed) allFailed = false
+                mergedQueryHits = mergeWorkspaceFiles(mergedQueryHits, outcome.queryHits)
+                if (outcome.snapHits !== undefined) {
+                  hasFreshSnap = true
+                  freshSnapHits = mergeWorkspaceFiles(freshSnapHits, outcome.snapHits)
+                }
               }
-              const queryHits =
-                queryRes.status === 'fulfilled'
-                  ? normalizeWorkspaceFileItems(queryRes.value, conversationId!)
-                  : []
-              let snapHits = cachedWsSnap?.items ?? []
-              if (snapRes.status === 'fulfilled' && snapRes.value !== undefined) {
-                snapHits = normalizeWorkspaceFileItems(snapRes.value, conversationId!)
+              const snapHits = hasFreshSnap ? freshSnapHits : (cachedWsSnap?.items ?? [])
+              if (hasFreshSnap && gen === searchGenRef.current && !controller.signal.aborted) {
                 writeWorkspaceSnapshotCache(wsSnapshotKey, {
                   items: snapHits,
                   fetchedAt: suggestNowRef.current(),
                 })
               }
               return {
-                items: mergeWorkspaceFiles(queryHits, snapHits),
-                unavailable: queryRes.status === 'rejected',
+                items: mergeWorkspaceFiles(mergedQueryHits, snapHits),
+                unavailable: allFailed,
               }
             })
           : Promise.resolve({ items: EMPTY_WORKSPACE_FILES, unavailable: false })
@@ -553,20 +635,22 @@ export function useOmniboxSearch({
       searchAbortRef.current?.abort()
       searchAbortRef.current = null
     }
-  }, [remoteQuery, isComposing, searchDebounceMs, locale, conversationId, workspaceKey, mentionsEnabled, parsedQuery.prefixMode, parsedQuery.exactConversationId, currentModeKey, effectiveContextOnly, expanded])
+  }, [authenticated, remoteQuery, isComposing, searchDebounceMs, locale, conversationId, workspaceKey, workspaceProviderKey, parsedQuery.prefixMode, parsedQuery.exactConversationId, currentModeKey, effectiveContextOnly, expanded])
 
   // Synchronously gate returned async search & SWR suggest results so edits/surface switches never flash stale rows.
   const canShowSettledSearch =
+    authenticated &&
     remoteQuery !== '' &&
     searchSnap.settledModeKey === currentModeKey &&
     searchSnap.settledQuery !== '' &&
     remoteQuery.startsWith(searchSnap.settledQuery)
   const settledForCurrentSearch =
+    authenticated &&
     remoteQuery !== '' &&
     searchSnap.settledModeKey === currentModeKey &&
     searchSnap.settledQuery === remoteQuery &&
     searchSnap.settledExpanded === expanded
-  const eligibleSuggest = isEmptyQuery && isSurfaceSuggestEligible(surface)
+  const eligibleSuggest = authenticated && isEmptyQuery && isSurfaceSuggestEligible(surface)
   const canShowSuggest = eligibleSuggest && suggestSnap.settledKey === suggestCacheKey
 
   return {

@@ -13,7 +13,15 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
-import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
+import {
+  useAuthConnection,
+  useCatalogActions,
+  useConversations,
+  useGroupedUi,
+  useLocationTargets,
+  usePlugins,
+} from '../lib/store-context.js'
+import { resolveWorkspaceFileSearchProviders } from './workspace-files.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem } from './item-helpers.js'
@@ -108,9 +116,12 @@ export function OmniboxModal({
   suggestNow,
 }: OmniboxModalProps) {
   const { locale, t } = useWebLocale()
+  const { authenticated } = useAuthConnection()
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
   const conversations = useConversations()
   const plugins = usePlugins()
+  const groupedUi = useGroupedUi()
+  const catalogActions = useCatalogActions(authenticated)
   const [scope, setScope] = useState<OmniboxScope>('all')
   const [contextOnly, setContextOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -154,7 +165,7 @@ export function OmniboxModal({
     }
   }, [modalEl])
 
-  const { activeConversationId, activeWorkspaceKey, activeSurface } = useMemo(() => {
+  const { activeConversation, activeConversationId, activeWorkspaceKey, activeSurface } = useMemo(() => {
     const panel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
     const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
     const activeConv =
@@ -162,6 +173,7 @@ export function OmniboxModal({
         ? conversations.find((c) => c.id === activeTarget.conversationId)
         : undefined
     return {
+      activeConversation: activeConv,
       activeConversationId: activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined,
       activeWorkspaceKey:
         activeConv !== undefined ? `${activeConv.id}:${activeConv.nodeId ?? ''}:${activeConv.cwd}` : '',
@@ -169,9 +181,15 @@ export function OmniboxModal({
     }
   }, [focusedPanel, primaryTarget, rightTarget, rightOpen, conversations])
 
-  const mentionsEnabled = useMemo(
-    () => plugins.some((p) => p.id === 'builtin:mentions' && p.enabled),
-    [plugins],
+  const workspaceFileProviders = useMemo(
+    () =>
+      resolveWorkspaceFileSearchProviders({
+        composerCompleters: groupedUi.composerCompleters,
+        plugins,
+        actions: catalogActions,
+        activeConversation,
+      }),
+    [groupedUi.composerCompleters, plugins, catalogActions, activeConversation],
   )
   const enabledPluginsKey = useMemo(
     () =>
@@ -189,7 +207,8 @@ export function OmniboxModal({
     locale,
     conversationId: activeConversationId,
     workspaceKey: activeWorkspaceKey,
-    mentionsEnabled,
+    workspaceFileProviders,
+    authenticated,
     surface: activeSurface,
     contextOnly,
     expanded,
@@ -856,6 +875,7 @@ export function OmniboxModal({
 
               {showItemPreview && (
                 <OmniboxItemPreview
+                  key={selectedRow.id}
                   item={selectedRow}
                   searchText={parsed.searchText}
                   t={t}
