@@ -123,7 +123,7 @@
   box-sizing: border-box;
 }
 
-.term-sendbox-textarea::placeholder { color: var(--fg-subtle); }
+.term-sendbox-textarea::placeholder { color: var(--fg-muted); opacity: 1; }
 .term-sendbox-textarea:disabled { opacity: 0.6; }
 
 .term-sendbox-split-menu { min-width: 220px; }

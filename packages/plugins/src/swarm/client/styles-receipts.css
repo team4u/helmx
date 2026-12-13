@@ -5,7 +5,7 @@
 .sw-receipt-post-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; }
 .sw-receipt-post-refs { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--fg-muted); }
 .sw-receipt-post-ref { padding: 0 4px; height: 17px; line-height: 15px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-subtle); }
-.sw-receipt-post-seq { font-size: 10.5px; color: var(--fg-subtle); }
+.sw-receipt-post-seq { font-size: 10.5px; color: var(--fg-muted); }
 .sw-receipt-note { font-size: 11.5px; color: var(--fg-muted); }
 .sw-receipt-active-footer { padding-top: 6px; font-size: 11.5px; color: var(--fg-muted); }
 
