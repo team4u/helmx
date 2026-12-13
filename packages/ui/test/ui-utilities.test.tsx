@@ -110,7 +110,7 @@ describe('copyToClipboard', () => {
 describe('HelmxIcon', () => {
   it('renders mapped lucide vector icons, normalizes casing/whitespace, and falls back to Circle safely', () => {
     const cases: ReadonlyArray<[HelmxIconName, RegExp]> = [
-      ['laptop', /lucide-laptop/], ['server', /lucide-server/], ['circle-slash', /lucide-circle-slash/],
+      ['laptop', /lucide-laptop/], ['server', /lucide-server/], ['circle-slash', /lucide-circle-slash/], ['slash', /lucide-slash/],
       ['file', /lucide-file(?!-)/], ['arrow-down', /lucide-arrow-down(?!-)/],
       ['arrow-down-to-line', /lucide-arrow-down-to-line/], ['git-pull-request', /lucide-git-pull-request/],
       ['list-filter', /lucide-list-filter/], ['more-horizontal', /lucide-ellipsis/],

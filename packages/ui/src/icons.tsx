@@ -28,6 +28,7 @@ import ChevronsUpDown from 'lucide-react/icons/chevrons-up-down'
 import Circle from 'lucide-react/icons/circle'
 import CircleQuestionMark from 'lucide-react/icons/circle-question-mark'
 import CircleSlash from 'lucide-react/icons/circle-slash'
+import Slash from 'lucide-react/icons/slash'
 import Clock from 'lucide-react/icons/clock'
 import Code2 from 'lucide-react/icons/code-2'
 import Columns2 from 'lucide-react/icons/columns-2'
@@ -240,6 +241,7 @@ export type HelmxIconName =
   | 'code'
   | 'circle'
   | 'circle-slash'
+  | 'slash'
   | 'layout-grid'
   | 'list-filter'
   | 'list-tree'
@@ -371,6 +373,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   code: Code2,
   circle: Circle,
   'circle-slash': CircleSlash,
+  slash: Slash,
   'layout-grid': LayoutGrid,
   'list-filter': ListFilter,
   'list-tree': ListTree,
