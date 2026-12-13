@@ -53,7 +53,7 @@
 
 .profile-editor-meta {
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 .profile-starters-list,
@@ -163,7 +163,7 @@
 
 .profile-skill-desc {
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   line-height: 1.4;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -303,7 +303,7 @@
 
 .skill-file-picker-group-count {
   font-size: 10.5px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 .skill-file-picker-item-name {

@@ -1216,8 +1216,90 @@ test('Direction 9: PluginDetailDrawer renders dependency statuses, runtime expos
         await actClick(buttonByText(container, 'Save configuration')!)
         assert.equal(saveAttempts, 0)
         assert.match(container.textContent ?? '', /cannot exceed 10/)
+
+        // Also check clearing an optional number field blocks submitting empty string ""
+        await actType(retriesInput, '2')
+        const optNumInput = container.querySelector<HTMLInputElement>('input[aria-label="Poll interval"]')
+        if (optNumInput) {
+          await actType(optNumInput, '')
+          await actClick(buttonByText(container, 'Save configuration')!)
+          assert.equal(saveAttempts, 0)
+        }
       } finally {
         coreRpc.call = origCall
+        await mounted.unmount()
+      }
+    },
+  )
+})
+
+test('Direction 9 (#154): PluginConfigForm rejects cleared optional number input ("") before setConfig and supports reset recovery', async () => {
+  let saveAttempts = 0
+  let resetPayloads: Array<Record<string, unknown>> = []
+  let onSavedCount = 0
+  const baseConfig = {
+    values: { pollSeconds: 15, note: 'hello' },
+    sources: { pollSeconds: 'configured' as const, note: 'configured' as const },
+    schema: {
+      pollSeconds: { type: 'number' as const, default: 30, label: 'Poll seconds' },
+      note: { type: 'string' as const, label: 'Note' },
+    },
+  }
+  await withApiStubs(
+    {
+      setConfig: async (_id, patch) => {
+        if (patch.pollSeconds === null) {
+          resetPayloads.push(patch)
+          return { ok: true }
+        }
+        saveAttempts += 1
+        return { ok: true }
+      },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(
+        e(PluginConfigForm, {
+          pluginId: 'ext:opt-num',
+          locale: 'en',
+          inline: true,
+          config: baseConfig,
+          onSaved: () => { onSavedCount += 1 },
+        }),
+        { locale: 'en' },
+      )
+      const { container } = mounted
+      try {
+        const noteInput = container.querySelector<HTMLInputElement>('input[aria-label="Note"]')!
+        await actType(noteInput, 'edited-note')
+
+        const numInput = container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')!
+        await actType(numInput, '')
+        await actClick(buttonByText(container, 'Save configuration')!)
+        assert.equal(saveAttempts, 0)
+        assert.match(container.textContent ?? '', /must be a valid finite number/)
+
+        const resetBtn = container.querySelector<HTMLButtonElement>('[data-search-anchor="config:ext:opt-num/pollSeconds"] button')!
+        await actClick(resetBtn)
+        assert.deepEqual(resetPayloads, [{ pollSeconds: null }])
+        assert.equal(onSavedCount, 1)
+
+        // Reloading config after reset restores pollSeconds default while preserving dirty note edit
+        await mounted.rerender(
+          e(PluginConfigForm, {
+            pluginId: 'ext:opt-num',
+            locale: 'en',
+            inline: true,
+            config: {
+              ...baseConfig,
+              values: { pollSeconds: 30, note: 'hello' },
+              sources: { pollSeconds: 'default' as const, note: 'configured' as const },
+            },
+            onSaved: () => { onSavedCount += 1 },
+          }),
+        )
+        assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')?.value, '30')
+        assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value, 'edited-note')
+      } finally {
         await mounted.unmount()
       }
     },

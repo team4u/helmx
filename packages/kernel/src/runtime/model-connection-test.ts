@@ -238,7 +238,7 @@ async function readBoundedText(response: Response, maxBytes: number, signal: Abo
         await reader.cancel().catch(() => {})
         throw signal.reason instanceof Error ? signal.reason : new Error('Connection test aborted')
       }
-      const { done, value } = await reader.read()
+      const { done, value } = await raceWithSignal(reader.read(), signal)
       if (done) break
       if (value) {
         totalBytes += value.byteLength
@@ -249,6 +249,11 @@ async function readBoundedText(response: Response, maxBytes: number, signal: Abo
         chunks.push(value)
       }
     }
+  } catch (err) {
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {})
+    }
+    throw err
   } finally {
     reader.releaseLock()
   }
@@ -308,9 +313,117 @@ function combineProbeSignals(timeoutMs: number, parentSignal?: AbortSignal): Abo
   return parentSignal ? AbortSignal.any([parentSignal, timeoutSignal]) : timeoutSignal
 }
 
+function abortReasonError(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : new DOMException(String(signal.reason ?? 'Connection test aborted'), 'AbortError')
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(abortReasonError(signal))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(abortReasonError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}
+
+function isTimeoutOrAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  let cur: unknown = err
+  for (let depth = 0; depth < 6 && cur !== undefined && cur !== null; depth += 1) {
+    if (cur instanceof Error) {
+      if (cur.name === 'TimeoutError' || cur.name === 'AbortError') return true
+      const code = (cur as { code?: unknown }).code
+      if (code === 'ABORT_ERR' || code === 'ETIMEDOUT' || code === 'UND_ERR_HEADERS_TIMEOUT' || code === 'UND_ERR_BODY_TIMEOUT') {
+        return true
+      }
+      if (/\b(timeout|timed out|aborted)\b/i.test(cur.message)) return true
+      cur = cur.cause
+      continue
+    }
+    break
+  }
+  return false
+}
+
+function isNetworkUnreachableError(err: unknown): boolean {
+  let cur: unknown = err
+  for (let depth = 0; depth < 6 && cur !== undefined && cur !== null; depth += 1) {
+    if (cur instanceof Error) {
+      const code = (cur as { code?: unknown }).code
+      if (
+        code === 'ECONNREFUSED' ||
+        code === 'ENOTFOUND' ||
+        code === 'ECONNRESET' ||
+        code === 'EHOSTUNREACH' ||
+        code === 'ENETUNREACH' ||
+        code === 'EAI_AGAIN'
+      ) {
+        return true
+      }
+      if (/\b(ECONNREFUSED|ENOTFOUND|ECONNRESET|EHOSTUNREACH|ENETUNREACH|EAI_AGAIN|fetch failed)\b/i.test(cur.message)) {
+        return true
+      }
+      cur = cur.cause
+      continue
+    }
+    break
+  }
+  return false
+}
+
+const MAX_HTTP_EXCERPT_CHARS = 120
+
+function extractJsonErrorExcerpt(trimmed: string): string | undefined {
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return undefined
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const rec = parsed as Record<string, unknown>
+      const nestedError = rec['error']
+      const raw =
+        nestedError !== null && typeof nestedError === 'object' && typeof (nestedError as Record<string, unknown>)['message'] === 'string'
+          ? ((nestedError as Record<string, unknown>)['message'] as string)
+          : typeof nestedError === 'string'
+            ? nestedError
+            : typeof rec['message'] === 'string'
+              ? (rec['message'] as string)
+              : typeof rec['detail'] === 'string'
+                ? (rec['detail'] as string)
+                : undefined
+      if (raw !== undefined) {
+        const clean = raw.replace(/\s+/g, ' ').trim()
+        return clean.length > MAX_HTTP_EXCERPT_CHARS ? `${clean.slice(0, MAX_HTTP_EXCERPT_CHARS)}…` : clean
+      }
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 function classifyHttpFailureMessage(status: number, bodyText: string): string {
-  const trimmed = bodyText.trim().slice(0, 240)
-  return trimmed ? `HTTP ${status}: ${trimmed}` : `HTTP ${status}`
+  const trimmed = bodyText.trim()
+  if (!trimmed) return `HTTP ${status}`
+  const jsonExcerpt = extractJsonErrorExcerpt(trimmed)
+  if (jsonExcerpt) return `HTTP ${status}: ${jsonExcerpt}`
+  // Suppress raw HTML/XML error pages or large structured dumps from leaking into diagnostics.
+  if (/^(?:<!doctype|<html|<head|<body|<\?xml)/i.test(trimmed) || /<[a-z!/][^>]*>/i.test(trimmed)) {
+    return `HTTP ${status}`
+  }
+  const singleLine = trimmed.replace(/\s+/g, ' ')
+  const capped = singleLine.length > MAX_HTTP_EXCERPT_CHARS ? `${singleLine.slice(0, MAX_HTTP_EXCERPT_CHARS)}…` : singleLine
+  return `HTTP ${status}: ${capped}`
 }
 
 function isGoogleInvalidKeyResponse(status: number, bodyText: string): boolean {
@@ -322,30 +435,12 @@ function isGoogleInvalidKeyResponse(status: number, bodyText: string): boolean {
 
 async function probeDynamicProvider(
   provider: Provider,
-  models: Models,
+  authResult: AuthResult | undefined,
   stash: SecretStash,
-  timeoutMs: number,
-  parentSignal?: AbortSignal,
+  signal: AbortSignal,
+  start: number,
 ): Promise<ModelProviderTestResult> {
-  const start = Date.now()
-  let authResult: AuthResult | undefined
-  try {
-    authResult = await models.getAuth(provider.id)
-  } catch (err) {
-    const msg = redactDiagnosticText(err instanceof Error ? err.message : String(err), stash, [])
-    return {
-      provider: provider.id,
-      ok: false,
-      status: 'auth_failed',
-      reachable: false,
-      authenticated: false,
-      latencyMs: Date.now() - start,
-      protocol: 'dynamic',
-      message: msg,
-    }
-  }
   const extraSecrets = collectSecrets(authResult)
-  const signal = combineProbeSignals(timeoutMs, parentSignal)
   let capturedIds: string[] | undefined
 
   try {
@@ -359,15 +454,21 @@ async function probeDynamicProvider(
       force: true,
       signal,
       ...(provider.baseUrl ? { baseUrl: provider.baseUrl } : {}),
-      // Read-only test: observe returned catalog without writing `modelsStore` on disk.
+      // Read-only test: observe returned catalog without writing `modelsStore` or mutating provider memory.
       publish: async (publication) => {
-        if (publication.persist?.models) {
+        if (signal.aborted) return false
+        if (publication.persist === null) {
+          capturedIds = []
+        } else if (publication.persist?.models) {
           capturedIds = publication.persist.models.map((m) => m.id)
         }
         return true
       },
     }
-    await provider.refreshModels!(ctx)
+    await raceWithSignal(provider.refreshModels!(ctx), signal)
+    if (signal.aborted) {
+      throw abortReasonError(signal)
+    }
     const liveIds =
       capturedIds ??
       (provider.getAllModels ? provider.getAllModels() : provider.getModels()).map((m) => m.id)
@@ -402,15 +503,24 @@ async function probeDynamicProvider(
   } catch (err) {
     const msg = redactDiagnosticText(err instanceof Error ? err.message : String(err), stash, extraSecrets)
     const latencyMs = Date.now() - start
+    if (isTimeoutOrAbortError(err, signal) || isNetworkUnreachableError(err)) {
+      return {
+        provider: provider.id,
+        ok: false,
+        status: 'unreachable',
+        reachable: false,
+        authenticated: null,
+        latencyMs,
+        protocol: 'dynamic',
+        message: msg,
+      }
+    }
     const isAuthErr = /\b(401|403|unauthorized|forbidden|invalid api key|auth)\b/i.test(msg)
-    const isUnreachable =
-      (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) ||
-      /\b(timeout|timed out|ECONNREFUSED|ENOTFOUND|ECONNRESET|fetch failed|abort)\b/i.test(msg)
     return {
       provider: provider.id,
       ok: false,
-      status: isAuthErr ? 'auth_failed' : isUnreachable ? 'unreachable' : 'endpoint_error',
-      reachable: isAuthErr || !isUnreachable,
+      status: isAuthErr ? 'auth_failed' : 'endpoint_error',
+      reachable: true,
       authenticated: isAuthErr ? false : null,
       latencyMs,
       protocol: 'dynamic',
@@ -438,18 +548,23 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
     throw new HelmxError('model_provider_not_found', `Provider '${cleanId}' is not registered or is disabled`, 404)
   }
 
+  const start = Date.now()
+  const signal = combineProbeSignals(timeoutMs, parentSignal)
+
   let authResult: AuthResult | undefined
   try {
-    authResult = await models.getAuth(cleanId)
+    authResult = await raceWithSignal(models.getAuth(cleanId, { signal }), signal)
   } catch (err) {
     const startMsg = redactDiagnosticText(err instanceof Error ? err.message : String(err), stash, [])
+    const latencyMs = Date.now() - start
+    const isTimeoutOrNet = isTimeoutOrAbortError(err, signal) || isNetworkUnreachableError(err)
     return {
       provider: cleanId,
       ok: false,
-      status: 'auth_failed',
+      status: isTimeoutOrNet ? 'unreachable' : 'auth_failed',
       reachable: false,
-      authenticated: false,
-      latencyMs: 0,
+      authenticated: isTimeoutOrNet ? null : false,
+      latencyMs,
       protocol: customConfig?.protocol ?? cleanId,
       message: startMsg,
     }
@@ -457,7 +572,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
 
   const isDynamic = typeof provider.refreshModels === 'function'
   const isCustomEnabled = customConfig !== undefined && customConfig.enabled
-  if (authResult === undefined && !isCustomEnabled && !isRuntimeProvider && !isDynamic) {
+  if (authResult === undefined && !isCustomEnabled && !isRuntimeProvider) {
     throw new HelmxError(
       'model_provider_not_configured',
       `Provider '${cleanId}' is not configured; save credentials or gateway configuration before testing`,
@@ -466,7 +581,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
   }
 
   if (isDynamic) {
-    return probeDynamicProvider(provider, models, stash, timeoutMs, parentSignal)
+    return probeDynamicProvider(provider, authResult, stash, signal, start)
   }
 
   const configuredModels = models.getModels(cleanId)
@@ -478,24 +593,25 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
       status: 'unsupported',
       reachable: false,
       authenticated: authResult !== undefined ? true : null,
-      latencyMs: 0,
+      latencyMs: Date.now() - start,
       protocol: spec.protocol,
       message: spec.reason,
     }
   }
 
   const extraSecrets = collectSecrets(authResult)
-  const start = Date.now()
-  const signal = combineProbeSignals(timeoutMs, parentSignal)
 
   let response: Response
   try {
-    response = await fetchImpl(spec.url, {
-      method: 'GET',
-      headers: spec.headers,
-      redirect: 'manual',
+    response = await raceWithSignal(
+      fetchImpl(spec.url, {
+        method: 'GET',
+        headers: spec.headers,
+        redirect: 'manual',
+        signal,
+      }),
       signal,
-    })
+    )
   } catch (err) {
     const msg = redactDiagnosticText(err instanceof Error ? err.message : String(err), stash, extraSecrets)
     return {
@@ -529,11 +645,13 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
     bodyText = await readBoundedText(response, maxResponseBytes, signal)
   } catch (err) {
     const msg = redactDiagnosticText(err instanceof Error ? err.message : String(err), stash, extraSecrets)
+    const isPayloadTooLarge = err instanceof HelmxError && err.code === 'probe_payload_too_large'
+    const isTimeoutOrNet = !isPayloadTooLarge && (isTimeoutOrAbortError(err, signal) || isNetworkUnreachableError(err))
     return {
       provider: cleanId,
       ok: false,
-      status: 'endpoint_error',
-      reachable: true,
+      status: isTimeoutOrNet ? 'unreachable' : 'endpoint_error',
+      reachable: !isTimeoutOrNet,
       authenticated: null,
       latencyMs: Date.now() - start,
       protocol: spec.protocol,
@@ -563,7 +681,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
       ok: false,
       status: 'unsupported',
       reachable: true,
-      authenticated: authResult !== undefined ? true : null,
+      authenticated: null,
       latencyMs,
       protocol: spec.protocol,
       message: `Endpoint reached (HTTP ${response.status}), but this URL does not expose a read-only model catalog endpoint (${spec.protocol}).`,
@@ -592,7 +710,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
       ok: false,
       status: 'endpoint_error',
       reachable: true,
-      authenticated: authResult !== undefined ? true : null,
+      authenticated: null,
       latencyMs,
       protocol: spec.protocol,
       message: 'Endpoint returned HTTP 200 but the response body was not valid JSON catalog output.',
@@ -606,7 +724,7 @@ export async function probeProviderConnection(input: ProbeProviderConnectionInpu
       ok: false,
       status: 'endpoint_error',
       reachable: true,
-      authenticated: authResult !== undefined ? true : null,
+      authenticated: null,
       latencyMs,
       protocol: spec.protocol,
       message: 'Endpoint returned HTTP 200 without a recognized model catalog array (data/models).',

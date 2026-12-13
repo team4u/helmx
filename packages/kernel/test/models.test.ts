@@ -876,12 +876,13 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
       assert.equal(requests.at(-1)?.headers['x-api-key'], secretAnthropic)
       assert.equal(requests.at(-1)?.headers['anthropic-version'], '2023-06-01')
 
-      // 10. Anthropic proxy returning 404 on /v1/models explicitly marks unsupported
+      // 10. Anthropic proxy returning 404 on /v1/models explicitly marks unsupported and unverified auth
       mode = 'anthropic-404'
       const ant404 = await probeProviderConnection({ providerId: 'gw-anthropic', models, customConfig: anthropicGw, stash })
       assert.equal(ant404.ok, false)
       assert.equal(ant404.status, 'unsupported')
       assert.equal(ant404.reachable, true)
+      assert.equal(ant404.authenticated, null)
 
       // 11. Built-in unsupported protocol (amazon-bedrock) with credentials reports unsupported without outbound HTTP
       const modelsWithBedrock = buildModels({
@@ -892,8 +893,193 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
       assert.equal(bedrockRes.ok, false)
       assert.equal(bedrockRes.status, 'unsupported')
       assert.equal(bedrockRes.reachable, false)
+
+      // 12. Unconfigured platform dynamic provider (radius) throws model_provider_not_configured without outbound HTTP
+      await assert.rejects(
+        () => probeProviderConnection({ providerId: 'radius', models, stash }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'model_provider_not_configured',
+      )
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }
+  })
+
+  test('enforces timeout across auth & body-read stages, shrinks HTML/oversized error excerpts, and enforces read-only + timeout for dynamic providers', async (t) => {
+    const stash = new SecretStash()
+    const baseModel = {
+      id: 'dyn-1',
+      name: 'Dynamic 1',
+      api: 'openai-completions' as const,
+      provider: 'dyn-test',
+      reasoning: false,
+      input: ['text'] as Array<'text' | 'image'>,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 4096,
+      maxTokens: 1024,
+    }
+
+    // 1. Auth stage timeout -> unreachable (not auth_failed)
+    const slowAuthModels = createModels()
+    slowAuthModels.setProvider({
+      id: 'slow-auth',
+      name: 'Slow Auth',
+      baseUrl: 'https://api.example.com/v1',
+      auth: {
+        apiKey: {
+          label: 'Key',
+          resolve: async () => new Promise(() => {}),
+        },
+      },
+      getModels: () => [{ ...baseModel, provider: 'slow-auth' }],
+      stream: (() => { throw new Error('unused') }) as never,
+      streamSimple: (() => { throw new Error('unused') }) as never,
+    })
+    const authTimeoutRes = await probeProviderConnection({
+      providerId: 'slow-auth',
+      models: slowAuthModels,
+      stash,
+      timeoutMs: 25,
+    })
+    assert.equal(authTimeoutRes.ok, false)
+    assert.equal(authTimeoutRes.status, 'unreachable')
+    assert.equal(authTimeoutRes.reachable, false)
+    assert.equal(authTimeoutRes.authenticated, null)
+
+    // 2. Body-read stage stall -> unreachable within timeoutMs (never hangs or misclassifies as endpoint_error)
+    const bodyStallFetch = (async () =>
+      new Response(
+        new ReadableStream({
+          start() {
+            // Never enqueue or close
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )) as typeof fetch
+    const gwModels = buildModels({
+      providers: [{ id: 'gw-stall', protocol: 'openai', baseUrl: 'https://stall.example.com/v1', models: ['m1'], enabled: true }],
+      apiKeys: () => ({ 'gw-stall': 'sk-stall-1234' }),
+    })
+    const bodyTimeoutRes = await probeProviderConnection({
+      providerId: 'gw-stall',
+      models: gwModels,
+      customConfig: { id: 'gw-stall', protocol: 'openai', baseUrl: 'https://stall.example.com/v1', models: ['m1'], enabled: true },
+      stash,
+      fetchImpl: bodyStallFetch,
+      timeoutMs: 25,
+    })
+    assert.equal(bodyTimeoutRes.ok, false)
+    assert.equal(bodyTimeoutRes.status, 'unreachable')
+    assert.equal(bodyTimeoutRes.reachable, false)
+    assert.equal(bodyTimeoutRes.authenticated, null)
+
+    // 3. HTML error page & long JSON error excerpt are shrunk safely
+    const htmlErrFetch = (async () =>
+      new Response('<!doctype html><html><body><h1>Bad Gateway SecretTrace</h1></body></html>', { status: 502 })) as typeof fetch
+    const htmlErrRes = await probeProviderConnection({
+      providerId: 'gw-stall',
+      models: gwModels,
+      customConfig: { id: 'gw-stall', protocol: 'openai', baseUrl: 'https://stall.example.com/v1', models: ['m1'], enabled: true },
+      stash,
+      fetchImpl: htmlErrFetch,
+    })
+    assert.equal(htmlErrRes.status, 'endpoint_error')
+    assert.equal(htmlErrRes.message, 'HTTP 502')
+
+    const longJsonErrFetch = (async () =>
+      new Response(JSON.stringify({ error: { message: 'x'.repeat(240), internalStack: 'trace-hidden' } }), {
+        status: 500,
+      })) as typeof fetch
+    const longJsonErrRes = await probeProviderConnection({
+      providerId: 'gw-stall',
+      models: gwModels,
+      customConfig: { id: 'gw-stall', protocol: 'openai', baseUrl: 'https://stall.example.com/v1', models: ['m1'], enabled: true },
+      stash,
+      fetchImpl: longJsonErrFetch,
+    })
+    assert.equal(longJsonErrRes.status, 'endpoint_error')
+    assert.ok(!longJsonErrRes.message.includes('trace-hidden'))
+    assert.ok(longJsonErrRes.message.length <= 140)
+    assert.ok(longJsonErrRes.message.endsWith('…'))
+
+    // 4. Dynamic runtime provider: read-only (never calls update() or writes modelsStore) + honors timeout even if refreshModels ignores signal
+    const dir = useTempDir(t, 'helmx-probe-dyn-')
+    const modelsStore = createFileModelsStore(join(dir, 'models-cache.json'))
+    let updateInvoked = false
+    let cachedDynamic = [baseModel]
+    const dynModels = createModels({ modelsStore })
+    dynModels.setProvider({
+      id: 'dyn-test',
+      name: 'Dynamic Test',
+      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      getModels: () => cachedDynamic,
+      getAllModels: () => cachedDynamic,
+      refreshModels: async (ctx) => {
+        await ctx.publish({
+          persist: { models: [{ ...baseModel, id: 'dyn-fresh', name: 'Fresh' }], checkedAt: Date.now() },
+          update: () => {
+            updateInvoked = true
+            cachedDynamic = []
+          },
+        })
+      },
+      stream: (() => { throw new Error('unused') }) as never,
+      streamSimple: (() => { throw new Error('unused') }) as never,
+    })
+    const dynOk = await probeProviderConnection({
+      providerId: 'dyn-test',
+      models: dynModels,
+      isRuntimeProvider: true,
+      stash,
+    })
+    assert.equal(dynOk.ok, true)
+    assert.deepEqual(dynOk.discoveredModels, ['dyn-fresh'])
+    assert.equal(updateInvoked, false)
+    assert.equal(cachedDynamic[0]?.id, 'dyn-1')
+    assert.equal(await modelsStore.read('dyn-test'), undefined)
+
+    // Dynamic provider ignoring signal still times out as unreachable
+    dynModels.setProvider({
+      id: 'dyn-hang',
+      name: 'Dynamic Hang',
+      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      getModels: () => [],
+      refreshModels: async () => new Promise(() => {}),
+      stream: (() => { throw new Error('unused') }) as never,
+      streamSimple: (() => { throw new Error('unused') }) as never,
+    })
+    const dynTimeout = await probeProviderConnection({
+      providerId: 'dyn-hang',
+      models: dynModels,
+      isRuntimeProvider: true,
+      stash,
+      timeoutMs: 25,
+    })
+    assert.equal(dynTimeout.ok, false)
+    assert.equal(dynTimeout.status, 'unreachable')
+    assert.equal(dynTimeout.reachable, false)
+    assert.equal(dynTimeout.authenticated, null)
+
+    // Dynamic provider 401 classifies as auth_failed with reachable: true
+    dynModels.setProvider({
+      id: 'dyn-401',
+      name: 'Dynamic 401',
+      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      getModels: () => [],
+      refreshModels: async () => {
+        throw new Error('HTTP 401 Unauthorized')
+      },
+      stream: (() => { throw new Error('unused') }) as never,
+      streamSimple: (() => { throw new Error('unused') }) as never,
+    })
+    const dynAuthFail = await probeProviderConnection({
+      providerId: 'dyn-401',
+      models: dynModels,
+      isRuntimeProvider: true,
+      stash,
+    })
+    assert.equal(dynAuthFail.ok, false)
+    assert.equal(dynAuthFail.status, 'auth_failed')
+    assert.equal(dynAuthFail.reachable, true)
+    assert.equal(dynAuthFail.authenticated, false)
   })
 })

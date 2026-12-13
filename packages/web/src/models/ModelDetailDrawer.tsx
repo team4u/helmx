@@ -130,7 +130,7 @@ export function ModelDetailDrawer({
   const hasUnsavedConnectionEdits = Boolean(
     !isNewCustom &&
       provider &&
-      (draft.apiKey.trim() !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())),
+      (draft.apiKey !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())),
   )
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
@@ -159,7 +159,7 @@ export function ModelDetailDrawer({
       let ok = false
       try {
         await task(isCurrent)
-        ok = true
+        ok = isCurrent()
       } catch (err) {
         if (isCurrent()) setAsyncState((prev) => ({ ...prev, saveError: errorText(err) }))
       } finally {
@@ -178,19 +178,23 @@ export function ModelDetailDrawer({
     }))
 
   const handleTest = async () => {
-    if (!provider) return
+    const targetProvider = provider
+    if (!targetProvider) return
+    const targetId = targetProvider.id
     await runOp(
       'test',
       'testing',
       async (isCurrent) => {
         let next: ProviderTestResult | null = null
         if (onTestConnection) {
-          next = await onTestConnection(provider.id, draft.baseUrl.trim() || undefined)
-          if (next.success && provider.dynamic) {
+          next = await onTestConnection(targetId, draft.baseUrl.trim() || undefined)
+          if (!isCurrent() || providerRef.current?.id !== targetId) return
+          if (next.success && targetProvider.dynamic) {
             await actions?.refreshAssets?.().catch(() => {})
+            if (!isCurrent() || providerRef.current?.id !== targetId) return
             if (!next.message) {
               const availableCount = catalogModels.filter(
-                (m) => m.provider.toLowerCase() === provider.id.toLowerCase() && m.available,
+                (m) => m.provider.toLowerCase() === targetId.toLowerCase() && m.available,
               ).length
               next = {
                 ...next,
@@ -199,9 +203,11 @@ export function ModelDetailDrawer({
             }
           }
         } else {
-          const report = await assetsApi.testProvider(provider.id)
-          if (report.ok && provider.dynamic) {
+          const report = await assetsApi.testProvider(targetId)
+          if (!isCurrent() || providerRef.current?.id !== targetId) return
+          if (report.ok && targetProvider.dynamic) {
             await actions?.refreshAssets?.().catch(() => {})
+            if (!isCurrent() || providerRef.current?.id !== targetId) return
           }
           next = {
             success: report.ok,
@@ -210,15 +216,18 @@ export function ModelDetailDrawer({
             report,
           }
         }
-        if (isCurrent()) setAsyncState((prev) => ({ ...prev, testResult: next }))
+        if (isCurrent() && providerRef.current?.id === targetId) {
+          setAsyncState((prev) => ({ ...prev, testResult: next }))
+        }
       },
       { testResult: null },
     )
   }
 
   const handleSaveAndTest = async () => {
+    const targetId = provider?.id
     const saved = await handleSaveProvider()
-    if (saved && provider) await handleTest()
+    if (saved && targetId && providerRef.current?.id === targetId) await handleTest()
   }
 
   const handleSetAsDefault = async () => {

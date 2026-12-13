@@ -70,7 +70,10 @@ export function validatePluginConfigValues(
     } else if (schema.type === 'number') {
       const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
       if (raw === '' || raw === undefined) {
-        if (schema.required === true) msg = t('plugins.config.error.required', { field: label })
+        msg =
+          schema.required === true
+            ? t('plugins.config.error.required', { field: label })
+            : t('plugins.config.error.numberInvalid', { field: label })
       } else if (!Number.isFinite(num)) {
         msg = t('plugins.config.error.numberInvalid', { field: label })
       } else if (schema.integer === true && !Number.isInteger(num)) {

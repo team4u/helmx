@@ -59,6 +59,26 @@ const toDraft = (info: DefaultModelInfo | null): DefaultsDraft => ({
   rows: toKeyed(rowsFromModelThinkingLevels(info?.modelThinkingLevels)),
 })
 
+const serializeDefaults = (info: DefaultModelInfo | null): string =>
+  info === null
+    ? ''
+    : JSON.stringify({
+        m: info.defaultModel ?? '',
+        l: info.defaultThinkingLevel ?? '',
+        cm: info.defaultCompactionModel ?? '',
+        cl: info.defaultCompactionThinkingLevel ?? '',
+        mt: rowsFromModelThinkingLevels(info.modelThinkingLevels),
+      })
+
+const serializeDraft = (d: DefaultsDraft): string =>
+  JSON.stringify({
+    m: d.model,
+    l: d.level,
+    cm: d.compactionModel,
+    cl: d.compactionLevel,
+    mt: d.rows.map(({ model, level }) => ({ model, level })),
+  })
+
 export function GlobalDefaultsPanel({
   defaultModelInfo,
   onSaved,
@@ -73,14 +93,22 @@ export function GlobalDefaultsPanel({
   const ops = useAsyncOps<'save'>()
   const syncGenRef = useRef(0)
   const [draft, setDraft] = useState<DefaultsDraft>(() => toDraft(defaultModelInfo))
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const syncedSnapRef = useRef<string>(serializeDefaults(defaultModelInfo))
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [previewProfileId, setPreviewProfileId] = useState<string>('')
 
-  // Sync the local form when external state changes (deep-link navigation / catalog refresh);
-  // only for passive property synchronization.
+  // Sync the local form when external values actually change and user has no unsaved local edits.
+  // Background SSE / catalog reloads producing fresh references must never wipe in-progress drafts.
   useEffect(() => {
     if (!defaultModelInfo) return
+    const nextSnap = serializeDefaults(defaultModelInfo)
+    if (nextSnap === syncedSnapRef.current) return
+    const wasClean = serializeDraft(draftRef.current) === syncedSnapRef.current
+    syncedSnapRef.current = nextSnap
+    if (!wasClean) return
     const gen = ++syncGenRef.current
     setDraft(toDraft(defaultModelInfo))
     return () => { syncGenRef.current = Math.max(syncGenRef.current, gen) }
@@ -123,10 +151,11 @@ export function GlobalDefaultsPanel({
           profiles,
           conversations,
           previewProfileId,
+          catalog: hostModels,
         },
         t,
       ),
-    [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, t],
+    [draft.model, resolvedGlobalLevel, profiles, conversations, previewProfileId, hostModels, t],
   )
 
   const profilePreviewOptions = useMemo(
@@ -169,13 +198,16 @@ export function GlobalDefaultsPanel({
       if (!isCurrent() || requestSyncGen !== syncGenRef.current) return
       await actions?.refreshAssets?.()
       if (!isCurrent()) return
-      onSaved({
+      const savedInfo: DefaultModelInfo = {
         defaultModel: res.defaultModel,
         defaultThinkingLevel: res.defaultThinkingLevel,
         modelThinkingLevels: res.modelThinkingLevels,
         defaultCompactionModel: res.defaultCompactionModel,
         defaultCompactionThinkingLevel: res.defaultCompactionThinkingLevel,
-      })
+      }
+      syncedSnapRef.current = serializeDefaults(savedInfo)
+      setDraft(toDraft(savedInfo))
+      onSaved(savedInfo)
       notify(
         actions?.pushNotice,
         'info',
