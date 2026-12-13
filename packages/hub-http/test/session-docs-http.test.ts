@@ -20,7 +20,7 @@ import {
   type PluginHostBackend,
 } from '@helmx/kernel'
 import { AccountService } from '@helmx/platform'
-import { startHub, createHubHandler, type KernelHttpTarget } from '../src/index.js'
+import { startHub, createHubHandler, DEFAULT_MAX_PENDING_BYTES, type KernelHttpTarget } from '../src/index.js'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
 import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
@@ -448,6 +448,80 @@ test('session-doc SSE with a pre-aborted request never subscribes and reports 49
     assert.equal(res.status, 499)
     assert.equal(((await res.json()) as { error: { code: string } }).error.code, 'aborted')
     assert.equal(sessionDocHub.subscriberCount, 0)
+  }
+})
+
+test('multiplexed session-doc SSE pull-paces multi-target snapshots past maxPendingBytes without closing and keeps default cap above 2 MiB', async () => {
+  assert.ok(
+    DEFAULT_MAX_PENDING_BYTES >= 4 * 1024 * 1024,
+    'default pending byte cap must exceed the 2 MiB single-doc limit plus framing headroom',
+  )
+  existing.add(3)
+  existing.add(4)
+  try {
+    const bulk = 'a'.repeat(550)
+    for (const convId of [1, 2, 3, 4]) {
+      metricsHandle!.set(convId, { n: convId, bulk } as never)
+    }
+    const qs = [1, 2, 3, 4]
+      .map((conversationId) =>
+        `sub=${encodeURIComponent(encodeSessionDocSubParam({ pluginId: 'p:sd', name: 'metrics', conversationId }))}`,
+      )
+      .join('&')
+    // Combined 4-target handshake (~2.7 KiB) intentionally exceeds maxPendingBytes (1 KiB);
+    // pull-paced staging of frames 1..N must drain all snapshots cleanly and still accept live updates.
+    const bpHub = await startHub({ kernel: testKernel, port: 0, sse: { keepaliveMs: 0, maxPendingBytes: 1024 } })
+    const ctrl = new AbortController()
+    try {
+      const res = await fetch(`${bpHub.url}/api/session-docs/events?${qs}`, {
+        ...authInit(),
+        signal: ctrl.signal,
+        headers: { ...authInit().headers, accept: 'text/event-stream' },
+      })
+      assert.equal(res.status, 200)
+      const reader = res.body!.getReader()
+      const decoder = new TextDecoder()
+      let rawBuf = ''
+      const readFramesUntil = async (count: number): Promise<SessionDocMultiplexFrame[]> => {
+        for (;;) {
+          const parsed = parseMultiplexBlocks(rawBuf)
+            .filter((b) => b.event === 'session_doc' && b.data !== null)
+            .map((b) => b.data as SessionDocMultiplexFrame)
+          if (parsed.length >= count) return parsed
+          const { done, value } = await reader.read()
+          assert.equal(done, false, `stream closed early after ${parsed.length} frames`)
+          rawBuf += decoder.decode(value, { stream: true })
+        }
+      }
+      const frames = await readFramesUntil(4)
+      assert.deepEqual(
+        frames.slice(0, 4).map((f) => [f.action, f.conversationId]),
+        [
+          ['snapshot', 1],
+          ['snapshot', 2],
+          ['snapshot', 3],
+          ['snapshot', 4],
+        ],
+      )
+      assert.equal(sessionDocHub.subscriberCount, 4, 'stream must remain open after draining multi-target snapshots')
+
+      metricsHandle!.set(4, { n: 404 })
+      const withLive = await readFramesUntil(5)
+      const live = withLive[4]!
+      assert.equal(live.action, 'updated')
+      assert.equal(live.conversationId, 4)
+      assert.deepEqual(live.doc.value, { n: 404 })
+
+      ctrl.abort()
+      await reader.cancel().catch(() => {})
+      await waitFor(() => sessionDocHub.subscriberCount === 0, { message: 'multiplexed stream closed after abort' })
+    } finally {
+      ctrl.abort()
+      await bpHub.close()
+    }
+  } finally {
+    existing.delete(3)
+    existing.delete(4)
   }
 })
 

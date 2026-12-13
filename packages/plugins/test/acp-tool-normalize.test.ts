@@ -20,6 +20,13 @@ import {
   parseMaybeJson,
   unwrapAcpToolOutput,
 } from '../src/acp/tool-normalize.js'
+import {
+  ACP_RUNTIME_DOC_MAX_BYTES,
+  ACP_TURNS_DOC_MAX_BYTES,
+  compactAcpRuntimeDoc,
+  compactAcpTurnsDoc,
+} from '../src/acp/turn-doc-budget.js'
+import type { AcpSessionRuntimeDoc, AcpTurnTrace, AcpTurnsSessionDoc } from '../src/acp/session-doc-types.js'
 
 const identityRedact = (s: string): string => s
 const secretRedact = (s: string): string => s.replace(/SUPER_SECRET/g, '[REDACTED]')
@@ -519,5 +526,134 @@ describe('ACP tool-call semantic normalization', () => {
     // Myers matches unchanged `mid` inside the trailing pair, yielding exact +162/-2 totals.
     assert.equal(tailDiff.addedLines, TOOL_DIFF_MAX_ROWS + 2)
     assert.equal(tailDiff.removedLines, 2)
+  })
+})
+
+describe('ACP sessionDoc byte-budget compaction (turn-doc-budget.ts)', () => {
+  const makeBigEditStep = (idx: number) =>
+    normCall({
+      toolCallId: `tc_edit_${idx}`,
+      rawInput: {
+        path: `src/file-${idx}.ts`,
+        oldText: Array.from({ length: 60 }, (_, line) => `const old_${idx}_${line} = "${'x'.repeat(120)}"`).join('\n'),
+        newText: Array.from({ length: 65 }, (_, line) => `const new_${idx}_${line} = "${'y'.repeat(120)}"`).join('\n'),
+      },
+      rawOutput: { output: `edited src/file-${idx}.ts\n${'z'.repeat(8_000)}` },
+    })
+
+  const makeTurn = (id: number, stepCount: number): AcpTurnTrace => ({
+    turnId: `turn_${id}`,
+    taskId: id,
+    attempt: 1,
+    assistantTimestamp: 1_700_000_000_000 + id * 1000,
+    toolSteps: Array.from({ length: stepCount }, (_, i) => makeBigEditStep(id * 100 + i)),
+    agentId: 'agy',
+    agentName: 'Antigravity CLI',
+    model: 'acp/agy/gemini-4-hydrogen',
+    upstreamModelId: 'gemini-4-hydrogen',
+    nodeId: 'code',
+    cwd: '/workspace/app',
+    status: 'completed',
+    contextUsed: 120_000 + id * 1000,
+    contextSize: 1_048_576,
+    mcpStatus: 'mounted',
+    startedAt: 1_700_000_000_000 + id * 1000,
+    updatedAt: 1_700_000_000_500 + id * 1000,
+    finishedAt: 1_700_000_000_500 + id * 1000,
+  })
+
+  test('returns under-budget documents untouched (zero-copy fast path)', () => {
+    const smallTurns: AcpTurnsSessionDoc = {
+      turns: [makeTurn(1, 1)],
+      lastBinding: {
+        agentId: 'agy',
+        agentName: 'Antigravity CLI',
+        nodeId: 'code',
+        cwd: '/workspace/app',
+        mcpStatus: 'mounted',
+        contextUsed: 12_345,
+        contextSize: 1_048_576,
+        updatedAt: 1_700_000_001_000,
+      },
+    }
+    assert.equal(compactAcpTurnsDoc(smallTurns, ACP_TURNS_DOC_MAX_BYTES), smallTurns)
+
+    const smallRuntime: AcpSessionRuntimeDoc = {
+      agentId: 'agy',
+      agentName: 'Antigravity CLI',
+      nodeId: 'code',
+      cwd: '/workspace/app',
+      processState: 'running',
+      mcpStatus: 'mounted',
+      contextUsed: 12_345,
+      contextSize: 1_048_576,
+      activeTurn: makeTurn(1, 1),
+      updatedAt: 1_700_000_001_000,
+    }
+    assert.equal(compactAcpRuntimeDoc(smallRuntime, ACP_RUNTIME_DOC_MAX_BYTES), smallRuntime)
+  })
+
+  test('compacts multi-turn acp_turns below budget while preserving lastBinding, newest turn fidelity, and valid EditToolResult counts', () => {
+    const oversizedDoc: AcpTurnsSessionDoc = {
+      turns: [makeTurn(1, 20), makeTurn(2, 20), makeTurn(3, 10)],
+      lastBinding: {
+        agentId: 'agy',
+        agentName: 'Antigravity CLI',
+        nodeId: 'code',
+        cwd: '/workspace/app',
+        mcpStatus: 'mounted',
+        contextUsed: 451_139,
+        contextSize: 1_048_576,
+        updatedAt: 1_700_000_005_000,
+      },
+    }
+    const rawBytes = Buffer.byteLength(JSON.stringify(oversizedDoc), 'utf8')
+    assert.ok(rawBytes > 1_000_000, `expected raw doc > 1 MiB, got ${rawBytes}`)
+
+    const compacted = compactAcpTurnsDoc(oversizedDoc, 180 * 1024)
+    const compactedBytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
+    assert.ok(compactedBytes <= 180 * 1024, `expected compacted <= 180 KiB, got ${compactedBytes}`)
+    assert.deepEqual(compacted.lastBinding, oversizedDoc.lastBinding)
+    assert.equal(compacted.turns.at(-1)?.turnId, 'turn_3')
+
+    // Every surviving edit step with presentationMeta must still pass EditToolResult schema validation
+    // with exact addedLines / removedLines counts preserved.
+    for (const turn of compacted.turns) {
+      for (const step of turn.toolSteps) {
+        if (step.toolName === 'edit' && step.presentationMeta !== undefined) {
+          const valid = validateEditToolResult(step.presentationMeta)
+          assert.equal(valid.ok, true, `invalid compacted edit presentationMeta: ${valid.ok ? '' : valid.error}`)
+          if (valid.ok) {
+            assert.equal(valid.value.diff.addedLines, 65)
+            assert.equal(valid.value.diff.removedLines, 60)
+          }
+        }
+      }
+    }
+  })
+
+  test('compacts live acp_runtime oldest steps first so the newest in-flight tool call retains full detail', () => {
+    const turn = makeTurn(1, 12)
+    const latestStep = turn.toolSteps.at(-1)!
+    const runtime: AcpSessionRuntimeDoc = {
+      agentId: 'agy',
+      agentName: 'Antigravity CLI',
+      nodeId: 'code',
+      cwd: '/workspace/app',
+      processState: 'running',
+      mcpStatus: 'mounted',
+      contextUsed: 88_000,
+      contextSize: 1_048_576,
+      activeTurn: turn,
+      updatedAt: 1_700_000_009_000,
+    }
+    const rawBytes = Buffer.byteLength(JSON.stringify(runtime), 'utf8')
+    assert.ok(rawBytes > 200 * 1024)
+
+    const compacted = compactAcpRuntimeDoc(runtime, 140 * 1024)
+    const compactedBytes = Buffer.byteLength(JSON.stringify(compacted), 'utf8')
+    assert.ok(compactedBytes <= 140 * 1024, `expected runtime <= 140 KiB, got ${compactedBytes}`)
+    assert.equal(compacted.contextUsed, 88_000)
+    assert.deepEqual(compacted.activeTurn?.toolSteps.at(-1), latestStep)
   })
 })

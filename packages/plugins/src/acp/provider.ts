@@ -90,6 +90,10 @@ import {
   normalizeAcpToolCall,
   type AcpRawToolCallState,
 } from './tool-normalize.js'
+import {
+  compactAcpRuntimeDoc,
+  compactAcpTurnsDoc,
+} from './turn-doc-budget.js'
 
 const ACP_COMPAT_DEFAULT_CONTEXT_WINDOW = 128_000
 const ACP_COMPAT_DEFAULT_MAX_TOKENS = 16_384
@@ -421,6 +425,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     dispatchedTaskIds.add(taskId)
   }
 
+  const writeTurnsDoc = (conversationId: number, doc: AcpTurnsSessionDoc): void => {
+    turnsDoc.set(conversationId, compactAcpTurnsDoc(doc))
+  }
+
   const setRuntimeState = (
     conversationId: number,
     info: {
@@ -436,10 +444,13 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     },
   ): void => {
     try {
-      runtimeDoc.set(conversationId, {
-        ...info,
-        updatedAt: Date.now(),
-      })
+      runtimeDoc.set(
+        conversationId,
+        compactAcpRuntimeDoc({
+          ...info,
+          updatedAt: Date.now(),
+        }),
+      )
     } catch {
       // Ignore transient doc update errors during shutdown/delete.
     }
@@ -501,7 +512,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const nextTurns = prevTurns.turns.map((t, i) =>
         i === idx ? { ...t, assistantEntryId: entryId } : t,
       )
-      turnsDoc.set(conversationId, {
+      writeTurnsDoc(conversationId, {
         ...prevTurns,
         turns: nextTurns,
       })
@@ -624,7 +635,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
     })
     let wrote = false
     ignoreConversationNotFound(() => {
-      turnsDoc.set(childId, { turns: clonedTurns })
+      writeTurnsDoc(childId, { turns: clonedTurns })
       wrote = true
     })
     if (wrote) {
@@ -692,7 +703,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         if (occupancy.size === undefined) {
           delete nextBinding.contextSize
         }
-        turnsDoc.set(conversationId, {
+        writeTurnsDoc(conversationId, {
           ...existingTurns,
           lastBinding: nextBinding,
         })
@@ -937,7 +948,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         const existing = turnsDoc.get(conversationId)
         const prevTurns = existing?.turns ?? []
         const nextTurns = [...prevTurns, trace].slice(-ACP_TURNS_MAX_ARCHIVED)
-        turnsDoc.set(conversationId, {
+        writeTurnsDoc(conversationId, {
           turns: nextTurns,
           ...(bindingSummary !== undefined
             ? { lastBinding: bindingSummary }

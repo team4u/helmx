@@ -748,6 +748,51 @@ describe('session-docs', () => {
     }
   })
 
+  test('多路复用仅收到部分订阅 snapshot 即断流时不得重置重连退避，收齐全部 snapshot 后恢复', async () => {
+    patchSessionDocTimings({ reconnectBaseMs: 35, reconnectCapMs: 140 })
+    const timestamps: number[] = []
+    let attempt = 0
+    try {
+      await withFetchStub(
+        async () => {
+          attempt += 1
+          timestamps.push(Date.now())
+          if (attempt <= 3) {
+            // 仅下发 2 个目标中的第 1 个 snapshot 后立即关闭流，模拟服务端在半截握手处断流。
+            return new Response(
+              new ReadableStream<Uint8Array>({
+                start(c) {
+                  c.enqueue(encoder.encode(snap(key, 1, `partial-${attempt}`)))
+                  c.close()
+                },
+              }),
+              { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+            )
+          }
+          return openStream(snap(key, 2, 'full-a') + snap(otherConvKey, 2, 'full-b')).response
+        },
+        async () => {
+          const off1 = subscribeSessionDoc(key, () => {})
+          const off2 = subscribeSessionDoc(otherConvKey, () => {})
+          await until(
+            () => getSessionDocState(key).value === 'full-a' && getSessionDocState(otherConvKey).value === 'full-b',
+            600,
+          )
+          assert.equal(timestamps.length, 4)
+          const firstGap = timestamps[1]! - timestamps[0]!
+          const secondGap = timestamps[2]! - timestamps[1]!
+          const thirdGap = timestamps[3]! - timestamps[2]!
+          assert.ok(secondGap > firstGap + 15, `expected exponential backoff on partial snapshots (${firstGap}ms -> ${secondGap}ms)`)
+          assert.ok(thirdGap >= 110, `expected capped backoff on 3rd partial disconnect, got ${thirdGap}ms`)
+          off1()
+          off2()
+        },
+      )
+    } finally {
+      patchSessionDocTimings({ reconnectBaseMs: 10, reconnectCapMs: 40 })
+    }
+  })
+
   test('retainSessionDoc：隐藏期间保活缓存与 SSE、后台增量直达、结构相等 snapshot 免通知、超上限按 MRU 裁剪并保留缓存', async () => {
     patchSessionDocTimings({ maxMultiplexSubs: 2 })
     let fetchCount = 0
