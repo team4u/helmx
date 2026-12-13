@@ -27,6 +27,33 @@
   --control-font-md: 13px;
   --control-font-sm: 12px;
   --control-font-xs: 11px;
+  /* 界面密度节奏令牌（默认 standard，保留 32/28/22 控件高度不变） */
+  --reading-turn-gap: 14px;
+  --reading-inner-gap: 10px;
+  --reading-block-gap: 8px;
+  --reading-pad-y: 20px;
+  --prose-paragraph-gap: 11px;
+  --list-row-min-h: 44px;
+  --list-row-pad-y: 10px;
+  --list-row-compact-min-h: 36px;
+  --list-row-compact-pad-y: 7px;
+  --card-pad-y: 14px;
+  --card-pad-x: 16px;
+  --card-gap: var(--space-3);
+  --screen-gutter: 24px;
+  --screen-gap: 14px;
+  --screen-pad-y: 20px;
+  --drawer-body-pad: 20px;
+  --drawer-body-gap: 16px;
+  --modal-body-pad: 16px;
+  --modal-body-gap: 12px;
+  /* 正文字号与行高令牌（默认 md = 15px / 1.7） */
+  --reading-font-size: 15px;
+  --reading-line-height: 1.7;
+  --reading-human-font-size: 15px;
+  --reading-human-line-height: 1.55;
+  --reading-secondary-font-size: 13.5px;
+  --reading-code-font-size: 13px;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-fast: 120ms;
   --dur-normal: 180ms;
@@ -48,6 +75,70 @@
   --z-error-overlay: 105;
   --z-dialog-top: 120;
   --z-toast: 9000;
+}
+
+:root[data-density='comfortable'] {
+  --conversation-gutter: 28px;
+  --reading-turn-gap: 18px;
+  --reading-inner-gap: 13px;
+  --reading-block-gap: 10px;
+  --reading-pad-y: 24px;
+  --prose-paragraph-gap: 13px;
+  --list-row-min-h: 48px;
+  --list-row-pad-y: 12px;
+  --list-row-compact-min-h: 40px;
+  --list-row-compact-pad-y: 9px;
+  --card-pad-y: 16px;
+  --card-pad-x: 18px;
+  --card-gap: 14px;
+  --screen-gutter: 28px;
+  --screen-gap: 18px;
+  --screen-pad-y: 24px;
+  --drawer-body-pad: 24px;
+  --drawer-body-gap: 18px;
+  --modal-body-pad: 18px;
+  --modal-body-gap: 14px;
+}
+
+:root[data-density='compact'] {
+  --conversation-gutter: 18px;
+  --reading-turn-gap: 10px;
+  --reading-inner-gap: 7px;
+  --reading-block-gap: 6px;
+  --reading-pad-y: 14px;
+  --prose-paragraph-gap: 9px;
+  --list-row-min-h: 38px;
+  --list-row-pad-y: 7px;
+  --list-row-compact-min-h: 32px;
+  --list-row-compact-pad-y: 5px;
+  --card-pad-y: 11px;
+  --card-pad-x: 14px;
+  --card-gap: 10px;
+  --screen-gutter: 18px;
+  --screen-gap: 10px;
+  --screen-pad-y: 14px;
+  --drawer-body-pad: 16px;
+  --drawer-body-gap: 12px;
+  --modal-body-pad: 13px;
+  --modal-body-gap: 10px;
+}
+
+:root[data-font-size='sm'] {
+  --reading-font-size: 14px;
+  --reading-line-height: 1.65;
+  --reading-human-font-size: 14px;
+  --reading-human-line-height: 1.52;
+  --reading-secondary-font-size: 12.5px;
+  --reading-code-font-size: 12.5px;
+}
+
+:root[data-font-size='lg'] {
+  --reading-font-size: 16.5px;
+  --reading-line-height: 1.74;
+  --reading-human-font-size: 16.5px;
+  --reading-human-line-height: 1.58;
+  --reading-secondary-font-size: 14.5px;
+  --reading-code-font-size: 13.5px;
 }
 
 :root,
@@ -91,29 +182,29 @@
   --human-pill-border: #dcdce3;
 
   --fg: #1c1c21;
-  --fg-secondary: #4b4b53;
-  --fg-muted: #6e6e77;
-  --fg-subtle: #b9b9c2;
+  --fg-secondary: #484851;
+  --fg-muted: #62626b;
+  --fg-subtle: #878792;
   --fg-on-solid: #ffffff;
 
   /* Markdown 正文阅读色阶（Soft Ink）：正文墨阶去眩光，标题/加粗压实锚点，
      List markers and quotes fade to gray; inline code uses translucent neutral tint so it adapts cleanly inside alerts, table headers, and pills */
-  --prose-fg: #2c2d35;
-  --prose-strong: #18181d;
-  --prose-muted: #5a5b66;
-  --prose-marker: #85858d;
+  --prose-fg: #26272e;
+  --prose-strong: #16161b;
+  --prose-muted: #555660;
+  --prose-marker: #787882;
   --prose-code-fg: #323544;
   --prose-code-bg: color-mix(in srgb, var(--fg) 6%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 10%, transparent);
   --prose-link: #4338ca;
 
-  --border: #e3e3e8;
-  --border-strong: #d0d0d6;
+  --border: #e1e1e7;
+  --border-strong: #ccccd4;
   /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
      --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
-  --border-focus: #767684;
+  --border-focus: #727280;
   --focus-ring-soft: rgba(28, 28, 33, 0.08);
-  --line-2: #ececf0;
+  --line-2: #ececf1;
 
   /* 分段控制器与导航滑轨阴影 */
   --seg-track: #efeff3;
@@ -155,7 +246,7 @@
   --err-border: rgba(197, 48, 48, 0.24);
 
   /* 阴影层次 */
-  --shadow-sm: 0 1px 1px rgba(0, 0, 0, 0.04);
+  --shadow-sm: 0 1px 2px rgba(20, 22, 30, 0.04), 0 0 0 0.5px rgba(20, 22, 30, 0.03);
   --shadow-md: 0 2px 8px rgba(20, 22, 30, 0.06), 0 0 0 0.5px rgba(20, 22, 30, 0.1);
   --shadow-lg: 0 16px 44px rgba(20, 22, 30, 0.16), 0 2px 8px rgba(20, 22, 30, 0.06), 0 0 0 0.5px rgba(20, 22, 30, 0.1);
   --shadow-drawer: -8px 0 28px rgba(20, 22, 30, 0.10), -1px 0 0 rgba(20, 22, 30, 0.04);
@@ -170,8 +261,8 @@
   --radius-lg: 14px;
   --radius-pill: 999px;
 
-  /* 统一桌面原生字体栈 (Mac / iOS / Win / Linux 优雅回退) */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
+  /* 统一桌面原生字体栈 (Mac / iOS / Win / Linux 中英文混排优雅回退) */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", monospace;
   --font: var(--font-sans);
   --code: var(--font-mono);
@@ -218,29 +309,29 @@
   --human-pill-border: #3a3a45;
 
   --fg: #ededf1;
-  --fg-secondary: #b9b9c1;
-  --fg-muted: #8b8b94;
-  --fg-subtle: #56565f;
+  --fg-secondary: #bcbcc4;
+  --fg-muted: #9898a2;
+  --fg-subtle: #777782;
   --fg-on-solid: #14142a;
 
   /* 正文保持墨阶去光晕（Halation）：标题/加粗才提亮，列表符号去噪；
      Inline code uses translucent neutral tint so it adapts cleanly across alerts, tables, and pills */
-  --prose-fg: #d9d9e0;
-  --prose-strong: #f2f2f7;
-  --prose-muted: #a0a0ab;
-  --prose-marker: #707079;
+  --prose-fg: #dcdce3;
+  --prose-strong: #f3f3f7;
+  --prose-muted: #a6a6b1;
+  --prose-marker: #7c7c86;
   --prose-code-fg: #d5d8e6;
   --prose-code-bg: color-mix(in srgb, var(--fg) 8%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 12%, transparent);
   --prose-link: #a5b4fc;
 
-  --border: #333339;
-  --border-strong: #404048;
+  --border: #323239;
+  --border-strong: #42424b;
   /* WCAG 2.1 non-text focus contrast >= 3:1 across elevated/subtle/bg/muted/hover surfaces;
      --focus-ring-soft is the light outer halo paired with an explicit 1px --border-focus border */
-  --border-focus: #8a8a98;
+  --border-focus: #8c8c9a;
   --focus-ring-soft: rgba(255, 255, 255, 0.12);
-  --line-2: #2c2c32;
+  --line-2: #2b2b32;
 
   --seg-track: rgba(255, 255, 255, 0.03);
   --seg-thumb: rgba(255, 255, 255, 0.11);
@@ -277,7 +368,7 @@
   --err-bg: #45272a;
   --err-border: rgba(242, 139, 130, 0.3);
 
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.04);
   --shadow-md: 0 4px 14px rgba(0, 0, 0, 0.4), 0 0 0 0.5px rgba(255, 255, 255, 0.08);
   --shadow-lg: 0 16px 44px rgba(0, 0, 0, 0.55), 0 2px 8px rgba(0, 0, 0, 0.3), 0 0 0 0.5px rgba(255, 255, 255, 0.1);
   --shadow-drawer: -12px 0 36px rgba(0, 0, 0, 0.48), -1px 0 0 rgba(255, 255, 255, 0.06);

@@ -771,3 +771,15 @@
     display: flex;
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-tab-strip-item,
+  .helmx-tab-strip-close,
+  .helmx-tab-strip-overflow-btn,
+  .helmx-tab-strip-menu-btn,
+  .helmx-tab-strip-compact-trigger,
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-indicator,
+  .helmx-tab-strip-item.has-indicator .helmx-tab-strip-close .helmx-tab-strip-close-icon {
+    transition: none;
+  }
+}

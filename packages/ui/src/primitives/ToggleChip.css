@@ -135,3 +135,12 @@
     color: var(--accent);
   }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-toggle-chip {
+    transition: none;
+  }
+  .helmx-toggle-chip:active:not(:disabled) {
+    transform: none;
+  }
+}
