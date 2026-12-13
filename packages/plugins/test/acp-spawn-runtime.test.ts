@@ -13,9 +13,14 @@ import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   type AgentSpawnRequest,
+  type ExternalAgentContextCapability,
+  type ExternalAgentContextContribution,
+  type ExternalAgentContextInput,
   type ModelCatalog,
+  type PluginDefinition,
   type Profile,
   type TurnRequestContext,
 } from '@helmx/protocol'
@@ -73,6 +78,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     defaultModel?: string
     modelTiers?: Array<{ id: string; model: string; available: boolean }>
     isPlanMode?: () => boolean
+    extraPlugins?: readonly PluginDefinition[]
     pluginOpts?: Parameters<typeof createAcpPlugin>[0]
     initialAgentsDoc?: unknown
   }) {
@@ -348,6 +354,9 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
           })
         },
       })
+    }
+    for (const extraPlugin of overrides?.extraPlugins ?? []) {
+      await host.register(extraPlugin, { enabled: true })
     }
     await host.start()
     await host.reconcile()
@@ -1888,5 +1897,181 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       ],
     )
     assert.equal(refreshed.defaultThinkingLevel, undefined, 'xhigh is no longer valid on claude-opus-5-5')
+  })
+
+  test('external-agent context capability passes live post-open MCP resolver, real turnCtx (nodeId, cwd), and isolates provider faults with redacted stderr warnings', async () => {
+    const observedCalls: Array<{
+      nodeId: string
+      cwd: string
+      isTopLevel: boolean
+      readOnly: boolean
+      mcpConnected: boolean
+      notesTool: ReturnType<ExternalAgentContextInput['mcp']['resolveActionTool']>
+      workflowTool: ReturnType<ExternalAgentContextInput['mcp']['resolveActionTool']>
+    }> = []
+    let failProviderMode: 'off' | 'error' | 'abort' = 'off'
+    let turnConstraintTag = 'TURN_RULE_V1'
+
+    const healthyPlugin: PluginDefinition = {
+      id: 'test:healthy-ctx',
+      definePlugin(ctx) {
+        ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+          buildContext(input) {
+            const notesTool = input.mcp.resolveActionTool('builtin:notes.list_vaults')
+            const workflowTool = input.mcp.resolveActionTool('builtin:workflow.run')
+            observedCalls.push({
+              nodeId: input.nodeId,
+              cwd: input.cwd,
+              isTopLevel: input.isTopLevel,
+              readOnly: input.readOnly,
+              mcpConnected: input.mcp.connected,
+              notesTool,
+              workflowTool,
+            })
+            const out: ExternalAgentContextContribution[] = [
+              {
+                id: 'session.info',
+                scope: 'session_open',
+                priority: 90,
+                text: `<healthy_session mcp="${String(input.mcp.connected)}" tool="${notesTool?.kind === 'direct' ? notesTool.toolName : 'none'}" />`,
+              },
+              {
+                id: 'turn.rule',
+                scope: 'turn_constraint',
+                priority: 70,
+                text: `<healthy_turn>${turnConstraintTag}</healthy_turn>`,
+              },
+            ]
+            return out
+          },
+        })
+      },
+    }
+
+    const faultyPlugin: PluginDefinition = {
+      id: 'test:faulty-ctx',
+      definePlugin(ctx) {
+        ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+          buildContext() {
+            if (failProviderMode === 'error') {
+              throw new Error('provider boom token=SECRET_PROVIDER_LEAK_42')
+            }
+            if (failProviderMode === 'abort') {
+              throw new HelmxError('aborted', 'context provider aborted', 499)
+            }
+            return []
+          },
+        })
+      },
+    }
+
+    const { host, tmp, activeRedactions, runProviderTurn } = await setupHost({
+      parentProfile: { id: 'assistant', name: 'Assistant', skills: ['notes'] },
+      extraPlugins: [healthyPlugin, faultyPlugin],
+    })
+    activeRedactions.add('SECRET_PROVIDER_LEAK_42')
+
+    const realTurnCwd = join(tmp, 'actual-worktree-cwd')
+    mkdirSync(realTurnCwd, { recursive: true })
+
+    const mcpOnTrace = join(tmp, 'ctx-mcp-on.json')
+    const mcpOffTrace = join(tmp, 'ctx-mcp-off.json')
+    await saveFakeAgent(host, 'ctx-mcp-on', {
+      env: { FAKE_ACP_STATE_FILE: mcpOnTrace, FAKE_ACP_MCP_HTTP: '1' },
+    })
+    await saveFakeAgent(host, 'ctx-mcp-off', {
+      env: { FAKE_ACP_STATE_FILE: mcpOffTrace, FAKE_ACP_MCP_HTTP: '0' },
+    })
+
+    // 1. Fresh open with MCP HTTP supported -> slot.mcpStatus === 'mounted' => mcp.connected === true,
+    //    real turnCtx (nodeId, cwd) passed (distinct from conversation summary cwd), permitted action resolves
+    const u1: Message = { role: 'user', content: 'turn 1 with mcp', timestamp: 1 }
+    const m1 = await runProviderTurn({
+      conversationId: 1,
+      agentId: 'ctx-mcp-on',
+      nodeId: 'local',
+      cwd: realTurnCwd,
+      prompt: 'turn 1 with mcp',
+    })
+    assert.equal(m1.stopReason, 'stop')
+    assert.equal(observedCalls.length, 1)
+    assert.equal(observedCalls[0]!.nodeId, 'local')
+    assert.equal(observedCalls[0]!.cwd, realTurnCwd, 'must pass real turnCtx.cwd rather than conversation.cwd')
+    assert.equal(observedCalls[0]!.isTopLevel, true)
+    assert.equal(observedCalls[0]!.mcpConnected, true)
+    assert.deepEqual(observedCalls[0]!.notesTool, { kind: 'direct', toolName: 'notes_list_vaults' })
+    assert.equal(observedCalls[0]!.workflowTool, undefined, 'unpermitted plugin action must resolve to undefined')
+
+    const onPrompts1 = readTrace(mcpOnTrace).filter((e) => e['event'] === 'session/prompt')
+    assert.equal(onPrompts1.length, 1)
+    const p1 = String(onPrompts1[0]!['promptText'])
+    assert.ok(p1.includes('<helmx_session_context>'))
+    assert.ok(p1.includes('<healthy_session mcp="true" tool="notes_list_vaults" />'))
+    assert.ok(p1.includes('<healthy_turn>TURN_RULE_V1</healthy_turn>'))
+
+    // 2. Warm turn on same slot + faulty provider throws -> fault isolated, redacted warning on stderr,
+    //    turn_constraint refreshed, session_open NOT repeated!
+    failProviderMode = 'error'
+    turnConstraintTag = 'TURN_RULE_V2'
+    const stderrChunks: string[] = []
+    const origStderrWrite = process.stderr.write.bind(process.stderr)
+    process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      stderrChunks.push(typeof chunk === 'string' ? chunk : Buffer.from(chunk as Uint8Array).toString('utf8'))
+      return origStderrWrite(chunk as string, ...(rest as []))
+    }) as typeof process.stderr.write
+
+    let m2: AssistantMessage
+    try {
+      m2 = await runProviderTurn({
+        conversationId: 1,
+        agentId: 'ctx-mcp-on',
+        nodeId: 'local',
+        cwd: realTurnCwd,
+        history: [u1, m1],
+        prompt: 'turn 2 warm with faulty provider',
+      })
+    } finally {
+      process.stderr.write = origStderrWrite
+    }
+
+    assert.equal(m2.stopReason, 'stop', 'failing context provider must not crash ACP turn')
+    const stderrOut = stderrChunks.join('')
+    assert.ok(stderrOut.includes('test:faulty-ctx'), 'stderr warning must identify failing provider')
+    assert.ok(stderrOut.includes('[REDACTED]'), 'stderr warning must be redacted')
+    assert.equal(stderrOut.includes('SECRET_PROVIDER_LEAK_42'), false, 'stderr warning must never leak secrets')
+
+    const onPrompts2 = readTrace(mcpOnTrace).filter((e) => e['event'] === 'session/prompt')
+    assert.equal(onPrompts2.length, 2)
+    assert.equal(onPrompts2[1]!['sessionId'], onPrompts2[0]!['sessionId'], 'warm slot must stay alive')
+    const p2 = String(onPrompts2[1]!['promptText'])
+    assert.equal(p2.includes('<helmx_session_context>'), false, 'warm turn must not repeat session_open context')
+    assert.ok(p2.includes('<healthy_turn>TURN_RULE_V2</healthy_turn>'), 'warm turn must collect fresh turn_constraint')
+
+    // 3. Agent without MCP HTTP support -> slot.mcpStatus === 'unsupported' => mcp.connected === false
+    failProviderMode = 'off'
+    const m3 = await runProviderTurn({
+      conversationId: 2,
+      agentId: 'ctx-mcp-off',
+      nodeId: 'local',
+      cwd: realTurnCwd,
+      prompt: 'turn on non-mcp agent',
+    })
+    assert.equal(m3.stopReason, 'stop')
+    const offCall = observedCalls[observedCalls.length - 1]!
+    assert.equal(offCall.mcpConnected, false)
+    assert.equal(offCall.notesTool, undefined, 'when mcp.connected is false, resolveActionTool must return undefined')
+    const offPrompts = readTrace(mcpOffTrace).filter((e) => e['event'] === 'session/prompt')
+    assert.ok(String(offPrompts[0]!['promptText']).includes('<healthy_session mcp="false" tool="none" />'))
+
+    // 4. Aborted provider error must NOT be swallowed by fault isolation -> turn settles aborted
+    failProviderMode = 'abort'
+    const m4 = await runProviderTurn({
+      conversationId: 3,
+      agentId: 'ctx-mcp-off',
+      nodeId: 'local',
+      cwd: realTurnCwd,
+      prompt: 'turn with aborted provider',
+    })
+    assert.equal(m4.stopReason, 'aborted')
   })
 })

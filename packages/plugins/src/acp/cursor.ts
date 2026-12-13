@@ -4,16 +4,16 @@
  */
 import { createHash } from 'node:crypto'
 import type { AssistantMessage, ImageContent, Message, TextContent, ThinkingContent, ToolCall, ToolResultMessage, UserMessage } from '@earendil-works/pi-ai'
-import type { ExternalTurnToolStep } from '@helmx/protocol'
+import { compareCodeUnit, type ExternalTurnToolStep } from '@helmx/protocol'
 import type { AcpConversationBinding, AcpTurnTrace } from './session-doc-types.js'
 
 export const ACP_HANDOFF_BUDGET_BYTES = 32 * 1024
-export const ACP_SESSION_CONTEXT_BUDGET_BYTES = 10 * 1024
+export const ACP_SESSION_CONTEXT_BUDGET_BYTES = 8 * 1024
+export const ACP_TURN_CONSTRAINTS_BUDGET_BYTES = 4 * 1024
 export const ACP_HANDOFF_TOOL_RESULT_MAX_BYTES = 1536
 export const ACP_HANDOFF_EXECUTED_SUMMARY_MAX_BYTES = 300
 export const ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES = 2 * 1024
 export const ACP_STEERED_TURN_CONTEXT_BUDGET_BYTES = 3 * 1024
-const ACP_READ_ONLY_CONSTRAINT_MAX_BYTES = 4 * 1024
 
 const GENERIC_READ_ONLY_CONSTRAINT = [
   '<read_only_mode>',
@@ -203,143 +203,45 @@ function truncateUtf8HeadTail(text: string, maxBytes: number): string {
   return `${sliceUtf8Prefix(text, headBytes)}${marker}${sliceUtf8Suffix(text, tailBytes)}`
 }
 
-function extractPureMemoryContent(raw: string): string | undefined {
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const startIdx = trimmed.indexOf('<memory>')
-  const endIdx = trimmed.lastIndexOf('</memory>')
-  if (startIdx !== -1 && endIdx !== -1 && endIdx > startIdx) {
-    const slice = trimmed.slice(startIdx, endIdx + '</memory>'.length).trim()
-    return slice !== '' ? slice : undefined
-  }
-  return `<memory>\n${trimmed}\n</memory>`
+export interface ResolvedExternalAgentContextContribution {
+  readonly pluginId: string
+  readonly id: string
+  readonly priority?: number
+  readonly coversReadOnly?: boolean
+  readonly text: string
 }
 
-function extractPureMemoryTopics(raw: string): string | undefined {
-  const bullets = raw
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('- '))
-  if (bullets.length === 0) return undefined
-  return `<memory_topics>\n${bullets.join('\n')}\n</memory_topics>`
+function sortExternalAgentContextContributions(
+  contributions: readonly ResolvedExternalAgentContextContribution[],
+): ResolvedExternalAgentContextContribution[] {
+  return [...contributions].sort((a, b) => {
+    const pa = typeof a.priority === 'number' && Number.isFinite(a.priority) ? a.priority : 0
+    const pb = typeof b.priority === 'number' && Number.isFinite(b.priority) ? b.priority : 0
+    if (pb !== pa) return pb - pa
+    const pluginCmp = compareCodeUnit(a.pluginId, b.pluginId)
+    if (pluginCmp !== 0) return pluginCmp
+    return compareCodeUnit(a.id, b.id)
+  })
 }
 
-const EXCLUDED_SESSION_CONTEXT_SECTION_IDS = new Set([
-  'profile.system',
-  'memory',
-  'memory.content',
-  'memory.topics',
-  'memory.guide',
-  'prompt.actions',
-  'profile.skills',
-  'acp.workspace_handoff',
-  'plan',
-])
-
-function isExcludedSessionContextSectionId(id: string): boolean {
-  return (
-    EXCLUDED_SESSION_CONTEXT_SECTION_IDS.has(id) ||
-    id.startsWith('prompt.tools') ||
-    id.startsWith('plan.')
-  )
-}
-
-function extractActiveSwarmGroupContent(raw: string): string | undefined {
-  const trimmed = raw.trim()
-  if (trimmed === '') return undefined
-  const startIdx = trimmed.indexOf('<active_swarm_group')
-  if (startIdx === -1) return undefined
-  const endTag = '</active_swarm_group>'
-  const endIdx = trimmed.lastIndexOf(endTag)
-  if (endIdx !== -1 && endIdx > startIdx) {
-    const slice = trimmed.slice(startIdx, endIdx + endTag.length).trim()
-    return slice !== '' ? slice : undefined
-  }
-  const rest = trimmed.slice(startIdx).trim()
-  return rest !== '' ? rest : undefined
-}
-
-export interface BuildAcpSessionContextOptions {
-  readonly profileSystemPrompt?: string
-  readonly systemSections?: ReadonlyMap<string, string>
-  readonly redact?: (text: string) => string
-  readonly budgetBytes?: number
-}
-
-/**
- * Build a strictly whitelisted, `<= 10 KiB` `<helmx_session_context>` prefix injected ONLY on a
- * fresh `session/new` open (never on warm incremental turns or cold resume).
- *
- * Whitelisted sources:
- * - Profile system prompt (`profileSystemPrompt` or `sections['profile.system']`);
- * - Pure long-term memory knowledge (`sections['memory.content']` / `sections['memory']`,
- *   stripping host LLM tool instructions, plus pure topic bullets from `sections['memory.topics']`);
- * - Active Swarm group collaboration rules (any non-excluded section containing `<active_swarm_group`).
- *
- * Strictly excludes `prompt.tools.*`, `prompt.actions` / `<available_actions>`, `profile.skills` /
- * `load_skill`, `ask_user`, `memory.guide`, `acp.workspace_handoff`, and any other host LLM tool instructions.
- */
-export function buildAcpSessionContextPrefix(
-  opts: BuildAcpSessionContextOptions,
-): string | undefined {
-  const redact = opts.redact ?? ((s: string) => s)
-  const budgetBytes = opts.budgetBytes ?? ACP_SESSION_CONTEXT_BUDGET_BYTES
-  const openTag = '<helmx_session_context>\n'
-  const closeTag = '\n</helmx_session_context>'
-  const wrapperBytes = Buffer.byteLength(openTag + closeTag, 'utf8')
-  const innerBudget = Math.max(0, budgetBytes - wrapperBytes)
-  if (innerBudget <= 0) return undefined
-
-  const rawProfilePrompt =
-    opts.profileSystemPrompt !== undefined && opts.profileSystemPrompt.trim() !== ''
-      ? opts.profileSystemPrompt.trim()
-      : opts.systemSections?.get('profile.system')?.trim()
-
-  const parts: string[] = []
-  if (rawProfilePrompt) {
-    const cleanProfile = redact(rawProfilePrompt).trim()
-    if (cleanProfile !== '') {
-      parts.push(`<profile_instructions>\n${cleanProfile}\n</profile_instructions>`)
-    }
-  }
-
-  const sections = opts.systemSections
-  if (sections !== undefined) {
-    const rawMemory = sections.get('memory.content') ?? sections.get('memory')
-    if (rawMemory !== undefined) {
-      const pureMemory = extractPureMemoryContent(redact(rawMemory))
-      if (pureMemory !== undefined) {
-        parts.push(pureMemory)
-      }
-    }
-    const rawTopics = sections.get('memory.topics')
-    if (rawTopics !== undefined) {
-      const pureTopics = extractPureMemoryTopics(redact(rawTopics))
-      if (pureTopics !== undefined) {
-        parts.push(pureTopics)
-      }
-    }
-    for (const [id, text] of sections) {
-      if (isExcludedSessionContextSectionId(id)) continue
-      if (!text.includes('<active_swarm_group')) continue
-      const swarmRules = extractActiveSwarmGroupContent(redact(text))
-      if (swarmRules !== undefined) {
-        parts.push(swarmRules)
-      }
-    }
-  }
-
-  if (parts.length === 0) return undefined
-
-  const sep = '\n\n'
+function fitPartsWithinUtf8Budget(
+  parts: readonly string[],
+  budgetBytes: number,
+  sep = '\n\n',
+): string {
+  if (parts.length === 0 || budgetBytes <= 0) return ''
   const joinedAll = parts.join(sep)
-  if (Buffer.byteLength(joinedAll, 'utf8') <= innerBudget) {
-    return `${openTag}${joinedAll}${closeTag}`
+  if (Buffer.byteLength(joinedAll, 'utf8') <= budgetBytes) {
+    return joinedAll
   }
 
-  // Fit parts fairly within innerBudget so a huge profile prompt never crowds out memory completely.
+  // Fair UTF-8 budget allocation so an oversized block never crowds out smaller contributions completely.
   const sepBytes = Buffer.byteLength(sep, 'utf8')
-  const usable = Math.max(0, innerBudget - sepBytes * (parts.length - 1))
+  const usable = Math.max(0, budgetBytes - sepBytes * (parts.length - 1))
+  if (usable <= 0) {
+    return truncateUtf8(parts[0]!, budgetBytes)
+  }
+
   const byteLengths = parts.map((p) => Buffer.byteLength(p, 'utf8'))
   const fitted: string[] = new Array(parts.length).fill('')
   let remainingBudget = usable
@@ -370,34 +272,104 @@ export function buildAcpSessionContextPrefix(
     }
   }
 
-  const finalInner = truncateUtf8(fitted.filter((s) => s !== '').join(sep), innerBudget)
+  const nonEmpty = fitted.filter((s) => s !== '')
+  if (nonEmpty.length === 0) {
+    return truncateUtf8(parts[0]!, budgetBytes)
+  }
+  return truncateUtf8(nonEmpty.join(sep), budgetBytes)
+}
+
+export interface BuildAcpSessionContextOptions {
+  readonly profileSystemPrompt?: string
+  readonly contributions?: readonly ResolvedExternalAgentContextContribution[]
+  readonly redact?: (text: string) => string
+  readonly budgetBytes?: number
+}
+
+/**
+ * Pure plugin-agnostic packager for the `<= 8 KiB` `<helmx_session_context>` prefix injected ONLY
+ * on a fresh `session/new` open (never on warm incremental turns or cold resume).
+ *
+ * Deterministically orders `contributions` by `(priority DESC (default 0), pluginId ASC, id ASC)`,
+ * redacts every block (dropping empty/whitespace-only entries), and applies fair UTF-8 budgeting.
+ */
+export function buildAcpSessionContextPrefix(
+  opts: BuildAcpSessionContextOptions,
+): string | undefined {
+  const redact = opts.redact ?? ((s: string) => s)
+  const budgetBytes = opts.budgetBytes ?? ACP_SESSION_CONTEXT_BUDGET_BYTES
+  const openTag = '<helmx_session_context>\n'
+  const closeTag = '\n</helmx_session_context>'
+  const wrapperBytes = Buffer.byteLength(openTag + closeTag, 'utf8')
+  const innerBudget = Math.max(0, budgetBytes - wrapperBytes)
+  if (innerBudget <= 0) return undefined
+
+  const parts: string[] = []
+  if (opts.profileSystemPrompt !== undefined) {
+    const cleanProfile = redact(opts.profileSystemPrompt.trim()).trim()
+    if (cleanProfile !== '') {
+      parts.push(`<profile_instructions>\n${cleanProfile}\n</profile_instructions>`)
+    }
+  }
+
+  if (opts.contributions !== undefined && opts.contributions.length > 0) {
+    for (const item of sortExternalAgentContextContributions(opts.contributions)) {
+      const cleanText = redact(item.text).trim()
+      if (cleanText !== '') {
+        parts.push(cleanText)
+      }
+    }
+  }
+
+  if (parts.length === 0) return undefined
+
+  const finalInner = fitPartsWithinUtf8Budget(parts, innerBudget)
   if (finalInner.trim() === '') return undefined
   return `${openTag}${finalInner}${closeTag}`
 }
 
+export interface BuildAcpTurnConstraintsOptions {
+  readonly contributions?: readonly ResolvedExternalAgentContextContribution[]
+  readonly readOnly: boolean
+  readonly redact?: (text: string) => string
+  readonly budgetBytes?: number
+}
+
 /**
- * Build a concise read-only constraint prepended to the current turn's prompt blocks when a
- * `CONVERSATION_ACTION_GUARD_CAPABILITY_ID` provider marks the conversation read-only.
+ * Pure plugin-agnostic packager for per-turn constraints (`<= 4 KiB`) prepended to the current
+ * turn's prompt blocks (including every steer relay segment).
+ *
+ * When `readOnly === true` and no non-empty contribution declares `coversReadOnly: true`,
+ * automatically includes `GENERIC_READ_ONLY_CONSTRAINT` so standalone action-guard providers
+ * keep Layer 3 prompt-level read-only protection.
  */
-export function buildReadOnlyTurnConstraint(
-  systemSections: ReadonlyMap<string, string> | undefined,
-  redact: (text: string) => string = (s) => s,
-): string {
-  if (systemSections !== undefined) {
-    let sectionText = systemSections.get('plan.mode')
-    if (sectionText === undefined || sectionText.trim() === '') {
-      for (const [id, text] of systemSections) {
-        if ((id === 'plan' || id.startsWith('plan.')) && text.trim() !== '') {
-          sectionText = text
-          break
-        }
+export function buildAcpTurnConstraints(
+  opts: BuildAcpTurnConstraintsOptions,
+): string | undefined {
+  const redact = opts.redact ?? ((s: string) => s)
+  const budgetBytes = opts.budgetBytes ?? ACP_TURN_CONSTRAINTS_BUDGET_BYTES
+  if (budgetBytes <= 0) return undefined
+
+  const parts: string[] = []
+  let readOnlyCovered = false
+  if (opts.contributions !== undefined && opts.contributions.length > 0) {
+    for (const item of sortExternalAgentContextContributions(opts.contributions)) {
+      const cleanText = redact(item.text).trim()
+      if (cleanText === '') continue
+      parts.push(cleanText)
+      if (item.coversReadOnly === true) {
+        readOnlyCovered = true
       }
     }
-    if (sectionText !== undefined && sectionText.trim() !== '') {
-      return truncateUtf8(redact(sectionText.trim()), ACP_READ_ONLY_CONSTRAINT_MAX_BYTES)
-    }
   }
-  return GENERIC_READ_ONLY_CONSTRAINT
+
+  if (opts.readOnly && !readOnlyCovered) {
+    parts.unshift(GENERIC_READ_ONLY_CONSTRAINT)
+  }
+
+  if (parts.length === 0) return undefined
+  const bounded = fitPartsWithinUtf8Budget(parts, budgetBytes)
+  return bounded.trim() !== '' ? bounded : undefined
 }
 
 function summarizeExecutedStepTarget(input: unknown, redact: (text: string) => string): string {
@@ -737,7 +709,7 @@ export function buildAcpPromptBlocksFromUsers(
     handoffPrefix?: string
     interruptionNotice?: string
     steeredTurnContext?: string
-    readOnlyConstraint?: string
+    turnConstraint?: string
     redact?: (text: string) => string
   },
 ): Array<Record<string, unknown>> {
@@ -749,7 +721,7 @@ export function buildAcpPromptBlocksFromUsers(
   if (opts.steeredTurnContext) {
     prefixParts.push(opts.redact ? opts.redact(opts.steeredTurnContext) : opts.steeredTurnContext)
   }
-  if (opts.readOnlyConstraint) prefixParts.push(opts.readOnlyConstraint)
+  if (opts.turnConstraint) prefixParts.push(opts.turnConstraint)
   if (prefixParts.length > 0) {
     blocks.push({ type: 'text', text: prefixParts.join('\n\n') })
   }

@@ -31,14 +31,21 @@ import {
 import { isRetryableAssistantError } from '@earendil-works/pi-ai/utils/retry'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
+  compareCodeUnit,
+  createExternalMcpActionToolResolver,
   errorMessageOf,
   type ConsumedTurnSteer,
   type ConversationActionGuardCapability,
   type ConversationSummary,
+  type ExternalAgentContextCapability,
+  type ExternalAgentContextContribution,
+  type ExternalAgentContextInput,
   type ExternalTurnSteeredInput,
   type ExternalTurnToolStep,
   type HelmxPluginContext,
+  type McpProjectableAction,
   type PluginSessionDocHandle,
   type TurnRequestContext,
 } from '@helmx/protocol'
@@ -60,15 +67,16 @@ import {
   ACP_HANDOFF_BUDGET_BYTES,
   buildAcpPromptBlocksFromUsers,
   buildAcpSessionContextPrefix,
+  buildAcpTurnConstraints,
   buildAcpWorkspaceHandoffSummary,
   buildConversationHistoryHandoff,
-  buildReadOnlyTurnConstraint,
   buildSteeredTurnContextPrefix,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
   extractSystemSections,
   type NonSystemMessage,
+  type ResolvedExternalAgentContextContribution,
 } from './cursor.js'
 import {
   conversationSlotExecutionId,
@@ -365,6 +373,119 @@ function isConversationReadOnly(
     }
   }
   return false
+}
+
+function resolvePermittedMcpManifests(
+  ctx: Pick<HelmxPluginContext, 'host'>,
+  allowActions: readonly string[],
+): McpProjectableAction[] {
+  if (allowActions.length === 0 || typeof ctx.host.listActions !== 'function') {
+    return []
+  }
+  const allowSet = new Set(allowActions)
+  const permitted: McpProjectableAction[] = []
+  for (const manifest of ctx.host.listActions()) {
+    if (manifest.visibility !== undefined && manifest.visibility !== 'public') continue
+    if (!allowSet.has(`${manifest.pluginId}.${manifest.id}`)) continue
+    permitted.push(manifest)
+  }
+  permitted.sort((a, b) => compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`))
+  return permitted
+}
+
+async function collectExternalAgentContext(params: {
+  readonly ctx: Pick<HelmxPluginContext, 'consume' | 'host'>
+  readonly conversation: ConversationSummary | undefined
+  readonly nodeId: string
+  readonly cwd: string
+  readonly isTopLevel: boolean
+  readonly readOnly: boolean
+  readonly slot: AcpSessionSlot
+  readonly allowActions: readonly string[]
+  readonly signal?: AbortSignal
+}): Promise<{
+  readonly sessionOpen: ResolvedExternalAgentContextContribution[]
+  readonly turnConstraint: ResolvedExternalAgentContextContribution[]
+}> {
+  const sessionOpen: ResolvedExternalAgentContextContribution[] = []
+  const turnConstraint: ResolvedExternalAgentContextContribution[] = []
+  if (typeof params.ctx.consume !== 'function' || params.conversation === undefined) {
+    return { sessionOpen, turnConstraint }
+  }
+  const providers = params.ctx.consume<ExternalAgentContextCapability>(
+    HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  )
+  if (providers.length === 0) {
+    return { sessionOpen, turnConstraint }
+  }
+
+  const mcpConnected = params.slot.mcpStatus === 'mounted'
+  const permittedManifests = mcpConnected
+    ? resolvePermittedMcpManifests(params.ctx, params.allowActions)
+    : []
+  const mcp = createExternalMcpActionToolResolver(permittedManifests, mcpConnected)
+
+  const input: ExternalAgentContextInput = {
+    conversation: params.conversation,
+    nodeId: params.nodeId,
+    cwd: params.cwd,
+    isTopLevel: params.isTopLevel,
+    readOnly: params.readOnly,
+    mcp,
+    ...(params.signal !== undefined ? { signal: params.signal } : {}),
+  }
+
+  for (const provider of providers) {
+    if (params.signal?.aborted) {
+      throw new HelmxError(
+        'aborted',
+        `ACP external context collection aborted for conversation ${params.conversation.id}`,
+        499,
+      )
+    }
+    if (!provider.impl || typeof provider.impl.buildContext !== 'function') continue
+    let items: readonly ExternalAgentContextContribution[]
+    try {
+      items = await provider.impl.buildContext(input)
+    } catch (err: unknown) {
+      if (params.signal?.aborted || (err instanceof HelmxError && err.code === 'aborted')) {
+        throw err
+      }
+      const detail = params.ctx.host.redact(errorMessageOf(err)).replace(/\s+/g, ' ').trim().slice(0, 300)
+      process.stderr.write(
+        `[builtin:acp] external-agent-context provider '${provider.pluginId}' failed: ${detail}\n`,
+      )
+      continue
+    }
+    if (!Array.isArray(items)) continue
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue
+      if (typeof item.id !== 'string' || item.id.trim() === '' || typeof item.text !== 'string') continue
+      if (item.scope !== 'session_open' && item.scope !== 'turn_constraint') continue
+      const resolved: ResolvedExternalAgentContextContribution = {
+        pluginId: provider.pluginId,
+        id: item.id,
+        ...(typeof item.priority === 'number' && Number.isFinite(item.priority) ? { priority: item.priority } : {}),
+        ...(item.coversReadOnly === true ? { coversReadOnly: true } : {}),
+        text: item.text,
+      }
+      if (item.scope === 'session_open') {
+        sessionOpen.push(resolved)
+      } else {
+        turnConstraint.push(resolved)
+      }
+    }
+  }
+
+  if (params.signal?.aborted) {
+    throw new HelmxError(
+      'aborted',
+      `ACP external context collection aborted for conversation ${params.conversation.id}`,
+      499,
+    )
+  }
+
+  return { sessionOpen, turnConstraint }
 }
 
 async function resolveProfileSystemPrompt(
@@ -1024,9 +1145,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const nonSystem = extractNonSystemMessages(context.messages)
       const systemSections = extractSystemSections(context.messages)
       const readOnlyActive = isConversationReadOnly(ctx, conversationId)
-      const readOnlyConstraint = readOnlyActive
-        ? buildReadOnlyTurnConstraint(systemSections, (s) => ctx.host.redact(s))
-        : undefined
       bindingBeforePrompt = sessionDoc.get(conversationId)
       const archivedTurnsForHandoff = ignoreConversationNotFound(() => turnsDoc.get(conversationId))?.turns
 
@@ -1038,15 +1156,6 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           redact: (s) => ctx.host.redact(s),
         })
 
-      const buildFreshSessionContext = async (): Promise<string | undefined> => {
-        const profileSystemPrompt = await resolveProfileSystemPrompt(ctx, turnCtx.profileId, systemSections)
-        return buildAcpSessionContextPrefix({
-          ...(profileSystemPrompt !== undefined ? { profileSystemPrompt } : {}),
-          systemSections,
-          redact: (s) => ctx.host.redact(s),
-        })
-      }
-
       const mcpPlan = await pool.resolveConversationMcpPlan({
         conversationId,
         profileId: turnCtx.profileId,
@@ -1054,6 +1163,42 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         isTopLevel,
       })
       mcpAllowKey = mcpPlan.allowActionsKey
+
+      const buildExternalPromptContext = async (
+        targetSlot: AcpSessionSlot,
+        opts: { includeSessionOpen: boolean; readOnly: boolean },
+      ): Promise<{ sessionContextPrefix?: string; turnConstraint?: string }> => {
+        const collected = await collectExternalAgentContext({
+          ctx,
+          conversation: readLatestConversationSummary(),
+          nodeId,
+          cwd,
+          isTopLevel,
+          readOnly: opts.readOnly,
+          slot: targetSlot,
+          allowActions: mcpPlan.allowActions,
+          signal: options?.signal,
+        })
+        const redact = (s: string): string => ctx.host.redact(s)
+        let sessionContextPrefix: string | undefined
+        if (opts.includeSessionOpen) {
+          const profileSystemPrompt = await resolveProfileSystemPrompt(ctx, turnCtx.profileId, systemSections)
+          sessionContextPrefix = buildAcpSessionContextPrefix({
+            ...(profileSystemPrompt !== undefined ? { profileSystemPrompt } : {}),
+            contributions: collected.sessionOpen,
+            redact,
+          })
+        }
+        const turnConstraint = buildAcpTurnConstraints({
+          contributions: collected.turnConstraint,
+          readOnly: opts.readOnly,
+          redact,
+        })
+        return {
+          ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
+          ...(turnConstraint !== undefined ? { turnConstraint } : {}),
+        }
+      }
 
       let existingSlot = pool.getConversationSlot(conversationId)
       if (existingSlot && existingSlot.transport.isClosed) {
@@ -1192,33 +1337,46 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           },
         })
         await pool.applyModelAndThinking(slot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
+        const { turnConstraint } = await buildExternalPromptContext(slot, {
+          includeSessionOpen: false,
+          readOnly: readOnlyActive,
+        })
         currentSegmentUsers = route.tailUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
           supportsImages: slot.initInfo.supportsImages,
-          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+          ...(turnConstraint !== undefined ? { turnConstraint } : {}),
         })
       } else if (route.kind === 'incremental_cold_resume') {
         try {
           slot = await openColdResumedConversationSlot(bindingBeforePrompt!)
+          activeSlot = slot
+          const { turnConstraint } = await buildExternalPromptContext(slot, {
+            includeSessionOpen: false,
+            readOnly: readOnlyActive,
+          })
           currentSegmentUsers = route.tailUsers
           promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
             supportsImages: slot.initInfo.supportsImages,
-            ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+            ...(turnConstraint !== undefined ? { turnConstraint } : {}),
           })
         } catch (err) {
           if (err instanceof HelmxError && err.code === 'acp_session_unresumable') {
             slot = await openFreshConversationSlot()
+            activeSlot = slot
             const { prior, currentUsers } = {
               prior: nonSystem.slice(0, nonSystem.length - route.tailUsers.length),
               currentUsers: route.tailUsers,
             }
             currentSegmentUsers = currentUsers
-            const sessionContextPrefix = await buildFreshSessionContext()
+            const { sessionContextPrefix, turnConstraint } = await buildExternalPromptContext(slot, {
+              includeSessionOpen: true,
+              readOnly: readOnlyActive,
+            })
             promptBlocks = buildAcpPromptBlocksFromUsers(currentUsers, {
               supportsImages: slot.initInfo.supportsImages,
               ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
               handoffPrefix: buildHandoff(prior),
-              ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+              ...(turnConstraint !== undefined ? { turnConstraint } : {}),
             })
             await emitConversationNotice(
               conversationId,
@@ -1232,13 +1390,17 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         }
       } else if (route.kind === 'unresumable_rebuild') {
         slot = await openFreshConversationSlot()
+        activeSlot = slot
         currentSegmentUsers = route.currentUsers
-        const sessionContextPrefix = await buildFreshSessionContext()
+        const { sessionContextPrefix, turnConstraint } = await buildExternalPromptContext(slot, {
+          includeSessionOpen: true,
+          readOnly: readOnlyActive,
+        })
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
           ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
           handoffPrefix: buildHandoff(route.prior),
-          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+          ...(turnConstraint !== undefined ? { turnConstraint } : {}),
         })
         await emitConversationNotice(
           conversationId,
@@ -1252,17 +1414,24 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           try {
             slot = await openColdResumedConversationSlot(bindingBeforePrompt)
             recoveredViaResume = true
-          } catch {
+          } catch (err) {
+            if (options?.signal?.aborted || (err instanceof HelmxError && err.code === 'aborted')) {
+              throw err
+            }
             slot = await openFreshConversationSlot()
           }
         } else {
           slot = await openFreshConversationSlot()
         }
+        activeSlot = slot
         recoveredViaCrashResume = recoveredViaResume
         // When the original ACP session was cold-resumed, it already retains prior context;
         // only fall back to the 32 KiB history handoff when opening a fresh replacement session.
         const needHandoff = !recoveredViaResume
-        const sessionContextPrefix = openedFreshSession ? await buildFreshSessionContext() : undefined
+        const { sessionContextPrefix, turnConstraint } = await buildExternalPromptContext(slot, {
+          includeSessionOpen: openedFreshSession,
+          readOnly: readOnlyActive,
+        })
         currentSegmentUsers = recoveredViaResume && route.prefixMatched ? route.tailUsers : route.currentUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(
           currentSegmentUsers,
@@ -1271,7 +1440,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
             ...(needHandoff ? { handoffPrefix: buildHandoff(route.prior) } : {}),
             interruptionNotice: INTERRUPTION_RECOVERY_NOTICE,
-            ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+            ...(turnConstraint !== undefined ? { turnConstraint } : {}),
           },
         )
         await emitConversationNotice(
@@ -1285,13 +1454,17 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       } else {
         // Case 2: fresh_new (no binding, target/model/MCP changed, rewind, reset, compact, or LLM switch)
         slot = await openFreshConversationSlot()
+        activeSlot = slot
         currentSegmentUsers = route.currentUsers
-        const sessionContextPrefix = await buildFreshSessionContext()
+        const { sessionContextPrefix, turnConstraint } = await buildExternalPromptContext(slot, {
+          includeSessionOpen: true,
+          readOnly: readOnlyActive,
+        })
         promptBlocks = buildAcpPromptBlocksFromUsers(route.currentUsers, {
           supportsImages: slot.initInfo.supportsImages,
           ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
           handoffPrefix: buildHandoff(route.prior),
-          ...(readOnlyConstraint !== undefined ? { readOnlyConstraint } : {}),
+          ...(turnConstraint !== undefined ? { turnConstraint } : {}),
         })
         if (route.reason === 'mcp_allow_changed' && route.prior.length > 0) {
           await emitConversationNotice(
@@ -1680,13 +1853,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
         // Re-check read-only mode live (Plan Mode could have been toggled mid-turn).
         const nextReadOnlyActive = isConversationReadOnly(ctx, conversationId)
-        const nextReadOnlyConstraint = nextReadOnlyActive
-          ? buildReadOnlyTurnConstraint(systemSections, (s) => ctx.host.redact(s))
-          : undefined
 
         if (warmSlotUsable && !segSlot.transport.isClosed) {
           // Warm continuation on the surviving slot: sync updated thinking level / read-only mode,
-          // then send `<steered_turn_context>` + new steer user(s).
+          // then send `<steered_turn_context>` + fresh turn constraints + new steer user(s).
           if (thinkingLevelChanged) {
             await pool.applyModelAndThinking(
               segSlot,
@@ -1697,6 +1867,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             )
           }
           await pool.syncReadOnlyMode(segSlot, nextReadOnlyActive, options?.signal)
+          const { turnConstraint: nextTurnConstraint } = await buildExternalPromptContext(segSlot, {
+            includeSessionOpen: false,
+            readOnly: nextReadOnlyActive,
+          })
           const steeredTurnContext = buildSteeredTurnContextPrefix({
             interruptedUsers: currentSegmentUsers,
             partialAssistantText: segmentText,
@@ -1706,7 +1880,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           promptBlocks = buildAcpPromptBlocksFromUsers(newSteerUsers, {
             supportsImages: segSlot.initInfo.supportsImages,
             ...(steeredTurnContext !== undefined ? { steeredTurnContext } : {}),
-            ...(nextReadOnlyConstraint !== undefined ? { readOnlyConstraint: nextReadOnlyConstraint } : {}),
+            ...(nextTurnConstraint !== undefined ? { turnConstraint: nextTurnConstraint } : {}),
             redact: (s) => ctx.host.redact(s),
           })
         } else {
@@ -1747,7 +1921,10 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           const handoffTurns = archivedTurnsForHandoff
             ? [...archivedTurnsForHandoff, snapshotTrace]
             : [snapshotTrace]
-          const sessionContextPrefix = await buildFreshSessionContext()
+          const { sessionContextPrefix, turnConstraint: nextTurnConstraint } = await buildExternalPromptContext(slot, {
+            includeSessionOpen: true,
+            readOnly: nextReadOnlyActive,
+          })
           const handoffPrefix = buildConversationHistoryHandoff(
             [...nonSystem, ...priorConsumedSteers, partialSnapshot],
             ACP_HANDOFF_BUDGET_BYTES,
@@ -1760,7 +1937,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             supportsImages: slot.initInfo.supportsImages,
             ...(sessionContextPrefix !== undefined ? { sessionContextPrefix } : {}),
             ...(handoffPrefix !== undefined ? { handoffPrefix } : {}),
-            ...(nextReadOnlyConstraint !== undefined ? { readOnlyConstraint: nextReadOnlyConstraint } : {}),
+            ...(nextTurnConstraint !== undefined ? { turnConstraint: nextTurnConstraint } : {}),
             redact: (s) => ctx.host.redact(s),
           })
         }

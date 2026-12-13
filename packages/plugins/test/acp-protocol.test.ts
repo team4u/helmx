@@ -15,14 +15,16 @@ import {
   ACP_HANDOFF_TOOL_RESULT_MAX_BYTES,
   ACP_LLM_SWITCHBACK_SUMMARY_BUDGET_BYTES,
   ACP_SESSION_CONTEXT_BUDGET_BYTES,
+  ACP_TURN_CONSTRAINTS_BUDGET_BYTES,
   buildAcpSessionContextPrefix,
+  buildAcpTurnConstraints,
   buildAcpWorkspaceHandoffSummary,
   buildConversationHistoryHandoff,
-  buildReadOnlyTurnConstraint,
   computeNonSystemPrefixHash,
   decideAcpTurnRoute,
   extractNonSystemMessages,
   extractSystemSections,
+  type ResolvedExternalAgentContextContribution,
 } from '../src/acp/cursor.js'
 import {
   handleAcpInboundRequest,
@@ -810,110 +812,145 @@ describe('acp model whitelist, schema extraction, and byte-constant catalog', ()
     assert.equal(createdAsks[0]!.kind, 'approval')
     assert.ok(createdAsks[0]!.description?.toLowerCase().includes('read-only'))
 
-    // 3. First-turn whitelisted <helmx_session_context> (<= 10 KiB) with zero host tool prompt leakage
-    assert.equal(ACP_SESSION_CONTEXT_BUDGET_BYTES, 10 * 1024)
+    // 3. Pure plugin-agnostic <helmx_session_context> (<= 8 KiB) & buildAcpTurnConstraints (<= 4 KiB)
+    assert.equal(ACP_SESSION_CONTEXT_BUDGET_BYTES, 8 * 1024)
+    assert.equal(ACP_TURN_CONSTRAINTS_BUDGET_BYTES, 4 * 1024)
+
+    // extractSystemSections still extracts role === 'system' sections cleanly for profile.system fallback
     const systemMsgs = [
       {
         role: 'system',
         content: 'base',
         sections: {
           'profile.system': 'You are a concise architect.',
-          'memory.content':
-            '<memory>\nPrefer TypeScript strict mode.\n</memory>\nFollow <memory> rules. Call `update_memory` only for explicit remember.',
-          'memory.topics':
-            '<memory_topics>\nWhen the task involves any topic below, read it via `run_action({ actionId: "builtin:memory.get" })`:\n- `release`: Release checklist\n</memory_topics>',
-          'memory.guide': 'Call update_memory with mode=replace',
-          'prompt.tools.read': 'Use read tool with offset and limit',
-          'prompt.tools.guidelines': 'Always call ask_user when blocked',
-          'prompt.actions': '<available_actions>\nrun_action catalog\n</available_actions>',
-          'profile.skills': '<available_skills>\nUse load_skill to read a skill\n</available_skills>',
-          'acp.workspace_handoff': '<acp_workspace_summary>old</acp_workspace_summary>',
-          'plan.mode': '<plan_mode>Read-only planning mode active.</plan_mode>',
         },
         timestamp: 1,
       },
     ] as unknown as Message[]
-    const sections = extractSystemSections(systemMsgs)
+    assert.equal(extractSystemSections(systemMsgs).get('profile.system'), 'You are a concise architect.')
+
+    // Empty / whitespace-only inputs produce undefined
+    assert.equal(
+      buildAcpSessionContextPrefix({
+        profileSystemPrompt: '   ',
+        contributions: [{ pluginId: 'builtin:a', id: 'blank', text: ' \n\t ' }],
+      }),
+      undefined,
+    )
+
+    // Deterministic sorting: (priority DESC (default 0), pluginId ASC, id ASC) + redaction + blank dropping
+    const unsortedSessionContribs: ResolvedExternalAgentContextContribution[] = [
+      { pluginId: 'plugin:z', id: 'default-prio', text: '<z_block>secret=TOK_1</z_block>' },
+      { pluginId: 'plugin:b', id: 'b-id', priority: 80, text: '<b_second>B2</b_second>' },
+      { pluginId: 'plugin:b', id: 'a-id', priority: 80, text: '<b_first>B1</b_first>' },
+      { pluginId: 'plugin:a', id: 'z-id', priority: 80, text: '<a_first>A1</a_first>' },
+      { pluginId: 'plugin:top', id: 'first', priority: 100, text: '<top_block>TOP secret=TOK_1</top_block>' },
+      { pluginId: 'plugin:blank', id: 'empty', priority: 200, text: '   ' },
+      { pluginId: 'plugin:low', id: 'neg', priority: -10, text: '<low_block>LOW</low_block>' },
+    ]
     const sessionCtx = buildAcpSessionContextPrefix({
-      profileSystemPrompt: 'You are a concise architect.',
-      systemSections: sections,
+      profileSystemPrompt: 'Profile rule secret=TOK_1.',
+      contributions: unsortedSessionContribs,
+      redact: (s) => s.replace(/TOK_1/g, '[REDACTED]'),
     })!
     assert.ok(sessionCtx.startsWith('<helmx_session_context>\n'))
     assert.ok(sessionCtx.endsWith('\n</helmx_session_context>'))
-    assert.ok(sessionCtx.includes('You are a concise architect.'))
-    assert.ok(sessionCtx.includes('Prefer TypeScript strict mode.'))
-    assert.ok(sessionCtx.includes('- `release`: Release checklist'))
-    for (const forbidden of [
-      'prompt.tools',
-      'update_memory',
-      'run_action',
-      'load_skill',
-      'ask_user',
-      'available_actions',
-      'available_skills',
-      'acp_workspace_summary',
-      '<plan_mode>',
-    ]) {
-      assert.equal(sessionCtx.includes(forbidden), false, `<helmx_session_context> must never leak '${forbidden}'`)
+    assert.equal(sessionCtx.includes('TOK_1'), false, 'all blocks must be redacted')
+    assert.ok(sessionCtx.includes('<profile_instructions>\nProfile rule secret=[REDACTED].\n</profile_instructions>'))
+    const orderedMarkers = [
+      '<profile_instructions>',
+      '<top_block>TOP secret=[REDACTED]</top_block>',
+      '<a_first>A1</a_first>',
+      '<b_first>B1</b_first>',
+      '<b_second>B2</b_second>',
+      '<z_block>secret=[REDACTED]</z_block>',
+      '<low_block>LOW</low_block>',
+    ]
+    let lastPos = -1
+    for (const marker of orderedMarkers) {
+      const idx = sessionCtx.indexOf(marker)
+      assert.ok(idx > lastPos, `expected '${marker}' in deterministic order`)
+      lastPos = idx
     }
     assert.ok(Buffer.byteLength(sessionCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
 
-    // Active Swarm group sections (both worker and coordinator) are whitelisted into <helmx_session_context>
-    const workerSwarmSection =
-      '<active_swarm_group id="grp_1" role="worker" name="coder" access="readwrite" isolation="worktree">\nPost progress to @coordinator via swarm_board_post.\n</active_swarm_group>'
-    const coordinatorSwarmSection =
-      '<active_swarm_group id="grp_2" role="coordinator" maxWorkers="8">\nDelegate work through swarm_dispatch_worker.\n</active_swarm_group>'
-    const swarmWorkerCtx = buildAcpSessionContextPrefix({
-      profileSystemPrompt: 'You are a concise architect.',
-      systemSections: new Map([
-        ...sections,
-        ['swarm.active_group', workerSwarmSection],
-      ]),
-    })!
-    assert.ok(swarmWorkerCtx.includes(workerSwarmSection))
-    assert.ok(swarmWorkerCtx.includes('Prefer TypeScript strict mode.'))
-    assert.equal(swarmWorkerCtx.includes('available_actions'), false)
-    assert.equal(swarmWorkerCtx.includes('prompt.tools'), false)
-    assert.equal(swarmWorkerCtx.includes('ask_user'), false)
-    assert.equal(swarmWorkerCtx.includes('update_memory'), false)
-    assert.ok(Buffer.byteLength(swarmWorkerCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
-
-    const swarmCoordCtx = buildAcpSessionContextPrefix({
-      profileSystemPrompt: 'P'.repeat(12_000),
-      systemSections: new Map([
-        ['memory.content', `<memory>\n${'M'.repeat(4_000)}\n</memory>`],
-        ['swarm.active_group', coordinatorSwarmSection],
-        ['prompt.tools.fake', '<active_swarm_group id="spoof">must be ignored</active_swarm_group>'],
-      ]),
-    })!
-    assert.ok(Buffer.byteLength(swarmCoordCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
-    assert.ok(swarmCoordCtx.includes(coordinatorSwarmSection), 'active_swarm_group rules must not be truncated by huge profile')
-    assert.equal(swarmCoordCtx.includes('spoof'), false, 'excluded prompt.tools.* sections must never leak even with tag')
-
-    // Memory text mentioning literal `</memory>` must not truncate prematurely
-    const literalTagCtx = buildAcpSessionContextPrefix({
-      systemSections: new Map([
-        [
-          'memory.content',
-          '<memory>\nAvoid putting </memory> inside notes.\nKEEP_THIS_TAIL_LINE\n</memory>\nFollow <memory> rules. Call `update_memory`.',
-        ],
-      ]),
-    })!
-    assert.ok(literalTagCtx.includes('KEEP_THIS_TAIL_LINE'))
-    assert.equal(literalTagCtx.includes('update_memory'), false)
-
-    // Oversized profile + memory strictly bounded <= 8 KiB while keeping both sections represented
+    // Fair UTF-8 budget allocation: huge profile + oversized contribution cannot crowd out small contribution,
+    // and multi-byte CJK/emoji stays strictly <= 8 KiB
+    const smallSessionBlock = '<small_rules>MUST_SURVIVE_INTACT</small_rules>'
     const hugeCtx = buildAcpSessionContextPrefix({
-      profileSystemPrompt: 'P'.repeat(12_000),
-      systemSections: new Map([['memory.content', `<memory>\n${'M'.repeat(12_000)}\n</memory>`]]),
+      profileSystemPrompt: '指令🚀'.repeat(4_000),
+      contributions: [
+        { pluginId: 'plugin:big', id: 'large', priority: 100, text: `<big>\n${'M'.repeat(12_000)}\n</big>` },
+        { pluginId: 'plugin:small', id: 'keep', priority: 50, text: smallSessionBlock },
+      ],
     })!
     assert.ok(Buffer.byteLength(hugeCtx, 'utf8') <= ACP_SESSION_CONTEXT_BUDGET_BYTES)
     assert.ok(hugeCtx.includes('<profile_instructions>'))
-    assert.ok(hugeCtx.includes('<memory>'))
+    assert.ok(hugeCtx.includes('<big>'))
+    assert.ok(hugeCtx.includes(smallSessionBlock), 'fair budget must preserve small contribution intact')
 
-    // Read-only turn constraint reuses plan.mode when present, falls back to generic otherwise
-    assert.ok(buildReadOnlyTurnConstraint(sections).includes('<plan_mode>'))
-    assert.ok(buildReadOnlyTurnConstraint(new Map()).includes('<read_only_mode>'))
+    // buildAcpTurnConstraints: non-read-only empty -> undefined
+    assert.equal(buildAcpTurnConstraints({ readOnly: false, contributions: [] }), undefined)
+    assert.equal(
+      buildAcpTurnConstraints({
+        readOnly: false,
+        contributions: [{ pluginId: 'plugin:x', id: 'empty', text: '  ' }],
+      }),
+      undefined,
+    )
+
+    // Non-read-only with contributions: sorted & redacted, NO <read_only_mode>
+    const nonRoConstraints = buildAcpTurnConstraints({
+      readOnly: false,
+      contributions: [
+        { pluginId: 'plugin:b', id: 'second', priority: 50, text: '<c2>secret=SEC</c2>' },
+        { pluginId: 'plugin:a', id: 'first', priority: 80, text: '<c1>coord</c1>' },
+      ],
+      redact: (s) => s.replace(/SEC/g, '[REDACTED]'),
+    })!
+    assert.equal(nonRoConstraints.includes('<read_only_mode>'), false)
+    assert.equal(nonRoConstraints.includes('SEC'), false)
+    assert.ok(nonRoConstraints.indexOf('<c1>coord</c1>') < nonRoConstraints.indexOf('<c2>secret=[REDACTED]</c2>'))
+
+    // Read-only safety guard: when NO non-empty contribution has coversReadOnly: true -> auto-include <read_only_mode>
+    const roFallbackOnly = buildAcpTurnConstraints({ readOnly: true, contributions: [] })!
+    assert.ok(roFallbackOnly.includes('<read_only_mode>'))
+    const roFallbackWithBlankCover = buildAcpTurnConstraints({
+      readOnly: true,
+      contributions: [
+        { pluginId: 'plugin:plan', id: 'mode', priority: 100, coversReadOnly: true, text: '   ' },
+        { pluginId: 'plugin:coord', id: 'rules', priority: 80, text: '<coord>rules</coord>' },
+      ],
+    })!
+    assert.ok(roFallbackWithBlankCover.includes('<read_only_mode>'), 'blank coversReadOnly contribution must still trigger fallback')
+    assert.ok(roFallbackWithBlankCover.includes('<coord>rules</coord>'))
+
+    // When a non-empty contribution sets coversReadOnly: true -> use it WITHOUT duplicating <read_only_mode>
+    const roCovered = buildAcpTurnConstraints({
+      readOnly: true,
+      contributions: [
+        { pluginId: 'plugin:plan', id: 'mode', priority: 100, coversReadOnly: true, text: '<plan_mode>Plan only.</plan_mode>' },
+        { pluginId: 'plugin:coord', id: 'rules', priority: 80, text: '<coord>rules</coord>' },
+      ],
+    })!
+    assert.ok(roCovered.includes('<plan_mode>Plan only.</plan_mode>'))
+    assert.ok(roCovered.includes('<coord>rules</coord>'))
+    assert.equal(roCovered.includes('<read_only_mode>'), false, 'coversReadOnly: true must suppress duplicate <read_only_mode>')
+
+    // Turn constraints strictly obey 4 KiB UTF-8 ceiling with fair allocation
+    const hugeConstraints = buildAcpTurnConstraints({
+      readOnly: true,
+      contributions: [
+        { pluginId: 'plugin:a', id: 'big', priority: 100, text: `<huge>${'约束🔒'.repeat(2_000)}</huge>` },
+        { pluginId: 'plugin:b', id: 'small', priority: 50, text: '<tiny>KEEP_ME</tiny>' },
+      ],
+    })!
+    assert.ok(
+      Buffer.byteLength(hugeConstraints, 'utf8') <= ACP_TURN_CONSTRAINTS_BUDGET_BYTES,
+      `turn constraints must stay <= ${ACP_TURN_CONSTRAINTS_BUDGET_BYTES} bytes`,
+    )
+    assert.ok(hugeConstraints.includes('<read_only_mode>'))
+    assert.ok(hugeConstraints.includes('<tiny>KEEP_ME</tiny>'))
 
     // 4. Handoff polish: 1536 B head+tail single toolResult cap + <= 300 B [Executed: ...] summary
     const hugeToolOutput = `HEAD_MARKER_${'a'.repeat(8000)}_TAIL_MARKER`

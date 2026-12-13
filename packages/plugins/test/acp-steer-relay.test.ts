@@ -26,12 +26,15 @@ import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   type AskCreateSpec,
   type AskResult,
   type ConsumedTurnSteer,
   type ConversationActionGuardCapability,
   type ConversationSummary,
+  type ExternalAgentContextCapability,
+  type ExternalAgentContextContribution,
   type ExternalTurnToolStep,
   type OpenPipeProcessInput,
   type PipeProcessHandle,
@@ -278,13 +281,13 @@ describe('ACP cursor steered turn context (<steered_turn_context>)', () => {
     // Empty inputs yield undefined
     assert.equal(buildSteeredTurnContextPrefix({ interruptedUsers: [] }), undefined)
 
-    // Prompt block integration with readOnlyConstraint and redaction
+    // Prompt block integration with turnConstraint and redaction
     const blocks = buildAcpPromptBlocksFromUsers(
       [{ role: 'user', content: 'pivot to sqlite instead', timestamp: 2000 }],
       {
         supportsImages: true,
         steeredTurnContext: prefix,
-        readOnlyConstraint: '<read_only_mode>RO</read_only_mode>',
+        turnConstraint: '<read_only_mode>RO</read_only_mode>',
         redact: (s) => s.replace(/TOP_SECRET_TOKEN_999/g, '[REDACTED]'),
       },
     )
@@ -520,6 +523,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     cancelDrainMs?: number
     onAsk?: (spec: AskCreateSpec) => Promise<AskResult>
     isReadOnly?: () => boolean
+    extraPlugins?: readonly PluginDefinition[]
   }) {
     const tmp = await makeTempDir('acp-provider-steer-')
     const pipes = createRealPipes()
@@ -605,6 +609,10 @@ describe('builtin:acp provider in-run steer relay loop', () => {
         },
       }
       await host.register(readOnlyGuardPlugin, { enabled: true })
+    }
+
+    for (const plugin of opts?.extraPlugins ?? []) {
+      await host.register(plugin, { enabled: true })
     }
 
     await host.register(
@@ -1244,5 +1252,92 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     assert.equal(finalMsg.stopReason, 'stop')
     assert.equal(steerSim.consumedAll.length, 1)
     assert.ok(assistantTextOf(finalMsg).includes('relay normally with empty summary'))
+  })
+
+  test('steer relay recomputes external-agent turn_constraint live without repeating session_open context', async () => {
+    let readOnly = false
+    let dynamicRuleActive = false
+    const observedReadOnlyCalls: boolean[] = []
+
+    const dynamicContextPlugin: PluginDefinition = {
+      id: 'test:dynamic-ctx',
+      definePlugin(ctx) {
+        ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+          buildContext(input) {
+            observedReadOnlyCalls.push(input.readOnly)
+            const out: ExternalAgentContextContribution[] = [
+              {
+                id: 'session.banner',
+                scope: 'session_open',
+                priority: 90,
+                text: '<session_banner>OPEN_ONCE_ONLY</session_banner>',
+              },
+            ]
+            if (input.readOnly) {
+              out.push({
+                id: 'custom.ro',
+                scope: 'turn_constraint',
+                priority: 100,
+                coversReadOnly: true,
+                text: '<custom_plan_guard>STRICT_PLAN_ONLY</custom_plan_guard>',
+              })
+            }
+            if (dynamicRuleActive) {
+              out.push({
+                id: 'dynamic.rule',
+                scope: 'turn_constraint',
+                priority: 80,
+                text: '<dynamic_coord_rule>COORDINATE_NOW</dynamic_coord_rule>',
+              })
+            }
+            return out
+          },
+        })
+      },
+    }
+
+    const h = await setupProviderHarness({
+      isReadOnly: () => readOnly,
+      extraPlugins: [dynamicContextPlugin],
+    })
+    const stateFile = join(h.tmp, 'steer-ctx-refresh.json')
+    await h.saveAgent('steer-ctx', {
+      FAKE_ACP_STATE_FILE: stateFile,
+      FAKE_ACP_STEER_GATE_MODE: 'fast',
+      FAKE_ACP_MODES: '1',
+    })
+
+    const steerSim = createSteerQueueSim(1501)
+    const { stream } = h.startTurn({
+      agentId: 'steer-ctx',
+      messages: [{ role: 'user', content: 'start normal work', timestamp: 1000 }],
+      steerSim,
+    })
+
+    await waitFor(() => readStateEvents(stateFile).some((e) => e['event'] === 'session/prompt'))
+    // Toggle both read-only and dynamic turn constraint ON before steering
+    readOnly = true
+    dynamicRuleActive = true
+    steerSim.enqueue('review only and coordinate')
+
+    const finalMsg = await stream.result()
+    assert.equal(finalMsg.stopReason, 'stop')
+
+    assert.deepEqual(observedReadOnlyCalls, [false, true])
+    const prompts = readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt')
+    assert.equal(prompts.length, 2)
+
+    const p1 = String(prompts[0]!['promptText'])
+    assert.ok(p1.includes('<helmx_session_context>'))
+    assert.ok(p1.includes('OPEN_ONCE_ONLY'))
+    assert.equal(p1.includes('STRICT_PLAN_ONLY'), false)
+    assert.equal(p1.includes('COORDINATE_NOW'), false)
+
+    const p2 = String(prompts[1]!['promptText'])
+    assert.equal(p2.includes('<helmx_session_context>'), false, 'warm steer must not repeat session_open context')
+    assert.equal(p2.includes('OPEN_ONCE_ONLY'), false)
+    assert.ok(p2.includes('<custom_plan_guard>STRICT_PLAN_ONLY</custom_plan_guard>'))
+    assert.ok(p2.includes('<dynamic_coord_rule>COORDINATE_NOW</dynamic_coord_rule>'))
+    assert.equal(p2.includes('<read_only_mode>'), false, 'coversReadOnly: true must suppress generic fallback')
   })
 })
