@@ -130,6 +130,7 @@ sequenceDiagram
 | `steer` | `helmx workflows steer <runId> --text "<指导>"` | 向运行中的后台原生子代理插话纠偏（CAS 守卫） |
 | `switch_model` | `helmx workflows switch-model <runId> --model <ref> [--effort <level>] [--restart] [--node-id <id>]` | 在运行中或终态原地切换后台子代理或工作流节点的模型与思考强度（默认热切下次请求生效；单子代理支持 `--restart` 同 `runId` 原地重启） |
 | `resume_failed` | `helmx workflows resume-failed [--conversation-id <id> \| --current \| --standalone \| --all]` | 批量续跑可恢复的 `failed` 工作流与后台单子代理；支持仅扫独立运行（`--standalone`），不可恢复项记入 `skipped` |
+| `mark_read` | `helmx workflows mark-read [<runId> \| --all]` | 将单个或全部未读终态独立运行标为已读（`idempotent: true`；`WorkflowRunDrawer` 打开未读条目时自动调用并跨端同步清除） |
 
 `run`、`runs` 与 `resume_failed` 对 `conversationId` 与调用上下文 / `standalone` / 靶点（`nodeId`/`cwd`/`profileId`）冲突均报 `400 validation_error`；`resume_failed` 同时要求范围参数三选一互斥。
 
@@ -151,7 +152,7 @@ sequenceDiagram
 ### 存储、投影与能力提供
 
 - **私有 KV 与详情文件**：`ctx.kv('runs')` 按 `runId` 存储紧凑 `RunHeader`（含可选 `presetId`/`presetName`；接管关系 `resumedByRunId` 由单键 `replayedFrom` 内存派生），`ctx.kv('presets')` 存储跨端同步的快捷预设 `WorkflowPreset`，完整详情原子写至 `<ctx.dataDir>/runs/<runId>.detail.json`（`128` 项 LRU 缓存，含已脱敏 `args` 与 `argsRedacted` 标记），JSONL 账本平铺位于 `<ctx.dataDir>/runs/<runId>.jsonl`；`ctx.kv('depth')` 按会话 ID 持久化子代理深度事实；工作流定义文件保存在 `<ctx.dataDir>/workflows/<name>.js`。
-- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，仅含 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt }`，计数信号驱动工作流库实时刷新，`tone` 是入口语义色：有独立运行等待审批为 `warn`，否则运行中为 `accent`，否则 `neutral`，由 `sidebar.item` badge 的 `toneField` 读取；恒定 `< 120 B`）；启动时从 `ctx.kv('runs')` 重建，停用不落盘。
+- **公共瞬态投影（`durable: false`）**：`runs`（`ctx.sessionDoc`，单会话分片保留全部 `running` + 最新终态最多 `100` 条，`MAX_PROJECTED_RUNS_PER_CONVERSATION = 100`，绝不含独立运行）、`run-badges`（`ctx.doc`，仅计会话绑定的一级 run）与 `runs-signal`（`ctx.doc`，含 `{ rev, runningCount, standaloneRunningCount, tone, updatedAt, activityItems }`：`tone` 驱动入口语义色；`activityItems` 通过 `library` 屏 `ScreenSpec.activity` 仅投影在途与未读终态独立运行至全局活动总览，`quietNotify: false` 避免与 `standalone-notify` 重复弹系统通知）；启动时从 `ctx.kv('runs')` 重建（历史已终态运行不标未读），停用不落盘。
 - **进程内事件与能力提供**：发布 `workflow.updated` 与 `workflow.settled`（`broadcast: false`）；向宿主提供 `helmx.dispatch-tools`（`['subagent', 'SubagentWorkflow']`）、`helmx.planning-orchestration-tools`（含 `workflow_steer`）与 `helmx.search`。
 
 ### 停用与失败语义

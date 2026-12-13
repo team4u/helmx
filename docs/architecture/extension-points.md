@@ -119,7 +119,7 @@ flowchart LR
 | `ctx.ui` 方法 | 协议表面标识 | 挂载位置与用途 |
 | :--- | :--- | :--- |
 | `sidebarItem` | `'sidebar.item'` | 左侧全局导航入口（可关联独立 `screen` 或触发指令）。 |
-| `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。 |
+| `screen` | `'screen'` | 完整独立管理或工作区页面；插件内复用 `@helmx/ui` 的 `<Screen>` / `<ScreenToolbar>` / `<ScreenSection>` 排版。支持声明可选 `workspaceTabs`（多文档平级标签与 `itemStatus` 实时灯）或互斥的 `activity: ScreenActivitySpec`（单页屏离散活动源，发布 `ScreenActivityItem[]` 到全局活动总览、标签状态灯与可选 `quietNotify` 后台通知，由 `validateScreenSpec` 校验并与 `workspaceTabs.itemStatus` 互斥）。 |
 | `timelineRenderer` | `'timeline.renderer'` | 接管会话时间线中的特定协议消息卡片渲染；单行卡头统一用 `<TimelineRow>`（四区 Leading / Content / Result / Actions 由公共行约束）并自管 `disclosure` 折叠态，跳转经 `navigation`，复制 / 插槽动作各包 `<TimelineRowAction>`。 |
 | `markdownCodeBlock` | `'markdown.codeBlock'` | 自定义 fenced code block（如 Mermaid、JSON Render）可视化渲染器。 |
 | `toolView` | `'tool.view'` | 自定义特定工具调用条目的单行摘要与展开视图：行统一渲染 `@helmx/ui` `<TimelineRow>`（工具名与耗时永不截断，仅摘要可省略），`replaceRow: true` 时透传宿主 `props.disclosure` 承接输入/输出面板（原始入参、输出、截断与运行中诊断仍归宿主），建议配合 `useTimelineToolCalls` 读取同回合工具追踪。 |
