@@ -60,6 +60,8 @@ export function useTimelineEntryActions(
   useLayoutEffect(() => {
     activeConversationIdRef.current = conversation.id
   }, [conversation.id])
+  const continueInFlightIdsRef = useRef<Set<number>>(new Set())
+  const clearErrorInFlightIdsRef = useRef<Set<number>>(new Set())
 
   const forkFromHere = useStableCallback(async (entryId: string): Promise<void> => {
     try {
@@ -220,26 +222,36 @@ export function useTimelineEntryActions(
   })
 
   const continueTurn = useStableCallback(async (errorTitle?: string): Promise<void> => {
+    const targetId = conversation.id
+    const targetSeq = conversation.stateChangeSeq
+    if (continueInFlightIdsRef.current.has(targetId)) return
+    continueInFlightIdsRef.current.add(targetId)
     try {
-      await conversationsApi.continue(conversation.id)
+      await conversationsApi.continue(targetId, { expectedStateSeq: targetSeq })
     } catch (err) {
       pushNotice({
         type: 'notification',
         level: 'error',
         title: errorTitle ?? t('conv.turnFailed.retryFailedTitle'),
         body: err instanceof Error ? err.message : String(err),
-        target: { kind: 'conversation', conversationId: conversation.id },
+        target: { kind: 'conversation', conversationId: targetId },
       })
+    } finally {
+      continueInFlightIdsRef.current.delete(targetId)
     }
   })
 
   const clearTurnError = useStableCallback(async (): Promise<void> => {
+    const targetId = conversation.id
+    const targetSeq = conversation.stateChangeSeq
+    if (clearErrorInFlightIdsRef.current.has(targetId)) return
+    clearErrorInFlightIdsRef.current.add(targetId)
     try {
       // 带上用户看到的 stateChangeSeq：服务端 CAS 会拒绝迟到的点击。否则同瞬间的自动重试若产生了新失败，
       // 这次「忽略」会把用户从没见过的新失败一并压掉。
-      await conversationsApi.patch(conversation.id, {
+      await conversationsApi.patch(targetId, {
         clearError: true,
-        expectedStateSeq: conversation.stateChangeSeq,
+        expectedStateSeq: targetSeq,
       })
     } catch (err) {
       pushNotice({
@@ -247,8 +259,10 @@ export function useTimelineEntryActions(
         level: 'error',
         title: t('conv.turnFailed.ignoreFailedTitle'),
         body: err instanceof Error ? err.message : String(err),
-        target: { kind: 'conversation', conversationId: conversation.id },
+        target: { kind: 'conversation', conversationId: targetId },
       })
+    } finally {
+      clearErrorInFlightIdsRef.current.delete(targetId)
     }
   })
 

@@ -12,6 +12,7 @@ import {
   ARCHIVE_BATCH_NOTICE_TAG,
   archiveBatchNotice,
   patchConversationsArchivedDetailed,
+  resolveUndoSnapshot,
 } from './archive-ops.js'
 import { isConversationArchivable, isConversationBulkSelectable } from './sidebar-model.js'
 import { useBatchConversationDelete, type UseBatchConversationDeleteResult } from './use-batch-conversation-delete.js'
@@ -84,7 +85,8 @@ export function useBulkArchive({
                 const eligible: ConversationSummary[] = []
                 let skipped = 0
                 for (const item of succeeded) {
-                  const live = externalStore !== null ? externalStore.getConversationSummary(item.id) : item
+                  const liveRaw = externalStore !== null ? externalStore.getConversationSummary(item.id) : item
+                  const live = resolveUndoSnapshot(liveRaw, item)
                   if (live === undefined || isConversationArchived(live) !== targetArchived) {
                     skipped += 1
                     continue

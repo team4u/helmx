@@ -422,9 +422,9 @@ export interface HelmxStoreValue {
   connectionError: string | null
   loadErrors: Record<string, string>
   sseConnected: boolean
-  ssePhase?: SseConnectionPhase
-  sseReconnectAttempt?: number
-  sseLastRecoveryMode?: SseRecoveryMode | null
+  ssePhase: SseConnectionPhase
+  sseReconnectAttempt: number
+  sseLastRecoveryMode: SseRecoveryMode | null
   theme: ThemeMode
   themePreference: ThemePreference
   /** Current UI locale (resolved from localePreference; browser-derived default zh-* -> zh-CN, others -> en). */

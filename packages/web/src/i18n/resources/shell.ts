@@ -187,6 +187,7 @@ export const shellMessages = {
   'shell.toast.region': { en: 'Notifications', 'zh-CN': '通知' },
   'shell.toast.view': { en: 'View', 'zh-CN': '查看' },
   'shell.toast.dismiss': { en: 'Dismiss', 'zh-CN': '关闭' },
+  'shell.toast.actionFailedTitle': { en: '"{action}" failed', 'zh-CN': '“{action}”执行失败' },
 
   // Shared sidebar row copy (agent standings + archived group)
   'shell.conversationFallback': { en: 'Conversation #{id}', 'zh-CN': '会话 #{id}' },

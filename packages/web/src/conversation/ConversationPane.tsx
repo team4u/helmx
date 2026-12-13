@@ -259,7 +259,7 @@ export function ConversationPane({
       <ConversationPaneError
         conversationId={conversationId}
         detailError={detailError}
-        onRetry={() => void loadConversationDetail(conversationId, true)}
+        onRetry={() => loadConversationDetail(conversationId, true)}
       />
     )
   }
@@ -392,6 +392,7 @@ export function ConversationPane({
           moreOpen={moreOpen}
           onMoreOpenChange={setMoreOpen}
           runAction={actions.runAction}
+          onToggleArchive={() => void actions.toggleArchive()}
           onRename={() => {
             setTitleDraft(conversation.title)
             setRenaming(true)

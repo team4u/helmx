@@ -234,6 +234,7 @@ test('ConversationPaneActions：点击重命名关闭更多菜单时不把焦点
             moreOpen={moreOpen}
             onMoreOpenChange={setMoreOpen}
             runAction={async () => {}}
+            onToggleArchive={noop}
             onRename={() => setRenaming(true)}
             onNewThread={noop}
             onOpenWorkbench={noop}

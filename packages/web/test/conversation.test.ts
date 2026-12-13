@@ -8,7 +8,7 @@ import { createTimelineToolCallsStore } from '@helmx/plugin-client'
 import { assetsApi, conversationsApi, coreRpc, ApiClientError } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { collectSubtreeIds } from '../src/conversation/ancestry-model.js'
-import { archiveBatchNotice, patchConversationArchived, patchConversationsArchived } from '../src/shell/archive-ops.js'
+import { archiveBatchNotice, patchConversationArchived, patchConversationsArchivedDetailed } from '../src/shell/archive-ops.js'
 import { bulkDeleteConversations, bulkDeleteNotice } from '../src/shell/bulk-delete-ops.js'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
@@ -1198,7 +1198,11 @@ test('collectSubtreeIds 收集含自身的全部后代且防环', () => {
   assert.deepEqual([...collectSubtreeIds(cyclic, 1)].sort((a, b) => a - b), [1, 11, 111])
 })
 
-const archiveConv = (id: number, tags: string[] = []): Pick<ConversationSummary, 'id' | 'tags'> => ({ id, tags })
+const archiveConv = (id: number, tags: string[] = []): Pick<ConversationSummary, 'id' | 'tags' | 'stateChangeSeq'> => ({
+  id,
+  tags,
+  stateChangeSeq: 1,
+})
 
 test('patchConversationArchived 保留其他 tags 并发送归档/恢复 PATCH', async () => {
   const requests: Array<{ url: string; method: string; body: unknown }> = []
@@ -1219,15 +1223,17 @@ test('patchConversationArchived 保留其他 tags 并发送归档/恢复 PATCH',
   })
 })
 
-test('patchConversationsArchived 汇总批量部分失败，archiveBatchNotice 如实报告', async () => {
+test('patchConversationsArchivedDetailed 汇总批量部分失败与成功列表，archiveBatchNotice 如实报告', async () => {
   await withFetchStub(
     async (input) =>
       String(input).endsWith('/2')
         ? jsonOk({ error: { code: 'conflict', message: '会话正在更新' } }, 409)
-        : jsonOk({ ok: true }),
+        : jsonOk({ id: 1, tags: [ARCHIVED_TAG], stateChangeSeq: 2 }),
     async () => {
-      const outcome = await patchConversationsArchived([archiveConv(1), archiveConv(2)], true)
+      const { outcome, succeeded } = await patchConversationsArchivedDetailed([archiveConv(1), archiveConv(2)], true)
       assert.deepEqual(outcome, { attempted: 2, fulfilled: 1, rejected: 1, firstError: '会话正在更新' })
+      assert.equal(succeeded.length, 1)
+      assert.equal(succeeded[0]?.id, 1)
       assert.deepEqual(archiveBatchNotice(true, outcome, enT), {
         type: 'notification',
         level: 'warning',

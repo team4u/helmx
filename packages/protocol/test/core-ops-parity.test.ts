@@ -106,6 +106,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
         pathParams: op.http.pathParams,
         queryParams: op.http.queryParams,
         bodyMode: op.http.bodyMode,
+        controlBodyFields: op.http.controlBodyFields,
       },
       {
         method: canonicalRoute.method,
@@ -113,6 +114,7 @@ test('CORE_OPERATIONS aggregates all 7 core domains with unique keys, valid sche
         pathParams: 'pathParams' in canonicalRoute ? canonicalRoute.pathParams : undefined,
         queryParams: 'queryParams' in canonicalRoute ? canonicalRoute.queryParams : undefined,
         bodyMode: canonicalRoute.bodyMode,
+        controlBodyFields: 'controlBodyFields' in canonicalRoute ? canonicalRoute.controlBodyFields : undefined,
       },
       `${op.key}: CORE_OPERATIONS http routing fields must match CORE_HTTP_ROUTES verbatim`,
     )
