@@ -21,13 +21,16 @@ import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistr
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
-import { useConversations, useStoreActions } from '../../lib/store-context.js'
+import { useConversations, useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
 import { ComposerHistoryPopover } from '../ComposerHistoryPopover.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
-import { isArtifactLineageAuthorized, type DroppedArtifactDescriptor } from '../composer-drag-drop.js'
+import {
+  resolveVerifiedAuthorizedArtifact,
+  type DroppedArtifactDescriptor,
+} from '../composer-drag-drop.js'
 import {
   buildMergedInputHistory,
   standbyDraftScopeKey,
@@ -113,8 +116,11 @@ export function StandbyComposer({
   showShortcuts,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
-  const { openTarget, pushNotice, setActiveModal } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
+  const { loadConversationArtifacts, openTarget, pushNotice, setActiveModal } = useStoreActions()
   const conversations = useConversations()
+  const activeDraftKeyRef = useRef(draftKey)
+  activeDraftKeyRef.current = draftKey
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
   const { sessionHistory, recordSubmitted: recordSubmittedStandbyInput } = useComposerInputHistory(persistenceScopeKey)
@@ -164,37 +170,62 @@ export function StandbyComposer({
   const handleDropArtifacts = useCallback(
     (dropped: ReadonlyArray<DroppedArtifactDescriptor>): void => {
       const targetId = draft.conversationId
-      for (const att of dropped) {
-        if (att.conversationId === undefined) {
-          pushNotice({
-            type: 'notification',
-            level: 'warning',
-            title: t('composer.attach.untrustedSource'),
-            ...(targetId !== undefined ? { target: { kind: 'conversation', conversationId: targetId } } : {}),
+      const targetDraftKey = draftKey
+      void (async () => {
+        for (const att of dropped) {
+          if (att.conversationId === undefined) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title: t('composer.attach.untrustedSource'),
+              ...(targetId !== undefined ? { target: { kind: 'conversation', conversationId: targetId } } : {}),
+            })
+            continue
+          }
+          if (targetId === undefined) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title: t('composer.attach.crossConversationRejected'),
+            })
+            continue
+          }
+          const result = await resolveVerifiedAuthorizedArtifact(targetId, conversations, att, {
+            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
+            fetchConversationArtifacts: async (cid) => {
+              try {
+                return await loadConversationArtifacts(cid, { silent: true })
+              } catch {
+                return undefined
+              }
+            },
           })
-          continue
+          if (activeDraftKeyRef.current !== targetDraftKey) return
+          if (!result.ok) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title:
+                result.reason === 'untrusted_source'
+                  ? t('composer.attach.untrustedSource')
+                  : result.reason === 'oversized'
+                    ? t('composer.attach.tooLarge')
+                    : t('composer.attach.crossConversationRejected'),
+              target: { kind: 'conversation', conversationId: targetId },
+            })
+            continue
+          }
+          const current = getStandbyDraft(targetDraftKey)
+          if (current.conversationId !== targetId) continue
+          if (!current.uploaded.some((u) => u.artifactId === result.attachment.artifactId)) {
+            updateStandbyDraft(targetDraftKey, {
+              uploaded: [...current.uploaded, result.attachment],
+            })
+          }
         }
-        if (targetId === undefined || !isArtifactLineageAuthorized(conversations, targetId, att.conversationId)) {
-          pushNotice({
-            type: 'notification',
-            level: 'warning',
-            title: t('composer.attach.crossConversationRejected'),
-            ...(targetId !== undefined ? { target: { kind: 'conversation', conversationId: targetId } } : {}),
-          })
-          continue
-        }
-        const current = getStandbyDraft(draftKey)
-        if (!current.uploaded.some((u) => u.artifactId === att.artifactId)) {
-          updateStandbyDraft(draftKey, {
-            uploaded: [
-              ...current.uploaded,
-              { artifactId: att.artifactId, name: att.name, mimeType: att.mimeType, size: att.size },
-            ],
-          })
-        }
-      }
+      })()
     },
-    [conversations, draft.conversationId, draftKey, pushNotice, t],
+    [conversations, draft.conversationId, draftKey, externalStore, loadConversationArtifacts, pushNotice, t],
   )
   const handleDropRejectedArtifact = useCallback(() => {
     pushNotice({

@@ -5,12 +5,12 @@
  *
  * Exports only pure functions and TS types (Fast Refresh safe, SSR safe).
  */
-import type { ContextReference, ConversationSummary } from '@helmx/protocol/browser'
+import type { ArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
+import type { PendingAttachment } from './composer-model.js'
 import { normalizeContextReference } from './context-references.js'
 
 export const HELMX_CONTEXT_REF_MIME = 'application/x-helmx-context-ref' as const
 export const HELMX_ARTIFACT_DRAG_MIME = 'application/x-helmx-artifact-ref' as const
-export const HELMX_ARTIFACT_DRAG_LEGACY_MIME = 'application/x-helmx-artifact' as const
 export const HELMX_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
@@ -113,8 +113,7 @@ export function dataTransferHasSupportedComposerDrop(
     (dt.files?.length ?? 0) > 0 ||
     dataTransferHasType(dt, 'Files') ||
     dataTransferHasType(dt, HELMX_CONTEXT_REF_MIME) ||
-    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME) ||
-    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_LEGACY_MIME)
+    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME)
   )
 }
 
@@ -138,18 +137,16 @@ export function parseComposerDrop(
   const artifacts: DroppedArtifactDescriptor[] = []
   const seenArtifactIds = new Set<string>()
   let rejectedArtifactCount = 0
-  for (const mime of [HELMX_ARTIFACT_DRAG_MIME, HELMX_ARTIFACT_DRAG_LEGACY_MIME]) {
-    if (dataTransferHasType(dt, mime) && typeof dt.getData === 'function') {
-      for (const item of parseJsonItems(dt.getData(mime))) {
-        const normalized = normalizeDroppedArtifact(item)
-        if (normalized !== null) {
-          if (!seenArtifactIds.has(normalized.artifactId)) {
-            seenArtifactIds.add(normalized.artifactId)
-            artifacts.push(normalized)
-          }
-        } else {
-          rejectedArtifactCount += 1
+  if (dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME) && typeof dt.getData === 'function') {
+    for (const item of parseJsonItems(dt.getData(HELMX_ARTIFACT_DRAG_MIME))) {
+      const normalized = normalizeDroppedArtifact(item)
+      if (normalized !== null) {
+        if (!seenArtifactIds.has(normalized.artifactId)) {
+          seenArtifactIds.add(normalized.artifactId)
+          artifacts.push(normalized)
         }
+      } else {
+        rejectedArtifactCount += 1
       }
     }
   }
@@ -159,21 +156,19 @@ export function parseComposerDrop(
 
 /**
  * Frontend mirror of kernel `ConversationAttachments.isAccessibleAncestorOrSelf`:
- * walks both `parentConversationId` and `forkedFrom.conversationId` up to 32 hops
- * (cycle-safe) to check whether `sourceConversationId` is mountable on `targetConversationId`.
+ * collects `targetConversationId` plus all ancestor IDs via `parentConversationId`
+ * and `forkedFrom.conversationId` up to 32 hops (cycle-safe).
  */
-export function isArtifactLineageAuthorized(
+export function collectAuthorizedArtifactLineageIds(
   conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'forkedFrom'>>,
   targetConversationId: number,
-  sourceConversationId: number,
-): boolean {
-  if (!Number.isSafeInteger(targetConversationId) || targetConversationId <= 0) return false
-  if (!Number.isSafeInteger(sourceConversationId) || sourceConversationId <= 0) return false
-  if (targetConversationId === sourceConversationId) return true
+): number[] {
+  if (!Number.isSafeInteger(targetConversationId) || targetConversationId <= 0) return []
 
   const byId = new Map<number, Pick<ConversationSummary, 'id' | 'parentConversationId' | 'forkedFrom'>>()
   for (const conv of conversations) byId.set(conv.id, conv)
 
+  const ordered: number[] = [targetConversationId]
   const visited = new Set<number>([targetConversationId])
   const queue: Array<{ id: number; depth: number }> = [{ id: targetConversationId, depth: 0 }]
   for (let i = 0; i < queue.length; i += 1) {
@@ -183,10 +178,84 @@ export function isArtifactLineageAuthorized(
     if (summary === undefined) continue
     for (const next of [summary.parentConversationId, summary.forkedFrom?.conversationId]) {
       if (next === undefined || visited.has(next)) continue
-      if (next === sourceConversationId) return true
       visited.add(next)
+      ordered.push(next)
       queue.push({ id: next, depth: depth + 1 })
     }
   }
-  return false
+  return ordered
+}
+
+export function isArtifactLineageAuthorized(
+  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'forkedFrom'>>,
+  targetConversationId: number,
+  sourceConversationId: number,
+): boolean {
+  if (!Number.isSafeInteger(targetConversationId) || targetConversationId <= 0) return false
+  if (!Number.isSafeInteger(sourceConversationId) || sourceConversationId <= 0) return false
+  if (targetConversationId === sourceConversationId) return true
+  return collectAuthorizedArtifactLineageIds(conversations, targetConversationId).includes(sourceConversationId)
+}
+
+export interface ArtifactMetadataLookup {
+  readonly getCachedArtifacts?: (conversationId: number) => ReadonlyArray<ArtifactMetadata> | undefined
+  readonly fetchConversationArtifacts: (conversationId: number) => Promise<ReadonlyArray<ArtifactMetadata> | undefined>
+}
+
+export type VerifiedArtifactResult =
+  | { readonly ok: true; readonly attachment: PendingAttachment }
+  | { readonly ok: false; readonly reason: 'untrusted_source' | 'cross_conversation' | 'oversized' }
+
+/**
+ * Authorize a dropped/bridged artifact against real server/store `ArtifactMetadata`:
+ * never trusts claimed `conversationId`, `size`, `name`, or `mimeType` from DataTransfer JSON.
+ */
+export async function resolveVerifiedAuthorizedArtifact(
+  targetConversationId: number,
+  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'parentConversationId' | 'forkedFrom'>>,
+  dropped: Pick<DroppedArtifactDescriptor, 'artifactId' | 'conversationId'>,
+  lookup: ArtifactMetadataLookup,
+): Promise<VerifiedArtifactResult> {
+  if (dropped.conversationId === undefined) {
+    return { ok: false, reason: 'untrusted_source' }
+  }
+  const allowedIds = collectAuthorizedArtifactLineageIds(conversations, targetConversationId)
+  if (!allowedIds.includes(dropped.conversationId)) {
+    return { ok: false, reason: 'cross_conversation' }
+  }
+
+  const orderedSearchIds = [
+    dropped.conversationId,
+    ...allowedIds.filter((cid) => cid !== dropped.conversationId),
+  ]
+
+  for (const cid of orderedSearchIds) {
+    const cached = lookup.getCachedArtifacts?.(cid)
+    let list = cached
+    let match = list?.find((item) => item.id === dropped.artifactId)
+    if (match === undefined && cached === undefined) {
+      list = await lookup.fetchConversationArtifacts(cid)
+      match = list?.find((item) => item.id === dropped.artifactId)
+    } else if (match === undefined && cid === dropped.conversationId) {
+      // Refresh once in case an artifact was just generated in the claimed source conversation.
+      list = await lookup.fetchConversationArtifacts(cid)
+      match = list?.find((item) => item.id === dropped.artifactId)
+    }
+    if (match === undefined) continue
+    if (match.conversationId !== undefined && match.conversationId !== cid) continue
+    if (!Number.isFinite(match.size) || match.size < 0 || match.size > HELMX_MAX_ATTACHMENT_BYTES) {
+      return { ok: false, reason: 'oversized' }
+    }
+    return {
+      ok: true,
+      attachment: {
+        artifactId: match.id,
+        name: match.name,
+        mimeType: match.mimeType || 'application/octet-stream',
+        size: Math.trunc(match.size),
+      },
+    }
+  }
+
+  return { ok: false, reason: 'cross_conversation' }
 }

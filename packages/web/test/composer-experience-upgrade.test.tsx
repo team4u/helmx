@@ -25,14 +25,19 @@ import type {
   QueuedConversationInput,
 } from '@helmx/protocol'
 import {
-  HELMX_ARTIFACT_DRAG_LEGACY_MIME,
   HELMX_ARTIFACT_DRAG_MIME,
   HELMX_CONTEXT_REF_MIME,
+  HELMX_MAX_ATTACHMENT_BYTES,
 } from '../src/conversation/composer-drag-drop.js'
+import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import {
+  COMPOSER_DRAFT_KEY,
+  COMPOSER_INPUT_HISTORY_KEY,
   buildMergedInputHistory,
+  containsSensitiveCredentialPattern,
   conversationDraftScopeKey,
   pushSessionInputHistory,
+  standbyDraftScopeKey,
 } from '../src/conversation/composer-history-draft.js'
 import {
   partitionSlashMenuItems,
@@ -102,12 +107,57 @@ describe('composer experience upgrades', () => {
     resetHappyDom()
   })
 
-  test('drag-drop stages ContextReference and authorized artifacts while blocking unrelated or untrusted artifacts', async () => {
+  test('drag-drop stages ContextReference and verified server-authorized artifacts while rejecting spoofed/untrusted drops', async () => {
     const convParent = makeConv(10)
     const convChild = makeConv(11, { parentConversationId: 10 })
     const convUnrelated = makeConv(99)
+    const parentMeta: ArtifactMetadata = {
+      id: 'art-parent',
+      conversationId: 10,
+      kind: 'upload',
+      name: 'parent-spec.pdf',
+      path: 'artifacts/10/parent-spec.pdf',
+      mimeType: 'application/pdf',
+      size: 1024,
+      createdAt: 1,
+    }
+    const selfMeta: ArtifactMetadata = {
+      id: 'art-self',
+      conversationId: 11,
+      kind: 'upload',
+      name: 'chart.png',
+      path: 'artifacts/11/chart.png',
+      mimeType: 'image/png',
+      size: 2048,
+      createdAt: 2,
+    }
+    const oversizedMeta: ArtifactMetadata = {
+      id: 'art-oversized',
+      conversationId: 11,
+      kind: 'upload',
+      name: 'huge.bin',
+      path: 'artifacts/11/huge.bin',
+      mimeType: 'application/octet-stream',
+      size: HELMX_MAX_ATTACHMENT_BYTES + 1,
+      createdAt: 3,
+    }
+    const otherMeta: ArtifactMetadata = {
+      id: 'art-other',
+      conversationId: 99,
+      kind: 'upload',
+      name: 'secret.txt',
+      path: 'artifacts/99/secret.txt',
+      mimeType: 'text/plain',
+      size: 10,
+      createdAt: 4,
+    }
     const store = makeTestStore({
       conversations: [convParent, convChild, convUnrelated],
+      conversationArtifacts: {
+        10: [parentMeta],
+        11: [selfMeta, oversizedMeta],
+        99: [otherMeta],
+      },
       conversationDetails: { 11: { ...convChild, entries: [{ id: 'e1', kind: 'helmx.input', createdAt: 1, data: { text: 'hi', origin: 'human' } }] as unknown as ConversationDetail['entries'] } },
       primaryTarget: { kind: 'conversation', conversationId: 11 },
     })
@@ -134,41 +184,43 @@ describe('composer experience upgrades', () => {
       assert.equal(box.getAttribute('data-dragging'), 'true')
       assert.ok(box.querySelector('.composer-drop-overlay') !== null)
 
-      // Drop valid ContextReference + ancestor artifact (primary MIME) + self artifact (legacy MIME)
+      // Drop valid ContextReference + ancestor & self artifacts using canonical HELMX_ARTIFACT_DRAG_MIME (server metadata wins over spoofed name/size)
       await act(async () => {
         box.dispatchEvent(
           makeDropEvent({
             [HELMX_CONTEXT_REF_MIME]: JSON.stringify({
               provider: 'builtin:mentions',
-              id: 'artifact:art-ref-1',
+              id: 'artifact:art-ref-1#L1-L5',
               label: 'design.md',
-              target: 'artifact:art-ref-1',
+              target: 'artifact:art-ref-1#L1-L5',
             }),
-            [HELMX_ARTIFACT_DRAG_MIME]: JSON.stringify({
-              artifactId: 'art-parent',
-              name: 'parent-spec.pdf',
-              mimeType: 'application/pdf',
-              size: 1024,
-              conversationId: 10,
-            }),
-            [HELMX_ARTIFACT_DRAG_LEGACY_MIME]: JSON.stringify({
-              artifactId: 'art-self',
-              name: 'chart.png',
-              mimeType: 'image/png',
-              size: 2048,
-              conversationId: 11,
-            }),
+            [HELMX_ARTIFACT_DRAG_MIME]: JSON.stringify([
+              {
+                artifactId: 'art-parent',
+                name: 'spoofed-client-name.pdf',
+                mimeType: 'text/plain',
+                size: 1,
+                conversationId: 10,
+              },
+              {
+                artifactId: 'art-self',
+                name: 'chart.png',
+                mimeType: 'image/png',
+                size: 2048,
+                conversationId: 11,
+              },
+            ]),
           }),
         )
       })
-      await flushAct()
+      await waitForCondition(() => m.host.querySelectorAll('.attachment-chip-name').length === 2)
 
       const refLabels = [...m.host.querySelectorAll('.composer-file-ref-label')].map((el) => el.textContent)
       assert.deepEqual(refLabels, ['design.md'])
       const attNames = [...m.host.querySelectorAll('.attachment-chip-name')].map((el) => el.textContent)
       assert.deepEqual(attNames, ['parent-spec.pdf', 'chart.png'])
 
-      // Clicking artifact:<id> reference chip routes to artifact preview instead of split openTarget error
+      // Clicking artifact:<id>#L... reference chip routes via shared resolveContextReferenceAction -> openArtifactPreview
       const previewBtn = m.host.querySelector<HTMLButtonElement>('.composer-file-ref-preview')!
       await actClick(previewBtn)
       const nav = store.getNavSlice()
@@ -177,21 +229,23 @@ describe('composer experience upgrades', () => {
       assert.ok(openedModal !== null || openedRightTab !== null)
       assert.equal((openedModal ?? openedRightTab)?.artifactId, 'art-ref-1')
 
-      // Drop unrelated conversation artifact + missing sourceConversationId artifact -> both rejected with notices
+      // Drop spoofed cross-conv (claims conv 11 for conv 99 artifact), spoofed oversized (claims 10 bytes), and untrusted source
       await act(async () => {
         box.dispatchEvent(
           makeDropEvent({
             [HELMX_ARTIFACT_DRAG_MIME]: JSON.stringify([
-              { artifactId: 'art-other', name: 'secret.txt', mimeType: 'text/plain', size: 10, conversationId: 99 },
+              { artifactId: 'art-other', name: 'secret.txt', mimeType: 'text/plain', size: 10, conversationId: 11 },
+              { artifactId: 'art-oversized', name: 'huge.bin', mimeType: 'application/octet-stream', size: 10, conversationId: 11 },
               { artifactId: 'art-forged', name: 'forged.txt', mimeType: 'text/plain', size: 10 },
             ]),
           }),
         )
       })
-      await flushAct()
+      await waitForCondition(() => store.getNotices().length >= 3)
       assert.equal(m.host.querySelectorAll('.attachment-chip-name').length, 2)
       const noticeTitles = store.getNotices().map((n) => n.title)
       assert.ok(noticeTitles.some((title) => title.includes('unrelated conversation')))
+      assert.ok(noticeTitles.some((title) => title.includes('15 MiB limit')))
       assert.ok(noticeTitles.some((title) => title.includes('verified source metadata')))
     } finally {
       m.unmount()
@@ -642,5 +696,95 @@ describe('composer experience upgrades', () => {
       Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true })
       m.unmount()
     }
+  })
+
+  test('credential-like text is never persisted to draft/history, and conversation delete or logout evicts all draft/history state', async () => {
+    assert.equal(containsSensitiveCredentialPattern('sk-proj-secret1234567890abcdef'), true)
+    assert.equal(containsSensitiveCredentialPattern('password=supersecretpass'), true)
+    assert.equal(containsSensitiveCredentialPattern('-----BEGIN OPENSSH PRIVATE KEY-----'), true)
+    assert.equal(containsSensitiveCredentialPattern('normal engineering question about hooks'), false)
+
+    // Credential prompt is skipped from session input history merge & push
+    const histAfterSecret = pushSessionInputHistory([], 'use api_key=ghp_1234567890abcdefghijklmno')
+    assert.deepEqual(histAfterSecret, [])
+
+    const conv = makeConv(77)
+    const store = makeTestStore({
+      conversations: [conv],
+      conversationDetails: { 77: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 77 },
+    })
+
+    // Seed normal standby draft + active composer draft + history
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const ta = findVisibleComposerEditor(m.host)!
+
+      // Normal draft persists in session tier; typing a credential-like secret clears it immediately
+      await act(async () => setComposerText(ta, 'normal unsent work'))
+      await flushAct()
+      const scope77 = conversationDraftScopeKey(77)
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope77 }, null, { tier: 'session' })?.text,
+        'normal unsent work',
+      )
+
+      await act(async () => setComposerText(ta, 'token=sk-live-abcdef1234567890abcdef'))
+      await flushAct()
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope77 }, null, { tier: 'session' }),
+        null,
+      )
+
+      // Restore normal draft + history and verify conversation delete evicts scope
+      await act(async () => setComposerText(ta, 'keep before delete'))
+      store.uiState.set(
+        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope77 },
+        pushSessionInputHistory([], 'history entry 77'),
+        { tier: 'session' },
+      )
+      store.uiState.evictScope(scope77)
+      assert.equal(
+        store.uiState.get({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope77 }, null, { tier: 'session' }),
+        null,
+      )
+      assert.deepEqual(
+        store.uiState.get({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope77 }, [], { tier: 'session' }),
+        [],
+      )
+
+      // Logout clears both conversation and standby session drafts/history
+      const standbyScope = standbyDraftScopeKey('primary:coder')
+      store.uiState.set({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyScope }, { text: 'standby secret', references: [], updatedAt: 1 }, { tier: 'session' })
+      store.uiState.set({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: standbyScope }, pushSessionInputHistory([], 'standby hist'), { tier: 'session' })
+      store.uiState.clearAll()
+      assert.equal(
+        store.uiState.get({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: standbyScope }, null, { tier: 'session' }),
+        null,
+      )
+      assert.deepEqual(
+        store.uiState.get({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: standbyScope }, [], { tier: 'session' }),
+        [],
+      )
+    } finally {
+      m.unmount()
+    }
+
+    // Shared resolveContextReferenceAction handles artifact:<id>#L... and disabled screen:<plugin>/<screen>
+    assert.deepEqual(
+      resolveContextReferenceAction({ provider: 'builtin:mentions', id: 'artifact:art-x', target: 'artifact:art-x#L10-L20' }),
+      { kind: 'artifact', artifactId: 'art-x' },
+    )
+    assert.deepEqual(
+      resolveContextReferenceAction(
+        { provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' },
+        [],
+        { screens: [], sidebarItems: [] },
+      ),
+      { kind: 'target', target: 'screen:builtin:notes/library', unavailable: false },
+    )
   })
 })

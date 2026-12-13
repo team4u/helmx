@@ -40,7 +40,10 @@ import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
 import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
-import { isArtifactLineageAuthorized, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import {
+  resolveVerifiedAuthorizedArtifact,
+  type DroppedArtifactDescriptor,
+} from './composer-drag-drop.js'
 import {
   buildMergedInputHistory,
   conversationDraftScopeKey,
@@ -94,7 +97,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openArtifactPreview, pushNotice } = useStoreActions()
+  const { loadConversationArtifacts, openArtifactPreview, pushNotice } = useStoreActions()
   const conversations = useConversations()
   const nodes = useNodes()
   const detail = useConversationDetail(conversation.id)
@@ -103,6 +106,8 @@ export const Composer = memo(function Composer({
   const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const activeConversationIdRef = useRef(conversation.id)
+  activeConversationIdRef.current = conversation.id
   const panel = isSplit ? 'split' : 'primary'
 
   useFocusComposerShortcut({ textareaRef, templateComposerRef: templateHandleRef, panel, staged })
@@ -233,34 +238,40 @@ export const Composer = memo(function Composer({
   )
   const handleDropArtifacts = useCallback(
     (dropped: ReadonlyArray<DroppedArtifactDescriptor>) => {
-      for (const att of dropped) {
-        if (att.conversationId === undefined) {
+      const targetConvId = conversation.id
+      void (async () => {
+        for (const att of dropped) {
+          const result = await resolveVerifiedAuthorizedArtifact(targetConvId, conversations, att, {
+            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
+            fetchConversationArtifacts: async (cid) => {
+              try {
+                return await loadConversationArtifacts(cid, { silent: true })
+              } catch {
+                return undefined
+              }
+            },
+          })
+          if (activeConversationIdRef.current !== targetConvId) return
+          if (result.ok) {
+            sendState.stageAttachment(result.attachment)
+            continue
+          }
+          const title =
+            result.reason === 'untrusted_source'
+              ? t('composer.attach.untrustedSource')
+              : result.reason === 'oversized'
+                ? t('composer.attach.tooLarge')
+                : t('composer.attach.crossConversationRejected')
           pushNotice({
             type: 'notification',
             level: 'warning',
-            title: t('composer.attach.untrustedSource'),
-            target: { kind: 'conversation', conversationId: conversation.id },
+            title,
+            target: { kind: 'conversation', conversationId: targetConvId },
           })
-          continue
         }
-        if (!isArtifactLineageAuthorized(conversations, conversation.id, att.conversationId)) {
-          pushNotice({
-            type: 'notification',
-            level: 'warning',
-            title: t('composer.attach.crossConversationRejected'),
-            target: { kind: 'conversation', conversationId: conversation.id },
-          })
-          continue
-        }
-        sendState.stageAttachment({
-          artifactId: att.artifactId,
-          name: att.name,
-          mimeType: att.mimeType,
-          size: att.size,
-        })
-      }
+      })()
     },
-    [conversation.id, conversations, pushNotice, sendState.stageAttachment, t],
+    [conversation.id, conversations, externalStore, loadConversationArtifacts, pushNotice, sendState.stageAttachment, t],
   )
   const handleDropRejectedArtifact = useCallback(() => {
     pushNotice({

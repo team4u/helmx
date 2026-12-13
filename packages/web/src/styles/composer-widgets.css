@@ -31,7 +31,7 @@
 .composer-popover .popover-item-badge { flex-shrink: 0; font-size: 10px; }
 .composer-popover .popover-item-meta { max-width: 180px; }
 .composer-popover .popover-header { padding: 6px 10px 4px; }
-.popover-kbd-hint { color: var(--fg-subtle); font-size: 11px; white-space: nowrap; }
+.popover-kbd-hint { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
 
 .composer-dock-slot { display: flex; flex-direction: column; gap: 6px; }
 .composer-dock-slot:empty,
@@ -63,13 +63,13 @@
 .composer-model-search-input { flex: 1; min-width: 0; }
 .composer-popover .popover-item.composer-model-empty {
   cursor: default;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
 }
 @media (hover: hover) {
-  .composer-popover .popover-item.composer-model-empty:hover { background: transparent; color: var(--fg-subtle); }
+  .composer-popover .popover-item.composer-model-empty:hover { background: transparent; color: var(--fg-muted); }
 }
 
 .composer-popover {

@@ -12,6 +12,7 @@ import {
   isArtifactLineageAuthorized,
   normalizeDroppedArtifact,
   parseComposerDrop,
+  resolveVerifiedAuthorizedArtifact,
 } from '../src/conversation/composer-drag-drop.js'
 import {
   clearPendingComposerInserts,
@@ -26,8 +27,10 @@ afterEach(() => {
 })
 
 test('composer-drag-drop: recognizes Files, context-ref, and artifact-ref MIMEs without hijacking text/plain', () => {
+  assert.equal(HELMX_ARTIFACT_DRAG_MIME, 'application/x-helmx-artifact-ref')
   assert.equal(dataTransferHasSupportedComposerDrop(null), false)
   assert.equal(dataTransferHasSupportedComposerDrop({ types: ['text/plain'] }), false)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['application/x-helmx-artifact'] }), false)
   assert.equal(dataTransferHasSupportedComposerDrop({ types: ['Files'] }), true)
   assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_CONTEXT_REF_MIME] }), true)
   assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_ARTIFACT_DRAG_MIME] }), true)
@@ -93,6 +96,37 @@ test('isArtifactLineageAuthorized: allows self, parent chain, and fork source ch
   assert.equal(isArtifactLineageAuthorized(convs, 3, 4), false)
   assert.equal(isArtifactLineageAuthorized(convs, 1, 3), false)
   assert.equal(isArtifactLineageAuthorized(convs, 5, 4), false)
+})
+
+test('resolveVerifiedAuthorizedArtifact: verifies real server metadata and rejects spoofed conversationId or size', async () => {
+  const convs = [{ id: 10 }, { id: 11, parentConversationId: 10 }, { id: 99 }]
+  const serverArtifacts: Record<number, Array<{ id: string; conversationId: number; kind: 'upload'; name: string; path: string; mimeType: string; size: number; createdAt: number }>> = {
+    10: [{ id: 'art-parent', conversationId: 10, kind: 'upload', name: 'real-parent.pdf', path: 'artifacts/10/real-parent.pdf', mimeType: 'application/pdf', size: 2048, createdAt: 1 }],
+    11: [{ id: 'art-huge', conversationId: 11, kind: 'upload', name: 'huge.bin', path: 'artifacts/11/huge.bin', mimeType: 'application/octet-stream', size: HELMX_MAX_ATTACHMENT_BYTES + 10, createdAt: 2 }],
+    99: [{ id: 'art-other', conversationId: 99, kind: 'upload', name: 'secret.txt', path: 'artifacts/99/secret.txt', mimeType: 'text/plain', size: 64, createdAt: 3 }],
+  }
+  const lookup = {
+    fetchConversationArtifacts: async (cid: number) => serverArtifacts[cid] ?? [],
+  }
+
+  // Ancestor artifact succeeds and uses server metadata (not claimed payload name/size)
+  const okRes = await resolveVerifiedAuthorizedArtifact(11, convs, { artifactId: 'art-parent', conversationId: 10 }, lookup)
+  assert.deepEqual(okRes, {
+    ok: true,
+    attachment: { artifactId: 'art-parent', name: 'real-parent.pdf', mimeType: 'application/pdf', size: 2048 },
+  })
+
+  // Spoofed conversationId claiming target 11 for an artifact actually belonging to 99 -> rejected
+  const spoofConv = await resolveVerifiedAuthorizedArtifact(11, convs, { artifactId: 'art-other', conversationId: 11 }, lookup)
+  assert.deepEqual(spoofConv, { ok: false, reason: 'cross_conversation' })
+
+  // Oversized artifact in real server metadata -> rejected even if DataTransfer lied size
+  const spoofSize = await resolveVerifiedAuthorizedArtifact(11, convs, { artifactId: 'art-huge', conversationId: 11 }, lookup)
+  assert.deepEqual(spoofSize, { ok: false, reason: 'oversized' })
+
+  // Missing conversationId -> untrusted_source
+  const noConv = await resolveVerifiedAuthorizedArtifact(11, convs, { artifactId: 'art-parent' }, lookup)
+  assert.deepEqual(noConv, { ok: false, reason: 'untrusted_source' })
 })
 
 test('composer-insert-bridge: immediate delivery to active target, queued delivery on mount, and isolation by conversationId/panel', () => {

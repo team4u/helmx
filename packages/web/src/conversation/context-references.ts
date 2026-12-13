@@ -4,10 +4,15 @@
  * (pure functions, zero React/DOM deps).
  */
 import {
+  CORE_CONVERSATION_REF_PROVIDER,
   CORE_WORKSPACE_REF_PROVIDER,
   MAX_CONTEXT_REFERENCES_PER_INPUT,
+  parseNavigationTarget,
   type ContextReference,
+  type ParsedNavigationTarget,
+  type PluginSummary,
 } from '@helmx/protocol/browser'
+import type { GroupedUiSpecs } from '../lib/types.js'
 
 export { CORE_WORKSPACE_REF_PROVIDER, MAX_CONTEXT_REFERENCES_PER_INPUT }
 export type { ContextReference }
@@ -164,4 +169,91 @@ export function parseWorkspaceReferenceTarget(refId: string): ParsedWorkspaceRef
     return { path, startLine }
   }
   return { path, startLine, endLine }
+}
+
+export interface ScreenTargetMeta {
+  readonly iconName: string
+  readonly unavailable: boolean
+}
+
+/** Determine whether a `screen:<plugin>/<screen>` target is unavailable once the plugin catalog is loaded. */
+export function resolveScreenTargetMeta(
+  target: Extract<ParsedNavigationTarget, { kind: 'screen' }>,
+  plugins: ReadonlyArray<PluginSummary> | undefined,
+  groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> | undefined,
+): ScreenTargetMeta {
+  const catalogReady =
+    (plugins !== undefined && plugins.length > 0) ||
+    (groupedUi !== undefined && groupedUi.screens.length > 0)
+  const matchedScreen = groupedUi?.screens.find(
+    (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
+  )
+  if (catalogReady && matchedScreen === undefined) {
+    return { iconName: 'file-text', unavailable: true }
+  }
+  if (matchedScreen === undefined) {
+    return { iconName: 'file-text', unavailable: false }
+  }
+  const wsTabs = matchedScreen.spec.workspaceTabs
+  const requiredKeys = wsTabs?.requiredKeyParams ?? wsTabs?.keyParams
+  const hasDocParams =
+    target.params !== undefined &&
+    (requiredKeys !== undefined && requiredKeys.length > 0
+      ? requiredKeys.every((key) => typeof target.params?.[key] === 'string' && target.params[key] !== '')
+      : Object.keys(target.params).length > 0)
+  const baseScreenTarget = `screen:${target.pluginId}/${target.screenId}`
+  const matchingSidebar = groupedUi?.sidebarItems.find(
+    (item) => item.pluginId === target.pluginId && item.spec.target === baseScreenTarget,
+  )
+  const iconName =
+    (hasDocParams ? wsTabs?.itemIcon : undefined) ??
+    matchedScreen.spec.icon ??
+    matchingSidebar?.spec.icon ??
+    'file-text'
+  return { iconName, unavailable: false }
+}
+
+export type ResolvedContextReferenceAction =
+  | { kind: 'workspace'; file: ParsedWorkspaceReferenceTarget }
+  | { kind: 'artifact'; artifactId: string }
+  | { kind: 'target'; target: string; unavailable: boolean }
+  | { kind: 'static' }
+
+/** Resolve a rendered `ContextReference` chip into a concrete click/navigation action. */
+export function resolveContextReferenceAction(
+  ref: Pick<ContextReference, 'provider' | 'id' | 'target'>,
+  plugins?: ReadonlyArray<PluginSummary>,
+  groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'>,
+): ResolvedContextReferenceAction {
+  if (ref.provider === CORE_WORKSPACE_REF_PROVIDER) {
+    const file = parseWorkspaceReferenceTarget(ref.id)
+    return file !== null ? { kind: 'workspace', file } : { kind: 'static' }
+  }
+
+  let targetStr = ref.target !== undefined && ref.target.trim() !== '' ? ref.target.trim() : undefined
+  if (targetStr === undefined && ref.provider === CORE_CONVERSATION_REF_PROVIDER && /^\d+$/.test(ref.id.trim())) {
+    targetStr = `conversation:${ref.id.trim()}`
+  } else if (targetStr === undefined && ref.provider === 'core:artifact' && ref.id.trim() !== '') {
+    targetStr = `artifact:${ref.id.trim()}`
+  }
+  if (targetStr === undefined) return { kind: 'static' }
+
+  const parsed = parseNavigationTarget(targetStr)
+  if (parsed?.kind === 'artifact') {
+    return { kind: 'artifact', artifactId: parsed.artifactId }
+  }
+  if (parsed === null && targetStr.startsWith('artifact:')) {
+    const parsedWithLine = parseWorkspaceReferenceTarget(targetStr.slice('artifact:'.length))
+    if (parsedWithLine !== null) {
+      const reParsed = parseNavigationTarget(`artifact:${parsedWithLine.path}`)
+      if (reParsed?.kind === 'artifact') {
+        return { kind: 'artifact', artifactId: reParsed.artifactId }
+      }
+    }
+  }
+  if (parsed?.kind === 'screen') {
+    const meta = resolveScreenTargetMeta(parsed, plugins, groupedUi)
+    return { kind: 'target', target: targetStr, unavailable: meta.unavailable }
+  }
+  return { kind: 'target', target: targetStr, unavailable: false }
 }
