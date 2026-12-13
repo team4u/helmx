@@ -24,9 +24,10 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 // 判定纯函数见 timeline-model.ts 的 buildAssistantModelBoundaries）
 // ---------------------------------------------------------------------------
 
-export function AssistantModelBoundary({ model }: { model: AssistantModelIdentity }) {
+export function AssistantModelBoundary({ model, label }: { model: AssistantModelIdentity; label?: string }) {
   const { t } = useWebLocale()
   const full = assistantModelFullLabel(model, t)
+  const displayLabel = label ?? assistantModelShortLabel(model)
   return (
     <div
       className="model-boundary"
@@ -36,7 +37,7 @@ export function AssistantModelBoundary({ model }: { model: AssistantModelIdentit
     >
       <span className="model-boundary-label">
         <HelmxIcon name="cpu" size={11} />
-        <span className="mono">{assistantModelShortLabel(model)}</span>
+        <span className="mono">{displayLabel}</span>
       </span>
     </div>
   )

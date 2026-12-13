@@ -15,15 +15,17 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
-import type { ConversationEntry, ConversationLive, ConversationSummary } from '@helmx/protocol'
+import type { ConversationEntry, ConversationLive, ConversationSummary, ExternalTurnTrace } from '@helmx/protocol'
 import { normalizeModelCatalogInfo } from '../src/lib/api.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
+  assistantModelBoundaryLabel,
   assistantModelFullLabel,
   assistantModelShortLabel,
   buildAssistantModelBoundaries,
   buildTimelineItems,
   parseAssistantModelIdentity,
+  parseLiveModelIdentity,
   sameAssistantModelIdentity,
   type AssistantModelIdentity,
   type AssistantTurn,
@@ -47,7 +49,7 @@ function modelAssistantEntry(
   provider: string,
   model: string,
   blocks: unknown[],
-  opts: { thinkingLevel?: string } = {},
+  opts: { thinkingLevel?: string; providerThinkingLevel?: string } = {},
 ): ConversationEntry {
   return {
     id,
@@ -58,6 +60,7 @@ function modelAssistantEntry(
         provider,
         model,
         ...(opts.thinkingLevel !== undefined ? { thinkingLevel: opts.thinkingLevel } : {}),
+        ...(opts.providerThinkingLevel !== undefined ? { providerThinkingLevel: opts.providerThinkingLevel } : {}),
         content: blocks,
         timestamp: 1731234510000,
         stopReason: 'stop',
@@ -111,7 +114,7 @@ function collectTraces(turn: AssistantTurn): TraceShape[] {
 // 1. 身份解析与标签纯函数
 // ---------------------------------------------------------------------------
 
-test('parseAssistantModelIdentity：合法形状解析身份；thinkingLevel 空串视为缺省', () => {
+test('parseAssistantModelIdentity：合法形状解析身份；空串与 off 省略，缺失或 off 回退 providerThinkingLevel', () => {
   const entry = modelAssistantEntry('1', 'faux', 'glm-4.7', [{ type: 'text', text: '回答' }], { thinkingLevel: 'high' })
   assert.deepEqual(parseAssistantModelIdentity(entry), { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' })
 
@@ -120,6 +123,96 @@ test('parseAssistantModelIdentity：合法形状解析身份；thinkingLevel 空
 
   const emptyLevel = modelAssistantEntry('3', 'faux', 'glm-4.7', [], { thinkingLevel: '  ' })
   assert.deepEqual(parseAssistantModelIdentity(emptyLevel), { provider: 'faux', model: 'glm-4.7' })
+
+  // thinkingLevel === 'off'（忽略大小写与空白）视为未开启思考，绝不拼接 · thinking off
+  const offLevel = modelAssistantEntry('4', 'faux', 'glm-4.7', [], { thinkingLevel: 'off' })
+  assert.deepEqual(parseAssistantModelIdentity(offLevel), { provider: 'faux', model: 'glm-4.7' })
+  const offUpper = modelAssistantEntry('5', 'faux', 'glm-4.7', [], { thinkingLevel: ' OFF ' })
+  assert.deepEqual(parseAssistantModelIdentity(offUpper), { provider: 'faux', model: 'glm-4.7' })
+  assert.equal(assistantModelFullLabel(parseAssistantModelIdentity(offLevel)!, enT), 'faux/glm-4.7')
+
+  // thinkingLevel 缺省或为 off 时，回退 providerThinkingLevel（非 off）
+  const fallbackFromMissing = modelAssistantEntry('6', 'acp', 'agy/gemini-4-neon-high', [], {
+    providerThinkingLevel: 'high',
+  })
+  assert.deepEqual(parseAssistantModelIdentity(fallbackFromMissing), {
+    provider: 'acp',
+    model: 'agy/gemini-4-neon-high',
+    thinkingLevel: 'high',
+  })
+  const fallbackFromOff = modelAssistantEntry('7', 'acp', 'agy/gemini-4-neon-high', [], {
+    thinkingLevel: 'off',
+    providerThinkingLevel: 'high',
+  })
+  assert.deepEqual(parseAssistantModelIdentity(fallbackFromOff), {
+    provider: 'acp',
+    model: 'agy/gemini-4-neon-high',
+    thinkingLevel: 'high',
+  })
+  // providerThinkingLevel 自身为 off 或空白时同样忽略
+  const bothOff = modelAssistantEntry('8', 'acp', 'agy/gemini-4-neon', [], {
+    thinkingLevel: 'off',
+    providerThinkingLevel: 'OFF',
+  })
+  assert.deepEqual(parseAssistantModelIdentity(bothOff), { provider: 'acp', model: 'agy/gemini-4-neon' })
+  // 显式非 off 的 thinkingLevel 优先于 providerThinkingLevel
+  const explicitWins = modelAssistantEntry('9', 'acp', 'agy/gemini-4-neon', [], {
+    thinkingLevel: 'low',
+    providerThinkingLevel: 'high',
+  })
+  assert.deepEqual(parseAssistantModelIdentity(explicitWins), {
+    provider: 'acp',
+    model: 'agy/gemini-4-neon',
+    thinkingLevel: 'low',
+  })
+})
+
+test('parseLiveModelIdentity：仅从 live.generation.model 严格解析并忽略 off 档位', () => {
+  assert.equal(parseLiveModelIdentity(undefined), undefined)
+  assert.equal(
+    parseLiveModelIdentity({ conversationId: 1, text: 'hi', tools: [], updatedAt: 1 }),
+    undefined,
+  )
+  assert.equal(
+    parseLiveModelIdentity({
+      conversationId: 1,
+      text: 'hi',
+      tools: [],
+      updatedAt: 1,
+      generation: { taskId: 1, attempt: 1, model: { provider: '  ', model: 'glm-4.7' } },
+    }),
+    undefined,
+  )
+  assert.equal(
+    parseLiveModelIdentity({
+      conversationId: 1,
+      text: 'hi',
+      tools: [],
+      updatedAt: 1,
+      generation: { taskId: 1, attempt: 1, model: { provider: 'faux', model: '' } },
+    }),
+    undefined,
+  )
+  assert.deepEqual(
+    parseLiveModelIdentity({
+      conversationId: 1,
+      text: 'hi',
+      tools: [],
+      updatedAt: 1,
+      generation: { taskId: 1, attempt: 1, model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'off' } },
+    }),
+    { provider: 'acp', model: 'agy/gemini-4-neon' },
+  )
+  assert.deepEqual(
+    parseLiveModelIdentity({
+      conversationId: 1,
+      text: 'hi',
+      tools: [],
+      updatedAt: 1,
+      generation: { taskId: 1, attempt: 1, model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' } },
+    }),
+    { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' },
+  )
 })
 
 test('parseAssistantModelIdentity：身份不完整/非法返回 undefined，绝不伪造', () => {
@@ -143,13 +236,67 @@ test('parseAssistantModelIdentity：身份不完整/非法返回 undefined，绝
   assert.equal(parseAssistantModelIdentity(toolResultEntry('7', 'c1', 'ok')), undefined)
 })
 
-test('模型标签：短标签取 model 末段，完整标签 provider/model（+ 思考档位）', () => {
+test('模型标签：短标签保留网关末段并对 default 末段带前驱命名空间；分割线跨 provider / 同短名消歧', () => {
   const id: AssistantModelIdentity = { provider: 'faux', model: 'glm-4.7', thinkingLevel: 'high' }
   assert.equal(assistantModelShortLabel(id), 'glm-4.7')
   assert.equal(assistantModelFullLabel(id, enT), 'faux/glm-4.7 · thinking high')
   assert.equal(assistantModelFullLabel({ provider: 'faux', model: 'glm-4.7' }, enT), 'faux/glm-4.7')
-  // 与 Composer 模型按钮同口径：含 '/' 的 model id 取末段
+  // 与 Composer 模型按钮同口径：常规多段取末段；末段为 default 且有前驱段时保留 <prev>/<last>
   assert.equal(assistantModelShortLabel({ provider: 'p', model: 'vendor/glm-4.7' }), 'glm-4.7')
+  assert.equal(assistantModelShortLabel({ provider: 'acp', model: 'claude/default' }), 'claude/default')
+  assert.equal(assistantModelShortLabel({ provider: 'acp', model: 'team/codex/DEFAULT' }), 'codex/DEFAULT')
+  assert.equal(assistantModelShortLabel({ provider: 'p', model: 'default' }), 'default')
+
+  // 模型切换分割线消歧（零 provider 硬编码）
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'agy/gemini-4-neon' },
+      { provider: 'google', model: 'gemini-4-neon' },
+    ),
+    'acp/agy/gemini-4-neon',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'agy/gemini-4-neon' },
+      { provider: 'faux', model: 'glm-4.7' },
+    ),
+    'acp/agy/gemini-4-neon',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'claude/default' },
+      { provider: 'faux', model: 'glm-4.7' },
+    ),
+    'acp/claude/default',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'codex/sonnet' },
+      { provider: 'acp', model: 'claude/sonnet' },
+    ),
+    'codex/sonnet',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'faux', model: 'glm-4.7' },
+      { provider: 'faux', model: 'glm-4.6' },
+    ),
+    'glm-4.7',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'agy/m2' },
+      { provider: 'acp', model: 'agy/m1' },
+    ),
+    'm2',
+  )
+  assert.equal(
+    assistantModelBoundaryLabel(
+      { provider: 'acp', model: 'codex/default' },
+      { provider: 'acp', model: 'claude/default' },
+    ),
+    'codex/default',
+  )
 })
 
 test('sameAssistantModelIdentity：只比较 provider+model；thinkingLevel 不参与', () => {
@@ -244,7 +391,10 @@ test('相邻 assistant entry 模型不同：拆分为两个回合，各自携带
   assert.deepEqual(turns[0]!.entryIds, ['1'])
   assert.deepEqual(turns[1]!.entryIds, ['2'])
   // 边界锚定新模型回合
-  assert.deepEqual(buildAssistantModelBoundaries(items).get(turns[1]!.key), { provider: 'faux', model: 'glm-4.7' })
+  assert.deepEqual(buildAssistantModelBoundaries(items).get(turns[1]!.key), {
+    model: { provider: 'faux', model: 'glm-4.7' },
+    label: 'glm-4.7',
+  })
 })
 
 test('同一工具回合 A→B：按新模型 entry 拆分，tool-result 仍与 A 回合配对', () => {
@@ -298,7 +448,7 @@ test('正常对话 assistant-human-assistant：跨 human 输入回看，A→B �
   assert.equal(turns.length, 2)
   assert.deepEqual(
     buildAssistantModelBoundaries(items).get(turns[1]!.key),
-    { provider: 'faux', model: 'glm-4.7' },
+    { model: { provider: 'faux', model: 'glm-4.7' }, label: 'glm-4.7' },
     '跨 human 输入回看最近 assistant 回合，模型不同即边界',
   )
 })
@@ -402,6 +552,147 @@ test('live 合并落在拆分后的新模型回合（最后回合）上', () => 
   assert.deepEqual(boundaryKeys(items), [turns[1]!.key])
 })
 
+test('live 携带 generation.model：生成中立即带真实模型身份并渲染切换边界（含零正文 + 外部工具步骤）', () => {
+  const entries: ConversationEntry[] = [
+    humanInputEntry('1', '第一问'),
+    modelAssistantEntry('2', 'google', 'gemini-4-neon', [{ type: 'text', text: '普通模型回答' }]),
+    humanInputEntry('3', '切到代理执行'),
+  ]
+  const liveWithModel: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    tools: [],
+    updatedAt: 10,
+    generation: {
+      taskId: 42,
+      attempt: 1,
+      model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' },
+    },
+  }
+  const liveExternalTrace: ExternalTurnTrace = {
+    turnId: 'ext-live-42',
+    taskId: 42,
+    toolSteps: [
+      { callId: 'ext-bash-1', toolName: 'bash', input: { command: 'ls' }, status: 'running', afterContentIndex: 0 },
+    ],
+  }
+
+  const items = buildTimelineItems(entries, {
+    working: true,
+    live: liveWithModel,
+    externalTraces: { live: liveExternalTrace },
+  })
+  const turns = assistantTurns(items)
+  assert.equal(turns.length, 2)
+  assert.equal(turns[1]!.live, true)
+  assert.deepEqual(turns[1]!.model, { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' })
+  assert.deepEqual(buildAssistantModelBoundaries(items).get(turns[1]!.key), {
+    model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'high' },
+    label: 'acp/agy/gemini-4-neon',
+  })
+
+  // SSR：working 态立即显示切换分割线（消歧标签 + 完整 aria/title），但正在生成的回合不显示 footer 模型标签
+  const conv = makeSummary(1, 'working')
+  const html = renderToString(
+    e(
+      HostStoreProviders,
+      { value: makeMockStore({ conversations: [conv] }) },
+      e(ConversationTimeline, {
+        conversation: conv,
+        detailEntries: entries,
+        live: liveWithModel,
+        timelineItems: items,
+        onRequestEdit: () => {},
+      }),
+    ),
+  )
+  assert.match(html, /class="model-boundary"/)
+  assert.match(html, /aria-label="Effective model switched to acp\/agy\/gemini-4-neon · thinking high"/)
+  assert.match(html, /title="Effective model switched: acp\/agy\/gemini-4-neon · thinking high"/)
+  assert.match(html, /class="model-boundary-label">.*<span class="mono">acp\/agy\/gemini-4-neon<\/span>/)
+  // 第一个已结算回合保留 footer 标签；第二个生成中回合不渲染 footer 模型标签
+  assert.match(html, /title="Effective model: google\/gemini-4-neon"/)
+  assert.ok(!html.includes('title="Effective model: acp/agy/gemini-4-neon'), '生成中回合 footer 不应展示模型标签')
+  assert.ok(!html.includes('other/current-config'), '绝不读取 conversation.model')
+})
+
+test('工具回合中 live 模型切换 A→B：立即在流式态拆分为两回合、展示边界且结算后 key 零跳变', () => {
+  const entries: ConversationEntry[] = [
+    humanInputEntry('1', '先查后换模型'),
+    modelAssistantEntry('2', 'faux', 'glm-4.6', [
+      { type: 'text', text: 'A 先调用工具' },
+      { type: 'toolCall', id: 'call-1', name: 'bash', arguments: { command: 'pwd' } },
+    ]),
+    toolResultEntry('3', 'call-1', '/root/code/helm'),
+  ]
+  const liveB: ConversationLive = {
+    conversationId: 1,
+    text: 'B 正在流式总结',
+    tools: [],
+    updatedAt: 12,
+    generation: {
+      taskId: 55,
+      attempt: 1,
+      model: { provider: 'acp', model: 'agy/gemini-4-neon', thinkingLevel: 'off' },
+    },
+  }
+
+  const liveItems = buildTimelineItems(entries, { working: true, live: liveB })
+  const liveTurns = assistantTurns(liveItems)
+  assert.equal(liveTurns.length, 2, '工具回合内 live 切换模型应立即拆出新回合 B')
+  // A 回合已结算并保留工具结果配对
+  assert.equal(liveTurns[0]!.live, false)
+  assert.deepEqual(liveTurns[0]!.entryIds, ['2', '3'])
+  assert.deepEqual(liveTurns[0]!.model, { provider: 'faux', model: 'glm-4.6' })
+  assert.equal(collectTraces(liveTurns[0]!)[0]?.status, 'done')
+  // B 回合为 live，带新模型身份且 off 档位已省略
+  assert.equal(liveTurns[1]!.live, true)
+  assert.deepEqual(liveTurns[1]!.entryIds, [])
+  assert.deepEqual(liveTurns[1]!.model, { provider: 'acp', model: 'agy/gemini-4-neon' })
+  assert.ok(liveTurns[1]!.segments.some((s) => s.kind === 'text' && s.text === 'B 正在流式总结'))
+  assert.deepEqual(buildAssistantModelBoundaries(liveItems).get(liveTurns[1]!.key), {
+    model: { provider: 'acp', model: 'agy/gemini-4-neon' },
+    label: 'acp/agy/gemini-4-neon',
+  })
+
+  // 结算后 React key 与边界锚定完全一致（零布局跳变）
+  const settledItems = buildTimelineItems([
+    ...entries,
+    modelAssistantEntry('4', 'acp', 'agy/gemini-4-neon', [{ type: 'text', text: 'B 正在流式总结' }], { thinkingLevel: 'off' }),
+  ])
+  const settledTurns = assistantTurns(settledItems)
+  assert.equal(settledTurns.length, 2)
+  assert.equal(liveTurns[0]!.key, settledTurns[0]!.key)
+  assert.equal(liveTurns[1]!.key, settledTurns[1]!.key)
+  assert.deepEqual(buildAssistantModelBoundaries(settledItems), buildAssistantModelBoundaries(liveItems))
+
+  // SSR：A 的 footer 正常展示，B 上方立即出现分割线且 B 无 footer 标签，且无 thinking off
+  const html = renderTimeline(entries, makeSummary(1, 'working'), liveB)
+  assert.match(html, /title="Effective model: faux\/glm-4\.6"/)
+  assert.match(html, /class="model-boundary"/)
+  assert.match(html, /aria-label="Effective model switched to acp\/agy\/gemini-4-neon"/)
+  assert.ok(!html.includes('thinking off'), 'off 档位不应出现在标签中')
+  assert.ok(!html.includes('title="Effective model: acp/agy/gemini-4-neon"'), 'B 仍在生成中，footer 不显示模型标签')
+})
+
+test('裸 live（无 generation.model）：跨回合流式仍保持 model: undefined 且不伪造边界', () => {
+  const entries: ConversationEntry[] = [
+    humanInputEntry('1', '第一问'),
+    modelAssistantEntry('2', 'faux', 'glm-4.6', [{ type: 'text', text: 'A 回答' }]),
+    humanInputEntry('3', '第二问'),
+  ]
+  const bareLive: ConversationLive = { conversationId: 1, text: '未知来源流式', tools: [], updatedAt: 15 }
+  const items = buildTimelineItems(entries, { working: true, live: bareLive })
+  const turns = assistantTurns(items)
+  assert.equal(turns.length, 2)
+  assert.equal(turns[1]!.live, true)
+  assert.equal(turns[1]!.model, undefined, '无 generation.model 时绝不伪造模型身份')
+  assert.deepEqual(boundaryKeys(items), [], '无 generation.model 时绝不产生假边界')
+  const html = renderTimeline(entries, makeSummary(1, 'working'), bareLive)
+  assert.ok(!html.includes('model-boundary'))
+  assert.ok(!html.includes('other/current-config'))
+})
+
 test('rewind 覆盖的新模型 entry 不产生边界（被覆盖历史不参与派生）', () => {
   const items = buildTimelineItems([
     modelAssistantEntry('1', 'faux', 'glm-4.6', [{ type: 'text', text: '保留的回答' }]),
@@ -477,6 +768,35 @@ test('ConversationTimeline：assistant-human-assistant 的 A→B 渲染边界与
 
   // 极简无 Emoji
   assert.doesNotMatch(html, /[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/u)
+})
+
+test('ConversationTimeline：跨 provider 与同短名消歧分割线渲染，footer 保持短标签', () => {
+  const conv = makeSummary(1, 'idle')
+  const entries: ConversationEntry[] = [
+    humanInputEntry('1', '第一问'),
+    modelAssistantEntry('2', 'google', 'gemini-4-neon', [{ type: 'text', text: 'Google 回答' }]),
+    humanInputEntry('3', '第二问'),
+    modelAssistantEntry('4', 'acp', 'agy/gemini-4-neon', [{ type: 'text', text: 'ACP agy 回答' }], {
+      thinkingLevel: 'off',
+      providerThinkingLevel: 'high',
+    }),
+    humanInputEntry('5', '第三问'),
+    modelAssistantEntry('6', 'acp', 'claude/sonnet', [{ type: 'text', text: 'ACP claude 回答' }]),
+    humanInputEntry('7', '第四问'),
+    modelAssistantEntry('8', 'acp', 'codex/sonnet', [{ type: 'text', text: 'ACP codex 回答' }]),
+  ]
+  const html = renderTimeline(entries, conv)
+
+  // google/gemini-4-neon -> acp/agy/gemini-4-neon：分割线展示 acp/agy/gemini-4-neon，aria/title 含回退的 thinking high
+  assert.match(html, /aria-label="Effective model switched to acp\/agy\/gemini-4-neon · thinking high"/)
+  assert.match(html, /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">acp\/agy\/gemini-4-neon<\/span>/)
+  // acp/agy/gemini-4-neon -> acp/claude/sonnet：同 provider 不同短名，分割线展示 sonnet
+  assert.match(html, /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">sonnet<\/span>/)
+  // acp/claude/sonnet -> acp/codex/sonnet：同 provider 撞短名，分割线展示 codex/sonnet
+  assert.match(html, /class="model-boundary-label">[^<]*<svg[\s\S]*?<\/svg><span class="mono">codex\/sonnet<\/span>/)
+  // footer 仍保持短标签且不出现 thinking off
+  assert.match(html, /title="Effective model: acp\/agy\/gemini-4-neon · thinking high"/)
+  assert.ok(!html.includes('thinking off'))
 })
 
 test('ConversationTimeline：同模型不同 thinkingLevel 不渲染边界；回合内档位混合时 title 不伪造单一档位', () => {

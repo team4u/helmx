@@ -104,6 +104,7 @@ test('DOM: when the catalog rejects max, clamp to the nearest supported level li
 test('model picker display helper: formatModelShortName extracts short model name cleanly', () => {
   assert.equal(formatModelShortName('magpie/auto/deepseek-v4.1-flash'), 'deepseek-v4.1-flash')
   assert.equal(formatModelShortName('anthropic/claude-3-7-sonnet'), 'claude-3-7-sonnet')
+  assert.equal(formatModelShortName('acp/claude/default'), 'claude/default')
   assert.equal(formatModelShortName(''), '')
   assert.equal(formatModelShortName(undefined), '')
 })

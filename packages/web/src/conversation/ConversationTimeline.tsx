@@ -444,7 +444,7 @@ export function ConversationTimeline({
         data-turn-tail-id={item.entryIds.at(-1)}
         data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
       >
-        {modelBoundary !== undefined ? <AssistantModelBoundary model={modelBoundary} /> : null}
+        {modelBoundary !== undefined ? <AssistantModelBoundary model={modelBoundary.model} label={modelBoundary.label} /> : null}
         <AssistantTurnView
           turn={item}
           conversation={conversation}

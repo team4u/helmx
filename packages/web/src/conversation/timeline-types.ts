@@ -88,8 +88,13 @@ export type AssistantSegment =
 export interface AssistantModelIdentity {
   provider: string
   model: string
-  /** Requested thinking level (off/minimal/low/medium/high/xhigh/max); omitted for legacy or inconsistent data. */
+  /** Effective thinking level (minimal/low/medium/high/xhigh/max); 'off', legacy, or mixed values are omitted. */
   thinkingLevel?: string
+}
+
+export interface AssistantModelBoundaryInfo {
+  readonly model: AssistantModelIdentity
+  readonly label: string
 }
 
 export interface AssistantTurn {

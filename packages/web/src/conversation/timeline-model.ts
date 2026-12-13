@@ -12,6 +12,7 @@ import type {
 } from '@helmx/protocol/browser'
 import { foldTurnSegments, isFoldableStep, type RawSegment } from './timeline-folding.js'
 import {
+  assistantModelBoundaryLabel,
   assistantModelFullLabel,
   assistantModelShortLabel,
   buildActiveEntryIndex,
@@ -37,6 +38,7 @@ import {
   parseContextReferences,
   parseHelmxInputData,
   parseInputChannel,
+  parseLiveModelIdentity,
   queuedAgentTextCollapse,
   readResultTruncation,
   resolveAssistantAnchorEntry,
@@ -48,6 +50,7 @@ import {
   unionDurationMs,
 } from './timeline-helpers.js'
 import type {
+  AssistantModelBoundaryInfo,
   AssistantModelIdentity,
   AssistantSegment,
   AssistantTurn,
@@ -71,6 +74,7 @@ import type {
 } from './timeline-types.js'
 
 export type {
+  AssistantModelBoundaryInfo,
   AssistantModelIdentity,
   AssistantSegment,
   AssistantTurn,
@@ -95,6 +99,7 @@ export type {
 }
 
 export {
+  assistantModelBoundaryLabel,
   assistantModelFullLabel,
   assistantModelShortLabel,
   buildActiveEntryIndex,
@@ -117,6 +122,7 @@ export {
   parseAssistantModelIdentity,
   parseContextReferences,
   parseHelmxInputData,
+  parseLiveModelIdentity,
   queuedAgentTextCollapse,
   readResultTruncation,
   resolveAssistantAnchorEntry,
@@ -1340,7 +1346,21 @@ export function buildLiveTimelineTail(prefix: SettledTimelinePrefix, options: Bu
   const liftedEntryIds = new Set<string>()
   if (isLive && turn !== null) pruneFailedAttemptSegments(turn)
   if (options.live !== undefined || (isLive && externalLive != null)) {
+    const liveModel = parseLiveModelIdentity(options.live)
+    if (
+      turn !== null &&
+      turn.modelLocked === true &&
+      turn.modelReference !== undefined &&
+      liveModel !== undefined &&
+      !sameAssistantModelIdentity(liveModel, turn.modelReference)
+    ) {
+      flushTurn(turn, tailItems, false, prefix.lastItemKey)
+      turn = newTurn()
+    }
     turn ??= newTurn()
+    if (turn.modelLocked !== true && liveModel !== undefined) {
+      lockTurnModel(turn, liveModel)
+    }
     const liveSteeredCandidates = isLiveExternalTraceApplicable(turn, options.live, externalLive)
       ? extractLiveSteeredCandidates(prefix, externalLive.steeredInputs)
       : undefined

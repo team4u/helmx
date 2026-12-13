@@ -7,6 +7,7 @@ import type {
   ConversationAttachmentRef,
   ConversationEntry,
   ConversationInputChannel,
+  ConversationLive,
   InputOrigin,
   TimelineToolCallSummary,
   ToolResultTruncation,
@@ -15,6 +16,7 @@ import type {
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { normalizeContextReference } from './context-references.js'
 import type {
+  AssistantModelBoundaryInfo,
   AssistantModelIdentity,
   AssistantSegment,
   AssistantTurn,
@@ -275,6 +277,12 @@ export function detectArtifactRef(text: string | undefined): string | undefined 
   return SPILL_ID_RE.exec(text)?.[1] ?? ART_REF_RE.exec(text)?.[0]
 }
 
+function normalizeThinkingLevel(value: unknown): string | undefined {
+  const raw = nonEmptyString(value)?.trim()
+  if (raw === undefined || raw.toLowerCase() === 'off') return undefined
+  return raw
+}
+
 export function parseAssistantModelIdentity(entry: ConversationEntry): AssistantModelIdentity | undefined {
   if (entry.kind !== 'pi.assistant' || !Array.isArray(entry.model) || entry.model.length === 0) return undefined
   const msg = entry.model[0]
@@ -282,23 +290,63 @@ export function parseAssistantModelIdentity(entry: ConversationEntry): Assistant
   const provider = nonEmptyString(msg.provider)
   const model = nonEmptyString(msg.model)
   if (provider === undefined || model === undefined) return undefined
-  const thinkingLevel = nonEmptyString(msg.thinkingLevel)
+  const thinkingLevel = normalizeThinkingLevel(msg.thinkingLevel) ?? normalizeThinkingLevel(msg.providerThinkingLevel)
+  return { provider, model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) }
+}
+
+export function parseLiveModelIdentity(live: ConversationLive | undefined): AssistantModelIdentity | undefined {
+  const raw = live?.generation?.model
+  if (!isStringRecord(raw)) return undefined
+  const provider = nonEmptyString(raw.provider)?.trim()
+  const model = nonEmptyString(raw.model)?.trim()
+  if (provider === undefined || model === undefined) return undefined
+  const thinkingLevel = normalizeThinkingLevel(raw.thinkingLevel)
   return { provider, model, ...(thinkingLevel !== undefined ? { thinkingLevel } : {}) }
 }
 
 export const sameAssistantModelIdentity = (a: AssistantModelIdentity, b: AssistantModelIdentity): boolean =>
   a.provider === b.provider && a.model === b.model
 
-export const assistantModelShortLabel = (identity: AssistantModelIdentity): string =>
-  identity.model.split('/').pop() ?? identity.model
+export function assistantModelShortLabel(identity: AssistantModelIdentity): string {
+  const model = identity.model.trim()
+  const slashIdx = model.lastIndexOf('/')
+  if (slashIdx >= 0 && slashIdx < model.length - 1) {
+    const lastSegment = model.slice(slashIdx + 1)
+    if (lastSegment.toLowerCase() === 'default' && slashIdx > 0) {
+      const prevSlashIdx = model.lastIndexOf('/', slashIdx - 1)
+      const prevSegment = model.slice(prevSlashIdx + 1, slashIdx)
+      if (prevSegment.trim() !== '') {
+        return `${prevSegment}/${lastSegment}`
+      }
+    }
+    return lastSegment
+  }
+  return model
+}
+
+export function assistantModelBoundaryLabel(
+  next: AssistantModelIdentity,
+  prev?: AssistantModelIdentity,
+): string {
+  const nextShort = assistantModelShortLabel(next)
+  if (prev === undefined) return nextShort
+  const sameShort = assistantModelShortLabel(prev) === nextShort
+  if (prev.provider !== next.provider && (sameShort || next.model.includes('/'))) {
+    return `${next.provider}/${next.model}`
+  }
+  if (sameShort) {
+    return next.model
+  }
+  return nextShort
+}
 
 export function assistantModelFullLabel(identity: AssistantModelIdentity, t: WebMessageTranslator): string {
   const base = `${identity.provider}/${identity.model}`
   return identity.thinkingLevel !== undefined ? t('conv.model.thinkingSuffix', { base, level: identity.thinkingLevel }) : base
 }
 
-export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>): Map<string, AssistantModelIdentity> {
-  const boundaries = new Map<string, AssistantModelIdentity>()
+export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>): Map<string, AssistantModelBoundaryInfo> {
+  const boundaries = new Map<string, AssistantModelBoundaryInfo>()
   let prevAssistant: AssistantTurn | undefined
   for (const item of items) {
     if (item.kind === 'divider') {
@@ -307,7 +355,10 @@ export function buildAssistantModelBoundaries(items: ReadonlyArray<TimelineItem>
     }
     if (item.kind !== 'assistant') continue
     if (prevAssistant?.model !== undefined && item.model !== undefined && !sameAssistantModelIdentity(prevAssistant.model, item.model)) {
-      boundaries.set(item.key, item.model)
+      boundaries.set(item.key, {
+        model: item.model,
+        label: assistantModelBoundaryLabel(item.model, prevAssistant.model),
+      })
     }
     prevAssistant = item
   }
