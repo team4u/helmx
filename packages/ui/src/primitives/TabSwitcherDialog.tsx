@@ -47,14 +47,27 @@ import {
 } from './DropdownMenu.js'
 import { EmptyState } from './FeedbackPrimitives.js'
 import { SearchBox } from './SearchBox.js'
+import { StatusLight } from './StatusLight.js'
+import type { StatusLightTone } from './status-light-model.js'
+import { SegmentedControl, TabCount } from './Tabs.js'
 import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model.js'
 import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import type { TabStripItem } from './tab-strip-model.js'
-import { isImeComposingEvent } from './primitive-helpers.js'
+import { isImeComposingEvent, type SegmentedControlItem } from './primitive-helpers.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
 /** Alias for a tab item rendered inside `<TabSwitcherDialog>` (carries optional `subtitle`). */
 export type TabSwitcherItem = TabStripItem
+
+/** Optional segmented header mode entry rendered inside `<TabSwitcherDialog>` when `modes.length >= 2`. */
+export interface TabSwitcherModeTab {
+  readonly id: string
+  readonly label: ReactNode
+  readonly count?: number
+  readonly statusTone?: StatusLightTone
+  readonly statusLabel?: string
+  readonly ariaLabel?: string
+}
 
 /** Generic secondary action entry rendered inside an extra section of `<TabSwitcherDialog>`. */
 export interface TabSwitcherActionItem {
@@ -111,6 +124,8 @@ export interface TabSwitcherDialogLabels {
   noResultsText?: string
   /** Subtitle / count formatter shown next to the dialog title. */
   openTabsCount?: (count: number) => string
+  /** Accessible label for the header mode segmented control when `modes` is provided. */
+  modesAriaLabel?: string
 }
 
 export interface TabSwitcherDialogProps {
@@ -120,6 +135,14 @@ export interface TabSwitcherDialogProps {
   onOpenChange: (open: boolean) => void
   /** Dialog heading rendered in `DialogTitle` (falls back to `labels.title` or localized default). */
   title?: ReactNode
+  /** Optional segmented header modes; renders a `<SegmentedControl>` in the heading when `>= 2` modes are provided. */
+  modes?: ReadonlyArray<TabSwitcherModeTab>
+  /** Controlled active mode id when `modes` is provided (defaults to the first mode id). */
+  activeMode?: string
+  /** Invoked when the user switches the active header mode. */
+  onModeChange?: (modeId: string) => void
+  /** Optional custom body replacing the built-in tab search box and tab list. */
+  customBody?: ReactNode
   /** Open tabs to display in the switcher. */
   items: ReadonlyArray<TabStripItem>
   /** Currently active tab key. */
@@ -197,6 +220,10 @@ export function TabSwitcherDialog({
   open,
   onOpenChange,
   title,
+  modes,
+  activeMode,
+  onModeChange,
+  customBody,
   items,
   activeKey,
   onActivate,
@@ -286,6 +313,42 @@ export function TabSwitcherDialog({
   }, [open])
 
   const resolvedTitle = hasRenderable(title) ? title : (labels?.title ?? t(uiCopy.openTabs))
+  const hasModes = modes !== undefined && modes.length >= 2
+  const hasCustomBody = customBody !== undefined
+  const resolvedModesAriaLabel =
+    labels?.modesAriaLabel ??
+    (typeof resolvedTitle === 'string' && resolvedTitle.trim() !== ''
+      ? resolvedTitle
+      : t(uiCopy.openTabs))
+  const resolvedActiveMode =
+    hasModes && activeMode !== undefined
+      ? modes.some((mode) => mode.id === activeMode)
+        ? activeMode
+        : modes[0]?.id
+      : undefined
+  const modeItems = useMemo<ReadonlyArray<SegmentedControlItem<string>>>(() => {
+    if (!hasModes) return []
+    return modes.map((mode) => ({
+      value: mode.id,
+      label: <span className="helmx-tab-switcher-mode-label">{mode.label}</span>,
+      title: mode.statusLabel,
+      ariaLabel: mode.ariaLabel,
+      badge:
+        mode.statusTone !== undefined || mode.count !== undefined ? (
+          <>
+            {mode.statusTone !== undefined && (
+              <StatusLight
+                tone={mode.statusTone}
+                size="sm"
+                decorative
+                title={mode.statusLabel}
+              />
+            )}
+            {mode.count !== undefined && <TabCount>{mode.count}</TabCount>}
+          </>
+        ) : undefined,
+    }))
+  }, [hasModes, modes])
   const closeLabel = labels?.close ?? t(uiCopy.close)
   const moreActionsLabel = labels?.moreActions ?? t(uiCopy.tabActions)
   const closeTabLabel = labels?.closeTab ?? closeLabel
@@ -307,7 +370,7 @@ export function TabSwitcherDialog({
   }, [extraSections])
 
   const totalCount = items.length + extraSectionsTotalItems
-  const showSearch = totalCount >= searchThreshold
+  const showSearch = !hasCustomBody && totalCount >= searchThreshold
 
   const normalizedQuery = showSearch ? query.trim().toLowerCase() : ''
   const isSearching = normalizedQuery !== ''
@@ -439,7 +502,7 @@ export function TabSwitcherDialog({
   const listNav = useListKeyboardNav({
     count: totalVisibleCount,
     initialIndex,
-    enabled: open,
+    enabled: open && !hasCustomBody,
     onSelect: (index) => {
       if (index < entries.length) {
         const selected = entries[index]
@@ -463,9 +526,9 @@ export function TabSwitcherDialog({
 
   // Keep highlight aligned with active tab or first match whenever dialog opens or query changes.
   useEffect(() => {
-    if (!open) return
+    if (!open || hasCustomBody) return
     listNav.setActiveIndex(initialIndex)
-  }, [open, query, initialIndex, listNav.setActiveIndex])
+  }, [open, hasCustomBody, query, initialIndex, listNav.setActiveIndex])
 
   const getOptionId = (index: number): string => `${baseId}-opt-${index}`
   const activeOptionId =
@@ -474,6 +537,7 @@ export function TabSwitcherDialog({
       : undefined
 
   const handleContentKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (hasCustomBody) return
     if (event.defaultPrevented || isImeComposingEvent(event)) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     const target = event.target
@@ -689,10 +753,27 @@ export function TabSwitcherDialog({
           >
             <div className="helmx-tab-switcher-header">
               <div className="helmx-tab-switcher-heading">
-                <DialogTitle className="helmx-modal-title helmx-tab-switcher-title">
-                  {resolvedTitle}
-                </DialogTitle>
-                <span className="helmx-tab-switcher-count tabular-nums">{countLabel}</span>
+                {hasModes ? (
+                  <>
+                    <DialogTitle className="sr-only">{resolvedTitle}</DialogTitle>
+                    <SegmentedControl
+                      size="sm"
+                      value={resolvedActiveMode}
+                      defaultValue={activeMode === undefined ? modes[0]?.id : undefined}
+                      onValueChange={onModeChange}
+                      aria-label={resolvedModesAriaLabel}
+                      className="helmx-tab-switcher-modes"
+                      items={modeItems}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <DialogTitle className="helmx-modal-title helmx-tab-switcher-title">
+                      {resolvedTitle}
+                    </DialogTitle>
+                    <span className="helmx-tab-switcher-count tabular-nums">{countLabel}</span>
+                  </>
+                )}
               </div>
               <div className="helmx-tab-switcher-header-actions">
                 {hasHeaderActions && headerActions}
@@ -749,8 +830,10 @@ export function TabSwitcherDialog({
               </div>
             )}
 
-            <div id={listboxId} className="helmx-tab-switcher-body">
-              {entries.length === 0 && filteredExtraSections.length === 0 ? (
+            <div id={hasCustomBody ? undefined : listboxId} className="helmx-tab-switcher-body">
+              {hasCustomBody ? (
+                customBody
+              ) : entries.length === 0 && filteredExtraSections.length === 0 ? (
                 <EmptyState
                   compact
                   title={totalCount === 0 ? resolvedEmptyText : resolvedNoResultsText}

@@ -57,6 +57,19 @@
   flex-shrink: 1;
 }
 
+.helmx-tab-switcher-modes {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.helmx-tab-switcher-mode-label {
+  display: inline-block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .helmx-tab-switcher-header-actions {
   display: inline-flex;
   align-items: center;
@@ -399,6 +412,17 @@
 @media (max-width: 680px) {
   .helmx-modal.helmx-tab-switcher {
     max-width: 100vw;
+  }
+}
+
+@media (max-width: 380px) {
+  .helmx-tab-switcher-header {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+
+  .helmx-tab-switcher-modes .segmented-control-btn {
+    padding: 0 6px;
   }
 }
 
