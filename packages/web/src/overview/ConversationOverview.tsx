@@ -1,8 +1,8 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
-  Badge, Button, HelmxIcon, IconButton, List, ListRow, LoadingState, Screen, ScreenSection, ScreenToolbar,
+  Button, HelmxIcon, IconButton, LoadingState, Screen, ScreenSection, ScreenToolbar,
   SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip,
   useArrowItemNavigation, useContextMenuTrigger, usePersistedState, type StatusLightTone,
 } from '@helmx/ui'
@@ -12,7 +12,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import {
-  useAuthConnection, useConversations, useGroupedUi, useLocationTargets,
+  useAuthConnection, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets,
   usePendingAsks, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
@@ -58,6 +58,28 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 }
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
+const OVERVIEW_CARD_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="option"], [role="tab"], [role="slider"], [role="menuitem"], [role="link"]'
+
+function shouldActivateOverviewCardClick(event: MouseEvent<HTMLElement>): boolean {
+  if (event.defaultPrevented) return false
+  if (typeof window !== 'undefined') {
+    const selection = window.getSelection?.()
+    if (selection !== null && selection !== undefined && selection.isCollapsed !== true && selection.toString().length > 0) {
+      const { anchorNode, focusNode } = selection
+      if ((anchorNode !== null && event.currentTarget.contains(anchorNode)) ||
+          (focusNode !== null && event.currentTarget.contains(focusNode))) {
+        return false
+      }
+    }
+  }
+  const target = event.target
+  if (target instanceof Element) {
+    const interactive = target.closest(OVERVIEW_CARD_INTERACTIVE_SELECTOR)
+    if (interactive !== null && event.currentTarget.contains(interactive)) return false
+  }
+  return true
+}
 
 function OverviewLiveDurationReadout({
   waitingSince,
@@ -128,6 +150,7 @@ const OverviewCardView = memo(function OverviewCardView({
   onSelectProject,
   onClearErrors,
   onMarkRead,
+  getDetail,
   viewedConversationIds,
   batchMode = false,
   selected = false,
@@ -146,6 +169,7 @@ const OverviewCardView = memo(function OverviewCardView({
   onSelectProject?: (projectKey: string) => void
   onClearErrors?: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
   onMarkRead?: (conv: ConversationSummary) => Promise<void>
+  getDetail?: (conversationId: number) => ConversationDetail | undefined
   viewedConversationIds: ReadonlySet<number>
   batchMode?: boolean
   selected?: boolean
@@ -160,6 +184,9 @@ const OverviewCardView = memo(function OverviewCardView({
   const [markingRead, setMarkingRead] = useState(false)
   const needsAttention = card.bucket === 'needs_attention'
   const isUnreadDone = card.bucket === 'unread_done'
+  const unreadResultTarget = isUnreadDone
+    ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id))
+    : undefined
   const { titleText: cardTitleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
     buildConversationTreeItemModel(card, viewedConversationIds, t)
   const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
@@ -211,11 +238,12 @@ const OverviewCardView = memo(function OverviewCardView({
   const toggleCardSelect = () => { if (selectable) onToggleSelect(card.root.id) }
   const openPrimaryCardTarget = () => {
     if (isUnreadDone) {
-      onOpenTarget(resolveUnreadFinalResultTarget(card.root))
+      onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
       return
     }
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
-      onOpenTarget(resolveErrorJumpTarget(card.errorMembers[0]!))
+      const errTarget = card.errorMembers[0]!
+      onOpenTarget(resolveErrorJumpTarget(errTarget, getDetail?.(errTarget.id)))
       return
     }
     onOpenConversation(card.targetConversationId)
@@ -254,7 +282,9 @@ const OverviewCardView = memo(function OverviewCardView({
   return (
     <article
       className={`overview-card overview-card-${card.bucket}${selected ? ' is-selected' : ''}`}
-      onClick={activateCard}
+      onClick={(e) => {
+        if (shouldActivateOverviewCardClick(e)) activateCard()
+      }}
       {...contextMenu.triggerProps}
     >
       <div className="overview-card-head">
@@ -334,7 +364,7 @@ const OverviewCardView = memo(function OverviewCardView({
               icon="arrow-up-right"
               className="overview-error-jump-btn"
               title={errConv.lastError?.trim() || undefined}
-              onClick={() => onOpenTarget(resolveErrorJumpTarget(errConv))}
+              onClick={() => onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}
             >
               {errConv.id === card.root.id
                 ? t('shell.overview.jumpToError')
@@ -367,9 +397,11 @@ const OverviewCardView = memo(function OverviewCardView({
             size="xs"
             icon="arrow-up-right"
             className="overview-unread-jump-btn"
-            onClick={() => onOpenTarget(resolveUnreadFinalResultTarget(card.root))}
+            onClick={() => onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}
           >
-            {t('shell.overview.viewFinalResult')}
+            {unreadResultTarget?.hasAssistantResult === false
+              ? t('shell.overview.openLatestUpdate')
+              : t('shell.overview.viewFinalResult')}
           </Button>
           {onMarkRead !== undefined && (
             <Button
@@ -532,6 +564,7 @@ const OverviewCardView = memo(function OverviewCardView({
 
 export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
   const { locale, t } = useWebLocale()
+  const externalStore = useHelmxExternalStore()
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
   const { background, viewedConversationIds } = useGlobalAttention()
   const conversations = useConversations()
@@ -651,17 +684,17 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const partitionAutomatedCards = useMemo(
     () =>
-      !isArchivedView && sourceFilter === 'human'
-        ? filterOverviewCards(cards, {
-            bucket: bucketFilter,
-            profileId: profileFilter,
-            nodeId: nodeFilter,
-            project: projectFilter,
-            source: 'automated',
-            query: searchDraft,
-          })
+      !isArchivedView && sourceFilter === 'all'
+        ? visibleCards.filter((c) => c.automated)
         : [],
-    [cards, isArchivedView, sourceFilter, bucketFilter, profileFilter, nodeFilter, projectFilter, searchDraft],
+    [visibleCards, isArchivedView, sourceFilter],
+  )
+  const humanVisibleCards = useMemo(
+    () =>
+      !isArchivedView && sourceFilter === 'all'
+        ? visibleCards.filter((c) => !c.automated)
+        : visibleCards,
+    [visibleCards, isArchivedView, sourceFilter],
   )
   const showSectionHeaders = overviewShouldShowSectionHeaders({
     bucket: bucketFilter,
@@ -671,17 +704,23 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     groupBy,
   })
   const cardGroups = useMemo(
-    () => (showSectionHeaders ? groupOverviewCards(visibleCards, groupBy, t) : []),
-    [showSectionHeaders, visibleCards, groupBy, t],
+    () => (showSectionHeaders ? groupOverviewCards(humanVisibleCards, groupBy, t) : []),
+    [showSectionHeaders, humanVisibleCards, groupBy, t],
   )
   const { activeCollapsedKeys, toggleGroupCollapsed } = useCollapsibleGroups(searchDraft, {
     persistKey: isSplit ? 'overview-split-collapsed-groups' : 'overview-collapsed-groups',
     tier: 'local',
   })
-  const renderedCards = useMemo(
-    () => (showSectionHeaders ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards)) : visibleCards),
-    [showSectionHeaders, visibleCards, cardGroups, activeCollapsedKeys],
-  )
+  const renderedCards = useMemo(() => {
+    const upper = showSectionHeaders
+      ? cardGroups.flatMap((g) => (activeCollapsedKeys.has(g.key) ? [] : g.cards))
+      : humanVisibleCards
+    const auto =
+      partitionAutomatedCards.length > 0 && !activeCollapsedKeys.has('partition:automated')
+        ? partitionAutomatedCards
+        : []
+    return auto.length === 0 ? upper : [...upper, ...auto]
+  }, [showSectionHeaders, cardGroups, humanVisibleCards, partitionAutomatedCards, activeCollapsedKeys])
   // Data readiness gate: show loading until conversations arrive or assets + SSE are both ready so
   // an unloaded initial snapshot is never misreported as an empty system.
   const dataReady = conversations.length > 0 || (assetsLoaded && sseConnected)
@@ -768,6 +807,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const handleClearErrors = useCallback(
     async (members: ReadonlyArray<ConversationSummary>) => {
+      // Pass the rendered snapshot so server CAS rejects when a fresher error arrived before UI caught up.
       const outcome = await acknowledgeConversationErrors(members)
       if (outcome.rejected > 0) {
         pushNotice(clearErrorBatchNotice(outcome, t))
@@ -870,6 +910,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           onSelectProject={handleSelectProject}
           onClearErrors={handleClearErrors}
           onMarkRead={handleMarkOneRead}
+          getDetail={externalStore?.getConversationDetail}
           viewedConversationIds={viewedConversationIds}
           batchMode={batch.batchMode}
           selected={batch.selectedIds.has(card.root.id)}
@@ -902,7 +943,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   ) : null
 
   const automationPartitionSection =
-    !isArchivedView && sourceFilter === 'human' && partitionAutomatedCards.length > 0 ? (
+    !isArchivedView && sourceFilter === 'all' && partitionAutomatedCards.length > 0 ? (
       <ScreenSection
         key="partition:automated"
         className="overview-section overview-automation-partition"
@@ -916,119 +957,20 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
         title={t('shell.overview.automationPartition')}
         count={partitionAutomatedCards.length}
         titleExtra={
-          <Button
-            variant="inline"
-            size="xs"
-            className="overview-automation-view-all"
-            onClick={() => applyFilterParam({ source: 'automated' })}
-          >
-            {t('shell.overview.viewAllAutomated')}
-          </Button>
+          <>
+            {showSectionHeaders && markAllReadButton !== null && !cardGroups.some((g) => g.bucket === 'unread_done') && markAllReadButton}
+            <Button
+              variant="inline"
+              size="xs"
+              className="overview-automation-view-all"
+              onClick={() => applyFilterParam({ source: 'automated' })}
+            >
+              {t('shell.overview.viewAllAutomated')}
+            </Button>
+          </>
         }
       >
-        <List density="compact" className="overview-automation-list" label={t('shell.overview.automationPartition')}>
-          {partitionAutomatedCards.map((card) => {
-            const tm = buildConversationTreeItemModel(card, viewedConversationIds, t)
-            const primaryError = card.errorMembers[0]
-            const autoAsks = cardPendingAsksOf(card)
-            const rowTone = card.hasError ? 'danger' : card.hasWaiting ? 'warn' : 'default'
-            return (
-              <ListRow
-                key={card.root.id}
-                className="overview-automation-row"
-                tone={rowTone}
-                onSelect={() =>
-                  card.hasError && primaryError !== undefined
-                    ? openTargetRequest(resolveErrorJumpTarget(primaryError))
-                    : openConversation(card.targetConversationId)
-                }
-                title={
-                  <span className="overview-automation-title-wrap">
-                    <span className="overview-card-id mono tabular-nums">#{card.root.id}</span>
-                    <span className="overview-automation-title">{tm.titleText}</span>
-                  </span>
-                }
-                meta={
-                  <span className="overview-automation-meta">
-                    <span>{card.profileLabel}</span>
-                    {tm.remoteNodeId !== null && <span className="mono">@{tm.remoteNodeId}</span>}
-                    {card.hasError && <Badge tone="err">{t('shell.overview.hasError')}</Badge>}
-                    {card.hasWaiting && <Badge tone="warn">{t('shell.overview.waitingForYou')}</Badge>}
-                  </span>
-                }
-                description={tm.errorText || card.summaryText || undefined}
-                trailing={
-                  (tm.waitingSince ?? tm.runningSince) !== undefined ? (
-                    <ElapsedTimer
-                      since={tm.waitingSince ?? tm.runningSince}
-                      className={`overview-card-sub-time${tm.waitingSince !== undefined ? ' overview-card-sub-time-warn' : ''} mono tabular-nums`}
-                    />
-                  ) : undefined
-                }
-                status={
-                  <ConversationStatusLight
-                    conv={tm.status.conv}
-                    background={tm.status.background}
-                    aggregate={tm.status.aggregate}
-                    showDone={tm.status.showDone}
-                  />
-                }
-                actions={
-                  <>
-                    {card.hasError && primaryError !== undefined && (
-                      <IconButton
-                        variant="ghost"
-                        size="xs"
-                        icon="arrow-up-right"
-                        label={t('shell.overview.jumpToError')}
-                        title={t('shell.overview.jumpToError')}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          openTargetRequest(resolveErrorJumpTarget(primaryError))
-                        }}
-                      />
-                    )}
-                    <IconButton
-                      variant="ghost"
-                      size="xs"
-                      icon="panel-right"
-                      label={t('shell.sidebar.openInRightSplit')}
-                      title={t('shell.sidebar.openInRightSplit')}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        openSplit(card.targetConversationId)
-                      }}
-                    />
-                  </>
-                }
-              >
-                {autoAsks.length > 0 && !batch.batchMode ? (
-                  <div className="overview-card-asks" onClick={(e) => e.stopPropagation()}>
-                    <AskCard
-                      ask={autoAsks[0]!}
-                      hostConversationId={card.root.id}
-                      isPrimaryCard={false}
-                      hasNextPendingAsk={autoAsks.length > 1}
-                      shortcutPanel={isSplit ? 'split' : 'primary'}
-                      shortcutActive={false}
-                      compact
-                      onOpenSource={isSplit ? openConversation : openSplit}
-                      {...(autoAsks[0]!.conversationId !== card.root.id
-                        ? {
-                            source: {
-                              conversationId: autoAsks[0]!.conversationId,
-                              title:
-                                card.descendants.find((d) => d.conv.id === autoAsks[0]!.conversationId)?.conv.title ?? '',
-                            },
-                          }
-                        : {})}
-                    />
-                  </div>
-                ) : undefined}
-              </ListRow>
-            )
-          })}
-        </List>
+        <div className="overview-grid">{renderCards(partitionAutomatedCards)}</div>
       </ScreenSection>
     ) : null
 
@@ -1241,33 +1183,30 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           </div>
         </div>
       ) : visibleCards.length === 0 ? (
-        <>
-          <div className="overview-grid">
-            {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
-              <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
-            ) : (
-              <div className="overview-empty">
-                <span>
-                  {t(
-                    isArchivedView && archivedCards.length === 0
-                      ? 'shell.overview.emptyArchived'
-                      : 'shell.overview.emptyFiltered',
-                  )}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="rotate-ccw"
-                  className="overview-clear-filters"
-                  onClick={clearAllFilters}
-                >
-                  {t('shell.overview.clearFilters')}
-                </Button>
-              </div>
-            )}
-          </div>
-          {automationPartitionSection}
-        </>
+        <div className="overview-grid">
+          {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
+            <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
+          ) : (
+            <div className="overview-empty">
+              <span>
+                {t(
+                  isArchivedView && archivedCards.length === 0
+                    ? 'shell.overview.emptyArchived'
+                    : 'shell.overview.emptyFiltered',
+                )}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="rotate-ccw"
+                className="overview-clear-filters"
+                onClick={clearAllFilters}
+              >
+                {t('shell.overview.clearFilters')}
+              </Button>
+            </div>
+          )}
+        </div>
       ) : showSectionHeaders ? (
         <div
           ref={cardStageRef}
@@ -1311,15 +1250,28 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           {bucketFilter === 'unread_done' && markAllReadButton !== null && (
             <div className="overview-unread-bar">{markAllReadButton}</div>
           )}
-          <div
-            ref={cardStageRef}
-            className="overview-grid"
-            onKeyDown={onCardArrowKeyDown}
-            onFocusCapture={onCardFocusCapture}
-          >
-            {renderCards(visibleCards)}
-          </div>
-          {automationPartitionSection}
+          {automationPartitionSection !== null ? (
+            <div
+              ref={cardStageRef}
+              className="overview-sections"
+              onKeyDown={onCardArrowKeyDown}
+              onFocusCapture={onCardFocusCapture}
+            >
+              {humanVisibleCards.length > 0 && (
+                <div className="overview-grid">{renderCards(humanVisibleCards)}</div>
+              )}
+              {automationPartitionSection}
+            </div>
+          ) : (
+            <div
+              ref={cardStageRef}
+              className="overview-grid"
+              onKeyDown={onCardArrowKeyDown}
+              onFocusCapture={onCardFocusCapture}
+            >
+              {renderCards(humanVisibleCards)}
+            </div>
+          )}
         </>
       )}
     </Screen>

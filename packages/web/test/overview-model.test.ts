@@ -915,9 +915,11 @@ test('project normalization, filtering, grouping, long-task timing thresholds, a
   assert.deepEqual(resolveUnreadFinalResultTarget(conv({ id: 7, status: 'done', unread: true, lastEntryId: 120 })), {
     conversationId: 7,
     highlightEntryId: '120',
+    hasAssistantResult: true,
   })
   assert.deepEqual(resolveUnreadFinalResultTarget(conv({ id: 8, status: 'done', unread: true })), {
     conversationId: 8,
+    hasAssistantResult: false,
   })
   assert.deepEqual(resolveOverviewCardTiming(cards[1]!, 100_000), { settledRunMs: 42_000 })
 
