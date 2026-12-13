@@ -134,6 +134,28 @@ describe('MarkdownView declarative navigation target links', () => {
     )
   })
 
+  test('screen target waits for the catalog, fails closed on empty or failed plugins, and activates on a matching contribution', async () => {
+    const store = makeTestStore()
+    const text = '[Notes](screen:builtin:notes/library)'
+    const catalog = makeNotesEnabledCatalog()
+    await withMountedRoot(mdEl(store, { text }), async ({ host }) => {
+      assert.ok(host.querySelector('[aria-busy="true"][aria-disabled="true"]') !== null)
+      assert.ok(host.querySelector('a') === null)
+      await act(async () => store.setKernelBootId('boot-ready'))
+      assert.ok(host.querySelector('[aria-busy="true"]') === null)
+      assert.ok(host.querySelector('[aria-disabled="true"]') !== null)
+      await act(async () => store.updateLive((state) => ({
+        ...state, ...catalog, plugins: [{ ...catalog.plugins[0]!, status: 'failed' }],
+      })))
+      assert.ok(host.querySelector('a') === null, 'a retained contribution cannot activate a failed plugin')
+      await act(async () => store.updateLive((state) => ({ ...state, ...catalog })))
+      assert.ok(host.querySelector('a.helmx-target-link') !== null)
+      await act(async () => store.updateLive((state) => ({ ...state, plugins: [], uiContributions: [] })))
+      assert.ok(host.querySelector('a') === null)
+      assert.ok(host.querySelector('[aria-disabled="true"]:not([aria-busy])') !== null)
+    })
+  })
+
   test('renders conversation:<id> and agent:<profileId> as clickable hash links and conversation:profile:* as button without bogus hash', async () => {
     const store = makeTestStore({
       conversations: [makeConversation(

@@ -36,7 +36,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .helmx-pane > *,
   .timeline-scroll,
   .composer-shell { --conversation-gutter: 14px; }
-  .timeline-scroll { padding: 16px var(--conversation-gutter) 22px; }
+  .timeline-scroll { --timeline-top-padding: 16px; padding: var(--timeline-top-padding) var(--conversation-gutter) 22px; }
   .timeline-scroll-bottom-btn { bottom: 12px; }
   .msg-human-pill { max-width: 92%; }
   .trace-diff-row { grid-template-columns: 2.6em 2.6em 1fr; }

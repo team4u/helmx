@@ -321,6 +321,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   letter-spacing: 0.01em;
   color: var(--fg-secondary);
 }
+/* Sticky insets start after the scroll container's padding, but content clips at its outer edge. */
+.timeline-scroll .code-block-header { top: calc(0px - var(--timeline-top-padding)); }
 .code-block-header > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .code-block-header-info { display: flex; align-items: center; gap: 7px; min-width: 0; flex: 1 1 auto; overflow: hidden; }
 .code-block-lang { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

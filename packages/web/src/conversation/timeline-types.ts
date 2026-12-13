@@ -100,6 +100,8 @@ export interface AssistantModelBoundaryInfo {
 export interface AssistantTurn {
   kind: 'assistant'
   key: string
+  /** Shared across chunks split by steered inputs, including before persistence. */
+  turnKey?: string
   /** All entry ids involved in this turn (hover fork uses the last one). */
   entryIds: string[]
   segments: AssistantSegment[]

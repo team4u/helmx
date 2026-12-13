@@ -17,9 +17,25 @@ import {
   calibrateInitialStickToBottom,
   type AnchorAlignment,
 } from './timeline-scroll-calibration.js'
-import { useTimelineOutlineTracking, type TimelineOutlineScrollRequest } from './use-timeline-outline-tracking.js'
+import { TURN_HEADING_SELECTOR, useTimelineOutlineTracking, type TimelineOutlineScrollRequest } from './use-timeline-outline-tracking.js'
 
 export type { TimelineOutlineScrollRequest }
+
+function findReturnTarget(
+  inner: HTMLElement | null,
+  point: Pick<ReadingReturnPoint, 'entryId' | 'headingIndex'>,
+): HTMLElement | null {
+  if (inner === null || point.entryId === undefined) return null
+  for (const row of inner.querySelectorAll<HTMLElement>('[data-entry-id]')) {
+    if (!matchesElementEntryId(row, point.entryId)) continue
+    if (point.headingIndex !== undefined) {
+      const heading = row.querySelectorAll<HTMLElement>(TURN_HEADING_SELECTOR)[point.headingIndex]
+      if (heading !== undefined) return heading
+    }
+    return row
+  }
+  return null
+}
 
 /** Keys that count as the user taking over the scroll position (releases the outline jump lock). */
 const JUMP_LOCK_RELEASE_KEYS: ReadonlySet<string> = new Set([
@@ -41,6 +57,7 @@ export interface UseTimelineScrollOptions {
   isError?: boolean
   hasLiveTurn: boolean
   contentFingerprint: string
+  renderedTailFingerprint: string
   lastHumanKey: string | undefined
   anchorSignature: string
   highlightedEntry: { conversationId: number; entryId: string } | null
@@ -92,6 +109,7 @@ export function useTimelineScroll({
   isError = false,
   hasLiveTurn,
   contentFingerprint,
+  renderedTailFingerprint,
   lastHumanKey,
   anchorSignature,
   highlightedEntry,
@@ -124,10 +142,13 @@ export function useTimelineScroll({
   const activeQuestionEntryIdRef = useRef<string | undefined>(undefined)
   const readingAnchorRef = useRef<OutlineAnchor | undefined>(undefined)
   const lastScrollTopRef = useRef(0)
-  const prevFingerprintRef = useRef<{ conversationId: number; value: string } | null>(null)
-  const prevVisibleItemsRef = useRef<{ conversationId: number; items: ReadonlyArray<TimelineItem> } | null>(null)
-  const lastHumanRef = useRef<{ conversationId: number; key: string | undefined } | null>(null)
-  const prevEntrySpanRef = useRef<{ conversationId: number; headId: string | undefined; tailId: string | undefined } | null>(null)
+  const prevReadingSnapshotRef = useRef<{
+    fingerprint: string
+    renderedTailFingerprint: string
+    items: ReadonlyArray<TimelineItem>
+    entries: ReadonlyArray<ConversationEntry>
+    lastHumanKey: string | undefined
+  } | null>(null)
   const loadEarlierRafRef = useRef(0)
   const loadEarlierGenRef = useRef(0)
   const activeCalibrationRef = useRef<{
@@ -237,8 +258,7 @@ export function useTimelineScroll({
       programmaticBottomScrollRef.current = false
       hasUnreadUpdatesRef.current = false
       lastScrollTopRef.current = 0
-      prevFingerprintRef.current = null
-      prevVisibleItemsRef.current = null
+      prevReadingSnapshotRef.current = null
       initialBottomRef.current.active = false
       initialBottomRef.current.consumed = false
       notifySwitch()
@@ -270,10 +290,13 @@ export function useTimelineScroll({
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     const wasAtBottom = stickToBottomRef.current || distanceFromBottom <= 32
     const anchor = readingAnchorRef.current
+    const target = anchor !== undefined ? findReturnTarget(innerRef.current, anchor) : null
+    const anchorOffset = target === null ? undefined : target.getBoundingClientRect().top - el.getBoundingClientRect().top
     setReturnPoint({
       scrollTop: el.scrollTop,
       ...(anchor?.entryId !== undefined ? { entryId: anchor.entryId } : {}),
       ...(anchor?.headingIndex !== undefined ? { headingIndex: anchor.headingIndex } : {}),
+      ...(anchorOffset !== undefined ? { anchorOffset } : {}),
       wasAtBottom,
       ...(label !== undefined ? { label } : {}),
     })
@@ -342,14 +365,33 @@ export function useTimelineScroll({
     releaseOutlineJumpLock()
     const el = scrollRef.current
     if (el === null) return
-    if (typeof el.scrollTo === 'function') {
-      el.scrollTo({ top: point.scrollTop, behavior: 'smooth' })
-    } else {
-      el.scrollTop = point.scrollTop
+    const target = findReturnTarget(innerRef.current, point)
+    const { anchorOffset } = point
+    const top = target !== null && anchorOffset !== undefined
+      ? el.scrollTop + target.getBoundingClientRect().top - el.getBoundingClientRect().top - anchorOffset
+      : point.scrollTop
+    const syncRestoredPosition = (): void => {
+      if (scrollRef.current !== el || !el.isConnected) return
+      lastScrollTopRef.current = el.scrollTop
+      syncScrollBottomVisibility(el)
+      scheduleActivation()
     }
-    lastScrollTopRef.current = el.scrollTop
-    syncScrollBottomVisibility(el)
-  }, [returnPoint, scrollToBottomAndFollow, stopFollowingBottom, releaseOutlineJumpLock, syncScrollBottomVisibility])
+    if (typeof el.scrollTo === 'function') {
+      el.scrollTo({ top, behavior: 'smooth' })
+      if (target !== null && anchorOffset !== undefined) {
+        activeCalibrationRef.current = {
+          conversationId,
+          kind: 'anchor',
+          cancel: calibrateAnchorAfterSmoothScroll({
+            scroller: el, target, alignment: 'start', offset: anchorOffset, onSettled: syncRestoredPosition,
+          }),
+        }
+      }
+    } else {
+      el.scrollTop = top
+      syncRestoredPosition()
+    }
+  }, [returnPoint, scrollToBottomAndFollow, stopFollowingBottom, releaseOutlineJumpLock, conversationId, syncScrollBottomVisibility, scheduleActivation])
 
   const dismissReturnPoint = useCallback((): void => {
     setReturnPoint(null)
@@ -514,7 +556,7 @@ export function useTimelineScroll({
         prevConvIdRef.current === nextConversationId &&
         prevDetailEntriesRef.current !== nextEntries &&
         detailsReady &&
-        !loadingOlder &&
+        !loadingOlderRef.current &&
         !stickToBottomRef.current &&
         scrollRef.current !== null &&
         typeof document !== 'undefined' &&
@@ -544,54 +586,40 @@ export function useTimelineScroll({
 
   useEffect(() => {
     if (detailsReady) {
-      const prevSpan = prevEntrySpanRef.current
-      const newHeadId = detailEntries[0]?.id
-      const newTailId = detailEntries.at(-1)?.id
-      const prependedOnly =
-        prevSpan !== null &&
-        prevSpan.conversationId === conversationId &&
-        prevSpan.headId !== undefined &&
-        newHeadId !== undefined &&
-        newHeadId !== prevSpan.headId &&
-        newTailId === prevSpan.tailId &&
-        detailEntries.some((entry) => entry.id === prevSpan.headId)
-      prevEntrySpanRef.current = { conversationId, headId: newHeadId, tailId: newTailId }
+      const previous = prevReadingSnapshotRef.current
+      if (previous !== null) {
+        const prevHeadId = previous.entries[0]?.id
+        const addedHistory = prevHeadId !== undefined &&
+          detailEntries[0]?.id !== prevHeadId &&
+          detailEntries.some((entry) => entry.id === prevHeadId)
+        const added = previous.items === visibleItems
+          ? 0
+          : countNewTimelineMessages(previous.items, visibleItems, previous.entries, detailEntries)
+        // Prepending steps can lengthen the very same assistant row. The live fingerprint
+        // remains independent of history, so a concurrent stream update still becomes unread.
+        const renderedTailChanged = previous.renderedTailFingerprint !== renderedTailFingerprint &&
+          (!addedHistory || previous.entries.at(-1)?.id !== detailEntries.at(-1)?.id)
+        if (!stickToBottomRef.current && (added > 0 || previous.fingerprint !== contentFingerprint || renderedTailChanged)) {
+          hasUnreadUpdatesRef.current = true
+          setHasUnreadScrollUpdates(true)
+          if (added > 0) setUnreadMessageCount((count) => count + added)
+        }
 
-      const previousFingerprint = prevFingerprintRef.current
-      const previousItems = prevVisibleItemsRef.current
-      if (
-        previousFingerprint !== null &&
-        previousFingerprint.conversationId === conversationId &&
-        previousFingerprint.value !== contentFingerprint &&
-        !stickToBottomRef.current &&
-        !prependedOnly &&
-        !loadingOlderRef.current
-      ) {
-        hasUnreadUpdatesRef.current = true
-        setHasUnreadScrollUpdates(true)
-        if (previousItems !== null && previousItems.conversationId === conversationId) {
-          const added = countNewTimelineMessages(previousItems.items, visibleItems)
-          if (added > 0) setUnreadMessageCount((c) => c + added)
+        const humanKeyChanged = lastHumanKey !== undefined && lastHumanKey !== previous.lastHumanKey
+        const lastHumanFromHistory = addedHistory && previous.lastHumanKey === undefined && humanKeyChanged &&
+          countNewTimelineMessages([], visibleItems.filter((item) => item.key === lastHumanKey), previous.entries, detailEntries) === 0
+        if (humanKeyChanged && !lastHumanFromHistory) {
+          stickToBottomRef.current = true
+          programmaticBottomScrollRef.current = false
+          hasUnreadUpdatesRef.current = false
+          setHasUnreadScrollUpdates(false)
+          setUnreadMessageCount(0)
+          setReturnPoint(null)
         }
       }
-      prevFingerprintRef.current = { conversationId, value: contentFingerprint }
-      prevVisibleItemsRef.current = { conversationId, items: visibleItems }
-
-      const previous = lastHumanRef.current
-      if (
-        previous?.conversationId === conversationId &&
-        lastHumanKey !== undefined &&
-        lastHumanKey !== previous.key &&
-        !(previous.key === undefined && prependedOnly)
-      ) {
-        stickToBottomRef.current = true
-        programmaticBottomScrollRef.current = false
-        hasUnreadUpdatesRef.current = false
-        setHasUnreadScrollUpdates(false)
-        setUnreadMessageCount(0)
-        setReturnPoint(null)
+      prevReadingSnapshotRef.current = {
+        fingerprint: contentFingerprint, renderedTailFingerprint, items: visibleItems, entries: detailEntries, lastHumanKey,
       }
-      lastHumanRef.current = { conversationId, key: lastHumanKey }
     }
     const el = scrollRef.current
     if (el !== null && stickToBottomRef.current) {
@@ -603,9 +631,10 @@ export function useTimelineScroll({
     // Content changes (streamed headings, settled turns, SWR replacement) move rows without a scroll event:
     // re-derive the reading anchor once the new layout is committed.
     scheduleActivation()
-  }, [contentFingerprint, detailEntries, visibleItems, lastHumanKey, detailsReady, conversationId, beginInitialBottomCalibration, syncScrollBottomVisibility, scheduleActivation])
+  }, [contentFingerprint, renderedTailFingerprint, detailEntries, visibleItems, lastHumanKey, detailsReady, conversationId, beginInitialBottomCalibration, syncScrollBottomVisibility, scheduleActivation])
 
   const loadEarlierEntries = useCallback((): void => {
+    if (loadingOlderRef.current) return
     stopFollowingBottom()
     releaseOutlineJumpLock()
     const scroller = scrollRef.current
@@ -624,9 +653,12 @@ export function useTimelineScroll({
         loadEarlierRafRef.current = 0
         if (!mountedRef.current || conversationInitRef.current !== targetConversationId || gen !== loadEarlierGenRef.current) return
         restoreTimelineScrollAnchor(scroller, anchor)
+        lastScrollTopRef.current = scroller.scrollTop
+        syncScrollBottomVisibility(scroller)
+        scheduleActivation()
       })
     })
-  }, [stopFollowingBottom, releaseOutlineJumpLock, fetchEarlierEntries, conversationId])
+  }, [stopFollowingBottom, releaseOutlineJumpLock, fetchEarlierEntries, conversationId, syncScrollBottomVisibility, scheduleActivation])
 
   return {
     scrollRef,

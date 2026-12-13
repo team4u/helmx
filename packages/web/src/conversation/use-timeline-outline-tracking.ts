@@ -15,7 +15,7 @@ import {
 import type { AnchorAlignment } from './timeline-scroll-calibration.js'
 
 /** Same selector as the outline locate effect: H1~H3 inside the turn's own Markdown body (never nested trace/plugin cards or sr-only footnote labels), in DOM order (= headingIndex). */
-const TURN_HEADING_SELECTOR =
+export const TURN_HEADING_SELECTOR =
   '.msg-ai-block > .msg-ai-body h1:not(.sr-only), .msg-ai-block > .msg-ai-body h2:not(.sr-only), .msg-ai-block > .msg-ai-body h3:not(.sr-only)'
 
 function escapeAttrSelectorValue(value: string): string {

@@ -10,9 +10,11 @@ import {
   parseNavigationTarget,
   type ContextReference,
   type ParsedNavigationTarget,
+  isPluginSummaryActive,
   type PluginSummary,
 } from '@helmx/protocol/browser'
-import type { GroupedUiSpecs } from '../lib/types.js'
+import { parsePluginWorkbenchTab } from '../lib/right-stage-model.js'
+import { resolveTargetString, type GroupedUiSpecs } from '../lib/types.js'
 
 export { CORE_WORKSPACE_REF_PROVIDER, MAX_CONTEXT_REFERENCES_PER_INPUT }
 export type { ContextReference }
@@ -171,28 +173,30 @@ export function parseWorkspaceReferenceTarget(refId: string): ParsedWorkspaceRef
   return { path, startLine, endLine }
 }
 
-export interface ScreenTargetMeta {
-  readonly iconName: string
-  readonly unavailable: boolean
+type TargetAvailability = 'available' | 'pending' | 'unavailable'
+
+function pluginAvailability(
+  pluginId: string,
+  plugins: ReadonlyArray<PluginSummary> | undefined,
+): TargetAvailability {
+  if (plugins === undefined) return 'pending'
+  const plugin = plugins.find((entry) => entry.id === pluginId)
+  return plugin !== undefined && isPluginSummaryActive(plugin) ? 'available' : 'unavailable'
 }
 
-/** Determine whether a `screen:<plugin>/<screen>` target is unavailable once the plugin catalog is loaded. */
+/** Resolve an exact screen target against the loaded plugin and UI contribution catalogs. */
 export function resolveScreenTargetMeta(
   target: Extract<ParsedNavigationTarget, { kind: 'screen' }>,
   plugins: ReadonlyArray<PluginSummary> | undefined,
   groupedUi: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'> | undefined,
-): ScreenTargetMeta {
-  const catalogReady =
-    (plugins !== undefined && plugins.length > 0) ||
-    (groupedUi !== undefined && groupedUi.screens.length > 0)
+): { iconName: string; availability: TargetAvailability } {
+  const availability = pluginAvailability(target.pluginId, plugins)
+  if (availability !== 'available') return { iconName: 'file-text', availability }
   const matchedScreen = groupedUi?.screens.find(
     (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
   )
-  if (catalogReady && matchedScreen === undefined) {
-    return { iconName: 'file-text', unavailable: true }
-  }
   if (matchedScreen === undefined) {
-    return { iconName: 'file-text', unavailable: false }
+    return { iconName: 'file-text', availability: 'unavailable' }
   }
   const wsTabs = matchedScreen.spec.workspaceTabs
   const requiredKeys = wsTabs?.requiredKeyParams ?? wsTabs?.keyParams
@@ -210,20 +214,34 @@ export function resolveScreenTargetMeta(
     matchedScreen.spec.icon ??
     matchingSidebar?.spec.icon ??
     'file-text'
-  return { iconName, unavailable: false }
+  return { iconName, availability: 'available' }
+}
+
+function panelAvailability(
+  target: string,
+  plugins: ReadonlyArray<PluginSummary> | undefined,
+  groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined,
+): TargetAvailability {
+  const panel = parsePluginWorkbenchTab(target)
+  if (panel === null || /\s/.test(target)) return 'unavailable'
+  const availability = pluginAvailability(panel.pluginId, plugins)
+  if (availability !== 'available') return availability
+  return groupedUi?.workbenchPanels.some(
+    (entry) => entry.pluginId === panel.pluginId && entry.spec.id === panel.panelId,
+  ) === true ? 'available' : 'unavailable'
 }
 
 export type ResolvedContextReferenceAction =
   | { kind: 'workspace'; file: ParsedWorkspaceReferenceTarget }
   | { kind: 'artifact'; artifactId: string }
-  | { kind: 'target'; target: string; unavailable: boolean }
+  | { kind: 'target' | 'workbench'; target: string; availability: TargetAvailability }
   | { kind: 'static' }
 
 /** Resolve a rendered `ContextReference` chip into a concrete click/navigation action. */
 export function resolveContextReferenceAction(
   ref: Pick<ContextReference, 'provider' | 'id' | 'target'>,
   plugins?: ReadonlyArray<PluginSummary>,
-  groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems'>,
+  groupedUi?: Pick<GroupedUiSpecs, 'screens' | 'sidebarItems' | 'workbenchPanels'>,
 ): ResolvedContextReferenceAction {
   if (ref.provider === CORE_WORKSPACE_REF_PROVIDER) {
     const file = parseWorkspaceReferenceTarget(ref.id)
@@ -252,8 +270,18 @@ export function resolveContextReferenceAction(
     }
   }
   if (parsed?.kind === 'screen') {
-    const meta = resolveScreenTargetMeta(parsed, plugins, groupedUi)
-    return { kind: 'target', target: targetStr, unavailable: meta.unavailable }
+    return { kind: 'target', target: targetStr, availability: resolveScreenTargetMeta(parsed, plugins, groupedUi).availability }
   }
-  return { kind: 'target', target: targetStr, unavailable: false }
+  if (targetStr.startsWith('screen:')) return { kind: 'static' }
+  if (targetStr.startsWith('plugin:')) {
+    return { kind: 'workbench', target: targetStr, availability: panelAvailability(targetStr, plugins, groupedUi) }
+  }
+  if (targetStr.startsWith('plugins:')) {
+    const resolved = resolveTargetString(targetStr, [])
+    if (resolved?.kind !== 'plugins') return { kind: 'static' }
+    if (resolved.pluginId !== undefined) {
+      return { kind: 'target', target: targetStr, availability: pluginAvailability(resolved.pluginId, plugins) }
+    }
+  }
+  return { kind: 'target', target: targetStr, availability: 'available' }
 }

@@ -227,6 +227,11 @@ export function useOptionalPlugins(): PluginSummary[] | undefined {
   return useHelmxSelector((s) => s.live.plugins, () => undefined)
 }
 
+/** An empty catalog is authoritative only after the Hub snapshot arrives. */
+export function usePluginCatalogReady(): boolean {
+  return useHelmxSelector((s) => s.auth.kernelBootId !== null || s.live.plugins.length > 0, () => false)
+}
+
 export function useGroupedUi(): GroupedUiSpecs {
   return useHelmxSelector((s) => s.groupedUi)
 }

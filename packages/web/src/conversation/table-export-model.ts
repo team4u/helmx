@@ -9,8 +9,8 @@ export interface TableMetrics {
 }
 
 function escapeCsvCell(value: string): string {
-  const normalized = value.replace(/\r?\n/g, ' ').trim()
-  if (normalized.includes('"') || normalized.includes(',') || normalized.includes('\n')) {
+  const normalized = value.replace(/\r\n?|\n/g, ' ').trim()
+  if (normalized.includes('"') || normalized.includes(',')) {
     return `"${normalized.replace(/"/g, '""')}"`
   }
   return normalized

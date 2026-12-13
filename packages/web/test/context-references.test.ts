@@ -10,6 +10,7 @@ import {
   MAX_CONTEXT_REFERENCES_PER_INPUT,
   type ContextReference,
   type ConversationEntry,
+  type PluginSummary,
 } from '@helmx/protocol/browser'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -26,7 +27,9 @@ import {
   normalizeContextReference,
   parseWorkspaceReferenceTarget,
   removeContextReference,
+  resolveContextReferenceAction,
 } from '../src/conversation/context-references.js'
+import { groupUiContributions } from '../src/lib/types.js'
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
 import {
   buildTimelineItems,
@@ -131,6 +134,25 @@ describe('context-references', () => {
     }))
     const capped = mergeContextReferences([], many)
     assert.equal(capped.references.length, MAX_CONTEXT_REFERENCES_PER_INPUT)
+  })
+
+  test('plugin references require an active catalog entry and the exact workbench panel', () => {
+    const plugin: PluginSummary = { id: 'builtin:example', name: 'Example', enabled: true, hooks: [], actions: [], tools: [] }
+    const ui = groupUiContributions([{
+      pluginId: plugin.id,
+      surface: 'workbench.panel',
+      spec: { id: 'details', label: 'Details', icon: 'file-text', client: { module: 'client.tsx', export: 'Details' } },
+    }])
+    const panel = { provider: plugin.id, id: 'a', target: `plugin:${plugin.id}/details` }
+    const center = { ...panel, target: `plugins:${plugin.id}` }
+    assert.equal(resolveContextReferenceAction(panel, undefined, ui).kind, 'workbench')
+    assert.deepEqual(resolveContextReferenceAction(panel, undefined, ui), { kind: 'workbench', target: panel.target, availability: 'pending' })
+    assert.deepEqual(resolveContextReferenceAction(panel, [], ui), { kind: 'workbench', target: panel.target, availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction(panel, [{ ...plugin, enabled: false }], ui), { kind: 'workbench', target: panel.target, availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction(panel, [plugin], groupUiContributions([])), { kind: 'workbench', target: panel.target, availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction(panel, [plugin], ui), { kind: 'workbench', target: panel.target, availability: 'available' })
+    assert.deepEqual(resolveContextReferenceAction(center, [], ui), { kind: 'target', target: center.target, availability: 'unavailable' })
+    assert.deepEqual(resolveContextReferenceAction(center, [plugin], ui), { kind: 'target', target: center.target, availability: 'available' })
   })
 
   test('contextReferenceTooltip and parseWorkspaceReferenceTarget handle line ranges cleanly', () => {

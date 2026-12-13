@@ -26,6 +26,7 @@ import { Composer } from './Composer.js'
 import { openStandbyWithFocus } from './standby-focus.js'
 import { sendingPendingVisible } from './composer-model.js'
 import { ConversationTimeline } from './ConversationTimeline.js'
+import { ConversationVisibilityContext } from './conversation-visibility-context.js'
 import {
   canCollapseForkContext,
   defaultForkContextCollapsed,
@@ -82,6 +83,7 @@ export function ConversationPane({
   onPromoteToPrimary,
   staged = true,
 }: ConversationPaneProps) {
+  const visibility = useMemo(() => ({ conversationId, staged }), [conversationId, staged])
   const detail = useConversationDetail(conversationId)
   const summary = useConversationSummary(conversationId)
   const parentConversationId = summary?.parentConversationId ?? detail?.parentConversationId
@@ -351,7 +353,7 @@ export function ConversationPane({
   )
 
   return (
-    <div className="helmx-pane">
+    <div className="helmx-pane" data-conversation-staged={staged ? 'true' : 'false'}>
       <header className="pane-topbar conversation-topbar">
         <ConversationTitleGroup
           conversation={conversation}
@@ -404,7 +406,9 @@ export function ConversationPane({
           onRequestDelete={() => setConfirmAction('delete')}
         />
       </header>
-      {timelineAndComposer}
+      <ConversationVisibilityContext.Provider value={visibility}>
+        {timelineAndComposer}
+      </ConversationVisibilityContext.Provider>
 
       <ConversationConfirmDialogs
         conversationId={conversationId}

@@ -493,7 +493,7 @@ describe('timeline-scroll', () => {
     initialEntries: ConversationEntry[],
     nextEntries: ConversationEntry[],
     nextCursor: string | undefined,
-  ): Promise<{ host: HTMLDivElement; scroller: HTMLElement; mock: ClampedScrollMock; resolveOlder: () => void }> {
+  ): Promise<{ host: HTMLDivElement; scroller: HTMLElement; mock: ClampedScrollMock; resolveOlder: () => void; setEntries: (entries: ConversationEntry[]) => void }> {
     mounted?.unmount()
     const store = makeTestStore({
       conversations: [conv],
@@ -518,7 +518,16 @@ describe('timeline-scroll', () => {
     mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(LiveTimeline)))
     const scroller = mounted.host.querySelector<HTMLElement>('.timeline-scroll')!
     const mock = setupClampedScroll(scroller, { scrollHeight: 1600, clientHeight: 800, scrollTop: 0 })
-    return { host: mounted.host, scroller, mock, resolveOlder: () => gate.resolve() }
+    return {
+      host: mounted.host,
+      scroller,
+      mock,
+      resolveOlder: () => gate.resolve(),
+      setEntries: (entries) => store.updateLive((state) => ({
+        ...state,
+        conversationDetails: { ...state.conversationDetails, [conv.id]: { ...conv, entries, nextCursor: 'earlier-page' } },
+      })),
+    }
   }
 
   test('加载巨型回合更早步骤引起 turn:root -> turn:human:... 重挂载时，经 data-turn-tail-id 与 bottom 补偿保持阅读锚点', async () => {
@@ -560,6 +569,46 @@ describe('timeline-scroll', () => {
       assert.equal(mock.top(), 640)
     } finally {
       document.elementFromPoint = origFromPoint
+    }
+  })
+
+  test('分页请求在途时合批展示前插历史与尾部消息，恢复锚点后仍保留真实未读计数', async () => {
+    const raf = installManualRaf()
+    const current = [humanEntry('10', '阅读中的问题'), assistantEntry('11', '阅读中的回答')]
+    const older = [humanEntry('8', '历史提问'), assistantEntry('9', '历史回答')]
+    const incoming: ConversationEntry = {
+      id: '12', kind: 'helmx.input', data: { id: 'trigger-12', text: '定时更新', origin: 'trigger' },
+    }
+    const { host, mock, scroller, resolveOlder, setEntries } = await mountLivePaginated(
+      makeConv(99, { status: 'idle' }), current, [...older, ...current, incoming, assistantEntry('13', '新回答')], undefined,
+    )
+    const anchor = host.querySelector<HTMLElement>('[data-entry-id="11"]')!
+    const original = document.elementFromPoint
+    document.elementFromPoint = () => anchor
+    let pageHeight = 0
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800, left: 0, width: 400, height: 800 } as DOMRect)
+    anchor.getBoundingClientRect = () => ({ top: 730 + pageHeight - mock.top(), bottom: 950 + pageHeight - mock.top() } as DOMRect)
+    try {
+      await act(async () => {
+        exhaustInitialWindow(raf)
+        scroller.dispatchEvent(wheelUpEvent())
+        mock.setTopSilent(700)
+        scroller.dispatchEvent(new Event('scroll'))
+      })
+      await actClick(host.querySelector<HTMLButtonElement>('.timeline-load-older-btn')!)
+      assert.ok(host.querySelector('.timeline-scroll-bottom-btn') === null)
+      await act(async () => setEntries([...current, incoming]))
+      assert.equal(host.querySelector('.timeline-scroll-bottom-btn--pill.has-unread')?.textContent, 'New updates')
+      await act(async () => {
+        pageHeight = 600
+        mock.setHeight(2260)
+        resolveOlder()
+      })
+      await act(async () => raf.flush(2))
+      assert.equal(mock.top(), 1300)
+      assert.match(host.querySelector('.timeline-scroll-bottom-btn--pill')?.textContent ?? '', /^2\b/)
+    } finally {
+      document.elementFromPoint = original
     }
   })
 
