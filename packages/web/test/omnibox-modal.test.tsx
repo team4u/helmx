@@ -27,6 +27,7 @@ import {
   flushMacrotask,
   mountDomRoot,
   resetHappyDom,
+  waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
@@ -1354,6 +1355,83 @@ describe('omnibox-modal', () => {
       input: { preset: 'prod' },
       conversationId: undefined,
     })
+  })
+
+  test('pinyin search filters fresh and cached workspace snapshots by the current query and conversation', async () => {
+    const snapshotRequests: number[] = []
+    setFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/actions/custom%3Afiles/search_files')) {
+        const { input: { query, conversationId } } = JSON.parse(String(init?.body)) as {
+          input: { query: string; conversationId: number }
+        }
+        if (query === '') {
+          snapshotRequests.push(conversationId)
+          const files = conversationId === 1
+            ? ['AGENTS.md', 'README.md', 'CHANGELOG.md', '失败报告.md', '工具手册.md']
+            : ['README.md', '工具清单.md']
+          return jsonOk({ items: files.map((id) => ({ id, label: id })) })
+        }
+        const items = query === 'shibai' ? [{ id: 'server-match.md', label: 'server-match.md' }] : []
+        return jsonOk({ items })
+      }
+      return emptySearch(new URL(url, window.location.href).searchParams.get('q') ?? '')
+    })
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: '处理失败', cwd: '/one' }),
+        makeConv(2, { title: '工具索引', cwd: '/two' }),
+      ],
+      plugins: [makePlugin('custom:files', 'Workspace Files')],
+      uiContributions: [{
+        pluginId: 'custom:files',
+        surface: 'composer.completer',
+        spec: {
+          id: 'ws-files',
+          label: 'Workspace Files',
+          trigger: '@',
+          purpose: 'workspace-files',
+          source: { kind: 'action', actionId: 'search_files' },
+        },
+      }],
+      actions: [{
+        id: 'search_files',
+        pluginId: 'custom:files',
+        description: 'Search workspace files',
+        visibility: 'public',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      }],
+    })
+
+    await mountModal(store, { searchDebounceMs: 0 })
+    const input = getInput()
+    const workspacePaths = () => getRows().flatMap((row) => {
+      const id = row.dataset.omniboxId
+      return id?.startsWith('workspace-file:') ? [id] : []
+    }).sort()
+
+    await actType(input, 'shibai')
+    await waitForCondition(() => hasRow('workspace-file:1:失败报告.md'))
+    assert.ok(getRows().some((row) => row.textContent?.includes('处理失败')))
+    assert.deepEqual(workspacePaths(), ['workspace-file:1:server-match.md', 'workspace-file:1:失败报告.md'])
+
+    await actType(input, 'gongju')
+    await waitForCondition(() => hasRow('workspace-file:1:工具手册.md'))
+    assert.ok(getRows().some((row) => row.textContent?.includes('工具索引')))
+    assert.deepEqual(workspacePaths(), ['workspace-file:1:工具手册.md'])
+    assert.deepEqual(snapshotRequests, [1])
+
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    })
+    assert.ok(!hasRow('workspace-file:1:工具手册.md'))
+    await waitForCondition(() => hasRow('workspace-file:2:工具清单.md'))
+    assert.deepEqual(workspacePaths(), ['workspace-file:2:工具清单.md'])
+    assert.deepEqual(snapshotRequests, [1, 2])
   })
 
   test('workspace files + message joint search via purpose=workspace-files, direct result preview (Alt+P & Esc), and openFilePreview integration', async () => {

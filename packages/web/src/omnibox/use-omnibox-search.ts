@@ -126,6 +126,7 @@ function writeWorkspaceSnapshotCache(key: string, entry: WorkspaceSnapshotCacheE
 function normalizeWorkspaceFileItems(
   raw: RawWorkspaceFileResponse | undefined,
   conversationId: number,
+  serverQuery: string,
 ): OmniboxWorkspaceFileHit[] {
   if (!Array.isArray(raw?.items)) return []
   const out: OmniboxWorkspaceFileHit[] = []
@@ -142,6 +143,7 @@ function normalizeWorkspaceFileItems(
       ...(hint !== undefined ? { hint } : {}),
       ...(icon !== undefined ? { icon } : {}),
       conversationId,
+      serverQuery,
     })
   }
   return out
@@ -541,11 +543,11 @@ export function useOmniboxSearch({
                   }
                   const queryHits =
                     queryRes.status === 'fulfilled'
-                      ? normalizeWorkspaceFileItems(queryRes.value, conversationId!)
+                      ? normalizeWorkspaceFileItems(queryRes.value, conversationId!, remoteQuery)
                       : []
                   const snapHits =
                     snapRes.status === 'fulfilled' && snapRes.value !== undefined
-                      ? normalizeWorkspaceFileItems(snapRes.value, conversationId!)
+                      ? normalizeWorkspaceFileItems(snapRes.value, conversationId!, '')
                       : undefined
                   return {
                     queryHits,

@@ -26,6 +26,7 @@ import type {
   OmniboxTabGroupBucket,
   ParsedOmniboxQuery,
 } from './types.js'
+import type { OmniboxWorkspaceFileItem } from './workspace-files.js'
 
 export const ALL_SCOPE_QUOTAS = {
   surfaceContext: 6,
@@ -84,7 +85,7 @@ export interface BuildOmniboxViewInput {
   /** 200ms asynchronous plugin resource items from `/api/omnibox/search`. */
   asyncPluginItems: ReadonlyArray<OmniboxItem>
   /** 200ms asynchronous workspace file items from declared `purpose: 'workspace-files'` contributors. */
-  asyncFileItems?: ReadonlyArray<OmniboxItem>
+  asyncFileItems?: ReadonlyArray<OmniboxWorkspaceFileItem>
   /** 200ms asynchronous FTS message items from `/api/omnibox/search`. */
   asyncMessageItems: ReadonlyArray<OmniboxItem>
   /** 0ms-debounced empty-state suggest items from `/api/omnibox/suggest`. */
@@ -205,9 +206,9 @@ function compareScoredSync(a: ScoredItem, b: ScoredItem): number {
   return a.originalIdx - b.originalIdx
 }
 
-function deduplicateById(items: ReadonlyArray<OmniboxItem>): OmniboxItem[] {
+function deduplicateById<T extends OmniboxItem>(items: ReadonlyArray<T>): T[] {
   const seen = new Set<string>()
-  const out: OmniboxItem[] = []
+  const out: T[] = []
   for (const item of items) {
     if (seen.has(item.id)) continue
     seen.add(item.id)
@@ -860,12 +861,14 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
   }).length
 
   const sortedPluginEntries = sortPluginHitsByAffinityAndScore(input.asyncPluginItems, activeSurface)
-  const scoredFileEntries: ScoredItem[] = deduplicateById(input.asyncFileItems ?? [])
-    .map((item, idx) => {
+  const scoredFileEntries = deduplicateById(input.asyncFileItems ?? [])
+    .map((item, idx): ScoredItem | null => {
       const affinity = computeItemSurfaceAffinity(item, activeSurface)
       const frecencyBonus = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
       const affinityBonus = computeAffinityBonus(affinity)
       const match = scoreOmniboxItem(item, parsed, frecencyBonus, affinityBonus, 0)
+      // Snapshots and carried prefix results need a local match for the current query.
+      if (match === null && item.serverQuery !== parsed.searchText) return null
       if (match !== null) {
         return {
           item: {
@@ -884,13 +887,14 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       return {
         item,
         score: 520 + frecencyBonus + affinityBonus,
-        tier: 2 as const,
+        tier: 2,
         isExactTopHit: false,
         affinity,
         affinityRank: affinityRank(affinity),
         originalIdx: idx,
       }
     })
+    .filter((entry) => entry !== null)
     .sort(compareScoredSync)
 
   // Deduplicate async FTS message hits against local conversation matches and strict `#<id>` pins.

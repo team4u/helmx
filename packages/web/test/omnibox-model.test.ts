@@ -1502,13 +1502,53 @@ describe('omnibox-model', () => {
     )
   })
 
+  test('unfiltered workspace snapshots require a current-query match while server hits retain fallback ranking', () => {
+    const conversations = [
+      makeConv(1, { title: '失败处理记录', profileId: 'coder' }),
+      makeConv(2, { title: '工具调用记录', profileId: 'coder' }),
+    ]
+    const fileItems = buildAsyncWorkspaceFileItems(
+      [
+        { id: 'AGENTS.md', label: 'AGENTS.md', conversationId: 1, serverQuery: '' },
+        { id: 'README.md', label: 'README.md', conversationId: 1, serverQuery: '' },
+        { id: 'CHANGELOG.md', label: 'CHANGELOG.md', conversationId: 1, serverQuery: '' },
+        { id: 'docs/失败处理指南.md', label: '失败处理指南.md', conversationId: 1, serverQuery: '' },
+        { id: 'docs/工具调用.md', label: '工具调用.md', conversationId: 1, serverQuery: '' },
+        { id: 'src/server-result.ts', label: 'server-result.ts', conversationId: 1, serverQuery: 'shibai' },
+      ],
+      conversations[0],
+      tZh,
+    )
+    const conversationItems = buildLocalConversationItems(conversations, tZh)
+    const activeSurface = { kind: 'conversation' as const, conversationId: 1, profileId: 'coder' }
+
+    const resultIds = (query: string) =>
+      viewFor({ query, activeSurface, asyncFileItems: fileItems, conversationItems }).rows.map((row) => row.id)
+
+    for (const [query, conversationId, path] of [
+      ['shibai', 1, 'docs/失败处理指南.md'],
+      ['gongju', 2, 'docs/工具调用.md'],
+      ['gjdy', 2, 'docs/工具调用.md'],
+    ] as const) {
+      const ids = resultIds(query)
+      for (const name of ['AGENTS.md', 'README.md', 'CHANGELOG.md']) {
+        assert.ok(!ids.includes(`workspace-file:1:${name}`), `${query} must not show the unrelated ${name}`)
+      }
+      assert.ok(ids.includes(`conv:${conversationId}`), `${query} keeps the matching conversation`)
+      assert.ok(ids.includes(`workspace-file:1:${path}`), `${query} keeps the matching file`)
+    }
+    const fallbackId = 'workspace-file:1:src/server-result.ts'
+    assert.ok(resultIds('shibai').includes(fallbackId))
+    assert.ok(!resultIds('shibaix').includes(fallbackId), 'a carried prefix hit needs a match on extension')
+  })
+
   test('workspace files joint search with messages, contextOnly scope isolation, and recently closed surfacing in All', () => {
     const conv1 = makeConv(1, { title: 'Omnibox Polish', profileId: 'coder', cwd: '/repo' })
     const conv2 = makeConv(2, { title: 'Other Thread', profileId: 'writer', cwd: '/other' })
     const fileItems = buildAsyncWorkspaceFileItems(
       [
-        { id: 'packages/web/src/omnibox/matcher.ts', label: 'matcher.ts', icon: 'file-code', conversationId: 1 },
-        { id: 'docs/设计文档.md', label: '设计文档.md', icon: 'file-text', conversationId: 1 },
+        { id: 'packages/web/src/omnibox/matcher.ts', label: 'matcher.ts', icon: 'file-code', conversationId: 1, serverQuery: 'matcher' },
+        { id: 'docs/设计文档.md', label: '设计文档.md', icon: 'file-text', conversationId: 1, serverQuery: '' },
       ],
       conv1,
       tZh,
