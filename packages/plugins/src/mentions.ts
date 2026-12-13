@@ -618,7 +618,8 @@ export function createMentionsPlugin(): PluginDefinition {
             host: {
               getConversation: (id) => ctx.host.getConversation(id),
               listArtifacts: (conversationId) => ctx.host.listArtifacts(conversationId),
-              readArtifact: (conversationId, artifactId) => ctx.host.readArtifact(conversationId, artifactId),
+              readArtifact: (conversationId, artifactId, options) =>
+                ctx.host.readArtifact(conversationId, artifactId, options),
               redact,
             },
           })

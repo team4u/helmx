@@ -20,6 +20,7 @@ import {
   type ComposerCompletionItem,
   type ContextReference,
   type ConversationSummary,
+  type ReadArtifactOptions,
   type ResolvedContextReferenceContent,
 } from '@helmx/protocol'
 
@@ -356,23 +357,33 @@ function formatOversizedArtifactSummary(
   maxBytes: number,
   redact: (text: string) => string,
 ): ResolvedContextReferenceContent {
+  const baseMime = normalizeBaseMime(metadata.mimeType)
+  const heading = isArtifactTextMime(baseMime)
+    ? `Oversized Text Artifact: ${safeName}`
+    : `Oversized Artifact: ${safeName}`
+  const compactHeading = isArtifactTextMime(baseMime) ? 'Oversized Text Artifact' : 'Oversized Artifact'
   const lines = [
-    `Oversized Text Artifact: ${safeName}`,
+    heading,
     `Artifact ID: ${metadata.id}`,
     `Kind: ${metadata.kind}`,
     `MIME Type: ${metadata.mimeType}`,
     `Size: ${metadata.size} bytes (${formatArtifactByteSize(metadata.size)})`,
     '',
     `Artifact exceeds the ${maxReadBytes}-byte inline resolution limit and was not loaded in full.`,
-    `- Paginate or search via tool: read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }) or read_artifact({ id: "${metadata.id}", query: "<keyword>" })`,
+    ...(isArtifactTextMime(baseMime)
+      ? [`- Paginate or search via tool: read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }) or read_artifact({ id: "${metadata.id}", query: "<keyword>" })`]
+      : []),
     `- Web preview / link: [${safeName}](artifact:${metadata.id})`,
     `- Pull locally via CLI in bash: ${formatArtifactPullCommand(metadata.id, safeName)}`,
   ]
+  const actionHint = isArtifactTextMime(baseMime)
+    ? `inspect with read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 })`
+    : `preview via artifact:${metadata.id} or pull with helmx artifacts get ${metadata.id}`
   return fitSummaryToBudget({
     fullText: lines.join('\n'),
-    compactText: `Oversized Text Artifact ${metadata.id} (${safeName}, ${formatArtifactByteSize(metadata.size)} > ${maxReadBytes}B limit); use read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }).`,
+    compactText: `${compactHeading} ${metadata.id} (${safeName}, ${formatArtifactByteSize(metadata.size)} > ${maxReadBytes}B limit); ${actionHint}.`,
     totalBytes: metadata.size,
-    hint: `Artifact exceeds ${maxReadBytes} bytes (${metadata.size} bytes total); inspect with read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }).`,
+    hint: `Artifact exceeds ${maxReadBytes} bytes (${metadata.size} bytes total); ${actionHint}.`,
     maxBytes,
     redact,
     preserveFullAsNonTruncated: false,
@@ -382,7 +393,11 @@ function formatOversizedArtifactSummary(
 export interface ArtifactContextResolverHost {
   getConversation(id: number): ConversationSummary
   listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
-  readArtifact(conversationId: number, artifactId: string): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
+  readArtifact(
+    conversationId: number,
+    artifactId: string,
+    options?: ReadArtifactOptions,
+  ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
   redact(text: string): string
 }
 
@@ -484,7 +499,29 @@ export async function resolveArtifactContextReference(input: {
     return formatOversizedArtifactSummary(matchedMeta, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, effectiveMaxBytes, redact)
   }
 
-  const { metadata, bytes } = await host.readArtifact(matchedMeta.conversationId, matchedMeta.id)
+  let readResult: { metadata: ArtifactMetadata; bytes: Uint8Array }
+  try {
+    readResult = await host.readArtifact(matchedMeta.conversationId, matchedMeta.id, {
+      maxBytes: ARTIFACT_MAX_RESOLVE_READ_BYTES,
+    })
+  } catch (err) {
+    if (err instanceof HelmxError && err.code === 'artifact_too_large') {
+      const rawActual = (err.details as { actualBytes?: unknown } | undefined)?.actualBytes
+      const actualBytes =
+        typeof rawActual === 'number' && Number.isSafeInteger(rawActual) && rawActual > matchedMeta.size
+          ? rawActual
+          : Math.max(matchedMeta.size, ARTIFACT_MAX_RESOLVE_READ_BYTES + 1)
+      return formatOversizedArtifactSummary(
+        { ...matchedMeta, size: actualBytes },
+        safeName,
+        ARTIFACT_MAX_RESOLVE_READ_BYTES,
+        effectiveMaxBytes,
+        redact,
+      )
+    }
+    throw err
+  }
+  const { metadata, bytes } = readResult
   assertNotAborted(signal)
 
   if (!accessibleIds.has(metadata.conversationId)) {

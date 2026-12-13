@@ -272,7 +272,8 @@ function assetBackend(runtime: RuntimeHostBackendSource, pluginSecrets: PluginSe
     },
     listArtifacts: (conversationId) => Promise.resolve(runtime.artifacts.list(conversationId)),
     createArtifact: (conversationId, input) => runtime.conversations.createArtifact(conversationId, input),
-    readArtifact: (conversationId, artifactId) => runtime.conversations.readAuthorizedArtifact(conversationId, artifactId),
+    readArtifact: (conversationId, artifactId, options) =>
+      runtime.conversations.readAuthorizedArtifact(conversationId, artifactId, options),
     kitSync: kitSyncPort(runtime),
   }
 }
