@@ -156,6 +156,40 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
       body: undefined,
     })
 
+    for (const [key, expectedPath] of [
+      ['conversations.continue', '/api/conversations/12/continue'],
+      ['conversations.abort', '/api/conversations/12/abort'],
+      ['conversations.delete', '/api/conversations/12'],
+    ] as const) {
+      const bare = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], { conversationId: 12 })
+      assert.equal(bare.path, expectedPath)
+      assert.equal(bare.body, undefined, `${key} without expectedStateSeq must keep body undefined`)
+
+      const withSeq = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], {
+        conversationId: 12,
+        expectedStateSeq: 9,
+      })
+      assert.equal(withSeq.path, expectedPath)
+      assert.deepEqual(withSeq.body, { expectedStateSeq: 9 }, `${key} must serialize optional expectedStateSeq`)
+
+      const extraIgnored = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], {
+        conversationId: 12,
+        unexpected: 'drop',
+      })
+      assert.equal(extraIgnored.body, undefined, `${key} bodyMode=none must never forward undeclared fields`)
+    }
+
+    const continueWaitWithSeq = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['conversations.continue'], {
+      conversationId: 12,
+      wait: true,
+      expectedStateSeq: 0,
+    })
+    assert.deepEqual(continueWaitWithSeq, {
+      method: 'POST',
+      path: '/api/conversations/12/continue?wait=true',
+      body: { expectedStateSeq: 0 },
+    })
+
     assert.throws(
       () =>
         buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['skills.read'], { id: null }, (field) => {

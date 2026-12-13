@@ -199,24 +199,6 @@ export async function patchConversationsArchivedDetailed(
   }
 }
 
-/**
- * Batch archive/restore: PATCH per conversation from the snapshot taken at call
- * time (allSettled aggregation, never silently swallowing errors). The caller
- * supplies the conversation snapshot as of execution (queried live from the
- * store); ids that no longer exist are simply skipped (the delete flow's own
- * notice already covers their fate).
- */
-export async function patchConversationsArchived(
-  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'tags'>>,
-  archived: boolean,
-): Promise<BatchArchiveOutcome> {
-  const { outcome } = await patchConversationsArchivedDetailed(
-    conversations.map((conv) => ({ ...conv, stateChangeSeq: 0 })),
-    archived,
-  )
-  return outcome
-}
-
 export type ArchiveBatchNotice = {
   type: 'notification'
   level: 'info' | 'warning' | 'error'

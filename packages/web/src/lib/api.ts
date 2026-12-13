@@ -218,18 +218,11 @@ export const conversationsApi = {
     id: number,
     opts?: { wait?: boolean; expectedStateSeq?: number },
   ): Promise<{ submissionId: string } | ConversationInputResult> {
-    if (opts?.expectedStateSeq !== undefined) {
-      const qs = opts.wait ? '?wait=true' : ''
-      return coreRpc.request<{ submissionId: string } | ConversationInputResult>(
-        'POST',
-        `/api/conversations/${encodeURIComponent(String(id))}/continue${qs}`,
-        { expectedStateSeq: opts.expectedStateSeq },
-      )
-    }
     return coreRpc.call('conversations.continue', {
       conversationId: id,
       ...(opts?.wait ? { wait: true } : {}),
-    } as CoreRpcInput<'conversations.continue'>) as Promise<{ submissionId: string } | ConversationInputResult>
+      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
+    }) as Promise<{ submissionId: string } | ConversationInputResult>
   },
   abort: (id: number) => coreRpc.call('conversations.abort', { conversationId: id }),
   reset: (id: number, handoff?: string) =>
