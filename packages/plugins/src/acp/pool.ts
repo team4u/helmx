@@ -340,7 +340,9 @@ export class AcpProcessPool {
   }
 
   hasActiveExecutionsForAgent(agentId: string): boolean {
-    return this.countsForAgent(agentId).active > 0
+    if (this.countsForAgent(agentId).active > 0) return true
+    const queue = this.capacityWaiters.get(agentId)
+    return queue !== undefined && queue.some((waiter) => !waiter.settled)
   }
 
   registerSecretRedaction(storeKey: string, value: string): void {
@@ -1188,7 +1190,7 @@ export class AcpProcessPool {
 
     const armWatchdog = (): void => {
       clearWatchdog()
-      if (watchdogPaused || timedOut || aborted || steerCancelled) return
+      if (this.inactivityTimeoutMs <= 0 || watchdogPaused || timedOut || aborted || steerCancelled) return
       watchdogTimer = setTimeout(() => {
         timedOut = true
         void triggerCancelAndDrain(
@@ -1335,6 +1337,8 @@ export class AcpProcessPool {
           const activeLabel = next.title ?? next.kind ?? 'Running tool'
           opts.onToolCallUpdate?.(toolList, activeLabel, rawToolList)
         } else if (kind === 'current_mode_update') {
+          slot.lastActiveAt = Date.now()
+          armWatchdog()
           const nextMode =
             typeof update['currentModeId'] === 'string' && update['currentModeId'].trim() !== ''
               ? update['currentModeId'].trim()
@@ -1343,9 +1347,13 @@ export class AcpProcessPool {
             slot.currentModeId = nextMode
           }
         } else if (kind === 'config_option_update') {
+          slot.lastActiveAt = Date.now()
+          armWatchdog()
           const rawConfig = Array.isArray(update['configOptions']) ? update['configOptions'] : obj?.['configOptions']
           this.applyConfigOptionsUpdate(slot, rawConfig)
         } else if (kind === 'usage_update' || kind === 'usage') {
+          slot.lastActiveAt = Date.now()
+          armWatchdog()
           const occupancy = parseAcpContextOccupancy(update)
           if (occupancy !== undefined) {
             this.recordSlotContextOccupancy(slot, occupancy)
@@ -1355,10 +1363,15 @@ export class AcpProcessPool {
             settledUsage = parsed
             opts.onUsageUpdate?.(parsed)
           }
+        } else if (kind !== '') {
+          slot.lastActiveAt = Date.now()
+          armWatchdog()
         }
       },
-      onRequest: (method, params) =>
-        handleAcpInboundRequest(method, params, {
+      onRequest: (method, params) => {
+        slot.lastActiveAt = Date.now()
+        armWatchdog()
+        return handleAcpInboundRequest(method, params, {
           host: this.ctx.host,
           agentId: agent.id,
           parentConversationId: opts.parentConversationId,
@@ -1411,7 +1424,8 @@ export class AcpProcessPool {
             opts.onToolCallUpdate?.(toolList, undefined, rawToolList)
             armWatchdog()
           },
-        }),
+        })
+      },
       onClose: (err) => {
         this.retireClosedSlot(slot)
         if (!timedOut && !aborted && !steerCancelled) {
@@ -1902,6 +1916,17 @@ export class AcpProcessPool {
     if (this.stopped) return
     const queue = this.capacityWaiters.get(agentId)
     if (!queue || queue.length === 0) return
+    const agent = this.getAgent(agentId)
+    if (!agent || !agent.enabled) {
+      this.capacityWaiters.delete(agentId)
+      const err = !agent
+        ? new HelmxError('acp_agent_not_found', `ACP agent '${agentId}' is no longer configured`, 404, { agentId })
+        : new HelmxError('acp_agent_disabled', `ACP agent '${agentId}' is disabled`, 409, { agentId })
+      for (const waiter of [...queue]) {
+        if (!waiter.settled) waiter.rejectNow(err)
+      }
+      return
+    }
     while (queue.length > 0) {
       const head = queue[0]!
       if (head.settled) {
@@ -2037,8 +2062,10 @@ export class AcpProcessPool {
         },
       }
 
-      timer = setTimeout(onTimeout, this.capacityWaitTimeoutMs)
-      timer.unref?.()
+      if (this.capacityWaitTimeoutMs > 0) {
+        timer = setTimeout(onTimeout, this.capacityWaitTimeoutMs)
+        timer.unref?.()
+      }
       queue.push(waiter)
       opts.signal?.addEventListener('abort', onAbort, { once: true })
       if (opts.signal?.aborted) {

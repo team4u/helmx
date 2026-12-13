@@ -26,6 +26,10 @@ import {
   type TurnRequestContext,
 } from '@helmx/protocol'
 import {
+  ACP_CAPACITY_WAIT_TIMEOUT_MS,
+  ACP_INACTIVITY_TIMEOUT_MS,
+} from '../src/acp/contracts.js'
+import {
   ACP_AGENTS_DOC,
   ACP_PLUGIN_ID,
   ACP_RUNTIME_DOC,
@@ -684,5 +688,59 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(fourthTurn.stopReason, 'stop')
     await env.host.disable(ACP_PLUGIN_ID)
     assert.equal(env.host.list().find((p) => p.id === ACP_PLUGIN_ID)?.enabled, false)
+  })
+
+  test('defaults disable arbitrary inactivity and FIFO capacity-wait timeouts (0 never triggers 1ms timer, waiters drain on slot release or abort)', async () => {
+    assert.equal(ACP_INACTIVITY_TIMEOUT_MS, 0)
+    assert.equal(ACP_CAPACITY_WAIT_TIMEOUT_MS, 0)
+
+    const env = await setup()
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'unlimited-agent',
+      name: 'Unlimited Agent',
+      enabled: true,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_DELAY_MS: '250' },
+      maxConcurrentSessions: 1,
+      selectedModels: [{ id: 'fake-model-1' }],
+    })
+
+    // 1. Default inactivityTimeoutMs=0 + capacityWaitTimeoutMs=0: silent 250ms turn completes and queued conv 2 waits & succeeds.
+    const turn1 = env.runProviderTurn({ conversationId: 1, agentId: 'unlimited-agent', prompt: 'first long silent turn' })
+    await waitFor(
+      () => {
+        const rt = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
+        return rt?.activeTurn?.status === 'running'
+      },
+      { timeoutMs: 3000 },
+    )
+    const turn2 = env.runProviderTurn({ conversationId: 2, agentId: 'unlimited-agent', prompt: 'queued behind slot 1' })
+
+    const [res1, res2] = await Promise.all([turn1, turn2])
+    assert.equal(res1.stopReason, 'stop')
+    assert.equal(res2.stopReason, 'stop')
+
+    // 2. Queued waiter under default capacityWaitTimeoutMs=0 still cancels immediately on AbortSignal.
+    const turn3 = env.runProviderTurn({ conversationId: 1, agentId: 'unlimited-agent', prompt: 'hold slot again' })
+    await waitFor(
+      () => {
+        const rt = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
+        return rt?.activeTurn?.status === 'running'
+      },
+      { timeoutMs: 3000 },
+    )
+    const abortCtrl = new AbortController()
+    const turn4 = env.runProviderTurn({
+      conversationId: 2,
+      agentId: 'unlimited-agent',
+      prompt: 'abort while queued',
+      signal: abortCtrl.signal,
+    })
+    abortCtrl.abort()
+    const res4 = await turn4
+    assert.equal(res4.stopReason, 'aborted')
+    const res3 = await turn3
+    assert.equal(res3.stopReason, 'stop')
   })
 })
