@@ -32,7 +32,9 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
   'builtin:mentions.list_workspace_files':
     'Web @ composer completer / CLI workspace file picker; agents inspect workspace files directly via read/bash',
   'builtin:mentions.list_conversations':
-    'Web # composer completer / CLI conversation picker; agents list conversations directly via core:conversations.list',
+    'Web @/# composer completer / CLI conversation picker; agents list conversations directly via core:conversations.list',
+  'builtin:mentions.list_artifacts':
+    'Web @ composer completer / CLI current-conversation artifact picker; agents inspect artifacts directly via core:conversations.artifacts_list + read_artifact',
   'builtin:title.generate':
     '/title slash command and auto-title hook; agents update titles directly via core:conversations.update',
   'builtin:context-receipt.get':
