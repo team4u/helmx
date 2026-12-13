@@ -22,6 +22,7 @@ import { formatFullTimestamp, summarizeSingleLine } from '../lib/format.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
 import type { OverviewCard } from '../overview/overview-model.js'
+import { overviewProjectKey } from '../overview/project-path-model.js'
 import {
   collectQuickEntryScreenKeys,
   isQuickEntryScreenTarget,
@@ -170,53 +171,6 @@ export function isConversationRenamable(
 
 export type SidebarDateBucket = 'today' | 'yesterday' | 'earlier'
 
-export function normalizeProjectPath(cwd: string | undefined): string {
-  const trimmed = (cwd ?? '').trim()
-  if (trimmed === '') return ''
-  if (/^[A-Za-z]:[\\/]?$/.test(trimmed)) {
-    return `${trimmed[0]!.toUpperCase()}:/`
-  }
-  const stripped = trimmed.replace(/[\\/]+$/, '')
-  return stripped === '' ? '/' : stripped
-}
-
-function splitProjectSegments(normalizedPath: string): string[] {
-  if (normalizedPath === '' || normalizedPath === '/') return []
-  return normalizedPath.split(/[\\/]+/).filter(Boolean)
-}
-
-export function buildProjectDisplayLabels(
-  normalizedPaths: ReadonlyArray<string>,
-  emptyLabel: string,
-): Map<string, string> {
-  const unique = [...new Set(normalizedPaths)]
-  const baseByPath = new Map<string, string>()
-  const counts = new Map<string, number>()
-
-  for (const p of unique) {
-    if (p === '') {
-      baseByPath.set(p, emptyLabel)
-      continue
-    }
-    const segs = splitProjectSegments(p)
-    const base = segs.length > 0 ? segs[segs.length - 1]! : p
-    baseByPath.set(p, base)
-    counts.set(base, (counts.get(base) ?? 0) + 1)
-  }
-
-  const out = new Map<string, string>()
-  for (const p of unique) {
-    const base = baseByPath.get(p) ?? p
-    if (p === '' || (counts.get(base) ?? 0) <= 1) {
-      out.set(p, base)
-      continue
-    }
-    const segs = splitProjectSegments(p)
-    out.set(p, segs.length >= 2 ? `${segs[segs.length - 2]}/${segs[segs.length - 1]}` : p)
-  }
-  return out
-}
-
 export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): SidebarDateBucket {
   if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'earlier'
   const now = new Date(nowMs)
@@ -321,7 +275,7 @@ export function buildConversationHoverPreview(input: {
     profileLabel: card.profileLabel,
     nodeLabel,
     modelText,
-    cwd: normalizeProjectPath(conv.cwd),
+    cwd: overviewProjectKey(conv),
     ...(subCountText !== undefined ? { subCountText } : {}),
     ...(turnsText !== undefined ? { turnsText } : {}),
     updatedText: formatFullTimestamp(conv.updatedAt),

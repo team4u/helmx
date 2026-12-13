@@ -29,8 +29,10 @@ import {
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
+import { resetStandbyDrafts } from '../src/conversation/standby-model.js'
 import { stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
-import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { deferred, makeConversation, makeSnapshotFrame, makeTestStore } from './helpers/fixtures.js'
+import { hangingEventStream } from './helpers/sse-stream.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 
 ensureHappyDom()
@@ -41,6 +43,7 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { SidebarConversationList } = await import('../src/shell/SidebarConversationList.js')
 const { useGlobalAttention } = await import('../src/shell/use-attention-indicator.js')
 const { useHelmxStore } = await import('../src/lib/store-context.js')
+const { App } = await import('../src/App.js')
 
 const DEFAULT_PROFILES: Profile[] = [
   { id: 'assistant', name: '个人助理' },
@@ -215,7 +218,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 1, body: { pinned: true } })
 
-    // 4) Switch groupBy to 'project' and verify disambiguated labels + no sp.group=project leak on overview jump
+    // 4) Switch groupBy to 'project' and verify disambiguated labels + sp.group=project on overview jump
     const groupTrigger = container.querySelector<HTMLButtonElement>('.sidebar-group-by-btn')!
     await openPointerDropdown(groupTrigger)
     await actClick(document.querySelector('[data-group-by-option="project"]'))
@@ -224,8 +227,13 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     assert.ok(projectLabels.includes('已置顶'))
     assert.ok(projectLabels.includes('work/app'))
     assert.ok(projectLabels.includes('docs'))
+    await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="会话总览"]')!)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { group: 'project' } })
 
-    // 5) Switch groupBy to 'date' and verify Today / Yesterday buckets
+    // 5) Switch groupBy to 'date' and verify Today / Yesterday buckets + no sp.group leak on overview jump
+    await act(async () => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+    })
     await openPointerDropdown(groupTrigger)
     await actClick(document.querySelector('[data-group-by-option="date"]'))
     assert.equal(window.localStorage.getItem(SIDEBAR_GROUP_BY_STORAGE_KEY), 'date')
@@ -233,6 +241,8 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
     assert.ok(dateLabels.includes('已置顶'))
     assert.ok(dateLabels.includes('今天'))
     assert.ok(dateLabels.includes('昨天'))
+    await actClick(container.querySelector<HTMLButtonElement>('button[aria-label="会话总览"]')!)
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   } finally {
     fetchStub.restore()
   }
@@ -544,5 +554,221 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     assert.ok(archiveNotice?.action !== undefined && archiveNotice.action.label === '撤销')
   } finally {
     fetchStub.restore()
+  }
+})
+
+test('desktop double-click sequence: preceding clicks never mutate wrong conversation even on unread_done or cross-row rename', async () => {
+  const patches: Array<{ id: number; title?: string }> = []
+  const firstPatchGate = deferred<void>()
+  let patchCount = 0
+  const fetchStub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: async ({ url, json }: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(url)![1])
+          const body = (json ?? {}) as { title?: string }
+          patchCount += 1
+          if (patchCount === 1) await firstPatchGate.promise
+          patches.push({ id, title: body.title })
+          return { id, title: body.title }
+        },
+      },
+    ],
+    { fallback: {} },
+  )
+
+  const store = makeTestStore({
+    locale: 'zh-CN',
+    profiles: DEFAULT_PROFILES,
+    conversations: [
+      conv({ id: 1, title: '当前激活会话', status: 'idle', updatedAt: 5000 }),
+      conv({ id: 7, title: '未读会话七', status: 'done', unread: true, createdAt: 9000, updatedAt: 9000 }),
+      conv({ id: 8, title: '未读会话八', status: 'done', unread: true, createdAt: 8000, updatedAt: 8000 }),
+    ],
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+  })
+
+  try {
+    const container = await renderList(store)
+    const unreadBtnAtSlot0 = () =>
+      container.querySelectorAll<HTMLButtonElement>('[data-group-key="bucket:unread_done"] button.sidebar-overview-open')[0]!
+
+    assert.equal(unreadBtnAtSlot0().getAttribute('title'), '未读会话七')
+
+    // Real desktop double-click dispatches click(1) -> click(2) -> dblclick at the same slot.
+    // Even after click(1) opens #7 (and marks #7 viewed in store), #7 stays in slot 0 so click(2) & dblclick
+    // never land on #8 underneath, and the preceding two clicks never mutate #1 or #8.
+    await actClick(unreadBtnAtSlot0())
+    assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 7 })
+    assert.ok(container.querySelector('input.sidebar-rename-input') === null)
+    assert.equal(patches.length, 0)
+    await act(async () => {
+      store.updateLive((state) => ({
+        ...state,
+        conversations: state.conversations.map((conversation) =>
+          conversation.id === 7 ? { ...conversation, unread: false, stateChangeSeq: conversation.stateChangeSeq + 1 } : conversation,
+        ),
+      }))
+    })
+    assert.ok(container.querySelector('.sidebar-overview-item-unread_done[data-conversation-id="7"]') !== null)
+    assert.equal(unreadBtnAtSlot0().getAttribute('title'), '未读会话七')
+
+    await actClick(unreadBtnAtSlot0())
+    assert.ok(container.querySelector('input.sidebar-rename-input') === null)
+    assert.equal(patches.length, 0)
+    assert.equal(unreadBtnAtSlot0().getAttribute('title'), '未读会话七')
+
+    await act(async () => {
+      unreadBtnAtSlot0().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    })
+    const row7 = container.querySelector<HTMLElement>('[data-conversation-id="7"]')!
+    const input7 = row7.querySelector<HTMLInputElement>('input.sidebar-rename-input')!
+    assert.ok(input7 !== null && document.activeElement === input7)
+    assert.ok(container.querySelector('[data-conversation-id="8"] input.sidebar-rename-input') === null)
+
+    // Edit #7 and double-click #8 while #7's async PATCH is still pending:
+    // #7's commit must not disable or close #8's rename input.
+    await actType(input7, '已重命名七')
+    const btn8 = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="未读会话八"]')!
+    await act(async () => {
+      input7.blur()
+      btn8.focus()
+    })
+    await actClick(btn8)
+    await actClick(btn8)
+    await act(async () => {
+      btn8.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))
+    })
+    const input8 = container.querySelector<HTMLInputElement>('[data-conversation-id="8"] input.sidebar-rename-input')!
+    assert.ok(input8 !== null && input8.disabled === false)
+
+    firstPatchGate.resolve()
+    await waitForCondition(() => patches.length === 1)
+    assert.deepEqual(patches, [{ id: 7, title: '已重命名七' }])
+    const stillOpenInput8 = container.querySelector<HTMLInputElement>('[data-conversation-id="8"] input.sidebar-rename-input')!
+    assert.ok(stillOpenInput8 !== null && stillOpenInput8.disabled === false)
+  } finally {
+    firstPatchGate.resolve()
+    fetchStub.restore()
+  }
+})
+
+test('App mobile drawer swipe-left archive keeps Undo toast reachable and restores on Undo', async () => {
+  const width = 390
+  const height = 800
+  const origMatchMedia = window.matchMedia
+  const origWidth = window.innerWidth
+  const origHeight = window.innerHeight
+  const origHash = window.location.hash
+  const hd = window as Window & { happyDOM?: { setViewport?: (v: { width: number; height: number }) => void } }
+  const encoder = new TextEncoder()
+  const patches: Array<{ id: number; body: Record<string, unknown> }> = []
+  let pushSse: ((chunk: Uint8Array) => void) | null = null
+
+  hd.happyDOM?.setViewport?.({ width, height })
+  Object.defineProperty(window, 'innerWidth', { value: width, configurable: true })
+  window.matchMedia = ((media: string) => ({
+    matches: media.includes('max-width'),
+    media,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() { return false },
+  })) as typeof window.matchMedia
+  window.history.replaceState(null, '', '#/a/assistant')
+  resetStandbyDrafts()
+
+  const conv1 = conv({ id: 1, title: '激活对话', updatedAt: 2000 })
+  const conv2 = conv({ id: 2, title: '待归档会话', stateChangeSeq: 4, updatedAt: 1000 })
+  const fetchStub = stubFetchJson(
+    [
+      { match: '/api/auth/status', respond: { configured: true, authenticated: true } },
+      {
+        match: '/api/events',
+        respond: ({ signal }: RecordedFetchCall) =>
+          new Response(
+            hangingEventStream(
+              (send) => {
+                pushSse = send
+                send(
+                  encoder.encode(
+                    makeSnapshotFrame({ bootId: 'mobile-swipe-boot', seq: 1, conversations: [conv1, conv2] }),
+                  ),
+                )
+              },
+              { signal },
+            ),
+            { status: 200, headers: { 'Content-Type': 'text/event-stream' } },
+          ),
+      },
+      { match: '/api/profiles', respond: DEFAULT_PROFILES },
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: ({ url, json }: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(url)![1])
+          const body = (json ?? {}) as Record<string, unknown>
+          patches.push({ id, body })
+          const updated = { ...conv2, ...body, stateChangeSeq: (patches.length === 1 ? 5 : 6) }
+          pushSse?.(
+            encoder.encode(
+              `event: conversation.upsert\ndata: ${JSON.stringify({ seq: patches.length + 1, event: { type: 'conversation.upsert', conversation: updated } })}\n\n`,
+            ),
+          )
+          return updated
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+
+  try {
+    const mobileRoot = await mountDomRoot(e(App, { connectionBannerDelayMs: 60_000 }))
+    try {
+      await waitForCondition(() => mobileRoot.container.querySelector('.mobile-nav-toggle') !== null)
+      const toggleBtn = mobileRoot.container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
+      await actClick(toggleBtn)
+      await waitForCondition(() => findRowByTitle(mobileRoot.container, '待归档会话') !== null)
+
+      const row = findRowByTitle(mobileRoot.container, '待归档会话')
+      await dispatchTouch(row, 'touchstart', 210, 140)
+      await dispatchTouch(row, 'touchmove', 90, 141)
+      await dispatchTouch(row, 'touchend', 90, 141)
+      await flushMicrotasks()
+
+      assert.equal(patches[0]?.id, 2)
+      assert.deepEqual(patches[0]?.body.tags, [ARCHIVED_TAG])
+      const shell = mobileRoot.container.querySelector<HTMLElement>('.helmx-shell')!
+      assert.ok(shell.classList.contains('sidebar-open'))
+
+      const toastOverlay = mobileRoot.container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+      assert.ok(toastOverlay !== null)
+      const undoBtn = toastOverlay.querySelector<HTMLButtonElement>('button.toast-custom-action-btn')!
+      assert.ok(undoBtn !== null && (undoBtn.textContent?.includes('Undo') || undoBtn.textContent?.includes('撤销')))
+      await act(async () => {
+        undoBtn.focus()
+      })
+      const focusableWhileDrawerOpen = document.activeElement === undoBtn
+      await actClick(undoBtn)
+      await flushMicrotasks()
+      assert.equal(patches.length, 2)
+      assert.deepEqual(patches[1]?.body.tags, [])
+      assert.equal(toastOverlay.getAttribute('aria-hidden'), null)
+      assert.equal(toastOverlay.hasAttribute('inert'), false)
+      assert.equal(focusableWhileDrawerOpen, true)
+    } finally {
+      mobileRoot.unmount()
+    }
+  } finally {
+    resetStandbyDrafts()
+    fetchStub.restore()
+    window.matchMedia = origMatchMedia
+    Object.defineProperty(window, 'innerWidth', { value: origWidth, configurable: true })
+    hd.happyDOM?.setViewport?.({ width: origWidth, height: origHeight })
+    window.history.replaceState(null, '', origHash || '#')
   }
 })
