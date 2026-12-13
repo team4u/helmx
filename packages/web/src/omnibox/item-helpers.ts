@@ -2,6 +2,7 @@
  * Pure bilingual extraction and text helpers shared across Omnibox domain modules.
  */
 import { HELMX_LOCALES, resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/protocol/browser'
+import type { OmniboxItem } from './types.js'
 
 /** Extracts every non-empty localized variant from a `LocalizedText` for bilingual indexing. */
 export function extractLocalizedStrings(text: LocalizedText | undefined): string[] {
@@ -56,4 +57,23 @@ export function dedupeStrings(values: ReadonlyArray<string | undefined | null>):
     out.push(trimmed)
   }
   return out
+}
+
+export function canSplitOmniboxItem(item: OmniboxItem): boolean {
+  if (item.intent.type === 'navigate' || item.intent.type === 'workspace-file') return true
+  if (item.intent.type === 'activate-tab' || item.intent.type === 'reopen-closed-tab') {
+    return item.intent.splitTarget !== undefined
+  }
+  return false
+}
+
+export function canPreviewOmniboxItem(item: OmniboxItem): boolean {
+  if (item.intent.type === 'workspace-file') return true
+  if (item.conv !== undefined || item.kind === 'message') return true
+  return (
+    item.subtitle !== undefined ||
+    item.providerModels !== undefined ||
+    item.breadcrumb !== undefined ||
+    item.statusBadge !== undefined
+  )
 }

@@ -65,7 +65,7 @@ export const overviewOmniboxModule: OmniboxDomainModule = {
           surface: ctx.activeSurface,
           label: ctx.t('shell.overview.title'),
           icon: 'activity',
-          sectionOrder: ['conversations', 'messages', 'pages', 'commands', 'resources'],
+          sectionOrder: ['conversations', 'messages', 'files', 'pages', 'commands', 'resources'],
           emptyStateItems: buildOverviewPageItems(ctx).filter(
             (i) => i.id === 'builtin:overview-attention' || i.id === 'builtin:overview-archived',
           ),

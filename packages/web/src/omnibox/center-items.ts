@@ -104,6 +104,7 @@ export function omniboxCreateCommand(spec: OmniboxCreateCommandSpec, asContext: 
     breadcrumb: [spec.crumb],
     icon: 'plus',
     emptyStateVisible: asContext,
+    recentEligible: true,
     affinity: { surfaces: [spec.surface] },
     searchTerms: toSearchTerms({
       primary: [spec.title, ...(spec.primary ?? [])],

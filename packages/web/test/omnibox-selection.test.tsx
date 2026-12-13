@@ -203,4 +203,22 @@ describe('omnibox-selection', () => {
     assert.equal(latest().selectedIdx, 1)
     assert.equal(latest().selectedId, 'tab:2')
   })
+
+  test('stepSelection supports PageDown/PageUp clamped stepping without wrap', async () => {
+    const rows = Array.from({ length: 10 }, (_, idx) => makeRow(`row:${idx}`))
+    const { latest } = await renderSelection({ rows })
+    assert.equal(latest().selectedIdx, 0)
+
+    await act(async () => latest().stepSelection(6))
+    assert.equal(latest().selectedIdx, 6)
+
+    await act(async () => latest().stepSelection(6))
+    assert.equal(latest().selectedIdx, 9, 'PageDown clamps to last row')
+
+    await act(async () => latest().stepSelection(-6))
+    assert.equal(latest().selectedIdx, 3)
+
+    await act(async () => latest().stepSelection(-6))
+    assert.equal(latest().selectedIdx, 0, 'PageUp clamps to first row')
+  })
 })

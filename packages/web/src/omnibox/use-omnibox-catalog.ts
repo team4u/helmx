@@ -16,8 +16,11 @@ import {
   buildAsyncMessageItems,
   type OmniboxMessageHit,
 } from '../conversation/omnibox-contributor.js'
+import { isConversationArchived } from '../conversation/archive-model.js'
+import { openWorkspaceFileVerified } from '../conversation/preview-modal/workspace-file-opener.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
 import {
   commandActionPluginId,
   commandsForConversation,
@@ -31,6 +34,7 @@ import {
   useConversations,
   useCredentials,
   useGroupedUi,
+  useHelmxExternalStore,
   useLocationTargets,
   useModels,
   useNodes,
@@ -48,7 +52,9 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
+import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
@@ -67,6 +73,7 @@ import {
   type OmniboxSection,
   type ParsedOmniboxQuery,
 } from './types.js'
+import { buildAsyncWorkspaceFileItems, type OmniboxWorkspaceFileHit } from './workspace-files.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
@@ -78,6 +85,7 @@ export interface UseOmniboxCatalogOptions {
   expanded?: boolean
   asyncMessages: ReadonlyArray<OmniboxMessageHit>
   asyncPluginHits: ReadonlyArray<OmniboxPluginHit>
+  asyncWorkspaceFiles?: ReadonlyArray<OmniboxWorkspaceFileHit>
   asyncSuggestHits: ReadonlyArray<OmniboxPluginHit>
 }
 
@@ -111,6 +119,9 @@ export interface OmniboxCatalog {
   openShortcutsModal: () => void
   executeItem: (item: OmniboxItem, options?: ExecuteOmniboxItemOptions) => void
   closeWorkspaceTabFromOmnibox: (tabKey: string) => void
+  renameConversationFromOmnibox: (item: OmniboxItem, nextTitle: string) => Promise<boolean>
+  toggleArchiveConversationFromOmnibox: (item: OmniboxItem) => Promise<void>
+  copyTextFromOmnibox: (text: string) => void
   openDirectoryTarget: (target: ResolvedTarget) => void
   handleCloseAutoFocus: (event: Event) => void
 }
@@ -123,6 +134,7 @@ export function useOmniboxCatalog({
   expanded = false,
   asyncMessages,
   asyncPluginHits,
+  asyncWorkspaceFiles = [],
   asyncSuggestHits,
 }: UseOmniboxCatalogOptions): OmniboxCatalog {
   const conversations = useConversations()
@@ -145,6 +157,7 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions()
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
+  const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -350,6 +363,10 @@ export function useOmniboxCatalog({
     () => buildAsyncPluginResourceItems(asyncPluginHits, conversations, plugins, locale, groupedUi.screens),
     [asyncPluginHits, conversations, plugins, locale, groupedUi.screens],
   )
+  const asyncFileItems = useMemo(
+    () => buildAsyncWorkspaceFileItems(asyncWorkspaceFiles, activeConversation, t),
+    [asyncWorkspaceFiles, activeConversation, t],
+  )
   const asyncSuggestItems = useMemo(
     () => buildAsyncPluginResourceItems(asyncSuggestHits, conversations, plugins, locale, groupedUi.screens),
     [asyncSuggestHits, conversations, plugins, locale, groupedUi.screens],
@@ -373,6 +390,7 @@ export function useOmniboxCatalog({
         commandItems: domainCatalog.commandItems,
         conversationItems: domainCatalog.conversationItems,
         asyncPluginItems,
+        asyncFileItems,
         asyncMessageItems,
         asyncSuggestItems,
         frecencyEntries,
@@ -392,6 +410,7 @@ export function useOmniboxCatalog({
       activeSurface,
       domainCatalog,
       asyncPluginItems,
+      asyncFileItems,
       asyncMessageItems,
       asyncSuggestItems,
       frecencyEntries,
@@ -455,6 +474,25 @@ export function useOmniboxCatalog({
       }
       if (intent.type === 'preview') {
         setPreviewCmd({ pluginId: intent.pluginId, spec: intent.spec })
+        return
+      }
+      if (intent.type === 'workspace-file') {
+        skipCloseAutoFocusRef.current = true
+        close()
+        void openWorkspaceFileVerified(
+          {
+            conversationId: intent.conversationId,
+            path: intent.path,
+            ...(intent.startLine !== undefined ? { startLine: intent.startLine } : {}),
+            ...(intent.endLine !== undefined ? { endLine: intent.endLine } : {}),
+            mode: options?.forceSplit === true ? 'pinned' : 'preview',
+          },
+          {
+            openFilePreview: actions.openFilePreview,
+            pushNotice: actions.pushNotice,
+            t,
+          },
+        )
         return
       }
       if (intent.type === 'plugin-action') {
@@ -556,6 +594,82 @@ export function useOmniboxCatalog({
     [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, actions.closeWorkspaceTab, close],
   )
 
+  const renameConversationFromOmnibox = useCallback(
+    async (item: OmniboxItem, nextTitle: string): Promise<boolean> => {
+      const conv = item.conv
+      const trimmed = nextTitle.trim()
+      if (conv === undefined || trimmed === '') return false
+      if (trimmed === conv.title) return true
+      try {
+        await conversationsApi.patch(conv.id, { title: trimmed })
+        actions.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: t('conv.pane.conversationRenamed'),
+          target: { kind: 'conversation', conversationId: conv.id },
+        })
+        return true
+      } catch (err: unknown) {
+        actions.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('conv.pane.actionFailedTitle', { title: t('modals.omnibox.action.rename') }),
+          body: err instanceof Error ? err.message : String(err),
+          target: { kind: 'conversation', conversationId: conv.id },
+        })
+        return false
+      }
+    },
+    [actions, t],
+  )
+
+  const toggleArchiveConversationFromOmnibox = useCallback(
+    async (item: OmniboxItem): Promise<void> => {
+      const conv = item.conv
+      if (conv === undefined || !isConversationArchivable(conv)) return
+      const nextArchived = !isConversationArchived(conv)
+      try {
+        await executeSingleArchiveWithUndo({
+          conversation: conv,
+          targetArchived: nextArchived,
+          getConversation: externalStore?.getConversationSummary,
+          pushNotice: actions.pushNotice,
+          t,
+        })
+      } catch (err: unknown) {
+        actions.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: nextArchived ? t('conv.row.archiveFailed') : t('conv.row.restoreFailed'),
+          body: t('conv.row.errorBody', {
+            id: conv.id,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        })
+      }
+    },
+    [actions, externalStore, t],
+  )
+
+  const copyTextFromOmnibox = useCallback(
+    (text: string) => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(text).then(
+          () => {
+            actions.pushNotice({
+              type: 'notification',
+              level: 'info',
+              title: t('modals.omnibox.action.copiedPath'),
+              body: text,
+            })
+          },
+          () => {},
+        )
+      }
+    },
+    [actions, t],
+  )
+
   const openDirectoryTarget = useCallback(
     (target: ResolvedTarget) => {
       skipCloseAutoFocusRef.current = true
@@ -597,6 +711,9 @@ export function useOmniboxCatalog({
     openShortcutsModal,
     executeItem,
     closeWorkspaceTabFromOmnibox,
+    renameConversationFromOmnibox,
+    toggleArchiveConversationFromOmnibox,
+    copyTextFromOmnibox,
     openDirectoryTarget,
     handleCloseAutoFocus,
   }

@@ -95,6 +95,7 @@ export function buildRecentConversationItems(
     metaText: `#${conv.id}`,
     conv,
     emptyStateVisible: true,
+    recentEligible: true,
     affinity: {
       surfaces: ['overview'],
       conversationId: conv.id,
@@ -122,6 +123,7 @@ export function buildLocalConversationItems(
     subtitle: t('modals.palette.convSnippet', { id: conv.id, profileId: conv.profileId }),
     metaText: `#${conv.id}`,
     conv,
+    recentEligible: true,
     affinity: {
       surfaces: ['overview'],
       conversationId: conv.id,
@@ -216,6 +218,7 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
       shortcut: formatModShortcut('I'),
       icon: 'message-square',
       emptyStateVisible: false,
+      recentEligible: true,
       affinity: {
         surfaces: ['conversation', 'agent'],
         ...(activeConversation !== undefined ? { conversationId: activeConversation.id } : {}),
@@ -255,6 +258,7 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
     breadcrumb: [workbenchCrumb],
     icon: 'package',
     emptyStateVisible: false,
+    recentEligible: true,
     affinity: {
       surfaces: ['conversation'],
       conversationId: activeConversation.id,
@@ -293,6 +297,7 @@ function buildWorkbenchCommandItems(ctx: OmniboxDomainBuildContext): OmniboxItem
       breadcrumb: [workbenchCrumb, pluginName],
       icon: panel.spec.icon ?? 'panel-right',
       emptyStateVisible: false,
+      recentEligible: true,
       affinity: {
         surfaces: ['conversation'],
         conversationId: activeConversation.id,
@@ -447,7 +452,7 @@ function describeConversationSurface(ctx: OmniboxDomainBuildContext): OmniboxAct
       surface: activeSurface,
       label,
       icon: 'message-square',
-      sectionOrder: ['conversations', 'messages', 'commands', 'pages', 'resources'],
+      sectionOrder: ['conversations', 'files', 'messages', 'commands', 'pages', 'resources'],
       ...(workbenchEmptyItems.length > 0 ? { emptyStateItems: workbenchEmptyItems } : {}),
     }
   }
@@ -466,7 +471,7 @@ function describeConversationSurface(ctx: OmniboxDomainBuildContext): OmniboxAct
       surface: activeSurface,
       label,
       icon: 'bot',
-      sectionOrder: ['conversations', 'commands', 'pages', 'messages', 'resources'],
+      sectionOrder: ['conversations', 'commands', 'pages', 'files', 'messages', 'resources'],
       ...(sameProfileRecent.length > 0 ? { emptyStateItems: sameProfileRecent } : {}),
     }
   }

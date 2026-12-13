@@ -32,6 +32,9 @@
   max-width: 640px;
   max-height: min(76dvh, calc(var(--palette-vvh, 100dvh) - 32px), 600px);
 }
+.palette-modal.has-item-preview {
+  max-width: min(920px, 94vw);
+}
 
 .palette-header,
 .omnibox-scope-bar {
@@ -56,12 +59,17 @@
 .omnibox-context-pill.is-suspended { opacity: 0.55; }
 .omnibox-context-pill-label { cursor: default; overflow: hidden; }
 .omnibox-context-toggle-btn { max-width: 168px; }
+.omnibox-scope-bar-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.omnibox-preview-toggle-btn { color: var(--fg-muted); flex-shrink: 0; }
+.omnibox-preview-toggle-btn.is-active { color: var(--accent); background: var(--accent-bg); }
 
 .omnibox-context-pill-text,
 .omnibox-context-toggle-text,
 .dir-picker-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 
 .palette-searching { padding: 0; font-size: 11.5px; white-space: nowrap; flex-shrink: 0; }
+.omnibox-split-body { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; overflow: hidden; }
+.omnibox-split-body > .palette-body { flex: 1 1 0%; min-width: 0; }
 .palette-body { padding: 6px; gap: 4px; overscroll-behavior: contain; }
 .palette-listbox { display: flex; flex-direction: column; gap: 2px; }
 .palette-listbox .nav-item { flex-shrink: 0; height: auto; }
@@ -104,7 +112,8 @@
 .omnibox-status-slot { width: 14px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 
 .omnibox-secondary-btn,
-.omnibox-close-tab-btn {
+.omnibox-close-tab-btn,
+.omnibox-row-more-btn {
   opacity: 0;
   pointer-events: none;
   flex-shrink: 0;
@@ -114,7 +123,12 @@
 .omnibox-row.nav-item-active .omnibox-secondary-btn,
 .omnibox-row:focus-within .omnibox-secondary-btn,
 .omnibox-row.nav-item-active .omnibox-close-tab-btn,
-.omnibox-row:focus-within .omnibox-close-tab-btn { opacity: 1; pointer-events: auto; }
+.omnibox-row:focus-within .omnibox-close-tab-btn,
+.omnibox-row.nav-item-active .omnibox-row-more-btn,
+.omnibox-row:focus-within .omnibox-row-more-btn { opacity: 1; pointer-events: auto; }
+
+.omnibox-rename-form { display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; }
+.omnibox-rename-input { flex: 1 1 auto; min-width: 0; }
 
 .palette-listbox .nav-item.nav-item-active {
   background: var(--bg-hover);
@@ -197,6 +211,135 @@
   color: var(--fg);
 }
 .palette-preview-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.omnibox-item-preview {
+  flex: 0 0 46%;
+  max-width: 440px;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-2);
+  background: var(--bg-subtle);
+  min-height: 0;
+}
+.omnibox-item-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-2);
+  flex-shrink: 0;
+  min-width: 0;
+}
+.omnibox-item-preview-title-wrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1; }
+.omnibox-item-preview-title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.omnibox-item-preview-meta { font-size: 11.5px; color: var(--fg-muted); flex-shrink: 0; }
+.omnibox-item-preview-close-wrap { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+.omnibox-preview-back-mobile { display: none; }
+.omnibox-item-preview-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overscroll-behavior: contain;
+}
+.omnibox-item-preview-body:focus-visible {
+  outline: none;
+  box-shadow: inset 2px 0 0 0 var(--border-focus);
+}
+.omnibox-item-preview-crumb,
+.omnibox-preview-note { font-size: 11.5px; color: var(--fg-muted); }
+.omnibox-preview-subtitle { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--fg); overflow-wrap: anywhere; }
+.omnibox-preview-file-wrap,
+.omnibox-preview-conv-wrap,
+.omnibox-preview-generic { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.omnibox-preview-path-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  min-width: 0;
+}
+.omnibox-preview-path {
+  font-size: 11.5px;
+  color: var(--fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.omnibox-preview-code {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+  color: var(--fg);
+}
+.omnibox-preview-kv { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--fg-muted); min-width: 0; }
+.omnibox-preview-snippet {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.omnibox-preview-turns { display: flex; flex-direction: column; gap: 6px; }
+.omnibox-preview-turn {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-elevated);
+  border: 1px solid var(--line-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.omnibox-preview-turn-role { flex-shrink: 0; margin-top: 2px; color: var(--fg-muted); }
+.omnibox-preview-turn-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.omnibox-preview-models { display: flex; flex-wrap: wrap; gap: 4px; }
+.omnibox-item-preview-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line-2);
+  background: var(--bg);
+  flex-shrink: 0;
+}
 
 .palette-hit-content { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
 .palette-hit-snippet {
@@ -298,7 +441,9 @@
 
 @media (hover: hover) {
   .omnibox-row:hover .omnibox-secondary-btn,
-  .omnibox-row:hover .omnibox-close-tab-btn { opacity: 1; pointer-events: auto; }
+  .omnibox-row:hover .omnibox-close-tab-btn,
+  .omnibox-row:hover .omnibox-row-more-btn { opacity: 1; pointer-events: auto; }
+  .omnibox-preview-toggle-btn:hover { color: var(--fg); }
   .palette-listbox .nav-item:hover,
   .palette-listbox .nav-item.nav-item-active:hover { background: var(--bg-hover); color: var(--fg); }
   .omnibox-view-all-btn:hover,
@@ -309,7 +454,8 @@
 
 @media (hover: none) {
   .omnibox-secondary-btn,
-  .omnibox-close-tab-btn { opacity: 1; pointer-events: auto; }
+  .omnibox-close-tab-btn,
+  .omnibox-row-more-btn { opacity: 1; pointer-events: auto; }
 }
 
 /* ==========================================================================
@@ -411,6 +557,13 @@
       calc(var(--palette-vvh, 100dvh) - 16px)
     );
   }
+  .palette-search-wrap { flex-wrap: wrap; }
+  .palette-search-box { flex: 1 1 180px; }
+  .omnibox-scope-bar { flex-wrap: wrap; }
+  .omnibox-split-body.has-preview > .palette-body { display: none; }
+  .omnibox-item-preview { flex: 1 1 auto; max-width: none; min-width: 0; border-left: none; }
+  .omnibox-preview-back-mobile { display: inline-flex; }
+  .omnibox-preview-close-desktop { display: none; }
   .helmx-modal.shortcuts-modal { width: 100vw; max-width: 100vw; max-height: 90dvh; }
   .helmx-modal.dir-picker-modal { width: 100%; max-width: 100%; height: min(620px, 86dvh); max-height: 90dvh; }
   .dir-picker-body { height: auto; max-height: none; }
@@ -420,4 +573,9 @@
 
 @media (max-width: 680px), (hover: none) and (pointer: coarse) {
   .palette-footer { display: none; }
+  .omnibox-row { min-height: 44px; }
+  .palette-close-btn { min-height: 32px; padding: 0 8px; }
+  .omnibox-row-more-btn,
+  .omnibox-close-tab-btn { min-width: 32px; min-height: 32px; }
+  .omnibox-secondary-btn { min-height: 28px; }
 }
