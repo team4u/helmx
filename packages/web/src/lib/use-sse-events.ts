@@ -59,7 +59,7 @@ import {
 } from '../conversation/standby-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
-import { modalConversationId, type ToastNotice } from './types.js'
+import { modalConversationId, type SseRecoveryMode, type ToastNotice } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -565,6 +565,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
     let controller: AbortController | undefined
     let connecting = false
     let immediateReconnect = false
+    let hadLiveSession = false
     let lastDataAt = 0
 
     const syncFacade = {
@@ -578,6 +579,10 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       connecting = true
       lastDataAt = Date.now()
       controller = new AbortController()
+      store.setSseConnectionMeta({
+        ssePhase: hadLiveSession || retry > 0 ? 'reconnecting' : 'connecting',
+        sseReconnectAttempt: retry,
+      })
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
       try {
         const auth = captureAuthTokenSnapshot()
@@ -612,8 +617,20 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
         const announceLive = (): void => {
           if (streamState.liveAnnounced) return
           streamState.liveAnnounced = true
-          store.setSseConnected(true)
-          store.setConnectionError(null)
+          const recoveryMode: SseRecoveryMode | null =
+            hadLiveSession || retry > 0 || store.getAuthSlice().connectionError !== null
+              ? (streamState.mode === 'resumed' ? 'resumed' : 'snapshot')
+              : null
+          hadLiveSession = true
+          store.runInBatch(() => {
+            store.setSseConnected(true)
+            store.setConnectionError(null)
+            store.setSseConnectionMeta({
+              ssePhase: 'connected',
+              sseReconnectAttempt: 0,
+              sseLastRecoveryMode: recoveryMode,
+            })
+          })
         }
         const ctx: FrameHandlerContext = {
           store,
@@ -669,10 +686,18 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
           if (immediateReconnect) {
             immediateReconnect = false
             retry = 0
+            store.setSseConnectionMeta({
+              ssePhase: 'reconnecting',
+              sseReconnectAttempt: 1,
+            })
             void connect()
           } else {
             const backoff = computeReconnectBackoffMs(retry)
             retry += 1
+            store.setSseConnectionMeta({
+              ssePhase: 'reconnecting',
+              sseReconnectAttempt: retry,
+            })
             timer = setTimeout(() => {
               timer = undefined
               void connect()
@@ -682,7 +707,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       }
     }
 
-    const wakeup = (): void => {
+    const wakeup = (opts?: { force?: boolean }): void => {
       if (!active || immediateReconnect) return
       if (timer !== undefined) {
         clearTimeout(timer)
@@ -692,7 +717,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
         return
       }
       if (connecting && controller !== undefined) {
-        if (Date.now() - lastDataAt >= sseClientTimings.staleWakeupMs) {
+        if (opts?.force === true || Date.now() - lastDataAt >= sseClientTimings.staleWakeupMs) {
           immediateReconnect = true
           controller.abort()
         }
@@ -701,6 +726,8 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
       retry = 0
       void connect()
     }
+
+    store.registerSseWakeup(wakeup)
 
     const onOnline = (): void => {
       wakeup()
@@ -715,6 +742,7 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
     void connect()
     return () => {
       active = false
+      store.registerSseWakeup(null)
       if (timer !== undefined) clearTimeout(timer)
       if (typeof window !== 'undefined') window.removeEventListener('online', onOnline)
       if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
