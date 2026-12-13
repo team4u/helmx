@@ -525,8 +525,10 @@ function connectMultiplexStream(
       }
       if (!res.ok || !res.body) throw new Error(await responseErrorMessage(res))
 
+      const pendingSnapshots = new Set<string>()
       for (const item of items) {
         if (!item.entry.alive || !hasHolders(item.entry) || item.entry.terminated !== undefined) continue
+        pendingSnapshots.add(item.id)
         const changed = item.entry.error !== undefined || !item.entry.connected
         item.entry.error = undefined
         item.entry.permanentError = undefined
@@ -582,8 +584,9 @@ function connectMultiplexStream(
           return
         }
         if (frame.action === 'snapshot') {
-          // 重连/建流对齐：收到有效 snapshot 帧后再清零退避计数，并按 tuple 重置 seq 基线与快照。
-          stream.retry = 0
+          // 重连/建流对齐：仅当本批所有订阅元组均收齐有效 snapshot 后才清零退避计数，防止半截流锁死在最小退避间隔。
+          pendingSnapshots.delete(tupleId)
+          if (pendingSnapshots.size === 0) stream.retry = 0
           entry.lastSeq = frame.seq as number
           if (applyDoc(entry, doc)) notify(entry)
           return

@@ -11,8 +11,12 @@
  */
 import type { EventStreamFrame, EventStreamHandle, EventStreamSink } from '@helmx/kernel'
 
-/** Max unread bytes during the streaming phase (default 1 MiB; slow clients are closed explicitly rather than queued unboundedly). */
-export const DEFAULT_MAX_PENDING_BYTES = 1024 * 1024
+/**
+ * Max unread live bytes during the streaming phase (default 4 MiB, strictly above the kernel's
+ * 2 MiB single-document cap plus SSE framing headroom; slow clients are closed explicitly rather
+ * than queued unboundedly).
+ */
+export const DEFAULT_MAX_PENDING_BYTES = 4 * 1024 * 1024
 
 /** SSE idle heartbeat interval in ms (default 15s; comment lines go through the unified byte backpressure; <= 0 disables). */
 export const DEFAULT_KEEPALIVE_MS = 15_000
@@ -245,10 +249,11 @@ function closeControllerQuietly(controller: ReadableStreamDefaultController<Uint
 /**
  * Open one kernel event stream as an SSE `Response`: the controller is the kernel's sink, so `open` subscribes and samples
  * the handshake synchronously before the stream exists (no frame lost between subscription and snapshot). `open` failures
- * propagate to the caller after the kernel unsubscribed; the stream `start` then writes the handshake, stages replay for
- * pull-paced draining and calls `goLive()`, which releases buffered newer frames and joins the transient senders.
- * Keepalive starts once replay drains (or immediately when there is nothing to replay). Request abort, `cancel`, runtime
- * shutdown and `closeFor*` all converge on the same idempotent teardown from either side.
+ * propagate to the caller after the kernel unsubscribed; the stream `start` writes the leading handshake frame synchronously,
+ * stages any remaining multi-target handshake frames ahead of `replay` for pull-paced draining (preventing multiplexed
+ * snapshots from tripping `maxPendingBytes` before the consumer reads) and calls `goLive()`, which releases buffered newer
+ * frames and joins the transient senders. Keepalive starts once staged frames drain (or immediately when nothing is staged).
+ * Request abort, `cancel`, runtime shutdown and `closeFor*` all converge on the same idempotent teardown from either side.
  */
 export function eventStreamResponse(
   open: (sink: EventStreamSink) => EventStreamHandle,
@@ -259,13 +264,16 @@ export function eventStreamResponse(
   const opened = open(stream)
   handle = opened
   return stream.toResponse(() => {
-    for (const frame of opened.handshake) {
-      if (!stream.write(encodeSseFrame(frame))) {
-        stream.close()
-        return
-      }
+    const handshakeChunks = opened.handshake.map(encodeSseFrame)
+    if (handshakeChunks.length > 0 && !stream.write(handshakeChunks[0]!)) {
+      stream.close()
+      return
     }
-    stream.beginReplayFlush(opened.replay.map(encodeSseFrame))
+    const stagedChunks = [
+      ...handshakeChunks.slice(1),
+      ...opened.replay.map(encodeSseFrame),
+    ]
+    stream.beginReplayFlush(stagedChunks)
     if (!opened.goLive()) return
     if (!stream.flushing) stream.startKeepalive()
   })
