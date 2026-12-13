@@ -25,8 +25,13 @@ body,
   font-family: var(--font-sans);
   font-size: 13.5px;
   line-height: 1.55;
+  font-kerning: normal;
   -webkit-font-smoothing: antialiased;
   user-select: text;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 html,
@@ -173,6 +178,17 @@ button,
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--fg-subtle) transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 

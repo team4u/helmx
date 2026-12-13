@@ -89,8 +89,8 @@
   display: grid;
   align-items: center;
   gap: 6px 14px;
-  min-height: 44px;
-  padding: 10px 10px 10px 14px;
+  min-height: var(--list-row-min-h, 44px);
+  padding: var(--list-row-pad-y, 10px) 10px var(--list-row-pad-y, 10px) 14px;
   box-sizing: border-box;
 }
 
@@ -116,8 +116,8 @@
 
 .helmx-list-compact .helmx-list-row-trigger,
 .helmx-list-compact .helmx-list-row-static {
-  min-height: 36px;
-  padding: 7px 10px 7px 12px;
+  min-height: var(--list-row-compact-min-h, 36px);
+  padding: var(--list-row-compact-pad-y, 7px) 10px var(--list-row-compact-pad-y, 7px) 12px;
   gap: 4px 10px;
 }
 
@@ -237,6 +237,19 @@
   .helmx-list-row:hover .helmx-list-row-actions,
   .helmx-list-row:focus-within .helmx-list-row-actions {
     opacity: 1;
+  }
+}
+
+@media (hover: none) {
+  .helmx-list-row-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-list-row,
+  .helmx-list-row-actions {
+    transition: none;
   }
 }
 
