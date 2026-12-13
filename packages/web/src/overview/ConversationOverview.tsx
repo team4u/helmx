@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
@@ -58,6 +58,28 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 }
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
+const OVERVIEW_CARD_INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, label, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="option"], [role="tab"], [role="slider"], [role="menuitem"], [role="link"]'
+
+function shouldActivateOverviewCardClick(event: MouseEvent<HTMLElement>): boolean {
+  if (event.defaultPrevented) return false
+  if (typeof window !== 'undefined') {
+    const selection = window.getSelection?.()
+    if (selection !== null && selection !== undefined && selection.isCollapsed !== true && selection.toString().length > 0) {
+      const { anchorNode, focusNode } = selection
+      if ((anchorNode !== null && event.currentTarget.contains(anchorNode)) ||
+          (focusNode !== null && event.currentTarget.contains(focusNode))) {
+        return false
+      }
+    }
+  }
+  const target = event.target
+  if (target instanceof Element) {
+    const interactive = target.closest(OVERVIEW_CARD_INTERACTIVE_SELECTOR)
+    if (interactive !== null && event.currentTarget.contains(interactive)) return false
+  }
+  return true
+}
 
 function OverviewLiveDurationReadout({
   waitingSince,
@@ -260,7 +282,9 @@ const OverviewCardView = memo(function OverviewCardView({
   return (
     <article
       className={`overview-card overview-card-${card.bucket}${selected ? ' is-selected' : ''}`}
-      onClick={activateCard}
+      onClick={(e) => {
+        if (shouldActivateOverviewCardClick(e)) activateCard()
+      }}
       {...contextMenu.triggerProps}
     >
       <div className="overview-card-head">
@@ -916,7 +940,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   ) : null
 
   const automationPartitionSection =
-    !isArchivedView && sourceFilter === 'human' && partitionAutomatedCards.length > 0 ? (
+    !isArchivedView && !batch.batchMode && visibleCards.length > 0 && sourceFilter === 'human' && partitionAutomatedCards.length > 0 ? (
       <ScreenSection
         key="partition:automated"
         className="overview-section overview-automation-partition"
@@ -1259,33 +1283,30 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           </div>
         </div>
       ) : visibleCards.length === 0 ? (
-        <>
-          <div className="overview-grid">
-            {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
-              <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
-            ) : (
-              <div className="overview-empty">
-                <span>
-                  {t(
-                    isArchivedView && archivedCards.length === 0
-                      ? 'shell.overview.emptyArchived'
-                      : 'shell.overview.emptyFiltered',
-                  )}
-                </span>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  icon="rotate-ccw"
-                  className="overview-clear-filters"
-                  onClick={clearAllFilters}
-                >
-                  {t('shell.overview.clearFilters')}
-                </Button>
-              </div>
-            )}
-          </div>
-          {automationPartitionSection}
-        </>
+        <div className="overview-grid">
+          {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
+            <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
+          ) : (
+            <div className="overview-empty">
+              <span>
+                {t(
+                  isArchivedView && archivedCards.length === 0
+                    ? 'shell.overview.emptyArchived'
+                    : 'shell.overview.emptyFiltered',
+                )}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="rotate-ccw"
+                className="overview-clear-filters"
+                onClick={clearAllFilters}
+              >
+                {t('shell.overview.clearFilters')}
+              </Button>
+            </div>
+          )}
+        </div>
       ) : showSectionHeaders ? (
         <div
           ref={cardStageRef}

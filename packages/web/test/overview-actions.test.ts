@@ -8,10 +8,12 @@ import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
   OVERVIEW_BATCH_PATCH_CONCURRENCY,
+  clearErrorBatchNotice,
   markConversationsRead,
   resolveErrorJumpTarget,
   resolveUnreadFinalResultTarget,
 } from '../src/overview/overview-actions-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -696,5 +698,45 @@ test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJum
     const jumpBtn = cardById(container, 23)?.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')
     assert.ok(jumpBtn !== undefined && jumpBtn !== null)
     assert.equal(jumpBtn.textContent, 'Open latest update')
+  })
+
+  // clearErrorBatchNotice distinguishes full success from partial/full failure.
+  const enT = createWebTranslator('en')
+  const okErrNotice = clearErrorBatchNotice({ attempted: 2, fulfilled: 2, rejected: 0 }, enT)
+  assert.equal(okErrNotice.level, 'info')
+  assert.equal(okErrNotice.title, 'Dismissed errors')
+
+  // Guard surface click when text is selected inside a card, and hide automation partition in batch/empty modes.
+  const mixedStore = overviewStore({
+    conversations: [
+      conv({ id: 1, title: '人类任务', status: 'idle', createdAt: 9000 }),
+      conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 }),
+    ],
+    primaryTarget: { kind: 'overview' },
+  })
+  await withOverview(mixedStore, async ({ container }) => {
+    assert.ok(container.querySelector('.overview-automation-partition') !== null)
+    const card = cardById(container, 1)!
+    const titleEl = card.querySelector('.overview-card-title')!
+    const textNode = titleEl.firstChild!
+    const range = document.createRange()
+    range.setStart(textNode, 0)
+    range.setEnd(textNode, 2)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    await actClick(card)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'text selection on card prevents accidental navigation')
+    sel.removeAllRanges()
+
+    const toggle = container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!
+    await actClick(toggle)
+    assert.ok(container.querySelector('.overview-automation-partition') === null, 'batch mode hides automation partition')
+    await actClick(toggle)
+
+    await act(async () => {
+      mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-automation-partition') === null, 'empty filtered state hides automation partition')
   })
 })
