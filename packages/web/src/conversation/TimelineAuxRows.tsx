@@ -136,7 +136,6 @@ export function PluginCard({
       {isQueued && conversation !== undefined ? (
         <TimelineQueuedHead
           mode={item.queuedMode!}
-          origin={item.origin ?? 'agent'}
           submissionId={subId}
           conversation={conversation}
           onPromoteQueued={onPromoteQueued}

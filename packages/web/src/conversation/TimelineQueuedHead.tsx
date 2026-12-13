@@ -1,9 +1,9 @@
 /**
- * Shared queued-status header (`steer` / `followUp` / paused + agent report promotion button)
+ * Shared queued-status header (`steer` / `followUp` / paused + promote-to-steer button)
  * reused by both `TimelineHumanMessage` and queued `PluginCard`.
  */
 import { useState } from 'react'
-import type { ConversationSummary, InputOrigin } from '@helmx/protocol/browser'
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Button, HelmxIcon } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -19,7 +19,6 @@ function queuedModeText(mode: 'steer' | 'followUp', t: WebMessageTranslator): st
 
 export interface TimelineQueuedHeadProps {
   mode: 'steer' | 'followUp'
-  origin: InputOrigin
   submissionId: string
   conversation: ConversationSummary
   onPromoteQueued?: (subId: string) => Promise<void>
@@ -27,7 +26,6 @@ export interface TimelineQueuedHeadProps {
 
 export function TimelineQueuedHead({
   mode,
-  origin,
   submissionId,
   conversation,
   onPromoteQueued,
@@ -41,7 +39,6 @@ export function TimelineQueuedHead({
     conversation.contextUsage?.compacting !== true
   const canPromoteQueued =
     mode === 'followUp' &&
-    origin === 'agent' &&
     !isPausedQueue &&
     onPromoteQueued !== undefined
 

@@ -6,7 +6,7 @@
  * - Expandable large editor (button + Mod+Shift+E / Esc)
  * - Session-scoped draft recovery & searchable input history popover
  * - Read-only node/cwd telemetry & busy mode visibility (desktop vs mobile/touch)
- * - Unified busy send controls (Stop + Steer SplitButton + dropdown) & live ComposerQueueBar (promote / edit / cancel)
+ * - Unified busy send controls (Stop + Steer SplitButton + dropdown), ArrowUp queue recall & no duplicate queue bar above composer
  * - Per-file upload failure Retry / Dismiss + explicit model switch notices
  * - Mobile toolbar quick triggers (@ / /) & visualViewport soft-keyboard coordination
  */
@@ -473,15 +473,9 @@ describe('composer experience upgrades', () => {
     }
   })
 
-  test('locked node/cwd telemetry row displays offline warning and busy queue bar handles promote, edit, and cancel', async () => {
-    const origPromote = conversationsApi.promote
+  test('locked node/cwd telemetry row displays offline warning, omits composer queue bar, keeps split controls, and recalls latest queued input on ArrowUp', async () => {
     const origWithdraw = conversationsApi.withdraw
-    const promoted: Array<{ id: number; sub: string | number }> = []
     const withdrawn: Array<{ id: number; sub: string | number }> = []
-    conversationsApi.promote = (async (id, sub) => {
-      promoted.push({ id, sub })
-      return { status: 'promoted' }
-    }) as typeof conversationsApi.promote
     conversationsApi.withdraw = (async (id, sub) => {
       withdrawn.push({ id, sub })
       return { status: 'withdrawn' }
@@ -518,67 +512,19 @@ describe('composer experience upgrades', () => {
       assert.ok(telemetryRow.textContent?.includes('/srv/project'))
       assert.ok(telemetryRow.textContent?.includes('Enter steers'))
 
-      // ComposerQueueBar lists both items, uses registered edit-3 icon (never hollow circle fallback), promotes followUp -> steer, edits -> withdraws into composer, cancels q2
-      const queueBar = m.host.querySelector<HTMLElement>('.composer-queue-bar')!
-      assert.ok(queueBar !== null)
-      assert.equal(queueBar.querySelectorAll('.composer-queue-item').length, 2)
-      const badgeTexts = [...queueBar.querySelectorAll('.composer-queue-badge')].map((el) => el.textContent?.trim())
-      assert.deepEqual(badgeTexts, ['Queued', 'Steer'])
-      const editSvg = queueBar.querySelector<SVGElement>('.composer-queue-edit-btn svg')
-      assert.ok(editSvg !== null)
-      assert.equal(editSvg.classList.contains('lucide-circle'), false)
-      assert.equal(editSvg.classList.contains('lucide-pen-line'), true)
+      // Composer no longer renders a duplicate queue bar above the input; timeline is the sole queue view
+      assert.ok(m.host.querySelector('.composer-queue-bar') === null)
+      assert.ok(m.host.querySelector('.composer-abort-button') !== null)
 
-      const promoteBtn = queueBar.querySelector<HTMLButtonElement>('.composer-queue-promote-btn')!
-      await actClick(promoteBtn)
-      assert.deepEqual(promoted, [{ id: 30, sub: '501' }])
-      assert.ok(store.getNotices().some((n) => n.title.includes('Promoted to steer')))
-
-      // Editing a queued item locks the entire row (mutually exclusive with promote/cancel) while withdraw is in flight
-      let resolveEditWithdraw!: (res: { status: 'withdrawn' }) => void
-      const editWithdrawPromise = new Promise<{ status: 'withdrawn' }>((resolve) => {
-        resolveEditWithdraw = resolve
-      })
-      let withdrawCallsDuringEdit = 0
-      conversationsApi.withdraw = (async (id, sub) => {
-        withdrawCallsDuringEdit += 1
-        withdrawn.push({ id, sub })
-        if (sub === '501') return editWithdrawPromise
-        return { status: 'withdrawn' }
-      }) as typeof conversationsApi.withdraw
-
-      const editButtons = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-edit-btn')
-      await actClick(editButtons[0]!)
-      assert.equal(withdrawCallsDuringEdit, 1)
-      const cancelButtonsWhileLocked = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-cancel-btn')
-      const promoteBtnWhileLocked = queueBar.querySelector<HTMLButtonElement>('.composer-queue-promote-btn')!
-      assert.equal(editButtons[0]!.disabled, true)
-      assert.equal(cancelButtonsWhileLocked[0]!.disabled, true)
-      assert.equal(cancelButtonsWhileLocked[1]!.disabled, true)
-      assert.equal(promoteBtnWhileLocked.disabled, true)
-      // Clicking locked cancel/promote must not trigger concurrent API calls
-      await actClick(cancelButtonsWhileLocked[0]!)
-      await actClick(promoteBtnWhileLocked)
-      assert.equal(withdrawCallsDuringEdit, 1)
-      assert.equal(promoted.length, 1)
-
-      await act(async () => {
-        resolveEditWithdraw({ status: 'withdrawn' })
-        await editWithdrawPromise
-      })
+      // ArrowUp on an empty draft still recalls the latest queued input into the composer draft
+      const ta = findVisibleComposerEditor(m.host)!
+      ta.focus()
+      await actKey(ta, 'ArrowUp')
       await flushAct()
-      assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), 'first followUp check')
-
-      const cancelButtons = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-cancel-btn')
-      assert.equal(cancelButtons[1]!.disabled, false)
-      await actClick(cancelButtons[1]!)
-      assert.ok(withdrawn.some((w) => w.sub === '501'))
-      assert.ok(withdrawn.some((w) => w.sub === '502'))
-      assert.ok(store.getNotices().some((n) => n.title.includes('cancelled')))
-
+      assert.deepEqual(withdrawn, [{ id: 30, sub: '502' }])
+      assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), 'second steer note')
       assert.ok(m.host.querySelector('.composer-split-main') !== null)
     } finally {
-      conversationsApi.promote = origPromote
       conversationsApi.withdraw = origWithdraw
       m.unmount()
     }
@@ -1469,12 +1415,7 @@ describe('composer experience upgrades', () => {
         assert.ok(mNarrow.host.querySelector('.composer-mode-badge') === null)
         assert.equal(ta.placeholder, '插话或排队指令…')
         assert.doesNotMatch(ta.placeholder, /Enter|Ctrl|⌘/)
-
-        const queueBar = mNarrow.host.querySelector<HTMLElement>('.composer-queue-bar')!
-        const zhBadges = [...queueBar.querySelectorAll('.composer-queue-badge')].map((el) => el.textContent?.trim())
-        assert.deepEqual(zhBadges, ['排队', '插话'])
-        assert.equal(queueBar.querySelector('.composer-queue-promote-btn')?.getAttribute('title'), '转为插话')
-        assert.equal(queueBar.querySelector('.composer-queue-edit-btn svg')?.classList.contains('lucide-pen-line'), true)
+        assert.ok(mNarrow.host.querySelector('.composer-queue-bar') === null)
 
         await act(async () => setComposerText(ta, '测试'))
         const splitMain = mNarrow.host.querySelector<HTMLButtonElement>('.composer-split-main')!

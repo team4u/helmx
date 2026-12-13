@@ -16,12 +16,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   HelmxIcon,
-  PopoverAnchor,
-  PopoverContent,
-  PopoverRoot,
   StatusLight,
 } from '@helmx/ui'
-import { AppearancePreferencesPanel } from '../ui/AppearancePreferencesPanel.js'
+import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -398,7 +395,7 @@ export function MobileBottomNav({
             <DropdownMenuSeparator />
             <DropdownMenuLabel>{t('shell.mobileNav.toolsSection')}</DropdownMenuLabel>
             <DropdownMenuItem icon="sliders" onSelect={() => { pendingAction.current = 'preferences' }}>
-              {t('ui.appearance.label')}
+              {t('shell.mobileNav.preferences')}
             </DropdownMenuItem>
             <DropdownMenuItem icon="maximize-2" onSelect={() => { pendingAction.current = 'focus' }}>
               {t('shell.focusMode.enter')}
@@ -413,24 +410,19 @@ export function MobileBottomNav({
           </DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenu>
-      <PopoverRoot open={menu === 'preferences'} onOpenChange={(open) => { if (!open) setMenu(null) }}>
-        <PopoverAnchor virtualRef={settingsRef} />
-        <PopoverContent
-          portalled
-          className="preferences-popover"
-          aria-label={t('ui.appearance.label')}
-          side="top"
-          align="end"
-          sideOffset={8}
-          collisionPadding={8}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault()
-            if (document.activeElement === document.body) settingsRef.current?.focus({ preventScroll: true })
-          }}
-        >
-          <AppearancePreferencesPanel />
-        </PopoverContent>
-      </PopoverRoot>
+      <AppearanceMenuButton
+        open={menu === 'preferences'}
+        onOpenChange={(open) => {
+          if (!open) setMenu(null)
+        }}
+        anchorRef={settingsRef}
+        returnFocusRef={settingsRef}
+        hideTrigger
+        menuSide="top"
+        menuAlign="end"
+        sideOffset={8}
+        portalContainer={portalContainer}
+      />
     </nav>
   )
 }

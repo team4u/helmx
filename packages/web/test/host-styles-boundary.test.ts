@@ -353,6 +353,7 @@ const RUNTIME_CSS_VAR_ALLOWLIST: Readonly<Record<string, string>> = {
   '--radix-popper-transform-origin': 'Radix Popper runtime CSS custom property for popover/dropdown/tooltip/select enter origin',
   '--radix-popper-available-height': 'Radix Popper size middleware sets it inline on the content wrapper (the height available on the chosen side)',
   '--radix-popover-trigger-width': 'Radix Popover runtime CSS custom property for the measured trigger width',
+  '--radix-popover-content-available-width': 'Radix Popover runtime CSS custom property for the available content width on the chosen side',
   '--radix-popover-content-available-height': 'Radix Popover runtime CSS custom property for the available content height on the chosen side',
   '--radix-select-trigger-width': 'Radix Select runtime CSS custom property',
   '--radix-select-content-available-width': 'Radix Select runtime CSS custom property',

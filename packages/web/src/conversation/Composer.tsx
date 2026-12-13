@@ -35,7 +35,6 @@ import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
 import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
-import { ComposerQueueBar } from './ComposerQueueBar.js'
 import { useComposerShellWiring } from './composer-shell-props.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
@@ -466,12 +465,6 @@ export const Composer = memo(function Composer({
           aboveBox: (
             <>
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
-              <ComposerQueueBar
-                conversation={conversation}
-                active={staged}
-                busyAction={sendState.sendInFlight}
-                onEditQueued={sendState.withdrawQueuedInput}
-              />
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />

@@ -252,7 +252,6 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
       {item.queuedMode !== undefined ? (
         <TimelineQueuedHead
           mode={item.queuedMode}
-          origin={item.origin}
           submissionId={queuedSubmissionId(item.entryId)}
           conversation={conversation}
           onPromoteQueued={onPromoteQueued}

@@ -501,8 +501,8 @@ describe('mobile-bottom-nav', () => {
     const settingsItems = [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')]
     assert.ok(settingsItems.some((el) => el.textContent?.includes('Models & credentials')))
     assert.ok(settingsItems.some((el) => el.textContent?.includes('Plugin Center')))
-    assert.ok(settingsItems.some((el) => el.textContent?.includes('Command palette')))
-    assert.ok(settingsItems.some((el) => el.textContent?.includes('Switch theme')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Global search')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Preferences')))
     assert.ok(settingsItems.some((el) => el.textContent?.includes('Focus mode')))
 
     const modelsItem = settingsItems.find((el) => el.textContent?.includes('Models & credentials'))!
@@ -549,9 +549,9 @@ describe('mobile-bottom-nav', () => {
     )!
     assert.equal(zhModels.getAttribute('data-checked'), 'true')
 
-    // Command palette tool keeps focus in palette modal (not stolen by Settings trigger)
+    // Global search tool keeps focus in palette modal (not stolen by Settings trigger)
     const zhPalette = [...zhMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes('命令面板'),
+      el.textContent?.includes('全局搜索'),
     )!
     await actClick(zhPalette)
     await waitForCondition(() => document.querySelector('.palette-modal') !== null)
@@ -561,18 +561,22 @@ describe('mobile-bottom-nav', () => {
     await actKey(document.querySelector<HTMLElement>('.palette-modal')!, 'Escape')
     await waitForCondition(() => document.querySelector('.palette-modal') === null)
 
-    // Switch theme tool toggles theme
-    const prevTheme = document.documentElement.dataset.theme
+    // Preferences tool opens anchored preferences popover and returns focus to Settings trigger on Escape
     await act(async () => {
       settingsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
-    await actClick(
-      [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find((el) =>
-        el.textContent?.includes('切换主题'),
-      )!,
-    )
-    await waitForCondition(() => document.documentElement.dataset.theme !== prevTheme)
+    const zhPrefsItem = [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find((el) =>
+      el.textContent?.includes('偏好设置'),
+    )!
+    assert.ok(zhPrefsItem !== undefined)
+    await actClick(zhPrefsItem)
+    await waitForCondition(() => host.querySelector('.appearance-preferences-popover') !== null)
+    const mobilePrefsPopover = host.querySelector<HTMLElement>('.appearance-preferences-popover')!
+    await actKey(mobilePrefsPopover, 'Escape')
+    await waitForCondition(() => host.querySelector('.appearance-preferences-popover') === null)
+    await flushMacrotask(0)
+    assert.ok(document.activeElement === settingsTrigger)
 
     // Focus mode tool hides bottom nav & restores topbar [N] alongside exit button
     await act(async () => {

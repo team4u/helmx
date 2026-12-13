@@ -7,13 +7,16 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationEntry, ConversationLive, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import { TooltipProvider } from '@helmx/ui'
 import { groupUiContributions } from '../src/lib/types.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { buildTimelineItems, queuedAgentTextCollapse } from '../src/conversation/timeline-model.js'
 import { buildConversationOutline } from '../src/conversation/outline-model.js'
 import { resolveContainmentClass } from '../src/conversation/timeline-containment-model.js'
+import { ConversationPane } from '../src/conversation/ConversationPane.js'
 import { ConversationTimeline } from '../src/conversation/ConversationTimeline.js'
 import { conversationsApi } from '../src/lib/api.js'
+import { findVisibleComposerEditor, readComposerText, waitForComposerEditor } from './helpers/composer-editor-harness.js'
 import { actClick, flushAct, withMountedRoot, type MountedDomRoot } from './helpers/dom-harness.js'
 import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
@@ -378,7 +381,7 @@ test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助�
   assert.notEqual(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(), containerWidthPx: 800 }, true), '')
 })
 
-test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染转为插话按钮，且 human/agent 排队均支持编辑与丢弃', async () => {
+test('HumanMessage & ConversationTimeline: 运行中 followUp（agent 与 human）均渲染转为插话按钮，steer 与 idle 暂停态不渲染，且排队项均支持编辑与丢弃', async () => {
   const origPromote = conversationsApi.promote
   const promotes: Array<{ id: number; submissionId: string | number }> = []
   conversationsApi.promote = async (id, submissionId) => {
@@ -401,11 +404,15 @@ test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲
   try {
     await withTimeline({ conversation: baseConv, live }, async ({ host, renderConv }) => {
       const flushBtns = host.querySelectorAll<HTMLButtonElement>('button.msg-queued-promote-btn')
-      assert.equal(flushBtns.length, 1)
+      assert.equal(flushBtns.length, 2)
       assert.equal(host.querySelectorAll('button[aria-label="Discard queued message"]').length, 3)
       assert.equal(host.querySelectorAll('button[aria-label="Withdraw queue and edit"]').length, 3)
       await actClick(flushBtns[0]!)
-      assert.deepEqual(promotes, [{ id: 1, submissionId: 51 }])
+      await actClick(flushBtns[1]!)
+      assert.deepEqual(promotes, [
+        { id: 1, submissionId: 51 },
+        { id: 1, submissionId: 53 },
+      ])
 
       await renderConv({ ...baseConv, status: 'idle' })
       assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0)
@@ -561,6 +568,151 @@ test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/fol
     )
   } finally {
     conversationsApi.promote = origPromote
+    resetPluginClientCache()
+  }
+})
+
+test('ConversationPane: 运行中人类排队消息与子代理插件卡仅在时间线按序呈现（无输入框队列栏），支持转为插话/撤回并编辑/取消，暂停态保留 QueuedIdleNotice', async () => {
+  const origPromote = conversationsApi.promote
+  const origWithdraw = conversationsApi.withdraw
+  const origContinue = conversationsApi.continue
+  const promotes: Array<{ id: number; submissionId: string | number }> = []
+  const withdraws: Array<{ id: number; submissionId: string | number }> = []
+  const continues: number[] = []
+  conversationsApi.promote = async (id, submissionId) => {
+    promotes.push({ id, submissionId })
+    return { status: 'promoted' }
+  }
+  conversationsApi.withdraw = async (id, submissionId) => {
+    withdraws.push({ id, submissionId })
+    return { status: 'withdrawn' }
+  }
+  conversationsApi.continue = async (id) => {
+    continues.push(id)
+    return { submissionId: 'cont-pane-1' }
+  }
+
+  const rendererUi: PluginUiContribution[] = [
+    {
+      pluginId: 'ext:reports',
+      surface: 'timeline.renderer',
+      spec: {
+        id: 'pane-queued-report-card',
+        kinds: ['helmx.input'],
+        matchMeta: { renderer: 'ext:pane-queued-report' },
+        client: { module: 'index.tsx', export: 'PaneQueuedReportCard' },
+      },
+    },
+  ]
+  seedPluginClientModule('ext:reports', 'index.tsx', {
+    PaneQueuedReportCard: (props: { entry: ConversationEntry }) => {
+      const data = props.entry.data as { text?: string; meta?: { title?: string } } | undefined
+      return e('div', { 'data-testid': 'pane-queued-report-card' }, data?.meta?.title ?? data?.text ?? 'card')
+    },
+  })
+
+  const workingConv = makeConv({ title: '时间线唯一排队表达', status: 'working' })
+  const live: ConversationLive = {
+    conversationId: 1,
+    text: '',
+    tools: [],
+    updatedAt: 40,
+    queuedInputs: [
+      { id: 'pane-q-human-1', submissionId: '701', text: '人类排队跟进消息', mode: 'followUp', origin: 'human', createdAt: 10 },
+      {
+        id: 'pane-q-agent-card',
+        submissionId: '702',
+        text: '子代理完成汇报',
+        mode: 'followUp',
+        origin: 'agent',
+        createdAt: 20,
+        meta: { renderer: 'ext:pane-queued-report', title: 'Subagent Report Card' },
+      },
+      { id: 'pane-q-human-2', submissionId: '703', text: '待取消排队消息', mode: 'steer', origin: 'human', createdAt: 30 },
+    ],
+  }
+  const store = makeTestStore({
+    conversations: [workingConv],
+    conversationDetails: {
+      1: {
+        ...workingConv,
+        entries: [{ id: '1', kind: 'helmx.input', data: { text: '初始任务', origin: 'human' } }],
+      },
+    },
+    conversationLives: { 1: live },
+    uiContributions: rendererUi,
+    plugins: [
+      makePlugin({
+        id: 'ext:reports',
+        name: 'Reports',
+        version: '0.1.0',
+        status: 'active',
+        clientHashes: { 'index.tsx': 'seeded' },
+      }),
+    ],
+    primaryTarget: { kind: 'conversation', conversationId: 1 },
+  })
+
+  try {
+    await withMountedRoot(
+      e(HostStoreProviders, { value: store }, e(TooltipProvider, null, e(ConversationPane, { conversationId: 1 }))),
+      async ({ host }) => {
+        await waitForComposerEditor(host)
+        await flushAct()
+
+        // 输入框上方不渲染重复待发送队列栏
+        assert.ok(host.querySelector('.composer-queue-bar') === null)
+
+        // 时间线主线按先后顺序呈现人类 followUp、子代理插件卡与后续排队消息
+        const orderedQueued = [...host.querySelectorAll<HTMLElement>('.msg-human-pill-queued, [data-testid="pane-queued-report-card"]')]
+        assert.equal(orderedQueued.length, 3)
+        assert.ok(orderedQueued[0]!.textContent?.includes('人类排队跟进消息'))
+        assert.ok(orderedQueued[1]!.textContent?.includes('Subagent Report Card'))
+        assert.ok(orderedQueued[2]!.textContent?.includes('待取消排队消息'))
+
+        // 人类 followUp 排队消息支持转为插话与撤回并编辑（回填输入框）
+        const humanFollowRow = orderedQueued[0]!.closest('.msg-human-row')!
+        const promoteBtn = humanFollowRow.querySelector<HTMLButtonElement>('button.msg-queued-promote-btn')!
+        assert.ok(promoteBtn !== null)
+        await actClick(promoteBtn)
+        assert.deepEqual(promotes, [{ id: 1, submissionId: 701 }])
+
+        const editBtn = humanFollowRow.querySelector<HTMLButtonElement>('button[aria-label="Withdraw queue and edit"]')!
+        assert.ok(editBtn !== null)
+        await actClick(editBtn)
+        await flushAct()
+        assert.ok(withdraws.some((w) => w.id === 1 && String(w.submissionId) === '701'))
+        assert.equal(readComposerText(findVisibleComposerEditor(host)!), '人类排队跟进消息')
+
+        // 人类排队消息支持取消/丢弃
+        const humanSteerRow = orderedQueued[2]!.closest('.msg-human-row')!
+        assert.ok(humanSteerRow.querySelector('button.msg-queued-promote-btn') === null)
+        const discardBtn = humanSteerRow.querySelector<HTMLButtonElement>('button[aria-label="Discard queued message"]')!
+        assert.ok(discardBtn !== null)
+        await actClick(discardBtn)
+        assert.ok(withdraws.some((w) => w.id === 1 && String(w.submissionId) === '703'))
+
+        // 暂停态保留时间线 QueuedIdleNotice 且仍无输入框队列栏、隐藏转为插话按钮
+        act(() => {
+          store.updateLive((prev) => ({
+            ...prev,
+            conversations: prev.conversations.map((c) => (c.id === 1 ? { ...c, status: 'idle' as const } : c)),
+          }))
+        })
+        await flushAct()
+        assert.ok(host.querySelector('.composer-queue-bar') === null)
+        assert.equal(host.querySelectorAll('button.msg-queued-promote-btn').length, 0)
+        assert.match(host.textContent ?? '', /Paused with 3 queued message\(s\)\./)
+        const sendNowBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Send the queued messages now"]')!
+        assert.ok(sendNowBtn !== null)
+        await actClick(sendNowBtn)
+        assert.deepEqual(continues, [1])
+      },
+    )
+  } finally {
+    conversationsApi.promote = origPromote
+    conversationsApi.withdraw = origWithdraw
+    conversationsApi.continue = origContinue
     resetPluginClientCache()
   }
 })

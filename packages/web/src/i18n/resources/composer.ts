@@ -557,21 +557,7 @@ export const composerMessages = {
     'zh-CN': '运行中：Enter 插话 · {modEnter} 排队',
   },
 
-  // ---- Busy queue panel & controls ----
-  'composer.queue.header': { en: 'Queued ({count})', 'zh-CN': '待发送队列 ({count})' },
-  'composer.queue.toggleExpand': { en: 'Toggle queue list', 'zh-CN': '展开或收起队列' },
-  'composer.queue.modeSteer': { en: 'Steer', 'zh-CN': '插话' },
-  'composer.queue.modeFollowUp': { en: 'Queued', 'zh-CN': '排队' },
-  'composer.queue.modePaused': { en: 'Paused', 'zh-CN': '已暂停' },
-  'composer.queue.promoteAction': {
-    en: 'Promote to steer',
-    'zh-CN': '转为插话',
-  },
-  'composer.queue.editAction': { en: 'Withdraw and edit', 'zh-CN': '撤回并编辑' },
-  'composer.queue.cancelAction': { en: 'Cancel queued message', 'zh-CN': '取消排队消息' },
-  'composer.queue.cancelDone': { en: 'Queued message cancelled', 'zh-CN': '已取消排队消息' },
-  'composer.queue.promoteDone': { en: 'Promoted to steer', 'zh-CN': '已转为插话' },
-  'composer.queue.attachmentsCount': { en: '{count} attachments', 'zh-CN': '{count} 个附件' },
+  // ---- Context reference count label ----
   'composer.queue.referencesCount': { en: '{count} refs', 'zh-CN': '{count} 个引用' },
 
   // ---- Model switch confirmation ----

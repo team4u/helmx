@@ -68,6 +68,7 @@ export const shellMessages = {
   'shell.mobileNav.settingsSection': { en: 'System settings', 'zh-CN': '系统设置' },
   'shell.mobileNav.toolsSection': { en: 'Tools', 'zh-CN': '工具' },
   'shell.mobileNav.noApps': { en: 'No views available', 'zh-CN': '暂无可用视图' },
+  'shell.globalSearch': { en: 'Global search', 'zh-CN': '全局搜索' },
   'shell.mobileNav.commandPalette': { en: 'Command palette', 'zh-CN': '命令面板' },
   'shell.mobileNav.preferences': { en: 'Preferences', 'zh-CN': '偏好设置' },
   'shell.mobileNav.preferencesAria': {
