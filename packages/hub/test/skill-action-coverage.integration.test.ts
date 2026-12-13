@@ -51,6 +51,8 @@ const NON_AGENT_PUBLIC_ACTIONS: Readonly<Record<string, string>> = {
     'Human-facing temporary /btw in-place promotion to permanent human conversation for Web strip / CLI',
   'builtin:btw.join':
     'Human-facing selective join of settled /btw side-thread reply back to the parent conversation for Web strip / CLI',
+  'builtin:workflow.mark_read':
+    'Human-facing unread-clear control for settled standalone workflow runs in Web Activity Overview / RunDrawer / CLI',
 }
 
 /** Core domains intentionally covered by `core:host` (`helmx-cli`) rather than separate domain skills. */

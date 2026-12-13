@@ -26,6 +26,7 @@ import {
   type ComposerCompletionSource,
   type MarkdownCodeBlockSpec,
   type PluginSlotContributionSpec,
+  type ScreenActivitySpec,
   type ScreenSpec,
   type ScreenWorkspaceTabItemStatusSpec,
   type ScreenWorkspaceTabsSpec,
@@ -76,6 +77,20 @@ const ScreenWorkspaceTabsSchema = TB.strictObj({
   itemStatus: Type.Optional(ScreenWorkspaceTabItemStatusSchema),
 })
 
+const ScreenActivitySchema = TB.strictObj({
+  doc: CompleterDocName,
+  itemsField: Type.Optional(CompleterItemsField),
+  itemParam: Type.Optional(ScreenParamKey),
+  defaultParams: Type.Optional(
+    Type.Record(ScreenParamKey, TB.pattern(UI_SPEC_PATTERNS.searchKeyword, { minLength: 1, maxLength: 256 }), {
+      minProperties: 1,
+      maxProperties: 16,
+      additionalProperties: false,
+    }),
+  ),
+  quietNotify: Type.Optional(Type.Boolean()),
+})
+
 const CommandPaletteSpecSchema = Type.Object({
   slash: Type.Optional(TB.pattern(UI_SPEC_PATTERNS.commandSlash)),
   acceptsArgs: Type.Optional(Type.Boolean()),
@@ -94,6 +109,7 @@ const CommandPaletteSpecSchema = Type.Object({
 const ScreenSpecSchema = Type.Object({
   keywords: Type.Optional(Keywords),
   workspaceTabs: Type.Optional(ScreenWorkspaceTabsSchema),
+  activity: Type.Optional(ScreenActivitySchema),
 })
 
 const SettingsPanelSpecSchema = Type.Object({ keywords: Type.Optional(Keywords) })
@@ -190,7 +206,8 @@ const _uiSchemaParityLocks: [
   >,
   AssertExact<Static<typeof ScreenWorkspaceTabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
   AssertExact<Static<typeof ScreenWorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
-  AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs'>>,
+  AssertExact<Static<typeof ScreenActivitySchema>, ScreenActivitySpec>,
+  AssertExact<Static<typeof ScreenSpecSchema>, Pick<ScreenSpec, 'keywords' | 'workspaceTabs' | 'activity'>>,
   AssertExact<Static<typeof SettingsPanelSpecSchema>, Pick<SettingsPanelSpec, 'keywords'>>,
   AssertExact<Static<typeof PluginSlotTargetSchema>, Pick<PluginSlotContributionSpec, 'target'>>,
   AssertExact<Static<typeof TimelineRendererMatchMetaSchema>, NonNullable<TimelineRendererSpec['matchMeta']>>,
@@ -204,5 +221,5 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 void _uiSchemaParityLocks

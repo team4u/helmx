@@ -17,6 +17,7 @@ import type {
   LocalizedText,
   PluginDocHandle,
   PluginSessionDocHandle,
+  ScreenActivityItem,
 } from '@helmx/protocol'
 import {
   type WorkflowRunSessionDocState,
@@ -38,9 +39,21 @@ export const MAX_RUNS_SHARD_BYTES = 1_536 * 1024
 export const MAX_RUN_BADGE_ENTRIES = 200
 /** 全局 runs-signal 活跃进度心跳节流间隔（ms）。 */
 const RUNS_SIGNAL_THROTTLE_MS = 1_000
+/** 独立运行未读终态滑窗上限（超限淘汰最早未读条目）。 */
+const MAX_UNREAD_STANDALONE_RUNS = 50
+/** runs-signal 投影至全局活动总览的独立运行条目上限。 */
+const MAX_WORKFLOW_ACTIVITY_ITEMS = 50
+const ACTIVITY_SUBTITLE_MAX_CHARS = 120
 
 const ERROR_PREVIEW_MAX_CHARS = 1024
 const DESCRIPTION_PREVIEW_MAX_CHARS = 512
+
+const WORKFLOW_ACTIVITY_LABELS = {
+  blocked: { en: 'Awaiting approval', 'zh-CN': '等待审批' },
+  working: { en: 'Running', 'zh-CN': '运行中' },
+  failed: { en: 'Failed', 'zh-CN': '执行失败' },
+  done: { en: 'Completed', 'zh-CN': '已完成' },
+} as const satisfies Record<'blocked' | 'working' | 'failed' | 'done', LocalizedText>
 
 export interface WorkflowLocalizedBadgeEntry {
   count: number
@@ -59,12 +72,26 @@ export interface RunsProjection {
   isStopping(): boolean
   /** AskDoc 创建/结算后按语义键幂等刷新 runs-signal（计数不变、仅等待审批状态变化时同样推进 rev）。 */
   refreshRunsSignal(): void
+  /** 将单条未读终态独立运行标记为已读，返回实际清除条数（0 或 1）。 */
+  markStandaloneRunRead(runId: string): number
+  /** 将全部未读终态独立运行标记为已读，返回实际清除条数。 */
+  markAllStandaloneRunsRead(): number
   reprojectOnConversationTreeChange(): void
   reprojectOnConversationDeleted(deletedConversationId?: number, purgedRunIds?: readonly string[]): void
 }
 
 function truncateSingleLine(text: string, maxChars: number): string {
   return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
+}
+
+function firstLinePreview(raw: string | undefined, maxChars = ACTIVITY_SUBTITLE_MAX_CHARS): string | undefined {
+  if (raw === undefined) return undefined
+  const firstLine = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0)
+  if (firstLine === undefined) return undefined
+  return truncateSingleLine(firstLine, maxChars)
 }
 
 export function slimProjectedRun(run: WorkflowRunSummary): WorkflowRunSummary {
@@ -206,6 +233,11 @@ interface RunsSignalCounts {
   standaloneBlockedCount: number
 }
 
+interface RunsSignalState {
+  counts: RunsSignalCounts
+  activityItems: ScreenActivityItem[]
+}
+
 /** 独立运行归属的会话 ID：载体会话 + 节点会话（与运行列表 `resolveRunDisplayStatus` 同判据）。 */
 function standaloneRunConversationIds(
   run: Pick<WorkflowRunSummary, 'carrierConversationId' | 'nodes'>,
@@ -218,8 +250,8 @@ function standaloneRunConversationIds(
   return ids
 }
 
-function runsSignalKey(counts: RunsSignalCounts): string {
-  return `${counts.runningCount}:${counts.standaloneRunningCount}:${counts.standaloneBlockedCount}`
+function runsSignalKey(state: RunsSignalState): string {
+  return `${state.counts.runningCount}:${state.counts.standaloneRunningCount}:${state.counts.standaloneBlockedCount}:${JSON.stringify(state.activityItems)}`
 }
 
 /** 工作流库入口语义色：等待审批 > 运行中 > 静息（宿主 SidebarBadgeTone 子集）。 */
@@ -227,6 +259,45 @@ function runsSignalTone(counts: RunsSignalCounts): WorkflowRunsSignalDocState['t
   if (counts.standaloneBlockedCount > 0) return 'warn'
   if (counts.standaloneRunningCount > 0) return 'accent'
   return 'neutral'
+}
+
+function compareRunsDesc(a: WorkflowRunSummary, b: WorkflowRunSummary): number {
+  return b.createdAt - a.createdAt || a.id.localeCompare(b.id)
+}
+
+function standaloneActivityTitle(run: WorkflowRunSummary): string {
+  const presetName = run.presetName?.trim()
+  if (presetName !== undefined && presetName !== '') return presetName
+  const name = run.name.trim()
+  return name !== '' ? name : run.id
+}
+
+function standaloneRemoteNodeSubtitle(run: WorkflowRunSummary): string | undefined {
+  const nodeId = run.nodeId?.trim()
+  return nodeId !== undefined && nodeId !== '' && nodeId !== 'local' ? nodeId : undefined
+}
+
+function buildStandaloneActivityItem(
+  run: WorkflowRunSummary,
+  tone: 'blocked' | 'working' | 'failed' | 'done',
+): ScreenActivityItem {
+  let subtitle: string | undefined
+  if (tone === 'blocked' || tone === 'working') {
+    subtitle = standaloneRemoteNodeSubtitle(run)
+  } else if (tone === 'failed') {
+    subtitle = firstLinePreview(run.error)
+  } else {
+    const rawPreview =
+      run.resultPreview ?? (run.result !== undefined ? formatResultPreview(run.result) : undefined)
+    subtitle = firstLinePreview(rawPreview)
+  }
+  return {
+    id: run.id,
+    title: standaloneActivityTitle(run),
+    ...(subtitle !== undefined ? { subtitle } : {}),
+    statusTone: tone,
+    statusLabel: WORKFLOW_ACTIVITY_LABELS[tone],
+  }
 }
 
 export function createRunsProjection(deps: {
@@ -248,11 +319,13 @@ export function createRunsProjection(deps: {
   const childrenByConv = new Map<number, Set<number>>()
   let conversationTreeFingerprint = ''
 
-  // 轻量全局信号文档状态（恒定 < 120 字节，驱动工作流库实时刷新与入口语义色）。
+  // 轻量全局信号文档状态（驱动工作流库实时刷新、入口语义色与全局活动总览）。
   let signalRev = 0
   let lastSignalCountsKey = ''
   let lastSignalAt = 0
   let signalTimer: ReturnType<typeof setTimeout> | undefined
+  // 内存瞬态未读独立运行集合（不持久化，避免重启后历史终态刷屏）。
+  const unreadStandaloneRunIds = new Set<string>()
 
   function clearSignalTimer(): void {
     if (signalTimer !== undefined) {
@@ -261,7 +334,41 @@ export function createRunsProjection(deps: {
     }
   }
 
-  function currentRunningCounts(): RunsSignalCounts {
+  function trackUnreadStandaloneRun(runId: string): void {
+    unreadStandaloneRunIds.delete(runId)
+    unreadStandaloneRunIds.add(runId)
+    while (unreadStandaloneRunIds.size > MAX_UNREAD_STANDALONE_RUNS) {
+      const oldest = unreadStandaloneRunIds.values().next().value
+      if (oldest === undefined) break
+      unreadStandaloneRunIds.delete(oldest)
+    }
+  }
+
+  function isEligibleUnreadStandaloneRun(run: WorkflowRunSummary | undefined): run is WorkflowRunSummary {
+    return (
+      run !== undefined &&
+      run.conversationId === undefined &&
+      run.resumedByRunId === undefined &&
+      (run.status === 'completed' || run.status === 'failed')
+    )
+  }
+
+  function updateUnreadStandaloneRun(prev: WorkflowRunSummary | undefined, run: WorkflowRunSummary): boolean {
+    if (run.conversationId !== undefined) {
+      return unreadStandaloneRunIds.delete(run.id)
+    }
+    if (run.resumedByRunId !== undefined || run.status === 'running' || run.status === 'aborted') {
+      return unreadStandaloneRunIds.delete(run.id)
+    }
+    if (prev?.status === 'running' && (run.status === 'completed' || run.status === 'failed')) {
+      const had = unreadStandaloneRunIds.has(run.id)
+      trackUnreadStandaloneRun(run.id)
+      return !had
+    }
+    return false
+  }
+
+  function currentRunsSignalState(): RunsSignalState {
     const counts: RunsSignalCounts = { runningCount: 0, standaloneRunningCount: 0, standaloneBlockedCount: 0 }
     const standaloneRuns: WorkflowRunSummary[] = []
     for (const run of runsById.values()) {
@@ -270,58 +377,87 @@ export function createRunsProjection(deps: {
       if (run.conversationId === undefined) standaloneRuns.push(run)
     }
     counts.standaloneRunningCount = standaloneRuns.length
-    if (standaloneRuns.length === 0) return counts
 
-    // 仅在存在独立运行时读取一次会话快照：归属会话有待处理 AskDoc 即等待审批。
-    const ownerIds = new Set(standaloneRuns.flatMap(standaloneRunConversationIds))
-    const awaitingConversationIds = new Set<number>()
-    for (const conversation of deps.listConversations()) {
-      if (ownerIds.has(conversation.id) && (conversation.pendingAskCount > 0 || conversation.status === 'blocked')) {
-        awaitingConversationIds.add(conversation.id)
+    const blockedStandalone: WorkflowRunSummary[] = []
+    const workingStandalone: WorkflowRunSummary[] = []
+    if (standaloneRuns.length > 0) {
+      // 仅在存在独立运行时读取一次会话快照：归属会话有待处理 AskDoc 即等待审批。
+      const ownerIds = new Set(standaloneRuns.flatMap(standaloneRunConversationIds))
+      const awaitingConversationIds = new Set<number>()
+      for (const conversation of deps.listConversations()) {
+        if (ownerIds.has(conversation.id) && (conversation.pendingAskCount > 0 || conversation.status === 'blocked')) {
+          awaitingConversationIds.add(conversation.id)
+        }
+      }
+      for (const run of standaloneRuns) {
+        if (standaloneRunConversationIds(run).some((id) => awaitingConversationIds.has(id))) {
+          counts.standaloneBlockedCount++
+          blockedStandalone.push(run)
+        } else {
+          workingStandalone.push(run)
+        }
       }
     }
-    for (const run of standaloneRuns) {
-      if (standaloneRunConversationIds(run).some((id) => awaitingConversationIds.has(id))) {
-        counts.standaloneBlockedCount++
-      }
+
+    const unreadFailed: WorkflowRunSummary[] = []
+    const unreadCompleted: WorkflowRunSummary[] = []
+    for (const runId of unreadStandaloneRunIds) {
+      const run = runsById.get(runId)
+      if (!isEligibleUnreadStandaloneRun(run)) continue
+      if (run.status === 'failed') unreadFailed.push(run)
+      else unreadCompleted.push(run)
     }
-    return counts
+
+    blockedStandalone.sort(compareRunsDesc)
+    workingStandalone.sort(compareRunsDesc)
+    unreadFailed.sort(compareRunsDesc)
+    unreadCompleted.sort(compareRunsDesc)
+
+    const activityItems: ScreenActivityItem[] = [
+      ...blockedStandalone.map((run) => buildStandaloneActivityItem(run, 'blocked')),
+      ...workingStandalone.map((run) => buildStandaloneActivityItem(run, 'working')),
+      ...unreadFailed.map((run) => buildStandaloneActivityItem(run, 'failed')),
+      ...unreadCompleted.map((run) => buildStandaloneActivityItem(run, 'done')),
+    ].slice(0, MAX_WORKFLOW_ACTIVITY_ITEMS)
+
+    return { counts, activityItems }
   }
 
-  function writeSignalDoc(counts: RunsSignalCounts): void {
+  function writeSignalDoc(state: RunsSignalState): void {
     clearSignalTimer()
     if (stopping || runsSignalDoc === undefined) return
     const now = Date.now()
     signalRev += 1
-    lastSignalCountsKey = runsSignalKey(counts)
+    lastSignalCountsKey = runsSignalKey(state)
     lastSignalAt = now
     runsSignalDoc.set({
       rev: signalRev,
-      runningCount: counts.runningCount,
-      standaloneRunningCount: counts.standaloneRunningCount,
-      tone: runsSignalTone(counts),
+      runningCount: state.counts.runningCount,
+      standaloneRunningCount: state.counts.standaloneRunningCount,
+      tone: runsSignalTone(state.counts),
+      activityItems: state.activityItems,
       updatedAt: now,
     })
   }
 
   function publishRunsSignal(immediate: boolean): void {
     if (stopping || runsSignalDoc === undefined) return
-    const counts = currentRunningCounts()
-    if (immediate || runsSignalKey(counts) !== lastSignalCountsKey) {
-      writeSignalDoc(counts)
+    const state = currentRunsSignalState()
+    if (immediate || runsSignalKey(state) !== lastSignalCountsKey) {
+      writeSignalDoc(state)
       return
     }
-    if (counts.runningCount === 0) return
+    if (state.counts.runningCount === 0) return
     const elapsed = Date.now() - lastSignalAt
     if (elapsed >= RUNS_SIGNAL_THROTTLE_MS) {
-      writeSignalDoc(counts)
+      writeSignalDoc(state)
       return
     }
     if (signalTimer === undefined) {
       signalTimer = setTimeout(() => {
         signalTimer = undefined
         if (stopping) return
-        writeSignalDoc(currentRunningCounts())
+        writeSignalDoc(currentRunsSignalState())
       }, RUNS_SIGNAL_THROTTLE_MS - elapsed)
       signalTimer.unref?.()
     }
@@ -329,8 +465,24 @@ export function createRunsProjection(deps: {
 
   function refreshRunsSignal(): void {
     if (stopping || runsSignalDoc === undefined) return
-    const counts = currentRunningCounts()
-    if (runsSignalKey(counts) !== lastSignalCountsKey) writeSignalDoc(counts)
+    const state = currentRunsSignalState()
+    if (runsSignalKey(state) !== lastSignalCountsKey) writeSignalDoc(state)
+  }
+
+  function markStandaloneRunRead(runId: string): number {
+    if (stopping) return 0
+    if (!unreadStandaloneRunIds.delete(runId)) return 0
+    refreshRunsSignal()
+    return 1
+  }
+
+  function markAllStandaloneRunsRead(): number {
+    if (stopping) return 0
+    const cleared = unreadStandaloneRunIds.size
+    if (cleared === 0) return 0
+    unreadStandaloneRunIds.clear()
+    refreshRunsSignal()
+    return cleared
   }
 
   // 幂等写缓存：每会话 runs SHA-256 摘要、每会话 badge 与最近活跃时间戳。
@@ -341,6 +493,7 @@ export function createRunsProjection(deps: {
   let badgesInitialized = false
 
   function evictRunFromIndex(runId: string): void {
+    unreadStandaloneRunIds.delete(runId)
     const existing = runsById.get(runId)
     if (existing === undefined) return
     runsById.delete(runId)
@@ -387,6 +540,12 @@ export function createRunsProjection(deps: {
     runsById.clear()
     directRunsByConv.clear()
     for (const run of deps.listRuns()) indexRun(run)
+    // 启动/全量对齐绝不把历史终态补标为未读；同时剔除已删除、被接管或不再合格的瞬态未读 ID。
+    for (const runId of [...unreadStandaloneRunIds]) {
+      if (!isEligibleUnreadStandaloneRun(runsById.get(runId))) {
+        unreadStandaloneRunIds.delete(runId)
+      }
+    }
     hydrated = true
   }
 
@@ -574,13 +733,16 @@ export function createRunsProjection(deps: {
     if (stopping) return
     if (!hydrated) {
       hydrateFromListRuns()
+      const prev = runsById.get(run.id)
       indexRun(run)
+      updateUnreadStandaloneRun(prev, run)
       projectAll()
       publishRunsSignal(true)
       return
     }
     const prev = runsById.get(run.id)
     const prevConvId = indexRun(run)
+    const unreadChanged = updateUnreadStandaloneRun(prev, run)
     if (run.conversationId !== undefined && !parentByConv.has(run.conversationId)) {
       refreshConversationTree()
     }
@@ -604,7 +766,8 @@ export function createRunsProjection(deps: {
       prev === undefined ||
       prev.status !== run.status ||
       prev.carrierConversationId !== run.carrierConversationId ||
-      prevConvId !== undefined
+      prevConvId !== undefined ||
+      unreadChanged
     publishRunsSignal(immediateSignal)
   }
 
@@ -661,6 +824,8 @@ export function createRunsProjection(deps: {
     },
     isStopping: () => stopping,
     refreshRunsSignal,
+    markStandaloneRunRead,
+    markAllStandaloneRunsRead,
     reprojectOnConversationTreeChange,
     reprojectOnConversationDeleted,
   }

@@ -783,3 +783,175 @@ test('builtin:workflow.runs supports q keyword filter and offset/limit/hasMore p
     await host.dispose()
   }
 })
+
+test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读终态自动追踪与已读清除、重启无历史刷屏、续跑自动淘汰', async () => {
+  const host1 = await makeStartedHost()
+  const gate = deferred<void>()
+  try {
+    const readSignal = (): WorkflowRunsSignalDocState =>
+      host1.getPublicDoc('builtin:workflow', WORKFLOW_RUNS_SIGNAL_DOC).value as WorkflowRunsSignalDocState
+
+    // 1. library screen 声明 ScreenSpec.activity
+    const screen = host1.listUi().find(
+      (u) => u.pluginId === 'builtin:workflow' && u.surface === 'screen' && (u.spec as { id?: string }).id === 'library',
+    )
+    assert.deepEqual((screen?.spec as { activity?: unknown })?.activity, {
+      doc: WORKFLOW_RUNS_SIGNAL_DOC,
+      itemsField: 'activityItems',
+      itemParam: 'run',
+      defaultParams: { tab: 'runs' },
+      quietNotify: false,
+    })
+
+    // 2. 会话内运行不进入 activityItems
+    await host1.invokeAction('builtin:workflow', 'run', {
+      conversationId: 1,
+      script: `${META('conv-only')}return 'ignored'`,
+      wait: true,
+    })
+    assert.deepEqual(readSignal().activityItems, [])
+
+    // 3. 独立运行：running (working + remote node subtitle) -> blocked -> completed (done + resultPreview)
+    backend.spawnHandler = async () => {
+      await gate.promise
+      return 'line one result\nline two ignored'
+    }
+    const started = (await host1.invokeAction('builtin:workflow', 'run', {
+      script: `${META('std-activity')}return await agent('do-work')`,
+      nodeId: 'gpu-1',
+      cwd: '/srv/work',
+      profileId: 'ops',
+    })) as { run: WorkflowRunSummary }
+
+    let inspected: WorkflowRunSummary | undefined
+    await waitFor(
+      async () => {
+        inspected = ((await host1.invokeAction('builtin:workflow', 'inspect', { runId: started.run.id })) as { run: WorkflowRunSummary }).run
+        return inspected.nodes?.some((n) => n.conversationId !== undefined) === true
+      },
+      { message: 'agent 节点未绑定会话' },
+    )
+    const nodeConvId = inspected!.nodes!.find((n) => n.conversationId !== undefined)!.conversationId!
+    assert.equal(readSignal().activityItems.length, 1)
+    assert.deepEqual(readSignal().activityItems[0], {
+      id: started.run.id,
+      title: 'std-activity',
+      subtitle: 'gpu-1',
+      statusTone: 'working',
+      statusLabel: { en: 'Running', 'zh-CN': '运行中' },
+    })
+
+    // 挂起 Ask -> statusTone 切为 blocked
+    backend.conversations.set(
+      nodeConvId,
+      makeConversationSummary({
+        id: nodeConvId,
+        ownedBy: 'helmx',
+        parentConversationId: inspected!.carrierConversationId,
+        status: 'blocked',
+        pendingAskCount: 1,
+      }),
+    )
+    backend.dispatchHostEvent('ask.upsert', { type: 'ask.upsert', ask: { id: 'ask-act-1', conversationId: nodeConvId } })
+    await waitFor(() => readSignal().activityItems[0]?.statusTone === 'blocked')
+    assert.equal(readSignal().activityItems[0]?.statusTone, 'blocked')
+    assert.deepEqual(readSignal().activityItems[0]?.statusLabel, { en: 'Awaiting approval', 'zh-CN': '等待审批' })
+
+    // 完成 -> 进入未读 done 态（保持 tone === 'neutral' 不破坏侧边栏计数）
+    backend.conversations.set(
+      nodeConvId,
+      makeConversationSummary({
+        id: nodeConvId,
+        ownedBy: 'helmx',
+        parentConversationId: inspected!.carrierConversationId,
+        status: 'idle',
+        pendingAskCount: 0,
+      }),
+    )
+    gate.resolve()
+    await waitFor(() => readSignal().standaloneRunningCount === 0)
+    assert.equal(readSignal().tone, 'neutral')
+    assert.deepEqual(readSignal().activityItems, [
+      {
+        id: started.run.id,
+        title: 'std-activity',
+        subtitle: 'line one result',
+        statusTone: 'done',
+        statusLabel: { en: 'Completed', 'zh-CN': '已完成' },
+      },
+    ])
+
+    // 4. 失败独立运行进入未读 failed 态（subtitle 取错误首行）
+    backend.execHandler = async () => ({ ok: false, exitCode: 1, output: 'boom first line\nstack line 2', timedOut: false })
+    await assert.rejects(() =>
+      host1.invokeAction('builtin:workflow', 'run', {
+        script: `${META('std-fail')}const r = await action('env.exec', { command: 'false' }, { idempotent: true })\nif (!r.ok) throw new Error(r.output)\nreturn r.output`,
+        wait: true,
+      }),
+    )
+    const failedRun = ((await host1.invokeAction('builtin:workflow', 'runs', { standalone: true, status: 'failed' })) as { runs: WorkflowRunSummary[] }).runs[0]!
+    const withFailed = readSignal().activityItems
+    assert.equal(withFailed.length, 2)
+    assert.equal(withFailed[0]?.id, failedRun.id)
+    assert.equal(withFailed[0]?.statusTone, 'failed')
+    assert.ok(withFailed[0]?.subtitle !== undefined && !String(withFailed[0].subtitle).includes('\n'))
+
+    // 5. aborted 独立运行绝不进入 activityItems
+    const abortGate = deferred<EnvExecResponse>()
+    backend.execHandler = (_req, opts) =>
+      new Promise<EnvExecResponse>((resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => reject(new HelmxError('aborted', 'aborted', 409)), { once: true })
+        void abortGate.promise.then(resolve)
+      })
+    const toAbort = (await host1.invokeAction('builtin:workflow', 'run', {
+      script: `${META('std-abort')}await action('env.exec', { command: 'sleep 10' })\nreturn 1`,
+    })) as { run: WorkflowRunSummary }
+    await waitFor(() => readSignal().activityItems.some((i) => i.id === toAbort.run.id))
+    await host1.invokeAction('builtin:workflow', 'abort', { runId: toAbort.run.id })
+    await waitFor(() => !readSignal().activityItems.some((i) => i.id === toAbort.run.id))
+
+    // 6. mark_read 校验与清除（单条 + 幂等 + all）
+    await assertRejectsCode(() => host1.invokeAction('builtin:workflow', 'mark_read', {}), 'validation_error', 400)
+    await assertRejectsCode(
+      () => host1.invokeAction('builtin:workflow', 'mark_read', { runId: started.run.id, all: true }),
+      'validation_error',
+      400,
+    )
+    await assertRejectsCode(
+      () => host1.invokeAction('builtin:workflow', 'mark_read', { runId: '   ' }),
+      'validation_error',
+      400,
+    )
+
+    const clearedOne = (await host1.invokeAction('builtin:workflow', 'mark_read', { runId: started.run.id })) as { cleared: number }
+    assert.equal(clearedOne.cleared, 1)
+    assert.equal(readSignal().activityItems.some((i) => i.id === started.run.id), false)
+    const clearedAgain = (await host1.invokeAction('builtin:workflow', 'mark_read', { runId: started.run.id })) as { cleared: number }
+    assert.equal(clearedAgain.cleared, 0)
+
+    // 7. 续跑接管（resumedByRunId）自动淘汰旧失败未读项
+    backend.execHandler = async () => ({ ok: true, exitCode: 0, output: 'recovered', timedOut: false })
+    const resumed = (await host1.invokeAction('builtin:workflow', 'run', {
+      resumeFromRunId: failedRun.id,
+      wait: true,
+    })) as { run: WorkflowRunSummary }
+    assert.equal(readSignal().activityItems.some((i) => i.id === failedRun.id), false, '被续跑接管的失败 run 必须从 activityItems 自动移除')
+    assert.equal(readSignal().activityItems.some((i) => i.id === resumed.run.id && i.statusTone === 'done'), true)
+
+    const clearedAll = (await host1.invokeAction('builtin:workflow', 'mark_read', { all: true })) as { cleared: number }
+    assert.equal(clearedAll.cleared, 1)
+    assert.deepEqual(readSignal().activityItems, [])
+  } finally {
+    gate.resolve()
+    await host1.dispose()
+  }
+
+  // 8. 重启水合：历史已终态独立运行绝不重新刷入 activityItems
+  const host2 = await makeStartedHost()
+  try {
+    const bootSignal = host2.getPublicDoc('builtin:workflow', WORKFLOW_RUNS_SIGNAL_DOC).value as WorkflowRunsSignalDocState
+    assert.deepEqual(bootSignal.activityItems, [])
+  } finally {
+    await host2.dispose()
+  }
+})

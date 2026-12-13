@@ -6,12 +6,27 @@
  */
 import net from 'node:net'
 import type { Duplex } from 'node:stream'
-import { HelmxError, type HelmxHostApi, type PluginDocHandle, type PluginInUseItem } from '@helmx/protocol'
+import {
+  HelmxError,
+  type HelmxHostApi,
+  type LocalizedText,
+  type PluginDocHandle,
+  type PluginInUseItem,
+  type ScreenActivityItem,
+} from '@helmx/protocol'
+import { compactOneLine } from '../search-utils.js'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
-import type { PortForwardRule, PortForwardRuntimeDoc, PortForwardRuntimeEntry } from './contracts.js'
+import type {
+  PortForwardActivityDoc,
+  PortForwardRule,
+  PortForwardRuntimeDoc,
+  PortForwardRuntimeEntry,
+} from './contracts.js'
 import { assertListenHostAllowed } from './validation.js'
 
 const DEFAULT_RUNTIME_THROTTLE_MS = 1000
+const ACTIVITY_SUBTITLE_MAX_CHARS = 160
+const LISTEN_FAILED_LABEL: LocalizedText = { en: 'Listen failed', 'zh-CN': '监听失败' }
 
 interface ActiveRuleRuntime {
   ruleId: string
@@ -29,9 +44,34 @@ interface ActiveRuleRuntime {
 export interface PortForwardManagerOptions {
   host: HelmxHostApi
   runtimeDoc: PluginDocHandle<PortForwardRuntimeDoc>
+  activityDoc: PluginDocHandle<PortForwardActivityDoc>
   getRules: () => ReadonlyArray<PortForwardRule>
   getAllowPublicBind: () => boolean
   throttleMs?: number
+}
+
+const formatEndpoint = (host: string, port: number): string =>
+  host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`
+
+function truncateSingleLine(text: string, maxChars: number): string {
+  return text.length <= maxChars ? text : `${text.slice(0, maxChars - 1)}…`
+}
+
+function emptyActivityDoc(): PortForwardActivityDoc {
+  return { errorCount: 0, tone: 'neutral', items: [] }
+}
+
+export function arePortForwardActivitiesEqual(a: PortForwardActivityDoc, b: PortForwardActivityDoc): boolean {
+  if (a.errorCount !== b.errorCount || a.tone !== b.tone || a.items.length !== b.items.length) return false
+  return a.items.every((x, i) => {
+    const y = b.items[i]!
+    return (
+      x.id === y.id &&
+      x.title === y.title &&
+      x.subtitle === y.subtitle &&
+      x.statusTone === y.statusTone
+    )
+  })
 }
 
 const specKeyOf = (r: PortForwardRule): string =>
@@ -72,6 +112,7 @@ function trackTunnelClose(tunnel: Duplex): Promise<void> {
 export class PortForwardManager {
   readonly #host: HelmxHostApi
   readonly #runtimeDoc: PluginDocHandle<PortForwardRuntimeDoc>
+  readonly #activityDoc: PluginDocHandle<PortForwardActivityDoc>
   readonly #getRules: () => ReadonlyArray<PortForwardRule>
   readonly #getAllowPublicBind: () => boolean
   readonly #throttleMs: number
@@ -82,10 +123,12 @@ export class PortForwardManager {
   #disposed = false
   #paused = false
   #flushTimer: ReturnType<typeof setTimeout> | undefined
+  #lastPublishedActivity: PortForwardActivityDoc | undefined
 
   constructor(options: PortForwardManagerOptions) {
     this.#host = options.host
     this.#runtimeDoc = options.runtimeDoc
+    this.#activityDoc = options.activityDoc
     this.#getRules = options.getRules
     this.#getAllowPublicBind = options.getAllowPublicBind
     this.#throttleMs = options.throttleMs ?? DEFAULT_RUNTIME_THROTTLE_MS
@@ -94,6 +137,7 @@ export class PortForwardManager {
   resetForStart(): void {
     this.#disposed = false
     this.#paused = false
+    this.#lastPublishedActivity = undefined
   }
 
   getRuntimeEntry(ruleId: string): PortForwardRuntimeEntry {
@@ -131,6 +175,10 @@ export class PortForwardManager {
     if (!this.#disposed && this.#entries.delete(ruleId)) this.#publishRuntime(true)
   }
 
+  syncActivity(): void {
+    this.#publishActivity()
+  }
+
   async reconcile(): Promise<void> {
     if (this.#disposed) return
     this.#paused = false
@@ -162,6 +210,9 @@ export class PortForwardManager {
     this.#entries.clear()
     await this.#ruleLocks.drain()
     this.#runtimeDoc.set({ byId: {} })
+    const cleared = emptyActivityDoc()
+    this.#lastPublishedActivity = cleared
+    this.#activityDoc.set(cleared)
   }
 
   async #startRuleUnlocked(rule: PortForwardRule, opts: { suppressErrorThrow?: boolean }): Promise<void> {
@@ -407,8 +458,49 @@ export class PortForwardManager {
     return { byId }
   }
 
+  #buildActivitySnapshot(): PortForwardActivityDoc {
+    const items: ScreenActivityItem[] = []
+    for (const rule of this.#getRules()) {
+      const entry = this.#entries.get(rule.id)
+      if (entry?.listenerState !== 'error') continue
+      const listenEndpoint = formatEndpoint(rule.listenHost, rule.listenPort)
+      const targetEndpoint = formatEndpoint(rule.targetHost, rule.targetPort)
+      const title = compactOneLine(this.#host.redact(rule.name)) ?? listenEndpoint
+      const redactedError = compactOneLine(
+        entry.lastError !== undefined ? this.#host.redact(entry.lastError) : undefined,
+      )
+      const rawSubtitle =
+        redactedError !== undefined
+          ? `${listenEndpoint} · ${redactedError}`
+          : this.#host.redact(`${listenEndpoint} -> ${rule.nodeId} (${targetEndpoint})`)
+      items.push({
+        id: rule.id,
+        title,
+        subtitle: truncateSingleLine(rawSubtitle, ACTIVITY_SUBTITLE_MAX_CHARS),
+        statusTone: 'failed',
+        statusLabel: LISTEN_FAILED_LABEL,
+      })
+    }
+    return {
+      errorCount: items.length,
+      tone: items.length > 0 ? 'error' : 'neutral',
+      items,
+    }
+  }
+
+  #publishActivity(force = false): void {
+    if (this.#disposed) return
+    const next = this.#buildActivitySnapshot()
+    if (!force && this.#lastPublishedActivity !== undefined && arePortForwardActivitiesEqual(this.#lastPublishedActivity, next)) {
+      return
+    }
+    this.#lastPublishedActivity = next
+    this.#activityDoc.set(next)
+  }
+
   #publishRuntime(immediate: boolean): void {
     if (this.#disposed) return
+    this.#publishActivity()
     if (immediate) {
       if (this.#flushTimer !== undefined) {
         clearTimeout(this.#flushTimer)

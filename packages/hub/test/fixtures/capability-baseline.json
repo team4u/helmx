@@ -2490,6 +2490,14 @@
       "inputFields": []
     },
     {
+      "qualifiedId": "builtin:workflow:mark_read",
+      "visibility": "public",
+      "inputFields": [
+        "all",
+        "runId"
+      ]
+    },
+    {
       "qualifiedId": "builtin:workflow:preset_delete",
       "visibility": "public",
       "inputFields": [

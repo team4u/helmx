@@ -22,11 +22,13 @@ import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
+  PORT_FORWARD_ACTIVITY_DOC,
   PORT_FORWARD_PLUGIN_ID,
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
   PORT_FORWARD_SKILL_ID,
   createPortForwardPlugin,
+  type PortForwardActivityDoc,
 } from '../src/port-forward.js'
 import {
   assertListenHostAllowed,
@@ -138,6 +140,7 @@ async function openPortForwardHost(opts: {
   const onlineNodes = opts.onlineNodes ?? new Set(['local'])
   const baseFixture = createPluginHostBackendFixture()
   const ensuredSkills: PluginSkillAsset[] = []
+  const emittedEvents: Array<{ type: string; payload: unknown }> = []
 
   const host = new PluginHost({
     buildProvider: createPluginBuildProvider(),
@@ -152,7 +155,9 @@ async function openPortForwardHost(opts: {
           ensuredSkills.push(structuredClone(asset))
         },
       },
-      emitEvent: () => {},
+      emitEvent: (type: string, payload: unknown) => {
+        emittedEvents.push({ type, payload })
+      },
       onEvent: () => () => {},
       redact: (text: string) => text.replace(/secret_token_123/g, '[REDACTED]'),
       nodeIpc: {
@@ -194,6 +199,7 @@ async function openPortForwardHost(opts: {
     config,
     onlineNodes,
     ensuredSkills,
+    emittedEvents,
     async start() {
       await host.register(createPortForwardPlugin(), { enabled: true })
       await host.start()
@@ -536,4 +542,98 @@ test('SP-6d: port-forward preserves RESERVED_HUB_PORTS guard and client models r
   assert.ok(RESERVED_HUB_PORTS.has(3201))
   assert.ok(RESERVED_HUB_PORTS.has(3202))
   assert.deepEqual(parseRulesDoc({ items: [null, { id: '' }] }), [])
+})
+
+test('activity doc: projects listenerState=error only, zero broadcasts on healthy tunnel churn, redacts & clears on stop/delete', async () => {
+  const occupied = await startEchoServer()
+  const echo = await startEchoServer()
+  const healthyPort = await reserveFreePort()
+  const env = await openPortForwardHost()
+  try {
+    // Seed a persisted enabled rule whose port is already occupied so reconcile() leaves listenerState='error'
+    env.docs.set(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_RULES_DOC}`, {
+      items: [
+        {
+          id: 'err-rule-1',
+          name: 'api with secret_token_123',
+          nodeId: 'local',
+          listenHost: '127.0.0.1',
+          listenPort: occupied.port,
+          targetHost: '127.0.0.1',
+          targetPort: echo.port,
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+      ],
+    })
+    await env.start()
+
+    // UI declarations expose ScreenSpec.activity and sidebar badge on PORT_FORWARD_ACTIVITY_DOC
+    const ui = env.host.listUi()
+    const screen = ui.find((u) => u.pluginId === PORT_FORWARD_PLUGIN_ID && u.surface === 'screen')
+    const sidebar = ui.find((u) => u.pluginId === PORT_FORWARD_PLUGIN_ID && u.surface === 'sidebar.item')
+    assert.deepEqual((screen?.spec as { activity?: unknown })?.activity, {
+      doc: PORT_FORWARD_ACTIVITY_DOC,
+      itemsField: 'items',
+      itemParam: 'edit',
+      quietNotify: false,
+    })
+    assert.deepEqual((sidebar?.spec as { badge?: unknown })?.badge, {
+      doc: PORT_FORWARD_ACTIVITY_DOC,
+      countField: 'errorCount',
+      toneField: 'tone',
+    })
+
+    // Activity doc is transient (never flushed to durable store) and carries the redacted errored rule
+    assert.equal(env.docs.has(`${PORT_FORWARD_PLUGIN_ID}:${PORT_FORWARD_ACTIVITY_DOC}`), false)
+    const errActivity = env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC).value as PortForwardActivityDoc
+    assert.equal(errActivity.errorCount, 1)
+    assert.equal(errActivity.tone, 'error')
+    assert.equal(errActivity.items.length, 1)
+    assert.equal(errActivity.items[0]?.id, 'err-rule-1')
+    assert.equal(errActivity.items[0]?.statusTone, 'failed')
+    assert.deepEqual(errActivity.items[0]?.statusLabel, { en: 'Listen failed', 'zh-CN': '监听失败' })
+    assert.equal(errActivity.items[0]?.title, 'api with [REDACTED]')
+    assert.ok(String(errActivity.items[0]?.subtitle).includes(`127.0.0.1:${occupied.port}`))
+    assert.equal(String(errActivity.items[0]?.subtitle).includes('secret_token_123'), false)
+
+    // Stop the errored rule -> activity doc clears to neutral & 0 items
+    await env.host.invokeAction(PORT_FORWARD_PLUGIN_ID, 'stop', { id: 'err-rule-1' })
+    const clearedActivity = env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC).value as PortForwardActivityDoc
+    assert.deepEqual(clearedActivity, { errorCount: 0, tone: 'neutral', items: [] })
+
+    // Create a healthy rule and push TCP traffic through it -> activity doc stays silent with zero doc broadcasts
+    const countActivityBroadcasts = (): number =>
+      env.emittedEvents.filter((ev) => {
+        if (ev.type !== 'plugin.doc.updated') return false
+        const doc = (ev.payload as { doc?: { pluginId?: string; name?: string } } | undefined)?.doc
+        return doc?.pluginId === PORT_FORWARD_PLUGIN_ID && doc?.name === PORT_FORWARD_ACTIVITY_DOC
+      }).length
+
+    const created = (await env.host.invokeAction(PORT_FORWARD_PLUGIN_ID, 'create', {
+      name: 'healthy-svc',
+      nodeId: 'local',
+      listenPort: healthyPort,
+      targetPort: echo.port,
+    })) as { item: { id: string } }
+    const broadcastsBeforeTraffic = countActivityBroadcasts()
+    assert.equal(await tcpRoundTrip(healthyPort, 'ping'), 'ping')
+    await waitFor(
+      () => {
+        const rt = env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_RUNTIME_DOC).value as {
+          byId: Record<string, { activeConnections: number; totalConnections: number }>
+        }
+        return rt.byId[created.item.id]?.activeConnections === 0 && (rt.byId[created.item.id]?.totalConnections ?? 0) >= 1
+      },
+      { timeoutMs: 5_000, message: 'healthy tunnel traffic completes' },
+    )
+    assert.equal(countActivityBroadcasts(), broadcastsBeforeTraffic, 'healthy tunnel churn must produce zero activity doc broadcasts')
+    const afterTrafficDoc = env.host.getPublicDoc(PORT_FORWARD_PLUGIN_ID, PORT_FORWARD_ACTIVITY_DOC)
+    assert.deepEqual(afterTrafficDoc.value, { errorCount: 0, tone: 'neutral', items: [] })
+  } finally {
+    await env.close()
+    await echo.close()
+    await occupied.close()
+  }
 })

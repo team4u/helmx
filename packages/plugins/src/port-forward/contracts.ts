@@ -5,13 +5,14 @@
  * to satisfy `plugin-display-metadata.test.ts` execution-copy invariants.
  */
 
-import { s, type Infer } from '@helmx/protocol/browser'
+import { s, type Infer, type ScreenActivityItem, type SidebarBadgeTone } from '@helmx/protocol/browser'
 
 export const PORT_FORWARD_PLUGIN_ID = 'builtin:port-forward' as const
 export const PORT_FORWARD_SKILL_ID = 'port-forward' as const
 export const PORT_FORWARD_SCREEN_ID = 'main' as const
 export const PORT_FORWARD_RULES_DOC = 'rules' as const
 export const PORT_FORWARD_RUNTIME_DOC = 'runtime' as const
+export const PORT_FORWARD_ACTIVITY_DOC = 'activity' as const
 
 export const MAX_PORT_FORWARD_RULES = 200
 
@@ -76,6 +77,12 @@ export interface PortForwardRulesDoc {
 
 export interface PortForwardRuntimeDoc {
   byId: Record<string, PortForwardRuntimeEntry>
+}
+
+export interface PortForwardActivityDoc {
+  errorCount: number
+  tone: Extract<SidebarBadgeTone, 'error' | 'neutral'>
+  items: ScreenActivityItem[]
 }
 
 export const LIST_OUTPUT_SCHEMA = s.object({

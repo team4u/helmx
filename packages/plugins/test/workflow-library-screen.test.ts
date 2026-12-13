@@ -744,10 +744,24 @@ test('Standalone 全链路：表单填参 -> 提交运行关闭抽屉进入通�
       runningCount: 0,
       standaloneRunningCount: 0,
       tone: 'neutral',
+      activityItems: [
+        {
+          id: 'wf_std_1',
+          title: 'audit',
+          subtitle: 'Audit finished cleanly',
+          statusTone: 'done',
+          statusLabel: { en: 'Completed', 'zh-CN': '已完成' },
+        },
+      ],
       updatedAt: 2000,
     })
     await flushAct()
     assert.match(runDrawer.textContent!, /Audit finished cleanly/)
+    assert.deepEqual(
+      h.log.actions.filter((a) => a.pluginId === 'builtin:workflow' && a.actionId === 'mark_read').map((a) => a.input),
+      [{ runId: 'wf_std_1' }],
+      'RunDrawer 检视未读终态独立运行时必须自动触发一次 mark_read',
+    )
 
     const discussBtn = buttonByText(runDrawer, 'Discuss result')
     await actClick(discussBtn)
@@ -1846,6 +1860,57 @@ test('预设行与运行记录行直接内联展示最近一次 resultPreview �
         'Synced 12 rows cleanly')
       assert.equal(ui.container.querySelector('[data-run-id="wf_run_fail"] .helmx-list-row-desc')?.textContent,
         'Disk full on /mnt/backup')
+    },
+  )
+})
+
+test('WorkflowRunDrawer mark_read：历史/运行中独立运行不调用，未读失败运行自动调用一次', async () => {
+  const historicalRun = makeWfRun('wf_hist_1', 'old-job', { status: 'completed', createdAt: 100, updatedAt: 200 })
+  const failedRun = makeWfRun('wf_fail_unread', 'broken-job', { status: 'failed', createdAt: 300, updatedAt: 400, error: 'boom' })
+  await mountLibrary(
+    {
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          rev: 1,
+          runningCount: 0,
+          standaloneRunningCount: 0,
+          tone: 'neutral',
+          activityItems: [
+            {
+              id: 'wf_fail_unread',
+              title: 'broken-job',
+              subtitle: 'boom',
+              statusTone: 'failed',
+              statusLabel: { en: 'Failed', 'zh-CN': '执行失败' },
+            },
+          ],
+          updatedAt: 400,
+        },
+      },
+      onAction: (_pluginId, actionId, input) => {
+        if (actionId === 'list') return { workflows: [] }
+        if (actionId === 'inspect') {
+          const id = (input as { runId?: string }).runId
+          return { run: id === 'wf_fail_unread' ? failedRun : historicalRun }
+        }
+        if (actionId === 'mark_read') return { cleared: 1 }
+        return undefined
+      },
+    },
+    { tab: 'runs', run: 'wf_hist_1' },
+    async ({ h, rerender }) => {
+      assert.equal(
+        h.log.actions.filter((a) => a.actionId === 'mark_read').length,
+        0,
+        '不在 activityItems 中的历史终态 run 不得调用 mark_read',
+      )
+
+      await rerender({ tab: 'runs', run: 'wf_fail_unread' }, 2)
+      assert.deepEqual(
+        h.log.actions.filter((a) => a.actionId === 'mark_read').map((a) => a.input),
+        [{ runId: 'wf_fail_unread' }],
+        '打开未读失败独立运行抽屉时自动调用一次 mark_read',
+      )
     },
   )
 })

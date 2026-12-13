@@ -15,6 +15,7 @@ import {
 } from '@helmx/protocol'
 import type { WorkflowRunSummary } from '../contracts.js'
 import type { BackgroundPolicy } from './background.js'
+import type { RunsProjection } from './projection.js'
 import {
   InflightSubagentRegistry,
   executeSubagentDispatch,
@@ -343,6 +344,24 @@ const RESUME_FAILED_OUTPUT_SCHEMA = s.object({
   ),
 })
 
+const MARK_READ_INPUT_SCHEMA = s.object({
+  runId: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Standalone workflow run ID to mark as read (mutually exclusive with all)',
+    }),
+  ),
+  all: s.optional(
+    s.boolean({
+      description: 'Mark all unread settled standalone workflow runs as read (mutually exclusive with runId)',
+    }),
+  ),
+})
+
+const MARK_READ_OUTPUT_SCHEMA = s.object({
+  cleared: s.integer({ minimum: 0, description: 'Number of unread standalone runs cleared' }),
+})
+
 const RUN_ID_POSITIONAL: PluginActionCliPositionalSpec[] = [{ field: 'runId', required: true }]
 
 /** `{ run }` view; the repository's `not_found` is re-raised with the user-facing message. */
@@ -381,6 +400,7 @@ export interface WorkflowActionDeps {
   resolveBackground: BackgroundPolicy['resolveBackground']
   inflightSubagents?: InflightSubagentRegistry
   syncRunsDoc?: () => void
+  projection?: Pick<RunsProjection, 'markStandaloneRunRead' | 'markAllStandaloneRunsRead'>
 }
 
 function assertConversationIdConsistent(
@@ -913,6 +933,38 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
         ...(context.signal !== undefined ? { signal: context.signal } : {}),
       })
       return outcome.payload
+    },
+  })
+
+  ctx.action<Infer<typeof MARK_READ_INPUT_SCHEMA>, Infer<typeof MARK_READ_OUTPUT_SCHEMA>>({
+    id: 'mark_read',
+    description: 'Mark one or all unread settled standalone workflow runs as read',
+    exposeToPrompt: false,
+    idempotent: true,
+    inputSchema: MARK_READ_INPUT_SCHEMA,
+    outputSchema: MARK_READ_OUTPUT_SCHEMA,
+    cli: {
+      command: ['workflows', 'mark-read'],
+      description: 'Mark one or all unread settled standalone workflow runs as read',
+      positional: [{ field: 'runId' }],
+    },
+    async handler(input) {
+      const trimmedRunId = input.runId?.trim()
+      const hasRunId = trimmedRunId !== undefined && trimmedRunId !== ''
+      const hasAll = input.all === true
+      if (input.runId !== undefined && !hasRunId) {
+        throw new HelmxError('validation_error', 'runId must be a non-empty string', 400, { runId: input.runId })
+      }
+      if (hasRunId === hasAll) {
+        throw new HelmxError('validation_error', 'Must specify exactly one of runId or all: true', 400, {
+          ...(input.runId !== undefined ? { runId: input.runId } : {}),
+          ...(input.all !== undefined ? { all: input.all } : {}),
+        })
+      }
+      const cleared = hasAll
+        ? (deps.projection?.markAllStandaloneRunsRead() ?? 0)
+        : (deps.projection?.markStandaloneRunRead(trimmedRunId!) ?? 0)
+      return { cleared }
     },
   })
 }
