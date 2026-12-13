@@ -138,6 +138,7 @@ export class TrackerObserver {
     mirror?.detach?.()
     // Cancel pending timer and discard queued snapshots: never emit ghost events after deletion/unobserve.
     this.live.clearTimer(id)
+    this.core.onStopObserving?.(id)
     // Clean up contextUsage mirror together: late async refreshes after unobserve/deletion drop via generation guard;
     // unblock refresh waiters immediately so they inspect missing mirror/cache and exit without hanging.
     this.summary.clearUsage(id)

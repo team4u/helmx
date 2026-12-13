@@ -122,6 +122,151 @@ describe('liveGenerationOf: bounded projection (generic facts, zero policy)', ()
     const idle = deriveConversationLive(7, { generation: undefined }, 456)
     assert.equal(idle.generation, undefined)
   })
+
+  it('projects generation.model from message or observed streamSimple fallback, omits off, and never fabricates on idle', () => {
+    // 1. Message with provider+model and 0 content blocks: omits generation.message, still projects generation.model.
+    assert.deepEqual(
+      liveGenerationOf(
+        {
+          attempt: 1,
+          message: {
+            content: [],
+            provider: 'acp',
+            model: 'claude/default',
+            providerThinkingLevel: 'high',
+          },
+        },
+        7,
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+      },
+    )
+
+    // 2. Explicit 'off' / 'OFF' / blank thinkingLevel is omitted; real reasoning level is preserved.
+    assert.deepEqual(
+      liveGenerationOf(
+        {
+          attempt: 1,
+          message: { content: [{ type: 'text', text: 'ok' }], provider: 'openai', model: 'gpt-5', thinkingLevel: 'off' },
+        },
+        7,
+        { provider: 'openai', model: 'gpt-5', thinkingLevel: 'high' },
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'openai', model: 'gpt-5' },
+        message: { content: [{ type: 'text', text: 'ok' }] },
+      },
+    )
+    assert.deepEqual(
+      liveGenerationOf(
+        {
+          attempt: 1,
+          message: { content: [], provider: 'openai', model: 'gpt-5', providerThinkingLevel: 'OFF' },
+        },
+        7,
+        { provider: 'openai', model: 'gpt-5', thinkingLevel: 'medium' },
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'openai', model: 'gpt-5' },
+      },
+    )
+
+    // 3. Message omits thinking fields -> inherits real reasoning level from observed streamSimple fallback.
+    assert.deepEqual(
+      liveGenerationOf(
+        {
+          attempt: 1,
+          message: { content: [{ type: 'text', text: 'hi' }], provider: 'anthropic', model: 'claude-sonnet-4-6' },
+        },
+        7,
+        { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' },
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'anthropic', model: 'claude-sonnet-4-6', thinkingLevel: 'high' },
+        message: { content: [{ type: 'text', text: 'hi' }] },
+      },
+    )
+
+    // 4. Message providerThinkingLevel wins over observed fallback model & thinkingLevel.
+    assert.deepEqual(
+      liveGenerationOf(
+        {
+          attempt: 1,
+          message: {
+            content: [],
+            provider: 'acp',
+            model: 'claude/claude-sonnet-4-6',
+            providerThinkingLevel: 'medium',
+          },
+        },
+        7,
+        { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'acp', model: 'claude/claude-sonnet-4-6', thinkingLevel: 'medium' },
+      },
+    )
+
+    // 5. Fallback used when message is undefined (0-text / tool-only provider); normalizes 'off' away.
+    assert.deepEqual(
+      liveGenerationOf(
+        { attempt: 1 },
+        7,
+        { provider: 'acp', model: 'claude/default', thinkingLevel: 'off' },
+      ),
+      {
+        taskId: 7,
+        attempt: 1,
+        model: { provider: 'acp', model: 'claude/default' },
+      },
+    )
+
+    // 6. deriveConversationLive projects activeObserved even before pi.live.generation lands, only when run.taskId matches.
+    const observed = {
+      taskId: 15,
+      attempt: 1,
+      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+    }
+    const beforeGenCommit = deriveConversationLive(7, { run: { taskId: 15 } }, 100, undefined, undefined, observed)
+    assert.deepEqual(beforeGenCommit.generation, {
+      taskId: 15,
+      attempt: 1,
+      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+    })
+
+    // Mismatched taskId or attempt or idle (no run) never fabricates generation.model.
+    const idleWithObserved = deriveConversationLive(7, {}, 100, undefined, undefined, observed)
+    assert.equal(idleWithObserved.generation, undefined)
+    const wrongTask = deriveConversationLive(
+      7,
+      { run: { taskId: 16 }, generation: { attempt: 1 } },
+      100,
+      undefined,
+      undefined,
+      observed,
+    )
+    assert.deepEqual(wrongTask.generation, { taskId: 16, attempt: 1 })
+    const wrongAttempt = deriveConversationLive(
+      7,
+      { run: { taskId: 15 }, generation: { attempt: 2 } },
+      100,
+      undefined,
+      undefined,
+      observed,
+    )
+    assert.deepEqual(wrongAttempt.generation, { taskId: 15, attempt: 2 })
+  })
 })
 
 // ---------------------------------------------------------------------------
@@ -164,7 +309,16 @@ describe('conversation.live generation event boundary validation', () => {
         ...baseLive,
         generation: {
           taskId: 1,
+          attempt: 1,
+          model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+        },
+      })
+      hub.publishTransientLive({
+        ...baseLive,
+        generation: {
+          taskId: 1,
           attempt: 2,
+          model: { provider: 'openai', model: 'gpt-5' },
           message: {
             content: [
               { type: 'text', text: 'a' },
@@ -175,7 +329,7 @@ describe('conversation.live generation event boundary validation', () => {
         },
       })
       assert.equal(hub.seq, 0, 'transient live generation broadcasts must not advance EventHub.seq')
-      assert.deepEqual(received, [1, 2])
+      assert.deepEqual(received, [1, 1, 2])
 
       hub.publish('conversation.entry', {
         conversationId: 1,
@@ -211,6 +365,11 @@ describe('conversation.live generation event boundary validation', () => {
         { taskId: 1, attempt: 1, message: { content: [], usage: 'bad' } }, // invalid usage
         { taskId: 1, attempt: 1, message: { content: [], usage: { output: 0 } } }, // non-positive output
         { taskId: 1, attempt: 1, message: { content: [], usage: { output: 5, input: 1 } } }, // unknown usage field
+        { taskId: 1, attempt: 1, model: null }, // non-object model
+        { taskId: 1, attempt: 1, model: { provider: '', model: 'm1' } }, // empty provider
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: '' } }, // empty model
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', thinkingLevel: '' } }, // empty thinkingLevel
+        { taskId: 1, attempt: 1, model: { provider: 'p', model: 'm1', extra: true } }, // unknown model field
       ]
       for (const generation of rejects) {
         assert.throws(
@@ -353,6 +512,11 @@ describe('ConversationTracker real SDK: live frame generation facts', () => {
       }
       // Single turn, single request: all frames share the same taskId (stable generation identity).
       assert.equal(generationTaskIds.size, 1)
+      const withModel = withGeneration.filter((live) => live.generation?.model !== undefined)
+      assert.ok(withModel.length >= 1, 'live frames with partial assistant messages carry generation.model')
+      for (const live of withModel) {
+        assert.deepEqual(live.generation?.model, { provider: 'faux', model: 'faux-1' })
+      }
       // On settlement: assistant entry exposes taskId via byTaskId, correlating with streaming generation.taskId
       // (completing the loop for rate accounting).
       const assistant = entries.find((entry) => entry.kind === 'pi.assistant')

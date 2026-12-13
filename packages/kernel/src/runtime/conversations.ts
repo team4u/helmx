@@ -217,6 +217,11 @@ export class ConversationTracker {
     return this.live.listViews()
   }
 
+  /** Immediately flush a live frame when a registered `streamSimple` request starts with a real observed model. */
+  notifyGenerationModelStarted(conversationId: number): void {
+    this.live.notifyGenerationModelStarted(conversationId)
+  }
+
   /** Read-only snapshot of currently queued `steer` inputs in arrival order (excludes `followUp` and `write`). */
   peekQueuedSteers(conversationId: number): readonly QueuedTurnSteer[] {
     return this.live.peekQueuedSteers(conversationId)

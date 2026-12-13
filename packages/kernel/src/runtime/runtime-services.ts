@@ -229,6 +229,7 @@ export function assembleRuntimeServices(
   //   toolDeps.cliBinDir                  -> nodes
   //   ownership / scopedSkillsSvc         -> conversations
   //   tracker (model override, upsert)    -> conversations
+  //   streamObserver (model start flush)  -> tracker
   //   hookBridge (run-end model reset)    -> conversations
   //   conversations.onConversationDeleted -> agentSpawn
   const late = {
@@ -419,6 +420,25 @@ export function assembleRuntimeServices(
     },
   })
 
+  // ---- raw model stream observer ----
+  const streamObserver = new ModelStreamObserver({
+    emit: (event) => {
+      events.dispatchTransientStream(event)
+    },
+    onGenerationModelStarted: (conversationId) => {
+      late.tracker.get().notifyGenerationModelStarted(conversationId)
+    },
+    onError: (error) => {
+      init.emitDiagnostic({
+        level: 'warn',
+        source: 'stream_observer',
+        message: 'Failed while dispatching transient conversation.stream event',
+        error,
+      })
+    },
+  })
+  init.setStreamObserver(streamObserver)
+
   // ---- Conversation tracking ----
   const tracker = late.tracker.bind(
     new ConversationTracker({
@@ -433,6 +453,8 @@ export function assembleRuntimeServices(
       hasRuntimeModelOverride: (id) => late.conversations.get().hasRuntimeModelOverride(id),
       effectiveModelRefOf: (id) => late.conversations.get().effectiveModelRefOf(id),
       forkSourceOf: (id) => late.conversations.get().forkSourceOf(id),
+      activeGenerationOf: (id) => streamObserver.activeGenerationOf(id),
+      onStopObserving: (id) => streamObserver.clearConversation(id),
       events: {
         onSummaryChanged: (summary) => {
           if (options.store.getConv(summary.id) === undefined || options.store.isDeleted(summary.id)) return
@@ -501,22 +523,6 @@ export function assembleRuntimeServices(
       },
     }),
   )
-
-  // ---- raw model stream observer ----
-  const streamObserver = new ModelStreamObserver({
-    emit: (event) => {
-      events.dispatchTransientStream(event)
-    },
-    onError: (error) => {
-      init.emitDiagnostic({
-        level: 'warn',
-        source: 'stream_observer',
-        message: 'Failed while dispatching transient conversation.stream event',
-        error,
-      })
-    },
-  })
-  init.setStreamObserver(streamObserver)
 
   // ---- hook bridge ----
   const hookBridge = new HookBridge({

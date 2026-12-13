@@ -21,6 +21,7 @@ import {
   type ConversationLive,
   type ConversationLiveGeneration,
   type ConversationLiveMessage,
+  type ConversationLiveModelIdentity,
   type QueuedConversationInput,
 } from '@helmx/protocol'
 import { normalizeContextReferences, normalizeInputChannel } from './conversation-mirror.js'
@@ -151,25 +152,96 @@ function toolInputOf(slot: { arguments?: unknown } | { input?: unknown }): unkno
   return (slot as { input?: unknown }).input
 }
 
+/** Observed real started model identity for an in-flight `Models.streamSimple` call (never fabricated from config). */
+export interface ObservedLiveGeneration {
+  readonly taskId: number
+  readonly attempt: number
+  readonly model: ConversationLiveModelIdentity
+}
+
+function normalizeThinkingLevel(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (trimmed === '' || trimmed.toLowerCase() === 'off') return undefined
+  return trimmed
+}
+
+/**
+ * Extract constrained `ConversationLiveModelIdentity` for an active generation:
+ * prefers `message`'s own `{ provider, model }` plus `providerThinkingLevel` / `thinkingLevel` (omitting `'off'`),
+ * inheriting `fallback.thinkingLevel` only when `message` omits both thinking-level fields; otherwise falls back to
+ * `fallback` (observed `streamSimple` request model for the same `(taskId, attempt)`). Never fabricates missing parts.
+ */
+function liveModelOf(
+  message: unknown,
+  fallback?: ConversationLiveModelIdentity,
+): ConversationLiveModelIdentity | undefined {
+  if (message !== null && typeof message === 'object') {
+    const m = message as Record<string, unknown>
+    const provider = typeof m['provider'] === 'string' ? m['provider'].trim() : ''
+    const model = typeof m['model'] === 'string' ? m['model'].trim() : ''
+    if (provider !== '' && model !== '') {
+      const rawProviderThinking =
+        typeof m['providerThinkingLevel'] === 'string' && m['providerThinkingLevel'].trim() !== ''
+          ? m['providerThinkingLevel']
+          : undefined
+      const rawMessageThinking =
+        typeof m['thinkingLevel'] === 'string' && m['thinkingLevel'].trim() !== ''
+          ? m['thinkingLevel']
+          : undefined
+      const hasMessageThinking = rawProviderThinking !== undefined || rawMessageThinking !== undefined
+      const thinkingLevel = hasMessageThinking
+        ? normalizeThinkingLevel(rawProviderThinking ?? rawMessageThinking)
+        : normalizeThinkingLevel(fallback?.thinkingLevel)
+      return {
+        provider,
+        model,
+        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+      }
+    }
+  }
+  if (fallback === undefined) return undefined
+  const provider = fallback.provider.trim()
+  const model = fallback.model.trim()
+  if (provider === '' || model === '') return undefined
+  const thinkingLevel = normalizeThinkingLevel(fallback.thinkingLevel)
+  return {
+    provider,
+    model,
+    ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+  }
+}
+
 /**
  * SDK generation (pi.live generation field) -> protocol constrained projection (generic facts, zero policy).
  * - taskId comes from live.run.taskId in the same snapshot (the generating task): omitted wholesale when missing or
  *   non-positive integer—identities cannot be fabricated, and streaming facts cannot be correlated without an identity;
  * - attempt non-positive integer similarly omits generation wholesale;
+ * - model projects the real started model identity: prefers `generation.message`'s own `{ provider, model }` plus
+ *   `providerThinkingLevel` / `thinkingLevel` (omitting `'off'`), else falls back to `observedModel` from the active
+ *   observed `streamSimple` request for `(taskId, attempt)`; never fabricated from conversation config;
  * - message preserves only constrained content blocks (text / thinking / toolCall name+arguments) and provider
  *   cumulative usage.output (positive finite number); omitted when no valid content blocks exist;
- * - drops all other fields (never leaks timestamps or model metadata; rate calculation plugins do not depend on them).
+ * - drops all other fields (never leaks timestamps or provider-private metadata).
  */
 export function liveGenerationOf(
   generation: { attempt?: unknown; message?: unknown } | undefined,
   runTaskId: unknown,
+  observedModel?: ConversationLiveModelIdentity,
 ): ConversationLiveGeneration | undefined {
   if (generation === null || typeof generation !== 'object') return undefined
   const attempt = (generation as { attempt?: unknown }).attempt
   if (typeof attempt !== 'number' || !Number.isInteger(attempt) || attempt <= 0) return undefined
   if (typeof runTaskId !== 'number' || !Number.isInteger(runTaskId) || runTaskId <= 0) return undefined
-  const message = liveMessageOf((generation as { message?: unknown }).message)
-  return { taskId: runTaskId, attempt, ...(message !== undefined ? { message } : {}) }
+  const rawMessage = (generation as { message?: unknown }).message
+  const model = liveModelOf(rawMessage, observedModel)
+  const message = liveMessageOf(rawMessage)
+  return {
+    taskId: runTaskId,
+    attempt,
+    ...(model !== undefined ? { model } : {}),
+    ...(message !== undefined ? { message } : {}),
+  }
 }
 
 /** Partial assistant message -> constrained JSON-safe projection; returns undefined if no valid blocks exist. */
@@ -260,8 +332,9 @@ export function deriveQueuedInputs(
  * - tools: unified projection of top-level tool rounds (tools) and nested calls (nestedTools);
  *   inputs come from slot arguments/input (model call args live in assistant entries; slot arguments/output are set
  *   only for nested calls), while result texts stay out of live views (details belong in entries);
- * - generation: generic streaming facts (taskId + attempt + constrained message projection) consumed by rate-display
- *   plugins; taskId comes from live.run.taskId in the same snapshot (omitted if absent); zero rate calculations in kernel;
+ * - generation: generic streaming facts (taskId + attempt + real started model + constrained message projection);
+ *   taskId comes from live.run.taskId in the same snapshot (omitted if absent); when an observed `streamSimple`
+ *   request matches `live.run.taskId`, projects its model even before `pi.live.generation` or any content block lands;
  * - queuedInputs: pending inputs derived from pi.inbox (steer first), omitted when empty.
  */
 export function deriveConversationLive(
@@ -287,6 +360,7 @@ export function deriveConversationLive(
   updatedAt: number,
   inboxItems?: ReadonlyArray<InboxItemLike>,
   precomputedQueuedInputs?: QueuedConversationInput[],
+  activeObserved?: ObservedLiveGeneration,
 ): ConversationLive {
   const source = live ?? {}
   const tools: LiveToolState[] = []
@@ -305,7 +379,22 @@ export function deriveConversationLive(
   collect(source.tools)
   collect(source.nestedTools)
   const thinking = streamedThinkingOf(source.generation?.message)
-  const generation = liveGenerationOf(source.generation, source.run?.taskId)
+  const runTaskId = source.run?.taskId
+  const matchingActive =
+    activeObserved !== undefined &&
+    typeof runTaskId === 'number' &&
+    Number.isInteger(runTaskId) &&
+    runTaskId > 0 &&
+    activeObserved.taskId === runTaskId
+      ? activeObserved
+      : undefined
+  const rawGeneration =
+    source.generation ?? (matchingActive !== undefined ? { attempt: matchingActive.attempt } : undefined)
+  const observedModel =
+    matchingActive !== undefined && rawGeneration !== undefined && rawGeneration.attempt === matchingActive.attempt
+      ? matchingActive.model
+      : undefined
+  const generation = liveGenerationOf(rawGeneration, runTaskId, observedModel)
   const queuedInputs = precomputedQueuedInputs ?? deriveQueuedInputs(inboxItems, updatedAt)
   return {
     conversationId,

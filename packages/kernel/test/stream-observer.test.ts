@@ -16,11 +16,11 @@ import type { Api, AssistantMessage, Model } from '@earendil-works/pi-ai'
 import { createModels, createProvider } from '@earendil-works/pi-ai/models'
 import { createAssistantMessageEventStream } from '@earendil-works/pi-ai/utils/event-stream'
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai/providers/faux'
-import type { ConversationStreamEvent, HelmxEventFrame } from '@helmx/protocol'
-import { HelmxError } from '@helmx/protocol'
+import type { ConversationLive, ConversationStreamEvent, HelmxEventFrame } from '@helmx/protocol'
+import { HelmxError, applyConversationLiveDelta } from '@helmx/protocol'
 import { EventHub } from '../src/runtime/events.js'
 import { ModelStreamObserver, countDeltaChars, wrapModelsForStreamObservation } from '../src/runtime/stream-observer.js'
-import { cleanupDir, makeTempDir, waitFor } from './helpers.js'
+import { cleanupDir, deferred, makeTempDir, waitFor } from './helpers.js'
 import { openRuntime } from './helpers/runtime-fixture.js'
 
 let root: string
@@ -230,6 +230,128 @@ describe('ModelStreamObserver + wrapModelsForStreamObservation', () => {
     )
     assert.equal((emitted[1] as Extract<ConversationStreamEvent, { kind: 'response_end' }>).stopReason, 'error')
   })
+
+  it('tracks active started model identity on streamSimple, omits off, ignores completeSimple, and cleans up on end/abort/clear', async () => {
+    const startedNotifications: Array<{ conversationId: number; taskId: number; attempt: number; model: unknown }> = []
+    const observer = new ModelStreamObserver({
+      emit: () => {},
+      onGenerationModelStarted: (conversationId, observed) => {
+        startedNotifications.push({ conversationId, ...observed })
+      },
+    })
+
+    let releaseFirst = deferred<void>()
+    const provider = createProvider({
+      id: 'acp-sim',
+      name: 'ACP Sim',
+      baseUrl: 'http://localhost:0',
+      auth: { apiKey: { name: 'none', resolve: async () => ({ auth: { apiKey: 'k' }, source: 'test' }) } },
+      models: [
+        {
+          id: 'claude/default',
+          name: 'Claude Default',
+          api: 'acp-sim-api' as Api,
+          provider: 'acp-sim',
+          baseUrl: 'http://localhost:0',
+          reasoning: true,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 32_000,
+          maxTokens: 4096,
+        },
+      ],
+      api: {
+        stream: () => createAssistantMessageEventStream(),
+        streamSimple: (_model, _ctx, opts) => {
+          const stream = createAssistantMessageEventStream()
+          void (async () => {
+            stream.push({ type: 'start', partial: dummyAssistant('stop', 0) })
+            await releaseFirst.promise
+            if (opts?.signal?.aborted) {
+              const aborted = dummyAssistant('aborted', 0)
+              stream.push({ type: 'error', reason: 'aborted', error: aborted })
+              stream.end(aborted)
+              return
+            }
+            const done = dummyAssistant('stop', 5)
+            stream.push({ type: 'done', reason: 'stop', message: done })
+            stream.end(done)
+          })()
+          return stream
+        },
+      },
+    })
+
+    const baseModels = createModels()
+    baseModels.setProvider(provider)
+    const wrapped = wrapModelsForStreamObservation(baseModels, () => observer)
+    const model = wrapped.getModel('acp-sim', 'claude/default')! as Model<Api>
+
+    // 1. Registered streamSimple with reasoning='high': active immediately while stream is open, cleared on done.
+    const ac1 = new AbortController()
+    observer.registerRequest(ac1.signal, { conversationId: 12, taskId: 3, attempt: 1 })
+    const stream1 = wrapped.streamSimple(model, { messages: [] }, { signal: ac1.signal, reasoning: 'high' })
+    assert.deepEqual(observer.activeGenerationModelOf(12, 3, 1), {
+      provider: 'acp-sim',
+      model: 'claude/default',
+      thinkingLevel: 'high',
+    })
+    assert.equal(observer.activeGenerationModelOf(12, 3, 2), undefined)
+    assert.equal(startedNotifications.length, 1)
+    assert.deepEqual(startedNotifications[0], {
+      conversationId: 12,
+      taskId: 3,
+      attempt: 1,
+      model: { provider: 'acp-sim', model: 'claude/default', thinkingLevel: 'high' },
+    })
+    releaseFirst.resolve()
+    for await (const _ev of stream1) {
+      // drain
+    }
+    assert.equal(observer.activeGenerationModelOf(12, 3, 1), undefined, 'cleared when stream ends')
+    assert.equal(observer.activeGenerationOf(12), undefined)
+
+    // 2. reasoning='off' omits thinkingLevel; aborting clears active model synchronously.
+    releaseFirst = deferred<void>()
+    const ac2 = new AbortController()
+    observer.registerRequest(ac2.signal, { conversationId: 12, taskId: 4, attempt: 1 })
+    const stream2 = wrapped.streamSimple(model, { messages: [] }, { signal: ac2.signal, reasoning: 'off' as never })
+    assert.deepEqual(observer.activeGenerationModelOf(12, 4, 1), {
+      provider: 'acp-sim',
+      model: 'claude/default',
+    })
+    ac2.abort()
+    assert.equal(observer.activeGenerationOf(12), undefined, 'cleared synchronously on signal abort')
+    releaseFirst.resolve()
+    for await (const _ev of stream2) {
+      // drain
+    }
+
+    // 3. clearConversation cleans up active model (stopObserving path).
+    releaseFirst = deferred<void>()
+    const ac3 = new AbortController()
+    observer.registerRequest(ac3.signal, { conversationId: 13, taskId: 5, attempt: 1 })
+    const stream3 = wrapped.streamSimple(model, { messages: [] }, { signal: ac3.signal, reasoning: 'medium' })
+    assert.deepEqual(observer.activeGenerationModelOf(13, 5, 1), {
+      provider: 'acp-sim',
+      model: 'claude/default',
+      thinkingLevel: 'medium',
+    })
+    observer.clearConversation(13)
+    assert.equal(observer.activeGenerationOf(13), undefined)
+    releaseFirst.resolve()
+    for await (const _ev of stream3) {
+      // drain
+    }
+
+    // 4. Unregistered streamSimple / completeSimple never records active model or notifies.
+    const beforeUnreg = startedNotifications.length
+    releaseFirst = deferred<void>()
+    releaseFirst.resolve()
+    await wrapped.completeSimple(model, { messages: [] }, { reasoning: 'high' })
+    assert.equal(startedNotifications.length, beforeUnreg)
+    assert.equal(observer.activeGenerationOf(12), undefined)
+  })
 })
 
 describe('EventHub.dispatchTransientStream', () => {
@@ -325,6 +447,209 @@ describe('KernelRuntime real conversation.stream integration', () => {
       await waitFor(() => kernel.conversations.getConversation(conv.id).contextUsage?.compacting === undefined, 20_000)
       assert.equal(streamEvents.length, countBeforeCompact, 'compaction completeSimple must never emit conversation.stream')
     } finally {
+      await kernel.close()
+    }
+  })
+
+  it('emits ConversationLive.generation.model immediately on streamSimple start for 0-text tool-only agent_turn provider and clears on settle/abort', async () => {
+    const dir = join(root, 'kernel-live-model-e2e')
+    let turnGate = deferred<void>()
+    let streamStarted = deferred<void>()
+    let observedCallCount = 0
+
+    const agentTurnProvider = createProvider({
+      id: 'agent-sim',
+      name: 'Agent Sim',
+      baseUrl: 'http://localhost:0',
+      auth: { apiKey: { name: 'none', resolve: async () => ({ auth: { apiKey: 'k' }, source: 'test' }) } },
+      models: [
+        {
+          id: 'claude/default',
+          name: 'Claude Default',
+          api: 'agent-sim-api' as Api,
+          provider: 'agent-sim',
+          baseUrl: 'http://localhost:0',
+          reasoning: true,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 128_000,
+          maxTokens: 8192,
+        },
+      ],
+      api: {
+        stream: () => createAssistantMessageEventStream(),
+        streamSimple: (model, _ctx, opts) => {
+          observedCallCount += 1
+          const stream = createAssistantMessageEventStream()
+          streamStarted.resolve()
+          void (async () => {
+            const partial: AssistantMessage = {
+              role: 'assistant',
+              content: [],
+              api: model.api,
+              provider: model.provider,
+              model: model.id,
+              usage: {
+                input: 0,
+                output: 0,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 0,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+              },
+              stopReason: 'stop',
+              timestamp: Date.now(),
+            }
+            // Push ONLY `start` with 0 content blocks (simulating a long tool-only external agent turn).
+            stream.push({ type: 'start', partial })
+            const onAbort = (): void => {
+              turnGate.resolve()
+            }
+            opts?.signal?.addEventListener('abort', onAbort, { once: true })
+            await turnGate.promise
+            opts?.signal?.removeEventListener('abort', onAbort)
+            if (opts?.signal?.aborted) {
+              const aborted: AssistantMessage = { ...partial, stopReason: 'aborted' }
+              stream.push({ type: 'error', reason: 'aborted', error: aborted })
+              stream.end(aborted)
+              return
+            }
+            const done: AssistantMessage = {
+              ...partial,
+              content: [{ type: 'text', text: 'finished tool run' }],
+              usage: { ...partial.usage, output: 12, totalTokens: 12 },
+              stopReason: 'stop',
+            }
+            stream.push({ type: 'text_start', contentIndex: 0, partial: done })
+            stream.push({ type: 'text_delta', contentIndex: 0, delta: 'finished tool run', partial: done })
+            stream.push({ type: 'text_end', contentIndex: 0, content: 'finished tool run', partial: done })
+            stream.push({ type: 'done', reason: 'stop', message: done })
+            stream.end(done)
+          })()
+          return stream
+        },
+      },
+    })
+
+    const kernel = await openRuntime(dir, {
+      useFaux: false,
+      model: 'agent-sim/claude/default',
+      providers: [agentTurnProvider],
+    })
+    const liveFrames: ConversationLive[] = []
+    const sseLives: ConversationLive[] = []
+    let sseCurrentLive: ConversationLive | undefined
+    const unsubTransient = kernel.events.subscribeTransientLive((frame) => {
+      liveFrames.push(frame.live)
+    })
+    const sseHandle = kernel.events.openStream({
+      send(frame) {
+        const data = JSON.parse(new TextDecoder().decode(frame.data)) as Record<string, unknown>
+        if (frame.name === 'conversation.live') {
+          sseCurrentLive = data['live'] as ConversationLive
+          sseLives.push(sseCurrentLive)
+        } else if (frame.name === 'conversation.live.delta') {
+          sseCurrentLive = applyConversationLiveDelta(sseCurrentLive, data['delta'])
+          sseLives.push(sseCurrentLive)
+        }
+        return true
+      },
+      close() {},
+    })
+    sseHandle.goLive()
+
+    try {
+      const conv = await kernel.conversations.createConversation({
+        title: 'agent-turn live model',
+        model: 'agent-sim/claude/default',
+      })
+      await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'high' })
+
+      // Turn 1: gated with 0 text/thinking blocks; generation.model must appear immediately on SSE & snapshot.
+      await kernel.conversations.submitInput(conv.id, 'run long external tools')
+      await streamStarted.promise
+
+      await waitFor(() =>
+        liveFrames.some((f) => f.conversationId === conv.id && f.generation?.model !== undefined),
+      )
+      await waitFor(() =>
+        sseLives.some((f) => f.conversationId === conv.id && f.generation?.model !== undefined),
+      )
+
+      const firstLiveWithModel = liveFrames.find(
+        (f) => f.conversationId === conv.id && f.generation?.model !== undefined,
+      )!
+      assert.equal(firstLiveWithModel.text, '', '0 text blocks emitted while gated')
+      assert.equal(firstLiveWithModel.generation?.message, undefined, 'no partial message yet while gated')
+      assert.deepEqual(firstLiveWithModel.generation?.model, {
+        provider: 'agent-sim',
+        model: 'claude/default',
+        thinkingLevel: 'high',
+      })
+
+      const firstSseWithModel = sseLives.find(
+        (f) => f.conversationId === conv.id && f.generation?.model !== undefined,
+      )!
+      assert.deepEqual(firstSseWithModel.generation?.model, {
+        provider: 'agent-sim',
+        model: 'claude/default',
+        thinkingLevel: 'high',
+      })
+
+      const midTurnSnap = kernel.events.currentSnapshot()
+      const snapLive = midTurnSnap.conversationLives?.find((l) => l.conversationId === conv.id)
+      assert.deepEqual(snapLive?.generation?.model, {
+        provider: 'agent-sim',
+        model: 'claude/default',
+        thinkingLevel: 'high',
+      })
+
+      // Release Turn 1 -> finishes cleanly and clears generation.model.
+      turnGate.resolve()
+      await kernel.conversations.waitForIdle(conv.id)
+      await waitFor(() => {
+        const latest = liveFrames.filter((f) => f.conversationId === conv.id).at(-1)
+        return latest !== undefined && latest.generation === undefined
+      })
+      assert.equal(
+        kernel.events.currentSnapshot().conversationLives?.find((l) => l.conversationId === conv.id),
+        undefined,
+        'settled conversation clears live view',
+      )
+
+      // Turn 2: thinkingLevel='off' omits thinkingLevel from generation.model, and abort clears cleanly.
+      turnGate = deferred<void>()
+      streamStarted = deferred<void>()
+      liveFrames.length = 0
+      sseLives.length = 0
+      sseCurrentLive = undefined
+      await kernel.conversations.updateConversation(conv.id, { thinkingLevel: 'off' })
+      await kernel.conversations.submitInput(conv.id, 'second turn to abort')
+      await streamStarted.promise
+
+      await waitFor(() =>
+        liveFrames.some((f) => f.conversationId === conv.id && f.generation?.model !== undefined),
+      )
+      const secondLiveWithModel = liveFrames.find(
+        (f) => f.conversationId === conv.id && f.generation?.model !== undefined,
+      )!
+      assert.deepEqual(secondLiveWithModel.generation?.model, {
+        provider: 'agent-sim',
+        model: 'claude/default',
+      })
+      assert.equal(Object.hasOwn(secondLiveWithModel.generation!.model!, 'thinkingLevel'), false)
+
+      await kernel.conversations.abortConversation(conv.id)
+      await kernel.conversations.waitForIdle(conv.id)
+      assert.equal(
+        kernel.events.currentSnapshot().conversationLives?.find((l) => l.conversationId === conv.id),
+        undefined,
+        'aborted conversation clears live view and active generation model',
+      )
+      assert.equal(observedCallCount, 2)
+    } finally {
+      sseHandle.close()
+      unsubTransient()
       await kernel.close()
     }
   })

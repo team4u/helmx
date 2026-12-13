@@ -69,14 +69,22 @@ export class TrackerLive {
       }
     }
     const now = Date.now()
-    const snapshot = deriveConversationLive(id, live, now, inboxItems, this.queuedInputsOf(mirror, now))
+    const snapshot = deriveConversationLive(
+      id,
+      live,
+      now,
+      inboxItems,
+      this.queuedInputsOf(mirror, now),
+      this.core.activeGenerationOf?.(id),
+    )
     const prevEmitted = mirror?.lastEmittedLive
     // Align previous-queue check: uninitialized counts as empty (so first empty queue never falsely bypasses throttle);
     // only actual queue changes bypass the 75ms throttle.
     const queuedChanged = !sameQueuedInputs(prevEmitted?.queuedInputs, snapshot.queuedInputs)
-    if (!queuedChanged && prevEmitted !== undefined && sameConversationLiveContent(prevEmitted, snapshot)) return
-    if (queuedChanged) {
-      // Immediate priority for queue enqueue/dequeue: cancel timer and flush synchronously without waiting 75ms.
+    const modelChanged = !sameGenerationModelIdentity(prevEmitted?.generation, snapshot.generation)
+    if (!queuedChanged && !modelChanged && prevEmitted !== undefined && sameConversationLiveContent(prevEmitted, snapshot)) return
+    if (queuedChanged || (modelChanged && snapshot.generation?.model !== undefined)) {
+      // Immediate priority for queue enqueue/dequeue and first observed generation model: cancel timer and flush synchronously.
       this.clearTimer(id)
       this.sendNow(id, snapshot)
       return
@@ -91,6 +99,32 @@ export class TrackerLive {
     }, LIVE_THROTTLE_MS)
     timer.unref?.()
     m.liveTimer = timer
+  }
+
+  /** Immediately flush a live frame when a registered `streamSimple` request starts with an observed model.
+   * Ensures providers that run tools for long stretches with 0 text/thinking blocks (`pi.live.generation.message === undefined`)
+   * still emit `ConversationLive.generation` with `{ taskId, attempt, model }` right away. */
+  notifyGenerationModelStarted(id: number): void {
+    if (this.core.events.onLiveChanged === undefined) return
+    const mirror = this.core.mirrors.get(id)
+    if (mirror === undefined) return
+    const live = mirror.live
+    const activeObserved = this.core.activeGenerationOf?.(id)
+    if (activeObserved === undefined) return
+    if (live?.run === undefined || live.run.taskId !== activeObserved.taskId) return
+    const now = Date.now()
+    const snapshot = deriveConversationLive(
+      id,
+      live,
+      now,
+      mirror.inbox,
+      this.queuedInputsOf(mirror, now),
+      activeObserved,
+    )
+    if (snapshot.generation?.model === undefined) return
+    const prevEmitted = mirror.lastEmittedLive
+    if (prevEmitted !== undefined && sameConversationLiveContent(prevEmitted, snapshot)) return
+    this.sendNow(id, snapshot)
   }
 
   /** Force terminal flush: emits a synchronous frame from current live mirror (canceling timer and dropping stale pending). */
@@ -201,7 +235,14 @@ export class TrackerLive {
         live?.generation !== undefined || (live?.tools?.length ?? 0) > 0 || (live?.nestedTools?.length ?? 0) > 0
       if (!hasRun && !hasStream && (inboxItems?.length ?? 0) === 0) continue
       const now = Date.now()
-      const snapshot = deriveConversationLive(id, live, now, inboxItems, this.queuedInputsOf(mirror, now))
+      const snapshot = deriveConversationLive(
+        id,
+        live,
+        now,
+        inboxItems,
+        this.queuedInputsOf(mirror, now),
+        this.core.activeGenerationOf?.(id),
+      )
       // On idle conversations, keep only when queued inputs exist (queue-only); never emit empty idle live views.
       if (!hasRun && !hasStream && (snapshot.queuedInputs?.length ?? 0) === 0) continue
       out.push(snapshot)
@@ -228,7 +269,14 @@ export class TrackerLive {
     const snapshot =
       mirror.pendingLive ??
       (mirror.liveDirty
-        ? deriveConversationLive(id, mirror.live, now, mirror.inbox, this.queuedInputsOf(mirror, now))
+        ? deriveConversationLive(
+            id,
+            mirror.live,
+            now,
+            mirror.inbox,
+            this.queuedInputsOf(mirror, now),
+            this.core.activeGenerationOf?.(id),
+          )
         : undefined)
     mirror.pendingLive = undefined
     mirror.liveDirty = false
@@ -257,4 +305,18 @@ export class TrackerLive {
     mirror!.cachedQueuedInputs = derived
     return derived
   }
+}
+
+function sameGenerationModelIdentity(
+  prev: ConversationLive['generation'],
+  next: ConversationLive['generation'],
+): boolean {
+  if (prev?.taskId !== next?.taskId || prev?.attempt !== next?.attempt) {
+    return prev?.model === undefined && next?.model === undefined
+  }
+  const a = prev?.model
+  const b = next?.model
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return a.provider === b.provider && a.model === b.model && a.thinkingLevel === b.thinkingLevel
 }

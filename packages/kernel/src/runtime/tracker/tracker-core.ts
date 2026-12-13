@@ -37,6 +37,7 @@ import type { Models } from '@earendil-works/pi-ai'
 import type { HelmxStore } from '../store.js'
 import { emitDiagnostic, type KernelDiagnosticInput, type KernelDiagnosticSink } from '../diagnostics.js'
 import { type ConversationMirror, createConversationMirror } from '../conversation-mirror.js'
+import type { ObservedLiveGeneration } from '../entries.js'
 
 export interface TurnSettledListener {
   (payload: TurnSettledPayload, consumedInputs: ConversationInput[]): Promise<void> | void
@@ -74,6 +75,10 @@ export interface TrackerCoreOptions {
   readonly effectiveModelRefOf?: (conversationId: number) => string | undefined
   /** Derived fork provenance lookup (attached to derived ConversationSummary frames). */
   readonly forkSourceOf?: (conversationId: number) => ConversationForkSource | undefined
+  /** Active observed `streamSimple` generation model lookup for live view projection (never fabricated from config). */
+  readonly activeGenerationOf?: (conversationId: number) => ObservedLiveGeneration | undefined
+  /** Cleanup hook invoked on `stopObserving(conversationId)` (e.g. clearing active observed stream model). */
+  readonly onStopObserving?: (conversationId: number) => void
   /** Diagnostic channel sink (defaults to defaultDiagnosticSink). */
   readonly onDiagnostic?: KernelDiagnosticSink
 }
@@ -94,6 +99,10 @@ export class TrackerCore {
   readonly effectiveModelRefOf: ((conversationId: number) => string | undefined) | undefined
   /** Derived fork provenance lookup (if omitted, treated as undefined). */
   readonly forkSourceOf: ((conversationId: number) => ConversationForkSource | undefined) | undefined
+  /** Active observed `streamSimple` generation model lookup (if omitted, treated as undefined). */
+  readonly activeGenerationOf: ((conversationId: number) => ObservedLiveGeneration | undefined) | undefined
+  /** Cleanup hook invoked on `stopObserving(conversationId)`. */
+  readonly onStopObserving: ((conversationId: number) => void) | undefined
   /** conversation -> per-conversation aggregate mirror (created on observe or first write; deleted wholesale on stopObserving). */
   readonly mirrors = new Map<number, ConversationMirror>()
   /** conversation -> latest visible timeline entry ID (`0` when none; excludes `pi.system` and rewound intervals). */
@@ -115,6 +124,8 @@ export class TrackerCore {
     this.hasRuntimeModelOverride = options.hasRuntimeModelOverride
     this.effectiveModelRefOf = options.effectiveModelRefOf
     this.forkSourceOf = options.forkSourceOf
+    this.activeGenerationOf = options.activeGenerationOf
+    this.onStopObserving = options.onStopObserving
     this.isClosedFn = options.isClosed
     this.diagnosticSink = options.onDiagnostic
   }
