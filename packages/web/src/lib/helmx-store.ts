@@ -31,6 +31,7 @@ import {
   resolveLocalizedText,
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageKey } from '../i18n/catalog.js'
+import { clearPendingComposerInserts } from '../conversation/composer-insert-bridge.js'
 import { resetStandbyDrafts } from '../conversation/standby-model.js'
 import { resetRecoverableDrafts } from '../conversation/composer-send/recoverable-draft.js'
 import { ESC_ABORT_WINDOW_MS } from '../shell/shortcuts-model.js'
@@ -496,6 +497,7 @@ export class HelmxExternalStore {
   getNavSlice = (): NavSlice => this.getState().nav
   getWorkspaceTabs = (): WorkspaceTabsControllerState => this.getState().workspaceTabs
   pruneDeletedConversation = (conversationId: number): void => {
+    clearPendingComposerInserts(conversationId)
     this.workspaceTabs.pruneDeletedConversation(conversationId)
   }
   getPrimaryTarget = (): ResolvedTarget => this.getState().nav.primaryTarget
@@ -932,6 +934,7 @@ export class HelmxExternalStore {
     this.sseCursor = null
     resetStandbyDrafts()
     resetRecoverableDrafts()
+    clearPendingComposerInserts()
     resetPluginClientCache()
     resetSessionDocSubscriptions()
     setStoredToken(null)

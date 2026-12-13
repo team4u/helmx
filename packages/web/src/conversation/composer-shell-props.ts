@@ -27,6 +27,7 @@ import { isImeComposing } from '../lib/ime.js'
 import {
   useGroupedUi,
   useHelmxExternalStore,
+  usePluginCatalogReady,
   usePlugins,
   useSkills,
   useStoreActions,
@@ -212,9 +213,10 @@ export interface ComposerShellWiringResult {
 /** Shared `ComposerInputShell` wiring used by both active `Composer` and `StandbyComposer`. */
 export function useComposerShellWiring(input: ComposerShellWiringInput): ComposerShellWiringResult {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, openFilePreview, openArtifactPreview } = useStoreActions()
+  const { openTarget, openFilePreview, openArtifactPreview, openRightWorkbench } = useStoreActions()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
+  const pluginCatalogReady = usePluginCatalogReady()
   const skills = useSkills()
   const globalTemplates = useTemplates()
   const { locale, t } = useWebLocale()
@@ -295,7 +297,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const referenceItems = useMemo<ComposerReferenceItem[]>(
     () =>
       input.references.map((ref) => {
-        const action = resolveContextReferenceAction(ref, plugins, groupedUi)
+        const action = resolveContextReferenceAction(ref, pluginCatalogReady ? plugins : undefined, groupedUi)
         const onPreview =
           action.kind === 'workspace' && conversationId !== undefined
             ? () =>
@@ -311,9 +313,11 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
                     artifactId: action.artifactId,
                     ...(conversationId !== undefined ? { conversationId } : {}),
                   })
-              : action.kind === 'target' && !action.unavailable
-                ? () => openTarget(action.target, { split: true })
-                : undefined
+              : action.kind === 'workbench' && action.availability === 'available' && conversationId !== undefined
+                ? () => openRightWorkbench({ tab: action.target, conversationId })
+                : action.kind === 'target' && action.availability === 'available'
+                  ? () => openTarget(action.target, { split: true })
+                  : undefined
         return {
           key: contextReferenceKey(ref),
           label: ref.label,
@@ -324,7 +328,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
           onRemove: () => onRemoveReference(ref),
         }
       }),
-    [input.references, plugins, groupedUi, conversationId, openFilePreview, openArtifactPreview, openTarget, referencesDisabled, onRemoveReference],
+    [input.references, pluginCatalogReady, plugins, groupedUi, conversationId, openFilePreview, openArtifactPreview, openRightWorkbench, openTarget, referencesDisabled, onRemoveReference],
   )
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {

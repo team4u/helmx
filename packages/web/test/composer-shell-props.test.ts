@@ -27,7 +27,7 @@ import {
 import { createTemplateSession, type TemplateSessionState } from '../src/conversation/template-slots-model.js'
 import type { UseComposerAttachmentsResult } from '../src/conversation/use-composer-attachments.js'
 import { ensureHappyDom, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { makeTestStore } from './helpers/store.js'
 
@@ -276,13 +276,19 @@ test('useComposerShellWiring: enforces shared plusMenu dedupe, IME Enter guard, 
   }
   const refs: ContextReference[] = [
     { provider: CORE_WORKSPACE_REF_PROVIDER, id: 'src/app.ts:10-20', label: 'app.ts' },
-    { provider: 'builtin:notes', id: 'note-1', label: 'Note 1', target: '#/plugin/builtin:notes?note=1' },
+    { provider: 'builtin:notes', id: 'note-1', label: 'Note 1', target: 'screen:builtin:notes/library' },
   ]
   const store = makeTestStore({
     conversations: [conv],
     profiles: [profile],
+    plugins: [makePlugin({ id: 'builtin:notes' })],
     uiContributions: [
       { pluginId: 'builtin:has-slot', surface: 'commandPalette', spec: slotCmd.spec },
+      {
+        pluginId: 'builtin:notes',
+        surface: 'screen',
+        spec: { id: 'library', label: { en: 'Library', 'zh-CN': '笔记库' }, client: { module: 'index.tsx', export: 'Library' } },
+      },
       { pluginId: 'builtin:no-slot', surface: 'commandPalette', spec: plainCmd.spec },
       {
         pluginId: 'builtin:has-slot',

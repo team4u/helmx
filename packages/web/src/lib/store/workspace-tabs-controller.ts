@@ -13,6 +13,7 @@
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate, UiStateStore } from '@helmx/ui'
 import type { ConversationSummary, HelmxLocale, PluginSummary, UiPreferences } from '@helmx/protocol/browser'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
+import { clearPendingComposerInserts } from '../../conversation/composer-insert-bridge.js'
 import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
 import { isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts } from '../../conversation/standby-model.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
@@ -932,6 +933,7 @@ export class StoreWorkspaceTabsController {
       for (const prevId of this.knownConversationIds) {
         if (!currentIds.has(prevId)) {
           deletedConvIds.add(prevId)
+          clearPendingComposerInserts(prevId)
           this.store.uiState.evictScope(`conv:${prevId}`)
         }
       }

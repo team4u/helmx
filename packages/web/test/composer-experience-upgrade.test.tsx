@@ -32,6 +32,7 @@ import {
 } from '../src/conversation/composer-drag-drop.js'
 import {
   clearPendingComposerInserts,
+  consumePendingComposerInserts,
   dispatchComposerInsert,
   flushPendingComposerInserts,
 } from '../src/conversation/composer-insert-bridge.js'
@@ -68,7 +69,7 @@ import {
   setComposerText,
   waitForComposerEditor,
 } from './helpers/composer-editor-harness.js'
-import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 
 ensureHappyDom()
 
@@ -834,7 +835,7 @@ describe('composer experience upgrades', () => {
       m.unmount()
     }
 
-    // Shared resolveContextReferenceAction handles artifact:<id>#L... and disabled screen:<plugin>/<screen>
+    // Shared resolveContextReferenceAction handles artifact:<id>#L..., pending catalog, and missing/disabled screen:<plugin>/<screen>
     assert.deepEqual(
       resolveContextReferenceAction({ provider: 'builtin:mentions', id: 'artifact:art-x', target: 'artifact:art-x#L10-L20' }),
       { kind: 'artifact', artifactId: 'art-x' },
@@ -842,11 +843,37 @@ describe('composer experience upgrades', () => {
     assert.deepEqual(
       resolveContextReferenceAction(
         { provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' },
-        [],
-        { screens: [], sidebarItems: [] },
+        undefined,
+        { screens: [], sidebarItems: [], workbenchPanels: [] },
       ),
-      { kind: 'target', target: 'screen:builtin:notes/library', unavailable: false },
+      { kind: 'target', target: 'screen:builtin:notes/library', availability: 'pending' },
     )
+    assert.deepEqual(
+      resolveContextReferenceAction(
+        { provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' },
+        [],
+        { screens: [], sidebarItems: [], workbenchPanels: [] },
+      ),
+      { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' },
+    )
+    assert.deepEqual(
+      resolveContextReferenceAction(
+        { provider: 'plugin:notes', id: 'n1', target: 'screen:builtin:notes/library' },
+        [{ ...makePlugin({ id: 'builtin:notes' }) }],
+        { screens: [], sidebarItems: [], workbenchPanels: [] },
+      ),
+      { kind: 'target', target: 'screen:builtin:notes/library', availability: 'unavailable' },
+    )
+
+    // Conversation deletion and logout evict any queued 15s composer insert payloads
+    assert.equal(dispatchComposerInsert({ conversationId: 77, insertText: 'queued for 77' }), false)
+    assert.equal(dispatchComposerInsert({ conversationId: 78, insertText: 'queued for 78' }), false)
+    store.pruneDeletedConversation(77)
+    assert.deepEqual(consumePendingComposerInserts(77), [])
+    assert.equal(consumePendingComposerInserts(78).length, 1)
+    assert.equal(dispatchComposerInsert({ conversationId: 78, insertText: 'queued before logout' }), false)
+    store.prepareLogoutHistoryReset()
+    assert.deepEqual(consumePendingComposerInserts(78), [])
   })
 
   test('switching conversations never overwrites or wipes destination conversation persisted draft on the switch frame', async () => {
