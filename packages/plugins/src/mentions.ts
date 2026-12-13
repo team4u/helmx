@@ -12,8 +12,9 @@
  * - Registers composer completers on `@` (`role-mentions` 100, `workspace-files` 60, `artifact-mentions` 50,
  *   `conversation-at-mentions` 40) and `#` (`conversation-mentions` 100);
  * - Provides `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` for `builtin:mentions` (`artifact:<id>`) with strict
- *   ID syntax validation, conversation-lineage authorization, secret redaction, bounded safe text
- *   decoding, and honest binary / oversized artifact metadata reporting.
+ *   ID syntax validation, live conversation-lineage authorization (scope-bounded `not_found` without
+ *   scanning unrelated conversations), secret redaction, bounded safe text decoding, and honest binary
+ *   / oversized artifact metadata reporting.
  */
 import {
   CORE_CONVERSATION_REF_PROVIDER,
@@ -464,14 +465,16 @@ export function createMentionsPlugin(): PluginDefinition {
           for (const conv of all) {
             if (selfConvId !== undefined && conv.id === selfConvId) continue
             const idStr = String(conv.id)
-            const title = conv.title.trim() || `Conversation #${conv.id}`
+            const rawTitle = conv.title.trim()
+            const title = rawTitle !== '' ? redact(rawTitle) : `Conversation #${conv.id}`
+            const safeProfileId = redact(conv.profileId)
             if (normalizedQuery !== '') {
-              const tags = Array.isArray(conv.tags) ? conv.tags.join(' ') : ''
-              const haystack = `${idStr} #${idStr} ${title} ${conv.profileId} ${tags}`.toLowerCase()
+              const tags = Array.isArray(conv.tags) ? conv.tags.map((tag) => redact(tag)).join(' ') : ''
+              const haystack = `${idStr} #${idStr} ${title} ${safeProfileId} ${tags}`.toLowerCase()
               if (!haystack.includes(normalizedQuery)) continue
             }
-            const label = `#${conv.id} ${title}`
-            const hint = `@${conv.profileId}`
+            const label = redact(`#${conv.id} ${title}`)
+            const hint = redact(`@${safeProfileId}`)
             items.push({
               id: idStr,
               label,
@@ -614,7 +617,6 @@ export function createMentionsPlugin(): PluginDefinition {
             signal,
             host: {
               getConversation: (id) => ctx.host.getConversation(id),
-              listConversations: (filter) => ctx.host.listConversations(filter),
               listArtifacts: (conversationId) => ctx.host.listArtifacts(conversationId),
               readArtifact: (conversationId, artifactId) => ctx.host.readArtifact(conversationId, artifactId),
               redact,

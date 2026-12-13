@@ -83,9 +83,10 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 
 通过 `ctx.ui.composerCompleter` 注册触发字符为 `@`、优先级 `50` 的补全源 `artifact-mentions`，数据源绑定到幂等公开动作 `list_artifacts`，并注册 `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID`（`provider: 'builtin:mentions'`）解析 `artifact:<id>`（支持可选 `#L<start>(-L?<end>)?` 行切片）：
 
-- **严格当前会话来源与谱系校验**：`list_artifacts` 仅列出当前会话自身真实所属产物（服务端上下文 `context.conversationId` 优先，待命 `profileId` 返回空列表）；`resolve` 基于 `ctx.host.getConversation(conversation.id)` 沿真实 `parentConversationId` / `forkedFrom`（32 跳防环）校验产物归属，跨无关会话引用直接拒绝 `403 artifact_forbidden`（绝不跨会话读取字节），不存在报 `404 not_found`，非法或含路径穿越的引用报 `400 validation_error`。
-- **受限文本读取与脱敏**：文本产物仅在 `1 MiB` 读入上限内读取（超限直接返回元数据并引导使用 `read_artifact` 分页/检索），经 `ctx.host.redact` 脱敏并在单条 `24 KiB` / 总计 `64 KiB` 预算内按 UTF-8 码点安全截断，绝不暴露服务器磁盘 `metadata.path`。
+- **严格当前会话来源与谱系校验**：`list_artifacts` 仅列出当前会话自身真实所属产物（服务端上下文 `context.conversationId` 优先，待命 `profileId` 返回空列表）；`resolve` 基于 `ctx.host.getConversation(conversation.id)` 沿真实且仍存活的 `parentConversationId` / `forkedFrom`（32 跳防环，自动跳过已删除祖先）校验产物归属，绝不扫描无关会话，作用域外或已删除来源统一返回不泄漏存在性的 `404 not_found`（绝不跨会话读取字节），非法或越界行号引用报 `400 validation_error`（末行超出时向下钳制并在提示中注明）。
+- **受限文本读取与脱敏**：文本产物仅在 `1 MiB` 读入上限内读取（超限直接返回元数据并引导使用 `read_artifact` 分页/检索），经 `ctx.host.redact` 脱敏并在单条 `24 KiB` / 总计 `64 KiB` 预算内按 UTF-8 码点安全截断，绝不暴露服务器磁盘 `metadata.path`；当剩余全局预算收紧时，二进制与超限摘要同样收缩到 `maxBytes` 内并保留 `readMoreHint`。
 - **二进制与不可解码内容诚实报告**：明确二进制 MIME（如图片、PDF、压缩包）或包含 NUL / 非法 UTF-8 / 二进制魔数的 `application/octet-stream` 产物绝不强行解码，如实输出元数据（名称、ID、类型、MIME 与字节大小）、Web 预览链接（`[name](artifact:<id>)`，对应 `target: 'artifact:<id>'`）与 CLI 拉取指令（`helmx artifacts get <id> --output ...`）。
+- **`list_conversations` 脱敏过滤**：会话标题、所属角色与标签在匹配 `query` 及返回 `label` / `hint` 前均经过 `ctx.host.redact` 脱敏，避免通过补全列表或关键词查询探测已登记凭据。
 
 ## 动作、工具与 CLI 速查
 
@@ -95,7 +96,7 @@ helmx mentions list_artifacts --conversation-id 1 --query report --json
 | :--- | :--- | :--- |
 | `list_mentionable` | `helmx mentions list_mentionable` | 参数：`{ query?, conversationId?, profileId? }`。目标角色解析优先级：调用上下文 `context.conversationId`（Web 会话内自动携带，服务端会话角色唯一生效）> 显式 `input.conversationId` > 显式 `input.profileId`（用于待命草稿态或 CLI）；三者皆缺报 `400 validation_error`，目标 Profile 不存在报 `404 not_found` |
 | `list_workspace_files` | `helmx mentions list_workspace_files` | 参数：`{ query?, conversationId?, profileId? }`。工作区解析优先级：`context.conversationId`（取会话 `(nodeId ?? 'local', cwd)`）> 显式 `input.conversationId` > 显式 `input.profileId`（目标 Profile 不存在报 `404 not_found`；未配置显式 `cwd` 的待命角色干净返回 `{ items: [] }`）；三者皆缺报 `400 validation_error`；远端目标节点离线报 `409 node_offline`，不支持 `envScanTree` 能力时经脱敏显式报 `501 node_capability_unsupported` |
-| `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `@` / `#` 引用的其他会话（兼容剥离前导 `@` / `#`，自动排除 `context.conversationId` / `input.conversationId` 自身），返回 `core:conversation` 结构化上下文引用条目 |
+| `list_conversations` | `helmx mentions list_conversations` | 参数：`{ query?, conversationId?, limit? }`。按最近更新时间列出可 `@` / `#` 引用的其他会话（兼容剥离前导 `@` / `#`，自动排除 `context.conversationId` / `input.conversationId` 自身；标题、角色与标签在检索前及输出时均经 `SecretStash` 脱敏），返回 `core:conversation` 结构化上下文引用条目 |
 | `list_artifacts` | `helmx mentions list_artifacts` | 参数：`{ query?, conversationId?, profileId?, limit? }`。仅列出当前会话（`context.conversationId` > 显式 `input.conversationId`）真实所属产物（按 `createdAt` 倒序，支持空格分词与前导 `@` 剥离，名称经 `SecretStash` 脱敏且不暴露磁盘路径）；待命 `profileId` 校验存在后返回 `{ items: [] }`；三者皆缺报 `400 validation_error`，不存在报 `404 not_found` |
 
 ## 配置、数据边界与停用语义
