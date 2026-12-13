@@ -741,7 +741,7 @@ describe('swarm-client-interactions', () => {
     )
   })
 
-  test('SwarmBoardReportCard：blocker/stall 默认展开与错误样式、多条合并截断、idleCatchup 与空回执回退', async () => {
+  test('SwarmBoardReportCard：blocker/stall 默认折叠并保留错误样式、多条合并截断、idleCatchup 与空回执回退', async () => {
     await h.withMount(
       h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' }),
       e(h.components.SwarmBoardReportCard, {
@@ -770,12 +770,16 @@ describe('swarm-client-interactions', () => {
           ],
         }),
       }),
-      ({ host }) => {
+      async ({ host }) => {
         assert.ok(host.querySelector('.helmx-timeline-row[data-error]') !== null)
-        assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'true')
+        const toggle = host.querySelector<HTMLButtonElement>('button.helmx-timeline-row-disclosure')!
+        assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+        assert.ok(host.querySelector('.sw-receipt-expanded') === null)
         assert.match(host.querySelector('.helmx-timeline-row-badges')?.textContent ?? '', /受阻/)
         assert.match(host.querySelector('.helmx-timeline-row-secondary')?.textContent ?? '', /@author/)
         assert.match(host.textContent ?? '', /2 条/)
+        await actClick(toggle)
+        assert.equal(toggle.getAttribute('aria-expanded'), 'true')
         assert.match(host.querySelector('.sw-receipt-expanded')?.textContent ?? '', /Integration DB unreachable\./)
       },
     )
@@ -802,7 +806,8 @@ describe('swarm-client-interactions', () => {
         }),
       }),
       ({ host }) => {
-        assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'true')
+        assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'false')
+        assert.ok(host.querySelector('.sw-receipt-expanded') === null)
         assert.ok(host.querySelector('.helmx-timeline-row[data-error]') === null)
       },
     )
@@ -911,7 +916,7 @@ describe('swarm-client-interactions', () => {
     })
   })
 
-  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 则默认展开', async () => {
+  test('SwarmBoardReportCard：多条目合并后默认折叠展示多成员徽章/类型计数/seq范围，展开可直达成员抽屉，含 blocker 同样默认折叠并保留错误样式', async () => {
     h.setStubState({ docs: { index: coordinatorIndexFixture() } })
     const entry1 = makeReceiptEntry('e-rep-1', {
       fromSeq: 1,
@@ -990,7 +995,8 @@ describe('swarm-client-interactions', () => {
       h.makeSpyCtx({ conversationId: 50, locale: 'zh-CN' }),
       e(h.components.SwarmBoardReportCard, { conversationId: 50, entry: entry1, entries: [entry1, blockerEntry] }),
       ({ host }) => {
-        assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'true')
+        assert.equal(host.querySelector('button.helmx-timeline-row-disclosure')?.getAttribute('aria-expanded'), 'false')
+        assert.ok(host.querySelector('.sw-receipt-expanded') === null)
         assert.ok(host.querySelector('.helmx-timeline-row[data-error]') !== null)
         assert.equal(host.querySelector('.helmx-timeline-row-badges .badge')?.textContent, '受阻')
       },

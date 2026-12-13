@@ -6,7 +6,7 @@ import type { TimelineRendererProps } from '@helmx/protocol/browser'
 import { Badge, IconButton, KvGrid, TimelineRow, resolveLocalizedText } from '@helmx/ui'
 import { MarkdownView, usePluginContext, usePluginDoc, usePluginLocale } from '@helmx/plugin-client'
 import {
-  isReceiptDefaultOpen, parseBoardReportMeta, parseBoardWakeupMeta, parseSilentExitNudgeMeta,
+  parseBoardReportMeta, parseBoardWakeupMeta, parseSilentExitNudgeMeta,
   postDigestLine, postKindBadgeTone, selectReceiptLeadPost, summarizeBoardReportHeader, type BoardReceiptPost,
 } from './board-model.ts'
 import { SWARM_WORKBENCH_PANEL_ID, type SwarmIndexDoc } from './models.ts'
@@ -92,7 +92,7 @@ function BoardReceiptCard(props: BoardReceiptCardProps): ReactNode {
   const ctx = usePluginContext()
   const locale = usePluginLocale()
   const { audience, conversationId, title, posts, fromSeq, toSeq, postCount, reportCount, truncatedPostsCount, groupId, workerName, activeWorkingMembers } = props
-  const [open, setOpen] = useState(() => isReceiptDefaultOpen(posts))
+  const [open, setOpen] = useState(false)
   const bodyId = useId()
 
   const leadPost = useMemo(() => selectReceiptLeadPost(posts, audience), [posts, audience])

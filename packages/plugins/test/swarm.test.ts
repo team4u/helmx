@@ -79,7 +79,6 @@ import {
 import { snapshotMemberTiming } from '../src/swarm/contracts.js'
 import { createBoardProjections } from '../src/swarm/projections.js'
 import {
-  isReceiptDefaultOpen,
   parseBoardReceiptPost,
   parseBoardReportMeta,
   parseBoardView,
@@ -2413,7 +2412,7 @@ test('swarm-unit18: concurrent createGroup serializes per coordinatorConversatio
   }
 })
 
-test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptDefaultOpen, resolveNonDefaultWakeBadge & receipt meta parsers', () => {
+test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, resolveNonDefaultWakeBadge & receipt meta parsers', () => {
   // 1) buildReceiptPostSnapshots: strips internal fields, truncates long body & worktree changedFilesPreview, keeps latest 20 posts
   const manyPosts: BoardPost[] = Array.from({ length: 25 }, (_, i) => {
     const seq = i + 1
@@ -2511,11 +2510,7 @@ test('swarm-unit19: buildReceiptPostSnapshots, selectReceiptLeadPost, isReceiptD
     2,
   )
 
-  // 3) isReceiptDefaultOpen & resolveNonDefaultWakeBadge
-  assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'done', wake: true })]), false)
-  assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'blocker', wake: true })]), true)
-  assert.equal(isReceiptDefaultOpen([rp(1, { kind: 'stall', wake: true })]), true)
-
+  // 3) resolveNonDefaultWakeBadge
   assert.equal(resolveNonDefaultWakeBadge({ kind: 'comment', wake: true }), 'woke')
   assert.equal(resolveNonDefaultWakeBadge({ kind: 'comment', wake: false }), undefined)
   assert.equal(resolveNonDefaultWakeBadge({ kind: 'done', wake: false }), 'silent')
