@@ -122,6 +122,7 @@ describe('HelmxIcon', () => {
       ['link', /lucide-link(?!-)/], ['link-2', /lucide-link-2/], ['package', /lucide-package/],
       ['user', /lucide-user(?!s)/], ['users', /lucide-users/], ['panel-right', /lucide-panel-right(?!-)/],
       ['panel-right-close', /lucide-panel-right-close/], ['panel-right-open', /lucide-panel-right-open/],
+      ['corner-up-left', /lucide-corner-up-left/], ['message-circle', /lucide-message-circle/],
     ]
     for (const [name, pattern] of cases) {
       const html = renderToString(<HelmxIcon name={name} size={16} />)

@@ -35,6 +35,7 @@ import Columns2 from 'lucide-react/icons/columns-2'
 import Copy from 'lucide-react/icons/copy'
 import CornerDownLeft from 'lucide-react/icons/corner-down-left'
 import CornerDownRight from 'lucide-react/icons/corner-down-right'
+import CornerUpLeft from 'lucide-react/icons/corner-up-left'
 import Cpu from 'lucide-react/icons/cpu'
 import Delete from 'lucide-react/icons/delete'
 import Download from 'lucide-react/icons/download'
@@ -73,6 +74,7 @@ import Loader2 from 'lucide-react/icons/loader-2'
 import Lock from 'lucide-react/icons/lock'
 import Maximize2 from 'lucide-react/icons/maximize-2'
 import Menu from 'lucide-react/icons/menu'
+import MessageCircle from 'lucide-react/icons/message-circle'
 import MessageSquare from 'lucide-react/icons/message-square'
 import Minimize2 from 'lucide-react/icons/minimize-2'
 import Minus from 'lucide-react/icons/minus'
@@ -237,6 +239,8 @@ export type HelmxIconName =
   | 'git-pull-request'
   | 'corner-down-left'
   | 'corner-down-right'
+  | 'corner-up-left'
+  | 'message-circle'
   | 'message-square'
   | 'code'
   | 'circle'
@@ -369,6 +373,8 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'git-pull-request': GitPullRequest,
   'corner-down-left': CornerDownLeft,
   'corner-down-right': CornerDownRight,
+  'corner-up-left': CornerUpLeft,
+  'message-circle': MessageCircle,
   'message-square': MessageSquare,
   code: Code2,
   circle: Circle,

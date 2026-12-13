@@ -370,6 +370,7 @@ describe('reading-experience', () => {
 
         const returnBtn = mounted.host.querySelector<HTMLButtonElement>('.timeline-reading-return-btn')
         assert.ok(returnBtn !== null, 'return button appears after reading jump')
+        assert.ok(returnBtn.querySelector('svg.lucide-corner-up-left') !== null, 'return button renders corner-up-left icon')
         historyHeight = 240
         scrollTop = 1600
         await actClick(returnBtn)
