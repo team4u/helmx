@@ -232,7 +232,7 @@ describe('focus-mode & host layout controls', () => {
       {
         pluginId: 'notes',
         surface: 'screen',
-        spec: { id: 'index', title: 'Notes' },
+        spec: { id: 'index', label: 'Notes' },
       } as unknown as PluginUiContribution,
       {
         pluginId: 'notes',
