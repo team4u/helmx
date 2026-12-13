@@ -1,3 +1,8 @@
+import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import type { OverrideChainLayer } from '../centers/CenterPrimitives.js'
+import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
+
 export interface ModelThinkingRow {
   model: string
   level: string
@@ -22,8 +27,211 @@ export function reviewModelThinkingRows(rows: ReadonlyArray<ModelThinkingRow>): 
   return null
 }
 
+export function findInvalidModelThinkingRowIndices(rows: ReadonlyArray<ModelThinkingRow>): Set<number> {
+  const invalid = new Set<number>()
+  const firstIndexByModel = new Map<string, number>()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    if (row.model === '') continue
+    if (row.level === '') invalid.add(i)
+    const first = firstIndexByModel.get(row.model)
+    if (first !== undefined) {
+      invalid.add(first)
+      invalid.add(i)
+    } else {
+      firstIndexByModel.set(row.model, i)
+    }
+  }
+  return invalid
+}
+
 export function modelThinkingLevelsFromRows(rows: ReadonlyArray<ModelThinkingRow>): Record<string, string> {
   const levels: Record<string, string> = {}
   for (const row of rows) if (row.model !== '') levels[row.model] = row.level
   return levels
+}
+
+export type GlobalDefaultsSettingSectionId = 'override' | 'defaultModel' | 'compaction' | 'perModel'
+
+export function matchGlobalDefaultsSections(
+  query: string,
+  t: WebMessageTranslator,
+): Record<GlobalDefaultsSettingSectionId, boolean> {
+  const needle = query.trim()
+  if (needle === '') {
+    return { override: true, defaultModel: true, compaction: true, perModel: true }
+  }
+  const match = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
+  return {
+    override: match([
+      t('models.defaults.overrideTitle'),
+      t('models.defaults.inheritanceChain'),
+      'global',
+      'profile',
+      'session',
+      'temporary',
+      'override',
+      '覆盖',
+      '继承',
+      '全局',
+      '角色',
+      '会话',
+      '临时',
+    ]),
+    defaultModel: match([
+      t('models.defaults.modelLabel'),
+      t('models.defaults.modelHint'),
+      'defaultModel',
+      'thinking',
+      '默认模型',
+    ]),
+    compaction: match([
+      t('models.defaults.compactionLabel'),
+      t('models.defaults.compactionHint'),
+      t('models.defaults.advancedTitle'),
+      'compaction',
+      '压缩',
+      '高级',
+    ]),
+    perModel: match([
+      t('models.defaults.perModelTitle'),
+      t('models.defaults.perModelHelp'),
+      t('models.defaults.advancedTitle'),
+      'thinking',
+      'per-model',
+      '思考',
+      '高级',
+    ]),
+  }
+}
+
+export interface GlobalDefaultsOverrideOverview {
+  layers: OverrideChainLayer[]
+  effectiveModelLabel: string
+  effectiveSourceLabel: string
+  profileOverrideCount: number
+  profileInheritCount: number
+  sessionOverrideCount: number
+  tempOverrideCount: number
+}
+
+export function buildGlobalDefaultsOverrideOverview(
+  input: {
+    globalModel: string
+    globalThinkingLevel: string
+    profiles: ReadonlyArray<Profile>
+    conversations: ReadonlyArray<ConversationSummary>
+    previewProfileId?: string
+  },
+  t: WebMessageTranslator,
+): GlobalDefaultsOverrideOverview {
+  const globalTrimmed = input.globalModel.trim()
+  let profileOverrideCount = 0
+  let profileInheritCount = 0
+  for (const p of input.profiles) {
+    const bound = (p.defaultModel ?? p.model ?? '').trim()
+    if (bound !== '') profileOverrideCount += 1
+    else profileInheritCount += 1
+  }
+  let sessionOverrideCount = 0
+  let tempOverrideCount = 0
+  for (const c of input.conversations) {
+    if (c.tags?.includes('archived')) continue
+    if (c.runtimeModelOverride === true) tempOverrideCount += 1
+    if (typeof c.modelOverride === 'string' && c.modelOverride.trim() !== '') sessionOverrideCount += 1
+  }
+
+  const previewProfile =
+    input.previewProfileId !== undefined && input.previewProfileId !== ''
+      ? input.profiles.find((p) => p.id === input.previewProfileId)
+      : undefined
+  const previewProfileBound = previewProfile ? (previewProfile.defaultModel ?? previewProfile.model ?? '').trim() : ''
+
+  const effectiveForPreview =
+    previewProfile !== undefined
+      ? previewProfileBound !== ''
+        ? previewProfileBound
+        : globalTrimmed || t('models.defaults.notSet')
+      : globalTrimmed || t('models.defaults.notSet')
+
+  const effectiveSourceLabel =
+    previewProfile !== undefined
+      ? previewProfileBound !== ''
+        ? t('models.defaults.sourceProfile', { name: previewProfile.name || previewProfile.id })
+        : globalTrimmed !== ''
+          ? t('models.defaults.sourceGlobal')
+          : t('models.defaults.notSet')
+      : globalTrimmed !== ''
+        ? t('models.defaults.sourceGlobal')
+        : t('models.defaults.notSet')
+
+  const globalValueText =
+    globalTrimmed !== ''
+      ? `${globalTrimmed}${input.globalThinkingLevel ? ` (${input.globalThinkingLevel})` : ''}`
+      : t('models.defaults.notSet')
+
+  const profileValueText =
+    previewProfile !== undefined
+      ? previewProfileBound !== ''
+        ? previewProfileBound
+        : t('models.defaults.inheritGlobalTag')
+      : t('models.defaults.profileSummaryCount', {
+          overridden: profileOverrideCount,
+          total: input.profiles.length,
+        })
+
+  const layers: OverrideChainLayer[] = [
+    {
+      id: 'global',
+      label: t('models.override.layerGlobal'),
+      value: globalValueText,
+      state:
+        globalTrimmed === ''
+          ? 'unset'
+          : previewProfile !== undefined && previewProfileBound !== ''
+            ? 'overridden'
+            : 'active',
+    },
+    {
+      id: 'profile',
+      label: t('models.override.layerProfile'),
+      value: profileValueText,
+      state:
+        previewProfile !== undefined
+          ? previewProfileBound !== ''
+            ? 'active'
+            : 'unset'
+          : profileOverrideCount > 0
+            ? 'summary'
+            : 'unset',
+    },
+    {
+      id: 'session',
+      label: t('models.override.layerSession'),
+      value:
+        sessionOverrideCount > 0
+          ? t('models.defaults.activeCount', { count: sessionOverrideCount })
+          : t('models.override.none'),
+      state: sessionOverrideCount > 0 ? 'summary' : 'unset',
+    },
+    {
+      id: 'temp',
+      label: t('models.override.layerTemp'),
+      value:
+        tempOverrideCount > 0
+          ? t('models.defaults.activeCount', { count: tempOverrideCount })
+          : t('models.override.none'),
+      state: tempOverrideCount > 0 ? 'summary' : 'unset',
+    },
+  ]
+
+  return {
+    layers,
+    effectiveModelLabel: effectiveForPreview,
+    effectiveSourceLabel,
+    profileOverrideCount,
+    profileInheritCount,
+    sessionOverrideCount,
+    tempOverrideCount,
+  }
 }

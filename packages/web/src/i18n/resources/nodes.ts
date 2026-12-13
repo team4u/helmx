@@ -198,6 +198,14 @@ export const nodesMessages = {
     en: 'Custom Hub URL',
     'zh-CN': '自定义 Hub 地址',
   },
+  'nodes.drawer.customEndpointRequired': {
+    en: 'Enter a Hub URL starting with http:// or https://.',
+    'zh-CN': '请输入以 http:// 或 https:// 开头的 Hub 地址。',
+  },
+  'nodes.drawer.customEndpointInvalid': {
+    en: 'Custom Hub URL must be a valid http:// or https:// URL.',
+    'zh-CN': '自定义 Hub 地址必须是有效的 http:// 或 https:// 网址。',
+  },
   'nodes.drawer.loopbackOnlyWarning': {
     en: 'Hub is listening on loopback only; remote machines cannot reach it directly. Start with HELMX_HOST=0.0.0.0 or enter a reverse-proxy URL via Custom.',
     'zh-CN': '当前 Hub 仅监听本机回环地址，远端机器无法直连；请以 HELMX_HOST=0.0.0.0 启动，或点「自定义」填写反向代理地址。',
@@ -214,6 +222,14 @@ export const nodesMessages = {
 
   // Registered tools section
   'nodes.drawer.toolsSection': { en: 'Registered tools', 'zh-CN': '注册工具能力' },
+  'nodes.drawer.searchToolsPlaceholder': {
+    en: 'Filter registered tools…',
+    'zh-CN': '筛选已注册工具…',
+  },
+  'nodes.drawer.noMatchingTools': {
+    en: 'No matching tools',
+    'zh-CN': '未找到匹配的工具',
+  },
   'nodes.drawer.toolTitle': { en: 'Tool: {tool}', 'zh-CN': '工具: {tool}' },
   'nodes.toolsUnreported': { en: 'No tools reported', 'zh-CN': '未上报工具能力' },
 } satisfies MessageTable

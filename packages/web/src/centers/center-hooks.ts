@@ -2,15 +2,41 @@
  * Shared hooks and pure utilities for the 6 System Centers (Fast Refresh safe: no JSX).
  */
 import { useCallback, useEffect, useMemo, useRef, type RefObject } from 'react'
-import { DEFAULT_HELMX_LOCALE, type HelmxLocale } from '@helmx/protocol/browser'
+import { DEFAULT_HELMX_LOCALE, type HelmxLocale, type Profile } from '@helmx/protocol/browser'
 import { usePersistedState } from '@helmx/ui'
+import { useStore } from 'zustand'
+import { createStore, type StoreApi } from 'zustand/vanilla'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
+import type { ModelCatalogDefaults } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
-import type { HelmxStoreActions } from '../lib/helmx-store.js'
+import type { HelmxStoreActions, HelmxZustandState } from '../lib/helmx-store.js'
 import { isImeComposing } from '../lib/ime.js'
 import { parseSearchQuery } from '../lib/persisted-view-state.js'
-import { useOptionalLocale } from '../lib/store-context.js'
+import { useHelmxExternalStore, useOptionalLocale } from '../lib/store-context.js'
 import { buildCategoryPills, type ResourceCategoryPill } from '../ui/resource-center-model.js'
+
+const UNSET_STORE = Symbol('helmx-center-unset')
+const INERT_CENTER_STORE = createStore<typeof UNSET_STORE>(() => UNSET_STORE)
+
+/** Provider-optional model defaults selector for drawers/panels that also run standalone in tests/SSR. */
+export function useOptionalModelDefaults(): ModelCatalogDefaults | undefined {
+  const external = useHelmxExternalStore()
+  const store = (external !== null ? external.zustand : INERT_CENTER_STORE) as StoreApi<
+    HelmxZustandState | typeof UNSET_STORE
+  >
+  const value = useStore(store, (s) => (s === UNSET_STORE ? UNSET_STORE : s.catalog.modelDefaults))
+  return value === UNSET_STORE ? undefined : value
+}
+
+/** Provider-optional profiles selector for cross-center effective-value visualizations. */
+export function useOptionalProfiles(): Profile[] | undefined {
+  const external = useHelmxExternalStore()
+  const store = (external !== null ? external.zustand : INERT_CENTER_STORE) as StoreApi<
+    HelmxZustandState | typeof UNSET_STORE
+  >
+  const value = useStore(store, (s) => (s === UNSET_STORE ? UNSET_STORE : s.profilesSlice.profiles))
+  return value === UNSET_STORE ? undefined : value
+}
 
 /** Provider-optional locale + translator for center cards/drawers rendered standalone in tests/SSR. */
 export function useOptionalWebLocale(): { locale: HelmxLocale; t: WebMessageTranslator } {

@@ -447,4 +447,122 @@ export const modelsMessages = {
     en: 'Ultra-high-throughput inference on proprietary LPU chips, hundreds of tokens per second at very low latency.',
     'zh-CN': '基于自研 LPU 芯片的超高吞吐推理加速平台，数百 Token/s 极低延迟响应。',
   },
+
+  // Guided setup, search, override chain, validation & remediation
+  'models.guide.ariaLabel': { en: 'Provider setup checklist', 'zh-CN': '模型配置向导步骤' },
+  'models.guide.stepProvider': { en: '1. Provider', 'zh-CN': '1. 选供应商' },
+  'models.guide.stepConnection': { en: '2. Connection', 'zh-CN': '2. 填连接与密钥' },
+  'models.guide.stepModels': { en: '3. Test & Sync', 'zh-CN': '3. 测连并拉取模型' },
+  'models.guide.stepDefault': { en: '4. Set default', 'zh-CN': '4. 设为全局默认' },
+  'models.guide.currentBadge': { en: 'Current', 'zh-CN': '当前步骤' },
+
+  'models.test.saveAndTest': { en: 'Save & test', 'zh-CN': '保存并测试连接' },
+  'models.test.okWithCount': {
+    en: 'Connected; {count} models available',
+    'zh-CN': '连接测试成功，当前有 {count} 个可用模型',
+  },
+  'models.test.staticUnsupportedHint': {
+    en: 'This built-in preset uses a static catalog; the backend does not expose a live probe endpoint for it. Save credentials directly and enable models below.',
+    'zh-CN': '该内置预设使用静态模型目录，后端暂不提供通用探活接口；可直接保存凭据并在下方启用模型。',
+  },
+  'models.test.customReadinessHint': {
+    en: 'Custom gateways validate the endpoint URL and model IDs locally before saving; the backend refresh endpoint only supports dynamic providers.',
+    'zh-CN': '自定义网关会在保存前校验端点 URL 与模型列表格式；后端动态刷新仅适用于动态供应商。',
+  },
+
+  'models.errors.apiKeyWhitespaceOnly': {
+    en: 'API key cannot consist only of whitespace characters.',
+    'zh-CN': 'API Key 不能仅包含空白字符。',
+  },
+  'models.errors.apiKeyWhitespaceTrimHint': {
+    en: 'Leading or trailing whitespace detected; it will be trimmed on save.',
+    'zh-CN': '检测到首尾空白字符，保存时会自动去除。',
+  },
+
+  'models.remediation.staticRefresh': {
+    en: 'Static presets cannot fetch live remote models from the server; edit custom gateways or use a dynamic provider.',
+    'zh-CN': '静态预设供应商不支持服务端动态拉取列表；请使用内置静态模型，或切换到动态供应商 / 自定义网关。',
+  },
+  'models.remediation.auth': {
+    en: 'Check whether the API key is expired, lacks permissions, or needs to be re-saved.',
+    'zh-CN': '请检查 API Key 是否正确、未过期或具备对应权限后重试。',
+  },
+  'models.remediation.endpoint': {
+    en: 'Verify the endpoint URL, protocol prefix (http/https), and network reachability.',
+    'zh-CN': '请核对端点地址（含 http/https 协议）及当前网络连通性。',
+  },
+  'models.remediation.conflict': {
+    en: 'Another gateway or setting already uses this ID or conflicts with existing rules.',
+    'zh-CN': '存在重复标识或冲突规则，请检查输入项后重新提交。',
+  },
+  'models.retryAction': { en: 'Retry', 'zh-CN': '重试' },
+
+  'models.drawer.defaultModelTitle': { en: 'Global default model', 'zh-CN': '全局默认模型' },
+  'models.drawer.currentGlobalDefault': {
+    en: 'Current: {model}',
+    'zh-CN': '当前默认: {model}',
+  },
+  'models.drawer.defaultSelectAria': {
+    en: 'Select model to set as global default',
+    'zh-CN': '选择要设为全局默认的模型',
+  },
+  'models.drawer.setDefaultAction': { en: 'Set as default', 'zh-CN': '设为默认' },
+  'models.drawer.openDefaultsLink': { en: 'All defaults', 'zh-CN': '前往全局默认设置' },
+
+  'models.defaults.searchPlaceholder': {
+    en: 'Search default model, compaction, thinking rules…',
+    'zh-CN': '搜索默认模型、压缩模型、思考规则、覆盖层…',
+  },
+  'models.defaults.searchAria': { en: 'Search global defaults', 'zh-CN': '搜索全局默认设置' },
+  'models.defaults.searchEmptyTitle': { en: 'No matching settings', 'zh-CN': '未找到匹配的设置项' },
+  'models.defaults.searchEmptyHint': {
+    en: 'Try keywords like default, compaction, thinking, or override.',
+    'zh-CN': '可尝试搜索：默认模型、压缩、思考级别或覆盖链。',
+  },
+  'models.defaults.overrideTitle': {
+    en: 'Effective model & override precedence',
+    'zh-CN': '生效模型与覆盖优先级',
+  },
+  'models.defaults.effectiveLabel': { en: 'Effective result', 'zh-CN': '当前生效' },
+  'models.defaults.sourceGlobal': { en: 'Source: Global default', 'zh-CN': '来源：全局默认' },
+  'models.defaults.sourceProfile': { en: 'Source: Profile ({name})', 'zh-CN': '来源：角色覆盖（{name}）' },
+  'models.defaults.previewProfileLabel': {
+    en: 'Preview effective result for profile',
+    'zh-CN': '按角色预览最终生效值',
+  },
+  'models.defaults.previewAllProfiles': {
+    en: 'Global baseline (no specific profile)',
+    'zh-CN': '全局基线（不指定角色）',
+  },
+  'models.defaults.inheritGlobalTag': {
+    en: 'Follows global default',
+    'zh-CN': '继承全局默认',
+  },
+  'models.defaults.profileSummaryCount': {
+    en: '{overridden} of {total} profiles pinned',
+    'zh-CN': '{overridden}/{total} 个角色独立指定',
+  },
+  'models.defaults.activeCount': {
+    en: '{count} conversations',
+    'zh-CN': '{count} 个会话中生效',
+  },
+  'models.defaults.advancedTitle': {
+    en: 'Advanced defaults (compaction & per-model thinking)',
+    'zh-CN': '高级设置（上下文压缩模型与按模型思考级别）',
+  },
+  'models.defaults.advancedSummaryCompaction': {
+    en: 'Compaction configured',
+    'zh-CN': '已配压缩模型',
+  },
+  'models.defaults.advancedSummaryRules': {
+    en: '{count} per-model rules',
+    'zh-CN': '{count} 条模型思考规则',
+  },
+  'models.defaults.advancedSummaryDefault': { en: 'Standard', 'zh-CN': '默认策略' },
+
+  'models.override.layerGlobal': { en: 'Global', 'zh-CN': '全局' },
+  'models.override.layerProfile': { en: 'Profile', 'zh-CN': '角色' },
+  'models.override.layerSession': { en: 'Session', 'zh-CN': '会话' },
+  'models.override.layerTemp': { en: 'Temporary', 'zh-CN': '临时' },
+  'models.override.none': { en: 'None', 'zh-CN': '无' },
 } satisfies MessageTable

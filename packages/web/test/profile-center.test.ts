@@ -1020,3 +1020,51 @@ test('ProfileCard: distinguishes unset inherit node vs explicitly pinned local n
   assert.match(pinnedLocalHtml, /local · default working directory/)
   assert.doesNotMatch(pinnedLocalHtml, /Inherit node/)
 })
+
+test('Direction 9: ProfileDetailDrawer visualizes 4-layer override chain, validates duplicate ID & relative cwd/offline node, and filters settings via toggleable search', async () => {
+  localStorage.clear()
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      profile: { id: 'assistant', name: 'Assistant', nodeId: 'gpu-offline', cwd: 'relative/path' },
+      isNew: false,
+    }),
+    {
+      locale: 'en',
+      models: mockModels,
+      skills: mockSkills,
+      profiles: [{ id: 'assistant', name: 'Assistant' }, { id: 'existing-id', name: 'Existing' }],
+      nodes: [
+        { id: 'local', kind: 'local', online: true },
+        { id: 'gpu-offline', kind: 'byom', online: false },
+      ],
+      modelDefaults: { defaultModel: 'openai/gpt-4o', defaultThinkingLevel: 'medium' },
+    },
+  )
+  const { container } = mounted
+  try {
+    // 1. Override chain strip shows global inheritance + relative cwd & offline node hints
+    const text = container.textContent ?? ''
+    assert.match(text, /Effective model & override chain/)
+    assert.match(text, /openai\/gpt-4o/)
+    assert.match(text, /Relative path detected/)
+    assert.match(text, /Node "gpu-offline" is currently offline/)
+
+    // 2. Settings search hidden initially (preserving profile-skills invariant), opens on button click
+    assert.ok(container.querySelector('.center-drawer-search') === null)
+    await actClick(buttonByText(container, 'Search settings')!)
+    const searchInput = container.querySelector<HTMLInputElement>('.center-drawer-search .search-box input')!
+    await actType(searchInput, 'guardrail')
+    assert.ok(container.querySelector('#profile-form-restrict-cwd') !== null)
+    assert.ok((container.textContent ?? '').includes('Advanced workspace guardrails'))
+
+    // 3. Duplicate ID check when creating new profile blocks save
+    await mounted.rerender(drawerEl({ profile: null, isNew: true }))
+    const idInput = container.querySelector<HTMLInputElement>('#profile-form-id')!
+    await actType(idInput, 'existing-id')
+    assert.match(container.textContent ?? '', /already exists/)
+    assert.equal(buttonByText(container, 'Save profile')!.disabled, true)
+  } finally {
+    localStorage.clear()
+    await mounted.unmount()
+  }
+})

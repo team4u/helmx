@@ -644,3 +644,83 @@ test('ModelDetailDrawer keyboard: Mod+Enter submits save and Escape clears non-e
     await mounted.unmount()
   }
 })
+
+test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates whitespace API key, tests dynamic provider connection and sets global default', async () => {
+  const defaultCalls: Array<string> = []
+  const refreshCalls: Array<string[] | undefined> = []
+  let saveCalls = 0
+  const origSetDefaultModel = assetsApi.setDefaultModel
+  const origRefreshModels = assetsApi.refreshModels
+  assetsApi.setDefaultModel = (async (model: string) => {
+    defaultCalls.push(model)
+    return { defaultModel: model, defaultThinkingLevel: 'medium' }
+  }) as typeof assetsApi.setDefaultModel
+  assetsApi.refreshModels = (async (providers?: string[]) => {
+    refreshCalls.push(providers)
+    return {
+      models: [
+        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
+      ],
+      refreshed: ['openrouter'],
+    }
+  }) as typeof assetsApi.refreshModels
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        type: 'commercial',
+        dynamic: true,
+        configured: false,
+        modelsCount: 2,
+        models: [
+          { id: 'anthropic/claude-3.7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true },
+          { id: 'openai/gpt-4o', name: 'GPT-4o', enabled: false },
+        ],
+      },
+      onSave: async () => {
+        saveCalls += 1
+      },
+    }),
+    {
+      locale: 'en',
+      modelDefaults: { defaultModel: '' },
+      models: [
+        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
+        { id: 'openrouter/openai/gpt-4o', provider: 'openrouter', modelId: 'openai/gpt-4o', available: false },
+      ],
+    },
+  )
+  const { container } = mounted
+  try {
+    // 1. Guided 4-step setup strip visible cleanly
+    const guideText = container.querySelector('.center-guided-steps')?.textContent ?? ''
+    assert.match(guideText, /1\. Provider/)
+    assert.match(guideText, /2\. Connection/)
+    assert.match(guideText, /3\. Test & Sync/)
+    assert.match(guideText, /4\. Set default/)
+
+    // 2. Whitespace-only API key shows pre-save field error and blocks save
+    const apiKeyInput = container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!
+    await actType(apiKeyInput, '   ')
+    await actClick(buttonByText(container, 'Save')!)
+    assert.equal(saveCalls, 0)
+    assert.match(container.textContent ?? '', /whitespace/i)
+
+    // 3. Valid key + Test connection invokes real assetsApi.refreshModels path and reports synced count
+    await actType(apiKeyInput, 'sk-or-valid')
+    await actClick(buttonByText(container, 'Test connection')!)
+    assert.deepEqual(refreshCalls, [['openrouter']])
+    assert.match(container.textContent ?? '', /1 models available/)
+
+    // 4. Set global default model from the drawer bar
+    const setDefaultBtn = buttonByText(container, 'Set as default')!
+    await actClick(setDefaultBtn)
+    assert.deepEqual(defaultCalls, ['openrouter/anthropic/claude-3.7-sonnet'])
+  } finally {
+    assetsApi.setDefaultModel = origSetDefaultModel
+    assetsApi.refreshModels = origRefreshModels
+    await mounted.unmount()
+  }
+})
