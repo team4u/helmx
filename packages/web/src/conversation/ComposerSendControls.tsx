@@ -1,6 +1,6 @@
+import { useSyncExternalStore } from 'react'
 import type { WhenBusy } from '@helmx/protocol/browser'
 import {
-  Button,
   DropdownMenuItem,
   HelmxIcon,
   IconButton,
@@ -9,17 +9,43 @@ import {
   Tooltip,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useIsMobileViewport, useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { SessionEnvBlocker } from './composer-model.js'
 
 // ---------------------------------------------------------------------------
 // Send / stop controls (extracted from Composer.tsx): unified across desktop
-// and mobile with zero viewport forks. Idle/editing renders the circular send
-// button; busy with empty input renders the circular stop button; busy with
-// input renders an always-visible circular stop button alongside the split
-// [Steer | v] capsule whose dropdown offers Steer (Enter) and Queue send
-// (Cmd/Ctrl+Enter).
+// and mobile. Idle/editing renders the circular send button; busy with empty
+// input renders the circular stop button; busy with input renders an always-
+// visible circular stop button alongside the split [Steer | v] capsule whose
+// dropdown offers Steer and Queue send (keyboard shortcut hints are omitted on
+// narrow <= 860px viewports and coarse-pointer touch devices).
 // ---------------------------------------------------------------------------
+
+const TOUCH_MEDIA_QUERIES = ['(pointer: coarse)', '(hover: none) and (pointer: coarse)'] as const
+
+function subscribeTouchMedia(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const lists = TOUCH_MEDIA_QUERIES.map((q) => window.matchMedia(q))
+  for (const mql of lists) {
+    if (typeof mql?.addEventListener === 'function') mql.addEventListener('change', listener)
+  }
+  return () => {
+    for (const mql of lists) {
+      if (typeof mql?.removeEventListener === 'function') mql.removeEventListener('change', listener)
+    }
+  }
+}
+
+function getTouchMediaSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return TOUCH_MEDIA_QUERIES.some((q) => window.matchMedia(q)?.matches === true)
+}
+
+function getServerFalse(): boolean {
+  return false
+}
 
 export interface ComposerSendControlsProps {
   working: boolean
@@ -31,6 +57,7 @@ export interface ComposerSendControlsProps {
   text: string
   hasAttachments?: boolean
   hasReferences?: boolean
+  hideKeyboardHints?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
   abortTurn: () => Promise<void>
 }
@@ -45,14 +72,35 @@ export function ComposerSendControls({
   text,
   hasAttachments = false,
   hasReferences = false,
+  hideKeyboardHints: hideKeyboardHintsProp,
   send,
   abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
+  const isCompactMobile = useIsMobileViewport()
+  const isNarrowShell = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const isTouchDevice = useSyncExternalStore(subscribeTouchMedia, getTouchMediaSnapshot, getServerFalse)
+  const hideKeyboardHints = hideKeyboardHintsProp ?? (isCompactMobile || isNarrowShell || isTouchDevice)
+
   const inFlight = sending || uploading > 0 || commandRunning
   const busyDisabled = inFlight || envBlocker.blocked
   const hasContent = text.trim() !== '' || hasAttachments || hasReferences
   const modEnterShortcut = formatModShortcut('Enter')
+  const stopTitle = t(hideKeyboardHints ? 'composer.sendControls.stopExecution' : 'composer.sendControls.stopExecutionTitle')
+
+  const stopButton = (
+    <Tooltip content={stopTitle} side="top">
+      <IconButton
+        variant="danger"
+        size="md"
+        pill
+        className="btn-send composer-abort-button"
+        icon={<HelmxIcon name="square" size={14} />}
+        onClick={() => void abortTurn()}
+        aria-label={t('composer.sendControls.stopExecution')}
+      />
+    </Tooltip>
+  )
 
   return (
     <span className="composer-toolbar-right">
@@ -68,11 +116,11 @@ export function ComposerSendControls({
           onClick={() => void send()}
           title={editingEntryId !== null
             ? working
-              ? t('composer.sendControls.updateWorkingTitle')
-              : t('composer.sendControls.updateTitle')
+              ? t(hideKeyboardHints ? 'composer.sendControls.updateWorkingHint' : 'composer.sendControls.updateWorkingTitle')
+              : t(hideKeyboardHints ? 'composer.sendControls.updateHint' : 'composer.sendControls.updateTitle')
             : envBlocker.blocked
               ? envBlocker.reason ?? t('composer.env.saveOrCancelFirst')
-              : t('composer.sendControls.sendTitle')}
+              : t(hideKeyboardHints ? 'composer.sendControls.send' : 'composer.sendControls.sendTitle')}
           aria-label={
             editingEntryId !== null
               ? t('composer.sendControls.updateShort')
@@ -84,43 +132,10 @@ export function ComposerSendControls({
           }
         />
       ) : !hasContent ? (
-        <Tooltip content={t('composer.sendControls.stopExecutionTitle')} side="top">
-          <IconButton
-            variant="danger"
-            size="md"
-            pill
-            className="btn-send composer-abort-button"
-            icon={<HelmxIcon name="square" size={14} />}
-            onClick={() => void abortTurn()}
-            aria-label={t('composer.sendControls.stopExecution')}
-          />
-        </Tooltip>
+        stopButton
       ) : (
         <div className="composer-busy-actions">
-          <Tooltip content={t('composer.sendControls.stopExecutionTitle')} side="top">
-            <IconButton
-              variant="danger"
-              size="md"
-              pill
-              className="btn-send composer-abort-button"
-              icon={<HelmxIcon name="square" size={14} />}
-              onClick={() => void abortTurn()}
-              aria-label={t('composer.sendControls.stopExecution')}
-            />
-          </Tooltip>
-          <Button
-            variant="secondary"
-            size="md"
-            pill
-            icon="clock"
-            disabled={busyDisabled}
-            className="composer-busy-queue-btn"
-            title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
-            aria-label={t('composer.sendControls.queueSend')}
-            onClick={() => void send('followUp')}
-          >
-            {t('composer.sendControls.queueShort')}
-          </Button>
+          {stopButton}
           <SplitButton
             variant="contrast"
             size="md"
@@ -132,7 +147,7 @@ export function ComposerSendControls({
                 ? t('composer.sendControls.uploading', { count: uploading })
                 : t('composer.sendControls.steer')
             }
-            mainTitle={t('composer.sendControls.steerHintEnter')}
+            mainTitle={t(hideKeyboardHints ? 'composer.sendControls.steerHint' : 'composer.sendControls.steerHintEnter')}
             triggerLabel={t('composer.sendControls.chooseStrategy')}
             triggerTitle={t('composer.sendControls.chooseStrategyTitle')}
             pending={inFlight}
@@ -146,7 +161,7 @@ export function ComposerSendControls({
             <DropdownMenuItem
               icon="corner-down-right"
               description={t('composer.sendControls.steerHint')}
-              shortcut={<Kbd size="sm" desktopOnly>Enter</Kbd>}
+              shortcut={hideKeyboardHints ? undefined : <Kbd size="sm" desktopOnly>Enter</Kbd>}
               onSelect={() => void send('steer')}
             >
               {t('composer.sendControls.steer')}
@@ -155,9 +170,9 @@ export function ComposerSendControls({
               className="composer-queue-button"
               icon="clock"
               description={t('composer.sendControls.queueHint')}
-              shortcut={<Kbd size="sm" desktopOnly>{modEnterShortcut}</Kbd>}
+              shortcut={hideKeyboardHints ? undefined : <Kbd size="sm" desktopOnly>{modEnterShortcut}</Kbd>}
               onSelect={() => void send('followUp')}
-              title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
+              title={hideKeyboardHints ? t('composer.sendControls.queueHint') : t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
               aria-label={t('composer.sendControls.queueSend')}
             >
               {t('composer.sendControls.queueSend')}

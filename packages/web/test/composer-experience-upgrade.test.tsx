@@ -5,8 +5,8 @@
  * - Slash fuzzy search, favorites/recent sections, and live pinned quick actions
  * - Expandable large editor (button + Mod+Shift+E / Esc)
  * - Session-scoped draft recovery & searchable input history popover
- * - Read-only node/cwd telemetry & busy mode visibility
- * - Busy 1-tap Queue button + live ComposerQueueBar (promote / edit / cancel)
+ * - Read-only node/cwd telemetry & busy mode visibility (desktop vs mobile/touch)
+ * - Unified busy send controls (Stop + Steer SplitButton + dropdown) & live ComposerQueueBar (promote / edit / cancel)
  * - Per-file upload failure Retry / Dismiss + explicit model switch notices
  * - Mobile toolbar quick triggers (@ / /) & visualViewport soft-keyboard coordination
  */
@@ -516,15 +516,21 @@ describe('composer experience upgrades', () => {
       assert.ok(telemetryRow.textContent?.includes('/srv/project'))
       assert.ok(telemetryRow.textContent?.includes('Enter steers'))
 
-      // ComposerQueueBar lists both items, promotes followUp -> steer, edits -> withdraws into composer, cancels q2
+      // ComposerQueueBar lists both items, uses registered edit-3 icon (never hollow circle fallback), promotes followUp -> steer, edits -> withdraws into composer, cancels q2
       const queueBar = m.host.querySelector<HTMLElement>('.composer-queue-bar')!
       assert.ok(queueBar !== null)
       assert.equal(queueBar.querySelectorAll('.composer-queue-item').length, 2)
+      const badgeTexts = [...queueBar.querySelectorAll('.composer-queue-badge')].map((el) => el.textContent?.trim())
+      assert.deepEqual(badgeTexts, ['Queued', 'Steer'])
+      const editSvg = queueBar.querySelector<SVGElement>('.composer-queue-edit-btn svg')
+      assert.ok(editSvg !== null)
+      assert.equal(editSvg.classList.contains('lucide-circle'), false)
+      assert.equal(editSvg.classList.contains('lucide-pen-line'), true)
 
       const promoteBtn = queueBar.querySelector<HTMLButtonElement>('.composer-queue-promote-btn')!
       await actClick(promoteBtn)
       assert.deepEqual(promoted, [{ id: 30, sub: '501' }])
-      assert.ok(store.getNotices().some((n) => n.title.includes('immediate supplement')))
+      assert.ok(store.getNotices().some((n) => n.title.includes('Promoted to steer')))
 
       // Editing a queued item locks the entire row (mutually exclusive with promote/cancel) while withdraw is in flight
       let resolveEditWithdraw!: (res: { status: 'withdrawn' }) => void
@@ -568,9 +574,8 @@ describe('composer experience upgrades', () => {
       assert.ok(withdrawn.some((w) => w.sub === '502'))
       assert.ok(store.getNotices().some((n) => n.title.includes('cancelled')))
 
-      // Busy 1-tap Queue button sits alongside Steer SplitButton while input is non-empty
-      const busyQueueBtn = m.host.querySelector<HTMLButtonElement>('.composer-busy-queue-btn')!
-      assert.ok(busyQueueBtn !== null)
+      // Standalone busy queue button is removed; only Stop + Steer SplitButton render in busy actions
+      assert.ok(m.host.querySelector('.composer-busy-queue-btn') === null)
       assert.ok(m.host.querySelector('.composer-split-main') !== null)
     } finally {
       conversationsApi.promote = origPromote
@@ -1453,6 +1458,118 @@ describe('composer experience upgrades', () => {
       assert.equal(readComposerText(ta), 'quoted from workbench')
     } finally {
       m.unmount()
+    }
+  })
+
+  test('narrow <=860px & touch hide busy mode hint and keyboard hints while keeping node/cwd, desktop hints, and zh-CN queue terminology', async () => {
+    const origMatchMedia = window.matchMedia
+    const stubMedia = (matcher: (query: string) => boolean): void => {
+      window.matchMedia = ((query: string) => ({
+        matches: matcher(query),
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia
+    }
+
+    const queued: QueuedConversationInput[] = [
+      { id: 'q1', submissionId: '601', text: '排队任务', mode: 'followUp', origin: 'human', createdAt: 10 },
+      { id: 'q2', submissionId: '602', text: '插话任务', mode: 'steer', origin: 'human', createdAt: 20 },
+    ]
+    const conv = makeConv(95, { status: 'working', nodeId: 'gpu-1', cwd: '/srv/app' })
+    const live: ConversationLive = { conversationId: 95, text: '', tools: [], updatedAt: 20, queuedInputs: queued }
+    const makeScopedStore = (locale: 'en' | 'zh-CN') =>
+      makeTestStore({
+        locale,
+        conversations: [conv],
+        nodes: [{ id: 'gpu-1', kind: 'byom', hostname: 'gpu-1', online: true }],
+        conversationDetails: {
+          95: { ...conv, entries: [{ id: 1, kind: 'helmx.input', createdAt: 1, data: { text: 'go', origin: 'human' } }] as unknown as ConversationDetail['entries'] },
+        },
+        conversationLives: { 95: live },
+        primaryTarget: { kind: 'conversation', conversationId: 95 },
+      })
+
+    try {
+      // 1) <= 860px narrow shell (above 680px) in zh-CN: hides .composer-mode-badge & kbd hints, keeps node & cwd + unified queue terms
+      stubMedia((q) => q === '(max-width: 860px)')
+      const zhStore = makeScopedStore('zh-CN')
+      const mNarrow = await mountDomRoot(
+        e(HostStoreProviders, { value: zhStore }, e(Composer, { conversation: conv, prefill: null })),
+      )
+      try {
+        await waitForComposerEditor(mNarrow.host)
+        const ta = findVisibleComposerEditor(mNarrow.host)!
+        const telemetryRow = mNarrow.host.querySelector<HTMLElement>('.composer-env-telemetry-row')!
+        assert.ok(telemetryRow !== null)
+        assert.ok(telemetryRow.textContent?.includes('gpu-1'))
+        assert.ok(telemetryRow.textContent?.includes('/srv/app'))
+        assert.ok(mNarrow.host.querySelector('.composer-mode-badge') === null)
+        assert.equal(ta.placeholder, '插话或排队指令…')
+        assert.doesNotMatch(ta.placeholder, /Enter|Ctrl|⌘/)
+
+        const queueBar = mNarrow.host.querySelector<HTMLElement>('.composer-queue-bar')!
+        const zhBadges = [...queueBar.querySelectorAll('.composer-queue-badge')].map((el) => el.textContent?.trim())
+        assert.deepEqual(zhBadges, ['排队中', '插话'])
+        assert.equal(queueBar.querySelector('.composer-queue-promote-btn')?.getAttribute('title'), '转为插话')
+        assert.equal(queueBar.querySelector('.composer-queue-edit-btn svg')?.classList.contains('lucide-pen-line'), true)
+
+        await act(async () => setComposerText(ta, '测试'))
+        assert.ok(mNarrow.host.querySelector('.composer-busy-queue-btn') === null)
+        const splitMain = mNarrow.host.querySelector<HTMLButtonElement>('.composer-split-main')!
+        assert.equal(splitMain.getAttribute('title'), '下一个步骤边界注入')
+        const trigger = mNarrow.host.querySelector<HTMLButtonElement>('.composer-split-trigger')!
+        await act(async () => {
+          trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+        })
+        const dropdown = document.body.querySelector<HTMLElement>('.composer-busy-dropdown-content')!
+        assert.equal(dropdown.querySelectorAll('.helmx-kbd').length, 0)
+        assert.equal(dropdown.querySelector('.composer-queue-button')?.getAttribute('title'), '当前回合结束后处理')
+      } finally {
+        mNarrow.unmount()
+      }
+
+      // 2) Touch device (> 860px viewport, coarse pointer) in en: also hides .composer-mode-badge and placeholder/send/menu keyboard hints
+      stubMedia((q) => q === '(pointer: coarse)')
+      const enTouchStore = makeScopedStore('en')
+      const mTouch = await mountDomRoot(
+        e(HostStoreProviders, { value: enTouchStore }, e(Composer, { conversation: conv, prefill: null })),
+      )
+      try {
+        await waitForComposerEditor(mTouch.host)
+        const ta = findVisibleComposerEditor(mTouch.host)!
+        assert.ok(mTouch.host.querySelector('.composer-mode-badge') === null)
+        assert.ok(mTouch.host.querySelector('.composer-env-telemetry-node')?.textContent?.includes('gpu-1'))
+        assert.ok(mTouch.host.querySelector('.composer-env-telemetry-cwd')?.textContent?.includes('/srv/app'))
+        assert.equal(ta.placeholder, 'Steer or queue instructions…')
+        assert.doesNotMatch(ta.placeholder, /Enter|Ctrl|⌘/)
+      } finally {
+        mTouch.unmount()
+      }
+
+      // 3) Desktop wide (> 860px, fine pointer) in zh-CN: preserves busy summary & desktop keyboard hints
+      stubMedia(() => false)
+      const zhDesktopStore = makeScopedStore('zh-CN')
+      const mDesktop = await mountDomRoot(
+        e(HostStoreProviders, { value: zhDesktopStore }, e(Composer, { conversation: conv, prefill: null })),
+      )
+      try {
+        await waitForComposerEditor(mDesktop.host)
+        const ta = findVisibleComposerEditor(mDesktop.host)!
+        const modeBadge = mDesktop.host.querySelector<HTMLElement>('.composer-mode-badge')
+        assert.ok(modeBadge !== null)
+        assert.equal(modeBadge.textContent?.trim(), '运行中：Enter 插话 · Ctrl+Enter 排队')
+        assert.match(ta.placeholder, /Enter 插话引导/)
+        assert.match(ta.placeholder, /排队发送/)
+      } finally {
+        mDesktop.unmount()
+      }
+    } finally {
+      window.matchMedia = origMatchMedia
     }
   })
 })
