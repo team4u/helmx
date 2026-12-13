@@ -1457,14 +1457,21 @@ describe('omnibox-modal', () => {
 
   test('quick actions on results: IME-guarded inline rename (F2/Alt+R/Esc), archive (Alt+Shift+A), and All-scope closed tab restore', async () => {
     const patches: Array<{ url: string; body: Record<string, unknown> }> = []
+    let liveStore: ReturnType<typeof makeTestStore> | null = null
     setFetch(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
       if (url.includes('/api/conversations/') && init?.method === 'PATCH') {
         const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
         patches.push({ url, body })
-        return jsonOk({
-          ...makeConv(2, { title: String(body.title ?? 'Beta thread'), tags: (body.tags as string[]) ?? [] }),
+        const updatedConv = makeConv(2, {
+          title: String(body.title ?? 'Beta thread'),
+          tags: (body.tags as string[]) ?? [],
         })
+        liveStore?.updateLive((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) => (c.id === 2 ? updatedConv : c)),
+        }))
+        return jsonOk(updatedConv)
       }
       if (url.includes('/api/omnibox/search')) {
         return emptySearch('beta')
@@ -1481,6 +1488,7 @@ describe('omnibox-modal', () => {
         makeConv(3, { title: 'Gamma closed', profileId: 'coder' }),
       ],
     })
+    liveStore = store
     store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
     store.actions.closeWorkspaceTab('c/3')
 
@@ -1531,10 +1539,17 @@ describe('omnibox-modal', () => {
     assert.deepEqual(patches[0]!.body, { title: 'Beta Renamed' })
     assert.ok(document.querySelector('.omnibox-rename-form input') === null)
 
-    // Alt+Shift+A archives the selected conversation via PATCH tags
+    // Alt+Shift+A archives the selected conversation via executeSingleArchiveWithUndo and attaches an Undo toast
     await actKey(input, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
     await flushMacrotask(20)
     assert.equal(patches.length, 2)
     assert.ok(Array.isArray(patches[1]!.body.tags) && (patches[1]!.body.tags as string[]).includes('helmx:archived'))
+    const archiveNotice = store.getNotices().find((n) => n.tag === 'archive-single:2')
+    assert.ok(archiveNotice?.action !== undefined, 'archive notice should include Undo action')
+    await act(async () => {
+      await archiveNotice!.action!.onAction()
+    })
+    assert.equal(patches.length, 3)
+    assert.ok(Array.isArray(patches[2]!.body.tags) && !(patches[2]!.body.tags as string[]).includes('helmx:archived'))
   })
 })

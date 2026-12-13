@@ -34,6 +34,7 @@ import {
   useConversations,
   useCredentials,
   useGroupedUi,
+  useHelmxExternalStore,
   useLocationTargets,
   useModels,
   useNodes,
@@ -51,7 +52,7 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import { patchConversationArchived } from '../shell/archive-ops.js'
+import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
@@ -156,6 +157,7 @@ export function useOmniboxCatalog({
   const catalogActions = useCatalogActions()
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
+  const externalStore = useHelmxExternalStore()
   const actions = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -627,14 +629,12 @@ export function useOmniboxCatalog({
       if (conv === undefined || !isConversationArchivable(conv)) return
       const nextArchived = !isConversationArchived(conv)
       try {
-        await patchConversationArchived(conv, nextArchived)
-        actions.pushNotice({
-          type: 'notification',
-          level: 'info',
-          title: nextArchived ? t('conv.pane.archived') : t('conv.pane.restored'),
-          body: nextArchived
-            ? t('conv.row.archivedBody', { id: conv.id })
-            : t('conv.row.restoredBody', { id: conv.id }),
+        await executeSingleArchiveWithUndo({
+          conversation: conv,
+          targetArchived: nextArchived,
+          getConversation: externalStore?.getConversationSummary,
+          pushNotice: actions.pushNotice,
+          t,
         })
       } catch (err: unknown) {
         actions.pushNotice({
@@ -648,7 +648,7 @@ export function useOmniboxCatalog({
         })
       }
     },
-    [actions, t],
+    [actions, externalStore, t],
   )
 
   const copyTextFromOmnibox = useCallback(
