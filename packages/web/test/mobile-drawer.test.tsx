@@ -552,17 +552,37 @@ test('App mobile shell: hamburger button carries the numberless attention status
     assert.ok(!shell.classList.contains('sidebar-open'))
     assert.ok(document.activeElement === stage)
 
-    // 点击顶栏 [N] 按钮打开后通过 Escape 关闭归还焦点至 [N] 按钮
-    const tabBtn = container.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!
-    assert.ok(tabBtn !== null)
-    tabBtn.focus()
-    await actClick(tabBtn)
+    // 底栏可见时不重复渲染顶栏 [N]；点击底栏「标签页」打开后通过 Escape 关闭归还焦点至「标签页」按钮
+    assert.ok(container.querySelector('.mobile-workspace-tab-btn') === null)
+    const navTabsBtn = container.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
+    assert.ok(navTabsBtn !== null)
+    navTabsBtn.focus()
+    await actClick(navTabsBtn)
     const openedByClick = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(openedByClick !== null)
     await actKey(openedByClick, 'Escape')
     await flushMacrotask(0)
     assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null)
-    assert.ok(document.activeElement === tabBtn)
+    assert.ok(document.activeElement === navTabsBtn)
+
+    // 软键盘弹出隐藏底栏时保留原顶栏 [N] 入口，点击打开后 Escape 归还焦点至顶栏 [N]
+    try {
+      await act(async () => {
+        document.documentElement.setAttribute('data-helmx-keyboard-open', 'true')
+      })
+      await waitForCondition(() => container.querySelector('.mobile-workspace-tab-btn') !== null)
+      const tabBtn = container.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!
+      tabBtn.focus()
+      await actClick(tabBtn)
+      const openedFromTopbar = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+      assert.ok(openedFromTopbar !== null)
+      await actKey(openedFromTopbar, 'Escape')
+      await flushMacrotask(0)
+      assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null)
+      assert.ok(document.activeElement === tabBtn)
+    } finally {
+      document.documentElement.removeAttribute('data-helmx-keyboard-open')
+    }
   })
 })
 

@@ -17,6 +17,7 @@ import {
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
 import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { createEmptyWorkspaceTabsState, type WorkspaceTabsControllerState } from '../src/shell/workspace-tabs-model.js'
 import type { HelmxExternalStore } from '../src/lib/helmx-store.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import {
@@ -682,5 +683,35 @@ describe('mobile-workspace-tabs', () => {
     } finally {
       portalShell.remove()
     }
+  })
+
+  test('hideTopbarTabCount suppresses topbar [N] while keeping TabSwitcherDialog openable at 0 tabs', async () => {
+    setViewportWidth(390, true)
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Chat 1' })],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = store
+    ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({
+      workspaceTabs: createEmptyWorkspaceTabsState(),
+    })
+
+    const host = await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <MobileWorkspaceTabControls inlineDialog hideTopbarTabCount open>
+            <ScreenFrame title="Empty Tabs Host"><div>body</div></ScreenFrame>
+          </MobileWorkspaceTabControls>
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
+    const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
+    assert.ok(switcher !== null)
+    assert.equal(switcher.querySelector('.helmx-tab-switcher-count')?.textContent, '0')
+    assert.ok(switcher.textContent?.includes('No open tabs') === true)
+    assert.ok(switcher.querySelector('.mobile-tab-switcher-new-topic') !== null)
   })
 })
