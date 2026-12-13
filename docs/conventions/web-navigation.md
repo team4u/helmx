@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **唯一 Hash 真相源**：所有导航态收口于 [url-hash-model.ts](../../packages/web/src/lib/url-hash-model.ts) 与 Store；禁止平行路由或直调 `window.history.*`。
 >   - **待命首发落库 + `sp.*` / `ssp.*` 参数隔离**：新建会话先进入 `#/a/<profileId>` 待命页，发出首条消息才原子落库切换为 `#/c/<id>`；主舞台与右侧舞台参数分别隔离在 `sp.*` 与 `ssp.*` 命名空间。
->   - **统一单层多文档标签、双舞台 `<Activity>` 保活与移动端 `[N]` 标签切换**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；移动端（`<= 860px`）通过顶栏右侧 `[N]` `<TabCountButton>` 与 `<TabSwitcherDialog>` 按 `strip.tabs` 稳定顺序统一管理混合标签，窄屏 `<TabStrip variant="panel">` 自动折叠为单触发器打开同款切换器。
+>   - **统一单层多文档标签、双舞台 `<Activity>` 保活与移动端 `[N]` 标签切换**：插件页面可通过 `ScreenSpec.workspaceTabs` 声明式将文档子路由扁平化为顶层平级工作区标签；`ConversationWindowStage` 与 `ScreenWindowStage` 分别用 React `<Activity>` 有界保活并恢复 `scrollTop`；移动端（`<= 860px`）通过底栏中间的标签页计数（底栏隐藏时移至顶栏）与 `<TabSwitcherDialog>` 按 `strip.tabs` 稳定顺序统一管理混合标签，窄屏 `<TabStrip variant="panel">` 自动折叠为单触发器打开同款切换器。
 >   - **统一右侧舞台与 `WorkspaceScene` 双层持久化**：全部 5 类主标签均持有各自独立的平级右侧标签页组 `rightStage`（`>= 1024px` 内联分栏且同标签收起保活，`< 1024px` 降级单层叠加对话框），并与工作区标签及 `recentlyClosed` 一并经 `@helmx/ui` `UiStateStore` 双层持久化（`sessionStorage` 保存当前窗口精确场景、`localStorage` 保存冷启动基线）。
 
 ---
@@ -123,7 +123,7 @@ flowchart LR
    - **滚动位置保真与侧栏声明原子交接**：通过捕获阶段被动 `scroll` 监听记录各滚动容器 `scrollTop`/`scrollLeft`，在 `hidden -> visible` 切回时经布局副作用与 rAF 同步恢复；`<ScreenHost>` 在 `useIsomorphicLayoutEffect` 内按 `visible` 原子切换宿主侧栏 slot 声明，防止隐藏标签抢占侧栏或误触发快捷键。
 4. **移动端 `[N]` `<TabCountButton>`、槽位去重与自适应轻分组 `<TabSwitcherDialog>`**：
    - 移动端（`<= 860px`）复用同一套对象分级打开策略（工作对象默认 `pinned`、自动可替换导航壳保持同族作用域 `preview`）；同时已处多文档子页且桌面侧栏展开时，再次点击 Activity Rail 对应入口或使用标签菜单 / 分组头 `目录` 可直达目录母页；
-   - 隐藏桌面顶层 `<WorkspaceTabBar />`，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 向全部主舞台顶栏（`ScreenFrame`、`ConversationPaneActions`、`AgentStandbyPane`，分屏传 `null` 屏蔽）尾部注入统一的 `28px` `[N]` `<TabCountButton>`（自动聚合后台标签最高优先级状态灯）；
+   - 隐藏桌面 `<WorkspaceTabBar />`。底栏中间的「标签页」显示打开数量和后台标签中优先级最高的状态。软键盘弹出、进入专注模式或横屏高度不足时，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 把 `[N]` `<TabCountButton>` 放到主舞台顶栏。两个位置互斥，共用同一个切换器。
    - 点击 `[N]` 弹出共享 `<TabSwitcherDialog>`（`<= 680px` 底部抽屉、`> 680px` 居中弹层）：始终按 `strip.tabs` 稳定顺序渲染（打开时自动将当前激活行居中滚入可视区，切换标签不置顶跳动）；总标签 `<= 3` 或全属单组时保持纯平铺列表；当总标签 `>= 4` 且跨 `>= 2` 个声明式分组（对话 → 各 `workspaceTabs` 多文档应用 → 视图 → 设置，零插件 ID 硬编码的确定性分类序）时，自动分段并去重子路径副标题，组内严格保持 `strip.tabs` 顺序，多文档组头提供 `目录` 直达入口、非搜索态且可关闭标签 `>= 2` 时提供 `×` 组关闭（经异步脏态守卫）；PC 顶部 `<WorkspaceTabBar />` 横条保持纯粹单行不变，右上角 `[▾ N]` 溢出 Popover 与 Omnibox `tabs` 全量页同步同一套稳定分组与顺序（MRU 仅服务于关闭回退、Activity Rail 恢复与 Omnibox `all` 首页最近后台标签及搜索加权）；标签数 `>= 6` 时显示无边框 `<SearchBox surface="frameless">`（移动端不自动聚焦以免弹出软键盘），提供 `+ 新话题`、恢复最近关闭、关闭其他与关闭全部动作。
 5. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
    - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*` 及多文档 `screen:<id>?...`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
@@ -141,13 +141,14 @@ flowchart LR
    - **全 5 类主目标通用防右屏自套娃**：[right-stage-model.ts](../../packages/web/src/lib/right-stage-model.ts) 的 `isDuplicateOfPrimaryTarget` 与 `excludePrimaryTargetFrame` 统一覆盖全部 5 类主目标（`conversation` / `overview` / `screen` / `settings` / `agent`，基于 `isSameResolvedTarget` 精确判定，允许同多文档 Screen 或同中心对比不同文档/详情，同时始终保留 `workbench` / `file` / `artifact` 伴生帧）。`openRightConversation`、`openTarget({ split: true })` 命中当前 `primaryTarget` 时绝不插入 `rightStage.tabs`，窄屏浮层（`< 1024px`）或桌面放大态（`rightMaximized`）下无损收起右侧舞台并聚焦主屏（`focusedPanel = 'primary'`），桌面内联非放大态下保持分屏不收起、按需聚焦主屏；主屏切换（含同槽目标切换、待命首发落库、场景恢复与外部 URL 同步）同样经 `excludePrimaryTargetFrame` 自动双向去重；
    - **右侧舞台子会话顶栏无条件去返回芯片，血缘归入可点击标题浮层**：右侧舞台本身是平级多标签工作区，`isSplit === true` 时无论桌面内联还是窄屏浮层均无条件隐藏顶栏 `.pane-parent-link` 与 `.pane-fork-link`（主舞台 `!isSplit` 照常显示）；父会话与分叉血缘完整收敛至标题点击弹出的 `.pane-title-popover`，支持在低频溯源时直接点击跳转（源会话已删除时渲染纯文本），跳转走统一 `openTarget(..., isSplit ? { split: true } : undefined)` 并自动受底层防套娃不变量保护；
    - **`.right-stage-body` 容器级统一收敛全部内嵌视图次级顶栏层级**：`.right-stage-body .pane-topbar` 在容器级统一收敛会话、待命页、总览、系统中心与插件 `ScreenFrame` 的顶栏为 `36px`、`--bg-subtle`、`12.5px` `--fg-secondary` 标题并隐藏重复前导图标，与上方 `46px` `--bg` 右侧标签栏拉开主次层级（对齐 `WorkspaceFileSurface` / `ArtifactPreviewSurface` 的 `34px` `.preview-surface-toolbar`）；右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图；需要双向对调时可调用 **`swapPrimaryAndRightTarget`**（仅对可晋升帧 `conversation` / `screen` / `overview` / `agent` / `settings` 开放，禁止把仅驻留右屏的 `workbench` / `file` / `artifact` 帧换入主舞台，且互换前校验左右两端的未保存草稿与 `closeGuards` 以防误丢草稿）。
-   - **一键专注模式（Focus Mode，`Alt+Shift+F` / 顶栏按钮 / 命令面板 / 移动端设置菜单）**：进入后隐藏侧栏、`<WorkspaceTabBar />`、停靠浮窗与移动端底部导航栏，无损折叠伴随右舞台（保留 `rightStage.tabs`）并最小化停靠窗，同时将焦点收敛到主舞台；退出（`Alt+Shift+F`、顶栏 `.focus-mode-exit-btn` 或未聚焦输入态/无弹层/非中止时的 `Esc`；显式展开侧栏或打开右舞台也会自动退出）时按进入前快照精准恢复布局、停靠窗与触发前焦点；若专注期间在主舞台切往其它标签页，仅恢复各标签自身的伴随右舞台，绝不将旧标签的展开/最大化态泄漏到另一标签。
+   - **一键专注模式（Focus Mode，`Alt+Shift+F` / 顶栏按钮 / 命令面板 / 移动端「更多」菜单）**：进入后隐藏侧栏、`<WorkspaceTabBar />`、停靠浮窗与移动端底部导航栏，无损折叠伴随右舞台（保留 `rightStage.tabs`）并最小化停靠窗，同时将焦点收敛到主舞台；退出（`Alt+Shift+F`、顶栏 `.focus-mode-exit-btn` 或未聚焦输入态/无弹层/非中止时的 `Esc`；显式展开侧栏或打开右舞台也会自动退出）时按进入前快照精准恢复布局、停靠窗与触发前焦点；若专注期间在主舞台切往其它标签页，仅恢复各标签自身的伴随右舞台，绝不将旧标签的展开/最大化态泄漏到另一标签。
 
 ### 5.2.1 移动端单手底部导航栏（`<= 860px`）与外观偏好入口
 
-- **五目标单手底栏**：移动端（`<= 860px`，非认证/骨架屏/专注模式）在 `main.helmx-main-stage` 底部以弹性流渲染 `<MobileBottomNav />`（`会话 · 任务 · 新建 · 应用 · 设置`）：
+- 登录并完成加载后，移动端（`<= 860px`）在 `main.helmx-main-stage` 底部显示 `<MobileBottomNav />`（`会话 · 任务 · 标签页 · 新建 · 更多`）。
   - **会话 / 任务 / 新建**：从其他空间点击「会话」按 `WorkspaceTabs` MRU 或最近活跃人类会话直达，已处会话空间再点打开完整侧栏抽屉；点击「新建」始终走 `#/a/<profileId>` 待命页与首发原子落库；
-  - **应用 / 设置**：通过上浮 Radix `DropdownMenu` 打开全部视图、5 个中心入口、专注模式、命令面板与主题切换；
+  - 点击「标签页」或在正文区左滑，打开共享的 `<TabSwitcherDialog>`。
+  - 点击「更多」打开 Radix `DropdownMenu`，其中包括已启用的应用、5 个系统中心、专注模式、命令面板和主题切换。
   - **手势与软键盘协同**：底部导航与侧栏左/右滑会话行均标注 `data-swipe-ignore="true"` 以隔离抽屉/切换器滑动手势冲突；`useMobileKeyboardOpen` 监听 `visualViewport` 缩水与 `[data-helmx-keyboard-open="true"]`（叠加 `@media (max-height: 450px)`），软键盘弹出时自动收起底栏并适配 `env(safe-area-inset-bottom)`；状态灯通过 `resolveMobileBottomNavBadges` 按空间拆分，不在多入口重复报警。
 - **全局外观密度与字号偏好**：[AppearancePreferencesSync.tsx](../../packages/web/src/ui/AppearancePreferencesSync.tsx) 与 [AppearanceMenuButton.tsx](../../packages/web/src/ui/AppearanceMenuButton.tsx) 经 `@helmx/ui` `usePersistedState`（`owner: 'host'`, `key: 'appearance'`, `tier: 'local'`）将主题、界面密度（`舒适 / 标准 / 紧凑`）与阅读字号（`小 / 标准 / 大`）实时同步至根节点。
 
