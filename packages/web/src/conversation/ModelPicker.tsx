@@ -14,8 +14,7 @@ import {
 } from '@helmx/plugin-client'
 import { useModels, useStoreActions } from '../lib/store-context.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
-import { useModelPickerControlAdapter } from './model-picker-adapter.js'
+import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
 
 // ---------------------------------------------------------------------------
 // ModelPicker (conversation mode): thin host adapter over the shared SDK
@@ -40,6 +39,7 @@ export interface ModelPickerProps {
 export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus }: ModelPickerProps) {
   const models = useModels()
   const hostModels = useHostModels()
+  const shortcut = useModelPickerShortcutHint()
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(conversation.id, isSplit)
@@ -183,7 +183,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       model: stagedTargetModel,
       thinking: stagedThinkingSuffix,
       baseline: baselineLabel,
-      shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+      shortcut,
     })
   } else if (isRuntimeOverride) {
     const shortEffective =
@@ -196,7 +196,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
         model: titleModel,
         thinking: thinkingSuffix,
         baseline: knownBaseline,
-        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+        shortcut,
       })
       buttonAriaLabel = t('composer.model.runtimeOverrideAria', {
         model: shortEffective,
@@ -208,7 +208,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
       buttonTitle = t('composer.model.runtimeOverrideDefaultTitle', {
         model: titleModel,
         thinking: thinkingSuffix,
-        shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+        shortcut,
       })
       buttonAriaLabel = t('composer.model.runtimeOverrideDefaultAria', {
         model: shortEffective,
@@ -219,7 +219,7 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     buttonTitle = t('composer.model.currentTitle', {
       model: titleModel,
       thinking: thinkingSuffix,
-      shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+      shortcut,
     })
   }
 

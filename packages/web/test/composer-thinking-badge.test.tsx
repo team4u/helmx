@@ -157,3 +157,22 @@ test('DOM: popover rows display short model name consistent with trigger button 
     ],
   )
 })
+
+test('mobile picker keeps the full model and thinking level accessible without a keyboard hint', async () => {
+  const { innerWidth: width, innerHeight: height } = window
+  const { happyDOM } = window as Window & { happyDOM?: { setViewport(size: { width: number; height: number }): void } }
+  assert.ok(happyDOM)
+  happyDOM.setViewport({ width: 390, height: 844 })
+  try {
+    await withComposer(conv({ thinkingLevel: 'high' }), (host) => {
+      const trigger = host.querySelector<HTMLButtonElement>('button.composer-model-button')!
+      assert.ok(trigger.title.includes('faux-cap-b/model-b'))
+      assert.ok(trigger.title.includes('high'))
+      assert.ok(!trigger.title.includes('Ctrl+L'))
+      assert.ok(trigger.getAttribute('aria-label')?.includes('model-b'))
+      assert.equal(selectedLevel(openModelPopover(host)), 'high')
+    })
+  } finally {
+    happyDOM.setViewport({ width, height })
+  }
+})

@@ -20,8 +20,7 @@ import { useModels, useNodes, useStoreActions } from '../lib/store-context.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 import { ComposerEnvFields } from './ComposerEnvFields.js'
 import { envDraftOnNodeChange } from './composer-model.js'
-import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
-import { useModelPickerControlAdapter } from './model-picker-adapter.js'
+import { useModelPickerControlAdapter, useModelPickerShortcutHint } from './model-picker-adapter.js'
 import {
   isCoarseTouchViewport,
   resolveStandbyEffectiveModel,
@@ -54,6 +53,7 @@ export function StandbyModelPicker({
 }: StandbyModelPickerProps): React.JSX.Element {
   const models = useModels()
   const hostModels = useHostModels()
+  const shortcut = useModelPickerShortcutHint()
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const { copy, onNotice, onOpenModelsCenter } = useModelPickerControlAdapter(anchoredConversation?.id, isSplit)
@@ -138,7 +138,7 @@ export function StandbyModelPicker({
       model: stagedTargetModel ?? baselineLabel,
       thinking: stagedThinkingSuffix,
       baseline: baselineLabel,
-      shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+      shortcut,
     })
   } else {
     buttonTitle =
@@ -146,11 +146,11 @@ export function StandbyModelPicker({
         ? t('composer.model.currentTitle', {
             model: effectiveModel,
             thinking: thinkingSuffix,
-            shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+            shortcut,
           })
         : t('composer.model.followsDefaultTitle', {
             thinking: thinkingSuffix,
-            shortcut: COMPOSER_SHORTCUTS.toggleModelPicker,
+            shortcut,
           })
   }
 

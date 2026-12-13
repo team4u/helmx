@@ -9,7 +9,15 @@ import type { ModelPickerControlCopy } from '@helmx/plugin-client'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useOptionalStoreActions } from '../lib/store-context.js'
-import { shouldOpenCenterInRightSplit } from '../lib/types.js'
+import { shouldOpenCenterInRightSplit, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
+import { isCoarseTouchViewport } from './standby-model.js'
+
+export function useModelPickerShortcutHint(): string {
+  const mobile = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  return mobile || isCoarseTouchViewport() ? '' : ` (${COMPOSER_SHORTCUTS.toggleModelPicker})`
+}
 
 /** Build the localized control copy from the web translator. */
 export function buildModelPickerControlCopy(t: WebMessageTranslator): ModelPickerControlCopy {

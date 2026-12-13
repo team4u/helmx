@@ -229,21 +229,21 @@ export const composerMessages = {
     'zh-CN': '取消待切换会话模型',
   },
   'composer.model.nextTurnTitle': {
-    en: 'Next turn only: {model}{thinking} (baseline: {baseline}) ({shortcut})',
-    'zh-CN': '仅下轮生效：{model}{thinking}（基线：{baseline}）({shortcut})',
+    en: 'Next turn only: {model}{thinking} (baseline: {baseline}){shortcut}',
+    'zh-CN': '仅下轮生效：{model}{thinking}（基线：{baseline}）{shortcut}',
   },
   'composer.model.stagedSessionTitle': {
-    en: 'Switch session model on send: {model}{thinking} (baseline: {baseline}) ({shortcut})',
-    'zh-CN': '发送时切换会话模型：{model}{thinking}（基线：{baseline}）({shortcut})',
+    en: 'Switch session model on send: {model}{thinking} (baseline: {baseline}){shortcut}',
+    'zh-CN': '发送时切换会话模型：{model}{thinking}（基线：{baseline}）{shortcut}',
   },
   'composer.model.baselineDefault': { en: 'default', 'zh-CN': '默认' },
   'composer.model.runtimeOverrideTitle': {
-    en: 'Temporary runtime override active: {model}{thinking} (baseline: {baseline}) ({shortcut})',
-    'zh-CN': '临时换模生效中：{model}{thinking}（基线：{baseline}）({shortcut})',
+    en: 'Temporary runtime override active: {model}{thinking} (baseline: {baseline}){shortcut}',
+    'zh-CN': '临时换模生效中：{model}{thinking}（基线：{baseline}）{shortcut}',
   },
   'composer.model.runtimeOverrideDefaultTitle': {
-    en: 'Temporary runtime override active: {model}{thinking} (baseline: profile/global default) ({shortcut})',
-    'zh-CN': '临时换模生效中：{model}{thinking}（基线：角色/全局默认）({shortcut})',
+    en: 'Temporary runtime override active: {model}{thinking} (baseline: profile/global default){shortcut}',
+    'zh-CN': '临时换模生效中：{model}{thinking}（基线：角色/全局默认）{shortcut}',
   },
   'composer.model.runtimeOverrideAria': {
     en: 'Temporary runtime override active: {model}{level} (baseline: {baseline})',
@@ -282,8 +282,8 @@ export const composerMessages = {
   'composer.model.catalogPartialFailure': { en: 'Some provider catalog refreshes failed', 'zh-CN': '部分供应商目录刷新失败' },
   'composer.model.catalogRefreshed': { en: 'Model catalog refreshed', 'zh-CN': '已刷新模型目录' },
   'composer.model.catalogRefreshFailed': { en: 'Failed to refresh model catalog', 'zh-CN': '刷新模型目录失败' },
-  'composer.model.currentTitle': { en: 'Current model: {model}{thinking} ({shortcut})', 'zh-CN': '当前模型：{model}{thinking} ({shortcut})' },
-  'composer.model.followsDefaultTitle': { en: 'Follows profile/global default model{thinking} ({shortcut})', 'zh-CN': '跟随角色/全局默认模型{thinking} ({shortcut})' },
+  'composer.model.currentTitle': { en: 'Current model: {model}{thinking}{shortcut}', 'zh-CN': '当前模型：{model}{thinking}{shortcut}' },
+  'composer.model.followsDefaultTitle': { en: 'Follows profile/global default model{thinking}{shortcut}', 'zh-CN': '跟随角色/全局默认模型{thinking}{shortcut}' },
   'composer.model.thinkingSuffix': { en: ' · thinking {level}', 'zh-CN': ' · 思考 {level}' },
   'composer.model.lockedNote': {
     en: 'Locked with the conversation (or sending); retry reuses this configuration',
