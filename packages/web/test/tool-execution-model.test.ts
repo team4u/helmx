@@ -204,8 +204,8 @@ test('groupTurnRenderSegments：仅真实子任务/协作派发成批且异类�
   assert.equal(blocks[7]!.kind, 'text')
 })
 
-test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal，开放多轮不伪造总进度', () => {
-  // Open-ended turn with thinking + 1 running tool => no fake total denominator
+test('describeStepGroup：开放多轮、固定并行批次与失败摘要的 summaryText 与 isParallel 判定', () => {
+  // Open-ended turn with thinking + 1 running tool => summaryText reports active tool
   const openEnded = describeStepGroup(
     [
       { kind: 'thinking', thinking: { key: 'th', text: 'Plan' } },
@@ -214,10 +214,10 @@ test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal�
     true,
     enT,
   )
-  assert.equal(openEnded.hasKnownBatchTotal, false)
+  assert.equal(openEnded.toolSummary.isParallel, false)
   assert.equal(openEnded.summaryText, 'bash: rg foo')
 
-  // Fixed parallel batch (no thinking, evidenced overlapping/concurrent tools) => honest known denominator
+  // Fixed parallel batch (no thinking, evidenced overlapping/concurrent tools) => isParallel true
   const t0 = 1_700_000_000_000
   const fixedBatch = describeStepGroup(
     [
@@ -228,7 +228,6 @@ test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal�
     true,
     enT,
   )
-  assert.equal(fixedBatch.hasKnownBatchTotal, true)
   assert.equal(fixedBatch.toolSummary.isParallel, true)
   assert.equal(fixedBatch.summaryText, 'read: c.ts')
 

@@ -326,9 +326,7 @@ function RepeatedToolRunRow({
         status={
           !open && hasError ? (
             <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
-          ) : hasRunning ? (
-            <Badge tone="accent" mono>{`${summary.doneCount}/${tools.length}`}</Badge>
-          ) : !open ? (
+          ) : !open && !hasRunning ? (
             renderDiffStatsBadge(summary.diffAddedLines, summary.diffRemovedLines, t('conv.stats.appliedDiff'))
           ) : undefined
         }
@@ -454,10 +452,9 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
         tooltip={tooltip}
         status={
           hasActive ? (
-            <>
-              <Badge tone="accent" mono>{`${settledDoneCount}/${tools.length}`}</Badge>
-              {!open && hasError ? <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge> : null}
-            </>
+            !open && hasError ? (
+              <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
+            ) : undefined
           ) : !open && hasError ? (
             <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
           ) : hasError ? (
@@ -582,14 +579,6 @@ function MultiStepGroup({
 
   const progressOrStatsBadge = showErrorBadge ? (
     <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
-  ) : active && summary.toolCount > 0 && !hasError ? (
-    description.hasKnownBatchTotal ? (
-      <Badge tone="accent" mono>{`${description.toolSummary.doneCount}/${description.toolSummary.totalCount}`}</Badge>
-    ) : description.toolSummary.doneCount > 0 && summary.runningCount > 0 ? (
-      <Badge tone="accent" mono>{t('conv.exec.doneRunningCount', { done: description.toolSummary.doneCount, running: summary.runningCount })}</Badge>
-    ) : summary.runningCount > 0 ? (
-      <Badge tone="accent" mono>{t('conv.exec.runningOnlyCount', { running: summary.runningCount })}</Badge>
-    ) : undefined
   ) : !open && !active && !hasError ? (
     renderDiffStatsBadge(
       description.toolSummary.diffAddedLines,

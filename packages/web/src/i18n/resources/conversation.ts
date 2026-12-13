@@ -198,7 +198,6 @@ export const conversationMessages = {
   'conv.tool.hideIoAria': { en: 'Hide input & output for {name}', 'zh-CN': '收起 {name} 的输入与输出' },
   'conv.exec.parallel': { en: 'Parallel', 'zh-CN': '并行' },
   'conv.exec.failedToolSummary': { en: '{names} failed', 'zh-CN': '{names} 失败' },
-  'conv.exec.doneRunningCount': { en: '{done} done · {running} running', 'zh-CN': '已完成 {done} · {running} 进行中' },
   'conv.exec.runningOnlyCount': { en: '{running} running', 'zh-CN': '{running} 进行中' },
   'conv.exec.repeatRunToggle': { en: '{name} ×{count} calls', 'zh-CN': '{name} ×{count} 次调用' },
   'conv.exec.subtasksTitle': { en: 'Subtasks ({count})', 'zh-CN': '子任务 ({count})' },

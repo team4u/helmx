@@ -1690,17 +1690,27 @@ test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功�
     assert.match(failRepeat.textContent ?? '', /failed line/)
   })
 
-  // 5. RepeatedToolRunRow 运行中手动收起后，后续成员报错仍保留手动收起覆盖
+  // 5. 运行中无错误时，MultiStepGroup 与 RepeatedToolRunRow 均不渲染进行中 / done/total 状态胶囊；手动收起后后续成员报错仍保留手动收起覆盖
   const runningRepeatSteps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th-r', text: '连续运行' } },
-    { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'running', input: { command: 'cmd 1' } }) },
+    { kind: 'tool', tool: trace({ key: 'b-1', toolName: 'bash', status: 'done', durationMs: 20, input: { command: 'cmd 1' } }) },
     { kind: 'tool', tool: trace({ key: 'b-2', toolName: 'bash', status: 'running', input: { command: 'cmd 2' } }) },
   ]
   await withMountedRoot(stepGroupUi(runningRepeatSteps, true), async ({ host, rerender }) => {
+    const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    assert.equal(rootBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(rootBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+    assert.doesNotMatch(rootBtn.textContent ?? '', /1\/2|running|进行中/)
+
     const repeatBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
     assert.equal(repeatBtn.getAttribute('aria-expanded'), 'true')
+    assert.ok(repeatBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+    assert.doesNotMatch(repeatBtn.textContent ?? '', /1\/2/)
+
     await actClick(repeatBtn)
     assert.equal(repeatBtn.getAttribute('aria-expanded'), 'false')
+    assert.ok(repeatBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+    assert.doesNotMatch(repeatBtn.textContent ?? '', /1\/2/)
 
     await rerender(
       stepGroupUi(
@@ -1715,6 +1725,26 @@ test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功�
     const updatedRepeatBtn = host.querySelector<HTMLButtonElement>('.trace-repeat-run button.helmx-timeline-row-body')!
     assert.equal(updatedRepeatBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(updatedRepeatBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
+  })
+
+  // 6. 并行多工具运行中（含已完成与进行中、无思考、无错误）：MultiStepGroup 在展开与手动收起态均不渲染 done/total 或进行中状态胶囊
+  const t0 = 1_700_000_000_000
+  const parallelRunningSteps: FoldableStep[] = [
+    { kind: 'tool', tool: trace({ key: 'p-1', toolName: 'read', status: 'done', startedAt: t0, durationMs: 40, endedAt: t0 + 40, input: { path: 'a.ts' } }) },
+    { kind: 'tool', tool: trace({ key: 'p-2', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
+    { kind: 'tool', tool: trace({ key: 'p-3', toolName: 'bash', status: 'running', startedAt: t0, input: { command: 'ls' } }) },
+  ]
+  await withMountedRoot(stepGroupUi(parallelRunningSteps, true), async ({ host }) => {
+    const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    assert.equal(rootBtn.getAttribute('aria-expanded'), 'true')
+    assert.match(rootBtn.textContent ?? '', /Parallel/)
+    assert.ok(rootBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+    assert.doesNotMatch(rootBtn.textContent ?? '', /1\/3|running|进行中/)
+
+    await actClick(rootBtn)
+    assert.equal(rootBtn.getAttribute('aria-expanded'), 'false')
+    assert.ok(rootBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+    assert.doesNotMatch(rootBtn.textContent ?? '', /1\/3|running|进行中/)
   })
 })
 
@@ -1835,13 +1865,15 @@ test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大�
         e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }),
       ),
       async ({ host, rerender }) => {
-        // 1. 运行中：并行子任务批处理自动展开，显示 Parallel 徽标与 0/2 进度
+        // 1. 运行中：并行子任务批处理自动展开，显示 Parallel 徽标但不渲染 0/2 进行中胶囊
         const batch = host.querySelector<HTMLElement>('.trace-subtask-batch')!
         assert.ok(batch !== null)
         const batchBtn = batch.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
         assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
         assert.match(batchBtn.textContent ?? '', /Parallel subtasks \(2\)/)
-        assert.match(batchBtn.textContent ?? '', /0\/2/)
+        assert.match(batchBtn.textContent ?? '', /Parallel/)
+        assert.ok(batchBtn.querySelector('.helmx-timeline-row-status .badge') === null)
+        assert.doesNotMatch(batchBtn.textContent ?? '', /0\/2/)
 
         // 2. 全部完成后：自动收敛为 2/2 与墙钟耗时 2.5s
         await rerender(

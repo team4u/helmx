@@ -369,11 +369,6 @@ export interface StepGroupDescription {
   readonly hasOnlyThinking: boolean
   readonly stepSummary: StepGroupSummary
   readonly toolSummary: ToolCollectionSummary
-  /**
-   * True only when all tools in an active group belong to a fixed parallel dispatch batch
-   * with no interleaved thinking (making `done / total` an honest known denominator).
-   */
-  readonly hasKnownBatchTotal: boolean
 }
 
 function formatToolBreakdownDigest(breakdown: ReadonlyArray<ToolBreakdownEntry>): string {
@@ -430,20 +425,12 @@ export function describeStepGroup(
     }
   }
 
-  const hasKnownBatchTotal =
-    active &&
-    stepSummary.thinkingCount === 0 &&
-    toolSummary.totalCount >= 2 &&
-    toolSummary.runningCount > 0 &&
-    toolSummary.isParallel
-
   return {
     title,
     ...(summaryText !== undefined && summaryText !== '' ? { summaryText } : {}),
     hasOnlyThinking,
     stepSummary,
     toolSummary,
-    hasKnownBatchTotal,
   }
 }
 
