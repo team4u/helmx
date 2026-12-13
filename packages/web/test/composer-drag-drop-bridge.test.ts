@@ -26,11 +26,12 @@ afterEach(() => {
 })
 
 test('composer-drag-drop: recognizes Files, context-ref, and artifact-ref MIMEs without hijacking text/plain', () => {
+  const emptyFiles = [] as unknown as FileList
   assert.equal(dataTransferHasSupportedComposerDrop(null), false)
-  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['text/plain'] }), false)
-  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['Files'] }), true)
-  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_CONTEXT_REF_MIME] }), true)
-  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_ARTIFACT_DRAG_MIME] }), true)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['text/plain'], files: emptyFiles }), false)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['Files'], files: emptyFiles }), true)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_CONTEXT_REF_MIME], files: emptyFiles }), true)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_ARTIFACT_DRAG_MIME], files: emptyFiles }), true)
 })
 
 test('composer-drag-drop: parses and validates context-ref and artifact-ref payloads strictly', () => {

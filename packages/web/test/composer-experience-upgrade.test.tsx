@@ -20,7 +20,7 @@ import type {
   ConversationDetail,
   ConversationLive,
   ConversationSummary,
-  ModelDescriptor,
+  HostModelEntry,
   NodeInfo,
   QueuedConversationInput,
 } from '@helmx/protocol'
@@ -412,7 +412,7 @@ describe('composer experience upgrades', () => {
       { id: 'q2', submissionId: '502', text: 'second steer note', mode: 'steer', origin: 'human', createdAt: 20 },
     ]
     const conv = makeConv(30, { status: 'working', nodeId: 'gpu-box', cwd: '/srv/project' })
-    const live: ConversationLive = { status: 'working', queuedInputs: queued }
+    const live: ConversationLive = { conversationId: 30, text: '', tools: [], queuedInputs: queued, updatedAt: 20 }
     const offlineNode: NodeInfo = { id: 'gpu-box', kind: 'byom', hostname: 'gpu-worker-01', online: false }
     const store = makeTestStore({
       conversations: [conv],
@@ -496,9 +496,9 @@ describe('composer experience upgrades', () => {
       return makeConv(40, body as Partial<ConversationSummary>)
     }) as typeof conversationsApi.patch
 
-    const models: ModelDescriptor[] = [
-      { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', thinkingLevels: ['off', 'medium', 'high'], available: true },
-      { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', name: 'GPT-5', thinkingLevels: ['off', 'high'], available: true },
+    const models: HostModelEntry[] = [
+      { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6', thinkingLevels: ['off', 'medium', 'high'], available: true },
+      { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', label: 'GPT-5', thinkingLevels: ['off', 'high'], available: true },
     ]
     const conv = makeConv(40, { model: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'medium' })
     const store = makeTestStore({

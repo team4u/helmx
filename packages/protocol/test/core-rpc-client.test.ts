@@ -118,7 +118,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.deepEqual(unauthorized, [{ path: '/api/nodes', snapshot: { token: 'stale', epoch: 3 } }])
   })
 
-  test('supports invokeAction and binary requestRaw while covering all 81 core routes', async () => {
+  test('supports invokeAction and binary requestRaw while covering all 82 core routes', async () => {
     const mock = makeMockFetch((req) => {
       if (req.url.endsWith('/raw')) {
         return { raw: new Response(new Uint8Array([1, 2, 3]), { status: 200 }) }
@@ -132,7 +132,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
-    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 81)
+    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 82)
   })
 
   test('buildCoreHttpRequestTarget: shares path/query/body construction and supports custom missing-param error mapper', () => {

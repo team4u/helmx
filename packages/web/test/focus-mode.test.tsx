@@ -74,6 +74,7 @@ describe('focus-mode & host layout controls', () => {
       rightMaximized: false,
       focusedPanel: 'primary',
     })
+    assert.ok(restored !== null)
     assert.equal(restored.focusMode, false)
     assert.equal(restored.focusModeSnapshot, null)
     assert.equal(restored.sidebarCollapsed, false)
@@ -243,7 +244,7 @@ describe('focus-mode & host layout controls', () => {
       authenticated: true,
       conversations: [makeConversation({ id: 1, title: 'Chat 1' }), makeConversation({ id: 2, title: 'Chat 2' })],
       plugins: [makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' })],
-      groupedUi: groupUiContributions(ui),
+      uiContributions: ui,
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightStage: {
         activeKey: 'screen:notes/index',

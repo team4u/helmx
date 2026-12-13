@@ -624,7 +624,6 @@ test('Direction 9 (#154): GlobalDefaultsPanel preserves unsaved drafts across SS
   const store = makeTestStore({
     locale: 'en',
     models: CATALOG_MODELS,
-    modelTiers,
     modelDefaults: {
       defaultModel: 'openai/gpt-4o-mini',
       defaultThinkingLevel: 'medium',

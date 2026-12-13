@@ -911,6 +911,7 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
       name: 'Dynamic 1',
       api: 'openai-completions' as const,
       provider: 'dyn-test',
+      baseUrl: 'https://api.example.com/v1',
       reasoning: false,
       input: ['text'] as Array<'text' | 'image'>,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -926,7 +927,7 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
       baseUrl: 'https://api.example.com/v1',
       auth: {
         apiKey: {
-          label: 'Key',
+          name: 'Key',
           resolve: async () => new Promise(() => {}),
         },
       },
@@ -1010,7 +1011,7 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
     dynModels.setProvider({
       id: 'dyn-test',
       name: 'Dynamic Test',
-      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      auth: { apiKey: { name: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
       getModels: () => cachedDynamic,
       getAllModels: () => cachedDynamic,
       refreshModels: async (ctx) => {
@@ -1041,7 +1042,7 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
     dynModels.setProvider({
       id: 'dyn-hang',
       name: 'Dynamic Hang',
-      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      auth: { apiKey: { name: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
       getModels: () => [],
       refreshModels: async () => new Promise(() => {}),
       stream: (() => { throw new Error('unused') }) as never,
@@ -1063,7 +1064,7 @@ describe('read-only provider connection probing (probeProviderConnection)', () =
     dynModels.setProvider({
       id: 'dyn-401',
       name: 'Dynamic 401',
-      auth: { apiKey: { label: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
+      auth: { apiKey: { name: 'Key', resolve: async () => ({ auth: { apiKey: 'dyn-key' }, source: 'fixture' }) } },
       getModels: () => [],
       refreshModels: async () => {
         throw new Error('HTTP 401 Unauthorized')
