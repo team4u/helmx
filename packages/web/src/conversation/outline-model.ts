@@ -263,20 +263,24 @@ function makeAssistantNode(
   }
 }
 
-function appendAssistantNodes(
-  turn: AssistantTurn,
-  parentHumanKey: string | undefined,
-  failed: boolean,
-  out: OutlineNode[],
-  tt: WebMessageTranslator,
-): void {
-  const anchorId = turn.entryIds[0] ?? turn.key
+export interface ExtractedTurnHeading {
+  level: 1 | 2 | 3
+  text: string
+  headingIndex: number
+}
+
+function scanAssistantTurnTextHeadings(turn: AssistantTurn): {
+  textSegments: Array<Extract<AssistantTurn['segments'][number], { kind: 'text' }>>
+  scannedPerSegment: ScannedOutlineHeading[][]
+  allHeadings: ScannedOutlineHeading[]
+} {
   const textSegments = turn.segments.filter((seg): seg is Extract<typeof seg, { kind: 'text' }> => seg.kind === 'text')
   const scannedPerSegment: ScannedOutlineHeading[][] = textSegments.map(() => [])
-  let totalHeadings = 0
+  const allHeadings: ScannedOutlineHeading[] = []
   if (textSegments.length === 1) {
-    scannedPerSegment[0] = scanAstHeadings(textSegments[0]!.text)
-    totalHeadings = scannedPerSegment[0]!.length
+    const scanned = scanAstHeadings(textSegments[0]!.text)
+    scannedPerSegment[0] = scanned
+    allHeadings.push(...scanned)
   } else if (textSegments.length > 1) {
     const endLines: number[] = []
     let cursorLine = 1
@@ -291,8 +295,30 @@ function appendAssistantNodes(
       while (segIdx + 1 < endLines.length && heading.line > endLines[segIdx]!) segIdx += 1
       scannedPerSegment[segIdx]!.push(heading)
     }
-    totalHeadings = scanned.length
+    allHeadings.push(...scanned)
   }
+  return { textSegments, scannedPerSegment, allHeadings }
+}
+
+/** Extract all H1~H3 headings for an assistant turn in DOM headingIndex order. */
+export function extractAssistantTurnHeadings(turn: AssistantTurn): ExtractedTurnHeading[] {
+  return scanAssistantTurnTextHeadings(turn).allHeadings.map(({ level, text, headingIndex }) => ({
+    level,
+    text,
+    headingIndex,
+  }))
+}
+
+function appendAssistantNodes(
+  turn: AssistantTurn,
+  parentHumanKey: string | undefined,
+  failed: boolean,
+  out: OutlineNode[],
+  tt: WebMessageTranslator,
+): void {
+  const anchorId = turn.entryIds[0] ?? turn.key
+  const { textSegments, scannedPerSegment, allHeadings } = scanAssistantTurnTextHeadings(turn)
+  const totalHeadings = allHeadings.length
   const hasText = textSegments.some((seg) => seg.text.trim() !== '')
   const fullMarkdown = hasText && totalHeadings === 0 ? textSegments.map((seg) => seg.text).join('\n\n') : ''
 
