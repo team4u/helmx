@@ -12,6 +12,9 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
@@ -2316,6 +2319,210 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       )
     } finally {
       harness.uiStore.dispose()
+    }
+  })
+
+  test('real @xterm/xterm on touch devices leaves touchstart/touchmove/touchend un-prevented so closing SendBox restores tap-to-focus keyboard and avoids phantom arrow keys', async () => {
+    ensureHappyDom()
+    const win = window as unknown as Record<string, unknown>
+    const hadOwnOnTouchStart = Object.prototype.hasOwnProperty.call(win, 'ontouchstart')
+    const prevOnTouchStart = win['ontouchstart']
+    const navProto = Object.getPrototypeOf(navigator) as Record<string, unknown>
+    const prevMaxTouchDesc = Object.getOwnPropertyDescriptor(navigator, 'maxTouchPoints')
+    const prevProtoMaxTouchDesc = Object.getOwnPropertyDescriptor(navProto, 'maxTouchPoints')
+    const canvasProto = HTMLCanvasElement.prototype as unknown as Record<string, unknown>
+    const prevGetContextDesc = Object.getOwnPropertyDescriptor(canvasProto, 'getContext')
+    const offscreenCtor = (globalThis as Record<string, unknown>)['OffscreenCanvas'] as
+      | { prototype?: Record<string, unknown> }
+      | undefined
+    const offscreenProto = offscreenCtor?.prototype
+    const prevOffscreenGetContextDesc = offscreenProto
+      ? Object.getOwnPropertyDescriptor(offscreenProto, 'getContext')
+      : undefined
+    const fakeCanvasCtx = () => ({
+      font: '',
+      measureText: (text: string) => ({ width: text.length * 8 }),
+      clearRect: () => {},
+      fillRect: () => {},
+      fillText: () => {},
+      save: () => {},
+      restore: () => {},
+      scale: () => {},
+    })
+
+    Object.defineProperty(win, 'ontouchstart', { value: null, configurable: true, writable: true })
+    Object.defineProperty(navigator, 'maxTouchPoints', { value: 5, configurable: true })
+    Object.defineProperty(canvasProto, 'getContext', {
+      configurable: true,
+      writable: true,
+      value: fakeCanvasCtx,
+    })
+    if (offscreenProto) {
+      Object.defineProperty(offscreenProto, 'getContext', {
+        configurable: true,
+        writable: true,
+        value: fakeCanvasCtx,
+      })
+    }
+
+    const makeTouch = (target: EventTarget, x: number, y: number, id = 1) => ({
+      identifier: id,
+      target,
+      clientX: x,
+      clientY: y,
+      pageX: x,
+      pageY: y,
+      screenX: x,
+      screenY: y,
+      radiusX: 1,
+      radiusY: 1,
+      rotationAngle: 0,
+      force: 1,
+    })
+
+    const makeTouchList = (items: ReadonlyArray<ReturnType<typeof makeTouch>>) => {
+      const list = [...items] as unknown as TouchList & { item: (i: number) => Touch | null }
+      list.item = (i: number) => (items[i] as unknown as Touch | undefined) ?? null
+      return list
+    }
+
+    const makeDocTouchEvent = (
+      type: 'touchstart' | 'touchmove' | 'touchend',
+      target: EventTarget,
+      x: number,
+      y: number,
+    ): Event => {
+      const ev = new Event(type, { bubbles: true, cancelable: true })
+      const touch = makeTouch(target, x, y)
+      const activeList = type === 'touchend' ? makeTouchList([]) : makeTouchList([touch])
+      const changedList = makeTouchList([touch])
+      Object.defineProperty(ev, 'touches', { value: activeList, configurable: true })
+      Object.defineProperty(ev, 'targetTouches', { value: activeList, configurable: true })
+      Object.defineProperty(ev, 'changedTouches', { value: changedList, configurable: true })
+      return ev
+    }
+
+    const req = createRequire(import.meta.url)
+    const xtermPkgDir = path.dirname(req.resolve('@xterm/xterm/package.json'))
+    const xtermMjsUrl = `${pathToFileURL(path.join(xtermPkgDir, 'lib/xterm.mjs')).href}?touch-guard=${Date.now()}`
+    const xtermJsPath = path.join(xtermPkgDir, 'lib/xterm.js')
+
+    const xtermMjsMod = (await import(xtermMjsUrl)) as { Terminal: typeof import('@xterm/xterm').Terminal }
+    // Load CJS entry fresh as well so both module and main outputs are verified under touch detection.
+    delete req.cache[xtermJsPath]
+    const xtermCjsMod = req(xtermJsPath) as { Terminal: typeof import('@xterm/xterm').Terminal }
+
+    const verifyTerminalEntry = async (
+      TerminalCtor: typeof import('@xterm/xterm').Terminal,
+      label: string,
+    ): Promise<void> => {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const term = new TerminalCtor({ cols: 80, rows: 24, scrollback: 0 })
+      const emittedData: string[] = []
+      const dataSub = term.onData((data) => emittedData.push(data))
+      const harness = createHarness({ locale: 'zh-CN' })
+      try {
+        term.open(host)
+        const screenEl = mustQuery<HTMLElement>(host, '.xterm-screen', `${label}: .xterm-screen exists`)
+        const textarea = term.textarea
+        assert.ok(textarea !== undefined && textarea !== null, `${label}: helper textarea exists`)
+
+        // 1. Touch tap must NOT be defaultPrevented by xterm Gesture so mobile browsers synthesize mousedown/click.
+        const tapStart = makeDocTouchEvent('touchstart', screenEl, 40, 40)
+        screenEl.dispatchEvent(tapStart)
+        assert.equal(tapStart.defaultPrevented, false, `${label}: touchstart must not call preventDefault()`)
+
+        const tapEnd = makeDocTouchEvent('touchend', screenEl, 40, 40)
+        screenEl.dispatchEvent(tapEnd)
+        assert.equal(tapEnd.defaultPrevented, false, `${label}: touchend must not call preventDefault()`)
+
+        // 2. Horizontal swipe (e.g. sidebar drawer gesture) with slight vertical jitter must NOT be
+        //    intercepted or translated into phantom Up/Down arrow keys (\x1b[A / \x1b[B) on scrollback:0.
+        const swipeStart = makeDocTouchEvent('touchstart', screenEl, 20, 100)
+        const swipeMove = makeDocTouchEvent('touchmove', screenEl, 120, 140)
+        const swipeEnd = makeDocTouchEvent('touchend', screenEl, 120, 140)
+        screenEl.dispatchEvent(swipeStart)
+        screenEl.dispatchEvent(swipeMove)
+        screenEl.dispatchEvent(swipeEnd)
+        assert.equal(swipeMove.defaultPrevented, false, `${label}: horizontal touchmove must not be prevented by xterm`)
+        assert.deepEqual(emittedData, [], `${label}: swipe must not inject phantom arrow keys into PTY`)
+
+        // 3. Full MobileControls flow: SendBox starts open (textarea locked) -> user closes SendBox ->
+        //    mobile tap synthesizes mousedown/click only when touch events aren't prevented -> textarea focuses.
+        await withMountedTerminal(
+          React.createElement(MobileControls, {
+            visibility: 'show',
+            isVisible: true,
+            defaultSendBoxOpen: true,
+            terminalId: `term-touch-${label}`,
+            getXterm: () => term,
+            onSendSequence: () => {},
+          }),
+          harness,
+          async ({ container }) => {
+            assert.equal(textarea.readOnly, true, `${label}: textarea locked while SendBox open`)
+            assert.equal(textarea.inputMode, 'none')
+
+            await actClick(mustQuery<HTMLButtonElement>(container, '[data-testid="terminal-keybar-sendbox-toggle"]'))
+            assert.equal(textarea.readOnly, false, `${label}: textarea unlocked after closing SendBox`)
+            assert.equal(textarea.inputMode, 'text')
+            textarea.blur()
+            assert.ok(document.activeElement !== textarea)
+
+            const ts = makeDocTouchEvent('touchstart', screenEl, 60, 60)
+            screenEl.dispatchEvent(ts)
+            const te = makeDocTouchEvent('touchend', screenEl, 60, 60)
+            screenEl.dispatchEvent(te)
+            // Mirror mobile browser rule: compatibility mousedown/mouseup/click are synthesized
+            // ONLY when neither touchstart nor touchend was defaultPrevented.
+            if (!ts.defaultPrevented && !te.defaultPrevented) {
+              screenEl.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+              screenEl.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+              screenEl.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, button: 0 }))
+            }
+            assert.ok(
+              document.activeElement === textarea,
+              `${label}: tapping terminal after closing SendBox must focus xterm textarea to open OS keyboard`,
+            )
+          },
+        )
+      } finally {
+        harness.uiStore.dispose()
+        dataSub.dispose()
+        term.dispose()
+        host.remove()
+      }
+    }
+
+    try {
+      await verifyTerminalEntry(xtermMjsMod.Terminal, 'xterm.mjs')
+      await verifyTerminalEntry(xtermCjsMod.Terminal, 'xterm.js')
+    } finally {
+      delete req.cache[xtermJsPath]
+      if (hadOwnOnTouchStart) {
+        Object.defineProperty(win, 'ontouchstart', { value: prevOnTouchStart, configurable: true, writable: true })
+      } else {
+        delete win['ontouchstart']
+      }
+      if (prevMaxTouchDesc) {
+        Object.defineProperty(navigator, 'maxTouchPoints', prevMaxTouchDesc)
+      } else {
+        delete (navigator as unknown as Record<string, unknown>)['maxTouchPoints']
+        if (prevProtoMaxTouchDesc) Object.defineProperty(navProto, 'maxTouchPoints', prevProtoMaxTouchDesc)
+      }
+      if (prevGetContextDesc) {
+        Object.defineProperty(canvasProto, 'getContext', prevGetContextDesc)
+      } else {
+        delete canvasProto['getContext']
+      }
+      if (offscreenProto) {
+        if (prevOffscreenGetContextDesc) {
+          Object.defineProperty(offscreenProto, 'getContext', prevOffscreenGetContextDesc)
+        } else {
+          delete offscreenProto['getContext']
+        }
+      }
     }
   })
 })

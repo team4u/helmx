@@ -162,6 +162,9 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  '@xterm/xterm@6.1.0-beta.340': 10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5
+
 importers:
 
   .:
@@ -606,19 +609,19 @@ importers:
         version: 19.3.0(@types/react@19.3.0)
       '@xterm/addon-fit':
         specifier: 0.12.0-beta.336
-        version: 0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340)
+        version: 0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))
       '@xterm/addon-search':
         specifier: 0.17.0-beta.334
-        version: 0.17.0-beta.334(@xterm/xterm@6.1.0-beta.340)
+        version: 0.17.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))
       '@xterm/addon-web-links':
         specifier: 0.13.0-beta.334
-        version: 0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340)
+        version: 0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))
       '@xterm/addon-webgl':
         specifier: 0.20.0-beta.333
-        version: 0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340)
+        version: 0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))
       '@xterm/xterm':
         specifier: 6.1.0-beta.340
-        version: 6.1.0-beta.340
+        version: 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
       lucide-react:
         specifier: ^1.66.0
         version: 1.70.0(@types/react@19.3.0)(react@19.3.1)
@@ -5199,23 +5202,23 @@ snapshots:
       loupe: 3.2.1
       tinyrainbow: 2.0.0
 
-  '@xterm/addon-fit@0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340)':
+  '@xterm/addon-fit@0.12.0-beta.336(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
 
-  '@xterm/addon-search@0.17.0-beta.334(@xterm/xterm@6.1.0-beta.340)':
+  '@xterm/addon-search@0.17.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
 
-  '@xterm/addon-web-links@0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340)':
+  '@xterm/addon-web-links@0.13.0-beta.334(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
 
-  '@xterm/addon-webgl@0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340)':
+  '@xterm/addon-webgl@0.20.0-beta.333(@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5))':
     dependencies:
-      '@xterm/xterm': 6.1.0-beta.340
+      '@xterm/xterm': 6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)
 
-  '@xterm/xterm@6.1.0-beta.340': {}
+  '@xterm/xterm@6.1.0-beta.340(patch_hash=10743916fffeb31def6f7739fcdfef765b54ead1fa4d56410ac38cca88a5a7a5)': {}
 
   agent-base@7.1.4: {}
 
