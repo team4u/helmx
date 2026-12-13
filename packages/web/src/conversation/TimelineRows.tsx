@@ -140,13 +140,8 @@ export const TraceRow = memo(function TraceRow({
   defaultOpen: boolean
 }) {
   const rowFailed = Boolean(tool.isError) || tool.status === 'error'
-  const effectiveDefaultOpen = defaultOpen || rowFailed
+  const effectiveDefaultOpen = defaultOpen
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
-  const [prevFailed, setPrevFailed] = useState(rowFailed)
-  if (prevFailed !== rowFailed) {
-    setPrevFailed(rowFailed)
-    if (rowFailed) setUserOverride(null)
-  }
   const open = userOverride ?? effectiveDefaultOpen
   const ioPanelId = useId()
   const { t } = useWebLocale()
@@ -169,11 +164,11 @@ export const TraceRow = memo(function TraceRow({
         ? formatDurationMs(tool.durationMs)
         : undefined
   const settledStatus =
-    tool.status === 'running' || elapsed !== undefined
+    tool.status === 'running'
       ? undefined
       : rowFailed
         ? t('conv.tool.statusFailed')
-        : tool.status === 'done'
+        : elapsed === undefined && tool.status === 'done'
           ? t('conv.tool.statusCompleted')
           : undefined
   const rowIcon = toolStatusIcon(tool)
@@ -228,7 +223,7 @@ export const TraceRow = memo(function TraceRow({
           status={
             isRunning ? (
               <Badge tone="accent">{t('composer.ask.awaitingQuestion')}</Badge>
-            ) : outcomeBadge ?? (settledStatus !== undefined ? <Badge tone="neutral">{settledStatus}</Badge> : undefined)
+            ) : outcomeBadge ?? (settledStatus !== undefined ? <Badge tone={rowFailed ? 'err' : 'neutral'}>{settledStatus}</Badge> : undefined)
           }
           trailing={elapsed}
         />
@@ -251,7 +246,7 @@ export const TraceRow = memo(function TraceRow({
             summary={toolSummaryText(tool.toolName, tool.input)}
             disclosure={disclosure}
             status={
-              stats !== undefined ? (
+              !rowFailed && stats !== undefined ? (
                 <span className="trace-row-stats" title={stats.title}>
                   {stats.removeCount !== undefined ? <span className="trace-row-stats-remove">−{stats.removeCount}</span> : null}
                   {stats.addCount !== undefined ? <span className="trace-row-stats-add">+{stats.addCount}</span> : null}
@@ -292,23 +287,16 @@ function RepeatedToolRunRow({
   const hasRunning = summary.runningCount > 0
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevHasRunning, setPrevHasRunning] = useState(hasRunning)
-  const [prevErrorCount, setPrevErrorCount] = useState(summary.errorCount)
   const bodyId = useId()
 
   if (prevHasRunning !== hasRunning) {
     setPrevHasRunning(hasRunning)
-    if (!hasRunning && !hasError && userOverride === false) {
+    if (!hasRunning && userOverride === false) {
       setUserOverride(null)
     }
   }
-  if (summary.errorCount > prevErrorCount) {
-    setPrevErrorCount(summary.errorCount)
-    setUserOverride(null)
-  } else if (summary.errorCount !== prevErrorCount) {
-    setPrevErrorCount(summary.errorCount)
-  }
 
-  const open = userOverride ?? (hasError || hasRunning)
+  const open = userOverride ?? hasRunning
   const effectiveDurationMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
   const showDuration = !hasRunning && effectiveDurationMs !== undefined && effectiveDurationMs > 0
   const tooltip = buildCollectionTimingTooltip(summary, t)
@@ -354,7 +342,7 @@ function RepeatedToolRunRow({
                 key={tool.key}
                 tool={tool}
                 conversationId={conversationId}
-                defaultOpen={tool.isError || tool.status === 'error'}
+                defaultOpen={false}
               />
             ))}
           </div>
@@ -563,22 +551,15 @@ function MultiStepGroup({
 
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
-  const [prevErrorCount, setPrevErrorCount] = useState(summary.errorCount)
   const [prevShortcutSeq, setPrevShortcutSeq] = useState<number | undefined>(shortcutToggle?.seq)
   const bodyId = useId()
   const [shortcutExpandSeq, setShortcutExpandSeq] = useState<number | null>(null)
 
   if (prevActive !== active) {
     setPrevActive(active)
-    if (!active && !hasError && userOverride === false) {
+    if (!active && userOverride === false) {
       setUserOverride(null)
     }
-  }
-  if (summary.errorCount > prevErrorCount) {
-    setPrevErrorCount(summary.errorCount)
-    setUserOverride(null)
-  } else if (summary.errorCount !== prevErrorCount) {
-    setPrevErrorCount(summary.errorCount)
   }
   if (shortcutToggle !== undefined && shortcutToggle.seq !== prevShortcutSeq) {
     setPrevShortcutSeq(shortcutToggle.seq)
@@ -586,7 +567,7 @@ function MultiStepGroup({
     setShortcutExpandSeq(shortcutToggle.open ? shortcutToggle.seq : null)
   }
 
-  const open = userOverride ?? (active || hasError)
+  const open = userOverride ?? active
   const openedByCurrentShortcut =
     shortcutToggle !== undefined &&
     shortcutToggle.open &&
@@ -654,7 +635,7 @@ function MultiStepGroup({
                       key={step.tool.key}
                       tool={step.tool}
                       conversationId={conversationId}
-                      defaultOpen={step.tool.isError || step.tool.status === 'error'}
+                      defaultOpen={false}
                     />
                   ) : (
                     <ThinkingRow
@@ -688,7 +669,7 @@ function MultiStepGroup({
                       key={node.key}
                       tool={node.tool}
                       conversationId={conversationId}
-                      defaultOpen={node.tool.isError || node.tool.status === 'error'}
+                      defaultOpen={false}
                     />
                   )
                 })}
