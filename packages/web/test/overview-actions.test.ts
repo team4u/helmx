@@ -8,6 +8,8 @@ import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeAsk } from './helpers/fixtures.js'
 import {
   batchScenarioStore,
   cardById,
@@ -434,4 +436,163 @@ test('ConversationOverview archived tab & unified card menu: archived tab appear
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
     assert.ok(container.querySelector('.overview-card')?.textContent?.includes('已归档历史项目'))
   })
+})
+
+test('ConversationOverview inline AskCard approval: submits with expectedStateSeq CAS without hijacking search focus', async () => {
+  const stub = stubFetchJson(
+    [
+      {
+        match: '/api/asks/ask-ov-1/answer',
+        method: 'POST',
+        respond: () => jsonOk({ ok: true }),
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 1, title: '主任务', status: 'idle', createdAt: 9000 }),
+        conv({
+          id: 11,
+          parentConversationId: 1,
+          title: '待批子任务',
+          status: 'blocked',
+          pendingAskCount: 1,
+          createdAt: 9100,
+        }),
+      ],
+      pendingAsks: [
+        makeAsk({
+          id: 'ask-ov-1',
+          conversationId: 11,
+          kind: 'approval',
+          title: 'Approve deployment?',
+          fields: [{ name: 'approve', label: 'Decision', type: 'confirm', required: true }],
+          expectedStateSeq: 12,
+          createdAt: 100,
+        }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const card = cardById(container, 1)!
+      const askForm = card.querySelector<HTMLFormElement>('form.ask-dock.ask-dock--compact')
+      assert.ok(askForm !== null, 'pending ask renders inline compact AskCard inside overview card')
+      assert.ok(document.activeElement === null || document.activeElement === document.body, 'embedded AskCard never steals initial focus')
+      assert.equal(askForm.querySelector('.ask-dock-source-btn')?.textContent, 'From #11')
+
+      await actClick(buttonByText(askForm.querySelector('.ask-dock-confirm-actions')!, 'Approve'))
+      await overviewSettle()
+      assert.equal(stub.calls.length, 1)
+      assert.equal(stub.calls[0]?.url, '/api/asks/ask-ov-1/answer')
+      assert.deepEqual(stub.calls[0]?.json, { answers: { approve: 'true' }, expectedStateSeq: 12 })
+      assert.equal(store.getPrimaryTarget().kind, 'overview', 'approving inline keeps user in overview')
+    })
+  } finally {
+    stub.restore()
+  }
+})
+
+test('ConversationOverview error actions: jump to child error entry and dismiss error via clearError PATCH', async () => {
+  const patches: Array<{ id: number; clearError?: boolean }> = []
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          const body = (call.json ?? {}) as { clearError?: boolean }
+          patches.push({ id, clearError: body.clearError })
+          return { id, status: 'idle', ...(body.clearError ? { lastError: undefined } : {}) }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 1, title: '主任务', status: 'idle', createdAt: 9000 }),
+        conv({
+          id: 12,
+          parentConversationId: 1,
+          title: '失败子任务',
+          status: 'error',
+          lastError: 'tool exited 2',
+          lastEntryId: 55,
+          createdAt: 9100,
+          updatedAt: 9200,
+        }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const card = cardById(container, 1)!
+      const dismissBtn = card.querySelector<HTMLButtonElement>('.overview-error-clear-btn')
+      assert.ok(dismissBtn !== null)
+      await actClick(dismissBtn)
+      await overviewSettle()
+      assert.deepEqual(patches, [{ id: 12, clearError: true }])
+
+      const jumpBtn = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')
+      assert.ok(jumpBtn !== null && jumpBtn.textContent?.includes('#12'))
+      await actClick(jumpBtn)
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 12 })
+      assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 12, entryId: '55' })
+    })
+  } finally {
+    stub.restore()
+  }
+})
+
+test('ConversationOverview unread actions: view final result highlights lastEntryId and batch mark-all-read PATCHes all unread cards', async () => {
+  const patches: Array<{ id: number; unread?: boolean }> = []
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          const body = (call.json ?? {}) as { unread?: boolean }
+          patches.push({ id, unread: body.unread })
+          return { id, unread: body.unread ?? false, status: 'idle' }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 10, title: '未读结果 A', status: 'done', unread: true, lastEntryId: 108, createdAt: 9000 }),
+        conv({ id: 11, title: '未读结果 B', status: 'done', unread: true, lastEntryId: 204, createdAt: 8000 }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const markAllBtn = container.querySelector<HTMLButtonElement>('.overview-mark-all-read-btn')
+      assert.ok(markAllBtn !== null && markAllBtn.textContent?.includes('Mark all read (2)'))
+      await actClick(markAllBtn)
+      await overviewSettle()
+      assert.deepEqual(
+        patches.sort((a, b) => a.id - b.id),
+        [
+          { id: 10, unread: false },
+          { id: 11, unread: false },
+        ],
+      )
+      assert.ok(store.getNotices().some((n) => n.title === 'Marked as read'))
+
+      const viewResultBtn = cardById(container, 10)?.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')
+      assert.ok(viewResultBtn !== null)
+      await actClick(viewResultBtn)
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 10 })
+      assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 10, entryId: '108' })
+    })
+  } finally {
+    stub.restore()
+  }
 })
