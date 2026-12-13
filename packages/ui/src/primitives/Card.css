@@ -5,8 +5,8 @@
 .helmx-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: 14px 16px;
+  gap: var(--card-gap, var(--space-3));
+  padding: var(--card-pad-y, 14px) var(--card-pad-x, 16px);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -109,7 +109,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: 14px 16px;
+  padding: var(--card-pad-y, 14px) var(--card-pad-x, 16px);
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -135,6 +135,10 @@
     border-color: var(--border-strong);
     background: var(--bg-subtle);
   }
+}
+
+.helmx-select-card:active:not(.is-disabled) {
+  background: var(--bg-muted);
 }
 
 .helmx-select-card.is-selected {
@@ -279,5 +283,11 @@
 }
 
 .helmx-card-grid-gap-sm { gap: var(--space-2); }
-.helmx-card-grid-gap-md { gap: var(--space-3); }
+.helmx-card-grid-gap-md { gap: var(--card-gap, var(--space-3)); }
 .helmx-card-grid-gap-lg { gap: var(--space-4); }
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-select-card {
+    transition: none;
+  }
+}

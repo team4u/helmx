@@ -40,6 +40,10 @@
   }
 }
 
+.helmx-select-trigger:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
 .helmx-select-trigger:focus:not(:focus-visible) {
   outline: none;
 }
@@ -296,5 +300,16 @@
 @media (pointer: coarse) {
   .helmx-select-option {
     min-height: 36px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-select-popover {
+    animation: none;
+  }
+  .helmx-select-trigger,
+  .helmx-select-chevron,
+  .helmx-select-option {
+    transition: none;
   }
 }
