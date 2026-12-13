@@ -182,3 +182,40 @@ test('sidebar-keyboard: ArrowRight/ArrowLeft traverse profile + button and desce
     root.remove()
   }
 })
+
+test('sidebar-keyboard: ArrowRight reaches group batch check and inline rename inputs are never hijacked', () => {
+  const root = document.createElement('div')
+  root.innerHTML = `
+    <section>
+      <div class="sidebar-overview-section-head">
+        <button type="button" class="sidebar-overview-section-toggle" aria-expanded="true">Today</button>
+        <button type="button" class="sidebar-group-batch-check" tabindex="-1">Select</button>
+      </div>
+      <div class="sidebar-overview-list">
+        <div class="nav-item sidebar-overview-item is-renaming">
+          <input type="text" class="sidebar-rename-input" value="Draft Title" />
+          <span class="nav-item-meta"><span class="nav-item-row-actions"><button type="button" tabindex="-1">...</button></span></span>
+        </div>
+      </div>
+    </section>
+  `
+  document.body.appendChild(root)
+  try {
+    const toggle = root.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')!
+    const batchCheck = root.querySelector<HTMLButtonElement>('.sidebar-group-batch-check')!
+    const input = root.querySelector<HTMLInputElement>('.sidebar-rename-input')!
+
+    toggle.focus()
+    assert.equal(press(toggle, { key: 'ArrowRight' }).handled, true)
+    assert.ok(document.activeElement === batchCheck)
+    assert.equal(press(batchCheck, { key: 'ArrowLeft' }).handled, true)
+    assert.ok(document.activeElement === toggle)
+
+    input.focus()
+    assert.equal(press(input, { key: 'ArrowLeft' }).handled, false)
+    assert.equal(press(input, { key: 'ArrowRight' }).handled, false)
+    assert.ok(document.activeElement === input)
+  } finally {
+    root.remove()
+  }
+})
