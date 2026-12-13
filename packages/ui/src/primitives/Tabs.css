@@ -22,6 +22,7 @@
 }
 
 .tab-btn {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -42,10 +43,19 @@
   transition: color var(--dur-fast) ease, border-color var(--dur-fast) ease;
 }
 
-.tab-btn:focus-visible:not(:disabled):not([data-disabled]) {
+.tab-btn:not(:disabled):not([data-disabled]):focus-visible {
+  outline: none;
+  box-shadow: none;
   color: var(--fg);
-  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+
+.tab-btn:not(:disabled):not([data-disabled]):focus-visible::after {
+  content: '';
+  position: absolute;
+  inset: 4px 2px 5px;
   border-radius: var(--radius-xs);
+  border: 1px solid var(--border-focus);
+  pointer-events: none;
 }
 
 @media (hover: hover) {
