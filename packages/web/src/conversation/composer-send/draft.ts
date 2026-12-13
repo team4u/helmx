@@ -4,7 +4,7 @@
  * draft triple. Each mutation mirrors the live draft version so post-await readers never
  * act on a stale render snapshot.
  */
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import { insertAtCaret } from '../../lib/commands-model.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
@@ -13,6 +13,11 @@ import {
   focusComposerInput,
   focusComposerInputWithCaret,
 } from '../composer-controller.js'
+import {
+  conversationDraftScopeKey,
+  useComposerDraftPersistence,
+  type PersistedSessionDraft,
+} from '../composer-history-draft.js'
 import {
   attachmentsOfEditTarget,
   draftVersionOf,
@@ -49,6 +54,10 @@ export interface ComposerDraft {
   readonly references: ContextReference[]
   readonly editingEntryId: number | null
   readonly recoverableDraft: RecoverableComposerDraft | null
+  readonly savedSessionDraft: PersistedSessionDraft | null
+  readonly restoreSavedSessionDraft: () => void
+  readonly dismissSavedSessionDraft: () => void
+  readonly clearSavedSessionDraft: (targetConversationId?: number) => void
   readonly restoreRecoverableDraft: () => void
   readonly dismissRecoverableDraft: () => void
   /** Replace the whole draft text (advances the live draft version like user
@@ -74,6 +83,8 @@ export interface ComposerDraft {
   readonly exitTemplateToPlainText: () => void
   /** Exit template slot mode and clear the draft text. */
   readonly clearTemplateSession: () => void
+  /** Stage an authorized existing artifact directly as a pending attachment (deduped). */
+  readonly stageAttachment: (attachment: PendingAttachment) => void
   /** Remove one pending attachment (synchronously advances the live draft version). */
   readonly removeAttachment: (artifactId: string) => void
   /** Stage one structured context reference (deduped by provider + id). */
@@ -83,6 +94,12 @@ export interface ComposerDraft {
   /** ↑ history edit: wholesale replacement of text / anchor / attachments
    * (an empty attachment list clears the old draft). */
   readonly applyHistoryEdit: (target: EditRequestTarget) => void
+  /** Recall a prompt from input history as a fresh draft (never sets historical-edit anchor). */
+  readonly applyHistoryRecall: (
+    recalledText: string,
+    recalledReferences?: ReadonlyArray<ContextReference>,
+    mode?: 'replace' | 'append',
+  ) => void
   /** Exit history-edit mode and clear the draft. */
   readonly cancelEdit: () => void
   /** Live draft text (for render-time reads such as the controller). */
@@ -134,6 +151,10 @@ export function useComposerDraft(
   const prevConversationIdRef = useRef(conversation.id)
   const scheduleExitFocus = useTemplateExitFocus(templateSession, textareaRef)
   const recoverableDraft = useRecoverableDraft(conversation.id)
+  const draftPersistence = useComposerDraftPersistence()
+  const [savedSessionDraft, setSavedSessionDraft] = useState<PersistedSessionDraft | null>(null)
+  const sessionScopeKey = conversationDraftScopeKey(conversation.id)
+  const restoredOnMountRef = useRef<string | null>(null)
 
   const applyConsumedRecoverableDraft = useCallback(
     (consumed: RecoverableComposerDraft): void => {
@@ -157,9 +178,11 @@ export function useComposerDraft(
   // Also auto-restores any recoverable draft saved while this Composer was
   // unmounted or pointed elsewhere when the current draft is clean.
   useEffect(() => {
-    const switched = prevConversationIdRef.current !== conversation.id
+    const previousConversationId = prevConversationIdRef.current
+    const switched = previousConversationId !== conversation.id
     if (switched) {
       prevConversationIdRef.current = conversation.id
+      restoredOnMountRef.current = null
       lastPrefillRef.current = null
       lastPrefillTickRef.current = null
       scheduleExitFocus(null)
@@ -171,21 +194,24 @@ export function useComposerDraft(
       setReferences([])
       setEditingEntryId(null)
       setRunningCommand(null)
+      setSavedSessionDraft(null)
       syncLiveDraft('', null, [], [])
     }
     const pending = getRecoverableDraft(conversation.id)
-    if (pending === null) return
-    const live = liveDraftRef.current
-    if (
-      !switched &&
-      sameDraftVersion(
-        live,
-        draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? []),
-      )
-    ) {
-      clearRecoverableDraft(conversation.id)
-      return
+    if (pending !== null) {
+      const live = liveDraftRef.current
+      if (
+        !switched &&
+        sameDraftVersion(
+          live,
+          draftVersionOf(pending.text, pending.entryId ?? null, pending.attachments, pending.references ?? []),
+        )
+      ) {
+        clearRecoverableDraft(conversation.id)
+        return
+      }
     }
+    const live = liveDraftRef.current
     const effectiveTarget = switched ? null : live.targetEntryId
     const isClean =
       (switched ||
@@ -198,9 +224,30 @@ export function useComposerDraft(
       uploadingRef.current === 0 &&
       !commandPendingRef.current
     if (!isClean) return
-    const consumed = consumeRecoverableDraft(conversation.id)
-    if (consumed !== null) applyConsumedRecoverableDraft(consumed)
-  }, [conversation.id])
+    const consumed = pending !== null ? consumeRecoverableDraft(conversation.id) : null
+    if (consumed !== null) {
+      setSavedSessionDraft(null)
+      applyConsumedRecoverableDraft(consumed)
+      return
+    }
+    if (restoredOnMountRef.current !== sessionScopeKey) {
+      restoredOnMountRef.current = sessionScopeKey
+      const candidate = draftPersistence.readSavedDraft(sessionScopeKey)
+      setSavedSessionDraft(
+        candidate !== null && (candidate.text.trim() !== '' || candidate.references.length > 0)
+          ? candidate
+          : null,
+      )
+    }
+  }, [conversation.id, draftPersistence, sessionScopeKey])
+
+  // Persist unsent non-editing plain drafts to session-tier UiStateStore (auto-cleared on send/cancel/logout/conv-delete).
+  useEffect(() => {
+    if (prevConversationIdRef.current !== conversation.id) return
+    if (sendingRef.current || editingEntryId !== null || templateSession !== undefined) return
+    if (savedSessionDraft !== null && text === '' && references.length === 0) return
+    draftPersistence.writeSavedDraft(sessionScopeKey, { text, references })
+  }, [conversation.id, draftPersistence, sessionScopeKey, text, references, editingEntryId, templateSession, savedSessionDraft])
 
   const warnStarterBlocked = useCallback(
     (key: TemplateApplyReasonKey): void => {
@@ -221,12 +268,14 @@ export function useComposerDraft(
         return
       }
       if (decision.kind === 'template') {
+        setSavedSessionDraft(null)
         setTemplateSession(decision.init.session)
         setText(decision.init.text)
         syncLiveDraft(decision.init.text, editingEntryId, attachments)
         if (preset !== undefined) onApplyNextTurnOverride?.(preset)
         return
       }
+      setSavedSessionDraft(null)
       setTemplateSession(undefined)
       setText(decision.text)
       syncLiveDraft(decision.text, editingEntryId, attachments)
@@ -339,6 +388,7 @@ export function useComposerDraft(
     const nextEditing = isHistoricalEdit(target) ? prefill.entryId! : null
     const nextAttachments = attachmentsOfEditTarget(target)
     const nextReferences = referencesOfEditTarget(target)
+    setSavedSessionDraft(null)
     setTemplateSession(undefined)
     setText(prefill.text)
     setEditingEntryId(nextEditing)
@@ -354,14 +404,36 @@ export function useComposerDraft(
     setText('')
     setAttachments([])
     setReferences([])
+    setSavedSessionDraft(null)
+    draftPersistence.clearSavedDraft(sessionScopeKey)
     syncLiveDraft('', null, [], [])
     onClearTemplatePreset?.()
-  }, [onClearTemplatePreset, setReferences, setTemplateSession, syncLiveDraft])
+  }, [draftPersistence, onClearTemplatePreset, sessionScopeKey, setReferences, setTemplateSession, syncLiveDraft])
+
+  const restoreSavedSessionDraft = useCallback((): void => {
+    const candidate = savedSessionDraft ?? draftPersistence.readSavedDraft(sessionScopeKey)
+    if (candidate === null) return
+    setSavedSessionDraft(null)
+    setTemplateSession(undefined)
+    setText(candidate.text)
+    setEditingEntryId(null)
+    setReferences(candidate.references)
+    syncLiveDraft(candidate.text, null, attachments, candidate.references)
+    requestAnimationFrame(() => {
+      if (mountedRef.current) focusComposerInput(textareaRef, 'end')
+    })
+  }, [attachments, draftPersistence, mountedRef, savedSessionDraft, sessionScopeKey, setReferences, setTemplateSession, syncLiveDraft, textareaRef])
+
+  const dismissSavedSessionDraft = useCallback((): void => {
+    setSavedSessionDraft(null)
+    draftPersistence.clearSavedDraft(sessionScopeKey)
+  }, [draftPersistence, sessionScopeKey])
 
   const setDraftState = useCallback((next: string): void => {
     if (templateSessionRef.current !== undefined) {
       setTemplateSession(undefined)
     }
+    setSavedSessionDraft(null)
     setText(next)
     syncLiveDraft(next, editingEntryId, attachments)
   }, [editingEntryId, attachments, setTemplateSession, syncLiveDraft, templateSessionRef])
@@ -396,6 +468,7 @@ export function useComposerDraft(
   }, [liveDraftRef, onClearTemplatePreset, scheduleExitFocus, setTemplateSession, setText])
 
   const insertTextState = useCallback((fragment: string): void => {
+    setSavedSessionDraft(null)
     const wasInTemplate = templateSessionRef.current !== undefined
     if (wasInTemplate) {
       setTemplateSession(undefined)
@@ -415,6 +488,16 @@ export function useComposerDraft(
     syncLiveDraft(next, editingEntryId, attachments)
     focusComposerInputWithCaret(textareaRef, nextCaret)
   }, [editingEntryId, attachments, scheduleExitFocus, setTemplateSession, syncLiveDraft, templateSessionRef, textareaRef])
+
+  const stageAttachment = useCallback((attachment: PendingAttachment): void => {
+    if (sendingRef.current) return
+    setAttachments((prev) => {
+      if (prev.some((a) => a.artifactId === attachment.artifactId)) return prev
+      const next = [...prev, attachment]
+      syncLiveDraft(liveDraftRef.current.text, liveDraftRef.current.targetEntryId, next)
+      return next
+    })
+  }, [liveDraftRef, sendingRef, setAttachments, syncLiveDraft])
 
   const removeAttachment = useCallback((artifactId: string): void => {
     setAttachments((prev) => {
@@ -442,6 +525,7 @@ export function useComposerDraft(
   const applyHistoryEdit = useCallback((target: EditRequestTarget): void => {
     const nextAttachments = attachmentsOfEditTarget(target)
     const nextReferences = referencesOfEditTarget(target)
+    setSavedSessionDraft(null)
     setTemplateSession(undefined)
     setText(target.text)
     setEditingEntryId(target.entryId ?? null)
@@ -455,11 +539,41 @@ export function useComposerDraft(
     })
   }, [setReferences, setTemplateSession, syncLiveDraft, textareaRef])
 
+  const applyHistoryRecall = useCallback(
+    (
+      recalledText: string,
+      recalledReferences?: ReadonlyArray<ContextReference>,
+      mode: 'replace' | 'append' = 'replace',
+    ): void => {
+      if (sendingRef.current) return
+      setSavedSessionDraft(null)
+      setTemplateSession(undefined)
+      const currentText = liveDraftRef.current.text
+      const nextText =
+        mode === 'append' && currentText.trim() !== ''
+          ? `${currentText.replace(/\s+$/, '')}\n\n${recalledText}`
+          : recalledText
+      const baseRefs = mode === 'append' ? referencesRef.current : []
+      const nextRefs =
+        recalledReferences !== undefined && recalledReferences.length > 0
+          ? mergeContextReferences(baseRefs, recalledReferences).references
+          : [...baseRefs]
+      setText(nextText)
+      setReferences(nextRefs)
+      syncLiveDraft(nextText, editingEntryId, attachments, nextRefs)
+      requestAnimationFrame(() => {
+        if (mountedRef.current) focusComposerInput(textareaRef, 'end')
+      })
+    },
+    [attachments, editingEntryId, liveDraftRef, mountedRef, referencesRef, sendingRef, setReferences, setTemplateSession, setText, syncLiveDraft, textareaRef],
+  )
+
   const readLiveDraft = useCallback((): string => liveDraftRef.current.text, [])
 
   const restoreRecoverableDraft = useCallback((): void => {
     const consumed = consumeRecoverableDraft(conversation.id)
     if (consumed === null) return
+    setSavedSessionDraft(null)
     applyConsumedRecoverableDraft(consumed)
     if (consumed.templateSession === undefined) {
       requestAnimationFrame(() => {
@@ -472,6 +586,17 @@ export function useComposerDraft(
     clearRecoverableDraft(conversation.id)
   }, [conversation.id])
 
+  const clearSavedSessionDraft = useCallback(
+    (targetConversationId?: number): void => {
+      const targetId = targetConversationId ?? conversation.id
+      if (targetId === conversation.id) {
+        setSavedSessionDraft(null)
+      }
+      draftPersistence.clearSavedDraft(conversationDraftScopeKey(targetId))
+    },
+    [conversation.id, draftPersistence],
+  )
+
   return {
     text,
     templateSession,
@@ -479,6 +604,10 @@ export function useComposerDraft(
     references,
     editingEntryId,
     recoverableDraft,
+    savedSessionDraft,
+    restoreSavedSessionDraft,
+    dismissSavedSessionDraft,
+    clearSavedSessionDraft,
     restoreRecoverableDraft,
     dismissRecoverableDraft,
     setDraftState,
@@ -488,10 +617,12 @@ export function useComposerDraft(
     updateTemplateSlot,
     exitTemplateToPlainText,
     clearTemplateSession,
+    stageAttachment,
     removeAttachment,
     stageReference,
     removeReference,
     applyHistoryEdit,
+    applyHistoryRecall,
     cancelEdit,
     readLiveDraft,
   }

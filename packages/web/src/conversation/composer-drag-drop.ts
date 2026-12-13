@@ -10,6 +10,7 @@ import { normalizeContextReference } from './context-references.js'
 
 export const HELMX_CONTEXT_REF_MIME = 'application/x-helmx-context-ref' as const
 export const HELMX_ARTIFACT_DRAG_MIME = 'application/x-helmx-artifact-ref' as const
+export const HELMX_ARTIFACT_DRAG_LEGACY_MIME = 'application/x-helmx-artifact' as const
 export const HELMX_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
@@ -105,13 +106,15 @@ function dataTransferHasType(dt: Pick<DataTransfer, 'types'>, targetType: string
  * textarea text drop stays intact.
  */
 export function dataTransferHasSupportedComposerDrop(
-  dt: Pick<DataTransfer, 'types'> | null | undefined,
+  dt: Pick<DataTransfer, 'types' | 'files'> | null | undefined,
 ): boolean {
   if (dt == null) return false
   return (
+    (dt.files?.length ?? 0) > 0 ||
     dataTransferHasType(dt, 'Files') ||
     dataTransferHasType(dt, HELMX_CONTEXT_REF_MIME) ||
-    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME)
+    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME) ||
+    dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_LEGACY_MIME)
   )
 }
 
@@ -133,12 +136,21 @@ export function parseComposerDrop(
   }
 
   const artifacts: DroppedArtifactDescriptor[] = []
+  const seenArtifactIds = new Set<string>()
   let rejectedArtifactCount = 0
-  if (dataTransferHasType(dt, HELMX_ARTIFACT_DRAG_MIME) && typeof dt.getData === 'function') {
-    for (const item of parseJsonItems(dt.getData(HELMX_ARTIFACT_DRAG_MIME))) {
-      const normalized = normalizeDroppedArtifact(item)
-      if (normalized !== null) artifacts.push(normalized)
-      else rejectedArtifactCount += 1
+  for (const mime of [HELMX_ARTIFACT_DRAG_MIME, HELMX_ARTIFACT_DRAG_LEGACY_MIME]) {
+    if (dataTransferHasType(dt, mime) && typeof dt.getData === 'function') {
+      for (const item of parseJsonItems(dt.getData(mime))) {
+        const normalized = normalizeDroppedArtifact(item)
+        if (normalized !== null) {
+          if (!seenArtifactIds.has(normalized.artifactId)) {
+            seenArtifactIds.add(normalized.artifactId)
+            artifacts.push(normalized)
+          }
+        } else {
+          rejectedArtifactCount += 1
+        }
+      }
     }
   }
 

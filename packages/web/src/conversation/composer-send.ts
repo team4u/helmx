@@ -46,7 +46,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
   const autoSendTriggerRef = useRef<((overrideModel?: NextTurnModelOverride) => void) | null>(null)
   const draft = useComposerDraft(core, input, t, pushNotice, autoSendTriggerRef)
   const notices = useComposerNotices(pushNotice, core.conversationId)
-  const { uploading, uploadFiles } = useComposerUpload(core, notices, t)
+  const { uploading, uploadTasks, uploadFiles, retryUpload, dismissUpload } = useComposerUpload(core, notices, t)
   const commands = useComposerSlashCommands(core, input, { t, locale, invokePluginAction, pushNotice, notices })
   const { sending, send, sendExplicit, withdrawQueuedInput } = useComposerSendPipeline(core, input, {
     t,
@@ -65,6 +65,7 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     text: draft.text,
     templateSession: draft.templateSession,
     attachments: draft.attachments,
+    uploadTasks,
     references: draft.references,
     editingEntryId: draft.editingEntryId,
     sending,
@@ -72,6 +73,9 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     runningCommand: commands.runningCommand,
     envBlocker: env.envBlocker,
     recoverableDraft: draft.recoverableDraft,
+    savedSessionDraft: draft.savedSessionDraft,
+    restoreSavedSessionDraft: draft.restoreSavedSessionDraft,
+    dismissSavedSessionDraft: draft.dismissSavedSessionDraft,
     restoreRecoverableDraft: draft.restoreRecoverableDraft,
     dismissRecoverableDraft: draft.dismissRecoverableDraft,
     sendInFlight: sending || uploading > 0 || commands.runningCommand !== null,
@@ -85,10 +89,14 @@ export function useComposerSend(input: ComposerSendInput, tOverride?: WebMessage
     readLiveDraft: draft.readLiveDraft,
     cancelEdit: draft.cancelEdit,
     uploadFiles,
+    retryUpload,
+    dismissUpload,
+    stageAttachment: draft.stageAttachment,
     removeAttachment: draft.removeAttachment,
     stageReference: draft.stageReference,
     removeReference: draft.removeReference,
     applyHistoryEdit: draft.applyHistoryEdit,
+    applyHistoryRecall: draft.applyHistoryRecall,
     withdrawQueuedInput,
     send,
     sendExplicit,

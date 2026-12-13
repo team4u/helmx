@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ComposerMenuSlotProps, ComposerScopeProps, ConversationSummary, WhenBusy } from '@helmx/protocol/browser'
+import type { ComposerMenuSlotProps, ComposerScopeProps, ContextReference, ConversationSummary, WhenBusy } from '@helmx/protocol/browser'
 import {
   COMPOSER_DOCK_SLOT,
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
   COMPOSER_TOOLBAR_SLOT,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Kbd } from '@helmx/ui'
+import { Badge, Button, HelmxIcon, Kbd } from '@helmx/ui'
 import {
   ComposerCommandContext,
   PluginSlot,
@@ -20,21 +20,33 @@ import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
+  useConversations,
   useGroupedUi,
   useHelmxExternalStore,
+  useNodes,
   useProfilesSlice,
   useStoreActions,
 } from '../lib/store-context.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
-import { ComposerInputShell, type ComposerAttachmentItem } from './ComposerInputShell.js'
+import { ComposerHistoryPopover } from './ComposerHistoryPopover.js'
+import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
+import { ComposerQueueBar } from './ComposerQueueBar.js'
 import { useComposerShellWiring } from './composer-shell-props.js'
 import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
 import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
+import { isArtifactLineageAuthorized, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import {
+  buildMergedInputHistory,
+  conversationDraftScopeKey,
+  useComposerInputHistory,
+} from './composer-history-draft.js'
+import { registerComposerInsertTarget } from './composer-insert-bridge.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -82,7 +94,9 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openArtifactPreview } = useStoreActions()
+  const { openArtifactPreview, pushNotice } = useStoreActions()
+  const conversations = useConversations()
+  const nodes = useNodes()
   const detail = useConversationDetail(conversation.id)
   const groupedUi = useGroupedUi()
   const { profiles } = useProfilesSlice()
@@ -142,6 +156,13 @@ export const Composer = memo(function Composer({
   const composerDirtyKey = useId()
   const dirtySink = useConversationDirtySink()
   const [commandRegistry] = useState(() => createComposerCommandRegistry())
+  const { sessionHistory: sessionInputHistory, recordSubmitted: recordSubmittedInput } = useComposerInputHistory(
+    conversationDraftScopeKey(conversation.id),
+  )
+  const mergedInputHistory = useMemo(
+    () => buildMergedInputHistory(sessionInputHistory, detail?.entries),
+    [sessionInputHistory, detail?.entries],
+  )
   const sendState = useComposerSend(
     {
       conversation,
@@ -159,6 +180,7 @@ export const Composer = memo(function Composer({
       onApplyNextTurnOverride: applyTemplateNextTurnOverride,
       onClearTemplatePreset: handleClearTemplatePreset,
       onConsumeNextTurnOverride: consumeNextTurnOverride,
+      onSubmittedInput: recordSubmittedInput,
     },
     t,
   )
@@ -203,6 +225,51 @@ export const Composer = memo(function Composer({
   )
 
   const handleUploadFiles = useCallback((files: File[]) => void sendState.uploadFiles(files), [sendState.uploadFiles])
+  const handleDropReferences = useCallback(
+    (refs: ReadonlyArray<ContextReference>) => {
+      for (const ref of refs) sendState.stageReference(ref)
+    },
+    [sendState.stageReference],
+  )
+  const handleDropArtifacts = useCallback(
+    (dropped: ReadonlyArray<DroppedArtifactDescriptor>) => {
+      for (const att of dropped) {
+        if (att.conversationId === undefined) {
+          pushNotice({
+            type: 'notification',
+            level: 'warning',
+            title: t('composer.attach.untrustedSource'),
+            target: { kind: 'conversation', conversationId: conversation.id },
+          })
+          continue
+        }
+        if (!isArtifactLineageAuthorized(conversations, conversation.id, att.conversationId)) {
+          pushNotice({
+            type: 'notification',
+            level: 'warning',
+            title: t('composer.attach.crossConversationRejected'),
+            target: { kind: 'conversation', conversationId: conversation.id },
+          })
+          continue
+        }
+        sendState.stageAttachment({
+          artifactId: att.artifactId,
+          name: att.name,
+          mimeType: att.mimeType,
+          size: att.size,
+        })
+      }
+    },
+    [conversation.id, conversations, pushNotice, sendState.stageAttachment, t],
+  )
+  const handleDropRejectedArtifact = useCallback(() => {
+    pushNotice({
+      type: 'notification',
+      level: 'warning',
+      title: t('composer.attach.untrustedSource'),
+      target: { kind: 'conversation', conversationId: conversation.id },
+    })
+  }, [conversation.id, pushNotice, t])
   const submitDraft = useCallback((whenBusy?: WhenBusy) => sendState.send(whenBusy ?? 'steer', true), [sendState.send])
 
   const composer = useComposerController({
@@ -242,6 +309,9 @@ export const Composer = memo(function Composer({
     onRemoveReference: sendState.removeReference,
     referencesDisabled: sendState.sending,
     onFiles: handleUploadFiles,
+    onDropReferences: handleDropReferences,
+    onDropArtifacts: handleDropArtifacts,
+    onDropRejectedArtifact: handleDropRejectedArtifact,
     commandsDisabled: sendState.runningCommand !== null,
     startersDisabled: sendState.sendInFlight,
     renderMenuSlot: (closeMenu) => (
@@ -292,6 +362,28 @@ export const Composer = memo(function Composer({
     }
   }
 
+  useEffect(() => {
+    return registerComposerInsertTarget({
+      conversationId: conversation.id,
+      panel,
+      isActive: () => staged,
+      apply: (payload) => {
+        if (payload.references.length > 0) handleDropReferences(payload.references)
+        if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
+        if (payload.insertText !== undefined && payload.insertText !== '') sendState.insertTextState(payload.insertText)
+        if (payload.focus) wiring.returnFocusToTextarea()
+      },
+    })
+  }, [
+    conversation.id,
+    panel,
+    staged,
+    handleDropReferences,
+    handleDropArtifacts,
+    sendState.insertTextState,
+    wiring.returnFocusToTextarea,
+  ])
+
   const imagePreviewInput = useMemo(
     () => sendState.attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })),
     [sendState.attachments],
@@ -312,23 +404,78 @@ export const Composer = memo(function Composer({
     [sendState.attachments, imagePreviewUrls, sendState.removeAttachment, openArtifactPreview, conversation.id],
   )
 
+  const uploadTaskItems = useMemo<ComposerUploadTaskItem[]>(
+    () =>
+      sendState.uploadTasks.map((task) => ({
+        localId: task.key,
+        name: task.name,
+        size: task.size,
+        status: task.status,
+        error: task.error,
+        onRetry: task.status === 'failed' ? () => void sendState.retryUpload(task.key) : undefined,
+        onDismiss: () => sendState.dismissUpload(task.key),
+      })),
+    [sendState.uploadTasks, sendState.retryUpload, sendState.dismissUpload],
+  )
+
+  const envNodeId = conversation.nodeId || 'local'
+  const envNodeInfo = useMemo(() => nodes.find((node) => node.id === envNodeId), [nodes, envNodeId])
+  const envNodeLabel = envNodeInfo?.hostname || envNodeId
+  const envNodeOffline = envNodeInfo !== undefined && !envNodeInfo.online
+
   return (
     <ComposerCommandContext.Provider value={commandRegistry}>
       <ComposerInputShell
         {...wiring.shellProps}
         attachments={attachmentItems}
+        uploadTasks={uploadTaskItems}
         slots={{
           aboveBox: (
             <>
               <PluginSlot {...slotBase} name={COMPOSER_DOCK_SLOT} className="composer-dock-slot" slotProps={composerSlotProps} />
+              <ComposerQueueBar
+                conversation={conversation}
+                active={staged}
+                busyAction={sendState.sendInFlight}
+                onEditQueued={sendState.withdrawQueuedInput}
+              />
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
+              ) : (envNodeLabel !== '' || (conversation.cwd ?? '') !== '' || working) ? (
+                <div
+                  className="composer-env-telemetry-row"
+                  title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeLabel, cwd: conversation.cwd || t('composer.env.notSet') })}
+                >
+                  {(envNodeLabel !== '' || (conversation.cwd ?? '') !== '') ? (
+                    <span className="composer-env-telemetry">
+                      <span className="composer-env-telemetry-node">
+                        <HelmxIcon name="server" size={11} />
+                        <span>{envNodeLabel}</span>
+                        {envNodeOffline ? <Badge tone="warn">{t('composer.env.nodeOfflineTag')}</Badge> : null}
+                      </span>
+                      {conversation.cwd ? (
+                        <span className="composer-env-telemetry-cwd mono">
+                          <HelmxIcon name="folder" size={11} />
+                          <span>{conversation.cwd}</span>
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
+                  {working ? (
+                    <span className="composer-mode-badge">
+                      {t('composer.mode.busySummary', { modEnter: formatModShortcut('Enter') })}
+                    </span>
+                  ) : null}
+                </div>
               ) : null}
             </>
           ),
           boxBanner:
-            sendState.editingEntryId !== null || sendState.runningCommand !== null || sendState.recoverableDraft !== null ? (
+            sendState.editingEntryId !== null ||
+            sendState.runningCommand !== null ||
+            sendState.recoverableDraft !== null ||
+            sendState.savedSessionDraft !== null ? (
               <>
                 {sendState.runningCommand !== null ? <ComposerCommandBanner command={sendState.runningCommand} /> : null}
                 {sendState.recoverableDraft !== null ? (
@@ -346,6 +493,27 @@ export const Composer = memo(function Composer({
                     <span className="composer-recovery-actions">
                       <Button variant="secondary" size="xs" onClick={sendState.restoreRecoverableDraft}>{t('composer.send.restoreDraft')}</Button>
                       <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissRecoverableDraft}>{t('composer.send.dismissDraft')}</Button>
+                    </span>
+                  </div>
+                ) : sendState.savedSessionDraft !== null && sendState.editingEntryId === null ? (
+                  <div className="composer-recovery-banner composer-session-draft-banner" role="status">
+                    <span className="composer-edit-banner-text">
+                      <HelmxIcon name="history" size={12} />
+                      <span>
+                        {t('composer.draft.savedSessionBanner', {
+                          preview:
+                            sendState.savedSessionDraft.text.replace(/\s+/g, ' ').trim().slice(0, 48) ||
+                            t('composer.queue.referencesCount', { count: sendState.savedSessionDraft.references.length }),
+                        })}
+                      </span>
+                    </span>
+                    <span className="composer-recovery-actions">
+                      <Button variant="secondary" size="xs" onClick={sendState.restoreSavedSessionDraft}>
+                        {t('composer.send.restoreDraft')}
+                      </Button>
+                      <Button variant="ghost" size="xs" icon="x" onClick={sendState.dismissSavedSessionDraft}>
+                        {t('composer.send.dismissDraft')}
+                      </Button>
                     </span>
                   </div>
                 ) : null}
@@ -378,6 +546,13 @@ export const Composer = memo(function Composer({
               />
             ) : undefined,
           modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode} onReturnFocus={wiring.returnFocusToTextarea} />,
+          historyTrigger: (
+            <ComposerHistoryPopover
+              items={mergedInputHistory}
+              disabled={sendState.sending || sendState.templateSession !== undefined}
+              onSelect={sendState.applyHistoryRecall}
+            />
+          ),
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <ComposerSendControls
