@@ -20,6 +20,11 @@ import type {
   WatchedConversationSnapshot,
 } from '../../plugins/src/changes/client/inspector-helpers.ts'
 import {
+  extractConversationTurnChanges,
+  findTurnChangeGroup,
+  normalizeTurnFilePath,
+} from '../../plugins/src/changes/client/turn-changes-model.js'
+import {
   firstDiffStartLine,
   joinRepoFilePath,
   parseGitDiffFileResult,
@@ -726,5 +731,129 @@ describe('changes-inspector-model', () => {
     } finally {
       mounted.unmount()
     }
+  })
+
+  test('turn-changes-model 提取每轮成功 edit/write、忽略失败/回退条目并识别工作区内外路径', () => {
+    assert.deepEqual(normalizeTurnFilePath('/repo/main/src/index.ts', '/repo/main'), {
+      path: 'src/index.ts',
+      outsideCwd: false,
+    })
+    assert.deepEqual(normalizeTurnFilePath('/etc/hosts', '/repo/main'), {
+      path: '/etc/hosts',
+      outsideCwd: true,
+    })
+
+    const groups = extractConversationTurnChanges(
+      [
+        {
+          id: '10',
+          createdAt: 1000,
+          kind: 'helmx.input',
+          data: { text: 'Fix greeting\nMore detail' },
+          model: [],
+        },
+        {
+          id: '11',
+          createdAt: 1001,
+          kind: 'pi.assistant',
+          data: {},
+          model: [
+            {
+              role: 'assistant',
+              content: [
+                { type: 'toolCall', id: 'c1', name: 'edit', arguments: { path: '/repo/main/src/a.ts' } },
+                { type: 'toolCall', id: 'c2', name: 'write', arguments: { file_path: '../outside/tmp.txt', content: 'hi\nworld' } },
+                { type: 'toolCall', id: 'c3', name: 'edit', arguments: { path: 'src/fail.ts' } },
+              ],
+            },
+          ],
+        },
+        {
+          id: '12',
+          createdAt: 1002,
+          kind: 'pi.tool-result',
+          data: {},
+          model: [
+            {
+              role: 'toolResult',
+              toolCallId: 'c1',
+              toolName: 'edit',
+              isError: false,
+              details: {
+                path: '/repo/main/src/a.ts',
+                diff: {
+                  addedLines: 1,
+                  removedLines: 1,
+                  firstChangedLine: 4,
+                  truncated: false,
+                  rows: [
+                    { kind: 'remove', oldLine: 4, text: 'oldLine' },
+                    { kind: 'add', newLine: 4, text: 'newLine' },
+                  ],
+                },
+              },
+              content: [],
+            },
+            {
+              role: 'toolResult',
+              toolCallId: 'c2',
+              toolName: 'write',
+              isError: false,
+              content: [],
+            },
+            {
+              role: 'toolResult',
+              toolCallId: 'c3',
+              toolName: 'edit',
+              isError: true,
+              content: [{ type: 'text', text: 'failed' }],
+            },
+          ],
+        },
+        {
+          id: '13',
+          createdAt: 1003,
+          kind: 'helmx.input',
+          data: { text: 'Rewound edit' },
+          model: [],
+        },
+        {
+          id: '14',
+          createdAt: 1004,
+          kind: 'pi.tool-result',
+          data: {},
+          model: [
+            {
+              role: 'toolResult',
+              toolCallId: 'c4',
+              toolName: 'edit',
+              isError: false,
+              details: { path: 'src/rewound.ts', diff: { addedLines: 1, removedLines: 0, firstChangedLine: 1, truncated: false, rows: [{ kind: 'add', newLine: 1, text: 'x' }] } },
+              content: [],
+            },
+          ],
+        },
+        {
+          id: '15',
+          createdAt: 1005,
+          kind: 'helmx.rewind',
+          data: { fromEntryId: '13', throughEntryId: '14' },
+          model: [],
+        },
+      ],
+      '/repo/main',
+    )
+
+    assert.equal(groups.length, 1)
+    assert.equal(groups[0]?.turnNumber, 1)
+    assert.equal(groups[0]?.turnEntryId, '11')
+    assert.equal(groups[0]?.promptPreview, 'Fix greeting')
+    assert.deepEqual(
+      groups[0]?.files.map((f) => f.path),
+      ['src/a.ts', '../outside/tmp.txt'],
+    )
+    assert.equal(groups[0]?.fileOutsideCwd.has('../outside/tmp.txt'), true)
+    assert.equal(groups[0]?.fileOutsideCwd.has('src/a.ts'), false)
+    assert.equal(findTurnChangeGroup(groups, '10')?.turnEntryId, '11')
   })
 })

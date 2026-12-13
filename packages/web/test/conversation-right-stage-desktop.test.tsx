@@ -7,6 +7,7 @@ import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import { actClick, actKey, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { SPLIT_RATIO_STORAGE_KEY } from '../src/shell/split-ratio-model.js'
+import { clearRightStageTabDirty, setRightStageTabDirty } from '../src/conversation/right-stage-dirty.js'
 import {
   WIDE_PANEL,
   conversations,
@@ -577,6 +578,73 @@ describe('conversation-right-stage-desktop', () => {
       assert.equal(
         storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 11),
         false,
+      )
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  test('右舞台支持跨会话锁定未显式绑定 ID 的工作台、暴露子任务父上下文并校验左右交换对象/脏态守卫', async () => {
+    mockViewportWidth(true)
+    try {
+      const conv2 = summary(2, undefined, '会话 2')
+      await mount('#/c/1', { list: [...conversations, conv2] })
+      await settle()
+
+      // 1) 在会话 #1 打开未显式绑定 conversationId 的 artifacts 工作台并锁定右舞台，切到会话 #2 时保持锁定 #1
+      await doAndSettle(() => storeHandle!.openRightWorkbench({ tab: 'artifacts' }))
+      await waitForCondition(() => host!.querySelector('.right-stage-shell.is-inline') !== null)
+      const lockBtn = host!.querySelector<HTMLButtonElement>('.right-stage-lock-btn')!
+      await actClick(lockBtn)
+      await waitForCondition(() => observed?.rightStage.tabs.length === 1 && storeHandle!.rightLocked === true)
+
+      await openConv(2)
+      await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 2)
+      const lockedWbTab = host!.querySelector<HTMLElement>('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="wb:primary:artifacts"]')!
+      assert.equal(lockedWbTab.textContent?.includes('#1'), true)
+
+      // 不可交换对象（workbench）下交换按钮禁用
+      const swapBtnOnWb = host!.querySelector<HTMLButtonElement>('.right-stage-swap-btn')!
+      assert.equal(swapBtnOnWb.disabled, true)
+
+      await actClick(lockBtn)
+      await waitForCondition(() => storeHandle!.rightLocked === false)
+
+      // 2) 打开子任务 #11（parentConversationId: 1）：Tab 带父上下文 tooltip，··· 菜单含 Open parent (#1)，干净时可执行左右交换
+      await doAndSettle(() => storeHandle!.openTarget({ kind: 'conversation', conversationId: 11 }, { split: true }))
+      await waitForCondition(() => host!.querySelector('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="c:11"]') !== null)
+      const subTab = host!.querySelector<HTMLElement>('.right-stage-tab-bar .helmx-tab-strip-item[data-tab-key="c:11"]')!
+      const subTrigger = subTab.querySelector<HTMLButtonElement>('[role="tab"]')!
+      assert.match(subTrigger.getAttribute('title') ?? '', /#1/)
+
+      const menuBtn = host!.querySelector<HTMLButtonElement>('.right-stage-tab-bar .helmx-tab-strip-menu-btn')!
+      await act(async () => {
+        menuBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      })
+      await waitForCondition(() => document.body.querySelector('[role="menu"]') !== null)
+      const menuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      assert.ok(menuItems.some((el) => /Open parent \(#1\)/.test(el.textContent ?? '')))
+      await actKey(document.body.querySelector('[role="menu"]')!, 'Escape')
+      await waitForCondition(() => document.body.querySelector('[role="menu"]') === null)
+
+      // 脏态保护：右舞台存在未保存状态时阻止交换，清理后恢复可交换
+      await act(async () => {
+        setRightStageTabDirty('c:11', true)
+      })
+      const swapBtnWhenDirty = host!.querySelector<HTMLButtonElement>('.right-stage-swap-btn')!
+      assert.equal(swapBtnWhenDirty.disabled, true)
+      assert.match(swapBtnWhenDirty.getAttribute('aria-label') ?? '', /unsaved edits/)
+      await act(async () => {
+        clearRightStageTabDirty('c:11')
+      })
+
+      const swapBtnEnabled = host!.querySelector<HTMLButtonElement>('.right-stage-swap-btn')!
+      assert.equal(swapBtnEnabled.disabled, false)
+      await actClick(swapBtnEnabled)
+      await waitForCondition(() => observed?.primary.kind === 'conversation' && observed.primary.conversationId === 11)
+      assert.equal(
+        storeHandle!.rightStage.tabs.some((f) => f.kind === 'conversation' && f.conversationId === 2),
+        true,
       )
     } finally {
       window.matchMedia = originalMatchMedia

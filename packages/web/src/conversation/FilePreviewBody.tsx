@@ -1,4 +1,4 @@
-import type { ReactNode, RefObject } from 'react'
+import { useEffect, useRef, type MouseEvent, type ReactNode, type RefObject } from 'react'
 import { Callout, ZoomPanStage } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatBytes } from '../lib/format.js'
@@ -23,6 +23,8 @@ export interface FilePreviewBodyProps {
   markdownPreviewRef: RefObject<HTMLDivElement | null>
   showLineNumbers?: boolean
   highlightLines?: CodeLineRange
+  active?: boolean
+  onLineClick?: (line: number, shiftKey: boolean) => void
 }
 
 function ImagePreviewStage({
@@ -83,12 +85,36 @@ export function FilePreviewBody({
   markdownPreviewRef,
   showLineNumbers,
   highlightLines,
+  active = true,
+  onLineClick,
 }: FilePreviewBodyProps): ReactNode {
   const { t } = useWebLocale()
+  const codeWrapRef = useRef<HTMLDivElement | null>(null)
   const isImage = mime.startsWith('image/')
   const isAudio = mime.startsWith('audio/')
   const isVideo = mime.startsWith('video/')
   const isPdf = mime === 'application/pdf'
+  const showCodeView =
+    !isImage &&
+    !isAudio &&
+    !isVideo &&
+    !isPdf &&
+    isTextLike &&
+    textState !== 'binary' &&
+    textState !== 'exceeded' &&
+    !(markdown && view === 'rich' && text !== null)
+
+  useEffect(() => {
+    if (!active || !showCodeView || highlightLines === undefined) return
+    const container = codeWrapRef.current
+    if (container === null) return
+    const target =
+      container.querySelector<HTMLElement>(`[data-line="${highlightLines.start}"]`) ??
+      container.querySelector<HTMLElement>('[data-highlighted="true"]')
+    if (target !== null && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'center' })
+    }
+  }, [active, showCodeView, highlightLines?.start, highlightLines?.end, text, view])
 
   if (isImage) {
     return <ImagePreviewStage blobUrl={blobUrl} name={name} mime={mime} />
@@ -124,8 +150,31 @@ export function FilePreviewBody({
       </div>
     )
   }
+
+  const handleCodeClick =
+    onLineClick !== undefined
+      ? (event: MouseEvent<HTMLDivElement>) => {
+          const selText =
+            (event.currentTarget.ownerDocument.getSelection?.() ?? window.getSelection?.())?.toString().trim() ?? ''
+          if (selText !== '') return
+          const target = event.target instanceof Element ? event.target : null
+          if (target === null) return
+          const lineNumEl = target.closest('.code-line-num')
+          if (lineNumEl === null) return
+          const lineRow = lineNumEl.closest('[data-line]')
+          const rawLine = lineRow?.getAttribute('data-line')
+          if (rawLine === null || rawLine === undefined || !/^\d+$/.test(rawLine)) return
+          onLineClick(Number(rawLine), event.shiftKey)
+        }
+      : undefined
+
   return (
-    <div className="preview-modal-code">
+    <div
+      ref={codeWrapRef}
+      className="preview-modal-code"
+      data-line-clickable={onLineClick !== undefined ? 'true' : undefined}
+      onClick={handleCodeClick}
+    >
       <CodeBlockView
         code={text ?? t('conv.artifact.readingText')}
         language={language}

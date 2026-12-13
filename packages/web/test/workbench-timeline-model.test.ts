@@ -3,16 +3,25 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { ArtifactMetadata, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
+import type {
+  ArtifactMetadata,
+  ConversationEntry,
+  ConversationSummary,
+  PluginSummary,
+  PluginUiContribution,
+} from '@helmx/protocol'
 import { buildTimelineItems, findLatestProcessTurnKey, type TimelineItem } from '../src/conversation/timeline-model.js'
 import {
   artifactFormatLabel,
   artifactKindLabel,
   artifactMimeRedundant,
+  buildArtifactTurnCorrelationMap,
   buildWorkbenchFooter,
   buildWorkbenchTabs,
+  collectRelatedSubtaskArtifacts,
   countDeliverableArtifacts,
   findWorkspaceChangesWorkbenchTab,
+  organizeConversationArtifacts,
   partitionArtifactsByKind,
 } from '../src/conversation/workbench-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -178,6 +187,23 @@ function makeConversationSummary(overrides: Partial<ConversationSummary> = {}): 
     createdAt: 1_700_000_000_000,
     updatedAt: 1_700_000_000_000,
     ...overrides,
+  }
+}
+
+function makeConv(id: number, parentConversationId?: number, profileId = 'code'): ConversationSummary {
+  return {
+    id,
+    profileId,
+    title: `Conv #${id}`,
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    status: 'done',
+    lastEntryId: 1,
+    entryCount: 1,
+    unread: false,
+    completionSeq: 0,
+    tags: [],
+    ...(parentConversationId !== undefined ? { parentConversationId } : {}),
   }
 }
 
@@ -373,5 +399,82 @@ test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-cha
     }),
     'plugin:community:ext-a/ext-diff-a',
     '内置停用后按 order 升序确定性选择外部声明面板',
+  )
+})
+
+test('workbench-model 关联产物与回合、筛选过滤并收集子任务产物', () => {
+  const reg = makeArtifact('art-reg', 'registered', 'build-report.md', 'text/markdown', 1024)
+  const up = makeArtifact('art-up', 'upload', 'spec.txt', 'text/plain', 256)
+  const spill = makeArtifact('art_spill_99', 'spill', 'stdout.log', 'text/plain', 8192)
+  const entries: ConversationEntry[] = [
+    {
+      id: '1',
+      createdAt: 1,
+      kind: 'helmx.input',
+      data: { text: 'read upload', attachments: [{ artifactId: 'art-up', name: 'spec.txt' }] },
+      model: [],
+    },
+    {
+      id: '2',
+      createdAt: 2,
+      kind: 'pi.assistant',
+      data: {},
+      model: [{ role: 'assistant', content: [{ type: 'text', text: 'wrote artifact://art-reg' }] }],
+    },
+    {
+      id: '3',
+      createdAt: 3,
+      kind: 'helmx.input',
+      data: { text: 'rewound input' },
+      model: [],
+    },
+    {
+      id: '4',
+      createdAt: 4,
+      kind: 'pi.tool-result',
+      data: {},
+      model: [{ role: 'toolResult', content: [{ type: 'text', text: '[Artifact] id=art_spill_99' }] }],
+    },
+    {
+      id: '5',
+      createdAt: 5,
+      kind: 'helmx.rewind',
+      data: { fromEntryId: '3', throughEntryId: '4' },
+      model: [],
+    },
+  ]
+
+  const turns = buildArtifactTurnCorrelationMap(entries)
+  assert.deepEqual(turns.get('art-up'), { turnNumber: 1, entryId: '1' })
+  assert.deepEqual(turns.get('art-reg'), { turnNumber: 1, entryId: '1' })
+  assert.equal(turns.get('art_spill_99'), undefined, '被 rewind 回退的条目不参与回合关联')
+
+  const filtered = organizeConversationArtifacts({
+    artifacts: [reg, up, spill],
+    entries,
+    filter: 'registered',
+    query: 'report',
+  })
+  assert.equal(filtered.counts.all, 3)
+  assert.equal(filtered.counts.registered, 1)
+  assert.equal(filtered.deliverables.length, 1)
+  assert.equal(filtered.deliverables[0]?.artifact.id, 'art-reg')
+  assert.equal(filtered.deliverables[0]?.turn?.turnNumber, 1)
+  assert.equal(filtered.spills.length, 0)
+
+  const convs: ConversationSummary[] = [makeConv(1), makeConv(2, 1), makeConv(3, 2), makeConv(99)]
+  const groups = collectRelatedSubtaskArtifacts({
+    rootConversationId: 1,
+    conversations: convs,
+    artifactsByConversation: {
+      1: [reg],
+      2: [up],
+      3: [spill],
+      99: [makeArtifact('unrelated', 'registered', 'secret.txt')],
+    },
+  })
+  assert.deepEqual(
+    groups.map((g) => g.conversation.id),
+    [2, 3],
   )
 })

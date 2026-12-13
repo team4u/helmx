@@ -38,6 +38,19 @@ export const CHG_COPY = {
   scopeUnpushed: L('Unpushed', '未推送'),
   scopeCommit: L('Commits', '提交'),
   scopeSince: L('Since', '基线起'),
+  scopeTurn: L('By turn', '按轮'),
+  turnSelectLabel: L('Inspect turn', '选择对话轮次'),
+  noTurnChangesTitle: L('No file changes in turns yet', '当前对话轮次中暂无文件改动'),
+  noTurnChangesBody: L(
+    'Successful edit or write changes from assistant turns will appear here.',
+    '智能体回合中成功执行的 edit / write 文件修改将按轮展示在这里。',
+  ),
+  locateTurnInConv: L('Locate in conversation', '在对话中定位'),
+  referenceInComposer: L('Reference in composer', '引用到输入框'),
+  askDiffSelection: L('Ask about selection', '询问选中变更'),
+  clearDiffSelection: L('Clear selection', '清除选中'),
+  jumpToLineTitle: L('Jump to line', '点击跳转到文件对应行'),
+  dragRefTooltip: L('Drag to composer or click to inspect', '可拖入输入框引用或点击查看差异'),
   notGitTitle: L('Not a Git repository', '当前目录不是 Git 仓库'),
   notGitBody: L(
     'Git diff inspection is unavailable because this working directory is not inside a Git repository.',
@@ -197,6 +210,18 @@ export function chgPreviewGitDiffTitle(
   const suffix = stats.length > 0 ? ` (${stats.join(' ')})` : ''
   return resolveLocalizedText(
     L(`Inspect Git diff in Changes${suffix}`, `在改动面板查看 Git 差异${suffix}`),
+    locale,
+  )
+}
+
+export function chgTurnOptionLabel(
+  turnNumber: number,
+  additions: number,
+  deletions: number,
+  locale: HelmxLocale = DEFAULT_HELMX_LOCALE,
+): string {
+  return resolveLocalizedText(
+    L(`Turn #${turnNumber} · +${additions} −${deletions}`, `第 ${turnNumber} 轮 · +${additions} −${deletions}`),
     locale,
   )
 }

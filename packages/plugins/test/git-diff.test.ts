@@ -21,6 +21,7 @@ import {
   computeWordDiffSegments,
   decorateHunksWithWordDiff,
   formatInspectGitCommand,
+  resolveCwdRelativeFilePath,
 } from '../src/changes/client/diff-model.js'
 
 describe('git-diff validators and -z parsers', () => {
@@ -309,5 +310,36 @@ describe('git-diff validators and -z parsers', () => {
     const changesPanel = panels.find((p) => p.id === CHANGES_PANEL_ID)
     assert.ok(changesPanel !== undefined, 'builtin:changes must register its workbenchPanel')
     assert.equal(changesPanel.purpose, 'workspace-changes')
+  })
+
+  it('resolveCwdRelativeFilePath scopes Git repo paths to the conversation cwd and rejects sibling/outside paths', () => {
+    assert.equal(
+      resolveCwdRelativeFilePath({ repoRoot: '/repo/main', cwd: '/repo/main', repoRelativePath: 'src/app.ts' }),
+      'src/app.ts',
+    )
+    assert.equal(
+      resolveCwdRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main/packages/web',
+        repoRelativePath: 'packages/web/src/App.tsx',
+      }),
+      'src/App.tsx',
+    )
+    assert.equal(
+      resolveCwdRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main/packages/web',
+        repoRelativePath: 'packages/kernel/src/index.ts',
+      }),
+      undefined,
+    )
+    assert.equal(
+      resolveCwdRelativeFilePath({
+        repoRoot: '/repo/main',
+        cwd: '/repo/main/packages/web',
+        repoRelativePath: '../outside.ts',
+      }),
+      undefined,
+    )
   })
 })

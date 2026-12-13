@@ -16,11 +16,10 @@ import type {
   GitDiffCommitEntry,
   GitDiffFileEntry,
   GitDiffFileResult,
-  WorkspaceDiffScope,
   WorkspaceInspectResult,
   WorktreeDiffScope,
 } from '../../contracts-types.js'
-import { CHG_COPY } from './copy.ts'
+import { CHG_COPY, chgTurnOptionLabel } from './copy.ts'
 import {
   buildFileCacheKey,
   filterFiles,
@@ -28,6 +27,7 @@ import {
   parseWorkspaceInspectResult,
   parseWorktreeInspectResult,
   parseWorktreeListResult,
+  resolveRepoRelativeFilePath,
   type ChangesTargetSelection,
   type ManagedWorktreeSummaryView,
   type WorktreeInspectView,
@@ -46,16 +46,25 @@ import {
   getBoundedCacheEntry,
   hasConversationSettled,
   putBoundedCacheEntry,
-  resolveEffectiveWorkspaceScope,
+  resolveEffectiveChangesScope,
+  toGitWorkspaceScope,
+  type ChangesWorkbenchScope,
   type WatchedConversationSnapshot,
 } from './inspector-helpers.ts'
+import {
+  extractConversationTurnChanges,
+  findTurnChangeGroup,
+  normalizeTurnFilePath,
+  type ConversationTurnChangeGroup,
+} from './turn-changes-model.ts'
 
 export interface UseChangesInspectorModelOptions {
   selection: ChangesTargetSelection | undefined
   worktreeScope: WorktreeDiffScope
-  workspaceScope: WorkspaceDiffScope
+  workspaceScope: ChangesWorkbenchScope
   commit?: string
   base?: string
+  turnEntryId?: string
   filePath?: string
   autoSelectFirstFile: boolean
   searchQuery: string
@@ -71,10 +80,18 @@ export interface ChangesInspectorModel {
   fileOpenConversationId: number | undefined
   fileOpenRootPath: string | undefined
   targetKey: string
-  activeScope: WorktreeDiffScope | WorkspaceDiffScope
-  effectiveWorkspaceScope: WorkspaceDiffScope
+  activeScope: WorktreeDiffScope | ChangesWorkbenchScope
+  effectiveWorkspaceScope: ChangesWorkbenchScope
   effectiveCommit: string | undefined
   effectiveBase: string | undefined
+  isTurnScope: boolean
+  turnChanges: ConversationTurnChangeGroup[]
+  selectedTurnGroup: ConversationTurnChangeGroup | undefined
+  turnOptions: SelectOption<string>[]
+  turnSelectValue: string
+  isTurnLoading: boolean
+  isTurnEmpty: boolean
+  selectedFileOutsideCwd: boolean
   summaryScopeKey: string
 
   summaryLoading: boolean
@@ -131,6 +148,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     workspaceScope,
     commit,
     base,
+    turnEntryId,
     filePath,
     autoSelectFirstFile,
     searchQuery,
@@ -163,8 +181,13 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   }, [selKind, selWtId, selConvId, selTermId])
 
   const targetKey = formatTargetKey(stableSelection)
-  const effectiveWorkspaceScope = resolveEffectiveWorkspaceScope(workspaceScope, base)
-  const activeScope: WorktreeDiffScope | WorkspaceDiffScope =
+  const effectiveWorkspaceScope = resolveEffectiveChangesScope(workspaceScope, base)
+  const isTurnScope =
+    stableSelection?.kind === 'workspace' &&
+    stableSelection.conversationId !== undefined &&
+    effectiveWorkspaceScope === 'turn'
+  const gitWorkspaceScope = toGitWorkspaceScope(effectiveWorkspaceScope)
+  const activeScope: WorktreeDiffScope | ChangesWorkbenchScope =
     stableSelection?.kind === 'worktree' ? worktreeScope : effectiveWorkspaceScope
   const effectiveCommit =
     stableSelection?.kind === 'worktree'
@@ -174,7 +197,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const summaryScopeKey = buildSummaryScopeKey({
     targetKey,
-    scope: activeScope,
+    scope: isTurnScope ? 'working' : activeScope,
     ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
     ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
   })
@@ -234,12 +257,14 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   }, [worktreeEnabled, hasSelection, refreshSeq, resetKey])
 
   const loadSummary = useCallback(async (): Promise<void> => {
-    if (!stableSelection) {
+    if (!stableSelection || isTurnScope) {
       summaryGen.current += 1
       setSummaryLoading(false)
       setSummaryErrorState(undefined)
-      setWorktreeData(undefined)
-      setWorkspaceData(undefined)
+      if (!stableSelection) {
+        setWorktreeData(undefined)
+        setWorkspaceData(undefined)
+      }
       return
     }
     const gen = ++summaryGen.current
@@ -249,7 +274,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       const req = buildInspectSummaryRequest({
         selection: stableSelection,
         worktreeScope,
-        workspaceScope: effectiveWorkspaceScope,
+        workspaceScope: gitWorkspaceScope,
         ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
         ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
       })
@@ -277,7 +302,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     } finally {
       if (summaryGen.current === gen) setSummaryLoading(false)
     }
-  }, [stableSelection, worktreeScope, effectiveWorkspaceScope, effectiveCommit, effectiveBase, summaryScopeKey])
+  }, [stableSelection, isTurnScope, worktreeScope, gitWorkspaceScope, effectiveCommit, effectiveBase, summaryScopeKey])
 
   useEffect(() => {
     void loadSummary()
@@ -316,16 +341,19 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     [worktreeEnabled, worktrees, scopedConversationId],
   )
 
-  const refresh = useCallback((): void => {
-    fileCacheRef.current.clear()
-    setRefreshSeq((n) => n + 1)
-  }, [])
-
   const watchedConvId =
     stableSelection?.kind === 'workspace'
       ? stableSelection.conversationId
       : (currentWorktree?.record.conversationId ?? fallbackConversationId)
-  const watchedConv = useConversation(watchedConvId, { includeDetail: false })
+  const watchedConv = useConversation(watchedConvId, { includeDetail: isTurnScope })
+
+  const refresh = useCallback((): void => {
+    fileCacheRef.current.clear()
+    if (isTurnScope) {
+      watchedConv.reload()
+    }
+    setRefreshSeq((n) => n + 1)
+  }, [isTurnScope, watchedConv])
 
   useEffect(() => {
     if (watchedConvId === undefined) {
@@ -342,21 +370,52 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     prevWatchedRef.current = nextSnapshot
   }, [watchedConvId, watchedConv.summary])
 
-  const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
-  const isNonGitWorkspace = currentWorkspace !== undefined && !currentWorkspace.isGitRepo
-  const hasReadySummary = readySummary !== undefined
-  const isSummaryInitialLoading = summaryLoading && currentWorktree === undefined && currentWorkspace === undefined
-  const isFilesTruncated = Boolean(readySummary?.filesTruncated)
+  const turnWorkspaceCwd = watchedConv.summary?.cwd ?? currentWorkspace?.cwd ?? readyWorkspace?.repoRoot
+  const turnChanges = useMemo(
+    () => (isTurnScope ? extractConversationTurnChanges(watchedConv.detail?.entries, turnWorkspaceCwd) : []),
+    [isTurnScope, watchedConv.detail?.entries, turnWorkspaceCwd],
+  )
+  const selectedTurnGroup = useMemo(
+    () => (isTurnScope ? findTurnChangeGroup(turnChanges, turnEntryId) : undefined),
+    [isTurnScope, turnChanges, turnEntryId],
+  )
 
-  const activeFiles = useMemo(() => readySummary?.files ?? [], [readySummary])
+  const isUnavailableWorktree = currentWorktree !== undefined && !currentWorktree.exists
+  const isNonGitWorkspace = !isTurnScope && currentWorkspace !== undefined && !currentWorkspace.isGitRepo
+  const isTurnLoading = isTurnScope && watchedConv.detail === undefined && watchedConv.loadError === undefined
+  const isTurnEmpty = isTurnScope && watchedConv.detail !== undefined && turnChanges.length === 0
+  const hasReadySummary = isTurnScope ? watchedConv.detail !== undefined : readySummary !== undefined
+  const isSummaryInitialLoading = isTurnScope
+    ? isTurnLoading
+    : (summaryLoading && currentWorktree === undefined && currentWorkspace === undefined)
+  const isFilesTruncated = !isTurnScope && Boolean(readySummary?.filesTruncated)
+
+  const activeFiles = useMemo(
+    () => (isTurnScope ? (selectedTurnGroup?.files ?? []) : (readySummary?.files ?? [])),
+    [isTurnScope, selectedTurnGroup, readySummary],
+  )
   const filteredFiles = useMemo(() => filterFiles(activeFiles, searchQuery), [activeFiles, searchQuery])
   const activeCommits = useMemo(() => readySummary?.commits ?? [], [readySummary])
   const showSearch = activeFiles.length >= SEARCH_VISIBILITY_THRESHOLD || searchQuery !== ''
 
-  const explicitFile = useMemo(
-    () => (filePath !== undefined ? activeFiles.find((f) => f.path === filePath) : undefined),
-    [activeFiles, filePath],
-  )
+  const explicitFile = useMemo(() => {
+    if (filePath === undefined) return undefined
+    const direct = activeFiles.find((f) => f.path === filePath)
+    if (direct !== undefined) return direct
+    if (isTurnScope) {
+      const normalized = normalizeTurnFilePath(filePath, turnWorkspaceCwd).path
+      return normalized !== filePath ? activeFiles.find((f) => f.path === normalized) : undefined
+    }
+    if (currentWorkspace?.isGitRepo) {
+      const repoRel = resolveRepoRelativeFilePath({
+        repoRoot: currentWorkspace.repoRoot,
+        cwd: currentWorkspace.cwd,
+        path: filePath,
+      })
+      if (repoRel !== undefined) return activeFiles.find((f) => f.path === repoRel)
+    }
+    return undefined
+  }, [activeFiles, filePath, isTurnScope, turnWorkspaceCwd, currentWorkspace])
   const isExplicitFileMissing =
     filePath !== undefined && hasReadySummary && activeFiles.length > 0 && explicitFile === undefined
   const selectedFileEntry = useMemo(() => {
@@ -364,6 +423,8 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     if (!autoSelectFirstFile) return explicitFile
     return activeFiles.length === 0 ? undefined : (explicitFile ?? filteredFiles[0] ?? activeFiles[0])
   }, [autoSelectFirstFile, activeFiles, explicitFile, filePath, filteredFiles])
+  const selectedFileOutsideCwd =
+    isTurnScope && selectedFileEntry !== undefined && (selectedTurnGroup?.fileOutsideCwd.has(selectedFileEntry.path) ?? false)
 
   const fileOpenTarget = useMemo<{ conversationId?: number; rootPath?: string }>(() => {
     if (currentWorktree?.exists) {
@@ -379,6 +440,12 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       }
       return {}
     }
+    if (isTurnScope && stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined) {
+      return {
+        conversationId: stableSelection.conversationId,
+        ...(turnWorkspaceCwd !== undefined ? { rootPath: turnWorkspaceCwd } : {}),
+      }
+    }
     if (currentWorkspace?.isGitRepo && stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined) {
       return {
         conversationId: stableSelection.conversationId,
@@ -386,10 +453,10 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       }
     }
     return {}
-  }, [currentWorktree, currentWorkspace, scopedConversationId, stableSelection, watchedConv.summary])
+  }, [currentWorktree, currentWorkspace, isTurnScope, scopedConversationId, stableSelection, turnWorkspaceCwd, watchedConv.summary])
 
   const activeFileCacheKey =
-    stableSelection && selectedFileEntry
+    !isTurnScope && stableSelection && selectedFileEntry
       ? buildFileCacheKey({
           targetKey,
           ...(readySummary?.currentHead !== undefined ? { head: readySummary.currentHead } : {}),
@@ -407,7 +474,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
 
   const reloadSelectedFile = useCallback(
     async (bypassCache = false): Promise<void> => {
-      if (!stableSelection || !selectedFilePath || activeFileCacheKey === '' || !hasReadySummary) {
+      if (isTurnScope || !stableSelection || !selectedFilePath || activeFileCacheKey === '' || !hasReadySummary) {
         fileGen.current += 1
         setFileLoading(false)
         setFileErrorState(undefined)
@@ -432,7 +499,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
           filePath: selectedFilePath,
           ...(selectedFileOldPath !== undefined ? { oldPath: selectedFileOldPath } : {}),
           worktreeScope,
-          workspaceScope: effectiveWorkspaceScope,
+          workspaceScope: gitWorkspaceScope,
           ...(effectiveCommit !== undefined ? { commit: effectiveCommit } : {}),
           ...(effectiveBase !== undefined ? { base: effectiveBase } : {}),
         })
@@ -454,13 +521,14 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       }
     },
     [
+      isTurnScope,
       stableSelection,
       selectedFilePath,
       selectedFileOldPath,
       activeFileCacheKey,
       hasReadySummary,
       worktreeScope,
-      effectiveWorkspaceScope,
+      gitWorkspaceScope,
       effectiveCommit,
       effectiveBase,
     ],
@@ -473,19 +541,19 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     }
   }, [reloadSelectedFile])
 
-  const activeFileResult = fileState?.cacheKey === activeFileCacheKey ? fileState.result : undefined
+  const activeFileResult = isTurnScope
+    ? (selectedFileEntry !== undefined ? selectedTurnGroup?.fileResults.get(selectedFileEntry.path) : undefined)
+    : (fileState?.cacheKey === activeFileCacheKey ? fileState.result : undefined)
   const activeDiffBase = currentWorktree?.diffBase ?? readyWorkspace?.diffBase ?? 'HEAD'
   const activeBaseCommit = currentWorktree?.record.baseCommit ?? readyWorkspace?.baseCommit
   const activeSelectedCommit = currentWorktree?.selectedCommit ?? readyWorkspace?.selectedCommit
 
-  const summaryError = useMemo(
-    () => resolveScopedError(summaryErrorState, summaryScopeKey, locale),
-    [summaryErrorState, summaryScopeKey, locale],
-  )
-  const fileError = useMemo(
-    () => resolveScopedError(fileErrorState, activeFileCacheKey, locale),
-    [fileErrorState, activeFileCacheKey, locale],
-  )
+  const summaryError = isTurnScope
+    ? watchedConv.loadError
+    : resolveScopedError(summaryErrorState, summaryScopeKey, locale)
+  const fileError = isTurnScope
+    ? undefined
+    : resolveScopedError(fileErrorState, activeFileCacheKey, locale)
 
   const workspaceHasUnpushed =
     readyWorkspace !== undefined &&
@@ -502,6 +570,9 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       ]
     }
     const items: Array<{ value: string; label: string }> = [{ value: 'working', label: t(CHG_COPY.scopeWorking) }]
+    if (stableSelection?.kind === 'workspace' && stableSelection.conversationId !== undefined) {
+      items.push({ value: 'turn', label: t(CHG_COPY.scopeTurn) })
+    }
     if (workspaceHasUnpushed || effectiveWorkspaceScope === 'unpushed') {
       items.push({ value: 'unpushed', label: t(CHG_COPY.scopeUnpushed) })
     }
@@ -510,9 +581,21 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
       items.push({ value: 'since', label: t(CHG_COPY.scopeSince) })
     }
     return items
-  }, [stableSelection?.kind, workspaceHasUnpushed, effectiveWorkspaceScope, effectiveBase, locale])
+  }, [stableSelection?.kind, selConvId, workspaceHasUnpushed, effectiveWorkspaceScope, effectiveBase, locale])
+
+  const turnOptions = useMemo<SelectOption<string>[]>(() => {
+    if (!isTurnScope || turnChanges.length === 0) return []
+    return [...turnChanges].reverse().map((group) => ({
+      value: group.turnEntryId,
+      label: chgTurnOptionLabel(group.turnNumber, group.additions, group.deletions, locale),
+      icon: 'history',
+      ...(group.promptPreview !== undefined ? { meta: group.promptPreview } : {}),
+    }))
+  }, [isTurnScope, turnChanges, locale])
+  const turnSelectValue = selectedTurnGroup?.turnEntryId ?? ''
 
   const showCommitSelector =
+    !isTurnScope &&
     activeCommits.length > 0 &&
     ((stableSelection?.kind === 'worktree' && worktreeScope === 'committed') ||
       (stableSelection?.kind === 'workspace' && effectiveWorkspaceScope === 'commit'))
@@ -554,6 +637,14 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     effectiveWorkspaceScope,
     effectiveCommit,
     effectiveBase,
+    isTurnScope,
+    turnChanges,
+    selectedTurnGroup,
+    turnOptions,
+    turnSelectValue,
+    isTurnLoading,
+    isTurnEmpty,
+    selectedFileOutsideCwd,
     summaryScopeKey,
     summaryLoading,
     isSummaryInitialLoading,

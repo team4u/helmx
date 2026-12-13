@@ -13,6 +13,7 @@ import {
   resolveLocalizedText,
   type ArtifactKind,
   type ArtifactMetadata,
+  type ConversationEntry,
   type ConversationSummary,
   type HelmxLocale,
   type PluginSummary,
@@ -21,6 +22,7 @@ import {
 } from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
 import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
+import { filterRewoundEntries, isStringRecord } from './timeline-helpers.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 
@@ -349,4 +351,218 @@ export function findWorkspaceChangesWorkbenchTab(
     return a.index - b.index
   })
   return candidates[0]?.tabId
+}
+
+export type WorkbenchArtifactFilter = 'all' | 'registered' | 'upload' | 'spill'
+
+export interface ArtifactTurnCorrelation {
+  readonly turnNumber: number
+  readonly entryId: string
+}
+
+export interface CorrelatedArtifactItem {
+  readonly artifact: ArtifactMetadata
+  readonly turn?: ArtifactTurnCorrelation
+}
+
+export interface OrganizedArtifacts {
+  readonly counts: {
+    readonly all: number
+    readonly registered: number
+    readonly upload: number
+    readonly spill: number
+  }
+  readonly deliverables: ReadonlyArray<CorrelatedArtifactItem>
+  readonly registered: ReadonlyArray<CorrelatedArtifactItem>
+  readonly uploads: ReadonlyArray<CorrelatedArtifactItem>
+  readonly spills: ReadonlyArray<CorrelatedArtifactItem>
+}
+
+export interface SubtaskArtifactGroup {
+  readonly conversation: ConversationSummary
+  readonly artifacts: ReadonlyArray<ArtifactMetadata>
+}
+
+const ARTIFACT_ID_KEY_FIELDS = ['artifactId', 'artifactRef', 'spillArtifactId'] as const
+const ARTIFACT_TEXT_PATTERNS = [
+  /\[Artifact\]\s+id=([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/g,
+  /artifact:\/\/([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/g,
+  /\bartifact:([A-Za-z0-9][A-Za-z0-9._:-]{0,127})/g,
+  /\b(art_[A-Za-z0-9_-]{1,127})\b/g,
+] as const
+
+function collectArtifactIdsFromUnknown(
+  value: unknown,
+  found: Set<string>,
+  depth: number,
+): void {
+  if (depth > 6 || value === null || value === undefined) return
+  if (typeof value === 'string') {
+    if (value === '') return
+    for (const pattern of ARTIFACT_TEXT_PATTERNS) {
+      pattern.lastIndex = 0
+      let match: RegExpExecArray | null
+      while ((match = pattern.exec(value)) !== null) {
+        const id = match[1]?.trim()
+        if (id) found.add(id)
+      }
+    }
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectArtifactIdsFromUnknown(item, found, depth + 1)
+    }
+    return
+  }
+  if (!isStringRecord(value)) return
+  for (const field of ARTIFACT_ID_KEY_FIELDS) {
+    const raw = value[field]
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      found.add(raw.trim())
+    }
+  }
+  for (const nested of Object.values(value)) {
+    collectArtifactIdsFromUnknown(nested, found, depth + 1)
+  }
+}
+
+/**
+ * Correlate conversation artifacts to the 1-based turn index and timeline entry ID
+ * where they were uploaded, produced, or spilled. Rewound entries are ignored.
+ */
+export function buildArtifactTurnCorrelationMap(
+  entries: ReadonlyArray<ConversationEntry> | undefined,
+): Map<string, ArtifactTurnCorrelation> {
+  const map = new Map<string, ArtifactTurnCorrelation>()
+  if (!Array.isArray(entries) || entries.length === 0) return map
+  const activeEntries = filterRewoundEntries(entries)
+  let turnNumber = 0
+  let currentTurnEntryId: string | undefined
+
+  for (const entry of activeEntries) {
+    if (entry.kind === 'helmx.input') {
+      turnNumber += 1
+      currentTurnEntryId = entry.id
+    } else if (turnNumber === 0) {
+      turnNumber = 1
+      currentTurnEntryId = entry.id
+    }
+
+    const foundIds = new Set<string>()
+    collectArtifactIdsFromUnknown(entry.data, foundIds, 0)
+    collectArtifactIdsFromUnknown(entry.model, foundIds, 0)
+
+    const targetEntryId = currentTurnEntryId ?? entry.id
+    for (const artifactId of foundIds) {
+      if (!map.has(artifactId)) {
+        map.set(artifactId, { turnNumber, entryId: targetEntryId })
+      }
+    }
+  }
+  return map
+}
+
+function matchesArtifactQuery(artifact: ArtifactMetadata, normalizedQuery: string): boolean {
+  if (normalizedQuery === '') return true
+  return (
+    artifact.name.toLowerCase().includes(normalizedQuery)
+    || artifact.mimeType.toLowerCase().includes(normalizedQuery)
+    || artifact.id.toLowerCase().includes(normalizedQuery)
+    || artifact.kind.toLowerCase().includes(normalizedQuery)
+  )
+}
+
+/**
+ * Partition, correlate, filter, and search conversation artifacts for the Workbench UI.
+ */
+export function organizeConversationArtifacts(input: {
+  readonly artifacts: ReadonlyArray<ArtifactMetadata> | undefined
+  readonly entries?: ReadonlyArray<ConversationEntry>
+  readonly filter?: WorkbenchArtifactFilter
+  readonly query?: string
+}): OrganizedArtifacts {
+  const list = Array.isArray(input.artifacts) ? input.artifacts : []
+  const filter = input.filter ?? 'all'
+  const normalizedQuery = (input.query ?? '').trim().toLowerCase()
+  const turnMap = buildArtifactTurnCorrelationMap(input.entries)
+
+  let registeredCount = 0
+  let uploadCount = 0
+  let spillCount = 0
+  const deliverables: CorrelatedArtifactItem[] = []
+  const registered: CorrelatedArtifactItem[] = []
+  const uploads: CorrelatedArtifactItem[] = []
+  const spills: CorrelatedArtifactItem[] = []
+
+  for (const artifact of list) {
+    if (artifact.kind === 'registered') registeredCount += 1
+    else if (artifact.kind === 'upload') uploadCount += 1
+    else spillCount += 1
+
+    if (filter !== 'all' && artifact.kind !== filter) continue
+    if (!matchesArtifactQuery(artifact, normalizedQuery)) continue
+
+    const turn = turnMap.get(artifact.id)
+    const item: CorrelatedArtifactItem = turn !== undefined ? { artifact, turn } : { artifact }
+    if (artifact.kind === 'spill') {
+      spills.push(item)
+    } else {
+      deliverables.push(item)
+      if (artifact.kind === 'registered') registered.push(item)
+      else uploads.push(item)
+    }
+  }
+
+  return {
+    counts: {
+      all: list.length,
+      registered: registeredCount,
+      upload: uploadCount,
+      spill: spillCount,
+    },
+    deliverables,
+    registered,
+    uploads,
+    spills,
+  }
+}
+
+/**
+ * Collect already-loaded artifacts belonging to descendant (subtask) conversations
+ * rooted at `rootConversationId` (cycle-safe BFS over known summaries).
+ */
+export function collectRelatedSubtaskArtifacts(input: {
+  readonly rootConversationId: number | undefined
+  readonly conversations: ReadonlyArray<ConversationSummary>
+  readonly artifactsByConversation: Readonly<Record<number, ArtifactMetadata[] | undefined>>
+}): SubtaskArtifactGroup[] {
+  if (input.rootConversationId === undefined) return []
+  const byParent = new Map<number, ConversationSummary[]>()
+  for (const conv of input.conversations) {
+    if (conv.parentConversationId === undefined) continue
+    const list = byParent.get(conv.parentConversationId) ?? []
+    list.push(conv)
+    byParent.set(conv.parentConversationId, list)
+  }
+  const visited = new Set<number>([input.rootConversationId])
+  const queue: ConversationSummary[] = [...(byParent.get(input.rootConversationId) ?? [])]
+  const groups: SubtaskArtifactGroup[] = []
+
+  while (queue.length > 0 && visited.size < 64) {
+    const child = queue.shift()!
+    if (visited.has(child.id)) continue
+    visited.add(child.id)
+    const childArtifacts = input.artifactsByConversation[child.id]
+    if (Array.isArray(childArtifacts) && childArtifacts.length > 0) {
+      groups.push({ conversation: child, artifacts: childArtifacts })
+    }
+    const nested = byParent.get(child.id)
+    if (nested !== undefined) {
+      for (const grandChild of nested) {
+        if (!visited.has(grandChild.id)) queue.push(grandChild)
+      }
+    }
+  }
+  return groups
 }

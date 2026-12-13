@@ -36,7 +36,6 @@ import {
   activeRightStageFrame,
   canPromoteRightFrame,
   computeRightStageKeptAliveKeys,
-  resolveRightWorkbenchConversationId,
   rightStageFrameKey,
   type RightStageFrame,
   type RightStageState,
@@ -57,10 +56,16 @@ import {
   useStoreActions,
   useUiPreferences,
   useWorkbenchState,
+  useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../lib/types.js'
 import { LockRightStageButton, MaximizeRightStageButton } from '../ui/SplitControls.js'
 import { ArtifactPreviewSurface } from './ArtifactPreviewSurface.js'
+import {
+  EMPTY_COMPOSER_DIRTY_SUMMARY,
+  getComposerDirtySummary,
+  subscribeComposerDirty,
+} from './composer-dirty.js'
 import { ConversationPane } from './ConversationPane.js'
 import { ConversationDirtySinkContext } from './conversation-window-model.js'
 import {
@@ -76,6 +81,10 @@ import { WorkbenchSurfaceBody } from './WorkbenchView.js'
 import { useWorkbenchTabs } from './workbench-hooks.js'
 import {
   buildRightStageTabStripItems,
+  resolveEffectiveRightWorkbenchConvId,
+  resolveRightFrameParentInfo,
+  resolveRightFrameSwapEligibility,
+  resolveRightFrameSwapTooltip,
   resolveRightStageAriaLabel,
   resolveRightWorkbenchPanelIcon,
 } from './right-stage-view-model.js'
@@ -94,6 +103,7 @@ export interface RightStageShellProps {
     options?: RightStageTargetRenderOptions,
   ) => ReactNode
   disablePortal?: boolean
+  onSwapWithPrimary?: (key: string) => void
 }
 
 function sameScreenTabMeta(a: ScreenTabMetaUpdate | undefined, b: ScreenTabMetaUpdate): boolean {
@@ -128,6 +138,9 @@ function RightStageTabBar({
   closeShortcut,
   activeConversationId,
   workbenchScopeConvId,
+  primaryDirty,
+  dirtyTabKeySet,
+  dirtyConvIds,
   onActivate,
   onReorder,
   onPin,
@@ -138,6 +151,7 @@ function RightStageTabBar({
   onCollapse,
   onOpenWorkbenchTab,
   onPromoteToPrimary,
+  onSwapWithPrimary,
   onToggleMaximize,
   onToggleLock,
 }: {
@@ -150,6 +164,9 @@ function RightStageTabBar({
   closeShortcut?: string
   activeConversationId: number | undefined
   workbenchScopeConvId: number | undefined
+  primaryDirty: boolean
+  dirtyTabKeySet: ReadonlySet<string>
+  dirtyConvIds: ReadonlySet<number>
   onActivate: (key: string) => void
   onReorder: (fromKey: string, toIndex: number) => void
   onPin: (key: string) => void
@@ -160,6 +177,7 @@ function RightStageTabBar({
   onCollapse: () => void
   onOpenWorkbenchTab: (tab: string) => void
   onPromoteToPrimary: (key: string) => void
+  onSwapWithPrimary?: (key: string) => void
   onToggleMaximize: () => void
   onToggleLock: () => void
 }) {
@@ -277,24 +295,80 @@ function RightStageTabBar({
     [rightStage.tabs],
   )
 
+  const isFrameDirty = useCallback(
+    (frame: RightStageFrame | undefined, key: string): boolean => {
+      if (dirtyTabKeySet.has(key) || dirtyTabKeySet.has(`right-stage:${key}`)) return true
+      if (frame?.kind === 'conversation') return dirtyConvIds.has(frame.conversationId)
+      return false
+    },
+    [dirtyTabKeySet, dirtyConvIds],
+  )
+
   const renderMenuItems = useCallback(
     (item: TabStripItem, closeMenu: () => void): ReactNode => {
       const frame = frameByKey.get(item.key)
-      if (frame === undefined || !canPromoteRightFrame(frame)) return null
+      if (frame === undefined) return null
+      const promotable = canPromoteRightFrame(frame)
+      const parentInfo = resolveRightFrameParentInfo(frame, conversations)
+      const swapEligibility = resolveRightFrameSwapEligibility({
+        frame,
+        primaryDirty,
+        rightDirty: isFrameDirty(frame, item.key),
+        swapSupported: onSwapWithPrimary !== undefined,
+      })
+      if (!promotable && parentInfo === undefined && !inline) return null
       return (
-        <DropdownMenuItem
-          icon="external-link"
-          onSelect={() => {
-            closeMenu()
-            onPromoteToPrimary(item.key)
-          }}
-        >
-          {t('conv.rightStage.moveToPrimary')}
-        </DropdownMenuItem>
+        <>
+          {promotable ? (
+            <DropdownMenuItem
+              icon="external-link"
+              onSelect={() => {
+                closeMenu()
+                onPromoteToPrimary(item.key)
+              }}
+            >
+              {t('conv.rightStage.moveToPrimary')}
+            </DropdownMenuItem>
+          ) : null}
+          {inline ? (
+            <DropdownMenuItem
+              icon="columns"
+              disabled={!swapEligibility.eligible || onSwapWithPrimary === undefined}
+              title={resolveRightFrameSwapTooltip(swapEligibility, t)}
+              onSelect={() => {
+                if (!swapEligibility.eligible || onSwapWithPrimary === undefined) return
+                closeMenu()
+                onSwapWithPrimary(item.key)
+              }}
+            >
+              {t('conv.rightStage.swapWithPrimary')}
+            </DropdownMenuItem>
+          ) : null}
+          {parentInfo !== undefined ? (
+            <DropdownMenuItem
+              icon="arrow-up-right"
+              onSelect={() => {
+                closeMenu()
+                openTarget({ kind: 'conversation', conversationId: parentInfo.parentId }, { split: true })
+              }}
+            >
+              {t('conv.rightStage.openParentConversation', { id: parentInfo.parentId })}
+            </DropdownMenuItem>
+          ) : null}
+        </>
       )
     },
-    [frameByKey, onPromoteToPrimary, t],
+    [conversations, frameByKey, inline, isFrameDirty, onPromoteToPrimary, onSwapWithPrimary, openTarget, primaryDirty, t],
   )
+
+  const activeFrame = frameByKey.get(rightStage.activeKey)
+  const activeSwapEligibility = resolveRightFrameSwapEligibility({
+    frame: activeFrame,
+    primaryDirty,
+    rightDirty: isFrameDirty(activeFrame, rightStage.activeKey),
+    swapSupported: onSwapWithPrimary !== undefined,
+  })
+  const activeSwapTooltip = resolveRightFrameSwapTooltip(activeSwapEligibility, t)
 
   const leading =
     inline && rightMaximized ? (
@@ -318,6 +392,23 @@ function RightStageTabBar({
         triggerClassName="right-stage-wb-picker-btn"
         badgeTone={unopenedBadgeTone}
       />
+      {inline ? (
+        <Tooltip content={activeSwapTooltip} side="bottom">
+          <IconButton
+            variant="ghost"
+            size="sm"
+            className="right-stage-swap-btn"
+            icon={<HelmxIcon name="columns" size={14} />}
+            aria-label={activeSwapTooltip}
+            disabled={!activeSwapEligibility.eligible || onSwapWithPrimary === undefined}
+            onClick={() => {
+              if (activeSwapEligibility.eligible && onSwapWithPrimary !== undefined) {
+                onSwapWithPrimary(rightStage.activeKey)
+              }
+            }}
+          />
+        </Tooltip>
+      ) : null}
       <LockRightStageButton locked={rightLocked} onToggle={onToggleLock} />
       {inline ? <MaximizeRightStageButton maximized={rightMaximized} onToggle={onToggleMaximize} /> : null}
       <Tooltip content={t('conv.rightStage.collapseTitle', { shortcut: formatModShortcut('J') })} side="bottom">
@@ -363,17 +454,26 @@ const EMPTY_WORKBENCH_ROUTE_PARAMS: Readonly<Record<string, string>> = Object.fr
 function FlattenedWorkbenchFrame({
   frame,
   primaryConversationId,
+  rightLocked,
+  lockedWorkbenchConversationId,
   isActive,
   onResetInvalidTab,
   onDirtyChange,
 }: {
   frame: Extract<RightStageFrame, { kind: 'workbench' }>
   primaryConversationId: number | undefined
+  rightLocked: boolean
+  lockedWorkbenchConversationId: number | undefined
   isActive: boolean
   onResetInvalidTab: (tab: string) => void
   onDirtyChange: (dirty: boolean) => void
 }) {
-  const convId = resolveRightWorkbenchConversationId(frame, primaryConversationId)
+  const convId = resolveEffectiveRightWorkbenchConvId({
+    frame,
+    primaryConversationId,
+    rightLocked,
+    lockedWorkbenchConversationId,
+  })
   const summary = useConversationSummary(convId)
   const detail = useConversationDetail(convId)
   const conversation = summary ?? detail
@@ -449,6 +549,8 @@ function RightStageAuxiliaryFrameHost({
   frame,
   isActive,
   primaryConversationId,
+  rightLocked,
+  lockedWorkbenchConversationId,
   onResetInvalidTab,
   onScreenTabMetaChange,
   renderTargetPane,
@@ -457,6 +559,8 @@ function RightStageAuxiliaryFrameHost({
   frame: Exclude<RightStageFrame, { kind: 'conversation' }>
   isActive: boolean
   primaryConversationId: number | undefined
+  rightLocked: boolean
+  lockedWorkbenchConversationId: number | undefined
   onResetInvalidTab: (tab: string) => void
   onScreenTabMetaChange: (frameKey: string, meta: ScreenTabMetaUpdate | null) => void
   renderTargetPane: (target: Exclude<ResolvedTarget, { kind: 'conversation' }>, options?: RightStageTargetRenderOptions) => ReactNode
@@ -501,6 +605,8 @@ function RightStageAuxiliaryFrameHost({
       <FlattenedWorkbenchFrame
         frame={frame}
         primaryConversationId={primaryConversationId}
+        rightLocked={rightLocked}
+        lockedWorkbenchConversationId={lockedWorkbenchConversationId}
         isActive={isActive}
         onResetInvalidTab={onResetInvalidTab}
         onDirtyChange={handleDirtyChange}
@@ -522,7 +628,7 @@ function RightStageAuxiliaryFrameHost({
   } else if (frame.kind === 'artifact') {
     body = (
       <div className="right-stage-target-frame" data-right-frame-kind="artifact" data-artifact-id={frame.artifactId} data-conversation-id={frame.conversationId}>
-        <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} />
+        <ArtifactPreviewSurface artifactId={frame.artifactId} conversationId={frame.conversationId} active={isActive} />
       </div>
     )
   } else {
@@ -536,23 +642,46 @@ function RightStageAuxiliaryFrameHost({
   return <RightStageFrameWrapper active={isActive}>{body}</RightStageFrameWrapper>
 }
 
-export function RightStageShell({ inline, activeConversationId, renderTargetPane, disablePortal = false }: RightStageShellProps): ReactNode {
+export function RightStageShell({
+  inline,
+  activeConversationId,
+  renderTargetPane,
+  disablePortal = false,
+  onSwapWithPrimary,
+}: RightStageShellProps): ReactNode {
   const rightStage = useRightStage()
   const { rightOpen } = useLocationTargets()
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
   const rightLocked = useRightLocked()
+  const workspaceTabs = useWorkspaceTabs()
   const conversations = useConversations()
   const { snapshot: backgroundSnapshot } = useConversationBackgroundSlice()
   const groupedUi = useGroupedUi()
   const { locale, t } = useWebLocale()
   const actions = useStoreActions()
 
+  const lastUnlockedConvIdRef = useRef<number | undefined>(activeConversationId)
+  const lockedWorkbenchConvIdRef = useRef<number | undefined>(undefined)
+  if (!rightLocked) {
+    lockedWorkbenchConvIdRef.current = undefined
+    lastUnlockedConvIdRef.current = activeConversationId
+  } else if (lockedWorkbenchConvIdRef.current === undefined) {
+    lockedWorkbenchConvIdRef.current = lastUnlockedConvIdRef.current ?? activeConversationId
+  }
+  const lockedWorkbenchConversationId = rightLocked ? lockedWorkbenchConvIdRef.current : undefined
+
   const activeFrame = activeRightStageFrame(rightStage)
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
   const workbenchScopeConvId = useMemo(
-    () => (activeFrame !== undefined ? resolveRightWorkbenchConversationId(activeFrame, activeConversationId) : activeConversationId),
-    [activeFrame, activeConversationId],
+    () =>
+      resolveEffectiveRightWorkbenchConvId({
+        frame: activeFrame,
+        primaryConversationId: activeConversationId,
+        rightLocked,
+        lockedWorkbenchConversationId,
+      }),
+    [activeFrame, activeConversationId, rightLocked, lockedWorkbenchConversationId],
   )
   const scopedArtifacts = useConversationArtifacts(workbenchScopeConvId)
   const primaryArtifacts = useConversationArtifacts(
@@ -568,6 +697,18 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
 
   const rightDirtyKeys = useSyncExternalStore(subscribeRightStageDirty, getRightStageDirtyKeys, () => EMPTY_RIGHT_STAGE_DIRTY_KEYS)
   const dirtyTabKeySet = useMemo(() => new Set(rightDirtyKeys), [rightDirtyKeys])
+  const composerDirtySummary = useSyncExternalStore(subscribeComposerDirty, getComposerDirtySummary, () => EMPTY_COMPOSER_DIRTY_SUMMARY)
+  const dirtyConvIds = useMemo(() => new Set(composerDirtySummary.conversationIds), [composerDirtySummary.conversationIds])
+  const primaryDirty = useMemo(() => {
+    const activeTab = workspaceTabs.strip.tabs.find((tab) => tab.key === workspaceTabs.strip.activeKey)
+    if (activeTab?.dirty === true) return true
+    return activeConversationId !== undefined && dirtyConvIds.has(activeConversationId)
+  }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activeConversationId, dirtyConvIds])
+  const swapHandler = useMemo(
+    () => onSwapWithPrimary ?? ((key: string) => { actions.swapPrimaryAndRightTarget(key) }),
+    [onSwapWithPrimary, actions],
+  )
+
   const [screenDynamicMetaByKey, setScreenDynamicMetaByKey] = useState<ReadonlyMap<string, ScreenTabMetaUpdate>>(() => new Map())
 
   const handleScreenTabMetaChange = useCallback((frameKey: string, meta: ScreenTabMetaUpdate | null) => {
@@ -594,6 +735,8 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         background: backgroundSnapshot.byConversation,
         activeConversationDetailTitle: activeConvDetail?.title,
         primaryConversationId: activeConversationId,
+        rightLocked,
+        lockedWorkbenchConversationId,
         artifactNames,
         dirtyTabKeys: dirtyTabKeySet,
         dynamicMetaByKey: screenDynamicMetaByKey,
@@ -601,7 +744,7 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         locale,
         t,
       }),
-    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t],
+    [rightStage, conversations, backgroundSnapshot.byConversation, activeConvDetail, activeConversationId, rightLocked, lockedWorkbenchConversationId, artifactNames, dirtyTabKeySet, screenDynamicMetaByKey, groupedUi, locale, t],
   )
 
   const keptAliveKeys = useMemo(() => computeRightStageKeptAliveKeys(rightStage), [rightStage])
@@ -638,6 +781,9 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         closeShortcut={closeShortcut}
         activeConversationId={activeConversationId}
         workbenchScopeConvId={workbenchScopeConvId}
+        primaryDirty={primaryDirty}
+        dirtyTabKeySet={dirtyTabKeySet}
+        dirtyConvIds={dirtyConvIds}
         onActivate={actions.activateRightTab}
         onReorder={actions.reorderRightTab}
         onPin={actions.pinRightTab}
@@ -648,6 +794,7 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
         onCollapse={actions.collapseRightStage}
         onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
         onPromoteToPrimary={actions.promoteRightTargetToPrimary}
+        onSwapWithPrimary={swapHandler}
         onToggleMaximize={actions.toggleRightMaximized}
         onToggleLock={actions.toggleRightLocked}
       />
@@ -671,6 +818,8 @@ export function RightStageShell({ inline, activeConversationId, renderTargetPane
               frame={frame}
               isActive={isActive}
               primaryConversationId={activeConversationId}
+              rightLocked={rightLocked}
+              lockedWorkbenchConversationId={lockedWorkbenchConversationId}
               onResetInvalidTab={actions.setWorkbenchTab}
               onScreenTabMetaChange={handleScreenTabMetaChange}
               renderTargetPane={renderTargetPane}
