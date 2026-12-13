@@ -7,11 +7,15 @@ import { mkdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ExecutionEnv } from '@earendil-works/pi-durable/env'
 import {
+  CORE_CONVERSATION_REF_PROVIDER,
   CORE_WORKSPACE_REF_PROVIDER,
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
+  type ArtifactMetadata,
   type ConversationSummary,
   type EnvScanTreeOptions,
   type EnvScanTreeResult,
+  type PluginContextResolver,
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
@@ -21,6 +25,9 @@ import { ProfileService } from '@helmx/platform'
 import { createProfileFileHost } from '@helmx/platform/testing'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
 import {
+  ARTIFACT_MAX_RESOLVE_READ_BYTES,
+  ARTIFACT_MENTIONS_COMPLETER_ID,
+  CONVERSATION_AT_MENTIONS_COMPLETER_ID,
   CONVERSATION_MENTIONS_COMPLETER_ID,
   IGNORED_WORKSPACE_DIRS,
   MENTIONS_CATALOG_SECTION_ID,
@@ -28,18 +35,24 @@ import {
   MENTIONS_PLUGIN_ID,
   PROFILE_SUMMARY_MAX_CODEPOINTS,
   WORKSPACE_FILES_COMPLETER_ID,
+  artifactCompletionIcon,
   createMentionsPlugin,
   createWorkspaceFileCache,
   describeHint,
   describePosition,
   extractSystemSummary,
+  formatArtifactByteSize,
+  isArtifactTextMime,
   isCollaborationCandidate,
   isIgnoredWorkspaceDir,
   normalizeWorkspaceRelPath,
+  parseArtifactReferenceId,
   posixBasename,
+  rankAndFilterArtifacts,
   rankWorkspaceFiles,
   renderProfileCatalogSection,
   scanWorkspaceFiles,
+  toArtifactCompletionItem,
   toCatalogEntry,
   toWorkspaceFileCompletionItem,
   truncateCodePoints,
@@ -94,6 +107,8 @@ type BackendOpts = {
   executionEnvImpl?: (nodeId: string, cwd: string) => ExecutionEnv
   scanNodeTreeImpl?: (nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal) => Promise<EnvScanTreeResult>
   redact?: (text: string) => string
+  listArtifactsImpl?: (conversationId: number) => Promise<ArtifactMetadata[]>
+  readArtifactImpl?: (conversationId: number, artifactId: string) => Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
 }
 
 function makeControlledBackend(options: BackendOpts = {}): ControlledBackend {
@@ -103,6 +118,8 @@ function makeControlledBackend(options: BackendOpts = {}): ControlledBackend {
   return {
     ...createPluginHostBackendFixture(),
     ...(options.redact !== undefined ? { redact: options.redact } : {}),
+    ...(options.listArtifactsImpl !== undefined ? { listArtifacts: options.listArtifactsImpl } : {}),
+    ...(options.readArtifactImpl !== undefined ? { readArtifact: options.readArtifactImpl } : {}),
     conversations,
     notifications,
     nodeIpc: {
@@ -441,12 +458,13 @@ test('list_mentionable：上下文身份、Workflow 启停、待命 profileId、
 
 test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用后完整移除，重启用恢复', async (t) => {
   const env = await makeEnv(t)
+  env.backend.conversations.set(2, makeConversation(2, { title: '目标讨论会话', profileId: 'assistant' }))
   type CompleterSpecLike = {
     id: string; label: { en: string; 'zh-CN': string }; trigger: string; source: { kind: string; actionId: string };
     priority?: number }
   const specs = env.host.listUi().filter((u) => u.surface === 'composer.completer' &&
     u.pluginId === MENTIONS_PLUGIN_ID).map((c) => c.spec as CompleterSpecLike)
-  assert.equal(specs.length, 3)
+  assert.equal(specs.length, 5)
 
   const roleSpec = specs.find((s) => s.id === MENTIONS_COMPLETER_ID)
   assert.ok(roleSpec && roleSpec.trigger === '@' && roleSpec.source.kind === 'action' &&
@@ -457,32 +475,56 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
     filesSpec.source.actionId === 'list_workspace_files' && filesSpec.priority === 60)
   assert.deepEqual(filesSpec.label, { en: 'Workspace Files', 'zh-CN': '工作区文件' })
 
+  const artifactSpec = specs.find((s) => s.id === ARTIFACT_MENTIONS_COMPLETER_ID)
+  assert.ok(artifactSpec && artifactSpec.trigger === '@' && artifactSpec.source.kind === 'action' &&
+    artifactSpec.source.actionId === 'list_artifacts' && artifactSpec.priority === 50)
+  assert.deepEqual(artifactSpec.label, { en: 'Artifacts', 'zh-CN': '当前会话产物' })
+
+  const convAtSpec = specs.find((s) => s.id === CONVERSATION_AT_MENTIONS_COMPLETER_ID)
+  assert.ok(convAtSpec && convAtSpec.trigger === '@' && convAtSpec.source.kind === 'action' &&
+    convAtSpec.source.actionId === 'list_conversations' && convAtSpec.priority === 40)
+  assert.deepEqual(convAtSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+
   const convSpec = specs.find((s) => s.id === CONVERSATION_MENTIONS_COMPLETER_ID)
   assert.ok(convSpec && convSpec.trigger === '#' && convSpec.source.kind === 'action' &&
     convSpec.source.actionId === 'list_conversations' && convSpec.priority === 100)
   assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
 
-  const listAll = await invokeMentions<{
-    items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }>(
-    env.host,
-    'list_conversations',
-    { query: '' },
-    { conversationId: 1 },
-  )
-  assert.ok(listAll.items.every((item) => item.id !== '1'))
-  if (listAll.items.length > 0) {
+  for (const query of ['', '@2', '#2', '@#2']) {
+    const listAll = await invokeMentions<{
+      items: Array<{ id: string; insertText: string; reference: { provider: string; id: string; target: string } }> }>(
+      env.host,
+      'list_conversations',
+      { query },
+      { conversationId: 1 },
+    )
+    assert.ok(listAll.items.every((item) => item.id !== '1'))
+    assert.ok(listAll.items.some((item) => item.id === '2'))
     assert.equal(listAll.items[0]!.insertText, '')
-    assert.equal(listAll.items[0]!.reference.provider, 'core:conversation')
+    assert.equal(listAll.items[0]!.reference.provider, CORE_CONVERSATION_REF_PROVIDER)
     assert.equal(listAll.items[0]!.reference.target, `conversation:${listAll.items[0]!.id}`)
   }
+
+  assert.equal(
+    env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).some((e) => e.pluginId === MENTIONS_PLUGIN_ID),
+    true,
+  )
 
   await env.host.disable(MENTIONS_PLUGIN_ID)
   assert.deepEqual(env.host.listUi().filter((u) => u.pluginId === MENTIONS_PLUGIN_ID), [])
   assert.equal(env.host.listActions().some((a) => a.pluginId === MENTIONS_PLUGIN_ID), false)
+  assert.equal(
+    env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).some((e) => e.pluginId === MENTIONS_PLUGIN_ID),
+    false,
+  )
 
   await env.host.enable(MENTIONS_PLUGIN_ID)
   assert.equal(env.host.listUi().filter((u) => u.surface === 'composer.completer' &&
-    u.pluginId === MENTIONS_PLUGIN_ID).length, 3)
+    u.pluginId === MENTIONS_PLUGIN_ID).length, 5)
+  assert.equal(
+    env.host.consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID).some((e) => e.pluginId === MENTIONS_PLUGIN_ID),
+    true,
+  )
 })
 
 test('failed-while-enabled 插件：托管 Profile 与派工能力均不得视为 active', async (t) => {
@@ -848,4 +890,439 @@ test('scanWorkspaceFiles 错误边界：501 能力错误白名单脱敏重建，
   )
   assert.equal(timeoutErr.message.includes(marker), false)
   assert.deepEqual(timeoutErr.details, { nodeId: 'remote-a', cwd: '/srv/[REDACTED]' })
+})
+
+// ---------------------------------------------------------------------------
+// Current-conversation artifact `@` completion & ContextResolver
+// ---------------------------------------------------------------------------
+
+test('artifacts 纯函数契约：ID 解析防越界、MIME 判定、过滤排序与脱敏条目构造', () => {
+  assert.deepEqual(parseArtifactReferenceId('artifact:art-1'), { artifactId: 'art-1' })
+  assert.deepEqual(parseArtifactReferenceId('artifact:art_2.txt:v1#L10'), {
+    artifactId: 'art_2.txt:v1',
+    startLine: 10,
+    endLine: 10,
+  })
+  assert.deepEqual(parseArtifactReferenceId('artifact:art-3#L2-L8'), {
+    artifactId: 'art-3',
+    startLine: 2,
+    endLine: 8,
+  })
+
+  for (const invalid of [
+    '',
+    'art-1',
+    'artifact:',
+    'artifact:../etc/passwd',
+    'artifact:sub/file',
+    'artifact:sub\\file',
+    'artifact:foo..bar',
+    'artifact:bad id',
+    'artifact:bad\nid',
+    'artifact:art-1#L0',
+    'artifact:art-1#L8-L2',
+    'artifact:art-1#L99999999999999999999999',
+  ]) {
+    assert.throws(
+      () => parseArtifactReferenceId(invalid),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error' && err.status === 400,
+      `应拒绝非法 artifact 引用：${JSON.stringify(invalid)}`,
+    )
+  }
+
+  assert.equal(isArtifactTextMime('text/markdown; charset=utf-8'), true)
+  assert.equal(isArtifactTextMime('application/json'), true)
+  assert.equal(isArtifactTextMime('application/vnd.custom+xml'), true)
+  assert.equal(isArtifactTextMime('application/pdf'), false)
+  assert.equal(isArtifactTextMime('image/png'), false)
+
+  assert.equal(artifactCompletionIcon('text/markdown', 'notes.md'), 'file-text')
+  assert.equal(artifactCompletionIcon('application/json', 'data.json'), 'file-code')
+  assert.equal(artifactCompletionIcon('application/zip', 'bundle.zip'), 'archive')
+  assert.equal(artifactCompletionIcon('application/pdf', 'report.pdf'), 'file')
+
+  assert.equal(formatArtifactByteSize(420), '420 B')
+  assert.equal(formatArtifactByteSize(1536), '1.5 KiB')
+  assert.equal(formatArtifactByteSize(2 * 1024 * 1024), '2.0 MiB')
+
+  const marker = 'SECRET-NAME-8812'
+  const redact = (text: string) => text.replaceAll(marker, '[REDACTED]')
+  const artOld: ArtifactMetadata = {
+    id: 'art-old',
+    conversationId: 1,
+    kind: 'upload',
+    name: `old-${marker}.md`,
+    path: 'artifacts/1/secret-disk-path.md',
+    mimeType: 'text/markdown',
+    size: 512,
+    createdAt: 100,
+  }
+  const artNew: ArtifactMetadata = {
+    id: 'art-new',
+    conversationId: 1,
+    kind: 'spill',
+    name: 'build-log.txt',
+    path: 'artifacts/1/build-log.txt',
+    mimeType: 'text/plain',
+    size: 2048,
+    createdAt: 200,
+  }
+  const artOtherConv: ArtifactMetadata = {
+    id: 'art-other',
+    conversationId: 2,
+    kind: 'upload',
+    name: 'other.txt',
+    path: 'artifacts/2/other.txt',
+    mimeType: 'text/plain',
+    size: 64,
+    createdAt: 300,
+  }
+
+  // 严格限定当前会话并按 createdAt 倒序，支持 @ 前缀过滤且不泄漏 path 与敏感值
+  const ranked = rankAndFilterArtifacts([artOld, artNew, artOtherConv], 1, '', 30, redact)
+  assert.deepEqual(ranked.map((a) => a.id), ['art-new', 'art-old'])
+  assert.deepEqual(rankAndFilterArtifacts([artOld, artNew, artOtherConv], 1, '@build', 30, redact).map((a) => a.id), ['art-new'])
+  assert.equal(rankAndFilterArtifacts([artOld, artNew], 1, marker, 30, redact).length, 0, '按脱敏后名称匹配，不得命中原始凭据')
+
+  const item = toArtifactCompletionItem(artOld, MENTIONS_PLUGIN_ID, redact)
+  assert.equal(item.id, 'art-old')
+  assert.equal(item.label, 'old-[REDACTED].md')
+  assert.equal(item.insertText, '')
+  assert.equal(item.icon, 'file-text')
+  assert.equal(JSON.stringify(item).includes('secret-disk-path'), false)
+  assert.equal(JSON.stringify(item).includes(marker), false)
+  assert.deepEqual(item.reference, {
+    provider: MENTIONS_PLUGIN_ID,
+    id: 'artifact:art-old',
+    label: 'old-[REDACTED].md',
+    hint: item.hint,
+    icon: 'file-text',
+    target: 'artifact:art-old',
+  })
+})
+
+test('list_artifacts：仅返回当前会话产物、服务端上下文优先、待命态安全空列表与错误校验', async (t) => {
+  const marker = 'SECRET-FILE-TOKEN-3319'
+  const store = new Map<number, ArtifactMetadata[]>([
+    [
+      1,
+      [
+        {
+          id: 'art-1',
+          conversationId: 1,
+          kind: 'upload',
+          name: `notes-${marker}.md`,
+          path: 'artifacts/1/notes.md',
+          mimeType: 'text/markdown',
+          size: 320,
+          createdAt: 10,
+        },
+        {
+          id: 'art-1b',
+          conversationId: 1,
+          kind: 'registered',
+          name: 'diagram.png',
+          path: 'artifacts/1/diagram.png',
+          mimeType: 'image/png',
+          size: 4096,
+          createdAt: 20,
+        },
+        // 即使后端误混入跨会话元数据，也必须按当前 conversationId 过滤丢弃
+        {
+          id: 'art-leaked-from-2',
+          conversationId: 2,
+          kind: 'upload',
+          name: 'conv2-secret.txt',
+          path: 'artifacts/2/conv2-secret.txt',
+          mimeType: 'text/plain',
+          size: 100,
+          createdAt: 30,
+        },
+      ],
+    ],
+    [
+      2,
+      [
+        {
+          id: 'art-2',
+          conversationId: 2,
+          kind: 'upload',
+          name: 'conv2-only.json',
+          path: 'artifacts/2/conv2-only.json',
+          mimeType: 'application/json',
+          size: 128,
+          createdAt: 40,
+        },
+      ],
+    ],
+  ])
+
+  const env = await makeEnv(t, [], false, {
+    redact: (text) => text.replaceAll(marker, '[REDACTED]'),
+    listArtifactsImpl: async (conversationId) => store.get(conversationId) ?? [],
+  })
+  env.backend.conversations.set(2, makeConversation(2))
+
+  // 上下文优先于 spoofed input.conversationId
+  const conv1Res = await invokeMentions<{ items: Array<{ id: string; label: string; reference: { provider: string; id: string; target: string } }> }>(
+    env.host,
+    'list_artifacts',
+    { query: '', conversationId: 2 },
+    { conversationId: 1 },
+  )
+  assert.deepEqual(conv1Res.items.map((i) => i.id), ['art-1b', 'art-1'])
+  assert.equal(conv1Res.items[1]!.label, 'notes-[REDACTED].md')
+  assert.equal(conv1Res.items[0]!.reference.provider, MENTIONS_PLUGIN_ID)
+  assert.equal(conv1Res.items[0]!.reference.id, 'artifact:art-1b')
+  assert.equal(conv1Res.items[0]!.reference.target, 'artifact:art-1b')
+
+  // 无上下文显式 conversationId 正常查询
+  const conv2Res = await invokeMentions<{ items: Array<{ id: string }> }>(
+    env.host,
+    'list_artifacts',
+    { conversationId: 2, query: '@json' },
+  )
+  assert.deepEqual(conv2Res.items.map((i) => i.id), ['art-2'])
+
+  // 待命草稿态 profileId 干净返回空列表；不存在 profile / conversationId 报 404；缺上下文报 400
+  const standby = await invokeMentions<{ items: unknown[] }>(env.host, 'list_artifacts', { profileId: 'assistant' })
+  assert.deepEqual(standby.items, [])
+  await assertRejectsCode(() => invokeMentions(env.host, 'list_artifacts', { profileId: 'ghost' }), 'not_found', 404)
+  await assertRejectsCode(() => invokeMentions(env.host, 'list_artifacts', { conversationId: 9999 }), 'not_found', 404)
+  await assertRejectsCode(() => invokeMentions(env.host, 'list_artifacts', {}), 'validation_error', 400)
+})
+
+test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限分流、二进制元数据、谱系校验与跨会话拦截', async (t) => {
+  const marker = 'CREDENTIAL-XYZ-7741'
+  const readCalls: Array<{ conversationId: number; artifactId: string }> = []
+
+  const artifactsByConv = new Map<number, ArtifactMetadata[]>([
+    [
+      1,
+      [
+        {
+          id: 'art-text',
+          conversationId: 1,
+          kind: 'upload',
+          name: `report-${marker}.md`,
+          path: 'artifacts/1/report.md',
+          mimeType: 'text/markdown',
+          size: 64,
+          createdAt: 10,
+        },
+        {
+          id: 'art-bin-pdf',
+          conversationId: 1,
+          kind: 'upload',
+          name: 'spec.pdf',
+          path: 'artifacts/1/spec.pdf',
+          mimeType: 'application/pdf',
+          size: 4096,
+          createdAt: 20,
+        },
+        {
+          id: 'art-octet-png',
+          conversationId: 1,
+          kind: 'registered',
+          name: 'image.dat',
+          path: 'artifacts/1/image.dat',
+          mimeType: 'application/octet-stream',
+          size: 16,
+          createdAt: 30,
+        },
+        {
+          id: 'art-huge',
+          conversationId: 1,
+          kind: 'spill',
+          name: 'huge.log',
+          path: 'artifacts/1/huge.log',
+          mimeType: 'text/plain',
+          size: ARTIFACT_MAX_RESOLVE_READ_BYTES + 128,
+          createdAt: 40,
+        },
+      ],
+    ],
+    [
+      99,
+      [
+        {
+          id: 'art-other-secret',
+          conversationId: 99,
+          kind: 'upload',
+          name: 'other.txt',
+          path: 'artifacts/99/other.txt',
+          mimeType: 'text/plain',
+          size: 20,
+          createdAt: 50,
+        },
+      ],
+    ],
+  ])
+
+  const bytesById = new Map<string, Uint8Array>([
+    ['art-text', Buffer.from(`line1\nsecret=${marker}\nline3\nline4`, 'utf8')],
+    ['art-octet-png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])],
+    ['art-other-secret', Buffer.from('TOP SECRET CONV 99', 'utf8')],
+  ])
+
+  const env = await makeEnv(t, [], false, {
+    redact: (text) => text.replaceAll(marker, '[REDACTED]'),
+    listArtifactsImpl: async (conversationId) => artifactsByConv.get(conversationId) ?? [],
+    readArtifactImpl: async (conversationId, artifactId) => {
+      readCalls.push({ conversationId, artifactId })
+      const all = [...artifactsByConv.values()].flat()
+      const meta = all.find((a) => a.id === artifactId)
+      if (!meta) throw new HelmxError('not_found', `artifact not found: ${artifactId}`, 404)
+      return { metadata: meta, bytes: bytesById.get(artifactId) ?? new Uint8Array() }
+    },
+  })
+
+  // 会话 2 为会话 1 的子会话，会话 3 为会话 1 的分叉会话，会话 99 为无关会话
+  env.backend.conversations.set(2, makeConversation(2, { parentConversationId: 1 }))
+  env.backend.conversations.set(3, makeConversation(3, { forkedFrom: { conversationId: 1, entryId: 1 } }))
+  env.backend.conversations.set(99, makeConversation(99))
+
+  const resolver = env.host
+    .consumeCapability<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID)
+    .find((entry) => entry.pluginId === MENTIONS_PLUGIN_ID)!.impl
+
+  const conv1 = env.backend.getConversation(1)
+  const conv2 = env.backend.getConversation(2)
+  const conv3 = env.backend.getConversation(3)
+  const conv99 = env.backend.getConversation(99)
+
+  // 1. 当前会话安全文本 + SecretStash 脱敏 + 行切片
+  const textRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.equal(textRes.content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+  assert.equal(textRes.content.includes(marker), false)
+  assert.ok(textRes.contextHint?.includes('artifact:art-text'))
+
+  const slicedRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text#L2-L3', label: 'report' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.equal(slicedRes.content, 'secret=[REDACTED]\nline3')
+  assert.ok(slicedRes.contextHint?.includes('Lines 2-3'))
+
+  // 2. maxBytes 截断保留 UTF-8 完整性 + readMoreHint
+  const truncatedRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+    conversation: conv1,
+    maxBytes: 12,
+  })
+  assert.ok(Buffer.byteLength(truncatedRes.content, 'utf8') <= 12)
+  assert.ok((truncatedRes.totalBytes ?? 0) > 12)
+  assert.ok(truncatedRes.readMoreHint?.includes('read_artifact'))
+
+  // 3. 明确二进制 MIME 不读磁盘字节，直接诚实报告元数据与可操作预览/拉取方式
+  const readCountBeforeBin = readCalls.length
+  const pdfRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-bin-pdf', label: 'spec.pdf' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.equal(readCalls.length, readCountBeforeBin, '已知二进制 MIME 不应读取磁盘字节')
+  assert.ok(pdfRes.content.includes('application/pdf'))
+  assert.ok(pdfRes.content.includes('4096 bytes'))
+  assert.ok(pdfRes.content.includes('[spec.pdf](artifact:art-bin-pdf)'))
+  assert.ok(pdfRes.content.includes('helmx artifacts get art-bin-pdf'))
+
+  // 4. application/octet-stream 实测含 NUL/PNG 魔数时诚实按二进制报告
+  const octetRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-octet-png', label: 'image.dat' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(octetRes.content.includes('Binary Artifact: image.dat'))
+  assert.ok(octetRes.content.includes('helmx artifacts get art-octet-png'))
+
+  // 5. 超限大文件不加载全量字节，诚实引导 read_artifact 分页/检索
+  const readCountBeforeHuge = readCalls.length
+  const hugeRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-huge', label: 'huge.log' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.equal(readCalls.length, readCountBeforeHuge, '超大产物不得读入内存')
+  assert.ok(hugeRes.content.includes('Oversized Text Artifact: huge.log'))
+  assert.ok(hugeRes.content.includes('read_artifact'))
+  assert.equal(hugeRes.totalBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES + 128)
+
+  // 6. 子会话与分叉谱系可继承引用祖先产物
+  const childRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+    conversation: conv2,
+    maxBytes: 4096,
+  })
+  assert.equal(childRes.content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+  const forkRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+    conversation: conv3,
+    maxBytes: 4096,
+  })
+  assert.equal(forkRes.content, 'line1\nsecret=[REDACTED]\nline3\nline4')
+
+  // 7. 跨无关会话读取严格报 403 artifact_forbidden 且绝不触发 readArtifact
+  const readCountBeforeCross = readCalls.length
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-other-secret', label: 'other' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'artifact_forbidden',
+    403,
+  )
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+        conversation: conv99,
+        maxBytes: 4096,
+      }),
+    'artifact_forbidden',
+    403,
+  )
+  assert.equal(readCalls.length, readCountBeforeCross, '跨会话拒绝前不得读取产物字节')
+
+  // 8. 不存在产物报 404、非法引用报 400、取消信号报 499
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:does-not-exist', label: 'missing' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'not_found',
+    404,
+  )
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:../../etc/passwd', label: 'bad' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'validation_error',
+    400,
+  )
+  const controller = new AbortController()
+  controller.abort()
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
+        conversation: conv1,
+        maxBytes: 4096,
+        signal: controller.signal,
+      }),
+    'aborted',
+    499,
+  )
 })
