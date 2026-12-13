@@ -1227,6 +1227,7 @@ export function toPublicSession(session: TerminalSession): TerminalSession {
 export interface TerminalSummaryEntry extends WorkspaceTabStatusItem {
   id: string
   title?: string
+  subtitle?: string
   processState: TerminalProcessState
   signalKind: TerminalAgentSignalKind
   unreadAttention: boolean

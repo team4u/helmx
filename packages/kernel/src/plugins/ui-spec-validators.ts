@@ -406,6 +406,12 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/workspaceTabs/itemStatus/pruneMissing', 'workspaceTabs.itemStatus.pruneMissing must be a boolean'],
   ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing? }'],
   ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
+  ['/activity/doc', 'activity.doc must be a valid doc name (/^[A-Za-z0-9._-]+$/)'],
+  ['/activity/itemsField', 'activity.itemsField must be a valid field identifier (/^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/)'],
+  ['/activity/itemParam', 'activity.itemParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/activity/defaultParams', 'activity.defaultParams must be a non-empty record (1..16 entries) of valid param keys to non-empty trimmed strings (max 256 chars)'],
+  ['/activity/quietNotify', 'activity.quietNotify must be a boolean'],
+  ['/activity', 'activity only allows { doc, itemsField?, itemParam?, defaultParams?, quietNotify? }'],
 ];
 
 function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
@@ -414,40 +420,88 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   if (spec['workspaceTabs'] !== undefined && !isPlainObject(spec['workspaceTabs'])) {
     failCtx(ctx, 'workspaceTabs must be a plain object { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }', { pluginId, id });
   }
+  if (spec['activity'] !== undefined && !isPlainObject(spec['activity'])) {
+    failCtx(ctx, 'activity must be a plain object { doc, itemsField?, itemParam?, defaultParams?, quietNotify? }', { pluginId, id });
+  }
   validateWithRules('screen', spec, id, ctx, SCREEN_RULES, 'keywords must be an array of non-empty trimmed strings');
 
   const tabs = spec['workspaceTabs'] as
     | { keyParams: string[]; requiredKeyParams?: string[]; titleParam?: string; itemStatus?: { doc: string; itemsField?: string; keyParam?: string } }
     | undefined;
-  if (tabs === undefined) return;
+  const activity = spec['activity'] as
+    | { doc: string; itemsField?: string; itemParam?: string; defaultParams?: Record<string, string>; quietNotify?: boolean }
+    | undefined;
 
-  assertUnique(tabs.keyParams, ctx, id, 'workspaceTabs.keyParams');
-  for (const key of tabs.keyParams) {
-    assertSafeKey(key, ctx, `workspaceTabs.keyParams "${key}" is forbidden (prototype key)`, { pluginId, id, key });
+  if (tabs?.itemStatus !== undefined && activity !== undefined) {
+    failCtx(
+      ctx,
+      'activity cannot be declared together with workspaceTabs.itemStatus (workspaceTabs.itemStatus already publishes screen activity items)',
+      { pluginId, id },
+    );
   }
-  const keyParamSet = new Set(tabs.keyParams);
-  if (tabs.requiredKeyParams !== undefined) {
-    assertUnique(tabs.requiredKeyParams, ctx, id, 'workspaceTabs.requiredKeyParams');
-    for (const key of tabs.requiredKeyParams) {
-      if (!keyParamSet.has(key)) failCtx(ctx, `workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`, { pluginId, id, key });
+
+  if (tabs !== undefined) {
+    assertUnique(tabs.keyParams, ctx, id, 'workspaceTabs.keyParams');
+    for (const key of tabs.keyParams) {
+      assertSafeKey(key, ctx, `workspaceTabs.keyParams "${key}" is forbidden (prototype key)`, { pluginId, id, key });
+    }
+    const keyParamSet = new Set(tabs.keyParams);
+    if (tabs.requiredKeyParams !== undefined) {
+      assertUnique(tabs.requiredKeyParams, ctx, id, 'workspaceTabs.requiredKeyParams');
+      for (const key of tabs.requiredKeyParams) {
+        if (!keyParamSet.has(key)) failCtx(ctx, `workspaceTabs.requiredKeyParams "${key}" must be declared in workspaceTabs.keyParams`, { pluginId, id, key });
+      }
+    }
+    if (tabs.titleParam !== undefined && !keyParamSet.has(tabs.titleParam)) {
+      failCtx(ctx, `workspaceTabs.titleParam "${tabs.titleParam}" must be declared in workspaceTabs.keyParams`, { pluginId, id, titleParam: tabs.titleParam });
+    }
+    if (tabs.itemStatus?.itemsField !== undefined) {
+      assertSafeKey(tabs.itemStatus.itemsField, ctx, `workspaceTabs.itemStatus.itemsField "${tabs.itemStatus.itemsField}" is forbidden (prototype key)`, {
+        pluginId,
+        id,
+        itemsField: tabs.itemStatus.itemsField,
+      });
+    }
+    if (tabs.itemStatus?.keyParam !== undefined && !keyParamSet.has(tabs.itemStatus.keyParam)) {
+      failCtx(ctx, `workspaceTabs.itemStatus.keyParam "${tabs.itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`, {
+        pluginId,
+        id,
+        keyParam: tabs.itemStatus.keyParam,
+      });
     }
   }
-  if (tabs.titleParam !== undefined && !keyParamSet.has(tabs.titleParam)) {
-    failCtx(ctx, `workspaceTabs.titleParam "${tabs.titleParam}" must be declared in workspaceTabs.keyParams`, { pluginId, id, titleParam: tabs.titleParam });
-  }
-  if (tabs.itemStatus?.itemsField !== undefined) {
-    assertSafeKey(tabs.itemStatus.itemsField, ctx, `workspaceTabs.itemStatus.itemsField "${tabs.itemStatus.itemsField}" is forbidden (prototype key)`, {
-      pluginId,
-      id,
-      itemsField: tabs.itemStatus.itemsField,
-    });
-  }
-  if (tabs.itemStatus?.keyParam !== undefined && !keyParamSet.has(tabs.itemStatus.keyParam)) {
-    failCtx(ctx, `workspaceTabs.itemStatus.keyParam "${tabs.itemStatus.keyParam}" must be declared in workspaceTabs.keyParams`, {
-      pluginId,
-      id,
-      keyParam: tabs.itemStatus.keyParam,
-    });
+
+  if (activity !== undefined) {
+    if (activity.itemsField !== undefined) {
+      assertSafeKey(activity.itemsField, ctx, `activity.itemsField "${activity.itemsField}" is forbidden (prototype key)`, {
+        pluginId,
+        id,
+        itemsField: activity.itemsField,
+      });
+    }
+    if (activity.itemParam !== undefined) {
+      assertSafeKey(activity.itemParam, ctx, `activity.itemParam "${activity.itemParam}" is forbidden (prototype key)`, {
+        pluginId,
+        id,
+        itemParam: activity.itemParam,
+      });
+    }
+    if (activity.defaultParams !== undefined) {
+      for (const key of Object.keys(activity.defaultParams)) {
+        assertSafeKey(key, ctx, `activity.defaultParams "${key}" is forbidden (prototype key)`, {
+          pluginId,
+          id,
+          key,
+        });
+      }
+      if (activity.itemParam !== undefined && Object.hasOwn(activity.defaultParams, activity.itemParam)) {
+        failCtx(ctx, `activity.itemParam "${activity.itemParam}" must not collide with activity.defaultParams`, {
+          pluginId,
+          id,
+          itemParam: activity.itemParam,
+        });
+      }
+    }
   }
 }
 

@@ -81,6 +81,7 @@ import {
   areTerminalSummariesEqual,
   normalizeCommandName,
   projectTerminalSummary,
+  sanitizeSignalSummary,
   type StateMachineTimers,
   type TerminalPresetPolicy,
 } from './state-machine.js'
@@ -1734,6 +1735,21 @@ export class TerminalManager {
     }
   }
 
+  #resolveSummarySubtitle(
+    session: TerminalSession,
+    rt?: TerminalDetailedRuntime,
+  ): string | undefined {
+    const remoteNode = session.nodeId !== 'local' ? session.nodeId : undefined
+    if (rt === undefined) return remoteNode
+    if (rt.processState === 'error' && rt.errorMessage !== undefined) {
+      return sanitizeSignalSummary(this.#redact(rt.errorMessage)) ?? remoteNode
+    }
+    if (rt.agentSignal.kind === 'needs_attention' && rt.agentSignal.summary !== undefined) {
+      return sanitizeSignalSummary(this.#redact(rt.agentSignal.summary)) ?? remoteNode
+    }
+    return remoteNode
+  }
+
   #publishSummary(force = false): void {
     const openSessions = this.#getSessions().filter((s) => s.desiredState === 'open')
     const next = projectTerminalSummary(
@@ -1741,9 +1757,11 @@ export class TerminalManager {
         const actor = this.#actors.get(session.id)
         if (actor !== undefined) {
           const rt = actor.getDetailedRuntime()
+          const subtitle = this.#resolveSummarySubtitle(session, rt)
           return {
             id: session.id,
             title: session.title,
+            ...(subtitle !== undefined ? { subtitle } : {}),
             processState: rt.processState,
             signalKind: rt.agentSignal.kind,
             unreadAttention: rt.unreadAttention,
@@ -1751,9 +1769,11 @@ export class TerminalManager {
             ...(rt.exitCode !== undefined ? { exitCode: rt.exitCode } : {}),
           }
         }
+        const subtitle = this.#resolveSummarySubtitle(session)
         return {
           id: session.id,
           title: session.title,
+          ...(subtitle !== undefined ? { subtitle } : {}),
           processState: this.#provider.getNodeInfo(session.nodeId)?.online ? 'starting' : 'offline',
           signalKind: 'unknown',
           unreadAttention: false,

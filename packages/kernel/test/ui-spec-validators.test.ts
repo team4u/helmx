@@ -132,6 +132,37 @@ test('valid specs pass across all early and late UI surfaces', () => {
       },
     ],
     [
+      'screen',
+      {
+        id: 'ok-activity-full',
+        label: 'Workflow Library',
+        activity: {
+          doc: 'runs-signal',
+          itemsField: 'activityItems',
+          itemParam: 'run',
+          defaultParams: { tab: 'runs' },
+          quietNotify: false,
+        },
+      },
+    ],
+    [
+      'screen',
+      {
+        id: 'ok-activity-minimal',
+        label: 'Activity Only',
+        activity: { doc: 'activity', quietNotify: true },
+      },
+    ],
+    [
+      'screen',
+      {
+        id: 'ok-activity-with-tabs-without-item-status',
+        label: 'Tabs Without ItemStatus',
+        workspaceTabs: { keyParams: ['path'] },
+        activity: { doc: 'activity', itemParam: 'edit' },
+      },
+    ],
+    [
       'settings.panel',
       {
         id: 'ok1',
@@ -301,6 +332,67 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ...PROTOTYPE_KEYS.map<InvalidSpecCase>((itemsField) => [
       'screen',
       { id: 'bad-is-proto', workspaceTabs: { keyParams: ['id'], itemStatus: { doc: 'summary', itemsField } } },
+      'forbidden (prototype key)',
+    ]),
+
+    // screen.activity
+    ['screen', { id: 'bad-act-type', activity: 'runs-signal' }, 'activity must be a plain object'],
+    ['screen', { id: 'bad-act-extra', activity: { doc: 'activity', extra: 1 } }, 'activity only allows'],
+    ['screen', { id: 'bad-act-doc', activity: { doc: 'bad doc!' } }, 'activity.doc'],
+    ['screen', { id: 'bad-act-doc-empty', activity: { doc: '' } }, 'activity.doc'],
+    ['screen', { id: 'bad-act-field', activity: { doc: 'activity', itemsField: 'bad field' } }, 'activity.itemsField'],
+    ['screen', { id: 'bad-act-param', activity: { doc: 'activity', itemParam: 'bad param' } }, 'activity.itemParam'],
+    ['screen', { id: 'bad-act-quiet', activity: { doc: 'activity', quietNotify: 'yes' } }, 'activity.quietNotify'],
+    ['screen', { id: 'bad-act-dp-empty', activity: { doc: 'activity', defaultParams: {} } }, 'activity.defaultParams'],
+    ['screen', { id: 'bad-act-dp-array', activity: { doc: 'activity', defaultParams: ['runs'] } }, 'activity.defaultParams'],
+    ['screen', { id: 'bad-act-dp-key', activity: { doc: 'activity', defaultParams: { 'bad key': 'runs' } } }, 'activity.defaultParams'],
+    ['screen', { id: 'bad-act-dp-val', activity: { doc: 'activity', defaultParams: { tab: ' runs ' } } }, 'activity.defaultParams'],
+    ['screen', { id: 'bad-act-dp-val-empty', activity: { doc: 'activity', defaultParams: { tab: '' } } }, 'activity.defaultParams'],
+    ['screen', { id: 'bad-act-dp-val-long', activity: { doc: 'activity', defaultParams: { tab: 'a'.repeat(257) } } }, 'activity.defaultParams'],
+    [
+      'screen',
+      {
+        id: 'bad-act-dp-too-many',
+        activity: {
+          doc: 'activity',
+          defaultParams: Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 'v'])),
+        },
+      },
+      'activity.defaultParams',
+    ],
+    [
+      'screen',
+      {
+        id: 'bad-act-mutex',
+        workspaceTabs: { keyParams: ['id'], itemStatus: { doc: 'summary' } },
+        activity: { doc: 'activity' },
+      },
+      'activity cannot be declared together with workspaceTabs.itemStatus',
+    ],
+    [
+      'screen',
+      {
+        id: 'bad-act-collide',
+        activity: { doc: 'runs-signal', itemParam: 'tab', defaultParams: { tab: 'runs' } },
+      },
+      'activity.itemParam "tab" must not collide with activity.defaultParams',
+    ],
+    ...PROTOTYPE_KEYS.map<InvalidSpecCase>((itemsField) => [
+      'screen',
+      { id: 'bad-act-field-proto', activity: { doc: 'activity', itemsField } },
+      'forbidden (prototype key)',
+    ]),
+    ...PROTOTYPE_KEYS.map<InvalidSpecCase>((itemParam) => [
+      'screen',
+      { id: 'bad-act-param-proto', activity: { doc: 'activity', itemParam } },
+      'forbidden (prototype key)',
+    ]),
+    ...PROTOTYPE_KEYS.map<InvalidSpecCase>((dpKey) => [
+      'screen',
+      {
+        id: 'bad-act-dp-proto',
+        activity: { doc: 'activity', defaultParams: Object.defineProperty({}, dpKey, { value: 'runs', enumerable: true, configurable: true, writable: true }) },
+      },
       'forbidden (prototype key)',
     ]),
   ];

@@ -135,16 +135,55 @@ export const WORKSPACE_TAB_STATUS_TONES = [
 
 export type WorkspaceTabStatusTone = (typeof WORKSPACE_TAB_STATUS_TONES)[number]
 
-/** Standard entry shape inside a public doc array referenced by `ScreenWorkspaceTabItemStatusSpec`. */
-export interface WorkspaceTabStatusItem {
-  /** Document identifier matched against `params[itemStatus.keyParam ?? workspaceTabs.keyParams[0]]`. */
+/**
+ * Discrete entry inside a public doc array for `ScreenSpec.activity` and
+ * `workspaceTabs.itemStatus`. Strictly discrete fields — NEVER millisecond timestamps
+ * or high-frequency telemetry.
+ */
+export interface ScreenActivityItem {
+  /** Stable identifier within the screen (matched against `params[keyParam]` for multi-doc tabs). */
   id: string
-  /** Optional discrete human-readable display title used by background notifications and unmounted workspace tabs before dynamic `tabTitle` arrives. */
-  title?: string
-  /** Live status light tone (`null` or omitted = calm / no light). */
+  /** Optional human-readable display title (string or LocalizedText; falls back to `id`). */
+  title?: LocalizedText
+  /** Optional concise secondary line (e.g. target node/endpoint, short error/result preview). */
+  subtitle?: LocalizedText
+  /** Optional HelmxIcon name overriding `workspaceTabs.itemIcon` / `screen.icon`. */
+  icon?: string
+  /** Live status light tone (`null`/omitted = calm, excluded from Global Activity Overview). */
   statusTone?: WorkspaceTabStatusTone | null
-  /** Optional localized hover tooltip for the status light. */
+  /** Optional localized status label (tooltip on tab light / status text in Activity Overview). */
   statusLabel?: LocalizedText
+  /**
+   * Optional explicit deep-link `sp.*` query params merged over `defaultParams` and
+   * `{ [itemParam]: item.id }`.
+   */
+  params?: Record<string, string>
+}
+
+/** Zero-breaking alias for existing multi-doc tab status producers (e.g. `builtin:terminal`). */
+export type WorkspaceTabStatusItem = ScreenActivityItem
+
+export interface ScreenActivitySpec {
+  /** Plugin public doc name containing the `ScreenActivityItem[]` array. */
+  doc: string
+  /** Top-level array field on the doc (defaults to `'items'`). */
+  itemsField?: string
+  /**
+   * Optional `sp.*` param key used both to build `{ [itemParam]: item.id }` deep links
+   * and for member-level viewport viewing checks (e.g. `'run'`, `'edit'`).
+   */
+  itemParam?: string
+  /**
+   * Optional static `sp.*` query params merged underneath `itemParam` and `item.params`
+   * when navigating to an item (e.g. `{ tab: 'runs' }`).
+   */
+  defaultParams?: Record<string, string>
+  /**
+   * Opt-in to host `useQuietNotifier` background browser notifications on transitions into
+   * `blocked` | `done` | `failed`. Defaults to `false` so plugins already emitting
+   * `NotificationEvent` directly (e.g. `builtin:workflow`) never double-notify.
+   */
+  quietNotify?: boolean
 }
 
 /**
@@ -195,6 +234,8 @@ export interface ScreenSpec extends UiSpecBase {
   keywords?: string[]
   /** Opt-in: flatten document sub-routes of this screen into peer host workspace tabs. */
   workspaceTabs?: ScreenWorkspaceTabsSpec
+  /** Opt-in: publish active/attention screen items to Global Activity Overview and host attention chrome. */
+  activity?: ScreenActivitySpec
 }
 
 // 3. timeline.renderer (take over timeline entries by entry kind / metadata)

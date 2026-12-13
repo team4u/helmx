@@ -24,6 +24,7 @@ import {
   MAX_PORT_FORWARD_RULES,
   MUTATION_OUTPUT_SCHEMA,
   PAUSE_RUNTIME_OUTPUT_SCHEMA,
+  PORT_FORWARD_ACTIVITY_DOC,
   PORT_FORWARD_PLUGIN_ID,
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
@@ -31,6 +32,7 @@ import {
   PORT_FORWARD_SKILL_ID,
   RESERVED_HUB_PORTS,
   STOP_ALL_OUTPUT_SCHEMA,
+  type PortForwardActivityDoc,
   type PortForwardListenerState,
   type PortForwardPluginConfig,
   type PortForwardRule,
@@ -53,12 +55,14 @@ import {
 
 export {
   MAX_PORT_FORWARD_RULES,
+  PORT_FORWARD_ACTIVITY_DOC,
   PORT_FORWARD_PLUGIN_ID,
   PORT_FORWARD_RULES_DOC,
   PORT_FORWARD_RUNTIME_DOC,
   PORT_FORWARD_SCREEN_ID,
   PORT_FORWARD_SKILL_ID,
   RESERVED_HUB_PORTS,
+  type PortForwardActivityDoc,
   type PortForwardListenerState,
   type PortForwardPluginConfig,
   type PortForwardRule,
@@ -132,6 +136,11 @@ export function createPortForwardPlugin(): PluginDefinition {
 
       const rulesDoc = ctx.doc<PortForwardRulesDoc>(PORT_FORWARD_RULES_DOC, { items: [] }, { public: true })
       const runtimeDoc = ctx.doc<PortForwardRuntimeDoc>(PORT_FORWARD_RUNTIME_DOC, { byId: {} }, { public: true, durable: false })
+      const activityDoc = ctx.doc<PortForwardActivityDoc>(
+        PORT_FORWARD_ACTIVITY_DOC,
+        { errorCount: 0, tone: 'neutral', items: [] },
+        { public: true, durable: false },
+      )
 
       const writeQueue = createSerialQueue()
       let cachedRules: PortForwardRule[] | undefined
@@ -150,7 +159,13 @@ export function createPortForwardPlugin(): PluginDefinition {
       }
       const getAllowPublicBind = (): boolean => (ctx.getConfig() as PortForwardPluginConfig).allowPublicBind === true
 
-      const manager = new PortForwardManager({ host: ctx.host, runtimeDoc, getRules: readRules, getAllowPublicBind })
+      const manager = new PortForwardManager({
+        host: ctx.host,
+        runtimeDoc,
+        activityDoc,
+        getRules: readRules,
+        getAllowPublicBind,
+      })
 
       const toViewItem = (rule: PortForwardRule): PortForwardViewItem => {
         let nodeOnline: boolean | undefined
@@ -296,6 +311,7 @@ export function createPortForwardPlugin(): PluginDefinition {
             }
 
             await persistRules(items.map((r, idx) => (idx === index ? nextRule : r)))
+            manager.syncActivity()
             return { item: toViewItem(nextRule) }
           }),
       })
@@ -475,6 +491,11 @@ export function createPortForwardPlugin(): PluginDefinition {
         icon: 'network',
         target: `screen:${PORT_FORWARD_PLUGIN_ID}/${PORT_FORWARD_SCREEN_ID}`,
         order: 17,
+        badge: {
+          doc: PORT_FORWARD_ACTIVITY_DOC,
+          countField: 'errorCount',
+          toneField: 'tone',
+        },
       })
       ctx.ui.screen({
         id: PORT_FORWARD_SCREEN_ID,
@@ -485,6 +506,12 @@ export function createPortForwardPlugin(): PluginDefinition {
         },
         keywords: SEARCH_KEYWORDS,
         icon: 'network',
+        activity: {
+          doc: PORT_FORWARD_ACTIVITY_DOC,
+          itemsField: 'items',
+          itemParam: 'edit',
+          quietNotify: false,
+        },
         client: { module: 'manager.tsx', export: 'PortForwardManagerScreen' },
       })
       ctx.ui.settingsPanel({

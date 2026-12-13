@@ -179,6 +179,27 @@ export function WorkflowRunDrawer(props: WorkflowRunDrawerProps): ReactNode {
     }
   }, [signal?.rev, displayRunStatus, loadRun])
 
+  // Auto-ack unread settled standalone runs once inspected in this drawer.
+  const hasUnreadActivity = useMemo(
+    () =>
+      signal?.activityItems?.some(
+        (item) => item.id === runId && (item.statusTone === 'done' || item.statusTone === 'failed'),
+      ) === true,
+    [signal?.activityItems, runId],
+  )
+  const ackedRunIdRef = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!hasUnreadActivity) {
+      if (ackedRunIdRef.current === runId) ackedRunIdRef.current = undefined
+      return
+    }
+    if (ackedRunIdRef.current === runId) return
+    ackedRunIdRef.current = runId
+    void ctxRef.current.callAction('mark_read', { runId }).catch(() => {
+      if (ackedRunIdRef.current === runId) ackedRunIdRef.current = undefined
+    })
+  }, [hasUnreadActivity, runId])
+
   const actionCtl = usePluginAction({
     notifyError: true,
     formatError: (err, id) =>

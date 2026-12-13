@@ -3,7 +3,7 @@
  * `contracts.ts` (imports ONLY `@helmx/protocol/browser`, keeping client typechecks free
  * of server-only SDK/TypeBox declarations).
  */
-import type { AgentGateResult, SidebarBadgeTone } from '@helmx/protocol/browser'
+import type { AgentGateResult, ScreenActivityItem, SidebarBadgeTone } from '@helmx/protocol/browser'
 export * from './git-diff/git-diff-types.js'
 
 export const CHANGES_PLUGIN_ID = 'builtin:changes' as const
@@ -129,6 +129,8 @@ export interface WorkflowRunsSignalDocState {
    * 入口必须显式声明语义色——宿主对无语义色的计数徽标缺省按 `warn`（需处理）解释。
    */
   tone: Extract<SidebarBadgeTone, 'accent' | 'warn' | 'neutral'>
+  /** Active / awaiting-approval / unread-settled standalone runs projected for Global Activity Overview. */
+  activityItems: ScreenActivityItem[]
   updatedAt: number
 }
 

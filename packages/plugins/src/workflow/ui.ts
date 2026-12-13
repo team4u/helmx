@@ -81,6 +81,13 @@ export function registerWorkflowUi(ctx: HelmxPluginContext): void {
     },
     keywords: ['workflow', 'workflows', 'library', 'template', 'subagent', 'orchestration', '工作流', '工作流库', '模板'],
     icon: 'workflow',
+    activity: {
+      doc: WORKFLOW_RUNS_SIGNAL_DOC,
+      itemsField: 'activityItems',
+      itemParam: 'run',
+      defaultParams: { tab: 'runs' },
+      quietNotify: false,
+    },
     client: { module: 'library.tsx', export: 'WorkflowLibraryScreen' },
   })
   ctx.ui.command({
