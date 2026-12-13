@@ -406,6 +406,7 @@ export function createMentionsPlugin(): PluginDefinition {
         label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
         trigger: '@',
         priority: 60,
+        purpose: 'workspace-files',
         source: { kind: 'action', actionId: 'list_workspace_files' },
       })
 

@@ -62,6 +62,7 @@ import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './fr
 import { buildAsyncPluginResourceItems } from './plugin-resources.js'
 import { clearOmniboxQueryHistory, recordOmniboxQueryHistory } from './query-history.js'
 import { buildOmniboxView } from './ranker.js'
+import { clearOmniboxSuggestCache } from './use-omnibox-search.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
 import {
   resolveIntentNavigation,
@@ -154,7 +155,7 @@ export function useOmniboxCatalog({
   const skills = useSkills()
   const templates = useTemplates()
   const nodes = useNodes()
-  const catalogActions = useCatalogActions()
+  const catalogActions = useCatalogActions(authenticated)
   const pluginConfigCatalog = usePluginConfigCatalog()
   const workspaceTabs = useWorkspaceTabs()
   const externalStore = useHelmxExternalStore()
@@ -177,6 +178,7 @@ export function useOmniboxCatalog({
   useEffect(() => {
     if (!authenticated) {
       clearOmniboxQueryHistory()
+      clearOmniboxSuggestCache()
       return
     }
     for (const ref of badgeDocs) {

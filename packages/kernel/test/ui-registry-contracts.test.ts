@@ -272,6 +272,58 @@ test('host: completer action validation covers same-plugin missing/non-idempoten
     await host.register(makeCompleterPlugin('test:consumer3', 'complete', 'test:provider2'), { enabled: false });
     await host.enable('test:consumer3');
     assert.equal(host.listUi().filter((c) => c.pluginId === 'test:consumer3').length, 1);
+
+    // purpose: 'workspace-files' accepts idempotent action source and rejects doc source or unknown purpose
+    await host.register({
+      id: 'test:ws-files-ok',
+      definePlugin(ctx) {
+        ctx.action(noopAction('list_files', { idempotent: true }));
+        ctx.ui.composerCompleter({
+          id: 'ws-files',
+          label: 'Workspace Files',
+          trigger: '@',
+          purpose: 'workspace-files',
+          source: { kind: 'action', actionId: 'list_files' },
+        });
+      },
+    });
+    assert.equal(
+      (host.listUi().find((c) => c.pluginId === 'test:ws-files-ok')?.spec as { purpose?: string } | undefined)?.purpose,
+      'workspace-files',
+    );
+    await assert.rejects(
+      () =>
+        host.register({
+          id: 'test:ws-files-bad-doc',
+          definePlugin(ctx) {
+            ctx.ui.composerCompleter({
+              id: 'ws-files-doc',
+              label: 'Workspace Files',
+              trigger: '@',
+              purpose: 'workspace-files',
+              source: { kind: 'doc', name: 'files', itemsField: 'items' },
+            });
+          },
+        }),
+      isHelmxError('invalid_ui_spec'),
+    );
+    await assert.rejects(
+      () =>
+        host.register({
+          id: 'test:ws-files-bad-purpose',
+          definePlugin(ctx) {
+            ctx.action(noopAction('list_files', { idempotent: true }));
+            ctx.ui.composerCompleter({
+              id: 'ws-files-bad',
+              label: 'Workspace Files',
+              trigger: '@',
+              purpose: 'invalid-purpose' as never,
+              source: { kind: 'action', actionId: 'list_files' },
+            });
+          },
+        }),
+      isHelmxError('invalid_ui_spec'),
+    );
   } finally {
     await host.dispose();
     await cleanupDir(dataDir);

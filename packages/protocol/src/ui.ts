@@ -288,12 +288,18 @@ export type ComposerCompletionSource =
   | { kind: 'action'; actionId: string; actionPluginId?: string }
   | { kind: ComposerCompleterDocKind; name: string; itemsField: string }
 
+/** Explicit semantic capability purpose optionally declared on a `composer.completer` contribution. */
+export const COMPOSER_COMPLETER_PURPOSES = ['workspace-files'] as const
+export type ComposerCompleterPurpose = (typeof COMPOSER_COMPLETER_PURPOSES)[number]
+
 /** Completions are rendered uniformly by the host and accept no client callbacks or views. '/' is reserved for commands and skills. */
 export interface ComposerCompleterSpec extends Omit<UiSpecBase, 'client'> {
   label: LocalizedText
   trigger: ComposerCompleterTrigger
   priority?: number
   source: ComposerCompletionSource
+  /** Explicit semantic capability purpose so host surfaces (such as Omnibox) can discover it without plugin-ID hardcoding. */
+  purpose?: ComposerCompleterPurpose
 }
 
 // 6. workbench.panel (conversation-aware right-drawer panel)
