@@ -3,11 +3,12 @@
  * auto-growing textarea / CommandPopover / CompletionPopover / toolbar / status row)
  * consumed by both active-conversation Composer and AgentStandbyPane.
  */
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { ProfileStarterPrompt, PromptTemplate } from '@helmx/protocol/browser'
 import {
   Badge,
+  Button,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
@@ -27,11 +28,14 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { QualifiedCommand, SlashMenuItem } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { formatBytes } from '../lib/format.js'
+import { isImeComposing } from '../lib/ime.js'
 import type { HelmxShortcutDetail } from '../shell/shortcuts-model.js'
+import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { CommandPopover } from './CommandPopover.js'
 import { CompletionPopover } from './CompletionPopover.js'
 import type { MergedCompletionItem } from './composer-completion-model.js'
 import { focusComposerInput, registerComposerFocusRequestListener } from './composer-controller.js'
+import { resolvePinnedQuickActions, useComposerSlashPrefs } from './composer-slash-prefs.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { COMPOSER_SHORTCUTS } from './keybindings-model.js'
 import {
@@ -43,6 +47,7 @@ import {
 } from './prompt-templates-model.js'
 import { parsePromptTemplate } from './template-slots-model.js'
 import type { CompletionSourceSnapshot } from './use-composer-completion.js'
+import { useComposerViewport } from './use-composer-viewport.js'
 
 const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
 
@@ -56,6 +61,16 @@ export interface ComposerAttachmentItem {
   badge?: { label: string; tone?: BadgeTone; className?: string }
   removeDisabled?: boolean
   onRemove: () => void
+}
+
+export interface ComposerUploadTaskItem {
+  readonly localId: string
+  readonly name: string
+  readonly size: number
+  readonly status: 'uploading' | 'failed'
+  readonly error?: string
+  readonly onRetry?: () => void
+  readonly onDismiss: () => void
 }
 
 export interface ComposerReferenceItem {
@@ -130,6 +145,7 @@ export interface ComposerSlotsProps {
   templateEditor?: React.ReactNode
   modelPicker: React.ReactNode
   toolbar?: React.ReactNode
+  historyTrigger?: React.ReactNode
   sendControls: React.ReactNode
   statusRow?: React.ReactNode
 }
@@ -142,7 +158,9 @@ export interface ComposerShortcutScopeProps {
 
 export interface ComposerInputShellProps {
   attachments: ReadonlyArray<ComposerAttachmentItem>
+  uploadTasks?: ReadonlyArray<ComposerUploadTaskItem>
   references?: ReadonlyArray<ComposerReferenceItem>
+  expandable?: boolean
   draft: ComposerDraftGroupProps
   dnd: ComposerDndGroupProps
   plusMenu: ComposerPlusMenuGroupProps
@@ -232,7 +250,9 @@ function ComposerStatusRow({ children }: { children: React.ReactNode }): React.J
 
 export function ComposerInputShell({
   attachments,
+  uploadTasks,
   references,
+  expandable = true,
   draft,
   dnd,
   plusMenu,
@@ -241,15 +261,28 @@ export function ComposerInputShell({
   shortcuts,
 }: ComposerInputShellProps): React.JSX.Element {
   const { locale, t } = useWebLocale()
+  const shellRef = useRef<HTMLDivElement | null>(null)
   const composerBoxRef = useRef<HTMLDivElement | null>(null)
   const plusTriggerRef = useRef<HTMLButtonElement | null>(null)
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [inputFocused, setInputFocused] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
   const slashListboxId = useId()
   const completionListboxId = useId()
   const [activeSlashOptionId, setActiveSlashOptionId] = useState<string | undefined>(undefined)
   const [activeCompletionOptionId, setActiveCompletionOptionId] = useState<string | undefined>(undefined)
+  const slashPrefs = useComposerSlashPrefs()
+  const pinnedActions = useMemo(
+    () => (slots.templateEditor === undefined ? resolvePinnedQuickActions(completions.slashMenuItems, slashPrefs.pinnedIds) : []),
+    [completions.slashMenuItems, slashPrefs.pinnedIds, slots.templateEditor],
+  )
+  useComposerViewport({ shellRef, inputFocused })
+
+  const canExpand = expandable && slots.templateEditor === undefined
+  const isExpanded = canExpand && expanded
+  const expandShortcutLabel = formatModShortcut('Shift+E')
 
   useEffect(() => {
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) setLightboxAtt(null)
@@ -371,21 +404,90 @@ export function ComposerInputShell({
     )
   }
 
+  const triggerQuickSymbol = useCallback(
+    (symbol: '@' | '/'): void => {
+      if (draft.readOnly || slots.templateEditor !== undefined) return
+      if (symbol === '/' && completions.slashOpen) {
+        completions.onCloseSlash()
+        focusComposerInput(textareaRef)
+        return
+      }
+      if (symbol === '@' && completions.completionOpen && completions.completionTrigger === '@') {
+        completions.onCloseCompletion()
+        focusComposerInput(textareaRef)
+        return
+      }
+      const el = textareaRef.current
+      const value = draft.value
+      const start = el?.selectionStart ?? value.length
+      const end = el?.selectionEnd ?? start
+      const prevChar = start > 0 ? value[start - 1]! : ''
+      const needsSpace = prevChar !== '' && !/\s/.test(prevChar)
+      const insertion = needsSpace ? ` ${symbol}` : symbol
+      const nextValue = `${value.slice(0, start)}${insertion}${value.slice(end)}`
+      const nextCaret = start + insertion.length
+      draft.onTextChange(nextValue, nextCaret)
+      requestAnimationFrame(() => {
+        const target = textareaRef.current
+        if (target === null) return
+        target.focus()
+        target.setSelectionRange(nextCaret, nextCaret)
+      })
+    },
+    [completions, draft, slots.templateEditor, textareaRef],
+  )
+
+  const handleTextareaKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
+      if (!isImeComposing(e) && !e.defaultPrevented && canExpand) {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'e') {
+          e.preventDefault()
+          setExpanded((prev) => !prev)
+          return
+        }
+        if (isExpanded && e.key === 'Escape' && !activePopoverOpen) {
+          e.preventDefault()
+          e.stopPropagation()
+          setExpanded(false)
+          return
+        }
+      }
+      draft.onKeyDown(e)
+    },
+    [activePopoverOpen, canExpand, draft, isExpanded],
+  )
+
+  const expandedCharCount = draft.value.length
+  const expandedLineCount = draft.value === '' ? 0 : draft.value.split(/\r?\n/).length
+
   return (
-    <div className="composer-shell">
+    <div ref={shellRef} className="composer-shell">
       <div className="composer-inner">
         {slots.aboveBox}
         <div
           className="composer-box"
           ref={composerBoxRef}
           data-dragging={dnd.dragging ? 'true' : undefined}
+          data-expanded={isExpanded ? 'true' : undefined}
           onDragEnter={dnd.onDragEnter}
           onDragOver={dnd.onDragOver}
           onDragLeave={dnd.onDragLeave}
           onDrop={dnd.onDrop}
+          onFocusCapture={(e) => {
+            if ((e.target as Node) === textareaRef.current) setInputFocused(true)
+          }}
+          onBlurCapture={(e) => {
+            if ((e.target as Node) === textareaRef.current) setInputFocused(false)
+          }}
         >
+          {dnd.dragging ? (
+            <div className="composer-drop-overlay" aria-hidden="true">
+              <HelmxIcon name="upload" size={16} />
+              <span>{t('composer.dnd.dropHint')}</span>
+            </div>
+          ) : null}
           {slots.boxBanner}
-          {(references && references.length > 0) || attachments.length > 0 ? (
+          {(references && references.length > 0) || attachments.length > 0 || (uploadTasks && uploadTasks.length > 0) ? (
             <div className="composer-attachments">
               {references?.map((ref) => {
                 const iconAndLabel = (
@@ -434,12 +536,66 @@ export function ComposerInputShell({
                   <ChipRemoveButton label={t('composer.standby.removeAttachmentTitle', { name: att.name })} disabled={att.removeDisabled} onClick={att.onRemove} />
                 </span>
               ))}
+              {uploadTasks?.map((task) => {
+                const isFailed = task.status === 'failed'
+                return (
+                  <span
+                    key={task.localId}
+                    className={`attachment-chip composer-upload-task-chip${isFailed ? ' is-failed' : ' is-uploading'}`}
+                    title={task.error ?? task.name}
+                  >
+                    <HelmxIcon name={isFailed ? 'alert-circle' : 'loader'} size={11} className={isFailed ? undefined : 'spin'} />
+                    <span className="attachment-chip-name">{task.name}</span>
+                    <span className="attachment-chip-size mono tabular-nums">{formatBytes(task.size)}</span>
+                    <Badge tone={isFailed ? 'err' : 'neutral'}>
+                      {t(isFailed ? 'composer.attach.failedBadge' : 'composer.attach.uploadingBadge')}
+                    </Badge>
+                    {isFailed && task.onRetry !== undefined ? (
+                      <IconButton
+                        size="xs"
+                        variant="ghost"
+                        icon="rotate-ccw"
+                        label={t('composer.attach.retryUploadTitle', { name: task.name })}
+                        title={t('composer.attach.retryUploadTitle', { name: task.name })}
+                        className="composer-upload-retry-btn"
+                        onClick={task.onRetry}
+                      />
+                    ) : null}
+                    <ChipRemoveButton
+                      label={t('composer.attach.dismissUploadTitle', { name: task.name })}
+                      onClick={task.onDismiss}
+                    />
+                  </span>
+                )
+              })}
             </div>
           ) : null}
           {slots.templateEditor !== undefined ? (
             slots.templateEditor
           ) : (
             <>
+              {isExpanded ? (
+                <div className="composer-expanded-header">
+                  <span className="composer-expanded-title">
+                    <HelmxIcon name="maximize-2" size={12} />
+                    <span>{t('composer.expand.title')}</span>
+                  </span>
+                  <span className="composer-expanded-stats tabular-nums">
+                    {t('composer.expand.stats', { chars: expandedCharCount, lines: expandedLineCount })}
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    icon="minimize-2"
+                    onClick={() => {
+                      setExpanded(false)
+                      focusComposerInput(textareaRef)
+                    }}
+                  >
+                    {t('composer.expand.close')}
+                  </Button>
+                </div>
+              ) : null}
               <textarea
                 aria-label={draft.ariaLabel}
                 ref={textareaRef}
@@ -451,13 +607,13 @@ export function ComposerInputShell({
                 aria-controls={activeListboxId}
                 aria-activedescendant={activeOptionId}
                 value={draft.value}
-                rows={1}
+                rows={isExpanded ? 8 : 1}
                 readOnly={draft.readOnly ?? false}
                 placeholder={draft.placeholder}
                 onChange={(e) => draft.onTextChange(e.target.value, e.target.selectionStart ?? e.target.value.length)}
                 onKeyUp={draft.onKeyUp}
                 onClick={draft.onClick}
-                onKeyDown={draft.onKeyDown}
+                onKeyDown={handleTextareaKeyDown}
                 onPaste={draft.onPaste}
                 enterKeyHint="send"
                 spellCheck={false}
@@ -472,6 +628,7 @@ export function ComposerInputShell({
                   inputRef={textareaRef}
                   listboxId={slashListboxId}
                   onActiveOptionIdChange={setActiveSlashOptionId}
+                  slashPrefs={slashPrefs}
                 />
               ) : null}
               <CompletionPopover
@@ -487,6 +644,40 @@ export function ComposerInputShell({
               />
             </>
           )}
+          {pinnedActions.length > 0 ? (
+            <div className="composer-pinned-bar" role="toolbar" aria-label={t('composer.pinned.barAria')}>
+              {pinnedActions.map((item) => (
+                <span key={item.id} className="composer-pinned-chip">
+                  <button
+                    type="button"
+                    className="composer-pinned-trigger"
+                    disabled={draft.readOnly}
+                    title={item.hint ?? item.label}
+                    onClick={() => {
+                      slashPrefs.recordRecent(item.id)
+                      if (item.run !== undefined) {
+                        item.run()
+                      } else if (item.apply !== undefined) {
+                        completions.onPickSlash(item.apply)
+                      }
+                    }}
+                  >
+                    {item.icon !== undefined ? <HelmxIcon name={item.icon} size={11} /> : null}
+                    <span>{item.label}</span>
+                  </button>
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    icon="x"
+                    label={t('composer.pinned.unpin', { name: item.label })}
+                    title={t('composer.pinned.unpin', { name: item.label })}
+                    className="composer-pinned-unpin"
+                    onClick={() => slashPrefs.unpin(item.id)}
+                  />
+                </span>
+              ))}
+            </div>
+          ) : null}
           <div className="composer-toolbar">
             <div className="composer-toolbar-left">
               <DropdownMenuRoot
@@ -655,10 +846,52 @@ export function ComposerInputShell({
                 </DropdownMenuContent>
               </DropdownMenuRoot>
               {slots.modelPicker}
+              {slots.templateEditor === undefined ? (
+                <span className="composer-quick-triggers">
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    icon="at-sign"
+                    disabled={draft.readOnly}
+                    label={t('composer.toolbar.mentionTrigger')}
+                    title={t('composer.toolbar.mentionTrigger')}
+                    className="composer-quick-trigger-btn"
+                    onClick={() => triggerQuickSymbol('@')}
+                  />
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    icon="slash"
+                    disabled={draft.readOnly}
+                    label={t('composer.toolbar.slashTrigger')}
+                    title={t('composer.toolbar.slashTrigger')}
+                    className="composer-quick-trigger-btn"
+                    onClick={() => triggerQuickSymbol('/')}
+                  />
+                </span>
+              ) : null}
+              {slots.historyTrigger}
               {slots.toolbar}
               <input ref={plusMenu.fileInputRef} type="file" multiple className="composer-file-input" disabled={uploadDisabled} onChange={plusMenu.onFileInputChange} />
             </div>
-            {slots.sendControls}
+            <div className="composer-toolbar-right">
+              {canExpand ? (
+                <IconButton
+                  size="sm"
+                  variant="ghost"
+                  icon={isExpanded ? 'minimize-2' : 'maximize-2'}
+                  active={isExpanded}
+                  label={t(isExpanded ? 'composer.expand.close' : 'composer.expand.open', { shortcut: expandShortcutLabel })}
+                  title={t(isExpanded ? 'composer.expand.close' : 'composer.expand.open', { shortcut: expandShortcutLabel })}
+                  className="composer-expand-btn"
+                  onClick={() => {
+                    setExpanded((prev) => !prev)
+                    focusComposerInput(textareaRef)
+                  }}
+                />
+              ) : null}
+              {slots.sendControls}
+            </div>
           </div>
         </div>
         {slots.statusRow !== undefined ? <ComposerStatusRow>{slots.statusRow}</ComposerStatusRow> : null}

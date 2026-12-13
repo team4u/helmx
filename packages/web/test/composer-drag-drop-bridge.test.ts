@@ -1,0 +1,142 @@
+/**
+ * Pure unit tests for composer drag-drop MIME parsing, artifact lineage checks,
+ * and conversation/panel-scoped composer insert bridge.
+ */
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'vitest'
+import {
+  HELMX_ARTIFACT_DRAG_MIME,
+  HELMX_CONTEXT_REF_MIME,
+  HELMX_MAX_ATTACHMENT_BYTES,
+  dataTransferHasSupportedComposerDrop,
+  isArtifactLineageAuthorized,
+  normalizeDroppedArtifact,
+  parseComposerDrop,
+} from '../src/conversation/composer-drag-drop.js'
+import {
+  clearPendingComposerInserts,
+  consumePendingComposerInserts,
+  dispatchComposerInsert,
+  registerComposerInsertTarget,
+  type NormalizedComposerInsertPayload,
+} from '../src/conversation/composer-insert-bridge.js'
+
+afterEach(() => {
+  clearPendingComposerInserts()
+})
+
+test('composer-drag-drop: recognizes Files, context-ref, and artifact-ref MIMEs without hijacking text/plain', () => {
+  assert.equal(dataTransferHasSupportedComposerDrop(null), false)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['text/plain'] }), false)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: ['Files'] }), true)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_CONTEXT_REF_MIME] }), true)
+  assert.equal(dataTransferHasSupportedComposerDrop({ types: [HELMX_ARTIFACT_DRAG_MIME] }), true)
+})
+
+test('composer-drag-drop: parses and validates context-ref and artifact-ref payloads strictly', () => {
+  const dt = {
+    types: [HELMX_CONTEXT_REF_MIME, HELMX_ARTIFACT_DRAG_MIME],
+    files: [] as unknown as FileList,
+    getData(type: string) {
+      if (type === HELMX_CONTEXT_REF_MIME) {
+        return JSON.stringify([
+          { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts:10-20', icon: 'file-code' },
+          { provider: '', id: 'bad', label: 'bad' },
+          { provider: 'core:workspace', id: 'bad\npath', label: 'bad' },
+        ])
+      }
+      if (type === HELMX_ARTIFACT_DRAG_MIME) {
+        return JSON.stringify([
+          { artifactId: 'art-1', conversationId: 5, name: 'diff.patch', mimeType: 'text/plain', size: 512 },
+          { artifactId: 'art-too-big', conversationId: 5, name: 'huge.bin', mimeType: 'application/octet-stream', size: HELMX_MAX_ATTACHMENT_BYTES + 1 },
+          { artifactId: 'art-bad-conv', conversationId: -1, name: 'bad.txt', mimeType: 'text/plain', size: 10 },
+        ])
+      }
+      return ''
+    },
+  }
+  const parsed = parseComposerDrop(dt)
+  assert.equal(parsed.files.length, 0)
+  assert.deepEqual(parsed.references, [
+    { provider: 'core:workspace', id: 'src/app.ts#L10-L20', label: 'app.ts:10-20', icon: 'file-code' },
+  ])
+  assert.deepEqual(parsed.artifacts, [
+    { artifactId: 'art-1', conversationId: 5, name: 'diff.patch', mimeType: 'text/plain', size: 512 },
+  ])
+  assert.equal(parsed.rejectedArtifactCount, 2)
+})
+
+test('composer-drag-drop: normalizeDroppedArtifact sets default mimeType and rejects invalid payloads', () => {
+  assert.deepEqual(normalizeDroppedArtifact({ artifactId: 'a', name: 'x.txt', size: 0 }), {
+    artifactId: 'a',
+    name: 'x.txt',
+    mimeType: 'application/octet-stream',
+    size: 0,
+  })
+  assert.equal(normalizeDroppedArtifact(null), null)
+  assert.equal(normalizeDroppedArtifact({ artifactId: '', name: 'x.txt', size: 1 }), null)
+  assert.equal(normalizeDroppedArtifact({ artifactId: 'a', name: 'x\0.txt', size: 1 }), null)
+})
+
+test('isArtifactLineageAuthorized: allows self, parent chain, and fork source chain; blocks unrelated and cycles', () => {
+  const convs = [
+    { id: 1 },
+    { id: 2, parentConversationId: 1 },
+    { id: 3, forkedFrom: { conversationId: 2, entryId: 10 } },
+    { id: 4 },
+    { id: 5, parentConversationId: 6 },
+    { id: 6, parentConversationId: 5 },
+  ]
+  assert.equal(isArtifactLineageAuthorized(convs, 3, 3), true)
+  assert.equal(isArtifactLineageAuthorized(convs, 3, 2), true)
+  assert.equal(isArtifactLineageAuthorized(convs, 3, 1), true)
+  assert.equal(isArtifactLineageAuthorized(convs, 3, 4), false)
+  assert.equal(isArtifactLineageAuthorized(convs, 1, 3), false)
+  assert.equal(isArtifactLineageAuthorized(convs, 5, 4), false)
+})
+
+test('composer-insert-bridge: immediate delivery to active target, queued delivery on mount, and isolation by conversationId/panel', () => {
+  const delivered: NormalizedComposerInsertPayload[] = []
+  const off = registerComposerInsertTarget({
+    conversationId: 10,
+    panel: 'primary',
+    isActive: () => true,
+    apply: (p) => delivered.push(p),
+  })
+
+  try {
+    const syncHit = dispatchComposerInsert({
+      conversationId: 10,
+      references: [{ provider: 'core:workspace', id: 'src/a.ts', label: 'a.ts' }],
+      insertText: '> quoted line\n',
+    })
+    assert.equal(syncHit, true)
+    assert.equal(delivered.length, 1)
+    assert.equal(delivered[0]!.insertText, '> quoted line\n')
+
+    const queuedMiss = dispatchComposerInsert({
+      conversationId: 20,
+      panel: 'split',
+      insertText: 'delayed quote',
+    })
+    assert.equal(queuedMiss, false)
+    assert.equal(consumePendingComposerInserts(20, 'primary').length, 0)
+
+    const lateDelivered: NormalizedComposerInsertPayload[] = []
+    const off20 = registerComposerInsertTarget({
+      conversationId: 20,
+      panel: 'split',
+      isActive: () => true,
+      apply: (p) => lateDelivered.push(p),
+    })
+    try {
+      assert.equal(lateDelivered.length, 1)
+      assert.equal(lateDelivered[0]!.insertText, 'delayed quote')
+      assert.equal(consumePendingComposerInserts(20, 'split').length, 0)
+    } finally {
+      off20()
+    }
+  } finally {
+    off()
+  }
+})

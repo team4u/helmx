@@ -1,5 +1,6 @@
 import type { WhenBusy } from '@helmx/protocol/browser'
 import {
+  Button,
   DropdownMenuItem,
   HelmxIcon,
   IconButton,
@@ -107,6 +108,19 @@ export function ComposerSendControls({
               aria-label={t('composer.sendControls.stopExecution')}
             />
           </Tooltip>
+          <Button
+            variant="secondary"
+            size="md"
+            pill
+            icon="clock"
+            disabled={busyDisabled}
+            className="composer-busy-queue-btn"
+            title={t('composer.sendControls.queueHintKbd', { modEnter: modEnterShortcut })}
+            aria-label={t('composer.sendControls.queueSend')}
+            onClick={() => void send('followUp')}
+          >
+            {t('composer.sendControls.queueShort')}
+          </Button>
           <SplitButton
             variant="contrast"
             size="md"

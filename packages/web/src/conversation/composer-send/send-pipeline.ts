@@ -60,13 +60,15 @@ export function useComposerSendPipeline(
   nextTurnOverrideRef.current = input.nextTurnOverride
   const onConsumeNextTurnOverrideRef = useRef(input.onConsumeNextTurnOverride)
   onConsumeNextTurnOverrideRef.current = input.onConsumeNextTurnOverride
+  const onSubmittedInputRef = useRef(input.onSubmittedInput)
+  onSubmittedInputRef.current = input.onSubmittedInput
   const pendingAskCountRef = useRef(conversation.pendingAskCount)
   pendingAskCountRef.current = conversation.pendingAskCount
   const { t, pushNotice } = ctx
   const { notifyErrorFor } = ctx.notices
   const { envBlocker } = ctx.env
   const { executePluginCommand, runSlashCommand } = ctx.commands
-  const { applyHistoryEdit } = ctx.draft
+  const { applyHistoryEdit, clearSavedSessionDraft } = ctx.draft
   const {
     attachments,
     editingEntryId,
@@ -257,6 +259,7 @@ export function useComposerSendPipeline(
     sendingRef.current = true
     setSending(true)
     onSendingChange?.(true)
+    clearSavedSessionDraft(targetConversationId)
     setText('')
     setTemplateSession(undefined)
     setReferences([])
@@ -298,6 +301,8 @@ export function useComposerSendPipeline(
         ...(frozenAttachments.length > 0 ? { attachments: frozenAttachments.map((a) => a.artifactId) } : {}),
         ...(frozenReferences.length > 0 ? { references: frozenReferences } : {}),
       })
+      onSubmittedInputRef.current?.(payload, frozenReferences)
+      clearSavedSessionDraft(targetConversationId)
       if (isActiveConversation(targetConversationId)) {
         if (stagedOneTurn !== undefined) {
           onConsumeNextTurnOverrideRef.current?.(stagedOneTurn)
@@ -356,6 +361,7 @@ export function useComposerSendPipeline(
     publishHiddenDirty,
     referencesRef,
     setReferences,
+    clearSavedSessionDraft,
     t,
   ])
 

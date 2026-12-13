@@ -215,7 +215,11 @@
 }
 
 /* Composer 主容器与环境条 */
-.composer-shell { padding: 0 var(--conversation-gutter) max(14px, env(safe-area-inset-bottom)); background: var(--bg); }
+.composer-shell {
+  --composer-vvh: 100dvh;
+  padding: 0 var(--conversation-gutter) max(14px, env(safe-area-inset-bottom));
+  background: var(--bg);
+}
 .composer-inner { max-width: var(--conversation-max-width); margin: 0 auto; display: flex; flex-direction: column; gap: 6px; position: relative; }
 .composer-box {
   position: relative;
@@ -230,6 +234,54 @@
 .composer-box:focus-within {
   border-color: var(--border-focus);
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.composer-box[data-expanded='true'] {
+  box-shadow: var(--shadow-md);
+}
+.composer-box[data-dragging='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.composer-drop-overlay {
+  position: absolute;
+  inset: 4px;
+  border-radius: 14px;
+  border: 1.5px dashed var(--accent);
+  background: color-mix(in srgb, var(--bg-elevated) 90%, var(--accent) 10%);
+  color: var(--fg);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  pointer-events: none;
+  z-index: var(--z-base);
+}
+.composer-expanded-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--fg-muted);
+}
+.composer-expanded-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 500;
+  color: var(--fg-secondary);
+}
+.composer-expanded-stats {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-subtle);
+}
+.composer-box[data-expanded='true'] .composer-textarea {
+  min-height: 200px;
+  max-height: min(46vh, calc(var(--composer-vvh) * 0.45));
 }
 
 .composer-env-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 4px 12px 6px; font-size: 11.5px; color: var(--fg-muted); }
@@ -471,6 +523,149 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-status-row .composer-status-slot:empty,
 .composer-status-row .composer-status-slot:has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
 
+/* 常用固定快捷操作条 */
+.composer-pinned-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 2px 10px 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  min-width: 0;
+}
+.composer-pinned-bar::-webkit-scrollbar { display: none; }
+.composer-pinned-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: var(--control-h-xs);
+  padding: 0 2px 0 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-secondary);
+  font-size: 11.5px;
+  flex-shrink: 0;
+  max-width: 200px;
+  transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
+}
+.composer-pinned-chip:has(.composer-pinned-trigger:focus-visible) {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.composer-pinned-trigger {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.composer-pinned-trigger > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-pinned-trigger:focus-visible { outline: none; box-shadow: none; color: var(--fg); }
+.composer-pinned-trigger:disabled { opacity: 0.48; cursor: not-allowed; }
+.composer-pinned-unpin { width: 16px; height: 16px; }
+@media (hover: hover) {
+  .composer-pinned-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
+}
+
+/* 队列面板（可见 / 促进补充 / 撤回编辑 / 取消） */
+.composer-queue-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  font-size: 12px;
+}
+.composer-queue-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.composer-queue-toggle {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fg-secondary);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.composer-queue-toggle:focus-visible {
+  outline: none;
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+  border-radius: var(--radius-xs);
+}
+.composer-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.composer-queue-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+}
+.composer-queue-badge { flex-shrink: 0; font-size: 10.5px; }
+.composer-queue-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg);
+}
+.composer-queue-meta {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+}
+.composer-queue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.composer-upload-task-chip.is-failed {
+  border-color: var(--err);
+  background: var(--err-bg);
+}
+
+.composer-quick-triggers {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
 /* 输入框下方遥测与上下文状态行 */
 .composer-status-row {
   display: flex;
@@ -506,6 +701,45 @@ button.attachment-chip:focus-visible:not(:disabled),
 }
 .composer-status-row:not(:has(.composer-duration-status)):not(:has(.composer-status-slot:not(:empty))),
 .composer-status-row:not(:has(.composer-duration-status)):has([data-plugin-id]):not(:has([data-plugin-id]:not(:empty))) { display: none; }
+.composer-env-telemetry-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding: 2px 12px 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--fg-muted);
+  min-width: 0;
+}
+.composer-env-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+  color: var(--fg-muted);
+}
+.composer-env-telemetry-node,
+.composer-env-telemetry-cwd {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.composer-env-telemetry-cwd { max-width: 240px; }
+.composer-env-telemetry-cwd > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-mode-badge {
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--fg-subtle);
+  margin-left: auto;
+}
 .composer-status-row .composer-duration-status {
   order: -1;
   display: inline-flex;
@@ -521,7 +755,16 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-status-row .composer-status-slot > *,
 .composer-status-row .composer-status-slot > [data-plugin-id] > * { flex-shrink: 0; }
 
-.composer-toolbar-left,
+.composer-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  line-height: normal;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.composer-toolbar-left::-webkit-scrollbar { display: none; }
 .composer-toolbar-right { display: flex; align-items: center; gap: 4px; min-width: 0; line-height: normal; }
 .composer-toolbar-right { justify-content: flex-end; }
 .composer-toolbar-left > button, .composer-extras, .composer-toolbar-right > button { flex-shrink: 0; }
@@ -530,9 +773,33 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-toolbar .btn-send.btn-primary { background: var(--fg); border-color: transparent; color: var(--fg-on-solid); }
 .composer-toolbar .btn-send.btn-primary:disabled { opacity: 1; background: var(--bg-muted); color: var(--fg-subtle); }
 
-/* 忙态停止钮与分体发送按钮（分体视觉由 @helmx/ui <SplitButton> 统一承载） */
+/* 忙态停止钮、1-tap 排队钮与分体发送按钮（分体视觉由 @helmx/ui <SplitButton> 统一承载） */
 .composer-busy-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.composer-busy-queue-btn { flex-shrink: 0; }
 .composer-busy-dropdown-content { min-width: 240px; }
+
+@media (max-width: 680px) {
+  .composer-picker-root { max-width: 170px; }
+  .composer-busy-queue-btn { padding-inline: 8px; }
+}
+@media (hover: none) and (pointer: coarse) {
+  .composer-toolbar .btn,
+  .composer-toolbar .btn-icon-sm,
+  .composer-toolbar .btn-icon-md {
+    min-height: 34px;
+  }
+  .composer-quick-trigger-btn,
+  .composer-history-trigger,
+  .composer-expand-btn {
+    min-width: 34px;
+  }
+}
+:root[data-helmx-keyboard-open='true'] .composer-shell {
+  padding-bottom: max(6px, env(safe-area-inset-bottom));
+}
+:root[data-helmx-keyboard-open='true'] .composer-status-row {
+  display: none;
+}
 .composer-starter-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .composer-starter-model-badge { font-size: 10.5px; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-starter-slot-badge { font-size: 10.5px; }
