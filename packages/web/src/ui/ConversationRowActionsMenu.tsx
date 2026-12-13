@@ -41,6 +41,8 @@ import { patchConversationArchived } from '../shell/archive-ops.js'
 import {
   isConversationArchivable,
   isConversationDeletable,
+  isConversationPinnable,
+  isConversationRenamable,
 } from '../shell/sidebar-model.js'
 
 /** 调用方注入的通用前置菜单动作（渲染于宿主归档/删除动作之前）。 */
@@ -56,6 +58,7 @@ export function ConversationRowActionsMenu({
   conversation,
   enableDelete = false,
   prependItems,
+  onRequestRename,
   triggerTabIndex,
   contextMenu,
 }: {
@@ -68,16 +71,19 @@ export function ConversationRowActionsMenu({
   /** 通用前置动作（视图速览/分屏等）：仅 prependItems 时菜单也渲染；
    * 其后还有任何宿主/删除动作时自动补一条分隔线。 */
   prependItems?: ReadonlyArray<RowMenuPrependItem>
+  /** 可选就地重命名回调（由调用方行组件接管输入框焦点）。 */
+  onRequestRename?: () => void
   /** 可选坐标右键菜单绑定（来自 `useContextMenuTrigger().menuProps`），与 `···` 按钮共享单份菜单项与业务态。 */
   contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const [buttonOpen, setButtonOpen] = useState(false)
+  const [pinning, setPinning] = useState(false)
   const [archiving, setArchiving] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
-  const deleteConfirmOpeningRef = useRef(false)
+  const suppressCloseFocusRestoreRef = useRef(false)
 
   const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
   const effectiveButtonOpen = buttonOpen && !contextMenuOpen
@@ -86,9 +92,11 @@ export function ConversationRowActionsMenu({
     if (contextMenuOpen) setButtonOpen(false)
   }, [contextMenuOpen])
 
-  // 宿主归档动作可达性：人类自有的根会话可归档；已归档会话始终提供恢复
+  // 宿主归档与置顶动作可达性：人类自有的根会话可置顶/归档；已归档会话始终提供恢复
   // （当前会话若已归档，仍须提供恢复入口）。
   const archived = isConversationArchived(conversation)
+  const canPin = isConversationPinnable(conversation)
+  const canRename = onRequestRename !== undefined && isConversationRenamable(conversation)
   const hostArchiveAction: 'archive' | 'restore' | null = isConversationArchivable(conversation)
     ? archived
       ? 'restore'
@@ -96,7 +104,8 @@ export function ConversationRowActionsMenu({
     : null
   const canDelete = enableDelete && isConversationDeletable(conversation)
   const hasPrependItems = prependItems !== undefined && prependItems.length > 0
-  const hasFollowingActions = hostArchiveAction !== null || canDelete
+  const hasHostItems = canPin || canRename || hostArchiveAction !== null
+  const hasFollowingActions = hasHostItems || canDelete
 
   if (
     !hasConversationRowActions({
@@ -116,6 +125,34 @@ export function ConversationRowActionsMenu({
   const handleButtonOpenChange = (nextOpen: boolean): void => {
     if (nextOpen) contextMenu?.onClose()
     setButtonOpen(nextOpen)
+  }
+
+  const runHostPinAction = async (): Promise<void> => {
+    if (pinning || !canPin) return
+    const nextPinned = !conversation.pinned
+    setPinning(true)
+    try {
+      await conversationsApi.patch(conversation.id, { pinned: nextPinned })
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: nextPinned ? t('shell.sidebar.pinnedTitle') : t('shell.sidebar.unpinnedTitle'),
+        body: conversation.title || t('shell.conversationFallback', { id: conversation.id }),
+      })
+      closeMenus()
+    } catch (err) {
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        title: t('shell.sidebar.pinFailed'),
+        body: t('conv.row.errorBody', {
+          id: conversation.id,
+          error: err instanceof Error ? err.message : String(err),
+        }),
+      })
+    } finally {
+      setPinning(false)
+    }
   }
 
   const runHostArchiveAction = async (): Promise<void> => {
@@ -172,6 +209,39 @@ export function ConversationRowActionsMenu({
           {hasFollowingActions && <DropdownMenuSeparator className="popover-separator" />}
         </>
       )}
+      {canPin && (
+        <DropdownMenuItem
+          disabled={pinning}
+          title={conversation.pinned ? t('shell.sidebar.unpinConversation') : t('shell.sidebar.pinConversation')}
+          onSelect={() => {
+            void runHostPinAction()
+          }}
+        >
+          <span className="pane-more-item-label">
+            <HelmxIcon
+              name={pinning ? 'loader' : conversation.pinned ? 'pin-off' : 'pin'}
+              size={13}
+              className={pinning ? 'spin-slow' : undefined}
+            />
+            {conversation.pinned ? t('shell.sidebar.unpinConversation') : t('shell.sidebar.pinConversation')}
+          </span>
+        </DropdownMenuItem>
+      )}
+      {canRename && (
+        <DropdownMenuItem
+          title={t('shell.sidebar.renameConversation')}
+          onSelect={() => {
+            suppressCloseFocusRestoreRef.current = true
+            closeMenus()
+            onRequestRename?.()
+          }}
+        >
+          <span className="pane-more-item-label">
+            <HelmxIcon name="edit-3" size={13} />
+            {t('shell.sidebar.renameConversation')}
+          </span>
+        </DropdownMenuItem>
+      )}
       {hostArchiveAction !== null && (
         <DropdownMenuItem
           disabled={archiving}
@@ -196,14 +266,14 @@ export function ConversationRowActionsMenu({
       )}
       {canDelete && (
         <>
-          {hostArchiveAction !== null && <DropdownMenuSeparator className="popover-separator" />}
+          {hasHostItems && <DropdownMenuSeparator className="popover-separator" />}
           <DropdownMenuItem
             className="popover-item popover-item-danger"
             danger
             disabled={deleting}
             title={t('conv.pane.deleteConfirmDesc')}
             onSelect={() => {
-              if (effectiveButtonOpen) deleteConfirmOpeningRef.current = true
+              suppressCloseFocusRestoreRef.current = true
               setDeleteConfirmOpen(true)
             }}
           >
@@ -237,8 +307,8 @@ export function ConversationRowActionsMenu({
             align="end"
             sideOffset={4}
             onCloseAutoFocus={(event) => {
-              if (deleteConfirmOpeningRef.current) {
-                deleteConfirmOpeningRef.current = false
+              if (suppressCloseFocusRestoreRef.current) {
+                suppressCloseFocusRestoreRef.current = false
                 event.preventDefault()
               }
             }}
@@ -252,6 +322,12 @@ export function ConversationRowActionsMenu({
           {...contextMenu}
           className="pane-more-popover"
           aria-label={menuAriaLabel}
+          onCloseAutoFocus={(event) => {
+            if (suppressCloseFocusRestoreRef.current) {
+              suppressCloseFocusRestoreRef.current = false
+              event.preventDefault()
+            }
+          }}
         >
           {menuItems}
         </PointDropdownMenu>

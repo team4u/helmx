@@ -740,3 +740,201 @@
 @media (hover: none) {
   .sidebar-status-slot { width: 14px; }
 }
+
+/* 置顶指示、就地重命名、批量快捷操作与定位高亮 */
+.sidebar-overview-section-pin,
+.sidebar-pin-indicator {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.sidebar-overview-section-pin { opacity: 0.85; }
+.nav-item:has(.sidebar-rename-input:focus-visible),
+.nav-item.is-renaming {
+  background: var(--bg-hover);
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+.sidebar-rename-input {
+  flex: 1;
+  min-width: 0;
+}
+.sidebar-rename-input .helmx-input-field:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.btn.sidebar-group-batch-check {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+  color: var(--fg-subtle);
+  flex-shrink: 0;
+}
+.btn.sidebar-group-batch-check.is-all-selected {
+  color: var(--accent);
+  background: var(--accent-bg);
+}
+.btn.sidebar-group-batch-check:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+.sidebar-batch-quick-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0 0 6px;
+}
+
+.nav-item.sidebar-overview-item.is-located,
+.nav-item.sidebar-overview-descendant.is-located {
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+/* 行内触屏左右滑手势（左滑归档 / 右滑置顶） */
+.sidebar-swipe-row {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+}
+.sidebar-swipe-backdrop {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  font-weight: 500;
+  pointer-events: none;
+  border: 1px solid transparent;
+}
+.sidebar-swipe-left {
+  justify-content: flex-end;
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+.sidebar-swipe-left.is-ready { border-color: var(--warn-border); }
+.sidebar-swipe-right {
+  justify-content: flex-start;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.sidebar-swipe-right.is-ready { border-color: var(--accent-border); }
+.sidebar-swipe-cue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.nav-item.sidebar-overview-item {
+  touch-action: pan-y;
+}
+.nav-item.sidebar-overview-item.is-swiping {
+  transition: none;
+  background: var(--nav-row-bg, var(--bg-elevated));
+}
+
+/* 悬停上下文预览卡片 */
+.helmx-tooltip-content.sidebar-hover-preview-tooltip {
+  white-space: normal;
+  min-width: 220px;
+  max-width: 300px;
+  padding: 8px 10px;
+  line-height: 1.4;
+}
+.sidebar-hover-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sidebar-hover-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.sidebar-hover-preview-pin {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.sidebar-hover-preview-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-hover-preview-id {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+.sidebar-hover-preview-status {
+  font-size: 11px;
+  color: var(--fg-secondary);
+}
+.sidebar-hover-preview-facts {
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.sidebar-hover-preview-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11px;
+  min-width: 0;
+}
+.sidebar-hover-preview-key {
+  flex-shrink: 0;
+  color: var(--fg-muted);
+  font-size: 10.5px;
+}
+.sidebar-hover-preview-val {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sidebar-hover-preview-snippet {
+  padding-top: 3px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--fg-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+.sidebar-hover-preview-snippet .sidebar-hover-preview-key {
+  margin-right: 5px;
+}
+.sidebar-hover-preview-time {
+  font-size: 10.5px;
+  color: var(--fg-muted);
+}
+
+@media (hover: hover) {
+  .btn.sidebar-group-batch-check:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nav-item,
+  .sidebar-group-by-btn,
+  .sidebar-overview-section-toggle,
+  .sidebar-overview-desc-toggle,
+  .sidebar-view-all-btn {
+    transition: none;
+  }
+}
