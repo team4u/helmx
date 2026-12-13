@@ -14,7 +14,15 @@ import { mkdtempSync, rmSync, existsSync, writeFileSync, mkdirSync, symlinkSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import assert from 'node:assert/strict'
-import { HelmxError, type ConversationSummary, type PluginDefinition } from '@helmx/protocol'
+import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  HelmxError,
+  createExternalMcpActionToolResolver,
+  type ConversationSummary,
+  type ExternalAgentContextCapability,
+  type McpProjectableAction,
+  type PluginDefinition,
+} from '@helmx/protocol'
 import { PluginHost, type PluginDocStore, type PluginHostBackend } from '@helmx/kernel'
 import { ProfileService } from '@helmx/platform'
 import {
@@ -574,6 +582,227 @@ test('L1 主题记忆：parseTopicMarkdown / CRUD / search / 8k+32篇上限 / �
     writeFileSync(outsideFile, 'secret')
     symlinkSync(outsideFile, join(dir, 'profiles', 'assistant', 'memory', 'evil-link.md'))
     await expectErr(() => invokeMem(host, 'get', { profileId: 'assistant', topic: 'evil-link' }), 'memory_path_escape', 403)
+  } finally {
+    await host.dispose().catch(() => {})
+  }
+})
+
+test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: memory 按直出/元工具投影、断连静默、冷启动与子会话边界提供无泄露上下文', async (t) => {
+  const dir = useTempDir(t, 'helmx-memory-ext-ctx-')
+  const docs = new MemoryDocStore()
+  const { host, store } = await setup(dir, [], docs)
+  const forbiddenNativeNames = ['update_memory', 'run_action', 'load_skill', 'ask_user', 'plan_save', 'plan_propose', '<available_actions>']
+  const assertNoNativeLeak = (blocks: ReadonlyArray<{ text: string }>) => {
+    const joined = blocks.map((b) => b.text).join('\n')
+    for (const token of forbiddenNativeNames) {
+      assert.equal(joined.includes(token), false, `external memory context must not leak native token '${token}':\n${joined}`)
+    }
+  }
+
+  try {
+    const providers = host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)
+    assert.equal(providers.length, 1)
+    assert.equal(providers[0]!.pluginId, MEMORY_PLUGIN_ID)
+    const cap = providers[0]!.impl
+
+    const memoryActions: McpProjectableAction[] = ['get', 'search', 'set', 'delete'].map((id) => ({
+      pluginId: MEMORY_PLUGIN_ID,
+      id,
+      exposeAsTool: false,
+    }))
+    const directMcp = createExternalMcpActionToolResolver(memoryActions, true)
+    const metaMcp = createExternalMcpActionToolResolver(
+      [
+        ...memoryActions,
+        ...Array.from({ length: 12 }, (_, i) => ({ pluginId: 'builtin:extra', id: `act_${i}`, exposeAsTool: false })),
+      ],
+      true,
+    )
+    const disconnectedMcp = createExternalMcpActionToolResolver(memoryActions, false)
+    const conv = makeConversation(1, 'assistant')
+
+    // 1) Uninitialized cold start initializes MEMORY.md; blank MEMORY.md: disconnected -> [] (zero noise), connected -> short <memory_guide>
+    const initColdStart = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.equal(initColdStart.length, 1)
+    assert.equal(initColdStart[0]!.id, 'memory.content')
+    assert.ok(initColdStart[0]!.text.startsWith('<memory>\n# Memory'))
+    assertNoNativeLeak(initColdStart)
+
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '' })
+    const blankDisconnected = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.deepEqual(blankDisconnected, [])
+
+    const blankConnected = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: directMcp,
+    })
+    assert.equal(blankConnected.length, 1)
+    assert.equal(blankConnected[0]!.scope, 'session_open')
+    assert.equal(blankConnected[0]!.priority, 100)
+    assert.ok(blankConnected[0]!.text.includes('<memory_guide>'))
+    assert.ok(blankConnected[0]!.text.includes('memory_get'))
+    assert.ok(blankConnected[0]!.text.includes('memory_set'))
+    assertNoNativeLeak(blankConnected)
+
+    // 2) Populated L0 + L1 topics: direct vs meta vs disconnected
+    await invokeMem(host, 'set', { profileId: 'assistant', text: '- Prefer concise Chinese replies.' })
+    await invokeMem(host, 'set', {
+      profileId: 'assistant',
+      topic: 'deploy-notes',
+      description: 'Hub 3202 deployment facts',
+      text: 'Port 3202 is reserved for Hub.',
+    })
+
+    const directBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: directMcp,
+    })
+    assert.equal(directBlocks.length, 2)
+    assert.ok(directBlocks.every((b) => b.scope === 'session_open' && b.priority === 100))
+    const directMem = directBlocks.find((b) => b.id === 'memory.content')!
+    const directTopics = directBlocks.find((b) => b.id === 'memory.topics')!
+    assert.ok(directMem.text.includes('<memory>\n- Prefer concise Chinese replies.\n</memory>'))
+    assert.ok(directMem.text.includes('`memory_get`'))
+    assert.ok(directMem.text.includes('`memory_search`'))
+    assert.ok(directMem.text.includes('`memory_set`'))
+    assert.ok(directMem.text.includes('`memory_delete`'))
+    assert.ok(directTopics.text.includes('<memory_topics>'))
+    assert.ok(directTopics.text.includes('- `deploy-notes`: Hub 3202 deployment facts'))
+    assertNoNativeLeak(directBlocks)
+
+    const metaBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: metaMcp,
+    })
+    const metaMem = metaBlocks.find((b) => b.id === 'memory.content')!
+    assert.ok(metaMem.text.includes('helmx_action({ actionId: "builtin:memory.get", ... })'))
+    assert.ok(metaMem.text.includes('helmx_action({ actionId: "builtin:memory.search", ... })'))
+    assert.ok(metaMem.text.includes('helmx_action({ actionId: "builtin:memory.set", ... })'))
+    assert.ok(metaMem.text.includes('helmx_action({ actionId: "builtin:memory.delete", ... })'))
+    assertNoNativeLeak(metaBlocks)
+
+    const readOnlySubsetMcp = createExternalMcpActionToolResolver(
+      [{ pluginId: MEMORY_PLUGIN_ID, id: 'get', exposeAsTool: false }],
+      true,
+    )
+    const subsetBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: true,
+      mcp: readOnlySubsetMcp,
+    })
+    const subsetMem = subsetBlocks.find((b) => b.id === 'memory.content')!
+    assert.ok(subsetMem.text.includes('`memory_get`'))
+    assert.equal(subsetMem.text.includes('memory_set'), false)
+    assert.equal(subsetMem.text.includes('memory_delete'), false)
+    assert.equal(subsetMem.text.includes('memory_search'), false)
+    assertNoNativeLeak(subsetBlocks)
+
+    const disconnectedBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.equal(disconnectedBlocks.length, 2)
+    assert.equal(
+      disconnectedBlocks.find((b) => b.id === 'memory.content')!.text,
+      '<memory>\n- Prefer concise Chinese replies.\n</memory>',
+    )
+    assert.equal(disconnectedBlocks.some((b) => b.text.includes('helmx_action') || b.text.includes('memory_get')), false)
+    assertNoNativeLeak(disconnectedBlocks)
+
+    // 3) Truncated L0 and deleted-after-init honesty without update_memory leakage
+    writeFileSync(join(dir, 'profiles', 'assistant', 'MEMORY.md'), 'A'.repeat(MAX_MEMORY_CHARS + 500))
+    const truncatedBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.ok(truncatedBlocks.find((b) => b.id === 'memory.content')!.text.includes('helmx note: MEMORY.md exceeds'))
+    assertNoNativeLeak(truncatedBlocks)
+
+    rmSync(join(dir, 'profiles', 'assistant', 'MEMORY.md'))
+    const missingBlocks = await cap.buildContext({
+      conversation: conv,
+      nodeId: 'local',
+      cwd: dir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.ok(missingBlocks.some((b) => b.id === 'memory.assets-missing'))
+    assertNoNativeLeak(missingBlocks)
+
+    // 4) Child conversation & non-top-level & disabled profile -> []
+    await store.updateMemory('assistant', 'restored', 'replace')
+    assert.deepEqual(
+      await cap.buildContext({
+        conversation: conv,
+        nodeId: 'local',
+        cwd: dir,
+        isTopLevel: false,
+        readOnly: false,
+        mcp: directMcp,
+      }),
+      [],
+    )
+    assert.deepEqual(
+      await cap.buildContext({
+        conversation: { ...conv, id: 9, parentConversationId: 1 },
+        nodeId: 'local',
+        cwd: dir,
+        isTopLevel: true,
+        readOnly: false,
+        mcp: directMcp,
+      }),
+      [],
+    )
+    await invokeMem(host, 'configure', { profileId: 'assistant', enabled: false })
+    assert.deepEqual(
+      await cap.buildContext({
+        conversation: conv,
+        nodeId: 'local',
+        cwd: dir,
+        isTopLevel: true,
+        readOnly: false,
+        mcp: directMcp,
+      }),
+      [],
+    )
   } finally {
     await host.dispose().catch(() => {})
   }

@@ -33,6 +33,18 @@ export const PLAN_MODE_SYSTEM_SECTION = [
   '</plan_mode>',
 ].join('\n')
 
+export const EXTERNAL_PLAN_MODE_SECTION = [
+  '<plan_mode>',
+  'You are currently in READ-ONLY Plan Mode until the user exits planning mode or approves execution.',
+  '1. Inspect and analyze only: you may read files, search code, and run strictly read-only inspection commands (`git status`/`log`/`diff`, read-only checks/queries). Do NOT edit, write, or delete files, redirect output into workspace files, run mutating commands, create git commits, or mutate external/host state.',
+  '2. Present a concise, structured, review-friendly plan in your reply covering:',
+  '   - **Goal**: problem statement, context, and expected outcome.',
+  '   - **Tradeoffs / Open Questions**: key assumptions, risks, and decisions needing user confirmation.',
+  '   - **Proposed Changes**: concrete step-by-step changes with exact repo-relative file paths and key symbols.',
+  '   - **Verification Plan**: exact automated tests and manual checks to run after implementation.',
+  '</plan_mode>',
+].join('\n')
+
 const PLAN_ONLY_TOOL_NAMES: ReadonlySet<string> = new Set([
   PLAN_TOOL_SAVE,
   PLAN_TOOL_PROPOSE,

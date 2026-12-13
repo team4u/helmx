@@ -14,8 +14,10 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   assertBoundedPresentationMeta,
+  createExternalMcpActionToolResolver,
   parseNonEmptyLocalizedText,
   type ArtifactMetadata,
   type AskCreateSpec,
@@ -27,6 +29,7 @@ import {
   type ConversationInit,
   type ConversationPatch,
   type ConversationSummary,
+  type ExternalAgentContextCapability,
   type LocalizedText,
   type PluginToolResultEnvelope,
   type PluginToolSpec,
@@ -1679,4 +1682,79 @@ test('builtin:plan.handoff: validates inputs/node/scope, prefers plan draft or a
   )
   assert.equal(h.deletedConversations.length, 1)
   h.setSendHandler(undefined)
+})
+
+test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID emits coversReadOnly turn_constraint only during eligible planning mode with zero native tool leakage', async (t) => {
+  const h = await openPlanHarness(t, {
+    seedConversations: [
+      makeConversationSummary({ id: 1, title: 'Top-level', cwd: '/repo', nodeId: 'local' }),
+      makeConversationSummary({ id: 2, title: 'Child', parentConversationId: 1, cwd: '/repo', nodeId: 'local' }),
+    ],
+  })
+  const providers = h.host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)
+  assert.equal(providers.length, 1)
+  assert.equal(providers[0]!.pluginId, PLAN_PLUGIN_ID)
+  const cap = providers[0]!.impl
+  const mcp = createExternalMcpActionToolResolver([], false)
+
+  // Normal mode -> []
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: h.conversations.get(1)!,
+      nodeId: 'local',
+      cwd: '/repo',
+      isTopLevel: true,
+      readOnly: false,
+      mcp,
+    }),
+    [],
+  )
+
+  // Enter planning mode -> emits concise <plan_mode> turn_constraint with coversReadOnly: true and zero native tool names
+  await h.act('set_mode', { conversationId: 1, mode: 'planning' })
+  const blocks = await cap.buildContext({
+    conversation: h.conversations.get(1)!,
+    nodeId: 'local',
+    cwd: '/repo',
+    isTopLevel: true,
+    readOnly: true,
+    mcp,
+  })
+  assert.equal(blocks.length, 1)
+  assert.equal(blocks[0]!.id, PLAN_MODE_SECTION_ID)
+  assert.equal(blocks[0]!.scope, 'turn_constraint')
+  assert.equal(blocks[0]!.priority, 100)
+  assert.equal(blocks[0]!.coversReadOnly, true)
+  assert.ok(blocks[0]!.text.includes('<plan_mode>') && blocks[0]!.text.includes('</plan_mode>'))
+  assert.ok(blocks[0]!.text.includes('READ-ONLY'))
+  for (const forbidden of ['ask_user', 'plan_save', 'plan_propose', 'run_action', 'update_memory', 'load_skill', '<available_actions>']) {
+    assert.equal(blocks[0]!.text.includes(forbidden), false, `plan external context must not leak '${forbidden}'`)
+  }
+
+  // Child conversation -> []
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: h.conversations.get(2)!,
+      nodeId: 'local',
+      cwd: '/repo',
+      isTopLevel: false,
+      readOnly: true,
+      mcp,
+    }),
+    [],
+  )
+
+  // Exit planning mode -> [] immediately
+  await h.act('set_mode', { conversationId: 1, mode: 'normal' })
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: h.conversations.get(1)!,
+      nodeId: 'local',
+      cwd: '/repo',
+      isTopLevel: true,
+      readOnly: false,
+      mcp,
+    }),
+    [],
+  )
 })
