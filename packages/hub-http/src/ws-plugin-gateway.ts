@@ -15,6 +15,7 @@
 import type { IncomingMessage, Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
+import { attachWsKeepalive } from '@helmx/env-io'
 import { HelmxError, type PluginChannelConnection } from '@helmx/protocol'
 import {
   PLUGIN_CHANNEL_DEFAULT_MAX_PAYLOAD_BYTES,
@@ -42,6 +43,10 @@ export interface PluginChannelGatewayOptions {
   readonly allowedWsOrigins?: readonly string[]
   /** Override first-frame auth timeout in ms (defaults to 10_000; primarily for deterministic tests). */
   readonly firstFrameTimeoutMs?: number
+  /** Override RFC 6455 ping keepalive interval in ms (defaults to 20_000; <= 0 disables). */
+  readonly keepaliveIntervalMs?: number
+  /** Override consecutive missed pongs before terminating idle dead sockets (defaults to 3). */
+  readonly keepaliveMaxMissedPongs?: number
   /** Optional text redactor for unexpected error logs. */
   readonly redactText?: (text: string) => string
 }
@@ -323,7 +328,7 @@ export function attachPluginChannelGateway(
   server: HttpServer,
   options: PluginChannelGatewayOptions,
 ): PluginChannelGatewayHandle {
-  const { plugins, allowedWsOrigins, redactText } = options
+  const { plugins, allowedWsOrigins, redactText, keepaliveIntervalMs, keepaliveMaxMissedPongs } = options
   const firstFrameTimeoutMs = options.firstFrameTimeoutMs ?? PLUGIN_WS_FIRST_FRAME_TIMEOUT_MS
   const wssByMaxPayload = new Map<number, WebSocketServer>()
   const openSockets = new Set<WebSocket>()
@@ -398,6 +403,10 @@ export function attachPluginChannelGateway(
         activeMaxPayloadBytes = grant.maxPayloadBytes
         adapter = createWsChannelConnection(ws)
         ws.send(JSON.stringify({ type: 'ok' }), { binary: false })
+        attachWsKeepalive(ws, {
+          ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
+          ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
+        })
 
         void grant.attach(adapter.conn).catch((err: unknown) => {
           if (err instanceof HelmxError) {

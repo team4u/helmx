@@ -5,7 +5,7 @@
 import type { Server as HttpServer } from 'node:http'
 import type { Duplex } from 'node:stream'
 import { WebSocketServer, createWebSocketStream, type WebSocket } from 'ws'
-import { decodeWsRawData } from '@helmx/env-io'
+import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io'
 import { HelmxError } from '@helmx/protocol'
 import { attachWsUpgradeRoute } from './ws-upgrade-route.js'
 
@@ -19,6 +19,8 @@ export interface NodeStreamGatewayConfig<THello extends { nodeId: string; token:
   readonly helloMaxBytes: number
   readonly helloTimeoutMs: number
   readonly streamHighWaterMark?: number
+  readonly keepaliveIntervalMs?: number
+  readonly keepaliveMaxMissedPongs?: number
   readonly log: (message: string) => void
   readonly idField: keyof THello & string
   readonly isHello: (data: unknown) => data is THello
@@ -50,7 +52,16 @@ export function attachNodeStreamGateway<THello extends { nodeId: string; token: 
   server: HttpServer,
   config: NodeStreamGatewayConfig<THello>,
 ): NodeStreamGatewayHandle {
-  const { label, path, helloMaxBytes, helloTimeoutMs, streamHighWaterMark, log } = config
+  const {
+    label,
+    path,
+    helloMaxBytes,
+    helloTimeoutMs,
+    streamHighWaterMark,
+    keepaliveIntervalMs,
+    keepaliveMaxMissedPongs,
+    log,
+  } = config
   const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 })
   let closing: Promise<void> | undefined
   const detachUpgradeRoute = attachWsUpgradeRoute(server, {
@@ -130,6 +141,10 @@ export function attachNodeStreamGateway<THello extends { nodeId: string; token: 
             ws.terminate()
             return
           }
+          attachWsKeepalive(ws, {
+            ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
+            ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
+          })
           const stream =
             streamHighWaterMark !== undefined
               ? createWebSocketStream(ws, { highWaterMark: streamHighWaterMark })

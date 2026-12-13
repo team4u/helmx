@@ -5,7 +5,7 @@
  */
 import type { Duplex } from 'node:stream';
 import { WebSocket, createWebSocketStream, type ClientOptions } from 'ws';
-import { decodeWsRawData } from '@helmx/env-io';
+import { attachWsKeepalive, decodeWsRawData } from '@helmx/env-io';
 
 const CONNECT_TIMEOUT_MS = 10_000;
 const FIRST_FRAME_TIMEOUT_MS = 15_000;
@@ -19,6 +19,8 @@ export interface OpenNodeWsStreamOptions {
   readonly signal?: AbortSignal;
   readonly wsOptions?: ClientOptions;
   readonly streamHighWaterMark?: number;
+  readonly keepaliveIntervalMs?: number;
+  readonly keepaliveMaxMissedPongs?: number;
   readonly mapRejectionCode: (record: { type: string; code?: unknown }) => string;
 }
 
@@ -27,8 +29,18 @@ function codedError(message: string, code: string): Error {
 }
 
 export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Duplex> {
-  const { label, wsUrl, helloPayload, isGenerationActive, signal, wsOptions, streamHighWaterMark, mapRejectionCode } =
-    options;
+  const {
+    label,
+    wsUrl,
+    helloPayload,
+    isGenerationActive,
+    signal,
+    wsOptions,
+    streamHighWaterMark,
+    keepaliveIntervalMs,
+    keepaliveMaxMissedPongs,
+    mapRejectionCode,
+  } = options;
   if (!isGenerationActive()) {
     return Promise.reject(codedError(`${label} transport unavailable (connection generation retired)`, 'aborted'));
   }
@@ -153,6 +165,10 @@ export function openNodeWsStream(options: OpenNodeWsStreamOptions): Promise<Dupl
         }
         detachHandshake();
         settled = true;
+        attachWsKeepalive(ws!, {
+          ...(keepaliveIntervalMs !== undefined ? { intervalMs: keepaliveIntervalMs } : {}),
+          ...(keepaliveMaxMissedPongs !== undefined ? { maxMissedPongs: keepaliveMaxMissedPongs } : {}),
+        });
         resolve(
           streamHighWaterMark !== undefined
             ? createWebSocketStream(ws!, { highWaterMark: streamHighWaterMark })

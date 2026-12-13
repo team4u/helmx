@@ -93,6 +93,9 @@ export function bridgeChildProcessToPipeStream(
     finished = true;
     duplex.removeListener('data', onDuplexData);
     duplex.removeListener('drain', onDuplexDrain);
+    duplex.removeListener('error', onTransportLost);
+    duplex.removeListener('end', onTransportLost);
+    duplex.removeListener('close', onTransportLost);
     options.onDone(graceful);
   };
 
@@ -262,6 +265,10 @@ export function bridgeChildProcessToPipeStream(
     finish(false);
   };
 
+  // `createWebSocketStream` sets `autoDestroy: false, emitClose: false`, so a clean WS Close from the
+  // peer or reverse proxy pushes EOF (`'end'`) without emitting `'close'` while writable is still open;
+  // listen to `'end'` as well so child processes are terminated and never leak as orphans.
   duplex.once('error', onTransportLost);
+  duplex.once('end', onTransportLost);
   duplex.once('close', onTransportLost);
 }

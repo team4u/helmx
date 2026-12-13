@@ -17,7 +17,8 @@ import path from 'node:path';
 import { Duplex, PassThrough, type Duplex as DuplexType } from 'node:stream';
 import http from 'node:http';
 import { createBirpc } from 'birpc';
-import { WebSocketServer } from 'ws';
+import type { AddressInfo } from 'node:net';
+import { WebSocketServer, type WebSocket } from 'ws';
 import { NODE_PIPE_FRAME, type NodeEnvRpcFunctions, type NodeRegisterInput } from '@helmx/protocol';
 import { waitFor } from '@helmx/test-kit';
 import { cleanupDir, makeTempDir } from '@helmx/test-kit/node';
@@ -421,6 +422,88 @@ test('DaemonConnectionManager advertises capabilities.pipeProcess, excludes deta
     await new Promise<void>((resolve) => nodeWss.close(() => resolve()));
     await new Promise<void>((resolve) => pipeWss.close(() => resolve()));
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    await cleanupDir(dir);
+  }
+});
+
+test('bridgeChildProcessToPipeStream terminates child and cleans activePipes on clean WS EOF (end without close)', async () => {
+  const dir = await makeTempDir('helmx-node-pipe-eof-');
+  const wss = new WebSocketServer({ port: 0 });
+  await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+  const { port } = wss.address() as AddressInfo;
+
+  let serverWs: WebSocket | undefined;
+  wss.on('connection', (ws) => {
+    ws.once('message', () => {
+      serverWs = ws;
+      ws.send(JSON.stringify({ type: 'ok' }));
+    });
+  });
+
+  let spawnedPid: number | undefined;
+  const server = createNodeEnvRpcServer({
+    defaultCwd: dir,
+    openPipeStream: (pipeId, signal) =>
+      openNodePipeStream({
+        pipeWsUrl: `ws://127.0.0.1:${port}`,
+        nodeId: 'n1',
+        token: 'n1:sec',
+        pipeId,
+        signal,
+        isGenerationActive: () => true,
+      }),
+  });
+
+  try {
+    const pidFile = path.join(dir, 'child.pid');
+    const res = await server.nodePipeOpen({
+      pipeId: 'eof-orphan-check',
+      command: process.execPath,
+      args: [
+        '-e',
+        `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`,
+      ],
+      cwd: dir,
+    });
+    assert.equal(res.ok, true);
+    await waitFor(
+      async () => {
+        try {
+          const text = (await fs.readFile(pidFile, 'utf8')).trim();
+          if (text !== '') {
+            spawnedPid = Number(text);
+            return Number.isInteger(spawnedPid) && spawnedPid > 0;
+          }
+        } catch {
+          // Wait until child writes PID.
+        }
+        return false;
+      },
+      { timeoutMs: 5_000 },
+    );
+    assert.ok(serverWs !== undefined);
+    assert.equal(server.getActivePipeCount(), 1);
+
+    // Simulate a reverse proxy or peer closing the WS cleanly (WS Close frame -> createWebSocketStream emits `'end'` only).
+    serverWs.close(1000, 'proxy idle timeout');
+
+    // Node daemon must react to `'end'`, clean up activePipes, and terminate the child process (zero orphan leak).
+    await waitFor(() => server.getActivePipeCount() === 0, { timeoutMs: 5_000 });
+    await waitFor(
+      () => {
+        try {
+          process.kill(spawnedPid!, 0);
+          return false;
+        } catch {
+          return true;
+        }
+      },
+      { timeoutMs: 5_000 },
+    );
+  } finally {
+    await server.dispose();
+    for (const c of wss.clients) c.terminate();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
     await cleanupDir(dir);
   }
 });

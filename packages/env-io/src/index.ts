@@ -45,6 +45,7 @@ export {
 } from '@helmx/protocol'
 export * from './path-containment.js'
 export * from './pipe-framing.js'
+export * from './ws-keepalive.js'
 export * from './text-edit.js'
 export * from './update/index.js'
 // NOTE: `hub-payload.ts` (tarball unpacking + payload staging + update-ready state, tar-dependent)

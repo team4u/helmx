@@ -16,6 +16,10 @@ export interface NodeTunnelGatewayOptions {
   path?: string
   /** First-frame hello timeout (ms), defaults to 10s (matching `/ws/node` gateway). */
   helloTimeoutMs?: number
+  /** Override RFC 6455 ping keepalive interval in ms (defaults to 20s; <= 0 disables). */
+  keepaliveIntervalMs?: number
+  /** Override consecutive missed pongs before terminating idle dead tunnels (defaults to 3). */
+  keepaliveMaxMissedPongs?: number
   log?: (message: string) => void
 }
 
@@ -45,6 +49,8 @@ export function attachNodeTunnelGateway(server: HttpServer, options: NodeTunnelG
     registry,
     path = '/ws/node-tunnel',
     helloTimeoutMs = DEFAULT_HELLO_TIMEOUT_MS,
+    keepaliveIntervalMs,
+    keepaliveMaxMissedPongs,
     log = (message: string) => console.error(`[helmx] node tunnel gateway: ${message}`),
   } = options
   return attachNodeStreamGateway<NodeTunnelHello>(server, {
@@ -52,6 +58,8 @@ export function attachNodeTunnelGateway(server: HttpServer, options: NodeTunnelG
     path,
     helloMaxBytes: HELLO_MAX_BYTES,
     helloTimeoutMs,
+    ...(keepaliveIntervalMs !== undefined ? { keepaliveIntervalMs } : {}),
+    ...(keepaliveMaxMissedPongs !== undefined ? { keepaliveMaxMissedPongs } : {}),
     log,
     idField: 'tunnelId',
     isHello,

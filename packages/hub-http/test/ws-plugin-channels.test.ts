@@ -16,7 +16,7 @@ import { WebSocket, type RawData } from 'ws'
 import { HelmxError, type PluginChannelConnection, type PluginDefinition } from '@helmx/protocol'
 import { PluginHost, ProcessTokenAuthority, SecretStash } from '@helmx/kernel'
 import { createPluginHostBackendFixture, MemoryDocStore } from '@helmx/kernel/testing'
-import { cleanupDir, makeTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, makeTempDir, waitFor } from '@helmx/test-kit/node'
 import {
   isWsOriginAllowed,
   startHub,
@@ -415,5 +415,64 @@ test('WS /ws/plugins gateway: Origin 403 gate, query ban, first-frame auth/timeo
     assert.equal((await staleClient.waitClose()).code, 4001)
   } finally {
     await env.close()
+  }
+})
+
+test('WS /ws/plugins gateway emits RFC 6455 ping keepalive strictly after { type: ok } auth while idle', async () => {
+  const { createServer } = await import('node:http')
+  const { attachPluginChannelGateway } = await import('../src/ws-plugin-gateway.js')
+  const server = createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address() as import('node:net').AddressInfo
+  const wsUrl = `ws://127.0.0.1:${addr.port}/ws/plugins/${encodeURIComponent('ext:ping')}/idle`
+
+  const gateway = attachPluginChannelGateway(server, {
+    plugins: {
+      consumeChannelTicket: (pluginId, channelId, ticket) => {
+        if (ticket !== 'valid-ticket') throw new HelmxError('invalid_channel_ticket', 'bad ticket', 401)
+        return {
+          pluginId,
+          channelId,
+          epoch: 1,
+          authKind: 'user',
+          grantedScope: {},
+          maxPayloadBytes: 64 * 1024,
+          attach: async () => undefined,
+        }
+      },
+    },
+    firstFrameTimeoutMs: 5_000,
+    keepaliveIntervalMs: 30,
+    keepaliveMaxMissedPongs: 3,
+  })
+
+  try {
+    const ws = new WebSocket(wsUrl)
+    let preAuthPings = 0
+    let postAuthPings = 0
+    let authed = false
+    ws.on('ping', () => {
+      if (authed) postAuthPings += 1
+      else preAuthPings += 1
+    })
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve())
+      ws.once('error', reject)
+    })
+    // Before auth: no keepalive pings should be sent.
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(preAuthPings, 0, 'unauthenticated plugin channel socket must not receive keepalive pings')
+
+    const okMsg = new Promise<string>((resolve) => ws.once('message', (raw) => resolve(raw.toString())))
+    ws.send(JSON.stringify({ type: 'auth', ticket: 'valid-ticket' }))
+    assert.deepEqual(JSON.parse(await okMsg), { type: 'ok' })
+    authed = true
+
+    await waitFor(() => postAuthPings >= 2, { timeoutMs: 2_000 })
+    assert.ok(postAuthPings >= 2, `expected >= 2 RFC 6455 pings on idle plugin WS, got ${postAuthPings}`)
+    ws.close()
+  } finally {
+    await gateway.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
   }
 })

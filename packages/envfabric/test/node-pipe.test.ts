@@ -582,3 +582,73 @@ test('envfabric public pipe framing re-exports: roundtrip 6 frame types, 256 KiB
   badHeader.writeUInt32BE(NODE_PIPE_MAX_FRAME_PAYLOAD_BYTES + 1, 1)
   assert.throws(() => new PipeFrameDecoder().push(badHeader), isProtocolError)
 })
+
+test('attachNodePipeGateway emits RFC 6455 ping keepalive strictly after { type: ok } auth while pipe is idle', async () => {
+  const server = http.createServer()
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const addr = server.address() as import('node:net').AddressInfo
+  const wsUrl = `ws://127.0.0.1:${addr.port}`
+  const registry = new NodeRegistry({ authenticate: () => true })
+  const gateway = attachNodePipeGateway(server, {
+    registry,
+    helloTimeoutMs: 5_000,
+    keepaliveIntervalMs: 30,
+    keepaliveMaxMissedPongs: 3,
+  })
+  const nodeToken = 'tok'
+  try {
+    let capturedPipeId = ''
+    await registerFakeNode(registry, 'keepalive-node', {
+      pipeProcess: true,
+      nodePipeOpen: async (input) => {
+        capturedPipeId = input.pipeId
+        return { ok: true, value: null }
+      },
+    })
+
+    // 1. Unauthenticated pipe WS must NOT receive keepalive pings before hello auth.
+    const unauthedWs = new WebSocket(`${wsUrl}/ws/node-pipe`)
+    let preAuthPings = 0
+    unauthedWs.on('ping', () => {
+      preAuthPings += 1
+    })
+    await new Promise<void>((resolve, reject) => {
+      unauthedWs.once('open', () => resolve())
+      unauthedWs.once('error', reject)
+    })
+    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(preAuthPings, 0, 'unauthenticated pipe socket must not receive keepalive pings')
+    unauthedWs.close()
+
+    // 2. Authenticated idle pipe WS receives periodic RFC 6455 pings without polluting data frames.
+    const openPromise = registry.openPipeProcess('keepalive-node', { command: 'cat', cwd: '/' })
+    await waitFor(() => capturedPipeId !== '', { timeoutMs: 3_000 })
+
+    const authedWs = new WebSocket(`${wsUrl}/ws/node-pipe`)
+    let postAuthPings = 0
+    let authed = false
+    authedWs.on('ping', () => {
+      if (authed) postAuthPings += 1
+    })
+    await new Promise<void>((resolve, reject) => {
+      authedWs.once('open', () => resolve())
+      authedWs.once('error', reject)
+    })
+    const okMsg = new Promise<string>((resolve) => authedWs.once('message', (raw) => resolve(raw.toString())))
+    authedWs.send(JSON.stringify({ pipeId: capturedPipeId, nodeId: 'keepalive-node', token: nodeToken }))
+    assert.deepEqual(JSON.parse(await okMsg), { type: 'ok' })
+    authed = true
+
+    const handle = await openPromise
+    await waitFor(() => postAuthPings >= 2, { timeoutMs: 2_000 })
+    assert.ok(postAuthPings >= 2, `expected >= 2 RFC 6455 pings on idle pipe, got ${postAuthPings}`)
+
+    handle.close()
+    authedWs.close()
+    await assert.rejects(handle.exited).catch(() => undefined)
+  } finally {
+    await gateway.close()
+    await registry.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
