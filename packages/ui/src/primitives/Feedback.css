@@ -40,7 +40,7 @@
   justify-content: center;
   text-align: center;
   padding: 32px 16px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   gap: 8px;
   min-height: 160px;
 }
