@@ -511,6 +511,8 @@ test('ToastOverlay Escape dismisses focused toast without interrupting non-focus
         })
       })
       assert.ok(document.activeElement === input, 'mounting a toast with action must not interrupt active input focus')
+      const toastItem = host.querySelector<HTMLElement>('.toast-item')!
+      assert.equal(toastItem.getAttribute('data-swipe-ignore'), 'true')
       const closeBtn = host.querySelector<HTMLButtonElement>('.toast-close-btn')!
       closeBtn.focus()
       await act(async () => {

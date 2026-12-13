@@ -118,6 +118,7 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             data-notice-id={n.id}
             data-level={n.level}
             data-compact={isCompact ? 'true' : undefined}
+            data-swipe-ignore="true"
             role={n.level === 'error' ? 'alert' : 'status'}
             className="toast-item"
             onMouseEnter={() => pauseNoticeTimer(n.id)}
