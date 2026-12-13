@@ -84,6 +84,9 @@ export function shallowEqualAuth(a: AuthSlice, b: AuthSlice): boolean {
     a.authenticated === b.authenticated &&
     a.authError === b.authError &&
     a.sseConnected === b.sseConnected &&
+    a.ssePhase === b.ssePhase &&
+    a.sseReconnectAttempt === b.sseReconnectAttempt &&
+    a.sseLastRecoveryMode === b.sseLastRecoveryMode &&
     a.connectionError === b.connectionError &&
     a.kernelBootId === b.kernelBootId
   )

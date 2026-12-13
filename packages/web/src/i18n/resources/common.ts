@@ -13,6 +13,7 @@ export const commonMessages = {
   'common.close': { en: 'Close', 'zh-CN': '关闭' },
   'common.collapse': { en: 'Collapse', 'zh-CN': '收起' },
   'common.retry': { en: 'Retry', 'zh-CN': '重试' },
+  'common.undo': { en: 'Undo', 'zh-CN': '撤销' },
   'common.cancel': { en: 'Cancel', 'zh-CN': '取消' },
   'common.save': { en: 'Save', 'zh-CN': '保存' },
   'common.download': { en: 'Download', 'zh-CN': '下载' },
