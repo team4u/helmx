@@ -262,7 +262,6 @@
 
 .helmx-tab-switcher-group-count {
   color: var(--fg-muted);
-  opacity: 0.8;
   flex-shrink: 0;
 }
 

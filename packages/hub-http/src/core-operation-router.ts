@@ -9,6 +9,7 @@
  * only path/query/body shaping, status codes and redaction.
  */
 import {
+  CORE_HTTP_ROUTES,
   HelmxError,
   isValidForwardId,
   isValidNodeId,
@@ -53,11 +54,15 @@ const CONVERSATION_STATE_SEQ_BODY_KEYS = new Set([
   'conversations.delete',
 ])
 
-const CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ = new Set([
-  'conversations.abort',
-  'conversations.continue',
-  'conversations.delete',
-])
+const CONVERSATION_NONE_BODY_WITH_OPTIONAL_SEQ = new Set<string>(
+  Object.entries(CORE_HTTP_ROUTES)
+    .filter(([, route]) =>
+      route.bodyMode === 'none' &&
+      'controlBodyFields' in route &&
+      route.controlBodyFields?.includes('expectedStateSeq') === true,
+    )
+    .map(([key]) => key),
+)
 
 const CORE_HTTP_CUSTOM_RESPONSE_TAG = Symbol('CoreOperationHttpCustomResponse')
 

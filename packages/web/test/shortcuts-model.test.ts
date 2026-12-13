@@ -408,6 +408,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       'nav:reopen-tab',
       'nav:exit-right-panel',
       'nav:toggle-sidebar',
+      'nav:focus-mode',
       'nav:open-shortcuts',
       'plugin:ext:gamma/new-terminal',
     ],
@@ -458,6 +459,7 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       'nav:reopen-tab',
       'nav:exit-right-panel',
       'nav:toggle-sidebar',
+      'nav:focus-mode',
       'nav:open-shortcuts',
     ],
   )

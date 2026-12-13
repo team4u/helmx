@@ -4,6 +4,7 @@
  */
 import { ConfirmDialog } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
+import { DeleteImpactSummary } from '../../shell/DeleteImpactSummary.js'
 
 /** Destructive action awaiting confirmation (null = no dialog). */
 export type ConversationConfirmAction = 'reset' | 'delete'
@@ -55,7 +56,11 @@ export function ConversationConfirmDialogs({
           onConfirmDelete()
         }}
         onCancel={() => onConfirmActionChange(null)}
-      />
+      >
+        {confirmAction === 'delete' ? (
+          <DeleteImpactSummary mode="single" targetIds={[conversationId]} />
+        ) : null}
+      </ConfirmDialog>
     </>
   )
 }

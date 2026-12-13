@@ -84,6 +84,8 @@ export interface CoreOperationHttpSpec {
   readonly queryParams?: readonly string[] | Readonly<Record<string, string>>
   /** How HTTP request bodies are parsed (`'none'` skips body parsing; `'optional'` defaults empty body to `{}`). */
   readonly bodyMode?: CoreOperationBodyMode
+  /** Optional CAS / control body fields forwarded even when `bodyMode === 'none'`. */
+  readonly controlBodyFields?: readonly string[]
   /** Extra headers added to the success HTTP response (e.g. `{ 'cache-control': 'no-store' }`). */
   readonly responseHeaders?: Readonly<Record<string, string>>
   /** Set to `false` to skip outbound SecretStash redaction (e.g. one-time plaintext token issuance). Defaults to `true`. */

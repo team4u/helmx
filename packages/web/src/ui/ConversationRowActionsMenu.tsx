@@ -38,6 +38,7 @@ import { conversationsApi } from '../lib/api.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { hasConversationRowActions } from '../overview/conversation-item-model.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
+import { DeleteImpactSummary } from '../shell/DeleteImpactSummary.js'
 import {
   isConversationArchivable,
   isConversationDeletable,
@@ -85,6 +86,7 @@ export function ConversationRowActionsMenu({
   const [deleting, setDeleting] = useState(false)
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false)
   const suppressCloseFocusRestoreRef = useRef(false)
+  const deletingRef = useRef(false)
 
   const contextMenuOpen = contextMenu !== undefined && contextMenu.point !== null
   const effectiveButtonOpen = buttonOpen && !contextMenuOpen
@@ -339,6 +341,8 @@ export function ConversationRowActionsMenu({
           confirmText={t('conv.pane.deleteConversation')}
           danger
           onConfirm={() => {
+            if (deletingRef.current) return
+            deletingRef.current = true
             setDeleteConfirmOpen(false)
             void (async () => {
               setDeleting(true)
@@ -360,12 +364,17 @@ export function ConversationRowActionsMenu({
                   body: err instanceof Error ? err.message : String(err),
                 })
               } finally {
+                deletingRef.current = false
                 setDeleting(false)
               }
             })()
           }}
           onCancel={() => setDeleteConfirmOpen(false)}
-        />
+        >
+          {deleteConfirmOpen ? (
+            <DeleteImpactSummary mode="single" targetIds={[conversation.id]} />
+          ) : null}
+        </ConfirmDialog>
       )}
     </>
   )

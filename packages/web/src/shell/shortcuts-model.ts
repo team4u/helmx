@@ -40,6 +40,7 @@ export type HelmxShortcutAction =
   | 'toggle-plus-menu'
   | 'focus-composer'
   | 'open-shortcuts'
+  | 'toggle-focus-mode'
 
 export interface HelmxShortcutDetail {
   action: HelmxShortcutAction
@@ -330,6 +331,17 @@ export function isAltShiftReopenTabKey(event: ShortcutKeyEventShape): boolean {
   )
 }
 
+export function isAltShiftFocusModeKey(event: ShortcutKeyEventShape): boolean {
+  return (
+    !isImeComposing(event, false) &&
+    Boolean(event.altKey) &&
+    Boolean(event.shiftKey) &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    (event.code === 'KeyF' || event.key.toLowerCase() === 'f')
+  )
+}
+
 export function isFocusRegionCycleKey(event: ShortcutKeyEventShape): -1 | 1 | null {
   if (isImeComposing(event, false)) return null
   if (event.altKey || event.ctrlKey || event.metaKey) return null
@@ -595,6 +607,7 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
       ['nav:reopen-tab', formatAltShiftShortcut('T'), 'modals.shortcuts.item.reopenTab'],
       ['nav:exit-right-panel', 'Esc', 'modals.shortcuts.item.exitRightPanel', 'modals.shortcuts.item.exitRightPanelDesc'],
       ['nav:toggle-sidebar', formatModShortcut('B'), 'modals.shortcuts.item.toggleSidebar'],
+      ['nav:focus-mode', formatAltShiftShortcut('F'), 'shell.focusMode.toggle', 'shell.focusMode.shortcutDesc'],
       ['nav:open-shortcuts', formatModShortcut('/'), 'modals.shortcuts.item.openShortcuts'],
     ],
     t,

@@ -508,6 +508,7 @@ export class HelmxExternalStore {
   getRightOpen = (): boolean => this.getState().nav.rightOpen
   getRightMaximized = (): boolean => this.getState().nav.rightMaximized
   getFocusedPanel = (): FocusedPanel => this.getState().nav.focusedPanel
+  getFocusMode = (): boolean => this.getState().nav.focusMode
   getActiveModal = (): ActiveModal => this.getState().nav.activeModal
   getLocationState = (): WorkspaceLocationState => this.getState().locationState
   getConversationBackgroundSlice = (): ConversationBackgroundSlice => this.getState().conversationBackground
@@ -960,6 +961,8 @@ export class HelmxExternalStore {
         rightMaximized: false,
         rightLocked: false,
         focusedPanel: 'primary',
+        focusMode: false,
+        focusModeSnapshot: null,
         primaryTarget: { kind: 'profiles' },
         workbenchTab: DEFAULT_WORKBENCH_TAB,
         workbenchParams: null,

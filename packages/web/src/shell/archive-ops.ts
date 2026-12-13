@@ -37,6 +37,20 @@ export function archiveSingleNoticeTag(conversationId: number): string {
   return `archive-single:${conversationId}`
 }
 
+/**
+ * Resolve the freshest non-deleted snapshot for archive Undo:
+ * - `live === undefined` (store reports the conversation was removed) -> `undefined` (never resurrect);
+ * - If `live.stateChangeSeq < acked.stateChangeSeq` (late SSE), prefer `acked` so quick Undo works;
+ * - Once `live.stateChangeSeq >= acked.stateChangeSeq`, prefer `live` so concurrent edits are seen.
+ */
+export function resolveUndoSnapshot(
+  live: ConversationSummary | undefined,
+  acked: ConversationSummary,
+): ConversationSummary | undefined {
+  if (live === undefined) return undefined
+  return live.stateChangeSeq >= acked.stateChangeSeq ? live : acked
+}
+
 /** Archive/restore PATCH for one conversation (idempotent; failures propagate for the caller to notice). */
 export async function patchConversationArchived(
   conv: Pick<ConversationSummary, 'id' | 'tags'>,
@@ -93,7 +107,8 @@ export async function executeSingleArchiveWithUndo({
       onAction: async () => {
         if (undone) return
         undone = true
-        const liveNow = getConversation !== undefined ? getConversation(conversation.id) : updated
+        const liveRaw = getConversation !== undefined ? getConversation(conversation.id) : updated
+        const liveNow = resolveUndoSnapshot(liveRaw, updated)
         if (liveNow === undefined) {
           pushNotice({
             type: 'notification',
@@ -197,24 +212,6 @@ export async function patchConversationsArchivedDetailed(
     outcome: { attempted: snapshots.length, fulfilled, rejected, firstError },
     succeeded,
   }
-}
-
-/**
- * Batch archive/restore: PATCH per conversation from the snapshot taken at call
- * time (allSettled aggregation, never silently swallowing errors). The caller
- * supplies the conversation snapshot as of execution (queried live from the
- * store); ids that no longer exist are simply skipped (the delete flow's own
- * notice already covers their fate).
- */
-export async function patchConversationsArchived(
-  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'tags'>>,
-  archived: boolean,
-): Promise<BatchArchiveOutcome> {
-  const { outcome } = await patchConversationsArchivedDetailed(
-    conversations.map((conv) => ({ ...conv, stateChangeSeq: 0 })),
-    archived,
-  )
-  return outcome
 }
 
 export type ArchiveBatchNotice = {
