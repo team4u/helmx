@@ -6,10 +6,21 @@
  * - 汇总顶栏「工作台」按钮总角标计数与最高优先级色调（warn > accent > neutral）；
  * - 解析当前有效激活页签（无效页签回退首个可用页签）。
  */
-import type { ArtifactKind, ArtifactMetadata, HelmxLocale, WorkbenchPanelBadgeSpec, WorkbenchPanelSpec } from '@helmx/protocol/browser'
-import { DEFAULT_HELMX_LOCALE, parseLocalizedText, resolveLocalizedText } from '@helmx/protocol/browser'
+import {
+  DEFAULT_HELMX_LOCALE,
+  isPluginSummaryActive,
+  parseLocalizedText,
+  resolveLocalizedText,
+  type ArtifactKind,
+  type ArtifactMetadata,
+  type ConversationSummary,
+  type HelmxLocale,
+  type PluginSummary,
+  type WorkbenchPanelBadgeSpec,
+  type WorkbenchPanelSpec,
+} from '@helmx/protocol/browser'
 import { createWebTranslator, type WebMessageTranslator } from '../i18n/catalog.js'
-import type { GroupedUiSpecs } from '../lib/types.js'
+import { matchesUiScope, type GroupedUiSpecs } from '../lib/types.js'
 
 export type WorkbenchBadgeTone = 'warn' | 'accent' | 'neutral'
 
@@ -276,4 +287,66 @@ export function artifactIconName(mimeType: string, kind: ArtifactKind): 'file-co
   }
   if (mime.startsWith('text/') || mime.includes('markdown')) return 'file-text'
   return 'file'
+}
+
+export interface ResolveWorkspaceChangesTabInput {
+  readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined
+  readonly plugins: ReadonlyArray<PluginSummary> | undefined
+  /** Active conversation summary for scope & cross-conversation verification. */
+  readonly conversation?: ConversationSummary | null
+  /** Optional target conversation ID passed in deep-link params (must match `conversation.id` when provided). */
+  readonly targetConversationId?: number
+}
+
+/**
+ * 统一发现当前会话可用的工作区变更工作台面板 Tab ID（基于协议显式声明 `purpose: 'workspace-changes'`）：
+ * - 零插件 ID 硬编码，严禁凭 `spec.id`、图标、布局/宽度外观或动作名猜测能力；
+ * - 面板必须显式声明 `spec.purpose === 'workspace-changes'`，且所属插件在运行时 `plugins` 快照中处于 active 状态；
+ * - 若传入 `targetConversationId`，必须存在同 ID 的活跃 `conversation` 上下文；若面板声明 `spec.scope`，必须通过 `matchesUiScope` 校验；
+ * - 多候选重复声明时按确定性优先级择优：宿主内置未托管插件（`managed === undefined`）优先，其次按 `spec.order ?? 50` 升序，同序保留注册先后。
+ */
+export function findWorkspaceChangesWorkbenchTab(
+  input: ResolveWorkspaceChangesTabInput,
+): string | undefined {
+  const { groupedUi, plugins, conversation, targetConversationId } = input
+  if (groupedUi === undefined || !Array.isArray(plugins) || plugins.length === 0) return undefined
+  if (
+    targetConversationId !== undefined &&
+    (conversation === undefined || conversation === null || conversation.id !== targetConversationId)
+  ) {
+    return undefined
+  }
+
+  const pluginById = new Map<string, PluginSummary>()
+  for (const plugin of plugins) {
+    pluginById.set(plugin.id, plugin)
+  }
+
+  const candidates: Array<{ tabId: string; builtIn: boolean; order: number; index: number }> = []
+  for (let index = 0; index < groupedUi.workbenchPanels.length; index += 1) {
+    const panel = groupedUi.workbenchPanels[index]!
+    if (panel.spec.purpose !== 'workspace-changes') continue
+    if (panel.spec.scope !== undefined) {
+      if (conversation === undefined || conversation === null || !matchesUiScope(conversation, panel.spec.scope)) {
+        continue
+      }
+    }
+    const plugin = pluginById.get(panel.pluginId)
+    if (plugin === undefined || !isPluginSummaryActive(plugin)) continue
+    candidates.push({
+      tabId: `plugin:${panel.pluginId}/${panel.spec.id}`,
+      builtIn: plugin.managed === undefined,
+      order: panel.spec.order ?? 50,
+      index,
+    })
+  }
+
+  candidates.sort((a, b) => {
+    const builtInDiff = Number(b.builtIn) - Number(a.builtIn)
+    if (builtInDiff !== 0) return builtInDiff
+    const orderDiff = a.order - b.order
+    if (orderDiff !== 0) return orderDiff
+    return a.index - b.index
+  })
+  return candidates[0]?.tabId
 }

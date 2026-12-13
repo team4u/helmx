@@ -335,6 +335,10 @@ export type WorkbenchPanelLayout = (typeof WORKBENCH_PANEL_LAYOUTS)[number]
 export const WORKBENCH_PANEL_WIDTHS = ['compact', 'wide'] as const
 export type WorkbenchPanelWidth = (typeof WORKBENCH_PANEL_WIDTHS)[number]
 
+/** Explicit semantic capability purpose for a `workbench.panel` (opt-in host discovery contract; avoids plugin-id or visual/layout heuristics). */
+export const WORKBENCH_PANEL_PURPOSES = ['workspace-changes'] as const
+export type WorkbenchPanelPurpose = (typeof WORKBENCH_PANEL_PURPOSES)[number]
+
 export interface WorkbenchPanelSpec extends UiSpecBase {
   label: LocalizedText
   icon?: string
@@ -343,6 +347,8 @@ export interface WorkbenchPanelSpec extends UiSpecBase {
   layout?: WorkbenchPanelLayout
   /** Preferred desktop right-stage width when first opened without a stored drag ratio (defaults to 'compact'). */
   preferredWidth?: WorkbenchPanelWidth
+  /** Explicit semantic capability purpose for host-to-workbench deep links (e.g. `'workspace-changes'`). */
+  purpose?: WorkbenchPanelPurpose
   /** Dynamic badge and status bar config (drives workbench drawer tab counts, footer summaries and the top bar "Workbench" aggregate badge). */
   badge?: WorkbenchPanelBadgeSpec
 }
@@ -693,6 +699,20 @@ function normalizeCommandSpec(baseUnknown: unknown, rawSpec: Record<string, unkn
   return spec
 }
 
+function isWorkbenchPanelPurpose(value: unknown): value is WorkbenchPanelPurpose {
+  return typeof value === 'string' && (WORKBENCH_PANEL_PURPOSES as readonly string[]).includes(value)
+}
+
+/** `UI_SURFACES['workbench.panel'].normalize`: strips unknown or non-string `purpose` values instead of trusting raw wire payloads. */
+function normalizeWorkbenchPanelSpec(baseUnknown: unknown, rawSpec: Record<string, unknown>): WorkbenchPanelSpec {
+  let spec = baseUnknown as WorkbenchPanelSpec
+  if (Object.hasOwn(rawSpec, 'purpose') && !isWorkbenchPanelPurpose(rawSpec['purpose'])) {
+    const { purpose: _ignored, ...rest } = spec
+    spec = rest
+  }
+  return spec
+}
+
 // ---------------------------------------------------------------------------
 // UI surface registry: the single descriptor every ctx.ui contract derives from
 // ---------------------------------------------------------------------------
@@ -730,7 +750,7 @@ export const UI_SURFACES = Object.freeze({
   'markdown.codeBlock': Object.freeze({ method: 'markdownCodeBlock', phase: 'late' }),
   'tool.view': Object.freeze({ method: 'toolView', phase: 'late' }),
   'composer.completer': Object.freeze({ method: 'composerCompleter', phase: 'late' }),
-  'workbench.panel': Object.freeze({ method: 'workbenchPanel', phase: 'late' }),
+  'workbench.panel': Object.freeze({ method: 'workbenchPanel', phase: 'late', normalize: normalizeWorkbenchPanelSpec }),
   commandPalette: Object.freeze({ method: 'command', phase: 'early', normalize: normalizeCommandSpec }),
   'settings.panel': Object.freeze({ method: 'settingsPanel', phase: 'late' }),
   'plugin.slot': Object.freeze({ method: 'slot', phase: 'early' }),

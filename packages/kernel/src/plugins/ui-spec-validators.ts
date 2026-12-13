@@ -339,6 +339,7 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
 const WORKBENCH_PANEL_RULES: readonly PathRule[] = [
   ['/layout', "layout must be 'padded' | 'full-bleed'", (c, id, s) => ({ pluginId: c.pluginId, id, layout: s['layout'] })],
   ['/preferredWidth', "preferredWidth must be 'compact' | 'wide'", (c, id, s) => ({ pluginId: c.pluginId, id, preferredWidth: s['preferredWidth'] })],
+  ['/purpose', "purpose must be 'workspace-changes'", (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] })],
   ...WORKBENCH_PANEL_BADGE_FIELDS.map<PathRule>((field) =>
     field === 'doc'
       ? ['/badge/doc', ' badge.doc must be non-empty string (subscribe this plugin public doc name)']
