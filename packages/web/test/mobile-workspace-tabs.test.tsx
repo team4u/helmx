@@ -411,6 +411,7 @@ describe('mobile-workspace-tabs', () => {
                   moreOpen={moreOpen}
                   onMoreOpenChange={setMoreOpen}
                   runAction={async () => {}}
+                  onToggleArchive={() => {}}
                   onRename={() => {}}
                   onNewThread={() => { newThreadCount += 1 }}
                   onOpenWorkbench={() => {}}

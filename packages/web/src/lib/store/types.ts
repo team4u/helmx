@@ -42,9 +42,9 @@ export interface AuthSlice {
   authenticated: boolean
   authError: string | null
   sseConnected: boolean
-  ssePhase?: SseConnectionPhase
-  sseReconnectAttempt?: number
-  sseLastRecoveryMode?: SseRecoveryMode | null
+  ssePhase: SseConnectionPhase
+  sseReconnectAttempt: number
+  sseLastRecoveryMode: SseRecoveryMode | null
   connectionError: string | null
   kernelBootId: string | null
 }

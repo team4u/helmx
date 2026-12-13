@@ -24,7 +24,6 @@ import {
 } from '@helmx/ui'
 import { conversationsApi } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
-import { patchConversationArchived } from '../../shell/archive-ops.js'
 import { isConversationDeletable } from '../../shell/sidebar-model.js'
 import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
 import { ConversationOutlinePopover } from '../ConversationOutlinePopover.js'
@@ -44,7 +43,7 @@ interface ConversationMoreMenuProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
-  onToggleArchive?: () => void
+  onToggleArchive: () => void
   onRename: () => void
   onNewThread: () => void
   onRequestReset: () => void
@@ -164,17 +163,7 @@ function ConversationMoreMenu({
             <DropdownMenuItem
               className="popover-item"
               disabled={actionPending !== null}
-              onSelect={() => {
-                if (onToggleArchive !== undefined) {
-                  onToggleArchive()
-                  return
-                }
-                void runAction(
-                  archived ? 'restore-archive' : 'archive',
-                  () => patchConversationArchived(conversation, !archived),
-                  archived ? t('conv.pane.restored') : t('conv.pane.archived'),
-                )
-              }}
+              onSelect={onToggleArchive}
             >
               <span className="pane-more-item-label">
                 <HelmxIcon
@@ -247,7 +236,7 @@ export interface ConversationPaneActionsProps {
   moreOpen: boolean
   onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
-  onToggleArchive?: () => void
+  onToggleArchive: () => void
   onRename: () => void
   onNewThread: () => void
   onOpenWorkbench: () => void

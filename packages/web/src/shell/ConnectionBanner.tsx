@@ -29,8 +29,8 @@ export function ConnectionBanner({
     authenticated,
     sseConnected,
     connectionError,
-    sseReconnectAttempt = 0,
-    sseLastRecoveryMode = null,
+    sseReconnectAttempt,
+    sseLastRecoveryMode,
   } = useAuthConnection()
   const { reconnectLive } = useStoreActions()
   const { t } = useWebLocale()
