@@ -1144,7 +1144,7 @@ test('Direction 9: PluginDetailDrawer renders dependency statuses, runtime expos
         pluginId: 'ext:notifier',
         pluginName: 'Notifier',
         enabled: true,
-        fields: [{ key: 'webhook_timeout', label: 'Webhook timeout' }],
+        fields: [{ key: 'webhook_timeout', label: 'Webhook timeout', type: 'number', secret: false, required: false }],
       },
     ],
   )

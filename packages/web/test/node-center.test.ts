@@ -1074,18 +1074,18 @@ test('P2-1：NodeCard 与 NodeDetailDrawer 在 node.tools 缺失或为空时如�
 test('Direction 9: NodeDetailDrawer validates customHubUrl & nodeId inline and filters large registered tools list', async () => {
   resetHappyDom()
   const tools = Array.from({ length: 10 }, (_, idx) => `node_tool_${idx}`)
-  const remoteNode: NodeInfo = {
+  const remoteNode = {
     id: 'worker-tools',
     kind: 'byom',
     online: true,
     tools,
-  }
+  } satisfies NodeInfo
   const origIssueToken = nodesApi.issueToken
   let issueCalls = 0
-  nodesApi.issueToken = (async (nodeId: string) => {
+  nodesApi.issueToken = async (nodeId) => {
     issueCalls += 1
     return { nodeId, token: 'tok', createdAt: 1 }
-  }) as typeof nodesApi.issueToken
+  }
 
   const mounted = await mountWithTestStore(
     drawerEl({ node: remoteNode, hubAccess: WILDCARD_HUB_ACCESS }),

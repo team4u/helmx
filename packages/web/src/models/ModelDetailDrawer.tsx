@@ -21,6 +21,7 @@ import {
   isProviderFilterEligible,
   listProviderDefaultCandidates,
   parseCustomModelIds,
+  resolveKnownModelProviderId,
   resolveModelErrorRemediation,
   validateCustomGatewayInput,
   validateProviderDrawerDraft,
@@ -425,10 +426,13 @@ export function ModelDetailDrawer({
     () => listProviderDefaultCandidates(provider, draft.models, catalogModels),
     [provider, draft.models, catalogModels],
   )
-  const providerPrefix = provider ? `${provider.id.toLowerCase()}/` : ''
+  const currentDefaultProviderId = resolveKnownModelProviderId(
+    modelDefaults?.defaultModel,
+    catalogModels,
+    modelDefaults?.modelTiers,
+  )
   const currentDefaultBelongsHere =
-    Boolean(modelDefaults?.defaultModel) &&
-    modelDefaults!.defaultModel!.toLowerCase().startsWith(providerPrefix)
+    provider !== null && currentDefaultProviderId?.toLowerCase() === provider.id.toLowerCase()
   const resolvedSelectedDefaultId =
     selectedDefaultId !== '' && defaultCandidates.some((c) => c.id === selectedDefaultId)
       ? selectedDefaultId
@@ -446,11 +450,20 @@ export function ModelDetailDrawer({
           hasModelsSynced:
             Boolean(asyncState.testResult?.success) ||
             (Boolean(provider?.configured) && (draft.models.length > 0 || defaultCandidates.length > 0)),
-          hasDefaultModel: Boolean(modelDefaults?.defaultModel),
+          hasDefaultModel: currentDefaultBelongsHere,
         },
         t,
       ),
-    [provider, isNewCustom, asyncState.testResult?.success, draft.models.length, defaultCandidates.length, modelDefaults?.defaultModel, t],
+    [
+      provider,
+      isNewCustom,
+      asyncState.testResult?.success,
+      draft.models.length,
+      defaultCandidates.length,
+      currentDefaultBelongsHere,
+      modelDefaults?.defaultModel,
+      t,
+    ],
   )
   const saveRemediation = asyncState.saveError ? resolveModelErrorRemediation(asyncState.saveError, t) : undefined
   const testRemediation =

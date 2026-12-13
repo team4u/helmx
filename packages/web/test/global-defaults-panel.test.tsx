@@ -625,6 +625,7 @@ test('Direction 9 (#154): GlobalDefaultsPanel preserves unsaved drafts across SS
     locale: 'en',
     models: CATALOG_MODELS,
     modelDefaults: {
+      modelTiers,
       defaultModel: 'openai/gpt-4o-mini',
       defaultThinkingLevel: 'medium',
       defaultCompactionModel: '',
@@ -664,7 +665,7 @@ test('Direction 9 (#154): GlobalDefaultsPanel preserves unsaved drafts across SS
     await actClick(container.querySelector<HTMLButtonElement>('#model-defaults-model')!)
     const popover = document.body.querySelector('.composer-model-popover')!
     const sonetOpt = [...popover.querySelectorAll<HTMLButtonElement>('button.composer-model-row-main')].find((b) =>
-      (b.textContent ?? '').includes('claude-3-7-sonnet'),
+      b.querySelector('.composer-model-row-name')?.textContent === 'claude-3-7-sonnet',
     )!
     await actClick(sonetOpt)
     assert.ok((container.querySelector('#model-defaults-model')?.textContent ?? '').includes('claude-3-7-sonnet'))
