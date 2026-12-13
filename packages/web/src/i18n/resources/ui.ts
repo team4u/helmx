@@ -36,4 +36,25 @@ export const uiMessages = {
   },
   'ui.editor.discardConfirm.confirm': { en: 'Discard changes', 'zh-CN': '放弃修改' },
   'ui.editor.discardConfirm.cancel': { en: 'Keep editing', 'zh-CN': '继续编辑' },
+
+  // Appearance preferences (`AppearanceMenuButton` / `AppearancePreferencesPanel`).
+  'ui.appearance.label': { en: 'Appearance', 'zh-CN': '外观偏好' },
+  'ui.appearance.title': { en: 'Appearance & Reading', 'zh-CN': '外观与阅读偏好' },
+  'ui.appearance.reset': { en: 'Reset', 'zh-CN': '恢复默认' },
+  'ui.appearance.themeLabel': { en: 'Theme', 'zh-CN': '主题配色' },
+  'ui.appearance.theme.system': { en: 'Auto', 'zh-CN': '跟随系统' },
+  'ui.appearance.theme.light': { en: 'Light', 'zh-CN': '浅色' },
+  'ui.appearance.theme.dark': { en: 'Dark', 'zh-CN': '深色' },
+  'ui.appearance.densityLabel': { en: 'Density', 'zh-CN': '界面密度' },
+  'ui.appearance.density.comfortable': { en: 'Comfortable', 'zh-CN': '舒适' },
+  'ui.appearance.density.standard': { en: 'Standard', 'zh-CN': '标准' },
+  'ui.appearance.density.compact': { en: 'Compact', 'zh-CN': '紧凑' },
+  'ui.appearance.fontSizeLabel': { en: 'Reading text size', 'zh-CN': '正文字号' },
+  'ui.appearance.fontSize.sm': { en: 'Small', 'zh-CN': '小' },
+  'ui.appearance.fontSize.md': { en: 'Default', 'zh-CN': '标准' },
+  'ui.appearance.fontSize.lg': { en: 'Large', 'zh-CN': '大' },
+  'ui.appearance.summary': {
+    en: '{density} · {fontSize} text',
+    'zh-CN': '{density} · {fontSize}字号',
+  },
 } satisfies MessageTable

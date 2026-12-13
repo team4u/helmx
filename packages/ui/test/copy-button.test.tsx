@@ -5,8 +5,8 @@
  */
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
-import React from 'react'
+import { test, vi } from 'vitest'
+import React, { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import { actClick, actEvent, flushMicrotasks, withMountedRoot } from './helpers/dom-harness.js'
 
@@ -186,6 +186,58 @@ test('CopyButton responsiveLabel wraps visible label in .pane-action-label in di
       },
     )
   } finally {
+    restoreClipboard()
+  }
+})
+
+test('CopyButton auto-resets copied (1500ms) and failed (2000ms) feedback states', async () => {
+  vi.useFakeTimers()
+  let shouldFail = false
+  const restoreClipboard = stubClipboard(async () => {
+    if (shouldFail) throw new Error('clipboard denied')
+  })
+
+  try {
+    await withMountedRoot(
+      e(CopyButton, { text: 'auto-reset', label: 'Copy', className: 'btn btn-secondary btn-sm' }),
+      async ({ host }) => {
+        const btn = host.querySelector<HTMLButtonElement>('button')!
+        await actClick(btn)
+        await flushMicrotasks(1)
+        assert.equal(btn.getAttribute('data-copied'), 'true')
+        assert.equal(btn.getAttribute('data-copy-failed'), null)
+
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1500)
+        })
+        await flushMicrotasks()
+        assert.equal(btn.getAttribute('data-copied'), null)
+        assert.equal(btn.getAttribute('aria-label'), 'Copy')
+
+        shouldFail = true
+        const doc = document as unknown as { execCommand?: (cmd: string) => boolean }
+        const origExec = doc.execCommand
+        doc.execCommand = () => false
+        try {
+          await actClick(btn)
+          await flushMicrotasks(1)
+          assert.equal(btn.getAttribute('data-copy-failed'), 'true')
+          assert.equal(btn.getAttribute('aria-label'), 'Copy failed')
+
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(2000)
+          })
+          await flushMicrotasks()
+          assert.equal(btn.getAttribute('data-copy-failed'), null)
+          assert.equal(btn.getAttribute('aria-label'), 'Copy')
+        } finally {
+          if (origExec !== undefined) doc.execCommand = origExec
+          else Reflect.deleteProperty(document, 'execCommand')
+        }
+      },
+    )
+  } finally {
+    vi.useRealTimers()
     restoreClipboard()
   }
 })
