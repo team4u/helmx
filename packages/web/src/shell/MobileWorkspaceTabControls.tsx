@@ -28,6 +28,7 @@ import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
+  useFocusMode,
   useGroupedUi,
   useHomeLandingPending,
   useLocationTargets,
@@ -39,6 +40,7 @@ import {
 } from '../lib/store-context.js'
 import { isSameResolvedTarget, SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
 import { useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { formatAltShiftShortcut } from './shortcuts-model.js'
 import {
   buildWorkspaceTabGroups,
   resolveBackgroundTabsStatusLight,
@@ -72,6 +74,7 @@ export function MobileWorkspaceTabControls({
 }: MobileWorkspaceTabControlsProps): ReactNode {
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const homeLandingPending = useHomeLandingPending()
+  const focusMode = useFocusMode()
   const { primaryTarget, rightOpen } = useLocationTargets()
   const rightStage = useRightStage()
   const workspaceTabs = useWorkspaceTabs()
@@ -90,6 +93,8 @@ export function MobileWorkspaceTabControls({
     reopenLastClosedWorkspaceTab,
     moveWorkspaceTabToRightStage,
     expandRightStage,
+    setFocusMode,
+    toggleFocusMode,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -298,6 +303,35 @@ export function MobileWorkspaceTabControls({
     )
   }, [showMobileTabs, tabCount, backgroundStatus, switcherOpen, setSwitcherOpen, t])
 
+  const topbarTrailing = useMemo<ReactNode>(() => {
+    if (!focusMode) return mobileTabButton
+    const exitLabel = t('shell.focusMode.exit')
+    const exitTooltip = t('shell.focusMode.exitWithShortcut', {
+      shortcut: formatAltShiftShortcut('F'),
+    })
+    const exitButton = (
+      <Button
+        variant="secondary"
+        size="sm"
+        className="focus-mode-exit-btn"
+        icon={<HelmxIcon name="minimize-2" size={13} />}
+        aria-label={exitLabel}
+        title={exitTooltip}
+        data-testid="focus-mode-exit-btn"
+        onClick={() => setFocusMode(false)}
+      >
+        <span className="pane-action-label">{exitLabel}</span>
+      </Button>
+    )
+    if (mobileTabButton === null) return exitButton
+    return (
+      <>
+        {exitButton}
+        {mobileTabButton}
+      </>
+    )
+  }, [focusMode, mobileTabButton, setFocusMode, t])
+
   const switcherLabels = useMemo<TabSwitcherDialogLabels>(
     () => ({
       title: t('shell.tabs.switcherTitle'),
@@ -340,9 +374,20 @@ export function MobileWorkspaceTabControls({
   const menuItems = useMemo<ReactNode>(() => {
     const hasBatchClose = hasClosableOthers || hasClosableAll
     const hasLeadingActions = canExpandCollapsedRight || canMoveActiveToRight || canReopenClosed
-    if (!hasLeadingActions && !hasBatchClose) return undefined
+    if (!focusMode && !hasLeadingActions && !hasBatchClose) return undefined
     return (
       <>
+        {focusMode && (
+          <DropdownMenuItem
+            icon="minimize-2"
+            onSelect={() => {
+              setSwitcherOpen(false)
+              toggleFocusMode()
+            }}
+          >
+            {t('shell.focusMode.exit')}
+          </DropdownMenuItem>
+        )}
         {canExpandCollapsedRight && (
           <DropdownMenuItem
             icon="panel-right-open"
@@ -376,7 +421,7 @@ export function MobileWorkspaceTabControls({
             {t('shell.tabs.reopenClosed')}
           </DropdownMenuItem>
         )}
-        {hasLeadingActions && hasBatchClose && <DropdownMenuSeparator />}
+        {hasBatchClose && <DropdownMenuSeparator />}
         {hasClosableOthers && (
           <DropdownMenuItem onSelect={handleSwitcherCloseOthers}>
             {t('shell.tabs.closeOthers')}
@@ -395,11 +440,13 @@ export function MobileWorkspaceTabControls({
       </>
     )
   }, [
+    focusMode,
     canExpandCollapsedRight,
     canMoveActiveToRight,
     canReopenClosed,
     hasClosableOthers,
     hasClosableAll,
+    toggleFocusMode,
     expandRightStage,
     moveWorkspaceTabToRightStage,
     reopenLastClosedWorkspaceTab,
@@ -411,7 +458,7 @@ export function MobileWorkspaceTabControls({
   ])
 
   return (
-    <ScreenTopbarTrailingContext.Provider value={mobileTabButton}>
+    <ScreenTopbarTrailingContext.Provider value={topbarTrailing}>
       {children}
       {showMobileTabs && (
         <TabSwitcherDialog

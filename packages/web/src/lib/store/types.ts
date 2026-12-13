@@ -32,6 +32,7 @@ import type {
 import type { StoreBootLocation } from '../url-hash-model.js'
 import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
+import type { FocusModeLayoutSnapshot } from '../../shell/focus-mode-model.js'
 
 export type StoreListener = () => void
 export type StoreUpdater<T> = T | ((prev: T) => T)
@@ -117,6 +118,8 @@ export interface NavSlice {
   rightLocked: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
+  focusMode: boolean
+  focusModeSnapshot: FocusModeLayoutSnapshot | null
   pendingEscAbortConversationId: number | null
   workbenchOpen: boolean
   workbenchTab: string

@@ -13,6 +13,7 @@
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate, UiStateStore } from '@helmx/ui'
 import type { ConversationSummary, HelmxLocale, PluginSummary, UiPreferences } from '@helmx/protocol/browser'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
+import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
 import { isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts } from '../../conversation/standby-model.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
@@ -40,6 +41,7 @@ import {
   rekeyPreCatalogScreenTabs,
   reopenClosedWorkspaceTab,
   reorderWorkspaceTab,
+  replaceWorkspaceTab,
   resolveLockedRightStageForTarget,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
@@ -53,6 +55,8 @@ import {
   type WorkspaceTabsControllerState,
 } from '../../shell/workspace-tabs-model.js'
 import {
+  activeRightStageFrame,
+  canPromoteRightFrame,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
@@ -63,7 +67,9 @@ import {
   pruneRightStageFrames,
   pruneRightStageMemory,
   removeConversationFromRightStage,
+  replaceRightStageTab,
   restoreRememberedRightStage,
+  rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   rightStagePlacementAfterDroppingFrames,
   setRememberedTabRightStage,
@@ -1468,6 +1474,106 @@ export class StoreWorkspaceTabsController {
     )
   }
 
+  private finalizeSwapWithRightStage(frameKey: string): void {
+    if (this.disposed || !this.store.getAuthenticated()) return
+    const state = this.getState()
+    const nav = this.store.getNavSlice()
+    const frame = nav.rightStage.tabs.find((item) => rightStageFrameKey(item) === frameKey)
+    if (frame === undefined || !canPromoteRightFrame(frame)) return
+    const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
+    if (incomingPrimary === null || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+
+    const outgoingPrimary = nav.primaryTarget
+    const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(outgoingPrimary)
+    const nextTabs = replaceWorkspaceTab(
+      state,
+      outgoingKey,
+      incomingPrimary,
+      this.buildCatalog(),
+      {
+        mode: 'pinned',
+        dynamicMetaByKey: this.tabs.dynamicMeta,
+        dirtyStandbyTabKeys: this.collectDirtyStandbyTabKeys(state),
+      },
+    )
+    const nextRightStage = replaceRightStageTab(nav.rightStage, frameKey, outgoingPrimary, { mode: 'pinned' })
+    const incomingKey = this.tabKeyOf(incomingPrimary)
+
+    this.store.runInBatch(() => {
+      if (outgoingKey !== incomingKey) {
+        this.tabs.rightMemory.delete(outgoingKey)
+      }
+      this.tabs.rightMemory.delete(incomingKey)
+      this.lockedAutoCollapsed = false
+      if (nextTabs !== state) this.deps.setWorkspaceTabs(nextTabs)
+      this.deps.patchNav({
+        primaryTarget: incomingPrimary,
+        rightStage: nextRightStage,
+        rightCollapsed: false,
+        rightMaximized: false,
+        focusedPanel: 'primary',
+        workbenchParams: null,
+        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
+      })
+      this.persistScene()
+    })
+  }
+
+  /**
+   * Swap the primary pane target with a swappable right-stage frame (`conversation` /
+   * `screen` / `overview` / `agent` / `settings`), enforcing dirty and close-guard checks
+   * before remounting either pane.
+   */
+  swapWithRightStage = (key?: string): void => {
+    const state = this.getState()
+    const nav = this.store.getNavSlice()
+    if (!nav.rightOpen) return
+    const frame =
+      key !== undefined
+        ? nav.rightStage.tabs.find((item) => rightStageFrameKey(item) === key)
+        : activeRightStageFrame(nav.rightStage)
+    if (frame === undefined || !canPromoteRightFrame(frame)) return
+    const frameKey = rightStageFrameKey(frame)
+    const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
+    if (incomingPrimary === null || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+
+    const t = createWebTranslator(this.store.getLocale())
+    if (getRightStageDirtyKeys().includes(frameKey)) {
+      this.store.pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('shell.split.swapBlockedDirtyTitle'),
+        body: t('shell.split.swapBlockedDirtyBody'),
+      })
+      return
+    }
+
+    const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(nav.primaryTarget)
+    const primaryTab = state.strip.tabs.find((tab) => tab.key === outgoingKey)
+    if (this.tabs.closeGuards.has(outgoingKey)) {
+      this.runCloseGuards(
+        [outgoingKey],
+        (allowed) => {
+          if (allowed.has(outgoingKey)) this.finalizeSwapWithRightStage(frameKey)
+        },
+      )
+      return
+    }
+    const hasDirtyPrimaryConversation =
+      nav.primaryTarget.kind === 'conversation' &&
+      getComposerDirtySummary().conversationIds.includes(nav.primaryTarget.conversationId)
+    if (primaryTab?.dirty === true || hasDirtyPrimaryConversation) {
+      this.store.pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('shell.split.swapBlockedDirtyTitle'),
+        body: t('shell.split.swapBlockedDirtyBody'),
+      })
+      return
+    }
+    this.finalizeSwapWithRightStage(frameKey)
+  }
+
   /** Public workspace-tab actions forwarded directly onto `HelmxStoreActions`. */
   get publicActions() {
     return {
@@ -1483,6 +1589,7 @@ export class StoreWorkspaceTabsController {
       reopenClosedWorkspaceTab: (key: string) => this.reopenClosedTab(key),
       reopenLastClosedWorkspaceTab: this.reopenLastClosedTab,
       moveWorkspaceTabToRightStage: this.moveTabToRightStage,
+      swapPrimaryAndRightTarget: this.swapWithRightStage,
     }
   }
 
