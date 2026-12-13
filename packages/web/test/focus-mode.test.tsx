@@ -268,4 +268,88 @@ describe('focus-mode & host layout controls', () => {
       assert.equal(rightFrame.conversationId, 1)
     }
   })
+
+  test('switching primary tab during Focus Mode isolates per-tab layouts, preserves rightMaximized & closed-right states', () => {
+    const store = makeTestStore({
+      authenticated: true,
+      conversations: [
+        makeConversation({ id: 1, title: 'Chat 1' }),
+        makeConversation({ id: 2, title: 'Chat 2' }),
+        makeConversation({ id: 3, title: 'Chat 3' }),
+      ],
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      rightStage: {
+        activeKey: 'overview',
+        tabs: [{ kind: 'overview' }],
+        mru: ['overview'],
+      },
+      rightCollapsed: false,
+      rightMaximized: true,
+      focusedPanel: 'split',
+    })
+
+    // 1. Entering Focus Mode from maximized right stage restores rightMaximized + split focus when exited on same tab
+    store.actions.setFocusMode(true)
+    assert.equal(store.getFocusMode(), true)
+    assert.equal(store.getRightOpen(), false)
+    assert.equal(store.getRightMaximized(), false)
+    store.actions.setFocusMode(false)
+    assert.equal(store.getRightOpen(), true)
+    assert.equal(store.getRightMaximized(), true)
+    assert.equal(store.getFocusedPanel(), 'split')
+
+    // 2. Switching to Tab 2 (empty right stage) while in Focus Mode must NOT leak Tab 1's layout onto Tab 2 upon exit
+    store.actions.setFocusMode(true)
+    store.actions.openTarget({ kind: 'conversation', conversationId: 2 })
+    assert.equal(store.getFocusMode(), true)
+    assert.equal(store.getRightStage().tabs.length, 0)
+    store.actions.setFocusMode(false)
+    assert.equal(store.getFocusMode(), false)
+    assert.equal(store.getRightOpen(), false)
+    assert.equal(store.getRightMaximized(), false)
+    assert.equal(store.getRightStage().tabs.length, 0)
+
+    // Switching back to Tab 1 still recovers Tab 1's open & maximized overview right stage
+    store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+    assert.equal(store.getRightOpen(), true)
+    assert.equal(store.getRightMaximized(), true)
+    assert.equal(store.getRightStage().tabs.length, 1)
+
+    // 3. Closing all right tabs while in Focus Mode prevents empty stage from reopening on exit
+    store.actions.setFocusMode(true)
+    store.actions.closeRightTab('overview')
+    assert.equal(store.getRightStage().tabs.length, 0)
+    store.actions.setFocusMode(false)
+    assert.equal(store.getRightOpen(), false)
+    assert.equal(store.getRightMaximized(), false)
+    assert.equal(store.getFocusedPanel(), 'primary')
+  })
+
+  test('App end-to-end: mouse click on workspace-tab-focus-btn and focus-mode-exit-btn restores trigger focus without stealing', async () => {
+    await harness.mountApp(
+      '#/c/1?right=overview',
+      () =>
+        harness.getHost()?.querySelector('[data-testid="workspace-tab-focus-btn"]') !== null &&
+        harness.getHost()?.querySelector('.helmx-right-pane:not([hidden])') !== null,
+      {
+        profiles: [{ id: 'assistant', name: 'Assistant' }],
+        conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+      },
+    )
+
+    const host = harness.getHost()!
+    const focusBtn = host.querySelector<HTMLButtonElement>('[data-testid="workspace-tab-focus-btn"]')!
+    // Mouse pointerdown capture without prior .focus()
+    await act(async () => {
+      focusBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await actClick(focusBtn)
+    await waitForCondition(() => host.querySelector('.helmx-shell.is-focus-mode') !== null)
+
+    const exitBtn = host.querySelector<HTMLButtonElement>('[data-testid="focus-mode-exit-btn"]')!
+    await actClick(exitBtn)
+    await waitForCondition(() => host.querySelector('.helmx-shell.is-focus-mode') === null)
+    const remountedFocusBtn = host.querySelector('[data-testid="workspace-tab-focus-btn"]')
+    assert.ok(document.activeElement === remountedFocusBtn)
+  })
 })
