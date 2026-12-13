@@ -297,7 +297,7 @@ describe('git-diff validators and -z parsers', () => {
         markdownCodeBlock: () => {},
         toolView: () => {},
         composerCompleter: () => {},
-        workbenchPanel: (spec) => {
+        workbenchPanel: (spec: WorkbenchPanelSpec) => {
           panels.push(spec)
         },
         command: () => {},
