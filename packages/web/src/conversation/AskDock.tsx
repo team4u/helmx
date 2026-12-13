@@ -37,7 +37,7 @@ function AskDockActive({
   )
   if (pending.length === 0) return null
   return (
-    <Stack gap="sm" className="ask-dock-stack">
+    <Stack gap="sm" className="ask-dock-stack" data-ask-count={pending.length}>
       {pending.map((ask, cardIndex) => (
         <AskCard
           key={ask.id}

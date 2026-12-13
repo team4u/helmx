@@ -4,6 +4,8 @@
 import { isPinnedOpenClick, isSplitOpenClick } from '@helmx/ui'
 import {
   resolveLocalizedText,
+  type ConversationDetail,
+  type ConversationLive,
   type ConversationSummary,
   type HelmxLocale,
   type LocalizedText,
@@ -16,8 +18,10 @@ import {
 } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { formatFullTimestamp, summarizeSingleLine } from '../lib/format.js'
 import type { PluginActivityLike } from '../lib/live-state.js'
 import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import type { OverviewCard } from '../overview/overview-model.js'
 import {
   collectQuickEntryScreenKeys,
   isQuickEntryScreenTarget,
@@ -150,6 +154,272 @@ export function isConversationArchivable(
   conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy' | 'tags'>,
 ): boolean {
   return conv.parentConversationId === undefined && (conv.ownedBy ?? 'human') === 'human'
+}
+
+export function isConversationPinnable(
+  conv: Pick<ConversationSummary, 'parentConversationId' | 'ownedBy'>,
+): boolean {
+  return conv.parentConversationId === undefined && (conv.ownedBy ?? 'human') === 'human'
+}
+
+export function isConversationRenamable(
+  conv: Pick<ConversationSummary, 'ownedBy'>,
+): boolean {
+  return (conv.ownedBy ?? 'human') === 'human'
+}
+
+export type SidebarDateBucket = 'today' | 'yesterday' | 'earlier'
+
+export function normalizeProjectPath(cwd: string | undefined): string {
+  const trimmed = (cwd ?? '').trim()
+  if (trimmed === '') return ''
+  if (/^[A-Za-z]:[\\/]?$/.test(trimmed)) {
+    return `${trimmed[0]!.toUpperCase()}:/`
+  }
+  const stripped = trimmed.replace(/[\\/]+$/, '')
+  return stripped === '' ? '/' : stripped
+}
+
+function splitProjectSegments(normalizedPath: string): string[] {
+  if (normalizedPath === '' || normalizedPath === '/') return []
+  return normalizedPath.split(/[\\/]+/).filter(Boolean)
+}
+
+export function buildProjectDisplayLabels(
+  normalizedPaths: ReadonlyArray<string>,
+  emptyLabel: string,
+): Map<string, string> {
+  const unique = [...new Set(normalizedPaths)]
+  const baseByPath = new Map<string, string>()
+  const counts = new Map<string, number>()
+
+  for (const p of unique) {
+    if (p === '') {
+      baseByPath.set(p, emptyLabel)
+      continue
+    }
+    const segs = splitProjectSegments(p)
+    const base = segs.length > 0 ? segs[segs.length - 1]! : p
+    baseByPath.set(p, base)
+    counts.set(base, (counts.get(base) ?? 0) + 1)
+  }
+
+  const out = new Map<string, string>()
+  for (const p of unique) {
+    const base = baseByPath.get(p) ?? p
+    if (p === '' || (counts.get(base) ?? 0) <= 1) {
+      out.set(p, base)
+      continue
+    }
+    const segs = splitProjectSegments(p)
+    out.set(p, segs.length >= 2 ? `${segs[segs.length - 2]}/${segs[segs.length - 1]}` : p)
+  }
+  return out
+}
+
+export function resolveDateBucket(timestampMs: number, nowMs = Date.now()): SidebarDateBucket {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return 'earlier'
+  const now = new Date(nowMs)
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  if (timestampMs >= startOfToday) return 'today'
+  const startOfYesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1).getTime()
+  if (timestampMs >= startOfYesterday) return 'yesterday'
+  return 'earlier'
+}
+
+function extractEntryText(entry: ConversationDetail['entries'][number]): string {
+  if (entry.kind === 'helmx.input' && entry.data !== null && typeof entry.data === 'object') {
+    const text = (entry.data as { text?: unknown }).text
+    if (typeof text === 'string' && text.trim() !== '') return text
+  }
+  if (!Array.isArray(entry.model)) return ''
+  let text = ''
+  for (const msg of entry.model) {
+    if (msg === null || typeof msg !== 'object') continue
+    const role = (msg as { role?: unknown }).role
+    if (role !== 'assistant' && role !== 'user') continue
+    const content = (msg as { content?: unknown }).content
+    if (typeof content === 'string') {
+      text += content
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (
+          block !== null &&
+          typeof block === 'object' &&
+          (block as { type?: unknown }).type === 'text' &&
+          typeof (block as { text?: unknown }).text === 'string'
+        ) {
+          text += (block as { text: string }).text
+        }
+      }
+    }
+  }
+  return text
+}
+
+export function extractCachedConversationSnippet(
+  detail: ConversationDetail | undefined,
+  live: ConversationLive | undefined,
+): string {
+  if (live !== undefined && live.text.trim() !== '') {
+    return summarizeSingleLine(live.text, 110)
+  }
+  const entries = detail?.entries
+  if (entries === undefined || entries.length === 0) return ''
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const entry = entries[i]!
+    if (entry.kind === 'pi.system') continue
+    const snippet = summarizeSingleLine(extractEntryText(entry), 110)
+    if (snippet !== '') return snippet
+  }
+  return ''
+}
+
+export interface ConversationHoverPreviewData {
+  title: string
+  idText: string
+  pinned: boolean
+  statusText: string
+  profileLabel: string
+  nodeLabel: string
+  modelText: string
+  cwd: string
+  subCountText?: string
+  turnsText?: string
+  updatedText: string
+  snippetText: string
+}
+
+export function buildConversationHoverPreview(input: {
+  card: OverviewCard
+  statusText: string
+  detail?: ConversationDetail
+  live?: ConversationLive
+  t: WebMessageTranslator
+}): ConversationHoverPreviewData {
+  const { card, statusText, detail, live, t } = input
+  const conv = card.root
+  const title = conv.title.trim() || t('shell.conversationFallback', { id: conv.id })
+  const baseModel = conv.effectiveModelRef || conv.model || ''
+  const thinking = conv.thinkingLevel && conv.thinkingLevel !== 'off' ? conv.thinkingLevel : ''
+  const modelText = baseModel !== '' && thinking !== '' ? `${baseModel} (${thinking})` : baseModel
+  const nodeLabel =
+    conv.nodeId !== undefined && conv.nodeId !== '' && conv.nodeId !== 'local'
+      ? `@${conv.nodeId}`
+      : t('shell.overview.localNode')
+  const subCount = card.descendants.length
+  const subCountText =
+    subCount > 0 ? t('shell.sidebar.previewSubCount', { count: subCount }) : undefined
+  const turnsText =
+    conv.completionSeq > 0 ? t('shell.sidebar.previewTurns', { count: conv.completionSeq }) : undefined
+
+  return {
+    title,
+    idText: `#${conv.id}`,
+    pinned: Boolean(conv.pinned),
+    statusText,
+    profileLabel: card.profileLabel,
+    nodeLabel,
+    modelText,
+    cwd: normalizeProjectPath(conv.cwd),
+    ...(subCountText !== undefined ? { subCountText } : {}),
+    ...(turnsText !== undefined ? { turnsText } : {}),
+    updatedText: formatFullTimestamp(conv.updatedAt),
+    snippetText: extractCachedConversationSnippet(detail, live),
+  }
+}
+
+export type LocateConversationResolution =
+  | { kind: 'none' }
+  | { kind: 'archived'; conversationId: number }
+  | { kind: 'automated'; conversationId: number }
+  | {
+      kind: 'locate'
+      targetId: number
+      rootId: number
+      groupKey: string | null
+      needsClearSearch: boolean
+      needsUncollapseGroup: boolean
+      needsExpandTree: boolean
+    }
+
+export function resolveLocateConversationTarget(input: {
+  activeConversationIds: ReadonlySet<number>
+  focusedConversationId: number | null
+  allCards: ReadonlyArray<OverviewCard>
+  groups: ReadonlyArray<{ key: string; cards: ReadonlyArray<OverviewCard> }>
+  collapsedKeys: ReadonlySet<string>
+  expandedCardIds: ReadonlySet<number>
+  searchActive: boolean
+  conversations: ReadonlyArray<ConversationSummary>
+}): LocateConversationResolution {
+  const candidateId =
+    input.focusedConversationId !== null && input.activeConversationIds.has(input.focusedConversationId)
+      ? input.focusedConversationId
+      : input.activeConversationIds.values().next().value
+  if (candidateId === undefined) return { kind: 'none' }
+
+  const byId = new Map(input.conversations.map((c) => [c.id, c] as const))
+  const targetConv = byId.get(candidateId)
+  if (targetConv !== undefined) {
+    // Walk to root in case a child of an archived/automated root is open.
+    let cur: ConversationSummary | undefined = targetConv
+    const seen = new Set<number>()
+    while (cur?.parentConversationId !== undefined && !seen.has(cur.id)) {
+      seen.add(cur.id)
+      cur = byId.get(cur.parentConversationId)
+    }
+    const rootConv = cur ?? targetConv
+    if (isConversationArchived(rootConv)) {
+      return { kind: 'archived', conversationId: candidateId }
+    }
+    if (rootConv.ownedBy === 'helmx') {
+      return { kind: 'automated', conversationId: candidateId }
+    }
+  }
+
+  const owningCard = input.allCards.find(
+    (c) => c.root.id === candidateId || c.memberIds.includes(candidateId),
+  )
+  if (owningCard === undefined) return { kind: 'none' }
+
+  const renderedGroup = input.groups.find((g) => g.cards.some((c) => c.root.id === owningCard.root.id))
+  const needsClearSearch = input.searchActive && renderedGroup === undefined
+  const groupKey = renderedGroup?.key ?? null
+  const needsUncollapseGroup = groupKey !== null && input.collapsedKeys.has(groupKey)
+  const needsExpandTree =
+    candidateId !== owningCard.root.id && !input.expandedCardIds.has(owningCard.root.id)
+
+  return {
+    kind: 'locate',
+    targetId: candidateId,
+    rootId: owningCard.root.id,
+    groupKey,
+    needsClearSearch,
+    needsUncollapseGroup,
+    needsExpandTree,
+  }
+}
+
+export function resolveShiftRangeIds(
+  orderedIds: ReadonlyArray<number>,
+  anchorId: number | null,
+  targetId: number,
+  selectableIds: ReadonlySet<number>,
+): number[] {
+  if (!selectableIds.has(targetId)) return []
+  if (anchorId === null) return [targetId]
+  const startIdx = orderedIds.indexOf(anchorId)
+  const endIdx = orderedIds.indexOf(targetId)
+  if (startIdx < 0 || endIdx < 0) return [targetId]
+  const lo = Math.min(startIdx, endIdx)
+  const hi = Math.max(startIdx, endIdx)
+  const result: number[] = []
+  for (let i = lo; i <= hi; i++) {
+    const id = orderedIds[i]!
+    if (selectableIds.has(id)) result.push(id)
+  }
+  return result
 }
 
 export function isConversationBulkDeletable(

@@ -3,6 +3,7 @@
  * ========================================================================== */
 
 .ask-dock {
+  container-type: inline-size;
   margin: 0 auto 8px;
   width: 100%;
   max-width: var(--conversation-max-width);
@@ -19,6 +20,15 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+.ask-dock--compact {
+  margin: 0;
+  max-height: none;
+  overflow-y: visible;
+  border-radius: var(--radius-md);
+  padding: 9px 10px;
+  gap: 7px;
+  background: var(--bg);
 }
 .ask-dock--question { border-color: var(--border-strong); }
 .ask-dock--approval { border-color: var(--warn-border); }
@@ -153,6 +163,56 @@
   .ask-dock .composer-model-button:hover:not(:disabled) { border-color: var(--border-strong); background: var(--bg-subtle); }
 }
 .ask-dock .composer-model-button .composer-model-label { margin-right: auto; text-align: left; }
+.ask-dock-confirm-actions { flex-wrap: wrap; }
+
+@container (max-width: 480px) {
+  .ask-dock { padding: 10px; border-radius: var(--radius-md); gap: 7px; }
+  .ask-dock--compact { padding: 8px 9px; }
+  .ask-dock-header { gap: 4px 6px; }
+  .ask-dock-step-nav-btn { width: 28px; height: 28px; }
+  .ask-dock-choice-btn { padding: 8px 9px; gap: 7px; min-height: 40px; }
+  .ask-dock-choice-custom { padding-left: 0; }
+  .ask-dock-shortcut-hint { display: none; }
+  .ask-dock-confirm-actions { display: flex; width: 100%; gap: 6px; }
+  .ask-dock-confirm-actions .btn { flex: 1 1 0; min-height: 34px; }
+  .ask-dock-actions { gap: 6px; }
+  .ask-dock-actions-left { flex: 0 1 auto; }
+  .ask-dock-cancel-btn,
+  .ask-dock-submit-btn { min-height: 32px; }
+  .ask-dock-snapshot-pre { max-height: 180px; font-size: 12px; }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .ask-dock-choice-key { display: none; }
+  .ask-dock-choice-btn { min-height: 44px; padding: 9px 10px; }
+  .ask-dock-choice-custom { padding-left: 0; }
+  .ask-dock-step-nav-btn { min-width: 32px; min-height: 32px; }
+  .ask-dock-confirm-actions .btn,
+  .ask-dock-cancel-btn,
+  .ask-dock-submit-btn { min-height: 36px; }
+}
+
+@media (max-width: 680px) {
+  .ask-dock-stack[data-ask-count]:not([data-ask-count='1']) {
+    max-height: min(58dvh, 480px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 2px;
+  }
+  .ask-dock-stack[data-ask-count]:not([data-ask-count='1']) > .ask-dock {
+    max-height: none;
+    overflow-y: visible;
+    flex-shrink: 0;
+    margin-bottom: 0;
+  }
+}
+
+@media (max-height: 500px) {
+  .ask-dock-stack[data-ask-count]:not([data-ask-count='1']) {
+    max-height: min(52dvh, 240px);
+  }
+}
 
 /* Composer 主容器与环境条 */
 .composer-shell { padding: 0 var(--conversation-gutter) max(14px, env(safe-area-inset-bottom)); background: var(--bg); }

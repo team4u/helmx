@@ -37,6 +37,8 @@ export function AskCard({
   hasNextPendingAsk,
   shortcutPanel,
   shortcutActive,
+  compact = false,
+  onOpenSource,
   onFocusReturn,
 }: {
   ask: AskSpec
@@ -46,6 +48,8 @@ export function AskCard({
   hasNextPendingAsk: boolean
   shortcutPanel: 'primary' | 'split'
   shortcutActive: boolean
+  compact?: boolean
+  onOpenSource?: (conversationId: number) => void
   onFocusReturn?: () => void
 }) {
   const { openRightConversation } = useStoreActions()
@@ -176,7 +180,7 @@ export function AskCard({
   return (
     <form
       ref={formRef}
-      className={`ask-dock ask-dock--${askKind}`}
+      className={`ask-dock ask-dock--${askKind}${compact ? ' ask-dock--compact' : ''}`}
       data-ask-kind={askKind}
       tabIndex={-1}
       onKeyDown={(e) => handleSharedKeyDown(e, 'form')}
@@ -195,7 +199,7 @@ export function AskCard({
         source={source}
         onPrevStep={goToPrevStep}
         onNextStep={goToNextStep}
-        onOpenSource={openRightConversation}
+        onOpenSource={onOpenSource ?? openRightConversation}
       />
       {visibleDescription !== undefined ? (
         <div className="ask-dock-desc">{visibleDescription}</div>
@@ -227,9 +231,16 @@ export function AskCard({
       {hintText.trim() !== '' ? (
         <HelperText className="ask-dock-hint">{hintText}</HelperText>
       ) : null}
-      {error !== null ? (
+      {error !== null || submitLocked ? (
         <Callout tone="err">
-          <span className="callout-text">{error}</span>
+          <span className="callout-text">
+            {error}
+            {submitLocked
+              ? error !== null && error !== ''
+                ? ` — ${t('composer.ask.conflictLockedHint')}`
+                : t('composer.ask.conflictLockedHint')
+              : ''}
+          </span>
         </Callout>
       ) : null}
       <AskCardFooter

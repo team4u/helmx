@@ -24,13 +24,23 @@ export const SIDEBAR_WORKING_SET_ROW_SELECTOR = '.sidebar-overview-section-head,
 
 /** Trailing / auxiliary row controls kept out of Tab order and reached via ArrowRight / ArrowLeft. */
 export const SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR =
-  '.sidebar-section-new-topic-btn, .nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
+  '.sidebar-section-new-topic-btn, .sidebar-group-batch-check, .nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
 
 /** Focusable items roved in the views / settings spaces: row main buttons. */
 export const SIDEBAR_NAV_GROUP_ROVING_SELECTOR = '.nav-item-main.nav-open'
 
 const ROW_TRAILING_ACTION_SELECTOR =
   '.nav-item-row-actions button, .sidebar-split-action button, .sidebar-overview-desc-toggle, .sidebar-batch-check button[role="checkbox"]'
+
+const SECTION_AUX_ACTION_SELECTOR = '.sidebar-section-new-topic-btn:not([disabled]), .sidebar-group-batch-check:not([disabled])'
+
+function isEditableInputTarget(target: Element): boolean {
+  if (target.closest('textarea, [contenteditable="true"], [contenteditable=""]') !== null) return true
+  const input = target.closest('input')
+  if (input === null) return false
+  const type = input.type.toLowerCase()
+  return type !== 'checkbox' && type !== 'radio' && type !== 'button' && type !== 'submit' && type !== 'reset'
+}
 
 /** Whether a plain (unmodified, non-IME) key event may drive list navigation. */
 function isPlainNavigationKey(event: ReactKeyboardEvent<HTMLElement>, key: 'ArrowLeft' | 'ArrowRight'): boolean {
@@ -54,6 +64,7 @@ export function handleSidebarNavKeys(event: ReactKeyboardEvent<HTMLElement>): bo
   if (!isPlainNavigationKey(event, key)) return false
   const target = event.target
   if (!(target instanceof Element)) return false
+  if (isEditableInputTarget(target)) return false
   const right = key === 'ArrowRight'
 
   const sectionHead = target.closest('.sidebar-overview-section-head')
@@ -67,17 +78,17 @@ export function handleSidebarNavKeys(event: ReactKeyboardEvent<HTMLElement>): bo
         return true
       }
       if (right) {
-        const plusBtn = sectionHead.querySelector<HTMLButtonElement>('.sidebar-section-new-topic-btn:not([disabled])')
-        if (plusBtn !== null) {
+        const auxBtn = sectionHead.querySelector<HTMLButtonElement>(SECTION_AUX_ACTION_SELECTOR)
+        if (auxBtn !== null) {
           event.preventDefault()
-          plusBtn.focus()
+          auxBtn.focus()
           return true
         }
       }
       return false
     }
-    const plusBtn = target.closest('.sidebar-section-new-topic-btn')
-    if (plusBtn !== null && !right) {
+    const auxBtn = target.closest(SECTION_AUX_ACTION_SELECTOR)
+    if (auxBtn !== null && !right) {
       const toggle = sectionHead.querySelector<HTMLButtonElement>('.sidebar-overview-section-toggle')
       if (toggle !== null) {
         event.preventDefault()

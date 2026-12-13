@@ -12,6 +12,7 @@ import {
   useState,
   type MouseEvent,
   type ReactNode,
+  type TouchEvent as ReactTouchEvent,
 } from 'react'
 import {
   Button,
@@ -23,6 +24,7 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
+  Input,
   isImeComposingEvent,
   Kbd,
   LoadingState,
@@ -32,10 +34,19 @@ import {
   useContextMenuTrigger,
   usePersistedState,
 } from '@helmx/ui'
+import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { conversationsApi } from '../lib/api.js'
+import { hasActiveTextSelection, hasBlockingOverlay } from './mobile-drawer-gesture.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
-import { useAuthConnection, useProfilesSlice, useStoreActions } from '../lib/store-context.js'
+import { resolveFocusedPanel } from '../lib/panel-focus.js'
+import {
+  useAuthConnection,
+  useHelmxExternalStore,
+  useProfilesSlice,
+  useStoreActions,
+} from '../lib/store-context.js'
 import {
   batchModeToggleLabel,
   batchToggleLabel,
@@ -50,7 +61,7 @@ import {
   saveSidebarGroupBy,
   type OverviewCard,
   type OverviewDescendant,
-  type OverviewGroupBy,
+  type SidebarGroupBy,
   type SidebarOverviewDescendantsSlice,
 } from '../overview/overview-model.js'
 import { hasConversationRowActions } from '../overview/conversation-item-model.js'
@@ -58,12 +69,26 @@ import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
   ConversationUpdatedTime,
-  ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
+import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
+import { executeSingleArchiveWithUndo } from './archive-ops.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
 import { NewTopicButton } from './NewTopicButton.js'
+import { formatModShortcut } from './shortcuts-model.js'
+import {
+  ROW_LONG_PRESS_DELAY_MS,
+  ROW_TOUCH_CLICK_SUPPRESS_MS,
+  beginRowTouchGesture,
+  endRowTouchGesture,
+  isRowSwipePastThreshold,
+  moveRowTouchGesture,
+  resolveRowSwipeCommitThreshold,
+  triggerRowLongPress,
+  type RowSwipeDirection,
+  type RowTouchGestureSession,
+} from './sidebar-gesture-model.js'
 import {
   SIDEBAR_WORKING_SET_ROVING_SELECTOR,
   SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR,
@@ -73,12 +98,18 @@ import {
 import {
   activeConversationIdsOf,
   buildAgentStandings,
+  buildConversationHoverPreview,
   buildNewTopicCandidates,
   getConversationPresence,
+  isConversationArchivable,
+  isConversationPinnable,
+  isConversationRenamable,
   isPinnedOpenClickEvent,
   isSplitOpenClickEvent,
   openAgentStandby,
   presenceNavClassSuffix,
+  resolveLocateConversationTarget,
+  resolveShiftRangeIds,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
   type SidebarStoreView,
@@ -113,27 +144,42 @@ function sameSidebarPresence(a: SidebarStoreView, b: SidebarStoreView): boolean 
 
 function makeConversationRowHandlers(options: {
   batchMode: boolean
+  renaming: boolean
   selectable: boolean
+  renamable: boolean
   selectConversationId: number
   openConversationId: number
-  onToggleSelect: (id: number) => void
+  shouldSuppressClick: () => boolean
+  onToggleSelect: (id: number, shiftKey: boolean) => void
   onOpenConversation: (id: number, opts?: { pinned?: boolean }) => void
+  onOpenPinnedNoClose: (id: number) => void
   onOpenSplit: (id: number) => void
+  onStartRename: () => void
 }) {
   const {
     batchMode,
+    renaming,
     selectable,
+    renamable,
     selectConversationId,
     openConversationId,
+    shouldSuppressClick,
     onToggleSelect,
     onOpenConversation,
+    onOpenPinnedNoClose,
     onOpenSplit,
+    onStartRename,
   } = options
 
   const activate = (e: MouseEvent): void => {
+    if (renaming || shouldSuppressClick()) {
+      e.preventDefault()
+      e.stopPropagation()
+      return
+    }
     if (batchMode) {
       e.stopPropagation()
-      if (selectable) onToggleSelect(selectConversationId)
+      if (selectable) onToggleSelect(selectConversationId, e.shiftKey)
       return
     }
     if (isSplitOpenClickEvent(e)) {
@@ -145,17 +191,27 @@ function makeConversationRowHandlers(options: {
     if (pinned) e.preventDefault()
     onOpenConversation(openConversationId, pinned ? { pinned: true } : undefined)
   }
+  const handleDoubleClick = (): void => {
+    if (batchMode || renaming) return
+    onOpenPinnedNoClose(openConversationId)
+    if (renamable) onStartRename()
+  }
   const openPinned = (): void => {
-    if (!batchMode) onOpenConversation(openConversationId, { pinned: true })
+    if (!batchMode && !renaming) onOpenConversation(openConversationId, { pinned: true })
   }
 
   return {
     rowHandlers: {
       onClick: (e: MouseEvent<HTMLDivElement>) => {
+        if (renaming || shouldSuppressClick()) {
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
         if (batchMode) {
           e.stopPropagation()
           if (!shouldSkipNavRowClick(e.target, e.currentTarget) && selectable) {
-            onToggleSelect(selectConversationId)
+            onToggleSelect(selectConversationId, e.shiftKey)
           }
           return
         }
@@ -163,15 +219,17 @@ function makeConversationRowHandlers(options: {
         activate(e)
       },
       onDoubleClick: (e: MouseEvent<HTMLDivElement>) => {
-        if (!batchMode && !shouldSkipNavRowClick(e.target, e.currentTarget)) openPinned()
+        if (!batchMode && !renaming && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+          handleDoubleClick()
+        }
       },
       onMouseDown: (e: MouseEvent<HTMLDivElement>) => {
-        if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+        if (!batchMode && !renaming && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
           e.preventDefault()
         }
       },
       onAuxClick: (e: MouseEvent<HTMLDivElement>) => {
-        if (!batchMode && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
+        if (!batchMode && !renaming && e.button === 1 && !shouldSkipNavRowClick(e.target, e.currentTarget)) {
           e.preventDefault()
           openPinned()
         }
@@ -179,21 +237,39 @@ function makeConversationRowHandlers(options: {
     },
     buttonHandlers: {
       onClick: activate,
-      onDoubleClick: openPinned,
+      onDoubleClick: (e: MouseEvent<HTMLButtonElement>) => {
+        e.stopPropagation()
+        handleDoubleClick()
+      },
       onMouseDown: (e: MouseEvent<HTMLButtonElement>) => {
-        if (!batchMode && e.button === 1) e.preventDefault()
+        if (!batchMode && !renaming && e.button === 1) e.preventDefault()
       },
       onAuxClick: (e: MouseEvent<HTMLButtonElement>) => {
-        if (!batchMode && e.button === 1) {
+        if (!batchMode && !renaming && e.button === 1) {
           e.preventDefault()
           openPinned()
         }
       },
       onKeyDown: (e: React.KeyboardEvent<HTMLButtonElement>) => {
-        if (batchMode || !isModEnter(e)) return
-        e.preventDefault()
-        e.stopPropagation()
-        onOpenSplit(openConversationId)
+        if (batchMode || renaming || isImeComposingEvent(e)) return
+        if (isModEnter(e)) {
+          e.preventDefault()
+          e.stopPropagation()
+          onOpenSplit(openConversationId)
+          return
+        }
+        if (
+          e.key === 'F2' &&
+          renamable &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.shiftKey
+        ) {
+          e.preventDefault()
+          e.stopPropagation()
+          onStartRename()
+        }
       },
     },
   }
@@ -212,6 +288,133 @@ function interleaveMetaSeparators(parts: ReactNode[], prefix: string): ReactNode
   )
 }
 
+interface InlineTitleInputProps {
+  titleDraft: string
+  pending: boolean
+  ariaLabel: string
+  onDraftChange: (next: string) => void
+  onCommit: () => void
+  onCancel: () => void
+}
+
+function InlineTitleInput({
+  titleDraft,
+  pending,
+  ariaLabel,
+  onDraftChange,
+  onCommit,
+  onCancel,
+}: InlineTitleInputProps): ReactNode {
+  const inputRef = useRef<HTMLInputElement | null>(null)
+  const cancelledRef = useRef(false)
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (el === null) return
+    el.focus({ preventScroll: true })
+    el.select()
+  }, [])
+
+  return (
+    <Input
+      ref={inputRef}
+      size="sm"
+      disabled={pending}
+      className="sidebar-rename-input"
+      aria-label={ariaLabel}
+      value={titleDraft}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onChange={(e) => onDraftChange(e.target.value)}
+      onKeyDown={(e) => {
+        if (isImeComposingEvent(e)) return
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          e.stopPropagation()
+          onCommit()
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          e.stopPropagation()
+          cancelledRef.current = true
+          onCancel()
+        }
+      }}
+      onBlur={() => {
+        if (cancelledRef.current) {
+          cancelledRef.current = false
+          return
+        }
+        onCommit()
+      }}
+    />
+  )
+}
+
+function SidebarHoverPreviewContent({
+  card,
+  statusText,
+  readConversationCache,
+}: {
+  card: OverviewCard
+  statusText: string
+  readConversationCache: (id: number) => { detail?: ConversationDetail; live?: ConversationLive }
+}): ReactNode {
+  const { t } = useWebLocale()
+  const cached = readConversationCache(card.root.id)
+  const preview = buildConversationHoverPreview({
+    card,
+    statusText,
+    detail: cached.detail,
+    live: cached.live,
+    t,
+  })
+  const facts = [
+    preview.profileLabel,
+    preview.nodeLabel,
+    preview.turnsText,
+    preview.subCountText,
+  ].filter((part): part is string => Boolean(part))
+
+  return (
+    <div className="sidebar-hover-preview-card">
+      <div className="sidebar-hover-preview-head">
+        {preview.pinned && <HelmxIcon name="pin" size={11} className="sidebar-hover-preview-pin" />}
+        <span className="sidebar-hover-preview-title">{preview.title}</span>
+        <span className="sidebar-hover-preview-id mono tabular-nums">{preview.idText}</span>
+      </div>
+      {preview.statusText !== '' && (
+        <div className="sidebar-hover-preview-status">{preview.statusText}</div>
+      )}
+      {facts.length > 0 && (
+        <div className="sidebar-hover-preview-facts tabular-nums">{facts.join(' · ')}</div>
+      )}
+      {preview.modelText !== '' && (
+        <div className="sidebar-hover-preview-row">
+          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewModel')}</span>
+          <span className="sidebar-hover-preview-val mono">{preview.modelText}</span>
+        </div>
+      )}
+      {preview.cwd !== '' && (
+        <div className="sidebar-hover-preview-row">
+          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewDirectory')}</span>
+          <span className="sidebar-hover-preview-val mono">{preview.cwd}</span>
+        </div>
+      )}
+      {preview.snippetText !== '' && (
+        <div className="sidebar-hover-preview-snippet">
+          <span className="sidebar-hover-preview-key">{t('shell.sidebar.previewLatest')}</span>
+          <span>{preview.snippetText}</span>
+        </div>
+      )}
+      {preview.updatedText !== '' && (
+        <div className="sidebar-hover-preview-time mono tabular-nums">
+          {t('shell.overview.updatedAt', { time: preview.updatedText })}
+        </div>
+      )}
+    </div>
+  )
+}
+
 interface SidebarWorkingSetTreeItemProps {
   card: OverviewCard
   descendantSlice: SidebarOverviewDescendantsSlice
@@ -222,10 +425,22 @@ interface SidebarWorkingSetTreeItemProps {
   hideNodeMeta?: boolean
   batchMode: boolean
   selected: boolean
+  renamingId: number | null
+  titleDraft: string
+  renamePending: boolean
+  locatedConversationId: number | null
+  readConversationCache: (id: number) => { detail?: ConversationDetail; live?: ConversationLive }
+  onTitleDraftChange: (next: string) => void
+  onStartRename: (conv: ConversationSummary) => void
+  onCommitRename: (conv: ConversationSummary) => void
+  onCancelRename: (convId: number) => void
+  onSwipeArchive: (conv: ConversationSummary) => Promise<void>
+  onSwipeTogglePin: (conv: ConversationSummary) => Promise<void>
   onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
+  onOpenPinnedNoClose: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
   onToggleExpanded: (rootConversationId: number) => void
-  onToggleSelect: (conversationId: number) => void
+  onToggleSelect: (conversationId: number, shiftKey?: boolean) => void
 }
 
 const SidebarWorkingSetTreeItem = memo(
@@ -239,7 +454,19 @@ const SidebarWorkingSetTreeItem = memo(
     hideNodeMeta = false,
     batchMode,
     selected,
+    renamingId,
+    titleDraft,
+    renamePending,
+    locatedConversationId,
+    readConversationCache,
+    onTitleDraftChange,
+    onStartRename,
+    onCommitRename,
+    onCancelRename,
+    onSwipeArchive,
+    onSwipeTogglePin,
     onOpenConversation,
+    onOpenPinnedNoClose,
     onOpenSplit,
     onToggleExpanded,
     onToggleSelect,
@@ -255,8 +482,182 @@ const SidebarWorkingSetTreeItem = memo(
       buildConversationTreeItemModel(card, viewedConversationIds, t)
     const primaryTargetId = resolveSidebarOverviewPrimaryTarget(card, descendantSlice.visible)
 
+    const isRenamingRoot = renamingId === card.root.id
+    const isLocatedRoot = locatedConversationId === card.root.id
+    const renamableRoot = isConversationRenamable(card.root)
+    const canSwipeArchive = isConversationArchivable(card.root)
+    const canSwipePin = isConversationPinnable(card.root)
+    const swipeEnabled = !batchMode && !isRenamingRoot && (canSwipeArchive || canSwipePin)
+
+    const [hoverPreviewOpen, setHoverPreviewOpen] = useState(false)
+    const [swipeUi, setSwipeUi] = useState<{
+      direction: RowSwipeDirection
+      offsetPx: number
+      pastThreshold: boolean
+    } | null>(null)
+
+    const rowRef = useRef<HTMLDivElement | null>(null)
+    const gestureSessionRef = useRef<RowTouchGestureSession | null>(null)
+    const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const suppressClickUntilRef = useRef(0)
+
+    const clearLongPressTimer = useCallback(() => {
+      if (longPressTimerRef.current !== null) {
+        clearTimeout(longPressTimerRef.current)
+        longPressTimerRef.current = null
+      }
+    }, [])
+
+    useEffect(() => () => clearLongPressTimer(), [clearLongPressTimer])
+
+    const hasActions = hasConversationRowActions({
+      conversation: card.root,
+      enableDelete: true,
+      prependItemsCount: 1,
+    })
+    const contextMenu = useContextMenuTrigger({
+      returnFocusSelector: '.nav-open',
+      disabled: batchMode || isRenamingRoot || !hasActions,
+    })
+
+    const shouldSuppressClick = useCallback(
+      () => Date.now() < suppressClickUntilRef.current,
+      [],
+    )
+
+    const handleTouchStart = useCallback(
+      (event: ReactTouchEvent<HTMLDivElement>) => {
+        clearLongPressTimer()
+        gestureSessionRef.current = null
+        if (batchMode || isRenamingRoot) return
+        if (event.touches.length !== 1) return
+        const rowEl = rowRef.current
+        const touch = event.touches[0]
+        if (rowEl === null || touch === undefined) return
+        const doc = rowEl.ownerDocument
+        if (hasBlockingOverlay(doc)) return
+        const target = event.target
+        if (
+          target instanceof Element &&
+          target.closest('input, textarea, .nav-item-row-actions, .sidebar-batch-check, .sidebar-overview-desc-toggle') !== null
+        ) {
+          return
+        }
+        const win = doc.defaultView ?? (typeof window !== 'undefined' ? window : null)
+        const viewportWidth = win?.innerWidth ?? rowEl.clientWidth
+        const rowWidth = rowEl.getBoundingClientRect().width || rowEl.clientWidth || 260
+        const session = beginRowTouchGesture({
+          x: touch.clientX,
+          y: touch.clientY,
+          timeMs: event.timeStamp > 0 ? event.timeStamp : Date.now(),
+          viewportWidth,
+          rowWidth,
+          canSwipeLeft: canSwipeArchive,
+          canSwipeRight: canSwipePin,
+          canLongPress: hasActions,
+        })
+        if (session === null) return
+        gestureSessionRef.current = session
+        if (session.canLongPress) {
+          const clientX = touch.clientX
+          const clientY = touch.clientY
+          longPressTimerRef.current = setTimeout(() => {
+            longPressTimerRef.current = null
+            const active = gestureSessionRef.current
+            if (active === null) return
+            const triggered = triggerRowLongPress(active)
+            if (triggered === null) return
+            gestureSessionRef.current = triggered
+            setSwipeUi(null)
+            suppressClickUntilRef.current = Date.now() + ROW_TOUCH_CLICK_SUPPRESS_MS
+            const syntheticEvent = {
+              clientX,
+              clientY,
+              button: 2,
+              shiftKey: false,
+              defaultPrevented: false,
+              target: rowEl,
+              currentTarget: rowEl,
+              preventDefault: () => {},
+              stopPropagation: () => {},
+            } as unknown as MouseEvent<HTMLElement>
+            contextMenu.openFor(true, syntheticEvent)
+          }, ROW_LONG_PRESS_DELAY_MS)
+        }
+      },
+      [batchMode, isRenamingRoot, canSwipeArchive, canSwipePin, hasActions, clearLongPressTimer, contextMenu],
+    )
+
+    const handleTouchMove = useCallback(
+      (event: ReactTouchEvent<HTMLDivElement>) => {
+        const current = gestureSessionRef.current
+        if (current === null) return
+        if (event.touches.length !== 1) {
+          clearLongPressTimer()
+          gestureSessionRef.current = null
+          setSwipeUi(null)
+          return
+        }
+        const touch = event.touches[0]
+        if (touch === undefined) return
+        const next = moveRowTouchGesture(current, { x: touch.clientX, y: touch.clientY })
+        gestureSessionRef.current = next
+        if (next.movedPastLongPressTolerance) {
+          clearLongPressTimer()
+        }
+        if (next.phase === 'locked' && next.direction !== null) {
+          setHoverPreviewOpen(false)
+          setSwipeUi({
+            direction: next.direction,
+            offsetPx: next.offsetPx,
+            pastThreshold: isRowSwipePastThreshold(next.offsetPx, next.rowWidth),
+          })
+        } else {
+          setSwipeUi(null)
+        }
+      },
+      [clearLongPressTimer],
+    )
+
+    const handleTouchEnd = useCallback(
+      (event: ReactTouchEvent<HTMLDivElement>) => {
+        clearLongPressTimer()
+        const active = gestureSessionRef.current
+        gestureSessionRef.current = null
+        setSwipeUi(null)
+        if (active === null) return
+        if (active.phase === 'long-pressed') {
+          suppressClickUntilRef.current = Date.now() + ROW_TOUCH_CLICK_SUPPRESS_MS
+          return
+        }
+        const touch = event.changedTouches[0]
+        const win = rowRef.current?.ownerDocument.defaultView ?? (typeof window !== 'undefined' ? window : null)
+        const action = endRowTouchGesture(active, {
+          x: touch?.clientX ?? active.lastX,
+          y: touch?.clientY ?? active.lastY,
+          hasNonCollapsedSelection: hasActiveTextSelection(win),
+        })
+        if (action === null) return
+        suppressClickUntilRef.current = Date.now() + ROW_TOUCH_CLICK_SUPPRESS_MS
+        if (action === 'archive') {
+          void onSwipeArchive(card.root)
+        } else if (action === 'toggle-pin') {
+          void onSwipeTogglePin(card.root)
+        }
+      },
+      [clearLongPressTimer, onSwipeArchive, onSwipeTogglePin, card.root],
+    )
+
+    const handleTouchCancel = useCallback(() => {
+      clearLongPressTimer()
+      gestureSessionRef.current = null
+      setSwipeUi(null)
+    }, [clearLongPressTimer])
+
+    const duplicateProfileTitle =
+      card.profileLabel !== '' && card.profileLabel.trim() === titleText.trim()
     const leadingParts: ReactNode[] = []
-    if (!hideProfileMeta && card.profileLabel !== '') {
+    if (!hideProfileMeta && !duplicateProfileTitle && card.profileLabel !== '') {
       leadingParts.push(
         <span key="profile" className="sidebar-overview-meta-profile" title={card.profileLabel}>
           {card.profileLabel}
@@ -276,8 +677,10 @@ const SidebarWorkingSetTreeItem = memo(
       }
     }
 
+    let statusSummaryText = ''
     if (card.bucket === 'needs_attention') {
       if (card.hasWaiting) {
+        statusSummaryText = t('shell.overview.waitingForYou')
         leadingParts.push(
           <ElapsedTimer
             key="attention"
@@ -286,20 +689,32 @@ const SidebarWorkingSetTreeItem = memo(
             className="sidebar-overview-meta-warn tabular-nums"
           />,
         )
-      } else if (card.hasError) {
+      }
+      if (card.hasError) {
         const errLabel = errorText ? `${t('shell.overview.hasError')} · ${errorText}` : t('shell.overview.hasError')
+        statusSummaryText = statusSummaryText ? `${statusSummaryText} · ${errLabel}` : errLabel
         leadingParts.push(
-          <span key="attention" className="sidebar-overview-meta-err" title={errLabel}>
+          <span key="attention-err" className="sidebar-overview-meta-err" title={errLabel}>
             {errLabel}
           </span>,
         )
       }
     } else if (card.bucket === 'running') {
       pushRemoteNode()
-      if (card.summaryText !== '' && (card.directDescendants.length === 0 || card.root.status === 'working')) {
+      const honestSummary =
+        card.summaryText !== ''
+          ? card.summaryText
+          : card.root.status === 'working'
+            ? t('shell.status.working')
+            : ''
+      statusSummaryText = honestSummary || t('shell.status.working')
+      if (
+        honestSummary !== '' &&
+        (card.root.status === 'working' || card.backgroundActive || descendantSlice.visible.length === 0)
+      ) {
         trailingParts.push(
-          <span key="summary" className="sidebar-overview-meta-summary" title={card.summaryText}>
-            {card.summaryText}
+          <span key="summary" className="sidebar-overview-meta-summary" title={honestSummary}>
+            {honestSummary}
           </span>,
         )
       }
@@ -316,10 +731,16 @@ const SidebarWorkingSetTreeItem = memo(
       }
     } else {
       pushRemoteNode()
+      statusSummaryText =
+        card.bucket === 'unread_done' ? t('shell.overview.sectionUnread') : t('shell.status.idle')
     }
 
-    const hasMetaContent = leadingParts.length > 0 || runningNode !== null || trailingParts.length > 0
     const showDescendantToggle = card.directDescendants.length > 0
+    const showUpdatedTime =
+      !showDescendantToggle &&
+      (card.bucket === 'quiet' || card.bucket === 'unread_done') &&
+      card.root.updatedAt > 0
+    const hasMetaContent = leadingParts.length > 0 || runningNode !== null || trailingParts.length > 0
     const activeDescendantCount = card.activeDescendantCount
     const descToggleLabel =
       activeDescendantCount > 0
@@ -335,42 +756,70 @@ const SidebarWorkingSetTreeItem = memo(
 
     const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
       batchMode,
+      renaming: isRenamingRoot,
       selectable,
+      renamable: renamableRoot,
       selectConversationId: card.root.id,
       openConversationId: primaryTargetId,
+      shouldSuppressClick,
       onToggleSelect,
       onOpenConversation,
+      onOpenPinnedNoClose,
       onOpenSplit,
-    })
-    const hasActions = hasConversationRowActions({
-      conversation: card.root,
-      enableDelete: true,
-      prependItemsCount: 1,
-    })
-    const contextMenu = useContextMenuTrigger({
-      returnFocusSelector: '.nav-open',
-      disabled: batchMode || !hasActions,
+      onStartRename: () => onStartRename(card.root),
     })
 
-    return (
-      <div className="sidebar-overview-tree">
-        <div
-          className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${selected ? ' is-selected' : ''}`}
-          {...rowHandlers}
-          {...contextMenu.triggerProps}
-        >
-          <div className="sidebar-overview-head">
-            {batchMode && (
-              <ConversationBatchCheckbox
-                className="sidebar-batch-check"
-                checkboxClassName="sidebar-batch-checkbox"
-                conversationId={card.root.id}
-                titleText={titleText}
-                selectable={selectable}
-                selected={selected}
-                onToggleSelect={onToggleSelect}
-              />
-            )}
+    const prependItems: RowMenuPrependItem[] = [
+      {
+        key: 'open-split',
+        icon: 'panel-right',
+        label: t('shell.sidebar.openInRightSplit'),
+        shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>,
+        onSelect: () => onOpenSplit(card.targetConversationId),
+      },
+    ]
+
+    const rowItem = (
+      <div
+        ref={rowRef}
+        data-conversation-id={card.root.id}
+        data-swipe-ignore={swipeEnabled ? 'true' : undefined}
+        data-located={isLocatedRoot ? 'true' : undefined}
+        className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${selected ? ' is-selected' : ''}${isRenamingRoot ? ' is-renaming' : ''}${isLocatedRoot ? ' is-located' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
+        style={
+          swipeUi !== null
+            ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` }
+            : undefined
+        }
+        {...rowHandlers}
+        {...contextMenu.triggerProps}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchCancel}
+      >
+        <div className="sidebar-overview-head">
+          {batchMode && (
+            <ConversationBatchCheckbox
+              className="sidebar-batch-check"
+              checkboxClassName="sidebar-batch-checkbox"
+              conversationId={card.root.id}
+              titleText={titleText}
+              selectable={selectable}
+              selected={selected}
+              onToggleSelect={(id) => onToggleSelect(id)}
+            />
+          )}
+          {isRenamingRoot ? (
+            <InlineTitleInput
+              titleDraft={titleDraft}
+              pending={renamePending}
+              ariaLabel={t('shell.sidebar.renameConversation')}
+              onDraftChange={onTitleDraftChange}
+              onCommit={() => onCommitRename(card.root)}
+              onCancel={() => onCancelRename(card.root.id)}
+            />
+          ) : (
             <button
               type="button"
               className="nav-item-main nav-open sidebar-overview-open"
@@ -381,69 +830,135 @@ const SidebarWorkingSetTreeItem = memo(
               disabled={batchMode && !selectable}
               title={titleText}
             >
+              {card.root.pinned && (
+                <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />
+              )}
               <span className="nav-item-label">{titleText}</span>
             </button>
-            <ConversationItemHeadMeta
-              className="nav-item-meta sidebar-overview-head-meta"
-              actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
-              statusSlotClassName="sidebar-status-slot"
-              actionsClassName="nav-item-row-actions"
-              leading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
-              status={status}
-              actions={
-                batchMode ? null : (
-                  <ConversationViewActionsMenu
-                    conversation={card.root}
-                    targetConversationId={card.targetConversationId}
-                    onOpenSplit={onOpenSplit}
-                    triggerTabIndex={-1}
-                    contextMenu={contextMenu.menuProps}
-                  />
-                )
-              }
-            />
-          </div>
-
-          {(hasMetaContent || showDescendantToggle) && (
-            <div className="sidebar-overview-meta">
-              <div className="sidebar-overview-meta-text">
-                {interleaveMetaSeparators(leadingParts, 'sep')}
-                {runningNode}
-                {runningNode === null && leadingParts.length > 0 && trailingParts.length > 0 && (
-                  <span className="sidebar-overview-meta-sep" aria-hidden="true">
-                    ·
-                  </span>
-                )}
-                {interleaveMetaSeparators(trailingParts, 'trail-sep')}
-              </div>
-              {!showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && (
-                <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
-              )}
-              {showDescendantToggle && (
-                <Tooltip
-                  content={
-                    subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel
-                  }
-                  side="top"
-                >
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescendantCount > 0 ? ' is-active' : ''}`}
-                    aria-expanded={expanded}
-                    aria-label={descToggleLabel}
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      onToggleExpanded(card.root.id)
-                    }}
-                  >
-                    <HelmxIcon name="git-branch" size={10} />
-                    <span>{String(card.descendants.length)}</span>
-                  </button>
-                </Tooltip>
-              )}
-            </div>
           )}
+          <ConversationItemHeadMeta
+            className="nav-item-meta sidebar-overview-head-meta"
+            actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
+            statusSlotClassName="sidebar-status-slot"
+            actionsClassName="nav-item-row-actions"
+            leading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
+            status={status}
+            actions={
+              batchMode || isRenamingRoot ? null : (
+                <ConversationRowActionsMenu
+                  conversation={card.root}
+                  enableDelete
+                  prependItems={prependItems}
+                  onRequestRename={renamableRoot ? () => onStartRename(card.root) : undefined}
+                  triggerTabIndex={-1}
+                  contextMenu={contextMenu.menuProps}
+                />
+              )
+            }
+          />
+        </div>
+
+        {(hasMetaContent || showDescendantToggle || showUpdatedTime) && (
+          <div className="sidebar-overview-meta">
+            <div className="sidebar-overview-meta-text">
+              {interleaveMetaSeparators(leadingParts, 'sep')}
+              {runningNode}
+              {runningNode === null && leadingParts.length > 0 && trailingParts.length > 0 && (
+                <span className="sidebar-overview-meta-sep" aria-hidden="true">
+                  ·
+                </span>
+              )}
+              {interleaveMetaSeparators(trailingParts, 'trail-sep')}
+            </div>
+            {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
+            {showDescendantToggle && (
+              <Tooltip
+                content={
+                  subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel
+                }
+                side="top"
+              >
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescendantCount > 0 ? ' is-active' : ''}`}
+                  aria-expanded={expanded}
+                  aria-label={descToggleLabel}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onToggleExpanded(card.root.id)
+                  }}
+                >
+                  <HelmxIcon name="git-branch" size={10} />
+                  <span>{String(card.descendants.length)}</span>
+                </button>
+              </Tooltip>
+            )}
+          </div>
+        )}
+      </div>
+    )
+
+    const swipeThreshold = resolveRowSwipeCommitThreshold(260)
+    const swipeBackdrop =
+      swipeUi !== null && Math.abs(swipeUi.offsetPx) > 4 ? (
+        <div
+          className={`sidebar-swipe-backdrop sidebar-swipe-${swipeUi.direction}${swipeUi.pastThreshold ? ' is-ready' : ''}`}
+          data-swipe-threshold={swipeThreshold}
+          aria-hidden="true"
+        >
+          {swipeUi.direction === 'left' ? (
+            <span className="sidebar-swipe-cue">
+              <HelmxIcon name="archive" size={13} />
+              <span>
+                {swipeUi.pastThreshold
+                  ? t('shell.sidebar.swipeArchiveRelease')
+                  : t('shell.sidebar.swipeArchive')}
+              </span>
+            </span>
+          ) : (
+            <span className="sidebar-swipe-cue">
+              <HelmxIcon name={card.root.pinned ? 'pin-off' : 'pin'} size={13} />
+              <span>
+                {card.root.pinned
+                  ? swipeUi.pastThreshold
+                    ? t('shell.sidebar.swipeUnpinRelease')
+                    : t('shell.sidebar.swipeUnpin')
+                  : swipeUi.pastThreshold
+                    ? t('shell.sidebar.swipePinRelease')
+                    : t('shell.sidebar.swipePin')}
+              </span>
+            </span>
+          )}
+        </div>
+      ) : null
+
+    const previewDisabled = batchMode || isRenamingRoot || contextMenu.open || swipeUi !== null
+
+    return (
+      <div className="sidebar-overview-tree">
+        <div className="sidebar-swipe-row">
+          {swipeBackdrop}
+          <Tooltip
+            side="right"
+            align="start"
+            sideOffset={8}
+            delayDuration={450}
+            open={previewDisabled ? false : hoverPreviewOpen}
+            onOpenChange={(next) => {
+              if (!previewDisabled) setHoverPreviewOpen(next)
+            }}
+            className="sidebar-hover-preview-tooltip"
+            content={
+              <SidebarHoverPreviewContent
+                card={card}
+                statusText={statusSummaryText}
+                readConversationCache={readConversationCache}
+              />
+            }
+          >
+            {rowItem}
+          </Tooltip>
         </div>
 
         {descendantSlice.visible.length > 0 && (
@@ -457,7 +972,16 @@ const SidebarWorkingSetTreeItem = memo(
                 batchMode={batchMode}
                 selectable={selectable}
                 rootConversationId={card.root.id}
+                renaming={renamingId === descendant.conv.id}
+                titleDraft={titleDraft}
+                renamePending={renamePending}
+                located={locatedConversationId === descendant.conv.id}
+                onTitleDraftChange={onTitleDraftChange}
+                onStartRename={onStartRename}
+                onCommitRename={onCommitRename}
+                onCancelRename={onCancelRename}
                 onOpenConversation={onOpenConversation}
+                onOpenPinnedNoClose={onOpenPinnedNoClose}
                 onOpenSplit={onOpenSplit}
                 onToggleSelect={onToggleSelect}
               />
@@ -477,7 +1001,13 @@ const SidebarWorkingSetTreeItem = memo(
     prev.hideNodeMeta === next.hideNodeMeta &&
     prev.batchMode === next.batchMode &&
     prev.selected === next.selected &&
+    prev.renamingId === next.renamingId &&
+    (prev.renamingId === null && next.renamingId === null
+      ? true
+      : prev.titleDraft === next.titleDraft && prev.renamePending === next.renamePending) &&
+    prev.locatedConversationId === next.locatedConversationId &&
     prev.onOpenConversation === next.onOpenConversation &&
+    prev.onOpenPinnedNoClose === next.onOpenPinnedNoClose &&
     prev.onOpenSplit === next.onOpenSplit &&
     prev.onToggleExpanded === next.onToggleExpanded &&
     prev.onToggleSelect === next.onToggleSelect,
@@ -490,9 +1020,18 @@ interface SidebarWorkingSetDescendantRowProps {
   batchMode: boolean
   selectable: boolean
   rootConversationId: number
+  renaming: boolean
+  titleDraft: string
+  renamePending: boolean
+  located: boolean
+  onTitleDraftChange: (next: string) => void
+  onStartRename: (conv: ConversationSummary) => void
+  onCommitRename: (conv: ConversationSummary) => void
+  onCancelRename: (convId: number) => void
   onOpenConversation: (conversationId: number, opts?: { pinned?: boolean }) => void
+  onOpenPinnedNoClose: (conversationId: number) => void
   onOpenSplit: (conversationId: number) => void
-  onToggleSelect: (conversationId: number) => void
+  onToggleSelect: (conversationId: number, shiftKey?: boolean) => void
 }
 
 const SidebarWorkingSetDescendantRow = memo(
@@ -503,7 +1042,16 @@ const SidebarWorkingSetDescendantRow = memo(
     batchMode,
     selectable,
     rootConversationId,
+    renaming,
+    titleDraft,
+    renamePending,
+    located,
+    onTitleDraftChange,
+    onStartRename,
+    onCommitRename,
+    onCancelRename,
     onOpenConversation,
+    onOpenPinnedNoClose,
     onOpenSplit,
     onToggleSelect,
   }: SidebarWorkingSetDescendantRowProps): ReactNode {
@@ -514,6 +1062,7 @@ const SidebarWorkingSetDescendantRow = memo(
       viewedConversationIds,
       t,
     )
+    const renamable = isConversationRenamable(descendant.conv)
     const subtreeCount = descendant.subtreeDescendantCount ?? 0
     const descendantBranchLabel = t('shell.sidebar.overviewDirectSubBadge', { count: subtreeCount })
     const descendantSignals = [
@@ -529,12 +1078,17 @@ const SidebarWorkingSetDescendantRow = memo(
 
     const { rowHandlers, buttonHandlers } = makeConversationRowHandlers({
       batchMode,
+      renaming,
       selectable,
+      renamable,
       selectConversationId: rootConversationId,
       openConversationId: descendant.conv.id,
+      shouldSuppressClick: () => false,
       onToggleSelect,
       onOpenConversation,
+      onOpenPinnedNoClose,
       onOpenSplit,
+      onStartRename: () => onStartRename(descendant.conv),
     })
     const hasActions = hasConversationRowActions({
       conversation: descendant.conv,
@@ -543,7 +1097,7 @@ const SidebarWorkingSetDescendantRow = memo(
     })
     const contextMenu = useContextMenuTrigger({
       returnFocusSelector: '.nav-open',
-      disabled: batchMode || !hasActions,
+      disabled: batchMode || renaming || !hasActions,
     })
 
     const hasDescLeading = subtreeCount > 0 || chipAnchor !== undefined || presence.paneTag !== null
@@ -567,22 +1121,45 @@ const SidebarWorkingSetDescendantRow = memo(
       </>
     ) : undefined
 
+    const prependItems: RowMenuPrependItem[] = [
+      {
+        key: 'open-split',
+        icon: 'panel-right',
+        label: t('shell.sidebar.openInRightSplit'),
+        shortcut: <Kbd size="sm" desktopOnly>{formatModShortcut('Enter')}</Kbd>,
+        onSelect: () => onOpenSplit(descendant.conv.id),
+      },
+    ]
+
     return (
       <div
-        className={`nav-item nav-item-sub sidebar-overview-descendant${presenceNavClassSuffix(presence)}`}
+        data-conversation-id={descendant.conv.id}
+        data-located={located ? 'true' : undefined}
+        className={`nav-item nav-item-sub sidebar-overview-descendant${presenceNavClassSuffix(presence)}${renaming ? ' is-renaming' : ''}${located ? ' is-located' : ''}`}
         {...rowHandlers}
         {...contextMenu.triggerProps}
       >
-        <button
-          type="button"
-          className="nav-item-main nav-open"
-          {...buttonHandlers}
-          aria-current={!batchMode && presence.active ? 'page' : undefined}
-          disabled={batchMode && !selectable}
-          title={titleText}
-        >
-          <span className="nav-item-label">{titleText}</span>
-        </button>
+        {renaming ? (
+          <InlineTitleInput
+            titleDraft={titleDraft}
+            pending={renamePending}
+            ariaLabel={t('shell.sidebar.renameConversation')}
+            onDraftChange={onTitleDraftChange}
+            onCommit={() => onCommitRename(descendant.conv)}
+            onCancel={() => onCancelRename(descendant.conv.id)}
+          />
+        ) : (
+          <button
+            type="button"
+            className="nav-item-main nav-open"
+            {...buttonHandlers}
+            aria-current={!batchMode && presence.active ? 'page' : undefined}
+            disabled={batchMode && !selectable}
+            title={titleText}
+          >
+            <span className="nav-item-label">{titleText}</span>
+          </button>
+        )}
         <ConversationItemHeadMeta
           className="nav-item-meta sidebar-overview-head-meta"
           actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
@@ -591,11 +1168,12 @@ const SidebarWorkingSetDescendantRow = memo(
           leading={descLeading}
           status={status}
           actions={
-            batchMode ? null : (
-              <ConversationViewActionsMenu
+            batchMode || renaming ? null : (
+              <ConversationRowActionsMenu
                 conversation={descendant.conv}
-                targetConversationId={descendant.conv.id}
-                onOpenSplit={onOpenSplit}
+                enableDelete
+                prependItems={prependItems}
+                onRequestRename={renamable ? () => onStartRename(descendant.conv) : undefined}
                 triggerTabIndex={-1}
                 contextMenu={contextMenu.menuProps}
               />
@@ -612,7 +1190,13 @@ const SidebarWorkingSetDescendantRow = memo(
     prev.batchMode === next.batchMode &&
     prev.selectable === next.selectable &&
     prev.rootConversationId === next.rootConversationId &&
+    prev.renaming === next.renaming &&
+    (!prev.renaming && !next.renaming
+      ? true
+      : prev.titleDraft === next.titleDraft && prev.renamePending === next.renamePending) &&
+    prev.located === next.located &&
     prev.onOpenConversation === next.onOpenConversation &&
+    prev.onOpenPinnedNoClose === next.onOpenPinnedNoClose &&
     prev.onOpenSplit === next.onOpenSplit &&
     prev.onToggleSelect === next.onToggleSelect,
 )
@@ -627,6 +1211,7 @@ export function SidebarConversationList({
   const { sseConnected } = useAuthConnection()
   const { assetsLoaded } = useProfilesSlice()
   const { openRightConversation, setSidebarWorkingSet } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
   const sectionIdPrefix = useId()
 
   const {
@@ -643,7 +1228,7 @@ export function SidebarConversationList({
 
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
-  const [groupBy, setGroupBy] = useState<OverviewGroupBy>(() => loadSidebarGroupBy())
+  const [groupBy, setGroupBy] = useState<SidebarGroupBy>(() => loadSidebarGroupBy())
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
   const [expandedCardIdList, setExpandedCardIdList] = usePersistedState<number[]>(
     'sidebar-expanded-trees',
@@ -657,7 +1242,17 @@ export function SidebarConversationList({
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
 
-  const handleSelectGroupBy = useCallback((next: OverviewGroupBy): void => {
+  const [renamingId, setRenamingId] = useState<number | null>(null)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [renamePending, setRenamePending] = useState(false)
+  const [locatedConversationId, setLocatedConversationId] = useState<number | null>(null)
+  const pendingScrollTargetIdRef = useRef<number | null>(null)
+  const pendingFocusLocateRef = useRef(false)
+  const pendingRestoreFocusConvIdRef = useRef<number | null>(null)
+  const [batchQuickBusy, setBatchQuickBusy] = useState(false)
+  const lastBatchAnchorIdRef = useRef<number | null>(null)
+
+  const handleSelectGroupBy = useCallback((next: SidebarGroupBy): void => {
     setGroupBy(saveSidebarGroupBy(next))
     setGroupMenuOpen(false)
   }, [])
@@ -671,6 +1266,17 @@ export function SidebarConversationList({
     () => activeConversationIdsOf(store),
     [store.primaryTarget, store.rightTarget],
   )
+  const focusedConversationId = useMemo(() => {
+    const focused = resolveFocusedPanel(store.focusedPanel ?? 'primary', store.rightOpen ?? true)
+    if (focused === 'split' && store.rightTarget?.kind === 'conversation') {
+      return store.rightTarget.conversationId
+    }
+    if (store.primaryTarget.kind === 'conversation') {
+      return store.primaryTarget.conversationId
+    }
+    return store.rightTarget?.kind === 'conversation' ? store.rightTarget.conversationId : null
+  }, [store.focusedPanel, store.rightOpen, store.primaryTarget, store.rightTarget])
+
   const allCards = useMemo(
     () =>
       buildOverviewCards({
@@ -751,6 +1357,129 @@ export function SidebarConversationList({
     t,
   })
 
+  useEffect(() => {
+    if (!batch.batchMode) {
+      lastBatchAnchorIdRef.current = null
+    }
+  }, [batch.batchMode])
+
+  const orderedRenderedRootIds = useMemo(
+    () => renderedRoots.map((c) => c.id),
+    [renderedRoots],
+  )
+  const selectableIdSet = useMemo(() => new Set(batch.selectableIds), [batch.selectableIds])
+
+  const handleToggleSelectWithShift = useCallback(
+    (id: number, shiftKey = false) => {
+      if (shiftKey && lastBatchAnchorIdRef.current !== null && lastBatchAnchorIdRef.current !== id) {
+        const rangeIds = resolveShiftRangeIds(
+          orderedRenderedRootIds,
+          lastBatchAnchorIdRef.current,
+          id,
+          selectableIdSet,
+        )
+        for (const targetId of rangeIds) {
+          if (!batch.selectedIds.has(targetId)) {
+            batch.toggleSelect(targetId)
+          }
+        }
+        lastBatchAnchorIdRef.current = id
+        return
+      }
+      batch.toggleSelect(id)
+      lastBatchAnchorIdRef.current = id
+    },
+    [orderedRenderedRootIds, selectableIdSet, batch],
+  )
+
+  const handleToggleGroupSelect = useCallback(
+    (groupCards: ReadonlyArray<OverviewCard>) => {
+      const groupSelectable = groupCards
+        .map((c) => c.root.id)
+        .filter((id) => selectableIdSet.has(id))
+      if (groupSelectable.length === 0) return
+      const allSelected = groupSelectable.every((id) => batch.selectedIds.has(id))
+      for (const id of groupSelectable) {
+        const isSelected = batch.selectedIds.has(id)
+        if (allSelected ? isSelected : !isSelected) {
+          batch.toggleSelect(id)
+        }
+      }
+    },
+    [selectableIdSet, batch],
+  )
+
+  const selectedConversations = useMemo(
+    () => renderedRoots.filter((conv) => batch.selectedIds.has(conv.id)),
+    [renderedRoots, batch.selectedIds],
+  )
+  const batchPinnableSelected = useMemo(
+    () => selectedConversations.filter((conv) => isConversationPinnable(conv)),
+    [selectedConversations],
+  )
+  const batchPinTargetState = useMemo(
+    () => batchPinnableSelected.some((conv) => !conv.pinned),
+    [batchPinnableSelected],
+  )
+  const batchUnreadSelected = useMemo(
+    () => selectedConversations.filter((conv) => conv.unread),
+    [selectedConversations],
+  )
+
+  const handleBatchPinToggle = useCallback(async () => {
+    if (batchQuickBusy || batchPinnableSelected.length === 0) return
+    const nextPinned = batchPinTargetState
+    const targets = batchPinnableSelected.filter((conv) => Boolean(conv.pinned) !== nextPinned)
+    if (targets.length === 0) return
+    setBatchQuickBusy(true)
+    try {
+      const results = await Promise.allSettled(
+        targets.map((conv) => conversationsApi.patch(conv.id, { pinned: nextPinned })),
+      )
+      const fulfilled = results.filter((r) => r.status === 'fulfilled').length
+      if (fulfilled > 0) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: nextPinned
+            ? t('shell.sidebar.batchPinCompleted', { count: fulfilled })
+            : t('shell.sidebar.batchUnpinCompleted', { count: fulfilled }),
+        })
+      }
+      if (fulfilled < targets.length) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('shell.sidebar.batchPinFailed'),
+        })
+      }
+      batch.exitBatchMode()
+    } finally {
+      setBatchQuickBusy(false)
+    }
+  }, [batchQuickBusy, batchPinnableSelected, batchPinTargetState, store, t, batch])
+
+  const handleBatchMarkRead = useCallback(async () => {
+    if (batchQuickBusy || batchUnreadSelected.length === 0) return
+    setBatchQuickBusy(true)
+    try {
+      const results = await Promise.allSettled(
+        batchUnreadSelected.map((conv) => conversationsApi.patch(conv.id, { unread: false })),
+      )
+      const fulfilled = results.filter((r) => r.status === 'fulfilled').length
+      if (fulfilled > 0) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: t('shell.sidebar.batchReadCompleted', { count: fulfilled }),
+        })
+      }
+      batch.exitBatchMode()
+    } finally {
+      setBatchQuickBusy(false)
+    }
+  }, [batchQuickBusy, batchUnreadSelected, store, t, batch])
+
   const descendantSlicesByRoot = useMemo(() => {
     const map = new Map<number, SidebarOverviewDescendantsSlice>()
     for (const card of renderedCards) {
@@ -766,6 +1495,17 @@ export function SidebarConversationList({
     }
     return map
   }, [renderedCards, expandedCardIds, activeConversationIds, search])
+
+  const readConversationCache = useCallback(
+    (id: number): { detail?: ConversationDetail; live?: ConversationLive } => {
+      const liveState = externalStore?.zustand.getState().live
+      return {
+        detail: liveState?.conversationDetails[id],
+        live: liveState?.conversationLives[id],
+      }
+    },
+    [externalStore],
+  )
 
   const openTarget = store.openTarget
   const openStandby = useCallback(
@@ -787,6 +1527,12 @@ export function SidebarConversationList({
     },
     [openTarget, onNavigate],
   )
+  const openPinnedNoClose = useCallback(
+    (conversationId: number) => {
+      openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
+    },
+    [openTarget],
+  )
   const openSplit = useCallback(
     (conversationId: number) => {
       openRightConversation(conversationId)
@@ -802,20 +1548,234 @@ export function SidebarConversationList({
     [openTarget, onNavigate],
   )
 
+  const handleStartRename = useCallback((conv: ConversationSummary) => {
+    setRenamingId(conv.id)
+    setTitleDraft(conv.title)
+  }, [])
+
+  const handleCommitRename = useCallback(
+    async (conv: ConversationSummary) => {
+      if (renamePending) return
+      const next = titleDraft.trim()
+      if (next === '' || next === conv.title) {
+        setRenamingId(null)
+        return
+      }
+      setRenamePending(true)
+      try {
+        await conversationsApi.patch(conv.id, { title: next })
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: t('shell.sidebar.renamedTitle'),
+          body: next,
+        })
+        setRenamingId(null)
+      } catch (err) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('shell.sidebar.renameFailed'),
+          body: err instanceof Error ? err.message : String(err),
+        })
+      } finally {
+        setRenamePending(false)
+      }
+    },
+    [renamePending, titleDraft, store, t],
+  )
+
+  const handleCancelRename = useCallback((convId: number) => {
+    pendingRestoreFocusConvIdRef.current = convId
+    setRenamingId(null)
+  }, [])
+
+  useEffect(() => {
+    const convId = pendingRestoreFocusConvIdRef.current
+    if (convId === null || renamingId === convId) return
+    pendingRestoreFocusConvIdRef.current = null
+    const rowBtn = rovingContainerRef.current?.querySelector<HTMLButtonElement>(
+      `[data-conversation-id="${convId}"] .nav-open`,
+    )
+    rowBtn?.focus({ preventScroll: true })
+  }, [renamingId, rovingContainerRef])
+
+  const handleSwipeArchive = useCallback(
+    async (conv: ConversationSummary): Promise<void> => {
+      try {
+        await executeSingleArchiveWithUndo({
+          conversation: conv,
+          targetArchived: true,
+          getConversation: externalStore?.getConversationSummary,
+          pushNotice: store.pushNotice,
+          t,
+        })
+      } catch (err) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('conv.row.archiveFailed'),
+          body: t('conv.row.errorBody', {
+            id: conv.id,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        })
+      }
+    },
+    [externalStore, store, t],
+  )
+
+  const handleSwipeTogglePin = useCallback(
+    async (conv: ConversationSummary): Promise<void> => {
+      const nextPinned = !conv.pinned
+      try {
+        await conversationsApi.patch(conv.id, { pinned: nextPinned })
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: nextPinned ? t('shell.sidebar.pinnedTitle') : t('shell.sidebar.unpinnedTitle'),
+          body: conv.title || t('shell.conversationFallback', { id: conv.id }),
+        })
+      } catch (err) {
+        store.pushNotice({
+          type: 'notification',
+          level: 'error',
+          title: t('shell.sidebar.pinFailed'),
+          body: t('conv.row.errorBody', {
+            id: conv.id,
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        })
+      }
+    },
+    [store, t],
+  )
+
+  const scrollRowIntoView = useCallback(
+    (targetId: number, focusButton: boolean) => {
+      const container = rovingContainerRef.current
+      if (container === null) return
+      const row = container.querySelector<HTMLElement>(`[data-conversation-id="${targetId}"]`)
+      if (row === null) return
+      row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+      if (focusButton) {
+        row.querySelector<HTMLButtonElement>('.nav-open')?.focus({ preventScroll: true })
+      }
+      setLocatedConversationId(targetId)
+    },
+    [rovingContainerRef],
+  )
+
+  useEffect(() => {
+    if (locatedConversationId === null) return
+    const timer = setTimeout(() => setLocatedConversationId(null), 900)
+    return () => clearTimeout(timer)
+  }, [locatedConversationId])
+
+  useEffect(() => {
+    const pendingId = pendingScrollTargetIdRef.current
+    if (pendingId === null) return
+    const row = rovingContainerRef.current?.querySelector<HTMLElement>(`[data-conversation-id="${pendingId}"]`)
+    if (row == null) return
+    pendingScrollTargetIdRef.current = null
+    const shouldFocus = pendingFocusLocateRef.current
+    pendingFocusLocateRef.current = false
+    scrollRowIntoView(pendingId, shouldFocus)
+  })
+
+  // Auto-scroll active conversation into view when navigation target changes externally.
+  const prevFocusedConvIdRef = useRef<number | null>(focusedConversationId)
+  useEffect(() => {
+    if (focusedConversationId === null || focusedConversationId === prevFocusedConvIdRef.current) {
+      prevFocusedConvIdRef.current = focusedConversationId
+      return
+    }
+    prevFocusedConvIdRef.current = focusedConversationId
+    const row = rovingContainerRef.current?.querySelector<HTMLElement>(
+      `[data-conversation-id="${focusedConversationId}"]`,
+    )
+    row?.scrollIntoView?.({ block: 'nearest' })
+  }, [focusedConversationId, rovingContainerRef])
+
+  const handleLocateActiveConversation = useCallback(() => {
+    const resolution = resolveLocateConversationTarget({
+      activeConversationIds,
+      focusedConversationId,
+      allCards,
+      groups: cardGroups,
+      collapsedKeys: activeCollapsedKeys,
+      expandedCardIds,
+      searchActive: workingSet.searchActive,
+      conversations: store.conversations,
+    })
+    if (resolution.kind === 'none') return
+    if (resolution.kind === 'archived') {
+      store.pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('shell.sidebar.locateUnavailableArchived'),
+      })
+      return
+    }
+    if (resolution.kind === 'automated') {
+      store.pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('shell.sidebar.locateUnavailableAutomated'),
+      })
+      return
+    }
+    if (resolution.needsClearSearch) {
+      setSearch('')
+      setSearchOpen(false)
+    }
+    if (resolution.needsUncollapseGroup && resolution.groupKey !== null) {
+      toggleGroupCollapsed(resolution.groupKey)
+    }
+    if (resolution.needsExpandTree) {
+      setExpandedCardIdList((prev) =>
+        prev.includes(resolution.rootId) ? prev : [...prev, resolution.rootId],
+      )
+    }
+    pendingScrollTargetIdRef.current = resolution.targetId
+    pendingFocusLocateRef.current = true
+    if (!resolution.needsClearSearch && !resolution.needsUncollapseGroup && !resolution.needsExpandTree) {
+      pendingScrollTargetIdRef.current = null
+      pendingFocusLocateRef.current = false
+      scrollRowIntoView(resolution.targetId, true)
+    }
+  }, [
+    activeConversationIds,
+    focusedConversationId,
+    allCards,
+    cardGroups,
+    activeCollapsedKeys,
+    expandedCardIds,
+    workingSet.searchActive,
+    store,
+    t,
+    toggleGroupCollapsed,
+    setExpandedCardIdList,
+    scrollRowIntoView,
+  ])
+
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
-  const groupByOptions: ReadonlyArray<{ value: OverviewGroupBy; label: string; icon: string }> = [
+  const groupByOptions: ReadonlyArray<{ value: SidebarGroupBy; label: string; icon: string }> = [
     { value: 'status', label: t('shell.overview.groupByStatus'), icon: 'activity' },
+    { value: 'project', label: t('shell.sidebar.groupByProject'), icon: 'folder' },
+    { value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' },
     { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
     { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
   ]
   const currentGroupLabel =
     groupByOptions.find((option) => option.value === groupBy)?.label ?? t('shell.overview.groupByStatus')
-  const showListControls = workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
+  const showListControls =
+    workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
   const hasVisibleMatchedCards = cardGroups.some((group) => group.cards.length > 0)
   const showOverview = () => {
     const params = {
       ...(workingSet.searchActive ? { q: normalizedQuery } : {}),
-      ...(groupBy !== 'status' ? { group: groupBy } : {}),
+      ...(groupBy === 'profile' || groupBy === 'node' ? { group: groupBy } : {}),
     }
     openOverview(Object.keys(params).length > 0 ? params : undefined)
   }
@@ -889,6 +1849,18 @@ export function SidebarConversationList({
             </DropdownMenuPortal>
           </DropdownMenu>
           <div className="sidebar-group-header-actions">
+            {focusedConversationId !== null && workingSet.totalRootCount > 0 && (
+              <Tooltip content={t('shell.sidebar.locateCurrent')} side="top">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="sidebar-header-icon-btn sidebar-locate-btn"
+                  icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
+                  aria-label={t('shell.sidebar.locateCurrent')}
+                  onClick={handleLocateActiveConversation}
+                />
+              </Tooltip>
+            )}
             <Tooltip
               content={filterOpen ? t('shell.agents.collapseFilters') : t('shell.sidebar.overviewFilter')}
               side="top"
@@ -919,7 +1891,7 @@ export function SidebarConversationList({
                 icon={<HelmxIcon name="check-square" size={13} />}
                 aria-label={batchModeToggleLabel(batch.batchMode, t)}
                 active={batch.batchMode}
-                disabled={batch.deleting || batch.archiving}
+                disabled={batch.deleting || batch.archiving || batchQuickBusy}
                 onClick={batch.toggleBatchMode}
               />
             </Tooltip>
@@ -970,11 +1942,43 @@ export function SidebarConversationList({
       )}
 
       {batch.batchMode && (
-        <ConversationBatchBar
-          className="sidebar-batch-bar"
-          batch={batch}
-          exitTitle={t('shell.agents.exitBulk')}
-        />
+        <>
+          <ConversationBatchBar
+            className="sidebar-batch-bar"
+            batch={batch}
+            exitTitle={t('shell.agents.exitBulk')}
+          />
+          {batch.selectedIds.size > 0 && (
+            <div className="sidebar-batch-quick-actions">
+              {batchPinnableSelected.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon={batchPinTargetState ? 'pin' : 'pin-off'}
+                  pending={batchQuickBusy}
+                  disabled={batch.deleting || batch.archiving}
+                  onClick={() => void handleBatchPinToggle()}
+                >
+                  {batchPinTargetState
+                    ? t('shell.sidebar.batchPin', { count: batchPinnableSelected.length })
+                    : t('shell.sidebar.batchUnpin', { count: batchPinnableSelected.length })}
+                </Button>
+              )}
+              {batchUnreadSelected.length > 0 && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  icon="check"
+                  pending={batchQuickBusy}
+                  disabled={batch.deleting || batch.archiving}
+                  onClick={() => void handleBatchMarkRead()}
+                >
+                  {t('shell.sidebar.batchRead', { count: batchUnreadSelected.length })}
+                </Button>
+              )}
+            </div>
+          )}
+        </>
       )}
 
       {!dataReady ? (
@@ -1032,6 +2036,11 @@ export function SidebarConversationList({
             const collapsed = activeCollapsedKeys.has(group.key)
             const headingId = `${sectionIdPrefix}-${group.key}`
             const showCount = group.kind !== 'profile' || collapsed
+            const groupSelectableIds = batch.batchMode
+              ? group.cards.map((c) => c.root.id).filter((id) => selectableIdSet.has(id))
+              : []
+            const allGroupSelected =
+              groupSelectableIds.length > 0 && groupSelectableIds.every((id) => batch.selectedIds.has(id))
             return (
               <section
                 key={group.key}
@@ -1045,8 +2054,12 @@ export function SidebarConversationList({
                     type="button"
                     className="sidebar-overview-section-toggle"
                     aria-expanded={!collapsed}
+                    title={group.kind === 'project' && group.projectPath ? group.projectPath : undefined}
                     onClick={() => toggleGroupCollapsed(group.key)}
                   >
+                    {group.kind === 'pinned' && (
+                      <HelmxIcon name="pin" size={11} className="sidebar-overview-section-pin" />
+                    )}
                     <span
                       className={`sidebar-overview-section-title${group.kind === 'node' && group.nodeId !== 'local' ? ' mono' : ''}`}
                     >
@@ -1061,6 +2074,32 @@ export function SidebarConversationList({
                       <span className="sidebar-overview-section-count tabular-nums">{group.cards.length}</span>
                     )}
                   </button>
+                  {batch.batchMode && !collapsed && groupSelectableIds.length > 0 && (
+                    <Tooltip
+                      content={t(
+                        allGroupSelected ? 'shell.sidebar.deselectGroup' : 'shell.sidebar.selectGroup',
+                        { label: group.label },
+                      )}
+                      side="top"
+                    >
+                      <IconButton
+                        variant="ghost"
+                        size="xs"
+                        tabIndex={-1}
+                        className={`sidebar-group-batch-check${allGroupSelected ? ' is-all-selected' : ''}`}
+                        icon={<HelmxIcon name={allGroupSelected ? 'check-square' : 'square'} size={12} />}
+                        aria-label={t(
+                          allGroupSelected ? 'shell.sidebar.deselectGroup' : 'shell.sidebar.selectGroup',
+                          { label: group.label },
+                        )}
+                        aria-pressed={allGroupSelected}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleToggleGroupSelect(group.cards)
+                        }}
+                      />
+                    </Tooltip>
+                  )}
                   {group.kind === 'profile' && group.canCreateConversation === true && group.profileId !== undefined && (
                     <Tooltip content={t('shell.agents.newTopicUnder', { label: group.label })} side="top">
                       <IconButton
@@ -1092,10 +2131,22 @@ export function SidebarConversationList({
                         hideNodeMeta={groupBy === 'node'}
                         batchMode={batch.batchMode}
                         selected={batch.selectedIds.has(card.root.id)}
+                        renamingId={renamingId}
+                        titleDraft={titleDraft}
+                        renamePending={renamePending}
+                        locatedConversationId={locatedConversationId}
+                        readConversationCache={readConversationCache}
+                        onTitleDraftChange={setTitleDraft}
+                        onStartRename={handleStartRename}
+                        onCommitRename={handleCommitRename}
+                        onCancelRename={handleCancelRename}
+                        onSwipeArchive={handleSwipeArchive}
+                        onSwipeTogglePin={handleSwipeTogglePin}
                         onOpenConversation={openConversation}
+                        onOpenPinnedNoClose={openPinnedNoClose}
                         onOpenSplit={openSplit}
                         onToggleExpanded={toggleCardExpanded}
-                        onToggleSelect={batch.toggleSelect}
+                        onToggleSelect={handleToggleSelectWithShift}
                       />
                     ))}
                   </div>
