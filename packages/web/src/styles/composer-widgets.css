@@ -221,8 +221,14 @@
 .composer-model-reset > span,
 .composer-model-popover .popover-item .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-model-footer .popover-kbd-hint { margin-left: auto; flex-shrink: 0; }
-@media (max-width: 480px) {
+@media (max-width: 860px), (hover: none) and (pointer: coarse) {
   .composer-model-footer .popover-kbd-hint { display: none; }
+  /* A touch user cannot hover a truncated model ID to distinguish versions. */
+  .composer-model-popover .composer-model-row .composer-model-row-name,
+  .composer-model-row-name-line .popover-item-meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
 .composer-model-popover .popover-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; white-space: nowrap; }
 
