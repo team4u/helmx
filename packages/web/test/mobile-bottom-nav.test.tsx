@@ -73,14 +73,16 @@ describe('mobile-bottom-nav', () => {
       workspaceTabs: {
         strip: {
           activeKey: 'overview',
-          tabs: [{ key: 'overview', label: 'Tasks', icon: 'activity', kind: 'screen' }],
+          tabs: [{ key: 'overview', label: 'Tasks', icon: 'activity' }],
           mru: ['c:5', 'overview'],
         },
         targetByKey: {
           overview: { kind: 'overview' },
           'c:5': { kind: 'conversation', conversationId: 5 },
         },
-        remembered: {},
+        persistedLabels: {},
+        conversationBaselines: {},
+        suppressedAutoPinKeys: [],
         recentlyClosed: [],
       },
       conversations: [archivedConv, humanConv],
@@ -95,13 +97,10 @@ describe('mobile-bottom-nav', () => {
         runningCount: 0,
         unreadDoneCount: 1,
         tone: 'blocked',
-        summary: '1 blocked, 1 done',
-        byConversationId: {},
       },
       screenAttention: {
         tone: 'working',
         summary: 'Running',
-        items: [],
       },
     })
     assert.equal(badges.tasksTone, 'blocked')

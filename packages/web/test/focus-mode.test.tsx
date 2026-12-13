@@ -4,7 +4,6 @@ import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
-import { groupUiContributions } from '../src/lib/types.js'
 import {
   captureFocusModeSnapshot,
   enterFocusModePatch,
@@ -74,6 +73,7 @@ describe('focus-mode & host layout controls', () => {
       rightMaximized: false,
       focusedPanel: 'primary',
     })
+    assert.ok(restored !== null)
     assert.equal(restored.focusMode, false)
     assert.equal(restored.focusModeSnapshot, null)
     assert.equal(restored.sidebarCollapsed, false)
@@ -231,7 +231,7 @@ describe('focus-mode & host layout controls', () => {
       {
         pluginId: 'notes',
         surface: 'screen',
-        spec: { id: 'index', title: 'Notes' },
+        spec: { id: 'index', label: 'Notes' },
       } as unknown as PluginUiContribution,
       {
         pluginId: 'notes',
@@ -243,7 +243,7 @@ describe('focus-mode & host layout controls', () => {
       authenticated: true,
       conversations: [makeConversation({ id: 1, title: 'Chat 1' }), makeConversation({ id: 2, title: 'Chat 2' })],
       plugins: [makePlugin({ id: 'notes', name: 'Notes', enabled: true, status: 'active' })],
-      groupedUi: groupUiContributions(ui),
+      uiContributions: ui,
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightStage: {
         activeKey: 'screen:notes/index',

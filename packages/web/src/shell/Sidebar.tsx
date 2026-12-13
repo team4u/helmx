@@ -686,6 +686,8 @@ export interface SidebarProps {
   drawerOpen?: boolean
   sidebarRef?: RefObject<HTMLElement | null>
   portalContainer?: HTMLElement | null
+  /** Persistent toast portal host reparented into the open mobile drawer dialog so toasts stay inside its Radix FocusScope and aria-hidden subtree. */
+  toastPortalHost?: HTMLElement | null
   onCloseAutoFocus?: (event: Event) => void
   onContainerTabKeyDown?: (event: React.KeyboardEvent<HTMLElement>) => void
   onResizingChange?: (resizing: boolean) => void
@@ -699,6 +701,7 @@ export function Sidebar({
   drawerOpen = false,
   sidebarRef,
   portalContainer,
+  toastPortalHost,
   onCloseAutoFocus,
   onContainerTabKeyDown,
   onResizingChange,
@@ -922,6 +925,26 @@ export function Sidebar({
       if (sidebarRef !== undefined) (sidebarRef as MutableRefObject<HTMLElement | null>).current = node
     },
     [sidebarRef],
+  )
+  // Attach/detach the single persistent ToastOverlay host directly from the modal drawer's ref
+  // callback so reparenting happens on the exact layout commit when Radix DialogPortal mounts
+  // <aside> (before DialogContentModal's passive hideOthers effect) and returns to portalContainer
+  // before the closing <aside> is removed, with zero ToastOverlay remount.
+  const assignMobileDrawerRef = useCallback(
+    (node: HTMLElement | null) => {
+      assignSidebarRef(node)
+      if (toastPortalHost == null) return
+      if (node !== null) {
+        if (toastPortalHost.parentElement !== node) {
+          node.appendChild(toastPortalHost)
+        }
+      } else if (portalContainer != null && portalContainer.isConnected) {
+        if (toastPortalHost.parentElement !== portalContainer) {
+          portalContainer.appendChild(toastPortalHost)
+        }
+      }
+    },
+    [assignSidebarRef, toastPortalHost, portalContainer],
   )
   const handleNavigate = onNavigateClose ?? onClose
   const registerClose = sidebarSlotCtx?.registerCloseMobileSidebar
@@ -1174,12 +1197,32 @@ export function Sidebar({
             onCloseAutoFocus={(event) => onCloseAutoFocus?.(event)}
             onEscapeKeyDown={(event) => {
               if (event.defaultPrevented) return
+              const eventTargetToast =
+                event.target instanceof Element
+                  ? event.target.closest<HTMLElement>('[data-helmx-toast-overlay] .toast-item')
+                  : null
+              const activeElementToast =
+                document.activeElement instanceof Element
+                  ? document.activeElement.closest<HTMLElement>('[data-helmx-toast-overlay] .toast-item')
+                  : null
+              const toastItem = eventTargetToast ?? activeElementToast
+              if (toastItem !== null) {
+                // Radix DismissableLayer captures Escape on document before ToastOverlay's bubble handler;
+                // dismiss the focused toast first (keeping the drawer open) and return focus to the drawer.
+                event.preventDefault()
+                const closeBtn = toastItem.querySelector<HTMLButtonElement>('.toast-close-btn:not(:disabled)')
+                if (closeBtn !== null) {
+                  closeBtn.click()
+                  internalSidebarRef.current?.focus({ preventScroll: true })
+                }
+                return
+              }
               event.preventDefault()
               onClose?.()
             }}
             onKeyDown={(event) => onContainerTabKeyDown?.(event)}
           >
-            <aside id={id} ref={assignSidebarRef} className="helmx-sidebar" data-helmx-region="sidebar">
+            <aside id={id} ref={assignMobileDrawerRef} className="helmx-sidebar" data-helmx-region="sidebar">
               <DialogTitle className="helmx-sr-only">{t('shell.sidebar.mainNavigation')}</DialogTitle>
               {sidebarContent}
             </aside>
