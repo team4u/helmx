@@ -879,18 +879,53 @@ test('ConversationOverview renders project filter, Group by project, long-task d
     // 2) Pinned badge on pinned card
     assert.ok(cardById(container, 2)?.querySelector('.overview-card-pin') !== null)
 
-    // 3) Background automation partition renders without inflating .overview-card count
+    // 3) Default human source hides background automation list (keeps banner jump prompt)
     assert.equal(container.querySelectorAll('.overview-card').length, 2)
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.ok(container.querySelector('.overview-automated-banner') !== null)
+
+    // 4) Switching to source=all shows deduplicated human cards + background automation partition matching header count
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'all' } })
+    })
+    assert.equal(container.querySelectorAll('.overview-card').length, 3)
+    assert.ok(container.querySelector('.screen-subtitle')?.textContent?.includes('3 / 3 个会话组'))
     const autoSection = container.querySelector<HTMLElement>('.overview-automation-partition')
     assert.ok(autoSection !== null && autoSection.textContent?.includes('后台自动化'))
+    assert.equal(autoSection.querySelectorAll('.overview-card').length, 1)
     assert.ok(autoSection.textContent?.includes('Cron · nightly'))
-    const autoJump = autoSection.querySelector<HTMLButtonElement>('button[aria-label="跳出错点"]')
+    const autoJump = autoSection.querySelector<HTMLButtonElement>('.overview-error-jump-btn')
     assert.ok(autoJump !== null)
     await actClick(autoJump)
     assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 3 })
     assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 3, entryId: '77' })
 
-    // Back to overview and filter by project via card tag + Group by project
+    // 5) Dedicated source=automated preserves the full automated card list without partition duplication
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'automated' } })
+    })
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.equal(container.querySelectorAll('.overview-card').length, 1)
+    assert.ok(cardById(container, 3) !== undefined)
+
+    // 6) source=all + bucket=needs_attention with only automated match shows partition without empty state
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'all', bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-empty') === null)
+    assert.ok(container.querySelector('.overview-automation-partition') !== null)
+    assert.equal(container.querySelectorAll('.overview-card').length, 1)
+    assert.ok(container.querySelector('.screen-subtitle')?.textContent?.includes('1 / 3 个会话组'))
+
+    // 7) Default human source + bucket=needs_attention shows empty filtered state and keeps banner jump
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-empty') !== null)
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.ok(container.querySelector('.overview-automated-banner') !== null)
+
+    // Back to overview and filter by project via card tag + Group by project under source=all
     await act(async () => {
       store.actions.openTarget({ kind: 'overview' })
     })
@@ -904,7 +939,7 @@ test('ConversationOverview renders project filter, Group by project, long-task d
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
 
     await act(async () => {
-      store.navActions.applyExternalLocation(parseLocationHash('#/overview?sp.group=project'))
+      store.navActions.applyExternalLocation(parseLocationHash('#/overview?sp.source=all&sp.group=project'))
     })
     await overviewSettle()
     assert.deepEqual(sectionGroupKeys(container), [

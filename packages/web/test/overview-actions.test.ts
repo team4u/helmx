@@ -706,16 +706,23 @@ test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJum
   assert.equal(okErrNotice.level, 'info')
   assert.equal(okErrNotice.title, 'Dismissed errors')
 
-  // Guard surface click when text is selected inside a card, and hide automation partition in batch/empty modes.
+  // Guard surface click when text is selected inside a card, and show automation partition only in source=all (hidden in batch/empty/human).
   const mixedStore = overviewStore({
     conversations: [
       conv({ id: 1, title: '人类任务', status: 'idle', createdAt: 9000 }),
       conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 }),
     ],
-    primaryTarget: { kind: 'overview' },
+    primaryTarget: { kind: 'overview', params: { source: 'all' } },
   })
   await withOverview(mixedStore, async ({ container }) => {
-    assert.ok(container.querySelector('.overview-automation-partition') !== null)
+    const autoPartition = container.querySelector('.overview-automation-partition')
+    assert.ok(autoPartition !== null)
+    assert.equal(autoPartition.querySelectorAll('.overview-card').length, 1)
+    assert.equal(
+      container.querySelectorAll('.overview-section:not(.overview-automation-partition) .overview-card').length,
+      1,
+      'automated card is deduplicated out of upper human sections in source=all',
+    )
     const card = cardById(container, 1)!
     const titleEl = card.querySelector('.overview-card-title')!
     const textNode = titleEl.firstChild!
@@ -731,7 +738,9 @@ test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJum
 
     const toggle = container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!
     await actClick(toggle)
-    assert.ok(container.querySelector('.overview-automation-partition') === null, 'batch mode hides automation partition')
+    assert.ok(container.querySelector('.overview-automation-partition') !== null, 'batch mode keeps automated cards selectable inside partition')
+    await actClick(cardById(container, 30)!)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'clicking automated partition card in batch mode stays in batch selection')
     await actClick(toggle)
 
     await act(async () => {
