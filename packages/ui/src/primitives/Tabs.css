@@ -278,3 +278,11 @@
   opacity: 0.85;
   line-height: 1;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-btn,
+  .segmented-control-btn,
+  .tabs-pill {
+    transition: none;
+  }
+}

@@ -151,3 +151,11 @@
   line-height: 1.3;
   cursor: inherit;
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-switch,
+  .helmx-switch-thumb,
+  .helmx-checkbox {
+    transition: none;
+  }
+}
