@@ -1491,6 +1491,16 @@
       ]
     },
     {
+      "qualifiedId": "builtin:mentions:list_artifacts",
+      "visibility": "public",
+      "inputFields": [
+        "conversationId",
+        "limit",
+        "profileId",
+        "query"
+      ]
+    },
+    {
       "qualifiedId": "builtin:mentions:list_conversations",
       "visibility": "public",
       "inputFields": [
@@ -3350,6 +3360,8 @@
     "builtin:magpie:plugin.slot:magpie-provider-detail",
     "builtin:magpie:settings.panel:magpie-panel",
     "builtin:memory:plugin.slot:profile-memory-section",
+    "builtin:mentions:composer.completer:artifact-mentions",
+    "builtin:mentions:composer.completer:conversation-at-mentions",
     "builtin:mentions:composer.completer:conversation-mentions",
     "builtin:mentions:composer.completer:role-mentions",
     "builtin:mentions:composer.completer:workspace-files",
