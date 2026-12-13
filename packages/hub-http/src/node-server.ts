@@ -6,7 +6,11 @@
  *   node `res` without buffering the whole stream.
  * - Client disconnect (`res` close) aborts the corresponding Fetch Request `signal`;
  *   SSE implementations rely on this to cancel subscriptions with zero leaked listeners or timers.
- * - `hub.close()`: actively aborts all in-flight request signals (including SSE), destroys all
+ * - `hub.closeIngress()`: idempotently refuses new HTTP requests (`503 hub_closing`), tears down
+ *   client-facing plugin WS channels, and aborts in-flight HTTP/SSE requests while keeping node
+ *   gateways (`/ws/node`, `/ws/node-pipe`, `/ws/node-tunnel`) online so `kernel.close()` /
+ *   `harness.close()` can gracefully cancel remote tasks without racing transport disconnects.
+ * - `hub.close()`: ensures `closeIngress()` has run, closes node gateways, destroys remaining
  *   connections (`closeAllConnections`/`closeIdleConnections`), then awaits `server.close()`;
  *   never depends on downstream `kernel.events.close()` so `server.close` never hangs.
  *
@@ -60,6 +64,11 @@ export interface StartHubOptions {
 
 export interface HubHandle {
   url: string
+  /**
+   * Stop accepting external HTTP/SSE/plugin-WS traffic while keeping node gateways online
+   * so `kernel.close()` (`harness.close()`) drains remote work cleanly before transport teardown.
+   */
+  closeIngress(): Promise<void>
   close(): Promise<void>
 }
 
@@ -200,10 +209,21 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
   const port = options.port ?? DEFAULT_PORT
   const hostname = options.hostname ?? DEFAULT_HOSTNAME
 
-  // In-flight request registry: actively aborted on `close()` (critical for tearing down SSE subscriptions)
+  // In-flight request registry: actively aborted on `closeIngress()` / `close()` (critical for tearing down SSE subscriptions)
   const inflight = new Set<AbortController>()
+  let ingressClosing = false
+  let ingressClosedPromise: Promise<void> | undefined
+  let closedPromise: Promise<void> | undefined
 
   const server = http.createServer((req, res) => {
+    if (ingressClosing) {
+      res.writeHead(503, {
+        'content-type': 'application/json; charset=utf-8',
+        connection: 'close',
+      })
+      res.end(JSON.stringify({ error: { code: 'hub_closing', message: 'Hub is shutting down' } }))
+      return
+    }
     void (async () => {
       const controller = new AbortController()
       inflight.add(controller)
@@ -284,27 +304,35 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
     port: actualPort,
   })
 
-  return {
-    url,
-    get port() {
-      return actualPort
-    },
-    server,
-    async close() {
-      // 0) Stop accepting WS upgrades (plugin channels + node gateways) before tearing down the adapter;
-      //    a failed gateway shutdown is logged (redacted) rather than swallowed, and never blocks the rest of the teardown.
+  const closeIngress = (): Promise<void> => {
+    if (ingressClosedPromise !== undefined) return ingressClosedPromise
+    ingressClosing = true
+    ingressClosedPromise = (async () => {
+      // Stop external client-facing plugin WS channels while keeping node gateways (`/ws/node`, `/ws/node-pipe`,
+      // `/ws/node-tunnel`) alive until `close()` so `kernel.close()` / `harness.close()` never races node disconnect.
       await pluginChannelGateway?.close().catch((error: unknown) => {
         const rawDiag = describeError(error)
         console.error('[hub] node adapter error: closing plugin channel gateway failed:', kernel.stash ? kernel.stash.redact(rawDiag) : rawDiag)
       })
+      // Actively abort all in-flight HTTP/SSE requests (cancels SSE subscriptions immediately)
+      for (const controller of inflight) controller.abort()
+      inflight.clear()
+    })()
+    return ingressClosedPromise
+  }
+
+  const close = (): Promise<void> => {
+    if (closedPromise !== undefined) return closedPromise
+    closedPromise = (async () => {
+      // 0) Ensure external ingress (HTTP/SSE + plugin WS) is sealed before tearing down node gateways.
+      await closeIngress()
+      // 1) Tear down node gateways (`/ws/node`, `/ws/node-pipe`, `/ws/node-tunnel`);
+      //    a failed gateway shutdown is logged (redacted) rather than swallowed, and never blocks the rest of teardown.
       await nodeGateways?.close().catch((error: unknown) => {
         const rawDiag = describeError(error)
         console.error('[hub] node adapter error: closing node gateways failed:', kernel.stash ? kernel.stash.redact(rawDiag) : rawDiag)
       })
-      // 1) Actively abort all in-flight requests (aborts SSE stream signals -> cancels subscriptions)
-      for (const controller of inflight) controller.abort()
-      inflight.clear()
-      // 2) Force-close all sockets (including keep-alive idle and open SSE connections)
+      // 2) Force-close all remaining sockets (including keep-alive idle and upgraded connections)
       //    Node 18.2+: closeAllConnections; fall back to closeIdleConnections on older runtimes.
       server.closeAllConnections?.()
       server.closeIdleConnections?.()
@@ -312,6 +340,17 @@ export async function startHub(options: StartHubOptions): Promise<NodeHubHandle>
       await new Promise<void>((resolve) => {
         server.close(() => resolve())
       })
+    })()
+    return closedPromise
+  }
+
+  return {
+    url,
+    get port() {
+      return actualPort
     },
+    server,
+    closeIngress,
+    close,
   } satisfies NodeHubHandle
 }

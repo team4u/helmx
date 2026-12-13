@@ -2482,3 +2482,74 @@ test('startHub redacts kernel secrets before console.error (adapter diagnostics 
     await hub.close()
   }
 })
+
+test('startHub.closeIngress seals HTTP/SSE traffic with 503 hub_closing while keeping nodeGateways open until hub.close()', async () => {
+  const events: string[] = []
+  let resolveEntered!: () => void
+  const entered = new Promise<void>((resolve) => {
+    resolveEntered = resolve
+  })
+  let releaseInflight: (() => void) | undefined
+  let inflightAborted = false
+  const base = makeKernel()
+  const kernel = {
+    ...base,
+    nodeControl: {
+      attach: () => ({
+        close: async () => {
+          events.push('nodeGateways.close')
+        },
+      }),
+    },
+  } as unknown as Parameters<typeof startHub>[0]['kernel']
+
+  const hub = await startHub({
+    kernel,
+    port: 0,
+    productRoutes: async (request) => {
+      if (new URL(request.url).pathname !== '/api/product/hold') return undefined
+      return await new Promise<Response>((resolve) => {
+        request.signal.addEventListener(
+          'abort',
+          () => {
+            inflightAborted = true
+            resolve(new Response('aborted', { status: 499 }))
+          },
+          { once: true },
+        )
+        releaseInflight = () => resolve(new Response('ok', { status: 200 }))
+        resolveEntered()
+      })
+    },
+  })
+
+  try {
+    // Start an in-flight request and wait until it enters the handler before sealing ingress
+    const heldPromise = fetch(`${hub.url}/api/product/hold`, {
+      headers: { authorization: `Bearer ${token}` },
+    }).catch(() => undefined)
+    await entered
+
+    // Seal external ingress: must abort in-flight HTTP, reject new HTTP with 503 hub_closing,
+    // and NOT close nodeGateways yet.
+    await hub.closeIngress()
+    await hub.closeIngress() // idempotent
+    assert.equal(inflightAborted, true, 'closeIngress must abort in-flight HTTP/SSE request signals')
+    assert.deepEqual(events, [], 'closeIngress must leave nodeGateways online for kernel.close()')
+
+    const rejected = await fetch(`${hub.url}/api/auth/status`)
+    assert.equal(rejected.status, 503)
+    const body = (await rejected.json()) as { error?: { code?: string } }
+    assert.equal(body.error?.code, 'hub_closing')
+
+    await heldPromise
+    releaseInflight?.()
+
+    // Full close finally tears down nodeGateways (once, idempotently)
+    await hub.close()
+    await hub.close()
+    assert.deepEqual(events, ['nodeGateways.close'])
+  } finally {
+    await hub.close()
+  }
+})

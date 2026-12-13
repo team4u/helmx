@@ -102,7 +102,7 @@ const MAX_STORED_TOOL_CALLS_PER_TURN = 60
 const MAX_STEER_RELAYS_PER_TURN = 32
 
 const INTERRUPTION_RECOVERY_NOTICE =
-  '<interruption_recovery>The previous turn in this conversation was interrupted mid-flight by a host restart. Check the current workspace state before continuing.</interruption_recovery>'
+  '<interruption_recovery>The previous turn in this conversation was interrupted mid-flight by a host restart. Inspect the current workspace state and prior progress before continuing, and avoid duplicating already-applied changes.</interruption_recovery>'
 
 export type PiAcpModel = Model<'acp-stdio'> & {
   helmxContextWindowKnown?: boolean
@@ -1174,6 +1174,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       let slot: AcpSessionSlot
       let currentSegmentUsers: UserMessage[]
 
+      let recoveredViaCrashResume = false
       if (route.kind === 'incremental_warm') {
         slot = existingSlot!
         activeSlot = slot
@@ -1257,9 +1258,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         } else {
           slot = await openFreshConversationSlot()
         }
-        const needHandoff = !recoveredViaResume || !route.prefixMatched
+        recoveredViaCrashResume = recoveredViaResume
+        // When the original ACP session was cold-resumed, it already retains prior context;
+        // only fall back to the 32 KiB history handoff when opening a fresh replacement session.
+        const needHandoff = !recoveredViaResume
         const sessionContextPrefix = openedFreshSession ? await buildFreshSessionContext() : undefined
-        currentSegmentUsers = needHandoff ? route.currentUsers : route.tailUsers
+        currentSegmentUsers = recoveredViaResume && route.prefixMatched ? route.tailUsers : route.currentUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(
           currentSegmentUsers,
           {
@@ -1306,14 +1310,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
 
       resolvedMcpStatus = slot.mcpStatus ?? (mcpPlan.hubUrlMissing ? 'hub_url_missing' : 'unsupported')
 
-      const keptCount =
-        route.kind === 'incremental_warm' || route.kind === 'incremental_cold_resume'
-          ? (bindingBeforePrompt?.syncedNonSystemCount ?? 0)
-          : 0
-      const keptHash =
-        route.kind === 'incremental_warm' || route.kind === 'incremental_cold_resume'
-          ? (bindingBeforePrompt?.syncedNonSystemHash ?? '')
-          : ''
+      const keepSyncedPrefix =
+        route.kind === 'incremental_warm' ||
+        route.kind === 'incremental_cold_resume' ||
+        (route.kind === 'crash_recovery' && recoveredViaCrashResume && route.prefixMatched)
+      const keptCount = keepSyncedPrefix ? (bindingBeforePrompt?.syncedNonSystemCount ?? 0) : 0
+      const keptHash = keepSyncedPrefix ? (bindingBeforePrompt?.syncedNonSystemHash ?? '') : ''
 
       // Flush `inFlight: true` durably BEFORE sending `session/prompt` (crash recovery anchor).
       const inFlightBinding: AcpConversationBinding = {
@@ -1842,15 +1844,20 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       const isAbort =
         Boolean(options?.signal?.aborted) ||
         (err instanceof HelmxError && err.code === 'aborted')
+      // During graceful host shutdown (`ctx.host.isClosing`), `pi-durable` reverts the in-flight
+      // `GenerationTask` back to `pending` via `writeAtClose()` so it resumes automatically on next
+      // boot. Preserve the durable `inFlight: true` anchor & cursor (and avoid archiving a phantom
+      // `aborted` trace) so next boot converges onto the exact same `crash_recovery` path as a crash.
+      const preserveInFlightForRestart = isAbort && promptDispatched && ctx.host.isClosing === true
 
       if (activeSlot && !activeSlot.transport.isClosed && activeSlot.status === 'running') {
         pool.markSlotIdle(activeSlot)
       }
 
-      if (bindingWrittenInFlight) {
+      if (bindingWrittenInFlight && !preserveInFlightForRestart) {
         const prevBinding = sessionDoc.get(conversationId)
         if (prevBinding) {
-          // If prompt was already dispatched before crash/abort, clear cursor count so the next
+          // If prompt was already dispatched before manual abort/error, clear cursor count so the next
           // turn (e.g. manual Continue) rebuilds cleanly instead of assuming an intact cursor.
           sessionDoc.set(conversationId, {
             ...prevBinding,
@@ -1868,7 +1875,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           : ctx.host.redact(errorMessageOf(err))
 
       const finalOccupancy = activeSlot?.contextOccupancy ?? latestObservedOccupancy
-      if (activeTrace) {
+      if (activeTrace && !preserveInFlightForRestart) {
         const latestSegSteps = buildSegmentToolSteps(
           currentSegmentIndex,
           latestSegmentRawToolCalls,

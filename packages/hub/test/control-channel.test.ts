@@ -176,12 +176,15 @@ test('shutdown coordinator executes all steps sequentially, skips closeControl o
       ran.push('heartbeat');
       throw new Error('hb failed');
     },
-    closeHub: () => {
-      ran.push('hub');
+    closeIngress: () => {
+      ran.push('ingress');
     },
     closeApp: () => {
       ran.push('app');
       throw new Error('app failed');
+    },
+    closeHub: () => {
+      ran.push('hub');
     },
     stopUpdater: () => {
       ran.push('updater');
@@ -198,7 +201,7 @@ test('shutdown coordinator executes all steps sequentially, skips closeControl o
   });
 
   await coordinator('signal');
-  assert.deepEqual(ran, ['heartbeat', 'hub', 'app', 'updater', 'control']);
+  assert.deepEqual(ran, ['heartbeat', 'ingress', 'app', 'hub', 'updater', 'control']);
   assert.deepEqual(recordedErrors, [
     { step: 'heartbeat', msg: 'hb failed' },
     { step: 'app', msg: 'app failed' },
@@ -207,18 +210,19 @@ test('shutdown coordinator executes all steps sequentially, skips closeControl o
 
   // Idempotent re-entry returns the same settled promise without re-running steps.
   await coordinator('control');
-  assert.equal(ran.length, 5);
+  assert.equal(ran.length, 6);
 
   const controlOrder: string[] = [];
   const controlCoordinator = createHubShutdownCoordinator({
     stopHeartbeat: () => { controlOrder.push('heartbeat'); },
-    closeHub: () => { controlOrder.push('hub'); },
+    closeIngress: () => { controlOrder.push('ingress'); },
     closeApp: () => { controlOrder.push('app'); },
+    closeHub: () => { controlOrder.push('hub'); },
     stopUpdater: () => { controlOrder.push('updater'); },
     closeControl: () => { controlOrder.push('control'); },
   });
   await controlCoordinator('control');
-  assert.deepEqual(controlOrder, ['heartbeat', 'hub', 'app', 'updater']);
+  assert.deepEqual(controlOrder, ['heartbeat', 'ingress', 'app', 'hub', 'updater']);
 
   const errs = await runSequentialShutdownSteps([
     { name: 'first', run: () => { throw new Error('e1'); } },

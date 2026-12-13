@@ -94,13 +94,15 @@ try {
   const activeHeartbeat = heartbeat;
   const activeUpdater = updater;
   let control: HubControlHandle | undefined;
-  // Graceful shutdown order: heartbeat -> HTTP listener -> kernel -> updater -> control channel.
+  // Graceful shutdown order: heartbeat -> HTTP/SSE/plugin ingress -> kernel (drains tasks while node gateways stay up)
+  // -> HTTP server & node gateways -> updater -> control channel.
   // The control-initiated path omits `closeControl` because `@helmx/env-io` closes the control
   // listener after replying on `requestStop`.
   const shutdown = createHubShutdownCoordinator({
     stopHeartbeat: () => activeHeartbeat.stop(),
-    closeHub: () => listeningHub.close(),
+    closeIngress: () => listeningHub.closeIngress(),
     closeApp: () => app.close(),
+    closeHub: () => listeningHub.close(),
     ...(activeUpdater ? { stopUpdater: () => activeUpdater.stop() } : {}),
     closeControl: () => control?.close(),
     onError: (error) => {
@@ -134,8 +136,9 @@ try {
   const activeUpdater = updater;
   await runSequentialShutdownSteps([
     ...(activeHeartbeat !== undefined ? [{ name: 'heartbeat', run: () => activeHeartbeat.stop() }] : []),
-    ...(activeHub !== undefined ? [{ name: 'http-hub', run: () => activeHub.close() }] : []),
+    ...(activeHub !== undefined ? [{ name: 'http-ingress', run: () => activeHub.closeIngress() }] : []),
     { name: 'app', run: () => app.close() },
+    ...(activeHub !== undefined ? [{ name: 'http-hub', run: () => activeHub.close() }] : []),
     ...(activeUpdater ? [{ name: 'updater', run: () => activeUpdater.stop() }] : []),
   ]);
   throw error;

@@ -1951,4 +1951,141 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       await stack.close()
     }
   })
+
+  test('T21: graceful Hub restart mid-flight preserves inFlight=true, skips phantom aborted archive, auto-resumes via session/resume without duplicate handoff, and distinguishes manual abort', async () => {
+    const rootDir = mkdtempSync(join(tmpdir(), 'helmx-acp-t21-'))
+    const dataDir = join(rootDir, 'data')
+    const repoDir = join(rootDir, 'repo')
+    const stateFile = join(rootDir, 't21-state.json')
+    const gateFile = join(rootDir, 't21-gate.txt')
+    try {
+      // Phase 1: Establish a resumable ACP session on Turn 1, then start Turn 2 (gated mid-flight after streaming partial text)
+      const stack1 = await openHubStack('helmx-acp-t21a-', { dataDir, repoDir })
+      const convId = stack1.rootConvId
+      let originalSessionId = ''
+      try {
+        await saveFakeAcpAgent(stack1.kernel, {
+          id: 'resumable-restart',
+          env: {
+            FAKE_ACP_STATE_FILE: stateFile,
+            FAKE_ACP_LIVE_GATE_FILE: gateFile,
+          },
+        })
+        await stack1.kernel.conversations.updateConversation(convId, {
+          model: 'acp/resumable-restart/fake-model-1',
+        })
+
+        // Turn 1 completes normally (gate open)
+        writeFileSync(gateFile, 'OK', 'utf8')
+        await stack1.kernel.conversations.submitInput(convId, 'turn-1-baseline')
+        await waitForConvIdle(stack1.kernel, convId, 1)
+
+        const bindingAfterTurn1 = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+        assert.equal(bindingAfterTurn1.inFlight, false)
+        assert.equal(bindingAfterTurn1.resumable, true)
+        originalSessionId = bindingAfterTurn1.acpSessionId
+        assert.ok(originalSessionId.length > 0)
+
+        // Arm gate so Turn 2 streams partial text and stays in-flight
+        rmSync(gateFile, { force: true })
+        await stack1.kernel.conversations.submitInput(convId, 'turn-2-interrupted-by-restart')
+        await waitFor(
+          () => {
+            const rt = stack1.kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, convId)
+              .value as AcpSessionRuntimeDoc | null
+            return (
+              rt?.activeTurn?.status === 'running' &&
+              readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt').length >= 2
+            )
+          },
+          { timeoutMs: 10_000 },
+        )
+        // Allow pi-durable partial flush interval (default 100ms) to persist the partial assistant message
+        await new Promise((r) => setTimeout(r, 180))
+      } finally {
+        // Graceful Hub shutdown while Turn 2 is actively in-flight
+        await stack1.close(true)
+      }
+
+      // Inspect persisted state right after graceful shutdown:
+      // 1) `acp_session` MUST retain `inFlight: true` and the original `acpSessionId`
+      // 2) `acp_turns` MUST NOT have archived a phantom `aborted` trace for the interrupted Turn 2
+      const bindingAfterShutdown = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+      assert.equal(bindingAfterShutdown.inFlight, true, 'graceful shutdown mid-flight must preserve inFlight=true anchor')
+      assert.equal(bindingAfterShutdown.acpSessionId, originalSessionId)
+      const turnsAfterShutdown = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_TURNS_DOC, convId) as AcpTurnsSessionDoc
+      assert.equal(
+        turnsAfterShutdown.turns.length,
+        1,
+        'graceful shutdown mid-flight must NOT archive a phantom aborted trace in acp_turns',
+      )
+      assert.equal(turnsAfterShutdown.turns[0]!.status, 'completed')
+
+      // Phase 2: Release gate and restart Hub -> pi-durable automatically resumes Turn 2 without user input
+      writeFileSync(gateFile, 'OK', 'utf8')
+      const stack2 = await openHubStack('helmx-acp-t21b-', { dataDir, repoDir })
+      try {
+        const recoveredConv = await waitForConvIdle(stack2.kernel, convId, 2)
+        assert.equal(recoveredConv.status, 'done')
+
+        const events = readStateEvents(stateFile)
+        const resumes = events.filter((e) => e['event'] === 'session/resume')
+        assert.equal(resumes.length, 1, 'graceful restart recovery must cold-resume the original ACP session')
+        assert.equal(resumes[0]!['sessionId'], originalSessionId)
+        assert.equal(
+          events.filter((e) => e['event'] === 'session/new').length,
+          1,
+          'successful cold resume must NOT open a second fresh session/new',
+        )
+
+        const prompts = events.filter((e) => e['event'] === 'session/prompt')
+        const recoveryPrompt = String(prompts[prompts.length - 1]!['promptText'])
+        assert.ok(
+          recoveryPrompt.includes('<interruption_recovery>'),
+          'recovered turn must include <interruption_recovery> guidance',
+        )
+        assert.equal(
+          recoveryPrompt.includes('<conversation_history_handoff>'),
+          false,
+          'cold-resumed ACP session already holds prior history and must NOT inject duplicate 32 KiB handoff',
+        )
+
+        const warnNotice = stack2.notifications.find(
+          (n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断'),
+        )
+        assert.ok(warnNotice !== undefined, 'graceful restart recovery must emit observable warning notification')
+
+        const bindingAfterRecovery = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+        assert.equal(bindingAfterRecovery.inFlight, false, 'inFlight must reset to false after recovered turn settles')
+
+        // Phase 3: Contrast with manual user abort (NOT host closing) -> resets inFlight=false, archives aborted,
+        // and the next normal user turn does NOT trigger a false crash-recovery warning.
+        const notifCountBeforeAbort = stack2.notifications.length
+        rmSync(gateFile, { force: true })
+        await stack2.kernel.conversations.submitInput(convId, 'turn-3-manual-abort')
+        await waitFor(
+          () => readStateEvents(stateFile).filter((e) => e['event'] === 'session/prompt').length >= 4,
+          { timeoutMs: 10_000 },
+        )
+        await stack2.kernel.conversations.abortConversation(convId)
+        await waitForConvIdle(stack2.kernel, convId, 3)
+
+        const bindingAfterManualAbort = readSessionDocRow(dataDir, ACP_PLUGIN_ID, ACP_SESSION_DOC, convId) as AcpConversationBinding
+        assert.equal(bindingAfterManualAbort.inFlight, false, 'manual user abort must reset inFlight to false')
+
+        writeFileSync(gateFile, 'OK', 'utf8')
+        await stack2.kernel.conversations.submitInput(convId, 'turn-4-after-manual-abort')
+        await waitForConvIdle(stack2.kernel, convId, 4)
+
+        const falseRecoveryWarn = stack2.notifications
+          .slice(notifCountBeforeAbort)
+          .find((n) => n.conversationId === convId && n.level === 'warning' && localizedBodyText(n.body).includes('意外中断'))
+        assert.equal(falseRecoveryWarn, undefined, 'manual user abort must NOT trigger false crash-recovery warning on next turn')
+      } finally {
+        await stack2.close(true)
+      }
+    } finally {
+      rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
 })

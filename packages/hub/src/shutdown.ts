@@ -9,8 +9,10 @@ export interface ShutdownStep {
 
 export interface HubShutdownTargets {
   stopHeartbeat(): Promise<void> | void
-  closeHub(): Promise<void> | void
+  /** Seal external HTTP/SSE/plugin-WS ingress while keeping node gateways open for `closeApp()`. */
+  closeIngress(): Promise<void> | void
   closeApp(): Promise<void> | void
+  closeHub(): Promise<void> | void
   stopUpdater?: () => Promise<void> | void
   closeControl?: () => Promise<void> | void
   onError?: (error: unknown, stepName: string) => void
@@ -51,8 +53,9 @@ export function createHubShutdownCoordinator(
     if (activeShutdown !== undefined) return activeShutdown
     const steps: ShutdownStep[] = [
       { name: 'heartbeat', run: () => targets.stopHeartbeat() },
-      { name: 'http-hub', run: () => targets.closeHub() },
+      { name: 'http-ingress', run: () => targets.closeIngress() },
       { name: 'app', run: () => targets.closeApp() },
+      { name: 'http-hub', run: () => targets.closeHub() },
     ]
     if (targets.stopUpdater !== undefined) {
       steps.push({ name: 'updater', run: targets.stopUpdater })
