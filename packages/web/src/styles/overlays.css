@@ -91,7 +91,7 @@
   overflow: hidden;
 }
 
-.toast-actions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.toast-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 
 .btn.toast-action-btn {
   padding: 0 8px;
@@ -112,7 +112,7 @@
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
-.toast-trailing { display: inline-flex; align-items: center; flex-shrink: 0; margin-right: 22px; }
+.toast-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-right: 22px; }
 .toast-item[data-compact='true']:has(.toast-trailing) .toast-title { padding-right: 0; }
 
 .btn.toast-close-btn {
@@ -166,3 +166,109 @@
 
 /* Radix Popper wrapper 内 .composer-popover 改 in-flow 交由 Popper 定位。 */
 [data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }
+
+/* SSE 连接横幅：离线、重连中、真实恢复状态与紧凑动作按钮 */
+.connection-banner[data-state='offline'] {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.connection-banner[data-state='recovered'] {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.connection-banner-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+}
+
+.connection-banner-text {
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.connection-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.connection-banner-dismiss {
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-item {
+    animation: none;
+  }
+  .btn.toast-close-btn {
+    transition: none;
+  }
+}
+
+/* 破坏性删除影响范围清单（ConfirmDialog 内） */
+.delete-impact-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-top: 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fg-secondary);
+}
+
+.delete-impact-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.delete-impact-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--fg-muted);
+}
+
+.delete-impact-item-warn {
+  color: var(--warn);
+}
+
+.delete-impact-item-warn .delete-impact-icon {
+  color: var(--warn);
+}
+
+.delete-impact-item-note {
+  color: var(--fg-muted);
+}
+
+/* 会话加载失败恢复卡片与回合失败建议文案 */
+.pane-error-card {
+  max-width: min(560px, 100%);
+}
+
+.pane-error-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}
+
+.turn-error-notice-wrap {
+  min-width: 0;
+}
+
+.turn-error-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--fg-secondary);
+}

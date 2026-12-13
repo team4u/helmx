@@ -11,7 +11,7 @@ import { formatStopwatchMs, resolveConversationTiming } from '../lib/format.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { MarkdownView } from './MarkdownView.js'
 import { TimelineQueuedHead } from './TimelineQueuedHead.js'
-import type { DividerItem, EditRequestTarget, PluginCardItem } from './timeline-model.js'
+import type { DividerItem, PluginCardItem } from './timeline-model.js'
 
 export function ContextDivider({ item, conversationId }: { item: DividerItem; conversationId?: number }) {
   const { t } = useWebLocale()
@@ -185,75 +185,7 @@ function TimelineNotice({
   )
 }
 
-export function TurnErrorNotice({
-  conversation,
-  editTarget,
-  onRequestEdit,
-  onContinueTurn,
-  onClearTurnError,
-}: {
-  conversation: ConversationSummary
-  editTarget: EditRequestTarget | undefined
-  onRequestEdit: (target: EditRequestTarget) => void
-  onContinueTurn: () => Promise<void>
-  onClearTurnError: () => Promise<void>
-}) {
-  const { t } = useWebLocale()
-  const [retrying, setRetrying] = useState(false)
-  const [ignoring, setIgnoring] = useState(false)
-  return (
-    <TimelineNotice
-      tone="err"
-      title={t('conv.turnFailed.label')}
-      role="alert"
-      body={conversation.lastError?.trim() || t('conv.turnFailed.fallback')}
-      actions={
-        <>
-          <Button
-            variant="secondary"
-            size="xs"
-            icon="rotate-cw"
-            pending={retrying}
-            disabled={ignoring}
-            title={t('conv.turnFailed.retryTitle')}
-            aria-label={t('conv.turnFailed.retryTitle')}
-            onClick={() => {
-              setRetrying(true)
-              void onContinueTurn().finally(() => setRetrying(false))
-            }}
-          >
-            {t('conv.turnFailed.retryNow')}
-          </Button>
-          {editTarget !== undefined ? (
-            <Button
-              variant="ghost"
-              size="xs"
-              title={t('conv.turnFailed.editLatest')}
-              aria-label={t('conv.turnFailed.editLatest')}
-              disabled={retrying || ignoring}
-              onClick={() => onRequestEdit(editTarget)}
-            >
-              {t('conv.human.editAndResend')}
-            </Button>
-          ) : null}
-          <Button
-            variant="ghost"
-            size="xs"
-            pending={ignoring}
-            disabled={retrying}
-            title={t('conv.turnFailed.ignoreTitle')}
-            onClick={() => {
-              setIgnoring(true)
-              void onClearTurnError().finally(() => setIgnoring(false))
-            }}
-          >
-            {t('conv.turnFailed.ignore')}
-          </Button>
-        </>
-      }
-    />
-  )
-}
+export { TurnErrorNotice } from './TurnErrorNotice.js'
 
 export function QueuedIdleNotice({
   count,

@@ -24,6 +24,8 @@ import type {
   LocalePreference,
   ResolvedTarget,
   SearchFocusAnchor,
+  SseConnectionPhase,
+  SseRecoveryMode,
   ThemeMode,
   ThemePreference,
 } from '../types.js'
@@ -40,6 +42,9 @@ export interface AuthSlice {
   authenticated: boolean
   authError: string | null
   sseConnected: boolean
+  ssePhase?: SseConnectionPhase
+  sseReconnectAttempt?: number
+  sseLastRecoveryMode?: SseRecoveryMode | null
   connectionError: string | null
   kernelBootId: string | null
 }
@@ -140,7 +145,7 @@ export interface ConversationBackgroundSlice {
 export type HelmxStoreActions = Pick<
   HelmxStoreValue,
   {
-    [K in keyof HelmxStoreValue]: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
+    [K in keyof HelmxStoreValue]-?: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
   }[keyof HelmxStoreValue]
 >
 

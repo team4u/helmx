@@ -33,11 +33,11 @@ import {
   type PointDropdownMenuBindingProps,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useStoreActions } from '../lib/store-context.js'
+import { useHelmxExternalStore, useStoreActions } from '../lib/store-context.js'
 import { conversationsApi } from '../lib/api.js'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import { hasConversationRowActions } from '../overview/conversation-item-model.js'
-import { patchConversationArchived } from '../shell/archive-ops.js'
+import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import {
   isConversationArchivable,
   isConversationDeletable,
@@ -71,6 +71,7 @@ export function ConversationRowActionsMenu({
   /** 可选坐标右键菜单绑定（来自 `useContextMenuTrigger().menuProps`），与 `···` 按钮共享单份菜单项与业务态。 */
   contextMenu?: PointDropdownMenuBindingProps
 }): ReactNode {
+  const externalStore = useHelmxExternalStore()
   const { pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const [buttonOpen, setButtonOpen] = useState(false)
@@ -122,15 +123,12 @@ export function ConversationRowActionsMenu({
     if (archiving || hostArchiveAction === null) return
     setArchiving(true)
     try {
-      await patchConversationArchived(conversation, hostArchiveAction === 'archive')
-      pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: hostArchiveAction === 'archive' ? t('conv.pane.archived') : t('conv.pane.restored'),
-        body:
-          hostArchiveAction === 'archive'
-            ? t('conv.row.archivedBody', { id: conversation.id })
-            : t('conv.row.restoredBody', { id: conversation.id }),
+      await executeSingleArchiveWithUndo({
+        conversation,
+        targetArchived: hostArchiveAction === 'archive',
+        getConversation: externalStore?.getConversationSummary,
+        pushNotice,
+        t,
       })
       closeMenus()
     } catch (err) {

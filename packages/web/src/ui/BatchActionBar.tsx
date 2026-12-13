@@ -22,6 +22,7 @@ export interface BatchActionBarProps {
   onConfirmOpenChange: (open: boolean) => void
   onRequestDelete: () => void
   onConfirmDelete: () => void
+  deleteConfirmChildren?: ReactNode
 }
 
 export function BatchActionBar({
@@ -39,6 +40,7 @@ export function BatchActionBar({
   onConfirmOpenChange,
   onRequestDelete,
   onConfirmDelete,
+  deleteConfirmChildren,
 }: BatchActionBarProps): ReactNode {
   const { t } = useWebLocale()
   const anyBusy = deleting || busy
@@ -83,7 +85,9 @@ export function BatchActionBar({
         danger
         onConfirm={onConfirmDelete}
         onCancel={() => onConfirmOpenChange(false)}
-      />
+      >
+        {deleteConfirmChildren}
+      </ConfirmDialog>
     </>
   )
 }

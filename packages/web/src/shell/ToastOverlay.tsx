@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { Button, HelmxIcon, IconButton } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { useConversations, useNotices, useStoreActions } from '../lib/store-context.js'
@@ -26,6 +27,30 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
   const conversations = useConversations()
   const { openTarget, dismissNotice, pauseNoticeTimer, resumeNoticeTimer } = useStoreActions()
   const { t } = useWebLocale()
+  const [pendingActionIds, setPendingActionIds] = useState<ReadonlySet<string>>(() => new Set())
+  const pendingActionIdsRef = useRef<Set<string>>(new Set())
+
+  const runCustomAction = async (notice: ToastNotice): Promise<void> => {
+    const action = notice.action
+    if (action === undefined || pendingActionIdsRef.current.has(notice.id)) return
+    pendingActionIdsRef.current.add(notice.id)
+    setPendingActionIds(new Set(pendingActionIdsRef.current))
+    pauseNoticeTimer(notice.id)
+    try {
+      await action.onAction()
+      if (action.dismissOnClick !== false) {
+        dismissNotice(notice.id)
+      } else {
+        resumeNoticeTimer(notice.id)
+      }
+    } catch {
+      dismissNotice(notice.id)
+    } finally {
+      pendingActionIdsRef.current.delete(notice.id)
+      setPendingActionIds(new Set(pendingActionIdsRef.current))
+    }
+  }
+
   const visibleNotices = (
     notices.length > MAX_VISIBLE_TOASTS ? notices.slice(-MAX_VISIBLE_TOASTS) : notices
   )
@@ -38,12 +63,30 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
         const hasBody = Boolean(n.body?.trim())
         const isCompact = !hasBody
         const iconName = n.level === 'error' ? 'alert-circle' : n.level === 'warning' ? 'alert-triangle' : 'info'
+        const isActionPending = pendingActionIds.has(n.id)
+        const customActionButton = n.action ? (
+          <Button
+            variant="secondary"
+            size="xs"
+            icon={n.action.icon}
+            pending={isActionPending}
+            disabled={isActionPending}
+            className="toast-action-btn toast-custom-action-btn"
+            aria-label={n.action.ariaLabel ?? n.action.label}
+            onClick={() => {
+              void runCustomAction(n)
+            }}
+          >
+            <span>{n.action.label}</span>
+          </Button>
+        ) : null
         const actionTarget = resolveNoticeTarget(n, conversations)
-        const actionButton = actionTarget ? (
+        const viewButton = actionTarget ? (
           <Button
             variant="secondary"
             size="xs"
             className="toast-action-btn"
+            disabled={isActionPending}
             onClick={() => {
               openTarget(actionTarget)
               dismissNotice(n.id)
@@ -53,6 +96,13 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             <HelmxIcon name="arrow-right" size={11} />
           </Button>
         ) : null
+        const actionsNode =
+          customActionButton !== null || viewButton !== null ? (
+            <>
+              {customActionButton}
+              {viewButton}
+            </>
+          ) : null
 
         return (
           <div
@@ -63,11 +113,20 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             role={n.level === 'error' ? 'alert' : 'status'}
             className="toast-item"
             onMouseEnter={() => pauseNoticeTimer(n.id)}
-            onMouseLeave={() => resumeNoticeTimer(n.id)}
+            onMouseLeave={() => {
+              if (!pendingActionIdsRef.current.has(n.id)) resumeNoticeTimer(n.id)
+            }}
             onFocus={() => pauseNoticeTimer(n.id)}
             onBlur={(event) => {
               if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                resumeNoticeTimer(n.id)
+                if (!pendingActionIdsRef.current.has(n.id)) resumeNoticeTimer(n.id)
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && !event.defaultPrevented && !pendingActionIdsRef.current.has(n.id)) {
+                event.preventDefault()
+                event.stopPropagation()
+                dismissNotice(n.id)
               }
             }}
           >
@@ -77,14 +136,15 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
             <div className="toast-content">
               <div className="toast-title">{n.title}</div>
               {hasBody && <div className="toast-body">{n.body}</div>}
-              {!isCompact && actionButton && <div className="toast-actions">{actionButton}</div>}
+              {!isCompact && actionsNode && <div className="toast-actions">{actionsNode}</div>}
             </div>
-            {isCompact && actionButton ? <div className="toast-trailing">{actionButton}</div> : null}
+            {isCompact && actionsNode ? <div className="toast-trailing">{actionsNode}</div> : null}
             <IconButton
               variant="ghost"
               size="xs"
               className="toast-close-btn"
               icon="x"
+              disabled={isActionPending}
               aria-label={t('shell.toast.dismiss')}
               onClick={() => dismissNotice(n.id)}
             />

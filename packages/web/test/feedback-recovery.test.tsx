@@ -1,0 +1,516 @@
+/**
+ * Direction 11 regression & behavior tests:
+ * - Single & batch archive Undo (live tag merge, CAS expectedStateSeq, concurrent delete/change honesty, no double-click);
+ * - Deletion impact scope (cascade sub-conversations, active runs, pending asks, workspace-files reassurance) & submit mutex;
+ * - SSE connection interruption (offline / reconnect attempt / manual Reconnect now) & genuine recovery confirmation;
+ * - ConversationPaneError recovery (pending retry, offline/404 hints, Back to overview) & TurnErrorNotice diagnosis/actions;
+ * - Toast keyboard Escape dismissal & non-focus-stealing behavior.
+ */
+import './helpers/register-happy-dom.js'
+import assert from 'node:assert/strict'
+import { afterEach, test } from 'vitest'
+import * as React from 'react'
+import { act } from 'react'
+import type { ConversationSummary } from '@helmx/protocol'
+import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import { diagnoseTurnError } from '../src/conversation/turn-error-recovery-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
+import { patchSseClientTimings, resetSseClientTimings } from '../src/lib/live-state.js'
+import { computeDeletionImpact } from '../src/shell/bulk-delete-ops.js'
+import {
+  actClick,
+  ensureHappyDom,
+  flushMacrotask,
+  flushMicrotasks,
+  resetHappyDom,
+  waitForCondition,
+  withMountedRoot,
+} from './helpers/dom-harness.js'
+import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
+import { deferred, makeConversation, makeSnapshotFrame } from './helpers/fixtures.js'
+import { makeTestStore } from './helpers/store.js'
+
+ensureHappyDom()
+Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
+
+const { HostStoreProviders } = await import('./helpers/host-store.js')
+const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
+const { ToastOverlay } = await import('../src/shell/ToastOverlay.js')
+const { ConnectionBanner } = await import('../src/shell/ConnectionBanner.js')
+const { ConversationBatchBar } = await import('../src/shell/ConversationBatchBar.js')
+const { useBulkArchive } = await import('../src/shell/use-bulk-archive.js')
+const { ConversationRowActionsMenu } = await import('../src/ui/ConversationRowActionsMenu.js')
+const { ConversationConfirmDialogs } = await import('../src/conversation/conversation-pane/ConversationConfirmDialogs.js')
+const { ConversationPaneError } = await import('../src/conversation/conversation-pane/ConversationPaneStates.js')
+const { TurnErrorNotice } = await import('../src/conversation/TurnErrorNotice.js')
+const { conversationsApi } = await import('../src/lib/api.js')
+const e = React.createElement
+const enT = createWebTranslator('en')
+
+afterEach(() => {
+  resetHappyDom()
+  resetSseClientTimings()
+})
+
+test('single archive Undo preserves concurrent tags, sends expectedStateSeq, never steals focus, and guards double-click', async () => {
+  const origPatch = conversationsApi.patch
+  const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
+  const undoGate = deferred<ConversationSummary>()
+  const conv1 = makeConversation(1, { title: 'Task 1', tags: ['important'], stateChangeSeq: 3 })
+  conversationsApi.patch = (async (id, body) => {
+    patchCalls.push({ id, body: body as Record<string, unknown> })
+    if (patchCalls.length === 1) {
+      return makeConversation(1, { title: 'Task 1', tags: ['important', ARCHIVED_TAG], stateChangeSeq: 4 })
+    }
+    return undoGate.promise
+  }) as typeof conversationsApi.patch
+
+  const store = makeTestStore({ conversations: [conv1] })
+
+  try {
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: conv1 }), e(ToastOverlay)),
+      ),
+      async ({ host }) => {
+        const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+        await act(async () =>
+          trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })),
+        )
+        const archiveItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+          el.textContent?.includes('Archive conversation'),
+        )!
+        await actClick(archiveItem)
+        await flushMicrotasks()
+
+        assert.deepEqual(patchCalls[0], { id: 1, body: { tags: ['important', ARCHIVED_TAG] } })
+        assert.ok(
+          document.querySelector('.toast-overlay')?.contains(document.activeElement) !== true,
+          'archive toast must never steal focus into the toast overlay',
+        )
+
+        // Simulate concurrent non-archive tag added & stateChangeSeq bumped before Undo click.
+        await act(async () => {
+          store.updateLive((prev) => ({
+            ...prev,
+            conversations: [
+              makeConversation(1, {
+                title: 'Task 1',
+                tags: ['important', ARCHIVED_TAG, 'peer-tag'],
+                stateChangeSeq: 7,
+              }),
+            ],
+          }))
+        })
+
+        const undoBtn = document.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+        assert.ok(undoBtn !== null && undoBtn.textContent?.includes('Undo'))
+
+        await actClick(undoBtn)
+        await actClick(undoBtn)
+        await flushMicrotasks()
+
+        assert.equal(patchCalls.length, 2, 'duplicate click during in-flight undo must be ignored')
+        assert.deepEqual(patchCalls[1], {
+          id: 1,
+          body: { tags: ['important', 'peer-tag'], expectedStateSeq: 7 },
+        })
+        assert.equal(undoBtn.disabled, true)
+
+        await act(async () => {
+          undoGate.resolve(makeConversation(1, { title: 'Task 1', tags: ['important', 'peer-tag'], stateChangeSeq: 8 }))
+          await flushMicrotasks()
+        })
+
+        assert.ok(store.getNotices().some((n) => n.title === 'Undid Archive'))
+      },
+    )
+  } finally {
+    conversationsApi.patch = origPatch
+  }
+})
+
+test('single archive Undo honestly warns when conversation was deleted or changed elsewhere', async () => {
+  const origPatch = conversationsApi.patch
+  const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
+  const conv1 = makeConversation(1, { tags: [] })
+  conversationsApi.patch = (async (id, body) => {
+    patchCalls.push({ id, body: body as Record<string, unknown> })
+    return makeConversation(1, { tags: [ARCHIVED_TAG], stateChangeSeq: 2 })
+  }) as typeof conversationsApi.patch
+
+  const store = makeTestStore({ conversations: [conv1] })
+
+  try {
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(React.Fragment, null, e(ConversationRowActionsMenu, { conversation: conv1 }), e(ToastOverlay)),
+      ),
+      async ({ host }) => {
+        const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+        await act(async () =>
+          trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })),
+        )
+        const archiveItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+          el.textContent?.includes('Archive conversation'),
+        )!
+        await actClick(archiveItem)
+        await flushMicrotasks()
+
+        // Concurrent deletion before Undo.
+        await act(async () => {
+          store.updateLive((prev) => ({ ...prev, conversations: [] }))
+        })
+        await actClick(document.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!)
+        await flushMicrotasks()
+
+        assert.equal(patchCalls.length, 1, 'must not PATCH a deleted conversation on undo')
+        assert.ok(store.getNotices().some((n) => n.level === 'warning' && n.title === 'Cannot undo'))
+      },
+    )
+  } finally {
+    conversationsApi.patch = origPatch
+  }
+})
+
+test('batch archive Undo only restores fulfilled items and skips concurrently changed conversations', async () => {
+  const origPatch = conversationsApi.patch
+  const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
+  conversationsApi.patch = (async (id, body) => {
+    patchCalls.push({ id, body: body as Record<string, unknown> })
+    if (id === 2 && patchCalls.length <= 3) {
+      throw new Error('409 conflict on #2')
+    }
+    const tags = (body as { tags: string[] }).tags
+    return makeConversation(id, { tags, stateChangeSeq: 10 + id })
+  }) as typeof conversationsApi.patch
+
+  const roots = [
+    makeConversation(1, { tags: ['a'], stateChangeSeq: 1 }),
+    makeConversation(2, { tags: ['b'], stateChangeSeq: 1 }),
+    makeConversation(3, { tags: ['c'], stateChangeSeq: 1 }),
+  ]
+  const store = makeTestStore({ conversations: roots })
+
+  function BatchHarness() {
+    const batch = useBulkArchive({
+      renderedRoots: roots,
+      targetArchived: true,
+      pushNotice: store.actions.pushNotice,
+      t: enT,
+    })
+    return e(
+      React.Fragment,
+      null,
+      e('button', { type: 'button', className: 'test-select-all', onClick: () => { batch.setBatchMode(true); batch.toggleSelectAll() } }, 'prep'),
+      e(ConversationBatchBar, { batch }),
+      e(ToastOverlay),
+    )
+  }
+
+  try {
+    await withMountedRoot(e(HostStoreProviders, { value: store }, e(BatchHarness)), async ({ host }) => {
+      await actClick(host.querySelector<HTMLButtonElement>('.test-select-all')!)
+      const archiveBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Archive (3)'),
+      )!
+      await actClick(archiveBtn)
+      await flushMicrotasks()
+
+      assert.equal(patchCalls.length, 3)
+      // #1 and #3 succeeded; #2 failed. Simulate #3 deleted concurrently before Undo.
+      await act(async () => {
+        store.updateLive((prev) => ({
+          ...prev,
+          conversations: [
+            makeConversation(1, { tags: ['a', ARCHIVED_TAG, 'extra'], stateChangeSeq: 15 }),
+            makeConversation(2, { tags: ['b'], stateChangeSeq: 1 }),
+          ],
+        }))
+      })
+
+      const undoBtn = document.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+      assert.ok(undoBtn !== null)
+      await actClick(undoBtn)
+      await flushMicrotasks()
+
+      assert.equal(patchCalls.length, 4, 'only #1 should be undone (#2 never archived, #3 deleted)')
+      assert.deepEqual(patchCalls[3], { id: 1, body: { tags: ['a', 'extra'], expectedStateSeq: 15 } })
+      assert.ok(store.getNotices().some((n) => n.body?.includes('1 already changed or deleted')))
+    })
+  } finally {
+    conversationsApi.patch = origPatch
+  }
+})
+
+test('computeDeletionImpact & delete dialogs surface cascade subtrees, active runs, pending asks, and workspace safety', async () => {
+  const convs = [
+    makeConversation(1, { title: 'Root Alpha', status: 'working', pendingAskCount: 1 }),
+    makeConversation(2, { title: 'Child 1', parentConversationId: 1, status: 'idle', pendingAskCount: 0 }),
+    makeConversation(3, { title: 'Grandchild', parentConversationId: 2, status: 'working', pendingAskCount: 1 }),
+    makeConversation(4, { title: 'Forked Sibling', forkedFrom: { conversationId: 1 }, status: 'idle' }),
+  ]
+  const impact = computeDeletionImpact(
+    [1, 2],
+    convs,
+    [{ conversationId: 1, status: 'pending' }, { conversationId: 3, status: 'pending' }],
+    {
+      1: [{ id: 'a1', conversationId: 1, kind: 'upload', name: 'x.txt', path: 'x.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
+      3: [{ id: 'a2', conversationId: 3, kind: 'upload', name: 'y.txt', path: 'y.txt', mimeType: 'text/plain', size: 10, createdAt: 1 }],
+    },
+  )
+  assert.deepEqual(impact, {
+    targetCount: 2,
+    descendantCount: 1,
+    totalConversationCount: 3,
+    activeRunCount: 2,
+    pendingAskCount: 2,
+    knownArtifactCount: 2,
+  })
+
+  const store = makeTestStore({ conversations: convs })
+  await withMountedRoot(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(ConversationConfirmDialogs, {
+        conversationId: 1,
+        confirmAction: 'delete',
+        onConfirmActionChange: () => {},
+        onConfirmReset: () => {},
+        onConfirmDelete: () => {},
+      }),
+    ),
+    async () => {
+      const dialog = document.querySelector('[role="alertdialog"]')!
+      assert.ok(dialog !== null)
+      const text = dialog.textContent ?? ''
+      assert.ok(text.includes('#1 Root Alpha'))
+      assert.ok(text.includes('Cascade deletes 2 derived sub-conversation(s).'))
+      assert.ok(text.includes('2 active run(s) will be aborted.'))
+      assert.ok(text.includes('2 pending approval(s) will be cancelled.'))
+      assert.ok(text.includes('workspace files on disk are kept'))
+    },
+  )
+})
+
+test('ConnectionBanner shows offline / reconnect attempt / manual Reconnect now and genuine recovery confirmation', async () => {
+  patchSseClientTimings({
+    idleTimeoutMs: 30_000,
+    reconnectBaseMs: 2_000,
+    reconnectCapMs: 2_000,
+    reconnectJitterMs: 0,
+  })
+  localStorage.setItem('helmx:token', 'tok-conn')
+  let eventsCalls = 0
+  const secondGate = deferred<void>()
+  let closeFirst: (() => void) | undefined
+
+  await withFetchStub(
+    async (input, init) => {
+      const url = String(input)
+      if (url === '/api/auth/status') return jsonOk({ configured: true, authenticated: true })
+      if (url.startsWith('/api/events')) {
+        eventsCalls += 1
+        const currentCall = eventsCalls
+        if (currentCall === 1) {
+          return new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode(makeSnapshotFrame({ bootId: 'b1', seq: 1 })))
+                closeFirst = () => controller.close()
+                init?.signal?.addEventListener('abort', () => {
+                  try { controller.close() } catch {}
+                }, { once: true })
+              },
+            }),
+            { status: 200, headers: { 'content-type': 'text/event-stream' } },
+          )
+        }
+        await secondGate.promise
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  `event: resumed\ndata: ${JSON.stringify({ bootId: 'b1', seq: 1, headSeq: 1 })}\n\n`,
+                ),
+              )
+              init?.signal?.addEventListener('abort', () => {
+                try { controller.close() } catch {}
+              }, { once: true })
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        )
+      }
+      return jsonOk([])
+    },
+    async () => {
+      await withMountedRoot(
+        e(
+          HelmxStoreProvider,
+          null,
+          e(ConnectionBanner, { connectionBannerDelayMs: 30, recoveredBannerDurationMs: 60 }),
+        ),
+        async ({ host }) => {
+          await waitForCondition(() => eventsCalls === 1, 5_000, 10)
+          await flushMacrotask(10)
+          assert.ok(host.querySelector('.connection-banner') === null)
+
+          await act(async () => {
+            closeFirst?.()
+          })
+          await waitForCondition(() => host.querySelector('.connection-banner') !== null, 5_000, 10)
+          const banner = host.querySelector<HTMLElement>('.connection-banner')!
+          assert.equal(banner.getAttribute('data-state'), 'reconnecting')
+
+          const reconnectBtn = banner.querySelector<HTMLButtonElement>('.connection-banner-action-btn')!
+          assert.ok(reconnectBtn !== null)
+          await actClick(reconnectBtn)
+          await waitForCondition(() => eventsCalls === 2, 5_000, 10)
+
+          await act(async () => {
+            secondGate.resolve()
+          })
+          await waitForCondition(
+            () => host.querySelector('.connection-banner')?.getAttribute('data-state') === 'recovered',
+            5_000,
+            10,
+          )
+          assert.ok(host.querySelector('.connection-banner')?.textContent?.includes('missed updates synced'))
+
+          await waitForCondition(() => host.querySelector('.connection-banner') === null, 5_000, 10)
+        },
+      )
+    },
+  )
+  localStorage.removeItem('helmx:token')
+})
+
+test('ConversationPaneError shows offline/404 hints, pending retry guard, and Back to overview escape', async () => {
+  const retryGate = deferred<void>()
+  let retryCalls = 0
+  const store = makeTestStore({ sseConnected: false, primaryTarget: { kind: 'conversation', conversationId: 9 } })
+
+  await withMountedRoot(
+    e(
+      HostStoreProviders,
+      { value: store },
+      e(ConversationPaneError, {
+        conversationId: 9,
+        detailError: 'HTTP 404 not_found',
+        onRetry: async () => {
+          retryCalls += 1
+          await retryGate.promise
+        },
+      }),
+    ),
+    async ({ host }) => {
+      assert.ok(host.textContent?.includes('This conversation may have been deleted.'))
+      const retryBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Retry'),
+      )!
+      const backBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Back to overview'),
+      )!
+      assert.ok(retryBtn !== undefined && backBtn !== undefined)
+
+      await actClick(retryBtn)
+      await actClick(retryBtn)
+      assert.equal(retryCalls, 1, 'duplicate retry click while pending is ignored')
+      assert.equal(retryBtn.disabled, true)
+      assert.equal(backBtn.disabled, true)
+
+      await act(async () => {
+        retryGate.resolve()
+        await flushMicrotasks()
+      })
+      assert.equal(retryBtn.disabled, false)
+      await actClick(backBtn)
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'overview' })
+    },
+  )
+})
+
+test('diagnoseTurnError & TurnErrorNotice expose actionable fixes without masking raw lastError', async () => {
+  assert.equal(diagnoseTurnError({ lastError: '401 invalid_api_key', nodeId: 'local' }).suggestedAction?.kind, 'open_models')
+  assert.equal(diagnoseTurnError({ lastError: 'context_length_exceeded', nodeId: 'local' }).suggestedAction?.kind, 'compact_context')
+  assert.equal(diagnoseTurnError({ lastError: '429 rate_limit exceeded', nodeId: 'local' }).suggestedAction?.kind, 'switch_model')
+  assert.deepEqual(
+    diagnoseTurnError({ lastError: 'node_offline: remote down', nodeId: 'gpu-1' }).suggestedAction,
+    { kind: 'inspect_node', nodeId: 'gpu-1' },
+  )
+
+  const origCompact = conversationsApi.compact
+  let compactCalls = 0
+  conversationsApi.compact = (async () => {
+    compactCalls += 1
+    return { queued: true }
+  }) as unknown as typeof conversationsApi.compact
+
+  const store = makeTestStore()
+  const conv = makeConversation(1, { status: 'error', lastError: 'context_length_exceeded: 200k tokens' })
+
+  try {
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e(TurnErrorNotice, {
+          conversation: conv,
+          editTarget: undefined,
+          onRequestEdit: () => {},
+          onContinueTurn: async () => {},
+          onClearTurnError: async () => {},
+        }),
+      ),
+      async ({ host }) => {
+        assert.ok(host.textContent?.includes('context_length_exceeded: 200k tokens'))
+        assert.ok(host.textContent?.includes('Context exceeded the model window limit'))
+        const compactBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          b.textContent?.includes('Compact context'),
+        )!
+        assert.ok(compactBtn !== undefined)
+        await actClick(compactBtn)
+        await flushMicrotasks()
+        assert.equal(compactCalls, 1)
+        assert.ok(store.getNotices().some((n) => n.title === 'Compaction submitted'))
+      },
+    )
+  } finally {
+    conversationsApi.compact = origCompact
+  }
+})
+
+test('ToastOverlay Escape dismisses focused toast without interrupting non-focused workflow', async () => {
+  const store = makeTestStore({ notices: [] })
+  const input = document.createElement('input')
+  document.body.appendChild(input)
+  input.focus()
+  try {
+    await withMountedRoot(e(HostStoreProviders, { value: store }, e(ToastOverlay)), async ({ host }) => {
+      await act(async () => {
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          title: 'Archived',
+          action: { label: 'Undo', onAction: () => {} },
+        })
+      })
+      assert.ok(document.activeElement === input, 'mounting a toast with action must not interrupt active input focus')
+      const closeBtn = host.querySelector<HTMLButtonElement>('.toast-close-btn')!
+      closeBtn.focus()
+      await act(async () => {
+        closeBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      })
+      assert.equal(store.getNotices().length, 0)
+    })
+  } finally {
+    input.remove()
+  }
+})

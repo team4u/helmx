@@ -2,7 +2,7 @@
  * Shared batch conversation selection & bulk-delete state machine used by
  * ConversationOverview and SidebarConversationList.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { ToastNotice } from '../lib/types.js'
 import { bulkDeleteConversations, bulkDeleteNotice } from './bulk-delete-ops.js'
@@ -40,6 +40,7 @@ export function useBatchConversationDelete({
   const [batchMode, setBatchModeState] = useState(false)
   const [rawSelectedIds, setRawSelectedIds] = useState<Set<number>>(new Set())
   const [deleting, setDeleting] = useState(false)
+  const deletingRef = useRef(false)
   const [confirmSnapshotIds, setConfirmSnapshotIds] = useState<ReadonlySet<number> | null>(null)
 
   // Convergence boundary: selection is always a subset of currently visible & selectable IDs.
@@ -125,8 +126,9 @@ export function useBatchConversationDelete({
   }, [])
 
   const executeBatchDelete = useCallback(async (): Promise<void> => {
-    if (!confirmOpen || confirmSnapshotIds === null || deleting || busy) return
+    if (!confirmOpen || confirmSnapshotIds === null || deletingRef.current || deleting || busy) return
     const ids = Array.from(confirmSnapshotIds)
+    deletingRef.current = true
     setConfirmSnapshotIds(null)
     setDeleting(true)
     try {
@@ -141,6 +143,7 @@ export function useBatchConversationDelete({
         body: err instanceof Error ? err.message : String(err),
       })
     } finally {
+      deletingRef.current = false
       setDeleting(false)
     }
   }, [confirmOpen, confirmSnapshotIds, deleting, busy, pushNotice, t, exitBatchMode])
