@@ -303,9 +303,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
     .mobile-bottom-nav-btn.active:hover {
       color: var(--accent);
     }
-    .mobile-bottom-nav-tabs:hover .mobile-bottom-nav-tabs-pill {
-      border-color: var(--border-focus);
-    }
   }
   .mobile-bottom-nav-icon {
     position: relative;
@@ -321,37 +318,21 @@ button, a, input, select, textarea { touch-action: manipulation; }
     right: -3px;
     pointer-events: none;
   }
-  .mobile-bottom-nav-tabs-pill {
-    position: relative;
+  .mobile-bottom-nav-create-pill {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 40px;
+    width: 34px;
     height: 24px;
-    padding: 0 8px;
     border-radius: var(--radius-pill);
-    background: var(--bg-elevated);
-    color: var(--fg);
-    border: 1px solid var(--border-strong);
-    box-shadow: var(--shadow-sm);
-    box-sizing: border-box;
-    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
-      color var(--dur-fast) ease, transform 100ms var(--ease-out);
-  }
-  .mobile-bottom-nav-tabs.is-empty .mobile-bottom-nav-tabs-pill {
     background: var(--bg-muted);
-    border-color: var(--border);
-    color: var(--fg-muted);
-    box-shadow: none;
+    color: var(--fg);
+    border: 1px solid var(--border);
   }
-  .mobile-bottom-nav-tabs.active .mobile-bottom-nav-tabs-pill,
-  .mobile-bottom-nav-tabs[aria-pressed='true'] .mobile-bottom-nav-tabs-pill {
+  .mobile-bottom-nav-btn.active .mobile-bottom-nav-create-pill {
     background: var(--nav-active-bg);
     color: var(--accent);
     border-color: var(--border-focus);
-  }
-  .mobile-bottom-nav-tabs:active .mobile-bottom-nav-tabs-pill {
-    transform: scale(0.96);
   }
   .mobile-bottom-nav-tabs-frame {
     display: inline-flex;
@@ -374,12 +355,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     font-size: 9.5px;
     letter-spacing: -0.04em;
   }
-  .mobile-bottom-nav-tabs-dot {
-    position: absolute;
-    top: -2px;
-    right: -2px;
-    pointer-events: none;
-  }
+  .mobile-bottom-nav-tabs .mobile-bottom-nav-icon { width: auto; min-width: 24px; }
   .mobile-bottom-nav-label {
     font-size: 10.5px;
     line-height: 1.15;

@@ -1,22 +1,10 @@
-/**
- * Pure helpers for the one-handed mobile bottom navigation bar (`<= 860px`):
- * - Maps every `ResolvedTarget` unambiguously to one of the 4 destination buckets
- *   (`conversations` | `tasks` | `new` | `more`) alongside the center `Tabs` switcher;
- * - Formats the center tab count (`0..99`, `99+`, empty state);
- * - Resolves one-tap target switching using workspace tabs MRU + live conversations;
- * - Derives honest per-tab status lights without duplicating badges across tabs;
- * - Provides pure predicates for soft-keyboard detection (`visualViewport` shrink,
- *   editable element type check, and host `data-helmx-keyboard-open` attribute).
- */
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
-import type { StatusLightTone } from '@helmx/ui'
+/** Mobile bottom navigation, workspace tab counts and keyboard visibility. */
+import type { ConversationSummary } from '@helmx/protocol/browser'
 import { isConversationArchived } from '../conversation/archive-model.js'
-import type { PluginActivityLike } from '../lib/live-state.js'
 import type { ResolvedTarget } from '../lib/types.js'
-import type { GlobalAttentionIndicator, ScreenEntriesAttentionIndicator } from './attention-model.js'
 import { buildWorkspaceTabMruKeys, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export type MobileBottomNavTab = 'conversations' | 'tasks' | 'new' | 'more'
+export type MobileBottomNavTab = 'conversations' | 'new' | 'apps' | 'settings'
 
 export interface MobileNavTabCountMeta {
   readonly text: string
@@ -51,16 +39,18 @@ const NON_KEYBOARD_INPUT_TYPES = new Set([
   'submit',
 ])
 
-export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNavTab {
+export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNavTab | null {
   switch (target.kind) {
     case 'conversation':
       return 'conversations'
     case 'overview':
-      return 'tasks'
+      return null
+    case 'screen':
+      return 'apps'
     case 'agent':
       return 'new'
     default:
-      return 'more'
+      return 'settings'
   }
 }
 
@@ -109,63 +99,6 @@ export function resolveMobileConversationsJumpTarget(input: {
       null,
     )
   return latestAny !== null ? { kind: 'conversation', conversationId: latestAny.id } : null
-}
-
-export interface MobileBottomNavBadges {
-  readonly conversationsTone: StatusLightTone | null
-  readonly tasksTone: StatusLightTone | null
-  readonly moreTone: StatusLightTone | null
-}
-
-/**
- * Partition honest status lights across the mobile bottom bar tabs without duplicating
- * the exact same alert across multiple tabs:
- * - `tasks`: surfaces unviewed attention items (`failed` / `blocked`) and active runs when
- *   not already viewing Tasks overview;
- * - `conversations`: surfaces unviewed completed replies (`done`) or running chats when
- *   currently outside the Conversations tab (and not already indicated solely on Tasks);
- * - `more`: surfaces unviewed plugin screen attention (`screenAttention.tone`) when not
- *   currently viewing a plugin screen.
- */
-export function resolveMobileBottomNavBadges(input: {
-  activeTab: MobileBottomNavTab
-  primaryTarget?: ResolvedTarget
-  attention: GlobalAttentionIndicator
-  screenAttention: ScreenEntriesAttentionIndicator
-  profiles?: ReadonlyArray<Profile>
-  plugins?: ReadonlyArray<{ id: string } & PluginActivityLike>
-}): MobileBottomNavBadges {
-  const { activeTab, primaryTarget, attention, screenAttention } = input
-  let tasksTone: StatusLightTone | null = null
-  if (activeTab !== 'tasks' && attention.totalCount > 0) {
-    if (attention.needsAttentionCount > 0) {
-      tasksTone = attention.tone === 'failed' ? 'failed' : 'blocked'
-    } else if (attention.runningCount > 0 && activeTab === 'conversations') {
-      tasksTone = 'working'
-    }
-  }
-
-  let conversationsTone: StatusLightTone | null = null
-  if (activeTab !== 'conversations' && attention.totalCount > 0) {
-    if (attention.unreadDoneCount > 0) {
-      conversationsTone = 'done'
-    } else if (attention.runningCount > 0) {
-      conversationsTone = 'working'
-    } else if (attention.needsAttentionCount > 0 && tasksTone === null) {
-      conversationsTone = attention.tone
-    }
-  }
-
-  const isViewingScreen =
-    primaryTarget !== undefined ? primaryTarget.kind === 'screen' : activeTab === 'more'
-  const moreTone: StatusLightTone | null =
-    !isViewingScreen && screenAttention.tone !== null ? screenAttention.tone : null
-
-  return {
-    conversationsTone,
-    tasksTone,
-    moreTone,
-  }
 }
 
 export function isSoftKeyboardEditableElement(el: Element | null | undefined): boolean {

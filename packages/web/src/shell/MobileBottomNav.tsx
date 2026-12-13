@@ -1,7 +1,7 @@
 /**
  * One-handed mobile bottom navigation bar (`<= 860px`):
  *
- * Five destinations (`Chats` | `Tasks` | `Tabs` | `New` | `More`) inside
+ * Five destinations (`Chats` | `Tabs` | `New` | `Apps` | `Settings`) inside
  * `main.helmx-main-stage` flex flow so `visualViewport` shrink / soft-keyboard
  * open state hides it smoothly without covering the composer or breaking drawer
  * gestures (`data-swipe-ignore="true"`).
@@ -36,7 +36,6 @@ import { CENTER_TARGETS, type ResolvedTarget } from '../lib/types.js'
 import {
   activeMobileBottomNavTab,
   formatMobileNavTabCount,
-  resolveMobileBottomNavBadges,
   resolveMobileConversationsJumpTarget,
 } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
@@ -99,38 +98,20 @@ export function MobileBottomNav({
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
 
-  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
-  const moreTriggerRef = useRef<HTMLButtonElement | null>(null)
-  const moreInteractedOutsideRef = useRef(false)
+  const [menu, setMenu] = useState<'apps' | 'settings' | null>(null)
   const suppressCloseFocusRef = useRef(false)
 
   useEffect(() => {
-    onMenuOpenChange?.(moreMenuOpen)
-  }, [moreMenuOpen, onMenuOpenChange])
+    onMenuOpenChange?.(menu !== null)
+  }, [menu, onMenuOpenChange])
 
   useEffect(() => () => onMenuOpenChange?.(false), [onMenuOpenChange])
 
   useEffect(() => {
-    if ((tabSwitcherOpen || activeModal !== null) && moreMenuOpen) {
-      suppressCloseFocusRef.current = true
-      setMoreMenuOpen(false)
-    }
-  }, [tabSwitcherOpen, activeModal, moreMenuOpen])
+    if (tabSwitcherOpen || activeModal !== null) setMenu(null)
+  }, [tabSwitcherOpen, activeModal])
 
   const activeTab = activeMobileBottomNavTab(primaryTarget)
-  const badges = useMemo(
-    () =>
-      resolveMobileBottomNavBadges({
-        activeTab,
-        primaryTarget,
-        attention,
-        screenAttention,
-        profiles,
-        plugins,
-      }),
-    [activeTab, primaryTarget, attention, screenAttention, profiles, plugins],
-  )
-
   const tabCount = workspaceTabs.strip.tabs.length
   const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBackgroundStatus = useMemo(
@@ -175,7 +156,7 @@ export function MobileBottomNav({
   )
 
   const handleChatsClick = () => {
-    setMoreMenuOpen(false)
+    setMenu(null)
     if (activeTab === 'conversations') {
       openSpace('conversations')
       onOpenConversationsDrawer?.()
@@ -190,18 +171,13 @@ export function MobileBottomNav({
     onOpenConversationsDrawer?.()
   }
 
-  const handleTasksClick = () => {
-    setMoreMenuOpen(false)
-    openTarget({ kind: 'overview' })
-  }
-
   const handleTabsClick = () => {
-    setMoreMenuOpen(false)
+    setMenu(null)
     onOpenTabSwitcher?.()
   }
 
   const handleNewClick = () => {
-    setMoreMenuOpen(false)
+    setMenu(null)
     const standbyTarget = resolveNewTopicTarget({
       activeTarget: primaryTarget,
       conversations,
@@ -245,9 +221,9 @@ export function MobileBottomNav({
       >
         <span className="mobile-bottom-nav-icon">
           <HelmxIcon name="message-square" size={18} />
-          {badges.conversationsTone !== null && (
+          {attention.tone !== null && (
             <StatusLight
-              tone={badges.conversationsTone}
+              tone={attention.tone}
               size="sm"
               decorative
               className="mobile-bottom-nav-dot"
@@ -255,28 +231,6 @@ export function MobileBottomNav({
           )}
         </span>
         <span className="mobile-bottom-nav-label">{t('shell.mobileNav.conversations')}</span>
-      </button>
-
-      <button
-        type="button"
-        className={`mobile-bottom-nav-btn${activeTab === 'tasks' ? ' active' : ''}`}
-        aria-label={t('shell.mobileNav.tasksAria')}
-        aria-current={activeTab === 'tasks' ? 'page' : undefined}
-        data-testid="mobile-nav-tasks"
-        onClick={handleTasksClick}
-      >
-        <span className="mobile-bottom-nav-icon">
-          <HelmxIcon name="activity" size={18} />
-          {badges.tasksTone !== null && (
-            <StatusLight
-              tone={badges.tasksTone}
-              size="sm"
-              decorative
-              className="mobile-bottom-nav-dot"
-            />
-          )}
-        </span>
-        <span className="mobile-bottom-nav-label">{t('shell.mobileNav.tasks')}</span>
       </button>
 
       <button
@@ -292,7 +246,7 @@ export function MobileBottomNav({
         data-status-tone={tabBackgroundStatus?.statusTone}
         onClick={handleTabsClick}
       >
-        <span className="mobile-bottom-nav-tabs-pill" aria-hidden="true">
+        <span className="mobile-bottom-nav-icon" aria-hidden="true">
           <span
             className={`mobile-bottom-nav-tabs-frame${tabCountMeta.overflow ? ' is-overflow' : ''}`}
           >
@@ -304,7 +258,7 @@ export function MobileBottomNav({
               size="sm"
               decorative
               title={tabBackgroundStatus.statusLabel}
-              className="mobile-bottom-nav-tabs-dot"
+              className="mobile-bottom-nav-dot"
             />
           )}
         </span>
@@ -319,42 +273,27 @@ export function MobileBottomNav({
         data-testid="mobile-nav-new"
         onClick={handleNewClick}
       >
-        <span className="mobile-bottom-nav-icon">
+        <span className="mobile-bottom-nav-create-pill">
           <HelmxIcon name="plus" size={18} />
         </span>
         <span className="mobile-bottom-nav-label">{t('shell.mobileNav.new')}</span>
       </button>
 
-      <DropdownMenu
-        open={moreMenuOpen}
-        onOpenChange={(next) => {
-          if (next) {
-            moreInteractedOutsideRef.current = false
-            suppressCloseFocusRef.current = false
-          }
-          setMoreMenuOpen(next)
-        }}
-      >
+      <DropdownMenu open={menu === 'apps'} onOpenChange={(open) => setMenu(open ? 'apps' : null)}>
         <DropdownMenuTrigger asChild>
           <button
-            ref={moreTriggerRef}
             type="button"
-            className={`mobile-bottom-nav-btn${activeTab === 'more' || moreMenuOpen ? ' active' : ''}`}
-            aria-label={t('shell.mobileNav.moreAria')}
-            data-testid="mobile-nav-more"
+            className={`mobile-bottom-nav-btn${activeTab === 'apps' || menu === 'apps' ? ' active' : ''}`}
+            aria-label={t('shell.mobileNav.appsAria')}
+            data-testid="mobile-nav-apps"
           >
             <span className="mobile-bottom-nav-icon">
-              <HelmxIcon name="more-horizontal" size={18} />
-              {badges.moreTone !== null && (
-                <StatusLight
-                  tone={badges.moreTone}
-                  size="sm"
-                  decorative
-                  className="mobile-bottom-nav-dot"
-                />
+              <HelmxIcon name="layout-grid" size={18} />
+              {activeTab !== 'apps' && screenAttention.tone !== null && (
+                <StatusLight tone={screenAttention.tone} size="sm" decorative className="mobile-bottom-nav-dot" />
               )}
             </span>
-            <span className="mobile-bottom-nav-label">{t('shell.mobileNav.more')}</span>
+            <span className="mobile-bottom-nav-label">{t('shell.mobileNav.apps')}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuPortal container={portalContainer ?? undefined}>
@@ -365,24 +304,6 @@ export function MobileBottomNav({
             sideOffset={8}
             collisionPadding={8}
             data-swipe-ignore="true"
-            onInteractOutside={() => {
-              moreInteractedOutsideRef.current = true
-            }}
-            onCloseAutoFocus={(event) => {
-              if (suppressCloseFocusRef.current) {
-                suppressCloseFocusRef.current = false
-                event.preventDefault()
-                return
-              }
-              if (moreInteractedOutsideRef.current) {
-                moreInteractedOutsideRef.current = false
-                return
-              }
-              event.preventDefault()
-              if (moreTriggerRef.current?.isConnected) {
-                moreTriggerRef.current.focus({ preventScroll: true })
-              }
-            }}
           >
             <DropdownMenuLabel>{t('shell.mobileNav.appsAria')}</DropdownMenuLabel>
             {appEntries.length === 0 ? (
@@ -414,7 +335,42 @@ export function MobileBottomNav({
                 )
               })
             )}
-            <DropdownMenuSeparator />
+          </DropdownMenuContent>
+        </DropdownMenuPortal>
+      </DropdownMenu>
+
+      <DropdownMenu
+        open={menu === 'settings'}
+        onOpenChange={(open) => {
+          if (open) suppressCloseFocusRef.current = false
+          setMenu(open ? 'settings' : null)
+        }}
+      >
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' ? ' active' : ''}`}
+            aria-label={t('shell.mobileNav.settingsAria')}
+            data-testid="mobile-nav-settings"
+          >
+            <span className="mobile-bottom-nav-icon">
+              <HelmxIcon name="settings" size={18} />
+            </span>
+            <span className="mobile-bottom-nav-label">{t('shell.mobileNav.settings')}</span>
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuPortal container={portalContainer ?? undefined}>
+          <DropdownMenuContent
+            className="pane-more-popover mobile-bottom-nav-menu"
+            side="top"
+            align="end"
+            sideOffset={8}
+            collisionPadding={8}
+            data-swipe-ignore="true"
+            onCloseAutoFocus={(event) => {
+              if (suppressCloseFocusRef.current) event.preventDefault()
+            }}
+          >
             <DropdownMenuLabel>{t('shell.mobileNav.settingsSection')}</DropdownMenuLabel>
             {CENTER_TARGETS.map((key) => {
               const meta = CENTER_META[key]

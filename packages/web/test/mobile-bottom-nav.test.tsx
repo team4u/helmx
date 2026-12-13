@@ -12,7 +12,6 @@ import {
   formatMobileNavTabCount,
   isSoftKeyboardEditableElement,
   isVisualViewportKeyboardOpen,
-  resolveMobileBottomNavBadges,
   resolveMobileConversationsJumpTarget,
 } from '../src/shell/mobile-bottom-nav-model.js'
 import { isSwipeExcludedTarget } from '../src/shell/mobile-drawer-gesture.js'
@@ -127,13 +126,13 @@ afterEach(async () => {
 })
 
 describe('mobile-bottom-nav', () => {
-  test('pure helpers map every ResolvedTarget, format tab counts, resolve MRU jump, partition badges, and detect soft keyboard', () => {
+  test('pure helpers map every ResolvedTarget, format tab counts, resolve MRU jump, and detect soft keyboard', () => {
     assert.equal(activeMobileBottomNavTab({ kind: 'conversation', conversationId: 1 }), 'conversations')
-    assert.equal(activeMobileBottomNavTab({ kind: 'overview' }), 'tasks')
+    assert.equal(activeMobileBottomNavTab({ kind: 'overview' }), null)
     assert.equal(activeMobileBottomNavTab({ kind: 'agent', profileId: 'assistant' }), 'new')
-    assert.equal(activeMobileBottomNavTab({ kind: 'screen', pluginId: 'notes', screenId: 'index' }), 'more')
-    assert.equal(activeMobileBottomNavTab({ kind: 'profiles' }), 'more')
-    assert.equal(activeMobileBottomNavTab({ kind: 'plugins' }), 'more')
+    assert.equal(activeMobileBottomNavTab({ kind: 'screen', pluginId: 'notes', screenId: 'index' }), 'apps')
+    assert.equal(activeMobileBottomNavTab({ kind: 'profiles' }), 'settings')
+    assert.equal(activeMobileBottomNavTab({ kind: 'plugins' }), 'settings')
 
     assert.deepEqual(formatMobileNavTabCount(0), { text: '0', overflow: false, empty: true })
     assert.deepEqual(formatMobileNavTabCount(-2), { text: '0', overflow: false, empty: true })
@@ -163,42 +162,6 @@ describe('mobile-bottom-nav', () => {
     })
     assert.deepEqual(jump, { kind: 'conversation', conversationId: 2 })
 
-    const badgesOnScreen = resolveMobileBottomNavBadges({
-      activeTab: 'more',
-      primaryTarget: { kind: 'screen', pluginId: 'notes', screenId: 'index' },
-      attention: {
-        totalCount: 2,
-        needsAttentionCount: 1,
-        runningCount: 0,
-        unreadDoneCount: 1,
-        tone: 'blocked',
-      },
-      screenAttention: {
-        tone: 'working',
-        summary: 'Running',
-      },
-    })
-    assert.equal(badgesOnScreen.tasksTone, 'blocked')
-    assert.equal(badgesOnScreen.conversationsTone, 'done')
-    assert.equal(badgesOnScreen.moreTone, null)
-
-    const badgesOnSettings = resolveMobileBottomNavBadges({
-      activeTab: 'more',
-      primaryTarget: { kind: 'profiles' },
-      attention: {
-        totalCount: 0,
-        needsAttentionCount: 0,
-        runningCount: 0,
-        unreadDoneCount: 0,
-        tone: 'idle',
-      },
-      screenAttention: {
-        tone: 'working',
-        summary: 'Running',
-      },
-    })
-    assert.equal(badgesOnSettings.moreTone, 'working')
-
     assert.equal(isVisualViewportKeyboardOpen(844, 844 - MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX - 1), true)
     assert.equal(isVisualViewportKeyboardOpen(844, 844), false)
 
@@ -210,7 +173,7 @@ describe('mobile-bottom-nav', () => {
     assert.equal(isSoftKeyboardEditableElement(fileInput), false)
   })
 
-  test('App on mobile viewport renders Chats / Tasks / Tabs / New / More, deduplicates topbar [N], and restores topbar [N] when hidden', async () => {
+  test('App on mobile viewport renders Chats / Tabs / New / Apps / Settings, deduplicates topbar [N], and restores topbar [N] when hidden', async () => {
     setMobileViewport(390, 844, true)
     await harness.mountApp(
       '#/c/1',
@@ -242,11 +205,11 @@ describe('mobile-bottom-nav', () => {
     assert.ok(nav !== null)
     assert.ok(host.querySelector('.helmx-shell.has-mobile-bottom-nav') !== null)
 
-    // Exact 5-item order: Chats / Tasks / Tabs / New / More
+    // Exact 5-item order: Chats / Tabs / New / Apps / Settings
     const buttons = [...nav.querySelectorAll<HTMLButtonElement>('button[data-testid]')]
     assert.deepEqual(
       buttons.map((b) => b.getAttribute('data-testid')),
-      ['mobile-nav-chats', 'mobile-nav-tasks', 'mobile-nav-tabs', 'mobile-nav-new', 'mobile-nav-more'],
+      ['mobile-nav-chats', 'mobile-nav-tabs', 'mobile-nav-new', 'mobile-nav-apps', 'mobile-nav-settings'],
     )
 
     // Bottom bar shown -> topbar does NOT render duplicate [N] button
@@ -257,10 +220,10 @@ describe('mobile-bottom-nav', () => {
     assert.equal(isSwipeExcludedTarget(chatsBtn, host), true)
     assert.equal(chatsBtn.getAttribute('aria-current'), 'page')
 
-    // Center Tabs button reflects initial count (1) and updates to (2) + background status when opening #/c/2 then returning
+    // Tabs button reflects initial count (1) and updates to (2) + background status when opening #/c/2 then returning
     const tabsBtn = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-tabs"]')!
     assert.equal(tabsBtn.getAttribute('data-tab-count'), '1')
-    assert.ok(tabsBtn.querySelector('.mobile-bottom-nav-tabs-dot') === null)
+    assert.ok(tabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
 
     window.history.replaceState(null, '', '#/c/2')
     await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
@@ -268,9 +231,9 @@ describe('mobile-bottom-nav', () => {
 
     window.history.replaceState(null, '', '#/c/1')
     await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
-    await waitForCondition(() => tabsBtn.querySelector('.mobile-bottom-nav-tabs-dot[data-tone="blocked"]') !== null)
+    await waitForCondition(() => tabsBtn.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null)
 
-    // Clicking center Tabs opens the same TabSwitcherDialog, Escape restores focus to Tabs button
+    // Clicking Tabs opens the same TabSwitcherDialog, Escape restores focus to Tabs button
     tabsBtn.focus()
     await actClick(tabsBtn)
     const switcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
@@ -281,10 +244,11 @@ describe('mobile-bottom-nav', () => {
     assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
     assert.ok(document.activeElement === tabsBtn)
 
-    // Tap Tasks -> navigates to overview
-    await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-tasks"]')!)
+    // Overview remains accessible from the conversation drawer.
+    await actClick(chatsBtn)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    await actClick(host.querySelector<HTMLButtonElement>('.sidebar-topic-actions button[aria-label="Conversation overview"]')!)
     await waitForCondition(() => window.location.hash === '#/overview')
-    assert.equal(host.querySelector('[data-testid="mobile-nav-tasks"]')!.getAttribute('aria-current'), 'page')
 
     // Tap Chats -> jumps back to MRU conversation (#/c/1)
     await actClick(host.querySelector<HTMLElement>('[data-testid="mobile-nav-chats"]')!)
@@ -369,7 +333,7 @@ describe('mobile-bottom-nav', () => {
       assert.equal(zeroTabsBtn.getAttribute('data-tab-count'), '0')
       assert.equal(zeroTabsBtn.getAttribute('data-empty'), 'true')
       assert.ok(zeroTabsBtn.classList.contains('is-empty'))
-      assert.ok(zeroTabsBtn.querySelector('.mobile-bottom-nav-tabs-dot') === null)
+      assert.ok(zeroTabsBtn.querySelector('.mobile-bottom-nav-dot') === null)
 
       // Clicking Tabs at 0 tabs opens the empty TabSwitcherDialog cleanly
       await actClick(zeroTabsBtn)
@@ -390,18 +354,18 @@ describe('mobile-bottom-nav', () => {
       })
       assert.deepEqual(
         [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-label')].map((el) => el.textContent?.trim()),
-        ['会话', '任务', '标签页', '新建', '更多'],
+        ['会话', '标签页', '新建', '应用', '设置'],
       )
       await actClick(zeroTabsBtn)
       const zhSwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
       assert.ok(zhSwitcher.textContent?.includes('暂无已打开标签页') === true)
 
-      // Empty More menu shows "暂无可用视图" when no apps exist
+      // Empty Apps menu shows "暂无可用视图" when no apps exist
       await actKey(zhSwitcher, 'Escape')
       await flushMacrotask(0)
-      const moreTrigger = host.querySelector<HTMLElement>('[data-testid="mobile-nav-more"]')!
+      const appsTrigger = host.querySelector<HTMLElement>('[data-testid="mobile-nav-apps"]')!
       await act(async () => {
-        moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+        appsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
       })
       await waitForCondition(() => document.querySelector('.mobile-bottom-nav-menu') !== null)
       assert.ok(document.querySelector('.mobile-bottom-nav-menu')!.textContent?.includes('暂无可用视图') === true)
@@ -410,7 +374,7 @@ describe('mobile-bottom-nav', () => {
     }
   })
 
-  test('More menu merges Apps, System Settings, and Tools with active state, badges, zh-CN/en labels, focus, and gesture mutual exclusion', async () => {
+  test('Apps and Settings menus with active state, badges, zh-CN/en labels, focus, and gesture mutual exclusion', async () => {
     setMobileViewport(320, 640, true)
     await harness.mountApp(
       '#/c/1',
@@ -457,22 +421,22 @@ describe('mobile-bottom-nav', () => {
       },
     )
 
-    // Deliver live plugin doc updates via SSE so screen badges & More dot reflect real store state
+    // Deliver live plugin doc updates via SSE so screen badges & Apps dot reflect real store state
     await act(async () => {
       sendPluginDocEvent(harness.getSendEvent(), 2, 'notes', 'summary', { unread: 4, tone: 'warn' })
       sendPluginDocEvent(harness.getSendEvent(), 3, 'monitor', 'state', { running: true, tone: 'ok' })
     })
 
     const host = harness.getHost()!
-    const moreTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-more"]')!
-    assert.ok(moreTrigger !== null)
+    const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
+    assert.ok(appsTrigger !== null)
     await waitForCondition(
-      () => moreTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null,
+      () => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="blocked"]') !== null,
     )
 
-    // Open More menu -> swipe on shell is mutually excluded (does not open sidebar)
+    // Open Apps menu -> swipe on shell is mutually excluded (does not open sidebar)
     await act(async () => {
-      moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      appsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     const menuContent = host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!
@@ -482,7 +446,7 @@ describe('mobile-bottom-nav', () => {
     await act(async () => swipe(stage, [[80, 320], [110, 321], [190, 322]], 100))
     assert.equal(host.querySelector('.helmx-shell')!.classList.contains('sidebar-open'), false)
 
-    // Verify all 3 merged sections (Apps + 5 System Settings + 3 Tools) and dynamic plugin badges (count + dot)
+    // Verify dynamic plugin badges (count + dot)
     const menuItems = [...menuContent.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     const notesItem = menuItems.find((el) => el.textContent?.includes('Notes App'))!
     assert.ok(notesItem !== undefined)
@@ -490,19 +454,15 @@ describe('mobile-bottom-nav', () => {
     const monitorItem = menuItems.find((el) => el.textContent?.includes('Live Monitor'))!
     assert.ok(monitorItem !== undefined)
     assert.ok(monitorItem.querySelector('.helmx-status-light[data-tone="done"]') !== null)
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Models & credentials')))
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Plugin Center')))
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Command palette')))
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Switch theme')))
-    assert.ok(menuItems.some((el) => el.textContent?.includes('Focus mode')))
+    assert.equal(menuItems.length, 2)
 
-    // Escape closes More menu and restores focus to More trigger
+    // Escape closes Apps menu and restores focus to Apps trigger
     await actKey(menuContent, 'Escape')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
-    assert.ok(document.activeElement === moreTrigger)
+    assert.ok(document.activeElement === appsTrigger)
 
-    // Keyboard open via Enter, select Notes App -> navigates & marks More + Notes checked
-    await actKey(moreTrigger, 'Enter')
+    // Keyboard open via Enter, select Notes App -> navigates & marks Apps + Notes checked
+    await actKey(appsTrigger, 'Enter')
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     await actClick(
       [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find((el) =>
@@ -510,11 +470,11 @@ describe('mobile-bottom-nav', () => {
       )!,
     )
     await waitForCondition(() => window.location.hash.startsWith('#/views/notes/index'))
-    assert.ok(moreTrigger.classList.contains('active'))
+    assert.ok(appsTrigger.classList.contains('active'))
 
-    // Reopen More menu: Notes App has checked state; navigate to Models -> Models has checked state
+    // Reopen Apps menu: Notes App has checked state; navigate to Models -> Models has checked state
     await act(async () => {
-      moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      appsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     const notesChecked = [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find(
@@ -522,13 +482,23 @@ describe('mobile-bottom-nav', () => {
     )!
     assert.equal(notesChecked.getAttribute('data-checked'), 'true')
 
-    const modelsItem = [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')].find(
-      (el) => el.textContent?.includes('Models & credentials'),
-    )!
+    await actKey(host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!, 'Escape')
+    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
+    const settingsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-settings"]')!
+    await actKey(settingsTrigger, 'Enter')
+    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
+    const settingsItems = [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]')]
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Models & credentials')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Plugin Center')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Command palette')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Switch theme')))
+    assert.ok(settingsItems.some((el) => el.textContent?.includes('Focus mode')))
+
+    const modelsItem = settingsItems.find((el) => el.textContent?.includes('Models & credentials'))!
     await actClick(modelsItem)
     await waitForCondition(() => window.location.hash.startsWith('#/settings/models'))
 
-    // Switch locale to zh-CN via sidebar LocaleMenuButton -> bottom bar + More menu render Chinese copy
+    // Switch locale to zh-CN via sidebar LocaleMenuButton -> bottom bar + Settings menu render Chinese copy
     await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
     await waitForCondition(() => host.querySelector('.sidebar-locale-toggle') !== null)
     const localeBtn = host.querySelector<HTMLElement>('.sidebar-locale-toggle')!
@@ -545,15 +515,14 @@ describe('mobile-bottom-nav', () => {
       [...host.querySelectorAll<HTMLElement>('[data-testid="mobile-bottom-nav"] .mobile-bottom-nav-label')].map((el) =>
         el.textContent?.trim(),
       ),
-      ['会话', '任务', '标签页', '新建', '更多'],
+      ['会话', '标签页', '新建', '应用', '设置'],
     )
 
     await act(async () => {
-      moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      settingsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     const zhMenu = host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!
-    assert.ok(zhMenu.textContent?.includes('应用与视图'))
     assert.ok(zhMenu.textContent?.includes('系统设置'))
     assert.ok(zhMenu.textContent?.includes('工具'))
     const zhModels = [...zhMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
@@ -561,7 +530,7 @@ describe('mobile-bottom-nav', () => {
     )!
     assert.equal(zhModels.getAttribute('data-checked'), 'true')
 
-    // Command palette tool keeps focus in palette modal (not stolen by More trigger)
+    // Command palette tool keeps focus in palette modal (not stolen by Settings trigger)
     const zhPalette = [...zhMenu.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
       el.textContent?.includes('命令面板'),
     )!
@@ -576,7 +545,7 @@ describe('mobile-bottom-nav', () => {
     // Switch theme tool toggles theme
     const prevTheme = document.documentElement.dataset.theme
     await act(async () => {
-      moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      settingsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     await actClick(
@@ -588,7 +557,7 @@ describe('mobile-bottom-nav', () => {
 
     // Focus mode tool hides bottom nav & restores topbar [N] alongside exit button
     await act(async () => {
-      moreTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      settingsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
     })
     await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
     await actClick(
