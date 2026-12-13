@@ -93,6 +93,16 @@ a.helmx-toolbar-pill {
   flex-shrink: 0;
 }
 
+/* Keep StatusLight wrapper spans (e.g. marker hooks) as a 6px inline-flex box so
+   the dot centers on the pill's flex cross-axis rather than a line-box baseline. */
+.helmx-toolbar-pill > span:has(> .helmx-status-light),
+.helmx-toolbar-pill-main > span:has(> .helmx-status-light) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 button.helmx-toolbar-pill:focus-visible,
 a.helmx-toolbar-pill:focus-visible {
   background: var(--bg-hover);
