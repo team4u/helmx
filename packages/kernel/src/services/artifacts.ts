@@ -10,7 +10,13 @@ import { constants as fsConstants } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { HelmxError, isArtifactKind, type ArtifactKind, type ArtifactMetadata } from '@helmx/protocol'
+import {
+  HelmxError,
+  isArtifactKind,
+  type ArtifactKind,
+  type ArtifactMetadata,
+  type ReadArtifactOptions,
+} from '@helmx/protocol'
 import { FileNotFoundError, atomicWriteFile, copyFilePrivate, readTextFile } from '@helmx/env-io'
 import { BINARY_MIME, detectMimeByExtension, detectWorkspaceFileMime, isTextMime } from './file-mime.js'
 
@@ -51,6 +57,38 @@ export class InMemoryArtifactRepository implements ArtifactRepository {
 const SPILL_THRESHOLD_BYTES = 32 * 1024
 /** Head preview length: 4 KiB (UTF-8 safe truncation). */
 const PREVIEW_HEAD_BYTES = 4 * 1024
+/** Bounded chunk size shared by fixed-length artifact handle reads (`fh.read`). */
+const ARTIFACT_HANDLE_READ_CHUNK_BYTES = 64 * 1024
+
+function assertValidReadMaxBytes(maxBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) {
+    throw new HelmxError(
+      'validation_error',
+      `readArtifact maxBytes must be a non-negative safe integer (got ${String(maxBytes)})`,
+      400,
+      { maxBytes },
+    )
+  }
+}
+
+async function readHandleRange(
+  fh: Awaited<ReturnType<typeof open>>,
+  offset: number,
+  maxBytes: number,
+): Promise<Buffer> {
+  if (maxBytes <= 0) return Buffer.alloc(0)
+  const chunks: Buffer[] = []
+  let bytesReadTotal = 0
+  while (bytesReadTotal < maxBytes) {
+    const want = Math.min(ARTIFACT_HANDLE_READ_CHUNK_BYTES, maxBytes - bytesReadTotal)
+    const chunk = Buffer.allocUnsafe(want)
+    const { bytesRead } = await fh.read(chunk, 0, want, offset + bytesReadTotal)
+    if (bytesRead === 0) break
+    chunks.push(bytesRead === chunk.byteLength ? chunk : chunk.subarray(0, bytesRead))
+    bytesReadTotal += bytesRead
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, bytesReadTotal)
+}
 /** Uploaded artifact size cap: 15 MiB. */
 export const MAX_ARTIFACT_BYTES = 15 * 1024 * 1024
 /**
@@ -591,12 +629,42 @@ export class ArtifactService {
     }
   }
 
-  private async readOpenedBytesForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
+  private async readOpenedBytesForMetadata(
+    metadata: ArtifactMetadata,
+    options?: ReadArtifactOptions,
+  ): Promise<Uint8Array> {
+    const maxBytes = options?.maxBytes
+    if (maxBytes !== undefined) {
+      assertValidReadMaxBytes(maxBytes)
+    }
     const targetReal = await this.resolveStoredPath(metadata)
-    const { fh } = await this.openRegularArtifactFile(metadata, targetReal)
+    const { fh, size } = await this.openRegularArtifactFile(metadata, targetReal)
     try {
-      const buffer = await fh.readFile()
-      return new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
+      if (maxBytes === undefined) {
+        const buffer = await fh.readFile()
+        return new Uint8Array(buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength))
+      }
+      if (size > maxBytes) {
+        throw new HelmxError(
+          'artifact_too_large',
+          `artifact '${metadata.id}' size (${size} bytes) exceeds read limit of ${maxBytes} bytes`,
+          413,
+          { artifactId: metadata.id, actualBytes: size, maxBytes },
+        )
+      }
+      // Probe up to maxBytes + 1 on the same open fd so concurrent appends after stat()
+      // cannot silently expand past the limit or allocate an unbounded buffer.
+      const probeLimit = maxBytes < Number.MAX_SAFE_INTEGER ? maxBytes + 1 : maxBytes
+      const probe = await readHandleRange(fh, 0, probeLimit)
+      if (probe.byteLength > maxBytes) {
+        throw new HelmxError(
+          'artifact_too_large',
+          `artifact '${metadata.id}' read size (${probe.byteLength}+ bytes) exceeds read limit of ${maxBytes} bytes`,
+          413,
+          { artifactId: metadata.id, actualBytes: probe.byteLength, maxBytes },
+        )
+      }
+      return new Uint8Array(probe.buffer.slice(probe.byteOffset, probe.byteOffset + probe.byteLength))
     } finally {
       await fh.close()
     }
@@ -613,8 +681,11 @@ export class ArtifactService {
    * Read raw artifact bytes from pre-fetched metadata (metadata shape gate + 3-layer realpath
    * symlink-escape guard + O_NOFOLLOW + fstat + ENOENT -> 404 artifact_file_missing + isolated Uint8Array copy).
    */
-  async readBufferForMetadata(metadata: ArtifactMetadata): Promise<Uint8Array> {
-    return this.readOpenedBytesForMetadata(metadata)
+  async readBufferForMetadata(
+    metadata: ArtifactMetadata,
+    options?: ReadArtifactOptions,
+  ): Promise<Uint8Array> {
+    return this.readOpenedBytesForMetadata(metadata, options)
   }
 
   /** Read raw artifact bytes (used by HTTP downloads, plugin readArtifact, and multimodal attachments). */
@@ -635,18 +706,8 @@ export class ArtifactService {
       if (offset >= totalSize || maxBytes <= 0) {
         return { slice: Buffer.alloc(0), totalSize }
       }
-      const toRead = Math.min(maxBytes, totalSize - offset)
-      const buf = Buffer.allocUnsafe(toRead)
-      let bytesReadTotal = 0
-      while (bytesReadTotal < toRead) {
-        const { bytesRead } = await fh.read(buf, bytesReadTotal, toRead - bytesReadTotal, offset + bytesReadTotal)
-        if (bytesRead === 0) break
-        bytesReadTotal += bytesRead
-      }
-      return {
-        slice: bytesReadTotal === buf.byteLength ? buf : buf.subarray(0, bytesReadTotal),
-        totalSize,
-      }
+      const slice = await readHandleRange(fh, offset, Math.min(maxBytes, totalSize - offset))
+      return { slice, totalSize }
     } finally {
       await fh.close()
     }

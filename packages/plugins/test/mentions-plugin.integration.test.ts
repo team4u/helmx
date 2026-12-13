@@ -44,6 +44,7 @@ import {
 } from '@earendil-works/pi-ai/providers/faux'
 
 import { CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, HelmxError, type ContextReference } from '@helmx/protocol'
+import { ARTIFACT_MAX_RESOLVE_READ_BYTES } from '../src/mentions.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -801,6 +802,142 @@ test('协作6: list_conversations(@) 与 list_artifacts + ContextResolver 端到
         }),
       (err: unknown) => err instanceof HelmxError && err.code === 'reference_provider_unavailable' && err.status === 404,
     )
+  } finally {
+    await env.close()
+  }
+})
+
+test('协作7: ContextResolver 产物读取硬上限——精确边界、登记尺寸异常膨胀、缺失错误区分与零越界读取', async () => {
+  const env = await makeCollabHttpEnv()
+  try {
+    const kernel = env.app.kernel
+    const exactLimitArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'exact-1mib.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.alloc(ARTIFACT_MAX_RESOLVE_READ_BYTES, 0x78),
+    })
+    const staleTextArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'stale-text.log',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('small-registered', 'utf8'),
+    })
+    const staleOctetArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'stale-octet.bin',
+      mimeType: 'application/octet-stream',
+      bytes: Buffer.from('small-bin', 'utf8'),
+    })
+    const missingFileArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'vanished.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('will-vanish', 'utf8'),
+    })
+    const otherConvArtifact = await kernel.conversations.createArtifact(env.secondConvId, {
+      name: 'other-secret.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('secret-in-other-conv', 'utf8'),
+    })
+
+    // 在磁盘上将已登记小尺寸产物膨胀至超过 1 MiB（SQLite 元数据仍为 16/9 字节），并删除 vanished.txt 磁盘文件
+    const inflatedBytes = ARTIFACT_MAX_RESOLVE_READ_BYTES + 64
+    writeFileSync(join(env.dataDir, staleTextArtifact.path), Buffer.alloc(inflatedBytes, 0x79))
+    writeFileSync(join(env.dataDir, staleOctetArtifact.path), Buffer.alloc(inflatedBytes, 0x7a))
+    rmSync(join(env.dataDir, missingFileArtifact.path))
+
+    // 观察内核 ArtifactService.readBufferForMetadata：确认插件仅传 maxBytes=1 MiB，且绝不在跨会话或超限场景读取越界/超限载荷
+    const observedReadCalls: Array<{ artifactId: string; maxBytes?: number; returnedBytes?: number }> = []
+    const origReadBufferForMetadata = kernel.artifacts.readBufferForMetadata.bind(kernel.artifacts)
+    kernel.artifacts.readBufferForMetadata = async (metadata, options) => {
+      const entry: { artifactId: string; maxBytes?: number; returnedBytes?: number } = {
+        artifactId: metadata.id,
+        ...(options?.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+      }
+      observedReadCalls.push(entry)
+      const bytes = await origReadBufferForMetadata(metadata, options)
+      entry.returnedBytes = bytes.byteLength
+      return bytes
+    }
+
+    // 1. 精确 1 MiB 边界正常内联读取，且仅读取受限 1 MiB；膨胀的文本与 octet-stream 经同一服务端硬上限降级为准确超限摘要
+    env.faux.setResponses([
+      env.scriptedStep(() => fauxAssistantMessage('已收到边界与膨胀产物引用')),
+    ])
+    await kernel.conversations.submitInput(env.rootId, '核对边界与膨胀产物', {
+      references: [
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${exactLimitArtifact.id}`,
+          label: exactLimitArtifact.name,
+          target: `artifact:${exactLimitArtifact.id}`,
+        },
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${staleTextArtifact.id}`,
+          label: staleTextArtifact.name,
+          target: `artifact:${staleTextArtifact.id}`,
+        },
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${staleOctetArtifact.id}`,
+          label: staleOctetArtifact.name,
+          target: `artifact:${staleOctetArtifact.id}`,
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(env.rootId)
+
+    const userPrompt = env.requests[env.requests.length - 1]!.userTexts.at(-1) ?? ''
+    assert.ok(userPrompt.includes('xxxxxxxx'), '精确 1 MiB 文本应正常读取并内联')
+    assert.ok(
+      userPrompt.includes(`Truncated from ${ARTIFACT_MAX_RESOLVE_READ_BYTES} bytes`),
+      '精确 1 MiB 文本应按 24 KiB 单引用预算安全截断并附 readMoreHint',
+    )
+    assert.ok(userPrompt.includes(`read_artifact({ id: "${exactLimitArtifact.id}"`))
+    assert.ok(userPrompt.includes('Oversized Text Artifact: stale-text.log'))
+    assert.ok(userPrompt.includes(`${inflatedBytes} bytes`))
+    assert.ok(userPrompt.includes(`read_artifact({ id: "${staleTextArtifact.id}"`))
+    assert.ok(userPrompt.includes('Oversized Artifact: stale-octet.bin'))
+    assert.ok(userPrompt.includes(`helmx artifacts get ${staleOctetArtifact.id}`))
+
+    const exactCall = observedReadCalls.find((c) => c.artifactId === exactLimitArtifact.id)
+    assert.equal(exactCall?.maxBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    assert.equal(exactCall?.returnedBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    const staleTextCall = observedReadCalls.find((c) => c.artifactId === staleTextArtifact.id)
+    assert.equal(staleTextCall?.maxBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    assert.equal(staleTextCall?.returnedBytes, undefined, '超限读取应在服务端抛 413 而非返回载荷')
+
+    // 2. 磁盘文件缺失等 I/O 异常必须明确报错（404 artifact_file_missing），不得伪装成超限摘要
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '缺失产物文件', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${missingFileArtifact.id}`,
+              label: missingFileArtifact.name,
+              target: `artifact:${missingFileArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'artifact_file_missing' && err.status === 404,
+    )
+
+    // 3. 跨无关会话引用统一返回 404 not_found，且绝不触发 readBufferForMetadata 读取越界数据
+    const readCountBeforeCross = observedReadCalls.length
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '越界产物', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${otherConvArtifact.id}`,
+              label: otherConvArtifact.name,
+              target: `artifact:${otherConvArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+    assert.equal(observedReadCalls.length, readCountBeforeCross, '跨会话拒绝前不得触发底层文件读取')
   } finally {
     await env.close()
   }

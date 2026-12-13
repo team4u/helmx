@@ -640,9 +640,29 @@ describe('host public mechanism suite', () => {
       [() => convs.submitInput(conv.id, 'x', { attachments: [siblingMeta.id] }), 'artifact_forbidden', 403],
       [() => convs.submitInput(conv.id, 'x', { attachments: ['no-such-artifact'] }), 'not_found', 404],
       [() => convs.submitInput(conv.id, 'x', { attachments: [42] as unknown as string[] }), 'validation_error', 400],
+      [() => realHost.readArtifact(conv.id, textMeta.id, { maxBytes: -1 }), 'validation_error', 400],
+      [() => realHost.readArtifact(conv.id, textMeta.id, { maxBytes: 1.5 }), 'validation_error', 400],
     ] as const) {
       await assertRejectsCode(fn, code, status)
     }
+
+    // Bounded readArtifact({ maxBytes }): enforces exact byte limit on the same authorized path
+    const exactLimitRead = await realHost.readArtifact(conv.id, textMeta.id, { maxBytes: readText.bytes.byteLength })
+    assert.equal(exactLimitRead.bytes.byteLength, readText.bytes.byteLength)
+    await assertRejectsCode(
+      () => realHost.readArtifact(conv.id, textMeta.id, { maxBytes: readText.bytes.byteLength - 1 }),
+      'artifact_too_large',
+      413,
+    )
+    // Stale/smaller registered metadata size must still fail against actual disk size
+    const actualDiskBytes = 128
+    await writeFile(join(rtDir, textMeta.path), Buffer.alloc(actualDiskBytes, 0x7a))
+    await assertRejectsCode(
+      () => realHost.readArtifact(conv.id, textMeta.id, { maxBytes: 32 }),
+      'artifact_too_large',
+      413,
+    )
+    await writeFile(join(rtDir, textMeta.path), readText.bytes)
 
     // Full relay: submitInput with attachments reaches the model with [Attached Files]
     await runtime.conversations.submitInput(conv.id, 'please review the attached files', {
@@ -839,6 +859,28 @@ describe('host public mechanism suite', () => {
       () => realHost.searchConversations('shared_search_needle', { limit: 101 }),
       'validation_error',
       400,
+    )
+
+    // Tombstoned conversation artifact retained via fork: unauthorized reader fails at 403 artifact_forbidden
+    // even when passing { maxBytes: 1 }, while surviving fork reads within maxBytes cleanly.
+    const tombstoned = await realHost.createConversation({ profileId: 'courier', cwd: rtDir, title: 'tombstone-auth' })
+    runtime.__faux.setResponses([() => fauxAssistantMessage('tombstone-seed')])
+    await runtime.conversations.submitInput(tombstoned.id, 'seed')
+    await runtime.conversations.waitForIdle(tombstoned.id)
+    const tombArt = await realHost.createArtifact(tombstoned.id, {
+      name: 'secret.txt',
+      bytes: new TextEncoder().encode('cannot cross'),
+    })
+    const tombFork = await realHost.forkConversation(tombstoned.id, { title: 'tomb-survivor' })
+    await runtime.conversations.deleteConversation(tombstoned.id)
+    await assertRejectsCode(
+      () => realHost.readArtifact(conv.id, tombArt.id, { maxBytes: 1 }),
+      'artifact_forbidden',
+      403,
+    )
+    assert.equal(
+      Buffer.from((await realHost.readArtifact(tombFork.id, tombArt.id, { maxBytes: 100 })).bytes).toString('utf8'),
+      'cannot cross',
     )
 
     await runtime.plugins.disable('p:attach-real')

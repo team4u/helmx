@@ -1241,6 +1241,14 @@ export interface HelmxHostActionApi {
 }
 
 /** `ctx.host` 资产域：Profile / 技能 / 插件私有 secrets 端口、会话产物的读写，以及伴生技能套件窄端口。 */
+export interface ReadArtifactOptions {
+  /**
+   * Optional hard cap on bytes read from the opened artifact file on disk. When specified,
+   * rejects with `413 artifact_too_large` if opened file size or bytes read exceed `maxBytes`.
+   */
+  readonly maxBytes?: number
+}
+
 export interface HelmxHostAssetApi {
   /** Profile 数据端口（读 + system 读取；写入仍经 HTTP/CLI 管理面）。 */
   readonly profiles: HelmxHostProfilesPort
@@ -1265,10 +1273,13 @@ export interface HelmxHostAssetApi {
    * 产物不存在抛 404 not_found、越权抛 403 artifact_forbidden、盘上文件缺失抛
    * 404 artifact_file_missing；走元数据形状门禁与三层 realpath 防逃逸，返回
    * 独立拷贝的 Uint8Array（不暴露宿主磁盘路径、不共享 Buffer 池）。
+   * 若显式传入 `options.maxBytes`，将在同一已打开文件句柄上校验实际文件大小并做定长探针读取，
+   * 超过限额立即抛 413 `artifact_too_large`（绝不加载无界缓冲）。
    */
   readArtifact(
     conversationId: number,
     artifactId: string,
+    options?: ReadArtifactOptions,
   ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
   /**
    * 伴生技能套件坐标与内核服务事实（`builtin:skill-kits` 专用窄端口，见 `HelmxHostKitSyncApi`）；

@@ -18,6 +18,7 @@ import {
   type PluginContextResolver,
   type PluginDefinition,
   type Profile,
+  type ReadArtifactOptions,
 } from '@helmx/protocol'
 import { createEnvFabric } from '@helmx/envfabric'
 import { PluginHost, type PluginHostBackend } from '@helmx/kernel'
@@ -108,7 +109,11 @@ type BackendOpts = {
   scanNodeTreeImpl?: (nodeId: string, rootPath: string, opts?: EnvScanTreeOptions, signal?: AbortSignal) => Promise<EnvScanTreeResult>
   redact?: (text: string) => string
   listArtifactsImpl?: (conversationId: number) => Promise<ArtifactMetadata[]>
-  readArtifactImpl?: (conversationId: number, artifactId: string) => Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
+  readArtifactImpl?: (
+    conversationId: number,
+    artifactId: string,
+    options?: ReadArtifactOptions,
+  ) => Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
 }
 
 function makeControlledBackend(options: BackendOpts = {}): ControlledBackend {
@@ -1119,7 +1124,7 @@ test('list_artifacts：仅返回当前会话产物、服务端上下文优先、
 
 test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限分流、二进制元数据、谱系校验与跨会话拦截', async (t) => {
   const marker = 'CREDENTIAL-XYZ-7741'
-  const readCalls: Array<{ conversationId: number; artifactId: string }> = []
+  const readCalls: Array<{ conversationId: number; artifactId: string; options?: ReadArtifactOptions }> = []
   let listConversationsCalls = 0
 
   const artifactsByConv = new Map<number, ArtifactMetadata[]>([
@@ -1166,6 +1171,36 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
           size: ARTIFACT_MAX_RESOLVE_READ_BYTES + 128,
           createdAt: 40,
         },
+        {
+          id: 'art-stale-size-text',
+          conversationId: 1,
+          kind: 'upload',
+          name: 'stale.log',
+          path: 'artifacts/1/stale.log',
+          mimeType: 'text/plain',
+          size: 16,
+          createdAt: 41,
+        },
+        {
+          id: 'art-stale-size-octet',
+          conversationId: 1,
+          kind: 'upload',
+          name: 'stale.bin',
+          path: 'artifacts/1/stale.bin',
+          mimeType: 'application/octet-stream',
+          size: 16,
+          createdAt: 42,
+        },
+        {
+          id: 'art-io-fail',
+          conversationId: 1,
+          kind: 'upload',
+          name: 'broken.txt',
+          path: 'artifacts/1/broken.txt',
+          mimeType: 'text/plain',
+          size: 16,
+          createdAt: 43,
+        },
       ],
     ],
     [
@@ -1210,8 +1245,23 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   const env = await makeEnv(t, [], false, {
     redact: (text) => text.replaceAll(marker, '[REDACTED]'),
     listArtifactsImpl: async (conversationId) => artifactsByConv.get(conversationId) ?? [],
-    readArtifactImpl: async (conversationId, artifactId) => {
-      readCalls.push({ conversationId, artifactId })
+    readArtifactImpl: async (conversationId, artifactId, options) => {
+      readCalls.push({ conversationId, artifactId, options })
+      if (artifactId === 'art-stale-size-text' || artifactId === 'art-stale-size-octet') {
+        throw new HelmxError(
+          'artifact_too_large',
+          `artifact '${artifactId}' exceeds limit`,
+          413,
+          {
+            artifactId,
+            actualBytes: ARTIFACT_MAX_RESOLVE_READ_BYTES + 256,
+            maxBytes: options?.maxBytes ?? ARTIFACT_MAX_RESOLVE_READ_BYTES,
+          },
+        )
+      }
+      if (artifactId === 'art-io-fail') {
+        throw Object.assign(new Error('disk EIO failure'), { code: 'EIO' })
+      }
       const all = [...artifactsByConv.values()].flat()
       const meta = all.find((a) => a.id === artifactId)
       if (!meta) throw new HelmxError('not_found', `artifact not found: ${artifactId}`, 404)
@@ -1249,6 +1299,7 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   assert.equal(textRes.content, 'line1\nsecret=[REDACTED]\nline3\nline4')
   assert.equal(textRes.content.includes(marker), false)
   assert.ok(textRes.contextHint?.includes('artifact:art-text'))
+  assert.deepEqual(readCalls[0]?.options, { maxBytes: ARTIFACT_MAX_RESOLVE_READ_BYTES })
 
   const slicedRes = await resolver.resolve({
     reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text#L2-L3', label: 'report' },
@@ -1338,6 +1389,38 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   })
   assert.ok(Buffer.byteLength(tightHugeRes.content, 'utf8') <= 120)
   assert.ok(tightHugeRes.readMoreHint?.includes('read_artifact'))
+
+  // 5c. 登记尺寸小于实际磁盘大小时：host.readArtifact({ maxBytes }) 抛 413 artifact_too_large，
+  // 文本产物转为 Oversized Text Artifact（含 read_artifact），非文本 octet-stream 转为 Oversized Artifact（不含 read_artifact），
+  // 且磁盘 I/O 错误不得被吞成超限摘要。
+  const staleTextRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-stale-size-text', label: 'stale.log' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(staleTextRes.content.includes('Oversized Text Artifact: stale.log'))
+  assert.ok(staleTextRes.content.includes('read_artifact'))
+  assert.equal(staleTextRes.totalBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES + 256)
+
+  const staleOctetRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-stale-size-octet', label: 'stale.bin' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.ok(staleOctetRes.content.includes('Oversized Artifact: stale.bin'))
+  assert.equal(staleOctetRes.content.includes('read_artifact'), false)
+  assert.ok(staleOctetRes.content.includes('helmx artifacts get art-stale-size-octet'))
+  assert.equal(staleOctetRes.totalBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES + 256)
+
+  await assert.rejects(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-io-fail', label: 'broken.txt' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    (err: unknown) => !(err instanceof HelmxError) && (err as { code?: string }).code === 'EIO',
+  )
 
   // 6. 子会话与分叉谱系可继承引用存活祖先产物；已删除父会话产物不继承
   const childRes = await resolver.resolve({
