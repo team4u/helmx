@@ -33,7 +33,6 @@ import { conversationSkillScope } from '../skills/skill-scope-model.js'
 import { useLocalFilePreviewUrls } from './use-image-preview-urls.js'
 import { AskDock } from './AskDock.js'
 import { ComposerCommandBanner } from './ComposerCommandBanner.js'
-import { ComposerHistoryPopover } from './ComposerHistoryPopover.js'
 import { ComposerInputShell, type ComposerAttachmentItem, type ComposerUploadTaskItem } from './ComposerInputShell.js'
 import { ComposerQueueBar } from './ComposerQueueBar.js'
 import { useComposerShellWiring } from './composer-shell-props.js'
@@ -578,13 +577,11 @@ export const Composer = memo(function Composer({
               />
             ) : undefined,
           modelPicker: <ModelPicker conversation={conversation} isSplit={isSplit} nextTurnMode={nextTurnMode} onReturnFocus={wiring.returnFocusToTextarea} />,
-          historyTrigger: (
-            <ComposerHistoryPopover
-              items={mergedInputHistory}
-              disabled={sendState.sending || sendState.templateSession !== undefined}
-              onSelect={sendState.applyHistoryRecall}
-            />
-          ),
+          history: {
+            items: mergedInputHistory,
+            disabled: sendState.sending || sendState.templateSession !== undefined,
+            onSelect: sendState.applyHistoryRecall,
+          },
           toolbar: <PluginSlot {...slotBase} name={COMPOSER_TOOLBAR_SLOT} className="composer-toolbar-slot" slotProps={composerSlotProps} />,
           sendControls: (
             <ComposerSendControls

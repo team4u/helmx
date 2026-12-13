@@ -38,6 +38,10 @@ import {
 } from '../src/conversation/composer-insert-bridge.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import {
+  formatMiddleEllipsisModelName,
+  isComposerLongDraft,
+} from '../src/conversation/composer-model-layout.js'
+import {
   COMPOSER_DRAFT_KEY,
   COMPOSER_INPUT_HISTORY_KEY,
   buildMergedInputHistory,
@@ -92,6 +96,14 @@ function makeConv(id: number, extra: Partial<ConversationSummary> = {}): Convers
     updatedAt: 200,
     ...extra,
   })
+}
+
+async function openPlusMenuByPointer(plusBtn: HTMLButtonElement): Promise<HTMLElement> {
+  await act(async () => {
+    plusBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+  })
+  await waitForCondition(() => document.body.querySelector('.composer-plus-menu') !== null)
+  return document.body.querySelector<HTMLElement>('.composer-plus-menu')!
 }
 
 function makeDropEvent(entries: Record<string, string>, files: File[] = []): Event {
@@ -657,7 +669,7 @@ describe('composer experience upgrades', () => {
     }
   })
 
-  test('mobile quick @ / / triggers and visualViewport soft keyboard state sync', async () => {
+  test('mobile <= 860px keeps +, model, send on toolbar, moves @ / / / history / expand to top of + menu without shortcut hints, and syncs visualViewport keyboard', async () => {
     const origMatchMedia = window.matchMedia
     const origInnerHeight = window.innerHeight
     const origVisualViewport = window.visualViewport
@@ -694,6 +706,14 @@ describe('composer experience upgrades', () => {
     const conv = makeConv(50)
     const store = makeTestStore({
       conversations: [conv],
+      templates: [{ id: 't1', label: 'Daily Summary', prompt: 'Summarize progress' }],
+      uiContributions: [
+        {
+          pluginId: 'builtin:extra-cmd',
+          surface: 'commandPalette',
+          spec: { id: 'sync', title: 'Sync Notes', slash: 'sync', shortcut: 'Ctrl+.', actionId: 'sync' },
+        },
+      ],
       conversationDetails: {
         50: {
           ...conv,
@@ -711,11 +731,34 @@ describe('composer experience upgrades', () => {
       await waitForComposerEditor(m.host)
       const ta = findVisibleComposerEditor(m.host)!
       const shell = m.host.querySelector<HTMLElement>('.composer-shell')!
-      const quickTriggers = m.host.querySelectorAll<HTMLButtonElement>('.composer-quick-trigger-btn')
-      assert.equal(quickTriggers.length, 2)
+      const plusBtn = m.host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
+      assert.ok(plusBtn !== null)
+      assert.ok(m.host.querySelector('.composer-model-button') !== null)
+      assert.ok(m.host.querySelector('.btn-send') !== null)
+      assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 0)
+      assert.ok(m.host.querySelector('.composer-history-trigger') === null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
+      assert.equal(plusBtn.title, 'Attachments and modes')
+      assert.equal(plusBtn.title.includes('Ctrl'), false)
+      assert.equal(plusBtn.title.includes('⌘'), false)
 
-      // Quick `/` button opens slash popover cleanly
-      await actClick(quickTriggers[1]!)
+      // Open `+` menu: @, /, history, expand sit at the top before Upload, with no duplicate slash and no Kbd hints
+      const menuRoot = await openPlusMenuByPointer(plusBtn)
+      const menuItems = [...menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+      const menuLabels = menuItems.map((el) => el.textContent ?? '')
+      assert.ok(menuLabels[0]?.includes('Mention (@)'))
+      assert.ok(menuLabels[1]?.includes('Commands (/)'))
+      assert.ok(menuLabels[2]?.includes('Input history'))
+      assert.ok(menuLabels[3]?.includes('Expand editor'))
+      assert.ok(menuLabels[4]?.includes('Upload attachment'))
+      assert.equal(menuRoot.querySelectorAll('.composer-plus-menu-slash-item').length, 1)
+      assert.equal(menuRoot.querySelectorAll('.helmx-kbd').length, 0)
+      assert.equal(menuRoot.textContent?.includes('Ctrl+'), false)
+      assert.ok(menuLabels.some((label) => label.includes('Daily Summary')))
+      assert.ok(menuLabels.some((label) => label.includes('Sync Notes') && label.includes('/sync')))
+
+      // Click `/` item in `+` menu -> inserts `/` and opens slash popover
+      await actClick(menuRoot.querySelector<HTMLElement>('.composer-plus-menu-slash-item')!)
       await flushAct()
       assert.equal(readComposerText(ta), '/')
       assert.ok(document.body.querySelector('.composer-popover') !== null)
@@ -733,11 +776,16 @@ describe('composer experience upgrades', () => {
       assert.equal(shell.style.getPropertyValue('--composer-vvh'), '430px')
       assert.equal(document.documentElement.style.getPropertyValue('--composer-vvh'), '430px')
 
-      // Moving focus to portalled ComposerHistoryPopover search input keeps soft-keyboard state active
-      const historyBtn = m.host.querySelector<HTMLButtonElement>('.composer-history-trigger')!
-      await actClick(historyBtn)
-      await waitForCondition(() => document.body.querySelector('.composer-history-popover input') !== null)
-      const historySearch = document.body.querySelector<HTMLInputElement>('.composer-history-popover input')!
+      // Open ComposerHistoryPopover via `+` menu: coarse touch focuses popover container (not search input)
+      await openPlusMenuByPointer(plusBtn)
+      await actClick(document.body.querySelector<HTMLElement>('.composer-plus-menu-history-item')!)
+      await waitForCondition(() => document.body.querySelector('.composer-history-popover') !== null)
+      const historyPopover = document.body.querySelector<HTMLElement>('.composer-history-popover')!
+      const historySearch = historyPopover.querySelector<HTMLInputElement>('input')!
+      assert.ok(document.activeElement === historyPopover)
+      assert.ok(document.activeElement !== historySearch)
+
+      // Focusing search input manually keeps soft-keyboard state active
       await act(async () => {
         historySearch.focus()
       })
@@ -745,9 +793,22 @@ describe('composer experience upgrades', () => {
       assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), 'true')
       assert.equal(shell.style.getPropertyValue('--composer-vvh'), '430px')
 
-      // Blurring to outside clears soft-keyboard markers
+      // Pressing Esc closes history popover and returns focus to `+` button without forcing keyboard back
+      await actKey(historySearch, 'Escape')
+      await waitForCondition(() => document.body.querySelector('.composer-history-popover') === null)
+      await waitForCondition(() => document.activeElement === plusBtn)
+
+      // Re-open history popover via `+` menu and select prompt to recall into textarea
+      await openPlusMenuByPointer(plusBtn)
+      await actClick(document.body.querySelector<HTMLElement>('.composer-plus-menu-history-item')!)
+      await waitForCondition(() => document.body.querySelector('.composer-history-item') !== null)
+      await actClick(document.body.querySelector<HTMLElement>('.composer-history-item')!)
+      await flushAct()
+      assert.equal(readComposerText(ta), 'prior mobile prompt')
+
+      // Blurring textarea clears soft-keyboard markers
       await act(async () => {
-        historySearch.blur()
+        ta.blur()
       })
       await flushAct()
       assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), null)
@@ -756,6 +817,298 @@ describe('composer experience upgrades', () => {
       window.matchMedia = origMatchMedia
       Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true })
       Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true })
+      m.unmount()
+    }
+  })
+
+  test('mobile <= 860px (including 760px tablet & StandbyComposer, en/zh-CN), long-text auto-expand, and narrow split preserve desktop parity', async () => {
+    const origMatchMedia = window.matchMedia
+    let matches860 = true
+    let matchesCoarse = false
+    window.matchMedia = ((query: string) => ({
+      matches:
+        (matches860 && query.includes('860px')) ||
+        (matchesCoarse && query.includes('coarse')),
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+
+    const profile: Profile = {
+      id: 'coder',
+      name: 'Coder',
+      model: 'anthropic/claude-sonnet-4-6',
+      starters: [{ label: 'Quick Review', prompt: 'Review this patch' }],
+    }
+    const store = makeTestStore({
+      locale: 'zh-CN',
+      profiles: [profile],
+      assetsLoaded: true,
+      models: [
+        { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', thinkingLevels: ['off', 'medium'], available: true },
+      ],
+      primaryTarget: { kind: 'agent', profileId: 'coder' },
+    })
+
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder' })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const box = m.host.querySelector<HTMLElement>('.composer-box')!
+      const ta = findVisibleComposerEditor(m.host)!
+      const plusBtn = m.host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!
+      const sendBtn = m.host.querySelector<HTMLButtonElement>('.btn-send')!
+
+      // <= 860px mobile shell: keeps +, model, send; no quick triggers/history/expand on short draft
+      assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 0)
+      assert.ok(m.host.querySelector('.composer-history-trigger') === null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
+      assert.equal(plusBtn.title, '附件与模式')
+      assert.equal(sendBtn.title, '发送；会话将在首次发送时创建')
+      assert.equal(ta.placeholder, '输入消息开始新话题…')
+      assert.equal(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length, 0)
+
+      // Typing long text (>= 4 lines or >= 120 chars) auto-reveals expand button on mobile toolbar; collapsing returns cleanly
+      await act(async () => setComposerText(ta, 'line 1\nline 2\nline 3\nline 4'))
+      await flushAct()
+      const autoExpandBtn = m.host.querySelector<HTMLButtonElement>('.composer-expand-btn')!
+      assert.ok(autoExpandBtn !== null)
+      assert.equal(autoExpandBtn.title, '展开大编辑器')
+
+      await actClick(autoExpandBtn)
+      assert.equal(box.getAttribute('data-expanded'), 'true')
+      const headerCollapseBtn = box.querySelector<HTMLButtonElement>('.composer-expanded-header button')!
+      assert.equal(headerCollapseBtn.textContent, '收起大编辑器')
+      assert.equal(autoExpandBtn.title, '收起大编辑器')
+
+      // Collapse via toolbar button, then clear text -> expand button disappears again
+      await actClick(autoExpandBtn)
+      assert.equal(box.getAttribute('data-expanded'), null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
+      await act(async () => setComposerText(ta, 'short'))
+      await flushAct()
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
+
+      // Expand via + menu on short draft, then collapse via header button
+      const menuRoot = await openPlusMenuByPointer(plusBtn)
+      const menuLabels = [...menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent ?? '')
+      assert.ok(menuLabels[0]?.includes('引用 (@)'))
+      assert.ok(menuLabels[1]?.includes('命令 (/)'))
+      assert.ok(menuLabels[2]?.includes('输入历史'))
+      assert.ok(menuLabels[3]?.includes('展开大编辑器'))
+      assert.ok(menuLabels[4]?.includes('上传附件'))
+      assert.ok(menuLabels.some((label) => label.includes('Quick Review')))
+      assert.equal(menuRoot.querySelectorAll('.composer-plus-menu-slash-item').length, 1)
+      assert.equal(menuRoot.textContent?.includes('Esc'), false)
+
+      await actClick(menuRoot.querySelector<HTMLElement>('.composer-plus-menu-expand-item')!)
+      await flushAct()
+      assert.equal(box.getAttribute('data-expanded'), 'true')
+      await actClick(box.querySelector<HTMLButtonElement>('.composer-expanded-header button')!)
+      assert.equal(box.getAttribute('data-expanded'), null)
+
+      // Direct typing `@` or `/` still opens completion / slash popovers on mobile
+      await act(async () => setComposerText(ta, '/'))
+      await flushAct()
+      assert.ok(document.body.querySelector('.composer-popover') !== null)
+      await act(async () => setComposerText(ta, ''))
+      await flushAct()
+
+      // Switch to desktop (> 860px) wide: restores quick triggers, history button, expand button, and shortcut hints
+      matches860 = false
+      await m.rerender(
+        e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder' })),
+      )
+      await flushAct()
+      assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 2)
+      assert.ok(m.host.querySelector('.composer-history-trigger') !== null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
+      assert.ok(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length > 0)
+      assert.ok(m.host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
+    } finally {
+      window.matchMedia = origMatchMedia
+      m.unmount()
+    }
+  })
+
+  test('narrow split container (> 860px viewport, <= 500px composer box) collapses toolbar into + menu while preserving desktop shortcuts', async () => {
+    const origMatchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia
+
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    let mockBoxWidth = 440
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains('composer-box')) return mockBoxWidth
+        return 0
+      },
+    })
+
+    const conv = makeConv(55)
+    const store = makeTestStore({
+      locale: 'en',
+      conversations: [conv],
+      conversationDetails: { 55: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 55 },
+    })
+
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null, isSplit: true })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const toolbar = m.host.querySelector<HTMLElement>('.composer-toolbar')!
+      assert.equal(toolbar.getAttribute('data-compact-toolbar'), 'true')
+      assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 0)
+      assert.ok(m.host.querySelector('.composer-history-trigger') === null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
+
+      // Desktop narrow split still preserves shortcut hints inside + menu
+      const menuRoot = await openPlusMenuByPointer(m.host.querySelector<HTMLButtonElement>('.composer-plus-trigger')!)
+      assert.ok(menuRoot.querySelector('.composer-plus-menu-mention-item') !== null)
+      assert.ok(menuRoot.querySelector('.composer-plus-menu-slash-item') !== null)
+      assert.ok(menuRoot.querySelector('.composer-plus-menu-history-item') !== null)
+      assert.ok(menuRoot.querySelector('.composer-plus-menu-expand-item') !== null)
+      assert.ok(menuRoot.querySelectorAll('.helmx-kbd').length >= 2)
+
+      // Widening back to 640px restores desktop toolbar buttons
+      mockBoxWidth = 640
+      await act(async () => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      await flushAct()
+      assert.equal(toolbar.getAttribute('data-compact-toolbar'), null)
+      assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 2)
+      assert.ok(m.host.querySelector('.composer-history-trigger') !== null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
+    } finally {
+      window.matchMedia = origMatchMedia
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+      m.unmount()
+    }
+  })
+
+  test('model layout yields thinking level first and middle-ellipsizes model name keeping tail while protecting temp badge, plugin pills, and busy controls', async () => {
+    assert.equal(formatMiddleEllipsisModelName('claude-sonnet-4-6', 20), 'claude-sonnet-4-6')
+    assert.equal(formatMiddleEllipsisModelName('claude-sonnet-4-6', 10), 'claud…-4-6')
+    assert.equal(formatMiddleEllipsisModelName('deepseek-v4.1-flash', 13), 'deepsee…flash')
+    assert.equal(isComposerLongDraft('short'), false)
+    assert.equal(isComposerLongDraft('a'.repeat(120)), true)
+    assert.equal(isComposerLongDraft('1\n2\n3\n4'), true)
+
+    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
+    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth')
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
+
+    // Simulate a constrained toolbar (e.g. busy [Stop][Steer] + Temp badge + plugin pill):
+    // 1) With thinking level visible: label max width is 90px, full model name needs 140px -> hides level
+    // 2) Still overflowing even after hiding level (say 80px budget): middle-ellipsizes preserving tail
+    // 3) When budget expands to 240px: restores full model name and thinking level
+    let labelBudgetPx = 76
+    let toolbarLeftWidthPx = 220
+    let toolbarLeftUsedPx = 220
+
+    const textPixelWidth = (el: HTMLElement): number => (el.textContent ?? '').length * 8
+    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains('composer-model-label')) return labelBudgetPx
+        if (this.classList?.contains('composer-toolbar-left')) return toolbarLeftWidthPx
+        return 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains('composer-model-label')) return textPixelWidth(this)
+        if (this.classList?.contains('composer-toolbar-left')) return toolbarLeftUsedPx
+        return 0
+      },
+    })
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.classList?.contains('composer-model-level')) return 56
+        if (this.classList?.contains('composer-plus-trigger')) return 34
+        if (this.classList?.contains('composer-picker-root')) return 120
+        return 0
+      },
+    })
+
+    const conv = makeConv(58, {
+      status: 'working',
+      model: 'anthropic/claude-sonnet-4-6',
+      thinkingLevel: 'medium',
+      runtimeModelOverride: true,
+    })
+    const store = makeTestStore({
+      locale: 'zh-CN',
+      conversations: [conv],
+      models: [
+        {
+          id: 'anthropic/claude-sonnet-4-6',
+          provider: 'anthropic',
+          modelId: 'claude-sonnet-4-6',
+          thinkingLevels: ['off', 'medium', 'high'],
+          available: true,
+        },
+      ],
+      conversationDetails: { 58: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 58 },
+    })
+
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(Composer, { conversation: conv, prefill: null })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const toolbar = m.host.querySelector<HTMLElement>('.composer-toolbar')!
+      const modelBtn = m.host.querySelector<HTMLButtonElement>('.composer-model-button')!
+      const modelLabel = m.host.querySelector<HTMLElement>('.composer-model-label')!
+      const tempBadge = m.host.querySelector<HTMLElement>('.composer-model-temp-badge')!
+
+      await waitForCondition(() => toolbar.getAttribute('data-hide-model-level') === 'true')
+      assert.equal(modelLabel.getAttribute('data-middle-truncated'), 'true')
+      assert.ok((modelLabel.textContent ?? '').includes('…'))
+      assert.ok((modelLabel.textContent ?? '').endsWith('4-6'))
+      assert.ok(tempBadge !== null && tempBadge.textContent === '临时')
+      assert.ok(m.host.querySelector('.composer-abort-button') !== null)
+      assert.ok(modelBtn.title.includes('claude-sonnet-4-6'))
+      assert.ok((modelBtn.getAttribute('aria-label') ?? '').includes('claude-sonnet-4-6'))
+
+      // Widen available space -> restores both full model name and thinking level
+      labelBudgetPx = 220
+      toolbarLeftWidthPx = 360
+      toolbarLeftUsedPx = 220
+      await act(async () => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      await waitForCondition(() => toolbar.getAttribute('data-hide-model-level') === null)
+      assert.equal(modelLabel.getAttribute('data-middle-truncated'), null)
+      assert.equal(modelLabel.textContent, 'claude-sonnet-4-6')
+    } finally {
+      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
+      if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth)
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
       m.unmount()
     }
   })

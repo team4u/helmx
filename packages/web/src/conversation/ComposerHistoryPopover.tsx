@@ -1,15 +1,18 @@
 /**
- * Searchable input-history popover triggered from the composer toolbar.
- * Shows recent human prompts submitted in the current session (and timeline
- * human entries when in an active conversation) so users can recall or append
- * text and staged context references without triggering historical rollback edit.
+ * Searchable input-history popover triggered from the composer toolbar (desktop)
+ * or the unified `+` menu (mobile / narrow split). Shows recent human prompts
+ * submitted in the current session (and timeline human entries when in an active
+ * conversation) so users can recall or append text and staged context references
+ * without triggering historical rollback edit.
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type * as React from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
   Badge,
   EmptyState,
   IconButton,
+  PopoverAnchor,
   PopoverContent,
   PopoverHeader,
   PopoverItem,
@@ -18,11 +21,18 @@ import {
   SearchBox,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { isImeComposing } from '../lib/ime.js'
 import type { InputHistoryItem } from './composer-history-draft.js'
+import { isCoarseTouchViewport } from './standby-model.js'
 
 export interface ComposerHistoryPopoverProps {
   items: ReadonlyArray<InputHistoryItem>
   disabled?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  showTrigger?: boolean
+  anchorRef?: React.RefObject<HTMLElement | null>
+  onReturnFocus?: () => boolean | void
   onSelect: (text: string, references: ReadonlyArray<ContextReference> | undefined, mode: 'replace' | 'append') => void
 }
 
@@ -34,11 +44,29 @@ function summarizeHistoryPreview(text: string): string {
 export function ComposerHistoryPopover({
   items,
   disabled = false,
+  open: openProp,
+  onOpenChange,
+  showTrigger = true,
+  anchorRef,
+  onReturnFocus,
   onSelect,
 }: ComposerHistoryPopoverProps) {
   const { t } = useWebLocale()
-  const [open, setOpen] = useState(false)
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const interactedOutsideRef = useRef(false)
+  const selectedRef = useRef(false)
+
+  const isControlled = openProp !== undefined
+  const open = isControlled ? openProp : uncontrolledOpen
+
+  useEffect(() => {
+    if (!open) return
+    selectedRef.current = false
+    interactedOutsideRef.current = false
+  }, [open])
 
   const filtered = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter((tok) => tok !== '')
@@ -49,39 +77,97 @@ export function ComposerHistoryPopover({
     })
   }, [items, query])
 
-  const handleOpenChange = (nextOpen: boolean): void => {
-    setOpen(nextOpen)
-    if (!nextOpen) setQuery('')
+  const setOpen = (nextOpen: boolean): void => {
+    if (nextOpen) {
+      selectedRef.current = false
+      interactedOutsideRef.current = false
+    } else {
+      setQuery('')
+    }
+    if (!isControlled) setUncontrolledOpen(nextOpen)
+    onOpenChange?.(nextOpen)
   }
 
   return (
-    <PopoverRoot open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <IconButton
-          size="md"
-          variant="ghost"
-          icon="history"
-          disabled={disabled}
-          active={open}
-          label={t('composer.history.buttonTitle')}
-          title={t('composer.history.buttonTitle')}
-          className="composer-history-trigger"
-        />
-      </PopoverTrigger>
+    <PopoverRoot open={open} onOpenChange={setOpen}>
+      {showTrigger ? (
+        <PopoverTrigger asChild>
+          <IconButton
+            size="md"
+            variant="ghost"
+            icon="history"
+            disabled={disabled}
+            active={open}
+            label={t('composer.history.buttonTitle')}
+            title={t('composer.history.buttonTitle')}
+            className="composer-history-trigger"
+          />
+        </PopoverTrigger>
+      ) : anchorRef !== undefined ? (
+        <PopoverAnchor virtualRef={anchorRef} />
+      ) : null}
       <PopoverContent
+        ref={contentRef}
+        tabIndex={-1}
         portalled
         side="top"
         align="start"
         sideOffset={8}
-        className="composer-history-popover"
+        collisionPadding={12}
+        className="composer-popover composer-history-popover"
         aria-label={t('composer.history.header')}
+        onOpenAutoFocus={(event) => {
+          event.preventDefault()
+          if (!isCoarseTouchViewport() && items.length > 0) {
+            searchInputRef.current?.focus({ preventScroll: true })
+          } else {
+            contentRef.current?.focus({ preventScroll: true })
+          }
+        }}
+        onInteractOutside={() => {
+          interactedOutsideRef.current = true
+        }}
+        onCloseAutoFocus={(event) => {
+          if (interactedOutsideRef.current) {
+            interactedOutsideRef.current = false
+            return
+          }
+          if (selectedRef.current) {
+            selectedRef.current = false
+            event.preventDefault()
+            return
+          }
+          if (!showTrigger && onReturnFocus?.() === true) {
+            event.preventDefault()
+            return
+          }
+          const active = typeof document !== 'undefined' ? document.activeElement : null
+          if (active !== null && active !== document.body && active !== document.documentElement) {
+            event.preventDefault()
+          }
+        }}
+        onEscapeKeyDown={(event) => {
+          event.stopPropagation()
+          if (isImeComposing(event)) {
+            event.preventDefault()
+            return
+          }
+          if (query !== '') {
+            event.preventDefault()
+            setQuery('')
+            searchInputRef.current?.focus({ preventScroll: true })
+          }
+        }}
       >
         <PopoverHeader>{t('composer.history.header')}</PopoverHeader>
         {items.length > 0 ? (
           <div className="composer-history-search">
             <SearchBox
+              inputRef={searchInputRef}
               value={query}
               onChange={setQuery}
+              clearOnEscape={query !== ''}
+              onCleared={() => searchInputRef.current?.focus({ preventScroll: true })}
               placeholder={t('composer.history.searchPlaceholder')}
               aria-label={t('composer.history.searchPlaceholder')}
               size="sm"
@@ -106,6 +192,7 @@ export function ComposerHistoryPopover({
                     className="composer-history-item"
                     title={item.text}
                     onClick={() => {
+                      selectedRef.current = true
                       onSelect(item.text, item.references, 'replace')
                       setOpen(false)
                     }}
@@ -125,6 +212,7 @@ export function ComposerHistoryPopover({
                     title={t('composer.history.appendEntry')}
                     className="composer-history-append-btn"
                     onClick={() => {
+                      selectedRef.current = true
                       onSelect(item.text, item.references, 'append')
                       setOpen(false)
                     }}

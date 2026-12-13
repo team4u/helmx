@@ -130,11 +130,13 @@ export const composerMessages = {
     'zh-CN': '描述任务，或用 {modV} 粘贴附件',
   },
   'composer.standby.sendTitle': { en: 'Send (Enter); the conversation is created on first send', 'zh-CN': '发送 (Enter)；会话将在首次发送时创建' },
+  'composer.standby.sendTitleMobile': { en: 'Send; the conversation is created on first send', 'zh-CN': '发送；会话将在首次发送时创建' },
   'composer.standby.sendingAria': { en: 'Sending', 'zh-CN': '发送中' },
 
   // ---- Composer unified + menu ----
   'composer.plusMenu.aria': { en: 'More actions and attachments', 'zh-CN': '更多操作与附件' },
   'composer.plusMenu.title': { en: 'Attachments and modes ({shortcut})', 'zh-CN': '附件与模式 ({shortcut})' },
+  'composer.plusMenu.titleMobile': { en: 'Attachments and modes', 'zh-CN': '附件与模式' },
   'composer.plusMenu.upload': { en: 'Upload attachment', 'zh-CN': '上传附件' },
   'composer.plusMenu.startersHeading': { en: 'Prompt templates', 'zh-CN': '引导模板' },
   'composer.plusMenu.profileTemplatesHeading': { en: 'Profile templates', 'zh-CN': '角色模板' },
@@ -515,7 +517,9 @@ export const composerMessages = {
 
   // ---- Expandable large editor ----
   'composer.expand.open': { en: 'Expand editor ({shortcut})', 'zh-CN': '展开大编辑器 ({shortcut})' },
+  'composer.expand.openLabel': { en: 'Expand editor', 'zh-CN': '展开大编辑器' },
   'composer.expand.close': { en: 'Collapse editor (Esc)', 'zh-CN': '收起大编辑器 (Esc)' },
+  'composer.expand.closeLabel': { en: 'Collapse editor', 'zh-CN': '收起大编辑器' },
   'composer.expand.title': { en: 'Expanded editor', 'zh-CN': '大编辑器' },
   'composer.expand.stats': { en: '{chars} chars · {lines} lines', 'zh-CN': '{chars} 字 · {lines} 行' },
 
