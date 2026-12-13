@@ -8,6 +8,7 @@
 
 export * from './conversation.js'
 export * from './context-reference.js'
+export * from './external-agent-context.js'
 export * from './timing.js'
 export * from './live-delta.js'
 export * from './activity.js'

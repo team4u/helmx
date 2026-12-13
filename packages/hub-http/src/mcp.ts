@@ -18,14 +18,15 @@
  *   alongside a single `helmx_action` meta-tool mirroring kernel `run_action`.
  * - Outbound redaction via `SecretStash` and existing 1 MiB JSON body size limits.
  */
-import { createHash } from 'node:crypto'
 import {
   BodyError,
   CORE_OPERATIONS,
   HelmxError,
+  MCP_DIRECT_TOOL_LIMIT,
+  MCP_META_TOOL_NAME,
   compareCodeUnit,
+  resolveMcpToolProjection,
   safeResultText,
-  stripBuiltinNamespace,
   type ActionManifest,
   type CoreOperationSpec,
   type JsonSchema,
@@ -50,8 +51,7 @@ import {
 import type { PluginRoutesTarget } from './plugin-routes.js'
 import { routeNotFound, type RouteContext } from './route-context.js'
 
-export const MCP_DIRECT_TOOL_LIMIT = 12
-export const MCP_META_TOOL_NAME = 'helmx_action'
+export { MCP_DIRECT_TOOL_LIMIT, MCP_META_TOOL_NAME }
 const MAX_META_DESCRIPTION_PLUGINS = 20
 
 const DEFAULT_MCP_PROTOCOL_VERSION = '2025-03-26'
@@ -112,43 +112,6 @@ function jsonRpcError(
     },
     { status },
   )
-}
-
-function sanitizeMcpBaseToolName(manifest: ActionManifest): string {
-  if (manifest.exposeAsTool && typeof manifest.toolName === 'string' && manifest.toolName.length > 0) {
-    return manifest.toolName
-  }
-  const base = `${stripBuiltinNamespace(manifest.pluginId)}_${manifest.id}`
-    .replace(/[^A-Za-z0-9_-]+/g, '_')
-    .replace(/_+/g, '_')
-    .replace(/^_|_$/g, '')
-    .slice(0, 64)
-  return base.length > 0 ? base : `action_${shortActionHash(manifest.pluginId, manifest.id)}`
-}
-
-function shortActionHash(pluginId: string, actionId: string): string {
-  return createHash('sha1').update(`${pluginId}.${actionId}`).digest('hex').slice(0, 6)
-}
-
-function buildDirectMcpToolMap(actions: readonly ActionManifest[]): Map<string, ActionManifest> {
-  const counts = new Map<string, number>()
-  const baseNames = actions.map((action) => {
-    const base = sanitizeMcpBaseToolName(action)
-    counts.set(base, (counts.get(base) ?? 0) + 1)
-    return base
-  })
-
-  const map = new Map<string, ActionManifest>()
-  for (let i = 0; i < actions.length; i += 1) {
-    const action = actions[i]!
-    const base = baseNames[i]!
-    const name =
-      (counts.get(base) ?? 0) === 1
-        ? base
-        : `${base.slice(0, 57)}_${shortActionHash(action.pluginId, action.id)}`
-    map.set(name, action)
-  }
-  return map
 }
 
 function normalizeMcpInputSchema(schema: JsonSchema): JsonSchema {
@@ -219,48 +182,6 @@ function buildHelmxActionMetaTool(permitted: readonly ActionManifest[]): McpTool
     annotations: {
       readOnlyHint: false,
     },
-  }
-}
-
-/**
- * Pure mechanism-level MCP tool projection (zero plugin-ID special cases):
- * - When `permitted.length <= 12`, expose all permitted actions directly as named MCP tools;
- * - When `permitted.length > 12`, keep up to 12 `exposeAsTool`-marked actions direct
- *   (prioritizing non-`core:` plugin `exposeAsTool` actions first, then deterministic sort,
- *   sliced to `MCP_DIRECT_TOOL_LIMIT`), alongside `helmx_action` with a bounded permitted-plugin
- *   summary for on-demand discovery and invocation.
- */
-function resolveMcpToolProjection(permitted: readonly ActionManifest[]): {
-  directToolMap: Map<string, ActionManifest>
-  includeMeta: boolean
-} {
-  if (permitted.length <= MCP_DIRECT_TOOL_LIMIT) {
-    return {
-      directToolMap: buildDirectMcpToolMap(permitted),
-      includeMeta: false,
-    }
-  }
-  const exposed = permitted.filter(
-    (m) =>
-      m.exposeAsTool === true &&
-      typeof m.toolName === 'string' &&
-      m.toolName.length > 0 &&
-      m.toolName !== MCP_META_TOOL_NAME,
-  )
-  const directActions =
-    exposed.length > 0
-      ? [...exposed]
-          .sort((a, b) => {
-            const aCore = a.pluginId.startsWith('core:') ? 1 : 0
-            const bCore = b.pluginId.startsWith('core:') ? 1 : 0
-            if (aCore !== bCore) return aCore - bCore
-            return compareCodeUnit(`${a.pluginId}.${a.id}`, `${b.pluginId}.${b.id}`)
-          })
-          .slice(0, MCP_DIRECT_TOOL_LIMIT)
-      : []
-  return {
-    directToolMap: buildDirectMcpToolMap(directActions),
-    includeMeta: true,
   }
 }
 
