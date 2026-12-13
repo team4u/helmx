@@ -185,9 +185,10 @@ export interface ComposerDraftPersistence {
   readonly readSavedDraft: (scopeKey: string) => PersistedSessionDraft | null
   readonly writeSavedDraft: (scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }) => void
   readonly clearSavedDraft: (scopeKey: string) => void
+  readonly recordInputHistory: (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>) => void
 }
 
-/** Imperative `UiStateStore` bridge (`tier: 'session'`) for Composer / Standby draft recovery. */
+/** Imperative `UiStateStore` bridge (`tier: 'session'`) for Composer / Standby draft recovery and history. */
 export function useComposerDraftPersistence(): ComposerDraftPersistence {
   const store = useContext(UiStateStoreContext)
 
@@ -235,9 +236,28 @@ export function useComposerDraftPersistence(): ComposerDraftPersistence {
     [store],
   )
 
+  const recordInputHistory = useCallback(
+    (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void => {
+      if (store === null || scopeKey === '') return
+      if (text.trim() === '' || containsSensitiveCredentialPattern(text)) return
+      const existing = store.get<InputHistoryItem[]>(
+        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey },
+        EMPTY_HISTORY,
+        { tier: 'session', parse: (v: unknown) => parsePersistedInputHistory(v) },
+      )
+      const next = pushSessionInputHistory(existing, text, references)
+      store.set<InputHistoryItem[]>(
+        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey },
+        next,
+        { tier: 'session' },
+      )
+    },
+    [store],
+  )
+
   return useMemo(
-    () => ({ readSavedDraft, writeSavedDraft, clearSavedDraft }),
-    [readSavedDraft, writeSavedDraft, clearSavedDraft],
+    () => ({ readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory }),
+    [readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory],
   )
 }
 

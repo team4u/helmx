@@ -20,15 +20,21 @@ import type {
   ConversationDetail,
   ConversationLive,
   ConversationSummary,
-  ModelDescriptor,
   NodeInfo,
+  Profile,
   QueuedConversationInput,
 } from '@helmx/protocol'
+import type { ModelDescriptor } from '../src/lib/api.js'
 import {
   HELMX_ARTIFACT_DRAG_MIME,
   HELMX_CONTEXT_REF_MIME,
   HELMX_MAX_ATTACHMENT_BYTES,
 } from '../src/conversation/composer-drag-drop.js'
+import {
+  clearPendingComposerInserts,
+  dispatchComposerInsert,
+  flushPendingComposerInserts,
+} from '../src/conversation/composer-insert-bridge.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
 import {
   COMPOSER_DRAFT_KEY,
@@ -38,12 +44,14 @@ import {
   conversationDraftScopeKey,
   pushSessionInputHistory,
   standbyDraftScopeKey,
+  type InputHistoryItem,
 } from '../src/conversation/composer-history-draft.js'
 import {
   partitionSlashMenuItems,
   resolvePinnedQuickActions,
 } from '../src/conversation/composer-slash-prefs.js'
 import { resetRecoverableDrafts } from '../src/conversation/composer-send/recoverable-draft.js'
+import { resetStandbyDrafts, standbyDraftKey } from '../src/conversation/standby-model.js'
 import {
   actClick,
   actKey,
@@ -65,6 +73,7 @@ import { makeConversation, makeTestStore } from './helpers/fixtures.js'
 ensureHappyDom()
 
 const { conversationsApi } = await import('../src/lib/api.js')
+const { AgentStandbyPane } = await import('../src/conversation/AgentStandbyPane.js')
 const { Composer } = await import('../src/conversation/Composer.js')
 const { CommandPopover } = await import('../src/conversation/CommandPopover.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
@@ -100,6 +109,8 @@ function makeDropEvent(entries: Record<string, string>, files: File[] = []): Eve
 describe('composer experience upgrades', () => {
   afterEach(() => {
     resetRecoverableDrafts()
+    resetStandbyDrafts()
+    clearPendingComposerInserts()
     localStorage.clear()
     sessionStorage.clear()
     document.documentElement.removeAttribute('data-helmx-keyboard-open')
@@ -466,7 +477,7 @@ describe('composer experience upgrades', () => {
       { id: 'q2', submissionId: '502', text: 'second steer note', mode: 'steer', origin: 'human', createdAt: 20 },
     ]
     const conv = makeConv(30, { status: 'working', nodeId: 'gpu-box', cwd: '/srv/project' })
-    const live: ConversationLive = { status: 'working', queuedInputs: queued }
+    const live: ConversationLive = { conversationId: 30, text: '', tools: [], updatedAt: 20, queuedInputs: queued }
     const offlineNode: NodeInfo = { id: 'gpu-box', kind: 'byom', hostname: 'gpu-worker-01', online: false }
     const store = makeTestStore({
       conversations: [conv],
@@ -502,12 +513,43 @@ describe('composer experience upgrades', () => {
       assert.deepEqual(promoted, [{ id: 30, sub: '501' }])
       assert.ok(store.getNotices().some((n) => n.title.includes('immediate supplement')))
 
+      // Editing a queued item locks the entire row (mutually exclusive with promote/cancel) while withdraw is in flight
+      let resolveEditWithdraw!: (res: { status: 'withdrawn' }) => void
+      const editWithdrawPromise = new Promise<{ status: 'withdrawn' }>((resolve) => {
+        resolveEditWithdraw = resolve
+      })
+      let withdrawCallsDuringEdit = 0
+      conversationsApi.withdraw = (async (id, sub) => {
+        withdrawCallsDuringEdit += 1
+        withdrawn.push({ id, sub })
+        if (sub === '501') return editWithdrawPromise
+        return { status: 'withdrawn' }
+      }) as typeof conversationsApi.withdraw
+
       const editButtons = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-edit-btn')
       await actClick(editButtons[0]!)
+      assert.equal(withdrawCallsDuringEdit, 1)
+      const cancelButtonsWhileLocked = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-cancel-btn')
+      const promoteBtnWhileLocked = queueBar.querySelector<HTMLButtonElement>('.composer-queue-promote-btn')!
+      assert.equal(editButtons[0]!.disabled, true)
+      assert.equal(cancelButtonsWhileLocked[0]!.disabled, true)
+      assert.equal(cancelButtonsWhileLocked[1]!.disabled, true)
+      assert.equal(promoteBtnWhileLocked.disabled, true)
+      // Clicking locked cancel/promote must not trigger concurrent API calls
+      await actClick(cancelButtonsWhileLocked[0]!)
+      await actClick(promoteBtnWhileLocked)
+      assert.equal(withdrawCallsDuringEdit, 1)
+      assert.equal(promoted.length, 1)
+
+      await act(async () => {
+        resolveEditWithdraw({ status: 'withdrawn' })
+        await editWithdrawPromise
+      })
       await flushAct()
       assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), 'first followUp check')
 
       const cancelButtons = queueBar.querySelectorAll<HTMLButtonElement>('.composer-queue-cancel-btn')
+      assert.equal(cancelButtons[1]!.disabled, false)
       await actClick(cancelButtons[1]!)
       assert.ok(withdrawn.some((w) => w.sub === '501'))
       assert.ok(withdrawn.some((w) => w.sub === '502'))
@@ -551,8 +593,8 @@ describe('composer experience upgrades', () => {
     }) as typeof conversationsApi.patch
 
     const models: ModelDescriptor[] = [
-      { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6', thinkingLevels: ['off', 'medium', 'high'], available: true },
-      { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', name: 'GPT-5', thinkingLevels: ['off', 'high'], available: true },
+      { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', thinkingLevels: ['off', 'medium', 'high'], available: true },
+      { id: 'openai/gpt-5', provider: 'openai', modelId: 'gpt-5', thinkingLevels: ['off', 'high'], available: true },
     ]
     const conv = makeConv(40, { model: 'anthropic/claude-sonnet-4-6', thinkingLevel: 'medium' })
     const store = makeTestStore({
@@ -651,7 +693,14 @@ describe('composer experience upgrades', () => {
     const conv = makeConv(50)
     const store = makeTestStore({
       conversations: [conv],
-      conversationDetails: { 50: { ...conv, entries: [] } },
+      conversationDetails: {
+        50: {
+          ...conv,
+          entries: [
+            { id: 1, kind: 'helmx.input', createdAt: 100, data: { text: 'prior mobile prompt', origin: 'human' } },
+          ] as unknown as ConversationDetail['entries'],
+        },
+      },
       primaryTarget: { kind: 'conversation', conversationId: 50 },
     })
     const m = await mountDomRoot(
@@ -683,9 +732,21 @@ describe('composer experience upgrades', () => {
       assert.equal(shell.style.getPropertyValue('--composer-vvh'), '430px')
       assert.equal(document.documentElement.style.getPropertyValue('--composer-vvh'), '430px')
 
-      // Blur clears soft-keyboard markers
+      // Moving focus to portalled ComposerHistoryPopover search input keeps soft-keyboard state active
+      const historyBtn = m.host.querySelector<HTMLButtonElement>('.composer-history-trigger')!
+      await actClick(historyBtn)
+      await waitForCondition(() => document.body.querySelector('.composer-history-popover input') !== null)
+      const historySearch = document.body.querySelector<HTMLInputElement>('.composer-history-popover input')!
       await act(async () => {
-        ta.blur()
+        historySearch.focus()
+      })
+      await flushAct()
+      assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), 'true')
+      assert.equal(shell.style.getPropertyValue('--composer-vvh'), '430px')
+
+      // Blurring to outside clears soft-keyboard markers
+      await act(async () => {
+        historySearch.blur()
       })
       await flushAct()
       assert.equal(document.documentElement.getAttribute('data-helmx-keyboard-open'), null)
@@ -786,5 +847,232 @@ describe('composer experience upgrades', () => {
       ),
       { kind: 'target', target: 'screen:builtin:notes/library', unavailable: false },
     )
+  })
+
+  test('switching conversations never overwrites or wipes destination conversation persisted draft on the switch frame', async () => {
+    const convA = makeConv(81)
+    const convB = makeConv(82)
+    const convC = makeConv(83)
+    const store = makeTestStore({
+      conversations: [convA, convB, convC],
+      conversationDetails: {
+        81: { ...convA, entries: [] },
+        82: { ...convB, entries: [] },
+        83: { ...convC, entries: [] },
+      },
+      primaryTarget: { kind: 'conversation', conversationId: 81 },
+    })
+    const scopeA = conversationDraftScopeKey(81)
+    const scopeB = conversationDraftScopeKey(82)
+    const scopeC = conversationDraftScopeKey(83)
+    store.uiState.set(
+      { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeB },
+      { text: 'saved draft for B', references: [], updatedAt: 10 },
+      { tier: 'session' },
+    )
+
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(Composer, { conversation: convA, prefill: null })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const taA = findVisibleComposerEditor(m.host)!
+      await act(async () => setComposerText(taA, 'unsent draft in A'))
+      await flushAct()
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeA }, null, { tier: 'session' })?.text,
+        'unsent draft in A',
+      )
+
+      // Switch SAME mounted Composer instance from convA -> convB
+      await m.rerender(e(HostStoreProviders, { value: store }, e(Composer, { conversation: convB, prefill: null })))
+      await flushAct()
+
+      // convB's persisted draft must NOT be overwritten by convA's stale closure or wiped to null
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeB }, null, { tier: 'session' })?.text,
+        'saved draft for B',
+      )
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeA }, null, { tier: 'session' })?.text,
+        'unsent draft in A',
+      )
+      const bannerB = m.host.querySelector<HTMLElement>('.composer-session-draft-banner')
+      assert.ok(bannerB !== null && bannerB.textContent?.includes('saved draft for B'))
+
+      // Restore convB, then switch to convC (which had no saved draft) -> convC must stay clean (null)
+      const restoreBtn = [...bannerB.querySelectorAll('button')].find((b) => b.textContent?.includes('Restore draft'))!
+      await actClick(restoreBtn)
+      assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), 'saved draft for B')
+
+      await m.rerender(e(HostStoreProviders, { value: store }, e(Composer, { conversation: convC, prefill: null })))
+      await flushAct()
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scopeC }, null, { tier: 'session' }),
+        null,
+      )
+      assert.equal(readComposerText(findVisibleComposerEditor(m.host)!), '')
+    } finally {
+      m.unmount()
+    }
+  })
+
+  test('standby draft clearing and input history recording occur only after real submit succeeds (covering slash non-send, failure, manual send, and starter autoSend)', async () => {
+    const origCreate = conversationsApi.create
+    const origSubmit = conversationsApi.submitInput
+    let failSubmit = true
+    let nextCreatedId = 200
+    const submittedTexts: string[] = []
+    conversationsApi.create = (async (init) => {
+      const id = ++nextCreatedId
+      return makeConv(id, { profileId: init?.profileId ?? 'coder' })
+    }) as typeof conversationsApi.create
+    conversationsApi.submitInput = (async (_id, body) => {
+      if (failSubmit) throw new Error('submit network down')
+      submittedTexts.push(body.text)
+      return { submissionId: 'sub-1' }
+    }) as typeof conversationsApi.submitInput
+
+    const profile: Profile = {
+      id: 'coder',
+      name: 'Coder',
+      model: 'anthropic/claude-sonnet-4-6',
+      starters: [
+        { label: 'Quick Auto', prompt: 'run quick auto check', autoSend: true },
+      ],
+    }
+    const store = makeTestStore({
+      profiles: [profile],
+      assetsLoaded: true,
+      models: [
+        { id: 'anthropic/claude-sonnet-4-6', provider: 'anthropic', modelId: 'claude-sonnet-4-6', thinkingLevels: ['off', 'medium'], available: true },
+      ],
+      primaryTarget: { kind: 'agent', profileId: 'coder' },
+    })
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+    const scope = standbyDraftScopeKey(key)
+
+    const m = await mountDomRoot(
+      e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder' })),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const ta = findVisibleComposerEditor(m.host)!
+
+      // 1) Slash management command `/clear` (non-send) must NOT record history and must keep draft intact
+      await act(async () => setComposerText(ta, '/clear'))
+      await flushAct()
+      await actKey(ta, 'Enter')
+      await flushAct()
+      assert.deepEqual(
+        store.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' }),
+        [],
+      )
+
+      // 2) Failed real send must NOT clear persisted draft and must NOT record history
+      await act(async () => setComposerText(ta, 'first standby prompt'))
+      await flushAct()
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' })?.text,
+        'first standby prompt',
+      )
+      await actKey(ta, 'Enter')
+      await waitForCondition(() => m.host.textContent?.includes('submit network down') === true)
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' })?.text,
+        'first standby prompt',
+      )
+      assert.deepEqual(
+        store.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' }),
+        [],
+      )
+
+      // 3) Retry succeeds -> clears persisted standby draft AND records into standby input history
+      failSubmit = false
+      const retryBtn = [...m.host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Retry')!
+      await actClick(retryBtn)
+      await waitForCondition(() => submittedTexts.includes('first standby prompt'))
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' }),
+        null,
+      )
+      const histAfterManual = store.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' })
+      assert.deepEqual(histAfterManual.map((item) => item.text), ['first standby prompt'])
+
+      // 4) Starter autoSend path clears saved draft and records into standby input history on success
+      store.uiState.set(
+        { owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope },
+        { text: 'stale standby draft before autoSend', references: [], updatedAt: 1 },
+        { tier: 'session' },
+      )
+      const starterBtn = [...m.host.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('Quick Auto'),
+      )!
+      await actClick(starterBtn)
+      await waitForCondition(() => submittedTexts.includes('run quick auto check'))
+      assert.equal(
+        store.uiState.get<{ text: string } | null>({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey: scope }, null, { tier: 'session' }),
+        null,
+      )
+      const histAfterAuto = store.uiState.get<InputHistoryItem[]>({ owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey: scope }, [], { tier: 'session' })
+      assert.deepEqual(histAfterAuto.map((item) => item.text), ['run quick auto check', 'first standby prompt'])
+    } finally {
+      conversationsApi.create = origCreate
+      conversationsApi.submitInput = origSubmit
+      m.unmount()
+    }
+  })
+
+  test('composer-insert bridge skips inert/aria-hidden Composer and delivers once visible', async () => {
+    const conv = makeConv(91)
+    const store = makeTestStore({
+      conversations: [conv],
+      conversationDetails: { 91: { ...conv, entries: [] } },
+      primaryTarget: { kind: 'conversation', conversationId: 91 },
+    })
+
+    const m = await mountDomRoot(
+      e(
+        HostStoreProviders,
+        { value: store },
+        e('div', { id: 'inert-wrap', inert: true }, e(Composer, { conversation: conv, prefill: null, staged: true })),
+      ),
+    )
+    try {
+      await waitForComposerEditor(m.host)
+      const ta = m.host.querySelector<HTMLTextAreaElement>('textarea')!
+      const wrap = m.host.querySelector<HTMLElement>('#inert-wrap')!
+
+      // While inside an inert container (e.g. collapsed/maximized split), dispatchComposerInsert must queue instead of consuming
+      let syncHit = false
+      await act(async () => {
+        syncHit = dispatchComposerInsert({
+          conversationId: 91,
+          insertText: 'quoted from workbench',
+          focus: true,
+        })
+      })
+      assert.equal(syncHit, false)
+      assert.equal(readComposerText(ta), '')
+      assert.ok(document.activeElement !== ta)
+
+      // aria-hidden="true" container must also refuse consumption
+      await act(async () => {
+        wrap.removeAttribute('inert')
+        wrap.setAttribute('aria-hidden', 'true')
+        assert.equal(flushPendingComposerInserts(91), 0)
+      })
+      assert.equal(readComposerText(ta), '')
+
+      // Once container is visible and non-inert, flushing delivers to the visible Composer
+      await act(async () => {
+        wrap.removeAttribute('aria-hidden')
+        assert.equal(flushPendingComposerInserts(91), 1)
+      })
+      await flushAct()
+      assert.equal(readComposerText(ta), 'quoted from workbench')
+    } finally {
+      m.unmount()
+    }
   })
 })

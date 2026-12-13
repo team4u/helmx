@@ -17,6 +17,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
@@ -49,7 +50,7 @@ import {
   conversationDraftScopeKey,
   useComposerInputHistory,
 } from './composer-history-draft.js'
-import { registerComposerInsertTarget } from './composer-insert-bridge.js'
+import { flushPendingComposerInserts, registerComposerInsertTarget } from './composer-insert-bridge.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -373,11 +374,21 @@ export const Composer = memo(function Composer({
     }
   }
 
+  const isComposerInsertVisible = useCallback((): boolean => {
+    if (!staged) return false
+    const el = textareaRef.current ?? templateHandleRef.current?.getRootElement?.() ?? null
+    if (el === null || !el.isConnected) return false
+    return (
+      isElementVisibleInDocument(el, { checkInert: true, checkVisibilityStyle: true }) &&
+      el.closest('[inert], [aria-hidden="true"]') === null
+    )
+  }, [staged])
+
   useEffect(() => {
     return registerComposerInsertTarget({
       conversationId: conversation.id,
       panel,
-      isActive: () => staged,
+      isActive: isComposerInsertVisible,
       apply: (payload) => {
         if (payload.references.length > 0) handleDropReferences(payload.references)
         if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
@@ -388,12 +399,22 @@ export const Composer = memo(function Composer({
   }, [
     conversation.id,
     panel,
-    staged,
+    isComposerInsertVisible,
     handleDropReferences,
     handleDropArtifacts,
     sendState.insertTextState,
     wiring.returnFocusToTextarea,
   ])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (el === null) return
+    const onFocusIn = (): void => {
+      flushPendingComposerInserts(conversation.id, panel)
+    }
+    el.addEventListener('focus', onFocusIn)
+    return () => el.removeEventListener('focus', onFocusIn)
+  }, [conversation.id, panel])
 
   const imagePreviewInput = useMemo(
     () => sendState.attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })),

@@ -5,7 +5,12 @@
  *
  * Exports only pure functions and TS types (Fast Refresh safe, SSR safe).
  */
-import type { ArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
+import {
+  parseNavigationTarget,
+  type ArtifactMetadata,
+  type ContextReference,
+  type ConversationSummary,
+} from '@helmx/protocol/browser'
 import type { PendingAttachment } from './composer-model.js'
 import { normalizeContextReference } from './context-references.js'
 
@@ -39,13 +44,23 @@ function readSafeString(value: unknown, maxLength: number): string | null {
   return trimmed
 }
 
+/**
+ * Strict artifact identifier check aligned with `@helmx/protocol` `parseNavigationTarget`:
+ * rejects path separators, traversal (`..`), query/fragment delimiters, whitespace, and control chars.
+ */
+export function isValidArtifactId(artifactId: string): boolean {
+  if (artifactId === '' || artifactId.includes('..')) return false
+  const parsed = parseNavigationTarget(`artifact:${artifactId}`)
+  return parsed !== null && parsed.kind === 'artifact' && parsed.artifactId === artifactId
+}
+
 /** Validate and normalize an untrusted artifact drag/bridge payload at the UI boundary. */
 export function normalizeDroppedArtifact(raw: unknown): DroppedArtifactDescriptor | null {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
 
-  const artifactId = readSafeString(obj['artifactId'] ?? obj['id'], 256)
-  if (artifactId === null) return null
+  const artifactId = readSafeString(obj['artifactId'] ?? obj['id'], 128)
+  if (artifactId === null || !isValidArtifactId(artifactId)) return null
 
   const name = readSafeString(obj['name'], 512)
   if (name === null) return null
@@ -90,7 +105,7 @@ function parseJsonItems(raw: string): unknown[] {
   }
 }
 
-function dataTransferHasType(dt: Pick<DataTransfer, 'types'>, targetType: string): boolean {
+function dataTransferHasType(dt: Partial<Pick<DataTransfer, 'types'>>, targetType: string): boolean {
   const types = dt.types as unknown
   if (Array.isArray(types)) return types.includes(targetType)
   if (types !== null && typeof types === 'object' && typeof (types as DOMStringList).contains === 'function') {
@@ -106,7 +121,7 @@ function dataTransferHasType(dt: Pick<DataTransfer, 'types'>, targetType: string
  * textarea text drop stays intact.
  */
 export function dataTransferHasSupportedComposerDrop(
-  dt: Pick<DataTransfer, 'types' | 'files'> | null | undefined,
+  dt: Partial<Pick<DataTransfer, 'types' | 'files'>> | null | undefined,
 ): boolean {
   if (dt == null) return false
   return (
@@ -177,7 +192,7 @@ export function collectAuthorizedArtifactLineageIds(
     const summary = byId.get(id)
     if (summary === undefined) continue
     for (const next of [summary.parentConversationId, summary.forkedFrom?.conversationId]) {
-      if (next === undefined || visited.has(next)) continue
+      if (next === undefined || visited.has(next) || !byId.has(next)) continue
       visited.add(next)
       ordered.push(next)
       queue.push({ id: next, depth: depth + 1 })
@@ -216,7 +231,7 @@ export async function resolveVerifiedAuthorizedArtifact(
   dropped: Pick<DroppedArtifactDescriptor, 'artifactId' | 'conversationId'>,
   lookup: ArtifactMetadataLookup,
 ): Promise<VerifiedArtifactResult> {
-  if (dropped.conversationId === undefined) {
+  if (!isValidArtifactId(dropped.artifactId) || dropped.conversationId === undefined) {
     return { ok: false, reason: 'untrusted_source' }
   }
   const allowedIds = collectAuthorizedArtifactLineageIds(conversations, targetConversationId)
@@ -242,16 +257,21 @@ export async function resolveVerifiedAuthorizedArtifact(
       match = list?.find((item) => item.id === dropped.artifactId)
     }
     if (match === undefined) continue
-    if (match.conversationId !== undefined && match.conversationId !== cid) continue
+    if (match.conversationId !== cid) continue
+    const verifiedName = readSafeString(match.name, 512)
+    if (verifiedName === null) {
+      return { ok: false, reason: 'untrusted_source' }
+    }
     if (!Number.isFinite(match.size) || match.size < 0 || match.size > HELMX_MAX_ATTACHMENT_BYTES) {
       return { ok: false, reason: 'oversized' }
     }
+    const verifiedMime = readSafeString(match.mimeType, 256) ?? 'application/octet-stream'
     return {
       ok: true,
       attachment: {
         artifactId: match.id,
-        name: match.name,
-        mimeType: match.mimeType || 'application/octet-stream',
+        name: verifiedName,
+        mimeType: verifiedMime,
         size: Math.trunc(match.size),
       },
     }

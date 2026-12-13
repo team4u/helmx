@@ -123,9 +123,10 @@ export function StandbyComposer({
   activeDraftKeyRef.current = draftKey
   const draftPersistence = useComposerDraftPersistence()
   const persistenceScopeKey = standbyDraftScopeKey(draftKey)
-  const { sessionHistory, recordSubmitted: recordSubmittedStandbyInput } = useComposerInputHistory(persistenceScopeKey)
+  const { sessionHistory } = useComposerInputHistory(persistenceScopeKey)
   const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory), [sessionHistory])
   const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)
+  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
   const restoredScopeRef = useRef<string | null>(null)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
@@ -236,37 +237,47 @@ export function StandbyComposer({
   }, [pushNotice, t])
 
   useEffect(() => {
-    if (restoredScopeRef.current === `${draftKey}:${persistenceScopeKey}`) return
-    restoredScopeRef.current = `${draftKey}:${persistenceScopeKey}`
-    const current = getStandbyDraft(draftKey)
-    if (
-      current.text !== '' ||
-      current.references.length > 0 ||
-      current.localFiles.length > 0 ||
-      current.uploaded.length > 0 ||
-      current.templateSession !== undefined ||
-      current.sending ||
-      current.conversationId !== undefined
-    ) {
-      setRestoredSessionDraft(false)
-      return
+    const scopeToken = `${draftKey}:${persistenceScopeKey}`
+    if (restoredScopeRef.current !== scopeToken) {
+      restoredScopeRef.current = scopeToken
+      const current = getStandbyDraft(draftKey)
+      if (
+        current.text !== '' ||
+        current.references.length > 0 ||
+        current.localFiles.length > 0 ||
+        current.uploaded.length > 0 ||
+        current.templateSession !== undefined ||
+        current.sending ||
+        current.conversationId !== undefined
+      ) {
+        setRestoredSessionDraft(false)
+      } else {
+        const saved = draftPersistence.readSavedDraft(persistenceScopeKey)
+        if (saved !== null) {
+          updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
+          setRestoredSessionDraft(true)
+        } else {
+          setRestoredSessionDraft(false)
+        }
+      }
     }
-    const saved = draftPersistence.readSavedDraft(persistenceScopeKey)
-    if (saved !== null) {
-      updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
-      setRestoredSessionDraft(true)
-    } else {
-      setRestoredSessionDraft(false)
-    }
+    setHydratedScopeKey(persistenceScopeKey)
   }, [draftKey, draftPersistence, persistenceScopeKey])
 
   useEffect(() => {
+    if (draft.sending || draft.conversationId !== undefined) {
+      setRestoredSessionDraft(false)
+    }
+  }, [draft.conversationId, draft.sending])
+
+  useEffect(() => {
+    if (hydratedScopeKey !== persistenceScopeKey) return
     if (draft.sending || draft.templateSession !== undefined || draft.conversationId !== undefined) return
     draftPersistence.writeSavedDraft(persistenceScopeKey, {
       text: draft.text,
       references: draft.references,
     })
-  }, [draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, persistenceScopeKey])
+  }, [draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, hydratedScopeKey, persistenceScopeKey])
 
   const handleClearRestoredDraft = useCallback((): void => {
     setRestoredSessionDraft(false)
@@ -334,15 +345,9 @@ export function StandbyComposer({
       if (!templateHandleRef.current.validateAndFocusMissing()) return
     }
     if (!sendDisabled) {
-      const current = getStandbyDraft(draftKey)
-      if (current.text.trim() !== '') {
-        recordSubmittedStandbyInput(current.text.trim(), current.references)
-      }
-      setRestoredSessionDraft(false)
-      draftPersistence.clearSavedDraft(persistenceScopeKey)
       onSend()
     }
-  }, [draftKey, draftPersistence, onSend, persistenceScopeKey, recordSubmittedStandbyInput, sendDisabled, templateHandleRef])
+  }, [draftKey, onSend, sendDisabled, templateHandleRef])
 
   const browseNodeId = draft.envCustomized
     ? (draft.envNodeId || 'local')

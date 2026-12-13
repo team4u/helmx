@@ -267,7 +267,6 @@ export function ComposerInputShell({
   const plusMenuContentRef = useRef<HTMLDivElement | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [inputFocused, setInputFocused] = useState(false)
   const [lightboxAtt, setLightboxAtt] = useState<{ src: string; name: string } | null>(null)
   const slashListboxId = useId()
   const completionListboxId = useId()
@@ -278,7 +277,7 @@ export function ComposerInputShell({
     () => (slots.templateEditor === undefined ? resolvePinnedQuickActions(completions.slashMenuItems, slashPrefs.pinnedIds) : []),
     [completions.slashMenuItems, slashPrefs.pinnedIds, slots.templateEditor],
   )
-  useComposerViewport({ shellRef, inputFocused })
+  useComposerViewport({ shellRef, composerBoxRef })
 
   const canExpand = expandable && slots.templateEditor === undefined
   const isExpanded = canExpand && expanded
@@ -473,12 +472,6 @@ export function ComposerInputShell({
           onDragOver={dnd.onDragOver}
           onDragLeave={dnd.onDragLeave}
           onDrop={dnd.onDrop}
-          onFocusCapture={(e) => {
-            if ((e.target as Node) === textareaRef.current) setInputFocused(true)
-          }}
-          onBlurCapture={(e) => {
-            if ((e.target as Node) === textareaRef.current) setInputFocused(false)
-          }}
         >
           {dnd.dragging ? (
             <div className="composer-drop-overlay" aria-hidden="true">

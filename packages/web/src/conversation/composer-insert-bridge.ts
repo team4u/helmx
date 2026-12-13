@@ -18,7 +18,6 @@ import {
 } from './composer-drag-drop.js'
 import { normalizeContextReference } from './context-references.js'
 
-export const HELMX_COMPOSER_INSERT_EVENT = 'helmx:composer-insert' as const
 const PENDING_TTL_MS = 15_000
 const MAX_PENDING_CONVERSATIONS = 16
 const MAX_PENDING_PER_CONVERSATION = 12
@@ -63,6 +62,24 @@ interface PendingEntry {
 
 const targets = new Set<ComposerInsertTarget>()
 const pendingByConversation = new Map<number, PendingEntry[]>()
+let scheduledFlushRaf: number | null = null
+
+function cancelScheduledFlush(): void {
+  if (scheduledFlushRaf !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+    window.cancelAnimationFrame(scheduledFlushRaf)
+  }
+  scheduledFlushRaf = null
+}
+
+function scheduleNextFrameFlush(): void {
+  if (scheduledFlushRaf !== null || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+    return
+  }
+  scheduledFlushRaf = window.requestAnimationFrame(() => {
+    scheduledFlushRaf = null
+    flushPendingComposerInserts()
+  })
+}
 
 function normalizeInsertPayload(raw: ComposerInsertPayload): NormalizedComposerInsertPayload | null {
   if (!Number.isSafeInteger(raw.conversationId) || raw.conversationId <= 0) return null
@@ -123,8 +140,9 @@ function enqueuePending(payload: NormalizedComposerInsertPayload, now: number): 
 }
 
 /**
- * Deliver references, attachments, or text to a live mounted Composer (or queue for
- * its imminent mount/wake). Returns true when delivered synchronously, false when queued.
+ * Deliver references, attachments, or text to a live visible, non-inert Composer
+ * (or queue for its imminent mount/wake/uncollapse). Returns true when delivered
+ * synchronously, false when queued.
  */
 export function dispatchComposerInsert(raw: ComposerInsertPayload): boolean {
   const payload = normalizeInsertPayload(raw)
@@ -135,10 +153,34 @@ export function dispatchComposerInsert(raw: ComposerInsertPayload): boolean {
     return true
   }
   enqueuePending(payload, Date.now())
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-    window.dispatchEvent(new CustomEvent<NormalizedComposerInsertPayload>(HELMX_COMPOSER_INSERT_EVENT, { detail: payload }))
+  // If a matching mounted target is currently inert/hidden (e.g. caller just invoked
+  // `openTarget` to uncollapse/reveal its panel), re-check once on the next frame.
+  for (const registered of targets) {
+    if (registered.conversationId === payload.conversationId) {
+      scheduleNextFrameFlush()
+      break
+    }
   }
   return false
+}
+
+/** Flush queued inserts for any currently active, visible registered targets. */
+export function flushPendingComposerInserts(
+  conversationId?: number,
+  panel?: 'primary' | 'split',
+): number {
+  let delivered = 0
+  for (const target of targets) {
+    if (conversationId !== undefined && target.conversationId !== conversationId) continue
+    if (panel !== undefined && target.panel !== panel) continue
+    if (!target.isActive()) continue
+    const pending = consumePendingComposerInserts(target.conversationId, target.panel)
+    for (const payload of pending) {
+      target.apply(payload)
+      delivered += 1
+    }
+  }
+  return delivered
 }
 
 /** Consume any pending queued inserts matching `conversationId` and optional `panel`. */
@@ -180,6 +222,11 @@ export function registerComposerInsertTarget(target: ComposerInsertTarget): () =
 
 /** Clear pending insert payloads (used on conversation deletion, logout, and tests). */
 export function clearPendingComposerInserts(conversationId?: number): void {
-  if (conversationId === undefined) pendingByConversation.clear()
-  else pendingByConversation.delete(conversationId)
+  if (conversationId === undefined) {
+    pendingByConversation.clear()
+    cancelScheduledFlush()
+  } else {
+    pendingByConversation.delete(conversationId)
+    if (pendingByConversation.size === 0) cancelScheduledFlush()
+  }
 }

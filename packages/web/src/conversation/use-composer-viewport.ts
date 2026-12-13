@@ -1,6 +1,7 @@
 /**
  * Mobile soft-keyboard & visualViewport synchronization hook for ComposerInputShell:
- * - Tracks `window.visualViewport` height when an input inside `.composer-box` is
+ * - Tracks `window.visualViewport` height when any composer-owned text input (main
+ *   textarea, template slot inputs, or portalled history/model search inputs) is
  *   focused on narrow/coarse-pointer viewports;
  * - Writes `--composer-vvh` onto the `.composer-shell` container so completion and
  *   model popovers / expanded editor stay clipped within the visible viewport above
@@ -12,10 +13,25 @@
  * Exports only hooks and pure functions (Fast Refresh safe, SSR safe).
  */
 import { useEffect, useState } from 'react'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { useIsMobileViewport } from '../lib/use-media-query.js'
 
 const KEYBOARD_SHRINK_THRESHOLD_PX = 100
 const COARSE_POINTER_MEDIA_QUERY = '(pointer: coarse)'
+const COMPOSER_POPOVER_SELECTOR =
+  '.composer-history-popover, .composer-model-popover, .composer-popover, [data-composer-keyboard-scope="true"]'
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit',
+])
 
 let activeKeyboardOwners = 0
 
@@ -35,6 +51,22 @@ function syncDocumentKeyboardAttr(open: boolean, viewportHeight: number | null):
   }
 }
 
+/** True when `el` is a text input owned by the composer box or one of its portalled popovers. */
+export function isComposerTextInputElement(
+  el: Element | null,
+  composerBoxEl: HTMLElement | null,
+): boolean {
+  if (el === null) return false
+  const tag = el.tagName
+  const isEditable =
+    tag === 'TEXTAREA' ||
+    (tag === 'INPUT' && !NON_TEXT_INPUT_TYPES.has((el.getAttribute('type') ?? 'text').toLowerCase())) ||
+    (el as HTMLElement).isContentEditable === true
+  if (!isEditable) return false
+  if (composerBoxEl !== null && composerBoxEl.contains(el)) return true
+  return typeof el.closest === 'function' && el.closest(COMPOSER_POPOVER_SELECTOR) !== null
+}
+
 export function isSoftKeyboardLikelyOpen(
   innerHeight: number,
   visualViewportHeight: number,
@@ -48,7 +80,7 @@ export function isSoftKeyboardLikelyOpen(
 
 export interface UseComposerViewportOptions {
   readonly shellRef: { current: HTMLElement | null }
-  readonly inputFocused: boolean
+  readonly composerBoxRef: { current: HTMLElement | null }
 }
 
 export interface UseComposerViewportResult {
@@ -58,13 +90,49 @@ export interface UseComposerViewportResult {
 
 export function useComposerViewport({
   shellRef,
-  inputFocused,
+  composerBoxRef,
 }: UseComposerViewportOptions): UseComposerViewportResult {
   const isMobile = useIsMobileViewport()
+  const [inputFocused, setInputFocused] = useState(false)
   const [state, setState] = useState<UseComposerViewportResult>({
     keyboardOpen: false,
     viewportHeight: null,
   })
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const isShellActive = (): boolean => {
+      const shellEl = shellRef.current
+      return (
+        shellEl !== null &&
+        shellEl.isConnected &&
+        isElementVisibleInDocument(shellEl, { checkInert: true }) &&
+        shellEl.closest('[inert], [aria-hidden="true"]') === null
+      )
+    }
+    const syncActiveFocus = (candidate: Element | null): void => {
+      const next = isShellActive() && isComposerTextInputElement(candidate, composerBoxRef.current)
+      setInputFocused((prev) => (prev === next ? prev : next))
+    }
+    syncActiveFocus(document.activeElement)
+    const onFocusIn = (e: FocusEvent): void => {
+      syncActiveFocus(e.target instanceof Element ? e.target : document.activeElement)
+    }
+    const onFocusOut = (e: FocusEvent): void => {
+      const related = e.relatedTarget instanceof Element ? e.relatedTarget : null
+      if (related !== null) {
+        syncActiveFocus(related)
+        return
+      }
+      setInputFocused((prev) => (prev ? false : prev))
+    }
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('focusout', onFocusOut)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', onFocusOut)
+    }
+  }, [shellRef, composerBoxRef])
 
   useEffect(() => {
     if (typeof window === 'undefined') return
