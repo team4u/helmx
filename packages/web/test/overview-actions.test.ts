@@ -6,6 +6,12 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import {
+  OVERVIEW_BATCH_PATCH_CONCURRENCY,
+  markConversationsRead,
+  resolveErrorJumpTarget,
+  resolveUnreadFinalResultTarget,
+} from '../src/overview/overview-actions-model.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -494,8 +500,8 @@ test('ConversationOverview inline AskCard approval: submits with expectedStateSe
   }
 })
 
-test('ConversationOverview error actions: jump to child error entry and dismiss error via clearError PATCH', async () => {
-  const patches: Array<{ id: number; clearError?: boolean }> = []
+test('ConversationOverview error actions: jump to child error entry and dismiss error via clearError PATCH with CAS expectedStateSeq', async () => {
+  const patches: Array<{ id: number; clearError?: boolean; expectedStateSeq?: number }> = []
   const stub = stubFetchJson(
     [
       {
@@ -503,8 +509,12 @@ test('ConversationOverview error actions: jump to child error entry and dismiss 
         method: 'PATCH',
         respond: (call: RecordedFetchCall) => {
           const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
-          const body = (call.json ?? {}) as { clearError?: boolean }
-          patches.push({ id, clearError: body.clearError })
+          const body = (call.json ?? {}) as { clearError?: boolean; expectedStateSeq?: number }
+          patches.push({
+            id,
+            clearError: body.clearError,
+            ...(body.expectedStateSeq !== undefined ? { expectedStateSeq: body.expectedStateSeq } : {}),
+          })
           return { id, status: 'idle', ...(body.clearError ? { lastError: undefined } : {}) }
         },
       },
@@ -522,6 +532,7 @@ test('ConversationOverview error actions: jump to child error entry and dismiss 
           status: 'error',
           lastError: 'tool exited 2',
           lastEntryId: 55,
+          stateChangeSeq: 9,
           createdAt: 9100,
           updatedAt: 9200,
         }),
@@ -534,7 +545,7 @@ test('ConversationOverview error actions: jump to child error entry and dismiss 
       assert.ok(dismissBtn !== null)
       await actClick(dismissBtn)
       await overviewSettle()
-      assert.deepEqual(patches, [{ id: 12, clearError: true }])
+      assert.deepEqual(patches, [{ id: 12, clearError: true, expectedStateSeq: 9 }])
 
       const jumpBtn = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')
       assert.ok(jumpBtn !== null && jumpBtn.textContent?.includes('#12'))
@@ -547,8 +558,8 @@ test('ConversationOverview error actions: jump to child error entry and dismiss 
   }
 })
 
-test('ConversationOverview unread actions: view final result highlights lastEntryId and batch mark-all-read PATCHes all unread cards', async () => {
-  const patches: Array<{ id: number; unread?: boolean }> = []
+test('ConversationOverview unread actions: view final result highlights lastEntryId and batch mark-all-read PATCHes with CAS expectedStateSeq', async () => {
+  const patches: Array<{ id: number; unread?: boolean; expectedStateSeq?: number }> = []
   const stub = stubFetchJson(
     [
       {
@@ -556,8 +567,12 @@ test('ConversationOverview unread actions: view final result highlights lastEntr
         method: 'PATCH',
         respond: (call: RecordedFetchCall) => {
           const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
-          const body = (call.json ?? {}) as { unread?: boolean }
-          patches.push({ id, unread: body.unread })
+          const body = (call.json ?? {}) as { unread?: boolean; expectedStateSeq?: number }
+          patches.push({
+            id,
+            unread: body.unread,
+            ...(body.expectedStateSeq !== undefined ? { expectedStateSeq: body.expectedStateSeq } : {}),
+          })
           return { id, unread: body.unread ?? false, status: 'idle' }
         },
       },
@@ -567,8 +582,8 @@ test('ConversationOverview unread actions: view final result highlights lastEntr
   try {
     const store = overviewStore({
       conversations: [
-        conv({ id: 10, title: '未读结果 A', status: 'done', unread: true, lastEntryId: 108, createdAt: 9000 }),
-        conv({ id: 11, title: '未读结果 B', status: 'done', unread: true, lastEntryId: 204, createdAt: 8000 }),
+        conv({ id: 10, title: '未读结果 A', status: 'done', unread: true, lastEntryId: 108, stateChangeSeq: 4, createdAt: 9000 }),
+        conv({ id: 11, title: '未读结果 B', status: 'done', unread: true, lastEntryId: 204, stateChangeSeq: 7, createdAt: 8000 }),
       ],
       primaryTarget: { kind: 'overview' },
     })
@@ -580,8 +595,8 @@ test('ConversationOverview unread actions: view final result highlights lastEntr
       assert.deepEqual(
         patches.sort((a, b) => a.id - b.id),
         [
-          { id: 10, unread: false },
-          { id: 11, unread: false },
+          { id: 10, unread: false, expectedStateSeq: 4 },
+          { id: 11, unread: false, expectedStateSeq: 7 },
         ],
       )
       assert.ok(store.getNotices().some((n) => n.title === 'Marked as read'))
@@ -595,4 +610,91 @@ test('ConversationOverview unread actions: view final result highlights lastEntr
   } finally {
     stub.restore()
   }
+})
+
+test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJumpTarget / resolveUnreadFinalResultTarget avoid mislabeling non-assistant tails', async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: async (call: RecordedFetchCall) => {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise<void>((resolve) => setTimeout(resolve, 2))
+          inFlight -= 1
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          return { id, unread: false, status: 'idle' }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const manyUnread = Array.from({ length: 15 }, (_, idx) =>
+      conv({ id: idx + 1, status: 'done', unread: true, stateChangeSeq: idx + 1 }),
+    )
+    const outcome = await markConversationsRead(manyUnread)
+    assert.equal(outcome.attempted, 15)
+    assert.equal(outcome.fulfilled, 15)
+    assert.ok(maxInFlight <= OVERVIEW_BATCH_PATCH_CONCURRENCY && maxInFlight > 1)
+  } finally {
+    stub.restore()
+  }
+
+  // Error jump omits highlightEntryId when cached detail tail is only human input (lands on TurnErrorNotice).
+  const errTarget = resolveErrorJumpTarget(
+    { id: 21, lastEntryId: 40 },
+    { entries: [{ id: '40', kind: 'helmx.input' }] },
+  )
+  assert.deepEqual(errTarget, { conversationId: 21 })
+
+  // Unread result skips trailing compaction divider to highlight the active assistant entry when present.
+  const compactedUnread = resolveUnreadFinalResultTarget(
+    { id: 22, lastEntryId: 52, status: 'done' },
+    {
+      entries: [
+        { id: '50', kind: 'helmx.input' },
+        { id: '51', kind: 'pi.assistant' },
+        { id: '52', kind: 'pi.compaction' },
+      ],
+    },
+  )
+  assert.deepEqual(compactedUnread, { conversationId: 22, highlightEntryId: '51', hasAssistantResult: true })
+
+  // Non-assistant tail after reset is never labeled as a final assistant result.
+  const resetOnlyUnread = resolveUnreadFinalResultTarget(
+    { id: 23, lastEntryId: 60, status: 'done' },
+    {
+      entries: [
+        { id: '58', kind: 'pi.assistant' },
+        { id: '59', kind: 'pi.reset' },
+        { id: '60', kind: 'pi.compaction' },
+      ],
+    },
+  )
+  assert.deepEqual(resetOnlyUnread, { conversationId: 23, highlightEntryId: '60', hasAssistantResult: false })
+
+  // Render an unread card whose cached detail ends on a reset/compaction entry -> shows honest copy.
+  const store = overviewStore({
+    conversations: [conv({ id: 23, title: '重置后未读', status: 'done', unread: true, lastEntryId: 60 })],
+    primaryTarget: { kind: 'overview' },
+  })
+  store.updateLive((s) => ({
+    ...s,
+    conversationDetails: {
+      ...s.conversationDetails,
+      23: {
+        ...conv({ id: 23, title: '重置后未读', status: 'done', unread: true, lastEntryId: 60 }),
+        entries: [{ id: '60', kind: 'pi.compaction' }],
+      },
+    },
+  }))
+  await withOverview(store, async ({ container }) => {
+    const jumpBtn = cardById(container, 23)?.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')
+    assert.ok(jumpBtn !== undefined && jumpBtn !== null)
+    assert.equal(jumpBtn.textContent, 'Open latest update')
+  })
 })
