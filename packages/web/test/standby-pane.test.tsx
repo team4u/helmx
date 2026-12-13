@@ -529,8 +529,26 @@ describe('standby-pane UX', () => {
     const root = await mountStandby(makeStandbyStore())
     const allBtn = root.host.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!
     assert.ok(allBtn !== null && /All shortcuts/.test(allBtn.textContent ?? ''))
+    const searchBtn = [...root.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')].find(
+      (b) => b.textContent?.includes('Global search'),
+    )!
+    assert.equal(searchBtn.textContent?.trim(), 'Global search')
+    assert.match(searchBtn.title, /Global search \((?:Ctrl|⌘)\+?K\)/)
+    assert.match(searchBtn.getAttribute('aria-label') ?? '', /Global search \((?:Ctrl|⌘)\+?K\)/)
     const dispatched = await captureShortcutEvents(() => actClick(allBtn))
     assert.deepEqual(dispatched, [{ action: 'open-shortcuts', panel: 'primary' }])
+    cleanup()
+
+    // Mobile <= 860px retains only Global search below the composer (omits paperclip, commands, all-shortcuts, and Mod+K)
+    stubMatchMedia((q) => q.includes('860px'))
+    const mobileRoot = await mountStandby(makeStandbyStore())
+    const mobileShortcutBtns = [
+      ...mobileRoot.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button'),
+    ]
+    assert.equal(mobileShortcutBtns.length, 1)
+    assert.equal(mobileShortcutBtns[0]!.textContent?.trim(), 'Global search')
+    assert.equal(mobileShortcutBtns[0]!.title, '')
+    assert.equal(mobileShortcutBtns[0]!.getAttribute('aria-label'), null)
     cleanup()
 
     // zh-CN copy

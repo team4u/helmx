@@ -37,10 +37,10 @@ export const uiMessages = {
   'ui.editor.discardConfirm.confirm': { en: 'Discard changes', 'zh-CN': '放弃修改' },
   'ui.editor.discardConfirm.cancel': { en: 'Keep editing', 'zh-CN': '继续编辑' },
 
-  // Appearance preferences (`AppearanceMenuButton` / `AppearancePreferencesPanel`).
-  'ui.appearance.label': { en: 'Appearance', 'zh-CN': '外观偏好' },
-  'ui.appearance.title': { en: 'Appearance & Reading', 'zh-CN': '外观与阅读偏好' },
-  'ui.appearance.reset': { en: 'Reset', 'zh-CN': '恢复默认' },
+  // Appearance & preferences (`AppearanceMenuButton` / `AppearancePreferencesPanel`).
+  'ui.appearance.label': { en: 'Preferences', 'zh-CN': '偏好设置' },
+  'ui.appearance.title': { en: 'Preferences', 'zh-CN': '偏好设置' },
+  'ui.appearance.reset': { en: 'Reset appearance', 'zh-CN': '重置外观' },
   'ui.appearance.themeLabel': { en: 'Theme', 'zh-CN': '主题配色' },
   'ui.appearance.theme.system': { en: 'Auto', 'zh-CN': '跟随系统' },
   'ui.appearance.theme.light': { en: 'Light', 'zh-CN': '浅色' },
@@ -53,6 +53,23 @@ export const uiMessages = {
   'ui.appearance.fontSize.sm': { en: 'Small', 'zh-CN': '小' },
   'ui.appearance.fontSize.md': { en: 'Default', 'zh-CN': '标准' },
   'ui.appearance.fontSize.lg': { en: 'Large', 'zh-CN': '大' },
+  'ui.appearance.notificationsLabel': { en: 'Background notifications', 'zh-CN': '后台通知' },
+  'ui.appearance.notificationsHintOn': {
+    en: 'Alerts when a task finishes or needs attention while this page is in the background.',
+    'zh-CN': '页面在后台时，任务完成或等待处理将发送系统通知。',
+  },
+  'ui.appearance.notificationsHintOff': {
+    en: 'Get browser alerts when tasks finish or need attention in the background.',
+    'zh-CN': '开启后，任务在后台完成或需要确认时发送浏览器通知。',
+  },
+  'ui.appearance.notificationsHintDenied': {
+    en: 'Browser permission not granted. Allow notifications in site settings and re-enable.',
+    'zh-CN': '浏览器通知权限未授予，请在站点设置中允许通知后重新开启。',
+  },
+  'ui.appearance.notificationsHintUnsupported': {
+    en: 'Browser notifications are not supported in this environment.',
+    'zh-CN': '当前浏览器环境不支持系统通知。',
+  },
   'ui.appearance.summary': {
     en: '{density} · {fontSize} text',
     'zh-CN': '{density} · {fontSize}字号',

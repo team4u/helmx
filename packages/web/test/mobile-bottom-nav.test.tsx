@@ -34,6 +34,8 @@ import {
 const { App } = await import('../src/App.js')
 const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
+const { AppearanceMenuButton } = await import('../src/ui/AppearanceMenuButton.js')
+const { AppearancePreferencesSync } = await import('../src/ui/AppearancePreferencesSync.js')
 const harness = createShortcutsAppHarness(undefined, App)
 const encoder = new TextEncoder()
 
@@ -41,6 +43,7 @@ const origMatchMedia = window.matchMedia
 const origInnerWidth = window.innerWidth
 const origInnerHeight = window.innerHeight
 const origThemeAttr = document.documentElement.getAttribute('data-theme')
+const origNotification = (globalThis as Record<string, unknown>).Notification
 
 function setMobileViewport(width = 390, height = 844, coarse = true): void {
   Object.defineProperty(window, 'innerWidth', { value: width, configurable: true, writable: true })
@@ -115,10 +118,18 @@ afterEach(async () => {
     standaloneMount = undefined
   }
   document.documentElement.removeAttribute('data-helmx-keyboard-open')
+  delete document.documentElement.dataset.density
+  delete document.documentElement.dataset.fontSize
   if (origThemeAttr === null) document.documentElement.removeAttribute('data-theme')
   else document.documentElement.setAttribute('data-theme', origThemeAttr)
+  if (origNotification === undefined) {
+    delete (globalThis as Record<string, unknown>).Notification
+  } else {
+    ;(globalThis as Record<string, unknown>).Notification = origNotification
+  }
   localStorage.removeItem('helmx:locale')
   localStorage.removeItem('helmx:theme')
+  localStorage.removeItem('helmx:quiet-notify')
   window.matchMedia = origMatchMedia
   Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
   Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
@@ -498,15 +509,23 @@ describe('mobile-bottom-nav', () => {
     await actClick(modelsItem)
     await waitForCondition(() => window.location.hash.startsWith('#/settings/models'))
 
-    // Switch locale to zh-CN via sidebar LocaleMenuButton -> bottom bar + Settings menu render Chinese copy
+    // Switch locale to zh-CN via sidebar AppearanceMenuButton -> bottom bar + Settings menu render Chinese copy
     await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
-    await waitForCondition(() => host.querySelector('.sidebar-locale-toggle') !== null)
-    const localeBtn = host.querySelector<HTMLElement>('.sidebar-locale-toggle')!
+    await waitForCondition(() => host.querySelector('.sidebar-appearance-toggle') !== null)
+    const prefsBtn = host.querySelector<HTMLElement>('.sidebar-appearance-toggle')!
+    await actClick(prefsBtn)
+    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') !== null)
+    const zhTab = [
+      ...document.querySelectorAll<HTMLElement>('.appearance-preferences-popover [role="tab"]'),
+    ].find((el) => el.textContent?.trim() === '简体中文')!
+    assert.ok(zhTab !== undefined)
     await act(async () => {
-      localeBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      zhTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+      zhTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+      zhTab.click()
     })
-    await waitForCondition(() => document.querySelector('[data-locale-option="zh-CN"]') !== null)
-    await actClick(document.querySelector<HTMLElement>('[data-locale-option="zh-CN"]')!)
+    await actKey(document.querySelector<HTMLElement>('.appearance-preferences-popover')!, 'Escape')
+    await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null)
     await actClick(host.querySelector<HTMLElement>('.mobile-sidebar-close')!)
     await waitForCondition(() =>
       host.querySelector('[data-testid="mobile-nav-tabs"]')?.textContent?.includes('标签页') === true,
@@ -571,5 +590,114 @@ describe('mobile-bottom-nav', () => {
     assert.ok(host.querySelector('.mobile-nav-toggle') === null)
     assert.ok(host.querySelector('[data-testid="focus-mode-exit-btn"]') !== null)
     assert.ok(host.querySelector('.mobile-workspace-tab-btn') !== null)
+  })
+
+  test('mobile Preferences popover anchors to Settings target inside portalContainer, updates all 5 controls, preserves locale/notify on reset, and returns focus', async () => {
+    setMobileViewport(320, 640, true)
+    class FakeNotification {
+      static permission: NotificationPermission = 'granted'
+      static requestPermission = async (): Promise<NotificationPermission> => 'granted'
+    }
+    ;(globalThis as Record<string, unknown>).Notification = FakeNotification
+
+    const store = makeTestStore({
+      locale: 'en',
+      localePreference: 'en',
+      themePreference: 'system',
+      quietNotifyEnabled: false,
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConversation({ id: 1, title: 'Chat 1' })],
+      profiles: [{ id: 'assistant', name: 'Assistant' } as never],
+    })
+
+    function MobilePrefsHarness(): React.JSX.Element {
+      const [prefsOpen, setPrefsOpen] = React.useState(false)
+      const [shellEl, setShellEl] = React.useState<HTMLDivElement | null>(null)
+      const settingsBtnRef = React.useRef<HTMLButtonElement | null>(null)
+      return (
+        <HostStoreProviders value={store}>
+          <TooltipProvider>
+            <AppearancePreferencesSync />
+            <div ref={setShellEl} className="helmx-shell has-mobile-bottom-nav">
+              <main className="helmx-main-stage">
+                <nav className="mobile-bottom-nav">
+                  <button
+                    ref={settingsBtnRef}
+                    type="button"
+                    data-testid="mobile-nav-settings-anchor"
+                    onClick={() => setPrefsOpen(true)}
+                  >
+                    Settings
+                  </button>
+                </nav>
+                <AppearanceMenuButton
+                  open={prefsOpen}
+                  onOpenChange={setPrefsOpen}
+                  anchorRef={settingsBtnRef}
+                  returnFocusRef={settingsBtnRef}
+                  hideTrigger
+                  menuSide="top"
+                  menuAlign="end"
+                  sideOffset={8}
+                  portalContainer={shellEl}
+                />
+              </main>
+            </div>
+          </TooltipProvider>
+        </HostStoreProviders>
+      )
+    }
+
+    try {
+      standaloneMount = await mountDomRoot(<MobilePrefsHarness />)
+      const shell = standaloneMount.container.querySelector<HTMLElement>('.helmx-shell')!
+      const anchorBtn = shell.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-settings-anchor"]')!
+      anchorBtn.focus()
+      await actClick(anchorBtn)
+      await waitForCondition(() => shell.querySelector('.appearance-preferences-popover') !== null)
+
+      const popover = shell.querySelector<HTMLElement>('.appearance-preferences-popover')!
+      assert.equal(popover.getAttribute('data-swipe-ignore'), 'true')
+
+      const clickTab = async (label: string): Promise<void> => {
+        const tab = [...popover.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+          (el) => el.textContent?.trim() === label,
+        )!
+        assert.ok(tab !== undefined, `Expected tab ${label}`)
+        await act(async () => {
+          tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+          tab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+          tab.click()
+        })
+      }
+
+      await clickTab('Dark')
+      await clickTab('Compact')
+      await clickTab('Large')
+      await clickTab('简体中文')
+      await actClick(popover.querySelector<HTMLButtonElement>('[role="switch"]')!)
+      await waitForCondition(() => store.getPrefsSlice().quietNotifyEnabled === true)
+
+      assert.equal(store.getPrefsSlice().themePreference, 'dark')
+      assert.equal(document.documentElement.dataset.density, 'compact')
+      assert.equal(document.documentElement.dataset.fontSize, 'lg')
+      assert.equal(store.getPrefsSlice().localePreference, 'zh-CN')
+
+      const resetBtn = popover.querySelector<HTMLButtonElement>('[data-appearance-reset="true"]')!
+      assert.ok(resetBtn !== null)
+      await actClick(resetBtn)
+      await waitForCondition(() => store.getPrefsSlice().themePreference === 'system')
+      assert.equal(document.documentElement.dataset.density, 'standard')
+      assert.equal(document.documentElement.dataset.fontSize, 'md')
+      assert.equal(store.getPrefsSlice().localePreference, 'zh-CN')
+      assert.equal(store.getPrefsSlice().quietNotifyEnabled, true)
+
+      await actKey(popover, 'Escape')
+      await waitForCondition(() => shell.querySelector('.appearance-preferences-popover') === null)
+      await flushMacrotask(0)
+      assert.ok(document.activeElement === anchorBtn)
+    } finally {
+      store.dispose()
+    }
   })
 })

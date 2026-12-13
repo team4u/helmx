@@ -366,7 +366,7 @@ test('Sidebar 会话行全行命中与非模态菜单：点击行外缘/meta 一
   assert.equal(document.querySelectorAll('[role="menuitem"]').length, 0)
 })
 
-test('Sidebar Rail 底部语言按钮紧邻主题按钮：三态菜单（auto/en/zh-CN），切换经真实 setLocalePreference 且展示随 locale', async () => {
+test('Sidebar Rail 底部偏好设置按钮：统一面板（主题/密度/字号/语言/通知），切换经真实 setLocalePreference 且展示随 locale', async () => {
   const prefCalls: Array<Parameters<HelmxStoreActions['setLocalePreference']>[0]> = []
   const store = makeTestStore({
     conversations: [conv({ id: 1, title: '个人助理' }), conv({ id: 40, title: '重构方案', profileId: 'coder' })],
@@ -384,23 +384,33 @@ test('Sidebar Rail 底部语言按钮紧邻主题按钮：三态菜单（auto/en
   await render(store, e(LiveSidebar))
 
   const railFooter = document.body.querySelector('.activity-rail-footer')!
-  const trigger = railFooter.querySelector<HTMLButtonElement>('button.sidebar-locale-toggle')!
-  assert.ok(trigger && railFooter.querySelector('button.sidebar-theme-toggle'))
-  assert.ok(trigger.getAttribute('aria-label') === 'Interface language' && trigger.getAttribute('title') === null)
+  const trigger = railFooter.querySelector<HTMLButtonElement>('button.sidebar-appearance-toggle')!
+  assert.ok(trigger !== null)
+  assert.ok(trigger.getAttribute('aria-label') === 'Preferences' && trigger.getAttribute('title') === null)
 
   await act(async () => trigger.focus())
-  assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Interface language (Auto)')
+  assert.equal(document.body.querySelector('.helmx-tooltip-content')?.textContent, 'Preferences (Standard · Default text)')
   await act(async () => trigger.blur())
 
-  await actKey(trigger, 'Enter')
-  await actClick(
-    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) => el.dataset.localeOption === 'zh-CN'))
+  await actClick(trigger)
+  await flushMicrotasks()
+  const popover = document.body.querySelector<HTMLElement>('.appearance-preferences-popover')!
+  assert.ok(popover !== null)
+  const zhTab = [...popover.querySelectorAll<HTMLElement>('[role="tab"]')].find(
+    (el) => el.textContent?.trim() === '简体中文',
+  )!
+  assert.ok(zhTab !== undefined)
+  await act(async () => {
+    zhTab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }))
+    zhTab.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, button: 0 }))
+    zhTab.click()
+  })
+  await flushMicrotasks()
   assert.deepEqual(prefCalls, ['zh-CN'])
 
-  await act(async () => store.setLocalePreference('zh-CN'))
   assert.equal(
     document.body.querySelector(
-      '.activity-rail-footer button.sidebar-locale-toggle')?.getAttribute('aria-label'), '界面语言')
+      '.activity-rail-footer button.sidebar-appearance-toggle')?.getAttribute('aria-label'), '偏好设置')
   assert.ok(document.body.querySelector('.sidebar-overview-open-btn') === null)
   assert.equal(document.body.querySelector('.sidebar-context-title')?.textContent, '会话')
   assert.equal(document.body.querySelector('.sidebar-group-by-label')?.textContent, '按状态')

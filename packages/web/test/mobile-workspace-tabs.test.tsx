@@ -359,7 +359,7 @@ describe('mobile-workspace-tabs', () => {
     assert.ok(host.querySelector('.helmx-tab-count-btn') === null)
   })
 
-  test('ConversationPaneActions renders [N] on primary mobile, tags .conv-new-topic-btn, and exposes New topic inside ConversationMoreMenu', async () => {
+  test('ConversationPaneActions renders [N] on primary mobile, keeps direct .conv-new-topic-btn, and omits New topic from ConversationMoreMenu', async () => {
     setViewportWidth(390, true)
     const conv = makeConv(1, { title: 'Mobile Chat' })
     const store = makeTestStore({
@@ -427,20 +427,21 @@ describe('mobile-workspace-tabs', () => {
     }
 
     const host = await mount(<ActionsHost />)
-    assert.ok(host.querySelector('.pane-actions .conv-new-topic-btn') !== null)
+    const newTopicBtn = host.querySelector<HTMLButtonElement>('.pane-actions .conv-new-topic-btn')!
+    assert.ok(newTopicBtn !== null)
     assert.ok(host.querySelector('.pane-actions .helmx-tab-count-btn') !== null)
+    await actClick(newTopicBtn)
+    assert.equal(newThreadCount, 1)
 
     const moreBtn = host.querySelector<HTMLButtonElement>('button[aria-label="More conversation actions"]')!
     assert.ok(moreBtn !== null)
     await openPointerMenu(moreBtn)
 
-    const menuNewTopic = [
-      ...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')].find((el) =>
-      el.classList.contains('conv-more-new-topic-item'),
-    )
-    assert.ok(menuNewTopic !== undefined && (menuNewTopic.textContent ?? '').includes('New topic'))
-    await actClick(menuNewTopic)
-    assert.equal(newThreadCount, 1)
+    const menuItems = [...document.querySelectorAll<HTMLElement>('.pane-more-popover [role="menuitem"]')]
+    assert.equal(menuItems.find((el) => el.classList.contains('conv-more-new-topic-item')), undefined)
+    assert.equal(menuItems.some((el) => (el.textContent ?? '').includes('New topic')), false)
+    assert.ok(menuItems.some((el) => (el.textContent ?? '').includes('Rename')))
+    assert.ok(menuItems.some((el) => (el.textContent ?? '').includes('Compact')))
   })
 
   test('TabSwitcherDialog auto-dismisses when closing a dirty background tab is vetoed by close guard', async () => {

@@ -163,13 +163,14 @@
   .agent-standby-env-bar[data-dirty] .composer-env-cwd-wrap { flex: 1 0 min(100%, 200px); }
   .agent-standby-env-bar[data-dirty] .composer-env-cwd-input { flex: 1; }
   .agent-standby-shortcuts { gap: 4px; }
-  .agent-standby-shortcuts-all { display: none; }
 }
 @media (max-width: 860px) {
+  .agent-standby-shortcuts-secondary,
   .agent-standby-shortcuts-all { display: none; }
   .agent-standby-shortcuts .helmx-kbd-desktop-only { display: none; }
 }
 @media (hover: none) and (pointer: coarse) {
+  .agent-standby-shortcuts-secondary,
   .agent-standby-shortcuts-all { display: none; }
   .agent-standby-shortcuts .btn { min-height: var(--control-h-md); }
 }

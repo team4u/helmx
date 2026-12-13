@@ -17,7 +17,6 @@ import {
   DropdownMenuTrigger,
   HelmxIcon,
   IconButton,
-  Kbd,
   Tooltip,
   useScreenTopbarTrailing,
   type BadgeTone,
@@ -33,8 +32,6 @@ import type { ConversationPaneOutline } from './use-conversation-pane-outline.js
 
 interface ConversationMoreMenuProps {
   conversation: ConversationSummary
-  isSplit?: boolean
-  canCreateThread: boolean
   actionPending: string | null
   compactPending: boolean
   isCompacting: boolean
@@ -45,7 +42,6 @@ interface ConversationMoreMenuProps {
   runAction: ConversationPaneActionsApi['runAction']
   onToggleArchive: () => void
   onRename: () => void
-  onNewThread: () => void
   onRequestReset: () => void
   onRequestDelete: () => void
 }
@@ -53,8 +49,6 @@ interface ConversationMoreMenuProps {
 /** More menu: close auto-focus returns to the trigger unless the user interacted outside. */
 function ConversationMoreMenu({
   conversation,
-  isSplit,
-  canCreateThread,
   actionPending,
   compactPending,
   isCompacting,
@@ -65,7 +59,6 @@ function ConversationMoreMenu({
   runAction,
   onToggleArchive,
   onRename,
-  onNewThread,
   onRequestReset,
   onRequestDelete,
 }: ConversationMoreMenuProps) {
@@ -117,20 +110,6 @@ function ConversationMoreMenu({
             moreButtonRef.current?.focus()
           }}
         >
-          {canCreateThread && !isSplit && (
-            <DropdownMenuItem
-              className="popover-item conv-more-new-topic-item"
-              icon="plus"
-              shortcut={<Kbd size="sm" desktopOnly>{formatModShiftShortcut('O')}</Kbd>}
-              disabled={actionPending !== null}
-              onSelect={() => {
-                suppressCloseFocusRef.current = true
-                onNewThread()
-              }}
-            >
-              {t('conv.pane.newTopic')}
-            </DropdownMenuItem>
-          )}
           <DropdownMenuItem
             className="popover-item"
             onSelect={() => {
@@ -342,8 +321,6 @@ export function ConversationPaneActions({
       <span className="pane-more-menu">
         <ConversationMoreMenu
           conversation={conversation}
-          isSplit={isSplit}
-          canCreateThread={canCreateThread}
           actionPending={actionPending}
           compactPending={compactPending}
           isCompacting={isCompacting}
@@ -354,7 +331,6 @@ export function ConversationPaneActions({
           runAction={runAction}
           onToggleArchive={onToggleArchive}
           onRename={onRename}
-          onNewThread={onNewThread}
           onRequestReset={onRequestReset}
           onRequestDelete={onRequestDelete}
         />

@@ -1,6 +1,6 @@
 /**
  * 主导航侧栏（Activity Rail + Context Sidebar）。
- * Activity Rail（48px）承载三空间切换、插件 quickEntry 及语言/主题/变更日志；
+ * Activity Rail（48px）承载三空间切换、插件 quickEntry 及偏好设置与版本更新；
  * Context Sidebar 承载对应空间列表、`<Screen sidebar={...}>` 插件槽位与移动端抽屉。
  */
 import {
@@ -31,7 +31,6 @@ import {
   usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { readBrowserNotificationPermission } from '../lib/browser-notification.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
@@ -45,7 +44,6 @@ import {
   useProfilesSlice,
   useSidebarCollapsed,
   useStoreActions,
-  useThemePreferencesState,
   useUiPreferences,
 } from '../lib/store-context.js'
 import {
@@ -57,7 +55,6 @@ import {
   type SidebarSpace,
 } from '../lib/types.js'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
-import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
 import { useScreenSidebarSlot } from './screen-sidebar-slot-context.js'
@@ -359,9 +356,6 @@ function RailChangelogButton(): ReactNode {
 
 function ActivityRail({
   sseConnected,
-  theme,
-  themePreference,
-  onToggleTheme,
   onToggleSidebarCollapsed,
   sidebarCollapsed,
   drawerMode = false,
@@ -378,9 +372,6 @@ function ActivityRail({
   onQuickEntrySelect,
 }: {
   sseConnected: boolean
-  theme: 'dark' | 'light'
-  themePreference: 'system' | 'light' | 'dark'
-  onToggleTheme: () => void
   onToggleSidebarCollapsed?: () => void
   sidebarCollapsed: boolean
   drawerMode?: boolean
@@ -407,21 +398,6 @@ function ActivityRail({
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const expandWithShortcut = t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })
-  const themeIcon = themePreference === 'system' ? 'monitor' : themePreference === 'light' ? 'sun' : 'moon'
-  const themeTooltip =
-    themePreference === 'system'
-      ? t('shell.auth.themeSystem', {
-          current: t(theme === 'dark' ? 'shell.theme.currentDark' : 'shell.theme.currentLight'),
-        })
-      : t(themePreference === 'light' ? 'shell.auth.themeLight' : 'shell.auth.themeDark')
-  const themeAriaLabel = t(
-    themePreference === 'system'
-      ? 'shell.theme.system'
-      : themePreference === 'light'
-        ? 'shell.theme.light'
-        : 'shell.theme.dark',
-  )
-
   return (
     <nav
       ref={railNav.containerRef}
@@ -593,17 +569,6 @@ function ActivityRail({
       )}
       <div className="activity-rail-footer">
         <AppearanceMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
-        <LocaleMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
-        <Tooltip content={themeTooltip} side="right">
-          <IconButton
-            variant="ghost"
-            size="sm"
-            className="sidebar-theme-toggle"
-            icon={<HelmxIcon name={themeIcon} size={16} />}
-            aria-label={themeAriaLabel}
-            onClick={onToggleTheme}
-          />
-        </Tooltip>
         <RailChangelogButton />
       </div>
     </nav>
@@ -708,7 +673,6 @@ export function Sidebar({
 }: SidebarProps = {}) {
   const externalStore = useHelmxExternalStore()
   const { sseConnected } = useAuthConnection()
-  const { theme, themePreference, locale, quietNotifyEnabled } = useThemePreferencesState()
   const uiPreferences = useUiPreferences()
   const sidebarViewsPref = uiPreferences.sidebarViews
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
@@ -722,15 +686,13 @@ export function Sidebar({
     openTarget,
     pushNotice,
     openSpace,
-    setQuietNotify,
     updateSidebarViewsPreference,
     resetSidebarViewsPreference,
     setActiveModal,
     setSidebarCollapsed,
     toggleSidebarCollapsed,
-    toggleTheme,
   } = useStoreActions()
-  const { t } = useWebLocale()
+  const { locale, t } = useWebLocale()
 
   const openSidebarTarget = useCallback(
     (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => {
@@ -888,13 +850,10 @@ export function Sidebar({
     }
   }, [canResizeSidebar, resizingSidebar, onResizingChange])
 
-  const quietNotifyTooltip = !quietNotifyEnabled
-    ? t('shell.quietNotify.off')
-    : readBrowserNotificationPermission() !== 'granted'
-      ? t('shell.quietNotify.denied')
-      : t('shell.quietNotify.on')
   const collapseWithShortcut = t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })
-  const commandPaletteLabel = t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
+  const commandPaletteLabel = drawerMode
+    ? t('shell.globalSearch')
+    : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
     !effectiveViewsOverride && activeQuickEntry !== null
       ? activeQuickEntry.label
@@ -962,9 +921,6 @@ export function Sidebar({
     <>
       <ActivityRail
         sseConnected={sseConnected}
-        theme={theme}
-        themePreference={themePreference}
-        onToggleTheme={toggleTheme}
         onToggleSidebarCollapsed={toggleSidebarCollapsed}
         sidebarCollapsed={sidebarCollapsed}
         drawerMode={drawerMode}
@@ -1062,16 +1018,6 @@ export function Sidebar({
                 />
               </Tooltip>
             )}
-            <Tooltip content={quietNotifyTooltip} side="bottom">
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon={quietNotifyEnabled && readBrowserNotificationPermission() === 'granted' ? 'bell' : 'bell-off'}
-                aria-label={quietNotifyTooltip}
-                active={quietNotifyEnabled}
-                onClick={() => void setQuietNotify(!quietNotifyEnabled)}
-              />
-            </Tooltip>
             <Tooltip content={commandPaletteLabel} side="bottom">
               <IconButton
                 variant="ghost"

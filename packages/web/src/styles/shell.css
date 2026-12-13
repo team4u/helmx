@@ -509,3 +509,73 @@
 .hub-update-card-error, .hub-update-card-busy { color: var(--fg-muted); flex: 0 1 auto; overflow-wrap: anywhere; }
 .hub-update-card-action { flex-shrink: 0; }
 .helmx-card.hub-update-card-switching, .helmx-card.hub-update-card-switched { border-style: dashed; }
+
+/* Unified Preferences popover (`AppearanceMenuButton` / `AppearancePreferencesPanel`) */
+.helmx-popover-content.appearance-preferences-popover,
+.helmx-popover-content:has(> .appearance-preferences-panel) {
+  width: min(304px, calc(100vw - 16px));
+  max-width: min(304px, calc(100vw - 16px), var(--radix-popover-content-available-width, calc(100vw - 16px)));
+  max-height: min(78dvh, var(--radix-popover-content-available-height, 78dvh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.appearance-preferences-panel {
+  width: 100%;
+  min-width: 0;
+}
+
+.appearance-preferences-body {
+  padding: 10px 8px 8px;
+}
+
+.appearance-preferences-panel .helmx-tabs-segmented,
+.appearance-preferences-panel .segmented-control {
+  width: 100%;
+}
+
+.appearance-preferences-panel .segmented-control-btn {
+  flex: 1 1 0%;
+  min-width: 0;
+}
+
+.appearance-preferences-divider {
+  margin: 2px 0;
+}
+
+.appearance-preferences-toggle-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.appearance-preferences-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: var(--control-h-sm);
+}
+
+.appearance-preferences-toggle-label {
+  cursor: pointer;
+}
+
+@media (max-width: 860px) {
+  .helmx-popover-content.appearance-preferences-popover,
+  .helmx-popover-content:has(> .appearance-preferences-panel) {
+    width: min(320px, calc(100vw - 16px));
+    max-width: min(
+      calc(100vw - 16px),
+      var(--radix-popover-content-available-width, calc(100vw - 16px))
+    );
+    max-height: min(
+      70dvh,
+      calc(100dvh - var(--mobile-bottom-nav-h, 52px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      var(--radix-popover-content-available-height, 70dvh)
+    );
+  }
+}

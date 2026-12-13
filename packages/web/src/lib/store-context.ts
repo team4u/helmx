@@ -145,6 +145,10 @@ export function useThemePreferencesState(): PrefsSlice {
   return useHelmxSelector((s) => s.prefs)
 }
 
+export function useOptionalThemePreferencesState(): PrefsSlice | undefined {
+  return useHelmxSelector((s) => s.prefs, () => undefined)
+}
+
 export function useUiPreferences(): UiPreferences {
   return useHelmxSelector((s) => s.prefs.uiPreferences)
 }

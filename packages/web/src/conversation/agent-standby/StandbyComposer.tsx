@@ -573,44 +573,68 @@ export function StandbyComposer({
     />
   )
 
+  const showAllStandbyShortcuts = !hideShortcutHints
+  const searchShortcutHint = showAllStandbyShortcuts
+    ? `${t('composer.standby.shortcutSearch')} (${formatModShortcut('K')})`
+    : undefined
   const { plusMenu, draft: input } = wiring.shellProps
   return (
     <>
       {composer}
       {showShortcuts && (
         <div className="agent-standby-shortcuts" role="group" aria-label={t('composer.standby.shortcutsAria')}>
-          <Button size="sm" variant="ghost" icon="paperclip" disabled={busy} onClick={plusMenu.onOpenFilePicker}>
-            {plusMenu.uploadButtonLabel}
-          </Button>
+          {showAllStandbyShortcuts ? (
+            <>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="paperclip"
+                className="agent-standby-shortcuts-secondary"
+                disabled={busy}
+                onClick={plusMenu.onOpenFilePicker}
+              >
+                {plusMenu.uploadButtonLabel}
+              </Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                icon="terminal"
+                className="agent-standby-shortcuts-secondary"
+                disabled={inFlight || draft.text !== '' || draft.templateSession !== undefined}
+                onClick={() => {
+                  input.onTextChange('/', 1)
+                  wiring.returnFocusToTextarea()
+                }}
+              >
+                {t('composer.standby.shortcutCommands')}
+                <Kbd size="sm" desktopOnly>/</Kbd>
+              </Button>
+            </>
+          ) : null}
           <Button
             size="sm"
             variant="ghost"
-            icon="terminal"
-            disabled={inFlight || draft.text !== '' || draft.templateSession !== undefined}
-            onClick={() => {
-              input.onTextChange('/', 1)
-              wiring.returnFocusToTextarea()
-            }}
+            icon="search"
+            aria-label={searchShortcutHint}
+            title={searchShortcutHint}
+            onClick={() => setActiveModal({ kind: 'command-palette' })}
           >
-            {t('composer.standby.shortcutCommands')}
-            {!hideShortcutHints ? <Kbd size="sm" desktopOnly>/</Kbd> : null}
-          </Button>
-          <Button size="sm" variant="ghost" icon="search" onClick={() => setActiveModal({ kind: 'command-palette' })}>
             {t('composer.standby.shortcutSearch')}
-            {!hideShortcutHints ? <Kbd size="sm" desktopOnly>{formatModShortcut('K')}</Kbd> : null}
           </Button>
-          <Button
-            size="sm"
-            variant="ghost"
-            icon="keyboard"
-            className="agent-standby-shortcuts-all"
-            onClick={() => window.dispatchEvent(new CustomEvent<HelmxShortcutEventDetail>('helmx:shortcut', {
-              detail: { action: 'open-shortcuts', panel: isSplit ? 'split' : 'primary' },
-            }))}
-          >
-            {t('composer.standby.shortcutAll')}
-            {!hideShortcutHints ? <Kbd size="sm" desktopOnly>{formatModShortcut('/')}</Kbd> : null}
-          </Button>
+          {showAllStandbyShortcuts ? (
+            <Button
+              size="sm"
+              variant="ghost"
+              icon="keyboard"
+              className="agent-standby-shortcuts-all"
+              onClick={() => window.dispatchEvent(new CustomEvent<HelmxShortcutEventDetail>('helmx:shortcut', {
+                detail: { action: 'open-shortcuts', panel: isSplit ? 'split' : 'primary' },
+              }))}
+            >
+              {t('composer.standby.shortcutAll')}
+              <Kbd size="sm" desktopOnly>{formatModShortcut('/')}</Kbd>
+            </Button>
+          ) : null}
         </div>
       )}
     </>

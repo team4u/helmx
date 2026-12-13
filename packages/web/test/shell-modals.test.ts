@@ -599,7 +599,8 @@ test('Sidebar 双层导航：Activity Rail 空间切换与系统中心直达（S
   const html = renderToString(e(HostStoreProviders, { value: makeTestStore() }, e(Sidebar)))
   for (const present of [
     'activity-rail', 'aria-label="Conversations space"', 'aria-label="Views space"', 'aria-label="Settings space"',
-    'aria-label="System"', 'sidebar-overview-group', 'aria-label="Filter conversations"', 'sidebar-changelog-toggle',
+    'aria-label="System"', 'sidebar-overview-group', 'aria-label="Filter conversations"', 'sidebar-appearance-toggle',
+    'sidebar-changelog-toggle',
   ]) {
     assert.ok(html.includes(present), `missing ${present}`)
   }

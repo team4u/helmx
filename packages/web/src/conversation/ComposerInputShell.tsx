@@ -296,9 +296,9 @@ export function ComposerInputShell({
   const canExpand = expandable && slots.templateEditor === undefined
   const isExpanded = canExpand && expanded
   const expandShortcutLabel = formatModShortcut('Shift+E')
-  const expandLabel = hideShortcutHints
-    ? t(isExpanded ? 'composer.expand.closeLabel' : 'composer.expand.openLabel')
-    : t(isExpanded ? 'composer.expand.close' : 'composer.expand.open', { shortcut: expandShortcutLabel })
+  const expandOpenLabel = hideShortcutHints
+    ? t('composer.expand.openLabel')
+    : t('composer.expand.open', { shortcut: expandShortcutLabel })
 
   useLayoutEffect(() => {
     if (!canExpand || isExpanded) {
@@ -311,7 +311,8 @@ export function ComposerInputShell({
   }, [canExpand, draft.textareaRef, draft.value, isCompactToolbar, isExpanded])
 
   const isLongDraft = canExpand && (textareaOverflowing || isComposerLongDraft(draft.value))
-  const showToolbarExpandButton = canExpand && (!isCompactToolbar || isExpanded || isLongDraft)
+  const showToolbarExpandButton = canExpand && !isExpanded && (!isCompactToolbar || isLongDraft)
+  const showMenuExpandItem = isCompactToolbar && canExpand && !isExpanded && !isLongDraft
 
   useEffect(() => {
     if (lightboxAtt !== null && !attachments.some((att) => att.previewUrl === lightboxAtt.src)) setLightboxAtt(null)
@@ -387,7 +388,7 @@ export function ComposerInputShell({
     return () => registerComposerFocusRequestListener(textareaRef, null)
   }, [textareaRef])
 
-  const hasCompactTopSection = isCompactToolbar && (slots.templateEditor === undefined || slots.history !== undefined || canExpand)
+  const hasCompactTopSection = isCompactToolbar && (slots.templateEditor === undefined || slots.history !== undefined || showMenuExpandItem)
 
   const hasToolsSection = plusMenu.renderSlot !== undefined || (plusMenu.commands !== undefined && plusMenu.commands.length > 0)
   const hasProfileStarters = Boolean(plusMenu.starters?.length && plusMenu.onApplyStarter)
@@ -822,22 +823,18 @@ export function ComposerInputShell({
                           {t('composer.history.buttonTitle')}
                         </DropdownMenuItem>
                       ) : null}
-                      {canExpand ? (
+                      {showMenuExpandItem ? (
                         <DropdownMenuItem
-                          icon={isExpanded ? 'minimize-2' : 'maximize-2'}
+                          icon="maximize-2"
                           className="composer-plus-menu-expand-item"
-                          shortcut={
-                            hideShortcutHints
-                              ? undefined
-                              : <Kbd size="sm" desktopOnly>{isExpanded ? 'Esc' : expandShortcutLabel}</Kbd>
-                          }
+                          shortcut={hideShortcutHints ? undefined : <Kbd size="sm" desktopOnly>{expandShortcutLabel}</Kbd>}
                           onSelect={() => {
                             menuFlagsRef.current.closedByAction = true
                             menuFlagsRef.current.focusAfterClose = 'preserve-caret'
-                            setExpanded((prev) => !prev)
+                            setExpanded(true)
                           }}
                         >
-                          {t(isExpanded ? 'composer.expand.closeLabel' : 'composer.expand.openLabel')}
+                          {t('composer.expand.openLabel')}
                         </DropdownMenuItem>
                       ) : null}
                       <DropdownMenuSeparator />
@@ -1009,13 +1006,12 @@ export function ComposerInputShell({
                 <IconButton
                   size="sm"
                   variant="ghost"
-                  icon={isExpanded ? 'minimize-2' : 'maximize-2'}
-                  active={isExpanded}
-                  label={expandLabel}
-                  title={expandLabel}
+                  icon="maximize-2"
+                  label={expandOpenLabel}
+                  title={expandOpenLabel}
                   className="composer-expand-btn"
                   onClick={() => {
-                    setExpanded((prev) => !prev)
+                    setExpanded(true)
                     focusComposerInput(textareaRef)
                   }}
                 />

@@ -1,10 +1,7 @@
-import { useCallback, useContext } from 'react'
+import { useCallback } from 'react'
 import { usePersistedState } from '@helmx/ui'
-import { useStore } from 'zustand'
-import { createStore, type StoreApi } from 'zustand/vanilla'
-import type { HelmxZustandState } from '../lib/helmx-store.js'
-import { HelmxExternalStoreContext } from '../lib/store-context.js'
-import type { ThemePreference } from '../lib/types.js'
+import { useOptionalStoreActions, useOptionalThemePreferencesState } from '../lib/store-context.js'
+import type { LocalePreference, ThemePreference } from '../lib/types.js'
 
 export type UiDensity = 'comfortable' | 'standard' | 'compact'
 export type ReadingFontSize = 'sm' | 'md' | 'lg'
@@ -142,12 +139,52 @@ export function useAppearancePreferences(): UseAppearancePreferencesResult {
   }
 }
 
-const UNSET_THEME = Symbol('helmx-theme-unset')
-const INERT_THEME_STORE = createStore<typeof UNSET_THEME>(() => UNSET_THEME)
-
 export interface OptionalThemeControls {
   readonly themePreference: ThemePreference
   readonly setThemePreference: (pref: ThemePreference) => void
+}
+
+export interface OptionalHostPreferences {
+  readonly themePreference: ThemePreference
+  readonly setThemePreference: (pref: ThemePreference) => void
+  readonly localePreference: LocalePreference
+  readonly setLocalePreference: (pref: LocalePreference) => void
+  readonly quietNotifyEnabled: boolean
+  readonly setQuietNotify: (on: boolean) => Promise<void>
+}
+
+export function normalizeThemePreference(raw: unknown): ThemePreference {
+  if (raw === 'light' || raw === 'dark' || raw === 'system') {
+    return raw
+  }
+  return 'system'
+}
+
+export function normalizeLocalePreference(raw: unknown): LocalePreference {
+  if (raw === 'auto' || raw === 'en' || raw === 'zh-CN') {
+    return raw
+  }
+  return 'auto'
+}
+
+/**
+ * Safely read host theme, language, and background notification controls when
+ * mounted inside `<HelmxStoreProvider>`, returning `null` in isolated component/test trees.
+ */
+export function useOptionalHostPreferences(): OptionalHostPreferences | null {
+  const prefs = useOptionalThemePreferencesState()
+  const actions = useOptionalStoreActions()
+  if (prefs === undefined || actions === null) {
+    return null
+  }
+  return {
+    themePreference: prefs.themePreference,
+    setThemePreference: actions.setThemePreference,
+    localePreference: prefs.localePreference,
+    setLocalePreference: actions.setLocalePreference,
+    quietNotifyEnabled: prefs.quietNotifyEnabled,
+    setQuietNotify: actions.setQuietNotify,
+  }
 }
 
 /**
@@ -155,18 +192,12 @@ export interface OptionalThemeControls {
  * returning `null` in isolated component/test trees.
  */
 export function useOptionalThemeControls(): OptionalThemeControls | null {
-  const external = useContext(HelmxExternalStoreContext)
-  const store = (
-    external !== null ? external.zustand : INERT_THEME_STORE
-  ) as StoreApi<HelmxZustandState | typeof UNSET_THEME>
-  const themePreference = useStore(store, (state) =>
-    state === UNSET_THEME ? UNSET_THEME : state.prefs.themePreference,
-  )
-  if (external === null || themePreference === UNSET_THEME) {
+  const host = useOptionalHostPreferences()
+  if (host === null) {
     return null
   }
   return {
-    themePreference,
-    setThemePreference: external.actions.setThemePreference,
+    themePreference: host.themePreference,
+    setThemePreference: host.setThemePreference,
   }
 }

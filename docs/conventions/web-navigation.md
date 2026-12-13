@@ -143,14 +143,14 @@ flowchart LR
    - **`.right-stage-body` 容器级统一收敛全部内嵌视图次级顶栏层级**：`.right-stage-body .pane-topbar` 在容器级统一收敛会话、待命页、总览、系统中心与插件 `ScreenFrame` 的顶栏为 `36px`、`--bg-subtle`、`12.5px` `--fg-secondary` 标题并隐藏重复前导图标，与上方 `46px` `--bg` 右侧标签栏拉开主次层级（对齐 `WorkspaceFileSurface` / `ArtifactPreviewSurface` 的 `34px` `.preview-surface-toolbar`）；右侧会话/视图通过标签动作菜单（`···`）或头部 **移到主屏（`promoteRightTargetToPrimary`）** 晋升至主视图；需要双向对调时可调用 **`swapPrimaryAndRightTarget`**（仅对可晋升帧 `conversation` / `screen` / `overview` / `agent` / `settings` 开放，禁止把仅驻留右屏的 `workbench` / `file` / `artifact` 帧换入主舞台，且互换前校验左右两端的未保存草稿与 `closeGuards` 以防误丢草稿）。
    - **一键专注模式（Focus Mode，`Alt+Shift+F` / 顶栏按钮 / 命令面板 / 移动端「设置」菜单）**：进入后隐藏侧栏、`<WorkspaceTabBar />`、停靠浮窗与移动端底部导航栏，无损折叠伴随右舞台（保留 `rightStage.tabs`）并最小化停靠窗，同时将焦点收敛到主舞台；退出（`Alt+Shift+F`、顶栏 `.focus-mode-exit-btn` 或未聚焦输入态/无弹层/非中止时的 `Esc`；显式展开侧栏或打开右舞台也会自动退出）时按进入前快照精准恢复布局、停靠窗与触发前焦点；若专注期间在主舞台切往其它标签页，仅恢复各标签自身的伴随右舞台，绝不将旧标签的展开/最大化态泄漏到另一标签。
 
-### 5.2.1 移动端单手底部导航栏（`<= 860px`）与外观偏好入口
+### 5.2.1 移动端单手底部导航栏（`<= 860px`）与偏好设置入口
 
 - 登录并完成加载后，移动端（`<= 860px`）在 `main.helmx-main-stage` 底部显示 `<MobileBottomNav />`（`会话 · 标签页 · 新建 · 应用 · 设置`）。
   - **会话 / 新建**：从其他空间点击「会话」按 `WorkspaceTabs` MRU 或最近活跃人类会话直达，已处会话空间再点打开完整侧栏抽屉；点击「新建」始终走 `#/a/<profileId>` 待命页与首发原子落库；
   - 点击「标签页」或在正文区左滑，打开共享的 `<TabSwitcherDialog>`。
-  - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、专注模式、命令面板和主题切换。会话侧栏的「会话总览」可查看所有任务。
+  - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、偏好设置、专注模式、全局搜索和版本与更新。会话侧栏的「会话总览」可查看所有任务。
   - **手势与软键盘协同**：底部导航与侧栏左/右滑会话行均标注 `data-swipe-ignore="true"` 以隔离抽屉/切换器滑动手势冲突；`useMobileKeyboardOpen` 监听 `visualViewport` 缩水与 `[data-helmx-keyboard-open="true"]`，同时以 `matchMedia` 监听 `(max-height: 450px)`，软键盘弹出时自动收起底栏并适配 `env(safe-area-inset-bottom)`。会话、标签页和应用分别显示未查看的会话、后台标签和应用状态。
-- **全局外观密度与字号偏好**：[AppearancePreferencesSync.tsx](../../packages/web/src/ui/AppearancePreferencesSync.tsx) 与 [AppearanceMenuButton.tsx](../../packages/web/src/ui/AppearanceMenuButton.tsx) 经 `@helmx/ui` `usePersistedState`（`owner: 'host'`, `key: 'appearance'`, `tier: 'local'`）将主题、界面密度（`舒适 / 标准 / 紧凑`）与阅读字号（`小 / 标准 / 大`）实时同步至根节点。
+- 侧栏底部保留「偏好设置」和「版本与更新」。侧栏与手机「设置」菜单共用 [偏好面板](../../packages/web/src/ui/AppearancePreferencesPanel.tsx)。密度与字号通过 `usePersistedState`（`owner: 'host'`、`key: 'appearance'`、`tier: 'local'`）存储。主题、语言、后台通知沿用宿主偏好操作。「重置外观」仅恢复跟随系统的主题、标准密度和标准字号。
 
 ### 5.3 `WorkspaceScene` 双层持久化与目录裁剪
 

@@ -16,8 +16,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   HelmxIcon,
+  PopoverAnchor,
+  PopoverContent,
+  PopoverRoot,
   StatusLight,
 } from '@helmx/ui'
+import { AppearancePreferencesPanel } from '../ui/AppearancePreferencesPanel.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
@@ -29,7 +33,6 @@ import {
   usePlugins,
   useProfilesSlice,
   useStoreActions,
-  useThemePreferencesState,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import { CENTER_TARGETS, type ResolvedTarget } from '../lib/types.js'
@@ -82,7 +85,6 @@ export function MobileBottomNav({
   const { locale, t } = useWebLocale()
   const { primaryTarget } = useLocationTargets()
   const activeModal = useActiveModal()
-  const { themePreference } = useThemePreferencesState()
   const conversations = useConversations()
   const workspaceTabs = useWorkspaceTabs()
   const groupedUi = useGroupedUi()
@@ -92,14 +94,14 @@ export function MobileBottomNav({
     openTarget,
     openSpace,
     setActiveModal,
-    toggleTheme,
     toggleFocusMode,
   } = useStoreActions()
   const { indicator: attention } = useGlobalAttention()
   const screenAttention = useAllScreenEntriesAttention()
 
-  const [menu, setMenu] = useState<'apps' | 'settings' | null>(null)
-  const suppressCloseFocusRef = useRef(false)
+  const [menu, setMenu] = useState<'apps' | 'settings' | 'preferences' | null>(null)
+  const settingsRef = useRef<HTMLButtonElement>(null)
+  const pendingAction = useRef<'preferences' | 'command-palette' | 'hub-changelog' | 'focus' | null>(null)
 
   useEffect(() => {
     onMenuOpenChange?.(menu !== null)
@@ -201,7 +203,6 @@ export function MobileBottomNav({
     onOpenConversationsDrawer?.()
   }
 
-  const themeIcon = themePreference === 'system' ? 'monitor' : themePreference === 'light' ? 'sun' : 'moon'
   const tabsAriaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
 
   return (
@@ -342,14 +343,15 @@ export function MobileBottomNav({
       <DropdownMenu
         open={menu === 'settings'}
         onOpenChange={(open) => {
-          if (open) suppressCloseFocusRef.current = false
+          if (open) pendingAction.current = null
           setMenu(open ? 'settings' : null)
         }}
       >
         <DropdownMenuTrigger asChild>
           <button
             type="button"
-            className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' ? ' active' : ''}`}
+            ref={settingsRef}
+            className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' || menu === 'preferences' ? ' active' : ''}`}
             aria-label={t('shell.mobileNav.settingsAria')}
             data-testid="mobile-nav-settings"
           >
@@ -368,7 +370,14 @@ export function MobileBottomNav({
             collisionPadding={8}
             data-swipe-ignore="true"
             onCloseAutoFocus={(event) => {
-              if (suppressCloseFocusRef.current) event.preventDefault()
+              // Transfer focus only after Radix releases the dropdown's focus trap.
+              const action = pendingAction.current
+              if (action === null) return
+              pendingAction.current = null
+              event.preventDefault()
+              if (action === 'preferences') setMenu('preferences')
+              else if (action === 'focus') toggleFocusMode()
+              else setActiveModal({ kind: action })
             }}
           >
             <DropdownMenuLabel>{t('shell.mobileNav.settingsSection')}</DropdownMenuLabel>
@@ -388,30 +397,40 @@ export function MobileBottomNav({
             })}
             <DropdownMenuSeparator />
             <DropdownMenuLabel>{t('shell.mobileNav.toolsSection')}</DropdownMenuLabel>
-            <DropdownMenuItem
-              icon="maximize-2"
-              onSelect={() => {
-                suppressCloseFocusRef.current = true
-                toggleFocusMode()
-              }}
-            >
+            <DropdownMenuItem icon="sliders" onSelect={() => { pendingAction.current = 'preferences' }}>
+              {t('ui.appearance.label')}
+            </DropdownMenuItem>
+            <DropdownMenuItem icon="maximize-2" onSelect={() => { pendingAction.current = 'focus' }}>
               {t('shell.focusMode.enter')}
             </DropdownMenuItem>
-            <DropdownMenuItem
-              icon="search"
-              onSelect={() => {
-                suppressCloseFocusRef.current = true
-                setActiveModal({ kind: 'command-palette' })
-              }}
-            >
-              {t('shell.mobileNav.commandPalette')}
+            <DropdownMenuItem icon="search" onSelect={() => { pendingAction.current = 'command-palette' }}>
+              {t('shell.globalSearch')}
             </DropdownMenuItem>
-            <DropdownMenuItem icon={themeIcon} onSelect={toggleTheme}>
-              {t('shell.mobileNav.toggleTheme')}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem icon="file-text" onSelect={() => { pendingAction.current = 'hub-changelog' }}>
+              {t('shell.hubChangelog.entry')}
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenuPortal>
       </DropdownMenu>
+      <PopoverRoot open={menu === 'preferences'} onOpenChange={(open) => { if (!open) setMenu(null) }}>
+        <PopoverAnchor virtualRef={settingsRef} />
+        <PopoverContent
+          portalled
+          className="preferences-popover"
+          aria-label={t('ui.appearance.label')}
+          side="top"
+          align="end"
+          sideOffset={8}
+          collisionPadding={8}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            if (document.activeElement === document.body) settingsRef.current?.focus({ preventScroll: true })
+          }}
+        >
+          <AppearancePreferencesPanel />
+        </PopoverContent>
+      </PopoverRoot>
     </nav>
   )
 }

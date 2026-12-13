@@ -69,6 +69,11 @@ export const shellMessages = {
   'shell.mobileNav.toolsSection': { en: 'Tools', 'zh-CN': '工具' },
   'shell.mobileNav.noApps': { en: 'No views available', 'zh-CN': '暂无可用视图' },
   'shell.mobileNav.commandPalette': { en: 'Command palette', 'zh-CN': '命令面板' },
+  'shell.mobileNav.preferences': { en: 'Preferences', 'zh-CN': '偏好设置' },
+  'shell.mobileNav.preferencesAria': {
+    en: 'Appearance, language, and notification preferences',
+    'zh-CN': '外观、语言与通知偏好设置',
+  },
   'shell.mobileNav.toggleTheme': { en: 'Switch theme', 'zh-CN': '切换主题' },
   'shell.tabs.ariaLabel': { en: 'Open workspace tabs', 'zh-CN': '已打开的工作区标签页' },
   'shell.tabs.close': { en: 'Close', 'zh-CN': '关闭' },

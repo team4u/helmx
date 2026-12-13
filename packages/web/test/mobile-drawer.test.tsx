@@ -787,11 +787,10 @@ test('mobile coarse viewport (390x800): passive standby skips focus while all Ne
       })
       assert.ok(document.activeElement === standbyTa(container, 'assistant'))
 
-      // 4. Conversation topbar New Topic button -> standby focuses on mobile
+      // 4. Center New button -> standby focuses on mobile
       window.history.replaceState(null, '', '#/c/1')
       await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
-      const newTopicSel =
-        '.conversation-topbar button[aria-label="New topic"], .conversation-topbar button[aria-label="新话题"]'
+      const newTopicSel = '[data-testid="mobile-nav-new"]'
       await waitForCondition(() => container.querySelector(newTopicSel) !== null)
       await actClick(container.querySelector<HTMLButtonElement>(newTopicSel)!)
       await waitForCondition(() => {

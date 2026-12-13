@@ -365,16 +365,21 @@ describe('composer experience upgrades', () => {
 
       await actClick(expandBtn)
       assert.equal(box.getAttribute('data-expanded'), 'true')
+      assert.ok(box.querySelector('.composer-expanded-header button') !== null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
       await act(async () => setComposerText(ta, 'line one\nline two'))
       assert.ok(box.querySelector('.composer-expanded-stats')?.textContent?.includes('17 chars · 2 lines'))
 
-      // Esc collapses expanded editor back to compact mode
+      // Esc collapses expanded editor back to compact mode and restores the toolbar expand button
       await actKey(ta, 'Escape')
       assert.equal(box.getAttribute('data-expanded'), null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
 
-      // Mod+Shift+E toggles expanded state again
+      // Mod+Shift+E toggles expanded state again (single collapse affordance in expanded header)
       await actKey(ta, 'E', { ctrlKey: true, shiftKey: true })
       assert.equal(box.getAttribute('data-expanded'), 'true')
+      assert.ok(box.querySelector('.composer-expanded-header button') !== null)
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
     } finally {
       m.unmount()
     }
@@ -872,29 +877,43 @@ describe('composer experience upgrades', () => {
       assert.equal(sendBtn.title, '发送；会话将在首次发送时创建')
       assert.equal(ta.placeholder, '输入消息开始新话题…')
       assert.equal(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length, 0)
+      const mobileShortcutBtns = [...m.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
+      assert.equal(mobileShortcutBtns.length, 1)
+      assert.equal(mobileShortcutBtns[0]!.textContent?.trim(), '全局搜索')
 
-      // Typing long text (>= 4 lines or >= 120 chars) auto-reveals expand button on mobile toolbar; collapsing returns cleanly
+      // Typing long text (>= 4 lines or >= 120 chars) auto-reveals expand button on mobile toolbar and omits expand item from + menu
       await act(async () => setComposerText(ta, 'line 1\nline 2\nline 3\nline 4'))
       await flushAct()
       const autoExpandBtn = m.host.querySelector<HTMLButtonElement>('.composer-expand-btn')!
       assert.ok(autoExpandBtn !== null)
       assert.equal(autoExpandBtn.title, '展开大编辑器')
 
+      const longDraftMenu = await openPlusMenuByPointer(plusBtn)
+      assert.ok(longDraftMenu.querySelector('.composer-plus-menu-expand-item') === null)
+      await actKey(longDraftMenu, 'Escape')
+      await flushAct()
+
+      // Expanding renders only one collapse affordance in expanded header (omits toolbar button and + menu item)
       await actClick(autoExpandBtn)
       assert.equal(box.getAttribute('data-expanded'), 'true')
       const headerCollapseBtn = box.querySelector<HTMLButtonElement>('.composer-expanded-header button')!
       assert.equal(headerCollapseBtn.textContent, '收起大编辑器')
-      assert.equal(autoExpandBtn.title, '收起大编辑器')
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
 
-      // Collapse via toolbar button, then clear text -> expand button disappears again
-      await actClick(autoExpandBtn)
+      const expandedMenu = await openPlusMenuByPointer(plusBtn)
+      assert.ok(expandedMenu.querySelector('.composer-plus-menu-expand-item') === null)
+      await actKey(expandedMenu, 'Escape')
+      await flushAct()
+
+      // Collapse via expanded header button, then clear text -> expand button disappears again
+      await actClick(headerCollapseBtn)
       assert.equal(box.getAttribute('data-expanded'), null)
       assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
       await act(async () => setComposerText(ta, 'short'))
       await flushAct()
       assert.ok(m.host.querySelector('.composer-expand-btn') === null)
 
-      // Expand via + menu on short draft, then collapse via header button
+      // Expand via + menu on short draft, verify single collapse affordance in expanded header, then collapse via header button
       const menuRoot = await openPlusMenuByPointer(plusBtn)
       const menuLabels = [...menuRoot.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent ?? '')
       assert.ok(menuLabels[0]?.includes('引用 (@)'))
@@ -909,6 +928,7 @@ describe('composer experience upgrades', () => {
       await actClick(menuRoot.querySelector<HTMLElement>('.composer-plus-menu-expand-item')!)
       await flushAct()
       assert.equal(box.getAttribute('data-expanded'), 'true')
+      assert.ok(m.host.querySelector('.composer-expand-btn') === null)
       await actClick(box.querySelector<HTMLButtonElement>('.composer-expanded-header button')!)
       assert.equal(box.getAttribute('data-expanded'), null)
 
@@ -919,7 +939,7 @@ describe('composer experience upgrades', () => {
       await act(async () => setComposerText(ta, ''))
       await flushAct()
 
-      // Switch to desktop (> 860px) wide: restores quick triggers, history button, expand button, and shortcut hints
+      // Switch to desktop (> 860px) wide: restores quick triggers, history button, expand button, all 4 standby shortcuts, and shortcut hints (Mod+K in tooltip/aria, not label)
       matches860 = false
       await m.rerender(
         e(HostStoreProviders, { value: store }, e(AgentStandbyPane, { profileId: 'coder' })),
@@ -928,6 +948,12 @@ describe('composer experience upgrades', () => {
       assert.equal(m.host.querySelectorAll('.composer-quick-trigger-btn').length, 2)
       assert.ok(m.host.querySelector('.composer-history-trigger') !== null)
       assert.ok(m.host.querySelector('.composer-expand-btn') !== null)
+      const desktopShortcutBtns = [...m.host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
+      assert.equal(desktopShortcutBtns.length, 4)
+      const desktopSearchBtn = desktopShortcutBtns.find((b) => b.textContent?.includes('全局搜索'))!
+      assert.equal(desktopSearchBtn.textContent?.trim(), '全局搜索')
+      assert.match(desktopSearchBtn.title, /全局搜索 \((?:Ctrl|⌘)\+?K\)/)
+      assert.match(desktopSearchBtn.getAttribute('aria-label') ?? '', /全局搜索 \((?:Ctrl|⌘)\+?K\)/)
       assert.ok(m.host.querySelectorAll('.agent-standby-shortcuts .helmx-kbd').length > 0)
       assert.ok(m.host.querySelector<HTMLButtonElement>('.composer-expand-btn')!.title.includes('Shift+E'))
     } finally {
