@@ -514,3 +514,90 @@ test('ToastOverlay Escape dismisses focused toast without interrupting non-focus
     input.remove()
   }
 })
+
+test('ConversationRowActionsMenu delete confirmation renders single DeleteImpactSummary and invokes remove once', async () => {
+  const conv1 = makeConversation(1, { title: 'Root task', status: 'working' })
+  const conv2 = makeConversation(2, { parentConversationId: 1, title: 'Child task', status: 'idle' })
+  const store = makeTestStore({ conversations: [conv1, conv2] })
+  const origRemove = conversationsApi.remove
+  const removeCalls: number[] = []
+  const gate = deferred<void>()
+  conversationsApi.remove = ((id: number) => {
+    removeCalls.push(id)
+    return gate.promise
+  }) as typeof conversationsApi.remove
+
+  try {
+    await withMountedRoot(
+      e(HostStoreProviders, { value: store }, e(ConversationRowActionsMenu, { conversation: conv1, enableDelete: true })),
+      async ({ host }) => {
+        const trigger = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!
+        await act(async () =>
+          trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true })),
+        )
+        const deleteItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+          el.textContent?.includes('Delete conversation'),
+        )!
+        await actClick(deleteItem)
+        await flushMicrotasks()
+
+        const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!
+        assert.ok(dialog !== null, 'delete confirmation dialog opens')
+        const impact = dialog.querySelector<HTMLElement>('.delete-impact-summary')
+        assert.ok(impact !== null, 'single DeleteImpactSummary must render inside ConversationRowActionsMenu dialog')
+        assert.ok(impact.textContent?.includes('Target: #1 Root task'))
+        assert.ok(impact.textContent?.includes('Cascade deletes 1 derived sub-conversation(s)'))
+        assert.ok(impact.textContent?.includes('1 active run(s) will be aborted'))
+        assert.ok(impact.textContent?.includes('workspace files on disk are kept'))
+
+        const confirmBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+          b.textContent?.includes('Delete conversation'),
+        )!
+        await actClick(confirmBtn)
+        await flushMicrotasks()
+        assert.deepEqual(removeCalls, [1])
+
+        await act(async () => {
+          gate.resolve()
+          await flushMicrotasks()
+        })
+        assert.ok(store.getNotices().some((n) => n.title.includes('Conversation deleted')))
+      },
+    )
+  } finally {
+    conversationsApi.remove = origRemove
+  }
+})
+
+test('conversationsApi.continue forwards expectedStateSeq JSON body and surfaces 409 conflict', async () => {
+  const { ApiClientError } = await import('../src/lib/api.js')
+  const requests: Array<{ url: string; method: string; body: string | undefined }> = []
+  await withFetchStub(
+    async (input, init) => {
+      requests.push({
+        url: String(input),
+        method: init?.method ?? 'GET',
+        body: typeof init?.body === 'string' ? init.body : undefined,
+      })
+      if (requests.length === 3) {
+        return jsonOk({ error: { code: 'state_seq_conflict', message: 'stale seq' } }, 409)
+      }
+      return jsonOk({ submissionId: `sub-${requests.length}` }, 202)
+    },
+    async () => {
+      const res1 = await conversationsApi.continue(12, { wait: true, expectedStateSeq: 9 })
+      assert.deepEqual(res1, { submissionId: 'sub-1' })
+      const res2 = await conversationsApi.continue(12)
+      assert.deepEqual(res2, { submissionId: 'sub-2' })
+      await assert.rejects(
+        () => conversationsApi.continue(12, { expectedStateSeq: 4 }),
+        (err: unknown) => err instanceof ApiClientError && err.status === 409 && err.code === 'state_seq_conflict',
+      )
+    },
+  )
+  assert.deepEqual(requests, [
+    { url: '/api/conversations/12/continue?wait=true', method: 'POST', body: JSON.stringify({ expectedStateSeq: 9 }) },
+    { url: '/api/conversations/12/continue', method: 'POST', body: undefined },
+    { url: '/api/conversations/12/continue', method: 'POST', body: JSON.stringify({ expectedStateSeq: 4 }) },
+  ])
+})
