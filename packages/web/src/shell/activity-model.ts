@@ -103,6 +103,7 @@ export interface BuildGlobalActivityInput {
   viewedConversationIds?: ReadonlySet<number>
   viewedScreenTargets?: ReadonlyArray<Extract<ResolvedTarget, { kind: 'screen' }>>
   openTabKeys?: ReadonlySet<string>
+  openTabTargetsByKey?: Readonly<Record<string, ResolvedTarget>>
   locale: HelmxLocale
   t: WebMessageTranslator
 }
@@ -204,6 +205,19 @@ function isConversationMemberActiveOrAttention(
   return false
 }
 
+function resolveMatchingOpenTabKey(
+  tabKey: string,
+  target: ResolvedTarget,
+  openTabKeys: ReadonlySet<string>,
+  openTabTargetsByKey: Readonly<Record<string, ResolvedTarget>> | undefined,
+): string | null {
+  if (!openTabKeys.has(tabKey)) return null
+  if (openTabTargetsByKey !== undefined && Object.hasOwn(openTabTargetsByKey, tabKey)) {
+    return isSameResolvedTarget(openTabTargetsByKey[tabKey]!, target) ? tabKey : null
+  }
+  return tabKey
+}
+
 /** Collect unique public doc refs required to hydrate Global Activity across all enabled plugin screens. */
 export function collectGlobalActivityDocRefs(
   screens: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
@@ -231,6 +245,7 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
   const viewedConversations = input.viewedConversationIds ?? EMPTY_VIEWED_CONVS
   const viewedScreens = input.viewedScreenTargets ?? EMPTY_VIEWED_SCREENS
   const openTabKeys = input.openTabKeys ?? EMPTY_OPEN_TABS
+  const openTabTargetsByKey = input.openTabTargetsByKey
 
   const enabledPluginIds = collectEnabledPluginIds(plugins)
   const enabledScreens = screens.filter((screen) => enabledPluginIds.has(screen.pluginId))
@@ -294,7 +309,7 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
 
     const target: ResolvedTarget = { kind: 'conversation', conversationId: aggregate.targetConversationId }
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
-    const openTabKey = openTabKeys.has(tabKey) ? tabKey : null
+    const openTabKey = resolveMatchingOpenTabKey(tabKey, target, openTabKeys, openTabTargetsByKey)
     const title = root.title.trim() || t('shell.conversationFallback', { id: root.id })
 
     items.push({
@@ -363,7 +378,7 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
     ) as HelmxIconName
 
     const tabKey = targetToWorkspaceTabKey(pluginItem.target, enabledScreens)
-    const openTabKey = openTabKeys.has(tabKey) ? tabKey : null
+    const openTabKey = resolveMatchingOpenTabKey(tabKey, pluginItem.target, openTabKeys, openTabTargetsByKey)
 
     items.push({
       id: `plugin:${pluginItem.pluginId}/${pluginItem.screenId}:${pluginItem.itemId}`,
@@ -523,6 +538,10 @@ export function buildGlobalActivityOmniboxItems(
     if (item.sourceKind !== 'plugin' || item.openTabKey !== null) continue
     const subtitleDetail = item.detail?.trim() || item.statusLabel
     const subtitle = subtitleDetail !== '' ? `${item.sourceLabel} · ${subtitleDetail}` : item.sourceLabel
+    const hasUniqueTabKey =
+      item.tabKey.includes('?') ||
+      (item.target.kind === 'screen' &&
+        (item.target.params === undefined || Object.keys(item.target.params).length === 0))
     out.push({
       id: `activity:${item.id}`,
       kind: 'resource',
@@ -532,7 +551,7 @@ export function buildGlobalActivityOmniboxItems(
       breadcrumb: [item.sourceLabel],
       subtitle,
       icon: item.icon,
-      workspaceTabKey: item.tabKey,
+      ...(hasUniqueTabKey ? { workspaceTabKey: item.tabKey } : {}),
       workspaceTabStatusTone: item.statusTone,
       workspaceTabStatusLabel: item.statusLabel,
       affinity: {

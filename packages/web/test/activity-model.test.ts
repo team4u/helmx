@@ -607,4 +607,71 @@ describe('activity-model pure aggregation', () => {
     assert.ok(omniboxItems[0]!.searchTerms.aliases?.includes('failed'))
     assert.equal(omniboxItems[1]!.workspaceTabKey, 'screen:builtin:terminal/workspace?id=t-closed')
   })
+
+  test('single-page screen items only set openTabKey when the open tab target matches that specific item sp.* params', () => {
+    const pluginDocs = {
+      'builtin:workflow/runs-signal': {
+        activityItems: [
+          { id: 'run-a', title: 'Deploy Check', statusTone: 'working' },
+          { id: 'run-b', title: 'Nightly Report', statusTone: 'failed', subtitle: 'Exit 1' },
+        ],
+      },
+    }
+    const baseKey = 'screen:builtin:workflow/library'
+
+    // 1. Workflow Library tab is open on Definitions (no run param) -> neither run gets openTabKey; both appear in Omnibox
+    const onDefinitions = buildGlobalActivitySummary({
+      conversations: [],
+      background: EMPTY_BG,
+      profiles: PROFILES,
+      plugins: ALL_PLUGINS,
+      screens: [WORKFLOW_SCREEN],
+      pluginDocs,
+      openTabKeys: new Set([baseKey]),
+      openTabTargetsByKey: {
+        [baseKey]: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library' },
+      },
+      locale: 'en',
+      t: enT,
+    })
+    assert.equal(onDefinitions.items.find((i) => i.id === 'plugin:builtin:workflow/library:run-a')!.openTabKey, null)
+    assert.equal(onDefinitions.items.find((i) => i.id === 'plugin:builtin:workflow/library:run-b')!.openTabKey, null)
+    const defOmnibox = buildGlobalActivityOmniboxItems(onDefinitions)
+    assert.deepEqual(
+      defOmnibox.map((i) => i.id),
+      [
+        'activity:plugin:builtin:workflow/library:run-b',
+        'activity:plugin:builtin:workflow/library:run-a',
+      ],
+    )
+    assert.equal(defOmnibox[0]!.workspaceTabKey, undefined)
+    assert.equal(defOmnibox[1]!.workspaceTabKey, undefined)
+
+    // 2. Workflow Library tab is open specifically on run-a -> ONLY run-a gets openTabKey; run-b stays null & surfaces in Omnibox
+    const onRunA = buildGlobalActivitySummary({
+      conversations: [],
+      background: EMPTY_BG,
+      profiles: PROFILES,
+      plugins: ALL_PLUGINS,
+      screens: [WORKFLOW_SCREEN],
+      pluginDocs,
+      openTabKeys: new Set([baseKey]),
+      openTabTargetsByKey: {
+        [baseKey]: {
+          kind: 'screen',
+          pluginId: 'builtin:workflow',
+          screenId: 'library',
+          params: { tab: 'runs', run: 'run-a' },
+        },
+      },
+      locale: 'en',
+      t: enT,
+    })
+    assert.equal(onRunA.items.find((i) => i.id === 'plugin:builtin:workflow/library:run-a')!.openTabKey, baseKey)
+    assert.equal(onRunA.items.find((i) => i.id === 'plugin:builtin:workflow/library:run-b')!.openTabKey, null)
+    assert.deepEqual(
+      buildGlobalActivityOmniboxItems(onRunA).map((i) => i.id),
+      ['activity:plugin:builtin:workflow/library:run-b'],
+    )
+  })
 })
