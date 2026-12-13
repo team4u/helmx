@@ -14,7 +14,8 @@ import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
 import * as ReactDOMClient from 'react-dom/client'
-import type { PluginSummary } from '@helmx/protocol'
+import type { PluginManifestProjection, PluginSummary } from '@helmx/protocol'
+import { stubFetchJson } from './helpers/fetch-stub.js'
 import { PluginCard } from '../src/plugins/PluginCard.js'
 import { pluginHasOpenableScreen } from '../src/plugins/plugin-card-model.js'
 import { PluginDetailDrawer } from '../src/plugins/PluginDetailDrawer.js'
@@ -154,14 +155,24 @@ test('PluginCard：停用或无 Screen 时不渲染打开按钮（无 Provider �
 // PluginDetailDrawer DOM 行为契约：enabled 插件经 openTarget 打开主视图并支持 split（零 history 直操作）
 // ---------------------------------------------------------------------------
 
+function stubDrawerData(plugin: PluginSummary): () => void {
+  const manifest: PluginManifestProjection = {
+    id: plugin.id,
+    name: plugin.name,
+    enabled: plugin.enabled,
+    status: plugin.status ?? 'active',
+    dependencies: [], hooks: [], actions: [], tools: [], ui: [], routes: [], docs: [],
+    configFields: [], providers: [], services: [], clientModules: [],
+  }
+  return stubFetchJson({
+    [`/api/plugins/${plugin.id}/config`]: { pluginId: plugin.id, schema: {}, values: {} },
+    [`/api/plugins/${plugin.id}/manifest`]: manifest,
+  }).restore
+}
+
 test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主视图并支持 split（零 history 直操作）', async () => {
   const store = screenStore([APP_PLUGIN], SCREEN_UI)
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ pluginId: 'todo-app', schema: {}, values: {} }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch
+  const restoreFetch = stubDrawerData(APP_PLUGIN)
 
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -211,7 +222,7 @@ test('PluginDetailDrawer 契约：enabled 插件经 store.openTarget 打开主�
   } finally {
     act(() => root.unmount())
     host.remove()
-    globalThis.fetch = originalFetch
+    restoreFetch()
   }
 })
 
@@ -231,12 +242,7 @@ test('enabled=true 且 status=failed：不暴露可用 Screen（卡片/抽屉/�
   assert.equal(pluginHasOpenableScreen(store.getGroupedUi(), failedEnabledPlugin), false)
 
   const toggled: boolean[] = []
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ pluginId: 'todo-app', schema: {}, values: {} }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    })) as typeof fetch
+  const restoreFetch = stubDrawerData(failedEnabledPlugin)
 
   const host = document.createElement('div')
   document.body.appendChild(host)
@@ -291,7 +297,7 @@ test('enabled=true 且 status=failed：不暴露可用 Screen（卡片/抽屉/�
   } finally {
     act(() => root.unmount())
     host.remove()
-    globalThis.fetch = originalFetch
+    restoreFetch()
   }
 })
 

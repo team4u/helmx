@@ -172,7 +172,7 @@ describe('Core actions (core:*) parity, discovery, and security invariants', () 
     const idsOf = (pluginId: string) => coreManifests.filter((m) => m.pluginId === pluginId).map((m) => m.id)
     assert.deepEqual(idsOf('core:templates'), ['list', 'save', 'delete'])
     assert.deepEqual(idsOf('core:profiles'), ['list', 'get', 'create', 'update', 'delete'])
-    assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'default_get', 'default', 'filter'])
+    assert.deepEqual(idsOf('core:models'), ['list', 'providers', 'refresh', 'test', 'default_get', 'default', 'filter'])
 
     const coreCliPathSet = new Set<string>(CORE_CLI_COMMAND_PATHS)
     for (const m of coreManifests) {

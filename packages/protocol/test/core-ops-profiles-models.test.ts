@@ -60,7 +60,7 @@ test('core-ops/profiles: declarative PROFILE_CORE_OPERATIONS stay valid with 405
 })
 
 test('core-ops/models-providers-credentials-auth: security red lines keep credentials/providers/auth at action:false', () => {
-  assert.equal(MODEL_CORE_OPERATIONS.length, 6)
+  assert.equal(MODEL_CORE_OPERATIONS.length, 7)
   assert.equal(PROVIDER_CORE_OPERATIONS.length, 2)
   assert.equal(CREDENTIAL_CORE_OPERATIONS.length, 3)
   assert.equal(AUTH_CORE_OPERATIONS.length, 3)

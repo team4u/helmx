@@ -311,6 +311,10 @@ const SCHEMA_CLI_MAPPINGS: Readonly<Record<string, SchemaCliMapping>> = {
   modelsRefresh: {
     command: ['models', 'refresh'],
   },
+  modelsTest: {
+    command: ['models', 'test'],
+    positionals: { provider: '<provider>' },
+  },
   authPassword: {
     command: ['login'],
   },

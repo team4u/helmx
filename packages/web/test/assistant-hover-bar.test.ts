@@ -334,7 +334,7 @@ test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 Conversat
     assert.ok(humanCopyBtn !== null && humanCopyBtn.classList.contains('btn-icon-xs'))
 
     const failedButtons = [...mounted.host.querySelectorAll<HTMLButtonElement>('.callout.callout-error button')]
-    assert.equal(failedButtons.length, 3)
+    assert.equal(failedButtons.length, 4)
     for (const btn of failedButtons) assert.equal(btn.classList.contains('btn-xs'), true)
 
     await mounted.rerender(
@@ -345,8 +345,8 @@ test('HIG 尺码对齐：人类消息复制按钮、失败回合行与 Conversat
       ),
     )
     const errBtns = [...mounted.host.querySelectorAll<HTMLButtonElement>('.pane-error-actions button')]
-    assert.equal(errBtns.length, 1)
-    assert.equal(errBtns[0]!.classList.contains('btn-sm'), true)
+    assert.equal(errBtns.length, 2)
+    for (const btn of errBtns) assert.equal(btn.classList.contains('btn-sm'), true)
   } finally {
     mounted.unmount()
   }
