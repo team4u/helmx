@@ -1076,3 +1076,150 @@ test('PluginConfigForm：format: directory / file 渲染选择框、透传 place
     },
   )
 })
+
+test('Direction 9: PluginDetailDrawer renders dependency statuses, runtime exposure boundaries, safe quick check + doctor audit, and validates PluginConfigForm before save', async () => {
+  const { coreRpc } = await import('../src/lib/api.js')
+  const { filterPlugins } = await import('../src/plugins/plugin-center-model.js')
+  const origCall = coreRpc.call
+  const rpcCalls: Array<{ action: string; params: unknown }> = []
+  coreRpc.call = (async (action: string, params?: unknown) => {
+    rpcCalls.push({ action, params })
+    if (action === 'plugins.manifest') {
+      return {
+        pluginId: 'ext:notifier',
+        tools: [{ id: 'notify_send', readonly: false }],
+        actions: [
+          { id: 'ext:notifier.ping', idempotent: true },
+          { id: 'ext:notifier.dispatch', idempotent: false },
+        ],
+        hooks: ['input'],
+        routes: [
+          { method: 'GET', path: '/webhook/health', public: true },
+          { method: 'POST', path: '/admin/reset', public: false },
+        ],
+        services: ['webhook-listener'],
+        providers: [],
+      }
+    }
+    if (action === 'plugins.doctor') {
+      return {
+        ok: true,
+        checks: [
+          { id: 'manifest', label: 'Manifest valid', ok: true },
+          { id: 'entry', label: 'Entry module resolved', ok: true },
+        ],
+      }
+    }
+    throw new Error(`Unexpected rpc: ${action}`)
+  }) as typeof coreRpc.call
+
+  const plugin = makeBasePlugin({
+    id: 'ext:notifier',
+    name: { en: 'Notifier', 'zh-CN': '通知器' },
+    dependencies: ['builtin:memory'],
+    hooks: ['input'],
+    actions: ['ext:notifier.ping', 'ext:notifier.dispatch'],
+    tools: ['notify_send'],
+  })
+  const depPlugin = makeBasePlugin({
+    id: 'builtin:memory',
+    name: { en: 'Memory', 'zh-CN': '记忆' },
+    enabled: true,
+  })
+  const dependentPlugin = makeBasePlugin({
+    id: 'ext:digest',
+    name: { en: 'Digest', 'zh-CN': '摘要' },
+    dependencies: ['ext:notifier'],
+    enabled: true,
+  })
+
+  // 1. filterPlugins searches pluginConfigCatalog field labels & descriptions
+  const filtered = filterPlugins(
+    [plugin, depPlugin],
+    { query: 'webhook_timeout', status: 'all' },
+    'en',
+    undefined,
+    [
+      {
+        pluginId: 'ext:notifier',
+        pluginName: 'Notifier',
+        enabled: true,
+        fields: [{ key: 'webhook_timeout', label: 'Webhook timeout' }],
+      },
+    ],
+  )
+  assert.deepEqual(filtered.map((p) => p.id), ['ext:notifier'])
+
+  // 2. Mount drawer and test dependencies, exposure, safe quick check, and form pre-save validation
+  let saveAttempts = 0
+  await withApiStubs(
+    {
+      getConfig: async () => ({
+        values: { maxRetries: 1, optA: '', optB: '', optC: '' },
+        sources: { maxRetries: 'configured', optA: 'unset', optB: 'unset', optC: 'unset' },
+        schema: {
+          maxRetries: { type: 'number', integer: true, minimum: 1, maximum: 10, required: true, label: 'Max retries' },
+          optA: { type: 'string', label: 'Webhook token', secret: true },
+          optB: { type: 'string', label: 'Endpoint path' },
+          optC: { type: 'string', label: 'Notes' },
+        },
+      }),
+      setConfig: async () => {
+        saveAttempts += 1
+        return { ok: true }
+      },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(
+        e(PluginDetailDrawer, {
+          plugin,
+          open: true,
+          inline: true,
+          onClose: () => {},
+          onToggleEnabled: async () => {},
+          toggling: false,
+        }),
+        {
+          locale: 'en',
+          plugins: [plugin, depPlugin, dependentPlugin],
+        },
+      )
+      const { container } = mounted
+      try {
+        await waitForCondition(() => container.textContent?.includes('Max retries') === true)
+
+        // Dependencies & dependents visible
+        assert.match(container.textContent ?? '', /Dependencies & dependents/)
+        assert.match(container.textContent ?? '', /Memory/)
+        assert.match(container.textContent ?? '', /Digest/)
+
+        // Permissions & exposure boundary (including public route + input hook + mutating action)
+        assert.match(container.textContent ?? '', /Permissions & runtime exposure/)
+        await actClick(buttonByText(container, 'In-process Hub execution boundary')!)
+        assert.match(container.textContent ?? '', /GET \/webhook\/health/)
+        assert.match(container.textContent ?? '', /1 mutating actions/)
+        assert.match(container.textContent ?? '', /input \(can inspect\/block messages\)/)
+
+        // Safe quick check runs manifest + readiness + external doctor
+        await actClick(buttonByText(container, 'Run safe quick check')!)
+        await waitForCondition(() => container.querySelector('.plugin-install-doctor') !== null)
+        assert.ok(rpcCalls.some((c) => c.action === 'plugins.manifest'))
+        assert.ok(rpcCalls.some((c) => c.action === 'plugins.doctor'))
+        assert.match(container.textContent ?? '', /All 1 dependencies active/)
+
+        // 4-field PluginConfigForm renders field search & rejects out-of-range integer before save
+        const cfgSearch = container.querySelector<HTMLInputElement>('input[aria-label="Search configuration fields"]')
+        assert.ok(cfgSearch !== null)
+        const retriesInput = container.querySelector<HTMLInputElement>('input[aria-label="Max retries"]')!
+        await actType(retriesInput, '99')
+        assert.match(container.textContent ?? '', /Unsaved/)
+        await actClick(buttonByText(container, 'Save configuration')!)
+        assert.equal(saveAttempts, 0)
+        assert.match(container.textContent ?? '', /cannot exceed 10/)
+      } finally {
+        coreRpc.call = origCall
+        await mounted.unmount()
+      }
+    },
+  )
+})

@@ -15,7 +15,7 @@ import { test } from 'vitest'
 import { deferred } from '@helmx/test-kit'
 import * as React from 'react'
 import { act } from 'react'
-import { actClick, buttonByText, ensureHappyDom, mountDomRoot } from './helpers/dom-harness.js'
+import { actClick, actType, buttonByText, ensureHappyDom, mountDomRoot } from './helpers/dom-harness.js'
 import { jsonOk, stubFetch } from './helpers/fetch-stub.js'
 import { makeTestStore } from './helpers/store.js'
 
@@ -546,4 +546,72 @@ test('GlobalDefaultsPanel (T13): compaction model picker excludes agent_turn mod
       assert.ok(defaultText.includes('acp/codex') && defaultText.includes('tier/coding'))
     },
   )
+})
+
+test('Direction 9: GlobalDefaultsPanel visualizes 4-layer override chain, supports profile preview, collapsible advanced group, and setting search', async () => {
+  localStorage.clear()
+  const store = makeTestStore({
+    locale: 'en',
+    models: CATALOG_MODELS,
+    modelDefaults: {
+      defaultModel: 'openai/gpt-4o-mini',
+      defaultThinkingLevel: 'medium',
+      defaultCompactionModel: '',
+      modelThinkingLevels: {},
+    },
+    profiles: [
+      { id: 'assistant', name: 'Assistant' },
+      { id: 'coder', name: 'Coder', model: 'anthropic/claude-3-7-sonnet', defaultModel: 'anthropic/claude-3-7-sonnet' },
+    ],
+    conversations: [
+      {
+        id: 1,
+        profileId: 'assistant',
+        title: 'Sess',
+        createdAt: 1,
+        updatedAt: 1,
+        modelOverride: 'openai/gpt-4o-mini',
+        runtimeModelOverride: true,
+      } as never,
+    ],
+  })
+  const mounted = await mountDomRoot(
+    e(HostStoreProviders, { value: store }, e(ModelCenter)),
+  )
+  const { container } = mounted
+  try {
+    // Switch to Global default tab
+    const defaultsTab = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      (b.textContent ?? '').includes('Global default'),
+    )!
+    await actClick(defaultsTab)
+
+    const text = container.textContent ?? ''
+    // 4-layer chain visible cleanly
+    for (const label of ['Global', 'Profile', 'Session', 'Temporary']) {
+      assert.ok(text.includes(label), `Missing override layer label: ${label}`)
+    }
+    assert.ok(text.includes('openai/gpt-4o-mini'))
+    assert.ok(text.includes('1 of 2 profiles pinned'))
+    assert.ok(text.includes('1 conversations'))
+
+    // Advanced group starts collapsed (since no compaction/per-model rules set), keeping controls mounted via keepMounted
+    const collapseBtn = container.querySelector<HTMLButtonElement>('.center-collapsible-toggle')!
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'false')
+    await actClick(collapseBtn)
+    assert.equal(collapseBtn.getAttribute('aria-expanded'), 'true')
+
+    // Search filters to compaction section
+    const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search global defaults"]')!
+    await actType(searchInput, 'compaction')
+    assert.ok(container.querySelector('[data-search-anchor="models:defaults.compaction"]') !== null)
+    assert.ok(container.querySelector('[data-search-anchor="models:defaults.defaultModel"]') === null)
+
+    // Unmatched search shows empty state
+    await actType(searchInput, 'nonexistent-setting-xyz')
+    assert.ok((container.textContent ?? '').includes('No matching settings'))
+  } finally {
+    localStorage.clear()
+    await mounted.unmount()
+  }
 })

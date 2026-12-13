@@ -10,9 +10,9 @@ import {
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Callout, Card, ConfirmDialog, DetailDrawer, EmptyState,
-  Field, Input, KvGrid, MonoId, Stack, ToggleChip, ToggleChipGroup,
+  ErrorText, Field, Input, KvGrid, MonoId, SearchBox, Stack, ToggleChip, ToggleChipGroup,
 } from '@helmx/ui'
-import { CopyableCodeRow, MonoValue, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
+import { CollapsibleSettingsGroup, CopyableCodeRow, MonoValue, SectionTitle, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useAsyncOps } from '../centers/center-hooks.js'
 import { formatVersionTag } from '../centers/center-utils.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -74,6 +74,7 @@ export function NodeDetailDrawer({
     connectGuide?: NodeConnectGuide
   } | null>(null)
   const [tokenError, setTokenError] = useState<string | null>(null)
+  const [toolQuery, setToolQuery] = useState('')
   const [view, setView] = useState<NodeDrawerViewState>(INITIAL_VIEW)
   const [busy, setBusy] = useState<Record<NodeOpKind, boolean>>({
     token: false,
@@ -149,6 +150,7 @@ export function NodeDetailDrawer({
     ops.invalidate('del')
     ops.invalidate('retry')
     setView(INITIAL_VIEW)
+    setToolQuery('')
     setBusy((prev) => ({ ...prev, health: false, del: false, retry: false }))
     if (!open || !isNew) setNewNodeId('')
   }, [open, isNew, node?.id, ops])
@@ -188,6 +190,27 @@ export function NodeDetailDrawer({
     ? serverGuide ?? buildNodeConnectGuide(effectiveHubUrl, { nodeId: targetNodeId, token: issuedToken || '<TOKEN>' })
     : null
 
+  const customHubUrlError = useMemo(() => {
+    if (!view.customMode) return null
+    const trimmed = view.customHubUrl.trim()
+    if (trimmed === '') return t('nodes.drawer.customEndpointRequired')
+    try {
+      const parsed = new URL(trimmed)
+      if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.hostname === '') {
+        return t('nodes.drawer.customEndpointInvalid')
+      }
+      return null
+    } catch {
+      return t('nodes.drawer.customEndpointInvalid')
+    }
+  }, [view.customMode, view.customHubUrl, t])
+
+  const newNodeIdHint = useMemo(() => {
+    if (!isNew || newNodeId.trim() === '') return null
+    const v = validateNodeIdInput(newNodeId, t)
+    return v.ok ? null : v.error
+  }, [isNew, newNodeId, t])
+
   const handleIssueToken = async () => {
     if (isNew) {
       const v = validateNodeIdInput(newNodeId, t)
@@ -195,6 +218,10 @@ export function NodeDetailDrawer({
         setTokenError(v.error)
         return
       }
+    }
+    if (view.customMode && customHubUrlError !== null) {
+      setTokenError(customHubUrlError)
+      return
     }
     if (!targetNodeId) {
       setTokenError(t('nodes.drawer.invalidNodeId'))
@@ -452,7 +479,16 @@ export function NodeDetailDrawer({
                       : t('nodes.drawer.upToDate')}
                   </StatusCallout>
                 )}
-                {healthError && <StatusCallout tone="err">{healthError}</StatusCallout>}
+                {healthError && (
+                  <Stack direction="vertical" gap="xs">
+                    <StatusCallout tone="err">{healthError}</StatusCallout>
+                    <Stack direction="horizontal" justify="end">
+                      <Button size="sm" variant="secondary" icon="rotate-cw" onClick={() => void handleHealthCheck()}>
+                        {t('common.retry')}
+                      </Button>
+                    </Stack>
+                  </Stack>
+                )}
               </Card>
             </>
           )}
@@ -465,13 +501,17 @@ export function NodeDetailDrawer({
             >
               {isNew && (
                 <Field label={t('nodes.drawer.nodeId')} htmlFor="new-node-id-input" layout="horizontal">
-                  <Input
-                    mono
-                    invalid={tokenError !== null}
-                    placeholder={t('nodes.drawer.nodeIdPlaceholder')}
-                    value={newNodeId}
-                    onChange={(e) => setNewNodeId(e.target.value)}
-                  />
+                  <Stack direction="vertical" gap="xs">
+                    <Input
+                      id="new-node-id-input"
+                      mono
+                      invalid={tokenError !== null || newNodeIdHint !== null}
+                      placeholder={t('nodes.drawer.nodeIdPlaceholder')}
+                      value={newNodeId}
+                      onChange={(e) => setNewNodeId(e.target.value)}
+                    />
+                    {newNodeIdHint && <ErrorText>{newNodeIdHint}</ErrorText>}
+                  </Stack>
                 </Field>
               )}
               <Stack direction="horizontal" gap="sm" align="center">
@@ -480,13 +520,25 @@ export function NodeDetailDrawer({
                   size="sm"
                   icon="key"
                   pending={busy.token}
-                  disabled={isNew && !newNodeId.trim()}
+                  disabled={
+                    (isNew && (!newNodeId.trim() || newNodeIdHint !== null)) ||
+                    (view.customMode && view.customHubUrl.trim() !== '' && customHubUrlError !== null)
+                  }
                   onClick={() => void handleIssueToken()}
                 >
                   {t(issuedToken ? 'nodes.drawer.reissueToken' : 'nodes.drawer.issueToken')}
                 </Button>
               </Stack>
-              {tokenError && <StatusCallout tone="err">{tokenError}</StatusCallout>}
+              {tokenError && (
+                <Stack direction="vertical" gap="xs">
+                  <StatusCallout tone="err">{tokenError}</StatusCallout>
+                  <Stack direction="horizontal" justify="end">
+                    <Button size="sm" variant="secondary" icon="rotate-cw" onClick={() => void handleIssueToken()}>
+                      {t('common.retry')}
+                    </Button>
+                  </Stack>
+                </Stack>
+              )}
               {issuedToken && (
                 <Stack direction="vertical" gap="xs">
                   <div className="text-subtle">{t('nodes.drawer.tokenLabel')}</div>
@@ -550,13 +602,19 @@ export function NodeDetailDrawer({
                       </ToggleChip>
                     </ToggleChipGroup>
                     {view.customMode && (
-                      <Input
-                        mono
-                        aria-label={t('nodes.drawer.customEndpointAria')}
-                        placeholder={t('nodes.drawer.customEndpointPlaceholder')}
-                        value={view.customHubUrl}
-                        onChange={(e) => patchView({ customHubUrl: e.target.value })}
-                      />
+                      <Stack direction="vertical" gap="xs">
+                        <Input
+                          mono
+                          invalid={view.customHubUrl.trim() !== '' && customHubUrlError !== null}
+                          aria-label={t('nodes.drawer.customEndpointAria')}
+                          placeholder={t('nodes.drawer.customEndpointPlaceholder')}
+                          value={view.customHubUrl}
+                          onChange={(e) => patchView({ customHubUrl: e.target.value })}
+                        />
+                        {view.customHubUrl.trim() !== '' && customHubUrlError && (
+                          <ErrorText>{customHubUrlError}</ErrorText>
+                        )}
+                      </Stack>
                     )}
                     {effectiveHubUrl !== '<HUB_URL>' && isLoopbackHubUrl(effectiveHubUrl) && (
                       <StatusCallout tone="warn">
@@ -568,15 +626,37 @@ export function NodeDetailDrawer({
                       </StatusCallout>
                     )}
                   </div>
-                  {guideCommandGroups.map((group) => (
-                    <React.Fragment key={group.label}>
-                      <div className="text-subtle">{group.label}</div>
-                      {group.commands.map((cmd) => (
-                        <CopyableCodeRow key={cmd.text} text={cmd.text} label={cmd.copyLabel} />
-                      ))}
-                      {group.hint && <div className="text-subtle">{group.hint}</div>}
-                    </React.Fragment>
-                  ))}
+                  {guideCommandGroups.map((group, index) => {
+                    const content = (
+                      <>
+                        {group.commands.map((cmd) => (
+                          <CopyableCodeRow key={cmd.text} text={cmd.text} label={cmd.copyLabel} />
+                        ))}
+                        {group.hint && <div className="text-subtle">{group.hint}</div>}
+                      </>
+                    )
+                    if (index === guideCommandGroups.length - 1) {
+                      return (
+                        <CollapsibleSettingsGroup
+                          key={group.label}
+                          persistKey="node-maintenance-commands"
+                          title={group.label}
+                          defaultOpen={false}
+                          keepMounted
+                        >
+                          <Stack direction="vertical" gap="xs">
+                            {content}
+                          </Stack>
+                        </CollapsibleSettingsGroup>
+                      )
+                    }
+                    return (
+                      <React.Fragment key={group.label}>
+                        <div className="text-subtle">{group.label}</div>
+                        {content}
+                      </React.Fragment>
+                    )
+                  })}
                 </Stack>
               )}
             </Card>
@@ -584,17 +664,38 @@ export function NodeDetailDrawer({
 
           {!isNew && (
             <Card variant="subtle" title={<SectionTitle icon="wrench" label={t('nodes.drawer.toolsSection')} />}>
-              <Stack direction="horizontal" gap="xs" align="center" wrap>
-                {tools.length > 0 ? (
-                  tools.map((tool) => (
-                    <Badge key={tool} tone="neutral" mono icon="terminal" title={t('nodes.drawer.toolTitle', { tool })}>
-                      {tool}
-                    </Badge>
-                  ))
-                ) : (
-                  <span className="text-subtle">{t('nodes.toolsUnreported')}</span>
-                )}
-              </Stack>
+              {(() => {
+                const needle = toolQuery.trim().toLowerCase()
+                const filteredTools = needle ? tools.filter((tool) => tool.toLowerCase().includes(needle)) : tools
+                return (
+                  <Stack direction="vertical" gap="xs">
+                    {tools.length > 8 && (
+                      <SearchBox
+                        size="sm"
+                        surface="subtle"
+                        value={toolQuery}
+                        onChange={setToolQuery}
+                        placeholder={t('nodes.drawer.searchToolsPlaceholder')}
+                        ariaLabel={t('nodes.drawer.searchToolsPlaceholder')}
+                        clearLabel={t('profiles.center.clearSearch')}
+                      />
+                    )}
+                    <Stack direction="horizontal" gap="xs" align="center" wrap>
+                      {filteredTools.length > 0 ? (
+                        filteredTools.map((tool) => (
+                          <Badge key={tool} tone="neutral" mono icon="terminal" title={t('nodes.drawer.toolTitle', { tool })}>
+                            {tool}
+                          </Badge>
+                        ))
+                      ) : (
+                        <span className="text-subtle">
+                          {t(tools.length === 0 ? 'nodes.toolsUnreported' : 'nodes.drawer.noMatchingTools')}
+                        </span>
+                      )}
+                    </Stack>
+                  </Stack>
+                )
+              })()}
             </Card>
           )}
         </>

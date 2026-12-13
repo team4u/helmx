@@ -1,8 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
-import { resolveLocalizedText, type HelmxLocale, type PluginDoctorReport, type PluginSummary } from '@helmx/protocol/browser'
+import {
+  resolveLocalizedText,
+  type HelmxLocale,
+  type PluginDoctorReport,
+  type PluginManifestProjection,
+  type PluginSummary,
+} from '@helmx/protocol/browser'
 import { notify, useAsyncOps } from '../../centers/center-hooks.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
-import { ApiClientError, pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
+import { ApiClientError, coreRpc, pluginsApi, type PluginConfigResponse } from '../../lib/api.js'
 import { errorText } from '../../lib/error-text.js'
 import type { HelmxStoreActions } from '../../lib/helmx-store.js'
 import { extractPluginUsages, type PluginUsageItem } from '../plugin-card-model.js'
@@ -176,5 +182,128 @@ export function usePluginDrawerActions({
     handleUpdatePackage,
     handleRemovePackage,
     handleForceDisable,
+  }
+}
+
+export interface PluginDiagnosticsState {
+  manifest: PluginManifestProjection | null
+  checkedAt: number | null
+  testing: boolean
+  reloading: boolean
+  doctorReport: PluginDoctorReport | null
+  testError: string | null
+  reloadError: string | null
+}
+
+const INITIAL_DIAGNOSTICS: PluginDiagnosticsState = {
+  manifest: null,
+  checkedAt: null,
+  testing: false,
+  reloading: false,
+  doctorReport: null,
+  testError: null,
+  reloadError: null,
+}
+
+export function usePluginDiagnostics(
+  open: boolean,
+  plugin: PluginSummary | null,
+  options: {
+    actions: HelmxStoreActions | null
+    locale: HelmxLocale
+    t: WebMessageTranslator
+    onPackageChanged?: () => void
+  },
+) {
+  const { actions, locale, t, onPackageChanged } = options
+  const [diag, setDiag] = useState<PluginDiagnosticsState>(INITIAL_DIAGNOSTICS)
+  const ops = useAsyncOps<'manifest' | 'test' | 'reload'>()
+  const pluginId = plugin?.id
+
+  useEffect(() => {
+    ops.invalidate('manifest')
+    ops.invalidate('test')
+    ops.invalidate('reload')
+    setDiag(INITIAL_DIAGNOSTICS)
+    if (!open || !pluginId) return
+    const isCurrent = ops.begin('manifest')
+    void coreRpc
+      .call('plugins.manifest', { id: pluginId })
+      .then((manifest) => {
+        if (isCurrent()) setDiag((prev) => ({ ...prev, manifest }))
+      })
+      .catch(() => {
+        // Manifest preload is best-effort; explicit quick test reports RPC failures directly.
+      })
+  }, [open, pluginId, ops])
+
+  const runQuickTest = async () => {
+    if (!plugin || diag.testing) return
+    const isCurrent = ops.begin('test')
+    const targetId = plugin.id
+    const isExternal = !targetId.startsWith('builtin:')
+    setDiag((prev) => ({ ...prev, testing: true, testError: null, doctorReport: null }))
+    let loadedManifest = diag.manifest
+    let manifestFailure: string | null = null
+    try {
+      loadedManifest = await coreRpc.call('plugins.manifest', { id: targetId })
+    } catch (err) {
+      manifestFailure = errorText(err)
+    }
+    if (!isCurrent()) return
+
+    let doctorReport: PluginDoctorReport | null = null
+    let doctorFailure: string | null = null
+    if (isExternal) {
+      try {
+        doctorReport = await coreRpc.call('plugins.doctor', { id: targetId })
+      } catch (err) {
+        if (err instanceof ApiClientError && err.code === 'plugin_doctor_failed') {
+          doctorReport = extractDoctorReport(err)
+        }
+        if (doctorReport === null) doctorFailure = errorText(err)
+      }
+    }
+    if (!isCurrent()) return
+    setDiag((prev) => ({
+      ...prev,
+      manifest: loadedManifest,
+      checkedAt: Date.now(),
+      testing: false,
+      doctorReport,
+      testError: doctorFailure ?? manifestFailure,
+    }))
+  }
+
+  const handleReloadPlugin = async () => {
+    if (!plugin || plugin.id.startsWith('builtin:') || diag.reloading) return
+    const isCurrent = ops.begin('reload')
+    const target = plugin
+    setDiag((prev) => ({ ...prev, reloading: true, reloadError: null }))
+    try {
+      const result = await coreRpc.call('plugins.reload', { id: target.id })
+      if (!isCurrent()) return
+      setDiag((prev) => ({ ...prev, reloading: false }))
+      notify(
+        actions?.pushNotice,
+        'info',
+        t('plugins.diagnostics.reloadNoticeTitle'),
+        t('plugins.diagnostics.reloadNoticeBody', {
+          name: resolveLocalizedText(target.name, locale) || target.id,
+          status: result.summary.status ?? (result.summary.enabled ? 'loaded' : 'disabled'),
+        }),
+      )
+      onPackageChanged?.()
+    } catch (err) {
+      if (isCurrent()) {
+        setDiag((prev) => ({ ...prev, reloading: false, reloadError: errorText(err) }))
+      }
+    }
+  }
+
+  return {
+    ...diag,
+    runQuickTest,
+    handleReloadPlugin,
   }
 }

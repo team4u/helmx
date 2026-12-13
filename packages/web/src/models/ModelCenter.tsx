@@ -1,13 +1,14 @@
 import type * as React from 'react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ModelProviderSummary, ProviderConfig } from '@helmx/protocol/browser'
-import { Badge, HelmxIcon } from '@helmx/ui'
+import { Badge, HelmxIcon, Stack, usePersistedState } from '@helmx/ui'
 import { useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
-import { CenterTabSwitch, ToolbarAction } from '../centers/CenterPrimitives.js'
+import { CenterTabSwitch, GuidedStepStrip, ToolbarAction } from '../centers/CenterPrimitives.js'
 import { notify, notifyError, useCenterFilters } from '../centers/center-hooks.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { assetsApi, coreRpc } from '../lib/api.js'
+import { parseSearchQuery } from '../lib/persisted-view-state.js'
 import { useCredentials, useModelDefaults, useModels, useProviders, useStoreActions } from '../lib/store-context.js'
 import type { ModelsCenterTab } from '../lib/types.js'
 import { useSearchFocusAnchor } from '../lib/use-search-focus-anchor.js'
@@ -21,6 +22,7 @@ import {
   buildDefaultProviders,
   buildMergedProviders,
   buildProviderCategoryCounts,
+  buildProviderSetupSteps,
   filterProviders,
   isProviderFilterEligible,
   sortProvidersConfiguredFirst,
@@ -134,6 +136,11 @@ export function ModelCenter({
     counts: statusCounts,
     getLabel: getStatusLabel,
   })
+  const [defaultsQuery, setDefaultsQuery] = usePersistedState<string>('models-defaults-query', '', {
+    tier: 'session',
+    scopeKey: isSplit ? 'split' : 'primary',
+    parse: parseSearchQuery,
+  })
   const filteredProviders = useMemo(
     () => filterProviders(providers, { query: filters.query, statusTab: filters.activeTab }),
     [providers, filters.query, filters.activeTab],
@@ -149,6 +156,21 @@ export function ModelCenter({
   })
   const centerTab: ModelsCenterTab = nav.target?.tab ?? 'providers'
   const isProvidersTab = centerTab === 'providers'
+  const hasConfiguredProvider = useMemo(() => providers.some((p) => p.configured), [providers])
+  const hasAvailableModel = useMemo(() => models.some((m) => m.available && m.disabled !== true), [models])
+  const centerGuideSteps = useMemo(
+    () =>
+      buildProviderSetupSteps(
+        {
+          hasSelectedProvider: nav.isDrawerOpen || hasConfiguredProvider,
+          providerConfigured: hasConfiguredProvider,
+          hasModelsSynced: hasAvailableModel,
+          hasDefaultModel: Boolean(defaultModelInfo?.defaultModel),
+        },
+        t,
+      ),
+    [nav.isDrawerOpen, hasConfiguredProvider, hasAvailableModel, defaultModelInfo?.defaultModel, t],
+  )
 
   const runMutation = async (
     failKey: 'models.notice.saveFailed' | 'models.notice.catalogRefreshFailed',
@@ -292,37 +314,48 @@ export function ModelCenter({
           />
         </>
       }
-      {...(isProvidersTab ? filters.resourceProps : { canResetFilters: filters.canReset, onResetFilters: filters.reset })}
-      searchPlaceholder={t('models.searchPlaceholder')}
-      searchAriaLabel={t('models.searchAria')}
+      searchValue={isProvidersTab ? filters.query : defaultsQuery}
+      onSearchChange={isProvidersTab ? filters.setQuery : setDefaultsQuery}
+      activeCategory={isProvidersTab ? filters.activeTab : undefined}
+      onCategoryChange={isProvidersTab ? filters.setActiveTab : undefined}
+      categories={isProvidersTab ? filters.pills : undefined}
+      canResetFilters={isProvidersTab ? filters.canReset : defaultsQuery !== ''}
+      onResetFilters={isProvidersTab ? filters.reset : () => setDefaultsQuery('')}
+      searchPlaceholder={t(isProvidersTab ? 'models.searchPlaceholder' : 'models.defaults.searchPlaceholder')}
+      searchAriaLabel={t(isProvidersTab ? 'models.searchAria' : 'models.defaults.searchAria')}
       clearSearchLabel={t('models.searchClear')}
       resetFiltersLabel={t('models.resetFilters')}
       emptyTitle={t('models.emptyTitle')}
       emptyHint={t('models.emptyHint')}
       banner={
-        <div className="model-defaults-status flex-row-md flex-wrap shrink-0 text-sm">
-          <HelmxIcon name="sliders" size={13} />
-          <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>
-            {t(defaultModelInfo?.defaultModel ? 'models.configured' : 'models.defaults.notSet')}
-          </Badge>
-          {defaultModelInfo?.defaultModel ? (
-            <span>
-              {t('models.defaults.currentPrefix')} <strong className="mono">{defaultModelInfo.defaultModel}</strong>
-              {defaultThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: defaultThinkingLevel })}
-            </span>
-          ) : (
-            <span>{t('models.defaults.unsetHint')}</span>
+        <Stack direction="vertical" gap="xs" className="shrink-0">
+          <div className="model-defaults-status flex-row-md flex-wrap shrink-0 text-sm">
+            <HelmxIcon name="sliders" size={13} />
+            <Badge tone={defaultModelInfo?.defaultModel ? 'ok' : 'neutral'}>
+              {t(defaultModelInfo?.defaultModel ? 'models.configured' : 'models.defaults.notSet')}
+            </Badge>
+            {defaultModelInfo?.defaultModel ? (
+              <span>
+                {t('models.defaults.currentPrefix')} <strong className="mono">{defaultModelInfo.defaultModel}</strong>
+                {defaultThinkingLevel !== '' && t('models.defaults.thinkingLevelSuffix', { level: defaultThinkingLevel })}
+              </span>
+            ) : (
+              <span>{t('models.defaults.unsetHint')}</span>
+            )}
+            {defaultModelInfo?.defaultCompactionModel && (
+              <span>
+                {t('models.defaults.compactionCurrentPrefix')}{' '}
+                <strong className="mono">{defaultModelInfo.defaultCompactionModel}</strong>
+                {compactionThinkingLevel !== '' &&
+                  t('models.defaults.thinkingLevelSuffix', { level: compactionThinkingLevel })}
+              </span>
+            )}
+            <span className="text-subtle">{t('models.defaults.inheritanceChain')}</span>
+          </div>
+          {isProvidersTab && !defaultModelInfo?.defaultModel && (
+            <GuidedStepStrip steps={centerGuideSteps} ariaLabel={t('models.guide.ariaLabel')} />
           )}
-          {defaultModelInfo?.defaultCompactionModel && (
-            <span>
-              {t('models.defaults.compactionCurrentPrefix')}{' '}
-              <strong className="mono">{defaultModelInfo.defaultCompactionModel}</strong>
-              {compactionThinkingLevel !== '' &&
-                t('models.defaults.thinkingLevelSuffix', { level: compactionThinkingLevel })}
-            </span>
-          )}
-          <span className="text-subtle">{t('models.defaults.inheritanceChain')}</span>
-        </div>
+        </Stack>
       }
       overlays={
         <ModelDetailDrawer
@@ -340,7 +373,12 @@ export function ModelCenter({
       }
       customBody={
         !isProvidersTab ? (
-          <GlobalDefaultsPanel defaultModelInfo={defaultModelInfo} onSaved={setSavedDefaultOverride} />
+          <GlobalDefaultsPanel
+            defaultModelInfo={defaultModelInfo}
+            onSaved={setSavedDefaultOverride}
+            searchQuery={defaultsQuery}
+            onResetSearch={() => setDefaultsQuery('')}
+          />
         ) : undefined
       }
       items={filteredProviders}

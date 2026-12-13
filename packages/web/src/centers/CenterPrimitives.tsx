@@ -1,11 +1,13 @@
 /**
  * Shared presentation primitives across the 6 System Centers (Fast Refresh safe: components & types only).
  */
-import type * as React from 'react'
+import * as React from 'react'
+import { useState } from 'react'
 import type { PromptModelScope } from '@helmx/protocol/browser'
 import { ModelPickerControl, useHostModels } from '@helmx/plugin-client'
 import { resolveDefaultChainThinkingLevel } from '@helmx/plugin-client/pure'
 import {
+  Badge,
   Button,
   Callout,
   CopyButton,
@@ -13,11 +15,13 @@ import {
   SegmentedControl,
   Stack,
   TabCount,
+  usePersistedState,
   type ButtonProps,
   type CalloutProps,
   type HelmxIconName,
 } from '@helmx/ui'
 import { useModelPickerControlAdapter } from '../conversation/model-picker-adapter.js'
+import { parseBooleanState } from './center-utils.js'
 
 export interface SectionTitleProps { icon: HelmxIconName; label: React.ReactNode; size?: number }
 export function SectionTitle({ icon, label, size = 13 }: SectionTitleProps): React.JSX.Element {
@@ -197,5 +201,176 @@ export function CopyableCodeRow({ text, label }: { text: string; label?: string 
       <code className="code-box selectable flex-1 mono">{text}</code>
       <CopyButton text={text} label={label} />
     </Stack>
+  )
+}
+
+export interface CollapsibleSettingsGroupProps {
+  title: React.ReactNode
+  summary?: React.ReactNode
+  icon?: HelmxIconName
+  persistKey?: string
+  defaultOpen?: boolean
+  forceOpen?: boolean
+  keepMounted?: boolean
+  className?: string
+  'data-search-anchor'?: string
+  children: React.ReactNode
+}
+
+export function CollapsibleSettingsGroup({
+  title,
+  summary,
+  icon,
+  persistKey,
+  defaultOpen = false,
+  forceOpen = false,
+  keepMounted = false,
+  className,
+  'data-search-anchor': dataSearchAnchor,
+  children,
+}: CollapsibleSettingsGroupProps): React.JSX.Element {
+  const shouldPersist = persistKey !== undefined && persistKey.length > 0
+  const [localOpen, setLocalOpen] = useState(defaultOpen)
+  const [persistedOpen, setPersistedOpen] = usePersistedState<boolean>(
+    shouldPersist ? persistKey : '',
+    defaultOpen,
+    { tier: 'local', enabled: shouldPersist, parse: parseBooleanState },
+  )
+  const userOpen = shouldPersist ? persistedOpen : localOpen
+  const isOpen = forceOpen || userOpen
+  const toggle = () => {
+    const next = !userOpen
+    if (shouldPersist) setPersistedOpen(next)
+    else setLocalOpen(next)
+  }
+
+  return (
+    <div
+      className={['center-collapsible', className].filter(Boolean).join(' ')}
+      data-open={isOpen ? 'true' : 'false'}
+      data-search-anchor={dataSearchAnchor}
+    >
+      <button
+        type="button"
+        className="center-collapsible-toggle"
+        aria-expanded={isOpen}
+        onClick={toggle}
+      >
+        <HelmxIcon name={isOpen ? 'chevron-down' : 'chevron-right'} size={13} className="center-collapsible-chevron" />
+        {icon && <HelmxIcon name={icon} size={13} className="center-collapsible-icon" />}
+        <span className="center-collapsible-title">{title}</span>
+        {summary !== undefined && <span className="center-collapsible-summary">{summary}</span>}
+      </button>
+      {keepMounted ? (
+        <div className="center-collapsible-body" hidden={!isOpen}>
+          {children}
+        </div>
+      ) : (
+        isOpen && <div className="center-collapsible-body">{children}</div>
+      )}
+    </div>
+  )
+}
+
+export type OverrideChainLayerKind = 'global' | 'profile' | 'session' | 'temp'
+export type OverrideChainLayerState = 'active' | 'overridden' | 'unset' | 'summary'
+
+export interface OverrideChainLayer {
+  id: OverrideChainLayerKind
+  label: string
+  value?: string
+  detail?: string
+  state: OverrideChainLayerState
+}
+
+export interface OverrideChainStripProps {
+  title?: React.ReactNode
+  effectiveLabel?: React.ReactNode
+  effectiveValue?: React.ReactNode
+  effectiveSourceBadge?: React.ReactNode
+  layers: ReadonlyArray<OverrideChainLayer>
+  className?: string
+}
+
+export function OverrideChainStrip({
+  title,
+  effectiveLabel,
+  effectiveValue,
+  effectiveSourceBadge,
+  layers,
+  className,
+}: OverrideChainStripProps): React.JSX.Element {
+  return (
+    <div className={['center-override-chain', className].filter(Boolean).join(' ')}>
+      {(title !== undefined || effectiveValue !== undefined) && (
+        <div className="center-override-header">
+          {title !== undefined && <span className="center-override-title">{title}</span>}
+          {effectiveValue !== undefined && (
+            <div className="center-override-effective">
+              {effectiveLabel !== undefined && <span className="text-subtle">{effectiveLabel}</span>}
+              <span className="mono selectable center-override-effective-val">{effectiveValue}</span>
+              {effectiveSourceBadge}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="center-override-layers" role="list">
+        {layers.map((layer, index) => (
+          <React.Fragment key={layer.id}>
+            {index > 0 && (
+              <HelmxIcon name="chevron-right" size={11} className="center-override-sep" aria-hidden />
+            )}
+            <div
+              role="listitem"
+              data-layer={layer.id}
+              data-layer-state={layer.state}
+              className={`center-override-layer is-${layer.state}`}
+              title={layer.detail}
+            >
+              <span className="center-override-layer-label">{layer.label}</span>
+              {layer.value !== undefined && layer.value !== '' && (
+                <span className="center-override-layer-value mono truncate">{layer.value}</span>
+              )}
+            </div>
+          </React.Fragment>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+export interface GuidedStepItem {
+  id: string
+  label: string
+  status: 'done' | 'current' | 'pending'
+  badge?: string
+  hint?: string
+}
+
+export interface GuidedStepStripProps {
+  steps: ReadonlyArray<GuidedStepItem>
+  ariaLabel?: string
+  className?: string
+}
+
+export function GuidedStepStrip({ steps, ariaLabel, className }: GuidedStepStripProps): React.JSX.Element {
+  return (
+    <ol className={['center-guided-steps', className].filter(Boolean).join(' ')} aria-label={ariaLabel}>
+      {steps.map((step, index) => (
+        <li
+          key={step.id}
+          className={`center-guided-step is-${step.status}`}
+          data-step-id={step.id}
+          data-step-status={step.status}
+          title={step.hint}
+        >
+          <span className="center-guided-step-index tabular-nums">
+            {step.status === 'done' ? <HelmxIcon name="check" size={11} /> : index + 1}
+          </span>
+          <span className="center-guided-step-label">{step.label}</span>
+          {step.status === 'current' && step.badge !== undefined && <Badge tone="accent">{step.badge}</Badge>}
+        </li>
+      ))}
+    </ol>
   )
 }
