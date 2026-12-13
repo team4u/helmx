@@ -50,8 +50,8 @@ export const conversationMessages = {
   'conv.queued.continueFailedTitle': { en: 'Failed to send queued messages', 'zh-CN': '发送排队消息失败' },
   'conv.queued.flushNow': { en: 'Steer', 'zh-CN': '转为插话' },
   'conv.queued.flushNowHint': {
-    en: 'Deliver this report at the next step boundary',
-    'zh-CN': '当前步骤结束后发送这条汇报',
+    en: 'Deliver this message at the next step boundary',
+    'zh-CN': '当前步骤结束后发送这条消息',
   },
   'conv.queued.flushFailed': { en: 'Failed to switch to steer', 'zh-CN': '转为插话失败' },
 

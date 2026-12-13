@@ -5,7 +5,7 @@
  *   失败显式通知，不静默、不抛出；
  * - withdrawQueuedForEdit：撤回排队输入并转入编辑——withdrawn 回填原文本，
  *   already_placed / settled 以落库 entryId 原地编辑，其余状态警告提示；
- * - promoteQueued：将排队中的 `followUp`（如后台 agent 汇报）就地提升为 `steer`；
+ * - promoteQueued：将排队中的 `followUp`（人类消息、子代理汇报或触发器输入）就地提升为 `steer`；
  * - continueTurn：基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）；
  * - clearTurnError：忽略当前回合失败（PATCH clearError，清除该会话所有报错表现；失败显式通知）；
  * - regenerateTurn：一键原地重发最近一条可编辑人类消息。
@@ -32,7 +32,7 @@ export interface TimelineEntryActions {
   withdrawQueuedForEdit: (subId: string, target: EditRequestTarget) => Promise<void>
   /** 直接丢弃排队输入（不回填草稿、不弹编辑；失败或已执行时显式通知）。 */
   discardQueued: (subId: string) => Promise<void>
-  /** 将排队中的 `followUp`（如后台 agent 汇报）就地提升为 `steer`，在下一工具步骤边界立即注入。 */
+  /** 将排队中的 `followUp` 就地提升为 `steer`，在下一工具步骤边界立即注入。 */
   promoteQueued: (subId: string) => Promise<void>
   /** 基于当前进度原地续跑（调用 /continue，不回滚历史、不新增用户消息；失败显式通知）。 */
   continueTurn: (errorTitle?: string) => Promise<void>
@@ -209,7 +209,16 @@ export function useTimelineEntryActions(
       return
     }
     try {
-      await conversationsApi.promote(targetConversationId, numericId)
+      const res = await conversationsApi.promote(targetConversationId, numericId)
+      if (res !== undefined && res.status !== 'promoted' && res.status !== 'already_steer') {
+        pushNotice({
+          type: 'notification',
+          level: 'warning',
+          title: t('conv.withdraw.cannotTitle'),
+          body: t('conv.withdraw.enteredExecutionBody', { status: res.status }),
+          target: { kind: 'conversation', conversationId: targetConversationId },
+        })
+      }
     } catch (err) {
       pushNotice({
         type: 'notification',
