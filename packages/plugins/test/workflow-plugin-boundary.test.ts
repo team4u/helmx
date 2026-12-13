@@ -5,8 +5,15 @@
  */
 import { test, beforeEach, type TestContext } from 'vitest'
 import assert from 'node:assert/strict'
-import { HelmxError, type DispatchToolsCapability, type PluginDefinition,
-  type PluginToolContext } from '@helmx/protocol'
+import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  HelmxError,
+  createExternalMcpActionToolResolver,
+  type DispatchToolsCapability,
+  type ExternalAgentContextCapability,
+  type PluginDefinition,
+  type PluginToolContext,
+} from '@helmx/protocol'
 import {
   CONVERSATION_DEPTH_CAPABILITY_ID,
   DISPATCH_TOOLS_CAPABILITY_ID,
@@ -31,6 +38,7 @@ import {
   MemorySessionDocStore,
   assertNoUnhandledRejection,
   assertRejectsCode,
+  makeConversationSummary,
   useTempDir,
 } from './helpers/plugin-test-env.js'
 import { WorkflowPluginBackendStub } from './helpers/workflow-plugin-host-harness.js'
@@ -637,4 +645,90 @@ test('before_turn 叶子会话剥离集合只取 helmx.dispatch-tools 能力清�
   assert.equal(topLevel?.action, 'transform')
   assert.deepEqual((topLevel?.action === 'transform' ? topLevel.value.tools : []).map((tool) => tool.name),
     tools.map((tool) => tool.name))
+})
+
+test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: workflow 仅对受管分叉子会话返回 workflow.forked_context（session_open, priority 50）', async (t) => {
+  const host = makeHost(t)
+  await host.register(createWorkflowPlugin())
+  const providers = host.consumeCapability<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID)
+  const wfProvider = providers.find((entry) => entry.pluginId === WORKFLOW_PLUGIN_ID)
+  assert.ok(wfProvider !== undefined, 'builtin:workflow must provide HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID')
+  const cap = wfProvider.impl
+  const mcp = createExternalMcpActionToolResolver([], false)
+
+  // Seed child conversations #3 (forked) and #4 (non-forked) and register via agent_spawn hook
+  const forkedChild = makeConversationSummary({ id: 3, parentConversationId: 1 })
+  const normalChild = makeConversationSummary({ id: 4, parentConversationId: 1 })
+  backend.conversations.set(forkedChild.id, forkedChild)
+  backend.conversations.set(normalChild.id, normalChild)
+
+  await host.runHookAround(
+    'agent_spawn',
+    {
+      parentConversationId: 1,
+      prompt: 'forked child task',
+      fork: true,
+      onResolved: () => {},
+    },
+    async (req) => {
+      req.onResolved?.({ executionId: 'exec-forked', conversationId: forkedChild.id, nodeId: 'local', effectiveCwd: '/repo' })
+      return 'ok'
+    },
+  )
+  await host.runHookAround(
+    'agent_spawn',
+    {
+      parentConversationId: 1,
+      prompt: 'normal child task',
+      fork: false,
+      onResolved: () => {},
+    },
+    async (req) => {
+      req.onResolved?.({ executionId: 'exec-normal', conversationId: normalChild.id, nodeId: 'local', effectiveCwd: '/repo' })
+      return 'ok'
+    },
+  )
+
+  const forkedBlocks = await cap.buildContext({
+    conversation: forkedChild,
+    nodeId: 'local',
+    cwd: '/repo',
+    isTopLevel: false,
+    readOnly: false,
+    mcp,
+  })
+  assert.equal(forkedBlocks.length, 1)
+  assert.equal(forkedBlocks[0]!.id, 'workflow.forked_context')
+  assert.equal(forkedBlocks[0]!.scope, 'session_open')
+  assert.equal(forkedBlocks[0]!.priority, 50)
+  assert.equal(forkedBlocks[0]!.text, WORKFLOW_FORKED_CONTEXT_SECTION)
+  for (const forbidden of ['update_memory', 'run_action', 'load_skill', 'ask_user', 'plan_save', 'plan_propose', '<available_actions>']) {
+    assert.equal(forkedBlocks[0]!.text.includes(forbidden), false)
+  }
+
+  // Non-forked managed subagent -> []
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: normalChild,
+      nodeId: 'local',
+      cwd: '/repo',
+      isTopLevel: false,
+      readOnly: false,
+      mcp,
+    }),
+    [],
+  )
+
+  // Unmanaged top-level conversation -> []
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: backend.getConversation(1),
+      nodeId: 'local',
+      cwd: '/repo',
+      isTopLevel: true,
+      readOnly: false,
+      mcp,
+    }),
+    [],
+  )
 })

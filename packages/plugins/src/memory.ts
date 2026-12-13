@@ -3,10 +3,15 @@
  * (L0 `MEMORY.md`, L1 `memory/<topic>.md`, `update_memory`, compaction + daily Dream).
  */
 import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   PROFILE_DETAIL_SECTION_SLOT,
   SCHEMA_PRIMITIVES,
   s,
+  type ExternalAgentContextCapability,
+  type ExternalAgentContextContribution,
+  type ExternalAgentContextMcpInfo,
+  type ExternalAgentMcpActionTool,
   type HelmxHostProfilesPort,
   type Infer,
   type PluginActionContext,
@@ -107,6 +112,7 @@ export interface MemoryPluginDoc {
 }
 
 const MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters; use update_memory(mode='replace') to consolidate and trim memory ]`
+const EXTERNAL_MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters ]`
 const MEMORY_USAGE_NOTE = `Follow <memory> rules by default (user overrides). Call \`update_memory\` only for explicit remember/forget or corrections (Dream handles turns); prefer \`mode="replace"\` when updating rules (read L1 via \`builtin:memory.get\` first). L0 <=${MAX_MEMORY_CHARS}, L1 \`target="<slug>"\` <=8k; skip transient/repo facts.`
 
 const OPT_PROFILE_ID = s.optional(SCHEMA_PRIMITIVES.nonEmptyString)
@@ -251,6 +257,51 @@ const buildTopicsSectionText = (topics: MemoryTopicSummary[]): string =>
   [
     '<memory_topics>',
     'When the task involves any topic below and its details are not yet in this conversation, read it first via `run_action({ actionId: "builtin:memory.get", input: { topic: "<topic>" } })` (or search across memories via `builtin:memory.search`) instead of guessing:',
+    ...topics.map((t) => `- \`${t.topic}\`: ${collapseTopicDescription(t.description) || t.topic}`),
+    '</memory_topics>',
+  ].join('\n')
+
+function formatExternalMcpTool(tool: ExternalAgentMcpActionTool): string {
+  return tool.kind === 'direct'
+    ? tool.toolName
+    : `${tool.metaToolName}({ actionId: "${tool.actionId}", ... })`
+}
+
+function buildExternalMemoryMcpGuideLines(mcp: ExternalAgentContextMcpInfo): string[] {
+  if (!mcp.connected) return []
+  const getTool = mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.get`)
+  const searchTool = mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.search`)
+  const setTool = mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.set`)
+  const deleteTool = mcp.resolveActionTool(`${MEMORY_PLUGIN_ID}.delete`)
+  const lines: string[] = []
+  if (getTool !== undefined && searchTool !== undefined) {
+    lines.push(
+      `To read L1 topic bodies (\`topic: "<slug>"\`), call \`${formatExternalMcpTool(getTool)}\`; to search across memories, call \`${formatExternalMcpTool(searchTool)}\`.`,
+    )
+  } else if (getTool !== undefined) {
+    lines.push(`To read L1 topic bodies (\`topic: "<slug>"\`), call \`${formatExternalMcpTool(getTool)}\`.`)
+  } else if (searchTool !== undefined) {
+    lines.push(`To search across memories, call \`${formatExternalMcpTool(searchTool)}\`.`)
+  }
+  if (setTool !== undefined && deleteTool !== undefined) {
+    lines.push(
+      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` (or delete topics via \`${formatExternalMcpTool(deleteTool)}\`) rather than only agent-local memory.`,
+    )
+  } else if (setTool !== undefined) {
+    lines.push(
+      `When not in read-only mode, on explicit user requests to remember, forget, or correct durable cross-session preferences, update Helmx Profile memory via \`${formatExternalMcpTool(setTool)}\` rather than only agent-local memory.`,
+    )
+  } else if (deleteTool !== undefined) {
+    lines.push(
+      `When not in read-only mode, on explicit user requests to forget a durable topic preference, remove it from Helmx Profile memory via \`${formatExternalMcpTool(deleteTool)}\` rather than only agent-local memory.`,
+    )
+  }
+  return lines
+}
+
+const buildExternalTopicsSectionText = (topics: readonly MemoryTopicSummary[]): string =>
+  [
+    '<memory_topics>',
     ...topics.map((t) => `- \`${t.topic}\`: ${collapseTopicDescription(t.description) || t.topic}`),
     '</memory_topics>',
   ].join('\n')
@@ -467,6 +518,34 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         },
       })
 
+      const loadProfileMemoryForPrompt = async (
+        profileId: string,
+      ): Promise<{ rawMemory: string; missingAfterInit: boolean }> => {
+        try {
+          const rawMemory = await store.getMemory(profileId)
+          missingNotified.delete(profileId)
+          if (!isInitialized(profileId)) markInitialized(profileId)
+          return { rawMemory, missingAfterInit: false }
+        } catch (err) {
+          if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
+          if (!isInitialized(profileId)) {
+            const rawMemory = await store.ensureMemory(profileId)
+            markInitialized(profileId)
+            return { rawMemory, missingAfterInit: false }
+          }
+          if (!missingNotified.has(profileId)) {
+            await ctx.host.emitEvent('notification', {
+              type: 'notification',
+              level: 'warning',
+              title: `Long-term memory file missing: ${profileId}/MEMORY.md`,
+              body: `Profile '${profileId}' MEMORY.md once existed but was deleted externally; this turn proceeds without memory and self-heals after the next update_memory write or file restoration`,
+            })
+            missingNotified.add(profileId)
+          }
+          return { rawMemory: '', missingAfterInit: true }
+        }
+      }
+
       ctx.hook.onBeforeTurn(async (turn) => {
         const profileId = turn.conversation.profileId
         if (!isEnabled(profileId) || !isMemorySessionEligible(turn.conversation)) {
@@ -474,31 +553,12 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
           return { action: 'transform', value: { ...turn, tools: turn.tools.filter((t) => t.name !== 'update_memory') } }
         }
         const sections = [...turn.sections]
-        let rawMemory = ''
-        try {
-          rawMemory = await store.getMemory(profileId)
-          missingNotified.delete(profileId)
-          if (!isInitialized(profileId)) markInitialized(profileId)
-        } catch (err) {
-          if (!(err instanceof HelmxError && err.code === 'not_found')) throw err
-          if (!isInitialized(profileId)) {
-            rawMemory = await store.ensureMemory(profileId)
-            markInitialized(profileId)
-          } else {
-            if (!missingNotified.has(profileId)) {
-              await ctx.host.emitEvent('notification', {
-                type: 'notification',
-                level: 'warning',
-                title: `Long-term memory file missing: ${profileId}/MEMORY.md`,
-                body: `Profile '${profileId}' MEMORY.md once existed but was deleted externally; this turn proceeds without memory and self-heals after the next update_memory write or file restoration`,
-              })
-              missingNotified.add(profileId)
-            }
-            sections.push({
-              id: 'memory.assets-missing',
-              text: `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${profileId}/MEMORY.md existed but was deleted).\nPlease remind the user to check the profiles directory or rebuild via update_memory; until then you have no long-term memory.\n</memory_assets_missing>`,
-            })
-          }
+        const { rawMemory, missingAfterInit } = await loadProfileMemoryForPrompt(profileId)
+        if (missingAfterInit) {
+          sections.push({
+            id: 'memory.assets-missing',
+            text: `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${profileId}/MEMORY.md existed but was deleted).\nPlease remind the user to check the profiles directory or rebuild via update_memory; until then you have no long-term memory.\n</memory_assets_missing>`,
+          })
         }
         if (rawMemory.trim()) {
           const memory = rawMemory.length > MAX_MEMORY_CHARS ? `${rawMemory.slice(0, MAX_MEMORY_CHARS)}${MEMORY_TRUNCATION_NOTE}` : rawMemory
@@ -509,6 +569,55 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
         const topics = await store.listTopics(profileId)
         if (topics.length > 0) sections.push({ id: 'memory.topics', text: buildTopicsSectionText(topics) })
         return { action: 'transform', value: { ...turn, sections } }
+      })
+
+      ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+        async buildContext(input) {
+          const profileId = input.conversation.profileId
+          if (!input.isTopLevel || !isEnabled(profileId) || !isMemorySessionEligible(input.conversation)) {
+            return []
+          }
+          const contributions: ExternalAgentContextContribution[] = []
+          const { rawMemory, missingAfterInit } = await loadProfileMemoryForPrompt(profileId)
+          if (missingAfterInit) {
+            contributions.push({
+              id: 'memory.assets-missing',
+              scope: 'session_open',
+              priority: 100,
+              text: `<memory_assets_missing>\n[Warning] Long-term memory asset missing (${profileId}/MEMORY.md existed but was deleted).\nPlease remind the user to check the profiles directory or restore ${profileId}/MEMORY.md; until then you have no long-term memory.\n</memory_assets_missing>`,
+            })
+          }
+          const mcpGuideLines = buildExternalMemoryMcpGuideLines(input.mcp)
+          const hasMemory = rawMemory.trim().length > 0
+          if (hasMemory) {
+            const boundedMemory =
+              rawMemory.length > MAX_MEMORY_CHARS
+                ? `${rawMemory.slice(0, MAX_MEMORY_CHARS)}${EXTERNAL_MEMORY_TRUNCATION_NOTE}`
+                : rawMemory
+            const text =
+              mcpGuideLines.length > 0
+                ? `<memory>\n${boundedMemory}\n</memory>\n${mcpGuideLines.join('\n')}`
+                : `<memory>\n${boundedMemory}\n</memory>`
+            contributions.push({ id: 'memory.content', scope: 'session_open', priority: 100, text })
+          } else if (mcpGuideLines.length > 0) {
+            contributions.push({
+              id: 'memory.guide',
+              scope: 'session_open',
+              priority: 100,
+              text: `<memory_guide>\n${mcpGuideLines.join('\n')}\n</memory_guide>`,
+            })
+          }
+          const topics = await store.listTopics(profileId)
+          if (topics.length > 0) {
+            contributions.push({
+              id: 'memory.topics',
+              scope: 'session_open',
+              priority: 100,
+              text: buildExternalTopicsSectionText(topics),
+            })
+          }
+          return contributions
+        },
       })
 
       ctx.tool<Infer<typeof UPDATE_MEMORY_INPUT_SCHEMA>>({

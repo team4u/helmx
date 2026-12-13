@@ -1,7 +1,15 @@
 /**
  * builtin:swarm — on-demand single-board multi-agent peer collaboration plugin.
  */
-import { HelmxError, type ConversationSummary, type DispatchToolsCapability, type MaybePromise, type PluginDefinition } from '@helmx/protocol'
+import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  HelmxError,
+  type ConversationSummary,
+  type DispatchToolsCapability,
+  type ExternalAgentContextCapability,
+  type MaybePromise,
+  type PluginDefinition,
+} from '@helmx/protocol'
 import { loadManagedSkillAsset, resolvePluginClientAssets } from './asset-paths.js'
 import { asDeletedConversationId, createKeyedQueue, getConversationOrUndefined, reportPluginError } from './shared-helpers.js'
 import {
@@ -12,6 +20,7 @@ import {
   type PlanningOrchestrationToolsCapability,
 } from './contracts.js'
 import {
+  ACTIVE_SWARM_GROUP_SECTION_ID,
   BOARD_BADGES_DOC_NAME, BOARD_VIEW_DOC_NAME, INDEX_DOC_NAME, SWARM_PLUGIN_ID, SWARM_SKILL_ID, SWARM_TOOL_NAMES,
   asConversationUpsertEvent, assertIndexDoc, coordinatorActiveSpawnError,
   memberRuntimeKeyOf, nativeRuntimeKey, resolveSwarmConfig,
@@ -21,7 +30,11 @@ import {
 import { createCollabGroupRuntime } from './swarm/group-store.js'
 import { registerSwarmActions } from './swarm/actions.js'
 import { isWorkerBusy } from './swarm/actions-group.js'
-import { registerSwarmHooks } from './swarm/hooks.js'
+import {
+  activeSwarmGroupExternalCoordinatorSection,
+  activeSwarmGroupExternalWorkerSection,
+  registerSwarmHooks,
+} from './swarm/hooks.js'
 import { registerSwarmUi } from './swarm/ui.js'
 
 const DEFAULT_ABORT_SETTLE_TIMEOUT_MS = 5_000
@@ -195,6 +208,58 @@ export function createSwarmPlugin(): PluginDefinition {
           return participant?.role === 'worker' ? SWARM_WORKER_EXTRA_MCP_ACTIONS : []
         },
       })
+      ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+        buildContext(input) {
+          if (!active) return []
+          const activeCoordGroup = groupsRuntime.findActiveGroupByCoordinator(input.conversation.id)
+          if (activeCoordGroup !== undefined) {
+            return [
+              {
+                id: ACTIVE_SWARM_GROUP_SECTION_ID,
+                scope: 'turn_constraint',
+                priority: 80,
+                text: activeSwarmGroupExternalCoordinatorSection(activeCoordGroup.id, {
+                  maxWorkers: getConfig().maxWorkersPerGroup,
+                  ...(input.mcp.connected
+                    ? {
+                        skillsReadTool: input.mcp.resolveActionTool('core:skills.read'),
+                        dispatchTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.dispatch_worker`),
+                        archiveTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.archive_worker`),
+                        closeTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.close_group`),
+                        boardReadTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_read`),
+                        boardStatusTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_status`),
+                        inspectTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.inspect_worker`),
+                      }
+                    : {}),
+                }),
+              },
+            ]
+          }
+          const participant = groupsRuntime.findGroupByParticipant(input.conversation.id)
+          if (participant?.role === 'worker') {
+            return [
+              {
+                id: ACTIVE_SWARM_GROUP_SECTION_ID,
+                scope: 'session_open',
+                priority: 80,
+                text: activeSwarmGroupExternalWorkerSection(
+                  participant.group.id,
+                  participant.member.name,
+                  participant.member.access,
+                  participant.member.isolation,
+                  {
+                    forked: participant.member.forked === true,
+                    ...(input.mcp.connected
+                      ? { boardPostTool: input.mcp.resolveActionTool(`${SWARM_PLUGIN_ID}.board_post`) }
+                      : {}),
+                  },
+                ),
+              },
+            ]
+          }
+          return []
+        },
+      })
       registerSwarmHooks(ctx, coordinator)
       registerSwarmUi(ctx)
 
@@ -315,5 +380,10 @@ export {
   shouldFlushCoordinatorReport, findIdleCatchupAnchorPost, synthesizeHeadline, synthesizeBoardView,
 } from './swarm/board-router.js'
 export { evaluateSilentExit, diagnoseStallRootCause, computeStallWatermark, evaluateGroupQuiescence } from './swarm/board-stall.js'
-export { activeSwarmGroupCoordinatorSection, activeSwarmGroupWorkerSection } from './swarm/hooks.js'
+export {
+  activeSwarmGroupCoordinatorSection,
+  activeSwarmGroupExternalCoordinatorSection,
+  activeSwarmGroupExternalWorkerSection,
+  activeSwarmGroupWorkerSection,
+} from './swarm/hooks.js'
 export { registerSwarmUi } from './swarm/ui.js'

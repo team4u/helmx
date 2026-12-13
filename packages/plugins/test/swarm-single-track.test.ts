@@ -19,10 +19,14 @@ import { makeConversationSummary, useTempDir } from './helpers/plugin-test-env.j
 import { makeFakeSwarmCtx } from './helpers/swarm-unit-harness.js'
 import { CLIENT_SHARED_GLOBALS, compilePluginClientModule } from '@helmx/plugin-build'
 import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
+  createExternalMcpActionToolResolver,
   validateOrThrow,
   type ConversationSummary,
+  type ExternalAgentContextCapability,
   type HelmxPluginContext,
+  type McpProjectableAction,
   type ModelCatalog,
   type PluginClientContext as PluginClientContextType,
   type Profile,
@@ -989,4 +993,289 @@ test('swarm-single-track: UI models and rendered SwarmWorkbenchPanel / SwarmActi
   await act(async () => { root.unmount() })
   void BOARD_BADGES_DOC_NAME
   void nativeRuntimeKey
+})
+
+test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: swarm provides worker session_open and coordinator turn_constraint with MCP projection and zero load_skill/run_action', async (t) => {
+  const dataDir = useTempDir(t, 'helmx-swarm-ext-ctx-')
+  const provided = new Map<string, unknown>()
+  let serviceSpec: { start(): Promise<void>; stop(): Promise<void> } | undefined
+  const convs = new Map<number, ConversationSummary>([
+    [10, makeConversationSummary({ id: 10, title: 'Coord', tags: [COORDINATOR_TAG] })],
+    [11, makeConversationSummary({ id: 11, title: 'Active Worker', tags: [WORKER_TAG] })],
+    [12, makeConversationSummary({ id: 12, title: 'Readonly Forked Worker', tags: [WORKER_TAG] })],
+    [13, makeConversationSummary({ id: 13, title: 'Archived Worker', tags: ['swarm-worker-archived'] })],
+    [99, makeConversationSummary({ id: 99, title: 'Unrelated' })],
+  ])
+
+  const groupId = 'grp_ext_ctx'
+  const groupDir = join(dataDir, 'groups', groupId)
+  mkdirSync(groupDir, { recursive: true })
+  const record: CollabGroupRecord = {
+    id: groupId,
+    title: 'External Context Squad',
+    coordinatorConversationId: 10,
+    status: 'active',
+    members: [
+      {
+        name: 'author',
+        conversationId: 11,
+        profileId: 'assistant',
+        access: 'readwrite',
+        isolation: 'worktree',
+        nodeId: 'local',
+        cwd: dataDir,
+        lifecycle: 'active',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+        createdAt: 1000,
+      },
+      {
+        name: 'verifier',
+        conversationId: 12,
+        profileId: 'assistant',
+        access: 'readonly',
+        isolation: 'inherit',
+        forked: true,
+        nodeId: 'local',
+        cwd: dataDir,
+        lifecycle: 'active',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+        createdAt: 1000,
+      },
+      {
+        name: 'retired',
+        conversationId: 13,
+        profileId: 'assistant',
+        access: 'readonly',
+        isolation: 'inherit',
+        nodeId: 'local',
+        cwd: dataDir,
+        lifecycle: 'archived',
+        readCursorSeq: 0,
+        pendingWakeupSeq: 0,
+        createdAt: 1000,
+        archivedAt: 2000,
+      },
+    ],
+    headSeq: 0,
+    coordinatorNotifiedSeq: 0,
+    coordinatorPendingSeq: 0,
+    createdAt: 1000,
+    updatedAt: 1000,
+  }
+  writeFileSync(join(groupDir, 'meta.json'), JSON.stringify(record), 'utf8')
+  writeFileSync(join(groupDir, 'board.jsonl'), '', 'utf8')
+
+  const docs = new Map<string, unknown>()
+  const sessionDocs = new Map<string, unknown>()
+  const fakePluginCtx = {
+    dataDir,
+    getConfig: () => ({ maxWorkersPerGroup: 6 }),
+    configSchema: () => {},
+    doc: (name: string, init: unknown) => ({
+      get: () => (docs.has(name) ? docs.get(name) : init),
+      set: (v: unknown) => { docs.set(name, v) },
+    }),
+    sessionDoc: (name: string, init: unknown) => ({
+      get: (cid: number) => (sessionDocs.has(`${name}:${cid}`) ? sessionDocs.get(`${name}:${cid}`) : init),
+      set: (cid: number, v: unknown) => { sessionDocs.set(`${name}:${cid}`, v) },
+    }),
+    action: () => {},
+    provide: (capId: string, impl: unknown) => { provided.set(capId, impl) },
+    consume: (capId: string) =>
+      provided.has(capId) ? [{ pluginId: SWARM_PLUGIN_ID, impl: provided.get(capId) }] : [],
+    hook: { onInput: () => {}, onBeforeTurn: () => {}, onAgentSpawn: () => {}, onTurnSettled: () => {} },
+    ui: {
+      toolView: () => {}, slot: () => {}, workbenchPanel: () => {},
+      timelineRenderer: () => {}, composerCompleter: () => {},
+    },
+    service: (spec: { start(): Promise<void>; stop(): Promise<void> }) => { serviceSpec = spec },
+    host: {
+      isClosing: false,
+      redact: (s: string) => s,
+      withFileLock: async <T>(_p: string, fn: () => Promise<T>) => fn(),
+      atomicWriteFile: async (p: string, c: string) => writeFileSync(p, c, 'utf8'),
+      manageConversation: () => () => {},
+      onEvent: () => () => {},
+      listConversations: () => [...convs.values()],
+      getConversation: (id: number) => {
+        const c = convs.get(id)
+        if (!c) throw new HelmxError('not_found', `conv #${id} missing`, 404)
+        return c
+      },
+      updateConversation: async () => {},
+      skills: { ensureSkill: async () => {}, list: async () => [] },
+      listPlugins: () => [{ id: SWARM_PLUGIN_ID, enabled: true, status: 'active' }],
+      listActions: () => [],
+    },
+  } as unknown as HelmxPluginContext
+
+  createSwarmPlugin().definePlugin(fakePluginCtx)
+  const cap = provided.get(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID) as ExternalAgentContextCapability | undefined
+  assert.ok(cap !== undefined, 'builtin:swarm must provide HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID')
+
+  const forbiddenNativeNames = ['load_skill', 'run_action', 'update_memory', 'ask_user', 'plan_save', 'plan_propose', '<available_actions>']
+  const assertNoNativeLeak = (text: string) => {
+    for (const token of forbiddenNativeNames) {
+      assert.equal(text.includes(token), false, `swarm external context must not leak '${token}':\n${text}`)
+    }
+  }
+
+  const directSwarmActions: McpProjectableAction[] = [
+    { pluginId: SWARM_PLUGIN_ID, id: 'dispatch_worker', exposeAsTool: true, toolName: 'swarm_dispatch_worker' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_post', exposeAsTool: true, toolName: 'swarm_board_post' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_read', exposeAsTool: true, toolName: 'swarm_board_read' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'board_status', exposeAsTool: true, toolName: 'swarm_board_status' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'inspect_worker', exposeAsTool: true, toolName: 'swarm_inspect_worker' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'archive_worker', exposeAsTool: true, toolName: 'swarm_archive_worker' },
+    { pluginId: SWARM_PLUGIN_ID, id: 'close_group', exposeAsTool: true, toolName: 'swarm_close_group' },
+    { pluginId: 'core:skills', id: 'read', exposeAsTool: false },
+  ]
+  const directMcp = createExternalMcpActionToolResolver(directSwarmActions, true)
+  const metaMcp = createExternalMcpActionToolResolver(
+    [
+      { pluginId: SWARM_PLUGIN_ID, id: 'board_post', exposeAsTool: false },
+      { pluginId: SWARM_PLUGIN_ID, id: 'dispatch_worker', exposeAsTool: false },
+      { pluginId: SWARM_PLUGIN_ID, id: 'close_group', exposeAsTool: false },
+      ...Array.from({ length: 12 }, (_, i) => ({ pluginId: 'builtin:extra', id: `act_${i}`, exposeAsTool: false })),
+    ],
+    true,
+  )
+  const disconnectedMcp = createExternalMcpActionToolResolver(directSwarmActions, false)
+
+  // Inactive guard before start()
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: convs.get(10)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: directMcp,
+    }),
+    [],
+  )
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: convs.get(11)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: false,
+      readOnly: false,
+      mcp: directMcp,
+    }),
+    [],
+  )
+
+  await serviceSpec!.start()
+  try {
+    // 1) Active worker -> session_open, priority 80, adapts direct / meta / disconnected
+    const workerDirect = await cap.buildContext({
+      conversation: convs.get(11)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: false,
+      readOnly: false,
+      mcp: directMcp,
+    })
+    assert.equal(workerDirect.length, 1)
+    assert.equal(workerDirect[0]!.scope, 'session_open')
+    assert.equal(workerDirect[0]!.priority, 80)
+    assert.ok(workerDirect[0]!.text.includes(`<active_swarm_group id="${groupId}" role="worker" name="author"`))
+    assert.ok(workerDirect[0]!.text.includes('`swarm_board_post`'))
+    assertNoNativeLeak(workerDirect[0]!.text)
+
+    const workerMeta = await cap.buildContext({
+      conversation: convs.get(12)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: false,
+      readOnly: true,
+      mcp: metaMcp,
+    })
+    assert.equal(workerMeta.length, 1)
+    assert.equal(workerMeta[0]!.scope, 'session_open')
+    assert.equal(workerMeta[0]!.priority, 80)
+    assert.ok(workerMeta[0]!.text.includes('helmx_action({ actionId: "builtin:swarm.board_post", ... })'))
+    assert.ok(workerMeta[0]!.text.includes('readonly'))
+    assert.ok(workerMeta[0]!.text.includes('Context boundary:'))
+    assertNoNativeLeak(workerMeta[0]!.text)
+
+    const workerDisconnected = await cap.buildContext({
+      conversation: convs.get(11)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: false,
+      readOnly: false,
+      mcp: disconnectedMcp,
+    })
+    assert.equal(workerDisconnected.length, 1)
+    assert.equal(workerDisconnected[0]!.text.includes('helmx_action'), false)
+    assert.equal(workerDisconnected[0]!.text.includes('swarm_board_post'), false)
+    assertNoNativeLeak(workerDisconnected[0]!.text)
+
+    // 2) Active coordinator -> turn_constraint, priority 80, concise (< 2 KiB), zero load_skill
+    const coordDirect = await cap.buildContext({
+      conversation: convs.get(10)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: directMcp,
+    })
+    assert.equal(coordDirect.length, 1)
+    assert.equal(coordDirect[0]!.scope, 'turn_constraint')
+    assert.equal(coordDirect[0]!.priority, 80)
+    assert.ok(coordDirect[0]!.text.includes(`<active_swarm_group id="${groupId}" role="coordinator" maxWorkers="6">`))
+    assert.ok(coordDirect[0]!.text.includes('`swarm_dispatch_worker`'))
+    assert.ok(coordDirect[0]!.text.includes('`swarm_close_group`'))
+    assert.ok(coordDirect[0]!.text.includes('`core_skills_read`'))
+    assert.ok(Buffer.byteLength(coordDirect[0]!.text, 'utf8') < 2048, 'coordinator turn_constraint must stay concise within budget')
+    assertNoNativeLeak(coordDirect[0]!.text)
+
+    const coordMeta = await cap.buildContext({
+      conversation: convs.get(10)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: metaMcp,
+    })
+    assert.equal(coordMeta.length, 1)
+    assert.equal(coordMeta[0]!.scope, 'turn_constraint')
+    assert.ok(coordMeta[0]!.text.includes('helmx_action({ actionId: "builtin:swarm.dispatch_worker", ... })'))
+    assert.ok(coordMeta[0]!.text.includes('helmx_action({ actionId: "builtin:swarm.close_group", ... })'))
+    assertNoNativeLeak(coordMeta[0]!.text)
+
+    // 3) Archived worker and unrelated conversation -> []
+    for (const cid of [13, 99] as const) {
+      assert.deepEqual(
+        await cap.buildContext({
+          conversation: convs.get(cid)!,
+          nodeId: 'local',
+          cwd: dataDir,
+          isTopLevel: cid === 99,
+          readOnly: false,
+          mcp: directMcp,
+        }),
+        [],
+      )
+    }
+  } finally {
+    await serviceSpec!.stop()
+  }
+
+  // Inactive after stop() -> []
+  assert.deepEqual(
+    await cap.buildContext({
+      conversation: convs.get(10)!,
+      nodeId: 'local',
+      cwd: dataDir,
+      isTopLevel: true,
+      readOnly: false,
+      mcp: directMcp,
+    }),
+    [],
+  )
 })

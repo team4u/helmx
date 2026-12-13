@@ -15,8 +15,16 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, it } from 'vitest'
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context'
 import { NodeExecutionEnv } from '@earendil-works/pi-durable/env/node'
-import { HelmxError, type AgentExecutionInfo, type AgentSpawnRequest } from '@helmx/protocol'
+import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  HelmxError,
+  createExternalMcpActionToolResolver,
+  type AgentExecutionInfo,
+  type AgentSpawnRequest,
+  type ExternalAgentContextCapability,
+} from '@helmx/protocol'
 import { deferred } from '@helmx/test-kit'
+import { WORKTREE_PLUGIN_ID } from '../src/worktree.js'
 import { extractWorktreeExecutionMeta } from '../src/contracts.js'
 import { WorktreeIsolation } from '../src/worktree/isolation.js'
 import {
@@ -30,6 +38,7 @@ import {
 import {
   createGitTemplate,
   createMemoryWorktreeKv,
+  makeConversationSummary,
   MemoryKvStore,
   type GitTemplate,
 } from './helpers/plugin-test-env.js'
@@ -508,6 +517,123 @@ describe('WorktreeIsolation：外部运行时 executionId 绑定、续接与租�
       assert.ok(
         kvStore.getParsed('builtin:worktree', AGENT_BINDINGS_KV_NAMESPACE, executionBindingKvKey('ext_swarm_worker_1')),
         '保留存活父会话 1 的 executionId 绑定',
+      )
+    } finally {
+      await close()
+    }
+  })
+
+  it('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID 按 conversationId 与 (nodeId, cwd) 返回 worktree.context，清理后返回空', async () => {
+    const dir = join(rootDir, 'ext-ctx-worktree')
+    const repoDir = gitTemplate.cloneTo(join(dir, 'repo'))
+    const kvStore = new MemoryKvStore()
+    const { host, close } = await openWorkflowPluginHost({
+      repoDir,
+      dataDir: join(dir, 'data'),
+      docs: kvStore,
+      plugins: 'worktree-only',
+    })
+    const caller = { surface: 'plugin' as const, callerPluginId: 'builtin:swarm' }
+    const mcp = createExternalMcpActionToolResolver([], false)
+    try {
+      const providers = host.consumeCapability<ExternalAgentContextCapability>(
+        HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+      )
+      const wtProvider = providers.find((p) => p.pluginId === WORKTREE_PLUGIN_ID)
+      assert.ok(wtProvider !== undefined, 'builtin:worktree must provide HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID')
+      const cap = wtProvider.impl
+
+      // No active worktree -> []
+      assert.deepEqual(
+        await cap.buildContext({
+          conversation: makeConversationSummary({ id: 1, cwd: repoDir, nodeId: 'local' }),
+          nodeId: 'local',
+          cwd: repoDir,
+          isTopLevel: true,
+          readOnly: false,
+          mcp,
+        }),
+        [],
+      )
+
+      // 1) Active worktree matched via (nodeId, cwd) when conversationId is absent on the record
+      const acquiredByLoc = (await host.invokeAction(
+        'builtin:worktree',
+        'acquire_worktree',
+        {
+          parentConversationId: 1,
+          hold: { holdId: 'ext-ctx:loc', label: 'external agent by location' },
+        },
+        {},
+        caller,
+      )) as { worktreeId: string; path: string; branch: string; nodeId: string }
+
+      const byLocBlocks = await cap.buildContext({
+        conversation: makeConversationSummary({ id: 77, cwd: acquiredByLoc.path, nodeId: acquiredByLoc.nodeId }),
+        nodeId: acquiredByLoc.nodeId,
+        cwd: acquiredByLoc.path,
+        isTopLevel: false,
+        readOnly: false,
+        mcp,
+      })
+      assert.equal(byLocBlocks.length, 1)
+      assert.equal(byLocBlocks[0]!.id, 'worktree.context')
+      assert.equal(byLocBlocks[0]!.scope, 'session_open')
+      assert.equal(byLocBlocks[0]!.priority, 60)
+      assert.ok(byLocBlocks[0]!.text.includes('<worktree_context>'))
+      assert.ok(byLocBlocks[0]!.text.includes(`- worktreeId: ${acquiredByLoc.worktreeId}`))
+      assert.ok(byLocBlocks[0]!.text.includes(`- branch: ${acquiredByLoc.branch}`))
+      for (const forbidden of ['update_memory', 'run_action', 'load_skill', 'ask_user', 'plan_save', 'plan_propose', '<available_actions>']) {
+        assert.equal(byLocBlocks[0]!.text.includes(forbidden), false)
+      }
+
+      // 2) Active worktree matched via conversationId even when cwd differs
+      const acquiredByConv = (await host.invokeAction(
+        'builtin:worktree',
+        'acquire_worktree',
+        {
+          parentConversationId: 1,
+          conversationId: 88,
+          hold: { holdId: 'ext-ctx:conv', label: 'external agent by conversationId' },
+        },
+        {},
+        caller,
+      )) as { worktreeId: string; path: string; branch: string; nodeId: string }
+
+      const byConvBlocks = await cap.buildContext({
+        conversation: makeConversationSummary({ id: 88, cwd: repoDir, nodeId: 'local' }),
+        nodeId: 'local',
+        cwd: repoDir,
+        isTopLevel: false,
+        readOnly: false,
+        mcp,
+      })
+      assert.equal(byConvBlocks.length, 1)
+      assert.equal(byConvBlocks[0]!.id, 'worktree.context')
+      assert.ok(byConvBlocks[0]!.text.includes(`- worktreeId: ${acquiredByConv.worktreeId}`))
+
+      // 3) After releasing holds and cleaning up -> []
+      for (const [worktreeId, holdId] of [
+        [acquiredByLoc.worktreeId, 'ext-ctx:loc'],
+        [acquiredByConv.worktreeId, 'ext-ctx:conv'],
+      ] as const) {
+        await host.invokeAction('builtin:worktree', 'release_worktree_hold', { worktreeId, holdId }, {}, caller)
+        const cleanupInput = await cleanupFailClosedThenProceed(
+          (inp) => host.invokeAction('builtin:worktree', 'cleanup_worktree', inp),
+          { worktreeId, deleteBranch: true },
+        )
+        await host.invokeAction('builtin:worktree', 'cleanup_worktree', cleanupInput)
+      }
+      assert.deepEqual(
+        await cap.buildContext({
+          conversation: makeConversationSummary({ id: 88, cwd: acquiredByConv.path, nodeId: 'local' }),
+          nodeId: 'local',
+          cwd: acquiredByConv.path,
+          isTopLevel: false,
+          readOnly: false,
+          mcp,
+        }),
+        [],
       )
     } finally {
       await close()

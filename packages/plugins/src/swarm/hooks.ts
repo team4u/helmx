@@ -3,6 +3,7 @@ import {
   isPluginSummaryActive,
   isSkillAvailable,
   parseLeadingSkillInvocations,
+  type ExternalAgentMcpActionTool,
   type HelmxPluginContext,
 } from '@helmx/protocol'
 import {
@@ -23,11 +24,11 @@ import {
   nativeRuntimeKey,
   type SwarmCoordinator,
 } from './contracts.js'
-import { activeSwarmGroupWorkerSection } from './board-router.js'
+import { activeSwarmGroupExternalWorkerSection, activeSwarmGroupWorkerSection } from './board-router.js'
 import { checkCoordinatorEligibility, ensureCoordinatorGroup, getInflightGroupCreation } from './actions.js'
 import { collectMemberLastReplySummary } from './recovery.js'
 
-export { activeSwarmGroupWorkerSection }
+export { activeSwarmGroupExternalWorkerSection, activeSwarmGroupWorkerSection }
 
 const INELIGIBLE_SWARM_SLASH_REASON =
   '不能在子成员或后台会话中使用 /skill:swarm 发起协同，请在顶层对话输入 /skill:swarm <任务>'
@@ -61,6 +62,53 @@ export function activeSwarmGroupCoordinatorSection(
     `2. Do not write business code or sit inside long blocking builds yourself; stay on the single Swarm track while this group is active and delegate all implementation, deep reconnaissance ("readonly" scouts), blind verification, and integration checks through swarm_dispatch_worker on the shared board (never mix external subagents or workflows while active; quick read-only lookups to size and split the work are fine). Dynamically decide the squad for the task itself (never follow fixed role-name templates): choose worker count, lowercase names, directory access ("readwrite" / "readonly"), workspace isolation ("worktree" / "inherit"), optional wake: false for standby roles (e.g. pre-positioning a readonly/inherit verifier alongside an active author so peer handoff wakes it with zero coordinator bounce), and optional profileId / model via swarm_dispatch_worker, writing self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator) and recovering or tuning workers in place via swarm_switch_worker_model / swarm_abort_worker (swarm_switch_worker_model supports live hot-switch on working workers and restart: true).${capSentence}`,
     '3. Workers dispatched via swarm_dispatch_worker run asynchronously in the background: finish your turn to respond to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically whenever a worker posts to coordinator with wake=true (mid-flight review/handoff/brief/comment wakes immediately even while the sender keeps working; per-slice done wakes as soon as that sender settles without waiting for slower peers) or on any blocker / group-wide stall. Use swarm_board_read / swarm_board_status / swarm_inspect_worker only on demand (after a report, when the user asks, before merge/close, or to inspect a suspected stuck/blocked worker), cite #seq pointers in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.',
     '4. When all slices pass verification, merge worktree branches and call swarm_close_group (or pass keepWorktree: true to release holds while preserving unmerged branches; force: true closes past the uncommitted/unmerged guard and discards such content).',
+    '</active_swarm_group>',
+  ].join('\n')
+}
+
+function formatExternalCoordinatorTool(tool: ExternalAgentMcpActionTool | undefined, fallback: string): string {
+  if (tool === undefined) return fallback
+  return tool.kind === 'direct'
+    ? `\`${tool.toolName}\``
+    : `\`${tool.metaToolName}({ actionId: "${tool.actionId}", ... })\``
+}
+
+/** Concise per-turn coordinator collaboration rules for external agents (zero native-only tool names). */
+export function activeSwarmGroupExternalCoordinatorSection(
+  groupId: string,
+  options?: {
+    maxWorkers?: number
+    skillsReadTool?: ExternalAgentMcpActionTool
+    dispatchTool?: ExternalAgentMcpActionTool
+    archiveTool?: ExternalAgentMcpActionTool
+    closeTool?: ExternalAgentMcpActionTool
+    boardReadTool?: ExternalAgentMcpActionTool
+    boardStatusTool?: ExternalAgentMcpActionTool
+    inspectTool?: ExternalAgentMcpActionTool
+  },
+): string {
+  const maxWorkers = options?.maxWorkers
+  const maxWorkersAttr = maxWorkers !== undefined ? ` maxWorkers="${maxWorkers}"` : ''
+  const dispatchRef = formatExternalCoordinatorTool(options?.dispatchTool, 'swarm worker dispatch')
+  const archiveRef = formatExternalCoordinatorTool(options?.archiveTool, 'worker archiving')
+  const closeRef = formatExternalCoordinatorTool(options?.closeTool, 'closing the swarm group')
+  const inspectRefs = [options?.boardReadTool, options?.boardStatusTool, options?.inspectTool]
+    .filter((tool): tool is ExternalAgentMcpActionTool => tool !== undefined)
+    .map((tool) => formatExternalCoordinatorTool(tool, ''))
+  const inspectPhrase = inspectRefs.length > 0 ? inspectRefs.join(' / ') : 'board read/status/inspect actions'
+  const capSentence =
+    maxWorkers !== undefined
+      ? ` Keep concurrent active workers within ${maxWorkers}; batch larger workloads and release idle finished slots via ${archiveRef}.`
+      : ''
+  const skillHint =
+    options?.skillsReadTool !== undefined
+      ? ` Read the "${SWARM_SKILL_ID}" skill via ${formatExternalCoordinatorTool(options.skillsReadTool, '')} (id: "${SWARM_SKILL_ID}") if you need the full blackboard SOP.`
+      : ''
+  return [
+    `<active_swarm_group id="${escapeXml(groupId)}" role="coordinator"${maxWorkersAttr}>`,
+    `1. Stay on the single Swarm track while this group is active: delegate implementation, deep reconnaissance ("readonly"), blind verification, and integration checks via ${dispatchRef} on the shared board instead of writing business code or running long blocking builds yourself (quick read-only lookups to size and split work are fine). Write self-contained briefs (owned files, off-limits boundaries, acceptance criteria, and next-hop @peer or coordinator).${capSentence}${skillHint}`,
+    `2. Dispatched workers run asynchronously in the background: finish your turn to reply to the user instead of sleeping or polling. A <swarm_board_report> arrives automatically when a worker posts to coordinator with wake=true or on any blocker/stall. Use ${inspectPhrase} only on demand, cite #seq in refs without copy-pasting diffs, keep wake=true strictly for the next actor who must act, and never close the group while activeWorkingMembers is non-empty.`,
+    `3. Once all slices pass verification, merge worktree branches and close the group via ${closeRef} (or pass keepWorktree: true to preserve unmerged branches).`,
     '</active_swarm_group>',
   ].join('\n')
 }

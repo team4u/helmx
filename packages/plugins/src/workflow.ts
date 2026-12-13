@@ -9,9 +9,11 @@
  */
 import { availableParallelism } from 'node:os'
 import {
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HELMX_SEARCH_CAPABILITY_ID,
   HelmxError,
   type DispatchToolsCapability,
+  type ExternalAgentContextCapability,
   type HelmxPluginContext,
   type PluginDefinition,
   type PluginSearchProvider,
@@ -41,7 +43,11 @@ import { registerWorkflowActions, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODE
 import { createBackgroundPolicy, createBackgroundReporter } from './workflow/background.js'
 import { createManagedSubagentRegistry, type ManagedSubagentEntry } from './workflow/depth.js'
 import { InflightSubagentRegistry } from './workflow/dispatch-core.js'
-import { registerWorkflowHooks } from './workflow/hooks.js'
+import {
+  registerWorkflowHooks,
+  WORKFLOW_FORKED_CONTEXT_SECTION,
+  WORKFLOW_FORKED_CONTEXT_SECTION_ID,
+} from './workflow/hooks.js'
 import { createRunsProjection, type WorkflowLocalizedBadgesDocState } from './workflow/projection.js'
 import {
   createWorkflowEngineHost,
@@ -304,6 +310,20 @@ export function createWorkflowPlugin(): PluginDefinition {
       })
       ctx.provide<PlanningOrchestrationToolsCapability>(PLANNING_ORCHESTRATION_TOOLS_CAPABILITY_ID, {
         toolNames: [...WORKFLOW_DISPATCH_TOOL_NAMES, WORKFLOW_STEER_TOOL_NAME, WORKFLOW_SWITCH_MODEL_TOOL_NAME],
+      })
+      ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+        buildContext(input) {
+          const facts = registry.depthFactsOf(input.conversation.id)
+          if (!facts.managed || !facts.forked) return []
+          return [
+            {
+              id: WORKFLOW_FORKED_CONTEXT_SECTION_ID,
+              scope: 'session_open',
+              priority: 50,
+              text: WORKFLOW_FORKED_CONTEXT_SECTION,
+            },
+          ]
+        },
       })
 
       ctx.provide<PluginSearchProvider>(

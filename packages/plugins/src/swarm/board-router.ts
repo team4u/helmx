@@ -1,7 +1,7 @@
 /**
  * builtin:swarm pure single-board routing, wakeup/report envelopes, and view synthesis.
  */
-import { HelmxError, escapeXml, type LocalizedText } from '@helmx/protocol'
+import { HelmxError, escapeXml, type ExternalAgentMcpActionTool, type LocalizedText } from '@helmx/protocol'
 import { truncate } from '../entry-text.js'
 import { buildForkedChildContextBoundary } from '../shared-helpers.js'
 import {
@@ -130,6 +130,49 @@ export function activeSwarmGroupWorkerSection(
     )
   }
   if (forked) {
+    rules.push(
+      `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
+    )
+  }
+  return [
+    `<active_swarm_group id="${escapeXml(groupId)}" role="worker" name="${escapeXml(memberName)}" access="${access}" isolation="${isolation}">`,
+    ...rules,
+    '</active_swarm_group>',
+  ].join('\n')
+}
+
+function formatExternalBoardTool(tool: ExternalAgentMcpActionTool | undefined): string {
+  if (tool === undefined) return 'the swarm board'
+  return tool.kind === 'direct'
+    ? `\`${tool.toolName}\``
+    : `\`${tool.metaToolName}({ actionId: "${tool.actionId}", ... })\``
+}
+
+/** External-agent worker session_open context section adapted via MCP action projection (zero native-only tool names). */
+export function activeSwarmGroupExternalWorkerSection(
+  groupId: string,
+  memberName: string,
+  access: WorkerAccess,
+  isolation: WorkerIsolation,
+  options?: {
+    forked?: boolean
+    boardPostTool?: ExternalAgentMcpActionTool
+  },
+): string {
+  const postRef = formatExternalBoardTool(options?.boardPostTool)
+  const rules = [
+    `1. Always publish your task outcome via ${postRef} (handoff / review / done / blocker, citing #seq in refs) before ending an actionable turn; never exit silently.`,
+    '2. Because wake=true wakes every target in "to", list only the actor(s) who must act now—never CC coordinator or bystanders on a peer handoff; use handoff or review if you will continue working in the same turn, reserve done for finishing your current turn, and never post pure acknowledgments.',
+    '3. Reference prior board items by #seq instead of copying diffs or full reports.',
+  ]
+  if (access === 'readonly') {
+    rules.push(
+      isolation === 'inherit'
+        ? `${rules.length + 1}. Your access is readonly: with isolation="inherit", your own cwd is the unmerged base directory—when verifying a worktree-isolated peer, inspect that peer's [worktree] branch or path (e.g. git diff against its branch or reading files in that worktree) rather than testing your unmodified base cwd, and post review/done/blocker via ${postRef} without modifying files.`
+        : `${rules.length + 1}. Your access is readonly: run tests and checks, inspect diffs, and post review/done/blocker via ${postRef} without modifying files.`,
+    )
+  }
+  if (options?.forked === true) {
     rules.push(
       `${rules.length + 1}. Context boundary: ${SWARM_FORKED_BOUNDARY.priorRule} ${SWARM_FORKED_BOUNDARY.delegationRule} ${SWARM_FORKED_BOUNDARY.executeRule}`,
     )

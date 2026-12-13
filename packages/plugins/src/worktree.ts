@@ -14,6 +14,8 @@
  */
 import {
   FORK_CWD_RESOLVER_CAPABILITY_ID,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
+  type ExternalAgentContextCapability,
   type ForkCwdResolverCapability,
   type PluginDefinition,
 } from '@helmx/protocol'
@@ -27,7 +29,11 @@ import {
 import { asDeletedConversationId, getConversationOrUndefined } from './shared-helpers.js'
 import { WorktreeIsolation } from './worktree/isolation.js'
 import { registerWorktreeActions } from './worktree/actions.js'
-import { resolveWorktreeContextSection, WORKTREE_CONTEXT_SECTION_ID } from './worktree/worktree-context.js'
+import {
+  resolveWorktreeContextSection,
+  WORKTREE_CONTEXT_SECTION_ID,
+  worktreeContextSectionText,
+} from './worktree/worktree-context.js'
 import {
   AGENT_BINDINGS_KV_NAMESPACE,
   LEASES_KV_NAMESPACE,
@@ -159,6 +165,22 @@ export function createWorktreePlugin(): PluginDefinition {
           const record = isolation.allocator.findByLocation(nodeId, cwd)
           const repoRoot = record?.repoRoot?.trim()
           return repoRoot !== undefined && repoRoot !== '' ? repoRoot : undefined
+        },
+      })
+      ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+        buildContext(input) {
+          const activeRecord =
+            isolation.allocator.findActive({ conversationId: input.conversation.id }) ??
+            isolation.allocator.findActiveByLocation(input.nodeId, input.cwd)
+          if (activeRecord?.status !== 'active') return []
+          return [
+            {
+              id: 'worktree.context',
+              scope: 'session_open',
+              priority: 60,
+              text: worktreeContextSectionText(activeRecord),
+            },
+          ]
         },
       })
 

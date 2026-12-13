@@ -7,10 +7,12 @@ import {
   COMPOSER_MENU_SLOT,
   COMPOSER_TOOLBAR_SLOT,
   CONVERSATION_ACTION_GUARD_CAPABILITY_ID,
+  HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   MODEL_THINKING_LEVELS,
   s,
   type ConversationActionGuardCapability,
+  type ExternalAgentContextCapability,
   type Infer,
   type PluginDefinition,
 } from '@helmx/protocol'
@@ -28,6 +30,7 @@ import {
   PLAN_HANDOFF_OUTPUT_SCHEMA,
   PLAN_MARKDOWN_MAX_BYTES,
   PLAN_MODES,
+  PLAN_MODE_SECTION_ID,
   PLAN_PANEL_ID,
   PLAN_PLUGIN_ID,
   PLAN_RECORD_DOC,
@@ -36,6 +39,7 @@ import {
   PLAN_TITLE_MAX_CHARS,
   PLAN_TOOL_PROPOSE,
   PLAN_TOOL_SAVE,
+  isPlanConversationEligible,
   type PlanBadgesDoc,
   type PlanConversationRecord,
   type PlanHandoffResult,
@@ -44,7 +48,7 @@ import {
   type PlanSessionView,
 } from './plan/contracts.js'
 import { executeStandaloneHandoff } from './plan/handoff.js'
-import { registerPlanHooks } from './plan/hooks.js'
+import { EXTERNAL_PLAN_MODE_SECTION, registerPlanHooks } from './plan/hooks.js'
 import { createEmptyPlanSessionView, createPlanStateManager } from './plan/state.js'
 import { registerPlanTools } from './plan/tools.js'
 
@@ -179,6 +183,25 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
               { conversationId, pluginId, actionId, surface },
             )
           }
+        },
+      })
+      ctx.provide<ExternalAgentContextCapability>(HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID, {
+        buildContext(input) {
+          if (
+            !isPlanConversationEligible(input.conversation) ||
+            state.getRecord(input.conversation.id)?.mode !== 'planning'
+          ) {
+            return []
+          }
+          return [
+            {
+              id: PLAN_MODE_SECTION_ID,
+              scope: 'turn_constraint',
+              priority: 100,
+              coversReadOnly: true,
+              text: EXTERNAL_PLAN_MODE_SECTION,
+            },
+          ]
         },
       })
 
