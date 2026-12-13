@@ -150,11 +150,21 @@
   gap: 14px;
   font-size: 13px;
 }
+.workbench-artifacts-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
 .artifact-section,
 .artifact-spill-section { display: flex; flex-direction: column; gap: 8px; }
 .artifact-spill-section { border-top: 1px solid var(--border); padding-top: 10px; }
 .artifact-section-head { display: flex; align-items: center; gap: 6px; padding: 0 2px; }
-.artifact-section-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); }
+.artifact-section-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-turn-badge { font-size: 10.5px; }
+.artifact-related-groups { display: flex; flex-direction: column; gap: 10px; }
+.artifact-related-group { display: flex; flex-direction: column; gap: 6px; }
+.workbench-artifacts-body [data-artifact-id][draggable='true'] { cursor: grab; }
+.workbench-artifacts-body [data-artifact-id][draggable='true']:active { cursor: grabbing; }
 .artifact-thumb {
   width: 28px;
   height: 28px;

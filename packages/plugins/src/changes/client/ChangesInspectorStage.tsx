@@ -5,7 +5,7 @@
  * automatically to container width (`@container (max-width: 680px)`).
  * Exports only React components and TS types (Fast Refresh compliant).
  */
-import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
+import { useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode, type RefObject } from 'react'
 import {
   Badge,
   Button,
@@ -21,12 +21,14 @@ import {
   SegmentedControl,
   Select,
   Stack,
+  copyToClipboard,
   isImeComposingEvent,
   resolveLocalizedText,
   useArrowItemNavigation,
   type LocalizedText,
   type SelectOption,
 } from '@helmx/ui'
+import type { ContextReference } from '@helmx/protocol/browser'
 import { usePluginContext, usePluginLocale } from '@helmx/plugin-client'
 import {
   CHG_COPY,
@@ -36,10 +38,14 @@ import {
   chgUnpushedBadge,
   chgUntrackedBadge,
 } from './copy.ts'
-import { DiffViewer } from './DiffViewer.tsx'
+import { DiffViewer, type DiffTextSelection } from './DiffViewer.tsx'
 import { firstDiffStartLine, joinRepoFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
 import { ALL_COMMITTED_VALUE } from './inspector-helpers.ts'
 import type { ChangesInspectorModel } from './useChangesInspectorModel.ts'
+
+const HELMX_CONTEXT_REF_MIME = 'application/x-helmx-context-ref'
+const WORKBENCH_COMPOSER_INSERT_EVENT = 'helmx:workbench-composer-insert'
+const WORKBENCH_LOCATE_ENTRY_EVENT = 'helmx:workbench-locate-entry'
 
 export interface ChangesInspectorStageProps {
   mode: 'screen' | 'workbench'
@@ -54,6 +60,7 @@ export interface ChangesInspectorStageProps {
   onSearchQueryChange: (query: string) => void
   onChangeScope: (scope: string) => void
   onSelectCommit: (commit: string) => void
+  onSelectTurn?: (turnEntryId: string) => void
   onSelectFile: (filePath: string) => void
   onStepFile: (filePath: string) => void
   onBackToFiles: () => void
@@ -62,14 +69,83 @@ export interface ChangesInspectorStageProps {
   stageRef?: RefObject<HTMLDivElement | null>
 }
 
-function ChangesSummaryBadges({ model }: { model: ChangesInspectorModel }): ReactNode {
+function buildWorkspaceContextRef(path: string, startLine?: number, endLine?: number): ContextReference {
+  const cleanPath = path.trim()
+  const rangeSuffix =
+    startLine !== undefined
+      ? endLine !== undefined && endLine !== startLine
+        ? `#L${startLine}-L${endLine}`
+        : `#L${startLine}`
+      : ''
+  const lineText =
+    startLine !== undefined
+      ? endLine !== undefined && endLine !== startLine
+        ? `L${startLine}-${endLine}`
+        : `L${startLine}`
+      : undefined
+  return {
+    provider: 'core:workspace',
+    id: `${cleanPath}${rangeSuffix}`,
+    label: lineText !== undefined ? `${cleanPath}:${lineText}` : cleanPath,
+    target: `workspace:${cleanPath}${rangeSuffix}`,
+  }
+}
+
+function formatDiffSelectionPrompt(
+  filePath: string,
+  sel: DiffTextSelection,
+  locale: 'en' | 'zh-CN',
+): string {
+  const lineLabel =
+    sel.startLine !== undefined
+      ? sel.endLine !== undefined && sel.endLine !== sel.startLine
+        ? `:${sel.startLine}-${sel.endLine}`
+        : `:${sel.startLine}`
+      : ''
+  const fence = sel.text.includes('```') ? '````' : '```'
+  const intro =
+    locale === 'zh-CN'
+      ? `请结合 \`${filePath}${lineLabel}\` 的以下变更片段回答：`
+      : `Regarding this diff snippet from \`${filePath}${lineLabel}\`:`
+  return `${intro}\n${fence}diff\n${sel.text}\n${fence}\n`
+}
+
+function ChangesSummaryBadges({
+  model,
+  onLocateTurn,
+}: {
+  model: ChangesInspectorModel
+  onLocateTurn?: (turnEntryId: string) => void
+}): ReactNode {
   const locale = usePluginLocale()
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const { currentWorktree: wt, currentWorkspace: ws } = model
+  const { currentWorktree: wt, currentWorkspace: ws, isTurnScope, selectedTurnGroup } = model
 
   return (
     <>
-      {wt?.exists ? (
+      {isTurnScope && selectedTurnGroup !== undefined ? (
+        <>
+          <Badge tone="neutral" className="mono tabular-nums">
+            {chgSummaryText(
+              selectedTurnGroup.files.length,
+              selectedTurnGroup.additions,
+              selectedTurnGroup.deletions,
+              locale,
+            )}
+          </Badge>
+          {onLocateTurn !== undefined ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="arrow-up-right"
+              onClick={() => onLocateTurn(selectedTurnGroup.turnEntryId)}
+            >
+              {t(CHG_COPY.locateTurnInConv)}
+            </Button>
+          ) : null}
+        </>
+      ) : null}
+      {!isTurnScope && wt?.exists ? (
         <>
           <Badge tone="neutral" icon="git-branch" className="mono">{wt.currentBranch ?? wt.record.branch}</Badge>
           {wt.branchChanged === true ? <Badge tone="warn">{t(CHG_COPY.branchMismatch)}</Badge> : null}
@@ -83,7 +159,7 @@ function ChangesSummaryBadges({ model }: { model: ChangesInspectorModel }): Reac
           </Badge>
         </>
       ) : null}
-      {ws?.isGitRepo ? (
+      {!isTurnScope && ws?.isGitRepo ? (
         <>
           <Badge tone="neutral" icon="git-branch" className="mono">{ws.currentBranch}</Badge>
           {ws.commitsAheadOfUpstream ? (
@@ -114,6 +190,7 @@ export function ChangesInspectorStage({
   onSearchQueryChange,
   onChangeScope,
   onSelectCommit,
+  onSelectTurn,
   onSelectFile,
   onStepFile,
   onBackToFiles,
@@ -126,10 +203,19 @@ export function ChangesInspectorStage({
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
   const [openingFullFile, setOpeningFullFile] = useState(false)
   const openingFileRef = useRef(false)
+  const internalRootRef = useRef<HTMLDivElement | null>(null)
+  const effectiveStageRef = stageRef ?? internalRootRef
 
   const {
     activeScope,
     effectiveWorkspaceScope,
+    isTurnScope,
+    selectedTurnGroup,
+    turnOptions,
+    turnSelectValue,
+    isTurnEmpty,
+    selectedFileOutsideCwd,
+    scopedConversationId,
     summaryLoading,
     isSummaryInitialLoading,
     summaryError,
@@ -170,15 +256,18 @@ export function ChangesInspectorStage({
     ctx.openWorkspaceFile !== undefined &&
     selectedFileEntry !== undefined &&
     fileOpenConversationId !== undefined &&
-    fileOpenRootPath !== undefined &&
+    (fileOpenRootPath !== undefined || selectedFileOutsideCwd) &&
     effectiveFileStatus !== 'D' &&
     activeFileResult?.kind !== 'absent' &&
     activeFileResult?.kind !== 'special_file'
 
-  const handleOpenFullFile = (): void => {
+  const handleOpenFullFile = (explicitStartLine?: number): void => {
     if (!canOpenFullFile || openingFileRef.current || ctx.openWorkspaceFile === undefined) return
-    const fullPath = joinRepoFilePath(fileOpenRootPath!, selectedFileEntry!.path)
-    const startLine = firstDiffStartLine(activeFileResult)
+    const fullPath =
+      selectedFileOutsideCwd || fileOpenRootPath === undefined
+        ? selectedFileEntry!.path
+        : joinRepoFilePath(fileOpenRootPath, selectedFileEntry!.path)
+    const startLine = explicitStartLine ?? firstDiffStartLine(activeFileResult)
     openingFileRef.current = true
     setOpeningFullFile(true)
     void Promise.resolve(
@@ -193,6 +282,80 @@ export function ChangesInspectorStage({
         openingFileRef.current = false
         setOpeningFullFile(false)
       })
+  }
+
+  const dispatchHostInsert = (payload: {
+    references?: ReadonlyArray<ContextReference>
+    insertText?: string
+  }): void => {
+    if (scopedConversationId === undefined) return
+    const targetEl = effectiveStageRef.current ?? (typeof document !== 'undefined' ? document.body : null)
+    const event = new CustomEvent(WORKBENCH_COMPOSER_INSERT_EVENT, {
+      bubbles: true,
+      cancelable: true,
+      detail: {
+        conversationId: scopedConversationId,
+        ...payload,
+        focus: true,
+      },
+    })
+    const handledByHost = targetEl !== null && !targetEl.dispatchEvent(event)
+    if (!handledByHost) {
+      const fallbackText =
+        payload.insertText ??
+        payload.references?.map((r) => `@${r.id}`).join(' ') ??
+        ''
+      if (fallbackText !== '') void copyToClipboard(fallbackText)
+      ctx.openScreen(`conversation:${scopedConversationId}`)
+      ctx.notify(t(CHG_COPY.referenceInComposer), 'info')
+    }
+  }
+
+  const handleLocateTurn = (entryId: string): void => {
+    if (scopedConversationId === undefined) return
+    const targetEl = effectiveStageRef.current ?? (typeof document !== 'undefined' ? document.body : null)
+    const event = new CustomEvent(WORKBENCH_LOCATE_ENTRY_EVENT, {
+      bubbles: true,
+      cancelable: true,
+      detail: {
+        conversationId: scopedConversationId,
+        entryId,
+      },
+    })
+    const handledByHost = targetEl !== null && !targetEl.dispatchEvent(event)
+    if (!handledByHost) {
+      ctx.openScreen(`conversation:${scopedConversationId}`)
+    }
+  }
+
+  const isSelectedFileWorkspaceRelative =
+    selectedFileEntry !== undefined &&
+    !selectedFileOutsideCwd &&
+    activeSelection?.kind === 'workspace' &&
+    activeSelection.conversationId !== undefined
+
+  const handleReferenceSelectedFile = (): void => {
+    if (selectedFileEntry === undefined || scopedConversationId === undefined) return
+    if (isSelectedFileWorkspaceRelative) {
+      dispatchHostInsert({ references: [buildWorkspaceContextRef(selectedFileEntry.path)] })
+      return
+    }
+    const displayPath =
+      fileOpenRootPath !== undefined && !selectedFileOutsideCwd
+        ? joinRepoFilePath(fileOpenRootPath, selectedFileEntry.path)
+        : selectedFileEntry.path
+    dispatchHostInsert({ insertText: `\`${displayPath}\`` })
+  }
+
+  const handleAskDiffSelection = (sel: DiffTextSelection): void => {
+    if (selectedFileEntry === undefined || scopedConversationId === undefined) return
+    const refs = isSelectedFileWorkspaceRelative
+      ? [buildWorkspaceContextRef(selectedFileEntry.path, sel.startLine, sel.endLine)]
+      : undefined
+    dispatchHostInsert({
+      ...(refs !== undefined ? { references: refs } : {}),
+      insertText: formatDiffSelectionPrompt(selectedFileEntry.path, sel, locale),
+    })
   }
 
   const isSingleFile = activeFiles.length === 1
@@ -270,6 +433,18 @@ export function ChangesInspectorStage({
           onValueChange={onChangeScope}
         />
       ) : null}
+      {isTurnScope && turnOptions.length > 0 && onSelectTurn !== undefined ? (
+        <div className="chg-commit-select-wrap">
+          <Select
+            size="sm"
+            aria-label={t(CHG_COPY.turnSelectLabel)}
+            value={turnSelectValue}
+            options={turnOptions}
+            popoverClassName="helmx-select-popover-wide"
+            onChange={(ev) => onSelectTurn(ev.target.value)}
+          />
+        </div>
+      ) : null}
       {showCommitSelector && commitOptions.length > 0 ? (
         <div className="chg-commit-select-wrap">
           <Select
@@ -307,6 +482,15 @@ export function ChangesInspectorStage({
             <Button variant="secondary" size="xs" icon="rotate-cw" onClick={refresh}>{t(CHG_COPY.retry)}</Button>
           </Stack>
         </Callout>,
+      )
+    ) : isTurnEmpty ? (
+      statePanel(
+        <EmptyState
+          compact={mode === 'workbench'}
+          icon={mode === 'screen' ? 'history' : undefined}
+          title={t(CHG_COPY.noTurnChangesTitle)}
+          hint={t(CHG_COPY.noTurnChangesBody)}
+        />,
       )
     ) : isNonGitWorkspace && currentWorkspace && !currentWorkspace.isGitRepo ? (
       statePanel(
@@ -381,12 +565,26 @@ export function ChangesInspectorStage({
                 filteredFiles.map((file) => {
                   const selected = selectedFileEntry?.path === file.path
                   const { dir, name } = splitFilePath(file.path)
+                  const fileOutsideCwd = isTurnScope && (selectedTurnGroup?.fileOutsideCwd.has(file.path) ?? false)
+                  const canDragWorkspaceRef =
+                    !fileOutsideCwd &&
+                    activeSelection?.kind === 'workspace' &&
+                    activeSelection.conversationId !== undefined
+                  const handleRowDragStart = (event: DragEvent<HTMLButtonElement>): void => {
+                    if (!canDragWorkspaceRef || event.dataTransfer === null) return
+                    const ref = buildWorkspaceContextRef(file.path)
+                    event.dataTransfer.effectAllowed = 'copy'
+                    event.dataTransfer.setData(HELMX_CONTEXT_REF_MIME, JSON.stringify([ref]))
+                    event.dataTransfer.setData('text/plain', file.path)
+                  }
                   return (
                     <button
                       key={file.path}
                       type="button"
                       role="option"
                       aria-selected={selected}
+                      draggable={canDragWorkspaceRef}
+                      onDragStart={handleRowDragStart}
                       className={`chg-file-row flex-row w-full min-w-0${selected ? ' is-selected' : ''}`}
                       onClick={() => onSelectFile(file.path)}
                     >
@@ -434,7 +632,10 @@ export function ChangesInspectorStage({
               onNextFile={selectedIndex >= 0 && selectedIndex < navFiles.length - 1 ? () => stepFile(1) : undefined}
               onRetry={() => void reloadSelectedFile(true)}
               onBack={isNarrowDiff ? onBackToFiles : undefined}
-              onOpenFullFile={canOpenFullFile ? handleOpenFullFile : undefined}
+              onOpenFullFile={canOpenFullFile ? () => handleOpenFullFile() : undefined}
+              onJumpToLine={canOpenFullFile ? (line) => handleOpenFullFile(line) : undefined}
+              onReferenceFile={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleReferenceSelectedFile : undefined}
+              onAskSelection={selectedFileEntry !== undefined && scopedConversationId !== undefined ? handleAskDiffSelection : undefined}
               openingFullFile={openingFullFile}
             />
           </div>
@@ -467,26 +668,28 @@ export function ChangesInspectorStage({
           <ScreenToolbar
             className={narrowMod ? 'chg-toolbar chg-toolbar-narrow-diff' : 'chg-toolbar'}
             label={t(CHG_COPY.screenTitle)}
-            actions={hasReadySummary ? <ChangesSummaryBadges model={model} /> : undefined}
+            actions={hasReadySummary ? <ChangesSummaryBadges model={model} onLocateTurn={handleLocateTurn} /> : undefined}
           >
             {stageControls}
           </ScreenToolbar>
         }
       >
-        {stageBody}
+        <div ref={effectiveStageRef} className="flex-col flex-1 min-h-0">
+          {stageBody}
+        </div>
       </Screen>
     )
   }
 
   return (
-    <div ref={stageRef} className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
+    <div ref={effectiveStageRef} className={`chg-wb-stage flex-col w-full${narrowMod ? ' chg-is-narrow-diff' : ''}`}>
       {activeSelection !== undefined ? (
         <PaneToolbar
           surface="elevated"
           className="chg-wb-toolbar"
           label={t(CHG_COPY.screenTitle)}
           start={stageControls}
-          meta={hasReadySummary ? <ChangesSummaryBadges model={model} /> : undefined}
+          meta={hasReadySummary ? <ChangesSummaryBadges model={model} onLocateTurn={handleLocateTurn} /> : undefined}
           actions={
             <IconButton
               size="sm"

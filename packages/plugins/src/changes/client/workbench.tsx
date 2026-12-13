@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { WorkbenchPanelProps } from '@helmx/protocol/browser'
 import { resolveLocalizedText, usePersistedState, type LocalizedText, type SelectOption } from '@helmx/ui'
 import { usePluginContext, usePluginLocale, useScreenParams } from '@helmx/plugin-client'
-import type { WorkspaceDiffScope, WorktreeDiffScope } from '../../contracts-types.js'
+import type { WorktreeDiffScope } from '../../contracts-types.js'
 import { ChangesInspectorStage } from './ChangesInspectorStage.tsx'
 import { CHG_COPY } from './copy.ts'
 import type { ChangesTargetSelection } from './diff-model.ts'
@@ -22,6 +22,7 @@ import {
   parsePersistedWorkbenchSearch,
   parsePersistedWorkbenchSelection,
   workbenchSelectionsEqual,
+  type ChangesWorkbenchScope,
   type PersistedWorkbenchSelection,
 } from './inspector-helpers.ts'
 import { useChangesInspectorModel } from './useChangesInspectorModel.ts'
@@ -111,6 +112,7 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
     workspaceScope: effectiveSelection.workspaceScope,
     ...(effectiveSelection.commit !== undefined ? { commit: effectiveSelection.commit } : {}),
     ...(effectiveSelection.base !== undefined ? { base: effectiveSelection.base } : {}),
+    ...(effectiveSelection.turnEntryId !== undefined ? { turnEntryId: effectiveSelection.turnEntryId } : {}),
     ...(activeFilePath !== undefined ? { filePath: activeFilePath } : {}),
     autoSelectFirstFile: true,
     searchQuery: effectiveSearchQuery,
@@ -211,13 +213,16 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
               ...(prev.base !== undefined ? { base: prev.base } : {}),
             }
           }
-          const commit = nextScope === 'commit' ? (prev.commit ?? activeCommits[0]?.oid) : undefined
-          const base = nextScope === 'since' ? prev.base : undefined
+          const nextWsScope = nextScope as ChangesWorkbenchScope
+          const commit = nextWsScope === 'commit' ? (prev.commit ?? activeCommits[0]?.oid) : undefined
+          const base = nextWsScope === 'since' ? prev.base : undefined
+          const turnEntryId = nextWsScope === 'turn' ? prev.turnEntryId : undefined
           return {
             worktreeScope: prev.worktreeScope,
-            workspaceScope: nextScope as WorkspaceDiffScope,
+            workspaceScope: nextWsScope,
             ...(commit !== undefined ? { commit } : {}),
             ...(base !== undefined ? { base } : {}),
+            ...(turnEntryId !== undefined ? { turnEntryId } : {}),
           }
         })
       }}
@@ -235,6 +240,15 @@ export function ChangesWorkbenchPanel(props: Partial<WorkbenchPanelProps>): Reac
             ...(base !== undefined ? { base } : {}),
           }
         })
+      }}
+      onSelectTurn={(nextTurnEntryId) => {
+        clearRouteFile()
+        clearSearchQuery()
+        setSelection((prev) => ({
+          worktreeScope: prev.worktreeScope,
+          workspaceScope: 'turn',
+          ...(nextTurnEntryId !== '' ? { turnEntryId: nextTurnEntryId } : {}),
+        }))
       }}
       onSelectFile={selectFile}
       onStepFile={stepFile}

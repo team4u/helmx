@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ArtifactMetadata, ConversationSummary } from '@helmx/protocol/browser'
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { DragEvent } from 'react'
+import type { ArtifactMetadata, ContextReference, ConversationSummary } from '@helmx/protocol/browser'
 import {
   Badge,
   Button,
@@ -7,9 +8,19 @@ import {
   HelmxIcon,
   List,
   ListRow,
+  SearchBox,
+  TabCount,
+  Tabs,
+  TabsList,
+  TabsTrigger,
 } from '@helmx/ui'
 import {
+  HelmxExternalStoreContext,
   useConversationArtifacts,
+  useConversationDetail,
+  useConversationSummary,
+  useConversations,
+  usePrimaryTarget,
   useSseConnected,
   useStoreActions,
 } from '../lib/store-context.js'
@@ -18,6 +29,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { artifactsApi } from '../lib/api.js'
 import { formatBytes, formatFullTimestamp, formatMessageTime } from '../lib/format.js'
+import { dispatchComposerInsert, type ComposerInsertAttachment } from './composer-insert-bridge.js'
+import { isArtifactLineageAuthorized } from './composer-drag-drop.js'
+import { buildArtifactTextReference, writeArtifactDragData } from './preview-selection-model.js'
 import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import {
   artifactFormatLabel,
@@ -25,11 +39,32 @@ import {
   artifactMimeRedundant,
   artifactKindLabel,
   buildWorkbenchFooter,
+  collectRelatedSubtaskArtifacts,
   isImageArtifact,
-  partitionArtifactsByKind,
+  organizeConversationArtifacts,
   resolveActiveWorkbenchTab,
+  type CorrelatedArtifactItem,
+  type WorkbenchArtifactFilter,
   type WorkbenchTab,
 } from './workbench-model.js'
+
+const EMPTY_ARTIFACTS_MAP: Readonly<Record<number, ArtifactMetadata[] | undefined>> = {}
+const NOOP_UNSUB = (): void => {}
+const WORKBENCH_COMPOSER_INSERT_EVENT = 'helmx:workbench-composer-insert'
+const WORKBENCH_LOCATE_ENTRY_EVENT = 'helmx:workbench-locate-entry'
+
+interface WorkbenchComposerInsertDetail {
+  readonly conversationId?: number
+  readonly references?: ReadonlyArray<ContextReference>
+  readonly attachments?: ReadonlyArray<ComposerInsertAttachment>
+  readonly insertText?: string
+  readonly focus?: boolean
+}
+
+interface WorkbenchLocateEntryDetail {
+  readonly conversationId?: number
+  readonly entryId?: string
+}
 
 function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename: string }) {
   const { url: thumbUrl } = useKeepAliveBlobUrl(
@@ -45,31 +80,51 @@ function ArtifactThumb({ artifactId, filename }: { artifactId: string; filename:
 }
 
 interface ArtifactCardProps {
-  artifact: ArtifactMetadata
+  item: CorrelatedArtifactItem
+  sourceConversationId: number
   compact?: boolean
   isDownloading: boolean
-  onPreview: (artifact: ArtifactMetadata) => void
+  onPreview: (artifact: ArtifactMetadata, sourceConversationId: number) => void
   onDownload: (artifact: ArtifactMetadata) => void
+  onReference?: (artifact: ArtifactMetadata, sourceConversationId: number) => void
+  onLocateTurn?: (entryId: string, sourceConversationId: number) => void
 }
 
 function ArtifactCard({
-  artifact,
+  item,
+  sourceConversationId,
   compact = false,
   isDownloading,
   onPreview,
   onDownload,
+  onReference,
+  onLocateTurn,
 }: ArtifactCardProps) {
+  const { artifact, turn } = item
   const { t } = useWebLocale()
   const formatLabel = artifactFormatLabel(artifact.mimeType, artifact.name, t)
   const timestamp = artifact.createdAt > 0 ? formatMessageTime(artifact.createdAt) : ''
   // Do not duplicate the raw MIME string once the display format is derived from it (full MIME remains visible in preview).
   const mimeRedundant = artifactMimeRedundant(artifact.mimeType, artifact.name)
 
+  const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
+    if (event.dataTransfer === null) return
+    writeArtifactDragData(event.dataTransfer, {
+      artifactId: artifact.id,
+      name: artifact.name,
+      mimeType: artifact.mimeType,
+      size: artifact.size,
+      conversationId: sourceConversationId,
+    })
+  }
+
   return (
     <ListRow
       data-artifact-id={artifact.id}
       data-artifact-kind={artifact.kind}
-      onSelect={() => onPreview(artifact)}
+      draggable
+      onDragStart={handleDragStart}
+      onSelect={() => onPreview(artifact, sourceConversationId)}
       leading={
         <span className={compact ? 'artifact-thumb artifact-thumb-compact' : 'artifact-thumb'} aria-hidden="true">
           {!compact && isImageArtifact(artifact.mimeType) ? (
@@ -85,6 +140,11 @@ function ArtifactCard({
           <Badge tone={artifact.kind === 'registered' ? 'accent' : 'neutral'}>
             {artifactKindLabel(artifact.kind, t)}
           </Badge>
+          {turn !== undefined ? (
+            <Badge tone="neutral" className="artifact-turn-badge tabular-nums">
+              {t('conv.workbench.turnTag', { turn: turn.turnNumber })}
+            </Badge>
+          ) : null}
           <span
             className="artifact-format"
             title={mimeRedundant ? artifact.mimeType : undefined}
@@ -104,6 +164,32 @@ function ArtifactCard({
       }
       actions={
         <>
+          {turn !== undefined && onLocateTurn !== undefined ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="arrow-up-right"
+              className="artifact-action-btn"
+              aria-label={t('conv.workbench.locateInConversation')}
+              title={t('conv.workbench.locateInConversation')}
+              onClick={() => onLocateTurn(turn.entryId, sourceConversationId)}
+            >
+              <span>{t('conv.workbench.locateInConversation')}</span>
+            </Button>
+          ) : null}
+          {onReference !== undefined ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              icon="paperclip"
+              className="artifact-action-btn"
+              aria-label={t('conv.workbench.referenceInComposer')}
+              title={t('conv.preview.referenceInComposerTitle')}
+              onClick={() => onReference(artifact, sourceConversationId)}
+            >
+              <span>{t('conv.workbench.referenceInComposer')}</span>
+            </Button>
+          ) : null}
           <Button
             variant="ghost"
             size="xs"
@@ -111,7 +197,7 @@ function ArtifactCard({
             className="artifact-action-btn"
             aria-label={t('conv.attachment.previewName', { name: artifact.name })}
             title={t('conv.workbench.preview')}
-            onClick={() => onPreview(artifact)}
+            onClick={() => onPreview(artifact, sourceConversationId)}
           >
             <span>{t('conv.workbench.preview')}</span>
           </Button>
@@ -134,17 +220,62 @@ function ArtifactCard({
 }
 
 function ArtifactsTab({ conversationId }: { conversationId: number }) {
+  const external = useContext(HelmxExternalStoreContext)
   const rawArtifacts = useConversationArtifacts(conversationId)
-  const { openArtifactPreview, pushNotice } = useStoreActions()
+  const detail = useConversationDetail(conversationId)
+  const summary = useConversationSummary(conversationId)
+  const conversations = useConversations()
+  const primaryTarget = usePrimaryTarget()
+  const parentConversationId = summary?.parentConversationId
+  const parentArtifactsRaw = useConversationArtifacts(parentConversationId)
+  const parentSummary = useConversationSummary(parentConversationId)
+  const allArtifactsMap = useSyncExternalStore(
+    useCallback((listener) => (external !== null ? external.zustand.subscribe(listener) : NOOP_UNSUB), [external]),
+    () => (external !== null ? external.zustand.getState().conversationArtifacts : EMPTY_ARTIFACTS_MAP),
+    () => EMPTY_ARTIFACTS_MAP,
+  )
+  const { openArtifactPreview, openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const artifacts = useMemo(() => (Array.isArray(rawArtifacts) ? rawArtifacts : []), [rawArtifacts])
-  const { deliverables, spills } = useMemo(() => partitionArtifactsByKind(artifacts), [artifacts])
+  const [filter, setFilter] = useState<WorkbenchArtifactFilter>('all')
+  const [searchQuery, setSearchQuery] = useState('')
   const [spillExpanded, setSpillExpanded] = useState(false)
+  const [relatedExpanded, setRelatedExpanded] = useState(false)
   const [downloadingId, setDownloadingId] = useState<string | null>(null)
   const spillPanelId = useId()
+  const relatedPanelId = useId()
 
-  const handlePreview = (artifact: ArtifactMetadata) => {
-    openArtifactPreview({ artifactId: artifact.id, conversationId })
+  const organized = useMemo(
+    () =>
+      organizeConversationArtifacts({
+        artifacts,
+        entries: detail?.entries,
+        filter,
+        query: searchQuery,
+      }),
+    [artifacts, detail?.entries, filter, searchQuery],
+  )
+
+  const subtaskGroups = useMemo(
+    () =>
+      collectRelatedSubtaskArtifacts({
+        rootConversationId: conversationId,
+        conversations,
+        artifactsByConversation: allArtifactsMap,
+      }),
+    [conversationId, conversations, allArtifactsMap],
+  )
+  const parentArtifacts = useMemo(
+    () => (Array.isArray(parentArtifactsRaw) ? parentArtifactsRaw : []),
+    [parentArtifactsRaw],
+  )
+  const hasRelatedArtifacts = parentArtifacts.length > 0 || subtaskGroups.length > 0
+
+  const targetConversationId =
+    primaryTarget.kind === 'conversation' ? primaryTarget.conversationId : conversationId
+
+  const handlePreview = (artifact: ArtifactMetadata, sourceConvId: number) => {
+    openArtifactPreview({ artifactId: artifact.id, conversationId: sourceConvId })
   }
 
   const handleDownload = (artifact: ArtifactMetadata) => {
@@ -163,68 +294,260 @@ function ArtifactsTab({ conversationId }: { conversationId: number }) {
       })
   }
 
-  if (artifacts.length === 0) {
+  const handleLocateTurn = (entryId: string, sourceConvId: number) => {
+    openTarget({ kind: 'conversation', conversationId: sourceConvId }, { highlightEntryId: entryId })
+  }
+
+  const handleReference = (artifact: ArtifactMetadata, sourceConvId: number) => {
+    const authorized = isArtifactLineageAuthorized(conversations, targetConversationId, sourceConvId)
+    const delivered = dispatchComposerInsert({
+      conversationId: targetConversationId,
+      ...(authorized
+        ? {
+            attachments: [
+              {
+                artifactId: artifact.id,
+                name: artifact.name,
+                mimeType: artifact.mimeType,
+                size: artifact.size,
+                sourceConversationId: sourceConvId,
+              },
+            ],
+          }
+        : {
+            insertText: buildArtifactTextReference(artifact.id, artifact.name),
+          }),
+      focus: true,
+    })
+    if (!delivered) {
+      openTarget({ kind: 'conversation', conversationId: targetConversationId })
+    }
+    pushNotice({
+      type: 'notification',
+      level: 'info',
+      title: t('conv.preview.referencedNotice'),
+    })
+  }
+
+  if (artifacts.length === 0 && !hasRelatedArtifacts) {
     return (
       <EmptyState compact title={t('conv.workbench.noArtifacts')} />
     )
   }
 
+  const showControls = artifacts.length >= 6 || filter !== 'all' || searchQuery.trim() !== ''
+  const showDeliverablesSection = filter !== 'spill'
+  const showSpillsSection = organized.spills.length > 0 && (filter === 'all' || filter === 'spill')
+  const effectiveSpillExpanded = filter === 'spill' || searchQuery.trim() !== '' || spillExpanded
+  const hasSearchNoMatch =
+    artifacts.length > 0 && organized.deliverables.length === 0 && organized.spills.length === 0 && (searchQuery.trim() !== '' || filter !== 'all')
+
   return (
     <div className="workbench-artifacts-body">
-      <section className="artifact-section" aria-label={t('conv.workbench.registeredSectionAria')}>
-        <div className="artifact-section-head">
-          <span className="artifact-section-title">{t('conv.workbench.deliverablesTitle')}</span>
-          <Badge tone="neutral" className="tabular-nums">{deliverables.length}</Badge>
+      {showControls ? (
+        <div className="workbench-artifacts-controls">
+          <Tabs
+            variant="pills"
+            size="sm"
+            value={filter}
+            onValueChange={(next) => setFilter(next as WorkbenchArtifactFilter)}
+          >
+            <TabsList aria-label={t('conv.workbench.artifactsTab')}>
+              <TabsTrigger value="all">
+                <span>{t('conv.workbench.filterAll')}</span>
+                <TabCount>{organized.counts.all}</TabCount>
+              </TabsTrigger>
+              {organized.counts.registered > 0 ? (
+                <TabsTrigger value="registered">
+                  <span>{t('conv.workbench.filterDeliverables')}</span>
+                  <TabCount>{organized.counts.registered}</TabCount>
+                </TabsTrigger>
+              ) : null}
+              {organized.counts.upload > 0 ? (
+                <TabsTrigger value="upload">
+                  <span>{t('conv.workbench.filterUploads')}</span>
+                  <TabCount>{organized.counts.upload}</TabCount>
+                </TabsTrigger>
+              ) : null}
+              {organized.counts.spill > 0 ? (
+                <TabsTrigger value="spill">
+                  <span>{t('conv.workbench.filterSpills')}</span>
+                  <TabCount>{organized.counts.spill}</TabCount>
+                </TabsTrigger>
+              ) : null}
+            </TabsList>
+          </Tabs>
+          {artifacts.length >= 6 || searchQuery.trim() !== '' ? (
+            <SearchBox
+              size="sm"
+              value={searchQuery}
+              onChange={setSearchQuery}
+              placeholder={t('conv.workbench.searchArtifacts')}
+              ariaLabel={t('conv.workbench.searchArtifacts')}
+            />
+          ) : null}
         </div>
-        {deliverables.length === 0 ? (
-          <EmptyState compact title={t('conv.workbench.noDeliverables')} />
-        ) : (
-          <List density="compact" label={t('conv.workbench.registeredSectionAria')}>
-            {deliverables.map((artifact) => (
-              <ArtifactCard
-                key={artifact.id}
-                artifact={artifact}
-                isDownloading={downloadingId === artifact.id}
-                onPreview={handlePreview}
-                onDownload={handleDownload}
-              />
-            ))}
-          </List>
-        )}
-      </section>
+      ) : null}
 
-      {spills.length > 0 ? (
-        <section className="artifact-spill-section" aria-label={t('conv.workbench.spillTitle')}>
+      {artifacts.length === 0 ? (
+        <EmptyState compact title={t('conv.workbench.noArtifacts')} />
+      ) : hasSearchNoMatch ? (
+        <EmptyState compact title={t('conv.workbench.noMatchingArtifacts')} />
+      ) : (
+        <>
+          {showDeliverablesSection ? (
+            <section className="artifact-section" aria-label={t('conv.workbench.registeredSectionAria')}>
+              <div className="artifact-section-head">
+                <span className="artifact-section-title">{t('conv.workbench.deliverablesTitle')}</span>
+                <Badge tone="neutral" className="tabular-nums">{organized.deliverables.length}</Badge>
+              </div>
+              {organized.deliverables.length === 0 ? (
+                <EmptyState compact title={t('conv.workbench.noDeliverables')} />
+              ) : (
+                <List density="compact" label={t('conv.workbench.registeredSectionAria')}>
+                  {organized.deliverables.map((item) => (
+                    <ArtifactCard
+                      key={item.artifact.id}
+                      item={item}
+                      sourceConversationId={conversationId}
+                      isDownloading={downloadingId === item.artifact.id}
+                      onPreview={handlePreview}
+                      onDownload={handleDownload}
+                      onReference={handleReference}
+                      onLocateTurn={handleLocateTurn}
+                    />
+                  ))}
+                </List>
+              )}
+            </section>
+          ) : null}
+
+          {showSpillsSection ? (
+            <section className="artifact-spill-section" aria-label={t('conv.workbench.spillTitle')}>
+              <button
+                type="button"
+                className="artifact-spill-toggle"
+                aria-expanded={effectiveSpillExpanded}
+                aria-controls={spillPanelId}
+                onClick={() => setSpillExpanded((v) => !v)}
+              >
+                <HelmxIcon name={effectiveSpillExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
+                <span className="artifact-spill-title">{t('conv.workbench.spillTitle')}</span>
+                <Badge tone="neutral" className="tabular-nums">{organized.spills.length}</Badge>
+                <span className="artifact-spill-hint">{effectiveSpillExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
+              </button>
+              {effectiveSpillExpanded ? (
+                <List
+                  id={spillPanelId}
+                  density="compact"
+                  className="artifact-spill-list"
+                  label={t('conv.workbench.spillTitle')}
+                >
+                  {organized.spills.map((item) => (
+                    <ArtifactCard
+                      key={item.artifact.id}
+                      item={item}
+                      sourceConversationId={conversationId}
+                      compact
+                      isDownloading={downloadingId === item.artifact.id}
+                      onPreview={handlePreview}
+                      onDownload={handleDownload}
+                      onReference={handleReference}
+                      onLocateTurn={handleLocateTurn}
+                    />
+                  ))}
+                </List>
+              ) : null}
+            </section>
+          ) : null}
+        </>
+      )}
+
+      {hasRelatedArtifacts ? (
+        <section className="artifact-spill-section artifact-related-section" aria-label={t('conv.workbench.subtaskArtifactsTitle')}>
           <button
             type="button"
             className="artifact-spill-toggle"
-            aria-expanded={spillExpanded}
-            aria-controls={spillPanelId}
-            onClick={() => setSpillExpanded((v) => !v)}
+            aria-expanded={relatedExpanded}
+            aria-controls={relatedPanelId}
+            onClick={() => setRelatedExpanded((v) => !v)}
           >
-            <HelmxIcon name={spillExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
-            <span className="artifact-spill-title">{t('conv.workbench.spillTitle')}</span>
-            <Badge tone="neutral" className="tabular-nums">{spills.length}</Badge>
-            <span className="artifact-spill-hint">{spillExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
+            <HelmxIcon name={relatedExpanded ? 'chevron-down' : 'chevron-right'} size={13} />
+            <span className="artifact-spill-title">
+              {parentArtifacts.length > 0 && subtaskGroups.length === 0
+                ? t('conv.workbench.parentArtifactsTitle')
+                : t('conv.workbench.subtaskArtifactsTitle')}
+            </span>
+            <Badge tone="neutral" className="tabular-nums">
+              {parentArtifacts.length + subtaskGroups.reduce((sum, g) => sum + g.artifacts.length, 0)}
+            </Badge>
+            <span className="artifact-spill-hint">{relatedExpanded ? t('common.collapse') : t('conv.workbench.clickToExpand')}</span>
           </button>
-          {spillExpanded ? (
-            <List
-              id={spillPanelId}
-              density="compact"
-              className="artifact-spill-list"
-              label={t('conv.workbench.spillTitle')}
-            >
-              {spills.map((artifact) => (
-                <ArtifactCard
-                  key={artifact.id}
-                  artifact={artifact}
-                  compact
-                  isDownloading={downloadingId === artifact.id}
-                  onPreview={handlePreview}
-                  onDownload={handleDownload}
-                />
+          {relatedExpanded ? (
+            <div id={relatedPanelId} className="artifact-related-groups">
+              {parentArtifacts.length > 0 && parentConversationId !== undefined ? (
+                <div className="artifact-related-group">
+                  <div className="artifact-section-head">
+                    <span className="artifact-section-title">
+                      {parentSummary?.title?.trim() || `#${parentConversationId}`}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon="arrow-up-right"
+                      onClick={() => openTarget({ kind: 'conversation', conversationId: parentConversationId })}
+                    >
+                      {t('conv.workbench.openSourceConversation')}
+                    </Button>
+                  </div>
+                  <List density="compact" label={t('conv.workbench.parentArtifactsTitle')}>
+                    {parentArtifacts.map((artifact) => (
+                      <ArtifactCard
+                        key={`${parentConversationId}:${artifact.id}`}
+                        item={{ artifact }}
+                        sourceConversationId={parentConversationId}
+                        compact
+                        isDownloading={downloadingId === artifact.id}
+                        onPreview={handlePreview}
+                        onDownload={handleDownload}
+                        onReference={handleReference}
+                      />
+                    ))}
+                  </List>
+                </div>
+              ) : null}
+              {subtaskGroups.map((group) => (
+                <div key={group.conversation.id} className="artifact-related-group">
+                  <div className="artifact-section-head">
+                    <span className="artifact-section-title">
+                      {group.conversation.title?.trim() || `#${group.conversation.id}`}
+                    </span>
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      icon="arrow-up-right"
+                      onClick={() => openTarget({ kind: 'conversation', conversationId: group.conversation.id })}
+                    >
+                      {t('conv.workbench.openSourceConversation')}
+                    </Button>
+                  </div>
+                  <List density="compact" label={group.conversation.title?.trim() || `#${group.conversation.id}`}>
+                    {group.artifacts.map((artifact) => (
+                      <ArtifactCard
+                        key={`${group.conversation.id}:${artifact.id}`}
+                        item={{ artifact }}
+                        sourceConversationId={group.conversation.id}
+                        compact
+                        isDownloading={downloadingId === artifact.id}
+                        onPreview={handlePreview}
+                        onDownload={handleDownload}
+                        onReference={handleReference}
+                      />
+                    ))}
+                  </List>
+                </div>
               ))}
-            </List>
+            </div>
           ) : null}
         </section>
       ) : null}
@@ -251,6 +574,9 @@ function WorkbenchPluginTabPane({
   label: string
   onDirtyChange?: (tabId: string, dirty: boolean) => void
 }) {
+  const paneRef = useRef<HTMLDivElement | null>(null)
+  const { openTarget, pushNotice } = useStoreActions()
+  const { t } = useWebLocale()
   const handleDirtyChange = useCallback(
     (dirty: boolean) => {
       onDirtyChange?.(tab.id, dirty)
@@ -266,8 +592,58 @@ function WorkbenchPluginTabPane({
     }
   }, [conversation, params, onDirtyChange, handleDirtyChange])
 
+  useEffect(() => {
+    const el = paneRef.current
+    if (el === null) return
+    const handleComposerInsert = (event: Event) => {
+      const custom = event as CustomEvent<WorkbenchComposerInsertDetail | undefined>
+      const detail = custom.detail
+      if (detail === undefined || detail === null || typeof detail !== 'object') return
+      const targetConvId =
+        typeof detail.conversationId === 'number' && Number.isSafeInteger(detail.conversationId) && detail.conversationId > 0
+          ? detail.conversationId
+          : conversationId
+      event.preventDefault()
+      const delivered = dispatchComposerInsert({
+        conversationId: targetConvId,
+        ...(detail.references !== undefined ? { references: detail.references } : {}),
+        ...(detail.attachments !== undefined ? { attachments: detail.attachments } : {}),
+        ...(detail.insertText !== undefined ? { insertText: detail.insertText } : {}),
+        focus: detail.focus ?? true,
+      })
+      if (!delivered) {
+        openTarget({ kind: 'conversation', conversationId: targetConvId })
+      }
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('conv.preview.referencedNotice'),
+      })
+    }
+    const handleLocateEntry = (event: Event) => {
+      const custom = event as CustomEvent<WorkbenchLocateEntryDetail | undefined>
+      const detail = custom.detail
+      if (detail === undefined || detail === null || typeof detail !== 'object') return
+      const entryId = typeof detail.entryId === 'string' ? detail.entryId.trim() : ''
+      if (entryId === '') return
+      const targetConvId =
+        typeof detail.conversationId === 'number' && Number.isSafeInteger(detail.conversationId) && detail.conversationId > 0
+          ? detail.conversationId
+          : conversationId
+      event.preventDefault()
+      openTarget({ kind: 'conversation', conversationId: targetConvId }, { highlightEntryId: entryId })
+    }
+    el.addEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, handleComposerInsert)
+    el.addEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, handleLocateEntry)
+    return () => {
+      el.removeEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, handleComposerInsert)
+      el.removeEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, handleLocateEntry)
+    }
+  }, [conversationId, openTarget, pushNotice, t])
+
   return (
     <div
+      ref={paneRef}
       className={`workbench-plugin-body${fullBleed ? ' is-full-bleed' : ''}`}
       hidden={!isTabActive}
       style={isTabActive ? undefined : { display: 'none' }}

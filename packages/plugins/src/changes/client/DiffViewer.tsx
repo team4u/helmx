@@ -2,7 +2,7 @@
  * Structured single-file Git diff viewer (reuses host `--diff-*` CSS variables and
  * `trace-diff-*` visual language). Exports only React components and TS types.
  */
-import { Fragment, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -34,6 +34,12 @@ import {
   type WordSegment,
 } from './diff-model.ts'
 
+export interface DiffTextSelection {
+  readonly text: string
+  readonly startLine?: number
+  readonly endLine?: number
+}
+
 export interface DiffContentProps {
   filePath: string
   status?: GitDiffFileStatus
@@ -45,6 +51,8 @@ export interface DiffContentProps {
   selectedCommit?: string
   wrapLines: boolean
   onRetry?: () => void
+  onJumpToLine?: (line: number) => void
+  onAskSelection?: (selection: DiffTextSelection) => void
   stateClassName?: string
 }
 
@@ -66,6 +74,9 @@ export interface DiffViewerProps {
   onRetry?: () => void
   onBack?: () => void
   onOpenFullFile?: () => void
+  onJumpToLine?: (line: number) => void
+  onReferenceFile?: () => void
+  onAskSelection?: (selection: DiffTextSelection) => void
   openingFullFile?: boolean
 }
 
@@ -80,19 +91,77 @@ const STATUS_TONE: Record<GitDiffFileStatus, BadgeTone> = {
   M: 'warn',
 }
 
-function DiffLineRow({ row }: { row: DecoratedHunkRow }): ReactNode {
+function closestLineNumber(node: Node | null): number | undefined {
+  const el = node instanceof Element ? node : node?.parentElement ?? null
+  const rowEl = el?.closest<HTMLElement>('[data-diff-line]')
+  if (rowEl === null || rowEl === undefined) return undefined
+  const raw = Number(rowEl.dataset['diffLine'])
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
+}
+
+function readDiffSelection(container: HTMLElement | null): DiffTextSelection | null {
+  if (container === null || typeof document === 'undefined' || typeof document.getSelection !== 'function') {
+    return null
+  }
+  const sel = document.getSelection()
+  if (sel === null || sel.isCollapsed || sel.rangeCount === 0) return null
+  const range = sel.getRangeAt(0)
+  const ancestor = range.commonAncestorContainer
+  if (!container.contains(ancestor)) return null
+  const text = sel.toString().trim()
+  if (text === '') return null
+  const start = closestLineNumber(range.startContainer)
+  const end = closestLineNumber(range.endContainer)
+  const startLine = start !== undefined && end !== undefined ? Math.min(start, end) : (start ?? end)
+  const endLine = start !== undefined && end !== undefined ? Math.max(start, end) : (end ?? start)
+  return {
+    text,
+    ...(startLine !== undefined ? { startLine } : {}),
+    ...(endLine !== undefined ? { endLine } : {}),
+  }
+}
+
+function DiffLineRow({
+  row,
+  onJumpToLine,
+  jumpTitle,
+}: {
+  row: DecoratedHunkRow
+  onJumpToLine?: (line: number) => void
+  jumpTitle?: string
+}): ReactNode {
   const sign = row.kind === 'add' ? '+' : row.kind === 'remove' ? '−' : ' '
   const rowClass = `chg-diff-row-${row.kind}`
   const wordClass = row.kind === 'add' ? 'chg-diff-word-add' : 'chg-diff-word-remove'
   const oldNum = row.kind !== 'add' && row.oldLine !== undefined ? String(row.oldLine) : ''
   const newNum = row.kind !== 'remove' && row.newLine !== undefined ? String(row.newLine) : ''
   const singleNum = row.kind === 'remove' ? oldNum : newNum !== '' ? newNum : oldNum
+  const targetLine = row.newLine ?? row.oldLine
+
+  const renderLineBtn = (textNum: string, extraClass: string): ReactNode => {
+    if (onJumpToLine !== undefined && targetLine !== undefined && textNum !== '') {
+      return (
+        <button
+          type="button"
+          className={`chg-diff-num ${extraClass} chg-diff-num-btn`}
+          title={jumpTitle}
+          onClick={() => onJumpToLine(targetLine)}
+        >
+          {textNum}
+        </button>
+      )
+    }
+    return <span className={`chg-diff-num ${extraClass}`}>{textNum}</span>
+  }
 
   return (
-    <div className={`chg-diff-row ${rowClass}`}>
-      <span className="chg-diff-num chg-diff-num-old">{oldNum}</span>
-      <span className="chg-diff-num chg-diff-num-new">{newNum}</span>
-      <span className="chg-diff-num chg-diff-num-single">{singleNum}</span>
+    <div
+      className={`chg-diff-row ${rowClass}`}
+      data-diff-line={targetLine !== undefined ? String(targetLine) : undefined}
+    >
+      {renderLineBtn(oldNum, 'chg-diff-num-old')}
+      {renderLineBtn(newNum, 'chg-diff-num-new')}
+      {renderLineBtn(singleNum, 'chg-diff-num-single')}
       <span className="chg-diff-content min-w-0">
         <span className="chg-diff-sign">{sign}</span>
         {row.word
@@ -119,12 +188,39 @@ export function DiffContent(props: DiffContentProps): ReactNode {
     selectedCommit,
     wrapLines,
     onRetry,
+    onJumpToLine,
+    onAskSelection,
     stateClassName = 'chg-viewer-state',
   } = props
   const [expandedFileKey, setExpandedFileKey] = useState<string | undefined>(undefined)
+  const [textSelection, setTextSelection] = useState<DiffTextSelection | null>(null)
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
 
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
   const expanded = expandedFileKey === currentKey
+
+  const refreshSelection = useCallback(() => {
+    if (onAskSelection === undefined) return
+    setTextSelection(readDiffSelection(surfaceRef.current))
+  }, [onAskSelection])
+
+  const clearSelection = useCallback(() => {
+    setTextSelection(null)
+    document.getSelection()?.removeAllRanges?.()
+  }, [])
+
+  useEffect(() => {
+    setTextSelection(null)
+  }, [currentKey])
+
+  useEffect(() => {
+    if (onAskSelection === undefined || typeof document === 'undefined') return
+    const handleSelectionChange = () => {
+      refreshSelection()
+    }
+    document.addEventListener('selectionchange', handleSelectionChange)
+    return () => document.removeEventListener('selectionchange', handleSelectionChange)
+  }, [onAskSelection, refreshSelection])
 
   const decoratedHunks = useMemo(
     () => (result && (result.kind === 'diff' || result.kind === 'untracked') ? decorateHunksWithWordDiff(result.hunks) : []),
@@ -203,8 +299,38 @@ export function DiffContent(props: DiffContentProps): ReactNode {
   let remainingBudget = expanded ? Number.MAX_SAFE_INTEGER : FOLD_THRESHOLD_ROWS
   const hiddenCount = Math.max(0, totalRows - FOLD_THRESHOLD_ROWS)
 
+  const jumpTitle = onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined
+
   return (
-    <div className={`chg-diff-surface selectable${wrapLines ? ' is-wrap' : ''}`}>
+    <div
+      ref={surfaceRef}
+      className={`chg-diff-surface selectable${wrapLines ? ' is-wrap' : ''}`}
+      onMouseUp={refreshSelection}
+      onKeyUp={refreshSelection}
+    >
+      {textSelection !== null && onAskSelection !== undefined ? (
+        <div className="chg-selection-bar" role="region" aria-label={t(CHG_COPY.askDiffSelection)}>
+          <Button
+            size="xs"
+            variant="primary"
+            icon="message-square"
+            onClick={() => {
+              onAskSelection(textSelection)
+              clearSelection()
+            }}
+          >
+            {t(CHG_COPY.askDiffSelection)}
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            icon="x"
+            onClick={clearSelection}
+          >
+            {t(CHG_COPY.clearDiffSelection)}
+          </Button>
+        </div>
+      ) : null}
       {result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : null}
       <div className="chg-diff-table flex-col mono">
         {decoratedHunks.map((hunk, hIdx) => {
@@ -213,9 +339,25 @@ export function DiffContent(props: DiffContentProps): ReactNode {
           remainingBudget -= slice.length
           return (
             <Fragment key={hIdx}>
-              <div className="chg-diff-hunk mono">{hunk.header}</div>
+              {onJumpToLine !== undefined && hunk.newStart > 0 ? (
+                <button
+                  type="button"
+                  className="chg-diff-hunk chg-diff-hunk-btn mono"
+                  title={jumpTitle}
+                  onClick={() => onJumpToLine(hunk.newStart)}
+                >
+                  {hunk.header}
+                </button>
+              ) : (
+                <div className="chg-diff-hunk mono">{hunk.header}</div>
+              )}
               {slice.map((row, rIdx) => (
-                <DiffLineRow key={`${hIdx}:${rIdx}`} row={row} />
+                <DiffLineRow
+                  key={`${hIdx}:${rIdx}`}
+                  row={row}
+                  onJumpToLine={onJumpToLine}
+                  jumpTitle={jumpTitle}
+                />
               ))}
             </Fragment>
           )
@@ -258,6 +400,9 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
     onRetry,
     onBack,
     onOpenFullFile,
+    onJumpToLine,
+    onReferenceFile,
+    onAskSelection,
     openingFullFile,
   } = props
   const [wrapLines, setWrapLines] = useState(false)
@@ -358,6 +503,15 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
               label={t(wrapLines ? CHG_COPY.unwrapLines : CHG_COPY.wrapLines)}
               onClick={() => setWrapLines((v) => !v)}
             />
+            {onReferenceFile ? (
+              <IconButton
+                variant="ghost"
+                size="sm"
+                icon="paperclip"
+                label={t(CHG_COPY.referenceInComposer)}
+                onClick={onReferenceFile}
+              />
+            ) : null}
             {onOpenFullFile ? (
               <IconButton
                 variant="ghost"
@@ -384,6 +538,8 @@ export function DiffViewer(props: DiffViewerProps): ReactNode {
           selectedCommit={selectedCommit}
           wrapLines={wrapLines}
           onRetry={onRetry}
+          onJumpToLine={onJumpToLine}
+          onAskSelection={onAskSelection}
         />
       </div>
     </div>

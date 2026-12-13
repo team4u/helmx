@@ -28,13 +28,16 @@ export interface ChangesActionRequest {
   input: Record<string, unknown>
 }
 
+export type ChangesWorkbenchScope = WorkspaceDiffScope | 'turn'
+
 export interface ParsedWorkbenchParams {
   wt?: string
-  workspaceScope: WorkspaceDiffScope
+  workspaceScope: ChangesWorkbenchScope
   worktreeScope: WorktreeDiffScope
   commit?: string
   base?: string
   file?: string
+  turnEntryId?: string
 }
 
 export type PersistedWorkbenchSelection = ParsedWorkbenchParams
@@ -45,13 +48,13 @@ export const DEFAULT_WORKBENCH_SELECTION: PersistedWorkbenchSelection = {
 }
 
 const VALID_WT_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
-const VALID_WS_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
-const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file'] as const
+const VALID_WS_SCOPES = new Set<ChangesWorkbenchScope>(['working', 'unpushed', 'commit', 'since', 'turn'])
+const PARAM_KEYS = ['wt', 'scope', 'commit', 'base', 'file', 'turnEntryId', 'turn'] as const
 
 const makeSelection = (
   worktreeScope: WorktreeDiffScope,
-  workspaceScope: WorkspaceDiffScope,
-  opt: { wt?: string; commit?: string; base?: string; file?: string },
+  workspaceScope: ChangesWorkbenchScope,
+  opt: { wt?: string; commit?: string; base?: string; file?: string; turnEntryId?: string },
 ): PersistedWorkbenchSelection => ({
   ...(opt.wt !== undefined ? { wt: opt.wt } : {}),
   worktreeScope,
@@ -59,6 +62,7 @@ const makeSelection = (
   ...(opt.commit !== undefined ? { commit: opt.commit } : {}),
   ...(opt.base !== undefined ? { base: opt.base } : {}),
   ...(opt.file !== undefined ? { file: opt.file } : {}),
+  ...(opt.turnEntryId !== undefined ? { turnEntryId: opt.turnEntryId } : {}),
 })
 
 export function parsePersistedWorkbenchSelection(raw: unknown): PersistedWorkbenchSelection | undefined {
@@ -70,19 +74,20 @@ export function parsePersistedWorkbenchSelection(raw: unknown): PersistedWorkben
     typeof wtScope !== 'string' ||
     !VALID_WT_SCOPES.has(wtScope as WorktreeDiffScope) ||
     typeof wsScope !== 'string' ||
-    !VALID_WS_SCOPES.has(wsScope as WorkspaceDiffScope)
+    !VALID_WS_SCOPES.has(wsScope as ChangesWorkbenchScope)
   ) {
     return undefined
   }
   const base = readNonEmptyString(rec['base'])
   return makeSelection(
     wtScope as WorktreeDiffScope,
-    resolveEffectiveWorkspaceScope(wsScope as WorkspaceDiffScope, base),
+    resolveEffectiveChangesScope(wsScope as ChangesWorkbenchScope, base),
     {
       wt: readNonEmptyString(rec['wt']),
       commit: readNonEmptyString(rec['commit']),
       base,
       file: readNonEmptyString(rec['file']),
+      turnEntryId: readNonEmptyString(rec['turnEntryId']),
     },
   )
 }
@@ -103,7 +108,14 @@ export const workbenchSelectionsEqual = (
   a.workspaceScope === b.workspaceScope &&
   a.commit === b.commit &&
   a.base === b.base &&
-  a.file === b.file
+  a.file === b.file &&
+  a.turnEntryId === b.turnEntryId
+
+function parseChangesWorkbenchScope(rawScope: string | undefined, base: string | undefined, turnEntryId: string | undefined): ChangesWorkbenchScope {
+  if (rawScope === 'turn') return 'turn'
+  if (rawScope === undefined && turnEntryId !== undefined) return 'turn'
+  return resolveEffectiveWorkspaceScope(normalizeWorkspaceScopeParam(rawScope), base)
+}
 
 export function applyExplicitWorkbenchParams(
   base: PersistedWorkbenchSelection,
@@ -123,6 +135,7 @@ export function applyExplicitWorkbenchParams(
         commit: parsed.commit,
         base: parsed.base,
         file: parsed.file,
+        turnEntryId: parsed.turnEntryId,
       }),
       clearSearch: true,
     }
@@ -130,17 +143,21 @@ export function applyExplicitWorkbenchParams(
 
   const hasScope = typeof params['scope'] === 'string'
   const hasBase = typeof params['base'] === 'string'
+  const hasTurn = typeof params['turnEntryId'] === 'string' || typeof params['turn'] === 'string'
   let nextBase = hasBase ? parsed.base : base.base
   let nextWorkspaceScope = base.workspaceScope
   let nextWorktreeScope = base.worktreeScope
+  let nextTurnEntryId = hasTurn ? parsed.turnEntryId : base.turnEntryId
 
-  if (hasScope) {
-    nextWorkspaceScope = resolveEffectiveWorkspaceScope(
-      normalizeWorkspaceScopeParam(params['scope'] as string),
+  if (hasScope || hasTurn) {
+    nextWorkspaceScope = parseChangesWorkbenchScope(
+      hasScope ? (params['scope'] as string) : undefined,
       nextBase,
+      parsed.turnEntryId,
     )
     nextWorktreeScope = parsed.worktreeScope
     if (nextWorkspaceScope !== 'since' && !hasBase) nextBase = undefined
+    if (nextWorkspaceScope !== 'turn') nextTurnEntryId = undefined
   } else if (hasBase && base.workspaceScope === 'since' && nextBase === undefined) {
     nextWorkspaceScope = 'working'
   }
@@ -151,6 +168,7 @@ export function applyExplicitWorkbenchParams(
       commit: typeof params['commit'] === 'string' ? parsed.commit : base.commit,
       base: nextBase,
       file: typeof params['file'] === 'string' ? parsed.file : base.file,
+      turnEntryId: nextTurnEntryId,
     }),
     clearSearch: false,
   }
@@ -182,6 +200,14 @@ export const resolveEffectiveWorkspaceScope = (
   scope: WorkspaceDiffScope,
   base: string | undefined,
 ): WorkspaceDiffScope => (scope === 'since' && base === undefined ? 'working' : scope)
+
+export const resolveEffectiveChangesScope = (
+  scope: ChangesWorkbenchScope,
+  base: string | undefined,
+): ChangesWorkbenchScope => (scope === 'turn' ? 'turn' : resolveEffectiveWorkspaceScope(scope, base))
+
+export const toGitWorkspaceScope = (scope: ChangesWorkbenchScope): WorkspaceDiffScope =>
+  scope === 'turn' ? 'working' : scope
 
 export const buildSummaryScopeKey = (parts: {
   targetKey: string
@@ -305,14 +331,16 @@ export function readWorkbenchChangesParams(
 ): ParsedWorkbenchParams {
   const rawScope = typeof params?.['scope'] === 'string' ? params['scope'] : undefined
   const base = readNonEmptyString(params?.['base'])
+  const turnEntryId = readNonEmptyString(params?.['turnEntryId'] ?? params?.['turn'])
   return makeSelection(
     normalizeWorktreeScopeParam(rawScope),
-    resolveEffectiveWorkspaceScope(normalizeWorkspaceScopeParam(rawScope), base),
+    parseChangesWorkbenchScope(rawScope, base, turnEntryId),
     {
       wt: readNonEmptyString(params?.['wt']),
       commit: readNonEmptyString(params?.['commit']),
       base,
       file: readNonEmptyString(params?.['file']),
+      turnEntryId,
     },
   )
 }
