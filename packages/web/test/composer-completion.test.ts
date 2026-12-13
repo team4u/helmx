@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import * as React from 'react'
 import { act } from 'react'
-import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginUiContribution } from '@helmx/protocol'
+import type { ActionManifest, ArtifactMetadata, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
 import { conversationsApi } from '../src/lib/api.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -43,7 +43,7 @@ import {
   mountDomRoot,
   withMountedRoot,
 } from './helpers/dom-harness.js'
-import { makeConversation, makeTestStore } from './helpers/fixtures.js'
+import { makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { HostStoreProviders } from './helpers/host-store.js'
 import { readHostStyles } from './helpers/host-styles.js'
 
@@ -211,6 +211,7 @@ type PrefillArg = {
 } | null
 
 interface LocalMountOptions {
+  plugins?: PluginSummary[]
   ui?: PluginUiContribution[]
   actions?: ActionManifest[]
   artifacts?: ArtifactMetadata[]
@@ -270,6 +271,7 @@ async function withComposerApp(
   const store = makeTestStore({
     conversations: [conversation],
     conversationArtifacts: { [conversation.id]: opts.artifacts ?? [] },
+    plugins: opts.plugins ?? [],
     uiContributions: opts.ui ?? [],
     pluginDocs: opts.docs ?? {},
     actions: opts.actions ?? [],
@@ -574,7 +576,15 @@ test('interaction: picking @ reference stages deduped capsules, previews on clic
     await withComposerApp(
       conv(12),
       {
-        ui: [docCompleter('p-refs', '@', 'refs', { id: 'refs', label: 'References', priority: 90 })],
+        plugins: [makePlugin({ id: 'plugin:docs' })],
+        ui: [
+          docCompleter('p-refs', '@', 'refs', { id: 'refs', label: 'References', priority: 90 }),
+          {
+            pluginId: 'plugin:docs',
+            surface: 'screen',
+            spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } },
+          },
+        ],
         docs: {
           'p-refs/refs': {
             items: [

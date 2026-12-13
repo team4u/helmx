@@ -25,7 +25,7 @@ import {
   waitForCondition,
   type MountedDomRoot,
 } from './helpers/dom-harness.js'
-import { makeConversation } from './helpers/fixtures.js'
+import { makeConversation, makePlugin } from './helpers/fixtures.js'
 import { makeTestStore, type TestStoreOverrides } from './helpers/store.js'
 import {
   getStandbyDraft,
@@ -718,6 +718,14 @@ describe('standby-pane UX', () => {
     updateStandbyDraft(splitKey, { references: [overviewRef, linkedRef] })
 
     const splitStore = makeStandbyStore({
+      plugins: [makePlugin({ id: 'plugin:docs' })],
+      uiContributions: [
+        {
+          pluginId: 'plugin:docs',
+          surface: 'screen',
+          spec: { id: 'view', label: 'Docs', client: { module: 'index.tsx', export: 'View' } },
+        },
+      ],
       primaryTarget: { kind: 'conversation', conversationId: 1 },
       rightTarget: { kind: 'agent', profileId: 'assistant' },
       focusedPanel: 'split',

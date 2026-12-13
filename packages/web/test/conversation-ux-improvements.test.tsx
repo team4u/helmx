@@ -24,6 +24,7 @@ import {
 import { withFetchStub } from './helpers/fetch-stub.js'
 import {
   makeConversation as makeBaseConv,
+  makePlugin,
   makeSkill,
   makeTestStore,
   type TestStoreOverrides,
@@ -1005,6 +1006,14 @@ describe('WebUI conversation UX improvements', () => {
       const store = makeMountedStore({
         locale: 'zh-CN',
         conversations: [conv],
+        plugins: [makePlugin({ id: 'plugin:docs' })],
+        uiContributions: [
+          {
+            pluginId: 'plugin:docs',
+            surface: 'screen',
+            spec: { id: 'library', label: 'Docs', client: { module: 'index.tsx', export: 'Library' } },
+          },
+        ],
         skills: [makeSkill({
           id: 'git-commit',
           name: 'Git Commit',
