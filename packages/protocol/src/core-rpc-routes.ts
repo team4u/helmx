@@ -11,6 +11,7 @@ import type { AskAnswers, AskListFilter, AskSpec } from './ask.js'
 import type {
   ModelCatalog,
   ModelProviderSummary,
+  ModelProviderTestResult,
   ModelProvidersRefreshResult,
   Profile,
   ProfileStarterPrompt,
@@ -229,10 +230,11 @@ export const CORE_HTTP_ROUTES = {
   'conversations.bulk_delete': post('/api/conversations/bulk-delete', { bodyMode: 'required' }),
   'conversations.artifacts_list': get('/api/conversations/:id/artifacts', { pathParams: CONV_ID_PARAM }),
 
-  // models (6)
+  // models (7)
   'models.list': get('/api/models', { queryParams: ['q'] as const }),
   'models.providers': get('/api/models/providers'),
   'models.refresh': post('/api/models/refresh', { bodyMode: 'optional' }),
+  'models.test': post('/api/models/test', { bodyMode: 'required' }),
   'models.default_get': get('/api/models/default'),
   'models.default': put('/api/models/default', { bodyMode: 'optional' }),
   'models.filter': put('/api/models/filter', { bodyMode: 'optional' }),
@@ -419,10 +421,11 @@ export interface CoreRpcContract {
   'conversations.bulk_delete': Rpc<ConversationBulkDeleteRequest, ConversationBulkDeleteResponse>
   'conversations.artifacts_list': Rpc<ConvIdInput, ArtifactMetadata[]>
 
-  // models (6)
+  // models (7)
   'models.list': Rpc<{ q?: string }, ModelCatalog>
   'models.providers': Rpc<EmptyInput, ModelProviderSummary[]>
   'models.refresh': Rpc<{ provider?: string; providers?: string[]; force?: boolean }, ModelProvidersRefreshResult>
+  'models.test': Rpc<{ provider: string }, ModelProviderTestResult>
   'models.default_get': Rpc<EmptyInput, ModelDefaultsState>
   'models.default': Rpc<ModelDefaultsUpdateInput, ModelDefaultsState>
   'models.filter': Rpc<SetModelFilterBody, SetModelFilterResult>

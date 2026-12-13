@@ -1,4 +1,4 @@
-import type { HelmxLocale, PluginSummary } from '@helmx/protocol/browser'
+import type { HelmxLocale, PluginConfigCatalogEntry, PluginSummary } from '@helmx/protocol/browser'
 import { resolveLocalizedText } from '@helmx/protocol/browser'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { isPluginSummaryActive } from '../lib/live-state.js'
@@ -38,17 +38,37 @@ export function filterPlugins(
   filter: PluginFilterState,
   locale: HelmxLocale,
   groupedUi?: Pick<GroupedUiSpecs, 'screens'>,
+  configCatalog?: ReadonlyArray<PluginConfigCatalogEntry>,
 ): PluginSummary[] {
   if (!Array.isArray(plugins)) return []
   const query = filter.query ?? ''
   const status = filter.status ?? 'all'
+  const configByPlugin = new Map<string, string[]>()
+  if (configCatalog && query.trim() !== '') {
+    for (const entry of configCatalog) {
+      const terms: string[] = []
+      for (const field of entry.fields ?? []) {
+        terms.push(field.key)
+        if (field.label !== undefined) terms.push(resolveLocalizedText(field.label, locale))
+        if (field.description !== undefined) terms.push(resolveLocalizedText(field.description, locale))
+      }
+      configByPlugin.set(entry.pluginId, terms)
+    }
+  }
   return plugins.filter((plugin) => {
     const active = isPluginSummaryActive(plugin)
     if (status === 'views' && (groupedUi === undefined || !pluginHasOpenableScreen(groupedUi, plugin))) return false
     if (status === 'enabled' && !active) return false
     if (status === 'disabled' && active) return false
+    const desc = plugin.description !== undefined ? resolveLocalizedText(plugin.description, locale) : undefined
     return matchesNormalizedQuery(query, [
-      resolveLocalizedText(plugin.name, locale), plugin.id, ...(plugin.tools ?? []), ...(plugin.actions ?? []),
+      resolveLocalizedText(plugin.name, locale),
+      plugin.id,
+      desc,
+      ...(plugin.dependencies ?? []),
+      ...(plugin.tools ?? []),
+      ...(plugin.actions ?? []),
+      ...(configByPlugin.get(plugin.id) ?? []),
     ])
   })
 }

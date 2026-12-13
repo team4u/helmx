@@ -9,6 +9,7 @@ import { errorText } from '../lib/error-text.js'
 import {
   useCatalogActions,
   useOptionalGroupedUi,
+  usePluginConfigCatalog,
   usePlugins,
   useSkills,
   useStoreActions,
@@ -56,6 +57,7 @@ export interface PluginCenterProps { isSplit?: boolean; inlineDrawer?: boolean }
 export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCenterProps): React.JSX.Element {
   const plugins = usePlugins() ?? []
   const catalogActions = useCatalogActions()
+  const pluginConfigCatalog = usePluginConfigCatalog()
   const skills = useSkills()
   const groupedUi = useOptionalGroupedUi()
   const { syncPlugins, pushNotice, refreshAssets } = useStoreActions()
@@ -89,8 +91,15 @@ export function PluginCenter({ isSplit = false, inlineDrawer = false }: PluginCe
     tabs: PLUGIN_STATUS_TABS, parseTab: parsePluginStatusFilter, counts: pluginCounts, getLabel: getPluginLabel,
   })
   const filteredPlugins = useMemo(
-    () => filterPlugins(plugins, { query: pluginFilters.query, status: pluginFilters.activeTab }, locale, groupedUi),
-    [plugins, pluginFilters.query, pluginFilters.activeTab, locale, groupedUi],
+    () =>
+      filterPlugins(
+        plugins,
+        { query: pluginFilters.query, status: pluginFilters.activeTab },
+        locale,
+        groupedUi,
+        pluginConfigCatalog,
+      ),
+    [plugins, pluginFilters.query, pluginFilters.activeTab, locale, groupedUi, pluginConfigCatalog],
   )
 
   const pluginNav = useCenterDrawerNavigation({

@@ -516,6 +516,7 @@ export const assetsApi = {
       ...(providers && providers.length > 0 ? { providers } : {}),
       ...(opts?.force !== undefined ? { force: opts.force } : {}),
     }),
+  testProvider: (provider: string) => coreRpc.call('models.test', { provider }),
   setModelFilter: async (body: SetModelFilterBody): Promise<{ ok: boolean; catalog: ModelCatalogInfo }> => {
     const res = (await coreRpc.call('models.filter', body)) as { ok: boolean; catalog: unknown }
     if (res === null || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') {

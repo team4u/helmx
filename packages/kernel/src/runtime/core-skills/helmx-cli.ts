@@ -60,10 +60,10 @@ managedByPlugin: {{MANAGED_BY}}
   - \`helmx skills kits [--current | --node <id> [--cwd <dir>]]\` / \`helmx skills kits-record <id> [--remove] [--profile <id>] [--template <id>] [--plugin <id>] [--current | --node <id> [--cwd <dir>]]\` / \`helmx skills export-kit <outDir> [--skill-id <id>] [--profile <id>] [--template <id>] [--plugin <id[:bundle|source|reference]>] [--with-skills] [--allow-suspected-secrets]\`: inspect companion skill kit sync diffs, record/clear baselines, and export sanitized Skill kits to a local directory.
 
 ### Models and gateways
-- **In-session \`run_action\` (\`core:models.*\`, Action-first)**: \`core:models.list\`, \`core:models.providers\` (sanitized summaries), \`core:models.refresh\`, \`core:models.default_get\`, \`core:models.default\`, \`core:models.filter\` (disable set).
+- **In-session \`run_action\` (\`core:models.*\`, Action-first)**: \`core:models.list\`, \`core:models.providers\` (sanitized summaries), \`core:models.refresh\`, \`core:models.test\`, \`core:models.default_get\`, \`core:models.default\`, \`core:models.filter\` (disable set).
 - **CLI-only (\`action: false\`)**: \`providers.*\` and \`credentials.*\` are never exposed as \`core:*\` actions.
 - **Terminal CLI reference**:
-  - \`helmx models list\` / \`helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]\` / \`helmx models providers\` / \`helmx models refresh [--provider <id>] [--providers <list>] [--force]\` / \`helmx models filter [--provider <id> [--disable <modelId>... | --clear]]\`
+  - \`helmx models list\` / \`helmx models default [--set <provider/model>] [--thinking <level>] [--model-thinking <provider/model=level>] [--compaction <provider/model>] [--compaction-thinking <level>]\` / \`helmx models providers\` / \`helmx models refresh [--provider <id>] [--providers <list>] [--force]\` / \`helmx models test <provider>\` / \`helmx models filter [--provider <id> [--disable <modelId>... | --clear]]\`
   - \`helmx providers list\` / \`helmx providers set --input <json>\` (CLI-only, zero secrets) / \`helmx credentials list\` / \`helmx credentials set <id> [--value <value>]\` / \`helmx credentials delete <id>\` (CLI-only)
 
 ### Nodes and cross-machine execution

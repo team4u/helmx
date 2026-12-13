@@ -124,6 +124,15 @@ export function buildPluginConfigPayload(
       }
       continue
     }
+    if (field.type === 'number') {
+      if (typeof value === 'number') {
+        if (Number.isFinite(value)) payload[key] = value
+      } else if (typeof value === 'string' && value.trim() !== '') {
+        const parsed = Number(value.trim())
+        if (Number.isFinite(parsed)) payload[key] = parsed
+      }
+      continue
+    }
     payload[key] = value
   }
   return payload
