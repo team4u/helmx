@@ -22,6 +22,8 @@ import {
   filterOverviewCards,
   groupOverviewCards,
   isOverviewDescendantActive,
+  isOverviewLongRunning,
+  isOverviewLongWaiting,
   loadSidebarGroupBy,
   overviewBucketCounts,
   overviewDescendantMatchesQuery,
@@ -29,14 +31,21 @@ import {
   overviewNodeKey,
   overviewNodeOptions,
   overviewProfileOptions,
+  overviewProjectKey,
+  overviewProjectLabel,
+  overviewProjectOptions,
   overviewShouldShowSectionHeaders,
   parseOverviewFilterParams,
+  resolveErrorJumpTarget,
   resolveOverviewCardTiming,
   resolveOverviewDescendantChipAnchor,
   resolveSidebarOverviewDescendants,
   resolveSidebarOverviewPrimaryTarget,
+  resolveUnreadFinalResultTarget,
   saveSidebarGroupBy,
   OVERVIEW_DESCENDANT_LIMIT,
+  OVERVIEW_LONG_RUNNING_THRESHOLD_MS,
+  OVERVIEW_LONG_WAITING_THRESHOLD_MS,
   SIDEBAR_DESCENDANT_AUTO_LIMIT,
   SIDEBAR_GROUP_BY_STORAGE_KEY,
   SIDEBAR_PER_GROUP_QUIET_LIMIT,
@@ -271,14 +280,16 @@ test('parseOverviewFilterParams / overviewFilterParamsRepair: deep-link params p
     bucket: 'all',
     profileId: '',
     nodeId: '',
+    project: '',
     source: 'human',
     query: '',
     groupBy: 'status',
   }, 'no params: pure defaults (human conversations by default)')
-  assert.deepEqual(parseOverviewFilterParams({ bucket: 'running', profile: 'coder', node: 'local', source: 'automated', q: '调研', group: 'profile' }), {
+  assert.deepEqual(parseOverviewFilterParams({ bucket: 'running', profile: 'coder', node: 'local', project: '/code/helm', source: 'automated', q: '调研', group: 'profile' }), {
     bucket: 'running',
     profileId: 'coder',
     nodeId: 'local',
+    project: '/code/helm',
     source: 'automated',
     query: '调研',
     groupBy: 'profile',
@@ -290,13 +301,14 @@ test('parseOverviewFilterParams / overviewFilterParamsRepair: deep-link params p
   assert.equal(parseOverviewFilterParams({ bucket: 'all' }).bucket, 'all', 'the redundant all value parses as the default')
   assert.equal(parseOverviewFilterParams({ source: 'weird' }).source, 'human', 'an invalid source value falls back to human')
   assert.equal(parseOverviewFilterParams({ group: 'status' }).groupBy, 'status', 'the redundant status value parses as the default')
+  assert.equal(parseOverviewFilterParams({ group: 'project' }).groupBy, 'project', 'project grouping parses verbatim')
   assert.equal(parseOverviewFilterParams({ group: 'weird' }).groupBy, 'status', 'an invalid group value falls back to status')
   assert.equal(parseOverviewFilterParams({ group: 'node' }).groupBy, 'node')
-  assert.equal(parseOverviewFilterParams({ profile: 'some-stale-id' }).profileId, 'some-stale-id', 'profile/node/q are opaque ids kept verbatim')
+  assert.equal(parseOverviewFilterParams({ profile: 'some-stale-id' }).profileId, 'some-stale-id', 'profile/node/project/q are opaque ids kept verbatim')
 
   assert.equal(overviewFilterParamsRepair(undefined), null, 'no params: nothing to repair')
   assert.equal(
-    overviewFilterParamsRepair({ bucket: 'running', profile: 'coder', source: 'automated', q: 'x', group: 'node' }),
+    overviewFilterParamsRepair({ bucket: 'running', profile: 'coder', project: '/code/helm', source: 'automated', q: 'x', group: 'project' }),
     null,
     'already-canonical params produce no patch (no write amplification)',
   )
@@ -852,4 +864,92 @@ test('buildSidebarGroupedWorkingSet and sidebar group-by persistence: per-group 
   const localGroup = byNode.groups.find((g) => g.nodeId === 'local')!
   assert.equal(localGroup.cards.length, SIDEBAR_PER_GROUP_QUIET_LIMIT)
   assert.equal(byNode.omittedQuietCount, 3)
+})
+
+test('project normalization, filtering, grouping, long-task timing thresholds, and error/unread jump targets', () => {
+  assert.equal(overviewProjectKey({ cwd: ' /root/code/helm/ ' }), '/root/code/helm')
+  assert.equal(overviewProjectKey({ cwd: '/' }), '/')
+  assert.equal(overviewProjectKey({ cwd: 'C:\\' }), 'C:\\')
+  assert.equal(overviewProjectKey({ cwd: '   ' }), '')
+  assert.equal(overviewProjectLabel('/root/code/helm'), 'helm')
+  assert.equal(
+    overviewProjectLabel('/work/a/app', ['/work/a/app', '/work/b/app']),
+    'a/app',
+    'disambiguates colliding leaf folder names via parent segment',
+  )
+
+  const cards = buildCards([
+    conv({ id: 1, title: 'pinned-old', cwd: '/work/a/app/', pinned: true, status: 'idle', createdAt: 1000 }),
+    conv({ id: 2, title: 'unpinned-new', cwd: '/work/b/app', status: 'idle', createdAt: 9000 }),
+    conv({
+      id: 3,
+      title: 'tree-err',
+      cwd: '/work/a/app',
+      status: 'done',
+      unread: true,
+      lastEntryId: 88,
+      createdAt: 5000,
+    }),
+    conv({
+      id: 31,
+      parentConversationId: 3,
+      title: 'child-failed',
+      status: 'error',
+      lastError: 'exit 1',
+      lastEntryId: 91,
+      updatedAt: 5200,
+    }),
+    conv({ id: 4, title: 'bg-running', cwd: '', status: 'idle', runDurationMs: 42_000, createdAt: 4000 }),
+  ], new Map([[4, { active: true, summary: 'Running background job' }]]))
+
+  assert.deepEqual(
+    cards.map((c) => c.root.id),
+    [3, 4, 1, 2],
+    'needs_attention leads, running next, pinned quiet leads unpinned quiet within the same bucket',
+  )
+  assert.deepEqual(cards[0]!.errorMembers.map((m) => m.id), [31])
+  assert.deepEqual(resolveErrorJumpTarget(cards[0]!.errorMembers[0]!), {
+    conversationId: 31,
+    highlightEntryId: '91',
+  })
+  assert.deepEqual(resolveUnreadFinalResultTarget(conv({ id: 7, status: 'done', unread: true, lastEntryId: 120 })), {
+    conversationId: 7,
+    highlightEntryId: '120',
+    hasAssistantResult: true,
+  })
+  assert.deepEqual(resolveUnreadFinalResultTarget(conv({ id: 8, status: 'done', unread: true })), {
+    conversationId: 8,
+    hasAssistantResult: false,
+  })
+  assert.deepEqual(resolveOverviewCardTiming(cards[1]!, 100_000), { settledRunMs: 42_000 })
+
+  assert.equal(isOverviewLongRunning(OVERVIEW_LONG_RUNNING_THRESHOLD_MS - 1), false)
+  assert.equal(isOverviewLongRunning(OVERVIEW_LONG_RUNNING_THRESHOLD_MS), true)
+  assert.equal(isOverviewLongWaiting(OVERVIEW_LONG_WAITING_THRESHOLD_MS - 1), false)
+  assert.equal(isOverviewLongWaiting(OVERVIEW_LONG_WAITING_THRESHOLD_MS), true)
+
+  assert.deepEqual(
+    overviewProjectOptions(cards),
+    [
+      { id: '/work/a/app', label: 'a/app' },
+      { id: '/work/b/app', label: 'b/app' },
+    ],
+  )
+  assert.deepEqual(
+    filterOverviewCards(cards, { bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' }).map((c) => c.root.id),
+    [3, 1],
+  )
+  const byProject = groupOverviewCards(cards, 'project', enT)
+  assert.deepEqual(
+    byProject.map((g) => [g.key, g.label, g.cards.map((c) => c.root.id)]),
+    [
+      ['project:/work/a/app', 'a/app', [3, 1]],
+      ['project:none', 'No project', [4]],
+      ['project:/work/b/app', 'b/app', [2]],
+    ],
+  )
+  assert.equal(
+    overviewShouldShowSectionHeaders({ groupBy: 'project', bucket: 'all', profileId: '', nodeId: '', project: '/work/a/app' }),
+    false,
+  )
 })

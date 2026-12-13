@@ -50,8 +50,20 @@ import {
   resolveNextOmniboxScope,
   resolveOmniboxEscapeAction,
   resolveSnippetHighlightSegments,
+  resolveSubtitleHighlightSegments,
   resolveTitleHighlightSegments,
 } from '../src/omnibox/matcher.js'
+import {
+  buildAsyncWorkspaceFileItems,
+  resolveWorkspaceFileSearchProviders,
+} from '../src/omnibox/workspace-files.js'
+import { getCharPinyins, matchChinesePinyin } from '../src/omnibox/pinyin.js'
+import { fetchWorkspaceFilePreviewHead, OMNIBOX_PREVIEW_MAX_FILE_BYTES } from '../src/omnibox/preview-model.js'
+import { modalsMessages } from '../src/i18n/resources/modals.js'
+import { commonMessages } from '../src/i18n/resources/common.js'
+import { conversationMessages } from '../src/i18n/resources/conversation.js'
+import { shellMessages } from '../src/i18n/resources/shell.js'
+import { stubFetch } from './helpers/fetch-stub.js'
 import { buildAsyncPluginResourceItems } from '../src/omnibox/plugin-resources.js'
 import {
   clearOmniboxQueryHistory,
@@ -259,7 +271,8 @@ describe('omnibox-model', () => {
     }
 
     const escCases: Array<[Parameters<typeof resolveOmniboxEscapeAction>[0], string]> = [
-      [{ isComposing: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'ignore-ime'],
+      [{ isComposing: true, isRenaming: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'ignore-ime'],
+      [{ isComposing: false, isRenaming: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'cancel-rename'],
       [{ isComposing: false, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'close-preview'],
       [{ isComposing: false, hasPreview: false, query: 'x', contextOnly: true, scope: 'pages' }, 'clear-query'],
       [{ isComposing: false, hasPreview: false, query: '', contextOnly: true, scope: 'pages' }, 'clear-context-only'],
@@ -1384,5 +1397,415 @@ describe('omnibox-model', () => {
       buildQuotaSection({ key: 'commands', zone: 'sync', items: [makeItem('p1')], quota: 4, seenIds: seen }),
       null,
     )
+  })
+
+  test('Chinese Pinyin, initials, polyphones, UTF-16 highlights, subtitle highlights, and conversation fuzzy/pinyin matching', () => {
+    const catalog = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        locale: 'zh-CN',
+        conversations: [
+          makeConv(1, { title: '部署流水线排障', profileId: 'coder' }),
+          makeConv(2, { title: 'Port Forward Debug', profileId: 'coder' }),
+        ],
+        plugins: [
+          mkPlugin('builtin:workflow', { en: 'Workflow', 'zh-CN': '工作流' }),
+          mkPlugin('builtin:port-forward', { en: 'Port Forward', 'zh-CN': '端口转发' }),
+        ],
+        enabledPluginIds: new Set(['builtin:workflow', 'builtin:port-forward']),
+        groupedUi: {
+          screens: [
+            {
+              pluginId: 'builtin:workflow',
+              spec: {
+                id: 'runs',
+                label: { en: 'Workflow Runs', 'zh-CN': '工作流运行' },
+                description: { en: 'Inspect workflow runs', 'zh-CN': '查看工作流运行状态' },
+              },
+            },
+            {
+              pluginId: 'builtin:port-forward',
+              spec: {
+                id: 'tunnels',
+                label: { en: 'Port Forward', 'zh-CN': '端口转发' },
+                description: { en: 'Manage TCP tunnels', 'zh-CN': '管理 TCP 端口映射' },
+              },
+            },
+          ],
+        },
+        profiles: [{ id: 'coder', name: '代码助手' }],
+      }),
+    )
+
+    // Pinyin initials (`gzl` -> 工作流运行) + UTF-16 title highlights on Chinese chars
+    const gzlHit = viewFor({ query: 'gzl', pageItems: catalog.pageItems }).rows.find(
+      (r) => r.id === 'view:builtin:workflow/runs',
+    )
+    assert.ok(gzlHit !== undefined, 'gzl initials should match 工作流运行')
+    assert.deepEqual(
+      resolveTitleHighlightSegments(gzlHit.title, gzlHit.titleHighlights, 'gzl')
+        .filter((s) => s.highlighted)
+        .map((s) => s.text),
+      ['工作流'],
+    )
+
+    // Full Pinyin (`duankou` -> 端口转发)
+    assert.ok(
+      viewFor({ query: 'duankou', pageItems: catalog.pageItems }).rows.some(
+        (r) => r.id === 'view:builtin:port-forward/tunnels',
+      ),
+    )
+
+    // Polyphone matching (`juese` and `jiaose` and `js` -> 角色中心)
+    for (const q of ['juese', 'jiaose', 'js']) {
+      assert.ok(
+        viewFor({ query: q, pageItems: catalog.pageItems }).rows.some(
+          (r) => r.id === 'builtin:open-profile-editor',
+        ),
+        `${q} should match 角色中心`,
+      )
+    }
+
+    // Multi-token Pinyin (`gzl yx` -> 工作流运行)
+    assert.ok(
+      viewFor({ query: 'gzl yx', pageItems: catalog.pageItems }).rows.some(
+        (r) => r.id === 'view:builtin:workflow/runs',
+      ),
+    )
+
+    // Non-message subtitle highlights (matching `tcp` in `管理 TCP 端口映射`)
+    const tcpHit = viewFor({ query: 'tcp', pageItems: catalog.pageItems }).rows.find(
+      (r) => r.id === 'view:builtin:port-forward/tunnels',
+    )
+    assert.ok(tcpHit !== undefined)
+    assert.deepEqual(
+      resolveSubtitleHighlightSegments(tcpHit.subtitle!, tcpHit.subtitleHighlights, 'tcp')
+        .filter((s) => s.highlighted)
+        .map((s) => s.text),
+      ['TCP'],
+    )
+
+    // Conversation Pinyin (`bushu` / `bslsx`) and ASCII acronym (`pf`)
+    assert.ok(
+      viewFor({ query: 'bushu', conversationItems: catalog.conversationItems }).rows.some(
+        (r) => r.id === 'conv:1',
+      ),
+    )
+    assert.ok(
+      viewFor({ query: 'bslsx', conversationItems: catalog.conversationItems }).rows.some(
+        (r) => r.id === 'conv:1',
+      ),
+    )
+    assert.ok(
+      viewFor({ query: 'pf', conversationItems: catalog.conversationItems }).rows.some(
+        (r) => r.id === 'conv:2',
+      ),
+    )
+  })
+
+  test('workspace files joint search with messages, contextOnly scope isolation, and recently closed surfacing in All', () => {
+    const conv1 = makeConv(1, { title: 'Omnibox Polish', profileId: 'coder', cwd: '/repo' })
+    const conv2 = makeConv(2, { title: 'Other Thread', profileId: 'writer', cwd: '/other' })
+    const fileItems = buildAsyncWorkspaceFileItems(
+      [
+        { id: 'packages/web/src/omnibox/matcher.ts', label: 'matcher.ts', icon: 'file-code', conversationId: 1 },
+        { id: 'docs/设计文档.md', label: '设计文档.md', icon: 'file-text', conversationId: 1 },
+      ],
+      conv1,
+      tZh,
+    )
+    const messageItems = buildAsyncMessageItems(
+      [
+        { conversationId: 1, entryId: 10, title: 'Omnibox Polish', snippet: 'update matcher rules' },
+        { conversationId: 2, entryId: 20, title: 'Other Thread', snippet: 'matcher fallback' },
+      ],
+      [conv1, conv2],
+      tZh,
+      1,
+    )
+
+    const convSurface = { kind: 'conversation' as const, conversationId: 1, profileId: 'coder' }
+    const jointView = viewFor({
+      query: 'matcher',
+      activeSurface: convSurface,
+      asyncFileItems: fileItems,
+      asyncMessageItems: messageItems,
+      conversationItems: buildLocalConversationItems([conv1, conv2], tZh),
+    })
+    assert.ok(jointView.rows.some((r) => r.id === 'workspace-file:1:packages/web/src/omnibox/matcher.ts'))
+    assert.ok(jointView.rows.some((r) => r.id === 'msg:1:10'))
+
+    // Pinyin matches Chinese workspace filename (`sheji` -> `设计文档.md`)
+    const pinyinFileView = viewFor({
+      query: 'sheji',
+      activeSurface: convSurface,
+      asyncFileItems: fileItems,
+    })
+    assert.ok(pinyinFileView.rows.some((r) => r.id === 'workspace-file:1:docs/设计文档.md'))
+
+    // contextOnly on unrelated surface (`overview`) excludes conv 1 workspace files
+    const isolatedOverview = viewFor({
+      query: 'matcher',
+      activeSurface: { kind: 'overview' },
+      contextOnly: true,
+      asyncFileItems: fileItems,
+      asyncMessageItems: messageItems,
+    })
+    assert.equal(
+      isolatedOverview.rows.some((r) => r.id.startsWith('workspace-file:1:')),
+      false,
+      'conv 1 workspace files must not leak into overview contextOnly mode',
+    )
+
+    // Recently closed tabs surface in All search too
+    const catalogWithClosed = collectOmniboxDomainCatalog(
+      makeDomainCtx({
+        activeTarget: { kind: 'overview' },
+        conversations: [conv1, conv2],
+        workspaceTabs: {
+          strip: {
+            activeKey: 'overview',
+            mru: ['overview'],
+            tabs: [{ key: 'overview', label: 'Overview', icon: 'activity', preview: false, fixed: false }],
+          },
+          targetByKey: { overview: { kind: 'overview' } },
+          persistedLabels: {},
+          conversationBaselines: {},
+          suppressedAutoPinKeys: [],
+          recentlyClosed: [
+            {
+              key: 'c/2',
+              label: 'Other Thread',
+              target: { kind: 'conversation', conversationId: 2 },
+            },
+          ],
+        },
+      }),
+    )
+    const closedSearch = catalogView(catalogWithClosed, { query: 'Other' })
+    assert.ok(
+      closedSearch.sections.some((s) => s.key === 'closed-tabs' && s.items.some((i) => i.workspaceTabKey === 'c/2')),
+      'recently closed tabs should surface in All search results',
+    )
+  })
+
+  test('Pinyin dictionary avoids ICU boundary shifts, covers #153 regressions + polyphones + UI corpus', () => {
+    const regressions: Array<[word: string, queries: string[]]> = [
+      ['失败', ['shibai', 'sb']],
+      ['加载', ['jiazai', 'jz']],
+      ['升级', ['shengji', 'sj']],
+      ['层级', ['cengji', 'cj']],
+      ['私有', ['siyou', 'sy']],
+      ['左边', ['zuobian', 'zb']],
+      ['注册', ['zhuce', 'zc']],
+      ['地址', ['dizhi', 'dz']],
+      ['了解', ['liaojie', 'lj']],
+      ['地方', ['difang', 'df']],
+      ['落地', ['luodi', 'ld']],
+      ['好了', ['haole', 'hl']],
+      ['明了', ['mingliao', 'ml']],
+      ['点击', ['dianji', 'dj']],
+      ['垃圾', ['laji', 'lj']],
+      ['剔除', ['tichu', 'tc']],
+      ['数据帧', ['shujuzhen', 'shujuzheng', 'sjz']],
+      ['嗯好', ['enhao', 'eh']],
+      ['工作流', ['gongzuoliu', 'gzl']],
+      ['重命名', ['chongmingming', 'zhongmingming', 'cmm', 'zmm']],
+    ]
+    for (const [word, queries] of regressions) {
+      for (const q of queries) {
+        const hit = matchChinesePinyin(word, q)
+        assert.ok(hit !== null, `expected "${q}" to match "${word}" (chars: ${[...word].map((c) => `${c}:${getCharPinyins(c).join('/')}`).join(', ')})`)
+      }
+    }
+
+    assert.ok(getCharPinyins('失').includes('shi'))
+    assert.ok(getCharPinyins('加').includes('jia'))
+    assert.ok(getCharPinyins('击').includes('ji'))
+    assert.ok(getCharPinyins('圾').includes('ji'))
+    assert.ok(getCharPinyins('哒').includes('da'))
+    assert.ok(getCharPinyins('剔').includes('ti'))
+    assert.ok(getCharPinyins('嗯').includes('en'))
+    assert.deepEqual(getCharPinyins('地').slice(0, 2), ['di', 'de'])
+    assert.deepEqual(getCharPinyins('了').slice(0, 2), ['le', 'liao'])
+
+    // Every CJK character used in core UI i18n bundles must resolve non-empty readings deterministically
+    const bundles = [modalsMessages, commonMessages, conversationMessages, shellMessages]
+    const seenChars = new Set<string>()
+    for (const bundle of bundles) {
+      for (const entry of Object.values(bundle)) {
+        const zh = (entry as { 'zh-CN'?: string })['zh-CN']
+        if (typeof zh !== 'string') continue
+        for (const m of zh.matchAll(/[\u4e00-\u9fff]/g)) {
+          seenChars.add(m[0])
+        }
+      }
+    }
+    assert.ok(seenChars.size > 300)
+    for (const ch of seenChars) {
+      assert.ok(getCharPinyins(ch).length > 0, `expected non-empty pinyin reading for UI char "${ch}"`)
+    }
+  })
+
+  test('resolveWorkspaceFileSearchProviders discovers active in-scope purpose=workspace-files providers without plugin-ID hardcoding', () => {
+    const conv = makeConv(1, { profileId: 'coder', nodeId: 'local' })
+    const customPlugin = makeBasePlugin({ id: 'custom:indexer', name: { en: 'Indexer', 'zh-CN': '索引' }, enabled: true })
+    const disabledPlugin = makeBasePlugin({ id: 'custom:disabled', name: { en: 'Disabled', 'zh-CN': '停用' }, enabled: false })
+    const actions: ActionManifest[] = [
+      {
+        id: 'search_files',
+        pluginId: 'custom:indexer',
+        description: 'Search files',
+        visibility: 'public',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+      {
+        id: 'search_files',
+        pluginId: 'custom:disabled',
+        description: 'Search files',
+        visibility: 'public',
+        idempotent: true,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+      {
+        id: 'mutating_action',
+        pluginId: 'custom:indexer',
+        description: 'Mutate',
+        visibility: 'public',
+        idempotent: false,
+        inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+        outputSchema: { type: 'object' },
+      },
+    ]
+
+    const providers = resolveWorkspaceFileSearchProviders({
+      activeConversation: conv,
+      plugins: [customPlugin, disabledPlugin],
+      actions,
+      composerCompleters: [
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'ws-files',
+            label: 'Files',
+            trigger: '@',
+            priority: 60,
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'no-purpose',
+            label: 'Other',
+            trigger: '@',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'out-of-scope',
+            label: 'Scoped',
+            trigger: '@',
+            scope: { profileIds: ['other'] },
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+        {
+          pluginId: 'custom:indexer',
+          spec: {
+            id: 'non-idempotent',
+            label: 'Bad',
+            trigger: '@',
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'mutating_action' },
+          },
+        },
+        {
+          pluginId: 'custom:disabled',
+          spec: {
+            id: 'disabled-ws',
+            label: 'Disabled',
+            trigger: '@',
+            purpose: 'workspace-files',
+            source: { kind: 'action', actionId: 'search_files' },
+          },
+        },
+      ],
+    })
+
+    assert.deepEqual(providers, [{ pluginId: 'custom:indexer', actionId: 'search_files', priority: 60 }])
+  })
+
+  test('fetchWorkspaceFilePreviewHead cancels streaming oversized files at byte cap and binary responses immediately', async () => {
+    let pulledChunks = 0
+    let cancelled = false
+    const restore = stubFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('big.ts')) {
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulledChunks += 1
+            if (pulledChunks > 10) {
+              controller.close()
+              return
+            }
+            const chunk = new Uint8Array(32 * 1024)
+            chunk.fill(65) // 'A'
+            controller.enqueue(chunk)
+          },
+          cancel() {
+            cancelled = true
+          },
+        })
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'Content-Length': String(320 * 1024),
+          },
+        })
+      }
+      const binStream = new ReadableStream<Uint8Array>({
+        pull() {
+          pulledChunks += 1
+        },
+        cancel() {
+          cancelled = true
+        },
+      })
+      return new Response(binStream, {
+        status: 200,
+        headers: {
+          'Content-Type': 'image/png',
+          'Content-Length': '524288',
+        },
+      })
+    })
+    try {
+      const big = await fetchWorkspaceFilePreviewHead(1, 'big.ts')
+      assert.equal(big.status, 'ready')
+      if (big.status === 'ready') {
+        assert.equal(big.truncated, true)
+        assert.equal(big.text.length, OMNIBOX_PREVIEW_MAX_FILE_BYTES)
+      }
+      assert.equal(cancelled, true, 'oversized text stream must be cancelled at maxBytes')
+      assert.ok(pulledChunks <= 3, `expected stream cancellation before draining 10 chunks (pulled ${pulledChunks})`)
+
+      pulledChunks = 0
+      cancelled = false
+      const bin = await fetchWorkspaceFilePreviewHead(1, 'pic.png')
+      assert.deepEqual(bin, { status: 'binary', size: 524288 })
+      assert.equal(cancelled, true, 'binary response stream must be cancelled immediately')
+      // Web Streams pre-invokes pull() once at construction time for HWM=1; no extra chunks are pulled.
+      assert.ok(pulledChunks <= 1, `binary response body must not be drained (pulled ${pulledChunks})`)
+    } finally {
+      restore()
+    }
   })
 })

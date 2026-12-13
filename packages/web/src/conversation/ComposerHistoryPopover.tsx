@@ -1,0 +1,140 @@
+/**
+ * Searchable input-history popover triggered from the composer toolbar.
+ * Shows recent human prompts submitted in the current session (and timeline
+ * human entries when in an active conversation) so users can recall or append
+ * text and staged context references without triggering historical rollback edit.
+ */
+import { useMemo, useState } from 'react'
+import type { ContextReference } from '@helmx/protocol/browser'
+import {
+  Badge,
+  EmptyState,
+  IconButton,
+  PopoverContent,
+  PopoverHeader,
+  PopoverItem,
+  PopoverRoot,
+  PopoverTrigger,
+  SearchBox,
+} from '@helmx/ui'
+import { useWebLocale } from '../i18n/use-web-locale.js'
+import type { InputHistoryItem } from './composer-history-draft.js'
+
+export interface ComposerHistoryPopoverProps {
+  items: ReadonlyArray<InputHistoryItem>
+  disabled?: boolean
+  onSelect: (text: string, references: ReadonlyArray<ContextReference> | undefined, mode: 'replace' | 'append') => void
+}
+
+function summarizeHistoryPreview(text: string): string {
+  const singleLine = text.replace(/\s+/g, ' ').trim()
+  return singleLine.length > 120 ? `${singleLine.slice(0, 120)}…` : singleLine
+}
+
+export function ComposerHistoryPopover({
+  items,
+  disabled = false,
+  onSelect,
+}: ComposerHistoryPopoverProps) {
+  const { t } = useWebLocale()
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+
+  const filtered = useMemo(() => {
+    const tokens = query.trim().toLowerCase().split(/\s+/).filter((tok) => tok !== '')
+    if (tokens.length === 0) return items
+    return items.filter((item) => {
+      const hay = item.text.toLowerCase()
+      return tokens.every((tok) => hay.includes(tok))
+    })
+  }, [items, query])
+
+  const handleOpenChange = (nextOpen: boolean): void => {
+    setOpen(nextOpen)
+    if (!nextOpen) setQuery('')
+  }
+
+  return (
+    <PopoverRoot open={open} onOpenChange={handleOpenChange}>
+      <PopoverTrigger asChild>
+        <IconButton
+          size="md"
+          variant="ghost"
+          icon="history"
+          disabled={disabled}
+          active={open}
+          label={t('composer.history.buttonTitle')}
+          title={t('composer.history.buttonTitle')}
+          className="composer-history-trigger"
+        />
+      </PopoverTrigger>
+      <PopoverContent
+        portalled
+        side="top"
+        align="start"
+        sideOffset={8}
+        className="composer-history-popover"
+        aria-label={t('composer.history.header')}
+      >
+        <PopoverHeader>{t('composer.history.header')}</PopoverHeader>
+        {items.length > 0 ? (
+          <div className="composer-history-search">
+            <SearchBox
+              value={query}
+              onChange={setQuery}
+              placeholder={t('composer.history.searchPlaceholder')}
+              aria-label={t('composer.history.searchPlaceholder')}
+              size="sm"
+            />
+          </div>
+        ) : null}
+        {items.length === 0 ? (
+          <div className="composer-completion-state">
+            <EmptyState compact title={t('composer.history.empty')} />
+          </div>
+        ) : filtered.length === 0 ? (
+          <div className="composer-completion-state">
+            <EmptyState compact title={t('composer.history.noMatches')} />
+          </div>
+        ) : (
+          <div className="composer-history-list" role="list" aria-label={t('composer.history.header')}>
+            {filtered.map((item) => {
+              const refCount = item.references?.length ?? 0
+              return (
+                <div key={item.id} className="composer-history-row" role="listitem">
+                  <PopoverItem
+                    className="composer-history-item"
+                    title={item.text}
+                    onClick={() => {
+                      onSelect(item.text, item.references, 'replace')
+                      setOpen(false)
+                    }}
+                  >
+                    <span className="composer-history-preview">{summarizeHistoryPreview(item.text)}</span>
+                    {refCount > 0 ? (
+                      <Badge tone="neutral" className="popover-item-badge">
+                        {t('composer.queue.referencesCount', { count: refCount })}
+                      </Badge>
+                    ) : null}
+                  </PopoverItem>
+                  <IconButton
+                    size="xs"
+                    variant="ghost"
+                    icon="plus"
+                    label={t('composer.history.appendEntry')}
+                    title={t('composer.history.appendEntry')}
+                    className="composer-history-append-btn"
+                    onClick={() => {
+                      onSelect(item.text, item.references, 'append')
+                      setOpen(false)
+                    }}
+                  />
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </PopoverContent>
+    </PopoverRoot>
+  )
+}

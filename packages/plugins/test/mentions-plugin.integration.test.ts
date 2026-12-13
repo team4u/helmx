@@ -43,7 +43,8 @@ import {
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
 
-import { CORE_WORKSPACE_REF_PROVIDER } from '@helmx/protocol'
+import { CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, HelmxError, type ContextReference } from '@helmx/protocol'
+import { ARTIFACT_MAX_RESOLVE_READ_BYTES } from '../src/mentions.js'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -208,7 +209,7 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files 与 conversation-mentions）与幂等动作清单', async () => {
+test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files、artifact-mentions、conversation-at-mentions 与 conversation-mentions）与幂等动作清单', async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
@@ -216,7 +217,7 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     const completers = host.listUi().filter(
       (u) => u.pluginId === 'builtin:mentions' && u.surface === 'composer.completer',
     )
-    assert.equal(completers.length, 3, 'plugins.listUi 应包含 builtin:mentions 的 3 个 composer.completer 贡献')
+    assert.equal(completers.length, 5, 'plugins.listUi 应包含 builtin:mentions 的 5 个 composer.completer 贡献')
 
     type CompleterSpec = {
       id?: unknown
@@ -248,18 +249,38 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     assert.equal(filesSpec.source?.kind, 'action')
     assert.equal(filesSpec.source?.actionId, 'list_workspace_files')
 
-    const mentionManifest = host
-      .listActions()
-      .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_mentionable')
-    assert.ok(mentionManifest !== undefined, '动作清单应包含 builtin:mentions/list_mentionable')
-    assert.equal(mentionManifest.idempotent, true, '补全源动作必须声明 idempotent:true（高频只读查询前置）')
+    const artifactSpec = byId.get('artifact-mentions')
+    assert.ok(artifactSpec !== undefined, '应包含 artifact-mentions 补全源')
+    assert.deepEqual(artifactSpec.label, { en: 'Artifacts', 'zh-CN': '当前会话产物' })
+    assert.equal(artifactSpec.trigger, '@')
+    assert.equal(artifactSpec.priority, 50)
+    assert.equal(artifactSpec.source?.kind, 'action')
+    assert.equal(artifactSpec.source?.actionId, 'list_artifacts')
 
-    const filesManifest = host
-      .listActions()
-      .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_workspace_files')
-    assert.ok(filesManifest !== undefined, '动作清单应包含 builtin:mentions/list_workspace_files')
-    assert.equal(filesManifest.idempotent, true)
-    assert.equal(filesManifest.visibility, 'public')
+    const convAtSpec = byId.get('conversation-at-mentions')
+    assert.ok(convAtSpec !== undefined, '应包含 conversation-at-mentions 补全源')
+    assert.deepEqual(convAtSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+    assert.equal(convAtSpec.trigger, '@')
+    assert.equal(convAtSpec.priority, 40)
+    assert.equal(convAtSpec.source?.kind, 'action')
+    assert.equal(convAtSpec.source?.actionId, 'list_conversations')
+
+    const convSpec = byId.get('conversation-mentions')
+    assert.ok(convSpec !== undefined, '应包含 conversation-mentions 补全源')
+    assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+    assert.equal(convSpec.trigger, '#')
+    assert.equal(convSpec.priority, 100)
+    assert.equal(convSpec.source?.kind, 'action')
+    assert.equal(convSpec.source?.actionId, 'list_conversations')
+
+    for (const actionId of ['list_mentionable', 'list_workspace_files', 'list_conversations', 'list_artifacts']) {
+      const manifest = host
+        .listActions()
+        .find((a) => a.pluginId === 'builtin:mentions' && a.id === actionId)
+      assert.ok(manifest !== undefined, `动作清单应包含 builtin:mentions/${actionId}`)
+      assert.equal(manifest.idempotent, true, `${actionId} 必须声明 idempotent:true`)
+      assert.equal(manifest.visibility, 'public', `${actionId} 必须声明 visibility:'public'`)
+    }
   } finally {
     await env.close()
   }
@@ -647,6 +668,277 @@ test('协作5: list_workspace_files——真 HTTP/CLI 补全、忽略目录、�
     assert.ok(afterDisable.status === 404 || afterDisable.status === 409, `停用后调用应失败：${afterDisable.status} ${afterDisable.body}`)
   } finally {
     rmSync(workspaceDir, { recursive: true, force: true })
+    await env.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 6. `@` 会话与当前会话产物补全 + Resolver 端到端：真 HTTP/CLI、文本脱敏、二进制元数据、跨会话拦截、停用清理
+// ---------------------------------------------------------------------------
+
+test('协作6: list_conversations(@) 与 list_artifacts + ContextResolver 端到端闭环', async () => {
+  const env = await makeCollabHttpEnv()
+  const { runCli } = await import('../../cli/src/index.js')
+  const run = async (argv: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number; out: string; err: string }> => {
+    let out = ''
+    let err = ''
+    const code = await runCli(argv, {
+      env: {
+        HELMX_HUB_URL: env.hub.url,
+        HELMX_DATA_DIR: env.dataDir,
+        HELMX_TOKEN: env.token,
+        PATH: process.env.PATH,
+        ...extraEnv,
+      },
+      stdout: (t) => (out += t),
+      stderr: (t) => (err += t),
+    })
+    return { code, out, err }
+  }
+  try {
+    const kernel = env.app.kernel
+    const secretMarker = 'INTEGRATION-SECRET-5501'
+    kernel.stash.addRedaction(secretMarker)
+
+    const textArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: `summary-${secretMarker}.md`,
+      mimeType: 'text/markdown',
+      bytes: Buffer.from(`# Summary\nline2\nsecret=${secretMarker}\n`, 'utf8'),
+    })
+    const pngArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'chart.png',
+      mimeType: 'image/png',
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    })
+    const otherArtifact = await kernel.conversations.createArtifact(env.secondConvId, {
+      name: 'other-conv.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('only in secondConv', 'utf8'),
+    })
+
+    // 1. `@` 剥离前缀检索会话，保留 `#` 同样可用
+    const atConvRes = await env.callAction('list_conversations', {
+      input: { query: `@${env.secondConvId}` },
+      conversationId: env.rootId,
+    })
+    assert.equal(atConvRes.status, 200, atConvRes.body)
+    const convItems = JSON.parse(atConvRes.body) as {
+      items: Array<{ id: string; reference: ContextReference }>
+    }
+    assert.deepEqual(convItems.items.map((i) => i.id), [String(env.secondConvId)])
+    assert.equal(convItems.items[0]!.reference.provider, CORE_CONVERSATION_REF_PROVIDER)
+    assert.equal(convItems.items[0]!.reference.target, `conversation:${env.secondConvId}`)
+
+    // 2. HTTP & CLI list_artifacts：只返回当前会话产物并脱敏文件名，context.conversationId 优先于 spoofed input
+    const httpArts = await env.callAction('list_artifacts', {
+      input: { query: '', conversationId: env.secondConvId },
+      conversationId: env.rootId,
+    })
+    assert.equal(httpArts.status, 200, httpArts.body)
+    const artItems = JSON.parse(httpArts.body) as {
+      items: Array<{ id: string; label: string; insertText: string; reference: ContextReference }>
+    }
+    assert.deepEqual(artItems.items.map((i) => i.id).sort(), [pngArtifact.id, textArtifact.id].sort())
+    assert.equal(artItems.items.some((i) => i.id === otherArtifact.id), false)
+    const textItem = artItems.items.find((i) => i.id === textArtifact.id)!
+    assert.equal(textItem.label, 'summary-[REDACTED].md')
+    assert.equal(textItem.insertText, '')
+    assert.equal(textItem.reference.provider, 'builtin:mentions')
+    assert.equal(textItem.reference.id, `artifact:${textArtifact.id}`)
+    assert.equal(textItem.reference.target, `artifact:${textArtifact.id}`)
+
+    const cliArts = await run(
+      ['mentions', 'list_artifacts', '--current', '--query', 'chart', '--json'],
+      { HELMX_CONVERSATION_ID: String(env.rootId) },
+    )
+    assert.equal(cliArts.code, 0, cliArts.err)
+    assert.deepEqual(parseItems(cliArts.out).map((i) => i.id), [pngArtifact.id])
+
+    // 3. submitInput 真实注入安全文本（脱敏）与二进制元数据
+    env.faux.setResponses([
+      env.scriptedStep(() => fauxAssistantMessage('已收到文本与二进制产物上下文')),
+    ])
+    const pngItem = artItems.items.find((i) => i.id === pngArtifact.id)!
+    await kernel.conversations.submitInput(env.rootId, '请核对这两个产物', {
+      references: [textItem.reference, pngItem.reference],
+    })
+    await kernel.conversations.waitForIdle(env.rootId)
+
+    const userPrompt = env.requests[env.requests.length - 1]!.userTexts.at(-1) ?? ''
+    assert.ok(userPrompt.includes('<referenced_context>'))
+    assert.ok(userPrompt.includes(`provider="builtin:mentions" id="artifact:${textArtifact.id}"`))
+    assert.ok(userPrompt.includes('secret=[REDACTED]'))
+    assert.equal(userPrompt.includes(secretMarker), false, '模型上下文不得暴露 SecretStash 明文')
+    assert.ok(userPrompt.includes('Binary Artifact: chart.png'))
+    assert.ok(userPrompt.includes('image/png'))
+    assert.ok(userPrompt.includes(`[chart.png](artifact:${pngArtifact.id})`))
+
+    // 4. 跨无关会话引用产物：submitInput 统一返回不泄漏存在性的 scope 内 404 not_found
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '尝试越界读取', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${otherArtifact.id}`,
+              label: 'other-conv.txt',
+              target: `artifact:${otherArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+
+    // 5. 停用 builtin:mentions 后，动作/completer/resolver 立即失效，绝不静默回退
+    await kernel.plugins!.disable('builtin:mentions')
+    assert.deepEqual(kernel.plugins!.listUi().filter((u) => u.pluginId === 'builtin:mentions'), [])
+    assert.deepEqual(kernel.plugins!.listActions().filter((a) => a.pluginId === 'builtin:mentions'), [])
+    const disabledArts = await env.callAction('list_artifacts', { input: { conversationId: env.rootId } })
+    assert.ok(disabledArts.status === 404 || disabledArts.status === 409, `停用后调用应失败：${disabledArts.status} ${disabledArts.body}`)
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '停用后引用', {
+          references: [textItem.reference],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'reference_provider_unavailable' && err.status === 404,
+    )
+  } finally {
+    await env.close()
+  }
+})
+
+test('协作7: ContextResolver 产物读取硬上限——精确边界、登记尺寸异常膨胀、缺失错误区分与零越界读取', async () => {
+  const env = await makeCollabHttpEnv()
+  try {
+    const kernel = env.app.kernel
+    const exactLimitArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'exact-1mib.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.alloc(ARTIFACT_MAX_RESOLVE_READ_BYTES, 0x78),
+    })
+    const staleTextArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'stale-text.log',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('small-registered', 'utf8'),
+    })
+    const staleOctetArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'stale-octet.bin',
+      mimeType: 'application/octet-stream',
+      bytes: Buffer.from('small-bin', 'utf8'),
+    })
+    const missingFileArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'vanished.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('will-vanish', 'utf8'),
+    })
+    const otherConvArtifact = await kernel.conversations.createArtifact(env.secondConvId, {
+      name: 'other-secret.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('secret-in-other-conv', 'utf8'),
+    })
+
+    // 在磁盘上将已登记小尺寸产物膨胀至超过 1 MiB（SQLite 元数据仍为 16/9 字节），并删除 vanished.txt 磁盘文件
+    const inflatedBytes = ARTIFACT_MAX_RESOLVE_READ_BYTES + 64
+    writeFileSync(join(env.dataDir, staleTextArtifact.path), Buffer.alloc(inflatedBytes, 0x79))
+    writeFileSync(join(env.dataDir, staleOctetArtifact.path), Buffer.alloc(inflatedBytes, 0x7a))
+    rmSync(join(env.dataDir, missingFileArtifact.path))
+
+    // 观察内核 ArtifactService.readBufferForMetadata：确认插件仅传 maxBytes=1 MiB，且绝不在跨会话或超限场景读取越界/超限载荷
+    const observedReadCalls: Array<{ artifactId: string; maxBytes?: number; returnedBytes?: number }> = []
+    const origReadBufferForMetadata = kernel.artifacts.readBufferForMetadata.bind(kernel.artifacts)
+    kernel.artifacts.readBufferForMetadata = async (metadata, options) => {
+      const entry: { artifactId: string; maxBytes?: number; returnedBytes?: number } = {
+        artifactId: metadata.id,
+        ...(options?.maxBytes !== undefined ? { maxBytes: options.maxBytes } : {}),
+      }
+      observedReadCalls.push(entry)
+      const bytes = await origReadBufferForMetadata(metadata, options)
+      entry.returnedBytes = bytes.byteLength
+      return bytes
+    }
+
+    // 1. 精确 1 MiB 边界正常内联读取，且仅读取受限 1 MiB；膨胀的文本与 octet-stream 经同一服务端硬上限降级为准确超限摘要
+    env.faux.setResponses([
+      env.scriptedStep(() => fauxAssistantMessage('已收到边界与膨胀产物引用')),
+    ])
+    await kernel.conversations.submitInput(env.rootId, '核对边界与膨胀产物', {
+      references: [
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${exactLimitArtifact.id}`,
+          label: exactLimitArtifact.name,
+          target: `artifact:${exactLimitArtifact.id}`,
+        },
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${staleTextArtifact.id}`,
+          label: staleTextArtifact.name,
+          target: `artifact:${staleTextArtifact.id}`,
+        },
+        {
+          provider: 'builtin:mentions',
+          id: `artifact:${staleOctetArtifact.id}`,
+          label: staleOctetArtifact.name,
+          target: `artifact:${staleOctetArtifact.id}`,
+        },
+      ],
+    })
+    await kernel.conversations.waitForIdle(env.rootId)
+
+    const userPrompt = env.requests[env.requests.length - 1]!.userTexts.at(-1) ?? ''
+    assert.ok(userPrompt.includes('xxxxxxxx'), '精确 1 MiB 文本应正常读取并内联')
+    assert.ok(
+      userPrompt.includes(`Truncated from ${ARTIFACT_MAX_RESOLVE_READ_BYTES} bytes`),
+      '精确 1 MiB 文本应按 24 KiB 单引用预算安全截断并附 readMoreHint',
+    )
+    assert.ok(userPrompt.includes(`read_artifact({ id: "${exactLimitArtifact.id}"`))
+    assert.ok(userPrompt.includes('Oversized Text Artifact: stale-text.log'))
+    assert.ok(userPrompt.includes(`${inflatedBytes} bytes`))
+    assert.ok(userPrompt.includes(`read_artifact({ id: "${staleTextArtifact.id}"`))
+    assert.ok(userPrompt.includes('Oversized Artifact: stale-octet.bin'))
+    assert.ok(userPrompt.includes(`helmx artifacts get ${staleOctetArtifact.id}`))
+
+    const exactCall = observedReadCalls.find((c) => c.artifactId === exactLimitArtifact.id)
+    assert.equal(exactCall?.maxBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    assert.equal(exactCall?.returnedBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    const staleTextCall = observedReadCalls.find((c) => c.artifactId === staleTextArtifact.id)
+    assert.equal(staleTextCall?.maxBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES)
+    assert.equal(staleTextCall?.returnedBytes, undefined, '超限读取应在服务端抛 413 而非返回载荷')
+
+    // 2. 磁盘文件缺失等 I/O 异常必须明确报错（404 artifact_file_missing），不得伪装成超限摘要
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '缺失产物文件', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${missingFileArtifact.id}`,
+              label: missingFileArtifact.name,
+              target: `artifact:${missingFileArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'artifact_file_missing' && err.status === 404,
+    )
+
+    // 3. 跨无关会话引用统一返回 404 not_found，且绝不触发 readBufferForMetadata 读取越界数据
+    const readCountBeforeCross = observedReadCalls.length
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '越界产物', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${otherConvArtifact.id}`,
+              label: otherConvArtifact.name,
+              target: `artifact:${otherConvArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
+    )
+    assert.equal(observedReadCalls.length, readCountBeforeCross, '跨会话拒绝前不得触发底层文件读取')
+  } finally {
     await env.close()
   }
 })

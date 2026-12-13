@@ -10,7 +10,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import type * as React from 'react'
 import {
   COMPOSER_MENU_SLOT,
-  CORE_WORKSPACE_REF_PROVIDER,
   type ContextReference,
   type ConversationScopeTarget,
   type ConversationSummary,
@@ -47,7 +46,8 @@ import type {
   ComposerReferenceItem,
 } from './ComposerInputShell.js'
 import { focusComposerInput } from './composer-controller.js'
-import { contextReferenceKey, contextReferenceTooltip, parseWorkspaceReferenceTarget } from './context-references.js'
+import type { DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import { contextReferenceKey, contextReferenceTooltip, resolveContextReferenceAction } from './context-references.js'
 import { isComposerSubmitEnterEvent } from './keybindings-model.js'
 import {
   mergePromptTemplates,
@@ -191,6 +191,9 @@ export interface ComposerShellWiringInput {
   onRemoveReference: (ref: ContextReference) => void
   referencesDisabled?: boolean
   onFiles: (files: File[]) => void
+  onDropReferences?: (references: ContextReference[]) => void
+  onDropArtifacts?: (artifacts: DroppedArtifactDescriptor[]) => void
+  onDropRejectedArtifact?: (count: number) => void
   commandsDisabled?: boolean
   startersDisabled?: boolean
   renderMenuSlot: (closeMenu: () => void) => React.ReactNode
@@ -209,7 +212,7 @@ export interface ComposerShellWiringResult {
 /** Shared `ComposerInputShell` wiring used by both active `Composer` and `StandbyComposer`. */
 export function useComposerShellWiring(input: ComposerShellWiringInput): ComposerShellWiringResult {
   const externalStore = useHelmxExternalStore()
-  const { openTarget, openFilePreview } = useStoreActions()
+  const { openTarget, openFilePreview, openArtifactPreview } = useStoreActions()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
   const skills = useSkills()
@@ -278,7 +281,13 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   )
   const completions: UseComposerCompletionsResult = { ...popovers, slashMenuItems }
 
-  const fileHandlers = useComposerAttachments({ onFiles: input.onFiles, disabled: locked ?? false })
+  const fileHandlers = useComposerAttachments({
+    onFiles: input.onFiles,
+    onDropReferences: input.onDropReferences,
+    onDropArtifacts: input.onDropArtifacts,
+    onDropRejectedArtifact: input.onDropRejectedArtifact,
+    disabled: locked ?? false,
+  })
   const returnFocusToTextarea = useCallback(() => focusComposerInput(textareaRef), [textareaRef])
 
   const conversationId = input.conversation?.id
@@ -286,26 +295,25 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
   const referenceItems = useMemo<ComposerReferenceItem[]>(
     () =>
       input.references.map((ref) => {
-        const ws =
-          ref.provider === CORE_WORKSPACE_REF_PROVIDER && conversationId !== undefined
-            ? parseWorkspaceReferenceTarget(ref.id)
-            : null
-        const targetUrl =
-          ref.provider !== CORE_WORKSPACE_REF_PROVIDER && ref.target !== undefined && ref.target !== ''
-            ? ref.target
-            : undefined
+        const action = resolveContextReferenceAction(ref, plugins, groupedUi)
         const onPreview =
-          ws !== null && conversationId !== undefined
+          action.kind === 'workspace' && conversationId !== undefined
             ? () =>
                 openFilePreview({
                   conversationId,
-                  path: ws.path,
-                  ...(ws.startLine !== undefined ? { startLine: ws.startLine } : {}),
-                  ...(ws.endLine !== undefined ? { endLine: ws.endLine } : {}),
+                  path: action.file.path,
+                  ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}),
+                  ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}),
                 })
-            : targetUrl !== undefined
-              ? () => openTarget(targetUrl, { split: true })
-              : undefined
+            : action.kind === 'artifact'
+              ? () =>
+                  openArtifactPreview({
+                    artifactId: action.artifactId,
+                    ...(conversationId !== undefined ? { conversationId } : {}),
+                  })
+              : action.kind === 'target' && !action.unavailable
+                ? () => openTarget(action.target, { split: true })
+                : undefined
         return {
           key: contextReferenceKey(ref),
           label: ref.label,
@@ -316,7 +324,7 @@ export function useComposerShellWiring(input: ComposerShellWiringInput): Compose
           onRemove: () => onRemoveReference(ref),
         }
       }),
-    [input.references, conversationId, openFilePreview, openTarget, referencesDisabled, onRemoveReference],
+    [input.references, plugins, groupedUi, conversationId, openFilePreview, openArtifactPreview, openTarget, referencesDisabled, onRemoveReference],
   )
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {

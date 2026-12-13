@@ -321,11 +321,11 @@ test('ModelDetailDrawer zh-CN: renders credentials form, model chips and interpo
     /全部停用/,
     /GPT-4o \(gpt-4o\) - 点击停用/,
     /保存配置/,
+    /测试连接/,
     /密钥密文将安全存储于系统保密箱中/,
   ]) {
     assert.match(html, re)
   }
-  assert.doesNotMatch(html, /测试连接/)
 })
 
 test('ModelDetailDrawer: dynamic plugin gateway exposes Test connection and clickable Plugin Center navigation; !filterEligible disables unsavable chips', async () => {
@@ -640,6 +640,253 @@ test('ModelDetailDrawer keyboard: Mod+Enter submits save and Escape clears non-e
 
     await actKey(apiKeyInput, 'Enter', { ctrlKey: true })
     assert.deepEqual(saved, [{ id: 'openai', apiKey: 'sk-mod-enter' }])
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates whitespace API key, tests dynamic provider connection and sets global default', async () => {
+  const defaultCalls: Array<string> = []
+  const testProviderCalls: Array<string> = []
+  const refreshCalls: Array<string[] | undefined> = []
+  let saveCalls = 0
+  const origSetDefaultModel = assetsApi.setDefaultModel
+  const origRefreshModels = assetsApi.refreshModels
+  const origTestProvider = assetsApi.testProvider
+  assetsApi.setDefaultModel = (async (model: string) => {
+    defaultCalls.push(model)
+    return { defaultModel: model, defaultThinkingLevel: 'medium' }
+  }) as typeof assetsApi.setDefaultModel
+  assetsApi.testProvider = (async (provider: string) => {
+    testProviderCalls.push(provider)
+    return {
+      provider,
+      ok: true,
+      status: 'ok',
+      reachable: true,
+      authenticated: true,
+      modelCount: 1,
+      latencyMs: 14,
+      protocol: 'dynamic',
+      message: 'Connected; 1 dynamic models available.',
+    }
+  }) as typeof assetsApi.testProvider
+  assetsApi.refreshModels = (async (providers?: string[]) => {
+    refreshCalls.push(providers)
+    return {
+      models: [
+        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
+      ],
+      refreshed: ['openrouter'],
+    }
+  }) as typeof assetsApi.refreshModels
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'openrouter',
+        name: 'OpenRouter',
+        type: 'commercial',
+        dynamic: true,
+        configured: false,
+        modelsCount: 2,
+        models: [
+          { id: 'anthropic/claude-3.7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true },
+          { id: 'openai/gpt-4o', name: 'GPT-4o', enabled: false },
+        ],
+      },
+      onSave: async () => {
+        saveCalls += 1
+      },
+    }),
+    {
+      locale: 'en',
+      modelDefaults: { defaultModel: '' },
+      models: [
+        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
+        { id: 'openrouter/openai/gpt-4o', provider: 'openrouter', modelId: 'openai/gpt-4o', available: false },
+      ],
+    },
+  )
+  const { container } = mounted
+  try {
+    // 1. Guided 4-step setup strip visible cleanly
+    const guideText = container.querySelector('.center-guided-steps')?.textContent ?? ''
+    assert.match(guideText, /1\. Provider/)
+    assert.match(guideText, /2\. Connection/)
+    assert.match(guideText, /3\. Test & Sync/)
+    assert.match(guideText, /4\. Set default/)
+
+    // 2. Whitespace-only API key shows pre-save field error and blocks save
+    const apiKeyInput = container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!
+    await actType(apiKeyInput, '   ')
+    await actClick(buttonByText(container, 'Save')!)
+    assert.equal(saveCalls, 0)
+    assert.match(container.textContent ?? '', /whitespace/i)
+
+    // 3. Valid key + Test connection invokes assetsApi.testProvider and renders reachability/auth/catalog badges
+    await actType(apiKeyInput, 'sk-or-valid')
+    await actClick(buttonByText(container, 'Test connection')!)
+    assert.deepEqual(testProviderCalls, ['openrouter'])
+    assert.match(container.textContent ?? '', /Catalog reachable/)
+    assert.match(container.textContent ?? '', /Auth OK/)
+    assert.match(container.textContent ?? '', /1 models listed/)
+
+    // 4. Refresh catalog button triggers real dynamic refreshModels
+    await actClick(buttonByText(container, 'Refresh catalog')!)
+    assert.deepEqual(refreshCalls, [['openrouter']])
+
+    // 5. Set global default model from the drawer bar
+    const setDefaultBtn = buttonByText(container, 'Set as default')!
+    await actClick(setDefaultBtn)
+    assert.deepEqual(defaultCalls, ['openrouter/anthropic/claude-3.7-sonnet'])
+  } finally {
+    assetsApi.setDefaultModel = origSetDefaultModel
+    assetsApi.refreshModels = origRefreshModels
+    assetsApi.testProvider = origTestProvider
+    await mounted.unmount()
+  }
+})
+
+test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and explicitly surfaces unsupported protocol results', async () => {
+  const events: string[] = []
+  const origTestProvider = assetsApi.testProvider
+  assetsApi.testProvider = (async (provider: string) => {
+    events.push(`test:${provider}`)
+    return {
+      provider,
+      ok: false,
+      status: 'unsupported',
+      reachable: false,
+      authenticated: true,
+      latencyMs: 0,
+      protocol: 'bedrock-converse-stream',
+      message: `Provider '${provider}' uses 'bedrock-converse-stream' without a standardized read-only model catalog endpoint.`,
+    }
+  }) as typeof assetsApi.testProvider
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'amazon-bedrock',
+        name: 'Amazon Bedrock',
+        type: 'commercial',
+        configured: false,
+        modelsCount: 1,
+        models: [{ id: 'claude-3.7', name: 'Claude 3.7', enabled: true }],
+      },
+      onSave: async (id) => {
+        events.push(`save:${id}`)
+      },
+    }),
+    { locale: 'en' },
+  )
+  const { container } = mounted
+  try {
+    // 1. Unconfigured static preset prompts to save credentials first; no direct Test connection button
+    assert.match(container.textContent ?? '', /Save credentials or gateway settings first/)
+    assert.equal(
+      [...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Test connection')),
+      false,
+    )
+
+    // 2. Whitespace-only Save & test rejects pre-save, preserves saveError, never invokes testProvider
+    await actType(container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, '   ')
+    await actClick(buttonByText(container, 'Save & test')!)
+    assert.deepEqual(events, [])
+    assert.match(container.textContent ?? '', /whitespace/i)
+
+    // 3. Valid key + failing save stops Save & test cleanly, preserves saveError, and never triggers testProvider
+    let failNextSave = true
+    const mountedFail = await mountWithTestStore(
+      drawerEl({
+        provider: {
+          id: 'amazon-bedrock',
+          name: 'Amazon Bedrock',
+          type: 'commercial',
+          configured: false,
+          modelsCount: 1,
+          models: [{ id: 'claude-3.7', name: 'Claude 3.7', enabled: true }],
+        },
+        onSave: async (id) => {
+          if (failNextSave) throw new Error('Credential store write failed')
+          events.push(`save:${id}`)
+        },
+      }),
+      { locale: 'en' },
+    )
+    try {
+      await actType(mountedFail.container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, 'aws-key-123')
+      await actClick(buttonByText(mountedFail.container, 'Save & test')!)
+      assert.deepEqual(events, [])
+      assert.match(mountedFail.container.textContent ?? '', /Credential store write failed/)
+
+      // Recovery: retrying once save succeeds proceeds to test
+      failNextSave = false
+      await actClick(buttonByText(mountedFail.container, 'Save & test')!)
+      assert.deepEqual(events, ['save:amazon-bedrock', 'test:amazon-bedrock'])
+      assert.match(mountedFail.container.textContent ?? '', /Protocol catalog unsupported/)
+      assert.match(mountedFail.container.textContent ?? '', /Auth OK/)
+    } finally {
+      await mountedFail.unmount()
+    }
+  } finally {
+    assetsApi.testProvider = origTestProvider
+    await mounted.unmount()
+  }
+})
+
+test('Direction 9 (#160): ModelDetailDrawer discards delayed connection test results after switching providers', async () => {
+  const pendingOpenAi = deferred<{ success: boolean; latencyMs?: number; message?: string }>()
+  const store = makeTestStore({ locale: 'en' })
+  const makeProps = (provider: ProviderItem): React.ReactElement =>
+    e(
+      HostStoreProviders,
+      { value: store },
+      drawerEl({
+        provider,
+        onTestConnection: async (providerId) => {
+          if (providerId === 'openai') return pendingOpenAi.promise
+          return { success: true, latencyMs: 5, message: 'Anthropic OK' }
+        },
+      }),
+    )
+
+  const providerOpenAi: ProviderItem = {
+    id: 'openai',
+    name: 'OpenAI',
+    type: 'commercial',
+    configured: true,
+    modelsCount: 1,
+    models: [{ id: 'gpt-4o', name: 'GPT-4o', enabled: true }],
+  }
+  const providerAnthropic: ProviderItem = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    type: 'commercial',
+    configured: true,
+    modelsCount: 1,
+    models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7', enabled: true }],
+  }
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: providerOpenAi,
+      onTestConnection: async (providerId) => {
+        if (providerId === 'openai') return pendingOpenAi.promise
+        return { success: true, latencyMs: 5, message: 'Anthropic OK' }
+      },
+    }),
+    { locale: 'en' },
+  )
+  try {
+    await actClick(buttonByText(mounted.container, 'Test connection')!)
+    await mounted.rerender(makeProps(providerAnthropic))
+    await act(async () => {
+      pendingOpenAi.resolve({ success: true, latencyMs: 42, message: 'Stale OpenAI OK' })
+      await Promise.resolve()
+    })
+    assert.doesNotMatch(mounted.container.textContent ?? '', /Stale OpenAI OK/)
   } finally {
     await mounted.unmount()
   }

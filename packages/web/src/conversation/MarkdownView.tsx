@@ -10,9 +10,15 @@ import {
   type ParsedNavigationTarget,
 } from '@helmx/protocol/browser'
 import {
+  Badge,
+  Button,
+  CopyButton,
   extractMarkdownFrontmatter,
   HelmxIcon,
   MarkdownFrontmatterCard,
+  ModalDialog,
+  PaneToolbar,
+  ToggleChip,
   type HelmxIconName,
 } from '@helmx/ui'
 import { parseArtifactUrl } from '@helmx/plugin-client'
@@ -28,8 +34,11 @@ import { LazyMount } from '../ui/LazyMount.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import type { WebMessageKey } from '../i18n/catalog.js'
 import { CodeBlockRenderer } from './CodeBlockRenderer.js'
+import { resolveScreenTargetMeta } from './context-references.js'
 import { ImageLightboxModal } from './ImageLightboxModal.js'
 import { StandardCodeBlock } from './StandardCodeBlock.js'
+import { extractTableMetrics, type TableMetrics } from './table-export-model.js'
+import { useBeforeAnchorJump } from './timeline-reading-jump-context.js'
 import { useKeepAliveBlobUrl } from './use-keep-alive-blob-url.js'
 import { artifactsApi, conversationsApi } from '../lib/api.js'
 import {
@@ -444,10 +453,32 @@ function ResolvedMarkdownImage({
   return <AttachmentChipSpan label={label} />
 }
 
+function triggerCsvDownload(filename: string, csv: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return
+  }
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.rel = 'noopener'
+  anchor.style.display = 'none'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
+  const { t } = useWebLocale()
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const tableRef = useRef<HTMLTableElement | null>(null)
-  const [overflow, setOverflow] = useState({ left: false, right: false })
+  const [overflow, setOverflow] = useState({ left: false, right: false, wide: false })
+  const [expanded, setExpanded] = useState(false)
+  const [freezeFirstCol, setFreezeFirstCol] = useState(true)
+  const [wrapCells, setWrapCells] = useState(false)
+  const [metrics, setMetrics] = useState<TableMetrics>({ rows: 0, cols: 0, csv: '' })
 
   const syncOverflow = useRef<() => void>(() => {})
   syncOverflow.current = () => {
@@ -455,7 +486,10 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
     if (el === null) return
     const left = el.scrollLeft > 2
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2
-    setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }))
+    const wide = el.scrollWidth > el.clientWidth + 2
+    setOverflow((prev) =>
+      prev.left === left && prev.right === right && prev.wide === wide ? prev : { left, right, wide },
+    )
   }
 
   useEffect(() => {
@@ -480,15 +514,111 @@ function MarkdownTableWrap({ children }: { children: ReactNode }): ReactNode {
     syncOverflow.current()
   }, [children])
 
+  const openExpandedTable = (): void => {
+    setMetrics(extractTableMetrics(tableRef.current))
+    setExpanded(true)
+  }
+
   return (
     <div
       className="msg-md-table-wrap"
       data-overflow-left={overflow.left ? 'true' : undefined}
       data-overflow-right={overflow.right ? 'true' : undefined}
+      data-wide-table={overflow.wide ? 'true' : undefined}
     >
+      {overflow.wide ? (
+        <div className="msg-md-table-bar">
+          <button
+            type="button"
+            className="msg-md-table-expand-btn"
+            onClick={openExpandedTable}
+          >
+            <HelmxIcon name="maximize-2" size={11} />
+            <span>{t('conv.markdown.expandTable')}</span>
+          </button>
+        </div>
+      ) : null}
       <div ref={scrollRef} tabIndex={0} role="region" className="msg-md-table-scroll">
         <table ref={tableRef}>{children}</table>
       </div>
+      {expanded ? (
+        <ModalDialog
+          open
+          dockable
+          size="fullscreen"
+          flushBody
+          icon="table"
+          title={t('conv.markdown.wideTableTitle')}
+          onClose={() => setExpanded(false)}
+          toolbar={
+            <PaneToolbar
+              surface="transparent"
+              border="none"
+              density="compact"
+              start={
+                <div className="msg-md-table-modal-controls">
+                  <ToggleChip
+                    size="sm"
+                    selected={freezeFirstCol}
+                    onClick={() => setFreezeFirstCol((prev) => !prev)}
+                  >
+                    {t('conv.markdown.freezeFirstCol')}
+                  </ToggleChip>
+                  <ToggleChip
+                    size="sm"
+                    selected={wrapCells}
+                    onClick={() => setWrapCells((prev) => !prev)}
+                  >
+                    {t('conv.markdown.wrapCells')}
+                  </ToggleChip>
+                </div>
+              }
+              meta={
+                metrics.cols > 0 ? (
+                  <Badge tone="neutral" className="tabular-nums">
+                    {t('conv.markdown.wideTableHint', { cols: metrics.cols, rows: metrics.rows })}
+                  </Badge>
+                ) : undefined
+              }
+              actions={
+                metrics.csv !== '' ? (
+                  <>
+                    <CopyButton
+                      text={metrics.csv}
+                      label={t('conv.markdown.copyCsv')}
+                      responsiveLabel
+                      className="btn btn-secondary btn-sm"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="download"
+                      aria-label={t('conv.markdown.downloadCsv')}
+                      title={t('conv.markdown.downloadCsv')}
+                      onClick={() => triggerCsvDownload('table.csv', metrics.csv)}
+                    >
+                      <span className="pane-action-label">{t('conv.markdown.downloadCsv')}</span>
+                    </Button>
+                  </>
+                ) : undefined
+              }
+            />
+          }
+        >
+          <div className="msg-md-table-modal-body">
+            <div
+              className="msg-md-table-modal-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label={t('conv.markdown.wideTableTitle')}
+              data-freeze-first-col={freezeFirstCol ? 'true' : undefined}
+              data-wrap-cells={wrapCells ? 'true' : undefined}
+            >
+              <table>{children}</table>
+            </div>
+          </div>
+        </ModalDialog>
+      ) : null}
     </div>
   )
 }
@@ -550,26 +680,9 @@ function HelmxTargetLink({
   let unavailable = false
 
   if (target.kind === 'screen') {
-    const catalogReady = (plugins !== undefined && plugins.length > 0) || (groupedUi !== undefined && groupedUi.screens.length > 0)
-    const matchedScreen = groupedUi?.screens.find(
-      (entry) => entry.pluginId === target.pluginId && entry.spec.id === target.screenId,
-    )
-    if (catalogReady && matchedScreen === undefined) {
-      unavailable = true
-    } else if (matchedScreen !== undefined) {
-      const wsTabs = matchedScreen.spec.workspaceTabs
-      const requiredKeys = wsTabs?.requiredKeyParams ?? wsTabs?.keyParams
-      const hasDocParams =
-        target.params !== undefined &&
-        (requiredKeys !== undefined && requiredKeys.length > 0
-          ? requiredKeys.every((key) => typeof target.params?.[key] === 'string' && target.params[key] !== '')
-          : Object.keys(target.params).length > 0)
-      const baseScreenTarget = `screen:${target.pluginId}/${target.screenId}`
-      const matchingSidebar = groupedUi?.sidebarItems.find(
-        (item) => item.pluginId === target.pluginId && item.spec.target === baseScreenTarget,
-      )
-      iconName = (hasDocParams ? wsTabs?.itemIcon : undefined) ?? matchedScreen.spec.icon ?? matchingSidebar?.spec.icon ?? 'file-text'
-    }
+    const meta = resolveScreenTargetMeta(target, plugins, groupedUi)
+    iconName = meta.iconName
+    unavailable = meta.unavailable
   }
 
   if (unavailable) {
@@ -674,6 +787,10 @@ export const MarkdownView = memo(function MarkdownView({
   onLinkClickRef.current = onLinkClick
   const resolveImageRef = useRef(resolveImage)
   resolveImageRef.current = resolveImage
+  const beforeAnchorJump = useBeforeAnchorJump()
+  const beforeAnchorJumpRef = useRef(beforeAnchorJump)
+  beforeAnchorJumpRef.current = beforeAnchorJump
+  const streamingTail = useContext(DeferWorkspaceMediaContext)
   const hasResolveImage = resolveImage !== undefined
   const rootClass = className ? `msg-ai-body ${className}` : 'msg-ai-body'
 
@@ -717,7 +834,12 @@ export const MarkdownView = memo(function MarkdownView({
               </div>
             }
           >
-            <CodeBlockRenderer language={block.language} code={block.code} conversationId={conversationId} />
+            <CodeBlockRenderer
+              language={block.language}
+              code={block.code}
+              conversationId={conversationId}
+              disableAutoFold={streamingTail}
+            />
           </LazyMount>
         )
       },
@@ -812,6 +934,7 @@ export const MarkdownView = memo(function MarkdownView({
                   findElementByIdWithin(event.currentTarget.closest('.msg-ai-body'), targetId) ??
                   (typeof document !== 'undefined' ? document.getElementById(targetId) : null)
                 if (targetEl !== null) {
+                  beforeAnchorJumpRef.current?.()
                   if (typeof targetEl.scrollIntoView === 'function') {
                     targetEl.scrollIntoView({ behavior: 'smooth', block: /^H[1-6]$/.test(targetEl.tagName) ? 'start' : 'nearest' })
                   }

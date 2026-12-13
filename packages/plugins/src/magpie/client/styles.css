@@ -13,7 +13,9 @@
 .magpie-quota-trigger-items { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; }
 .magpie-quota-trigger-item { display: inline-flex; align-items: center; gap: 3px; }
 .magpie-quota-trigger-sep { opacity: 0.45; }
-.magpie-quota-trigger-reset { opacity: 0.72; }
+.magpie-quota-trigger-reset { color: var(--fg-muted); }
+.magpie-quota-trigger--warn .magpie-quota-trigger-reset,
+.magpie-quota-trigger--err .magpie-quota-trigger-reset { color: inherit; }
 .magpie-quota-trigger-more {
   display: inline-flex;
   align-items: center;

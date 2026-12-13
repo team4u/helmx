@@ -130,6 +130,19 @@ test('string[] and enum fields: initial value cloning, payload building, and enu
   assert.deepEqual(payload.scopes, ['read', 'write'], 'payload string[] must not alias caller array')
 })
 
+test('number fields in buildPluginConfigPayload never emit empty strings or non-finite values', () => {
+  const schema: Record<string, PluginConfigFieldSchema> = {
+    pollSeconds: { type: 'number' },
+    retries: { type: 'number', default: 3 },
+  }
+  const payload = buildPluginConfigPayload(schema, {
+    pollSeconds: '',
+    retries: '5' as never,
+  })
+  assert.equal('pollSeconds' in payload, false)
+  assert.equal(payload.retries, 5)
+})
+
 // ---------------------------------------------------------------------------
 // ProfileDetailDrawer：PUT 整体替换语义的完整基础配置 + system 按需提交
 //（真实链路：profile-routes.ts PUT /profiles/:id → profiles.save → 整体重写 profile.json；

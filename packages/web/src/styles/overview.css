@@ -9,6 +9,7 @@
 .overview-section .overview-grid { padding: 0; }
 .overview-section-icon { flex-shrink: 0; color: var(--fg-muted); }
 .overview-section-quiet .screen-section-title-text { color: var(--fg-secondary); }
+.overview-section .screen-section-head .screen-subtitle { order: 2; flex-shrink: 0; display: inline-flex; align-items: center; }
 
 .overview-grid {
   flex: 1 0 auto;
@@ -204,8 +205,79 @@
 .overview-card-sub-node { flex: 0 1 auto; min-width: 0; max-width: 38%; overflow: hidden; text-overflow: ellipsis; }
 .overview-card-sub-time { flex-shrink: 0; color: var(--fg-secondary); }
 .overview-card-sub-time-warn { color: var(--warn); }
+.overview-card-sub-time-long { color: var(--accent); font-weight: 500; }
+.overview-card-sub-time-long-warn { color: var(--warn); font-weight: 600; }
 .overview-card-sub-summary { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .overview-card-sub-sep { flex-shrink: 0; color: var(--fg-subtle); }
+
+.overview-card-pin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+
+.overview-card-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.overview-card-context {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.overview-card-project {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-width: 0;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background 120ms ease;
+}
+.overview-card-project:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+@media (hover: hover) {
+  .overview-card-project:hover {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    color: var(--fg);
+  }
+}
+.overview-card-project-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.overview-card-asks {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+  cursor: default;
+}
+.overview-card-asks-toggle {
+  align-self: flex-start;
+}
 
 .overview-card-meta-slot,
 .overview-chips { display: flex; flex-wrap: wrap; gap: 4px; }
@@ -263,7 +335,7 @@
   padding: 42px 16px;
   text-align: center;
   font-size: 12.5px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -281,6 +353,19 @@
   flex-shrink: 0;
 }
 .overview-batch-bar { /* 壳结构复用公共 .batch-bar 原语 */ }
+.overview-batch-extra {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+}
+.overview-unread-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
 .overview-batch-toggle { flex-shrink: 0; }
 .overview-automated-banner { display: flex; align-items: center; gap: 8px; }
 .overview-automated-banner-btn { margin-left: auto; flex-shrink: 0; }

@@ -47,6 +47,17 @@ export const MODEL_CORE_OPERATIONS = [
       description: 'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)',
     },
   }),
+  defineCoreOp('models.test', {
+    description:
+      'Run a read-only connection, authentication, and model catalog availability check for a configured provider (never probes arbitrary URLs or modifies config)',
+    inputSchema: cloneProtocolJsonSchema(REQUEST_SCHEMAS.modelsTest),
+    cli: {
+      command: ['models', 'test'],
+      description: 'Run a read-only connection and model availability check for a configured provider (POST /api/models/test)',
+      positional: reqPos('provider'),
+    },
+    action: { idempotent: true },
+  }),
   defineCoreOp('models.default_get', {
     description: 'Get global default model, thinking level, compaction defaults, and per-model thinking defaults',
     cli: { command: ['models', 'default'], sharedCommand: true },

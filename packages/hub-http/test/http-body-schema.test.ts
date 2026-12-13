@@ -15,7 +15,8 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { HelmxError, type CoreOperationSpec } from '@helmx/protocol'
+import { CONVERSATION_CORE_OPERATIONS, HelmxError, type CoreOperationSpec } from '@helmx/protocol'
+import { createCoreRpcClient } from '@helmx/protocol/browser'
 import { createCoreOperationRouter, handleApi, DEFAULT_KEEPALIVE_MS, DEFAULT_MAX_PENDING_BYTES, type CoreRoutesTarget } from '../src/index.js'
 import {
   parseConversationCompactBody,
@@ -309,6 +310,37 @@ test('models/refresh: rejects === "" only (preserves whitespace string); merges 
   await expectAll400(kernel, 'POST', '/api/models/refresh', [
     { provider: '' }, { providers: ['a', ''] }, { providers: 'a' },
     { force: 1 }, { force: 'yes' }, { extra: true },
+  ])
+})
+
+test('models/test POST: accepts strictly { provider }; rejects blank/unknown fields like baseUrl or apiKey with 400', async () => {
+  const calls = newCallLog()
+  const kernel = makeKernel(calls)
+  const tested: string[] = []
+  ;(kernel.models as { testProviderConnection?: unknown }).testProviderConnection = async (provider: string) => {
+    tested.push(provider)
+    return {
+      provider,
+      ok: true,
+      status: 'ok',
+      reachable: true,
+      authenticated: true,
+      modelCount: 2,
+      latencyMs: 5,
+      protocol: 'openai-completions',
+      message: 'ok',
+    }
+  }
+  const ok = await call(kernel, 'POST', '/api/models/test', { provider: 'openai' })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(tested, ['openai'])
+  await expectAll400(kernel, 'POST', '/api/models/test', [
+    {},
+    { provider: '' },
+    { provider: '   ' },
+    { provider: 123 },
+    { provider: 'openai', baseUrl: 'https://evil.example.com' },
+    { provider: 'openai', apiKey: 'sk-arbitrary' },
   ])
 })
 
@@ -937,4 +969,96 @@ test('plugins & skills router parity: unwired pluginManagement 501, static route
   await expect400(kernel, 'DELETE', '/api/skills/bad:colon')
   const postSkill = await call(kernel, 'POST', '/api/skills/custom-1', {})
   assert.equal(postSkill.status, 405)
+})
+
+test('createCoreRpcClient + createCoreOperationRouter: optional expectedStateSeq on bodyMode=none conversation mutations', async () => {
+  const received: Array<{ key: string; input: unknown; body: unknown }> = []
+  const dispatch = createCoreOperationRouter(CONVERSATION_CORE_OPERATIONS, () =>
+    Object.fromEntries(
+      CONVERSATION_CORE_OPERATIONS.map((op) => [
+        op.key,
+        (input: unknown, ctx: { body: unknown }) => {
+          received.push({ key: op.key, input, body: ctx.body })
+          return op.key === 'conversations.continue' ? { submissionId: 'sub-cont' } : { ok: true }
+        },
+      ]),
+    ) as never,
+  )(undefined)
+
+  const seenBodies: Array<{ method: string; url: string; body: string | undefined }> = []
+  const rpc = createCoreRpcClient({
+    fetch: async (input, init) => {
+      const urlStr = typeof input === 'string' ? input : input.toString()
+      const method = init?.method ?? 'GET'
+      const bodyStr = typeof init?.body === 'string' ? init.body : undefined
+      seenBodies.push({ method, url: urlStr, body: bodyStr })
+      const url = new URL(`http://127.0.0.1${urlStr}`)
+      const segments = url.pathname.split('/').filter(Boolean)
+      if (segments[0] === 'api') segments.shift()
+      const res = await dispatch(
+        {
+          request: new Request(url, init),
+          method,
+          segments,
+          url,
+          sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
+        },
+        undefined,
+      )
+      return res!
+    },
+  })
+
+  await rpc.call('conversations.continue', { conversationId: 3, wait: true })
+  await rpc.call('conversations.continue', { conversationId: 3, wait: true, expectedStateSeq: 7 })
+  await rpc.call('conversations.abort', { conversationId: 3 })
+  await rpc.call('conversations.abort', { conversationId: 3, expectedStateSeq: 8 })
+  await rpc.call('conversations.delete', { conversationId: 3 })
+  await rpc.call('conversations.delete', { conversationId: 3, expectedStateSeq: 9 })
+
+  assert.deepEqual(seenBodies, [
+    { method: 'POST', url: '/api/conversations/3/continue?wait=true', body: undefined },
+    { method: 'POST', url: '/api/conversations/3/continue?wait=true', body: JSON.stringify({ expectedStateSeq: 7 }) },
+    { method: 'POST', url: '/api/conversations/3/abort', body: undefined },
+    { method: 'POST', url: '/api/conversations/3/abort', body: JSON.stringify({ expectedStateSeq: 8 }) },
+    { method: 'DELETE', url: '/api/conversations/3', body: undefined },
+    { method: 'DELETE', url: '/api/conversations/3', body: JSON.stringify({ expectedStateSeq: 9 }) },
+  ])
+  assert.deepEqual(received, [
+    { key: 'conversations.continue', input: { conversationId: 3, wait: true }, body: {} },
+    { key: 'conversations.continue', input: { conversationId: 3, wait: true, expectedStateSeq: 7 }, body: { expectedStateSeq: 7 } },
+    { key: 'conversations.abort', input: { conversationId: 3 }, body: {} },
+    { key: 'conversations.abort', input: { conversationId: 3, expectedStateSeq: 8 }, body: { expectedStateSeq: 8 } },
+    { key: 'conversations.delete', input: { conversationId: 3 }, body: {} },
+    { key: 'conversations.delete', input: { conversationId: 3, expectedStateSeq: 9 }, body: { expectedStateSeq: 9 } },
+  ])
+
+  for (const [method, path, payload] of [
+    ['POST', '/api/conversations/3/continue', { expectedStateSeq: 1, extra: true }],
+    ['POST', '/api/conversations/3/abort', { extra: true }],
+    ['DELETE', '/api/conversations/3', { expectedStateSeq: -1 }],
+  ] as const) {
+    const url = new URL(`http://127.0.0.1${path}`)
+    const segments = url.pathname.split('/').filter(Boolean)
+    if (segments[0] === 'api') segments.shift()
+    await assert.rejects(
+      async () =>
+        dispatch(
+          {
+            request: new Request(url, {
+              method,
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify(payload),
+            }),
+            method,
+            segments,
+            url,
+            sse: { maxPendingBytes: DEFAULT_MAX_PENDING_BYTES, keepaliveMs: DEFAULT_KEEPALIVE_MS },
+          },
+          undefined,
+        ),
+      (err: unknown) => err instanceof HelmxError && err.status === 400,
+      `${method} ${path} must reject invalid optional-CAS body`,
+    )
+  }
 })

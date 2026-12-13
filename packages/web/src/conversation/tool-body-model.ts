@@ -15,7 +15,7 @@
 import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { FoldableStep, ToolResultTruncation, ToolTrace } from './timeline-model.js'
-import { unionDurationMs } from './timeline-helpers.js'
+import { isSensitiveToolInputKey, unionDurationMs } from './timeline-helpers.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 
@@ -105,6 +105,10 @@ export function inputKvEntries(input: unknown): KvEntry[] {
   }
   const entries: KvEntry[] = []
   for (const [key, value] of Object.entries(record)) {
+    if (isSensitiveToolInputKey(key)) {
+      entries.push({ key, value: '[REDACTED]', block: false })
+      continue
+    }
     if (typeof value === 'string') {
       entries.push({
         key,
@@ -219,6 +223,8 @@ export interface BashBodyData {
   /** presentationMeta.exitCode: a number is the real value; null means no exit code (e.g. spawn failure). */
   exitCode: number | null | undefined
   timedOut: boolean
+  cwd: string | undefined
+  nodeId: string | undefined
 }
 
 /**
@@ -242,11 +248,15 @@ export function bashBodyData(tool: ToolTrace): BashBodyData {
   const meta = asRecord(tool.presentationMeta)
   const exit = meta?.exitCode
   const exitCode = typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined
+  const cwd = stringField(meta, 'cwd')?.trim() || undefined
+  const nodeId = stringField(meta, 'nodeId')?.trim() || undefined
   return {
     command: stringField(input, 'command'),
     output: isSyntheticBashEmptyExitText(tool.resultText, exitCode) ? undefined : tool.resultText,
     exitCode,
     timedOut: meta?.timedOut === true,
+    cwd,
+    nodeId,
   }
 }
 

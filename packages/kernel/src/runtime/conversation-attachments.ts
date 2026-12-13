@@ -9,7 +9,7 @@
  * - Assemble model-visible attachment prompt block `[Attached Files]` (with node-independent CLI pull instructions);
  * - Assemble model-visible multimodal content when image attachments are present (plain text / text block + ImageContent base64).
  */
-import type { ArtifactMetadata, ConversationAttachmentRef } from '@helmx/protocol'
+import type { ArtifactMetadata, ConversationAttachmentRef, ReadArtifactOptions } from '@helmx/protocol'
 import { HelmxError } from '@helmx/protocol'
 import { FileNotFoundError } from '@helmx/env-io'
 import type { ArtifactService } from '../services/index.js'
@@ -155,6 +155,7 @@ export class ConversationAttachments {
   async readAuthorizedArtifact(
     conversationId: number,
     artifactId: string,
+    options?: ReadArtifactOptions,
   ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }> {
     if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
       throw new HelmxError(
@@ -170,6 +171,14 @@ export class ConversationAttachments {
         artifactId,
       })
     }
+    if (options?.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 0)) {
+      throw new HelmxError(
+        'validation_error',
+        `readArtifact maxBytes must be a non-negative safe integer (got ${String(options.maxBytes)})`,
+        400,
+        { conversationId, artifactId, maxBytes: options.maxBytes },
+      )
+    }
     const metadata = await this.host.artifactsSvc.get(artifactId).catch((error: unknown) => {
       if (error instanceof FileNotFoundError) {
         throw new HelmxError('not_found', `artifact not found: ${artifactId}`, 404, { artifactId })
@@ -184,7 +193,7 @@ export class ConversationAttachments {
         { conversationId, artifactId, artifactConversationId: metadata.conversationId },
       )
     }
-    const bytes = await this.host.artifactsSvc.readBufferForMetadata(metadata)
+    const bytes = await this.host.artifactsSvc.readBufferForMetadata(metadata, options)
     return { metadata: { ...metadata }, bytes }
   }
 

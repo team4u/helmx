@@ -10,6 +10,7 @@
 import type { ConversationSummary, LocalizedText, UiPreferences } from '@helmx/protocol/browser'
 import type { WebMessageKey } from '../../i18n/catalog.js'
 import { clearStandbyFocusRequest } from '../../conversation/standby-model.js'
+import { enterFocusModePatch, exitFocusModePatch } from '../../shell/focus-mode-model.js'
 import { isConversationAbortable, persistSidebarCollapsed } from '../../shell/shortcuts-model.js'
 import { targetToWorkspaceTabKey } from '../../shell/workspace-tabs-model.js'
 import { conversationsApi } from '../api.js'
@@ -108,6 +109,8 @@ export interface PublicStoreNavActions {
   setFocusedPanel: (panel: FocusedPanel) => void
   setSidebarCollapsed: (collapsed: boolean) => void
   toggleSidebarCollapsed: () => void
+  setFocusMode: (enabled: boolean) => void
+  toggleFocusMode: () => void
   openRightConversation: (conversationId: number) => void
   openRightWorkbench: (options?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void
   collapseRightStage: () => void
@@ -256,6 +259,7 @@ export function createStoreNavActions(
     host.patchNav({
       rightStage: openRightStageTab(store.getNavSlice().rightStage, frame, { mode: mode ?? 'preview' }),
       rightCollapsed: false,
+      ...(store.getNavSlice().focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
     })
   }
 
@@ -281,11 +285,38 @@ export function createStoreNavActions(
     },
 
     setSidebarCollapsed: (collapsed) => {
+      const nav = store.getNavSlice()
       persistSidebarCollapsed(collapsed)
+      if (nav.focusMode && !collapsed) {
+        const patch = exitFocusModePatch(nav, { sidebarCollapsed: false })
+        if (patch !== null) {
+          host.patchNav(patch)
+          return
+        }
+      }
       host.patchNav({ sidebarCollapsed: collapsed })
     },
 
-    toggleSidebarCollapsed: () => publicNavActions.setSidebarCollapsed(!store.getNavSlice().sidebarCollapsed),
+    toggleSidebarCollapsed: () => {
+      const nav = store.getNavSlice()
+      if (nav.focusMode) {
+        persistSidebarCollapsed(false)
+        const patch = exitFocusModePatch(nav, { sidebarCollapsed: false })
+        if (patch !== null) host.patchNav(patch)
+        return
+      }
+      publicNavActions.setSidebarCollapsed(!nav.sidebarCollapsed)
+    },
+
+    setFocusMode: (enabled) => {
+      const nav = store.getNavSlice()
+      const patch = enabled ? enterFocusModePatch(nav) : exitFocusModePatch(nav)
+      if (patch !== null) host.patchNav(patch)
+    },
+
+    toggleFocusMode: () => {
+      publicNavActions.setFocusMode(!store.getNavSlice().focusMode)
+    },
 
     openRightConversation: (conversationId) => {
       const nav = store.getNavSlice()
@@ -302,6 +333,7 @@ export function createStoreNavActions(
         rightStage: openRightStageTab(nav.rightStage, frame, { mode: 'pinned' }),
         rightCollapsed: false,
         focusedPanel: 'split',
+        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
       })
     },
 
@@ -343,6 +375,7 @@ export function createStoreNavActions(
         focusedPanel: 'split',
         workbenchTab: tab,
         workbenchParams: nextParams,
+        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
         ...(dismissPreviewModal ? { activeModal: null } : {}),
       })
     },
@@ -380,7 +413,13 @@ export function createStoreNavActions(
         publicNavActions.openRightWorkbench()
         return
       }
-      if (nav.rightCollapsed) host.patchNav({ rightCollapsed: false, focusedPanel: 'split' })
+      if (nav.rightCollapsed || nav.focusMode) {
+        host.patchNav({
+          rightCollapsed: false,
+          focusedPanel: 'split',
+          ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
+        })
+      }
     },
 
     closeRightStage: () => {
@@ -562,6 +601,7 @@ export function createStoreNavActions(
         rightCollapsed: false,
         ...(opts.focus !== false ? { focusedPanel: 'split' as const } : {}),
         ...(highlightedEntry !== undefined ? { highlightedEntry } : {}),
+        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
       })
     },
 

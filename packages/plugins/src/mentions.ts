@@ -1,25 +1,42 @@
 /**
- * builtin:mentions: cross-Profile `@` collaboration & workspace file `@` completion plugin (toggleable).
+ * builtin:mentions: cross-Profile `@` collaboration, workspace file, conversation & artifact completion plugin (toggleable).
  *
  * Responsibilities:
  * - Low-priority `before_turn` (priority -100, running after default tool-stripping hooks) injects
  *   `mentions.catalog` (`<available_profiles>`) when active dispatch tools (`DISPATCH_TOOLS_CAPABILITY_ID`) survive;
- * - Exposes the idempotent `list_mentionable` action (the `@` role completion source, CLI `helmx mentions list_mentionable`);
- * - Exposes the idempotent `list_workspace_files` action (the `@` workspace file completion source, CLI `helmx mentions list_workspace_files`);
- * - Registers the composer `@` completion sources `role-mentions` (priority 100) and `workspace-files` (priority 60).
+ * - Exposes idempotent completion actions:
+ *   - `list_mentionable` (`@` roles, CLI `helmx mentions list_mentionable`);
+ *   - `list_workspace_files` (`@` workspace files, CLI `helmx mentions list_workspace_files`);
+ *   - `list_conversations` (`#` & `@` conversations, CLI `helmx mentions list_conversations`);
+ *   - `list_artifacts` (`@` current-conversation artifacts, CLI `helmx mentions list_artifacts`);
+ * - Registers composer completers on `@` (`role-mentions` 100, `workspace-files` 60, `artifact-mentions` 50,
+ *   `conversation-at-mentions` 40) and `#` (`conversation-mentions` 100);
+ * - Provides `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` for `builtin:mentions` (`artifact:<id>`) with strict
+ *   ID syntax validation, live conversation-lineage authorization (scope-bounded `not_found` without
+ *   scanning unrelated conversations), secret redaction, bounded safe text decoding, and honest binary
+ *   / oversized artifact metadata reporting.
  */
 import {
   CORE_CONVERSATION_REF_PROVIDER,
+  HELMX_CONTEXT_RESOLVER_CAPABILITY_ID,
   HelmxError,
   isPluginSummaryActive,
   s,
   type DispatchToolsCapability,
   type HelmxPluginContext,
   type Infer,
+  type PluginContextResolver,
   type PluginDefinition,
   type Profile,
 } from '@helmx/protocol'
 import { DISPATCH_TOOLS_CAPABILITY_ID } from './contracts.js'
+import {
+  ARTIFACT_MENTIONS_MAX_RESULTS,
+  rankAndFilterArtifacts,
+  resolveArtifactContextReference,
+  toArtifactCompletionItem,
+  type ArtifactCompletionItem,
+} from './mentions/artifacts.js'
 import {
   describeHint,
   extractSystemSummary,
@@ -41,11 +58,29 @@ export const MENTIONS_PLUGIN_ID = 'builtin:mentions'
 export const MENTIONS_CATALOG_SECTION_ID = 'mentions.catalog'
 export const MENTIONS_COMPLETER_ID = 'role-mentions'
 export const WORKSPACE_FILES_COMPLETER_ID = 'workspace-files'
+export const ARTIFACT_MENTIONS_COMPLETER_ID = 'artifact-mentions'
 export const CONVERSATION_MENTIONS_COMPLETER_ID = 'conversation-mentions'
+export const CONVERSATION_AT_MENTIONS_COMPLETER_ID = 'conversation-at-mentions'
 
 /** Catalog injection hook priority: below default 0 so it runs after tool-stripping hooks. */
 const CATALOG_HOOK_PRIORITY = -100
 
+export {
+  ARTIFACT_MAX_RESOLVE_READ_BYTES,
+  ARTIFACT_MENTIONS_MAX_RESULTS,
+  artifactCompletionIcon,
+  collectAccessibleArtifactLineageIds,
+  formatArtifactByteSize,
+  isArtifactTextMime,
+  parseArtifactReferenceId,
+  rankAndFilterArtifacts,
+  resolveArtifactContextReference,
+  toArtifactCompletionItem,
+  type ArtifactCompletionIcon,
+  type ArtifactCompletionItem,
+  type ArtifactContextResolverHost,
+  type ParsedArtifactReferenceId,
+} from './mentions/artifacts.js'
 export {
   PROFILE_SUMMARY_MAX_CODEPOINTS,
   describeHint,
@@ -139,8 +174,8 @@ export function createMentionsPlugin(): PluginDefinition {
     id: MENTIONS_PLUGIN_ID,
     name: { en: 'Role Mentions', 'zh-CN': '角色点名' },
     description: {
-      en: 'Provides @ role mention and workspace file completion in the composer, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
-      'zh-CN': '在输入框提供 @ 角色点名与工作区文件补全，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
+      en: 'Provides @ (roles, workspace files, artifacts, conversations) and # (conversations) completion in the composer, resolves artifact context references safely, and injects the cross-role collaboration catalog (<available_profiles>) when dispatch tools are active.',
+      'zh-CN': '在输入框提供 @（角色点名、工作区文件、当前会话产物、会话引用）与 #（会话引用）补全，安全解析产物上下文引用，并在存在派工工具时注入可协作角色目录（<available_profiles>）。',
     },
     icon: 'bot',
     version: '0.1.0',
@@ -148,6 +183,8 @@ export function createMentionsPlugin(): PluginDefinition {
       const { profiles } = ctx.host
       const helpers = createMentionsRuntimeHelpers(ctx)
       const workspaceCache = createWorkspaceFileCache()
+      const redact = (text: string): string =>
+        typeof ctx.host.redact === 'function' ? ctx.host.redact(text) : text
 
       // Shared @-completion context for both actions: the host conversation wins, then the explicit
       // conversation id. Resolution stays synchronous at every call site (callers `await profiles.get`
@@ -369,6 +406,7 @@ export function createMentionsPlugin(): PluginDefinition {
         label: { en: 'Workspace Files', 'zh-CN': '工作区文件' },
         trigger: '@',
         priority: 60,
+        purpose: 'workspace-files',
         source: { kind: 'action', actionId: 'list_workspace_files' },
       })
 
@@ -421,21 +459,23 @@ export function createMentionsPlugin(): PluginDefinition {
         handler(input, context) {
           const selfConvId = resolveMentionConversationId(input, context)
           const rawQuery = (input.query ?? '').trim().toLowerCase()
-          const normalizedQuery = rawQuery.startsWith('#') ? rawQuery.slice(1) : rawQuery
+          const normalizedQuery = rawQuery.replace(/^[@#]+/, '')
           const maxItems = input.limit ?? 20
           const all = ctx.host.listConversations({ sort: 'updatedAt', limit: 200 })
           const items = []
           for (const conv of all) {
             if (selfConvId !== undefined && conv.id === selfConvId) continue
             const idStr = String(conv.id)
-            const title = conv.title.trim() || `Conversation #${conv.id}`
+            const rawTitle = conv.title.trim()
+            const title = rawTitle !== '' ? redact(rawTitle) : `Conversation #${conv.id}`
+            const safeProfileId = redact(conv.profileId)
             if (normalizedQuery !== '') {
-              const tags = Array.isArray(conv.tags) ? conv.tags.join(' ') : ''
-              const haystack = `${idStr} #${idStr} ${title} ${conv.profileId} ${tags}`.toLowerCase()
+              const tags = Array.isArray(conv.tags) ? conv.tags.map((tag) => redact(tag)).join(' ') : ''
+              const haystack = `${idStr} #${idStr} ${title} ${safeProfileId} ${tags}`.toLowerCase()
               if (!haystack.includes(normalizedQuery)) continue
             }
-            const label = `#${conv.id} ${title}`
-            const hint = `@${conv.profileId}`
+            const label = redact(`#${conv.id} ${title}`)
+            const hint = redact(`@${safeProfileId}`)
             items.push({
               id: idStr,
               label,
@@ -463,6 +503,128 @@ export function createMentionsPlugin(): PluginDefinition {
         trigger: '#',
         priority: 100,
         source: { kind: 'action', actionId: 'list_conversations' },
+      })
+
+      ctx.ui.composerCompleter({
+        id: CONVERSATION_AT_MENTIONS_COMPLETER_ID,
+        label: { en: 'Conversations', 'zh-CN': '引用会话' },
+        trigger: '@',
+        priority: 40,
+        source: { kind: 'action', actionId: 'list_conversations' },
+      })
+
+      const listArtifactsInputSchema = s.object({
+        query: s.optional(
+          s.string({
+            description: 'Optional space-tokenized filter matched case-insensitively against artifact name, id, kind, or mimeType',
+          }),
+        ),
+        conversationId: s.optional(
+          s.integer({
+            minimum: 1,
+            description:
+              'Explicit target conversation (used when the CLI has no calling context; Web conversation completion omits it and defers to the server context)',
+          }),
+        ),
+        profileId: s.optional(
+          s.string({
+            minLength: 1,
+            description:
+              'Explicit target profile (used when no conversation context exists, e.g. standby draft mode; cleanly returns an empty list)',
+          }),
+        ),
+        limit: s.optional(s.integer({ minimum: 1, maximum: 50 })),
+      })
+
+      const listArtifactsOutputSchema = s.object({
+        items: s.array(
+          s.object({
+            id: s.string(),
+            label: s.string(),
+            insertText: s.string(),
+            hint: s.string(),
+            icon: s.string(),
+            reference: s.object({
+              provider: s.string(),
+              id: s.string(),
+              label: s.string(),
+              hint: s.string(),
+              icon: s.string(),
+              target: s.string(),
+            }),
+          }),
+        ),
+      })
+
+      ctx.action<
+        Infer<typeof listArtifactsInputSchema>,
+        { items: ArtifactCompletionItem[] }
+      >({
+        id: 'list_artifacts',
+        visibility: 'public',
+        description:
+          'List artifacts belonging to the current conversation as @ context-reference completion items (--current / --conversation-id / --profile-id pick the context)',
+        inputSchema: listArtifactsInputSchema,
+        outputSchema: listArtifactsOutputSchema,
+        exposeToPrompt: false,
+        idempotent: true,
+        async handler(input, context) {
+          const conversationId = resolveMentionConversationId(input, context)
+          if (conversationId !== undefined) {
+            if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
+              throw new HelmxError(
+                'validation_error',
+                `invalid conversationId: ${String(conversationId)}`,
+                400,
+                { conversationId },
+              )
+            }
+            ctx.host.getConversation(conversationId)
+            const artifacts = await ctx.host.listArtifacts(conversationId)
+            const maxItems = input.limit ?? ARTIFACT_MENTIONS_MAX_RESULTS
+            const matched = rankAndFilterArtifacts(
+              artifacts,
+              conversationId,
+              input.query ?? '',
+              maxItems,
+              redact,
+            )
+            return {
+              items: matched.map((artifact) => toArtifactCompletionItem(artifact, MENTIONS_PLUGIN_ID, redact)),
+            }
+          }
+          if (input.profileId !== undefined) {
+            requireMentionProfile(await profiles.get(input.profileId), input.profileId)
+            return { items: [] }
+          }
+          return rejectMissingMentionContext()
+        },
+      })
+
+      ctx.ui.composerCompleter({
+        id: ARTIFACT_MENTIONS_COMPLETER_ID,
+        label: { en: 'Artifacts', 'zh-CN': '当前会话产物' },
+        trigger: '@',
+        priority: 50,
+        source: { kind: 'action', actionId: 'list_artifacts' },
+      })
+
+      ctx.provide<PluginContextResolver>(HELMX_CONTEXT_RESOLVER_CAPABILITY_ID, {
+        resolve({ reference, conversation, maxBytes, signal }) {
+          return resolveArtifactContextReference({
+            reference,
+            conversation,
+            maxBytes,
+            signal,
+            host: {
+              getConversation: (id) => ctx.host.getConversation(id),
+              listArtifacts: (conversationId) => ctx.host.listArtifacts(conversationId),
+              readArtifact: (conversationId, artifactId, options) =>
+                ctx.host.readArtifact(conversationId, artifactId, options),
+              redact,
+            },
+          })
+        },
       })
     },
   }

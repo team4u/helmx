@@ -1076,3 +1076,232 @@ test('PluginConfigForm：format: directory / file 渲染选择框、透传 place
     },
   )
 })
+
+test('Direction 9: PluginDetailDrawer renders dependency statuses, runtime exposure boundaries, safe quick check + doctor audit, and validates PluginConfigForm before save', async () => {
+  const { coreRpc } = await import('../src/lib/api.js')
+  const { filterPlugins } = await import('../src/plugins/plugin-center-model.js')
+  const origCall = coreRpc.call
+  const rpcCalls: Array<{ action: string; params: unknown }> = []
+  coreRpc.call = (async (action: string, params?: unknown) => {
+    rpcCalls.push({ action, params })
+    if (action === 'plugins.manifest') {
+      return {
+        pluginId: 'ext:notifier',
+        tools: [{ id: 'notify_send', readonly: false }],
+        actions: [
+          { id: 'ext:notifier.ping', idempotent: true },
+          { id: 'ext:notifier.dispatch', idempotent: false },
+        ],
+        hooks: ['input'],
+        routes: [
+          { method: 'GET', path: '/webhook/health', public: true },
+          { method: 'POST', path: '/admin/reset', public: false },
+        ],
+        services: ['webhook-listener'],
+        providers: [],
+      }
+    }
+    if (action === 'plugins.doctor') {
+      return {
+        ok: true,
+        checks: [
+          { id: 'manifest', label: 'Manifest valid', ok: true },
+          { id: 'entry', label: 'Entry module resolved', ok: true },
+        ],
+      }
+    }
+    throw new Error(`Unexpected rpc: ${action}`)
+  }) as typeof coreRpc.call
+
+  const plugin = makeBasePlugin({
+    id: 'ext:notifier',
+    name: { en: 'Notifier', 'zh-CN': '通知器' },
+    dependencies: ['builtin:memory'],
+    hooks: ['input'],
+    actions: ['ext:notifier.ping', 'ext:notifier.dispatch'],
+    tools: ['notify_send'],
+  })
+  const depPlugin = makeBasePlugin({
+    id: 'builtin:memory',
+    name: { en: 'Memory', 'zh-CN': '记忆' },
+    enabled: true,
+  })
+  const dependentPlugin = makeBasePlugin({
+    id: 'ext:digest',
+    name: { en: 'Digest', 'zh-CN': '摘要' },
+    dependencies: ['ext:notifier'],
+    enabled: true,
+  })
+
+  // 1. filterPlugins searches pluginConfigCatalog field labels & descriptions
+  const filtered = filterPlugins(
+    [plugin, depPlugin],
+    { query: 'webhook_timeout', status: 'all' },
+    'en',
+    undefined,
+    [
+      {
+        pluginId: 'ext:notifier',
+        pluginName: 'Notifier',
+        enabled: true,
+        fields: [{ key: 'webhook_timeout', label: 'Webhook timeout' }],
+      },
+    ],
+  )
+  assert.deepEqual(filtered.map((p) => p.id), ['ext:notifier'])
+
+  // 2. Mount drawer and test dependencies, exposure, safe quick check, and form pre-save validation
+  let saveAttempts = 0
+  await withApiStubs(
+    {
+      getConfig: async () => ({
+        values: { maxRetries: 1, optA: '', optB: '', optC: '' },
+        sources: { maxRetries: 'configured', optA: 'unset', optB: 'unset', optC: 'unset' },
+        schema: {
+          maxRetries: { type: 'number', integer: true, minimum: 1, maximum: 10, required: true, label: 'Max retries' },
+          optA: { type: 'string', label: 'Webhook token', secret: true },
+          optB: { type: 'string', label: 'Endpoint path' },
+          optC: { type: 'string', label: 'Notes' },
+        },
+      }),
+      setConfig: async () => {
+        saveAttempts += 1
+        return { ok: true }
+      },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(
+        e(PluginDetailDrawer, {
+          plugin,
+          open: true,
+          inline: true,
+          onClose: () => {},
+          onToggleEnabled: async () => {},
+          toggling: false,
+        }),
+        {
+          locale: 'en',
+          plugins: [plugin, depPlugin, dependentPlugin],
+        },
+      )
+      const { container } = mounted
+      try {
+        await waitForCondition(() => container.textContent?.includes('Max retries') === true)
+
+        // Dependencies & dependents visible
+        assert.match(container.textContent ?? '', /Dependencies & dependents/)
+        assert.match(container.textContent ?? '', /Memory/)
+        assert.match(container.textContent ?? '', /Digest/)
+
+        // Permissions & exposure boundary (including public route + input hook + mutating action)
+        assert.match(container.textContent ?? '', /Permissions & runtime exposure/)
+        await actClick(buttonByText(container, 'In-process Hub execution boundary')!)
+        assert.match(container.textContent ?? '', /GET \/webhook\/health/)
+        assert.match(container.textContent ?? '', /1 mutating actions/)
+        assert.match(container.textContent ?? '', /input \(can inspect\/block messages\)/)
+
+        // Safe quick check runs manifest + readiness + external doctor
+        await actClick(buttonByText(container, 'Run safe quick check')!)
+        await waitForCondition(() => container.querySelector('.plugin-install-doctor') !== null)
+        assert.ok(rpcCalls.some((c) => c.action === 'plugins.manifest'))
+        assert.ok(rpcCalls.some((c) => c.action === 'plugins.doctor'))
+        assert.match(container.textContent ?? '', /All 1 dependencies active/)
+
+        // 4-field PluginConfigForm renders field search & rejects out-of-range integer before save
+        const cfgSearch = container.querySelector<HTMLInputElement>('input[aria-label="Search configuration fields"]')
+        assert.ok(cfgSearch !== null)
+        const retriesInput = container.querySelector<HTMLInputElement>('input[aria-label="Max retries"]')!
+        await actType(retriesInput, '99')
+        assert.match(container.textContent ?? '', /Unsaved/)
+        await actClick(buttonByText(container, 'Save configuration')!)
+        assert.equal(saveAttempts, 0)
+        assert.match(container.textContent ?? '', /cannot exceed 10/)
+
+        // Also check clearing an optional number field blocks submitting empty string ""
+        await actType(retriesInput, '2')
+        const optNumInput = container.querySelector<HTMLInputElement>('input[aria-label="Poll interval"]')
+        if (optNumInput) {
+          await actType(optNumInput, '')
+          await actClick(buttonByText(container, 'Save configuration')!)
+          assert.equal(saveAttempts, 0)
+        }
+      } finally {
+        coreRpc.call = origCall
+        await mounted.unmount()
+      }
+    },
+  )
+})
+
+test('Direction 9 (#154): PluginConfigForm rejects cleared optional number input ("") before setConfig and supports reset recovery', async () => {
+  let saveAttempts = 0
+  let resetPayloads: Array<Record<string, unknown>> = []
+  let onSavedCount = 0
+  const baseConfig = {
+    values: { pollSeconds: 15, note: 'hello' },
+    sources: { pollSeconds: 'configured' as const, note: 'configured' as const },
+    schema: {
+      pollSeconds: { type: 'number' as const, default: 30, label: 'Poll seconds' },
+      note: { type: 'string' as const, label: 'Note' },
+    },
+  }
+  await withApiStubs(
+    {
+      setConfig: async (_id, patch) => {
+        if (patch.pollSeconds === null) {
+          resetPayloads.push(patch)
+          return { ok: true }
+        }
+        saveAttempts += 1
+        return { ok: true }
+      },
+    },
+    async () => {
+      const mounted = await mountWithTestStore(
+        e(PluginConfigForm, {
+          pluginId: 'ext:opt-num',
+          locale: 'en',
+          inline: true,
+          config: baseConfig,
+          onSaved: () => { onSavedCount += 1 },
+        }),
+        { locale: 'en' },
+      )
+      const { container } = mounted
+      try {
+        const noteInput = container.querySelector<HTMLInputElement>('input[aria-label="Note"]')!
+        await actType(noteInput, 'edited-note')
+
+        const numInput = container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')!
+        await actType(numInput, '')
+        await actClick(buttonByText(container, 'Save configuration')!)
+        assert.equal(saveAttempts, 0)
+        assert.match(container.textContent ?? '', /must be a valid finite number/)
+
+        const resetBtn = container.querySelector<HTMLButtonElement>('[data-search-anchor="config:ext:opt-num/pollSeconds"] button')!
+        await actClick(resetBtn)
+        assert.deepEqual(resetPayloads, [{ pollSeconds: null }])
+        assert.equal(onSavedCount, 1)
+
+        // Reloading config after reset restores pollSeconds default while preserving dirty note edit
+        await mounted.rerender(
+          e(PluginConfigForm, {
+            pluginId: 'ext:opt-num',
+            locale: 'en',
+            inline: true,
+            config: {
+              ...baseConfig,
+              values: { pollSeconds: 30, note: 'hello' },
+              sources: { pollSeconds: 'default' as const, note: 'configured' as const },
+            },
+            onSaved: () => { onSavedCount += 1 },
+          }),
+        )
+        assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Poll seconds"]')?.value, '30')
+        assert.equal(container.querySelector<HTMLInputElement>('input[aria-label="Note"]')?.value, 'edited-note')
+      } finally {
+        await mounted.unmount()
+      }
+    },
+  )
+})

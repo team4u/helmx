@@ -118,7 +118,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
     assert.deepEqual(unauthorized, [{ path: '/api/nodes', snapshot: { token: 'stale', epoch: 3 } }])
   })
 
-  test('supports invokeAction and binary requestRaw while covering all 81 core routes', async () => {
+  test('supports invokeAction and binary requestRaw while covering all 82 core routes', async () => {
     const mock = makeMockFetch((req) => {
       if (req.url.endsWith('/raw')) {
         return { raw: new Response(new Uint8Array([1, 2, 3]), { status: 200 }) }
@@ -132,7 +132,7 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
 
     const rawRes = await rpc.requestRaw('GET', '/api/raw')
     assert.deepEqual(new Uint8Array(await rawRes.arrayBuffer()), new Uint8Array([1, 2, 3]))
-    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 81)
+    assert.equal(Object.keys(CORE_HTTP_ROUTES).length, 82)
   })
 
   test('buildCoreHttpRequestTarget: shares path/query/body construction and supports custom missing-param error mapper', () => {
@@ -154,6 +154,40 @@ describe('createCoreRpcClient (@helmx/protocol/browser)', () => {
       method: 'POST',
       path: '/api/conversations/12/reset',
       body: undefined,
+    })
+
+    for (const [key, expectedPath] of [
+      ['conversations.continue', '/api/conversations/12/continue'],
+      ['conversations.abort', '/api/conversations/12/abort'],
+      ['conversations.delete', '/api/conversations/12'],
+    ] as const) {
+      const bare = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], { conversationId: 12 })
+      assert.equal(bare.path, expectedPath)
+      assert.equal(bare.body, undefined, `${key} without expectedStateSeq must keep body undefined`)
+
+      const withSeq = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], {
+        conversationId: 12,
+        expectedStateSeq: 9,
+      })
+      assert.equal(withSeq.path, expectedPath)
+      assert.deepEqual(withSeq.body, { expectedStateSeq: 9 }, `${key} must serialize optional expectedStateSeq`)
+
+      const extraIgnored = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES[key], {
+        conversationId: 12,
+        unexpected: 'drop',
+      })
+      assert.equal(extraIgnored.body, undefined, `${key} bodyMode=none must never forward undeclared fields`)
+    }
+
+    const continueWaitWithSeq = buildCoreHttpRequestTarget(CORE_HTTP_ROUTES['conversations.continue'], {
+      conversationId: 12,
+      wait: true,
+      expectedStateSeq: 0,
+    })
+    assert.deepEqual(continueWaitWithSeq, {
+      method: 'POST',
+      path: '/api/conversations/12/continue?wait=true',
+      body: { expectedStateSeq: 0 },
     })
 
     assert.throws(

@@ -36,6 +36,7 @@ import type {
   PluginContextResolver,
   HelmxAgentReportOptions,
   Profile,
+  ReadArtifactOptions,
 } from '@helmx/protocol'
 import { HelmxError, parseModelTierRef, splitSearchTerms } from '@helmx/protocol'
 import { normalizeAgentReportOptions } from '../plugins/host-api.js'
@@ -891,8 +892,9 @@ export class ConversationService {
   async readAuthorizedArtifact(
     conversationId: number,
     artifactId: string,
+    options?: ReadArtifactOptions,
   ): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }> {
-    return this.attachments.readAuthorizedArtifact(conversationId, artifactId)
+    return this.attachments.readAuthorizedArtifact(conversationId, artifactId, options)
   }
 
   buildAttachmentBlock(resolved: ReadonlyArray<ResolvedAttachmentItem>): string {

@@ -15,6 +15,7 @@ import { errorText } from '../../lib/error-text.js'
 import { useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../../lib/types.js'
+import { standbyDraftScopeKey, useComposerDraftPersistence } from '../composer-history-draft.js'
 import {
   clearStandbyDraft,
   executeStandbySend,
@@ -64,6 +65,8 @@ export function useStandbySend(input: {
   } = input
   const { openTarget } = useStoreActions()
   const { primaryTarget, rightTarget } = useLocationTargets()
+  const draftPersistence = useComposerDraftPersistence()
+  const persistenceScopeKey = standbyDraftScopeKey(draftKey)
 
   const coordinateTarget = useMemo<ResolvedTarget>(
     () => ({
@@ -122,7 +125,13 @@ export function useStandbySend(input: {
         )
       },
       isStillViewing: () => viewingRef.current,
-    }, t, modelDefaultEnv, modelPreflight), [draftKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
+      onSubmitted: ({ text, references }) => {
+        draftPersistence.clearSavedDraft(persistenceScopeKey)
+        if (text.trim() !== '') {
+          draftPersistence.recordInputHistory(persistenceScopeKey, text, references)
+        }
+      },
+    }, t, modelDefaultEnv, modelPreflight), [draftKey, draftPersistence, persistenceScopeKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
 
   const submitDraft = useCallback((): void => {
     const record = getStandbyDraft(draftKey)
@@ -139,6 +148,7 @@ export function useStandbySend(input: {
     if (action !== null) {
       if (action.kind === 'clear-draft') {
         clearStandbyDraft(draftKey)
+        draftPersistence.clearSavedDraft(persistenceScopeKey)
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
         pushNotice({
@@ -151,7 +161,7 @@ export function useStandbySend(input: {
       return
     }
     void send()
-  }, [draftKey, executeStandbyPluginCommand, pushNotice, send, slashPluginCommands, t])
+  }, [draftKey, draftPersistence, executeStandbyPluginCommand, persistenceScopeKey, pushNotice, send, slashPluginCommands, t])
 
   return { submitDraft }
 }

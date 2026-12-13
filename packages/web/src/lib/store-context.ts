@@ -293,6 +293,10 @@ export function useSidebarCollapsed(): boolean {
   return useHelmxSelector((s) => s.nav.sidebarCollapsed)
 }
 
+export function useFocusMode(): boolean {
+  return useHelmxSelector((s) => s.nav.focusMode)
+}
+
 export function useRightStage(): RightStageState {
   return useHelmxSelector((s) => s.nav.rightStage)
 }

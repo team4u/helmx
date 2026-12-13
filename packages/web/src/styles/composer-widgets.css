@@ -31,7 +31,7 @@
 .composer-popover .popover-item-badge { flex-shrink: 0; font-size: 10px; }
 .composer-popover .popover-item-meta { max-width: 180px; }
 .composer-popover .popover-header { padding: 6px 10px 4px; }
-.popover-kbd-hint { color: var(--fg-subtle); font-size: 11px; white-space: nowrap; }
+.popover-kbd-hint { color: var(--fg-muted); font-size: 11px; white-space: nowrap; }
 
 .composer-dock-slot { display: flex; flex-direction: column; gap: 6px; }
 .composer-dock-slot:empty,
@@ -63,13 +63,13 @@
 .composer-model-search-input { flex: 1; min-width: 0; }
 .composer-popover .popover-item.composer-model-empty {
   cursor: default;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
 }
 @media (hover: hover) {
-  .composer-popover .popover-item.composer-model-empty:hover { background: transparent; color: var(--fg-subtle); }
+  .composer-popover .popover-item.composer-model-empty:hover { background: transparent; color: var(--fg-muted); }
 }
 
 .composer-popover {
@@ -245,3 +245,78 @@
 .composer-completion-error { color: var(--err); }
 .composer-completion-state.loading-state { flex-direction: row; padding: 6px 10px; }
 .composer-completion-state > .empty-state { min-height: 0; padding: 10px 10px 6px; }
+
+/* 斜杠菜单分组、收藏与固定动作按钮 */
+.composer-command-section { display: flex; flex-direction: column; }
+.composer-command-section + .composer-command-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line-2);
+}
+.composer-command-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  border-radius: var(--radius-xs);
+}
+.composer-command-row:has(.popover-item:focus-visible) {
+  box-shadow: inset 0 0 0 1px var(--border-focus);
+}
+.composer-command-row > .popover-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.composer-command-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  flex-shrink: 0;
+  padding-right: 4px;
+}
+
+/* 输入历史检索浮层 */
+.composer-popover.composer-history-popover {
+  position: static;
+  width: min(440px, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(360px, 55dvh, var(--radix-popper-available-height, 55dvh));
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.composer-history-search { padding: 4px 6px; flex-shrink: 0; }
+.composer-history-list {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.composer-history-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.composer-history-item {
+  flex: 1 1 auto;
+  min-width: 0;
+  justify-content: space-between;
+}
+.composer-history-preview {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.composer-history-append-btn { flex-shrink: 0; }
+
+:root[data-helmx-keyboard-open='true'] .composer-popover,
+:root[data-helmx-keyboard-open='true'] .composer-completion-popover,
+:root[data-helmx-keyboard-open='true'] .composer-popover.composer-model-popover,
+:root[data-helmx-keyboard-open='true'] .composer-popover.composer-history-popover {
+  max-height: min(260px, calc(var(--composer-vvh, 100dvh) * 0.48), var(--radix-popper-available-height, 48dvh));
+}

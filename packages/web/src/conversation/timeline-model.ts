@@ -954,6 +954,12 @@ function mergeLiveIntoTurn(
 
   for (const lt of live?.tools ?? []) {
     if (typeof lt?.callId !== 'string' || typeof lt.toolName !== 'string') continue
+    const liveResultText =
+      lt.result !== undefined
+        ? typeof lt.result === 'string'
+          ? lt.result
+          : contentTextOf(lt.result)
+        : ''
     const existing = acc.toolsByCallId.get(lt.callId)?.[0]
     if (existing !== undefined) {
       if (existing.status !== 'done' && existing.status !== 'error') existing.status = lt.status
@@ -962,9 +968,9 @@ function mergeLiveIntoTurn(
         existing.isError = true
       }
       if (existing.input === undefined && lt.input !== undefined) existing.input = lt.input
-      if (existing.resultText === undefined && lt.result !== undefined) {
-        const text = typeof lt.result === 'string' ? lt.result : contentTextOf(lt.result)
-        if (text !== '') existing.resultText = text
+      if (existing.resultText === undefined && liveResultText !== '') {
+        existing.resultText = liveResultText
+        existing.artifactRef = detectArtifactRef(liveResultText)
       }
       continue
     }
@@ -972,9 +978,11 @@ function mergeLiveIntoTurn(
     const tool = makeToolTrace(key, lt.toolName, {
       callId: lt.callId,
       ...(lt.input !== undefined ? { input: lt.input } : {}),
+      ...(liveResultText !== '' ? { resultText: liveResultText } : {}),
       status: lt.status,
       toolViewByName,
     })
+    tool.artifactRef = detectArtifactRef(tool.resultText)
     acc.segments.push({ kind: 'tool', key, tool })
     registerTurnTool(acc, tool)
   }

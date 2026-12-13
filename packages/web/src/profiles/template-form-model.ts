@@ -37,13 +37,37 @@ export function createInitialTemplateForm(template: PromptTemplate | null, isNew
   }
 }
 
-export function validateTemplateForm(form: TemplateFormState, isNew: boolean, t: WebMessageTranslator): string | null {
+export function validateTemplateForm(
+  form: TemplateFormState,
+  isNew: boolean,
+  t: WebMessageTranslator,
+  existingTemplateIds?: ReadonlyArray<string>,
+): string | null {
   if (isNew) {
     const id = form.id.trim()
     if (id === '') return t('profiles.templates.drawer.error.idRequired')
     if (!templateIdValid(id)) return t('profiles.templates.drawer.error.idInvalid')
+    if (existingTemplateIds?.includes(id)) return t('profiles.templates.drawer.error.idDuplicate', { id })
   }
   return validateStarterDraft({ label: form.label, prompt: form.prompt, ...(form.autoSend ? { autoSend: true } : {}) }, t)
+}
+
+export function validateTemplateFieldHints(
+  form: TemplateFormState,
+  isNew: boolean,
+  existingTemplateIds: ReadonlyArray<string>,
+  t: WebMessageTranslator,
+): { idError?: string; labelError?: string } {
+  const out: { idError?: string; labelError?: string } = {}
+  const id = form.id.trim()
+  if (isNew && id !== '') {
+    if (!templateIdValid(id)) out.idError = t('profiles.templates.drawer.error.idInvalid')
+    else if (existingTemplateIds.includes(id)) out.idError = t('profiles.templates.drawer.error.idDuplicate', { id })
+  }
+  if (form.label !== '' && form.label.trim() === '') {
+    out.labelError = t('profiles.starter.error.titleEmpty')
+  }
+  return out
 }
 
 export function isTemplateFormDirty(form: TemplateFormState, baseline: TemplateFormState, isNew: boolean): boolean {

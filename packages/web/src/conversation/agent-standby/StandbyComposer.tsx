@@ -3,7 +3,7 @@
  * `useComposerShellWiring`) bound to the standby draft store — attachment chips, plugin
  * menu / toolbar / status slots, quick actions, anchored/retry notices, model picker and send control.
  */
-import { useCallback, useMemo, useRef, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import {
   COMPOSER_MENU_SLOT,
   COMPOSER_STATUS_SLOT,
@@ -21,11 +21,22 @@ import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistr
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
-import { useStoreActions } from '../../lib/store-context.js'
+import { useConversations, useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
+import { ComposerHistoryPopover } from '../ComposerHistoryPopover.js'
 import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInputShell.js'
+import {
+  resolveVerifiedAuthorizedArtifact,
+  type DroppedArtifactDescriptor,
+} from '../composer-drag-drop.js'
+import {
+  buildMergedInputHistory,
+  standbyDraftScopeKey,
+  useComposerDraftPersistence,
+  useComposerInputHistory,
+} from '../composer-history-draft.js'
 import { useComposerShellWiring, useTemplateExitFocus } from '../composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
@@ -105,7 +116,18 @@ export function StandbyComposer({
   showShortcuts,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
-  const { openTarget, setActiveModal } = useStoreActions()
+  const externalStore = useHelmxExternalStore()
+  const { loadConversationArtifacts, openTarget, pushNotice, setActiveModal } = useStoreActions()
+  const conversations = useConversations()
+  const activeDraftKeyRef = useRef(draftKey)
+  activeDraftKeyRef.current = draftKey
+  const draftPersistence = useComposerDraftPersistence()
+  const persistenceScopeKey = standbyDraftScopeKey(draftKey)
+  const { sessionHistory } = useComposerInputHistory(persistenceScopeKey)
+  const mergedStandbyHistory = useMemo(() => buildMergedInputHistory(sessionHistory), [sessionHistory])
+  const [restoredSessionDraft, setRestoredSessionDraft] = useState(false)
+  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
+  const restoredScopeRef = useRef<string | null>(null)
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
   const busy = draft.sending
@@ -123,6 +145,7 @@ export function StandbyComposer({
 
   const readLiveDraft = useCallback((): string => getStandbyDraft(draftKey).text, [draftKey])
   const setDraftState = useCallback((next: string): void => {
+    setRestoredSessionDraft(false)
     updateStandbyDraft(draftKey, { text: next, templateSession: undefined })
   }, [draftKey])
   const setDraftMeta = useCallback((metaKey: string, value: unknown): void => {
@@ -138,6 +161,149 @@ export function StandbyComposer({
     const current = getStandbyDraft(draftKey)
     updateStandbyDraft(draftKey, { references: removeContextReference(current.references, ref) })
   }, [draftKey])
+
+  const handleDropReferences = useCallback(
+    (refs: ReadonlyArray<ContextReference>): void => {
+      for (const ref of refs) stageReference(ref)
+    },
+    [stageReference],
+  )
+  const handleDropArtifacts = useCallback(
+    (dropped: ReadonlyArray<DroppedArtifactDescriptor>): void => {
+      const targetId = draft.conversationId
+      const targetDraftKey = draftKey
+      void (async () => {
+        for (const att of dropped) {
+          if (att.conversationId === undefined) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title: t('composer.attach.untrustedSource'),
+              ...(targetId !== undefined ? { target: { kind: 'conversation', conversationId: targetId } } : {}),
+            })
+            continue
+          }
+          if (targetId === undefined) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title: t('composer.attach.crossConversationRejected'),
+            })
+            continue
+          }
+          const result = await resolveVerifiedAuthorizedArtifact(targetId, conversations, att, {
+            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
+            fetchConversationArtifacts: async (cid) => {
+              try {
+                return await loadConversationArtifacts(cid, { silent: true })
+              } catch {
+                return undefined
+              }
+            },
+          })
+          if (activeDraftKeyRef.current !== targetDraftKey) return
+          if (!result.ok) {
+            pushNotice({
+              type: 'notification',
+              level: 'warning',
+              title:
+                result.reason === 'untrusted_source'
+                  ? t('composer.attach.untrustedSource')
+                  : result.reason === 'oversized'
+                    ? t('composer.attach.tooLarge')
+                    : t('composer.attach.crossConversationRejected'),
+              target: { kind: 'conversation', conversationId: targetId },
+            })
+            continue
+          }
+          const current = getStandbyDraft(targetDraftKey)
+          if (current.conversationId !== targetId) continue
+          if (!current.uploaded.some((u) => u.artifactId === result.attachment.artifactId)) {
+            updateStandbyDraft(targetDraftKey, {
+              uploaded: [...current.uploaded, result.attachment],
+            })
+          }
+        }
+      })()
+    },
+    [conversations, draft.conversationId, draftKey, externalStore, loadConversationArtifacts, pushNotice, t],
+  )
+  const handleDropRejectedArtifact = useCallback(() => {
+    pushNotice({
+      type: 'notification',
+      level: 'warning',
+      title: t('composer.attach.untrustedSource'),
+    })
+  }, [pushNotice, t])
+
+  useEffect(() => {
+    const scopeToken = `${draftKey}:${persistenceScopeKey}`
+    if (restoredScopeRef.current !== scopeToken) {
+      restoredScopeRef.current = scopeToken
+      const current = getStandbyDraft(draftKey)
+      if (
+        current.text !== '' ||
+        current.references.length > 0 ||
+        current.localFiles.length > 0 ||
+        current.uploaded.length > 0 ||
+        current.templateSession !== undefined ||
+        current.sending ||
+        current.conversationId !== undefined
+      ) {
+        setRestoredSessionDraft(false)
+      } else {
+        const saved = draftPersistence.readSavedDraft(persistenceScopeKey)
+        if (saved !== null) {
+          updateStandbyDraft(draftKey, { text: saved.text, references: saved.references })
+          setRestoredSessionDraft(true)
+        } else {
+          setRestoredSessionDraft(false)
+        }
+      }
+    }
+    setHydratedScopeKey(persistenceScopeKey)
+  }, [draftKey, draftPersistence, persistenceScopeKey])
+
+  useEffect(() => {
+    if (draft.sending || draft.conversationId !== undefined) {
+      setRestoredSessionDraft(false)
+    }
+  }, [draft.conversationId, draft.sending])
+
+  useEffect(() => {
+    if (hydratedScopeKey !== persistenceScopeKey) return
+    if (draft.sending || draft.templateSession !== undefined || draft.conversationId !== undefined) return
+    draftPersistence.writeSavedDraft(persistenceScopeKey, {
+      text: draft.text,
+      references: draft.references,
+    })
+  }, [draft.conversationId, draft.references, draft.sending, draft.templateSession, draft.text, draftPersistence, hydratedScopeKey, persistenceScopeKey])
+
+  const handleClearRestoredDraft = useCallback((): void => {
+    setRestoredSessionDraft(false)
+    updateStandbyDraft(draftKey, { text: '', references: [], templateSession: undefined })
+    draftPersistence.clearSavedDraft(persistenceScopeKey)
+  }, [draftKey, draftPersistence, persistenceScopeKey])
+
+  const handleHistoryRecall = useCallback(
+    (recalledText: string, recalledReferences?: ReadonlyArray<ContextReference>, mode: 'replace' | 'append' = 'replace'): void => {
+      if (busy) return
+      setRestoredSessionDraft(false)
+      const current = getStandbyDraft(draftKey)
+      const nextText =
+        mode === 'append' && current.text.trim() !== ''
+          ? `${current.text.replace(/\s+$/, '')}\n\n${recalledText}`
+          : recalledText
+      const baseRefs = mode === 'append' ? current.references : []
+      const nextRefs =
+        recalledReferences !== undefined && recalledReferences.length > 0
+          ? mergeContextReferences(baseRefs, recalledReferences).references
+          : [...baseRefs]
+      updateStandbyDraft(draftKey, { text: nextText, references: nextRefs, templateSession: undefined })
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    },
+    [busy, draftKey, textareaRef],
+  )
 
   const fallbackTemplateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
   const templateHandleRef = templateHandleRefProp ?? fallbackTemplateHandleRef
@@ -178,7 +344,9 @@ export function StandbyComposer({
     if (getStandbyDraft(draftKey).templateSession !== undefined && templateHandleRef.current !== null) {
       if (!templateHandleRef.current.validateAndFocusMissing()) return
     }
-    if (!sendDisabled) onSend()
+    if (!sendDisabled) {
+      onSend()
+    }
   }, [draftKey, onSend, sendDisabled, templateHandleRef])
 
   const browseNodeId = draft.envCustomized
@@ -227,6 +395,9 @@ export function StandbyComposer({
     onStageReference: stageReference,
     onRemoveReference: removeReference,
     onFiles: onAddFiles,
+    onDropReferences: handleDropReferences,
+    onDropArtifacts: handleDropArtifacts,
+    onDropRejectedArtifact: handleDropRejectedArtifact,
     commandsDisabled: inFlight,
     startersDisabled: inFlight,
     renderMenuSlot: (closeMenu) => (
@@ -238,9 +409,7 @@ export function StandbyComposer({
     ),
     onApplyStarter,
     onApplySlashTemplate,
-    onSubmitEnter: () => {
-      if (!sendDisabled) onSend()
-    },
+    onSubmitEnter: () => handleSend(),
   })
 
   const standbyPreviewInput = useMemo(
@@ -317,7 +486,25 @@ export function StandbyComposer({
             ) : null}
           </>
         ),
-        boxBanner: runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : undefined,
+        boxBanner:
+          runningCommand !== null || restoredSessionDraft ? (
+            <>
+              {runningCommand !== null ? <ComposerCommandBanner command={runningCommand} /> : null}
+              {restoredSessionDraft ? (
+                <div className="composer-recovery-banner composer-session-draft-banner" role="status">
+                  <span className="composer-edit-banner-text">
+                    <HelmxIcon name="history" size={12} />
+                    <span>{t('composer.draft.restoredBanner')}</span>
+                  </span>
+                  <span className="composer-recovery-actions">
+                    <Button variant="ghost" size="xs" icon="x" onClick={handleClearRestoredDraft}>
+                      {t('composer.draft.clearRestored')}
+                    </Button>
+                  </span>
+                </div>
+              ) : null}
+            </>
+          ) : undefined,
         templateEditor:
           draft.templateSession !== undefined ? (
             <TemplateSlotComposer
@@ -342,6 +529,13 @@ export function StandbyComposer({
             disabled={busy}
             isSplit={isSplit}
             onReturnFocus={wiring.returnFocusToTextarea}
+          />
+        ),
+        historyTrigger: (
+          <ComposerHistoryPopover
+            items={mergedStandbyHistory}
+            disabled={busy || draft.templateSession !== undefined}
+            onSelect={handleHistoryRecall}
           />
         ),
         toolbar: (

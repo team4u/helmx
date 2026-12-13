@@ -4,9 +4,18 @@
  */
 import { useCallback, useRef, useState } from 'react'
 import type * as React from 'react'
+import type { ContextReference } from '@helmx/protocol/browser'
+import {
+  dataTransferHasSupportedComposerDrop,
+  parseComposerDrop,
+  type DroppedArtifactDescriptor,
+} from './composer-drag-drop.js'
 
 export interface UseComposerAttachmentsOptions {
   onFiles: (files: File[]) => void
+  onDropReferences?: (references: ContextReference[]) => void
+  onDropArtifacts?: (artifacts: DroppedArtifactDescriptor[]) => void
+  onDropRejectedArtifact?: (count: number) => void
   disabled?: boolean
 }
 
@@ -24,6 +33,9 @@ export interface UseComposerAttachmentsResult {
 
 export function useComposerAttachments({
   onFiles,
+  onDropReferences,
+  onDropArtifacts,
+  onDropRejectedArtifact,
   disabled = false,
 }: UseComposerAttachmentsOptions): UseComposerAttachmentsResult {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -44,29 +56,41 @@ export function useComposerAttachments({
   }, [disabled, onFiles])
 
   const onDragEnter = useCallback((e: React.DragEvent) => {
+    if (disabled || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
     e.preventDefault()
     dragDepthRef.current += 1
-    if (!disabled && e.dataTransfer.types.includes('Files')) setDragging(true)
+    setDragging(true)
   }, [disabled])
 
   const onDragOver = useCallback((e: React.DragEvent) => {
+    if (disabled || !dataTransferHasSupportedComposerDrop(e.dataTransfer)) return
     e.preventDefault()
-  }, [])
+    try {
+      e.dataTransfer.dropEffect = 'copy'
+    } catch {
+      // Synthetic test events may omit a mutable dropEffect setter.
+    }
+  }, [disabled])
 
   const onDragLeave = useCallback((e: React.DragEvent) => {
+    if (dragDepthRef.current === 0) return
     e.preventDefault()
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
     if (dragDepthRef.current === 0) setDragging(false)
   }, [])
 
   const onDrop = useCallback((e: React.DragEvent) => {
-    e.preventDefault()
+    const supported = dataTransferHasSupportedComposerDrop(e.dataTransfer)
     dragDepthRef.current = 0
     setDragging(false)
-    if (disabled) return
-    const files = Array.from(e.dataTransfer.files ?? [])
-    if (files.length > 0) onFiles(files)
-  }, [disabled, onFiles])
+    if (disabled || !supported) return
+    e.preventDefault()
+    const parsed = parseComposerDrop(e.dataTransfer)
+    if (parsed.files.length > 0) onFiles(parsed.files)
+    if (parsed.references.length > 0) onDropReferences?.(parsed.references)
+    if (parsed.artifacts.length > 0) onDropArtifacts?.(parsed.artifacts)
+    if (parsed.rejectedArtifactCount > 0) onDropRejectedArtifact?.(parsed.rejectedArtifactCount)
+  }, [disabled, onDropArtifacts, onDropReferences, onDropRejectedArtifact, onFiles])
 
   const onFileInputChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? [])

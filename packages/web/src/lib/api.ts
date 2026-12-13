@@ -216,11 +216,12 @@ export const conversationsApi = {
   },
   continue(
     id: number,
-    opts?: { wait?: boolean },
+    opts?: { wait?: boolean; expectedStateSeq?: number },
   ): Promise<{ submissionId: string } | ConversationInputResult> {
     return coreRpc.call('conversations.continue', {
       conversationId: id,
       ...(opts?.wait ? { wait: true } : {}),
+      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
     }) as Promise<{ submissionId: string } | ConversationInputResult>
   },
   abort: (id: number) => coreRpc.call('conversations.abort', { conversationId: id }),
@@ -229,10 +230,11 @@ export const conversationsApi = {
       conversationId: id,
       ...(handoff !== undefined && handoff.trim() !== '' ? { handoff } : {}),
     }),
-  compact: (id: number, instructions?: string) =>
+  compact: (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.compact', {
       conversationId: id,
       ...(instructions !== undefined && instructions.trim() !== '' ? { instructions } : {}),
+      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
     }),
   fork(id: number, entryId?: string | number, title?: string) {
     return coreRpc.call('conversations.fork', {
@@ -516,6 +518,7 @@ export const assetsApi = {
       ...(providers && providers.length > 0 ? { providers } : {}),
       ...(opts?.force !== undefined ? { force: opts.force } : {}),
     }),
+  testProvider: (provider: string) => coreRpc.call('models.test', { provider }),
   setModelFilter: async (body: SetModelFilterBody): Promise<{ ok: boolean; catalog: ModelCatalogInfo }> => {
     const res = (await coreRpc.call('models.filter', body)) as { ok: boolean; catalog: unknown }
     if (res === null || typeof res !== 'object' || Array.isArray(res) || typeof res.ok !== 'boolean') {

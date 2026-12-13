@@ -45,8 +45,10 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'SIDEBAR_BADGE_TONES',
     'SIDEBAR_ITEM_BADGE_FIELDS',
     'WORKBENCH_PANEL_BADGE_FIELDS',
+    'WORKBENCH_PANEL_PURPOSES',
     'COMPOSER_COMPLETER_TRIGGERS',
     'COMPOSER_COMPLETER_DOC_KINDS',
+    'COMPOSER_COMPLETER_PURPOSES',
     'parsePluginUiContribution',
     'RESERVED_SLASH_COMMANDS',
     'RESERVED_PLUGIN_COMMAND_SHORTCUTS',
@@ -398,6 +400,26 @@ test('parsePluginUiContribution: covers every known surface and rejects invalid 
     })
     assert.ok(stripped !== undefined && stripped.surface === 'commandPalette')
     assert.equal(Object.hasOwn(stripped.spec, 'screenIds'), false)
+  }
+
+  // Workbench panel purpose parsing: preserves declared purpose, strips unknown/non-string values
+  const validPurpose = parsePluginUiContribution({
+    pluginId: 'demo:plugin',
+    surface: 'workbench.panel',
+    spec: { id: 'diff-panel', label: 'Diff', purpose: 'workspace-changes' },
+  })
+  assert.ok(validPurpose !== undefined && validPurpose.surface === 'workbench.panel')
+  assert.equal(validPurpose.spec.purpose, 'workspace-changes')
+
+  for (const badPurpose of ['', 'unknown', 'workspace-files', 42, null, undefined]) {
+    const stripped = parsePluginUiContribution({
+      pluginId: 'demo:plugin',
+      surface: 'workbench.panel',
+      spec: { id: 'bad-purpose', label: 'Diff', purpose: badPurpose },
+    })
+    assert.ok(stripped !== undefined && stripped.surface === 'workbench.panel')
+    assert.equal(stripped.spec.purpose, undefined)
+    assert.equal(Object.hasOwn(stripped.spec, 'purpose'), false)
   }
 
   // Legacy 'command' alias is retired and rejected as unknown surface

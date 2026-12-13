@@ -38,6 +38,7 @@ export type OmniboxGroupKey =
   | 'commands'
   | 'conversations'
   | 'resources'
+  | 'files'
   | 'messages'
 
 export type OmniboxSectionOrderKey =
@@ -45,6 +46,7 @@ export type OmniboxSectionOrderKey =
   | 'commands'
   | 'conversations'
   | 'resources'
+  | 'files'
   | 'messages'
 
 export type OmniboxZone = 'top' | 'sync' | 'async'
@@ -118,6 +120,13 @@ export type OmniboxIntent =
       pluginId: string
       spec: CommandSpec
     }
+  | {
+      type: 'workspace-file'
+      conversationId: number
+      path: string
+      startLine?: number
+      endLine?: number
+    }
   | OmniboxPluginActionIntent
 
 export interface OmniboxSecondaryAction {
@@ -189,6 +198,8 @@ export interface OmniboxItem {
   snippetHighlights?: ReadonlyArray<SearchHighlightSpan>
   /** Computed UTF-16 highlight spans on `title` for the current query. */
   titleHighlights?: ReadonlyArray<SearchHighlightSpan>
+  /** Computed UTF-16 highlight spans on `subtitle` for non-message items. */
+  subtitleHighlights?: ReadonlyArray<SearchHighlightSpan>
   /** True for asynchronous backend hits (search or suggest). */
   isAsync?: boolean
   /** Backend provider relevance score (0..100). */
@@ -290,6 +301,7 @@ export interface OmniboxNavigationDispatch {
 
 export type OmniboxEscapeAction =
   | 'ignore-ime'
+  | 'cancel-rename'
   | 'close-preview'
   | 'clear-query'
   | 'clear-context-only'

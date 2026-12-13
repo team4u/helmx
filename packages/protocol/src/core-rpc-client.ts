@@ -107,7 +107,22 @@ export function buildCoreHttpRequestTarget(
   const path = queryStr.length > 0 ? `${interpolated}?${queryStr}` : interpolated
 
   const bodyMode = route.bodyMode ?? (route.method === 'GET' || route.method === 'DELETE' ? 'none' : 'required')
-  if (bodyMode === 'none') return { method: route.method, path, body: undefined }
+  if (bodyMode === 'none') {
+    const controlFields = route.controlBodyFields
+    if (!controlFields || controlFields.length === 0) {
+      return { method: route.method, path, body: undefined }
+    }
+    const controlBody: Record<string, unknown> = {}
+    for (const field of controlFields) {
+      const val = input[field]
+      if (!consumed.has(field) && val !== undefined) controlBody[field] = val
+    }
+    return {
+      method: route.method,
+      path,
+      body: Object.keys(controlBody).length > 0 ? controlBody : undefined,
+    }
+  }
 
   const body: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(input)) {

@@ -479,4 +479,106 @@ export const composerMessages = {
   'composer.ask.terminalSnapshot': { en: 'Terminal snapshot (last 40 lines)', 'zh-CN': '终端快照（最后 40 行）' },
   'composer.ask.modelKeepCurrent': { en: 'Keep current model', 'zh-CN': '沿用当前模型' },
   'composer.ask.modelResetTitle': { en: 'Clear override and keep the conversation model', 'zh-CN': '清除覆盖并沿用会话当前模型' },
+  'composer.ask.conflictLockedHint': {
+    en: 'Prompt state changed or was handled elsewhere; cancel or refresh before retrying.',
+    'zh-CN': '审批状态已变更或在别处处理，请取消或刷新后再试。',
+  },
+
+  // ---- Drag-drop, upload status & retry ----
+  'composer.dnd.dropHint': {
+    en: 'Drop files, images, or workspace items to attach',
+    'zh-CN': '拖放文件、图片或工作区对象以添加',
+  },
+  'composer.attach.crossConversationRejected': {
+    en: 'Cannot attach artifact from an unrelated conversation directly',
+    'zh-CN': '无法直接挂载非关联会话的产物',
+  },
+  'composer.attach.untrustedSource': {
+    en: 'Cannot attach artifact without verified source metadata',
+    'zh-CN': '缺少可验证来源信息，无法挂载该产物',
+  },
+  'composer.attach.uploadingBadge': { en: 'Uploading…', 'zh-CN': '上传中…' },
+  'composer.attach.failedBadge': { en: 'Failed', 'zh-CN': '失败' },
+  'composer.attach.retryUploadTitle': { en: 'Retry upload {name}', 'zh-CN': '重试上传 {name}' },
+  'composer.attach.dismissUploadTitle': { en: 'Dismiss failed upload {name}', 'zh-CN': '移除失败项 {name}' },
+
+  // ---- Slash favorites, recents & pinned quick actions ----
+  'composer.command.favoritesGroup': { en: 'Favorites', 'zh-CN': '收藏' },
+  'composer.command.recentGroup': { en: 'Recent', 'zh-CN': '最近使用' },
+  'composer.command.allGroup': { en: 'All commands, templates & skills', 'zh-CN': '全部命令、模板与技能' },
+  'composer.command.favoriteAdd': { en: 'Add {name} to favorites', 'zh-CN': '收藏 {name}' },
+  'composer.command.favoriteRemove': { en: 'Remove {name} from favorites', 'zh-CN': '取消收藏 {name}' },
+  'composer.command.pinAdd': { en: 'Pin {name} to quick bar', 'zh-CN': '固定 {name} 到快捷栏' },
+  'composer.command.pinRemove': { en: 'Unpin {name} from quick bar', 'zh-CN': '取消固定 {name}' },
+  'composer.pinned.barAria': { en: 'Pinned quick actions', 'zh-CN': '固定常用操作' },
+  'composer.pinned.unpin': { en: 'Unpin {name}', 'zh-CN': '取消固定 {name}' },
+
+  // ---- Expandable large editor ----
+  'composer.expand.open': { en: 'Expand editor ({shortcut})', 'zh-CN': '展开大编辑器 ({shortcut})' },
+  'composer.expand.close': { en: 'Collapse editor (Esc)', 'zh-CN': '收起大编辑器 (Esc)' },
+  'composer.expand.title': { en: 'Expanded editor', 'zh-CN': '大编辑器' },
+  'composer.expand.stats': { en: '{chars} chars · {lines} lines', 'zh-CN': '{chars} 字 · {lines} 行' },
+
+  // ---- Input history & session draft recovery ----
+  'composer.history.buttonTitle': { en: 'Input history', 'zh-CN': '输入历史' },
+  'composer.history.header': { en: 'Input history', 'zh-CN': '输入历史' },
+  'composer.history.searchPlaceholder': { en: 'Search sent prompts…', 'zh-CN': '搜索历史输入…' },
+  'composer.history.empty': { en: 'No sent prompts in this session yet', 'zh-CN': '当前会话暂无历史输入' },
+  'composer.history.noMatches': { en: 'No matching history entries', 'zh-CN': '没有匹配的历史输入' },
+  'composer.history.useEntry': { en: 'Fill draft', 'zh-CN': '填入草稿' },
+  'composer.history.appendEntry': { en: 'Append to draft', 'zh-CN': '追加到草稿' },
+  'composer.draft.restoredBanner': {
+    en: 'Restored unsent draft from this session',
+    'zh-CN': '已恢复本会话未发送草稿',
+  },
+  'composer.draft.savedSessionBanner': {
+    en: 'Unsent draft from this session: {preview}',
+    'zh-CN': '发现本会话未发送草稿：{preview}',
+  },
+  'composer.draft.clearRestored': { en: 'Clear', 'zh-CN': '清空' },
+
+  // ---- Toolbar quick triggers & environment/mode telemetry ----
+  'composer.toolbar.mentionTrigger': { en: 'Mention (@)', 'zh-CN': '引用 (@)' },
+  'composer.toolbar.slashTrigger': { en: 'Commands (/)', 'zh-CN': '命令 (/)' },
+  'composer.env.nodeOfflineTag': { en: 'offline', 'zh-CN': '离线' },
+  'composer.mode.busySummary': {
+    en: 'Running: Enter steers · {modEnter} queues',
+    'zh-CN': '运行中：Enter 立即补充 · {modEnter} 排队',
+  },
+
+  // ---- Busy queue panel & controls ----
+  'composer.queue.header': { en: 'Queued ({count})', 'zh-CN': '待发送队列 ({count})' },
+  'composer.queue.toggleExpand': { en: 'Toggle queue list', 'zh-CN': '展开或收起队列' },
+  'composer.queue.modeSteer': { en: 'Steer', 'zh-CN': '立即补充' },
+  'composer.queue.modeFollowUp': { en: 'Queued', 'zh-CN': '排队中' },
+  'composer.queue.modePaused': { en: 'Paused', 'zh-CN': '已暂停' },
+  'composer.queue.promoteAction': {
+    en: 'Send as immediate supplement (steer)',
+    'zh-CN': '转为立即补充 (插话)',
+  },
+  'composer.queue.editAction': { en: 'Withdraw and edit', 'zh-CN': '撤回并编辑' },
+  'composer.queue.cancelAction': { en: 'Cancel queued message', 'zh-CN': '取消排队消息' },
+  'composer.queue.cancelDone': { en: 'Queued message cancelled', 'zh-CN': '已取消排队消息' },
+  'composer.queue.promoteDone': { en: 'Promoted to immediate supplement', 'zh-CN': '已转为立即补充' },
+  'composer.queue.attachmentsCount': { en: '{count} attachments', 'zh-CN': '{count} 个附件' },
+  'composer.queue.referencesCount': { en: '{count} refs', 'zh-CN': '{count} 个引用' },
+  'composer.sendControls.queueShort': { en: 'Queue', 'zh-CN': '排队' },
+
+  // ---- Model switch confirmation ----
+  'composer.model.switchedSessionTitle': {
+    en: 'Session model updated: {model}',
+    'zh-CN': '已持续切换会话模型：{model}',
+  },
+  'composer.model.thinkingSwitchedTitle': {
+    en: 'Thinking level updated: {level}',
+    'zh-CN': '已切换思考档位：{level}',
+  },
+  'composer.model.stagedNextTurnNotice': {
+    en: 'Next turn only: {model}',
+    'zh-CN': '已设仅下轮生效：{model}',
+  },
+  'composer.model.restoredDefaultNotice': {
+    en: 'Restored profile/global default model',
+    'zh-CN': '已恢复角色/全局默认模型',
+  },
 } satisfies MessageTable

@@ -314,6 +314,7 @@ export const CORE_CLI_COMMAND_PATHS = [
   'models default',
   'models providers',
   'models refresh',
+  'models test',
   'models filter',
   'search',
   'omnibox search',

@@ -1768,11 +1768,12 @@ export function seedSinglePreviewWorkspaceTab(
 
 export const shouldShowWorkspaceTabBar = (
   state: WorkspaceTabsControllerState,
-  options: { isMobileViewport: boolean; homeLandingPending: boolean; rightMaximized?: boolean },
+  options: { isMobileViewport: boolean; homeLandingPending: boolean; rightMaximized?: boolean; focusMode?: boolean },
 ): boolean =>
   !options.isMobileViewport &&
   !options.homeLandingPending &&
   options.rightMaximized !== true &&
+  options.focusMode !== true &&
   state.strip.tabs.length > 0
 
 export function resolveBackgroundTabsStatusLight(

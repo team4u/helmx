@@ -589,6 +589,12 @@ export interface StandbySendDeps {
   notifySentInBackground: (conversationId: number) => void
   navigateToConversation: (conversationId: number) => void
   isStillViewing: () => boolean
+  /** Invoked only after `submit` succeeds and the standby send is still fresh (not stale). */
+  onSubmitted?: (submitted: {
+    readonly conversationId: number
+    readonly text: string
+    readonly references: ContextReference[]
+  }) => void
 }
 
 export type StandbySendResult = 'sent' | 'invalid' | 'busy' | 'failed' | 'stale'
@@ -667,6 +673,7 @@ export async function executeStandbySend(
     })
     if (stale()) return 'stale'
     clearStandbyDraft(key)
+    deps.onSubmitted?.({ conversationId, text: payload, references })
     if (deps.isStillViewing()) deps.navigateToConversation(conversationId)
     else deps.notifySentInBackground(conversationId)
     return 'sent'

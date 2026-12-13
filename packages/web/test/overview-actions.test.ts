@@ -6,8 +6,18 @@ import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
 import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
+import {
+  OVERVIEW_BATCH_PATCH_CONCURRENCY,
+  clearErrorBatchNotice,
+  markConversationsRead,
+  resolveErrorJumpTarget,
+  resolveUnreadFinalResultTarget,
+} from '../src/overview/overview-actions-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
+import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
+import { makeAsk } from './helpers/fixtures.js'
 import {
   batchScenarioStore,
   cardById,
@@ -434,4 +444,353 @@ test('ConversationOverview archived tab & unified card menu: archived tab appear
     assert.equal(container.querySelectorAll('.overview-card').length, 1)
     assert.ok(container.querySelector('.overview-card')?.textContent?.includes('已归档历史项目'))
   })
+})
+
+test('ConversationOverview inline AskCard approval: submits with expectedStateSeq CAS without hijacking search focus', async () => {
+  const stub = stubFetchJson(
+    [
+      {
+        match: '/api/asks/ask-ov-1/answer',
+        method: 'POST',
+        respond: () => jsonOk({ ok: true }),
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 1, title: '主任务', status: 'idle', createdAt: 9000 }),
+        conv({
+          id: 11,
+          parentConversationId: 1,
+          title: '待批子任务',
+          status: 'blocked',
+          pendingAskCount: 1,
+          createdAt: 9100,
+        }),
+      ],
+      pendingAsks: [
+        makeAsk({
+          id: 'ask-ov-1',
+          conversationId: 11,
+          kind: 'approval',
+          title: 'Approve deployment?',
+          fields: [{ name: 'approve', label: 'Decision', type: 'confirm', required: true }],
+          expectedStateSeq: 12,
+          createdAt: 100,
+        }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const card = cardById(container, 1)!
+      const askForm = card.querySelector<HTMLFormElement>('form.ask-dock.ask-dock--compact')
+      assert.ok(askForm !== null, 'pending ask renders inline compact AskCard inside overview card')
+      assert.ok(document.activeElement === null || document.activeElement === document.body, 'embedded AskCard never steals initial focus')
+      assert.equal(askForm.querySelector('.ask-dock-source-btn')?.textContent, 'From #11')
+
+      await actClick(buttonByText(askForm.querySelector('.ask-dock-confirm-actions')!, 'Approve'))
+      await overviewSettle()
+      assert.equal(stub.calls.length, 1)
+      assert.equal(stub.calls[0]?.url, '/api/asks/ask-ov-1/answer')
+      assert.deepEqual(stub.calls[0]?.json, { answers: { approve: 'true' }, expectedStateSeq: 12 })
+      assert.equal(store.getPrimaryTarget().kind, 'overview', 'approving inline keeps user in overview')
+    })
+  } finally {
+    stub.restore()
+  }
+})
+
+test('ConversationOverview error actions: jump to child error entry and dismiss error via clearError PATCH with CAS expectedStateSeq', async () => {
+  const patches: Array<{ id: number; clearError?: boolean; expectedStateSeq?: number }> = []
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          const body = (call.json ?? {}) as { clearError?: boolean; expectedStateSeq?: number }
+          patches.push({
+            id,
+            clearError: body.clearError,
+            ...(body.expectedStateSeq !== undefined ? { expectedStateSeq: body.expectedStateSeq } : {}),
+          })
+          return { id, status: 'idle', ...(body.clearError ? { lastError: undefined } : {}) }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 1, title: '主任务', status: 'idle', createdAt: 9000 }),
+        conv({
+          id: 12,
+          parentConversationId: 1,
+          title: '失败子任务',
+          status: 'error',
+          lastError: 'tool exited 2',
+          lastEntryId: 55,
+          stateChangeSeq: 9,
+          createdAt: 9100,
+          updatedAt: 9200,
+        }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const card = cardById(container, 1)!
+      const dismissBtn = card.querySelector<HTMLButtonElement>('.overview-error-clear-btn')
+      assert.ok(dismissBtn !== null)
+      await actClick(dismissBtn)
+      await overviewSettle()
+      assert.deepEqual(patches, [{ id: 12, clearError: true, expectedStateSeq: 9 }])
+
+      const jumpBtn = card.querySelector<HTMLButtonElement>('.overview-error-jump-btn')
+      assert.ok(jumpBtn !== null && jumpBtn.textContent?.includes('#12'))
+      await actClick(jumpBtn)
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 12 })
+      assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 12, entryId: '55' })
+    })
+  } finally {
+    stub.restore()
+  }
+})
+
+test('ConversationOverview unread actions: view final result highlights lastEntryId and batch mark-all-read PATCHes with CAS expectedStateSeq', async () => {
+  const patches: Array<{ id: number; unread?: boolean; expectedStateSeq?: number }> = []
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          const body = (call.json ?? {}) as { unread?: boolean; expectedStateSeq?: number }
+          patches.push({
+            id,
+            unread: body.unread,
+            ...(body.expectedStateSeq !== undefined ? { expectedStateSeq: body.expectedStateSeq } : {}),
+          })
+          return { id, unread: body.unread ?? false, status: 'idle' }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const store = overviewStore({
+      conversations: [
+        conv({ id: 10, title: '未读结果 A', status: 'done', unread: true, lastEntryId: 108, stateChangeSeq: 4, createdAt: 9000 }),
+        conv({ id: 11, title: '未读结果 B', status: 'done', unread: true, lastEntryId: 204, stateChangeSeq: 7, createdAt: 8000 }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(store, async ({ container }) => {
+      const markAllBtn = container.querySelector<HTMLButtonElement>('.overview-mark-all-read-btn')
+      assert.ok(markAllBtn !== null && markAllBtn.textContent?.includes('Mark all read (2)'))
+      await actClick(markAllBtn)
+      await overviewSettle()
+      assert.deepEqual(
+        patches.sort((a, b) => a.id - b.id),
+        [
+          { id: 10, unread: false, expectedStateSeq: 4 },
+          { id: 11, unread: false, expectedStateSeq: 7 },
+        ],
+      )
+      assert.ok(store.getNotices().some((n) => n.title === 'Marked as read'))
+
+      const viewResultBtn = cardById(container, 10)?.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')
+      assert.ok(viewResultBtn !== null)
+      await actClick(viewResultBtn)
+      assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 10 })
+      assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 10, entryId: '108' })
+    })
+  } finally {
+    stub.restore()
+  }
+})
+
+test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJumpTarget / resolveUnreadFinalResultTarget avoid mislabeling non-assistant tails', async () => {
+  let inFlight = 0
+  let maxInFlight = 0
+  const stub = stubFetchJson(
+    [
+      {
+        match: /^\/api\/conversations\/(\d+)$/,
+        method: 'PATCH',
+        respond: async (call: RecordedFetchCall) => {
+          inFlight += 1
+          maxInFlight = Math.max(maxInFlight, inFlight)
+          await new Promise<void>((resolve) => setTimeout(resolve, 2))
+          inFlight -= 1
+          const id = Number(/^\/api\/conversations\/(\d+)$/.exec(call.pathname)![1])
+          return { id, unread: false, status: 'idle' }
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const manyUnread = Array.from({ length: 15 }, (_, idx) =>
+      conv({ id: idx + 1, status: 'done', unread: true, stateChangeSeq: idx + 1 }),
+    )
+    const outcome = await markConversationsRead(manyUnread)
+    assert.equal(outcome.attempted, 15)
+    assert.equal(outcome.fulfilled, 15)
+    assert.ok(maxInFlight <= OVERVIEW_BATCH_PATCH_CONCURRENCY && maxInFlight > 1)
+  } finally {
+    stub.restore()
+  }
+
+  // Error jump omits highlightEntryId when cached detail tail is only human input (lands on TurnErrorNotice).
+  const errTarget = resolveErrorJumpTarget(
+    { id: 21, lastEntryId: 40 },
+    { entries: [{ id: '40', kind: 'helmx.input' }] },
+  )
+  assert.deepEqual(errTarget, { conversationId: 21 })
+
+  // Unread result skips trailing compaction divider to highlight the active assistant entry when present.
+  const compactedUnread = resolveUnreadFinalResultTarget(
+    { id: 22, lastEntryId: 52, status: 'done' },
+    {
+      entries: [
+        { id: '50', kind: 'helmx.input' },
+        { id: '51', kind: 'pi.assistant' },
+        { id: '52', kind: 'pi.compaction' },
+      ],
+    },
+  )
+  assert.deepEqual(compactedUnread, { conversationId: 22, highlightEntryId: '51', hasAssistantResult: true })
+
+  // Non-assistant tail after reset is never labeled as a final assistant result.
+  const resetOnlyUnread = resolveUnreadFinalResultTarget(
+    { id: 23, lastEntryId: 60, status: 'done' },
+    {
+      entries: [
+        { id: '58', kind: 'pi.assistant' },
+        { id: '59', kind: 'pi.reset' },
+        { id: '60', kind: 'pi.compaction' },
+      ],
+    },
+  )
+  assert.deepEqual(resetOnlyUnread, { conversationId: 23, highlightEntryId: '60', hasAssistantResult: false })
+
+  // Render an unread card whose cached detail ends on a reset/compaction entry -> shows honest copy.
+  const store = overviewStore({
+    conversations: [conv({ id: 23, title: '重置后未读', status: 'done', unread: true, lastEntryId: 60 })],
+    primaryTarget: { kind: 'overview' },
+  })
+  store.updateLive((s) => ({
+    ...s,
+    conversationDetails: {
+      ...s.conversationDetails,
+      23: {
+        ...conv({ id: 23, title: '重置后未读', status: 'done', unread: true, lastEntryId: 60 }),
+        entries: [{ id: '60', kind: 'pi.compaction' }],
+      },
+    },
+  }))
+  await withOverview(store, async ({ container }) => {
+    const jumpBtn = cardById(container, 23)?.querySelector<HTMLButtonElement>('.overview-unread-jump-btn')
+    assert.ok(jumpBtn !== undefined && jumpBtn !== null)
+    assert.equal(jumpBtn.textContent, 'Open latest update')
+  })
+
+  // clearErrorBatchNotice distinguishes full success from partial/full failure.
+  const enT = createWebTranslator('en')
+  const okErrNotice = clearErrorBatchNotice({ attempted: 2, fulfilled: 2, rejected: 0 }, enT)
+  assert.equal(okErrNotice.level, 'info')
+  assert.equal(okErrNotice.title, 'Dismissed errors')
+
+  // Guard surface click when text is selected inside a card, and show automation partition only in source=all (hidden in batch/empty/human).
+  const mixedStore = overviewStore({
+    conversations: [
+      conv({ id: 1, title: '人类任务', status: 'idle', createdAt: 9000 }),
+      conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 }),
+    ],
+    primaryTarget: { kind: 'overview', params: { source: 'all' } },
+  })
+  await withOverview(mixedStore, async ({ container }) => {
+    const autoPartition = container.querySelector('.overview-automation-partition')
+    assert.ok(autoPartition !== null)
+    assert.equal(autoPartition.querySelectorAll('.overview-card').length, 1)
+    assert.equal(
+      container.querySelectorAll('.overview-section:not(.overview-automation-partition) .overview-card').length,
+      1,
+      'automated card is deduplicated out of upper human sections in source=all',
+    )
+    const card = cardById(container, 1)!
+    const titleEl = card.querySelector('.overview-card-title')!
+    const textNode = titleEl.firstChild!
+    const range = document.createRange()
+    range.setStart(textNode, 0)
+    range.setEnd(textNode, 2)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    await actClick(card)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'text selection on card prevents accidental navigation')
+    sel.removeAllRanges()
+
+    const toggle = container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!
+    await actClick(toggle)
+    assert.ok(container.querySelector('.overview-automation-partition') !== null, 'batch mode keeps automated cards selectable inside partition')
+    await actClick(cardById(container, 30)!)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'clicking automated partition card in batch mode stays in batch selection')
+    await actClick(toggle)
+
+    await act(async () => {
+      mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-automation-partition') === null, 'empty filtered state hides automation partition')
+    const emptyEl = container.querySelector('.overview-empty')
+    assert.ok(emptyEl !== null && (emptyEl.textContent ?? '').includes('No conversations match'))
+  })
+
+  // CAS uses the user-rendered snapshot rather than silently reading a newer background stateChangeSeq.
+  const casBodies: Array<Record<string, unknown>> = []
+  const casStub = stubFetchJson(
+    [
+      {
+        match: '/api/conversations/41',
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          casBodies.push((call.json ?? {}) as Record<string, unknown>)
+          return jsonOk({ error: { code: 'state_seq_conflict', message: 'newer error arrived' } }, 409)
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const staleStore = overviewStore({
+      conversations: [
+        conv({ id: 41, title: '旧错误', status: 'error', lastError: 'old error', stateChangeSeq: 9 }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(staleStore, async ({ container }) => {
+      const clearBtn = cardById(container, 41)?.querySelector<HTMLButtonElement>('.overview-error-clear-btn')
+      assert.ok(clearBtn !== undefined && clearBtn !== null)
+      await act(async () => {
+        // Simulate SSE bumping stateChangeSeq to 15 with an unseen error before React commits the click handler update.
+        staleStore.updateLive((s) => ({
+          ...s,
+          conversations: [
+            conv({ id: 41, title: '旧错误', status: 'error', lastError: 'new unseen error', stateChangeSeq: 15 }),
+          ],
+        }))
+        clearBtn.click()
+      })
+      await overviewSettle()
+      assert.deepEqual(casBodies, [{ clearError: true, expectedStateSeq: 9 }])
+      assert.ok(staleStore.getNotices().some((n) => n.level === 'error' && (n.body ?? '').includes('newer error arrived')))
+    })
+  } finally {
+    casStub.restore()
+  }
 })

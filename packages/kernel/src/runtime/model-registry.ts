@@ -11,6 +11,7 @@ import type { ModelsStore } from '@earendil-works/pi-ai'
 import type {
   ModelCatalog,
   ModelExecutionMode,
+  ModelProviderTestResult,
   ModelProvidersRefreshResult,
   ModelTierSpec,
   ModelTurnTraceSource,
@@ -33,6 +34,7 @@ import {
   validateModelThinkingUpdate,
   type ModelDefaultsSnapshot,
 } from './model-config-helpers.js'
+import { probeProviderConnection } from './model-connection-test.js'
 import { ModelTiersCoordinator, type ModelTiersCapabilityHost } from './model-tiers-coordinator.js'
 import { RuntimeProviderTracker } from './model-runtime-providers.js'
 import { buildModels, listModelCatalog, listModelProviders, type ResolvedModelRef } from './models.js'
@@ -61,6 +63,8 @@ export interface ModelRegistryOptions {
   readonly assertWritable?: () => void
   /** Diagnostic emitter for async tier/alignment warnings (optional; defaults to redacted console emitter). */
   readonly emitDiagnostic?: KernelDiagnosticEmitter
+  /** Optional fetch implementation for read-only provider connection probing (tests only). */
+  readonly probeFetch?: typeof fetch
 }
 
 export class ModelRegistry {
@@ -74,6 +78,7 @@ export class ModelRegistry {
   private readonly alignAllConversations: ModelRegistryOptions['alignAllConversations']
   private readonly isClosed: () => boolean
   private readonly assertWritable: () => void
+  private readonly probeFetch: typeof fetch | undefined
   private readonly runtimeTracker: RuntimeProviderTracker
   private readonly tiersCoordinator: ModelTiersCoordinator
   private modelsChain: Promise<unknown> = Promise.resolve()
@@ -109,6 +114,7 @@ export class ModelRegistry {
     this.alignAllConversations = options.alignAllConversations
     this.isClosed = options.isClosed ?? (() => false)
     this.assertWritable = options.assertWritable ?? (() => {})
+    this.probeFetch = options.probeFetch
     const emitDiagnostic = options.emitDiagnostic ?? createDiagnosticEmitter({ redact: (t) => options.stash.redact(t) })
     this.runtimeTracker = new RuntimeProviderTracker({
       modelSource: options.modelSource,
@@ -592,6 +598,27 @@ export class ModelRegistry {
     if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot refresh model catalog', 409)
     this.assertWritable()
     return this.enqueueModelsChange(() => this.refreshModelsLocked(options))
+  }
+
+  /**
+   * Read-only connection, authentication, and catalog probe for one configured provider
+   * (`POST /api/models/test` / `core:models.test`). Never mutates stored config or triggers generation.
+   */
+  async testProviderConnection(providerId: string): Promise<ModelProviderTestResult> {
+    if (this.isClosed()) throw new HelmxError('runtime_closing', 'Kernel is closing; cannot test provider connection', 409)
+    const cleanId = providerId.trim()
+    if (!cleanId) {
+      throw new HelmxError('validation_error', 'provider must be a non-empty string', 400)
+    }
+    const customConfig = await this.modelSource.getProviderConfig(cleanId)
+    return probeProviderConnection({
+      providerId: cleanId,
+      models: this.modelsCurrent,
+      customConfig,
+      isRuntimeProvider: this.runtimeTracker.has(cleanId),
+      stash: this.stash,
+      ...(this.probeFetch !== undefined ? { fetchImpl: this.probeFetch } : {}),
+    })
   }
 
   private async refreshModelsLocked(options?: {

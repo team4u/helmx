@@ -372,6 +372,9 @@ const ModelsRefreshSchema = TB.strictObj({
   providers: Type.Optional(Type.Array(TB.nonEmpty)),
   force: Type.Optional(Type.Boolean()),
 })
+const ModelsTestSchema = TB.strictObj({
+  provider: TB.nonWhitespace,
+})
 
 const AuthPasswordSchema = TB.strictObj({ password: TB.nonEmpty })
 const NodeIssueSchema = TB.strictObj({ nodeId: TB.nonEmpty, hubUrl: Type.Optional(Type.String()) })
@@ -438,6 +441,7 @@ export const REQUEST_SCHEMAS = Object.freeze({
   modelsDefaultPut: ModelsDefaultPutSchema,
   modelsFilterPut: ModelsFilterPutSchema,
   modelsRefresh: ModelsRefreshSchema,
+  modelsTest: ModelsTestSchema,
   authPassword: AuthPasswordSchema,
   nodeIssue: NodeIssueSchema,
   nodeUpgrade: NodeUpgradeSchema,

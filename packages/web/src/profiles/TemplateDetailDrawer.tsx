@@ -1,15 +1,16 @@
 import React, { useMemo } from 'react'
 import { hasTemplateSlots, type PromptTemplate } from '@helmx/protocol/browser'
-import { Card, Checkbox, DetailDrawer, Field, HelperText, Input, MarkdownEditor, MonoId, Stack } from '@helmx/ui'
-import { CenterModelPicker, StatusCallout } from '../centers/CenterPrimitives.js'
+import { Badge, Button, Card, Checkbox, DetailDrawer, Field, HelperText, Input, MarkdownEditor, MonoId, Stack } from '@helmx/ui'
+import { CenterModelPicker, CollapsibleSettingsGroup, StatusCallout } from '../centers/CenterPrimitives.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { useTemplates } from '../lib/store-context.js'
 import { ResourceEditorDialogs } from '../ui/ResourceEditorDialogs.js'
 import { ResourceEditorFooter } from '../ui/ResourceEditorFooter.js'
 import { useModEnterSubmit } from '../ui/use-mod-enter-submit.js'
 import { mergeUneditedFields, useResourceEditor } from '../ui/use-resource-editor.js'
 import {
   createInitialTemplateForm, isTemplateFormDirty, saveTemplateForm,
-  templateIdValid, templatesApi, validateTemplateForm, type TemplateFormState,
+  templateIdValid, templatesApi, validateTemplateFieldHints, validateTemplateForm, type TemplateFormState,
 } from './template-form-model.js'
 
 export interface TemplateDetailDrawerProps {
@@ -26,12 +27,14 @@ export function TemplateDetailDrawer({
   template, isNew = false, open, onClose, inline = false, onSaved, onDeleted,
 }: TemplateDetailDrawerProps): React.JSX.Element {
   const { t } = useWebLocale()
+  const templates = useTemplates()
+  const existingTemplateIds = useMemo(() => templates.map((tpl) => tpl.id), [templates])
   const editor = useResourceEditor<PromptTemplate, TemplateFormState>({
     item: template, isNew, open, scopeKey: template?.id ?? '', onClose,
     toDraft: (tpl) => createInitialTemplateForm(tpl, isNew),
     refresh: mergeUneditedFields,
     isDirty: isTemplateFormDirty,
-    validate: (draft) => validateTemplateForm(draft, isNew, t),
+    validate: (draft) => validateTemplateForm(draft, isNew, t, existingTemplateIds),
     save: saveTemplateForm,
     settle: (submitted, saved, current) => mergeUneditedFields(current, submitted, createInitialTemplateForm(saved, false)),
     remove: template === null ? undefined : (tpl) => templatesApi.delete(tpl.id),
@@ -40,9 +43,14 @@ export function TemplateDetailDrawer({
   })
   const { draft: form, patch } = editor
   const disabled = editor.busy
-  const saveDisabled = isNew && !templateIdValid(form.id.trim())
+  const fieldHints = useMemo(
+    () => validateTemplateFieldHints(form, isNew, existingTemplateIds, t),
+    [form, isNew, existingTemplateIds, t],
+  )
+  const saveDisabled = isNew && (!templateIdValid(form.id.trim()) || Boolean(fieldHints.idError))
   const tryShortcutSave = useModEnterSubmit(open, () => !disabled && !saveDisabled, () => void editor.save())
   const promptHasSlots = useMemo(() => hasTemplateSlots(form.prompt), [form.prompt])
+  const hasAdvancedOptions = form.model.trim() !== '' || (!promptHasSlots && form.autoSend)
   const titleText = isNew
     ? t('profiles.templates.drawer.newTitle')
     : form.label || template?.label || template?.id || t('profiles.templates.drawer.titleFallback')
@@ -76,7 +84,20 @@ export function TemplateDetailDrawer({
         />
       }
     >
-      {editor.error !== null && <StatusCallout tone="err">{editor.error}</StatusCallout>}
+      {editor.error !== null && (
+        <StatusCallout
+          tone="err"
+          action={
+            !disabled && !saveDisabled ? (
+              <Button size="xs" variant="secondary" icon="rotate-ccw" onClick={() => void editor.save()}>
+                {t('profiles.drawer.retrySave')}
+              </Button>
+            ) : undefined
+          }
+        >
+          {editor.error}
+        </StatusCallout>
+      )}
 
       <Card variant="subtle">
         <Stack direction="vertical" gap="md">
@@ -84,11 +105,13 @@ export function TemplateDetailDrawer({
             label={t('profiles.templates.drawer.field.id')}
             htmlFor="template-form-id"
             required={isNew}
+            error={fieldHints.idError}
             layout="horizontal"
           >
             <Input
               id="template-form-id"
               mono
+              invalid={Boolean(fieldHints.idError)}
               value={form.id}
               disabled={disabled || !isNew}
               readOnly={!isNew}
@@ -104,51 +127,66 @@ export function TemplateDetailDrawer({
             label={t('profiles.templates.drawer.field.label')}
             htmlFor="template-form-label"
             required
+            error={fieldHints.labelError}
             layout="horizontal"
           >
             <Input
               id="template-form-label"
+              invalid={Boolean(fieldHints.labelError)}
               placeholder={t('profiles.templates.drawer.field.labelPlaceholder')}
               value={form.label}
               disabled={disabled}
               onChange={(e) => patch({ label: e.target.value })}
             />
           </Field>
-          <Field
-            label={t('profiles.templates.drawer.field.model')}
-            htmlFor="template-form-model"
-            hint={t('profiles.templates.drawer.field.modelHint')}
-            layout="horizontal"
+          <CollapsibleSettingsGroup
+            title={t('profiles.templates.drawer.advancedTitle')}
+            summary={
+              <Badge tone={hasAdvancedOptions ? 'accent' : 'neutral'}>
+                {t(hasAdvancedOptions ? 'profiles.templates.drawer.advancedConfigured' : 'profiles.templates.drawer.advancedDefault')}
+              </Badge>
+            }
+            icon="sliders"
+            persistKey="template-advanced-options"
+            defaultOpen
+            keepMounted
           >
-            <CenterModelPicker
-              buttonId="template-form-model"
-              ariaLabel={t('profiles.templates.drawer.field.model')}
-              placeholder={t('profiles.drawer.starters.modelDefault')}
-              model={form.model}
-              thinkingLevel={form.thinkingLevel}
-              presetScopeMode={{ scope: form.modelScope, onScopeChange: (modelScope) => patch({ modelScope }) }}
-              disabled={disabled}
-              onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })}
-              onReset={() => patch({ model: '', thinkingLevel: '', modelScope: 'nextTurn' })}
-            />
-          </Field>
-          <Field
-            label={t('profiles.templates.drawer.field.autoSend')}
-            htmlFor={false}
-            layout="horizontal"
-            hint={t(
-              promptHasSlots
-                ? 'profiles.templates.drawer.field.autoSendDisabledSlots'
-                : 'profiles.templates.drawer.field.autoSendHint',
-            )}
-          >
-            <Checkbox
-              checked={!promptHasSlots && form.autoSend}
-              disabled={disabled || promptHasSlots}
-              label={t('profiles.templates.drawer.field.autoSendLabel')}
-              onChange={(autoSend) => patch({ autoSend })}
-            />
-          </Field>
+            <Field
+              label={t('profiles.templates.drawer.field.model')}
+              htmlFor="template-form-model"
+              hint={t('profiles.templates.drawer.field.modelHint')}
+              layout="horizontal"
+            >
+              <CenterModelPicker
+                buttonId="template-form-model"
+                ariaLabel={t('profiles.templates.drawer.field.model')}
+                placeholder={t('profiles.drawer.starters.modelDefault')}
+                model={form.model}
+                thinkingLevel={form.thinkingLevel}
+                presetScopeMode={{ scope: form.modelScope, onScopeChange: (modelScope) => patch({ modelScope }) }}
+                disabled={disabled}
+                onApply={(model, level) => patch({ model, thinkingLevel: level ?? '' })}
+                onReset={() => patch({ model: '', thinkingLevel: '', modelScope: 'nextTurn' })}
+              />
+            </Field>
+            <Field
+              label={t('profiles.templates.drawer.field.autoSend')}
+              htmlFor={false}
+              layout="horizontal"
+              hint={t(
+                promptHasSlots
+                  ? 'profiles.templates.drawer.field.autoSendDisabledSlots'
+                  : 'profiles.templates.drawer.field.autoSendHint',
+              )}
+            >
+              <Checkbox
+                checked={!promptHasSlots && form.autoSend}
+                disabled={disabled || promptHasSlots}
+                label={t('profiles.templates.drawer.field.autoSendLabel')}
+                onChange={(autoSend) => patch({ autoSend })}
+              />
+            </Field>
+          </CollapsibleSettingsGroup>
         </Stack>
       </Card>
 

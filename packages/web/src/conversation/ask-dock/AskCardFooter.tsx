@@ -39,6 +39,7 @@ export function AskCardFooter({
           ref={cancelBtnRef}
           variant="ghost"
           size="sm"
+          className="ask-dock-cancel-btn"
           pending={submitting === 'cancel'}
           disabled={submitting !== null && submitting !== 'cancel'}
           onClick={onCancel}
@@ -53,6 +54,7 @@ export function AskCardFooter({
         <Button
           variant="primary"
           size="sm"
+          className="ask-dock-submit-btn"
           disabled={submitting !== null}
           onClick={onNextStep}
         >
@@ -63,6 +65,7 @@ export function AskCardFooter({
           type="submit"
           variant="primary"
           size="sm"
+          className="ask-dock-submit-btn"
           icon={<HelmxIcon name="check" size={12} />}
           pending={submitting === 'answer'}
           disabled={submitLocked || (submitting !== null && submitting !== 'answer') || missingRequiredCount > 0}

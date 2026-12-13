@@ -11,6 +11,7 @@ import type { AskAnswers, AskListFilter, AskSpec } from './ask.js'
 import type {
   ModelCatalog,
   ModelProviderSummary,
+  ModelProviderTestResult,
   ModelProvidersRefreshResult,
   Profile,
   ProfileStarterPrompt,
@@ -105,6 +106,12 @@ export interface CoreHttpRouteDescriptor {
   readonly pathParams?: Readonly<Record<string, string>>
   readonly queryParams?: readonly string[] | Readonly<Record<string, string>>
   readonly bodyMode?: CoreHttpBodyMode
+  /**
+   * Optional CAS / control body fields allowed in an optional JSON body even when
+   * `bodyMode === 'none'` (e.g. `['expectedStateSeq']` on `conversations.{abort,continue,delete}`).
+   * Omitted fields leave `body: undefined` so zero-arg calls keep an empty HTTP body.
+   */
+  readonly controlBodyFields?: readonly string[]
 }
 
 const OMNIBOX_CONTEXT_QUERY_PARAMS = [
@@ -215,24 +222,32 @@ export const CORE_HTTP_ROUTES = {
   'conversations.continue': post('/api/conversations/:id/continue', {
     pathParams: CONV_ID_PARAM,
     queryParams: ['wait'] as const,
+    controlBodyFields: ['expectedStateSeq'] as const,
   }),
   'conversations.withdraw': post('/api/conversations/:id/withdraw', {
     pathParams: CONV_ID_PARAM,
     bodyMode: 'required',
   }),
   'conversations.promote': post('/api/conversations/:id/promote', { pathParams: CONV_ID_PARAM, bodyMode: 'required' }),
-  'conversations.abort': post('/api/conversations/:id/abort', { pathParams: CONV_ID_PARAM }),
+  'conversations.abort': post('/api/conversations/:id/abort', {
+    pathParams: CONV_ID_PARAM,
+    controlBodyFields: ['expectedStateSeq'] as const,
+  }),
   'conversations.reset': post('/api/conversations/:id/reset', { pathParams: CONV_ID_PARAM, bodyMode: 'optional' }),
   'conversations.compact': post('/api/conversations/:id/compact', { pathParams: CONV_ID_PARAM, bodyMode: 'optional' }),
   'conversations.fork': post('/api/conversations/:id/fork', { pathParams: CONV_ID_PARAM, bodyMode: 'optional' }),
-  'conversations.delete': del('/api/conversations/:id', { pathParams: CONV_ID_PARAM }),
+  'conversations.delete': del('/api/conversations/:id', {
+    pathParams: CONV_ID_PARAM,
+    controlBodyFields: ['expectedStateSeq'] as const,
+  }),
   'conversations.bulk_delete': post('/api/conversations/bulk-delete', { bodyMode: 'required' }),
   'conversations.artifacts_list': get('/api/conversations/:id/artifacts', { pathParams: CONV_ID_PARAM }),
 
-  // models (6)
+  // models (7)
   'models.list': get('/api/models', { queryParams: ['q'] as const }),
   'models.providers': get('/api/models/providers'),
   'models.refresh': post('/api/models/refresh', { bodyMode: 'optional' }),
+  'models.test': post('/api/models/test', { bodyMode: 'required' }),
   'models.default_get': get('/api/models/default'),
   'models.default': put('/api/models/default', { bodyMode: 'optional' }),
   'models.filter': put('/api/models/filter', { bodyMode: 'optional' }),
@@ -366,6 +381,7 @@ export interface ProfileUpsertBody {
 type EmptyInput = Record<string, never>
 type IdInput = { id: string }
 type ConvIdInput = { conversationId: number }
+type OptionalCasSeq = { expectedStateSeq?: number }
 type Rpc<I, O> = { input: I; output: O }
 
 export interface CoreRpcContract {
@@ -389,40 +405,42 @@ export interface CoreRpcContract {
   'conversations.entry': Rpc<ConvIdInput & { entryId: number }, ConversationEntry>
   'conversations.grep': Rpc<ConvIdInput & ConversationGrepOptions, ConversationGrepResponse>
   'conversations.create': Rpc<ConversationInit, ConversationSummary>
-  'conversations.update': Rpc<ConvIdInput & ConversationPatch, ConversationSummary>
-  'conversations.runtime_model': Rpc<ConvIdInput & ConversationRuntimeModelRequest, ConversationSummary>
+  'conversations.update': Rpc<ConvIdInput & ConversationPatch & OptionalCasSeq, ConversationSummary>
+  'conversations.runtime_model': Rpc<ConvIdInput & ConversationRuntimeModelRequest & OptionalCasSeq, ConversationSummary>
   'conversations.send': Rpc<
-    ConvIdInput & {
-      wait?: boolean
-      text: string
-      whenBusy?: WhenBusy
-      whenPendingAsk?: WhenPendingAsk
-      origin?: InputOrigin
-      meta?: Record<string, unknown>
-      attachments?: string[]
-      references?: ContextReference[]
-      replaceFromEntryId?: number
-      model?: string
-      thinkingLevel?: '' | ModelThinkingLevel
-      modelScope?: PromptModelScope
-    },
+    ConvIdInput &
+      OptionalCasSeq & {
+        wait?: boolean
+        text: string
+        whenBusy?: WhenBusy
+        whenPendingAsk?: WhenPendingAsk
+        origin?: InputOrigin
+        meta?: Record<string, unknown>
+        attachments?: string[]
+        references?: ContextReference[]
+        replaceFromEntryId?: number
+        model?: string
+        thinkingLevel?: '' | ModelThinkingLevel
+        modelScope?: PromptModelScope
+      },
     SubmissionAcceptedResponse
   >
-  'conversations.continue': Rpc<ConvIdInput & { wait?: boolean }, SubmissionAcceptedResponse>
-  'conversations.withdraw': Rpc<ConvIdInput & ConversationWithdrawRequest, ConversationWithdrawResponse>
-  'conversations.promote': Rpc<ConvIdInput & ConversationPromoteQueuedRequest, ConversationPromoteQueuedResponse>
-  'conversations.abort': Rpc<ConvIdInput, OkResponse>
-  'conversations.reset': Rpc<ConvIdInput & { handoff?: string }, ConversationSummary>
-  'conversations.compact': Rpc<ConvIdInput & { instructions?: string }, ConversationCompactResponse>
+  'conversations.continue': Rpc<ConvIdInput & OptionalCasSeq & { wait?: boolean }, SubmissionAcceptedResponse>
+  'conversations.withdraw': Rpc<ConvIdInput & ConversationWithdrawRequest & OptionalCasSeq, ConversationWithdrawResponse>
+  'conversations.promote': Rpc<ConvIdInput & ConversationPromoteQueuedRequest & OptionalCasSeq, ConversationPromoteQueuedResponse>
+  'conversations.abort': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>
+  'conversations.reset': Rpc<ConvIdInput & OptionalCasSeq & { handoff?: string }, ConversationSummary>
+  'conversations.compact': Rpc<ConvIdInput & OptionalCasSeq & { instructions?: string }, ConversationCompactResponse>
   'conversations.fork': Rpc<ConvIdInput & ConversationForkRequest, ConversationSummary>
-  'conversations.delete': Rpc<ConvIdInput, OkResponse>
+  'conversations.delete': Rpc<ConvIdInput & OptionalCasSeq, OkResponse>
   'conversations.bulk_delete': Rpc<ConversationBulkDeleteRequest, ConversationBulkDeleteResponse>
   'conversations.artifacts_list': Rpc<ConvIdInput, ArtifactMetadata[]>
 
-  // models (6)
+  // models (7)
   'models.list': Rpc<{ q?: string }, ModelCatalog>
   'models.providers': Rpc<EmptyInput, ModelProviderSummary[]>
   'models.refresh': Rpc<{ provider?: string; providers?: string[]; force?: boolean }, ModelProvidersRefreshResult>
+  'models.test': Rpc<{ provider: string }, ModelProviderTestResult>
   'models.default_get': Rpc<EmptyInput, ModelDefaultsState>
   'models.default': Rpc<ModelDefaultsUpdateInput, ModelDefaultsState>
   'models.filter': Rpc<SetModelFilterBody, SetModelFilterResult>

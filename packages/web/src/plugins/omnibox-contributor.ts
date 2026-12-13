@@ -12,7 +12,7 @@ import type { OmniboxIntent, OmniboxItem } from '../omnibox/types.js'
 import { buildCoreCapabilityOwners, formatCoreCliCommand } from './core-capability-model.js'
 
 const PLUGINS_EMPTY_STATE_LIMIT = 6
-const SCREEN_SECTION_ORDER = ['resources', 'commands', 'pages', 'conversations', 'messages'] as const
+const SCREEN_SECTION_ORDER = ['resources', 'commands', 'pages', 'files', 'conversations', 'messages'] as const
 
 function pluginCommandMatchesActiveSurface(cmd: QualifiedCommand, activeSurface: OmniboxSurfaceContext): boolean {
   const { surfaces, screenIds } = cmd.spec
@@ -74,6 +74,7 @@ function buildPluginCommandItem(
     ...(shortcut !== '' ? { shortcut } : {}),
     icon: spec.icon ?? 'zap',
     emptyStateVisible: asContext || !hasSurfaceScope || pluginCommandMatchesActiveSurface(cmd, ctx.activeSurface),
+    recentEligible: true,
     affinity: {
       ...(spec.surfaces?.length ? { surfaces: spec.surfaces } : {}),
       ...(spec.screenIds?.length ? { screenIds: spec.screenIds } : {}),

@@ -15,10 +15,21 @@ import type {
 import type { QualifiedCommand } from '../../lib/commands-model.js'
 import type { NextTurnModelOverride, PendingAttachment, SessionEnvBlocker } from '../composer-model.js'
 import type { ConversationDirtySink } from '../conversation-window-model.js'
+import type { PersistedSessionDraft } from '../composer-history-draft.js'
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import type { EditRequestTarget } from '../timeline-model.js'
 import type { TemplateSessionState } from '../template-slots-model.js'
 import type { RecoverableComposerDraft } from './recoverable-draft.js'
+
+export interface UploadFileTask {
+  readonly key: string
+  readonly file: File
+  readonly name: string
+  readonly size: number
+  readonly mimeType: string
+  readonly status: 'uploading' | 'failed'
+  readonly error?: string
+}
 
 /** Prefill request (timeline "edit and resend"); the incrementing tick makes
  * the same text trigger again. */
@@ -81,6 +92,8 @@ export interface ComposerSendInput {
   onClearTemplatePreset?: () => void
   /** Called only after `submitInput` resolves with the applied override. */
   onConsumeNextTurnOverride?: (consumed: NextTurnModelOverride) => void
+  /** Called after a human message is successfully submitted (records session input history). */
+  onSubmittedInput?: (text: string, references?: ReadonlyArray<ContextReference>) => void
 }
 
 export interface ComposerSendApi {
@@ -88,6 +101,7 @@ export interface ComposerSendApi {
   /** Active interactive starter template session; whenever set, `text` is derived from `renderTemplateText`. */
   templateSession: TemplateSessionState | undefined
   attachments: PendingAttachment[]
+  uploadTasks: ReadonlyArray<UploadFileTask>
   references: ContextReference[]
   editingEntryId: number | null
   sending: boolean
@@ -98,6 +112,12 @@ export interface ComposerSendApi {
   envBlocker: SessionEnvBlocker
   /** Recoverable draft saved after a failed send or out-of-band queued withdrawal for this conversation. */
   recoverableDraft: RecoverableComposerDraft | null
+  /** Unsent session-scoped draft available for one-click recovery (non-destructive until restored). */
+  savedSessionDraft: PersistedSessionDraft | null
+  /** Restore the available session draft into the composer. */
+  restoreSavedSessionDraft: () => void
+  /** Dismiss and clear the available session draft without applying it. */
+  dismissSavedSessionDraft: () => void
   /** Restore the saved recoverable draft back into the composer (consumes the slot). */
   restoreRecoverableDraft: () => void
   /** Dismiss the saved recoverable draft for this conversation without applying it. */
@@ -124,8 +144,14 @@ export interface ComposerSendApi {
   /** Exit history-edit mode and clear the draft. */
   cancelEdit: () => void
   /** Upload attachments file by file (images and plain files share the path;
-   * failures notify explicitly). */
+   * failures notify explicitly and keep a retryable task chip). */
   uploadFiles: (files: ReadonlyArray<File>) => Promise<void>
+  /** Retry a failed per-file upload task by key. */
+  retryUpload: (key: string) => Promise<void>
+  /** Dismiss a failed upload task chip by key. */
+  dismissUpload: (key: string) => void
+  /** Stage an already-authorized existing artifact directly as a pending attachment (deduped). */
+  stageAttachment: (attachment: PendingAttachment) => void
   /** Remove one pending attachment (synchronously advances the live draft version). */
   removeAttachment: (artifactId: string) => void
   /** Stage one structured context reference (deduped by provider + id). */
@@ -135,6 +161,8 @@ export interface ComposerSendApi {
   /** ↑ history edit: wholesale replacement of text / anchor / attachments
    * (an empty attachment list clears the old draft). */
   applyHistoryEdit: (target: EditRequestTarget) => void
+  /** Recall a prompt from input history as a fresh draft (never sets historical-edit anchor). */
+  applyHistoryRecall: (text: string, references?: ReadonlyArray<ContextReference>, mode?: 'replace' | 'append') => void
   /** ↑ queued-withdraw re-edit: withdraws the newest human queued input from
    * queuedInputs and prefills the draft (no history-rollback banner). */
   withdrawQueuedInput: (queued: QueuedConversationInput) => Promise<void>

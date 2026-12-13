@@ -13,12 +13,19 @@ export interface OmniboxListProps {
   sections: ReadonlyArray<OmniboxSection>
   searchText: string
   selectedIdx: number
+  renamingItemId?: string | null
   rowIndexById: ReadonlyMap<string, number>
   navRowTitle: string
   background: ConversationBackgroundIndex
   t: WebMessageTranslator
   onExecute: (item: OmniboxItem, options?: { forceSplit?: boolean; secondary?: boolean }) => void
   onCloseTab?: (tabKey: string) => void
+  onPreviewItem?: (item: OmniboxItem) => void
+  onStartRename?: (item: OmniboxItem) => void
+  onCommitRename?: (item: OmniboxItem, nextTitle: string) => Promise<boolean> | boolean
+  onCancelRename?: () => void
+  onToggleArchive?: (item: OmniboxItem) => void
+  onCopyText?: (text: string) => void
   onOpenDirectory?: (target: ResolvedTarget) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
@@ -33,12 +40,19 @@ export function OmniboxList({
   sections,
   searchText,
   selectedIdx,
+  renamingItemId = null,
   rowIndexById,
   navRowTitle,
   background,
   t,
   onExecute,
   onCloseTab,
+  onPreviewItem,
+  onStartRename,
+  onCommitRename,
+  onCancelRename,
+  onToggleArchive,
+  onCopyText,
   onOpenDirectory,
   onHover,
   onJumpScope,
@@ -115,6 +129,7 @@ export function OmniboxList({
                   item={item}
                   idx={idx}
                   isSelected={isSelected}
+                  isRenaming={renamingItemId === item.id}
                   optionId={`${listboxId}-opt-${idx}`}
                   searchText={searchText}
                   navRowTitle={navRowTitle}
@@ -122,6 +137,12 @@ export function OmniboxList({
                   t={t}
                   onExecute={onExecute}
                   onCloseTab={onCloseTab}
+                  onPreviewItem={onPreviewItem}
+                  onStartRename={onStartRename}
+                  onCommitRename={onCommitRename}
+                  onCancelRename={onCancelRename}
+                  onToggleArchive={onToggleArchive}
+                  onCopyText={onCopyText}
                   onHover={onHover}
                 />
               )

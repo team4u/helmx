@@ -24,12 +24,15 @@ import type {
   LocalePreference,
   ResolvedTarget,
   SearchFocusAnchor,
+  SseConnectionPhase,
+  SseRecoveryMode,
   ThemeMode,
   ThemePreference,
 } from '../types.js'
 import type { StoreBootLocation } from '../url-hash-model.js'
 import type { BackgroundBadgeDocRef } from '../../shell/background-activity-model.js'
 import type { ConversationBackgroundIndex } from '../../shell/conversation-status-model.js'
+import type { FocusModeLayoutSnapshot } from '../../shell/focus-mode-model.js'
 
 export type StoreListener = () => void
 export type StoreUpdater<T> = T | ((prev: T) => T)
@@ -40,6 +43,9 @@ export interface AuthSlice {
   authenticated: boolean
   authError: string | null
   sseConnected: boolean
+  ssePhase: SseConnectionPhase
+  sseReconnectAttempt: number
+  sseLastRecoveryMode: SseRecoveryMode | null
   connectionError: string | null
   kernelBootId: string | null
 }
@@ -112,6 +118,8 @@ export interface NavSlice {
   rightLocked: boolean
   focusedPanel: FocusedPanel
   sidebarCollapsed: boolean
+  focusMode: boolean
+  focusModeSnapshot: FocusModeLayoutSnapshot | null
   pendingEscAbortConversationId: number | null
   workbenchOpen: boolean
   workbenchTab: string
@@ -140,7 +148,7 @@ export interface ConversationBackgroundSlice {
 export type HelmxStoreActions = Pick<
   HelmxStoreValue,
   {
-    [K in keyof HelmxStoreValue]: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
+    [K in keyof HelmxStoreValue]-?: HelmxStoreValue[K] extends (...args: never[]) => unknown ? K : never
   }[keyof HelmxStoreValue]
 >
 

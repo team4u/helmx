@@ -1070,3 +1070,53 @@ test('P2-1：NodeCard 与 NodeDetailDrawer 在 node.tools 缺失或为空时如�
     )
   }
 })
+
+test('Direction 9: NodeDetailDrawer validates customHubUrl & nodeId inline and filters large registered tools list', async () => {
+  resetHappyDom()
+  const tools = Array.from({ length: 10 }, (_, idx) => `node_tool_${idx}`)
+  const remoteNode: NodeInfo = {
+    id: 'worker-tools',
+    kind: 'byom',
+    online: true,
+    tools,
+  }
+  const origIssueToken = nodesApi.issueToken
+  let issueCalls = 0
+  nodesApi.issueToken = (async (nodeId: string) => {
+    issueCalls += 1
+    return { nodeId, token: 'tok', createdAt: 1 }
+  }) as typeof nodesApi.issueToken
+
+  const mounted = await mountWithTestStore(
+    drawerEl({ node: remoteNode, hubAccess: WILDCARD_HUB_ACCESS }),
+    { locale: 'en', nodes: [{ id: 'local', kind: 'local', online: true, hubAccess: WILDCARD_HUB_ACCESS }, remoteNode] },
+  )
+  const { container } = mounted
+  try {
+    // 1. Registered tools search appears for > 8 tools and filters accurately
+    const toolsSearch = container.querySelector<HTMLInputElement>('input[aria-label="Filter registered tools…"]')!
+    assert.ok(toolsSearch !== null)
+    await actType(toolsSearch, 'node_tool_7')
+    assert.ok(container.textContent?.includes('node_tool_7'))
+    assert.equal(container.textContent?.includes('node_tool_0'), false)
+
+    // 2. Invalid Custom Hub URL shows inline error and disables token issue before network request
+    const customChip = [...container.querySelectorAll<HTMLButtonElement>('button.helmx-toggle-chip')].find((b) =>
+      b.textContent?.includes('Custom'),
+    )!
+    await actClick(customChip)
+    const customInput = container.querySelector<HTMLInputElement>('input[aria-label="Custom Hub URL"]')!
+    await actType(customInput, 'ftp://invalid-hub')
+    assert.match(container.textContent ?? '', /must be a valid http:\/\/ or https:\/\/ URL/)
+    assert.equal(issueCalls, 0)
+
+    // 3. New node with invalid ID shows live validation hint
+    await mounted.rerender(drawerEl({ node: null, isNew: true, hubAccess: WILDCARD_HUB_ACCESS }))
+    const idInput = container.querySelector<HTMLInputElement>('#new-node-id-input')!
+    await actType(idInput, 'INVALID NODE!')
+    assert.ok((container.querySelector('.helmx-error-text')?.textContent ?? '').length > 0)
+  } finally {
+    nodesApi.issueToken = origIssueToken
+    await mounted.unmount()
+  }
+})

@@ -509,6 +509,22 @@ test('search,models,plugins,actions list,status', async (t) => {
           },
         }
       },
+      'POST /api/models/test': (body) => {
+        const payload = body as { provider: string }
+        return {
+          body: {
+            provider: payload.provider,
+            ok: true,
+            status: 'ok',
+            reachable: true,
+            authenticated: true,
+            modelCount: 2,
+            latencyMs: 12,
+            protocol: 'openai-responses',
+            message: 'Connected; 2 models listed by provider catalog.',
+          },
+        }
+      },
       'GET /api/plugins': () => ({ body: [makePluginSummary({ id: 'builtin:mentions', name: 'Role Mentions' })] }),
       'POST /api/plugins/builtin%3Aherdr/disable': () => ({ body: { ok: 1 } }),
       'GET /api/plugins/builtin%3Aherdr/config': () => ({ body: { values: { a: 1 }, schema: {} } }),
@@ -662,6 +678,18 @@ test('search,models,plugins,actions list,status', async (t) => {
     assert.equal(parseCliError(bad).code, expectedCode, `unexpected error code for argv: ${argv.join(' ')}`)
   }
   assert.equal(hub.recorded.hits.length, refreshHitsBeforeBad, 'invalid models refresh flags must reject client-side without hitting Hub')
+
+  const modelTestOk = await run(['models', 'test', 'openai', '--json'])
+  assert.equal(modelTestOk.code, 0, modelTestOk.err)
+  assert.deepEqual(hub.recorded.hits.at(-1)?.path, '/api/models/test')
+  assert.deepEqual(hub.recorded.hits.at(-1)?.body, { provider: 'openai' })
+  assert.equal(JSON.parse(modelTestOk.out).provider, 'openai')
+
+  const modelTestHitsBeforeBad = hub.recorded.hits.length
+  const badModelTest = await run(['models', 'test', '--json'])
+  assert.equal(badModelTest.code, 1)
+  assert.equal(parseCliError(badModelTest).code, 'missing_id')
+  assert.equal(hub.recorded.hits.length, modelTestHitsBeforeBad, 'missing provider arg must fail client-side without hitting Hub')
 
   const p = await run(['plugins', 'list', '--json'])
   assert.equal(p.code, 0, p.err)

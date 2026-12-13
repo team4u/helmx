@@ -340,10 +340,11 @@ test('ModelDetailDrawer SSR: inline={true} renders the credentials form, connect
     /Enable all/,
     /Disable all/,
     /Save configuration/,
+    /Test connection/,
   ]) {
     assert.match(html, re)
   }
-  assert.doesNotMatch(html, /id="model-drawer-base-url"|Test connection|mchip-check/)
+  assert.doesNotMatch(html, /id="model-drawer-base-url"|mchip-check/)
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
@@ -411,10 +412,9 @@ test('ModelCenter SSR: target with providerId opens the matching detail drawer',
     },
     true,
   )
-  for (const re of [/class="[^"]*primary-drawer-content[^"]*"/, /Claude 3\.7 Sonnet/, /Hybrid reasoning/, /API key/]) {
+  for (const re of [/class="[^"]*primary-drawer-content[^"]*"/, /Claude 3\.7 Sonnet/, /Hybrid reasoning/, /API key/, /Test connection/]) {
     assert.match(html, re)
   }
-  assert.doesNotMatch(html, /Test connection/)
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 
@@ -787,10 +787,10 @@ test('ModelCenter zh-CN: renders center chrome, preset cards, drawer copy and in
     /混合推理/,
     /凭证与连接设置/,
     /模型清单与路由控制/,
+    /测试连接/,
   ]) {
     assert.match(html, re)
   }
-  assert.doesNotMatch(html, /测试连接/)
   assert.equal(EMOJI_REGEX.test(html), false)
 })
 

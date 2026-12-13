@@ -4,7 +4,8 @@
  */
 import assert from 'node:assert/strict'
 import { describe, it } from 'vitest'
-import { HelmxError } from '@helmx/protocol'
+import { HelmxError, type WorkbenchPanelSpec } from '@helmx/protocol'
+import { createChangesPlugin, CHANGES_PANEL_ID } from '../src/changes.js'
 import {
   mergeDiffFileEntries,
   parseGitLogZ,
@@ -282,5 +283,31 @@ describe('git-diff validators and -z parsers', () => {
       formatInspectGitCommand({ filePath: 'src/a.ts', diffBase: 'commit', selectedCommit: 'deadbeef' }),
       'git show deadbeef -- "src/a.ts"',
     )
+  })
+
+  it('builtin:changes registers its workbench panel with explicit purpose="workspace-changes"', () => {
+    const panels: WorkbenchPanelSpec[] = []
+    const plugin = createChangesPlugin()
+    plugin.definePlugin({
+      action: () => {},
+      ui: {
+        sidebarItem: () => {},
+        screen: () => {},
+        timelineRenderer: () => {},
+        markdownCodeBlock: () => {},
+        toolView: () => {},
+        composerCompleter: () => {},
+        workbenchPanel: (spec: WorkbenchPanelSpec) => {
+          panels.push(spec)
+        },
+        command: () => {},
+        settingsPanel: () => {},
+        slot: () => {},
+      },
+    } as unknown as Parameters<typeof plugin.definePlugin>[0])
+
+    const changesPanel = panels.find((p) => p.id === CHANGES_PANEL_ID)
+    assert.ok(changesPanel !== undefined, 'builtin:changes must register its workbenchPanel')
+    assert.equal(changesPanel.purpose, 'workspace-changes')
   })
 })

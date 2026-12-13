@@ -263,3 +263,16 @@ button.helmx-toolbar-pill[aria-busy='true']:disabled {
     padding: 0 3px 0 6px;
   }
 }
+
+@media (pointer: coarse) {
+  .helmx-toolbar-pill-clear {
+    width: 24px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-toolbar-pill,
+  .helmx-toolbar-pill-clear {
+    transition: none;
+  }
+}

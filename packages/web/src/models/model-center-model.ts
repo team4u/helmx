@@ -1,4 +1,5 @@
 import { formatModelShortName, type ModelProviderSummary, type ProviderConfig } from '@helmx/protocol/browser'
+import type { GuidedStepItem } from '../centers/CenterPrimitives.js'
 import type { ModelDescriptor } from '../lib/api.js'
 import type { WebMessageKey, WebMessageTranslator } from '../i18n/catalog.js'
 import { formatTokens } from '../lib/format.js'
@@ -279,4 +280,165 @@ export function buildMergedProviders(
   }
 
   return sortProvidersConfiguredFirst(Array.from(providerMap.values()))
+}
+
+export type ProviderDraftField = 'customId' | 'baseUrl' | 'customModelsText' | 'apiKey'
+
+export interface ProviderDraftValidation {
+  fieldErrors: Partial<Record<ProviderDraftField, string>>
+  firstError: string | null
+}
+
+/**
+ * Validates provider drawer draft fields before submit.
+ * Never echoes any typed secret value in error messages.
+ */
+export function validateProviderDrawerDraft(
+  input: {
+    isNewCustom: boolean
+    isCustom: boolean
+    providerId?: string
+    customId: string
+    baseUrl: string
+    customModelsText: string
+    apiKey: string
+    existingIds?: ReadonlyArray<string>
+  },
+  t: WebMessageTranslator,
+): ProviderDraftValidation {
+  const fieldErrors: Partial<Record<ProviderDraftField, string>> = {}
+  if (input.isNewCustom || input.isCustom) {
+    const id = (input.isNewCustom ? input.customId : input.providerId ?? '').trim().toLowerCase()
+    if (input.isNewCustom) {
+      if (!id) {
+        fieldErrors.customId = t('models.errors.customGatewayIdRequired')
+      } else if (id === 'new' || id === 'defaults' || !CUSTOM_GATEWAY_ID_RE.test(id)) {
+        fieldErrors.customId = t('models.errors.customGatewayIdInvalid')
+      } else if (input.existingIds?.some((existing) => existing.toLowerCase() === id)) {
+        fieldErrors.customId = t('models.errors.customGatewayIdDuplicate', { id })
+      }
+    }
+    const baseUrl = input.baseUrl.trim()
+    if (!baseUrl) {
+      fieldErrors.baseUrl = t('models.errors.customGatewayEndpointEmpty')
+    } else if (!/^https?:\/\/\S+$/i.test(baseUrl)) {
+      fieldErrors.baseUrl = t('models.errors.customGatewayUrlInvalid')
+    }
+    if (parseCustomModelIds(input.customModelsText).length === 0) {
+      fieldErrors.customModelsText = t('models.errors.customGatewayModelsRequired')
+    }
+  }
+  if (input.apiKey !== '' && input.apiKey.trim() === '') {
+    fieldErrors.apiKey = t('models.errors.apiKeyWhitespaceOnly')
+  }
+  const firstError =
+    fieldErrors.customId ??
+    fieldErrors.baseUrl ??
+    fieldErrors.customModelsText ??
+    fieldErrors.apiKey ??
+    null
+  return { fieldErrors, firstError }
+}
+
+/** Classifies model-center save/test errors into actionable remediation hints (never echoing secrets). */
+export function resolveModelErrorRemediation(message: string, t: WebMessageTranslator): string | undefined {
+  const lower = message.toLowerCase()
+  if (lower.includes('model_provider_not_configured') || lower.includes('is not configured')) {
+    return t('models.remediation.notConfigured')
+  }
+  if (lower.includes('model_provider_static') || lower.includes('does not support dynamic refresh')) {
+    return t('models.remediation.staticRefresh')
+  }
+  if (lower.includes('401') || lower.includes('403') || lower.includes('unauthorized') || lower.includes('api key')) {
+    return t('models.remediation.auth')
+  }
+  if (
+    lower.includes('econnrefused') ||
+    lower.includes('fetch failed') ||
+    lower.includes('timeout') ||
+    lower.includes('enotfound') ||
+    lower.includes('network')
+  ) {
+    return t('models.remediation.endpoint')
+  }
+  if (lower.includes('409') || lower.includes('conflict')) {
+    return t('models.remediation.conflict')
+  }
+  return undefined
+}
+
+export interface ProviderDefaultCandidate {
+  id: string
+  label: string
+}
+
+/**
+ * Returns enabled & available models under a provider that can be pinned as global default.
+ * Unconfigured/unavailable or disabled models are excluded to match kernel `models.default` validation.
+ */
+export function listProviderDefaultCandidates(
+  provider: ProviderItem | null | undefined,
+  draftModels: ReadonlyArray<ProviderModelItem>,
+  catalogModels: ReadonlyArray<ModelDescriptor>,
+): ProviderDefaultCandidate[] {
+  if (!provider) return []
+  const key = provider.id.toLowerCase()
+  const enabledDraftIds = new Set(draftModels.filter((m) => m.enabled).map((m) => m.id))
+  const seen = new Set<string>()
+  const out: ProviderDefaultCandidate[] = []
+  for (const m of catalogModels) {
+    if (m.provider.toLowerCase() !== key) continue
+    if (!m.available || m.disabled === true) continue
+    if (draftModels.length > 0 && !enabledDraftIds.has(m.modelId)) continue
+    if (seen.has(m.id)) continue
+    seen.add(m.id)
+    out.push({ id: m.id, label: m.label && m.label !== m.modelId ? `${m.label} (${m.modelId})` : m.modelId })
+  }
+  return out
+}
+
+export function buildProviderSetupSteps(
+  input: {
+    hasSelectedProvider: boolean
+    providerConfigured: boolean
+    hasModelsSynced: boolean
+    hasDefaultModel: boolean
+  },
+  t: WebMessageTranslator,
+): GuidedStepItem[] {
+  const step1Done = input.hasSelectedProvider || input.providerConfigured
+  const step2Done = input.providerConfigured
+  const step3Done = input.providerConfigured && input.hasModelsSynced
+  const step4Done = input.hasDefaultModel
+
+  const firstPending = !step1Done ? 0 : !step2Done ? 1 : !step3Done ? 2 : !step4Done ? 3 : -1
+  const statusOf = (idx: number, done: boolean): GuidedStepItem['status'] =>
+    done ? 'done' : idx === firstPending ? 'current' : 'pending'
+
+  return [
+    {
+      id: 'provider',
+      label: t('models.guide.stepProvider'),
+      status: statusOf(0, step1Done),
+      ...(firstPending === 0 ? { badge: t('models.guide.currentBadge') } : {}),
+    },
+    {
+      id: 'connection',
+      label: t('models.guide.stepConnection'),
+      status: statusOf(1, step2Done),
+      ...(firstPending === 1 ? { badge: t('models.guide.currentBadge') } : {}),
+    },
+    {
+      id: 'models',
+      label: t('models.guide.stepModels'),
+      status: statusOf(2, step3Done),
+      ...(firstPending === 2 ? { badge: t('models.guide.currentBadge') } : {}),
+    },
+    {
+      id: 'default',
+      label: t('models.guide.stepDefault'),
+      status: statusOf(3, step4Done),
+      ...(firstPending === 3 ? { badge: t('models.guide.currentBadge') } : {}),
+    },
+  ]
 }

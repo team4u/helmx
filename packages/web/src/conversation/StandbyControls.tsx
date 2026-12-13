@@ -12,7 +12,7 @@ import {
   type Profile,
 } from '@helmx/protocol/browser'
 import { Button, HelmxIcon } from '@helmx/ui'
-import { ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from '@helmx/plugin-client'
+import { formatModelShortName, ModelPickerControl, resolveEffectiveThinkingLevel, useHostModels } from '@helmx/plugin-client'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi, type ModelCatalogDefaults } from '../lib/api.js'
 import { errorText } from '../lib/error-text.js'
@@ -156,6 +156,7 @@ export function StandbyModelPicker({
 
   const applyModel = async (model: string, level: string | null): Promise<void> => {
     const anchoredId = draft.conversationId
+    const shortModel = formatModelShortName(model) || model
     if (anchoredId === undefined) {
       updateStandbyDraft(draftKey, {
         model,
@@ -163,6 +164,11 @@ export function StandbyModelPicker({
         thinkingLevelSynced: undefined,
         templateModelRollback: undefined,
         error: null,
+      })
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('composer.model.switchedSessionTitle', { model: shortModel }),
       })
       return
     }
@@ -176,6 +182,12 @@ export function StandbyModelPicker({
         thinkingLevelSynced: true,
         templateModelRollback: undefined,
         error: null,
+      })
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('composer.model.switchedSessionTitle', { model: shortModel }),
+        target: { kind: 'conversation', conversationId: anchoredId },
       })
     } catch (err) {
       pushNotice({
@@ -200,6 +212,11 @@ export function StandbyModelPicker({
         templateModelRollback: undefined,
         error: null,
       })
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('composer.model.restoredDefaultNotice'),
+      })
       return
     }
     setPatching(true)
@@ -211,6 +228,12 @@ export function StandbyModelPicker({
         thinkingLevelSynced: true,
         templateModelRollback: undefined,
         error: null,
+      })
+      pushNotice({
+        type: 'notification',
+        level: 'info',
+        title: t('composer.model.restoredDefaultNotice'),
+        target: { kind: 'conversation', conversationId: anchoredId },
       })
     } catch (err) {
       pushNotice({
@@ -239,13 +262,25 @@ export function StandbyModelPicker({
         onChange: (override) => {
           const nextModel = override?.model?.trim()
           const nextThinking = override?.thinkingLevel?.trim()
+          const cleanModel = nextModel !== undefined && nextModel !== '' ? nextModel : undefined
+          const cleanThinking =
+            nextThinking !== undefined && nextThinking !== '' ? nextThinking : undefined
           updateStandbyDraft(draftKey, {
-            nextTurnModel: nextModel !== undefined && nextModel !== '' ? nextModel : undefined,
-            nextTurnThinkingLevel:
-              nextThinking !== undefined && nextThinking !== '' ? nextThinking : undefined,
+            nextTurnModel: cleanModel,
+            nextTurnThinkingLevel: cleanThinking,
             templateModelRollback: undefined,
             error: null,
           })
+          if (cleanModel !== undefined || cleanThinking !== undefined) {
+            const labelModel = cleanModel !== undefined ? formatModelShortName(cleanModel) || cleanModel : formatModelShortName(effectiveModel) || effectiveModel
+            const suffix = cleanThinking !== undefined ? ` · ${cleanThinking}` : ''
+            pushNotice({
+              type: 'notification',
+              level: 'info',
+              title: t('composer.model.stagedNextTurnNotice', { model: `${labelModel}${suffix}` }),
+              ...(draft.conversationId !== undefined ? { target: { kind: 'conversation', conversationId: draft.conversationId } } : {}),
+            })
+          }
         },
       }}
       resetLabel={

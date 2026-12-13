@@ -30,10 +30,12 @@ import type {
 export const ALL_SCOPE_QUOTAS = {
   surfaceContext: 6,
   openTabs: 3,
+  closedTabs: 2,
   pages: 5,
   commands: 4,
   conversations: 4,
   resources: 4,
+  files: 5,
   messages: 4,
 } as const
 
@@ -44,6 +46,7 @@ export const CONTEXT_ONLY_ASYNC_LIMIT = 24
 export const EXPANDED_SCOPE_SYNC_LIMIT = 100
 export const EXPANDED_SCOPE_ASYNC_LIMIT = 100
 export const EMPTY_STATE_OPEN_TABS_LIMIT = 4
+export const EMPTY_STATE_CLOSED_TABS_LIMIT = 2
 export const EMPTY_STATE_RECENT_PAGES_LIMIT = 3
 export const EMPTY_STATE_SURFACE_CONTEXT_LIMIT = 6
 export const OMNIBOX_TAB_GROUP_THRESHOLD = 4
@@ -53,8 +56,9 @@ const DEFAULT_SYNC_SECTION_ORDER: ReadonlyArray<'pages' | 'commands' | 'conversa
   'commands',
   'conversations',
 ]
-const DEFAULT_ASYNC_SECTION_ORDER: ReadonlyArray<'resources' | 'messages'> = [
+const DEFAULT_ASYNC_SECTION_ORDER: ReadonlyArray<'resources' | 'files' | 'messages'> = [
   'resources',
+  'files',
   'messages',
 ]
 
@@ -79,6 +83,8 @@ export interface BuildOmniboxViewInput {
   conversationItems: ReadonlyArray<OmniboxItem>
   /** 200ms asynchronous plugin resource items from `/api/omnibox/search`. */
   asyncPluginItems: ReadonlyArray<OmniboxItem>
+  /** 200ms asynchronous workspace file items from declared `purpose: 'workspace-files'` contributors. */
+  asyncFileItems?: ReadonlyArray<OmniboxItem>
   /** 200ms asynchronous FTS message items from `/api/omnibox/search`. */
   asyncMessageItems: ReadonlyArray<OmniboxItem>
   /** 0ms-debounced empty-state suggest items from `/api/omnibox/suggest`. */
@@ -472,6 +478,7 @@ function appendDedicatedScopeSections(
     commands: ReadonlyArray<ScoredItem>
     conversations: ReadonlyArray<ScoredItem>
     asyncPages: ReadonlyArray<OmniboxItem>
+    asyncFiles: ReadonlyArray<OmniboxItem>
     asyncCommands: ReadonlyArray<OmniboxItem>
     messages: ReadonlyArray<OmniboxItem>
   },
@@ -511,6 +518,7 @@ function appendDedicatedScopeSections(
     const combined = [...pools.extraOpenPageTabs, ...pools.pages].sort(compareScoredSync)
     pushScored('pages', combined)
     pushAsync('resources', pools.asyncPages)
+    pushAsync('files', pools.asyncFiles)
   } else if (scope === 'commands') {
     pushScored('commands', pools.commands)
     pushAsync('resources', pools.asyncCommands)
@@ -680,6 +688,7 @@ function buildEmptyStateView(
         )
       : []
   const recentCombined = takeUnique([...input.recentConversationItems, ...recentPageItems])
+  const visibleEmptyClosedTabs = takeUnique(closedTabItems, EMPTY_STATE_CLOSED_TABS_LIMIT)
   const quickCombined = takeUnique([...emptyQuickPages, ...emptyQuickCommands])
 
   const scopeCounts: OmniboxScopeCounts = {
@@ -688,6 +697,7 @@ function buildEmptyStateView(
       contextDedup.length +
       surfaceContextItems.length +
       recentCombined.length +
+      visibleEmptyClosedTabs.length +
       quickCombined.length,
     tabs: openTabItems.length,
     pages: input.pageItems.length,
@@ -707,6 +717,10 @@ function buildEmptyStateView(
       decoration: buildSurfaceSectionDecoration(input, true),
     })
     pushSimpleSection(sections, 'recent', 'sync', recentCombined)
+    pushSimpleSection(sections, 'closed-tabs', 'sync', visibleEmptyClosedTabs, {
+      totalCount: closedTabItems.length,
+      ...(closedTabItems.length > visibleEmptyClosedTabs.length ? { viewAllScope: 'tabs' as const } : {}),
+    })
     pushSimpleSection(sections, 'quick', 'sync', quickCombined)
   } else if (parsed.effectiveScope === 'tabs') {
     sections.push(...buildGroupedOpenTabSections(openTabItems, input.tabGroups))
@@ -788,6 +802,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
           ...item,
           ...(enrichedSubtitle !== undefined ? { subtitle: enrichedSubtitle } : {}),
           titleHighlights: match.titleHighlights,
+          ...(match.subtitleHighlights !== undefined ? { subtitleHighlights: match.subtitleHighlights } : {}),
         },
         score: match.score,
         tier: match.tier,
@@ -834,8 +849,49 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         !extraOpenPageTabKeys.has(key))
     )
   }).length
+  const extraNonCanonicalClosedTabCount = allScoredClosedTabs.filter((entry) => {
+    const key = entry.item.workspaceTabKey
+    return (
+      key === undefined ||
+      (!canonicalPageTabKeys.has(key) &&
+        !canonicalConvTabKeys.has(key) &&
+        !extraOpenPageTabKeys.has(key))
+    )
+  }).length
 
   const sortedPluginEntries = sortPluginHitsByAffinityAndScore(input.asyncPluginItems, activeSurface)
+  const scoredFileEntries: ScoredItem[] = deduplicateById(input.asyncFileItems ?? [])
+    .map((item, idx) => {
+      const affinity = computeItemSurfaceAffinity(item, activeSurface)
+      const frecencyBonus = computeFrecencyBonus(frecencyById.get(item.id), nowMs)
+      const affinityBonus = computeAffinityBonus(affinity)
+      const match = scoreOmniboxItem(item, parsed, frecencyBonus, affinityBonus, 0)
+      if (match !== null) {
+        return {
+          item: {
+            ...item,
+            titleHighlights: match.titleHighlights,
+            ...(match.subtitleHighlights !== undefined ? { subtitleHighlights: match.subtitleHighlights } : {}),
+          },
+          score: match.score,
+          tier: match.tier,
+          isExactTopHit: match.isExactTopHit,
+          affinity,
+          affinityRank: affinityRank(affinity),
+          originalIdx: idx,
+        }
+      }
+      return {
+        item,
+        score: 520 + frecencyBonus + affinityBonus,
+        tier: 2 as const,
+        isExactTopHit: false,
+        affinity,
+        affinityRank: affinityRank(affinity),
+        originalIdx: idx,
+      }
+    })
+    .sort(compareScoredSync)
 
   // Deduplicate async FTS message hits against local conversation matches and strict `#<id>` pins.
   const matchedLocalConvIds = new Set(
@@ -874,9 +930,8 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     dedupMessageEntries.push({ item, affinity, rank: affinityRank(affinity), idx })
   })
   dedupMessageEntries.sort((a, b) => {
-    const aPrimary = a.affinity === 'primary' ? 1 : 0
-    const bPrimary = b.affinity === 'primary' ? 1 : 0
-    return bPrimary - aPrimary || a.idx - b.idx
+    if (b.rank !== a.rank) return b.rank - a.rank
+    return a.idx - b.idx
   })
 
   const syncSectionOrder = resolveSectionOrder(
@@ -914,6 +969,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     const filteredCommands = keepAffinity(allScoredCommands)
     const filteredConversations = keepAffinity(allScoredConversations)
     const filteredPlugins = keepAffinity(sortedPluginEntries).map((e) => e.item)
+    const filteredFiles = keepAffinity(scoredFileEntries).map((e) => e.item)
     const filteredMessages = keepAffinity(dedupMessageEntries).map((e) => e.item)
 
     const filteredExtraPageKeys = collectTabKeys(filteredExtraOpenPageTabs)
@@ -925,7 +981,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     const filteredAsyncCommands = filteredPlugins.filter((item) => item.scope === 'commands')
 
     const pagesTotal =
-      filteredPages.length + filteredExtraOpenPageTabs.length + filteredAsyncPages.length
+      filteredPages.length + filteredExtraOpenPageTabs.length + filteredAsyncPages.length + filteredFiles.length
     const commandsTotal = filteredCommands.length + filteredAsyncCommands.length
     const conversationsTotal = filteredConversations.length + filteredMessages.length
     const scopeCounts: OmniboxScopeCounts = {
@@ -974,7 +1030,12 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       )
 
       for (const asyncKey of asyncSectionOrder) {
-        const pool = asyncKey === 'resources' ? filteredPlugins : filteredMessages
+        const pool =
+          asyncKey === 'resources'
+            ? filteredPlugins
+            : asyncKey === 'files'
+              ? filteredFiles
+              : filteredMessages
         const available = pool.filter((item) => !isItemUsed(item, usedIds, usedTabKeys))
         const visible = available.slice(0, contextAsyncLimit)
         if (available.length > visible.length) hasMoreLocal = true
@@ -992,6 +1053,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
           commands: filteredCommands,
           conversations: filteredConversations,
           asyncPages: filteredAsyncPages,
+          asyncFiles: filteredFiles,
           asyncCommands: filteredAsyncCommands,
           messages: filteredMessages,
         },
@@ -1004,6 +1066,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
 
   // Normal mode (`effectiveContextOnly === false`)
   const sortedPluginItems = sortedPluginEntries.map((entry) => entry.item)
+  const sortedFileItems = scoredFileEntries.map((entry) => entry.item)
   const dedupAsyncPagePluginItems = sortedPluginItems.filter(
     (item) =>
       item.scope === 'pages' &&
@@ -1013,11 +1076,16 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
   const dedupMessages = dedupMessageEntries.map((entry) => entry.item)
 
   const pagesTotal =
-    allScoredPages.length + extraOpenPageTabs.length + dedupAsyncPagePluginItems.length
+    allScoredPages.length + extraOpenPageTabs.length + dedupAsyncPagePluginItems.length + sortedFileItems.length
   const commandsTotal = allScoredCommands.length + asyncCommandPluginItems.length
   const conversationsTotal = allScoredConversations.length + dedupMessages.length
   const scopeCounts: OmniboxScopeCounts = {
-    all: pagesTotal + commandsTotal + conversationsTotal + extraNonCanonicalOpenTabCount,
+    all:
+      pagesTotal +
+      commandsTotal +
+      conversationsTotal +
+      extraNonCanonicalOpenTabCount +
+      extraNonCanonicalClosedTabCount,
     tabs: allScoredOpenTabs.length + allScoredClosedTabs.length,
     pages: pagesTotal,
     commands: commandsTotal,
@@ -1091,6 +1159,18 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
           isAsync: true,
           tier: 1,
           score: entry.item.providerScore ?? 0,
+          orderIdx: seq++,
+        })
+      }
+      for (const entry of scoredFileEntries) {
+        if (entry.affinity === 'none' || isItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)) continue
+        markItemUsed(entry.item, seenSurfaceIds, seenSurfaceTabKeys)
+        surfaceCandidates.push({
+          item: entry.item,
+          rank: entry.affinityRank as 1 | 2,
+          isAsync: true,
+          tier: entry.tier,
+          score: entry.score,
           orderIdx: seq++,
         })
       }
@@ -1177,12 +1257,24 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       })
     }
 
+    pushTrackedQuotaSection(sections, {
+      key: 'closed-tabs',
+      zone: 'sync',
+      items: allScoredClosedTabs.map((s) => s.item),
+      quota: ALL_SCOPE_QUOTAS.closedTabs,
+      usedIds,
+      usedTabKeys,
+      totalCountOverride: allScoredClosedTabs.length,
+      viewAllWhenTruncated: 'tabs',
+    })
+
     // 5. Lower asynchronous sections ordered by `activeSurface.sectionOrder`
     const asyncSpecs: Record<
-      'resources' | 'messages',
+      'resources' | 'files' | 'messages',
       { items: ReadonlyArray<OmniboxItem>; quota: number; viewAllScope: DedicatedOmniboxScope }
     > = {
       resources: { items: sortedPluginItems, quota: ALL_SCOPE_QUOTAS.resources, viewAllScope: 'pages' },
+      files: { items: sortedFileItems, quota: ALL_SCOPE_QUOTAS.files, viewAllScope: 'pages' },
       messages: { items: dedupMessages, quota: ALL_SCOPE_QUOTAS.messages, viewAllScope: 'conversations' },
     }
     for (const asyncKey of asyncSectionOrder) {
@@ -1210,6 +1302,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         commands: allScoredCommands,
         conversations: allScoredConversations,
         asyncPages: dedupAsyncPagePluginItems,
+        asyncFiles: sortedFileItems,
         asyncCommands: asyncCommandPluginItems,
         messages: dedupMessages,
       },

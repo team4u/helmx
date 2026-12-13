@@ -12,7 +12,7 @@
 
 ### Web 入口
 
-1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话（或右侧子代理会话的内联「改动」页签）点击「改动」（`workbenchPanel: changes`，声明 `layout: 'full-bleed'`、`preferredWidth: 'wide'`），宿主默认以 `50%` 宽度（且支持自动扩宽与右上角「放大/还原」）承载统一 `<ChangesInspectorStage>`；当会话存在活跃受管工作树时，顶部可直接在「当前工作区」与各工作树分支间切换。
+1. **右侧工作台「改动」面板（主路径）**：在带 Git 工作目录的会话（或右侧子代理会话的内联「改动」页签）点击「改动」（`workbenchPanel: changes`，声明 `layout: 'full-bleed'`、`preferredWidth: 'wide'`、`purpose: 'workspace-changes'`），宿主通过显式 `purpose` 能力声明零硬编码发现该面板，默认以 `50%` 宽度（且支持自动扩宽与右上角「放大/还原」）承载统一 `<ChangesInspectorStage>`；当会话存在活跃受管工作树时，顶部可直接在「当前工作区」与各工作树分支间切换。
 2. **工作流 / Swarm 直达入口**：在「工作流与子代理」面板、子代理轨迹行或「Swarm 协同编组」面板中，点击工作树旁的「查看改动」/ Diff 图标，可直接跳转到工作台「改动」页签并自动选中对应工作树；若已在右侧查看某子代理会话，则会直接在当前会话内联切换到「改动」页签，不另开嵌套抽屉。
 3. **独立 / 全屏检视台**：经 `⌘K` Omnibox 搜索「改动」或在无会话上下文的受管工作树动作处进入 `screen:builtin:changes/inspector`。
 

@@ -8,7 +8,7 @@ import { afterAll, test } from 'vitest'
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, symlink, writeFile, rm, realpath, utimes } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readdir, readFile, symlink, writeFile, rm, realpath, utimes } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -436,6 +436,7 @@ test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI exten
     'core:models.list',
     'core:models.providers',
     'core:models.refresh',
+    'core:models.test',
     'core:models.default_get',
     'core:models.default',
     'core:models.filter',
@@ -1623,6 +1624,149 @@ test('watcher ignores .tmp-<pid> atomic tempfiles and non-recursive mode; Secret
     () => artifacts.readSlice(uploaded.id, 0, 4),
     (err: unknown) => err instanceof HelmxError && err.status === 404 && err.code === 'artifact_file_missing',
   )
+})
+
+test('ArtifactService.readBufferForMetadata enforces maxBytes on same open handle against stale metadata, concurrent growth, and distinguishes I/O errors', async () => {
+  const dataDir = await freshDataDir()
+  const stash = new SecretStash()
+  const repo = new InMemoryArtifactRepository()
+  const artifacts = new ArtifactService(dataDir, repo, stash)
+
+  // 1. Exact boundary, empty file with maxBytes: 0, and validation of invalid maxBytes
+  const textMeta = await artifacts.writeUploaded(1, {
+    name: 'exact.txt',
+    bytes: Buffer.from('exact-8b', 'utf8'),
+    mimeType: 'text/plain',
+  })
+  const emptyMeta = await artifacts.writeUploaded(1, {
+    name: 'empty.txt',
+    bytes: Buffer.alloc(0),
+    mimeType: 'text/plain',
+  })
+  assert.equal(Buffer.from(await artifacts.readBufferForMetadata(textMeta, { maxBytes: 8 })).toString('utf8'), 'exact-8b')
+  assert.equal((await artifacts.readBufferForMetadata(emptyMeta, { maxBytes: 0 })).byteLength, 0)
+  for (const badMax of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    await assert.rejects(
+      () => artifacts.readBufferForMetadata(textMeta, { maxBytes: badMax }),
+      (err: unknown) => err instanceof HelmxError && err.status === 400 && err.code === 'validation_error',
+    )
+  }
+
+  // 2. Stale/smaller registered metadata size: real disk file is 256 KiB, metadata claims 4 bytes.
+  // Must reject via fstat on the open handle with 413 artifact_too_large without reading the body.
+  const largePayload = Buffer.alloc(256 * 1024, 0x61)
+  const staleMeta = await artifacts.writeUploaded(1, {
+    name: 'stale-size.txt',
+    bytes: largePayload,
+    mimeType: 'text/plain',
+  })
+  const staleRegistered = { ...staleMeta, size: 4 }
+  repo.put(staleRegistered)
+
+  type OpenedHandleResult = {
+    fh: {
+      stat: () => Promise<{ isFile: () => boolean; size: number }>
+      read: (buffer: Buffer, offset: number, length: number, position: number) => Promise<{ bytesRead: number }>
+      readFile: () => Promise<Buffer>
+      close: () => Promise<void>
+    }
+    size: number
+  }
+  type ArtifactSvcInternal = {
+    openRegularArtifactFile(metadata: typeof staleMeta, targetReal: string): Promise<OpenedHandleResult>
+  }
+  const internal = artifacts as unknown as ArtifactSvcInternal
+  const origOpenRegular = internal.openRegularArtifactFile.bind(artifacts)
+
+  let staleReadCalls = 0
+  let staleReadFileCalls = 0
+  internal.openRegularArtifactFile = async (meta, targetReal) => {
+    const opened = await origOpenRegular(meta, targetReal)
+    const origRead = opened.fh.read.bind(opened.fh)
+    const origReadFile = opened.fh.readFile.bind(opened.fh)
+    opened.fh.read = async (...args) => {
+      staleReadCalls += 1
+      return origRead(...args)
+    }
+    opened.fh.readFile = async () => {
+      staleReadFileCalls += 1
+      return origReadFile()
+    }
+    return opened
+  }
+
+  await assert.rejects(
+    () => artifacts.readBufferForMetadata(staleRegistered, { maxBytes: 1024 }),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.status === 413 &&
+      err.code === 'artifact_too_large' &&
+      (err.details as { actualBytes?: number })?.actualBytes === largePayload.byteLength &&
+      (err.details as { maxBytes?: number })?.maxBytes === 1024,
+  )
+  assert.equal(staleReadCalls, 0, 'fstat check on open handle should reject before issuing fh.read')
+  assert.equal(staleReadFileCalls, 0, 'bounded read must never call fh.readFile')
+
+  // 3. Concurrent append after fstat(): file starts at 4 bytes (<= maxBytes=8), then grows by 200 KiB
+  // before fh.read completes; probe must stop at maxBytes + 1 (never reading full appended tail) and reject 413.
+  const growingMeta = await artifacts.writeUploaded(1, {
+    name: 'growing.txt',
+    bytes: Buffer.from('init', 'utf8'),
+    mimeType: 'text/plain',
+  })
+  const growingDiskPath = join(dataDir, growingMeta.path)
+  let totalReadRequested = 0
+  let growingCloseCalls = 0
+  let appendedOnce = false
+  internal.openRegularArtifactFile = async (meta, targetReal) => {
+    const opened = await origOpenRegular(meta, targetReal)
+    const origRead = opened.fh.read.bind(opened.fh)
+    const origClose = opened.fh.close.bind(opened.fh)
+    opened.fh.read = async (buf, off, len, pos) => {
+      totalReadRequested += len
+      if (!appendedOnce) {
+        appendedOnce = true
+        await appendFile(growingDiskPath, Buffer.alloc(200 * 1024, 0x62))
+      }
+      return origRead(buf, off, len, pos)
+    }
+    opened.fh.close = async () => {
+      growingCloseCalls += 1
+      return origClose()
+    }
+    return opened
+  }
+  await assert.rejects(
+    () => artifacts.readBufferForMetadata(growingMeta, { maxBytes: 8 }),
+    (err: unknown) =>
+      err instanceof HelmxError &&
+      err.status === 413 &&
+      err.code === 'artifact_too_large' &&
+      (err.details as { actualBytes?: number })?.actualBytes === 9 &&
+      (err.details as { maxBytes?: number })?.maxBytes === 8,
+  )
+  assert.equal(totalReadRequested, 9, 'probe must request at most maxBytes + 1 bytes on the handle')
+  assert.equal(growingCloseCalls, 1, 'open file handle must be closed on size-limit rejection')
+
+  // 4. I/O error distinction: EIO during fh.read propagates as I/O error (not artifact_too_large) and closes handle.
+  let ioCloseCalls = 0
+  internal.openRegularArtifactFile = async (meta, targetReal) => {
+    const opened = await origOpenRegular(meta, targetReal)
+    const origClose = opened.fh.close.bind(opened.fh)
+    opened.fh.read = async () => {
+      throw Object.assign(new Error('simulated EIO during artifact read'), { code: 'EIO' })
+    }
+    opened.fh.close = async () => {
+      ioCloseCalls += 1
+      return origClose()
+    }
+    return opened
+  }
+  await assert.rejects(
+    () => artifacts.readBufferForMetadata(textMeta, { maxBytes: 1024 }),
+    (err: unknown) => !(err instanceof HelmxError) && (err as { code?: string }).code === 'EIO',
+  )
+  assert.equal(ioCloseCalls, 1, 'open file handle must be closed on I/O error')
 })
 
 test('tsx cli is resolvable and runnable', () => {

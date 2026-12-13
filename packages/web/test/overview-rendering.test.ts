@@ -828,3 +828,124 @@ test('ConversationOverview keyboard: cross-section grid navigation and ArrowRigh
     assert.ok(document.activeElement === openBtns[2])
   })
 })
+
+test('ConversationOverview renders project filter, Group by project, long-task duration hint, and background automation partition', async () => {
+  const now = Date.now()
+  const store = overviewStore({
+    locale: 'zh-CN',
+    conversations: [
+      conv({
+        id: 1,
+        title: '长耗时构建任务',
+        profileId: 'coder',
+        cwd: '/workspace/alpha',
+        status: 'working',
+        runStartedAt: now - 135_000,
+        runDurationMs: 25_000,
+        createdAt: 9000,
+      }),
+      conv({
+        id: 2,
+        title: 'Beta 项目空闲',
+        profileId: 'assistant',
+        cwd: '/workspace/beta',
+        pinned: true,
+        status: 'idle',
+        createdAt: 8000,
+      }),
+      conv({
+        id: 3,
+        title: 'Cron · nightly',
+        profileId: 'coder',
+        ownedBy: 'helmx',
+        tags: ['trigger', 'cron:nightly'],
+        status: 'error',
+        lastError: 'worker timeout',
+        lastEntryId: 77,
+        createdAt: 9500,
+      }),
+    ],
+    primaryTarget: { kind: 'overview' },
+  })
+  await withOverview(store, async ({ container }) => {
+    // 1) Long-task duration hint
+    const longCard = cardById(container, 1)!
+    const longTime = longCard.querySelector<HTMLElement>('.overview-card-sub-time-long')
+    assert.ok(longTime !== null && longTime.getAttribute('data-long') === 'true')
+    assert.match(longTime.textContent ?? '', /已运行 2m15s/)
+    assert.match(longTime.getAttribute('title') ?? '', /此前累计 25\.0s/)
+    assert.match(longTime.getAttribute('title') ?? '', /长耗时任务/)
+
+    // 2) Pinned badge on pinned card
+    assert.ok(cardById(container, 2)?.querySelector('.overview-card-pin') !== null)
+
+    // 3) Default human source hides background automation list (keeps banner jump prompt)
+    assert.equal(container.querySelectorAll('.overview-card').length, 2)
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.ok(container.querySelector('.overview-automated-banner') !== null)
+
+    // 4) Switching to source=all shows deduplicated human cards + background automation partition matching header count
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'all' } })
+    })
+    assert.equal(container.querySelectorAll('.overview-card').length, 3)
+    assert.ok(container.querySelector('.screen-subtitle')?.textContent?.includes('3 / 3 个会话组'))
+    const autoSection = container.querySelector<HTMLElement>('.overview-automation-partition')
+    assert.ok(autoSection !== null && autoSection.textContent?.includes('后台自动化'))
+    assert.equal(autoSection.querySelectorAll('.overview-card').length, 1)
+    assert.ok(autoSection.textContent?.includes('Cron · nightly'))
+    const autoJump = autoSection.querySelector<HTMLButtonElement>('.overview-error-jump-btn')
+    assert.ok(autoJump !== null)
+    await actClick(autoJump)
+    assert.deepEqual(store.getNavSlice().primaryTarget, { kind: 'conversation', conversationId: 3 })
+    assert.deepEqual(store.getNavSlice().highlightedEntry, { conversationId: 3, entryId: '77' })
+
+    // 5) Dedicated source=automated preserves the full automated card list without partition duplication
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'automated' } })
+    })
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.equal(container.querySelectorAll('.overview-card').length, 1)
+    assert.ok(cardById(container, 3) !== undefined)
+
+    // 6) source=all + bucket=needs_attention with only automated match shows partition without empty state
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { source: 'all', bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-empty') === null)
+    assert.ok(container.querySelector('.overview-automation-partition') !== null)
+    assert.equal(container.querySelectorAll('.overview-card').length, 1)
+    assert.ok(container.querySelector('.screen-subtitle')?.textContent?.includes('1 / 3 个会话组'))
+
+    // 7) Default human source + bucket=needs_attention shows empty filtered state and keeps banner jump
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-empty') !== null)
+    assert.ok(container.querySelector('.overview-automation-partition') === null)
+    assert.ok(container.querySelector('.overview-automated-banner') !== null)
+
+    // Back to overview and filter by project via card tag + Group by project under source=all
+    await act(async () => {
+      store.actions.openTarget({ kind: 'overview' })
+    })
+    const projectTag = cardById(container, 2)?.querySelector<HTMLButtonElement>('.overview-card-project')
+    assert.ok(projectTag !== undefined && projectTag !== null && projectTag.textContent?.includes('beta'))
+    await actClick(projectTag)
+    assert.deepEqual(store.getNavSlice().primaryTarget, {
+      kind: 'overview',
+      params: { project: '/workspace/beta' },
+    })
+    assert.equal(container.querySelectorAll('.overview-card').length, 1)
+
+    await act(async () => {
+      store.navActions.applyExternalLocation(parseLocationHash('#/overview?sp.source=all&sp.group=project'))
+    })
+    await overviewSettle()
+    assert.deepEqual(sectionGroupKeys(container), [
+      'project:/workspace/alpha',
+      'project:/workspace/beta',
+      'partition:automated',
+    ])
+  })
+})

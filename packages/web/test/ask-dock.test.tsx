@@ -1484,4 +1484,32 @@ describe('ask-dock', () => {
     const selectTrigger = document.querySelector<HTMLButtonElement>('.ask-dock .helmx-select-trigger')
     assert.ok(selectTrigger !== null && document.activeElement === selectTrigger)
   })
+
+  test('AskDock stamps data-ask-count when multiple asks stack and AskCard surfaces localized CAS conflict guidance', async () => {
+    fetchStub?.restore()
+    fetchStub = stubFetchJson(
+      [
+        {
+          match: '/api/asks/ask-root/answer',
+          method: 'POST',
+          respond: () => jsonOk({ error: { code: 'ask_state_conflict', message: 'stale seq' } }, 409),
+        },
+      ],
+      { fallback: [] },
+    )
+    await renderAskDock(makeStore({ locale: 'zh-CN' }), 1)
+    const stack = document.querySelector<HTMLElement>('.ask-dock-stack')
+    assert.ok(stack !== null && stack.getAttribute('data-ask-count') === '3')
+
+    const firstCard = document.querySelectorAll('.ask-dock')[0]!
+    await actType(firstCard.querySelector<HTMLInputElement>('input.input'), 'ok')
+    await actClick(firstCard.querySelector<HTMLButtonElement>('.ask-dock-submit-btn'))
+    await settle(10)
+
+    const callout = firstCard.querySelector('.callout.callout-error')
+    assert.ok(callout !== null && (callout.textContent ?? '').includes('stale seq'))
+    assert.ok((callout.textContent ?? '').includes('审批状态已变更或在别处处理'))
+    assert.equal(firstCard.querySelector<HTMLButtonElement>('.ask-dock-submit-btn')?.disabled, true)
+    assert.equal(firstCard.querySelector<HTMLButtonElement>('.ask-dock-cancel-btn')?.disabled, false)
+  })
 })

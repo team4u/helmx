@@ -1,12 +1,17 @@
-import type { NodeInfo } from '@helmx/protocol/browser'
+import { isAbsoluteTargetPath, MODEL_TIER_PREFIX, parseModelTierRef, type ConversationSummary, type HostModelsSlice, type NodeInfo } from '@helmx/protocol/browser'
 import type { SelectOption } from '@helmx/ui'
+import type { OverrideChainLayer } from '../../centers/CenterPrimitives.js'
 import type { WebMessageTranslator } from '../../i18n/catalog.js'
+import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { buildNodeSelectOptions } from '../../modals/nodes-modal-model.js'
+import { isNodeOnline } from '../../nodes/node-center-model.js'
+import { matchesNormalizedQuery } from '../../ui/resource-center-model.js'
 import { mergeUneditedFields } from '../../ui/use-resource-editor.js'
 import {
   buildProfileSavePayload,
   profilesApi,
   profileIdValid,
+  resolveEffectiveProfileModel,
   resolveProfileModel,
   startersToDrafts,
   validateStarterDrafts,
@@ -196,4 +201,180 @@ export function buildProfileNodeSelectOptions(input: {
     unboundLabel: input.t('profiles.drawer.unboundNode'),
     unknownNodeLabel: (id) => input.t('profiles.drawer.unknownNode', { id }),
   })
+}
+
+export interface ProfileFieldValidation {
+  idError?: string
+  cwdWarning?: string
+  nodeWarning?: string
+}
+
+export function validateProfileFieldHints(input: {
+  form: ProfileFormState
+  isNew: boolean
+  existingProfileIds: ReadonlyArray<string>
+  nodes: ReadonlyArray<NodeInfo>
+  t: WebMessageTranslator
+}): ProfileFieldValidation {
+  const out: ProfileFieldValidation = {}
+  const id = input.form.id.trim()
+  if (input.isNew && id !== '') {
+    if (!profileIdValid(id)) {
+      out.idError = input.t('profiles.drawer.error.idInvalid')
+    } else if (input.existingProfileIds.some((existing) => existing === id)) {
+      out.idError = input.t('profiles.drawer.error.idDuplicate', { id })
+    }
+  }
+  const cwd = input.form.cwd.trim()
+  if (cwd !== '' && !isAbsoluteTargetPath(cwd)) {
+    out.cwdWarning = input.t('profiles.drawer.warn.cwdRelative')
+  }
+  const nodeId = input.form.nodeId.trim()
+  if (nodeId !== '' && nodeId !== 'local') {
+    const found = input.nodes.find((n) => n.id === nodeId)
+    if (found === undefined) {
+      out.nodeWarning = input.t('profiles.drawer.warn.nodeUnknown', { id: nodeId })
+    } else if (!isNodeOnline(found)) {
+      out.nodeWarning = input.t('profiles.drawer.warn.nodeOffline', { id: nodeId })
+    }
+  }
+  return out
+}
+
+export type ProfileDrawerSectionId = 'identity' | 'guardrail' | 'activity' | 'system' | 'starters' | 'skills'
+
+export function matchProfileDrawerSections(
+  query: string,
+  t: WebMessageTranslator,
+): Record<ProfileDrawerSectionId, boolean> {
+  const needle = query.trim()
+  if (needle === '') {
+    return { identity: true, guardrail: true, activity: true, system: true, starters: true, skills: true }
+  }
+  const match = (fields: ReadonlyArray<string>) => matchesNormalizedQuery(needle, fields)
+  return {
+    identity: match([
+      t('profiles.drawer.field.id'),
+      t('profiles.drawer.field.name'),
+      t('profiles.drawer.field.defaultModel'),
+      t('profiles.drawer.field.defaultNode'),
+      t('profiles.drawer.field.cwd'),
+      'id',
+      'name',
+      'model',
+      'node',
+      'cwd',
+      '模型',
+      '节点',
+      '目录',
+    ]),
+    guardrail: match([
+      t('profiles.drawer.field.restrictToCwd'),
+      t('profiles.drawer.advancedTitle'),
+      'restrict',
+      'cwd',
+      'guardrail',
+      '高级',
+      '限定',
+      '工作目录',
+    ]),
+    activity: match([t('profiles.drawer.activity.title'), 'activity', 'conversation', '运行', '会话']),
+    system: match([t('profiles.drawer.system.title'), 'system', 'prompt', 'SYSTEM.md', '提示词', '指令']),
+    starters: match([t('profiles.drawer.starters.title'), 'starter', 'template', '引导词', '模板']),
+    skills: match([t('profiles.drawer.skills.title'), 'skill', 'allowlist', '技能', '白名单']),
+  }
+}
+
+export interface ProfileOverrideSummary {
+  effectiveDisplay: string
+  sourceLabel: string
+  resolvedTierTarget?: string
+  layers: OverrideChainLayer[]
+}
+
+export function buildProfileOverrideSummary(input: {
+  form: ProfileFormState
+  modelDefaults?: ModelCatalogDefaults
+  catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
+  conversations: ReadonlyArray<ConversationSummary>
+  t: WebMessageTranslator
+}): ProfileOverrideSummary {
+  const profileLike: Profile = {
+    id: input.form.id || 'draft',
+    model: input.form.model || undefined,
+    defaultModel: input.form.model || undefined,
+    thinkingLevel: input.form.thinkingLevel || undefined,
+  }
+  const defaultInfo =
+    input.modelDefaults?.defaultModel !== undefined || input.modelDefaults?.defaultThinkingLevel !== undefined
+      ? {
+          defaultModel: input.modelDefaults.defaultModel ?? '',
+          defaultThinkingLevel: input.modelDefaults.defaultThinkingLevel ?? '',
+        }
+      : null
+  const effective = resolveEffectiveProfileModel(profileLike, defaultInfo, input.catalog)
+  let resolvedTierTarget: string | undefined
+  if (effective.model && parseModelTierRef(effective.model) !== undefined) {
+    const tierId = effective.model.slice(`${MODEL_TIER_PREFIX}/`.length)
+    const tier = input.catalog?.modelTiers?.find((item) => item.id === tierId)
+    if (tier?.model) resolvedTierTarget = tier.model
+  }
+
+  let sessionOverrideCount = 0
+  let tempOverrideCount = 0
+  const profileId = input.form.id.trim()
+  if (profileId !== '') {
+    for (const c of input.conversations) {
+      if (c.profileId !== profileId || c.tags?.includes('archived')) continue
+      if (c.runtimeModelOverride === true) tempOverrideCount += 1
+      if (typeof c.modelOverride === 'string' && c.modelOverride.trim() !== '') sessionOverrideCount += 1
+    }
+  }
+
+  const globalModel = input.modelDefaults?.defaultModel?.trim() ?? ''
+  const profileBound = input.form.model.trim()
+  const effectiveDisplay = effective.model
+    ? `${effective.model}${effective.thinkingLevel ? ` (${effective.thinkingLevel})` : ''}`
+    : input.t('profiles.drawer.overrideUnset')
+  const sourceLabel =
+    effective.source === 'bound'
+      ? input.t('profiles.drawer.overrideSourceProfile')
+      : effective.source === 'global'
+        ? input.t('profiles.drawer.overrideSourceGlobal')
+        : input.t('profiles.drawer.overrideUnset')
+
+  const layers: OverrideChainLayer[] = [
+    {
+      id: 'global',
+      label: input.t('profiles.override.layerGlobal'),
+      value: globalModel || input.t('profiles.drawer.overrideUnset'),
+      state: globalModel === '' ? 'unset' : profileBound !== '' ? 'overridden' : 'active',
+    },
+    {
+      id: 'profile',
+      label: input.t('profiles.override.layerProfile'),
+      value: profileBound !== '' ? profileBound : input.t('profiles.override.followGlobal'),
+      state: profileBound !== '' ? 'active' : 'unset',
+    },
+    {
+      id: 'session',
+      label: input.t('profiles.override.layerSession'),
+      value:
+        sessionOverrideCount > 0
+          ? input.t('profiles.override.activeCount', { count: sessionOverrideCount })
+          : input.t('profiles.override.none'),
+      state: sessionOverrideCount > 0 ? 'summary' : 'unset',
+    },
+    {
+      id: 'temp',
+      label: input.t('profiles.override.layerTemp'),
+      value:
+        tempOverrideCount > 0
+          ? input.t('profiles.override.activeCount', { count: tempOverrideCount })
+          : input.t('profiles.override.none'),
+      state: tempOverrideCount > 0 ? 'summary' : 'unset',
+    },
+  ]
+
+  return { effectiveDisplay, sourceLabel, resolvedTierTarget, layers }
 }
