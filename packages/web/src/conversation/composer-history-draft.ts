@@ -19,6 +19,23 @@ export const MAX_INPUT_HISTORY_ITEMS = 25
 export const MAX_HISTORY_TEXT_CHARS = 4000
 export const MAX_PERSISTED_DRAFT_CHARS = 16_000
 
+const SENSITIVE_CREDENTIAL_PATTERNS: ReadonlyArray<RegExp> = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9_]{20,}\b/,
+  /\bglpat-[A-Za-z0-9_-]{16,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/i,
+  /(?<![A-Za-z0-9_])(?:password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|private[_-]?key)\s*[:=]\s*['"]?[^\s'"]{6,}/i,
+]
+
+/** True when input appears to contain raw API keys, tokens, private keys, or inline credentials. */
+export function containsSensitiveCredentialPattern(text: string): boolean {
+  if (text.trim() === '') return false
+  return SENSITIVE_CREDENTIAL_PATTERNS.some((pattern) => pattern.test(text))
+}
+
 export interface PersistedSessionDraft {
   readonly text: string
   readonly references: ContextReference[]
@@ -49,6 +66,7 @@ export function parsePersistedSessionDraft(raw: unknown): PersistedSessionDraft 
   const rawRefs = Array.isArray(obj['references']) ? obj['references'] : []
   const references = mergeContextReferences([], rawRefs as ContextReference[]).references
   if (text.trim() === '' && references.length === 0) return null
+  if (containsSensitiveCredentialPattern(text)) return null
   const updatedAt =
     typeof obj['updatedAt'] === 'number' && Number.isFinite(obj['updatedAt']) && obj['updatedAt'] > 0
       ? obj['updatedAt']
@@ -68,7 +86,7 @@ export function parsePersistedInputHistory(raw: unknown): InputHistoryItem[] {
     if (typeof obj['text'] !== 'string') continue
     const text = obj['text'].slice(0, MAX_HISTORY_TEXT_CHARS)
     const trimmed = text.trim()
-    if (trimmed === '' || seen.has(trimmed)) continue
+    if (trimmed === '' || seen.has(trimmed) || containsSensitiveCredentialPattern(text)) continue
     seen.add(trimmed)
     const rawRefs = Array.isArray(obj['references']) ? obj['references'] : []
     const references = mergeContextReferences([], rawRefs as ContextReference[]).references
@@ -95,7 +113,7 @@ export function pushSessionInputHistory(
   now: number = Date.now(),
 ): InputHistoryItem[] {
   const trimmed = text.trim()
-  if (trimmed === '') return [...existing]
+  if (trimmed === '' || containsSensitiveCredentialPattern(text)) return [...existing]
   const clamped = text.slice(0, MAX_HISTORY_TEXT_CHARS)
   const validRefs =
     references !== undefined && references.length > 0
@@ -135,6 +153,7 @@ export function buildMergedInputHistory(
       if (entry.kind !== 'helmx.input') continue
       const parsed = parseHelmxInputData(entry.data)
       if (parsed === undefined || parsed.origin !== 'human') continue
+      if (containsSensitiveCredentialPattern(parsed.text)) continue
       const key = parsed.text.trim()
       if (key === '' || seen.has(key)) continue
       seen.add(key)
@@ -166,9 +185,10 @@ export interface ComposerDraftPersistence {
   readonly readSavedDraft: (scopeKey: string) => PersistedSessionDraft | null
   readonly writeSavedDraft: (scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }) => void
   readonly clearSavedDraft: (scopeKey: string) => void
+  readonly recordInputHistory: (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>) => void
 }
 
-/** Imperative `UiStateStore` bridge (`tier: 'session'`) for Composer / Standby draft recovery. */
+/** Imperative `UiStateStore` bridge (`tier: 'session'`) for Composer / Standby draft recovery and history. */
 export function useComposerDraftPersistence(): ComposerDraftPersistence {
   const store = useContext(UiStateStoreContext)
 
@@ -188,7 +208,10 @@ export function useComposerDraftPersistence(): ComposerDraftPersistence {
     (scopeKey: string, draft: { text: string; references: ReadonlyArray<ContextReference> }): void => {
       if (store === null || scopeKey === '') return
       const validRefs = mergeContextReferences([], draft.references).references
-      if (draft.text.trim() === '' && validRefs.length === 0) {
+      if (
+        (draft.text.trim() === '' && validRefs.length === 0) ||
+        containsSensitiveCredentialPattern(draft.text)
+      ) {
         store.clear({ owner: 'host', key: COMPOSER_DRAFT_KEY, scopeKey }, { tier: 'session' })
         return
       }
@@ -213,9 +236,28 @@ export function useComposerDraftPersistence(): ComposerDraftPersistence {
     [store],
   )
 
+  const recordInputHistory = useCallback(
+    (scopeKey: string, text: string, references?: ReadonlyArray<ContextReference>): void => {
+      if (store === null || scopeKey === '') return
+      if (text.trim() === '' || containsSensitiveCredentialPattern(text)) return
+      const existing = store.get<InputHistoryItem[]>(
+        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey },
+        EMPTY_HISTORY,
+        { tier: 'session', parse: (v: unknown) => parsePersistedInputHistory(v) },
+      )
+      const next = pushSessionInputHistory(existing, text, references)
+      store.set<InputHistoryItem[]>(
+        { owner: 'host', key: COMPOSER_INPUT_HISTORY_KEY, scopeKey },
+        next,
+        { tier: 'session' },
+      )
+    },
+    [store],
+  )
+
   return useMemo(
-    () => ({ readSavedDraft, writeSavedDraft, clearSavedDraft }),
-    [readSavedDraft, writeSavedDraft, clearSavedDraft],
+    () => ({ readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory }),
+    [readSavedDraft, writeSavedDraft, clearSavedDraft, recordInputHistory],
   )
 }
 
@@ -234,7 +276,7 @@ export function useComposerInputHistory(scopeKey: string): {
   )
   const recordSubmitted = useCallback(
     (text: string, references?: ReadonlyArray<ContextReference>): void => {
-      if (text.trim() === '') return
+      if (text.trim() === '' || containsSensitiveCredentialPattern(text)) return
       setSessionHistory((prev) => pushSessionInputHistory(prev, text, references))
     },
     [setSessionHistory],

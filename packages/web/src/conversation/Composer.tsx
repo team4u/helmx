@@ -17,6 +17,7 @@ import {
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
+import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
 import {
   useConversationDetail,
@@ -40,13 +41,16 @@ import { ComposerSendControls } from './ComposerSendControls.js'
 import { ModelPicker } from './ModelPicker.js'
 import { SessionEnvBar } from './SessionEnvBar.js'
 import { useComposerController, useFocusComposerShortcut } from './composer-controller.js'
-import { isArtifactLineageAuthorized, type DroppedArtifactDescriptor } from './composer-drag-drop.js'
+import {
+  resolveVerifiedAuthorizedArtifact,
+  type DroppedArtifactDescriptor,
+} from './composer-drag-drop.js'
 import {
   buildMergedInputHistory,
   conversationDraftScopeKey,
   useComposerInputHistory,
 } from './composer-history-draft.js'
-import { registerComposerInsertTarget } from './composer-insert-bridge.js'
+import { flushPendingComposerInserts, registerComposerInsertTarget } from './composer-insert-bridge.js'
 import {
   busyEnterMode,
   canConfigureSessionEnv,
@@ -94,7 +98,7 @@ export const Composer = memo(function Composer({
   staged = true,
 }: ComposerProps) {
   const externalStore = useHelmxExternalStore()
-  const { openArtifactPreview, pushNotice } = useStoreActions()
+  const { loadConversationArtifacts, openArtifactPreview, pushNotice } = useStoreActions()
   const conversations = useConversations()
   const nodes = useNodes()
   const detail = useConversationDetail(conversation.id)
@@ -103,6 +107,8 @@ export const Composer = memo(function Composer({
   const { t } = useWebLocale()
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const templateHandleRef = useRef<TemplateSlotComposerHandle | null>(null)
+  const activeConversationIdRef = useRef(conversation.id)
+  activeConversationIdRef.current = conversation.id
   const panel = isSplit ? 'split' : 'primary'
 
   useFocusComposerShortcut({ textareaRef, templateComposerRef: templateHandleRef, panel, staged })
@@ -233,34 +239,40 @@ export const Composer = memo(function Composer({
   )
   const handleDropArtifacts = useCallback(
     (dropped: ReadonlyArray<DroppedArtifactDescriptor>) => {
-      for (const att of dropped) {
-        if (att.conversationId === undefined) {
+      const targetConvId = conversation.id
+      void (async () => {
+        for (const att of dropped) {
+          const result = await resolveVerifiedAuthorizedArtifact(targetConvId, conversations, att, {
+            getCachedArtifacts: (cid) => externalStore?.getConversationArtifactsMap()[cid],
+            fetchConversationArtifacts: async (cid) => {
+              try {
+                return await loadConversationArtifacts(cid, { silent: true })
+              } catch {
+                return undefined
+              }
+            },
+          })
+          if (activeConversationIdRef.current !== targetConvId) return
+          if (result.ok) {
+            sendState.stageAttachment(result.attachment)
+            continue
+          }
+          const title =
+            result.reason === 'untrusted_source'
+              ? t('composer.attach.untrustedSource')
+              : result.reason === 'oversized'
+                ? t('composer.attach.tooLarge')
+                : t('composer.attach.crossConversationRejected')
           pushNotice({
             type: 'notification',
             level: 'warning',
-            title: t('composer.attach.untrustedSource'),
-            target: { kind: 'conversation', conversationId: conversation.id },
+            title,
+            target: { kind: 'conversation', conversationId: targetConvId },
           })
-          continue
         }
-        if (!isArtifactLineageAuthorized(conversations, conversation.id, att.conversationId)) {
-          pushNotice({
-            type: 'notification',
-            level: 'warning',
-            title: t('composer.attach.crossConversationRejected'),
-            target: { kind: 'conversation', conversationId: conversation.id },
-          })
-          continue
-        }
-        sendState.stageAttachment({
-          artifactId: att.artifactId,
-          name: att.name,
-          mimeType: att.mimeType,
-          size: att.size,
-        })
-      }
+      })()
     },
-    [conversation.id, conversations, pushNotice, sendState.stageAttachment, t],
+    [conversation.id, conversations, externalStore, loadConversationArtifacts, pushNotice, sendState.stageAttachment, t],
   )
   const handleDropRejectedArtifact = useCallback(() => {
     pushNotice({
@@ -362,11 +374,21 @@ export const Composer = memo(function Composer({
     }
   }
 
+  const isComposerInsertVisible = useCallback((): boolean => {
+    if (!staged) return false
+    const el = textareaRef.current ?? templateHandleRef.current?.getRootElement?.() ?? null
+    if (el === null || !el.isConnected) return false
+    return (
+      isElementVisibleInDocument(el, { checkInert: true, checkVisibilityStyle: true }) &&
+      el.closest('[inert], [aria-hidden="true"]') === null
+    )
+  }, [staged])
+
   useEffect(() => {
     return registerComposerInsertTarget({
       conversationId: conversation.id,
       panel,
-      isActive: () => staged,
+      isActive: isComposerInsertVisible,
       apply: (payload) => {
         if (payload.references.length > 0) handleDropReferences(payload.references)
         if (payload.attachments.length > 0) handleDropArtifacts(payload.attachments)
@@ -377,12 +399,22 @@ export const Composer = memo(function Composer({
   }, [
     conversation.id,
     panel,
-    staged,
+    isComposerInsertVisible,
     handleDropReferences,
     handleDropArtifacts,
     sendState.insertTextState,
     wiring.returnFocusToTextarea,
   ])
+
+  useEffect(() => {
+    const el = textareaRef.current
+    if (el === null) return
+    const onFocusIn = (): void => {
+      flushPendingComposerInserts(conversation.id, panel)
+    }
+    el.addEventListener('focus', onFocusIn)
+    return () => el.removeEventListener('focus', onFocusIn)
+  }, [conversation.id, panel])
 
   const imagePreviewInput = useMemo(
     () => sendState.attachments.map((att) => ({ key: att.artifactId, file: att.localFile, mimeType: att.mimeType })),

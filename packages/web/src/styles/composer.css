@@ -277,7 +277,7 @@
 .composer-expanded-stats {
   margin-left: auto;
   font-size: 11px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 .composer-box[data-expanded='true'] .composer-textarea {
   min-height: 200px;
@@ -299,7 +299,7 @@
 .composer-env-error,
 .composer-env-warn { font-size: 11px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-env-warn { color: var(--warn); }
-.composer-env-hint { margin-left: auto; font-size: 10.5px; color: var(--fg-subtle); white-space: nowrap; }
+.composer-env-hint { margin-left: auto; font-size: 10.5px; color: var(--fg-muted); white-space: nowrap; }
 
 .composer-attachments { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px 0; min-width: 0; }
 
@@ -737,7 +737,7 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-mode-badge {
   flex-shrink: 0;
   white-space: nowrap;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
   margin-left: auto;
 }
 .composer-status-row .composer-duration-status {
@@ -867,7 +867,7 @@ button.attachment-chip:focus-visible:not(:disabled),
 .template-slot-textarea { width: 100%; border: none; outline: none; background: transparent; box-shadow: none; color: var(--fg); }
 .template-slot-textarea { resize: none; overflow-y: auto; }
 .template-slot-input::placeholder,
-.template-slot-textarea::placeholder { color: var(--fg-muted); opacity: 0.85; }
+.template-slot-textarea::placeholder { color: var(--fg-muted); opacity: 1; }
 
 .template-slot-enum,
 .template-slot-schema { display: inline-flex; align-items: center; vertical-align: middle; }

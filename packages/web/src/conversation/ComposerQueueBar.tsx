@@ -4,7 +4,7 @@
  * promote `followUp` to `steer` immediately, withdraw into the composer draft for
  * editing, or cancel a queued entry.
  */
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ConversationSummary, QueuedConversationInput } from '@helmx/protocol/browser'
 import { Badge, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -37,6 +37,7 @@ export function ComposerQueueBar({
   const queued = live?.queuedInputs ?? EMPTY_QUEUED
   const [expanded, setExpanded] = useState(true)
   const [pendingKey, setPendingKey] = useState<string | null>(null)
+  const actionInFlightRef = useRef(false)
 
   if (queued.length === 0) return null
 
@@ -46,7 +47,8 @@ export function ComposerQueueBar({
     conversation.contextUsage?.compacting !== true
 
   const handlePromote = async (item: QueuedConversationInput): Promise<void> => {
-    if (busyAction || pendingKey !== null) return
+    if (busyAction || actionInFlightRef.current || pendingKey !== null) return
+    actionInFlightRef.current = true
     setPendingKey(`promote:${item.submissionId}`)
     try {
       const res = await conversationsApi.promote(conversation.id, item.submissionId)
@@ -75,12 +77,26 @@ export function ComposerQueueBar({
         target: { kind: 'conversation', conversationId: conversation.id },
       })
     } finally {
+      actionInFlightRef.current = false
+      setPendingKey(null)
+    }
+  }
+
+  const handleEdit = async (item: QueuedConversationInput): Promise<void> => {
+    if (busyAction || actionInFlightRef.current || pendingKey !== null) return
+    actionInFlightRef.current = true
+    setPendingKey(`edit:${item.submissionId}`)
+    try {
+      await onEditQueued(item)
+    } finally {
+      actionInFlightRef.current = false
       setPendingKey(null)
     }
   }
 
   const handleCancel = async (item: QueuedConversationInput): Promise<void> => {
-    if (busyAction || pendingKey !== null) return
+    if (busyAction || actionInFlightRef.current || pendingKey !== null) return
+    actionInFlightRef.current = true
     setPendingKey(`cancel:${item.submissionId}`)
     try {
       const res = await conversationsApi.withdraw(conversation.id, item.submissionId)
@@ -109,6 +125,7 @@ export function ComposerQueueBar({
         target: { kind: 'conversation', conversationId: conversation.id },
       })
     } finally {
+      actionInFlightRef.current = false
       setPendingKey(null)
     }
   }
@@ -178,7 +195,7 @@ export function ComposerQueueBar({
                     label={t('composer.queue.editAction')}
                     title={t('composer.queue.editAction')}
                     className="composer-queue-edit-btn"
-                    onClick={() => void onEditQueued(item)}
+                    onClick={() => void handleEdit(item)}
                   />
                   <IconButton
                     size="xs"

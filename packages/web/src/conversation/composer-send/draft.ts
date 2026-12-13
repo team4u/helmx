@@ -154,6 +154,7 @@ export function useComposerDraft(
   const draftPersistence = useComposerDraftPersistence()
   const [savedSessionDraft, setSavedSessionDraft] = useState<PersistedSessionDraft | null>(null)
   const sessionScopeKey = conversationDraftScopeKey(conversation.id)
+  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null)
   const restoredOnMountRef = useRef<string | null>(null)
 
   const applyConsumedRecoverableDraft = useCallback(
@@ -208,6 +209,7 @@ export function useComposerDraft(
         )
       ) {
         clearRecoverableDraft(conversation.id)
+        setHydratedScopeKey(sessionScopeKey)
         return
       }
     }
@@ -223,14 +225,14 @@ export function useComposerDraft(
       !sendingRef.current &&
       uploadingRef.current === 0 &&
       !commandPendingRef.current
-    if (!isClean) return
-    const consumed = pending !== null ? consumeRecoverableDraft(conversation.id) : null
+    const consumed = isClean && pending !== null ? consumeRecoverableDraft(conversation.id) : null
     if (consumed !== null) {
       setSavedSessionDraft(null)
       applyConsumedRecoverableDraft(consumed)
+      setHydratedScopeKey(sessionScopeKey)
       return
     }
-    if (restoredOnMountRef.current !== sessionScopeKey) {
+    if ((switched || isClean) && restoredOnMountRef.current !== sessionScopeKey) {
       restoredOnMountRef.current = sessionScopeKey
       const candidate = draftPersistence.readSavedDraft(sessionScopeKey)
       setSavedSessionDraft(
@@ -239,15 +241,19 @@ export function useComposerDraft(
           : null,
       )
     }
+    setHydratedScopeKey(sessionScopeKey)
   }, [conversation.id, draftPersistence, sessionScopeKey])
 
   // Persist unsent non-editing plain drafts to session-tier UiStateStore (auto-cleared on send/cancel/logout/conv-delete).
+  // Wait until the current `sessionScopeKey` has hydrated so neither initial mount nor the first render frame
+  // of a conversation switch (which still holds the previous conversation's state closure) can overwrite or wipe
+  // the new conversation's persisted draft.
   useEffect(() => {
-    if (prevConversationIdRef.current !== conversation.id) return
+    if (hydratedScopeKey !== sessionScopeKey || prevConversationIdRef.current !== conversation.id) return
     if (sendingRef.current || editingEntryId !== null || templateSession !== undefined) return
     if (savedSessionDraft !== null && text === '' && references.length === 0) return
     draftPersistence.writeSavedDraft(sessionScopeKey, { text, references })
-  }, [conversation.id, draftPersistence, sessionScopeKey, text, references, editingEntryId, templateSession, savedSessionDraft])
+  }, [conversation.id, draftPersistence, hydratedScopeKey, sessionScopeKey, text, references, editingEntryId, templateSession, savedSessionDraft])
 
   const warnStarterBlocked = useCallback(
     (key: TemplateApplyReasonKey): void => {
@@ -511,6 +517,7 @@ export function useComposerDraft(
     if (sendingRef.current) return
     const merged = mergeContextReferences(referencesRef.current, [reference])
     if (!merged.changed) return
+    setSavedSessionDraft(null)
     setReferences(merged.references)
     syncLiveReferences(merged.references)
   }, [referencesRef, sendingRef, setReferences, syncLiveReferences])
