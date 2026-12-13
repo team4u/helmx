@@ -106,10 +106,6 @@ export interface RightStageShellProps {
   onSwapWithPrimary?: (key: string) => void
 }
 
-type MaybeSwapStoreActions = {
-  swapPrimaryAndRightTarget?: (key?: string) => boolean | void
-}
-
 function sameScreenTabMeta(a: ScreenTabMetaUpdate | undefined, b: ScreenTabMetaUpdate): boolean {
   return (
     a !== undefined &&
@@ -708,11 +704,10 @@ export function RightStageShell({
     if (activeTab?.dirty === true) return true
     return activeConversationId !== undefined && dirtyConvIds.has(activeConversationId)
   }, [workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey, activeConversationId, dirtyConvIds])
-  const swapHandler = useMemo(() => {
-    if (onSwapWithPrimary !== undefined) return onSwapWithPrimary
-    const candidate = (actions as MaybeSwapStoreActions).swapPrimaryAndRightTarget
-    return typeof candidate === 'function' ? (key: string) => { candidate(key) } : undefined
-  }, [onSwapWithPrimary, actions])
+  const swapHandler = useMemo(
+    () => onSwapWithPrimary ?? ((key: string) => { actions.swapPrimaryAndRightTarget(key) }),
+    [onSwapWithPrimary, actions],
+  )
 
   const [screenDynamicMetaByKey, setScreenDynamicMetaByKey] = useState<ReadonlyMap<string, ScreenTabMetaUpdate>>(() => new Map())
 

@@ -23,6 +23,7 @@ import { withFetchStub } from './helpers/fetch-stub.js'
 import { jsonResponse, makeConversation as makeBaseConv, makePlugin, makeTestStore } from './helpers/fixtures.js'
 import { resetPluginClientCache, seedPluginClientModule } from '../src/lib/plugin-client.js'
 import { resetSessionDocSubscriptions } from '../src/lib/session-docs.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
 
 ensureHappyDom()
 
@@ -30,6 +31,11 @@ const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
+const {
+  clearPendingComposerInserts,
+  registerComposerInsertTarget,
+} = await import('../src/conversation/composer-insert-bridge.js')
+const { HELMX_ARTIFACT_DRAG_MIME } = await import('../src/conversation/composer-drag-drop.js')
 
 const e = React.createElement
 const origCreateObjectUrl = URL.createObjectURL
@@ -1164,5 +1170,122 @@ describe('timeline-workbench-ux', () => {
     }
     await act(async () => { store.actions.expandRightStage() })
     assert.ok(document.querySelector('.pane-more-popover [role="menuitem"]') === null)
+  })
+
+  test('ArtifactsTab 分类筛选/搜索、关联回合跳转、引用回填/拖放与父子任务关联分组（含未授权跨会话回退）', async () => {
+    clearPendingComposerInserts()
+    const delivered: NormalizedComposerInsertPayload[] = []
+    const unregister = registerComposerInsertTarget({
+      conversationId: 1,
+      panel: 'primary',
+      isActive: () => true,
+      apply: (payload) => delivered.push(payload),
+    })
+    try {
+      const parentConv = makeConversation(1, { title: 'Root Conv' })
+      const childConv = makeConversation(2, { title: 'Subtask Two', parentConversationId: 1 })
+      const unrelatedConv = makeConversation(3, { title: 'Unrelated Conv' })
+      const reg1 = makeArtifact('art-r1', 'registered', 'report-alpha.md', 'text/markdown', 100)
+      const reg2 = makeArtifact('art-r2', 'registered', 'report-beta.md', 'text/markdown', 120)
+      const reg3 = makeArtifact('art-r3', 'registered', 'notes.txt', 'text/plain', 80)
+      const up1 = makeArtifact('art-u1', 'upload', 'input-spec.txt', 'text/plain', 50)
+      const up2 = makeArtifact('art-u2', 'upload', 'patch.diff', 'text/plain', 60)
+      const spill1 = makeArtifact('art-s1', 'spill', 'bash-log.txt', 'text/plain', 500)
+      const childArt = { ...makeArtifact('art-child', 'registered', 'sub-result.md', 'text/markdown', 90), conversationId: 2 }
+
+      const detail1 = {
+        ...parentConv,
+        entries: [
+          {
+            id: '10',
+            createdAt: 1000,
+            kind: 'helmx.input' as const,
+            data: { text: 'analyze', attachments: [{ artifactId: 'art-u1', name: 'input-spec.txt' }] },
+            model: [],
+          },
+          {
+            id: '11',
+            createdAt: 1001,
+            kind: 'pi.assistant' as const,
+            data: {},
+            model: [{ role: 'assistant', content: [{ type: 'text', text: 'saved artifact://art-r1' }] }],
+          },
+        ],
+      }
+
+      const store = makeTestStore({
+        conversations: [parentConv, childConv, unrelatedConv],
+        activeConversationId: 1,
+        conversationDetails: { 1: detail1 },
+        conversationArtifacts: { 1: [reg1, reg2, reg3, up1, up2, spill1], 2: [childArt] },
+        workbenchOpen: true,
+        workbenchTab: 'artifacts',
+      })
+
+      const ui = mountNode()
+      await ui.render(
+        store,
+        e(RightStageShell, { activeConversationId: 1, inline: true, renderTargetPane: () => null }),
+      )
+      await waitForCondition(() => ui.host.querySelector('.workbench-artifacts-controls') !== null)
+
+      // 搜索过滤 >= 6 项
+      const searchInput = ui.host.querySelector<HTMLInputElement>('.workbench-artifacts-controls input')!
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(searchInput, 'alpha')
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await waitForCondition(() => ui.host.querySelectorAll('[data-artifact-id]').length === 1)
+      assert.ok(ui.host.querySelector('[data-artifact-id="art-r1"]') !== null)
+
+      // 清空搜索后测试回合跳转与引用
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        setter.call(searchInput, '')
+        searchInput.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      await waitForCondition(() => ui.host.querySelector('[data-artifact-id="art-u1"]') !== null)
+
+      // 定位至产生/引用该产物的对话条目
+      const rowReg1 = ui.host.querySelector<HTMLElement>('[data-artifact-id="art-r1"]')!
+      assert.match(rowReg1.textContent ?? '', /Turn #1/)
+      const locateBtn = rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Locate in conversation"]')!
+      await actClick(locateBtn)
+      assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: '10' })
+
+      // 本会话授权产物点击引用附带附件；拖拽写入 MIME
+      const refBtn = rowReg1.querySelector<HTMLButtonElement>('button[aria-label="Reference in composer"]')!
+      await actClick(refBtn)
+      assert.equal(delivered.length, 1)
+      assert.equal(delivered[0]!.attachments[0]?.artifactId, 'art-r1')
+
+      const dragMap = new Map<string, string>()
+      await act(async () => {
+        const ev = new Event('dragstart', { bubbles: true, cancelable: true }) as unknown as DragEvent
+        Object.defineProperty(ev, 'dataTransfer', {
+          value: {
+            effectAllowed: '',
+            setData: (k: string, v: string) => dragMap.set(k, v),
+          },
+        })
+        rowReg1.dispatchEvent(ev)
+      })
+      assert.match(dragMap.get(HELMX_ARTIFACT_DRAG_MIME) ?? '', /"artifactId":"art-r1"/)
+
+      // 展开子任务关联产物分组：子任务产物对父会话未授权直接作为 attachments，回退为文本指针
+      const relatedToggle = ui.host.querySelector<HTMLButtonElement>('.artifact-related-section .artifact-spill-toggle')!
+      await actClick(relatedToggle)
+      await waitForCondition(() => ui.host.querySelector('[data-artifact-id="art-child"]') !== null)
+      const childRow = ui.host.querySelector<HTMLElement>('[data-artifact-id="art-child"]')!
+      const childRefBtn = childRow.querySelector<HTMLButtonElement>('button[aria-label="Reference in composer"]')!
+      await actClick(childRefBtn)
+      assert.equal(delivered.length, 2)
+      assert.equal(delivered[1]!.attachments.length, 0)
+      assert.match(delivered[1]!.insertText ?? '', /artifact:art-child/)
+    } finally {
+      unregister()
+      clearPendingComposerInserts()
+    }
   })
 })

@@ -307,6 +307,7 @@ export function PreviewShell({
           variant="secondary"
           size="sm"
           icon={<HelmxIcon name="corner-down-left" size={12} />}
+          data-preview-reference="true"
           onClick={onReferenceToComposer}
           title={referenceTitle ?? t('conv.preview.referenceInComposerTitle')}
           aria-label={referenceTitle ?? t('conv.preview.referenceInComposer')}

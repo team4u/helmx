@@ -106,8 +106,8 @@ export function WorkspaceFilePreview({
 
   const handleAskSelection = useCallback(
     (sel: PreviewSelectionSnapshot) => {
-      const lineStart = sel.startLine ?? effectiveHighlightLines?.start
-      const lineEnd = sel.endLine ?? effectiveHighlightLines?.end
+      const lineStart = sel.startLine !== undefined ? sel.startLine : effectiveHighlightLines?.start
+      const lineEnd = sel.startLine !== undefined ? sel.endLine : effectiveHighlightLines?.end
       const prompt = formatPreviewSelectionPrompt({
         title: path,
         text: sel.text,

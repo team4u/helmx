@@ -566,22 +566,3 @@ export function collectRelatedSubtaskArtifacts(input: {
   }
   return groups
 }
-=======
-    candidates.push({
-      tabId: `plugin:${panel.pluginId}/${panel.spec.id}`,
-      builtIn: plugin.managed === undefined,
-      order: panel.spec.order ?? 50,
-      index,
-    })
-  }
-
-  candidates.sort((a, b) => {
-    const builtInDiff = Number(b.builtIn) - Number(a.builtIn)
-    if (builtInDiff !== 0) return builtInDiff
-    const orderDiff = a.order - b.order
-    if (orderDiff !== 0) return orderDiff
-    return a.index - b.index
-  })
-  return candidates[0]?.tabId
-}
->>>>>>> c33ab3844e5302cce7e25890be0a71561996ee46

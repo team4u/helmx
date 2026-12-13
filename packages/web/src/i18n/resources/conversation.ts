@@ -360,8 +360,8 @@ export const conversationMessages = {
     'zh-CN': '打开父会话 (#{id})',
   },
   'conv.rightStage.subtaskOfParent': {
-    en: 'Subtask of #{id} · {title}',
-    'zh-CN': '子任务 · 来自父会话 #{id} {title}',
+    en: 'Subtask of {parent}',
+    'zh-CN': '子任务 · 来自父会话 {parent}',
   },
   'conv.rightStage.lockedConvBadge': {
     en: 'Locked #{id}',

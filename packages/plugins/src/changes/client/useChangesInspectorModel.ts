@@ -27,6 +27,7 @@ import {
   parseWorkspaceInspectResult,
   parseWorktreeInspectResult,
   parseWorktreeListResult,
+  resolveRepoRelativeFilePath,
   type ChangesTargetSelection,
   type ManagedWorktreeSummaryView,
   type WorktreeInspectView,
@@ -53,6 +54,7 @@ import {
 import {
   extractConversationTurnChanges,
   findTurnChangeGroup,
+  normalizeTurnFilePath,
   type ConversationTurnChangeGroup,
 } from './turn-changes-model.ts'
 
@@ -368,7 +370,7 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
     prevWatchedRef.current = nextSnapshot
   }, [watchedConvId, watchedConv.summary])
 
-  const turnWorkspaceCwd = readyWorkspace?.repoRoot ?? currentWorkspace?.cwd ?? watchedConv.summary?.cwd
+  const turnWorkspaceCwd = watchedConv.summary?.cwd ?? currentWorkspace?.cwd ?? readyWorkspace?.repoRoot
   const turnChanges = useMemo(
     () => (isTurnScope ? extractConversationTurnChanges(watchedConv.detail?.entries, turnWorkspaceCwd) : []),
     [isTurnScope, watchedConv.detail?.entries, turnWorkspaceCwd],
@@ -396,10 +398,24 @@ export function useChangesInspectorModel(options: UseChangesInspectorModelOption
   const activeCommits = useMemo(() => readySummary?.commits ?? [], [readySummary])
   const showSearch = activeFiles.length >= SEARCH_VISIBILITY_THRESHOLD || searchQuery !== ''
 
-  const explicitFile = useMemo(
-    () => (filePath !== undefined ? activeFiles.find((f) => f.path === filePath) : undefined),
-    [activeFiles, filePath],
-  )
+  const explicitFile = useMemo(() => {
+    if (filePath === undefined) return undefined
+    const direct = activeFiles.find((f) => f.path === filePath)
+    if (direct !== undefined) return direct
+    if (isTurnScope) {
+      const normalized = normalizeTurnFilePath(filePath, turnWorkspaceCwd).path
+      return normalized !== filePath ? activeFiles.find((f) => f.path === normalized) : undefined
+    }
+    if (currentWorkspace?.isGitRepo) {
+      const repoRel = resolveRepoRelativeFilePath({
+        repoRoot: currentWorkspace.repoRoot,
+        cwd: currentWorkspace.cwd,
+        path: filePath,
+      })
+      if (repoRel !== undefined) return activeFiles.find((f) => f.path === repoRel)
+    }
+    return undefined
+  }, [activeFiles, filePath, isTurnScope, turnWorkspaceCwd, currentWorkspace])
   const isExplicitFileMissing =
     filePath !== undefined && hasReadySummary && activeFiles.length > 0 && explicitFile === undefined
   const selectedFileEntry = useMemo(() => {

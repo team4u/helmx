@@ -39,7 +39,13 @@ import {
   chgUntrackedBadge,
 } from './copy.ts'
 import { DiffViewer, type DiffTextSelection } from './DiffViewer.tsx'
-import { firstDiffStartLine, joinRepoFilePath, splitFilePath, type ChangesTargetSelection } from './diff-model.ts'
+import {
+  firstDiffStartLine,
+  joinRepoFilePath,
+  resolveCwdRelativeFilePath,
+  splitFilePath,
+  type ChangesTargetSelection,
+} from './diff-model.ts'
 import { ALL_COMMITTED_VALUE } from './inspector-helpers.ts'
 import type { ChangesInspectorModel } from './useChangesInspectorModel.ts'
 
@@ -328,16 +334,31 @@ export function ChangesInspectorStage({
     }
   }
 
-  const isSelectedFileWorkspaceRelative =
-    selectedFileEntry !== undefined &&
-    !selectedFileOutsideCwd &&
-    activeSelection?.kind === 'workspace' &&
-    activeSelection.conversationId !== undefined
+  const resolveFileWorkspaceRefPath = (file: { path: string; status: string }): string | undefined => {
+    if (activeSelection?.kind !== 'workspace' || activeSelection.conversationId === undefined) return undefined
+    if (file.status === 'D') return undefined
+    if (isTurnScope) {
+      return selectedTurnGroup?.fileOutsideCwd.has(file.path) ? undefined : file.path
+    }
+    if (currentWorkspace?.isGitRepo) {
+      return resolveCwdRelativeFilePath({
+        repoRoot: currentWorkspace.repoRoot,
+        cwd: currentWorkspace.cwd,
+        repoRelativePath: file.path,
+      })
+    }
+    return undefined
+  }
+
+  const selectedWorkspaceRefPath =
+    selectedFileEntry !== undefined && activeFileResult?.kind !== 'absent'
+      ? resolveFileWorkspaceRefPath(selectedFileEntry)
+      : undefined
 
   const handleReferenceSelectedFile = (): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
-    if (isSelectedFileWorkspaceRelative) {
-      dispatchHostInsert({ references: [buildWorkspaceContextRef(selectedFileEntry.path)] })
+    if (selectedWorkspaceRefPath !== undefined) {
+      dispatchHostInsert({ references: [buildWorkspaceContextRef(selectedWorkspaceRefPath)] })
       return
     }
     const displayPath =
@@ -349,12 +370,13 @@ export function ChangesInspectorStage({
 
   const handleAskDiffSelection = (sel: DiffTextSelection): void => {
     if (selectedFileEntry === undefined || scopedConversationId === undefined) return
-    const refs = isSelectedFileWorkspaceRelative
-      ? [buildWorkspaceContextRef(selectedFileEntry.path, sel.startLine, sel.endLine)]
-      : undefined
+    const refs =
+      selectedWorkspaceRefPath !== undefined
+        ? [buildWorkspaceContextRef(selectedWorkspaceRefPath, sel.startLine, sel.endLine)]
+        : undefined
     dispatchHostInsert({
       ...(refs !== undefined ? { references: refs } : {}),
-      insertText: formatDiffSelectionPrompt(selectedFileEntry.path, sel, locale),
+      insertText: formatDiffSelectionPrompt(selectedWorkspaceRefPath ?? selectedFileEntry.path, sel, locale),
     })
   }
 
@@ -565,17 +587,14 @@ export function ChangesInspectorStage({
                 filteredFiles.map((file) => {
                   const selected = selectedFileEntry?.path === file.path
                   const { dir, name } = splitFilePath(file.path)
-                  const fileOutsideCwd = isTurnScope && (selectedTurnGroup?.fileOutsideCwd.has(file.path) ?? false)
-                  const canDragWorkspaceRef =
-                    !fileOutsideCwd &&
-                    activeSelection?.kind === 'workspace' &&
-                    activeSelection.conversationId !== undefined
+                  const workspaceRefPath = resolveFileWorkspaceRefPath(file)
+                  const canDragWorkspaceRef = workspaceRefPath !== undefined
                   const handleRowDragStart = (event: DragEvent<HTMLButtonElement>): void => {
-                    if (!canDragWorkspaceRef || event.dataTransfer === null) return
-                    const ref = buildWorkspaceContextRef(file.path)
+                    if (workspaceRefPath === undefined || event.dataTransfer === null) return
+                    const ref = buildWorkspaceContextRef(workspaceRefPath)
                     event.dataTransfer.effectAllowed = 'copy'
                     event.dataTransfer.setData(HELMX_CONTEXT_REF_MIME, JSON.stringify([ref]))
-                    event.dataTransfer.setData('text/plain', file.path)
+                    event.dataTransfer.setData('text/plain', workspaceRefPath)
                   }
                   return (
                     <button

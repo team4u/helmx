@@ -20,6 +20,7 @@ import {
 } from './helpers/dom-harness.js'
 import { jsonOk, withFetchStub } from './helpers/fetch-stub.js'
 import { deferred, makeConversation, makePlugin, makeTestStore } from './helpers/fixtures.js'
+import type { NormalizedComposerInsertPayload } from '../src/conversation/composer-insert-bridge.js'
 
 ensureHappyDom()
 
@@ -27,6 +28,10 @@ const { WorkspaceFileSurface } = await import('../src/conversation/WorkspaceFile
 const { WorkspaceFilePreviewModal } = await import('../src/conversation/WorkspaceFilePreviewModal.js')
 const { ArtifactPreviewSurface } = await import('../src/conversation/ArtifactPreviewSurface.js')
 const { ArtifactPreviewModal } = await import('../src/conversation/ArtifactPreviewModal.js')
+const {
+  clearPendingComposerInserts,
+  registerComposerInsertTarget,
+} = await import('../src/conversation/composer-insert-bridge.js')
 const { seedPluginClientModule } = await import('../src/lib/plugin-client.js')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 
@@ -670,5 +675,106 @@ describe('PreviewShell modal vs surface contracts', () => {
         })
       })
     })
+  })
+
+  test('WorkspaceFileSurface & ArtifactPreviewSurface 支持点击行范围、划词提问/引用回填且对越权路径/跨无关会话产物安全降级', async () => {
+    clearPendingComposerInserts()
+    const delivered: NormalizedComposerInsertPayload[] = []
+    const unregister = registerComposerInsertTarget({
+      conversationId: 35,
+      panel: 'primary',
+      isActive: () => true,
+      apply: (payload) => {
+        delivered.push(payload)
+      },
+    })
+
+    try {
+      await withObjectUrlShim(async () => {
+        await withFetchStub(async (url) => {
+          if (url.includes('/files/content')) {
+            return new Response('const one = 1\nconst two = 2\nconst three = 3\n', {
+              status: 200,
+              headers: {
+                'Content-Type': 'text/plain; charset=utf-8',
+                'X-Helmx-Workspace-Inside-Cwd': url.includes('%2Fetc%2F') ? 'false' : 'true',
+                'X-Helmx-Workspace-Node-Id': 'local',
+              },
+            })
+          }
+          if (url.endsWith('/meta')) {
+            return jsonOk(artifactMeta('art-foreign', 99, 'foreign.md', 'text/markdown', 64))
+          }
+          return mdResponse('# Foreign Artifact\n\nCross-session note')
+        }, async () => {
+          const store = makeTestStore({
+            conversations: [conv(35, '/repo'), conv(99, '/other')],
+            primaryTarget: { kind: 'conversation', conversationId: 35 },
+          })
+          // 1) insideCwd 文件点击行号 + Shift 范围 + 划词提问 + 一键引用
+          let closeCount = 0
+          await withMountedRoot(
+            wrap(store, e(WorkspaceFilePreviewModal, { conversationId: 35, path: 'src/demo.ts', onClose: () => { closeCount += 1 }, inline: true })),
+            async ({ host }) => {
+              await waitForCondition(() => host.querySelector('.code-line-num') !== null)
+              const lineNums = host.querySelectorAll<HTMLElement>('.code-line-num')
+              await actClick(lineNums[0]!)
+              await act(async () => {
+                lineNums[2]!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
+              })
+              await waitForCondition(() => host.textContent?.includes('L1-3') === true)
+
+              const lineRow = host.querySelector<HTMLElement>('[data-line="2"]')!
+              const sel = document.getSelection()!
+              const range = document.createRange()
+              range.selectNodeContents(lineRow)
+              sel.removeAllRanges()
+              sel.addRange(range)
+              await act(async () => {
+                document.dispatchEvent(new Event('selectionchange'))
+              })
+              await waitForCondition(() => host.querySelector('.preview-selection-bar') !== null)
+              const askBtn = host.querySelector<HTMLButtonElement>('.preview-selection-actions button')!
+              await actClick(askBtn)
+
+              assert.equal(delivered.length, 1)
+              assert.equal(delivered[0]!.references[0]?.provider, 'core:workspace')
+              assert.equal(delivered[0]!.references[0]?.id, 'src/demo.ts#L2')
+              assert.match(delivered[0]!.insertText ?? '', /const two = 2/)
+              assert.equal(closeCount, 1)
+            },
+          )
+
+          // 2) outsideCwd 文件绝不提交 core:workspace 引用
+          await withMountedRoot(
+            wrap(store, e(WorkspaceFileSurface, { conversationId: 35, path: '/etc/hosts' })),
+            async ({ host }) => {
+              await waitForCondition(() => host.querySelector('.code-line-num') !== null)
+              const refBtn = host.querySelector<HTMLButtonElement>('button[data-preview-reference="true"]')!
+              await actClick(refBtn)
+              assert.equal(delivered.length, 2)
+              assert.equal(delivered[1]!.references.length, 0)
+              assert.match(delivered[1]!.insertText ?? '', /\/etc\/hosts/)
+            },
+          )
+
+          // 3) 非当前/无谱系会话产物点击引用不传递未授权附件 ID，退回安全文本标记
+          await withMountedRoot(
+            wrap(store, e(ArtifactPreviewSurface, { artifactId: 'art-foreign', conversationId: 99 })),
+            async ({ host }) => {
+              await waitForCondition(() => host.querySelector('button[data-preview-reference="true"]') !== null)
+              const refBtn = host.querySelector<HTMLButtonElement>('button[data-preview-reference="true"]')!
+              await actClick(refBtn)
+              assert.equal(delivered.length, 3)
+              assert.equal(delivered[2]!.attachments.length, 0)
+              assert.match(delivered[2]!.insertText ?? '', /artifact:art-foreign/)
+            },
+          )
+        })
+      })
+    } finally {
+      unregister()
+      clearPendingComposerInserts()
+    }
   })
 })

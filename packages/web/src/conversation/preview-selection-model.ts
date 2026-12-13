@@ -169,7 +169,12 @@ export function buildAuthorizedWorkspaceReference(input: {
   endLine?: number
 }): ContextReference | null {
   const cleanPath = input.path.trim()
-  if (!input.insideCwd || cleanPath === '' || isOutsideCwdPath(cleanPath)) {
+  const hasParentTraversal =
+    cleanPath === '..' ||
+    cleanPath.startsWith('../') ||
+    cleanPath.startsWith('..\\') ||
+    /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(cleanPath)
+  if (!input.insideCwd || cleanPath === '' || hasParentTraversal || isOutsideCwdPath(cleanPath)) {
     return null
   }
   const sep = Math.max(cleanPath.lastIndexOf('/'), cleanPath.lastIndexOf('\\'))

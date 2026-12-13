@@ -630,6 +630,34 @@ export function resolveRepoRelativeFilePath(params: {
   return rel !== '' ? rel : undefined
 }
 
+/**
+ * Resolves a repo-relative POSIX path against `(repoRoot, cwd)` into a cwd-relative POSIX path
+ * suitable for `core:workspace` context references. Returns `undefined` when the file lies
+ * outside `cwd` (e.g., a sibling package in a monorepo above the conversation's `cwd`).
+ */
+export function resolveCwdRelativeFilePath(params: {
+  repoRoot: string
+  cwd: string
+  repoRelativePath: string
+}): string | undefined {
+  const normRoot = normalizePosixPath(params.repoRoot).replace(/\/+$/, '')
+  const normCwd = normalizePosixPath(params.cwd).replace(/\/+$/, '')
+  if (normRoot === '' || normCwd === '' || !isAbsolutePathLike(normRoot) || !isAbsolutePathLike(normCwd)) {
+    return undefined
+  }
+  const cleanRel = params.repoRelativePath.replace(/\\/g, '/').replace(/^\/+/, '')
+  if (cleanRel === '') return undefined
+  const normFull = normalizePosixPath(`${normRoot}/${cleanRel}`)
+  const cwdPrefix = `${normCwd}/`
+  const matches = WINDOWS_DRIVE_RE.test(normCwd)
+    ? normFull.toLowerCase().startsWith(cwdPrefix.toLowerCase())
+    : normFull.startsWith(cwdPrefix)
+  if (!matches) return undefined
+  const rel = normFull.slice(cwdPrefix.length)
+  if (rel === '' || rel === '..' || rel.startsWith('../') || rel.includes('/../')) return undefined
+  return rel
+}
+
 /** Returns the first 1-based changed line number in the new file for a structured diff result. */
 export function firstDiffStartLine(result: GitDiffFileResult | undefined): number | undefined {
   if (result?.kind !== 'diff') return undefined

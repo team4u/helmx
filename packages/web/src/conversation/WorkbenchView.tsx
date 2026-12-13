@@ -575,6 +575,7 @@ function WorkbenchPluginTabPane({
   onDirtyChange?: (tabId: string, dirty: boolean) => void
 }) {
   const paneRef = useRef<HTMLDivElement | null>(null)
+  const conversations = useConversations()
   const { openTarget, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const handleDirtyChange = useCallback(
@@ -599,20 +600,24 @@ function WorkbenchPluginTabPane({
       const custom = event as CustomEvent<WorkbenchComposerInsertDetail | undefined>
       const detail = custom.detail
       if (detail === undefined || detail === null || typeof detail !== 'object') return
-      const targetConvId =
-        typeof detail.conversationId === 'number' && Number.isSafeInteger(detail.conversationId) && detail.conversationId > 0
-          ? detail.conversationId
-          : conversationId
+      if (detail.conversationId !== undefined && detail.conversationId !== conversationId) return
+      const authorizedAttachments = detail.attachments?.filter(
+        (att) =>
+          att.sourceConversationId === undefined ||
+          isArtifactLineageAuthorized(conversations, conversationId, att.sourceConversationId),
+      )
       event.preventDefault()
       const delivered = dispatchComposerInsert({
-        conversationId: targetConvId,
+        conversationId,
         ...(detail.references !== undefined ? { references: detail.references } : {}),
-        ...(detail.attachments !== undefined ? { attachments: detail.attachments } : {}),
+        ...(authorizedAttachments !== undefined && authorizedAttachments.length > 0
+          ? { attachments: authorizedAttachments }
+          : {}),
         ...(detail.insertText !== undefined ? { insertText: detail.insertText } : {}),
         focus: detail.focus ?? true,
       })
       if (!delivered) {
-        openTarget({ kind: 'conversation', conversationId: targetConvId })
+        openTarget({ kind: 'conversation', conversationId })
       }
       pushNotice({
         type: 'notification',
@@ -624,14 +629,11 @@ function WorkbenchPluginTabPane({
       const custom = event as CustomEvent<WorkbenchLocateEntryDetail | undefined>
       const detail = custom.detail
       if (detail === undefined || detail === null || typeof detail !== 'object') return
+      if (detail.conversationId !== undefined && detail.conversationId !== conversationId) return
       const entryId = typeof detail.entryId === 'string' ? detail.entryId.trim() : ''
       if (entryId === '') return
-      const targetConvId =
-        typeof detail.conversationId === 'number' && Number.isSafeInteger(detail.conversationId) && detail.conversationId > 0
-          ? detail.conversationId
-          : conversationId
       event.preventDefault()
-      openTarget({ kind: 'conversation', conversationId: targetConvId }, { highlightEntryId: entryId })
+      openTarget({ kind: 'conversation', conversationId }, { highlightEntryId: entryId })
     }
     el.addEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, handleComposerInsert)
     el.addEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, handleLocateEntry)
@@ -639,7 +641,7 @@ function WorkbenchPluginTabPane({
       el.removeEventListener(WORKBENCH_COMPOSER_INSERT_EVENT, handleComposerInsert)
       el.removeEventListener(WORKBENCH_LOCATE_ENTRY_EVENT, handleLocateEntry)
     }
-  }, [conversationId, openTarget, pushNotice, t])
+  }, [conversationId, conversations, openTarget, pushNotice, t])
 
   return (
     <div

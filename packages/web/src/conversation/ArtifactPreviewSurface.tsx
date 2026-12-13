@@ -1,7 +1,7 @@
 import { useCallback, useMemo, type DragEvent, type ReactNode } from 'react'
 import type { PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, useStoreActions } from '../lib/store-context.js'
+import { useConversations, usePrimaryTarget, useStoreActions } from '../lib/store-context.js'
 import { dispatchComposerInsert } from './composer-insert-bridge.js'
 import {
   PreviewShell,
@@ -39,6 +39,7 @@ export function ArtifactPreview({
 }: ArtifactPreviewProps): ReactNode {
   const { t } = useWebLocale()
   const conversations = useConversations()
+  const primaryTarget = usePrimaryTarget()
   const { openTarget, pushNotice } = useStoreActions()
   const preview = useArtifactPreview({ artifactId, conversationId })
 
@@ -64,7 +65,10 @@ export function ArtifactPreview({
         }
       : { kind: 'surface', surfaceKind: 'artifact' }
 
-  const targetConvId = conversationId ?? preview.meta?.conversationId
+  const targetConvId =
+    primaryTarget.kind === 'conversation'
+      ? primaryTarget.conversationId
+      : (conversationId ?? preview.meta?.conversationId)
   const canDeliver = targetConvId !== undefined && targetConvId > 0
 
   const handleReferenceToComposer = useCallback(() => {

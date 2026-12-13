@@ -1,6 +1,8 @@
 /** Pure domain unit tests for the unified right-stage tab group model. */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { createWebTranslator } from '../src/i18n/catalog.js'
+import { groupUiContributions } from '../src/lib/types.js'
 import {
   activateRightStageTab,
   activeRightConversationId,
@@ -42,6 +44,14 @@ import {
   type RememberedTabRightStage,
   type RightStageState,
 } from '../src/lib/right-stage-model.js'
+import {
+  buildRightStageTabStripItems,
+  resolveEffectiveRightWorkbenchConvId,
+  resolveRightFrameLabel,
+  resolveRightFrameParentInfo,
+  resolveRightFrameSwapEligibility,
+  resolveRightFrameSwapTooltip,
+} from '../src/conversation/right-stage-view-model.js'
 import type { RightStageFrame } from '../src/lib/types.js'
 
 test('right-stage-model 帧键映射（含扁平工作台、文件、产物、会话与中心帧）', () => {
@@ -505,4 +515,99 @@ test('reorderRightStageTab 重排标签顺序并保留 activeKey/mru/previewKey�
   // closeRightStageTabsToRight respects the reordered visual sequence.
   const closedRight = closeRightStageTabsToRight(moved, 'wb:primary:artifacts')
   assert.deepEqual(closedRight.tabs.map(rightStageFrameKey), ['file:1:README.md', 'wb:primary:artifacts'])
+})
+
+test('right-stage-view-model 跨会话锁定、子任务父上下文提示与左右交换守卫', () => {
+  const en = createWebTranslator('en')
+  const groupedUi = groupUiContributions([])
+  const conversations = [
+    {
+      id: 10,
+      profileId: 'code',
+      title: 'Parent Task',
+      createdAt: 1,
+      updatedAt: 1,
+      status: 'done' as const,
+      lastEntryId: 1,
+      entryCount: 1,
+      unread: false,
+      completionSeq: 0,
+      tags: [],
+    },
+    {
+      id: 11,
+      profileId: 'code',
+      title: 'Subtask A',
+      parentConversationId: 10,
+      createdAt: 2,
+      updatedAt: 2,
+      status: 'running' as const,
+      lastEntryId: 1,
+      entryCount: 1,
+      unread: false,
+      completionSeq: 0,
+      tags: [],
+    },
+  ]
+
+  // 1) rightLocked 为 true 时固定未显式绑定 conversationId 的工作台，并在切到其他主会话后显示 #lockedConv · Artifacts
+  const unscopedWb: RightStageFrame = { kind: 'workbench', tab: 'artifacts' }
+  assert.equal(
+    resolveEffectiveRightWorkbenchConvId({
+      frame: unscopedWb,
+      primaryConversationId: 20,
+      rightLocked: true,
+      lockedWorkbenchConversationId: 10,
+    }),
+    10,
+  )
+  assert.equal(
+    resolveRightFrameLabel({
+      frame: unscopedWb,
+      conversations,
+      primaryConversationId: 20,
+      rightLocked: true,
+      lockedWorkbenchConversationId: 10,
+      groupedUi,
+      locale: 'en',
+      t: en,
+    }),
+    '#10 · Artifacts',
+  )
+
+  // 2) 子任务在右屏标签条暴露父上下文归属与父对话标题
+  const subtaskFrame: RightStageFrame = { kind: 'conversation', conversationId: 11 }
+  assert.deepEqual(resolveRightFrameParentInfo(subtaskFrame, conversations), {
+    parentId: 10,
+    label: '#10 Parent Task',
+  })
+  const items = buildRightStageTabStripItems({
+    rightStage: openRightStageTab(EMPTY_RIGHT_STAGE, subtaskFrame),
+    conversations,
+    primaryConversationId: 20,
+    groupedUi,
+    locale: 'en',
+    t: en,
+  })
+  assert.match(items[0]?.title ?? '', /Subtask of #10 Parent Task/)
+
+  // 3) 左右交换合法性与脏态保护
+  const wbEligibility = resolveRightFrameSwapEligibility({ frame: unscopedWb })
+  assert.equal(wbEligibility.eligible, false)
+  assert.equal(wbEligibility.reason, 'unsupported')
+  assert.match(resolveRightFrameSwapTooltip(wbEligibility, en), /cannot be swapped/)
+
+  const dirtyEligibility = resolveRightFrameSwapEligibility({
+    frame: subtaskFrame,
+    primaryDirty: true,
+    rightDirty: false,
+  })
+  assert.equal(dirtyEligibility.eligible, false)
+  assert.equal(dirtyEligibility.reason, 'dirty')
+  assert.match(resolveRightFrameSwapTooltip(dirtyEligibility, en), /unsaved edits/)
+
+  assert.deepEqual(
+    resolveRightFrameSwapEligibility({ frame: subtaskFrame, primaryDirty: false, rightDirty: false }),
+    { eligible: true },
+  )
 })
