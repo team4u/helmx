@@ -161,7 +161,7 @@
   padding: 8px 10px;
   text-align: center;
   font-size: 11.5px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 /* 多选下拉框专用快捷条与搜索框 */
@@ -276,6 +276,11 @@
 .helmx-select-option-icon {
   flex-shrink: 0;
   color: var(--fg-subtle);
+}
+
+.helmx-select-option[data-highlighted] .helmx-select-option-icon,
+.helmx-select-option[data-state='checked'] .helmx-select-option-icon {
+  color: var(--fg-muted);
 }
 
 .helmx-select-option-label {
