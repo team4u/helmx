@@ -1,7 +1,8 @@
 /**
  * Pure helpers for the one-handed mobile bottom navigation bar (`<= 860px`):
- * - Maps every `ResolvedTarget` unambiguously to one of the 5 bottom destinations
- *   (`conversations` | `tasks` | `new` | `apps` | `settings`);
+ * - Maps every `ResolvedTarget` unambiguously to one of the 4 destination buckets
+ *   (`conversations` | `tasks` | `new` | `more`) alongside the center `Tabs` switcher;
+ * - Formats the center tab count (`0..99`, `99+`, empty state);
  * - Resolves one-tap target switching using workspace tabs MRU + live conversations;
  * - Derives honest per-tab status lights without duplicating badges across tabs;
  * - Provides pure predicates for soft-keyboard detection (`visualViewport` shrink,
@@ -15,7 +16,24 @@ import type { ResolvedTarget } from '../lib/types.js'
 import type { GlobalAttentionIndicator, ScreenEntriesAttentionIndicator } from './attention-model.js'
 import { buildWorkspaceTabMruKeys, resolveWorkspaceTabTarget, type WorkspaceTabsControllerState } from './workspace-tabs-model.js'
 
-export type MobileBottomNavTab = 'conversations' | 'tasks' | 'new' | 'apps' | 'settings'
+export type MobileBottomNavTab = 'conversations' | 'tasks' | 'new' | 'more'
+
+export interface MobileNavTabCountMeta {
+  readonly text: string
+  readonly overflow: boolean
+  readonly empty: boolean
+}
+
+export function formatMobileNavTabCount(count: number): MobileNavTabCountMeta {
+  if (!Number.isFinite(count) || count <= 0) {
+    return { text: '0', overflow: false, empty: true }
+  }
+  const normalized = Math.floor(count)
+  if (normalized > 99) {
+    return { text: '99+', overflow: true, empty: false }
+  }
+  return { text: String(normalized), overflow: false, empty: false }
+}
 
 /** Minimum viewport height delta (px) treated as an open software keyboard on mobile. */
 export const MOBILE_KEYBOARD_SHRINK_THRESHOLD_PX = 120
@@ -41,10 +59,8 @@ export function activeMobileBottomNavTab(target: ResolvedTarget): MobileBottomNa
       return 'tasks'
     case 'agent':
       return 'new'
-    case 'screen':
-      return 'apps'
     default:
-      return 'settings'
+      return 'more'
   }
 }
 
@@ -124,7 +140,7 @@ export function resolveMobileMruOpenTarget(
 export interface MobileBottomNavBadges {
   readonly conversationsTone: StatusLightTone | null
   readonly tasksTone: StatusLightTone | null
-  readonly appsTone: StatusLightTone | null
+  readonly moreTone: StatusLightTone | null
 }
 
 /**
@@ -134,16 +150,18 @@ export interface MobileBottomNavBadges {
  *   not already viewing Tasks overview;
  * - `conversations`: surfaces unviewed completed replies (`done`) or running chats when
  *   currently outside the Conversations tab (and not already indicated solely on Tasks);
- * - `apps`: surfaces unviewed plugin screen attention (`screenAttention.tone`).
+ * - `more`: surfaces unviewed plugin screen attention (`screenAttention.tone`) when not
+ *   currently viewing a plugin screen.
  */
 export function resolveMobileBottomNavBadges(input: {
   activeTab: MobileBottomNavTab
+  primaryTarget?: ResolvedTarget
   attention: GlobalAttentionIndicator
   screenAttention: ScreenEntriesAttentionIndicator
   profiles?: ReadonlyArray<Profile>
   plugins?: ReadonlyArray<{ id: string } & PluginActivityLike>
 }): MobileBottomNavBadges {
-  const { activeTab, attention, screenAttention } = input
+  const { activeTab, primaryTarget, attention, screenAttention } = input
   let tasksTone: StatusLightTone | null = null
   if (activeTab !== 'tasks' && attention.totalCount > 0) {
     if (attention.needsAttentionCount > 0) {
@@ -164,13 +182,15 @@ export function resolveMobileBottomNavBadges(input: {
     }
   }
 
-  const appsTone: StatusLightTone | null =
-    activeTab !== 'apps' && screenAttention.tone !== null ? screenAttention.tone : null
+  const isViewingScreen =
+    primaryTarget !== undefined ? primaryTarget.kind === 'screen' : activeTab === 'more'
+  const moreTone: StatusLightTone | null =
+    !isViewingScreen && screenAttention.tone !== null ? screenAttention.tone : null
 
   return {
     conversationsTone,
     tasksTone,
-    appsTone,
+    moreTone,
   }
 }
 

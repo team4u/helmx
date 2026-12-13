@@ -609,7 +609,8 @@ function HelmxShellInner({
     saveModalDockRatio(ratio)
   }, [])
   const isMobileDrawerOpen = isDrawerViewport && sidebarOpen
-  const canOpenMobileTabSwitcher = isDrawerViewport && !homeLandingPending && hasWorkspaceTabs
+  const canSwipeOpenMobileTabSwitcher = isDrawerViewport && !homeLandingPending && hasWorkspaceTabs
+  const canKeepMobileTabSwitcher = isDrawerViewport && !homeLandingPending
   const openMobileSidebar = useCallback(() => {
     setMobileTabSwitcherOpen(false)
     setSidebarOpen(true)
@@ -669,7 +670,7 @@ function HelmxShellInner({
       !mobileBottomNavMenuOpen,
     sidebarOpen,
     tabSwitcherOpen: mobileTabSwitcherOpen,
-    canOpenTabSwitcher: canOpenMobileTabSwitcher,
+    canOpenTabSwitcher: canSwipeOpenMobileTabSwitcher,
     onOpenSidebar: openMobileSidebar,
     onCloseSidebar: closeMobileSidebar,
     onOpenTabSwitcher: openMobileTabSwitcherBySwipe,
@@ -729,10 +730,10 @@ function HelmxShellInner({
   }, [isDrawerViewport, sidebarOpen])
 
   useEffect(() => {
-    if (!canOpenMobileTabSwitcher && mobileTabSwitcherOpen) {
+    if (!canKeepMobileTabSwitcher && mobileTabSwitcherOpen) {
       setMobileTabSwitcherOpen(false)
     }
-  }, [canOpenMobileTabSwitcher, mobileTabSwitcherOpen])
+  }, [canKeepMobileTabSwitcher, mobileTabSwitcherOpen])
 
   // Close-time focus return to the hamburger, shared by the synchronous close effect and the
   // deferred Radix onCloseAutoFocus. Navigation closes opt out entirely (the navigation target
@@ -929,6 +930,7 @@ function HelmxShellInner({
               <MobileWorkspaceTabControls
                 open={mobileTabSwitcherOpen}
                 onOpenChange={handleMobileTabSwitcherOpenChange}
+                hideTopbarTabCount={showMobileBottomNav}
                 portalContainer={shellEl}
                 onCloseAutoFocus={handleMobileTabSwitcherCloseAutoFocus}
               >
@@ -995,6 +997,8 @@ function HelmxShellInner({
           <ModalMinimizedBar />
           {showMobileBottomNav && (
             <MobileBottomNav
+              tabSwitcherOpen={mobileTabSwitcherOpen}
+              onOpenTabSwitcher={() => handleMobileTabSwitcherOpenChange(true)}
               onOpenConversationsDrawer={openMobileSidebar}
               onMenuOpenChange={setMobileBottomNavMenuOpen}
               portalContainer={shellEl}

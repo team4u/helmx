@@ -56,6 +56,8 @@ export interface MobileWorkspaceTabControlsProps {
   open?: boolean
   /** Controlled open state change callback. */
   onOpenChange?: (open: boolean) => void
+  /** Hide the injected topbar `[N]` button when the mobile bottom bar surfaces tab count. */
+  hideTopbarTabCount?: boolean
   /** Optional portal mount container (e.g. host shell so swipe-to-close bubbles cleanly). */
   portalContainer?: HTMLElement | null
   /** Optional Radix close-focus hook forwarded to `<TabSwitcherDialog>`. */
@@ -68,6 +70,7 @@ export function MobileWorkspaceTabControls({
   children,
   open: controlledOpen,
   onOpenChange: onOpenChangeProp,
+  hideTopbarTabCount = false,
   portalContainer,
   onCloseAutoFocus,
   inlineDialog,
@@ -115,14 +118,15 @@ export function MobileWorkspaceTabControls({
   })
 
   const tabCount = workspaceTabs.strip.tabs.length
-  const showMobileTabs = isMobileViewport && !homeLandingPending && tabCount > 0
+  const canShowSwitcher = isMobileViewport && !homeLandingPending
+  const showTopbarTabButton = canShowSwitcher && !hideTopbarTabCount && tabCount > 0
 
   useEffect(() => {
-    if (!showMobileTabs && switcherOpen) {
+    if (!canShowSwitcher && switcherOpen) {
       pendingCloseKeysRef.current = null
       setSwitcherOpen(false)
     }
-  }, [showMobileTabs, switcherOpen, setSwitcherOpen])
+  }, [canShowSwitcher, switcherOpen, setSwitcherOpen])
 
   // Dismiss the tab switcher unobstructed when a close-guard veto activates a dirty tab
   // (single close or Close others) so its <ConfirmDialog> renders cleanly without overlay clash.
@@ -186,10 +190,10 @@ export function MobileWorkspaceTabControls({
 
   const backgroundStatus = useMemo(
     () =>
-      showMobileTabs
+      showTopbarTabButton
         ? resolveBackgroundTabsStatusLight(workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey)
         : null,
-    [showMobileTabs, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
+    [showTopbarTabButton, workspaceTabs.strip.tabs, workspaceTabs.strip.activeKey],
   )
 
   const newTopicProfileId = useMemo(
@@ -287,7 +291,7 @@ export function MobileWorkspaceTabControls({
   ])
 
   const mobileTabButton = useMemo<ReactNode>(() => {
-    if (!showMobileTabs) return null
+    if (!showTopbarTabButton) return null
     const ariaLabel = t('shell.tabs.mobileSwitcherAria', { count: tabCount })
     return (
       <TabCountButton
@@ -301,7 +305,7 @@ export function MobileWorkspaceTabControls({
         onClick={() => setSwitcherOpen(true)}
       />
     )
-  }, [showMobileTabs, tabCount, backgroundStatus, switcherOpen, setSwitcherOpen, t])
+  }, [showTopbarTabButton, tabCount, backgroundStatus, switcherOpen, setSwitcherOpen, t])
 
   const topbarTrailing = useMemo<ReactNode>(() => {
     if (!focusMode) return mobileTabButton
@@ -460,7 +464,7 @@ export function MobileWorkspaceTabControls({
   return (
     <ScreenTopbarTrailingContext.Provider value={topbarTrailing}>
       {children}
-      {showMobileTabs && (
+      {canShowSwitcher && (
         <TabSwitcherDialog
           open={switcherOpen}
           onOpenChange={setSwitcherOpen}

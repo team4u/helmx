@@ -304,6 +304,9 @@ button, a, input, select, textarea { touch-action: manipulation; }
     .mobile-bottom-nav-btn.active:hover {
       color: var(--accent);
     }
+    .mobile-bottom-nav-tabs:hover .mobile-bottom-nav-tabs-pill {
+      border-color: var(--border-focus);
+    }
   }
   .mobile-bottom-nav-icon {
     position: relative;
@@ -319,21 +322,64 @@ button, a, input, select, textarea { touch-action: manipulation; }
     right: -3px;
     pointer-events: none;
   }
-  .mobile-bottom-nav-create-pill {
+  .mobile-bottom-nav-tabs-pill {
+    position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 34px;
+    min-width: 40px;
     height: 24px;
+    padding: 0 8px;
     border-radius: var(--radius-pill);
-    background: var(--bg-muted);
+    background: var(--bg-elevated);
     color: var(--fg);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-strong);
+    box-shadow: var(--shadow-sm);
+    box-sizing: border-box;
+    transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease,
+      color var(--dur-fast) ease, transform 100ms var(--ease-out);
   }
-  .mobile-bottom-nav-btn.active .mobile-bottom-nav-create-pill {
+  .mobile-bottom-nav-tabs.is-empty .mobile-bottom-nav-tabs-pill {
+    background: var(--bg-muted);
+    border-color: var(--border);
+    color: var(--fg-muted);
+    box-shadow: none;
+  }
+  .mobile-bottom-nav-tabs.active .mobile-bottom-nav-tabs-pill,
+  .mobile-bottom-nav-tabs[aria-pressed='true'] .mobile-bottom-nav-tabs-pill {
     background: var(--nav-active-bg);
     color: var(--accent);
     border-color: var(--border-focus);
+  }
+  .mobile-bottom-nav-tabs:active .mobile-bottom-nav-tabs-pill {
+    transform: scale(0.96);
+  }
+  .mobile-bottom-nav-tabs-frame {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 17px;
+    height: 17px;
+    padding: 0 3px;
+    border: 1.5px solid currentColor;
+    border-radius: 4.5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    box-sizing: border-box;
+  }
+  .mobile-bottom-nav-tabs-frame.is-overflow {
+    min-width: 22px;
+    padding: 0 2px;
+    font-size: 9.5px;
+    letter-spacing: -0.04em;
+  }
+  .mobile-bottom-nav-tabs-dot {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    pointer-events: none;
   }
   .mobile-bottom-nav-label {
     font-size: 10.5px;
@@ -346,6 +392,23 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .mobile-bottom-nav-menu-count {
     font-size: 11px;
     color: var(--fg-muted);
+  }
+  .helmx-dropdown-content.pane-more-popover.mobile-bottom-nav-menu {
+    width: min(248px, calc(100vw - 16px));
+    min-width: min(196px, calc(100vw - 16px));
+    max-width: calc(100vw - 16px);
+    max-height: min(
+      65dvh,
+      calc(100dvh - var(--mobile-bottom-nav-h, 52px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      var(--radix-dropdown-menu-content-available-height, 65dvh)
+    );
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
+  }
+  .mobile-bottom-nav-menu .helmx-dropdown-item {
+    min-height: 36px;
   }
   .helmx-shell.has-mobile-bottom-nav .composer-shell {
     padding-bottom: 8px;
