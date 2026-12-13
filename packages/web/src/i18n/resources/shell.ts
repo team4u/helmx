@@ -18,9 +18,58 @@ export const shellMessages = {
     en: 'The page refreshes automatically once the connection recovers.',
     'zh-CN': '连接恢复后会自动刷新。',
   },
+  'shell.connection.offline': {
+    en: 'Network offline — waiting for connection',
+    'zh-CN': '网络已断开，等待恢复连接',
+  },
+  'shell.connection.offlineHint': {
+    en: 'Live sync will resume automatically once back online.',
+    'zh-CN': '恢复联网后将自动重连并同步最新状态。',
+  },
+  'shell.connection.autoSyncHint': {
+    en: 'Live updates resume automatically once reconnected.',
+    'zh-CN': '恢复连接后将自动同步最新状态。',
+  },
+  'shell.connection.reconnectingAttempt': {
+    en: 'Auto-reconnecting (attempt #{attempt})…',
+    'zh-CN': '正在自动重连（第 {attempt} 次尝试）…',
+  },
+  'shell.connection.reconnectNow': { en: 'Reconnect now', 'zh-CN': '立即重连' },
+  'shell.connection.restoredResumed': {
+    en: 'Live connection restored · missed updates synced',
+    'zh-CN': '实时连接已恢复 · 已同步断线期间更新',
+  },
+  'shell.connection.restoredSnapshot': {
+    en: 'Live connection restored · workspace synced',
+    'zh-CN': '实时连接已恢复 · 状态已重新同步',
+  },
   'shell.nav.toggleNav': { en: 'Toggle navigation bar', 'zh-CN': '切换导航栏' },
   'shell.nav.closeNav': { en: 'Close navigation bar', 'zh-CN': '关闭导航栏' },
   'shell.nav.skipToMain': { en: 'Skip to main content', 'zh-CN': '跳到主内容' },
+  'shell.focusMode.enter': { en: 'Focus mode', 'zh-CN': '专注模式' },
+  'shell.focusMode.enterWithShortcut': { en: 'Enter focus mode ({shortcut})', 'zh-CN': '进入专注模式 ({shortcut})' },
+  'shell.focusMode.exit': { en: 'Exit focus', 'zh-CN': '退出专注' },
+  'shell.focusMode.exitWithShortcut': { en: 'Exit focus mode ({shortcut})', 'zh-CN': '退出专注模式 ({shortcut})' },
+  'shell.focusMode.toggle': { en: 'Toggle focus mode', 'zh-CN': '切换专注模式' },
+  'shell.focusMode.shortcutDesc': {
+    en: 'Hide sidebars, tabs, and split panes for distraction-free focus',
+    'zh-CN': '隐藏侧栏、标签栏与分屏，进入无干扰专注阅读与写作',
+  },
+  'shell.mobileNav.ariaLabel': { en: 'Mobile bottom navigation', 'zh-CN': '移动端底部导航' },
+  'shell.mobileNav.conversations': { en: 'Chats', 'zh-CN': '会话' },
+  'shell.mobileNav.conversationsAria': { en: 'Conversations', 'zh-CN': '会话列表' },
+  'shell.mobileNav.tasks': { en: 'Tasks', 'zh-CN': '任务' },
+  'shell.mobileNav.tasksAria': { en: 'Tasks overview', 'zh-CN': '任务总览' },
+  'shell.mobileNav.new': { en: 'New', 'zh-CN': '新建' },
+  'shell.mobileNav.newAria': { en: 'New topic', 'zh-CN': '新建话题' },
+  'shell.mobileNav.apps': { en: 'Apps', 'zh-CN': '应用' },
+  'shell.mobileNav.appsAria': { en: 'Apps and views', 'zh-CN': '应用与视图' },
+  'shell.mobileNav.settings': { en: 'Settings', 'zh-CN': '设置' },
+  'shell.mobileNav.settingsAria': { en: 'Settings and tools', 'zh-CN': '设置与工具' },
+  'shell.mobileNav.openFullDrawer': { en: 'Open navigation drawer', 'zh-CN': '打开完整导航栏' },
+  'shell.mobileNav.noApps': { en: 'No views available', 'zh-CN': '暂无可用视图' },
+  'shell.mobileNav.commandPalette': { en: 'Command palette', 'zh-CN': '命令面板' },
+  'shell.mobileNav.toggleTheme': { en: 'Switch theme', 'zh-CN': '切换主题' },
   'shell.tabs.ariaLabel': { en: 'Open workspace tabs', 'zh-CN': '已打开的工作区标签页' },
   'shell.tabs.close': { en: 'Close', 'zh-CN': '关闭' },
   'shell.tabs.closeOthers': { en: 'Close others', 'zh-CN': '关闭其他标签页' },
@@ -53,6 +102,15 @@ export const shellMessages = {
   'shell.split.viewsSection': { en: 'Views', 'zh-CN': '视图' },
   'shell.split.overviewItem': { en: 'Tasks overview', 'zh-CN': '任务总览' },
   'shell.split.searchAny': { en: 'Search & open in right panel…', 'zh-CN': '搜索并分屏打开…' },
+  'shell.split.swapLeftRight': { en: 'Swap left and right panes', 'zh-CN': '交换左右分屏' },
+  'shell.split.swapBlockedDirtyTitle': {
+    en: 'Save or clear unsaved draft before swapping panes',
+    'zh-CN': '交换分屏前请先保存或清空未提交草稿',
+  },
+  'shell.split.swapBlockedDirtyBody': {
+    en: 'The pane has unsubmitted edits that would be discarded when moving between primary and split.',
+    'zh-CN': '当前面板存在未保存或未发送的编辑，直接左右交换可能导致草稿丢失。',
+  },
   'shell.split.resizeAria': { en: 'Resize split panes', 'zh-CN': '调整分屏宽度' },
   'shell.split.resizeHint': {
     en: 'Drag to resize split panes (double-click to reset)',
@@ -144,6 +202,23 @@ export const shellMessages = {
     'zh-CN': '确定删除选中的 {count} 个会话吗？',
   },
   'shell.batch.deleteConfirmDesc': { en: 'This action cannot be undone.', 'zh-CN': '此操作无法撤销。' },
+  'shell.batch.deleteConfirmAria': { en: 'Deletion impact summary', 'zh-CN': '删除影响范围' },
+  'shell.batch.deleteImpactSubtrees': {
+    en: 'Includes {count} derived sub-conversation(s) that will also be deleted.',
+    'zh-CN': '包含 {count} 个派生子会话，将一并删除。',
+  },
+  'shell.batch.deleteImpactActive': {
+    en: '{count} conversation(s) currently running will be aborted.',
+    'zh-CN': '其中 {count} 个会话仍在运行，将被中止。',
+  },
+  'shell.batch.deleteImpactPendingAsks': {
+    en: '{count} pending approval(s) will be cancelled.',
+    'zh-CN': '将取消 {count} 个待处理审批。',
+  },
+  'shell.batch.deleteImpactScopeNote': {
+    en: 'Removes conversation history and uploaded attachments/artifacts. Workspace files on disk are not deleted.',
+    'zh-CN': '将永久移除会话记录与上传附件/产物，不会删除磁盘工作区文件。',
+  },
   'shell.batch.deleteConfirmButton': { en: 'Delete conversation', 'zh-CN': '删除会话' },
   'shell.batch.bulkDeleteCompleted': { en: 'Bulk delete completed', 'zh-CN': '批量删除完成' },
   'shell.batch.bulkDeleteCompletedBody': {
@@ -393,6 +468,31 @@ export const shellMessages = {
   'shell.archive.partialTitle': { en: 'Bulk {verb} partially failed', 'zh-CN': '批量{verb}部分失败' },
   'shell.archive.partialBody': { en: '{fulfilled} succeeded, {rejected} failed', 'zh-CN': '成功 {fulfilled} 个，失败 {rejected} 个' },
   'shell.archive.errorSuffix': { en: ': {error}', 'zh-CN': '：{error}' },
+  'shell.archive.undoMissingTitle': { en: 'Cannot undo', 'zh-CN': '无法撤销' },
+  'shell.archive.undoMissingBody': { en: 'Conversation #{id} no longer exists', 'zh-CN': '会话 #{id} 已不存在' },
+  'shell.archive.undoAlreadyChangedTitle': { en: 'Archive state already changed', 'zh-CN': '归档状态已变更' },
+  'shell.archive.undoAlreadyChangedBody': {
+    en: 'Conversation #{id} was already updated elsewhere',
+    'zh-CN': '会话 #{id} 已在其他位置被更新',
+  },
+  'shell.archive.undoFailedTitle': { en: 'Failed to undo', 'zh-CN': '撤销失败' },
+  'shell.archive.undoCompletedTitle': { en: 'Undid {verb}', 'zh-CN': '已撤销{verb}' },
+  'shell.archive.undoCompletedSingleBody': {
+    en: 'Conversation #{id} restored to the agent list',
+    'zh-CN': '会话 #{id} 已恢复至智能体列表',
+  },
+  'shell.archive.undoReArchivedSingleBody': {
+    en: 'Conversation #{id} moved back to Archived',
+    'zh-CN': '会话 #{id} 已重新移入「已归档」',
+  },
+  'shell.archive.undoBatchNothingLeft': {
+    en: 'Selected conversations were already updated or deleted',
+    'zh-CN': '相关会话已被更新或删除，无需撤销',
+  },
+  'shell.archive.undoBatchSkippedSuffix': {
+    en: ' ({skipped} already changed or deleted)',
+    'zh-CN': '（另有 {skipped} 个已变更或删除）',
+  },
 
   // Quiet browser notifications (root-tree completion / waiting drafts)
   'shell.quiet.completedTitle': { en: 'Helmx conversation completed', 'zh-CN': 'Helmx 会话已完成' },

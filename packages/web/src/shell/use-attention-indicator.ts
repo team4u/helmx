@@ -171,18 +171,11 @@ export function useViewsSpaceAttention(): ScreenEntriesAttentionIndicator {
   return useScreenEntriesAttention(entries)
 }
 
-/**
- * 移动端折叠汉堡按钮全态势 Hook：
- * 在 `useGlobalAttention()`（会话视野外态势）之上，叠加所有声明了 `workspaceTabs.itemStatus`
- * 或 `sidebar.item` `badge` 的插件侧栏入口视野外状态，并自洽按需加载对应 public doc
- * （不依赖移动端侧栏抽屉展开；Activity Rail 对话空间按钮仍继续消费纯粹的 `useGlobalAttention()`）。
- */
-export function useMobileNavAttention(): MobileNavAttentionIndicator {
+export function useAllScreenEntriesAttention(): ScreenEntriesAttentionIndicator {
   const groupedUi = useGroupedUi()
   const conversations = useConversations()
-  const { locale, t } = useWebLocale()
+  const { locale } = useWebLocale()
   const { sidebarViews } = useUiPreferences()
-  const { indicator: conversationIndicator } = useGlobalAttention()
 
   const entries = useMemo<MobileNavScreenEntry[]>(() => {
     const quickEntries = extractRailQuickEntries(
@@ -202,7 +195,19 @@ export function useMobileNavAttention(): MobileNavAttentionIndicator {
     return toMobileNavScreenEntries([...quickEntries, ...viewEntries])
   }, [groupedUi.sidebarItems, groupedUi.screens, conversations, locale, sidebarViews])
 
-  const screenAttention = useScreenEntriesAttention(entries)
+  return useScreenEntriesAttention(entries)
+}
+
+/**
+ * 移动端折叠汉堡按钮全态势 Hook：
+ * 在 `useGlobalAttention()`（会话视野外态势）之上，叠加所有声明了 `workspaceTabs.itemStatus`
+ * 或 `sidebar.item` `badge` 的插件侧栏入口视野外状态，并自洽按需加载对应 public doc
+ * （不依赖移动端侧栏抽屉展开；Activity Rail 对话空间按钮仍继续消费纯粹的 `useGlobalAttention()`）。
+ */
+export function useMobileNavAttention(): MobileNavAttentionIndicator {
+  const { t } = useWebLocale()
+  const { indicator: conversationIndicator } = useGlobalAttention()
+  const screenAttention = useAllScreenEntriesAttention()
 
   return useMemo(
     () => mergeConversationAndScreenAttention(conversationIndicator, screenAttention, t),

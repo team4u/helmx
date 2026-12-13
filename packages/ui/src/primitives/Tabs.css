@@ -275,6 +275,13 @@
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   color: var(--fg-muted);
-  opacity: 0.85;
   line-height: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-btn,
+  .segmented-control-btn,
+  .tabs-pill {
+    transition: none;
+  }
 }

@@ -123,6 +123,37 @@ export const conversationMessages = {
     'zh-CN': '清除该会话的报错状态、侧栏状态灯与待关注提醒；下次失败会重新出现',
   },
   'conv.turnFailed.ignoreFailedTitle': { en: 'Failed to dismiss the error', 'zh-CN': '忽略报错未成功' },
+  'conv.turnFailed.hintAuth': {
+    en: 'Model authentication or API key failed. Check your provider credentials before retrying.',
+    'zh-CN': '模型鉴权或 API 密钥校验失败，请先检查凭据或网关配置后重试。',
+  },
+  'conv.turnFailed.hintRateLimit': {
+    en: 'Upstream rate limit or quota reached. Wait briefly, or switch to another model.',
+    'zh-CN': '触发上游限流或配额限制，请稍等后重试，或切换其他模型。',
+  },
+  'conv.turnFailed.hintContextLimit': {
+    en: 'Context exceeded the model window limit. Compact context to continue without losing history.',
+    'zh-CN': '上下文长度超出模型上限，可先精简上下文再继续运行。',
+  },
+  'conv.turnFailed.hintNodeOffline': {
+    en: 'Execution node "{nodeId}" is offline or unreachable. Verify the node connection before retrying.',
+    'zh-CN': '执行节点「{nodeId}」当前离线或不可达，请检查节点状态后重试。',
+  },
+  'conv.turnFailed.hintNetwork': {
+    en: 'Temporary network or upstream interruption. Retrying continues from current progress.',
+    'zh-CN': '发生临时网络或上游服务中断，立即重试将从当前进度继续。',
+  },
+  'conv.turnFailed.hintModel': {
+    en: 'Model request failed. Verify model configuration or switch models before retrying.',
+    'zh-CN': '模型请求异常，请检查模型配置或切换模型后重试。',
+  },
+  'conv.turnFailed.actionCheckModels': { en: 'Models & credentials', 'zh-CN': '检查模型与凭据' },
+  'conv.turnFailed.actionInspectNode': { en: 'Inspect node', 'zh-CN': '查看节点' },
+  'conv.turnFailed.actionCompact': { en: 'Compact context', 'zh-CN': '精简上下文' },
+  'conv.turnFailed.actionSwitchModel': { en: 'Switch model', 'zh-CN': '切换模型' },
+  'conv.turnFailed.copyError': { en: 'Copy error', 'zh-CN': '复制错误' },
+  'conv.turnFailed.compactSubmitted': { en: 'Compaction submitted', 'zh-CN': '已提交精简上下文' },
+  'conv.turnFailed.compactFailedTitle': { en: 'Failed to compact context', 'zh-CN': '精简上下文失败' },
 
   // --- Timeline leading states -------------------------------------------------
   'conv.timeline.loadingHistory': { en: 'Loading history…', 'zh-CN': '正在加载历史…' },
@@ -215,6 +246,16 @@ export const conversationMessages = {
 
   // --- Conversation pane header / errors ---------------------------------------------
   'conv.pane.loadFailed': { en: 'Conversation #{id} failed to load: {error}', 'zh-CN': '会话 #{id} 加载失败：{error}' },
+  'conv.pane.retrying': { en: 'Retrying…', 'zh-CN': '正在重试…' },
+  'conv.pane.backToOverview': { en: 'Back to overview', 'zh-CN': '返回总览' },
+  'conv.pane.loadFailedOfflineHint': {
+    en: 'Live connection is currently unavailable; retry once connection recovers.',
+    'zh-CN': '当前实时连接不可用，可在连接恢复后重试。',
+  },
+  'conv.pane.loadFailedNotFoundHint': {
+    en: 'This conversation may have been deleted.',
+    'zh-CN': '该会话可能已被删除。',
+  },
   'conv.pane.loading': { en: 'Loading conversation #{id}…', 'zh-CN': '正在加载会话 #{id}…' },
   'conv.pane.actionFailedTitle': { en: '{title} failed', 'zh-CN': '{title}失败' },
   'conv.pane.conversationRenamed': { en: 'Conversation renamed', 'zh-CN': '已重命名会话' },
@@ -274,6 +315,27 @@ export const conversationMessages = {
   'conv.pane.contextReset': { en: 'Context reset', 'zh-CN': '上下文已重置' },
   'conv.pane.deleteConfirmTitle': { en: 'Delete conversation #{id}?', 'zh-CN': '确定删除会话 #{id} 吗？' },
   'conv.pane.deleteConfirmDesc': { en: 'This action cannot be undone.', 'zh-CN': '此操作无法撤销。' },
+  'conv.pane.deleteImpactTarget': { en: 'Target: #{id} {title}', 'zh-CN': '目标会话：#{id} {title}' },
+  'conv.pane.deleteImpactChildren': {
+    en: 'Cascade deletes {count} derived sub-conversation(s).',
+    'zh-CN': '将级联删除 {count} 个派生子会话。',
+  },
+  'conv.pane.deleteImpactActive': {
+    en: '{count} active run(s) will be aborted.',
+    'zh-CN': '其中 {count} 个正在运行的任务将被中止。',
+  },
+  'conv.pane.deleteImpactPendingAsks': {
+    en: '{count} pending approval(s) will be cancelled.',
+    'zh-CN': '将取消 {count} 个待处理审批。',
+  },
+  'conv.pane.deleteImpactArtifacts': {
+    en: 'Deletes {count} uploaded attachment(s)/artifact(s) unless shared with a fork.',
+    'zh-CN': '将删除 {count} 个上传附件/产物（未被分叉引用的部分）。',
+  },
+  'conv.pane.deleteImpactWorkspaceSafe': {
+    en: 'Conversation history is permanently removed; workspace files on disk are kept.',
+    'zh-CN': '会话历史将被永久清除，磁盘工作区文件不受影响。',
+  },
   'conv.pane.conversationDeleted': { en: 'Conversation deleted', 'zh-CN': '已删除会话' },
   'conv.pane.conversationDeletedBody': { en: 'Conversation #{id} deleted', 'zh-CN': '会话 #{id} 已删除' },
   'conv.pane.deleteFailed': { en: 'Failed to delete conversation', 'zh-CN': '删除会话失败' },

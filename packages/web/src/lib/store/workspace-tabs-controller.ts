@@ -13,6 +13,7 @@
 import type { ScreenBeforeTabCloseHandler, ScreenTabMetaUpdate, UiStateStore } from '@helmx/ui'
 import type { ConversationSummary, HelmxLocale, PluginSummary, UiPreferences } from '@helmx/protocol/browser'
 import { getComposerDirtySummary, subscribeComposerDirty } from '../../conversation/composer-dirty.js'
+import { getRightStageDirtyKeys } from '../../conversation/right-stage-dirty.js'
 import { isStandbyDraftDirty, standbyDraftKey, subscribeStandbyDrafts } from '../../conversation/standby-model.js'
 import { createWebTranslator } from '../../i18n/catalog.js'
 import { collectViewedScreenTargets } from '../../shell/screen-status-model.js'
@@ -40,6 +41,7 @@ import {
   rekeyPreCatalogScreenTabs,
   reopenClosedWorkspaceTab,
   reorderWorkspaceTab,
+  replaceWorkspaceTab,
   resolveLockedRightStageForTarget,
   resolvePrimaryNewTopicProfileId,
   resolveWorkspaceTabGroup,
@@ -53,6 +55,8 @@ import {
   type WorkspaceTabsControllerState,
 } from '../../shell/workspace-tabs-model.js'
 import {
+  activeRightStageFrame,
+  canPromoteRightFrame,
   closeRightStageTab,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
@@ -63,7 +67,9 @@ import {
   pruneRightStageFrames,
   pruneRightStageMemory,
   removeConversationFromRightStage,
+  replaceRightStageTab,
   restoreRememberedRightStage,
+  rightStageFrameAsResolvedTarget,
   rightStageFrameKey,
   rightStagePlacementAfterDroppingFrames,
   setRememberedTabRightStage,
@@ -519,11 +525,32 @@ export class StoreWorkspaceTabsController {
       : (intent.placement ??
         this.resolvePrimaryPlacement(nav, target, intent, { sameSlot, primaryChanged, replaceTabKey }))
 
+    const effectivePlacement =
+      nav.focusMode && primaryChanged && !sameSlot && placement !== null && !nav.rightLocked
+        ? {
+            stage: placement.stage,
+            collapsed: placement.stage.tabs.length > 0,
+            maximized: false,
+          }
+        : placement
+    const focusSnapshotPatch =
+      nav.focusMode && primaryChanged && !sameSlot && placement !== null && !nav.rightLocked
+        ? {
+            focusModeSnapshot: {
+              sidebarCollapsed: nav.focusModeSnapshot?.sidebarCollapsed ?? nav.sidebarCollapsed,
+              rightCollapsed: placement.collapsed,
+              rightMaximized: placement.maximized,
+              focusedPanel: placement.maximized ? ('split' as const) : ('primary' as const),
+            },
+          }
+        : {}
+
     this.store.runInBatch(() => {
       if (next !== state) this.deps.setWorkspaceTabs(next)
       this.deps.patchNav({
         primaryTarget: target,
-        ...(placement !== null ? rightStageNavPatch(placement) : {}),
+        ...(effectivePlacement !== null ? rightStageNavPatch(effectivePlacement) : {}),
+        ...focusSnapshotPatch,
         ...(intent.rightLocked !== undefined ? { rightLocked: intent.rightLocked } : {}),
         ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
         ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
@@ -549,6 +576,7 @@ export class StoreWorkspaceTabsController {
     const outgoingTabKey = this.tabKeyOf(nav.primaryTarget)
     const incomingTabKey = this.tabKeyOf(target)
     const live = this.liveRightStageEntry(nav)
+    const outgoingLive = this.resolvePreFocusRightStageEntry(nav, live)
 
     if (intent.promotedRightFrameKey !== undefined) {
       this.lockedAutoCollapsed = false
@@ -566,7 +594,7 @@ export class StoreWorkspaceTabsController {
     if (intent.external !== undefined) {
       this.lockedAutoCollapsed = false
       const { rightFrame } = intent.external
-      if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingTabKey, live)
+      if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingTabKey, outgoingLive)
       const base: RightStageState =
         sameSlot || nav.rightLocked
           ? nav.rightStage
@@ -615,7 +643,7 @@ export class StoreWorkspaceTabsController {
       return migrated.tabs.length > 0 ? rightStagePlacementAfterDroppingFrames(nav, migrated) : EMPTY_PLACEMENT
     }
 
-    this.rememberTabRightStage(outgoingTabKey, live)
+    this.rememberTabRightStage(outgoingTabKey, outgoingLive)
     if (replaceTabKey !== undefined && replaceTabKey !== incomingTabKey) {
       // A background tab's slot is replaced: its remembered stage migrates to the incoming tab.
       migrateMapKey(this.tabs.rightMemory, replaceTabKey, incomingTabKey)
@@ -719,14 +747,27 @@ export class StoreWorkspaceTabsController {
     }
   }
 
+  private resolvePreFocusRightStageEntry(
+    nav: NavSlice,
+    live: RememberedTabRightStage | undefined,
+  ): RememberedTabRightStage | undefined {
+    if (!nav.focusMode || nav.focusModeSnapshot === null) return live
+    if (nav.rightStage.tabs.length === 0) return undefined
+    return {
+      stage: nav.rightStage,
+      collapsed: nav.focusModeSnapshot.rightCollapsed,
+      maximized: nav.focusModeSnapshot.rightMaximized,
+    }
+  }
+
   /** All companion stages keyed by tab: non-active memory plus the active tab's live stage. */
   private snapshotRightByKey(): Map<string, RememberedTabRightStage> {
     const nav = this.store.getNavSlice()
     const map = new Map<string, RememberedTabRightStage>(this.tabs.rightMemory)
     const activeKey = this.tabKeyOf(nav.primaryTarget)
-    const live = this.liveRightStageEntry(nav)
-    if (live === undefined) map.delete(activeKey)
-    else map.set(activeKey, live)
+    const effective = this.resolvePreFocusRightStageEntry(nav, this.liveRightStageEntry(nav))
+    if (effective === undefined) map.delete(activeKey)
+    else map.set(activeKey, effective)
     return map
   }
 
@@ -1468,6 +1509,106 @@ export class StoreWorkspaceTabsController {
     )
   }
 
+  private finalizeSwapWithRightStage(frameKey: string): void {
+    if (this.disposed || !this.store.getAuthenticated()) return
+    const state = this.getState()
+    const nav = this.store.getNavSlice()
+    const frame = nav.rightStage.tabs.find((item) => rightStageFrameKey(item) === frameKey)
+    if (frame === undefined || !canPromoteRightFrame(frame)) return
+    const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
+    if (incomingPrimary === null || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+
+    const outgoingPrimary = nav.primaryTarget
+    const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(outgoingPrimary)
+    const nextTabs = replaceWorkspaceTab(
+      state,
+      outgoingKey,
+      incomingPrimary,
+      this.buildCatalog(),
+      {
+        mode: 'pinned',
+        dynamicMetaByKey: this.tabs.dynamicMeta,
+        dirtyStandbyTabKeys: this.collectDirtyStandbyTabKeys(state),
+      },
+    )
+    const nextRightStage = replaceRightStageTab(nav.rightStage, frameKey, outgoingPrimary, { mode: 'pinned' })
+    const incomingKey = this.tabKeyOf(incomingPrimary)
+
+    this.store.runInBatch(() => {
+      if (outgoingKey !== incomingKey) {
+        this.tabs.rightMemory.delete(outgoingKey)
+      }
+      this.tabs.rightMemory.delete(incomingKey)
+      this.lockedAutoCollapsed = false
+      if (nextTabs !== state) this.deps.setWorkspaceTabs(nextTabs)
+      this.deps.patchNav({
+        primaryTarget: incomingPrimary,
+        rightStage: nextRightStage,
+        rightCollapsed: false,
+        rightMaximized: false,
+        focusedPanel: 'primary',
+        workbenchParams: null,
+        ...(nav.focusMode ? { focusMode: false, focusModeSnapshot: null } : {}),
+      })
+      this.persistScene()
+    })
+  }
+
+  /**
+   * Swap the primary pane target with a swappable right-stage frame (`conversation` /
+   * `screen` / `overview` / `agent` / `settings`), enforcing dirty and close-guard checks
+   * before remounting either pane.
+   */
+  swapWithRightStage = (key?: string): void => {
+    const state = this.getState()
+    const nav = this.store.getNavSlice()
+    if (!nav.rightOpen) return
+    const frame =
+      key !== undefined
+        ? nav.rightStage.tabs.find((item) => rightStageFrameKey(item) === key)
+        : activeRightStageFrame(nav.rightStage)
+    if (frame === undefined || !canPromoteRightFrame(frame)) return
+    const frameKey = rightStageFrameKey(frame)
+    const incomingPrimary = rightStageFrameAsResolvedTarget(frame)
+    if (incomingPrimary === null || isDuplicateOfPrimaryTarget(incomingPrimary, nav.primaryTarget)) return
+
+    const t = createWebTranslator(this.store.getLocale())
+    if (getRightStageDirtyKeys().includes(frameKey)) {
+      this.store.pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('shell.split.swapBlockedDirtyTitle'),
+        body: t('shell.split.swapBlockedDirtyBody'),
+      })
+      return
+    }
+
+    const outgoingKey = state.strip.activeKey !== '' ? state.strip.activeKey : this.tabKeyOf(nav.primaryTarget)
+    const primaryTab = state.strip.tabs.find((tab) => tab.key === outgoingKey)
+    if (this.tabs.closeGuards.has(outgoingKey)) {
+      this.runCloseGuards(
+        [outgoingKey],
+        (allowed) => {
+          if (allowed.has(outgoingKey)) this.finalizeSwapWithRightStage(frameKey)
+        },
+      )
+      return
+    }
+    const hasDirtyPrimaryConversation =
+      nav.primaryTarget.kind === 'conversation' &&
+      getComposerDirtySummary().conversationIds.includes(nav.primaryTarget.conversationId)
+    if (primaryTab?.dirty === true || hasDirtyPrimaryConversation) {
+      this.store.pushNotice({
+        type: 'notification',
+        level: 'warning',
+        title: t('shell.split.swapBlockedDirtyTitle'),
+        body: t('shell.split.swapBlockedDirtyBody'),
+      })
+      return
+    }
+    this.finalizeSwapWithRightStage(frameKey)
+  }
+
   /** Public workspace-tab actions forwarded directly onto `HelmxStoreActions`. */
   get publicActions() {
     return {
@@ -1483,6 +1624,7 @@ export class StoreWorkspaceTabsController {
       reopenClosedWorkspaceTab: (key: string) => this.reopenClosedTab(key),
       reopenLastClosedWorkspaceTab: this.reopenLastClosedTab,
       moveWorkspaceTabToRightStage: this.moveTabToRightStage,
+      swapPrimaryAndRightTarget: this.swapWithRightStage,
     }
   }
 

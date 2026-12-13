@@ -267,6 +267,116 @@
   transform: rotate(180deg);
 }
 
+@keyframes helmxCopyIconPop {
+  0% {
+    transform: scale(0.8);
+  }
+  60% {
+    transform: scale(1.12);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.btn[data-copied='true'] {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+}
+
+.btn[data-copied='true'] > svg:first-child {
+  animation: helmxCopyIconPop var(--dur-normal) var(--ease-out);
+}
+
+.btn-ghost[data-copied='true'],
+.btn-inline[data-copied='true'] {
+  border-color: transparent;
+}
+
+.btn[data-copied='true']:focus-visible:not(:disabled),
+.btn-secondary[data-copied='true']:focus-visible:not(:disabled) {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
+.btn-ghost[data-copied='true']:focus-visible:not(:disabled),
+.btn-inline[data-copied='true']:focus-visible:not(:disabled) {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: transparent;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+.btn[data-copy-failed='true'] {
+  color: var(--err);
+  background: var(--err-bg);
+  border-color: var(--err-border);
+}
+
+.btn-ghost[data-copy-failed='true'],
+.btn-inline[data-copy-failed='true'] {
+  border-color: transparent;
+}
+
+.btn[data-copy-failed='true']:focus-visible:not(:disabled),
+.btn-secondary[data-copy-failed='true']:focus-visible:not(:disabled) {
+  color: var(--err);
+  background: var(--err-bg);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
+.btn-ghost[data-copy-failed='true']:focus-visible:not(:disabled),
+.btn-inline[data-copy-failed='true']:focus-visible:not(:disabled) {
+  color: var(--err);
+  background: var(--err-bg);
+  border-color: transparent;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
+@media (hover: hover) {
+  .btn[data-copied='true']:hover:not(:disabled),
+  .btn-secondary[data-copied='true']:hover:not(:disabled) {
+    color: var(--ok);
+    background: var(--ok-bg);
+    border-color: var(--ok-border);
+  }
+  .btn-ghost[data-copied='true']:hover:not(:disabled),
+  .btn-inline[data-copied='true']:hover:not(:disabled) {
+    color: var(--ok);
+    background: var(--ok-bg);
+    border-color: transparent;
+  }
+  .btn[data-copy-failed='true']:hover:not(:disabled),
+  .btn-secondary[data-copy-failed='true']:hover:not(:disabled) {
+    color: var(--err);
+    background: var(--err-bg);
+    border-color: var(--err-border);
+  }
+  .btn-ghost[data-copy-failed='true']:hover:not(:disabled),
+  .btn-inline[data-copy-failed='true']:hover:not(:disabled) {
+    color: var(--err);
+    background: var(--err-bg);
+    border-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn,
+  .helmx-copy-menu-chevron {
+    transition: none;
+  }
+  .btn:active:not(:disabled) {
+    transform: none;
+  }
+  .btn[data-copied='true'] > svg:first-child {
+    animation: none;
+  }
+}
+
 /* ==========================================================================
  * 统一响应式动作按钮标签折叠（<= 680px 容器或视口）：
  * 1. 隐藏 .pane-action-label，保留按钮 aria-label / title 无障碍语义；

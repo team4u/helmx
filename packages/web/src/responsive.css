@@ -11,7 +11,8 @@
 .version-banner { display: flex; align-items: center; gap: 8px; padding: 7px 16px; background: var(--ok-bg); border-bottom: 1px solid var(--ok-border); color: var(--ok); font-size: 12px; }
 .version-banner-text { flex: 1; min-width: 0; }
 .version-banner .btn { flex-shrink: 0; }
-.mobile-nav-toggle, .sidebar-backdrop, .mobile-sidebar-close { display: none; }
+.mobile-nav-toggle, .sidebar-backdrop, .mobile-sidebar-close, .mobile-bottom-nav { display: none; }
+:root[data-helmx-keyboard-open='true'] .mobile-bottom-nav { display: none !important; }
 /* 桌面端顶栏已展示独立「新话题」按钮，更多菜单内的新话题入口仅在 <= 680px 移动端显现。 */
 .pane-more-popover .conv-more-new-topic-item { display: none; }
 .nav-open { border: 0; background: transparent; padding: 0; color: inherit; font: inherit; cursor: pointer; text-align: left; min-height: 22px; }
@@ -78,6 +79,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .composer-action-label { display: none; }
 }
 @media (max-height: 450px) {
+  .mobile-bottom-nav { display: none !important; }
   .ask-dock {
     max-height: min(56dvh, 240px);
     padding: 8px 10px;
@@ -251,6 +253,102 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .helmx-split-resizer,
   .helmx-sidebar-resizer { display: none; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
+  .helmx-shell { --mobile-bottom-nav-h: 52px; }
+  .mobile-bottom-nav {
+    display: flex;
+    align-items: stretch;
+    justify-content: space-around;
+    flex-shrink: 0;
+    min-height: calc(var(--mobile-bottom-nav-h) + env(safe-area-inset-bottom));
+    padding: 4px max(6px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left));
+    background: var(--bg-subtle);
+    border-top: 1px solid var(--border);
+    box-sizing: border-box;
+    z-index: var(--z-sticky);
+    user-select: none;
+  }
+  .mobile-bottom-nav-btn {
+    flex: 1 1 0%;
+    min-width: 0;
+    min-height: 44px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 3px 4px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg-muted);
+    font: inherit;
+    cursor: pointer;
+    position: relative;
+  }
+  .mobile-bottom-nav-btn:focus-visible {
+    outline: 2px solid var(--border-focus);
+    outline-offset: -2px;
+  }
+  .mobile-bottom-nav-btn.active {
+    color: var(--accent);
+  }
+  .mobile-bottom-nav-btn.active .mobile-bottom-nav-label {
+    font-weight: 600;
+  }
+  @media (hover: hover) {
+    .mobile-bottom-nav-btn:hover {
+      background: var(--bg-hover);
+      color: var(--fg);
+    }
+    .mobile-bottom-nav-btn.active:hover {
+      color: var(--accent);
+    }
+  }
+  .mobile-bottom-nav-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 22px;
+  }
+  .mobile-bottom-nav-dot {
+    position: absolute;
+    top: -1px;
+    right: -3px;
+    pointer-events: none;
+  }
+  .mobile-bottom-nav-create-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 24px;
+    border-radius: var(--radius-pill);
+    background: var(--bg-muted);
+    color: var(--fg);
+    border: 1px solid var(--border);
+  }
+  .mobile-bottom-nav-btn.active .mobile-bottom-nav-create-pill {
+    background: var(--nav-active-bg);
+    color: var(--accent);
+    border-color: var(--border-focus);
+  }
+  .mobile-bottom-nav-label {
+    font-size: 10.5px;
+    line-height: 1.15;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .mobile-bottom-nav-menu-count {
+    font-size: 11px;
+    color: var(--fg-muted);
+  }
+  .helmx-shell.has-mobile-bottom-nav .composer-shell {
+    padding-bottom: 8px;
+  }
 }
 @media (max-width: 680px) {
   /* 抽屉与普通弹窗通过 Portal 挂在 body 下（未设 container-type），同步镜像窄屏 Markdown 排版规则 */

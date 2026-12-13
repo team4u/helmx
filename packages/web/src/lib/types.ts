@@ -117,6 +117,15 @@ export interface GroupedUiSpecs {
   pluginSlots: Array<QualifiedUiSpec<PluginSlotContributionSpec>>
 }
 
+export interface ToastNoticeAction {
+  label: string
+  icon?: string
+  ariaLabel?: string
+  /** When true (default), clicking the action dismisses this toast after it settles. */
+  dismissOnClick?: boolean
+  onAction: () => void | Promise<void>
+}
+
 export interface ToastNotice
   extends Omit<NotificationEvent, 'conversationId' | 'title' | 'body' | 'browser' | 'suppressWhenViewing'> {
   id: string
@@ -127,7 +136,14 @@ export interface ToastNotice
   createdAt: number
   /** Explicit structured navigation target rendered as the toast action button. */
   target?: ResolvedTarget
+  /** Optional interactive action button rendered on the toast (e.g. Undo archive). */
+  action?: ToastNoticeAction
+  /** Optional auto-dismiss duration override (ms) for info notices. */
+  durationMs?: number
 }
+
+export type SseConnectionPhase = 'connecting' | 'connected' | 'reconnecting' | 'disconnected'
+export type SseRecoveryMode = 'resumed' | 'snapshot'
 
 /** Whether the conversation or standby scope target matches the plugin-declared ConversationScope. */
 export function matchesUiScope(
@@ -406,6 +422,9 @@ export interface HelmxStoreValue {
   connectionError: string | null
   loadErrors: Record<string, string>
   sseConnected: boolean
+  ssePhase?: SseConnectionPhase
+  sseReconnectAttempt?: number
+  sseLastRecoveryMode?: SseRecoveryMode | null
   theme: ThemeMode
   themePreference: ThemePreference
   /** Current UI locale (resolved from localePreference; browser-derived default zh-* -> zh-CN, others -> en). */
@@ -470,6 +489,8 @@ export interface HelmxStoreValue {
   focusedPanel: FocusedPanel
   /** Desktop left secondary navigation collapsed state (localStorage persisted; not in the URL). */
   sidebarCollapsed: boolean
+  /** Distraction-free focus mode hiding sidebars, tabs, and right split while preserving layout snapshot. */
+  focusMode: boolean
   /** Conversation ID inside the 1.5s double-Esc abort confirmation window (null = not armed). */
   pendingEscAbortConversationId: number | null
   /** True while the active right-stage surface is a workbench panel (standalone workbench or conversation workbench tab). */
@@ -552,6 +573,8 @@ export interface HelmxStoreValue {
   reopenLastClosedWorkspaceTab(): void
   /** Move a workspace tab (active tab by default) into the right split stage; when moving the active tab, falls back primary to the MRU neighbor tab. */
   moveWorkspaceTabToRightStage(key?: string): void
+  /** Swap the primary pane target with a swappable right-stage frame (`conversation` / `screen` / `overview` / `agent` / `settings`). */
+  swapPrimaryAndRightTarget(key?: string): void
   /** Publishes the sidebar working-set display order (root conversation ids) consumed by Alt+ArrowUp / ArrowDown. */
   setSidebarWorkingSet(ids: readonly number[]): void
   /** Updates the currently focused panel; switching to 'split' is ignored while the right stage is closed. */
@@ -560,6 +583,10 @@ export interface HelmxStoreValue {
   setSidebarCollapsed(collapsed: boolean): void
   /** Toggles the desktop sidebar collapsed state and persists it. */
   toggleSidebarCollapsed(): void
+  /** Enter or exit distraction-free focus mode (restores pre-focus layout when exiting). */
+  setFocusMode(enabled: boolean): void
+  /** Toggle distraction-free focus mode. */
+  toggleFocusMode(): void
   /** Updates the current screen/overview route params (undefined deletes the key); applies to the primary pane when split is omitted. */
   setScreenParams(patch: Record<string, string | undefined>, options?: { split?: boolean; push?: boolean }): void
   setWorkbenchOpen(open: boolean): void
@@ -621,5 +648,6 @@ export interface HelmxStoreValue {
   pauseNoticeTimer(id: string): void
   resumeNoticeTimer(id: string): void
   pushNotice(notice: Omit<ToastNotice, 'id' | 'createdAt'>): void
+  reconnectLive(): void
   invokePluginAction(pluginId: string, actionId: string, input: unknown, conversationId?: number): Promise<unknown>
 }

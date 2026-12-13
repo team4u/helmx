@@ -70,6 +70,8 @@ import {
   type HelmxStoreValue,
   type LocalePreference,
   type ResolvedTarget,
+  type SseConnectionPhase,
+  type SseRecoveryMode,
   type ThemeMode,
   type ThemePreference,
   type ToastNotice,
@@ -158,6 +160,7 @@ export class HelmxExternalStore {
   private uiPrefsInFlight = false
   private uiPrefsPendingNext: UiPreferences | null = null
   private uiPrefsEpoch = 0
+  private sseWakeupCallback: ((opts?: { force?: boolean }) => void) | null = null
   private disposed = false
 
   sseCursor: SseCursor | null = null
@@ -315,6 +318,7 @@ export class HelmxExternalStore {
       pauseNoticeTimer: this.pauseNoticeTimer,
       resumeNoticeTimer: this.resumeNoticeTimer,
       pushNotice: this.pushNotice,
+      reconnectLive: this.reconnectLive,
       invokePluginAction: this.requestActions.invokePluginAction,
     }
   }
@@ -504,6 +508,7 @@ export class HelmxExternalStore {
   getRightOpen = (): boolean => this.getState().nav.rightOpen
   getRightMaximized = (): boolean => this.getState().nav.rightMaximized
   getFocusedPanel = (): FocusedPanel => this.getState().nav.focusedPanel
+  getFocusMode = (): boolean => this.getState().nav.focusMode
   getActiveModal = (): ActiveModal => this.getState().nav.activeModal
   getLocationState = (): WorkspaceLocationState => this.getState().locationState
   getConversationBackgroundSlice = (): ConversationBackgroundSlice => this.getState().conversationBackground
@@ -574,6 +579,23 @@ export class HelmxExternalStore {
 
   setConnectionError = (update: StoreUpdater<string | null>): void => {
     this.patchAuth({ connectionError: applyUpdater(this.getState().auth.connectionError, update) })
+  }
+
+  setSseConnectionMeta = (meta: {
+    ssePhase?: SseConnectionPhase
+    sseReconnectAttempt?: number
+    sseLastRecoveryMode?: SseRecoveryMode | null
+  }): void => {
+    this.patchAuth(meta)
+  }
+
+  registerSseWakeup = (cb: ((opts?: { force?: boolean }) => void) | null): void => {
+    this.sseWakeupCallback = cb
+  }
+
+  reconnectLive = (): void => {
+    if (this.getState().auth.sseConnected) return
+    this.sseWakeupCallback?.({ force: true })
   }
 
   setKernelBootId = (update: StoreUpdater<string | null>): void => {
@@ -855,7 +877,7 @@ export class HelmxExternalStore {
       { ...notice, id, createdAt: Date.now() },
     ])
     if (notice.level === 'info') {
-      this.scheduleNoticeTimer(id, this.infoNoticeDurationMs)
+      this.scheduleNoticeTimer(id, notice.durationMs ?? this.infoNoticeDurationMs)
     }
   }
 
@@ -922,7 +944,15 @@ export class HelmxExternalStore {
   finishLogoutStateReset(): void {
     this.cancelInFlightAuthCheck()
     this.runInBatch(() => {
-      this.patchAuth({ authenticated: false, sseConnected: false, connectionError: null })
+      this.sseWakeupCallback = null
+      this.patchAuth({
+        authenticated: false,
+        sseConnected: false,
+        ssePhase: 'disconnected',
+        sseReconnectAttempt: 0,
+        sseLastRecoveryMode: null,
+        connectionError: null,
+      })
       this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })
       this.patchNav({
         activeModal: null,
@@ -931,6 +961,8 @@ export class HelmxExternalStore {
         rightMaximized: false,
         rightLocked: false,
         focusedPanel: 'primary',
+        focusMode: false,
+        focusModeSnapshot: null,
         primaryTarget: { kind: 'profiles' },
         workbenchTab: DEFAULT_WORKBENCH_TAB,
         workbenchParams: null,

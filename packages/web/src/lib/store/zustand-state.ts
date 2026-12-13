@@ -166,6 +166,8 @@ export function createInitialZustandState(options: {
     rightLocked: initialRightLocked,
     focusedPanel: initialRightMaximized ? 'split' : 'primary',
     sidebarCollapsed: getStoredSidebarCollapsed(),
+    focusMode: false,
+    focusModeSnapshot: null,
     pendingEscAbortConversationId: null,
     workbenchOpen: initialWbOpen,
     workbenchTab: initialWbTab,
@@ -187,6 +189,9 @@ export function createInitialZustandState(options: {
       authenticated: false,
       authError: null,
       sseConnected: false,
+      ssePhase: 'disconnected',
+      sseReconnectAttempt: 0,
+      sseLastRecoveryMode: null,
       connectionError: null,
       kernelBootId: null,
     },
@@ -438,6 +443,8 @@ export function deriveNextNavPatch(
     next.rightLocked !== prevNav.rightLocked ||
     next.focusedPanel !== prevNav.focusedPanel ||
     next.sidebarCollapsed !== prevNav.sidebarCollapsed ||
+    next.focusMode !== prevNav.focusMode ||
+    next.focusModeSnapshot !== prevNav.focusModeSnapshot ||
     next.pendingEscAbortConversationId !== prevNav.pendingEscAbortConversationId ||
     next.workbenchOpen !== prevNav.workbenchOpen ||
     next.workbenchTab !== prevNav.workbenchTab ||

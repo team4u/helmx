@@ -87,10 +87,10 @@
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-gutter: stable;
-  padding: 20px;
+  padding: var(--drawer-body-pad, 20px);
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: var(--drawer-body-gap, 16px);
 }
 
 .primary-drawer-footer {
@@ -132,5 +132,23 @@
   .primary-drawer-footer {
     gap: 8px;
     padding: 10px max(14px, env(safe-area-inset-right)) 10px max(14px, env(safe-area-inset-left));
+  }
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .primary-drawer-header > button:last-child {
+    position: relative;
+  }
+  .primary-drawer-header > button:last-child::after {
+    content: '';
+    position: absolute;
+    inset: -8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .primary-drawer-backdrop,
+  .primary-drawer-content {
+    animation: none;
   }
 }
