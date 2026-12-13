@@ -244,6 +244,14 @@ export function clearErrorBatchNotice(
   outcome: BatchMutationOutcome,
   t: WebMessageTranslator,
 ): OverviewBatchNotice {
+  if (outcome.rejected === 0) {
+    return {
+      type: 'notification',
+      level: 'info',
+      title: t('shell.overview.clearErrorCompletedTitle'),
+      body: t('shell.overview.clearErrorCompletedBody', { count: outcome.fulfilled }),
+    }
+  }
   const suffix = outcome.firstError !== undefined ? t('shell.archive.errorSuffix', { error: outcome.firstError }) : ''
   if (outcome.fulfilled === 0) {
     return {
@@ -257,6 +265,6 @@ export function clearErrorBatchNotice(
     type: 'notification',
     level: 'warning',
     title: t('shell.overview.clearErrorPartialTitle'),
-    body: t('shell.overview.markReadPartialBody', { fulfilled: outcome.fulfilled, rejected: outcome.rejected }) + suffix,
+    body: t('shell.overview.clearErrorPartialBody', { fulfilled: outcome.fulfilled, rejected: outcome.rejected }) + suffix,
   }
 }

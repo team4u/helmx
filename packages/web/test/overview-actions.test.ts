@@ -8,10 +8,12 @@ import { act } from 'react'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import {
   OVERVIEW_BATCH_PATCH_CONCURRENCY,
+  clearErrorBatchNotice,
   markConversationsRead,
   resolveErrorJumpTarget,
   resolveUnreadFinalResultTarget,
 } from '../src/overview/overview-actions-model.js'
+import { createWebTranslator } from '../src/i18n/catalog.js'
 import { patchOverviewSearchDebounceMs, resetOverviewSearchDebounceMs } from '../src/overview/overview-timing.js'
 import { actClick, actType, buttonByText, flushMacrotask, waitForCondition } from './helpers/dom-harness.js'
 import { jsonOk, stubFetchJson, type RecordedFetchCall } from './helpers/fetch-stub.js'
@@ -697,4 +699,98 @@ test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJum
     assert.ok(jumpBtn !== undefined && jumpBtn !== null)
     assert.equal(jumpBtn.textContent, 'Open latest update')
   })
+
+  // clearErrorBatchNotice distinguishes full success from partial/full failure.
+  const enT = createWebTranslator('en')
+  const okErrNotice = clearErrorBatchNotice({ attempted: 2, fulfilled: 2, rejected: 0 }, enT)
+  assert.equal(okErrNotice.level, 'info')
+  assert.equal(okErrNotice.title, 'Dismissed errors')
+
+  // Guard surface click when text is selected inside a card, and show automation partition only in source=all (hidden in batch/empty/human).
+  const mixedStore = overviewStore({
+    conversations: [
+      conv({ id: 1, title: '人类任务', status: 'idle', createdAt: 9000 }),
+      conv({ id: 30, title: 'Cron · nightly', ownedBy: 'helmx', status: 'done', createdAt: 9500 }),
+    ],
+    primaryTarget: { kind: 'overview', params: { source: 'all' } },
+  })
+  await withOverview(mixedStore, async ({ container }) => {
+    const autoPartition = container.querySelector('.overview-automation-partition')
+    assert.ok(autoPartition !== null)
+    assert.equal(autoPartition.querySelectorAll('.overview-card').length, 1)
+    assert.equal(
+      container.querySelectorAll('.overview-section:not(.overview-automation-partition) .overview-card').length,
+      1,
+      'automated card is deduplicated out of upper human sections in source=all',
+    )
+    const card = cardById(container, 1)!
+    const titleEl = card.querySelector('.overview-card-title')!
+    const textNode = titleEl.firstChild!
+    const range = document.createRange()
+    range.setStart(textNode, 0)
+    range.setEnd(textNode, 2)
+    const sel = window.getSelection()!
+    sel.removeAllRanges()
+    sel.addRange(range)
+    await actClick(card)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'text selection on card prevents accidental navigation')
+    sel.removeAllRanges()
+
+    const toggle = container.querySelector<HTMLButtonElement>('.overview-batch-toggle')!
+    await actClick(toggle)
+    assert.ok(container.querySelector('.overview-automation-partition') !== null, 'batch mode keeps automated cards selectable inside partition')
+    await actClick(cardById(container, 30)!)
+    assert.equal(mixedStore.getNavSlice().primaryTarget.kind, 'overview', 'clicking automated partition card in batch mode stays in batch selection')
+    await actClick(toggle)
+
+    await act(async () => {
+      mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
+    })
+    assert.ok(container.querySelector('.overview-automation-partition') === null, 'empty filtered state hides automation partition')
+    const emptyEl = container.querySelector('.overview-empty')
+    assert.ok(emptyEl !== null && (emptyEl.textContent ?? '').includes('No conversations match'))
+  })
+
+  // CAS uses the user-rendered snapshot rather than silently reading a newer background stateChangeSeq.
+  const casBodies: Array<Record<string, unknown>> = []
+  const casStub = stubFetchJson(
+    [
+      {
+        match: '/api/conversations/41',
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          casBodies.push((call.json ?? {}) as Record<string, unknown>)
+          return jsonOk({ error: { code: 'state_seq_conflict', message: 'newer error arrived' } }, 409)
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const staleStore = overviewStore({
+      conversations: [
+        conv({ id: 41, title: '旧错误', status: 'error', lastError: 'old error', stateChangeSeq: 9 }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(staleStore, async ({ container }) => {
+      const clearBtn = cardById(container, 41)?.querySelector<HTMLButtonElement>('.overview-error-clear-btn')
+      assert.ok(clearBtn !== undefined && clearBtn !== null)
+      await act(async () => {
+        // Simulate SSE bumping stateChangeSeq to 15 with an unseen error before React commits the click handler update.
+        staleStore.updateLive((s) => ({
+          ...s,
+          conversations: [
+            conv({ id: 41, title: '旧错误', status: 'error', lastError: 'new unseen error', stateChangeSeq: 15 }),
+          ],
+        }))
+        clearBtn.click()
+      })
+      await overviewSettle()
+      assert.deepEqual(casBodies, [{ clearError: true, expectedStateSeq: 9 }])
+      assert.ok(staleStore.getNotices().some((n) => n.level === 'error' && (n.body ?? '').includes('newer error arrived')))
+    })
+  } finally {
+    casStub.restore()
+  }
 })

@@ -139,7 +139,7 @@
 .ask-dock-choice-custom { padding: 2px 0 2px 26px; }
 .ask-dock-hint { margin-top: 0; }
 .ask-dock-actions-left { display: inline-flex; align-items: center; gap: 10px; min-width: 0; flex-wrap: wrap; }
-.ask-dock-shortcut-hint { font-size: 11px; color: var(--fg-subtle); }
+.ask-dock-shortcut-hint { font-size: 11px; color: var(--fg-muted); }
 
 .ask-user-tool-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .ask-user-tool-title { font-size: 12.5px; font-weight: 600; color: var(--fg); }

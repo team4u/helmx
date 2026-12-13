@@ -430,12 +430,21 @@ export const shellMessages = {
     en: '{fulfilled} succeeded, {rejected} failed',
     'zh-CN': '成功 {fulfilled} 个，失败 {rejected} 个',
   },
+  'shell.overview.clearErrorCompletedTitle': { en: 'Dismissed errors', 'zh-CN': '已忽略异常' },
+  'shell.overview.clearErrorCompletedBody': {
+    en: 'Dismissed {count} error(s)',
+    'zh-CN': '已忽略 {count} 个异常',
+  },
   'shell.overview.clearErrorFailedTitle': { en: 'Failed to dismiss error', 'zh-CN': '忽略异常失败' },
   'shell.overview.clearErrorFailedBody': {
     en: 'Failed to dismiss {count} error(s)',
     'zh-CN': '{count} 个异常忽略失败',
   },
   'shell.overview.clearErrorPartialTitle': { en: 'Partially dismissed errors', 'zh-CN': '部分异常忽略失败' },
+  'shell.overview.clearErrorPartialBody': {
+    en: '{fulfilled} succeeded, {rejected} failed',
+    'zh-CN': '成功 {fulfilled} 个，失败 {rejected} 个',
+  },
   'shell.overview.morePendingAsks': { en: '+{count} more pending', 'zh-CN': '还有 {count} 项待审批' },
   'shell.overview.collapsePendingAsks': { en: 'Show fewer approvals', 'zh-CN': '收起多余审批' },
   'shell.overview.pinnedTitle': { en: 'Pinned', 'zh-CN': '已置顶' },
