@@ -42,19 +42,10 @@ export const ACP_MAX_MAX_CONCURRENT_SESSIONS = 16
 
 export const ACP_MAX_AGENTS = 64
 export const ACP_JSONRPC_MAX_LINE_BYTES = 16 * 1024 * 1024
-/**
- * Default per-turn inactivity watchdog in ms (`0` = disabled by default).
- * External ACP agents legitimately run long internal subagents/builds without emitting periodic
- * `session/update` heartbeats; real liveness failures are caught deterministically by process exit
- * (`0x06 exit`), `/ws/node-pipe` RFC 6455 ping/pong keepalive, or explicit `abort`.
- */
-export const ACP_INACTIVITY_TIMEOUT_MS = 0
 export const ACP_CANCEL_DRAIN_MS = 1_500
 export const ACP_PIPE_OPEN_TIMEOUT_MS = 30_000
 export const ACP_PROBE_TIMEOUT_MS = 30_000
 export const ACP_IDLE_SWEEP_INTERVAL_MS = 60_000
-/** Default FIFO capacity waiter timeout in ms (`0` = wait until slot releases, agent stops, or signal aborts). */
-export const ACP_CAPACITY_WAIT_TIMEOUT_MS = 0
 
 // ---------------------------------------------------------------------------
 // JSON Schemas & Single-Source Inferred Domain Types for 5 public ctx.actions

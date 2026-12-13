@@ -2,13 +2,13 @@
  * Approval, security, LLM-switchback handoff, capacity, and lifecycle tests for `builtin:acp`:
  * - `approvalMode: 'auto'` auto-approves regular permissions, NEVER auto-approves `interaction_*` or `elicitation`;
  * - `approvalMode: 'ask'` forwards regular permissions to conversation `AskDoc` (`kind: 'approval'`);
- * - 120s inactivity watchdog (overridden short for test) pauses during `awaiting_ask` and fires `acp_turn_timeout` when silent;
+ * - `awaiting_ask` blocks `PluginHost.disable` with `409 plugin_has_live_tasks` and settles cleanly after resolution;
  * - `403 acp_secret_context_forbidden` when `conversationId !== undefined` and non-empty `secretEnv` passed to `save`/`probe`;
  * - Full-lifecycle `addRedaction` (redacts secret from stderr/errors/output/turns doc, never stored in `agents` doc or `list` output);
  * - `before_turn`: ZERO `<available_acp_agents>` catalog injection; injects `<= 2 KiB` `<acp_workspace_summary>` ONLY when switching to a non-ACP LLM with unsynced `acp_turns`;
  * - `service.liveTasks()` blocks `PluginHost.disable` with `409 plugin_has_live_tasks`, warm idle allows clean disable & cleanup;
  * - `409 acp_agent_busy` blocks `remove` / `save` during active execution;
- * - `maxConcurrentSessions` LRU idle eviction, FIFO waiter queue timeout (`429 acp_pool_capacity_timeout`),
+ * - `maxConcurrentSessions` LRU idle eviction, FIFO waiter queue & `AbortSignal` cancellation,
  *   `conversation.deleted` slot cleanup, and idle slot park on `swarm-worker-archived` upsert.
  */
 import assert from 'node:assert/strict'
@@ -25,10 +25,6 @@ import {
   type ConversationSummary,
   type TurnRequestContext,
 } from '@helmx/protocol'
-import {
-  ACP_CAPACITY_WAIT_TIMEOUT_MS,
-  ACP_INACTIVITY_TIMEOUT_MS,
-} from '../src/acp/contracts.js'
 import {
   ACP_AGENTS_DOC,
   ACP_PLUGIN_ID,
@@ -347,14 +343,13 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.ok(assistantTextOf(askMsg).includes('"optionId":"reject_once"'))
   })
 
-  test('inactivity watchdog pauses during AskDoc wait (blocking disable with 409) and settles acp_turn_timeout when silent', async () => {
+  test('awaiting_ask blocks plugin disable with 409 plugin_has_live_tasks and completes cleanly after AskDoc resolution', async () => {
     const askGate = deferred<AskResult>()
     const env = await setup({
-      pluginOpts: { inactivityTimeoutMs: 250, cancelDrainMs: 80 },
+      pluginOpts: { cancelDrainMs: 80 },
       onAsk: async () => askGate.promise,
     })
 
-    // 1. AskDoc wait longer than inactivityTimeoutMs (380ms > 250ms) MUST NOT time out
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'ask-slow',
       name: 'Ask Slow',
@@ -369,26 +364,10 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     await waitFor(() => env.askSpecs.length === 1, { timeoutMs: 3000 })
     // Verify awaiting_ask is reported in liveTasks & blocks plugin disable with 409 plugin_has_live_tasks!
     await assertRejectsCode(() => env.host.disable(ACP_PLUGIN_ID), 'plugin_has_live_tasks')
-    await new Promise((r) => setTimeout(r, 380))
     askGate.resolve({ id: 'ask-1', status: 'answered', answers: { decision: 'allow_once' } })
     const res = await p
     assert.equal(res.stopReason, 'stop')
     assert.ok(assistantTextOf(res).includes('"optionId":"allow_once"'))
-
-    // 2. Silent hang > 250ms in running state settles as error with acp_turn_timeout
-    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
-      id: 'silent-hang',
-      name: 'Silent Hang',
-      enabled: true,
-      command: process.execPath,
-      args: [FAKE_CLI_PATH],
-      env: { FAKE_ACP_HANG_MS: '5000' },
-      approvalMode: 'auto',
-      selectedModels: [{ id: 'fake-model-1' }],
-    })
-    const timedOut = await env.runProviderTurn({ conversationId: 1, agentId: 'silent-hang', prompt: 'hang forever' })
-    assert.equal(timedOut.stopReason, 'error')
-    assert.ok(timedOut.errorMessage?.includes('ACP turn halted after side-effect dispatch'))
   })
 
   test('blocks plaintext secretEnv from conversation context (403) and redacts secrets everywhere', async () => {
@@ -597,8 +576,8 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(await handoffFor(2, 1), undefined)
   })
 
-  test('capacity LRU idle eviction, 429 waiter timeout, 409 acp_agent_busy, conversation.deleted cleanup, and archive park', async () => {
-    const env = await setup({ pluginOpts: { capacityWaitTimeoutMs: 120 } })
+  test('capacity LRU idle eviction, 409 acp_agent_busy, conversation.deleted cleanup, and archive park', async () => {
+    const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'cap1',
       name: 'Cap 1',
@@ -610,7 +589,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       selectedModels: [{ id: 'fake-model-1' }],
     })
 
-    // Start one active turn on conv 1 -> 2nd concurrent on conv 2 times out waiting with 429, remove & save fail with 409 acp_agent_busy
+    // Start one active turn on conv 1 -> remove & save fail with 409 acp_agent_busy while running
     const firstTurn = env.runProviderTurn({ conversationId: 1, agentId: 'cap1', prompt: 'slot 1' })
     await waitFor(
       () => {
@@ -627,10 +606,6 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     })
     const rtWhileBusy = env.host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, 1).value as AcpSessionRuntimeDoc | null
     assert.equal(rtWhileBusy?.activeTurn?.status, 'running')
-
-    const secondDuringBusy = await env.runProviderTurn({ conversationId: 2, agentId: 'cap1', prompt: 'slot 2' })
-    assert.equal(secondDuringBusy.stopReason, 'error')
-    assert.ok(secondDuringBusy.errorMessage?.includes('maxConcurrentSessions'))
 
     await assert.rejects(
       env.host.invokeAction(ACP_PLUGIN_ID, 'remove', { id: 'cap1' }),
@@ -690,10 +665,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(env.host.list().find((p) => p.id === ACP_PLUGIN_ID)?.enabled, false)
   })
 
-  test('defaults disable arbitrary inactivity and FIFO capacity-wait timeouts (0 never triggers 1ms timer, waiters drain on slot release or abort)', async () => {
-    assert.equal(ACP_INACTIVITY_TIMEOUT_MS, 0)
-    assert.equal(ACP_CAPACITY_WAIT_TIMEOUT_MS, 0)
-
+  test('silent turns run without an arbitrary inactivity cutoff and FIFO capacity waiters drain on slot release or abort', async () => {
     const env = await setup()
     await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
       id: 'unlimited-agent',
@@ -706,7 +678,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
       selectedModels: [{ id: 'fake-model-1' }],
     })
 
-    // 1. Default inactivityTimeoutMs=0 + capacityWaitTimeoutMs=0: silent 250ms turn completes and queued conv 2 waits & succeeds.
+    // 1. Silent 250ms turn completes and queued conv 2 waits & succeeds once slot releases.
     const turn1 = env.runProviderTurn({ conversationId: 1, agentId: 'unlimited-agent', prompt: 'first long silent turn' })
     await waitFor(
       () => {
@@ -721,7 +693,7 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(res1.stopReason, 'stop')
     assert.equal(res2.stopReason, 'stop')
 
-    // 2. Queued waiter under default capacityWaitTimeoutMs=0 still cancels immediately on AbortSignal.
+    // 2. Queued waiter still cancels immediately on AbortSignal.
     const turn3 = env.runProviderTurn({ conversationId: 1, agentId: 'unlimited-agent', prompt: 'hold slot again' })
     await waitFor(
       () => {

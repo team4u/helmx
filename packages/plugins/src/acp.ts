@@ -157,16 +157,12 @@ export {
 }
 
 export interface CreateAcpPluginOptions {
-  /** Override inactivity watchdog timeout (ms) for deterministic testing (default 120_000). */
-  inactivityTimeoutMs?: number
   /** Override cancel drain window (ms) for deterministic testing (default 1_500). */
   cancelDrainMs?: number
   /** Override idle sweep interval (ms) (default 60_000). */
   idleSweepIntervalMs?: number
   /** Override probe timeout (ms) (default 30_000). */
   probeTimeoutMs?: number
-  /** Override FIFO capacity waiter timeout (ms) for deterministic testing (default 120_000). */
-  capacityWaitTimeoutMs?: number
 }
 
 const ACP_SEARCH_KEYWORDS = ['acp', 'external', 'agent', 'agy', 'codex', 'claude', '外部代理']
@@ -228,11 +224,9 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
         getAgent,
         statusDoc,
         onSlotClosed: (slot) => providerHandle?.handleSlotClosed(slot),
-        ...(options?.inactivityTimeoutMs !== undefined ? { inactivityTimeoutMs: options.inactivityTimeoutMs } : {}),
         ...(options?.cancelDrainMs !== undefined ? { cancelDrainMs: options.cancelDrainMs } : {}),
         ...(options?.idleSweepIntervalMs !== undefined ? { idleSweepIntervalMs: options.idleSweepIntervalMs } : {}),
         ...(options?.probeTimeoutMs !== undefined ? { probeTimeoutMs: options.probeTimeoutMs } : {}),
-        ...(options?.capacityWaitTimeoutMs !== undefined ? { capacityWaitTimeoutMs: options.capacityWaitTimeoutMs } : {}),
       })
 
       providerHandle = createAcpProvider({

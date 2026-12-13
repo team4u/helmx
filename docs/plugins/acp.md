@@ -90,7 +90,7 @@ helmx acp remove --id agy
 
 - 主会话与子会话统一仅签发内存态 `hxr~` 受限令牌（绑定 `nodeId`、`conversationId`、不可伪造 `principal` 与精确 `allowActions`），绝不签发全路由 `hxp~`。
 - 目标 CLI 不支持 HTTP MCP 时记录 `mcpStatus: 'unsupported'`，远端节点未上报可达 `hubUrl` 时记录 `mcpStatus: 'hub_url_missing'`（绝不回退 `127.0.0.1`）；同时提供 `helmx.model-mcp-readiness` 能力供协作插件前置校验（对 `supportsMcpHttp === false` 报 `409 acp_mcp_http_unsupported`，对远端缺 `hubUrl` 报 `409 acp_remote_hub_url_missing`）。
-- 同步阻塞嵌套派发与当前运行父槽位同属一个 `agentId` 的子代理且剩余非可淘汰槽位不足时，在 `onAgentSpawn` (`priority: 250`) 提前返回 **`429 acp_nested_capacity_risk`** 防止自锁；并发异步会话（如主对话、后台 subagent 与 Swarm Worker）在 `maxConcurrentSessions` 占满时进入按 `agentId` 隔离的可取消 FIFO 等待队列，槽位转为空闲/关闭/打开失败时立即按顺序唤醒，支持 `AbortSignal` 即时取消或超时返回 **`429 acp_pool_capacity_timeout`**。
+- 同步阻塞嵌套派发与当前运行父槽位同属一个 `agentId` 的子代理且剩余非可淘汰槽位不足时，在 `onAgentSpawn` (`priority: 250`) 提前返回 **`429 acp_nested_capacity_risk`** 防止自锁；并发异步会话（如主对话、后台 subagent 与 Swarm Worker）在 `maxConcurrentSessions` 占满时进入按 `agentId` 隔离的可取消 FIFO 等待队列，槽位转为空闲/关闭/打开失败时立即按顺序唤醒，支持 `AbortSignal` 即时取消（代理停用或移除时立即拒绝排队项）。
 - 当 `conversation.upsert` 表明会话已归档（`tags` 新增 `swarm-worker-archived` 或不再持有额外 MCP 动作）时，自动优雅回收该会话的空闲热保活进程并吊销其 `hxr~` 令牌，避免闲置子进程驻留内存。
 
 ## 公开动作与 CLI 速查

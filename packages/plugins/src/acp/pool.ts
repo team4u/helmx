@@ -23,9 +23,7 @@ import { getConversationOrUndefined } from '../shared-helpers.js'
 import { handleAcpInboundRequest } from './ask-bridge.js'
 import {
   ACP_CANCEL_DRAIN_MS,
-  ACP_CAPACITY_WAIT_TIMEOUT_MS,
   ACP_IDLE_SWEEP_INTERVAL_MS,
-  ACP_INACTIVITY_TIMEOUT_MS,
   ACP_PIPE_OPEN_TIMEOUT_MS,
   ACP_PROBE_TIMEOUT_MS,
   assertValidOptionalCwd,
@@ -80,11 +78,9 @@ export interface AcpPoolOptions {
   getAgent: (agentId: string) => AcpAgentConfig | undefined
   statusDoc: PluginDocHandle<AcpStatusDoc>
   onSlotClosed?: (slot: AcpSessionSlot) => void
-  inactivityTimeoutMs?: number
   cancelDrainMs?: number
   idleSweepIntervalMs?: number
   probeTimeoutMs?: number
-  capacityWaitTimeoutMs?: number
 }
 
 export interface AcpSessionSlot {
@@ -227,11 +223,9 @@ export class AcpProcessPool {
   private readonly getAgent: (agentId: string) => AcpAgentConfig | undefined
   private readonly statusDoc: PluginDocHandle<AcpStatusDoc>
   private readonly onSlotClosed?: (slot: AcpSessionSlot) => void
-  private readonly inactivityTimeoutMs: number
   private readonly cancelDrainMs: number
   private readonly idleSweepIntervalMs: number
   private readonly probeTimeoutMs: number
-  private readonly capacityWaitTimeoutMs: number
 
   private readonly slots = new Map<string, AcpSessionSlot>()
   private readonly inFlightExecutions = new Set<string>()
@@ -247,11 +241,9 @@ export class AcpProcessPool {
     this.getAgent = options.getAgent
     this.statusDoc = options.statusDoc
     this.onSlotClosed = options.onSlotClosed
-    this.inactivityTimeoutMs = options.inactivityTimeoutMs ?? ACP_INACTIVITY_TIMEOUT_MS
     this.cancelDrainMs = options.cancelDrainMs ?? ACP_CANCEL_DRAIN_MS
     this.idleSweepIntervalMs = options.idleSweepIntervalMs ?? ACP_IDLE_SWEEP_INTERVAL_MS
     this.probeTimeoutMs = options.probeTimeoutMs ?? ACP_PROBE_TIMEOUT_MS
-    this.capacityWaitTimeoutMs = options.capacityWaitTimeoutMs ?? ACP_CAPACITY_WAIT_TIMEOUT_MS
   }
 
   // -------------------------------------------------------------------------
@@ -1104,9 +1096,6 @@ export class AcpProcessPool {
     const rawToolCallsById = new Map<string, AcpRawToolCallState>()
     let settledUsage: AcpUsage | undefined
 
-    let watchdogTimer: ReturnType<typeof setTimeout> | undefined
-    let watchdogPaused = false
-    let timedOut = false
     let aborted = false
     let steerCancelled = false
     let cancelSent = false
@@ -1121,13 +1110,6 @@ export class AcpProcessPool {
       resolveTurn = res
       rejectTurn = rej
     })
-
-    const clearWatchdog = (): void => {
-      if (watchdogTimer !== undefined) {
-        clearTimeout(watchdogTimer)
-        watchdogTimer = undefined
-      }
-    }
 
     let promptSettled = false
     let promptRespValue: unknown
@@ -1159,7 +1141,6 @@ export class AcpProcessPool {
     }
 
     const triggerCancelAndDrain = async (err: HelmxError): Promise<void> => {
-      clearWatchdog()
       sendCancelOnce()
       await drainPromptOrTimeout()
       if (!promptSettled) {
@@ -1169,11 +1150,10 @@ export class AcpProcessPool {
     }
 
     const triggerSteerCancelAndDrain = async (): Promise<void> => {
-      clearWatchdog()
       sendCancelOnce()
       await drainPromptOrTimeout()
-      // External hard abort or inactivity timeout always supersedes steer soft-cancel.
-      if (aborted || timedOut) return
+      // External hard abort always supersedes steer soft-cancel.
+      if (aborted) return
       const survived =
         promptSettled &&
         !slot.transport.isClosed &&
@@ -1188,25 +1168,8 @@ export class AcpProcessPool {
       })
     }
 
-    const armWatchdog = (): void => {
-      clearWatchdog()
-      if (this.inactivityTimeoutMs <= 0 || watchdogPaused || timedOut || aborted || steerCancelled) return
-      watchdogTimer = setTimeout(() => {
-        timedOut = true
-        void triggerCancelAndDrain(
-          new HelmxError(
-            'acp_turn_timeout',
-            `ACP execution '${slot.executionId}' produced no progress for ${this.inactivityTimeoutMs}ms`,
-            504,
-            { executionId: slot.executionId, timeoutMs: this.inactivityTimeoutMs },
-          ),
-        )
-      }, this.inactivityTimeoutMs)
-      watchdogTimer.unref?.()
-    }
-
     const handleAbort = (): void => {
-      if (aborted || timedOut) return
+      if (aborted) return
       aborted = true
       void triggerCancelAndDrain(
         new HelmxError('aborted', `ACP execution '${slot.executionId}' aborted`, 499, {
@@ -1216,7 +1179,7 @@ export class AcpProcessPool {
     }
 
     const handleSteerCancel = (): void => {
-      if (aborted || timedOut || steerCancelled || promptSettled) return
+      if (aborted || steerCancelled || promptSettled) return
       steerCancelled = true
       void triggerSteerCancelAndDrain()
     }
@@ -1255,7 +1218,6 @@ export class AcpProcessPool {
           if (text !== '') {
             assistantText += text
             slot.lastActiveAt = Date.now()
-            armWatchdog()
             opts.onTextDelta?.(text)
           }
         } else if (kind === 'agent_thought_chunk' || kind === 'thought_chunk') {
@@ -1263,7 +1225,6 @@ export class AcpProcessPool {
           if (text !== '') {
             thoughtText += text
             slot.lastActiveAt = Date.now()
-            armWatchdog()
             opts.onThinkingDelta?.(text)
           }
         } else if (kind === 'tool_call' || kind === 'tool_call_update') {
@@ -1331,14 +1292,12 @@ export class AcpProcessPool {
           toolCallsById.set(toolCallId, next)
           rawToolCallsById.set(toolCallId, nextRaw)
           slot.lastActiveAt = now
-          armWatchdog()
           const toolList = [...toolCallsById.values()]
           const rawToolList = [...rawToolCallsById.values()]
           const activeLabel = next.title ?? next.kind ?? 'Running tool'
           opts.onToolCallUpdate?.(toolList, activeLabel, rawToolList)
         } else if (kind === 'current_mode_update') {
           slot.lastActiveAt = Date.now()
-          armWatchdog()
           const nextMode =
             typeof update['currentModeId'] === 'string' && update['currentModeId'].trim() !== ''
               ? update['currentModeId'].trim()
@@ -1348,12 +1307,10 @@ export class AcpProcessPool {
           }
         } else if (kind === 'config_option_update') {
           slot.lastActiveAt = Date.now()
-          armWatchdog()
           const rawConfig = Array.isArray(update['configOptions']) ? update['configOptions'] : obj?.['configOptions']
           this.applyConfigOptionsUpdate(slot, rawConfig)
         } else if (kind === 'usage_update' || kind === 'usage') {
           slot.lastActiveAt = Date.now()
-          armWatchdog()
           const occupancy = parseAcpContextOccupancy(update)
           if (occupancy !== undefined) {
             this.recordSlotContextOccupancy(slot, occupancy)
@@ -1365,12 +1322,10 @@ export class AcpProcessPool {
           }
         } else if (kind !== '') {
           slot.lastActiveAt = Date.now()
-          armWatchdog()
         }
       },
       onRequest: (method, params) => {
         slot.lastActiveAt = Date.now()
-        armWatchdog()
         return handleAcpInboundRequest(method, params, {
           host: this.ctx.host,
           agentId: agent.id,
@@ -1381,18 +1336,14 @@ export class AcpProcessPool {
             if (permissionReq && permissionReq.toolCallId !== '' && !permissionReq.toolCallId.startsWith('interaction_')) {
               opts.onPermissionToolCall?.(permissionReq.toolCallId)
             }
-            watchdogPaused = true
-            clearWatchdog()
             slot.status = 'awaiting_ask'
             this.publishStatus()
             opts.onAskStateChange?.(true)
           },
           onLeaveAsk: () => {
-            watchdogPaused = false
-            if (!timedOut && !aborted && !steerCancelled && !slot.transport.isClosed) {
+            if (!aborted && !steerCancelled && !slot.transport.isClosed) {
               slot.status = 'running'
               this.publishStatus()
-              armWatchdog()
             }
             opts.onAskStateChange?.(false)
           },
@@ -1422,13 +1373,12 @@ export class AcpProcessPool {
             const toolList = [...toolCallsById.values()]
             const rawToolList = [...rawToolCallsById.values()]
             opts.onToolCallUpdate?.(toolList, undefined, rawToolList)
-            armWatchdog()
           },
         })
       },
       onClose: (err) => {
         this.retireClosedSlot(slot)
-        if (!timedOut && !aborted && !steerCancelled) {
+        if (!aborted && !steerCancelled) {
           rejectTurn(err ?? new HelmxError('acp_transport_closed', 'ACP process closed during turn', 502))
         } else if (steerCancelled && !promptSettled) {
           // Transport closed while draining steer cancel: unblock drain immediately with slotSurvived = false.
@@ -1438,12 +1388,9 @@ export class AcpProcessPool {
       },
     })
 
-    armWatchdog()
-
     try {
       if (!aborted && opts.steerCancelSignal?.aborted) {
         steerCancelled = true
-        clearWatchdog()
         slot.activeTurnAbort = undefined
         const survived = !slot.transport.isClosed && this.slots.get(slot.executionId) === slot
         if (survived) {
@@ -1471,21 +1418,20 @@ export class AcpProcessPool {
           promptRespValue = val
           promptSettled = true
           promptSettledResolve?.()
-          if (!timedOut && !aborted && !steerCancelled) {
+          if (!aborted && !steerCancelled) {
             resolveTurn({ kind: 'completed', resp: val })
           }
         },
         (err) => {
           promptSettled = true
           promptSettledResolve?.()
-          if (!timedOut && !aborted && !steerCancelled) {
+          if (!aborted && !steerCancelled) {
             rejectTurn(err instanceof Error ? err : new Error(String(err)))
           }
         },
       )
 
       const outcome = await racePromise
-      clearWatchdog()
 
       const respObj = isJsonObject(outcome.resp) ? outcome.resp : {}
       const respUsage =
@@ -1550,11 +1496,10 @@ export class AcpProcessPool {
         ...(typeof respObj['stopReason'] === 'string' ? { stopReason: respObj['stopReason'] } : {}),
       }
     } catch (err) {
-      clearWatchdog()
       slot.activeTurnAbort = undefined
       const now = Date.now()
       const isAbortErr = aborted || (err instanceof HelmxError && err.code === 'aborted')
-      if (!slot.transport.isClosed && !timedOut && !isAbortErr) {
+      if (!slot.transport.isClosed && !isAbortErr) {
         slot.status = 'idle'
         slot.lastActiveAt = now
       } else {
@@ -1999,12 +1944,7 @@ export class AcpProcessPool {
         if (list.length === 0) this.capacityWaiters.delete(agent.id)
       }
 
-      let timer: ReturnType<typeof setTimeout> | undefined
       const cleanup = (): void => {
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          timer = undefined
-        }
         opts.signal?.removeEventListener('abort', onAbort)
       }
 
@@ -2017,27 +1957,6 @@ export class AcpProcessPool {
           new HelmxError('aborted', `ACP slot wait aborted for agent '${agent.id}'`, 499, {
             agentId: agent.id,
           }),
-        )
-        this.notifyCapacityWaiters(agent.id)
-      }
-
-      const onTimeout = (): void => {
-        if (waiter.settled) return
-        waiter.settled = true
-        cleanup()
-        removeFromQueue()
-        const latestAgent = this.getAgent(agent.id) ?? agent
-        reject(
-          new HelmxError(
-            'acp_pool_capacity_timeout',
-            `Timed out after ${this.capacityWaitTimeoutMs}ms waiting for an available slot on ACP agent '${agent.id}' (maxConcurrentSessions=${latestAgent.maxConcurrentSessions})`,
-            429,
-            {
-              agentId: agent.id,
-              maxConcurrentSessions: latestAgent.maxConcurrentSessions,
-              timeoutMs: this.capacityWaitTimeoutMs,
-            },
-          ),
         )
         this.notifyCapacityWaiters(agent.id)
       }
@@ -2062,10 +1981,6 @@ export class AcpProcessPool {
         },
       }
 
-      if (this.capacityWaitTimeoutMs > 0) {
-        timer = setTimeout(onTimeout, this.capacityWaitTimeoutMs)
-        timer.unref?.()
-      }
       queue.push(waiter)
       opts.signal?.addEventListener('abort', onAbort, { once: true })
       if (opts.signal?.aborted) {

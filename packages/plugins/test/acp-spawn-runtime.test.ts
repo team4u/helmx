@@ -773,7 +773,6 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
   test('cancellable FIFO capacity waiter queue serves concurrent async/child conversations in order, cancels on abort, and parks idle slots on archive', async () => {
     const { host, tmp, issuedTokens, emitHostEvent, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
-      pluginOpts: { capacityWaitTimeoutMs: 10_000 },
     })
     const traceFile = join(tmp, 'fifo-trace.json')
     const gateFile = join(tmp, 'fifo-gate.txt')
@@ -1199,10 +1198,9 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     )
   })
 
-  test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, 429 timeout', async () => {
+  test('slot open failures dispose minted hxr~ token and release capacity reservation: initialize rejected, secret store down, queued abort', async () => {
     const { host, tmp, issuedTokens, secretFailures, runProviderTurn } = await setupHost({
       parentProfile: { id: 'assistant', name: 'Assistant' },
-      pluginOpts: { capacityWaitTimeoutMs: 120 },
     })
     const traceFile = join(tmp, 'open-failure.json')
     const env = { FAKE_ACP_STATE_FILE: traceFile, FAKE_ACP_MCP_HTTP: '1' }
@@ -1231,7 +1229,7 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     assert.ok(assistantTextOf(r3).includes('retry after failures'))
     assert.equal(latestToken().disposed, false)
 
-    // 3. Capacity exhausted (429 before launch) -> token disposed while busy slot keeps its own
+    // 3. Queued waiter aborted while capacity is full -> token disposed while busy slot keeps its own
     await saveFakeAgent(host, 'open-fail', { env: { ...env, FAKE_ACP_HANG_MS: '400' }, maxConcurrentSessions: 1 })
     const occupying = runProviderTurn({ conversationId: 1, agentId: 'open-fail', prompt: 'occupy only slot' })
     await waitFor(
@@ -1239,9 +1237,17 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
       { timeoutMs: 5000 },
     )
     const busyToken = latestToken()
-    const overCap = await runProviderTurn({ conversationId: 2, agentId: 'open-fail', prompt: 'over capacity' })
-    assert.equal(overCap.stopReason, 'error')
-    assert.ok(overCap.errorMessage?.includes('maxConcurrentSessions'))
+    const abortCtrl = new AbortController()
+    const overCapTurn = runProviderTurn({
+      conversationId: 2,
+      agentId: 'open-fail',
+      prompt: 'over capacity',
+      signal: abortCtrl.signal,
+    })
+    await waitFor(() => issuedTokens.length === 4, { timeoutMs: 3000 })
+    abortCtrl.abort()
+    const overCap = await overCapTurn
+    assert.equal(overCap.stopReason, 'aborted')
     assert.equal(latestToken().disposed, true)
     assert.equal(busyToken.disposed, false)
     await occupying
