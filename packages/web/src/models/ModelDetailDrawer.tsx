@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MODEL_PROVIDER_DETAIL_SECTION_SLOT, type ModelProviderDetailSlotProps } from '@helmx/protocol/browser'
+import {
+  MODEL_PROVIDER_DETAIL_SECTION_SLOT,
+  type ModelProviderDetailSlotProps,
+  type ModelProviderTestResult,
+} from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
   Badge, Button, Card, ConfirmDialog, DetailDrawer, EmptyState, Field, HelperText,
@@ -51,7 +55,12 @@ export interface ModelDetailDrawerProps {
   ) => Promise<{ success: boolean; latencyMs?: number; message?: string }>
 }
 
-interface ProviderTestResult { success: boolean; latencyMs?: number; message?: string }
+interface ProviderTestResult {
+  success: boolean
+  latencyMs?: number
+  message?: string
+  report?: ModelProviderTestResult
+}
 interface ProviderDraft {
   customId: string; customLabel: string; customProtocol: 'openai' | 'anthropic'
   customModelsText: string; apiKey: string; baseUrl: string; models: ProviderModelItem[]
@@ -115,7 +124,14 @@ export function ModelDetailDrawer({
   const modelFilterInputRef = useRef<HTMLInputElement | null>(null)
 
   const endpointEditable = isNewCustom || provider?.custom === true
-  const canTestConnection = Boolean(!isNewCustom && provider && (onTestConnection || provider.dynamic))
+  const canTestConnection = Boolean(
+    !isNewCustom && provider && (onTestConnection || provider.dynamic || provider.configured || provider.custom === true),
+  )
+  const hasUnsavedConnectionEdits = Boolean(
+    !isNewCustom &&
+      provider &&
+      (draft.apiKey.trim() !== '' || (provider.custom === true && draft.baseUrl.trim() !== (provider.baseUrl ?? '').trim())),
+  )
   const filterEligible = isProviderFilterEligible(provider, catalogModels)
 
   // Keyed on provider?.id (not provider object) so background SSE refreshes never wipe unsaved edits.
@@ -137,16 +153,19 @@ export function ModelDetailDrawer({
       busy: ProviderBusyFlag,
       task: (isCurrent: () => boolean) => Promise<void>,
       extra?: Partial<ProviderAsyncState>,
-    ) => {
+    ): Promise<boolean> => {
       const isCurrent = ops.begin(kind)
       setAsyncState((prev) => ({ ...prev, ...extra, [busy]: true, saveError: null }))
+      let ok = false
       try {
         await task(isCurrent)
+        ok = true
       } catch (err) {
         if (isCurrent()) setAsyncState((prev) => ({ ...prev, saveError: errorText(err) }))
       } finally {
         if (isCurrent()) setAsyncState((prev) => ({ ...prev, [busy]: false }))
       }
+      return ok
     },
     [ops],
   )
@@ -159,7 +178,7 @@ export function ModelDetailDrawer({
     }))
 
   const handleTest = async () => {
-    if (!provider || !canTestConnection) return
+    if (!provider) return
     await runOp(
       'test',
       'testing',
@@ -179,26 +198,16 @@ export function ModelDetailDrawer({
               }
             }
           }
-        } else if (provider.dynamic) {
-          const start = Date.now()
-          const res = await assetsApi.refreshModels([provider.id])
-          const latencyMs = Date.now() - start
-          const err = res.errors?.[provider.id]
-          if (err) {
-            next = { success: false, latencyMs, message: t('models.test.failed', { error: err }) }
-          } else {
-            const syncedCount = Array.isArray(res.models)
-              ? res.models.filter((m) => m.provider.toLowerCase() === provider.id.toLowerCase()).length
-              : undefined
+        } else {
+          const report = await assetsApi.testProvider(provider.id)
+          if (report.ok && provider.dynamic) {
             await actions?.refreshAssets?.().catch(() => {})
-            next = {
-              success: true,
-              latencyMs,
-              message:
-                syncedCount !== undefined
-                  ? t('models.test.okWithCount', { count: syncedCount })
-                  : t('models.test.ok'),
-            }
+          }
+          next = {
+            success: report.ok,
+            latencyMs: report.latencyMs,
+            message: report.message,
+            report,
           }
         }
         if (isCurrent()) setAsyncState((prev) => ({ ...prev, testResult: next }))
@@ -208,8 +217,8 @@ export function ModelDetailDrawer({
   }
 
   const handleSaveAndTest = async () => {
-    await handleSaveProvider()
-    if (provider && canTestConnection) await handleTest()
+    const saved = await handleSaveProvider()
+    if (saved && provider) await handleTest()
   }
 
   const handleSetAsDefault = async () => {
@@ -276,7 +285,7 @@ export function ModelDetailDrawer({
     })
   }
 
-  const handleSaveProvider = async () => {
+  const handleSaveProvider = async (): Promise<boolean> => {
     setSubmitAttempted(true)
     const draftValidation = validateProviderDrawerDraft(
       {
@@ -293,7 +302,7 @@ export function ModelDetailDrawer({
     )
     if (draftValidation.firstError !== null) {
       setAsyncState((prev) => ({ ...prev, saveError: draftValidation.firstError }))
-      return
+      return false
     }
     if (isNewCustom || provider?.custom === true) {
       const validationError = validateCustomGatewayInput(
@@ -308,12 +317,12 @@ export function ModelDetailDrawer({
       )
       if (validationError !== null) {
         setAsyncState((prev) => ({ ...prev, saveError: validationError }))
-        return
+        return false
       }
     }
     if (isNewCustom) {
-      if (!onCreateCustomGateway) return
-      await runOp('save', 'saving', async () => {
+      if (!onCreateCustomGateway) return false
+      return runOp('save', 'saving', async () => {
         await onCreateCustomGateway({
           id: draft.customId.trim().toLowerCase(),
           label: draft.customLabel.trim() || undefined,
@@ -323,10 +332,9 @@ export function ModelDetailDrawer({
           apiKey: draft.apiKey.trim() || undefined,
         })
       })
-      return
     }
-    if (!provider) return
-    await runOp('save', 'saving', async (isCurrent) => {
+    if (!provider) return false
+    return runOp('save', 'saving', async (isCurrent) => {
       if (onSave) {
         await onSave(provider.id, {
           apiKey: draft.apiKey.trim() || undefined,
@@ -696,6 +704,7 @@ export function ModelDetailDrawer({
               {!isNewCustom &&
                 provider &&
                 (canTestConnection ||
+                  hasUnsavedConnectionEdits ||
                   provider.configured ||
                   (provider.custom === true && onDeleteCustomGateway !== undefined)) && (
                   <Stack direction="horizontal" gap="sm" align="center" justify="between" wrap>
@@ -710,20 +719,17 @@ export function ModelDetailDrawer({
                           {t(asyncState.testing ? 'models.test.testing' : 'models.test.action')}
                         </Button>
                       )}
-                      {canTestConnection &&
-                        provider.dynamic &&
-                        !onTestConnection &&
-                        draft.apiKey.trim() !== '' && (
-                          <Button
-                            size="sm"
-                            variant="secondary"
-                            icon="check"
-                            disabled={asyncState.saving || asyncState.testing}
-                            onClick={() => void handleSaveAndTest()}
-                          >
-                            {t('models.test.saveAndTest')}
-                          </Button>
-                        )}
+                      {hasUnsavedConnectionEdits && !onTestConnection && (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon="check"
+                          disabled={asyncState.saving || asyncState.testing}
+                          onClick={() => void handleSaveAndTest()}
+                        >
+                          {t('models.test.saveAndTest')}
+                        </Button>
+                      )}
                     </Stack>
                     <Stack direction="horizontal" gap="sm" align="center">
                       {provider.configured && !provider.pluginId && (
@@ -754,17 +760,68 @@ export function ModelDetailDrawer({
 
               {!isNewCustom && provider && !canTestConnection && (
                 <HelperText className="model-test-static-note">
-                  {t(provider.custom ? 'models.test.customReadinessHint' : 'models.test.staticUnsupportedHint')}
+                  {t('models.test.saveCredentialsToTest')}
                 </HelperText>
               )}
 
               {asyncState.testResult && (
                 <StatusCallout
-                  tone={asyncState.testResult.success ? 'ok' : 'err'}
+                  tone={
+                    asyncState.testResult.success
+                      ? 'ok'
+                      : asyncState.testResult.report?.status === 'unsupported' ||
+                          asyncState.testResult.report?.status === 'model_unavailable'
+                        ? 'warn'
+                        : 'err'
+                  }
                   role={asyncState.testResult.success ? 'status' : 'alert'}
                   selectable
                 >
                   <Stack direction="vertical" gap="xs">
+                    {asyncState.testResult.report && (
+                      <Stack direction="horizontal" gap="xs" align="center" wrap>
+                        <Badge tone={asyncState.testResult.report.reachable ? 'ok' : 'err'}>
+                          {t(
+                            asyncState.testResult.report.reachable
+                              ? 'models.test.badgeReachable'
+                              : 'models.test.badgeUnreachable',
+                          )}
+                        </Badge>
+                        <Badge
+                          tone={
+                            asyncState.testResult.report.authenticated === true
+                              ? 'ok'
+                              : asyncState.testResult.report.authenticated === false
+                                ? 'err'
+                                : 'neutral'
+                          }
+                        >
+                          {t(
+                            asyncState.testResult.report.authenticated === true
+                              ? 'models.test.badgeAuthOk'
+                              : asyncState.testResult.report.authenticated === false
+                                ? 'models.test.badgeAuthFailed'
+                                : 'models.test.badgeAuthNone',
+                          )}
+                        </Badge>
+                        {asyncState.testResult.report.status === 'unsupported' && (
+                          <Badge tone="warn">{t('models.test.badgeUnsupported')}</Badge>
+                        )}
+                        {asyncState.testResult.report.modelCount !== undefined && (
+                          <Badge tone={asyncState.testResult.report.modelCount > 0 ? 'neutral' : 'warn'}>
+                            {asyncState.testResult.report.configuredModelCount !== undefined
+                              ? t('models.test.badgeModelsMatched', {
+                                  matched: asyncState.testResult.report.matchedConfiguredModels ?? 0,
+                                  total: asyncState.testResult.report.configuredModelCount,
+                                  remote: asyncState.testResult.report.modelCount,
+                                })
+                              : t('models.test.badgeModelsCount', {
+                                  count: asyncState.testResult.report.modelCount,
+                                })}
+                          </Badge>
+                        )}
+                      </Stack>
+                    )}
                     <span>
                       {asyncState.testResult.message}
                       {asyncState.testResult.latencyMs !== undefined &&

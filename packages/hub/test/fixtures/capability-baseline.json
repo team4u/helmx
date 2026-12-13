@@ -38,6 +38,7 @@
     "models list",
     "models providers",
     "models refresh",
+    "models test",
     "nodes dirs",
     "nodes endpoints",
     "nodes forward",
@@ -604,6 +605,18 @@
         "force",
         "provider",
         "providers"
+      ]
+    },
+    {
+      "key": "models.test",
+      "http": "POST /api/models/test",
+      "queryParams": [],
+      "cliCommand": "models test",
+      "cliPositionals": [
+        "provider:req"
+      ],
+      "inputFields": [
+        "provider"
       ]
     },
     {
@@ -2990,6 +3003,13 @@
         "force",
         "provider",
         "providers"
+      ]
+    },
+    {
+      "qualifiedId": "core:models:test",
+      "visibility": "public",
+      "inputFields": [
+        "provider"
       ]
     },
     {

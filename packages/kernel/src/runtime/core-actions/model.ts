@@ -12,7 +12,13 @@ import type { CoreActionRegistrar } from './shared.js'
 export type ModelCommandsDeps = {
   readonly models: Pick<
     ModelRegistry,
-    'listModels' | 'listModelProviders' | 'refreshModels' | 'setDisabledModels' | 'setDefaultModel' | 'setModelThinkingDefault'
+    | 'listModels'
+    | 'listModelProviders'
+    | 'refreshModels'
+    | 'testProviderConnection'
+    | 'setDisabledModels'
+    | 'setDefaultModel'
+    | 'setModelThinkingDefault'
   >
 }
 
@@ -28,6 +34,8 @@ export function createModelCommands(deps: ModelCommandsDeps): CoreOperationComma
       deps.models.refreshModels(
         normalizeModelRefreshInput(input as { provider?: string; providers?: string[]; force?: boolean }),
       ),
+
+    'models.test': (input) => deps.models.testProviderConnection(input.provider as string),
 
     'models.default_get': () => getModelDefaults(deps.models),
 
@@ -51,5 +59,10 @@ export function registerModelCoreActions(runtime: CoreActionsRuntimeHost, plugin
     ...createModelCommands(runtime),
     // Action boundary: sanitized through the SecretStash exactly once, before the registry clones the output.
     'models.providers': () => redactJsonValue(runtime.models.listModelProviders(), (text) => runtime.stash.redact(text)),
+    'models.test': async (input) =>
+      redactJsonValue(
+        await runtime.models.testProviderConnection(input.provider as string),
+        (text) => runtime.stash.redact(text),
+      ),
   })
 }

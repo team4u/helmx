@@ -2,7 +2,7 @@
  * Model commands: models list / default / providers / refresh / filter.
  * Driven by `@helmx/protocol` `MODEL_CORE_OPERATIONS` via `commandsFromOperations`.
  */
-import { MODEL_CORE_OPERATIONS, type ModelCatalog, type ModelProviderSummary } from '@helmx/protocol'
+import { MODEL_CORE_OPERATIONS, type ModelCatalog, type ModelProviderSummary, type ModelProviderTestResult } from '@helmx/protocol'
 import { flagValue, type FlagSpec } from '../args.js'
 import { CliError } from '../errors.js'
 import { formatTableHuman } from '../output.js'
@@ -115,6 +115,8 @@ export function modelsCommands(): CommandSpec[] {
     description: {
       'models.refresh':
         'Refresh dynamic model catalog (POST /api/models/refresh; supports --provider, --providers, --force)',
+      'models.test':
+        'Verify read-only connection, auth, and catalog availability for a configured provider (POST /api/models/test)',
     },
     extraFlags: {
       'models.refresh': [
@@ -162,6 +164,19 @@ export function modelsCommands(): CommandSpec[] {
         { label: 'auth', value: (p) => p.authMethods.map((m) => m.label || m.type).join(', ') },
         { label: 'dynamic', value: (p) => (p.dynamic === true ? 'yes' : 'no') },
       ]),
+      'models.test': (ctx, result) => {
+        const r = result as ModelProviderTestResult
+        const lines = [
+          `provider: ${r.provider} (${r.protocol})`,
+          `status: ${r.status} | ok: ${r.ok} | reachable: ${r.reachable} | auth: ${r.authenticated === null ? 'n/a' : r.authenticated} | latency: ${r.latencyMs}ms`,
+          ...(r.modelCount !== undefined ? [`models: ${r.modelCount}`] : []),
+          ...(r.matchedConfiguredModels !== undefined && r.configuredModelCount !== undefined
+            ? [`configured matched: ${r.matchedConfiguredModels}/${r.configuredModelCount}`]
+            : []),
+          `message: ${r.message}`,
+        ]
+        printResult(ctx, lines.join('\n'))
+      },
     },
     customHandlers: {
       'models default': {

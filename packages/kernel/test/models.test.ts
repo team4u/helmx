@@ -36,6 +36,8 @@ import {
   type ModelCatalogEntry,
 } from '../src/runtime/models.js'
 import { createFileModelsStore } from '../src/runtime/models-store.js'
+import { probeProviderConnection } from '../src/runtime/model-connection-test.js'
+import { SecretStash } from '../src/services/index.js'
 import { HelmxError } from '@helmx/protocol'
 import { useTempDir } from './helpers.js'
 
@@ -696,5 +698,202 @@ describe('compaction thinking resolution (wrapModelsForCompaction)', () => {
     )
     // Per-model lookup must not fire for the conversation model: its level already flowed through conversation resolution.
     assert.deepEqual(captured, [{ provider: 'fx-main', modelId: 'main-model', reasoning: 'low' }])
+  })
+})
+
+describe('read-only provider connection probing (probeProviderConnection)', () => {
+  test('probes configured OpenAI/Anthropic/Google/OpenRouter catalogs read-only without inference, classifies auth/unreachable/unsupported/model_unavailable, blocks redirects & caps payload, and redacts secrets', async () => {
+    const stash = new SecretStash()
+    const secretOpenAi = 'sk-probe-secret-openai-998877'
+    const secretAnthropic = 'sk-ant-probe-secret-112233'
+    stash.addRedaction(secretOpenAi)
+    stash.addRedaction(secretAnthropic)
+
+    let requests: Array<{ method: string; url: string; headers: Record<string, string | string[] | undefined> }> = []
+    let mode:
+      | 'openai-ok'
+      | 'openai-auth-leak'
+      | 'openai-mismatch'
+      | 'openai-redirect'
+      | 'openai-huge'
+      | 'openai-slow'
+      | 'anthropic-ok'
+      | 'anthropic-404' = 'openai-ok'
+
+    const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+      requests.push({ method: req.method ?? 'GET', url: req.url ?? '', headers: req.headers })
+      if (mode === 'openai-ok') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ id: 'gw-openai-model' }, { id: 'extra-model' }] }))
+        return
+      }
+      if (mode === 'openai-auth-leak') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: `Invalid key ${secretOpenAi} provided` } }))
+        return
+      }
+      if (mode === 'openai-mismatch') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ id: 'some-other-model' }] }))
+        return
+      }
+      if (mode === 'openai-redirect') {
+        res.writeHead(302, { location: 'https://evil.example.com/steal-headers' })
+        res.end()
+        return
+      }
+      if (mode === 'openai-huge') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"data":[' + '"x",'.repeat(400) + ']}')
+        return
+      }
+      if (mode === 'openai-slow') {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end('{"data":[]}')
+        return
+      }
+      if (mode === 'anthropic-ok') {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ data: [{ id: 'claude-3-7-sonnet' }] }))
+        return
+      }
+      if (mode === 'anthropic-404') {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'models endpoint not supported on this proxy' }))
+        return
+      }
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const addr = server.address() as AddressInfo
+    const base = `http://127.0.0.1:${addr.port}`
+
+    try {
+      const openaiGw: ProviderConfig = {
+        id: 'gw-openai',
+        protocol: 'openai',
+        baseUrl: `${base}/v1`,
+        models: ['gw-openai-model'],
+        enabled: true,
+      }
+      const anthropicGw: ProviderConfig = {
+        id: 'gw-anthropic',
+        protocol: 'anthropic',
+        baseUrl: base,
+        models: ['claude-3-7-sonnet'],
+        enabled: true,
+      }
+      const models = buildModels({
+        providers: [openaiGw, anthropicGw],
+        apiKeys: () => ({
+          'gw-openai': secretOpenAi,
+          'gw-anthropic': secretAnthropic,
+        }),
+      })
+
+      // 1. Rejects unconfigured built-in preset upfront without making outbound network call
+      await assert.rejects(
+        () => probeProviderConnection({ providerId: 'openai', models, stash }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'model_provider_not_configured',
+      )
+      assert.equal(requests.length, 0)
+
+      // 2. Unknown provider throws 404 model_provider_not_found
+      await assert.rejects(
+        () => probeProviderConnection({ providerId: 'no-such-provider', models, stash }),
+        (err: unknown) => err instanceof HelmxError && err.code === 'model_provider_not_found',
+      )
+
+      // 3. Configured OpenAI custom gateway -> GET /v1/models (never /chat/completions)
+      mode = 'openai-ok'
+      const okRes = await probeProviderConnection({ providerId: 'gw-openai', models, customConfig: openaiGw, stash })
+      assert.equal(okRes.ok, true)
+      assert.equal(okRes.status, 'ok')
+      assert.equal(okRes.reachable, true)
+      assert.equal(okRes.authenticated, true)
+      assert.equal(okRes.modelCount, 2)
+      assert.equal(okRes.matchedConfiguredModels, 1)
+      assert.equal(okRes.configuredModelCount, 1)
+      assert.equal(requests.at(-1)?.method, 'GET')
+      assert.equal(requests.at(-1)?.url, '/v1/models')
+      assert.equal(requests.at(-1)?.headers.authorization, `Bearer ${secretOpenAi}`)
+
+      // 4. 401 Auth failure redacts leaked key completely
+      mode = 'openai-auth-leak'
+      const authRes = await probeProviderConnection({ providerId: 'gw-openai', models, customConfig: openaiGw, stash })
+      assert.equal(authRes.ok, false)
+      assert.equal(authRes.status, 'auth_failed')
+      assert.equal(authRes.reachable, true)
+      assert.equal(authRes.authenticated, false)
+      assert.ok(!authRes.message.includes(secretOpenAi))
+
+      // 5. Model unavailable when configured models are missing from remote catalog
+      mode = 'openai-mismatch'
+      const mismatchRes = await probeProviderConnection({ providerId: 'gw-openai', models, customConfig: openaiGw, stash })
+      assert.equal(mismatchRes.ok, false)
+      assert.equal(mismatchRes.status, 'model_unavailable')
+      assert.equal(mismatchRes.reachable, true)
+      assert.equal(mismatchRes.authenticated, true)
+      assert.equal(mismatchRes.matchedConfiguredModels, 0)
+
+      // 6. Cross-origin 302 redirect is blocked without forwarding credentials
+      mode = 'openai-redirect'
+      const redirRes = await probeProviderConnection({ providerId: 'gw-openai', models, customConfig: openaiGw, stash })
+      assert.equal(redirRes.ok, false)
+      assert.equal(redirRes.status, 'endpoint_error')
+      assert.match(redirRes.message, /redirect/i)
+
+      // 7. Oversized catalog payload aborts safely under maxResponseBytes
+      mode = 'openai-huge'
+      const hugeRes = await probeProviderConnection({
+        providerId: 'gw-openai',
+        models,
+        customConfig: openaiGw,
+        stash,
+        maxResponseBytes: 128,
+      })
+      assert.equal(hugeRes.ok, false)
+      assert.equal(hugeRes.status, 'endpoint_error')
+
+      // 8. Timeout marks unreachable cleanly
+      mode = 'openai-slow'
+      const slowRes = await probeProviderConnection({
+        providerId: 'gw-openai',
+        models,
+        customConfig: openaiGw,
+        stash,
+        timeoutMs: 30,
+      })
+      assert.equal(slowRes.ok, false)
+      assert.equal(slowRes.status, 'unreachable')
+      assert.equal(slowRes.reachable, false)
+
+      // 9. Anthropic custom gateway -> GET /v1/models with x-api-key + anthropic-version
+      mode = 'anthropic-ok'
+      const antOk = await probeProviderConnection({ providerId: 'gw-anthropic', models, customConfig: anthropicGw, stash })
+      assert.equal(antOk.ok, true)
+      assert.equal(requests.at(-1)?.headers['x-api-key'], secretAnthropic)
+      assert.equal(requests.at(-1)?.headers['anthropic-version'], '2023-06-01')
+
+      // 10. Anthropic proxy returning 404 on /v1/models explicitly marks unsupported
+      mode = 'anthropic-404'
+      const ant404 = await probeProviderConnection({ providerId: 'gw-anthropic', models, customConfig: anthropicGw, stash })
+      assert.equal(ant404.ok, false)
+      assert.equal(ant404.status, 'unsupported')
+      assert.equal(ant404.reachable, true)
+
+      // 11. Built-in unsupported protocol (amazon-bedrock) with credentials reports unsupported without outbound HTTP
+      const modelsWithBedrock = buildModels({
+        providers: [],
+        apiKeys: () => ({ 'amazon-bedrock': 'dummy-bedrock-cred' }),
+      })
+      const bedrockRes = await probeProviderConnection({ providerId: 'amazon-bedrock', models: modelsWithBedrock, stash })
+      assert.equal(bedrockRes.ok, false)
+      assert.equal(bedrockRes.status, 'unsupported')
+      assert.equal(bedrockRes.reachable, false)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

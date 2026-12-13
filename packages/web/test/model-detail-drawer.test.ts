@@ -321,11 +321,11 @@ test('ModelDetailDrawer zh-CN: renders credentials form, model chips and interpo
     /全部停用/,
     /GPT-4o \(gpt-4o\) - 点击停用/,
     /保存配置/,
+    /测试连接/,
     /密钥密文将安全存储于系统保密箱中/,
   ]) {
     assert.match(html, re)
   }
-  assert.doesNotMatch(html, /测试连接/)
 })
 
 test('ModelDetailDrawer: dynamic plugin gateway exposes Test connection and clickable Plugin Center navigation; !filterEligible disables unsavable chips', async () => {
@@ -647,14 +647,30 @@ test('ModelDetailDrawer keyboard: Mod+Enter submits save and Escape clears non-e
 
 test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates whitespace API key, tests dynamic provider connection and sets global default', async () => {
   const defaultCalls: Array<string> = []
+  const testProviderCalls: Array<string> = []
   const refreshCalls: Array<string[] | undefined> = []
   let saveCalls = 0
   const origSetDefaultModel = assetsApi.setDefaultModel
   const origRefreshModels = assetsApi.refreshModels
+  const origTestProvider = assetsApi.testProvider
   assetsApi.setDefaultModel = (async (model: string) => {
     defaultCalls.push(model)
     return { defaultModel: model, defaultThinkingLevel: 'medium' }
   }) as typeof assetsApi.setDefaultModel
+  assetsApi.testProvider = (async (provider: string) => {
+    testProviderCalls.push(provider)
+    return {
+      provider,
+      ok: true,
+      status: 'ok',
+      reachable: true,
+      authenticated: true,
+      modelCount: 1,
+      latencyMs: 14,
+      protocol: 'dynamic',
+      message: 'Connected; 1 dynamic models available.',
+    }
+  }) as typeof assetsApi.testProvider
   assetsApi.refreshModels = (async (providers?: string[]) => {
     refreshCalls.push(providers)
     return {
@@ -708,19 +724,80 @@ test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates 
     assert.equal(saveCalls, 0)
     assert.match(container.textContent ?? '', /whitespace/i)
 
-    // 3. Valid key + Test connection invokes real assetsApi.refreshModels path and reports synced count
+    // 3. Valid key + Test connection invokes assetsApi.testProvider and renders reachability/auth/catalog badges
     await actType(apiKeyInput, 'sk-or-valid')
     await actClick(buttonByText(container, 'Test connection')!)
-    assert.deepEqual(refreshCalls, [['openrouter']])
-    assert.match(container.textContent ?? '', /1 models available/)
+    assert.deepEqual(testProviderCalls, ['openrouter'])
+    assert.match(container.textContent ?? '', /Catalog reachable/)
+    assert.match(container.textContent ?? '', /Auth OK/)
+    assert.match(container.textContent ?? '', /1 models listed/)
 
-    // 4. Set global default model from the drawer bar
+    // 4. Refresh catalog button triggers real dynamic refreshModels
+    await actClick(buttonByText(container, 'Refresh catalog')!)
+    assert.deepEqual(refreshCalls, [['openrouter']])
+
+    // 5. Set global default model from the drawer bar
     const setDefaultBtn = buttonByText(container, 'Set as default')!
     await actClick(setDefaultBtn)
     assert.deepEqual(defaultCalls, ['openrouter/anthropic/claude-3.7-sonnet'])
   } finally {
     assetsApi.setDefaultModel = origSetDefaultModel
     assetsApi.refreshModels = origRefreshModels
+    assetsApi.testProvider = origTestProvider
+    await mounted.unmount()
+  }
+})
+
+test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and explicitly surfaces unsupported protocol results', async () => {
+  const events: string[] = []
+  const origTestProvider = assetsApi.testProvider
+  assetsApi.testProvider = (async (provider: string) => {
+    events.push(`test:${provider}`)
+    return {
+      provider,
+      ok: false,
+      status: 'unsupported',
+      reachable: false,
+      authenticated: true,
+      latencyMs: 0,
+      protocol: 'bedrock-converse-stream',
+      message: `Provider '${provider}' uses 'bedrock-converse-stream' without a standardized read-only model catalog endpoint.`,
+    }
+  }) as typeof assetsApi.testProvider
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'amazon-bedrock',
+        name: 'Amazon Bedrock',
+        type: 'commercial',
+        configured: false,
+        modelsCount: 1,
+        models: [{ id: 'claude-3.7', name: 'Claude 3.7', enabled: true }],
+      },
+      onSave: async (id) => {
+        events.push(`save:${id}`)
+      },
+    }),
+    { locale: 'en' },
+  )
+  const { container } = mounted
+  try {
+    // 1. Unconfigured static preset prompts to save credentials first; no direct Test connection button
+    assert.match(container.textContent ?? '', /Save credentials or gateway settings first/)
+    assert.equal(
+      [...container.querySelectorAll('button')].some((b) => b.textContent?.includes('Test connection')),
+      false,
+    )
+
+    // 2. Typing key exposes Save & test, saves first, then calls models.test and renders unsupported badge
+    await actType(container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, 'aws-key-123')
+    await actClick(buttonByText(container, 'Save & test')!)
+    assert.deepEqual(events, ['save:amazon-bedrock', 'test:amazon-bedrock'])
+    assert.match(container.textContent ?? '', /Protocol catalog unsupported/)
+    assert.match(container.textContent ?? '', /Auth OK/)
+  } finally {
+    assetsApi.testProvider = origTestProvider
     await mounted.unmount()
   }
 })
