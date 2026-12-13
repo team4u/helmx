@@ -44,6 +44,7 @@ interface ConversationMoreMenuProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
+  onToggleArchive?: () => void
   onRename: () => void
   onNewThread: () => void
   onRequestReset: () => void
@@ -63,6 +64,7 @@ function ConversationMoreMenu({
   open,
   onOpenChange,
   runAction,
+  onToggleArchive,
   onRename,
   onNewThread,
   onRequestReset,
@@ -163,6 +165,10 @@ function ConversationMoreMenu({
               className="popover-item"
               disabled={actionPending !== null}
               onSelect={() => {
+                if (onToggleArchive !== undefined) {
+                  onToggleArchive()
+                  return
+                }
                 void runAction(
                   archived ? 'restore-archive' : 'archive',
                   () => patchConversationArchived(conversation, !archived),
@@ -241,6 +247,7 @@ export interface ConversationPaneActionsProps {
   moreOpen: boolean
   onMoreOpenChange: (open: boolean) => void
   runAction: ConversationPaneActionsApi['runAction']
+  onToggleArchive?: () => void
   onRename: () => void
   onNewThread: () => void
   onOpenWorkbench: () => void
@@ -265,6 +272,7 @@ export function ConversationPaneActions({
   moreOpen,
   onMoreOpenChange,
   runAction,
+  onToggleArchive,
   onRename,
   onNewThread,
   onOpenWorkbench,
@@ -355,6 +363,7 @@ export function ConversationPaneActions({
           open={moreOpen}
           onOpenChange={onMoreOpenChange}
           runAction={runAction}
+          onToggleArchive={onToggleArchive}
           onRename={onRename}
           onNewThread={onNewThread}
           onRequestReset={onRequestReset}

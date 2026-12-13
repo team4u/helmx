@@ -60,6 +60,8 @@ export function useTimelineEntryActions(
   useLayoutEffect(() => {
     activeConversationIdRef.current = conversation.id
   }, [conversation.id])
+  const continueInFlightRef = useRef(false)
+  const clearErrorInFlightRef = useRef(false)
 
   const forkFromHere = useStableCallback(async (entryId: string): Promise<void> => {
     try {
@@ -220,8 +222,10 @@ export function useTimelineEntryActions(
   })
 
   const continueTurn = useStableCallback(async (errorTitle?: string): Promise<void> => {
+    if (continueInFlightRef.current) return
+    continueInFlightRef.current = true
     try {
-      await conversationsApi.continue(conversation.id)
+      await conversationsApi.continue(conversation.id, { expectedStateSeq: conversation.stateChangeSeq })
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -230,10 +234,14 @@ export function useTimelineEntryActions(
         body: err instanceof Error ? err.message : String(err),
         target: { kind: 'conversation', conversationId: conversation.id },
       })
+    } finally {
+      continueInFlightRef.current = false
     }
   })
 
   const clearTurnError = useStableCallback(async (): Promise<void> => {
+    if (clearErrorInFlightRef.current) return
+    clearErrorInFlightRef.current = true
     try {
       // 带上用户看到的 stateChangeSeq：服务端 CAS 会拒绝迟到的点击。否则同瞬间的自动重试若产生了新失败，
       // 这次「忽略」会把用户从没见过的新失败一并压掉。
@@ -249,6 +257,8 @@ export function useTimelineEntryActions(
         body: err instanceof Error ? err.message : String(err),
         target: { kind: 'conversation', conversationId: conversation.id },
       })
+    } finally {
+      clearErrorInFlightRef.current = false
     }
   })
 
