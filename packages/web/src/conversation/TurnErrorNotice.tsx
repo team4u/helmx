@@ -55,7 +55,9 @@ export function TurnErrorNotice({
 
   const handleCompactContext = async (): Promise<void> => {
     try {
-      await conversationsApi.compact(conversation.id)
+      await conversationsApi.compact(conversation.id, undefined, {
+        expectedStateSeq: conversation.stateChangeSeq,
+      })
       store?.pushNotice({
         type: 'notification',
         level: 'info',
