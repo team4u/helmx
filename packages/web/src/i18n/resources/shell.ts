@@ -336,6 +336,7 @@ export const shellMessages = {
   'shell.overview.jumpToErrorMember': { en: 'Jump to #{id} error', 'zh-CN': '跳至 #{id} 出错点' },
   'shell.overview.dismissError': { en: 'Dismiss error', 'zh-CN': '忽略异常' },
   'shell.overview.viewFinalResult': { en: 'View result', 'zh-CN': '直达结果' },
+  'shell.overview.openLatestUpdate': { en: 'Open latest update', 'zh-CN': '查看最新动态' },
   'shell.overview.markRead': { en: 'Mark read', 'zh-CN': '标为已读' },
   'shell.overview.markAllRead': { en: 'Mark all read ({count})', 'zh-CN': '全部标已读 ({count})' },
   'shell.overview.markSelectedRead': { en: 'Mark selected read ({count})', 'zh-CN': '标为已读 ({count})' },

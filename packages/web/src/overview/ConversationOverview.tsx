@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationSummary } from '@helmx/protocol/browser'
+import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Badge, Button, HelmxIcon, IconButton, List, ListRow, LoadingState, Screen, ScreenSection, ScreenToolbar,
@@ -12,7 +12,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
 import { isModEnter } from '../lib/keyboard-modifiers.js'
 import {
-  useAuthConnection, useConversations, useGroupedUi, useLocationTargets,
+  useAuthConnection, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets,
   usePendingAsks, usePlugins, useProfilesSlice, useStoreActions,
 } from '../lib/store-context.js'
 import { ConversationBatchBar } from '../shell/ConversationBatchBar.js'
@@ -128,6 +128,7 @@ const OverviewCardView = memo(function OverviewCardView({
   onSelectProject,
   onClearErrors,
   onMarkRead,
+  getDetail,
   viewedConversationIds,
   batchMode = false,
   selected = false,
@@ -146,6 +147,7 @@ const OverviewCardView = memo(function OverviewCardView({
   onSelectProject?: (projectKey: string) => void
   onClearErrors?: (members: ReadonlyArray<ConversationSummary>) => Promise<void>
   onMarkRead?: (conv: ConversationSummary) => Promise<void>
+  getDetail?: (conversationId: number) => ConversationDetail | undefined
   viewedConversationIds: ReadonlySet<number>
   batchMode?: boolean
   selected?: boolean
@@ -160,6 +162,9 @@ const OverviewCardView = memo(function OverviewCardView({
   const [markingRead, setMarkingRead] = useState(false)
   const needsAttention = card.bucket === 'needs_attention'
   const isUnreadDone = card.bucket === 'unread_done'
+  const unreadResultTarget = isUnreadDone
+    ? resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id))
+    : undefined
   const { titleText: cardTitleText, errorText, remoteNodeId, waitingSince, runningSince, selectable, status } =
     buildConversationTreeItemModel(card, viewedConversationIds, t)
   const staticTiming = waitingSince === undefined && runningSince === undefined ? resolveOverviewCardTiming(card) : undefined
@@ -211,11 +216,12 @@ const OverviewCardView = memo(function OverviewCardView({
   const toggleCardSelect = () => { if (selectable) onToggleSelect(card.root.id) }
   const openPrimaryCardTarget = () => {
     if (isUnreadDone) {
-      onOpenTarget(resolveUnreadFinalResultTarget(card.root))
+      onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))
       return
     }
     if (card.hasError && !card.hasWaiting && card.errorMembers.length > 0) {
-      onOpenTarget(resolveErrorJumpTarget(card.errorMembers[0]!))
+      const errTarget = card.errorMembers[0]!
+      onOpenTarget(resolveErrorJumpTarget(errTarget, getDetail?.(errTarget.id)))
       return
     }
     onOpenConversation(card.targetConversationId)
@@ -334,7 +340,7 @@ const OverviewCardView = memo(function OverviewCardView({
               icon="arrow-up-right"
               className="overview-error-jump-btn"
               title={errConv.lastError?.trim() || undefined}
-              onClick={() => onOpenTarget(resolveErrorJumpTarget(errConv))}
+              onClick={() => onOpenTarget(resolveErrorJumpTarget(errConv, getDetail?.(errConv.id)))}
             >
               {errConv.id === card.root.id
                 ? t('shell.overview.jumpToError')
@@ -367,9 +373,11 @@ const OverviewCardView = memo(function OverviewCardView({
             size="xs"
             icon="arrow-up-right"
             className="overview-unread-jump-btn"
-            onClick={() => onOpenTarget(resolveUnreadFinalResultTarget(card.root))}
+            onClick={() => onOpenTarget(resolveUnreadFinalResultTarget(card.root, getDetail?.(card.root.id)))}
           >
-            {t('shell.overview.viewFinalResult')}
+            {unreadResultTarget?.hasAssistantResult === false
+              ? t('shell.overview.openLatestUpdate')
+              : t('shell.overview.viewFinalResult')}
           </Button>
           {onMarkRead !== undefined && (
             <Button
@@ -532,6 +540,7 @@ const OverviewCardView = memo(function OverviewCardView({
 
 export function ConversationOverview({ isSplit = false }: ConversationOverviewProps): ReactNode {
   const { locale, t } = useWebLocale()
+  const externalStore = useHelmxExternalStore()
   const { openTarget, openRightConversation, setScreenParams, pushNotice } = useStoreActions()
   const { background, viewedConversationIds } = useGlobalAttention()
   const conversations = useConversations()
@@ -768,39 +777,43 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const handleClearErrors = useCallback(
     async (members: ReadonlyArray<ConversationSummary>) => {
-      const outcome = await acknowledgeConversationErrors(members)
+      const liveMembers = members.map((m) => externalStore?.getConversationSummary(m.id) ?? m)
+      const outcome = await acknowledgeConversationErrors(liveMembers)
       if (outcome.rejected > 0) {
         pushNotice(clearErrorBatchNotice(outcome, t))
       }
     },
-    [pushNotice, t],
+    [externalStore, pushNotice, t],
   )
   const handleMarkOneRead = useCallback(
     async (conv: ConversationSummary) => {
-      const outcome = await markConversationsRead([conv])
+      const liveConv = externalStore?.getConversationSummary(conv.id) ?? conv
+      const outcome = await markConversationsRead([liveConv])
       if (outcome.rejected > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
     },
-    [pushNotice, t],
+    [externalStore, pushNotice, t],
   )
   const handleMarkAllRead = useCallback(async () => {
     if (markingAllRead || unreadVisibleCards.length === 0) return
     setMarkingAllRead(true)
     try {
-      const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root))
+      const targets = unreadVisibleCards.map((c) => externalStore?.getConversationSummary(c.root.id) ?? c.root)
+      const outcome = await markConversationsRead(targets)
       if (outcome.attempted > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
     } finally {
       setMarkingAllRead(false)
     }
-  }, [markingAllRead, unreadVisibleCards, pushNotice, t])
+  }, [markingAllRead, unreadVisibleCards, externalStore, pushNotice, t])
   const handleMarkSelectedRead = useCallback(async () => {
     if (markingSelectedRead || selectedUnreadRoots.length === 0) return
     setMarkingSelectedRead(true)
     try {
-      const outcome = await markConversationsRead(selectedUnreadRoots)
+      const targets = selectedUnreadRoots.map((r) => externalStore?.getConversationSummary(r.id) ?? r)
+      const outcome = await markConversationsRead(targets)
       if (outcome.attempted > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
@@ -810,7 +823,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     } finally {
       setMarkingSelectedRead(false)
     }
-  }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
+  }, [markingSelectedRead, selectedUnreadRoots, externalStore, pushNotice, t, batch])
   const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } =
     useArrowItemNavigation({
       itemSelector: '.overview-card-open',
@@ -870,6 +883,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           onSelectProject={handleSelectProject}
           onClearErrors={handleClearErrors}
           onMarkRead={handleMarkOneRead}
+          getDetail={externalStore?.getConversationDetail}
           viewedConversationIds={viewedConversationIds}
           batchMode={batch.batchMode}
           selected={batch.selectedIds.has(card.root.id)}
@@ -939,7 +953,9 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                 tone={rowTone}
                 onSelect={() =>
                   card.hasError && primaryError !== undefined
-                    ? openTargetRequest(resolveErrorJumpTarget(primaryError))
+                    ? openTargetRequest(
+                        resolveErrorJumpTarget(primaryError, externalStore?.getConversationDetail(primaryError.id)),
+                      )
                     : openConversation(card.targetConversationId)
                 }
                 title={
@@ -984,7 +1000,9 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
                         title={t('shell.overview.jumpToError')}
                         onClick={(e) => {
                           e.stopPropagation()
-                          openTargetRequest(resolveErrorJumpTarget(primaryError))
+                          openTargetRequest(
+                            resolveErrorJumpTarget(primaryError, externalStore?.getConversationDetail(primaryError.id)),
+                          )
                         }}
                       />
                     )}
