@@ -1,7 +1,7 @@
 import { memo, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { ToolViewSpec } from '@helmx/protocol/browser'
-import { Badge, TimelineRow, type BadgeTone } from '@helmx/ui'
+import { Badge, StatusLight, TimelineRow, type BadgeTone, type StatusLightTone } from '@helmx/ui'
 import { useSharedNowMs } from '@helmx/plugin-client'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { ToolExpandedBody, ToolIoBody, ToolRawBody } from './ToolExpandedBody.js'
@@ -17,16 +17,23 @@ import {
 import {
   formatAskUserInlineSummary,
   parseAskUserToolMeta,
-  summarizeStepGroup,
   toolRowStats,
   type AskUserToolOutcome,
+  type StepGroupSummary,
 } from './tool-body-model.js'
+import {
+  buildStepGroupNodes,
+  describeStepGroup,
+  shouldFlattenSingleToolRun,
+  type StepGroupNode,
+  type ToolCollectionSummary,
+} from './tool-execution-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 
 // ---------------------------------------------------------------------------
-// 工具单行轨迹 / 思考折叠组（ConversationTimeline 的行级渲染单元）
+// 工具单行轨迹 / 重复工具折叠 / 并行子任务组 / 思考折叠组
 // ---------------------------------------------------------------------------
 
 /**
@@ -54,6 +61,74 @@ function askTraceOutcome(outcome: AskUserToolOutcome, t: WebMessageTranslator): 
   }
 }
 
+function renderDiffStatsBadge(
+  addedLines: number | undefined,
+  removedLines: number | undefined,
+  title: string,
+): ReactNode {
+  if (addedLines === undefined && removedLines === undefined) return undefined
+  return (
+    <span className="trace-row-stats" title={title}>
+      {removedLines !== undefined && removedLines > 0 ? <span className="trace-row-stats-remove">−{removedLines}</span> : null}
+      {addedLines !== undefined && addedLines > 0 ? <span className="trace-row-stats-add">+{addedLines}</span> : null}
+    </span>
+  )
+}
+
+function buildStepTimingTooltip(
+  summary: Pick<StepGroupSummary, 'modelDurationMs' | 'toolDurationMs' | 'toolWallDurationMs'>,
+  shortcutHint: string | undefined,
+  t: WebMessageTranslator,
+): string | undefined {
+  const effectiveToolMs = summary.toolWallDurationMs ?? summary.toolDurationMs
+  const hasToolOverlap =
+    summary.toolWallDurationMs !== undefined &&
+    summary.toolDurationMs !== undefined &&
+    summary.toolDurationMs > summary.toolWallDurationMs
+  const timeDetails = [
+    summary.modelDurationMs !== undefined
+      ? t('conv.thinking.modelTime', { duration: formatDurationMs(summary.modelDurationMs) })
+      : undefined,
+    hasToolOverlap
+      ? t('conv.thinking.toolsWallWithCumulative', {
+          wall: formatDurationMs(summary.toolWallDurationMs),
+          cumulative: formatDurationMs(summary.toolDurationMs),
+        })
+      : effectiveToolMs !== undefined
+        ? t('conv.thinking.toolsTime', { duration: formatDurationMs(effectiveToolMs) })
+        : undefined,
+    summary.toolWallDurationMs === undefined && summary.toolDurationMs !== undefined
+      ? t('conv.thinking.totalTimeTitle')
+      : undefined,
+  ]
+    .filter(Boolean)
+    .join('\n')
+
+  if (timeDetails !== '' && shortcutHint !== undefined) return `${timeDetails}\n${shortcutHint}`
+  if (timeDetails !== '') return timeDetails
+  return shortcutHint
+}
+
+function buildCollectionTimingTooltip(
+  summary: Pick<ToolCollectionSummary, 'cumulativeDurationMs' | 'wallDurationMs'>,
+  t: WebMessageTranslator,
+): string | undefined {
+  if (
+    summary.wallDurationMs !== undefined &&
+    summary.cumulativeDurationMs !== undefined &&
+    summary.cumulativeDurationMs > summary.wallDurationMs
+  ) {
+    return t('conv.exec.parallelTimeHint', {
+      wall: formatDurationMs(summary.wallDurationMs),
+      cumulative: formatDurationMs(summary.cumulativeDurationMs),
+    })
+  }
+  if (summary.wallDurationMs === undefined && summary.cumulativeDurationMs !== undefined) {
+    return t('conv.thinking.totalTimeTitle')
+  }
+  return undefined
+}
+
 export const TraceRow = memo(function TraceRow({
   tool,
   conversationId,
@@ -63,7 +138,15 @@ export const TraceRow = memo(function TraceRow({
   conversationId: number
   defaultOpen: boolean
 }) {
-  const [open, setOpen] = useState(defaultOpen)
+  const rowFailed = Boolean(tool.isError) || tool.status === 'error'
+  const effectiveDefaultOpen = defaultOpen || rowFailed
+  const [userOverride, setUserOverride] = useState<boolean | null>(null)
+  const [prevFailed, setPrevFailed] = useState(rowFailed)
+  if (prevFailed !== rowFailed) {
+    setPrevFailed(rowFailed)
+    if (rowFailed) setUserOverride(null)
+  }
+  const open = userOverride ?? effectiveDefaultOpen
   const ioPanelId = useId()
   const { t } = useWebLocale()
 
@@ -74,7 +157,6 @@ export const TraceRow = memo(function TraceRow({
     [isAskUserRow, tool.presentationMeta],
   )
 
-  const rowFailed = Boolean(tool.isError)
   // 右侧只放事实耗时（运行中为实时秒表；落定后为累计耗时）。失败 / 完成是状态语义，
   // 进状态区而非耗时区；响应缺少 durationMs 等无法诚实锚定起点的场景耗时区留空，不编造。
   const elapsed: ReactNode =
@@ -107,7 +189,7 @@ export const TraceRow = memo(function TraceRow({
     label: open
       ? t('conv.tool.hideIoAria', { name: tool.toolName })
       : t('conv.tool.showIoAria', { name: tool.toolName }),
-    onToggle: () => setOpen((value) => !value),
+    onToggle: () => setUserOverride(!open),
   }
   const view = toolView !== undefined ? (
     <PluginUiView
@@ -196,6 +278,224 @@ export const TraceRow = memo(function TraceRow({
   )
 })
 
+function RepeatedToolRunRow({
+  node,
+  conversationId,
+}: {
+  node: Extract<StepGroupNode, { kind: 'tool-run' }>
+  conversationId: number
+}): ReactNode {
+  const { t } = useWebLocale()
+  const { summary, toolName, tools } = node
+  const hasError = summary.errorCount > 0
+  const hasRunning = summary.runningCount > 0
+  const [userOverride, setUserOverride] = useState<boolean | null>(null)
+  const [prevHasRunning, setPrevHasRunning] = useState(hasRunning)
+  const [prevErrorCount, setPrevErrorCount] = useState(summary.errorCount)
+  const bodyId = useId()
+
+  if (prevHasRunning !== hasRunning) {
+    setPrevHasRunning(hasRunning)
+    if (!hasRunning && !hasError && userOverride === false) {
+      setUserOverride(null)
+    }
+  }
+  if (summary.errorCount > prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
+    setUserOverride(null)
+  } else if (summary.errorCount !== prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
+  }
+
+  const open = userOverride ?? (hasError || hasRunning)
+  const effectiveDurationMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
+  const showDuration = !hasRunning && effectiveDurationMs !== undefined && effectiveDurationMs > 0
+  const tooltip = buildCollectionTimingTooltip(summary, t)
+  const toggleLabel = t('conv.exec.repeatRunToggle', { name: toolName, count: tools.length })
+
+  return (
+    <div className="trace-group trace-repeat-run">
+      <TimelineRow
+        title={toolName}
+        icon={hasRunning ? 'loader' : hasError ? 'x' : 'check'}
+        spinning={hasRunning}
+        error={!open && hasError}
+        badges={
+          <>
+            <Badge tone="neutral" mono>{`×${tools.length}`}</Badge>
+            {summary.isParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : null}
+          </>
+        }
+        summary={summary.targetsPreview !== '' ? summary.targetsPreview : undefined}
+        disclosure={{
+          open,
+          controls: bodyId,
+          label: toggleLabel,
+          onToggle: () => setUserOverride(!open),
+        }}
+        tooltip={tooltip}
+        status={
+          !open && hasError ? (
+            <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
+          ) : hasRunning ? (
+            <Badge tone="accent" mono>{`${summary.doneCount}/${tools.length}`}</Badge>
+          ) : !open ? (
+            renderDiffStatsBadge(summary.diffAddedLines, summary.diffRemovedLines, t('conv.stats.appliedDiff'))
+          ) : undefined
+        }
+        trailing={showDuration ? formatDurationMs(effectiveDurationMs) : undefined}
+      />
+      <div id={bodyId} hidden={!open}>
+        {open ? (
+          <div className="trace-group-steps">
+            {tools.map((tool) => (
+              <TraceRow
+                key={tool.key}
+                tool={tool}
+                conversationId={conversationId}
+                defaultOpen={tool.isError || tool.status === 'error'}
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  )
+}
+
+export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
+  tools,
+  summary,
+  conversationId,
+  activeToolCallIds,
+}: {
+  tools: ReadonlyArray<ToolTrace>
+  summary: ToolCollectionSummary
+  conversationId: number
+  activeToolCallIds?: ReadonlySet<string>
+}): ReactNode {
+  const { t } = useWebLocale()
+  const rootRef = useRef<HTMLDivElement | null>(null)
+  const bodyId = useId()
+
+  const effectiveRunningCount = useMemo(() => {
+    if (activeToolCallIds === undefined || activeToolCallIds.size === 0) return summary.runningCount
+    let count = 0
+    for (const tool of tools) {
+      if (tool.status === 'running' || (tool.callId !== undefined && activeToolCallIds.has(tool.callId))) {
+        count += 1
+      }
+    }
+    return count
+  }, [tools, summary.runningCount, activeToolCallIds])
+
+  const hasActive = effectiveRunningCount > 0
+  const hasError = summary.errorCount > 0
+  const [userOverride, setUserOverride] = useState<boolean | null>(null)
+  const [prevActive, setPrevActive] = useState(hasActive)
+  const [prevErrorCount, setPrevErrorCount] = useState(summary.errorCount)
+
+  if (prevActive !== hasActive) {
+    setPrevActive(hasActive)
+    if (!hasActive && !hasError && userOverride === false) {
+      setUserOverride(null)
+    }
+  }
+  if (summary.errorCount > prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
+    setUserOverride(null)
+  } else if (summary.errorCount !== prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
+  }
+
+  const open = userOverride ?? (hasActive || hasError)
+
+  useEffect(() => {
+    const el = rootRef.current
+    if (el === null) return
+    const onReveal = (ev: Event): void => {
+      if (!(ev instanceof CustomEvent)) return
+      const cardId = (ev.detail as { cardId?: unknown } | null)?.cardId
+      if (typeof cardId !== 'string') return
+      if (tools.some((tool) => tool.key === cardId)) {
+        setUserOverride(true)
+      }
+    }
+    el.addEventListener('helmx:reveal-outline-card', onReveal)
+    return () => el.removeEventListener('helmx:reveal-outline-card', onReveal)
+  }, [tools])
+
+  const allSubagents = tools.every((tool) => tool.toolName === 'subagent' || tool.toolName === 'SubagentWorkflow')
+  const allSwarm = !allSubagents && tools.every((tool) => tool.toolName.startsWith('swarm_'))
+  const isEffectiveParallel = summary.isParallel || effectiveRunningCount >= 2
+  const title = allSubagents
+    ? t(isEffectiveParallel ? 'conv.exec.subtasksParallelTitle' : 'conv.exec.subtasksTitle', { count: tools.length })
+    : allSwarm
+      ? t('conv.exec.swarmTasksTitle', { count: tools.length })
+      : t('conv.exec.toolTasksTitle', { count: tools.length })
+
+  const settledDoneCount = Math.max(
+    0,
+    tools.filter((tool) => tool.status === 'done' && !tool.isError && !(tool.callId && activeToolCallIds?.has(tool.callId))).length,
+  )
+  const effectiveDurationMs = summary.wallDurationMs ?? summary.cumulativeDurationMs
+  const showTime = !hasActive && effectiveDurationMs !== undefined && effectiveDurationMs > 0
+  const tooltip = buildCollectionTimingTooltip(summary, t)
+  const lightStatus: StatusLightTone = hasActive ? 'working' : hasError ? 'failed' : 'done'
+  const lightLabel = hasActive
+    ? t('conv.exec.runningOnlyCount', { running: effectiveRunningCount })
+    : hasError
+      ? t('conv.tool.statusFailed')
+      : t('conv.tool.statusCompleted')
+
+  return (
+    <div ref={rootRef} className="trace-group trace-subtask-batch">
+      <TimelineRow
+        title={title}
+        icon={hasActive ? 'loader' : allSwarm ? 'network' : 'bot'}
+        spinning={hasActive}
+        error={!open && hasError}
+        badges={isEffectiveParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : undefined}
+        summary={summary.targetsPreview !== '' ? summary.targetsPreview : undefined}
+        disclosure={{
+          open,
+          controls: bodyId,
+          label: t('conv.exec.batchToggle', { title }),
+          onToggle: () => setUserOverride(!open),
+        }}
+        tooltip={tooltip}
+        status={
+          hasActive ? (
+            <>
+              <Badge tone="accent" mono>{`${settledDoneCount}/${tools.length}`}</Badge>
+              {!open && hasError ? <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge> : null}
+            </>
+          ) : !open && hasError ? (
+            <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
+          ) : (
+            <Badge tone="ok" mono>{`${settledDoneCount}/${tools.length}`}</Badge>
+          )
+        }
+        statusLight={<StatusLight tone={lightStatus} label={lightLabel} />}
+        trailing={showTime ? formatDurationMs(effectiveDurationMs) : undefined}
+      />
+      {/* Keep child toolViews mounted when collapsed so ToolActivityContext and outline anchors stay reachable. */}
+      <div id={bodyId} hidden={!open}>
+        <div className="trace-group-steps">
+          {tools.map((tool) => (
+            <TraceRow
+              key={tool.key}
+              tool={tool}
+              conversationId={conversationId}
+              defaultOpen={tool.isError || tool.status === 'error'}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+})
+
 export const StepGroup = memo(function StepGroup({
   steps,
   active,
@@ -252,82 +552,86 @@ function MultiStepGroup({
   shortcutToggle?: ProcessShortcutCommand
   showShortcutHint?: boolean
 }) {
+  const { t } = useWebLocale()
+  const description = useMemo(() => describeStepGroup(steps, active, t), [steps, active, t])
+  const nodes = useMemo(() => buildStepGroupNodes(steps), [steps])
+  const flattenSingleRun = shouldFlattenSingleToolRun(nodes)
+  const summary = description.stepSummary
+  const hasError = summary.errorCount > 0
+
   const [userOverride, setUserOverride] = useState<boolean | null>(null)
   const [prevActive, setPrevActive] = useState(active)
+  const [prevErrorCount, setPrevErrorCount] = useState(summary.errorCount)
   const [prevShortcutSeq, setPrevShortcutSeq] = useState<number | undefined>(shortcutToggle?.seq)
   const bodyId = useId()
   const [shortcutExpandSeq, setShortcutExpandSeq] = useState<number | null>(null)
-  const { t } = useWebLocale()
+
   if (prevActive !== active) {
     setPrevActive(active)
-    if (!active && userOverride === false) {
+    if (!active && !hasError && userOverride === false) {
       setUserOverride(null)
     }
+  }
+  if (summary.errorCount > prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
+    setUserOverride(null)
+  } else if (summary.errorCount !== prevErrorCount) {
+    setPrevErrorCount(summary.errorCount)
   }
   if (shortcutToggle !== undefined && shortcutToggle.seq !== prevShortcutSeq) {
     setPrevShortcutSeq(shortcutToggle.seq)
     setUserOverride(shortcutToggle.open)
     setShortcutExpandSeq(shortcutToggle.open ? shortcutToggle.seq : null)
   }
-  const open = userOverride ?? active
+
+  const open = userOverride ?? (active || hasError)
   const openedByCurrentShortcut =
     shortcutToggle !== undefined &&
     shortcutToggle.open &&
     shortcutExpandSeq === shortcutToggle.seq
 
-  const summary = useMemo(() => summarizeStepGroup(steps), [steps])
-  const hasOnlyThinking = steps.every((s) => s.kind === 'thinking')
-  const summaryTitle = hasOnlyThinking
-    ? active
-      ? t('conv.thinking.stepsActive', { count: steps.length })
-      : t('conv.thinking.steps', { count: steps.length })
-    : active
-      ? t('conv.thinking.execActive', { count: steps.length })
-      : t('conv.thinking.exec', { count: steps.length })
-  const showErrorBadge = !open && summary.errorCount > 0
+  const showErrorBadge = !open && hasError
   const effectiveToolMs = summary.toolWallDurationMs ?? summary.toolDurationMs
   const durationMs = (summary.modelDurationMs ?? 0) + (effectiveToolMs ?? 0)
   const showTime = !active && durationMs > 0
-  const hasToolOverlap =
-    summary.toolWallDurationMs !== undefined &&
-    summary.toolDurationMs !== undefined &&
-    summary.toolDurationMs > summary.toolWallDurationMs
-  const timeDetails = [
-    summary.modelDurationMs !== undefined
-      ? t('conv.thinking.modelTime', { duration: formatDurationMs(summary.modelDurationMs) })
-      : undefined,
-    hasToolOverlap
-      ? t('conv.thinking.toolsWallWithCumulative', {
-          wall: formatDurationMs(summary.toolWallDurationMs),
-          cumulative: formatDurationMs(summary.toolDurationMs),
-        })
-      : effectiveToolMs !== undefined
-        ? t('conv.thinking.toolsTime', { duration: formatDurationMs(effectiveToolMs) })
-        : undefined,
-    summary.toolWallDurationMs === undefined && summary.toolDurationMs !== undefined
-      ? t('conv.thinking.totalTimeTitle')
-      : undefined,
-  ].filter(Boolean).join('\n')
-
   const shortcutHint = showShortcutHint ? t('conv.thinking.toggleShortcutHint') : undefined
-  const rowTooltip =
-    timeDetails !== ''
-      ? shortcutHint !== undefined
-        ? `${timeDetails}\n${shortcutHint}`
-        : timeDetails
-      : shortcutHint
+  const rowTooltip = buildStepTimingTooltip(summary, shortcutHint, t)
+
+  const progressOrStatsBadge = showErrorBadge ? (
+    <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
+  ) : active && summary.toolCount > 0 && !hasError ? (
+    description.hasKnownBatchTotal ? (
+      <Badge tone="accent" mono>{`${description.toolSummary.doneCount}/${description.toolSummary.totalCount}`}</Badge>
+    ) : description.toolSummary.doneCount > 0 && summary.runningCount > 0 ? (
+      <Badge tone="accent" mono>{t('conv.exec.doneRunningCount', { done: description.toolSummary.doneCount, running: summary.runningCount })}</Badge>
+    ) : summary.runningCount > 0 ? (
+      <Badge tone="accent" mono>{t('conv.exec.runningOnlyCount', { running: summary.runningCount })}</Badge>
+    ) : undefined
+  ) : !open && !active && !hasError ? (
+    renderDiffStatsBadge(
+      description.toolSummary.diffAddedLines,
+      description.toolSummary.diffRemovedLines,
+      t('conv.stats.appliedDiff'),
+    )
+  ) : undefined
 
   return (
     <div className="trace-group">
       <TimelineRow
-        title={summaryTitle}
+        title={description.title}
         icon={active ? 'loader' : undefined}
         spinning={active}
         error={showErrorBadge}
+        badges={
+          description.toolSummary.isParallel && !description.hasOnlyThinking
+            ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge>
+            : undefined
+        }
+        summary={!open || active ? description.summaryText : undefined}
         disclosure={{
           open,
           controls: bodyId,
-          label: summaryTitle,
+          label: description.title,
           onToggle: () => {
             setShortcutExpandSeq(null)
             setUserOverride(!open)
@@ -335,31 +639,59 @@ function MultiStepGroup({
         }}
         data-process-toggle="root"
         tooltip={rowTooltip}
-        status={showErrorBadge ? <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge> : undefined}
+        status={progressOrStatsBadge}
         trailing={showTime ? formatDurationMs(durationMs) : undefined}
       />
       <div id={bodyId} hidden={!open}>
-        {open ? <div className="trace-group-steps">
-          {steps.map((step, idx) =>
-            step.kind === 'thinking' ? (
-              <ThinkingRow
-                key={`think:${idx}`}
-                text={step.thinking.text}
-                active={step.thinking.active}
-                conversationId={conversationId}
-                defaultOpen={openedByCurrentShortcut}
-                shortcutToggle={shortcutToggle}
-              />
-            ) : (
-              <TraceRow
-                key={step.tool.key}
-                tool={step.tool}
-                conversationId={conversationId}
-                defaultOpen={false}
-              />
-            ),
-          )}
-        </div> : null}
+        {open ? (
+          <div className="trace-group-steps">
+            {flattenSingleRun
+              ? steps.map((step, idx) =>
+                  step.kind === 'tool' ? (
+                    <TraceRow
+                      key={step.tool.key}
+                      tool={step.tool}
+                      conversationId={conversationId}
+                      defaultOpen={step.tool.isError || step.tool.status === 'error'}
+                    />
+                  ) : (
+                    <ThinkingRow
+                      key={`think:${idx}`}
+                      text={step.thinking.text}
+                      active={step.thinking.active}
+                      conversationId={conversationId}
+                      defaultOpen={openedByCurrentShortcut}
+                      shortcutToggle={shortcutToggle}
+                    />
+                  ),
+                )
+              : nodes.map((node, idx) => {
+                  if (node.kind === 'thinking') {
+                    return (
+                      <ThinkingRow
+                        key={`think:${idx}`}
+                        text={node.thinking.text}
+                        active={node.thinking.active}
+                        conversationId={conversationId}
+                        defaultOpen={openedByCurrentShortcut}
+                        shortcutToggle={shortcutToggle}
+                      />
+                    )
+                  }
+                  if (node.kind === 'tool-run') {
+                    return <RepeatedToolRunRow key={node.key} node={node} conversationId={conversationId} />
+                  }
+                  return (
+                    <TraceRow
+                      key={node.key}
+                      tool={node.tool}
+                      conversationId={conversationId}
+                      defaultOpen={node.tool.isError || node.tool.status === 'error'}
+                    />
+                  )
+                })}
+          </div>
+        ) : null}
       </div>
     </div>
   )

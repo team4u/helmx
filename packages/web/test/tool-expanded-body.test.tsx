@@ -30,6 +30,8 @@ const { StatusLight, TimelineRow, TimelineRowAction } = await import('@helmx/ui'
 const { ConversationTimeline } = await import('../src/conversation/ConversationTimeline.js')
 const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.js')
 const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
+const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
+const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
 const { bashBodyData } = await import('../src/conversation/tool-body-model.js')
 
 const store = makeTestStore()
@@ -778,7 +780,7 @@ test('ask_user 行：chevron 同样位于 leading 区首位，结果徽标进 re
   )
 })
 
-test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；展开后隐藏失败徽标并保留总耗时', async () => {
+test('StepGroup：含失败工具时默认自动展开并展开异常子工具详情；手动收起后展示失败徽标与总耗时', async () => {
   const steps: FoldableStep[] = [
     { kind: 'thinking', thinking: { key: 'th1', text: '先检查环境' } },
     {
@@ -800,29 +802,32 @@ test('StepGroup：收起且含失败工具时展示失败徽标与总耗时；�
   ]
   await withMountedRoot(stepGroupUi(steps, false), async ({ host }) => {
     const summaryBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
-    assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
+    // 异常自动展开：主组与失败子行一并展开，立即可见失败输出
+    assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
     const summaryRoot = summaryBtn.closest<HTMLElement>('.helmx-timeline-row')!
+    assert.equal(summaryRoot.hasAttribute('data-error'), false)
+    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-status') === null)
+    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing.tabular-nums')?.textContent, '1.5s')
+    assert.equal(summaryBtn.querySelectorAll('.helmx-timeline-row-trailing').length, 1)
+    assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
+    assert.ok(host.querySelector('.trace-group-steps .helmx-timeline-row[data-error]') !== null)
+    assert.match(host.querySelector('.trace-group-steps')?.textContent ?? '', /exit 1/)
+
+    // 手动收起后，展示精简摘要、失败徽标与总耗时
+    await actClick(summaryBtn)
+    assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
     assert.equal(summaryRoot.hasAttribute('data-error'), true)
     assert.match(summaryBtn.textContent ?? '', /Thinking and execution \(3 steps\)/)
     const nameParts =
       (summaryBtn.getAttribute('aria-labelledby') ?? '').split(' ').map((id) => document.getElementById(id)?.textContent ?? '')
-    assert.deepEqual(nameParts, ['Thinking and execution (3 steps)', '1 failed', '1.5s'])
+    assert.deepEqual(nameParts, ['Thinking and execution (3 steps)', 'bash failed · read · bash', '1 failed', '1.5s'])
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
     assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing.tabular-nums')?.textContent, '1.5s')
-    assert.equal(summaryBtn.querySelectorAll('.helmx-timeline-row-trailing').length, 1)
-    assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
 
+    // 再次点击重新展开
     await actClick(summaryBtn)
     assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
     assert.equal(summaryRoot.hasAttribute('data-error'), false)
-    assert.ok(summaryBtn.querySelector('.helmx-timeline-row-status') === null)
-    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '1.5s')
-    assert.ok(host.querySelector('.trace-group-steps .helmx-timeline-row[data-error]') !== null)
-
-    await actClick(summaryBtn)
-    assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
-    assert.equal(summaryRoot.hasAttribute('data-error'), true)
-    assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
   })
 })
 
@@ -838,6 +843,10 @@ test('StepGroup: one total with localized timing details on hover and keyboard f
       e(HostStoreProviders, { value: localeStore }, e(StepGroup, { steps, active: false, conversationId: 1 })),
       async ({ host }) => {
         const summaryBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+        // 含异常默认自动展开，先收起以校验收起态的失败徽标与 tooltip 明细
+        assert.equal(summaryBtn.getAttribute('aria-expanded'), 'true')
+        await actClick(summaryBtn)
+        assert.equal(summaryBtn.getAttribute('aria-expanded'), 'false')
         assert.equal(summaryBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '13.2s')
         assert.equal(summaryBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
         assert.doesNotMatch(summaryBtn.textContent ?? '', /Model|Tools/)
@@ -1520,4 +1529,241 @@ test('TraceRow：replaceRow=true 经 props.disclosure 把宿主 IO 面板接入�
   } finally {
     resetPluginClientCache()
   }
+})
+
+test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功收敛、异常自动展开、点击可追溯）', async () => {
+  const steps: FoldableStep[] = [
+    { kind: 'thinking', thinking: { key: 'th-rep', text: '读取相关源码' } },
+    { kind: 'tool', tool: trace({ key: 'r1', toolName: 'read', durationMs: 40, input: { path: 'src/a.ts' }, resultText: 'a' }) },
+    { kind: 'tool', tool: trace({ key: 'r2', toolName: 'read', durationMs: 50, input: { path: 'src/b.ts' }, resultText: 'b' }) },
+    { kind: 'tool', tool: trace({ key: 'r3', toolName: 'read', durationMs: 60, input: { path: 'src/c.ts' }, resultText: 'c' }) },
+    { kind: 'tool', tool: trace({ key: 'b1', toolName: 'bash', status: 'done', durationMs: 100, input: { command: 'pnpm test' } }) },
+  ]
+  await withMountedRoot(stepGroupUi(steps, false), async ({ host, rerender }) => {
+    // 1. 成功态默认收敛
+    const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
+    assert.equal(rootBtn.getAttribute('aria-expanded'), 'false')
+    assert.match(rootBtn.textContent ?? '', /read ×3 · bash/)
+
+    // 2. 展开 StepGroup 后，3 个连续 read 折叠成一条 ×3 的 RepeatedToolRunRow 且默认收敛
+    await actClick(rootBtn)
+    const repeatRow = host.querySelector<HTMLElement>('.trace-repeat-run')!
+    assert.ok(repeatRow !== null)
+    const repeatBtn = repeatRow.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+    assert.equal(repeatBtn.getAttribute('aria-expanded'), 'false')
+    assert.match(repeatBtn.textContent ?? '', /read/)
+    assert.match(repeatBtn.textContent ?? '', /×3/)
+    assert.match(repeatBtn.textContent ?? '', /src\/a\.ts, src\/b\.ts, src\/c\.ts/)
+    assert.equal(repeatBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '150ms')
+
+    // 3. 点击 RepeatedToolRunRow 展开全部 3 条 read 明细
+    await actClick(repeatBtn)
+    assert.equal(repeatBtn.getAttribute('aria-expanded'), 'true')
+    assert.equal(repeatRow.querySelectorAll('.trace-group-steps .helmx-timeline-row').length, 3)
+
+    // 4. 若连续组内出现失败项，StepGroup 与 RepeatedToolRunRow 及失败子项全部自动展开
+    const failingSteps: FoldableStep[] = [
+      { kind: 'thinking', thinking: { key: 'th-f', text: '重试命令' } },
+      { kind: 'tool', tool: trace({ key: 'b-ok', toolName: 'bash', durationMs: 50, input: { command: 'echo 1' } }) },
+      { kind: 'tool', tool: trace({ key: 'b-err', toolName: 'bash', status: 'error', isError: true, durationMs: 80, input: { command: 'pnpm verify' }, resultText: 'failed line' }) },
+    ]
+    await rerender(stepGroupUi(failingSteps, false))
+    assert.equal(host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!.getAttribute('aria-expanded'), 'true')
+    const failRepeat = host.querySelector<HTMLElement>('.trace-repeat-run')!
+    assert.equal(failRepeat.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!.getAttribute('aria-expanded'), 'true')
+    assert.match(failRepeat.textContent ?? '', /failed line/)
+  })
+})
+
+test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大纲定位展开，且 TurnTouchedFilesBar 联动变更查看与上下文', async () => {
+  resetPluginClientCache()
+  seedPluginClientModule('demo:subtasks', 'index.tsx', {
+    SubRow: (props: Record<string, unknown>) =>
+      e(TimelineRow, {
+        title: String((props['input'] as { name?: string } | undefined)?.name ?? props['toolName']),
+        icon: 'bot',
+        summary: String(props['status']),
+        disclosure: props['disclosure'] as ToolViewProps['disclosure'],
+        statusLight: e(StatusLight, {
+          status: props['status'] === 'running' ? 'working' : props['status'] === 'error' ? 'failed' : 'done',
+          label: String(props['status']),
+        }),
+      }),
+  })
+  const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
+  const subStore = makeTestStore({
+    locale: 'en',
+    plugins: [makePlugin({ id: 'demo:subtasks', name: 'Subtasks', clientHashes: { 'index.tsx': 'h1' } })],
+    uiContributions: [
+      {
+        pluginId: 'builtin:changes',
+        surface: 'workbench.panel',
+        spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, client: { module: 'index.tsx', export: 'X' } },
+      },
+    ],
+  })
+  ;(subStore.actions as unknown as { openRightWorkbench: (opts?: { tab?: string; conversationId?: number; params?: Record<string, unknown> }) => void }).openRightWorkbench =
+    (opts) => {
+      if (opts) workbenchCalls.push(opts)
+    }
+
+  const subView = {
+    pluginId: 'demo:subtasks',
+    spec: { id: 'sub-card', toolNames: ['subagent'], replaceRow: true, client: { module: 'index.tsx', export: 'SubRow' } },
+  }
+  const conv = makeConversation({ id: 9, status: 'idle', cwd: '/repo' })
+  const t0 = 1_700_000_000_000
+
+  const makeSubTurn = (running: boolean): Parameters<typeof AssistantTurnView>[0]['turn'] => ({
+    kind: 'assistant',
+    key: 'turn:9',
+    entryIds: ['901', '902'],
+    live: running,
+    segments: [
+      {
+        kind: 'tool',
+        key: 'tool:sub1',
+        tool: trace({
+          key: 'tool:sub1',
+          callId: 'sub1',
+          toolName: 'subagent',
+          status: running ? 'running' : 'done',
+          startedAt: t0,
+          ...(running ? {} : { durationMs: 2000, endedAt: t0 + 2000 }),
+          input: { name: 'Worker Alpha' },
+          toolView: subView,
+        }),
+      },
+      {
+        kind: 'tool',
+        key: 'tool:sub2',
+        tool: trace({
+          key: 'tool:sub2',
+          callId: 'sub2',
+          toolName: 'subagent',
+          status: running ? 'running' : 'done',
+          startedAt: t0,
+          ...(running ? {} : { durationMs: 2500, endedAt: t0 + 2500 }),
+          input: { name: 'Worker Beta' },
+          toolView: subView,
+        }),
+      },
+      {
+        kind: 'step-group',
+        key: 'group:2',
+        stepCount: 1,
+        steps: [
+          {
+            kind: 'tool',
+            tool: trace({
+              key: 'tool:edit1',
+              toolName: 'edit',
+              status: 'done',
+              input: { path: '/repo/src/app.ts' },
+              presentationMeta: validEditMeta([{ kind: 'add', newLine: 1, text: 'new line' }]),
+            }),
+          },
+        ],
+      },
+      { kind: 'text', key: 'text:3', text: 'All subtasks finished.' },
+    ],
+  })
+
+  try {
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: subStore },
+        e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }),
+      ),
+      async ({ host, rerender }) => {
+        // 1. 运行中：并行子任务批处理自动展开，显示 Parallel 徽标与 0/2 进度
+        const batch = host.querySelector<HTMLElement>('.trace-subtask-batch')!
+        assert.ok(batch !== null)
+        const batchBtn = batch.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+        assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
+        assert.match(batchBtn.textContent ?? '', /Parallel subtasks \(2\)/)
+        assert.match(batchBtn.textContent ?? '', /0\/2/)
+
+        // 2. 全部完成后：自动收敛为 2/2 与墙钟耗时 2.5s
+        await rerender(
+          e(
+            HostStoreProviders,
+            { value: subStore },
+            e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }),
+          ),
+        )
+        const settledBatchBtn = host.querySelector<HTMLButtonElement>('.trace-subtask-batch button.helmx-timeline-row-body')!
+        assert.equal(settledBatchBtn.getAttribute('aria-expanded'), 'false')
+        assert.match(settledBatchBtn.textContent ?? '', /2\/2/)
+        assert.equal(settledBatchBtn.querySelector('.helmx-timeline-row-trailing')?.textContent, '2.5s')
+
+        // 3. 派发 helmx:reveal-outline-card 时自动展开收敛批次以配合大纲定位
+        await act(async () => {
+          host.querySelector('.trace-subtask-batch')!.dispatchEvent(
+            new CustomEvent('helmx:reveal-outline-card', { detail: { cardId: 'tool:sub2' }, bubbles: true }),
+          )
+        })
+        assert.equal(settledBatchBtn.getAttribute('aria-expanded'), 'true')
+
+        // 4. TurnTouchedFilesBar 展示变更文件总览与「View changes」并回传准确 turnEntryId
+        const touchedHead = host.querySelector('.turn-touched-files-head')!
+        assert.match(touchedHead.textContent ?? '', /Modified files \(1\)/)
+        assert.match(touchedHead.textContent ?? '', /\+1/)
+        const viewChangesBtn = buttonByText(host, /^View changes$/)
+        await actClick(viewChangesBtn)
+        assert.deepEqual(workbenchCalls[0], {
+          tab: 'plugin:builtin:changes/changes',
+          conversationId: 9,
+          params: { scope: 'turn', turnEntryId: '901' },
+        })
+      },
+    )
+
+    // 5. 未启用 builtin:changes 时不显示「查看变更」按钮（零幻影入口）
+    const noChangesStore = makeTestStore({ locale: 'en' })
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: noChangesStore },
+        e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }),
+      ),
+      async ({ host }) => {
+        assert.equal([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('View changes')), false)
+      },
+    )
+  } finally {
+    resetPluginClientCache()
+  }
+})
+
+test('BashToolBody：展示退出码徽标、超时徽标与真实 cwd 元信息', async () => {
+  await withMountedRoot(
+    bodyUi(
+      trace({
+        toolName: 'bash',
+        status: 'error',
+        isError: true,
+        input: { command: 'sleep 10' },
+        resultText: 'timed out output',
+        presentationMeta: { ok: false, exitCode: 124, timedOut: true, cwd: '/repo/app' },
+      }),
+    ),
+    async ({ host }) => {
+      assert.match(host.querySelector('.trace-tool-meta-row')?.textContent ?? '', /Exit code 124\(non-zero\)/)
+      assert.match(host.querySelector('.trace-tool-meta-row')?.textContent ?? '', /Timed out/)
+      assert.match(host.querySelector('.trace-tool-meta-row')?.textContent ?? '', /Directory: \/repo\/app/)
+      assert.ok(host.querySelector('.trace-error-pre') !== null)
+    },
+  )
+})
+
+test('TurnTouchedFilesContext：缺省返回空数组，Provider 内可读当前回合变更文件', async () => {
+  function Probe() {
+    const files = useTurnTouchedFiles()
+    return e('span', { 'data-probe': files.map((f) => f.path).join(',') })
+  }
+  await withMountedRoot(e(Probe), async ({ host }) => {
+    assert.equal(host.querySelector('[data-probe]')?.getAttribute('data-probe'), '')
+  })
 })

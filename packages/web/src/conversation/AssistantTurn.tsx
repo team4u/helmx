@@ -2,13 +2,19 @@ import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
-import { useConversationTreeWorkspaces, useStoreActions } from '../lib/store-context.js'
+import { useConversationTreeWorkspaces, useGroupedUi, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
-import { StepGroup, TraceRow } from './TimelineRows.js'
+import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
+import {
+  groupTurnRenderSegments,
+  resolveWorkbenchTabIdBySpecId,
+  summarizeTurnTouchedFiles,
+} from './tool-execution-model.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
+import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 import { isAssistantTurnBusy, assistantModelFullLabel, assistantModelShortLabel, type AssistantModelIdentity, type AssistantTurn, type ProcessShortcutCommand } from './timeline-model.js'
 import {
   formatDurationMs,
@@ -69,16 +75,27 @@ export const AssistantTurnView = memo(function AssistantTurnView(props: Assistan
 
 const MAX_VISIBLE_TOUCHED_FILES = 6
 
-function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
+function TurnTouchedFilesBar({
+  files,
+  conversationId,
+  turnEntryId,
+}: {
+  files: readonly TurnTouchedFile[]
+  conversationId: number
+  turnEntryId?: string
+}) {
   const { t } = useWebLocale()
-  const { openArtifactPreview } = useStoreActions()
+  const groupedUi = useGroupedUi()
+  const { openArtifactPreview, openRightWorkbench } = useStoreActions()
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   if (files.length === 0) return null
 
+  const changesTabId = resolveWorkbenchTabIdBySpecId(groupedUi, 'changes')
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
+  const aggregate = summarizeTurnTouchedFiles(files)
   const activeFile =
     activeKey !== null
       ? files.find(
@@ -114,6 +131,38 @@ function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
         }
       }}
     >
+      <div className="turn-touched-files-head">
+        <span className="turn-touched-files-title">
+          <HelmxIcon name="file-diff" size={11} aria-hidden="true" />
+          <span>{t('conv.turn.modifiedFilesTitle', { count: aggregate.fileCount })}</span>
+        </span>
+        {aggregate.hasDiffStats && (aggregate.totalAddedLines > 0 || aggregate.totalRemovedLines > 0) ? (
+          <span className="turn-touched-file-stats mono tabular-nums">
+            {aggregate.totalAddedLines > 0 ? (
+              <span className="trace-row-stats-add">+{aggregate.totalAddedLines}</span>
+            ) : null}
+            {aggregate.totalRemovedLines > 0 ? (
+              <span className="trace-row-stats-remove">−{aggregate.totalRemovedLines}</span>
+            ) : null}
+          </span>
+        ) : null}
+        {changesTabId !== undefined && turnEntryId !== undefined ? (
+          <Button
+            variant="inline"
+            size="xs"
+            icon="git-compare"
+            onClick={() =>
+              openRightWorkbench({
+                tab: changesTabId,
+                conversationId,
+                params: { scope: 'turn', turnEntryId },
+              })
+            }
+          >
+            {t('conv.turn.viewInChanges')}
+          </Button>
+        ) : null}
+      </div>
       <div className="turn-touched-files" aria-label={t('conv.turn.modifiedFilesAria')}>
         {visible.map((file) => {
           const key = `${file.conversationId}:${file.path}`
@@ -207,6 +256,26 @@ function TurnTouchedFilesBar({ files }: { files: readonly TurnTouchedFile[] }) {
               ) : null}
             </div>
             <div className="turn-touched-diff-actions">
+              {changesTabId !== undefined ? (
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  icon="git-compare"
+                  onClick={() =>
+                    openRightWorkbench({
+                      tab: changesTabId,
+                      conversationId: activeFile.conversationId,
+                      params: {
+                        scope: 'turn',
+                        ...(turnEntryId !== undefined ? { turnEntryId } : {}),
+                        file: activeFile.path,
+                      },
+                    })
+                  }
+                >
+                  {t('conv.turn.viewInChanges')}
+                </Button>
+              ) : null}
               <Button
                 variant="secondary"
                 size="xs"
@@ -275,6 +344,7 @@ function AssistantTurnContent({
       }),
     [turn, conversation.id, conversation.cwd, treeWorkspaces],
   )
+  const renderBlocks = useMemo(() => groupTurnRenderSegments(turn.segments), [turn.segments])
   // 流式正文提示：live 回合的最后一个文本段是仍在增长的真 live 文本（流式增量
   // 总并入末段），传 streaming 启用 MarkdownView 流式渲染路径；已结算回合与
   // 其他静态 Markdown 不启用。
@@ -488,40 +558,56 @@ function AssistantTurnContent({
   }
 
   return (
-    <div className="msg-ai-block">
-      {turn.segments.map((seg, segIndex) => {
-        if (seg.kind === 'text') {
+    <TurnTouchedFilesContext.Provider value={touchedFiles}>
+      <div className="msg-ai-block">
+        {renderBlocks.map((block) => {
+          if (block.kind === 'text') {
+            return (
+              <MarkdownView
+                key={block.key}
+                text={block.text}
+                conversationId={conversation.id}
+                streaming={turn.live && block.segmentIndex === lastTextSegIndex}
+              />
+            )
+          }
+          if (block.kind === 'step-group') {
+            return (
+              <StepGroup
+                key={block.key}
+                steps={block.segment.steps}
+                active={block.segment.active === true}
+                conversationId={conversation.id}
+                shortcutToggle={processShortcut}
+                showShortcutHint={isLatestProcessTurn}
+              />
+            )
+          }
+          if (block.kind === 'tool-batch') {
+            return (
+              <SubtaskBatchGroup
+                key={block.key}
+                tools={block.tools}
+                summary={block.summary}
+                conversationId={conversation.id}
+                activeToolCallIds={activeToolCallIds}
+              />
+            )
+          }
           return (
-            <MarkdownView
-              key={seg.key}
-              text={seg.text}
+            <TraceRow
+              key={block.key}
+              tool={block.tool}
               conversationId={conversation.id}
-              streaming={turn.live && segIndex === lastTextSegIndex}
+              defaultOpen={block.tool.isError || block.tool.status === 'error'}
             />
           )
-        }
-        if (seg.kind === 'step-group') {
-          return (
-            <StepGroup
-              key={seg.key}
-              steps={seg.steps}
-              active={seg.active === true}
-              conversationId={conversation.id}
-              shortcutToggle={processShortcut}
-              showShortcutHint={isLatestProcessTurn}
-            />
-          )
-        }
-        return (
-          <TraceRow
-            key={seg.key}
-            tool={seg.tool}
-            conversationId={conversation.id}
-            defaultOpen={false}
-          />
-        )
-      })}
-      <TurnTouchedFilesBar files={touchedFiles} />
+        })}
+        <TurnTouchedFilesBar
+          files={touchedFiles}
+          conversationId={conversation.id}
+          turnEntryId={turn.entryIds[0]}
+        />
       {showBlockedStopwatch ? (
         <span
           className="msg-origin-tag msg-live-indicator msg-live-indicator-warn"
@@ -623,6 +709,7 @@ function AssistantTurnContent({
           ) : null}
         </div>
       ) : null}
-    </div>
+      </div>
+    </TurnTouchedFilesContext.Provider>
   )
 }

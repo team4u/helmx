@@ -219,6 +219,8 @@ export interface BashBodyData {
   /** presentationMeta.exitCode: a number is the real value; null means no exit code (e.g. spawn failure). */
   exitCode: number | null | undefined
   timedOut: boolean
+  cwd: string | undefined
+  nodeId: string | undefined
 }
 
 /**
@@ -242,11 +244,15 @@ export function bashBodyData(tool: ToolTrace): BashBodyData {
   const meta = asRecord(tool.presentationMeta)
   const exit = meta?.exitCode
   const exitCode = typeof exit === 'number' && Number.isSafeInteger(exit) ? exit : exit === null ? null : undefined
+  const cwd = stringField(meta, 'cwd')?.trim() || undefined
+  const nodeId = stringField(meta, 'nodeId')?.trim() || undefined
   return {
     command: stringField(input, 'command'),
     output: isSyntheticBashEmptyExitText(tool.resultText, exitCode) ? undefined : tool.resultText,
     exitCode,
     timedOut: meta?.timedOut === true,
+    cwd,
+    nodeId,
   }
 }
 
