@@ -171,6 +171,7 @@ export interface TerminalViewportProps {
   onUnpinShortcuts?: () => void
   onOpenShortcutsPopover?: () => void
   onOpenShortcutsManager?: () => void
+  onOpenShortcutsCreate?: () => void
   onSaveDraftAsMacro?: (text: string, process?: string) => void
   onOpenToolbarManager?: () => void
   onViewportStateChange?: (state: TerminalViewportUiState) => void
@@ -196,6 +197,7 @@ export function TerminalViewport({
   onUnpinShortcuts,
   onOpenShortcutsPopover,
   onOpenShortcutsManager,
+  onOpenShortcutsCreate,
   onSaveDraftAsMacro,
   onOpenToolbarManager,
   onViewportStateChange,
@@ -1593,6 +1595,7 @@ export function TerminalViewport({
         onOpenSelectMode={handleOpenSelectMode}
         onOpenToolbarManager={onOpenToolbarManager}
         onOpenKeybindingManager={onOpenShortcutsManager}
+        onOpenKeybindingCreate={onOpenShortcutsCreate}
         onSaveDraftAsMacro={onSaveDraftAsMacro}
         onUploadAttachments={uploadTerminalAttachments}
       />

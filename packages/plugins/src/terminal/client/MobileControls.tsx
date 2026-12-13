@@ -21,7 +21,6 @@ import {
   EmptyState,
   HelmxIcon,
   IconButton,
-  Kbd,
   SegmentedControl,
   ToggleChip,
   ToggleChipGroup,
@@ -39,7 +38,6 @@ import {
   MOBILE_DECK_NAV_KEYS,
   MOBILE_DECK_SYMBOL_KEYS,
   MODIFIER_DOUBLE_TAP_MS,
-  SHORTCUT_ICON_OPTIONS,
   TERMINAL_INPUT_COPY,
   advanceMobileModifierMode,
   applyMobileModifiersToInput,
@@ -48,7 +46,6 @@ import {
   extractKeybindingSendBoxText,
   formatKeybindingStepsSummary,
   hasActiveMobileModifier,
-  isCompactShortcutKbd,
   isShortcutSummaryRedundant,
   parseMobileDeckTab,
   partitionKeybindingsByProcess,
@@ -82,6 +79,7 @@ export interface MobileShortcutDeckProps {
   pinned?: boolean
   onPinnedChange?: (next: boolean) => void
   onRunKeybinding: (binding: TerminalKeybinding) => void
+  onOpenCreate?: () => void
   onOpenManage?: () => void
   onOpenToolbarManager?: () => void
   onClose: () => void
@@ -137,12 +135,6 @@ const NO_FOCUS = {
   onTouchStart: preventFocusEvent,
 } as const
 
-function resolveDeckIcon(icon: string | undefined): HelmxIconName {
-  return icon && (SHORTCUT_ICON_OPTIONS as readonly string[]).includes(icon)
-    ? (icon as HelmxIconName)
-    : 'zap'
-}
-
 function modifierAriaLabel(
   label: string,
   mode: MobileModifierMode,
@@ -167,6 +159,7 @@ export function MobileShortcutDeck({
   pinned = false,
   onPinnedChange,
   onRunKeybinding,
+  onOpenCreate,
   onOpenManage,
   onOpenToolbarManager,
   onClose,
@@ -225,10 +218,22 @@ export function MobileShortcutDeck({
           <div className="flex-row-sm term-shortcut-deck-title">
             <HelmxIcon name="zap" size={14} />
             <span>{t(TERMINAL_INPUT_COPY.shortcutDeckTitle)}</span>
-            <span className="mono text-muted">({keybindings.length})</span>
+            <span className="mono text-muted">({displayedDeckKeybindings.length})</span>
           </div>
         )}
         <div className="flex-row-sm shrink-0">
+          {activeTab === 'shortcuts' && onOpenCreate ? (
+            <IconButton
+              variant="ghost"
+              size="xs"
+              icon="plus"
+              label={t(TERMINAL_INPUT_COPY.kbNewButton)}
+              data-testid="terminal-shortcut-deck-create"
+              onPointerDown={preventFocusEvent}
+              onMouseDown={preventFocusEvent}
+              onClick={onOpenCreate}
+            />
+          ) : null}
           {activeTab === 'shortcuts' && onPinnedChange ? (
             <IconButton
               variant={pinned ? 'secondary' : 'ghost'}
@@ -390,7 +395,6 @@ export function MobileShortcutDeck({
                 const isRunning = runningId === kb.id
                 const summary = formatKeybindingStepsSummary(kb.steps)
                 const redundant = isShortcutSummaryRedundant(kb.label, summary)
-                const showKbd = !redundant && isCompactShortcutKbd(kb.steps, summary)
                 return (
                   <button
                     key={kb.id}
@@ -402,15 +406,10 @@ export function MobileShortcutDeck({
                     {...NO_FOCUS}
                     onClick={() => onRunKeybinding(kb)}
                   >
-                    <span className="flex-row-sm min-w-0 flex-1">
-                      <HelmxIcon
-                        name={isRunning ? 'loader' : resolveDeckIcon(kb.icon)}
-                        size={13}
-                        className={isRunning ? 'term-shortcut-running-spin' : undefined}
-                      />
-                      <span className="truncate">{kb.label}</span>
-                    </span>
-                    {showKbd ? <Kbd size="sm">{summary}</Kbd> : null}
+                    {isRunning ? (
+                      <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin shrink-0" />
+                    ) : null}
+                    <span className="truncate">{kb.label}</span>
                   </button>
                 )
               })}
@@ -447,6 +446,7 @@ export interface MobileControlsProps {
   preferences?: TerminalPreferencesDoc
   onOpenToolbarManager?: () => void
   onOpenKeybindingManager?: () => void
+  onOpenKeybindingCreate?: () => void
   onSaveDraftAsMacro?: (text: string, process?: string) => void
   onUploadAttachments?: (files: readonly File[]) => Promise<readonly string[]>
 }
@@ -486,6 +486,7 @@ export function MobileControls({
   preferences: preferencesProp,
   onOpenToolbarManager,
   onOpenKeybindingManager,
+  onOpenKeybindingCreate,
   onSaveDraftAsMacro,
   onUploadAttachments,
 }: MobileControlsProps): ReactNode {
@@ -1119,6 +1120,7 @@ export function MobileControls({
           pinned={shortcutDeckPinned}
           onPinnedChange={setShortcutDeckPinned}
           onRunKeybinding={handleRunDeckKeybinding}
+          onOpenCreate={onOpenKeybindingCreate}
           onOpenManage={onOpenKeybindingManager}
           onOpenToolbarManager={onOpenToolbarManager}
           onClose={handleCloseDeck}

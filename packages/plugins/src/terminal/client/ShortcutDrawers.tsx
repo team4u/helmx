@@ -78,7 +78,6 @@ import {
 import { useTerminalPreferences } from './live-docs.ts'
 import { isTerminalElementVisible } from './parse-helpers.ts'
 import { MacroEditorForm, MacroListView, MobileKeybarEditor } from './ShortcutEditorList.tsx'
-import { ShortcutPopoverItem } from './ShortcutPopoverItem.tsx'
 
 export type TerminalShortcutsDrawerTab = 'macros' | 'keybar'
 
@@ -156,6 +155,7 @@ export interface DesktopShortcutPopoverProps {
   onProcessOverrideChange?: (next: string | null) => void
   onSendSequence: (sequence: string) => void
   onInsertToSendBox?: (text: string) => void
+  onOpenCreate?: () => void
   onOpenManager?: () => void
   onOpenToolbarManager?: () => void
   onReturnFocus?: () => void
@@ -176,6 +176,7 @@ export function DesktopShortcutPopover({
   onProcessOverrideChange,
   onSendSequence,
   onInsertToSendBox,
+  onOpenCreate,
   onOpenManager,
   onReturnFocus,
   preferencesOverride,
@@ -303,18 +304,37 @@ export function DesktopShortcutPopover({
     kb: TerminalKeybinding,
     flatIndex: number,
     showProcessBadges = false,
-  ): ReactNode => (
-    <ShortcutPopoverItem
-      key={kb.id}
-      binding={kb}
-      active={listNav.activeIndex === flatIndex}
-      disabled={disabled}
-      running={runningId === kb.id}
-      showProcessBadges={showProcessBadges}
-      itemRef={listNav.getItemRef(flatIndex)}
-      onSelect={handleRunBinding}
-    />
-  )
+  ): ReactNode => {
+    const isRunning = runningId === kb.id
+    const isActive = listNav.activeIndex === flatIndex
+    const summary = formatKeybindingStepsSummary(kb.steps)
+    const redundant = isShortcutSummaryRedundant(kb.label, summary)
+    const baseTitle = redundant ? kb.label : `${kb.label} — ${summary}`
+    const processHint =
+      showProcessBadges && kb.processes && kb.processes.length > 0
+        ? ` [${kb.processes.slice(0, 2).join(', ')}]`
+        : ''
+    return (
+      <button
+        key={kb.id}
+        ref={listNav.getItemRef(flatIndex)}
+        type="button"
+        disabled={disabled}
+        title={`${baseTitle}${processHint}`}
+        className={`term-shortcut-popover-chip${isRunning ? ' term-shortcut-popover-chip--running' : ''}${isActive ? ' term-shortcut-popover-chip--active' : ''}`}
+        data-testid={`terminal-shortcut-popover-item-${kb.id}`}
+        data-active={isActive ? 'true' : undefined}
+        onMouseDown={(e) => e.preventDefault()}
+        onMouseEnter={() => listNav.setActiveIndex(flatIndex)}
+        onClick={() => handleRunBinding(kb)}
+      >
+        {isRunning ? (
+          <HelmxIcon name="loader" size={12} className="term-shortcut-running-spin shrink-0" />
+        ) : null}
+        <span className="truncate">{kb.label}</span>
+      </button>
+    )
+  }
 
   const autoChipLabel = partitioned.context.detectedProcess
     ? `${t(TERMINAL_INPUT_COPY.kbProcessAutoChip)} (${partitioned.context.detectedProcess})`
@@ -357,10 +377,24 @@ export function DesktopShortcutPopover({
         >
           <PopoverHeader
             title={t(TERMINAL_INPUT_COPY.desktopShortcuts)}
-            subtitle={`${desktopBindings.length}`}
+            subtitle={`${flatOrderedBindings.length}`}
             divider
             trailing={
               <div className="flex-row-sm">
+                {onOpenCreate ? (
+                  <IconButton
+                    variant="ghost"
+                    size="xs"
+                    icon="plus"
+                    label={t(TERMINAL_INPUT_COPY.kbNewButton)}
+                    data-testid="terminal-desktop-shortcuts-create"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      setPopoverOpen(false)
+                      onOpenCreate()
+                    }}
+                  />
+                ) : null}
                 <IconButton
                   variant={pinned ? 'secondary' : 'ghost'}
                   size="xs"
@@ -480,43 +514,51 @@ export function DesktopShortcutPopover({
                 <EmptyState compact icon="search" title={t(TERMINAL_INPUT_COPY.shortcutDeckNoMatch)} />
               ) : visibleGroups.allFlat !== null ? (
                 <div className="term-shortcut-popover-list">
-                  {visibleGroups.allFlat.map((kb, idx) => renderBindingItem(kb, idx, true))}
+                  <div className="term-shortcut-popover-grid" data-testid="terminal-shortcut-popover-grid">
+                    {visibleGroups.allFlat.map((kb, idx) => renderBindingItem(kb, idx, true))}
+                  </div>
                 </div>
               ) : (
                 <div className="term-shortcut-popover-list">
                   {visibleGroups.matched.length > 0 ? (
-                    <>
+                    <div className="term-shortcut-popover-section">
                       <div className="term-shortcut-section-label">
                         {partitioned.context.effectiveProcess ?? t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
                       </div>
-                      {visibleGroups.matched.map((kb, idx) => renderBindingItem(kb, idx))}
-                    </>
+                      <div className="term-shortcut-popover-grid">
+                        {visibleGroups.matched.map((kb, idx) => renderBindingItem(kb, idx))}
+                      </div>
+                    </div>
                   ) : null}
                   {visibleGroups.common.length > 0 ? (
-                    <>
+                    <div className="term-shortcut-popover-section">
                       {visibleGroups.matched.length > 0 || visibleGroups.others.length > 0 ? (
                         <div className="term-shortcut-section-label">
                           {t(TERMINAL_INPUT_COPY.kbCommonSection)}
                         </div>
                       ) : null}
-                      {visibleGroups.common.map((kb, idx) =>
-                        renderBindingItem(kb, visibleGroups.matched.length + idx),
-                      )}
-                    </>
+                      <div className="term-shortcut-popover-grid">
+                        {visibleGroups.common.map((kb, idx) =>
+                          renderBindingItem(kb, visibleGroups.matched.length + idx),
+                        )}
+                      </div>
+                    </div>
                   ) : null}
                   {visibleGroups.others.length > 0 ? (
-                    <>
+                    <div className="term-shortcut-popover-section">
                       <div className="term-shortcut-section-label">
                         {t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}
                       </div>
-                      {visibleGroups.others.map((kb, idx) =>
-                        renderBindingItem(
-                          kb,
-                          visibleGroups.matched.length + visibleGroups.common.length + idx,
-                          true,
-                        ),
-                      )}
-                    </>
+                      <div className="term-shortcut-popover-grid">
+                        {visibleGroups.others.map((kb, idx) =>
+                          renderBindingItem(
+                            kb,
+                            visibleGroups.matched.length + visibleGroups.common.length + idx,
+                            true,
+                          ),
+                        )}
+                      </div>
+                    </div>
                   ) : null}
                 </div>
               )}

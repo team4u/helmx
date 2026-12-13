@@ -619,7 +619,7 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
 // ---------------------------------------------------------------------------
 
 export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'exited'
-export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'toolbar'
+export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'shortcuts-create' | 'toolbar'
 
 export function buildTerminalScreenTarget(params?: {
   id?: string

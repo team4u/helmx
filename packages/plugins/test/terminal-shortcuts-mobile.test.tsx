@@ -266,6 +266,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     let selectOpened = 0
     let toolbarMgrOpened = 0
     let kbMgrOpened = 0
+    let kbCreateOpened = 0
 
     const harness = createHarness({ locale: 'zh-CN' })
     try {
@@ -276,6 +277,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           onOpenSelectMode: () => { selectOpened += 1 },
           onOpenToolbarManager: () => { toolbarMgrOpened += 1 },
           onOpenKeybindingManager: () => { kbMgrOpened += 1 },
+          onOpenKeybindingCreate: () => { kbCreateOpened += 1 },
           getXterm: () => fakeTerm,
           onPanelOpenChange: (locked) => lockTransitions.push(locked),
           onActivePanelChange: (panel) => panelTransitions.push(panel),
@@ -441,7 +443,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           assert.equal(ta.inputMode, 'none')
           assert.equal(panelTransitions.at(-1), 'shortcuts')
 
-          // Manage opens Unified Manager Drawer; clicking a shortcut dispatches & auto-closes by default
+          // Create & Manage buttons open Unified Manager Drawer; clicking a shortcut dispatches & auto-closes by default
+          await actClick(mustQuery<HTMLButtonElement>(deck, '[data-testid="terminal-shortcut-deck-create"]'))
+          assert.equal(kbCreateOpened, 1)
+
           await actClick(mustQuery<HTMLButtonElement>(deck, '[data-testid="terminal-shortcut-deck-manage"]'))
           assert.equal(kbMgrOpened, 1)
 
@@ -1321,6 +1326,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
 
   test('DesktopShortcutPopover supports search filter, pin/unpin persisted panel, one-click run, and manager links', async () => {
     const sent: string[] = []
+    let openedCreate = 0
     let openedManager = 0
     let openedToolbar = 0
     const harness = createHarness({
@@ -1331,6 +1337,7 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
     await withMountedTerminal(
       React.createElement(DesktopShortcutPopover, {
         onSendSequence: (seq) => sent.push(seq),
+        onOpenCreate: () => { openedCreate += 1 },
         onOpenManager: () => { openedManager += 1 },
         onOpenToolbarManager: () => { openedToolbar += 1 },
       }),
@@ -1368,7 +1375,12 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
         await actClick(pinBtn)
         assert.ok(container.querySelector('[data-testid="terminal-shortcut-pinned-panel"]') === null)
 
-        // Re-open popover -> Manage Shortcuts button works
+        // Re-open popover -> Quick Create (+) & Manage Shortcuts buttons work cleanly
+        await actClick(trigger)
+        const popoverCreate = mustQuery(document.body, '[data-testid="terminal-desktop-shortcut-popover"]')
+        await actClick(mustQuery<HTMLButtonElement>(popoverCreate, '[data-testid="terminal-desktop-shortcuts-create"]'))
+        assert.equal(openedCreate, 1)
+
         await actClick(trigger)
         const popover3 = mustQuery(document.body, '[data-testid="terminal-desktop-shortcut-popover"]')
         await actClick(mustQuery<HTMLButtonElement>(popover3, 'button[aria-label="Manage Shortcuts"]'))
@@ -1623,10 +1635,10 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       docs: { [`${TERMINAL_PLUGIN_ID}/${TERMINAL_PREFERENCES_DOC}`]: customPrefs },
     })
 
-    // 3. MobileShortcutDeck
+    // 3. MobileShortcutDeck: compact label-only flow chips (no kbd/icon bloat when idle; loader only while running)
     await withMountedTerminal(
       React.createElement(MobileShortcutDeck, {
-        keybindings: customPrefs.keybindings, runningId: null, onRunKeybinding: () => {}, onClose: () => {},
+        keybindings: customPrefs.keybindings, runningId: 'kb-ctrl-l', onRunKeybinding: () => {}, onClose: () => {},
       }),
       harness,
       ({ container }) => {
@@ -1640,15 +1652,22 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
           container, '[data-testid="terminal-shortcut-deck-item-kb-ctrl-l"]',
         )
         assert.ok(longItem.querySelector('kbd') === null)
+        assert.ok(longItem.querySelector('svg') === null)
+        assert.equal(longItem.textContent?.trim(), 'RE')
         assert.equal(longItem.getAttribute('title'), `RE — ${longSummary}`)
         assert.ok(redundantItem.querySelector('kbd') === null)
+        assert.ok(redundantItem.querySelector('svg') === null)
+        assert.equal(redundantItem.textContent?.trim(), '/RESUME')
         assert.equal(redundantItem.getAttribute('title'), '/RESUME')
-        assert.equal(mustQuery(compactItem, 'kbd').textContent, 'Ctrl+L')
+        assert.ok(compactItem.querySelector('kbd') === null)
+        assert.ok(compactItem.classList.contains('term-shortcut-deck-item--running'))
+        assert.ok(compactItem.querySelector('svg.term-shortcut-running-spin') !== null)
+        assert.equal(compactItem.textContent?.trim(), 'CTRL + L')
         assert.equal(compactItem.getAttribute('title'), 'CTRL + L — Ctrl+L')
       },
     )
 
-    // 4. DesktopShortcutPopover
+    // 4. DesktopShortcutPopover: compact label-only flow chips matching MobileShortcutDeck with full summary tooltips
     await withMountedTerminal(
       React.createElement(DesktopShortcutPopover, {
         open: true, onSendSequence: () => {}, preferencesOverride: customPrefs,
@@ -1656,17 +1675,20 @@ describe('builtin:terminal tern-style flow mobile keybar, 3-modifier engine, Sho
       harness,
       () => {
         const panel = mustQuery(document.body, '[data-testid="terminal-desktop-shortcut-popover"]')
-        const items = [...panel.querySelectorAll('.term-shortcut-popover-list button.popover-item')]
+        const items = [...panel.querySelectorAll('.term-shortcut-popover-grid button.term-shortcut-popover-chip')]
         assert.equal(items.length, 3)
         const [longPop, redundantPop, compactPop] = items as [Element, Element, Element]
         assert.ok(longPop.querySelector('kbd') === null)
-        assert.equal(mustQuery(longPop, '.popover-item-meta').textContent, longSummary)
+        assert.ok(longPop.querySelector('svg') === null)
+        assert.equal(longPop.textContent?.trim(), 'RE')
         assert.equal(longPop.getAttribute('title'), `RE — ${longSummary}`)
         assert.ok(redundantPop.querySelector('kbd') === null)
-        assert.ok(redundantPop.querySelector('.popover-item-meta') === null)
+        assert.ok(redundantPop.querySelector('svg') === null)
+        assert.equal(redundantPop.textContent?.trim(), '/RESUME')
         assert.equal(redundantPop.getAttribute('title'), '/RESUME')
-        assert.ok(compactPop.querySelector('.popover-item-meta') === null)
-        assert.equal(mustQuery(compactPop, '.popover-item-trailing kbd').textContent, 'Ctrl+L')
+        assert.ok(compactPop.querySelector('kbd') === null)
+        assert.ok(compactPop.querySelector('svg') === null)
+        assert.equal(compactPop.textContent?.trim(), 'CTRL + L')
         assert.equal(compactPop.getAttribute('title'), 'CTRL + L — Ctrl+L')
       },
     )

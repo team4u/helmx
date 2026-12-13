@@ -1,7 +1,6 @@
 /**
- * Shared PopoverItem renderer for terminal shortcut macros, used by both
- * `DesktopShortcutPopover` and `SendBox` `/` shortcut completion so both surfaces
- * render identical icons, summaries, Kbd caps, and SendBox badges.
+ * Shared PopoverItem renderer for terminal `SendBox` `/` shortcut completion,
+ * rendering icons, summaries, Kbd caps, and SendBox badges.
  * Exports only React components and TS types (Fast Refresh compliant).
  */
 import type { ReactNode } from 'react'

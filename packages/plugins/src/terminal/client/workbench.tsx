@@ -319,7 +319,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     }
   }, [activeTerminal, renameDraft, ctx])
 
-  const openDrawerInScreen = (drawerName: 'shortcuts' | 'toolbar'): void => {
+  const openDrawerInScreen = (drawerName: 'shortcuts' | 'shortcuts-create' | 'toolbar'): void => {
     if (activeTerminal) {
       ctx.openScreen(buildTerminalScreenTarget({ id: activeTerminal.id, drawer: drawerName }))
     }
@@ -402,6 +402,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
                   onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
                   onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
                   onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
+                  onOpenCreate={() => openDrawerInScreen('shortcuts-create')}
                   onOpenManager={() => openDrawerInScreen('shortcuts')}
                   preferencesOverride={preferences}
                   pinned={shortcutsPinned}
@@ -469,6 +470,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             onUnpinShortcuts={() => setShortcutsPinned(false)}
             onOpenShortcutsPopover={() => setShortcutsPopoverOpen(true)}
             onOpenShortcutsManager={() => openDrawerInScreen('shortcuts')}
+            onOpenShortcutsCreate={() => openDrawerInScreen('shortcuts-create')}
             onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
             onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {

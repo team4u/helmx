@@ -567,7 +567,8 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const createDrawerOpen = drawer.creating
   const createDrawerNodeId = createDrawerInitialNodeId ?? (params['node'] || undefined)
   const presetsDrawerOpen = drawer.itemId === 'presets'
-  const keybindingDrawerOpen = drawer.itemId === 'shortcuts'
+  const keybindingDrawerOpen = drawer.itemId === 'shortcuts' || drawer.itemId === 'shortcuts-create'
+  const keybindingDrawerCreateMode = drawer.itemId === 'shortcuts-create'
   const toolbarDrawerOpen = drawer.itemId === 'toolbar'
 
   const [collapsedNodes, setCollapsedNodes] = usePersistedState<Record<string, boolean>>(
@@ -608,7 +609,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       drawer.openItem('toolbar', { toolbar: undefined })
     } else if (params['drawer'] && setParamsFn === undefined) {
       const d = params['drawer']
-      if (d === 'presets' || d === 'shortcuts' || d === 'toolbar') drawer.openItem(d)
+      if (d === 'presets' || d === 'shortcuts' || d === 'shortcuts-create' || d === 'toolbar') {
+        drawer.openItem(d)
+      }
     } else if (params['attention'] === 'next') {
       const currentId = params['id'] ?? ''
       const attentionList = terminals.filter(
@@ -966,7 +969,14 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             onSendSequence={(seq) => viewportControllerRef.current?.sendSequence(seq)}
             onInsertToSendBox={(text) => viewportControllerRef.current?.insertToSendBox(text)}
             onReturnFocus={() => viewportControllerRef.current?.focusTerminal()}
-            onOpenManager={() => drawer.openItem('shortcuts')}
+            onOpenCreate={() => {
+              setPendingMacroSeed(null)
+              drawer.openItem('shortcuts-create')
+            }}
+            onOpenManager={() => {
+              setPendingMacroSeed(null)
+              drawer.openItem('shortcuts')
+            }}
             preferencesOverride={preferences}
             pinned={shortcutsPinned}
             onPinnedChange={setShortcutsPinned}
@@ -1158,6 +1168,10 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
                 setPendingMacroSeed(null)
                 drawer.openItem('shortcuts')
               }}
+              onOpenShortcutsCreate={() => {
+                setPendingMacroSeed(null)
+                drawer.openItem('shortcuts-create')
+              }}
               onSaveDraftAsMacro={(draftText, proc) => {
                 setPendingMacroSeed({ text: draftText, process: proc ?? activeTerminal.activeProcess ?? activeTerminal.presetId })
                 drawer.openItem('shortcuts')
@@ -1272,6 +1286,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           open={keybindingDrawerOpen || toolbarDrawerOpen}
           inline={props.inlineDrawer}
           initialTab={toolbarDrawerOpen ? 'keybar' : 'macros'}
+          initialMode={keybindingDrawerCreateMode ? 'create' : 'list'}
           initialCreateSeed={keybindingDrawerOpen ? pendingMacroSeed : null}
           presets={presets}
           onClose={() => {
