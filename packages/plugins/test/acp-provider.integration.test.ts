@@ -4,6 +4,7 @@
  * `priority: 250` model-inheritance target alignment, and `429 acp_nested_capacity_risk`.
  */
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -1381,7 +1382,12 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
         setModes.map((e) => e['modeId']),
         ['plan', 'code'],
       )
-      assert.ok(String(allPrompts[1]!['promptText']).includes('<plan_mode>'))
+      const planTurnPrompt = String(allPrompts[1]!['promptText'])
+      assert.ok(planTurnPrompt.includes('<plan_mode>'))
+      assert.equal(planTurnPrompt.includes('<read_only_mode>'), false, 'builtin:plan coversReadOnly must suppress duplicate <read_only_mode>')
+      for (const nativeOnly of ['ask_user', 'plan_save', 'plan_propose']) {
+        assert.equal(planTurnPrompt.includes(nativeOnly), false, `external plan prompt must not leak native tool ${nativeOnly}`)
+      }
       assert.equal(String(allPrompts[2]!['promptText']).includes('<plan_mode>'), false)
     } finally {
       await stack.close()
@@ -2086,6 +2092,244 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       }
     } finally {
       rmSync(rootDir, { recursive: true, force: true })
+    }
+  })
+
+  test('T22 E2E external-agent context capability pipeline: memory (MCP mounted vs unsupported), plan external read-only, swarm coordinator live turn_constraint, worktree & workflow forked subagent', async () => {
+    const stack = await openHubStack('helmx-acp-t22-')
+    const mountedStateFile = join(stack.rootDir, 't22-mounted.json')
+    const unsupportedStateFile = join(stack.rootDir, 't22-unsupported.json')
+    const swarmStateFile = join(stack.rootDir, 't22-swarm.json')
+    const worktreeStateFile = join(stack.rootDir, 't22-worktree.json')
+    const forkStateFile = join(stack.rootDir, 't22-fork.json')
+    try {
+      const { kernel, faux, repoDir, rootConvId } = stack
+
+      // Initialize a clean git repository in repoDir so builtin:worktree can attach a real managed worktree
+      execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' })
+      execFileSync('git', ['config', 'user.name', 'Helmx Test'], { cwd: repoDir, stdio: 'ignore' })
+      execFileSync('git', ['config', 'user.email', 'test@helmx.local'], { cwd: repoDir, stdio: 'ignore' })
+      writeFileSync(join(repoDir, 'README.md'), '# T22 Repo\n', 'utf8')
+      execFileSync('git', ['add', 'README.md'], { cwd: repoDir, stdio: 'ignore' })
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' })
+
+      // Configure profile + L0/L1 memory for memory + ACP tests
+      await kernel.profiles.save({
+        id: 'acp-ctx-profile',
+        name: 'ACP Context Profile',
+        system: 'CTX_PROFILE_RULE: Verify external context capability.',
+      })
+      await kernel.plugins.invokeAction('builtin:memory', 'set', {
+        profileId: 'acp-ctx-profile',
+        text: 'MEM_L0_FACT: Always verify before shipping.',
+        mode: 'replace',
+      })
+      await kernel.plugins.invokeAction('builtin:memory', 'set', {
+        profileId: 'acp-ctx-profile',
+        topic: 'release-sop',
+        description: 'Release verification checklist',
+        text: 'Run pnpm verify and inspect diffs.',
+        mode: 'replace',
+      })
+
+      await saveFakeAcpAgent(kernel, {
+        id: 'ctx-mounted',
+        env: { FAKE_ACP_STATE_FILE: mountedStateFile, FAKE_ACP_MCP_HTTP: '1' },
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'ctx-unsupported',
+        env: { FAKE_ACP_STATE_FILE: unsupportedStateFile, FAKE_ACP_MCP_HTTP: '0' },
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'ctx-swarm',
+        env: { FAKE_ACP_STATE_FILE: swarmStateFile, FAKE_ACP_MCP_HTTP: '1' },
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'ctx-worktree',
+        env: { FAKE_ACP_STATE_FILE: worktreeStateFile, FAKE_ACP_MCP_HTTP: '1' },
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'ctx-fork',
+        env: { FAKE_ACP_STATE_FILE: forkStateFile, FAKE_ACP_MCP_HTTP: '1' },
+      })
+
+      // 1) builtin:memory + ACP with MCP mounted (`slot.mcpStatus === 'mounted'`)
+      const memMountedConv = await kernel.conversations.createConversation({
+        title: 't22-mem-mounted',
+        profileId: 'acp-ctx-profile',
+        model: 'acp/ctx-mounted/fake-model-1',
+      })
+      await kernel.conversations.submitInput(memMountedConv.id, 'check mounted memory context')
+      await waitForConvIdle(kernel, memMountedConv.id, 1)
+
+      const mountedRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, memMountedConv.id)
+        .value as AcpSessionRuntimeDoc | null
+      assert.equal(mountedRuntime?.mcpStatus, 'mounted')
+      const mountedPrompt = String(
+        readStateEvents(mountedStateFile).find((e) => e['event'] === 'session/prompt')!['promptText'],
+      )
+      assert.ok(mountedPrompt.includes('<helmx_session_context>'))
+      assert.ok(mountedPrompt.includes('<memory>') && mountedPrompt.includes('MEM_L0_FACT: Always verify before shipping.'))
+      assert.ok(mountedPrompt.includes('<memory_topics>') && mountedPrompt.includes('release-sop'))
+      assert.ok(mountedPrompt.includes(MCP_META_TOOL_NAME), 'mounted MCP memory context must include helmx_action guidance')
+      for (const actionId of [
+        'builtin:memory.get',
+        'builtin:memory.search',
+        'builtin:memory.set',
+        'builtin:memory.delete',
+      ]) {
+        assert.ok(mountedPrompt.includes(actionId), `mounted MCP memory context must reference ${actionId}`)
+      }
+      for (const forbidden of ['update_memory', 'run_action', 'load_skill']) {
+        assert.equal(mountedPrompt.includes(forbidden), false, `mounted memory context must not leak ${forbidden}`)
+      }
+
+      // 2) builtin:memory + ACP with MCP unsupported (`FAKE_ACP_MCP_HTTP` off) -> ZERO phantom MCP hints
+      const memUnsupportedConv = await kernel.conversations.createConversation({
+        title: 't22-mem-unsupported',
+        profileId: 'acp-ctx-profile',
+        model: 'acp/ctx-unsupported/fake-model-1',
+      })
+      await kernel.conversations.submitInput(memUnsupportedConv.id, 'check unsupported memory context')
+      await waitForConvIdle(kernel, memUnsupportedConv.id, 1)
+
+      const unsupportedRuntime = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_RUNTIME_DOC, memUnsupportedConv.id)
+        .value as AcpSessionRuntimeDoc | null
+      assert.equal(unsupportedRuntime?.mcpStatus, 'unsupported')
+      const unsupportedPrompt = String(
+        readStateEvents(unsupportedStateFile).find((e) => e['event'] === 'session/prompt')!['promptText'],
+      )
+      assert.ok(unsupportedPrompt.includes('<helmx_session_context>'))
+      assert.ok(unsupportedPrompt.includes('<memory>') && unsupportedPrompt.includes('MEM_L0_FACT: Always verify before shipping.'))
+      assert.ok(unsupportedPrompt.includes('<memory_topics>') && unsupportedPrompt.includes('release-sop'))
+      for (const phantom of [MCP_META_TOOL_NAME, 'builtin:memory.get', 'builtin:memory.set', 'update_memory', 'run_action']) {
+        assert.equal(unsupportedPrompt.includes(phantom), false, `unsupported MCP memory context must not leak ${phantom}`)
+      }
+
+      // 3) builtin:plan + ACP in planning mode -> <plan_mode> via turn_constraint, zero native tools & no duplicate <read_only_mode>
+      await kernel.plugins.invokeAction('builtin:plan', 'set_mode', {
+        conversationId: memMountedConv.id,
+        mode: 'planning',
+      })
+      await kernel.conversations.submitInput(memMountedConv.id, 'draft a plan on warm slot')
+      await waitForConvIdle(kernel, memMountedConv.id, 2)
+      const mountedPrompts = readStateEvents(mountedStateFile).filter((e) => e['event'] === 'session/prompt')
+      assert.equal(mountedPrompts.length, 2)
+      assert.equal(mountedPrompts[1]!['sessionId'], mountedPrompts[0]!['sessionId'], 'plan mode must stay on same warm slot')
+      const planPrompt = String(mountedPrompts[1]!['promptText'])
+      assert.ok(planPrompt.includes('<plan_mode>'))
+      assert.equal(planPrompt.includes('<read_only_mode>'), false)
+      for (const nativeOnly of ['ask_user', 'plan_save', 'plan_propose']) {
+        assert.equal(planPrompt.includes(nativeOnly), false, `plan turn_constraint must not leak ${nativeOnly}`)
+      }
+
+      // 4) builtin:swarm Coordinator on an existing warm ACP session:
+      //    turn 1 normal -> create_group -> turn 2 injects <active_swarm_group role="coordinator"> via turn_constraint
+      //    on the SAME warm slot (zero load_skill) -> close_group -> turn 3 removes it on the SAME warm slot.
+      const swarmConv = await kernel.conversations.createConversation({
+        title: 't22-swarm-coordinator',
+        model: 'acp/ctx-swarm/fake-model-1',
+      })
+      await kernel.conversations.submitInput(swarmConv.id, 'swarm coord turn 1 before group')
+      await waitForConvIdle(kernel, swarmConv.id, 1)
+
+      await kernel.plugins.invokeAction(
+        'builtin:swarm',
+        'create_group',
+        { title: 'T22 ACP Swarm' },
+        { conversationId: swarmConv.id },
+      )
+      await kernel.conversations.submitInput(swarmConv.id, 'swarm coord turn 2 active group')
+      await waitForConvIdle(kernel, swarmConv.id, 2)
+
+      await kernel.plugins.invokeAction('builtin:swarm', 'close_group', {}, { conversationId: swarmConv.id })
+      await kernel.conversations.submitInput(swarmConv.id, 'swarm coord turn 3 after close')
+      await waitForConvIdle(kernel, swarmConv.id, 3)
+
+      const swarmEvents = readStateEvents(swarmStateFile)
+      const swarmNews = swarmEvents.filter((e) => e['event'] === 'session/new')
+      const swarmPrompts = swarmEvents.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(swarmNews.length, 1, 'swarm coordinator create/close must keep the SAME warm ACP slot')
+      assert.equal(swarmPrompts.length, 3)
+      assert.equal(swarmPrompts[0]!['sessionId'], swarmPrompts[1]!['sessionId'])
+      assert.equal(swarmPrompts[1]!['sessionId'], swarmPrompts[2]!['sessionId'])
+
+      const swarmPrompt1 = String(swarmPrompts[0]!['promptText'])
+      const swarmPrompt2 = String(swarmPrompts[1]!['promptText'])
+      const swarmPrompt3 = String(swarmPrompts[2]!['promptText'])
+      assert.equal(swarmPrompt1.includes('<active_swarm_group'), false)
+      assert.ok(
+        swarmPrompt2.includes('<active_swarm_group') && swarmPrompt2.includes('role="coordinator"'),
+        `expected active swarm coordinator turn_constraint on turn 2, got:\n${swarmPrompt2}`,
+      )
+      assert.ok(
+        swarmPrompt2.includes('core:skills.read'),
+        `expected MCP core:skills.read guidance for swarm coordinator, got:\n${swarmPrompt2}`,
+      )
+      assert.equal(swarmPrompt2.includes('load_skill'), false, 'external swarm coordinator must not leak native load_skill')
+      assert.equal(
+        swarmPrompt3.includes('<active_swarm_group'),
+        false,
+        'closing swarm group must remove coordinator turn_constraint on next warm turn',
+      )
+
+      // 5) builtin:worktree + ACP -> <worktree_context> injected in <helmx_session_context> on session_open
+      const wtConv = await kernel.conversations.createConversation({
+        title: 't22-worktree',
+        model: 'acp/ctx-worktree/fake-model-1',
+        cwd: repoDir,
+      })
+      await kernel.plugins.invokeAction(
+        'builtin:worktree',
+        'worktree_attach_current',
+        {},
+        { conversationId: wtConv.id },
+      )
+      await kernel.conversations.submitInput(wtConv.id, 'inspect attached worktree')
+      await waitForConvIdle(kernel, wtConv.id, 1)
+
+      const wtPrompt = String(
+        readStateEvents(worktreeStateFile).find((e) => e['event'] === 'session/prompt')!['promptText'],
+      )
+      assert.ok(wtPrompt.includes('<helmx_session_context>'))
+      assert.ok(
+        wtPrompt.includes('<worktree_context>') && wtPrompt.includes('branch: helmx/spawn-'),
+        `expected <worktree_context> in ACP session_open context, got:\n${wtPrompt}`,
+      )
+      await kernel.plugins.invokeAction(
+        'builtin:worktree',
+        'worktree_detach_current',
+        { cleanup: true, deleteBranch: true, force: true },
+        { conversationId: wtConv.id },
+      )
+
+      // 6) builtin:workflow forked subagent + ACP -> <forked_subagent_context> injected in <helmx_session_context>
+      faux.setResponses([fauxAssistantMessage('parent baseline reply')])
+      await kernel.conversations.submitInput(rootConvId, 'parent baseline prompt')
+      await waitForConvIdle(kernel, rootConvId, 1)
+
+      const subRes = (await kernel.plugins.invokeAction(
+        'builtin:workflow',
+        'subagent',
+        {
+          prompt: 'execute forked acp subtask',
+          fork: true,
+          background: false,
+          model: 'acp/ctx-fork/fake-model-1',
+        },
+        { conversationId: rootConvId },
+      )) as { ok?: boolean; result?: unknown }
+      assert.equal(subRes.ok, true)
+      const forkPrompt = String(
+        readStateEvents(forkStateFile).find((e) => e['event'] === 'session/prompt')!['promptText'],
+      )
+      assert.ok(forkPrompt.includes('<helmx_session_context>'))
+      assert.ok(
+        forkPrompt.includes('<forked_subagent_context>'),
+        `expected <forked_subagent_context> in forked ACP subagent session_open context, got:\n${forkPrompt}`,
+      )
+    } finally {
+      await stack.close()
     }
   })
 })

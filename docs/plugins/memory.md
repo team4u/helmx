@@ -14,7 +14,7 @@
 
 1. 打开「角色中心」，选中目标角色进入详情抽屉，找到「**长期记忆 (MEMORY.md)**」卡片。
 2. 通过顶部下拉框在 `MEMORY.md（主记忆）` 与各 `memory/<topic>.md` 之间切换编辑，或点击「**新建主题**」创建新的主题记忆（支持独立修改一句话摘要与正文，各目标未保存草稿相互隔离）；删除主题需经 `<ConfirmDialog danger>` 二次确认。
-3. 下方的「**每日自动整理（Dream）**」卡片展示定时计划、下次运行时间、主题篇数、待整理候选条数与最近一次整理结果；点击「**立即整理**」可手动合并，点击「**暂停自动 / 恢复自动**」控制全局自动整理开关。
+3. 下方的「**每日自动整理（Dream）**」卡片展示定时计划、下次运行时间、主题篇数、待整理候选条数与最近一次整理结果；点击「**立即整理**」可手动合并，点击「**暂停自动 / 恢复自动**」控制全局自动整理开关。若当前生效模型为外部 ACP（`agent_turn`）模型且未在 `builtin:memory` 插件设置中指定专用 `dreamModel`，Dream 会跳过并返回原因 `agent_turn_model_unsupported`，界面状态区与手动整理反馈均会展示明确的配置提示。
 
 ### 2. 在对话中读写与检索记忆
 
@@ -59,6 +59,8 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 
 插件停用后，所有注入段落、`update_memory` 工具、`helmx memory` 动态命令与受管技能 `memory` 即时消失，不留幻影提示词。
 
+针对外部 ACP 代理，本插件同步实现 `HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID`（`session_open`，`priority: 100`）：在顶层且启用记忆的会话首次开启时注入 `<memory>`、`<memory_topics>`（及缺失时的 `<memory_assets_missing>`），并基于当前会话真实 MCP 投影结果动态生成 `builtin:memory.{get,search,set,delete}` 调用指引（支持直接工具与 `helmx_action` 元工具，MCP 未挂载时零幻影提示，绝不泄漏 `update_memory` / `run_action`）。
+
 ### 2. 存储安全、配额与单锁多文件原子 CAS
 
 - **路径安全与符号链接防护**：主题标识严格校验 `^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$`；读写与扫描前对 `memory/` 目录及目标 `.md` 文件执行 `lstat` 校验，拒绝符号链接逃逸（`403 memory_path_escape`）。
@@ -77,7 +79,7 @@ helmx memory dream_configure --enabled true --hour 4 --timezone Asia/Shanghai
 3. **动态预算注入、分流校验、修复轮与分级通知**：
    - **预算透明化与主题分流**：系统与用户提示词明示当次目标线与硬拒绝上限 `min(4000, max(3000, 当前长度))`、保留优先级（硬红线/纠偏 > 身份与偏好 > 跨项目工作流与决策）、反空洞化保留精确值、无实质新增时原样返回（保住 Prompt Cache）及语言一致性；现有主题按候选关键词重叠度在 `40,000` 字符读取预算内全文展示，超预算未展示主题标记只读索引并由代码硬拦截盲改/盲删（`unseen_topic_mutation`）。
    - **脱敏后校验与单次压缩修复轮**：严格裸 JSON `{"memory": string, "topics"?: [...]}` 校验在 `redact` 之后执行并附完整诊断 `{ reason, target, length, budget, cap }`；若首轮仅因长度或篇数超限被拒（`over_cap` / `over_budget` / `over_topic_cap` / `too_many_topics`），在同一 `300s` 截止计时内发起一次独立压缩修复轮（携带基准 `MEMORY.md`、可写/只读主题清单与已脱敏草稿，要求压至 `85%` 安全目标线，不重发 `20k` 候选）；写回锁内若遇二次脱敏超限同样映射到 `failRun` 落库。
-   - **单飞统一分级通知**：模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附可操作建议与脱敏诊断，候选全部保留）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
+   - **单飞统一分级通知与 ACP 模型门禁**：Dream 依赖无状态补全；若未在 `builtin:memory` 插件设置中配置 `dreamModel` 且角色生效模型为外部 ACP（`executionMode === 'agent_turn'`），单次整理会优雅跳过并记录 `reason: 'agent_turn_model_unsupported'`（Web 界面 Dream 状态区据此展示明确配置引导，不触发报错告警）。模型输出被拒或 CAS 冲突仅发单条 `warning` 通知（附可操作建议与脱敏诊断，候选全部保留）；受控停机 `stop()` 产生的中止静默收敛，真实模型/IO 故障报 `error`。
 
 ## 动作、工具与 CLI 速查
 
