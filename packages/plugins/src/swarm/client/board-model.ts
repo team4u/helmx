@@ -357,9 +357,6 @@ export function selectReceiptLeadPost(posts: readonly BoardReceiptPost[], role: 
     : findLast((p) => p.wake === true) ?? posts[posts.length - 1]
 }
 
-export const isReceiptDefaultOpen = (posts: readonly BoardReceiptPost[]): boolean =>
-  posts.some((p) => p.kind === 'blocker' || p.kind === 'stall')
-
 export function resolveNonDefaultWakeBadge(post: Pick<BoardPost, 'kind' | 'wake'>): 'silent' | 'woke' | undefined {
   if (post.kind === 'comment' && post.wake === true) return 'woke'
   if (post.kind !== 'comment' && post.kind !== 'stall' && post.wake === false) return 'silent'
