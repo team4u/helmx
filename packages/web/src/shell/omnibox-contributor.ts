@@ -185,6 +185,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       shortcut: formatModShortcut('/'),
       icon: 'terminal',
       emptyStateVisible: true,
+      recentEligible: true,
       searchTerms: {
         primary: dedupeStrings([t('modals.palette.cmd.openShortcuts'), 'Keyboard shortcuts', '查看全部快捷键']),
         aliases: ['shortcuts', 'keyboard', 'help', 'hotkey', 'hotkeys', '快捷键', '键盘', '帮助'],
@@ -210,6 +211,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         tone: 'neutral',
       },
       emptyStateVisible: true,
+      recentEligible: true,
       searchTerms: {
         primary: dedupeStrings([
           sidebarCollapsed ? t('modals.palette.cmd.expandSidebar') : t('modals.palette.cmd.collapseSidebar'),
@@ -243,6 +245,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         tone: 'neutral',
       },
       emptyStateVisible: true,
+      recentEligible: true,
       searchTerms: {
         primary: dedupeStrings([
           themePreference === 'system'
@@ -279,6 +282,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         tone: 'neutral',
       },
       emptyStateVisible: true,
+      recentEligible: true,
       searchTerms: {
         primary: dedupeStrings([
           localePref === 'auto'
@@ -315,6 +319,7 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
         tone: quietNotifyEnabled ? 'ok' : 'neutral',
       },
       emptyStateVisible: true,
+      recentEligible: true,
       searchTerms: {
         primary: dedupeStrings([
           quietNotifyEnabled

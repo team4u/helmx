@@ -1354,4 +1354,187 @@ describe('omnibox-modal', () => {
       conversationId: undefined,
     })
   })
+
+  test('workspace files + message joint search, direct result preview (Alt+P & Esc), and openFilePreview integration', async () => {
+    const fileOpens: Array<unknown> = []
+    setFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/actions/builtin%3Amentions/list_workspace_files')) {
+        return jsonOk({
+          items: [
+            {
+              id: 'src/omnibox/matcher.ts',
+              label: 'matcher.ts',
+              hint: 'src/omnibox/matcher.ts',
+              icon: 'file-code',
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations/1/files/content')) {
+        return new Response('export function scoreOmniboxItem() {\n  return null\n}\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'x-helmx-resolved-path': encodeURIComponent('/repo/src/omnibox/matcher.ts'),
+            'x-helmx-workspace-path': encodeURIComponent('src/omnibox/matcher.ts'),
+            'x-helmx-inside-cwd': '1',
+          },
+        })
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return jsonOk({
+          query: 'matcher',
+          messages: [
+            {
+              conversationId: 1,
+              entryId: 42,
+              title: 'Omnibox Polish',
+              snippet: 'Updated matcher scoring rules',
+              highlights: [{ start: 8, end: 15 }],
+            },
+          ],
+          pluginItems: [],
+        } satisfies OmniboxSearchResponse)
+      }
+      return jsonOk({})
+    })
+
+    let closedCount = 0
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Omnibox Polish', cwd: '/repo', profileId: 'coder' })],
+      plugins: [makePlugin('builtin:mentions', 'Role Mentions', true)],
+    })
+    store.actions.openFilePreview = (opts) => {
+      fileOpens.push(opts)
+    }
+
+    await mountModal(store, { onClose: () => { closedCount += 1 }, searchDebounceMs: 15 })
+    const input = getInput()
+    await actType(input, 'matcher')
+    await flushMacrotask(40)
+
+    const fileRow = rowById('workspace-file:1:src/omnibox/matcher.ts')
+    const msgRow = rowById('msg:1:42')
+    assert.ok(fileRow !== undefined, 'workspace file hit should render alongside messages')
+    assert.ok(msgRow !== undefined, 'message hit should render in joint search')
+    assert.ok(
+      fileRow.querySelector('.omnibox-subtitle mark.palette-highlight')?.textContent?.toLowerCase() === 'matcher',
+      'non-message workspace file subtitle should highlight matched query',
+    )
+
+    // Move selection to workspace file row and open direct preview with Alt+P (blocking Option+P `π`)
+    const fileIdx = Number(fileRow.dataset.idx)
+    for (let i = 0; i < fileIdx; i += 1) await actKey(input, 'ArrowDown')
+    assert.equal(selectedId(), 'workspace-file:1:src/omnibox/matcher.ts')
+
+    const altP = await actKey(input, 'π', { code: 'KeyP', altKey: true })
+    assert.equal(altP.defaultPrevented, true)
+    await flushMacrotask(30)
+
+    const previewPane = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.ok(previewPane !== null, 'direct result preview pane should render')
+    assert.ok(previewPane.textContent?.includes('scoreOmniboxItem'), 'preview pane renders real file content')
+
+    // Esc closes preview without clearing query or closing modal
+    await actKey(input, 'Escape')
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    assert.equal(input.value, 'matcher')
+    assert.equal(closedCount, 0)
+
+    // Clicking the workspace file opens it via openWorkspaceFileVerified -> openFilePreview
+    await actClick(fileRow)
+    await flushMacrotask(30)
+    assert.equal(closedCount, 1)
+    assert.deepEqual(fileOpens[0], {
+      conversationId: 1,
+      path: 'src/omnibox/matcher.ts',
+      mode: 'preview',
+    })
+  })
+
+  test('quick actions on results: IME-guarded inline rename (F2/Alt+R/Esc), archive (Alt+Shift+A), and All-scope closed tab restore', async () => {
+    const patches: Array<{ url: string; body: Record<string, unknown> }> = []
+    setFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/conversations/') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        patches.push({ url, body })
+        return jsonOk({
+          ...makeConv(2, { title: String(body.title ?? 'Beta thread'), tags: (body.tags as string[]) ?? [] }),
+        })
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return emptySearch('beta')
+      }
+      return jsonOk({})
+    })
+
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Alpha thread', profileId: 'coder' }),
+        makeConv(2, { title: 'Beta thread', profileId: 'coder', tags: [] }),
+        makeConv(3, { title: 'Gamma closed', profileId: 'coder' }),
+      ],
+    })
+    store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+    store.actions.closeWorkspaceTab('c/3')
+
+    let closedCount = 0
+    await mountModal(store, { onClose: () => { closedCount += 1 }, searchDebounceMs: 15 })
+    const input = getInput()
+
+    // Empty state in All scope surfaces recently closed tab for immediate restore
+    assert.ok(hasRow('closed-tab:c/3'), 'recently closed tab should be discoverable in All empty state')
+
+    await actType(input, 'Beta')
+    await flushMacrotask(30)
+    assert.equal(selectedId(), 'conv:2')
+
+    // F2 enters inline rename mode inside the row
+    await actKey(input, 'F2')
+    await flushMacrotask(10)
+    const renameInput = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')
+    assert.ok(renameInput !== null, 'inline rename input should appear')
+
+    // IME composition guards Enter and Escape inside rename input
+    await act(async () => {
+      renameInput.dispatchEvent(new Event('compositionstart'))
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.querySelector('.omnibox-rename-form input') !== null, 'IME Esc must not cancel rename')
+    await act(async () => {
+      renameInput.dispatchEvent(new Event('compositionend'))
+    })
+
+    // Esc cancels rename cleanly without closing Omnibox
+    await actKey(renameInput, 'Escape')
+    assert.ok(document.querySelector('.omnibox-rename-form input') === null)
+    assert.equal(closedCount, 0)
+
+    // Alt+R re-enters rename, typing new title + Enter saves via PATCH
+    await actKey(input, 'r', { code: 'KeyR', altKey: true })
+    await flushMacrotask(10)
+    const renameInput2 = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')!
+    assert.ok(renameInput2 !== null)
+    await actType(renameInput2, 'Beta Renamed')
+    await act(async () => {
+      renameInput2.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flushMacrotask(20)
+    assert.equal(patches.length, 1)
+    assert.equal(patches[0]!.url.includes('/api/conversations/2'), true)
+    assert.deepEqual(patches[0]!.body, { title: 'Beta Renamed' })
+    assert.ok(document.querySelector('.omnibox-rename-form input') === null)
+
+    // Alt+Shift+A archives the selected conversation via PATCH tags
+    await actKey(input, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
+    await flushMacrotask(20)
+    assert.equal(patches.length, 2)
+    assert.ok(Array.isArray(patches[1]!.body.tags) && (patches[1]!.body.tags as string[]).includes('helmx:archived'))
+  })
 })

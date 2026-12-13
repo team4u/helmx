@@ -5,6 +5,7 @@ import {
   Button,
   DialogClose,
   HelmxIcon,
+  IconButton,
   Kbd,
   LoadingState,
   SearchBox,
@@ -141,6 +142,9 @@ export interface OmniboxScopeBarProps {
   surfaceLabel?: string
   surfaceIcon?: string
   onEnableContextOnly?: () => void
+  itemPreviewOpen?: boolean
+  canPreview?: boolean
+  onToggleItemPreview?: () => void
 }
 
 export function OmniboxScopeBar({
@@ -152,6 +156,9 @@ export function OmniboxScopeBar({
   surfaceLabel,
   surfaceIcon,
   onEnableContextOnly,
+  itemPreviewOpen = false,
+  canPreview = false,
+  onToggleItemPreview,
 }: OmniboxScopeBarProps): React.JSX.Element {
   const { t } = useWebLocale()
   const showContextToggle =
@@ -182,21 +189,38 @@ export function OmniboxScopeBar({
           ))}
         </TabsList>
       </Tabs>
-      {showContextToggle && (
-        <button
-          type="button"
-          className="helmx-toolbar-pill omnibox-context-toggle-btn"
-          data-omnibox-context-toggle="true"
-          aria-label={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })}
-          title={`${t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
-          onClick={onEnableContextOnly}
-        >
-          {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
-          <span className="omnibox-context-toggle-text">
-            {t('modals.omnibox.filterToSurface', { label: surfaceLabel })}
-          </span>
-          <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
-        </button>
+      {(showContextToggle || (canPreview && onToggleItemPreview !== undefined)) && (
+        <div className="omnibox-scope-bar-actions">
+          {showContextToggle && (
+            <button
+              type="button"
+              className="helmx-toolbar-pill omnibox-context-toggle-btn"
+              data-omnibox-context-toggle="true"
+              aria-label={t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })}
+              title={`${t('modals.omnibox.filterToSurfaceAria', { label: surfaceLabel })} (${formatShortcutDisplay('Alt+C')})`}
+              onClick={onEnableContextOnly}
+            >
+              {surfaceIcon !== undefined && <HelmxIcon name={surfaceIcon} size={12} />}
+              <span className="omnibox-context-toggle-text">
+                {t('modals.omnibox.filterToSurface', { label: surfaceLabel })}
+              </span>
+              <Kbd size="sm" desktopOnly>{formatShortcutDisplay('Alt+C')}</Kbd>
+            </button>
+          )}
+          {canPreview && onToggleItemPreview !== undefined && (
+            <IconButton
+              icon="eye"
+              size="xs"
+              variant="ghost"
+              className={`omnibox-preview-toggle-btn${itemPreviewOpen ? ' is-active' : ''}`}
+              data-omnibox-preview-toggle="true"
+              aria-pressed={itemPreviewOpen}
+              label={t('modals.omnibox.previewToggle')}
+              title={`${t('modals.omnibox.previewToggle')} (${formatShortcutDisplay('Alt+P')})`}
+              onClick={onToggleItemPreview}
+            />
+          )}
+        </div>
       )}
     </div>
   )
@@ -205,6 +229,8 @@ export function OmniboxScopeBar({
 export interface OmniboxFooterProps {
   secondaryActionLabel?: string
   canCloseTab?: boolean
+  canPreview?: boolean
+  canRename?: boolean
   canArrowSwitchScope?: boolean
   canRecallQuery?: boolean
   onOpenShortcuts: () => void
@@ -213,6 +239,8 @@ export interface OmniboxFooterProps {
 export function OmniboxFooter({
   secondaryActionLabel,
   canCloseTab = false,
+  canPreview = false,
+  canRename = false,
   canArrowSwitchScope = false,
   canRecallQuery = false,
   onOpenShortcuts,
@@ -222,6 +250,12 @@ export function OmniboxFooter({
     { key: 'select', kbd: '↑↓', label: t('modals.palette.footerSelect') },
     { key: 'open', kbd: 'Enter', label: t('modals.palette.footerOpen') },
     { key: 'split', kbd: formatModShortcut('Enter'), label: t('modals.palette.footerSplit') },
+    ...(canPreview
+      ? [{ key: 'preview', kbd: formatShortcutDisplay('Alt+P'), label: t('modals.omnibox.footerPreview') }]
+      : []),
+    ...(canRename
+      ? [{ key: 'rename', kbd: formatShortcutDisplay('Alt+R'), label: t('modals.omnibox.footerRename') }]
+      : []),
     ...(canCloseTab
       ? [{ key: 'close-tab', kbd: formatShortcutDisplay('Alt+W'), label: t('modals.omnibox.footerCloseTab') }]
       : []),

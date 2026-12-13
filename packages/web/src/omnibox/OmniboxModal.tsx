@@ -14,7 +14,9 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
 import { activeTargetForPanel, resolveFocusedPanel } from '../lib/panel-focus.js'
 import { useConversations, useLocationTargets, usePlugins } from '../lib/store-context.js'
+import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
+import { canPreviewOmniboxItem } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
 import {
@@ -23,6 +25,7 @@ import {
   OmniboxPreview,
   OmniboxScopeBar,
 } from './OmniboxChrome.js'
+import { OmniboxItemPreview } from './OmniboxItemPreview.js'
 import { OmniboxList } from './OmniboxList.js'
 import { getOmniboxQueryHistory } from './query-history.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
@@ -49,6 +52,37 @@ function isAltContextToggleKey(e: React.KeyboardEvent): boolean {
     !e.ctrlKey &&
     !e.shiftKey &&
     (e.code === 'KeyC' || e.key.toLowerCase() === 'c')
+  )
+}
+
+function isAltPreviewToggleKey(e: React.KeyboardEvent): boolean {
+  return (
+    e.altKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    (e.code === 'KeyP' || e.key.toLowerCase() === 'p')
+  )
+}
+
+function isRenameShortcutKey(e: React.KeyboardEvent): boolean {
+  if (e.key === 'F2' && !e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) return true
+  return (
+    e.altKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    (e.code === 'KeyR' || e.key.toLowerCase() === 'r')
+  )
+}
+
+function isAltShiftArchiveKey(e: React.KeyboardEvent): boolean {
+  return (
+    e.altKey &&
+    e.shiftKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    (e.code === 'KeyA' || e.key.toLowerCase() === 'a')
   )
 }
 
@@ -80,6 +114,8 @@ export function OmniboxModal({
   const [scope, setScope] = useState<OmniboxScope>('all')
   const [contextOnly, setContextOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
+  const [itemPreviewOpen, setItemPreviewOpen] = useState(false)
+  const [renamingItemId, setRenamingItemId] = useState<string | null>(null)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
 
@@ -118,7 +154,7 @@ export function OmniboxModal({
     }
   }, [modalEl])
 
-  const { activeConversationId, activeSurface } = useMemo(() => {
+  const { activeConversationId, activeWorkspaceKey, activeSurface } = useMemo(() => {
     const panel = resolveFocusedPanel(focusedPanel ?? 'primary', rightOpen)
     const activeTarget = activeTargetForPanel(primaryTarget, rightTarget, panel, rightOpen)
     const activeConv =
@@ -127,10 +163,16 @@ export function OmniboxModal({
         : undefined
     return {
       activeConversationId: activeTarget.kind === 'conversation' ? activeTarget.conversationId : undefined,
+      activeWorkspaceKey:
+        activeConv !== undefined ? `${activeConv.id}:${activeConv.nodeId ?? ''}:${activeConv.cwd}` : '',
       activeSurface: resolveOmniboxSurfaceContext(activeTarget, activeConv),
     }
   }, [focusedPanel, primaryTarget, rightTarget, rightOpen, conversations])
 
+  const mentionsEnabled = useMemo(
+    () => plugins.some((p) => p.id === 'builtin:mentions' && p.enabled),
+    [plugins],
+  )
   const enabledPluginsKey = useMemo(
     () =>
       plugins
@@ -146,6 +188,8 @@ export function OmniboxModal({
     searchDebounceMs,
     locale,
     conversationId: activeConversationId,
+    workspaceKey: activeWorkspaceKey,
+    mentionsEnabled,
     surface: activeSurface,
     contextOnly,
     expanded,
@@ -162,6 +206,7 @@ export function OmniboxModal({
     expanded,
     asyncMessages: search.messages,
     asyncPluginHits: search.pluginItems,
+    asyncWorkspaceFiles: search.workspaceFiles,
     asyncSuggestHits: search.suggestItems,
   })
   const {
@@ -293,7 +338,7 @@ export function OmniboxModal({
     contextOnly: effectiveContextOnly,
     isSearchPending,
   })
-  const { selectedIdx, rowIndexById, listRef, resetSelection, moveSelection, jumpToBoundary, handleRowPointerHover } = selection
+  const { selectedIdx, rowIndexById, listRef, resetSelection, moveSelection, stepSelection, jumpToBoundary, handleRowPointerHover } = selection
 
   const prevPreviewCmdRef = useRef(previewCmd)
   useEffect(() => {
@@ -308,6 +353,7 @@ export function OmniboxModal({
     (next: string) => {
       historyIdxRef.current = -1
       setExpanded(false)
+      setRenamingItemId(null)
       setQuery(next)
       resetSelection()
     },
@@ -318,6 +364,7 @@ export function OmniboxModal({
     (nextScope: OmniboxScope) => {
       setScope(nextScope)
       setExpanded(false)
+      setRenamingItemId(null)
       if (parsed.prefixMode !== null) {
         historyIdxRef.current = -1
         setQuery(stripOmniboxPrefix(search.query))
@@ -331,6 +378,7 @@ export function OmniboxModal({
   const handleEnableContextOnly = useCallback(() => {
     setContextOnly(true)
     setExpanded(false)
+    setRenamingItemId(null)
     if (parsed.prefixMode !== null) {
       historyIdxRef.current = -1
       setQuery(stripOmniboxPrefix(search.query))
@@ -342,6 +390,7 @@ export function OmniboxModal({
   const handleClearContextOnly = useCallback(() => {
     setContextOnly(false)
     setExpanded(false)
+    setRenamingItemId(null)
     resetSelection()
     inputRef.current?.focus()
   }, [resetSelection])
@@ -350,6 +399,34 @@ export function OmniboxModal({
     setExpanded(true)
     inputRef.current?.focus()
   }, [])
+
+  const handleStartRename = useCallback((item: OmniboxItem) => {
+    if (item.conv === undefined) return
+    setRenamingItemId(item.id)
+  }, [])
+
+  const handleCommitRename = useCallback(
+    async (item: OmniboxItem, nextTitle: string): Promise<boolean> => {
+      const ok = await catalog.renameConversationFromOmnibox(item, nextTitle)
+      if (ok) {
+        setRenamingItemId(null)
+        inputRef.current?.focus()
+      }
+      return ok
+    },
+    [catalog],
+  )
+
+  const handleCancelRename = useCallback(() => {
+    setRenamingItemId(null)
+    inputRef.current?.focus()
+  }, [])
+
+  const handlePreviewItem = useCallback((item: OmniboxItem) => {
+    if (!canPreviewOmniboxItem(item)) return
+    setPreviewCmd(null)
+    setItemPreviewOpen(true)
+  }, [setPreviewCmd])
 
   const canFilterToSurface = activeSurfaceSpec.filterable !== false && activeSurfaceSpec.label !== ''
 
@@ -362,6 +439,10 @@ export function OmniboxModal({
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (search.composingRef.current || isImeComposing(e)) return
     const targetNode = e.target instanceof Node ? e.target : null
+    const targetEl = e.target instanceof HTMLElement ? e.target : null
+    if (targetEl?.closest('.omnibox-rename-form') !== null) {
+      return
+    }
     const insidePreview = previewCmd !== null && targetNode !== null && previewRef.current?.contains(targetNode) === true
 
     if (previewCmd !== null) {
@@ -401,6 +482,34 @@ export function OmniboxModal({
         handleClearContextOnly()
       } else {
         handleEnableContextOnly()
+      }
+      return
+    }
+    if (isAltPreviewToggleKey(e)) {
+      e.preventDefault()
+      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
+      if (row !== undefined && canPreviewOmniboxItem(row)) {
+        setPreviewCmd(null)
+        setItemPreviewOpen((prev) => !prev)
+      }
+      return
+    }
+    if (isRenameShortcutKey(e)) {
+      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
+      if (row?.conv !== undefined) {
+        e.preventDefault()
+        handleStartRename(row)
+      }
+      return
+    }
+    if (isAltShiftArchiveKey(e)) {
+      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
+      if (row?.conv !== undefined && isConversationArchivable(row.conv)) {
+        e.preventDefault()
+        void catalog.toggleArchiveConversationFromOmnibox(row)
       }
       return
     }
@@ -487,6 +596,14 @@ export function OmniboxModal({
     } else if (e.key === 'ArrowUp') {
       e.preventDefault()
       moveSelection(-1)
+    } else if (e.key === 'PageDown' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (virtualRows.length === 0) return
+      e.preventDefault()
+      stepSelection(6)
+    } else if (e.key === 'PageUp' && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (virtualRows.length === 0) return
+      e.preventDefault()
+      stepSelection(-6)
     } else if ((e.key === 'Home' || e.key === 'End') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
       if (virtualRows.length === 0) return
       e.preventDefault()
@@ -510,10 +627,15 @@ export function OmniboxModal({
     }
   }
 
+  const selectedVirtualRow = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+  const selectedRow = selectedVirtualRow?.kind === 'item' ? selectedVirtualRow.item : undefined
+  const showItemPreview = itemPreviewOpen && previewCmd === null && selectedRow !== undefined && canPreviewOmniboxItem(selectedRow)
+
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     const action = resolveOmniboxEscapeAction({
       isComposing: search.composingRef.current || isImeComposing(event),
-      hasPreview: previewCmd !== null,
+      isRenaming: renamingItemId !== null,
+      hasPreview: previewCmd !== null || showItemPreview,
       query: search.query,
       contextOnly,
       scope,
@@ -522,9 +644,15 @@ export function OmniboxModal({
       event.preventDefault()
       return
     }
+    if (action === 'cancel-rename') {
+      event.preventDefault()
+      handleCancelRename()
+      return
+    }
     if (action === 'close-preview') {
       event.preventDefault()
       setPreviewCmd(null)
+      setItemPreviewOpen(false)
       inputRef.current?.focus()
       return
     }
@@ -564,6 +692,9 @@ export function OmniboxModal({
     if (search.messagesUnavailable) {
       degradedMessages.push(t('modals.palette.searchUnavailable'))
     }
+    if (search.workspaceFilesUnavailable) {
+      degradedMessages.push(t('modals.omnibox.workspaceFilesUnavailable'))
+    }
     if (search.failedPlugins.length > 0) {
       degradedMessages.push(t('modals.omnibox.failedPlugins', { plugins: search.failedPlugins.join(', ') }))
     }
@@ -571,13 +702,13 @@ export function OmniboxModal({
 
   const canRecallQuery = search.query === '' && getOmniboxQueryHistory().length > 0
 
-  const selectedVirtualRow = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
-  const selectedRow = selectedVirtualRow?.kind === 'item' ? selectedVirtualRow.item : undefined
   const activeDescendantId =
     selectedVirtualRow !== undefined ? `${listboxId}-opt-${selectedIdx}` : undefined
   const contextSuspended = contextOnly && parsed.prefixMode !== null
   const isBusy =
     effectiveScope !== 'tabs' && (search.searching || (isEmptyQuery && search.suggestLoading))
+  const canPreviewSelected = selectedRow !== undefined && canPreviewOmniboxItem(selectedRow)
+  const canRenameSelected = selectedRow?.conv !== undefined
 
   return (
     <>
@@ -591,7 +722,7 @@ export function OmniboxModal({
         <DialogOverlay className="helmx-modal-backdrop palette-backdrop">
           <DialogContent
             ref={attachModalRef}
-            className="helmx-modal palette-modal"
+            className={`helmx-modal palette-modal${showItemPreview ? ' has-item-preview' : ''}`}
             aria-label={t('modals.palette.dialogTitle')}
             onKeyDown={onKeyDown}
             onOpenAutoFocus={(event) => {
@@ -631,85 +762,126 @@ export function OmniboxModal({
               surfaceLabel={activeSurfaceSpec.label}
               {...(activeSurfaceSpec.icon !== undefined ? { surfaceIcon: activeSurfaceSpec.icon } : {})}
               onEnableContextOnly={handleEnableContextOnly}
+              itemPreviewOpen={showItemPreview}
+              canPreview={canPreviewSelected}
+              onToggleItemPreview={() => {
+                setPreviewCmd(null)
+                setItemPreviewOpen((prev) => !prev)
+              }}
             />
 
-            <div className="helmx-modal-body palette-body" ref={listRef}>
-              {previewCmd && (
-                <OmniboxPreview
-                  pluginId={previewCmd.pluginId}
-                  spec={previewCmd.spec}
-                  matchingCommand={previewMatchingCommand}
-                  conversationId={catalog.activeConversation?.id}
-                  locale={locale}
+            <div className={`omnibox-split-body${showItemPreview ? ' has-preview' : ''}`}>
+              <div className="helmx-modal-body palette-body" ref={listRef}>
+                {previewCmd && (
+                  <OmniboxPreview
+                    pluginId={previewCmd.pluginId}
+                    spec={previewCmd.spec}
+                    matchingCommand={previewMatchingCommand}
+                    conversationId={catalog.activeConversation?.id}
+                    locale={locale}
+                    t={t}
+                    previewRef={previewRef}
+                    onRun={runPreviewCommand}
+                    onCollapse={() => {
+                      setPreviewCmd(null)
+                      inputRef.current?.focus()
+                    }}
+                  />
+                )}
+
+                {degradedMessages.length > 0 && (
+                  <div className="callout callout-warn palette-status-notice" role="status">
+                    <HelmxIcon name="alert-triangle" size={13} />
+                    <span>{degradedMessages.join(' · ')}</span>
+                  </div>
+                )}
+
+                {rows.length === 0 && (
+                  isSearchPending || (effectiveScope !== 'tabs' && isEmptyQuery && search.suggestLoading) ? (
+                    <LoadingState
+                      label={t('modals.palette.searchingHint')}
+                      iconSize={13}
+                      className="palette-empty"
+                    />
+                  ) : (
+                    <div role="status">
+                      <EmptyState
+                        compact
+                        className="palette-empty"
+                        title={
+                          effectiveContextOnly
+                            ? degradedMessages.length > 0
+                              ? degradedMessages[0]!
+                              : t('modals.omnibox.emptyContextHint', { label: activeSurfaceSpec.label })
+                            : parsed.searchText === ''
+                              ? t('modals.palette.emptyHint')
+                              : degradedMessages.length > 0
+                                ? degradedMessages[0]!
+                                : t('modals.palette.noResults')
+                        }
+                      />
+                    </div>
+                  )
+                )}
+
+                <OmniboxList
+                  listboxId={listboxId}
+                  rows={rows}
+                  sections={sections}
+                  searchText={parsed.searchText}
+                  selectedIdx={selectedIdx}
+                  renamingItemId={renamingItemId}
+                  rowIndexById={rowIndexById}
+                  navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
+                  background={catalog.background}
                   t={t}
-                  previewRef={previewRef}
-                  onRun={runPreviewCommand}
-                  onCollapse={() => {
-                    setPreviewCmd(null)
+                  onExecute={executeItem}
+                  onCloseTab={catalog.closeWorkspaceTabFromOmnibox}
+                  onPreviewItem={handlePreviewItem}
+                  onStartRename={handleStartRename}
+                  onCommitRename={handleCommitRename}
+                  onCancelRename={handleCancelRename}
+                  onToggleArchive={(item) => {
+                    void catalog.toggleArchiveConversationFromOmnibox(item)
+                  }}
+                  onCopyText={catalog.copyTextFromOmnibox}
+                  onOpenDirectory={catalog.openDirectoryTarget}
+                  onHover={handleRowPointerHover}
+                  onJumpScope={handleSelectScope}
+                  onEnableContextOnly={handleEnableContextOnly}
+                  showLoadMore={showLoadMore}
+                  onLoadMore={handleLoadMore}
+                />
+              </div>
+
+              {showItemPreview && (
+                <OmniboxItemPreview
+                  item={selectedRow}
+                  searchText={parsed.searchText}
+                  t={t}
+                  onClose={() => {
+                    setItemPreviewOpen(false)
                     inputRef.current?.focus()
                   }}
+                  onExecute={executeItem}
+                  onStartRename={(item) => {
+                    setItemPreviewOpen(false)
+                    handleStartRename(item)
+                  }}
+                  onToggleArchive={(item) => {
+                    void catalog.toggleArchiveConversationFromOmnibox(item)
+                  }}
+                  onCloseTab={catalog.closeWorkspaceTabFromOmnibox}
+                  onCopyText={catalog.copyTextFromOmnibox}
                 />
               )}
-
-              {degradedMessages.length > 0 && (
-                <div className="callout callout-warn palette-status-notice" role="status">
-                  <HelmxIcon name="alert-triangle" size={13} />
-                  <span>{degradedMessages.join(' · ')}</span>
-                </div>
-              )}
-
-              {rows.length === 0 && (
-                isSearchPending || (effectiveScope !== 'tabs' && isEmptyQuery && search.suggestLoading) ? (
-                  <LoadingState
-                    label={t('modals.palette.searchingHint')}
-                    iconSize={13}
-                    className="palette-empty"
-                  />
-                ) : (
-                  <div role="status">
-                    <EmptyState
-                      compact
-                      className="palette-empty"
-                      title={
-                        effectiveContextOnly
-                          ? degradedMessages.length > 0
-                            ? degradedMessages[0]!
-                            : t('modals.omnibox.emptyContextHint', { label: activeSurfaceSpec.label })
-                          : parsed.searchText === ''
-                            ? t('modals.palette.emptyHint')
-                            : degradedMessages.length > 0
-                              ? degradedMessages[0]!
-                              : t('modals.palette.noResults')
-                      }
-                    />
-                  </div>
-                )
-              )}
-
-              <OmniboxList
-                listboxId={listboxId}
-                rows={rows}
-                sections={sections}
-                searchText={parsed.searchText}
-                selectedIdx={selectedIdx}
-                rowIndexById={rowIndexById}
-                navRowTitle={t('modals.palette.navRowTitle', { modEnter: formatModShortcut('Enter') })}
-                background={catalog.background}
-                t={t}
-                onExecute={executeItem}
-                onCloseTab={catalog.closeWorkspaceTabFromOmnibox}
-                onOpenDirectory={catalog.openDirectoryTarget}
-                onHover={handleRowPointerHover}
-                onJumpScope={handleSelectScope}
-                onEnableContextOnly={handleEnableContextOnly}
-                showLoadMore={showLoadMore}
-                onLoadMore={handleLoadMore}
-              />
             </div>
 
             <OmniboxFooter
               secondaryActionLabel={selectedRow?.secondaryAction?.label}
               canCloseTab={selectedRow?.workspaceTabClosable === true}
+              canPreview={canPreviewSelected}
+              canRename={canRenameSelected}
               canArrowSwitchScope={search.query === '' && previewCmd === null}
               canRecallQuery={canRecallQuery}
               onOpenShortcuts={catalog.openShortcutsModal}

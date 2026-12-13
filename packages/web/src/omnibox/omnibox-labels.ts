@@ -17,6 +17,7 @@ const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
   commands: 'modals.omnibox.group.commands',
   conversations: 'modals.omnibox.group.conversations',
   resources: 'modals.omnibox.group.resources',
+  files: 'modals.omnibox.group.files',
   messages: 'modals.omnibox.group.messages',
 }
 
