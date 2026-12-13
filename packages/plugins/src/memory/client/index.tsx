@@ -39,6 +39,7 @@ import {
 } from './copy.ts'
 import {
   CORE_TARGET_VALUE,
+  DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED,
   MAX_TOPICS_PER_PROFILE,
   isDreamStatusResult,
   type DreamRunResult,
@@ -701,7 +702,9 @@ export function ProfileMemorySection(props: ProfileDetailSlotProps): ReactNode {
         notice = `${notice} ${t(C.dreamDraftKept)}`
       }
       if (!isCurrent(targetId, token)) return
-      notifyRef.current(notice, result.conflict || keptDirty ? 'warning' : 'info')
+      const warnTone =
+        result.conflict || keptDirty || (!result.ran && result.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED)
+      notifyRef.current(notice, warnTone ? 'warning' : 'info')
       await loadDreamStatus(targetId, token)
     })
   }
@@ -970,6 +973,12 @@ function MemoryDreamBlock(props: {
   const statusLoading = status === null && error === null
   const lastError = row?.lastRun?.error
   const displayedTopicCount = row?.topicCount ?? props.topicCount
+  const dreamRunning = busy === 'run' || Boolean(status?.running.includes(props.targetId))
+  const agentTurnModelUnsupported =
+    !dreamRunning &&
+    row?.lastRun !== undefined &&
+    !row.lastRun.ran &&
+    row.lastRun.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED
 
   return (
     <Card
@@ -1016,6 +1025,13 @@ function MemoryDreamBlock(props: {
         <HelperText>{t(C.dreamLoadFailed)}</HelperText>
       )}
       {lastError && <HelperText className="memory-dream-diag">{memoryDreamLastError(lastError, locale)}</HelperText>}
+      {agentTurnModelUnsupported && (
+        <Callout tone="warn" title={t(C.dreamAgentTurnUnsupportedTitle)}>
+          <div className="memory-dream-unsupported-notice callout-text" role="status">
+            {t(C.dreamAgentTurnUnsupportedNotice)}
+          </div>
+        </Callout>
+      )}
       {props.refreshFailed && (
         <Callout tone="warn">
           <div className="memory-dream-refresh-error" role="alert">

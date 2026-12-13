@@ -1,6 +1,10 @@
 /** Display copy for the builtin:memory profile section (Fast Refresh friendly). */
 import { resolveLocalizedText, type HelmxLocale, type LocalizedText } from '@helmx/ui'
-import { MAX_MEMORY_CHARS, MAX_TOPIC_CHARS } from './models.js'
+import {
+  DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED,
+  MAX_MEMORY_CHARS,
+  MAX_TOPIC_CHARS,
+} from './models.js'
 
 export const MEMORY_COPY = {
   sectionTitle: { en: 'Long-term memory (MEMORY.md)', 'zh-CN': '长期记忆 (MEMORY.md)' },
@@ -74,6 +78,14 @@ export const MEMORY_COPY = {
   dreamLoadFailed: { en: 'Dream status unavailable; manual organizing still works.', 'zh-CN': '整理状态暂不可用；手动「立即整理」不受影响。' },
   dreamStatusLoading: { en: 'Loading dream status…', 'zh-CN': '整理状态加载中…' },
   dreamMalformed: { en: 'Dream status response is malformed.', 'zh-CN': '整理状态响应格式不正确。' },
+  dreamAgentTurnUnsupportedTitle: {
+    en: 'Dream skipped: ACP model unsupported',
+    'zh-CN': '已跳过自动整理：ACP 模型不支持',
+  },
+  dreamAgentTurnUnsupportedNotice: {
+    en: 'The active model is an external ACP (agent_turn) model, which does not support stateless Dream consolidation. Configure a dedicated standard LLM in builtin:memory plugin settings (dreamModel) to enable Dream for this profile.',
+    'zh-CN': '当前生效模型为外部 ACP（agent_turn）模型，不支持无状态 Dream 整理。请在 builtin:memory 插件设置中配置专用标准 LLM（dreamModel）以启用自动整理。',
+  },
 } as const satisfies Record<string, LocalizedText>
 
 const loc = (en: string, zh: string, locale: HelmxLocale): string => resolveLocalizedText({ en, 'zh-CN': zh }, locale)
@@ -125,7 +137,9 @@ export function memoryDreamLastRun(
         ? loc('no conversation to resolve the model', '无会话可解析模型', locale)
         : record.reason === 'memory_missing'
           ? loc('MEMORY.md missing', 'MEMORY.md 缺失', locale)
-          : record.reason
+          : record.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED
+            ? loc('external ACP model unsupported', '外部 ACP 模型不支持', locale)
+            : record.reason
     return `${head}: ${loc('skipped', '跳过', locale)} (${reason})`
   }
   if (record.conflict) return `${head}: ${loc('abandoned (memory edited during the dream)', '放弃写回（整理期间记忆被修改）', locale)}`
@@ -151,6 +165,9 @@ export function memoryDreamRunResult(
       return loc('No conversation of this profile exists to resolve the model; dream skipped.', '该角色暂无会话可解析生效模型，已跳过整理。', locale)
     }
     if (result.reason === 'memory_missing') return loc('MEMORY.md does not exist; dream skipped.', 'MEMORY.md 不存在，已跳过整理。', locale)
+    if (result.reason === DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED) {
+      return resolveLocalizedText(MEMORY_COPY.dreamAgentTurnUnsupportedNotice, locale)
+    }
     return loc(`Skipped (${result.reason ?? 'unknown'}).`, `已跳过（${result.reason ?? '未知'}）。`, locale)
   }
   if (result.conflict) {
