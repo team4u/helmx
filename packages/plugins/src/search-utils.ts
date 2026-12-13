@@ -70,12 +70,14 @@ function normalizeList(values: ReadonlyArray<string | undefined> | undefined): s
   return normalizeRawList(values).map((text) => text.toLowerCase())
 }
 
+const DIGITS_ONLY_RE = /^\d+$/
+
 /**
  * Word-initial acronym match (`pf` -> `port-forward`, `cd` -> `CanaryDeploy`).
  * Returns `exact: true` when the query covers all word initials, or `null` when unmatched.
  */
 function matchWordInitialAcronym(text: string, queryLower: string): { exact: boolean } | null {
-  if (queryLower.length < 2 || !/^[a-z0-9]+$/.test(queryLower)) return null
+  if (queryLower.length < 2 || !/^[a-z0-9]+$/.test(queryLower) || DIGITS_ONLY_RE.test(queryLower)) return null
   let initials = ''
   let atBoundary = true
   let prevWasLower = false
@@ -103,7 +105,9 @@ function matchWordInitialAcronym(text: string, queryLower: string): { exact: boo
  * unrelated characters never pollute results. Returns score in `49..55`, or `undefined`.
  */
 function matchCompactSubsequenceScore(text: string, queryLower: string): number | undefined {
-  if (queryLower.length < 2 || /\s/.test(queryLower)) return undefined
+  // Why: pure numeric queries (ports, numeric IDs) have exact/prefix/substring paths above;
+  // matching scattered digits across random IDs or prose only produces false positives.
+  if (queryLower.length < 2 || /\s/.test(queryLower) || DIGITS_ONLY_RE.test(queryLower)) return undefined
   const lower = text.toLowerCase()
   const positions: number[] = []
   let cursor = 0

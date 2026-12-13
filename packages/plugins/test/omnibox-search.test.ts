@@ -208,6 +208,10 @@ test('search-utils: scoring hierarchy, multi-token matching, limit, abort, and o
   assert.ok(sub > acronymExact)
   assert.ok(fuzzyCompact !== undefined && fuzzyCompact < secSub && fuzzyCompact > kwExact)
   assert.equal(fuzzyScattered, undefined, 'scattered non-compact chars must not match')
+  // Pure numeric queries (e.g. ports) must not fuzzy/acronym-match unrelated UUIDs, while contiguous substring still hits.
+  assert.equal(scoreSearchFields('41174', { primary: ['4fa031a1-9427-4af0-9a1a-51fb0e766306'] }), undefined)
+  assert.equal(scoreSearchFields('49', { primary: ['4fa031a1-9427-4af0-9a1a-51fb0e766306'] }), undefined)
+  assert.ok(scoreSearchFields('41174', { primary: ['Redis West'], secondary: ['41174'] }) !== undefined)
 
   // Paired double quotes match exact contiguous phrases while rejecting split words
   assert.ok(scoreSearchFields('"canary deploy"', { primary: ['Canary Deploy Pipeline'] }) !== undefined)
@@ -1100,10 +1104,16 @@ test('builtin:port-forward helmx.search: declares nodes surface affinity, priori
     )
     assert.ok(boostedEast[0]!.score! > boostedEast[1]!.score!)
 
-    // Search by listenPort / remoteHost / nodeId + AbortSignal
+    // Search by listenPort / rule.id / remoteHost / nodeId + AbortSignal
     const byPort = await provider.search({ query: String(livePort), limit: 8 }, new AbortController().signal)
     assert.equal(byPort.length, 1)
     assert.equal(byPort[0]!.id, `rule:${rListeningWest.item.id}`)
+
+    const byRuleId = await provider.search(
+      { query: rListeningWest.item.id.slice(0, 8), limit: 8 },
+      new AbortController().signal,
+    )
+    assert.ok(byRuleId.some((h) => h.id === `rule:${rListeningWest.item.id}`))
 
     const byRemoteHost = await provider.search({ query: '10.0.0.12', limit: 8 }, new AbortController().signal)
     assert.equal(byRemoteHost.length, 1)

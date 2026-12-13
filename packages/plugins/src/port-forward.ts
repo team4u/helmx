@@ -422,8 +422,11 @@ export function createPortForwardPlugin(): PluginDefinition {
             signal,
             items: readRules(),
             fields: (rule) => ({
-              primary: [compactOneLine(ctx.host.redact(rule.name)), rule.id],
+              // Why: rule.id is a random UUID; keep it in secondary so direct/prefix ID lookup still
+              // works without triggering acronym or fuzzy-subsequence false positives on random hex.
+              primary: [compactOneLine(ctx.host.redact(rule.name))],
               secondary: [
+                rule.id,
                 rule.nodeId,
                 String(rule.listenPort),
                 String(rule.targetPort),
