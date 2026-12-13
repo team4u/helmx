@@ -981,13 +981,27 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
       }
       resolvedAgent = agent
 
-      const { modelOption, thinkingLevel, isSyntheticDefault } = resolveAgentModelAndThinking(
+      const {
+        modelOption,
+        thinkingLevel: initialThinkingLevel,
+        isSyntheticDefault,
+      } = resolveAgentModelAndThinking(
         agent,
         parsedModel.upstreamModelId,
         requestedEffort,
       )
-      if (thinkingLevel !== undefined) {
-        partial.providerThinkingLevel = thinkingLevel
+      let currentThinkingLevel = initialThinkingLevel
+      if (currentThinkingLevel !== undefined) {
+        partial.providerThinkingLevel = currentThinkingLevel
+      }
+
+      const readLatestConversationSummary = (): ConversationSummary | undefined => {
+        if (typeof ctx.host.getConversation !== 'function') return undefined
+        try {
+          return ignoreConversationNotFound(() => ctx.host.getConversation(conversationId))
+        } catch {
+          return undefined
+        }
       }
 
       // Strict location rule: existing conversations ALWAYS execute on `(turnCtx.nodeId, turnCtx.cwd)`.
@@ -1086,7 +1100,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           nodeId,
           cwd,
           modelOption,
-          thinkingLevel,
+          thinkingLevel: currentThinkingLevel,
           isSyntheticDefault,
           dedicated: false,
           mcpServers: minted.mcpServers,
@@ -1130,7 +1144,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           cwd,
           acpSessionId: binding.acpSessionId,
           modelOption,
-          thinkingLevel,
+          thinkingLevel: currentThinkingLevel,
           isSyntheticDefault,
           dedicated: false,
           mcpServers: minted.mcpServers,
@@ -1165,7 +1179,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             latestObservedOccupancy = occ
           },
         })
-        await pool.applyModelAndThinking(slot, modelOption, thinkingLevel, options?.signal, isSyntheticDefault)
+        await pool.applyModelAndThinking(slot, modelOption, currentThinkingLevel, options?.signal, isSyntheticDefault)
         currentSegmentUsers = route.tailUsers
         promptBlocks = buildAcpPromptBlocksFromUsers(route.tailUsers, {
           supportsImages: slot.initInfo.supportsImages,
@@ -1331,7 +1345,7 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
         agentName: agent.name,
         model: canonicalModelRef,
         upstreamModelId: modelOption.id,
-        ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+        ...(currentThinkingLevel !== undefined ? { thinkingLevel: currentThinkingLevel } : {}),
         nodeId,
         cwd,
         status: 'running',
@@ -1527,9 +1541,29 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           break
         }
 
+        const warmSlotUsable = result.slotSurvived !== false && !segSlot.transport.isClosed
+
+        // Inspect live conversation config BEFORE consuming queued steers:
+        // Case A — model switched mid-turn: leave queued steers untouched in `pi.inbox` and settle
+        // cleanly so `pi-durable` immediately starts a fresh GenerationTask on the new model.
+        const latestSummary = readLatestConversationSummary()
+        const nextModel = latestSummary?.model?.trim() ?? ''
+        if (nextModel !== '' && nextModel !== canonicalModelRef) {
+          const finalSegSteps = buildSegmentToolSteps(segIndex, result.rawToolCalls, nodeId, {
+            markRunningAsError: result.cancelledForSteer === true,
+          })
+          priorSegmentToolSteps = [...priorSegmentToolSteps, ...finalSegSteps].slice(
+            -MAX_STORED_TOOL_CALLS_PER_TURN,
+          )
+          latestSegmentRawToolCalls = []
+          if (warmSlotUsable && !segSlot.transport.isClosed) {
+            pool.markSlotIdle(segSlot)
+          }
+          break
+        }
+
         // Synchronously re-claim the warm slot before awaiting `consumeQueuedSteers` so no concurrent
         // capacity waiter can evict it mid-relay.
-        const warmSlotUsable = result.slotSurvived !== false && !segSlot.transport.isClosed
         if (warmSlotUsable) {
           pool.claimWarmSlot(segSlot)
         }
@@ -1555,6 +1589,41 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
             pool.markSlotIdle(segSlot)
           }
           break
+        }
+
+        // Case B — same model: check whether `thinkingLevel` changed mid-turn and stay in this warm run.
+        const thinkingSummary = readLatestConversationSummary() ?? latestSummary
+        const thinkingSummaryModel = thinkingSummary?.model?.trim() ?? ''
+        const rawNextThinking = thinkingSummary?.thinkingLevel?.trim() ?? ''
+        let thinkingLevelChanged = false
+        if (
+          thinkingSummary !== undefined &&
+          (thinkingSummaryModel === canonicalModelRef || (thinkingSummaryModel === '' && rawNextThinking !== ''))
+        ) {
+          const nextRequestedEffort =
+            rawNextThinking !== '' &&
+            (model.reasoning || model.id.endsWith(`/${ACP_DEFAULT_MODEL_SEGMENT}`))
+              ? rawNextThinking
+              : undefined
+          let nextThinkingLevel = currentThinkingLevel
+          try {
+            nextThinkingLevel = resolveAgentModelAndThinking(
+              agent,
+              parsedModel.upstreamModelId,
+              nextRequestedEffort,
+            ).thinkingLevel
+          } catch {
+            // Keep currentThinkingLevel if the latest summary carries an unsupported effort value.
+          }
+          if (nextThinkingLevel !== currentThinkingLevel) {
+            currentThinkingLevel = nextThinkingLevel
+            thinkingLevelChanged = true
+            if (currentThinkingLevel !== undefined) {
+              partial.providerThinkingLevel = currentThinkingLevel
+            } else {
+              delete partial.providerThinkingLevel
+            }
+          }
         }
 
         // Finalize interrupted segment's tool steps (marking any still-running tool as error/cancelled).
@@ -1583,8 +1652,12 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           status: 'running',
           toolSteps: [...priorSegmentToolSteps],
           steeredInputs: [...steeredInputs],
+          ...(currentThinkingLevel !== undefined ? { thinkingLevel: currentThinkingLevel } : {}),
           ...(accumulatedUsage !== undefined ? { usage: accumulatedUsage } : {}),
           updatedAt: Date.now(),
+        }
+        if (currentThinkingLevel === undefined) {
+          delete activeTrace.thinkingLevel
         }
         publishLiveRuntime(activeTrace, 'running')
 
@@ -1599,7 +1672,17 @@ export function createAcpProvider(deps: AcpProviderDeps): AcpProviderHandle {
           : undefined
 
         if (warmSlotUsable && !segSlot.transport.isClosed) {
-          // Warm continuation on the surviving slot: send `<steered_turn_context>` + new steer user(s).
+          // Warm continuation on the surviving slot: sync updated thinking level / read-only mode,
+          // then send `<steered_turn_context>` + new steer user(s).
+          if (thinkingLevelChanged) {
+            await pool.applyModelAndThinking(
+              segSlot,
+              modelOption,
+              currentThinkingLevel,
+              options?.signal,
+              isSyntheticDefault,
+            )
+          }
           await pool.syncReadOnlyMode(segSlot, nextReadOnlyActive, options?.signal)
           const steeredTurnContext = buildSteeredTurnContextPrefix({
             interruptedUsers: currentSegmentUsers,

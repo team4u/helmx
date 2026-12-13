@@ -20,7 +20,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, test } from 'vitest'
-import type { AssistantMessage, Message, Provider, TranscriptContext, UserMessage } from '@earendil-works/pi-ai'
+import type { AssistantMessage, Message, Provider, SimpleStreamOptions, TranscriptContext, UserMessage } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
 import { createPluginHostBackendFixture } from '@helmx/kernel/testing'
@@ -55,7 +55,7 @@ import {
   buildSteeredTurnContextPrefix,
 } from '../src/acp/cursor.js'
 import { AcpProcessPool } from '../src/acp/pool.js'
-import type { AcpAgentConfig, AcpStatusDoc } from '../src/acp/contracts.js'
+import type { AcpAgentConfig, AcpListOutput, AcpModelOption, AcpStatusDoc } from '../src/acp/contracts.js'
 import {
   MemoryConfigStore,
   MemoryDocStore,
@@ -625,6 +625,7 @@ describe('builtin:acp provider in-run steer relay loop', () => {
       id: string,
       env: Record<string, string>,
       approvalMode: 'auto' | 'ask' = 'auto',
+      selectedModels: AcpModelOption[] = [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
     ) => {
       await host.invokeAction(ACP_PLUGIN_ID, 'save', {
         id,
@@ -636,19 +637,34 @@ describe('builtin:acp provider in-run steer relay loop', () => {
         env,
         approvalMode,
         maxConcurrentSessions: 2,
-        selectedModels: [{ id: 'fake-model-1', displayName: 'Fake Model 1' }],
+        selectedModels,
       })
+    }
+
+    const setConversation = (patch: Partial<ConversationSummary>) => {
+      const prev = conversations.get(1) ?? makeConversationSummary({ id: 1, nodeId: 'local', cwd: tmp })
+      conversations.set(1, { ...prev, ...patch })
     }
 
     const startTurn = (input: {
       agentId: string
+      modelId?: string
       messages: Message[]
       steerSim?: ReturnType<typeof createSteerQueueSim>
       controller?: AbortController
+      reasoning?: SimpleStreamOptions['reasoning']
+      syncConversationModel?: boolean
     }) => {
       assert.ok(registeredProvider !== undefined)
-      const model = registeredProvider.getModels().find((m) => m.id === `${input.agentId}/fake-model-1`)
-      assert.ok(model !== undefined, `Expected model ${input.agentId}/fake-model-1`)
+      const targetModelId = input.modelId ?? 'fake-model-1'
+      const model = registeredProvider.getModels().find((m) => m.id === `${input.agentId}/${targetModelId}`)
+      assert.ok(model !== undefined, `Expected model ${input.agentId}/${targetModelId}`)
+      if (input.syncConversationModel !== false) {
+        setConversation({
+          model: `acp/${model.id}`,
+          thinkingLevel: typeof input.reasoning === 'string' ? input.reasoning : '',
+        })
+      }
       const controller = input.controller ?? new AbortController()
       const taskId = ++taskSeq
       turnCtxBySignal.set(controller.signal, {
@@ -662,7 +678,10 @@ describe('builtin:acp provider in-run steer relay loop', () => {
         ...(input.steerSim?.hooks ?? {}),
       })
       const ctx = { messages: input.messages } as TranscriptContext
-      const stream = registeredProvider.streamSimple(model, ctx, { signal: controller.signal })
+      const stream = registeredProvider.streamSimple(model, ctx, {
+        signal: controller.signal,
+        ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
+      })
       return { stream, controller }
     }
 
@@ -672,8 +691,10 @@ describe('builtin:acp provider in-run steer relay loop', () => {
       host.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, 1).value as AcpTurnsSessionDoc | null
     const getBinding = () =>
       sessionDocs.getParsed<AcpConversationBinding | null>(ACP_PLUGIN_ID, ACP_SESSION_DOC, 1) ?? null
+    const listStatus = async () =>
+      (await host.invokeAction(ACP_PLUGIN_ID, 'list', {})) as AcpListOutput
 
-    return { tmp, host, saveAgent, startTurn, getRuntime, getTurns, getBinding }
+    return { tmp, host, saveAgent, setConversation, startTurn, getRuntime, getTurns, getBinding, listStatus }
   }
 
   test('mid-turn steer keeps warm slot, anchors live+archived steeredInputs, preserves cumulative tools, and next turn hits incremental_warm', async () => {
@@ -1008,5 +1029,220 @@ describe('builtin:acp provider in-run steer relay loop', () => {
     const finalMsg = await stream.result()
     assert.equal(finalMsg.stopReason, 'aborted')
     assert.equal(h.getTurns()!.turns[0]!.status, 'aborted')
+  })
+
+  test('mid-turn model switch (ACP A -> ACP B and ACP A -> ordinary LLM) + steer leaves steer unconsumed and returns warm slot to idle', async () => {
+    // 1) ACP A -> ACP B
+    const hAcp = await setupProviderHarness()
+    const stateAcp = join(hAcp.tmp, 'switch-acp.json')
+    await hAcp.saveAgent('switch-a', {
+      FAKE_ACP_STATE_FILE: stateAcp,
+      FAKE_ACP_STEER_GATE_MODE: 'fast',
+    })
+
+    const steerAcp = createSteerQueueSim(1001)
+    const { stream: streamAcp } = hAcp.startTurn({
+      agentId: 'switch-a',
+      messages: [{ role: 'user', content: 'start on model A', timestamp: 1000 }],
+      steerSim: steerAcp,
+    })
+
+    await waitFor(() => {
+      const rt = hAcp.getRuntime()
+      return rt?.activeTurn?.status === 'running' && (rt.activeTurn.toolSteps.length ?? 0) >= 1
+    })
+
+    // User switches conversation model to ACP B mid-turn, then presses Enter (steer)
+    hAcp.setConversation({ model: 'acp/switch-b/fake-model-2' })
+    steerAcp.enqueue('continue on model B instead')
+
+    const msgAcp = await streamAcp.result()
+    assert.equal(msgAcp.stopReason, 'stop')
+    assert.ok(assistantTextOf(msgAcp).includes('PRE_STEER_PARTIAL_1'))
+    assert.equal(assistantTextOf(msgAcp).includes('continue on model B instead'), false)
+
+    // Steer must NOT be consumed so pi-durable starts a fresh GenerationTask on ACP B
+    assert.equal(steerAcp.consumedAll.length, 0, 'consumeQueuedSteers must not be called on mid-turn model switch')
+    assert.equal(steerAcp.getQueued().length, 1, 'queued steer must remain untouched in inbox')
+
+    // Only one prompt dispatched on switch-a; interrupted tool finalized as error; warm slot returned to idle
+    const evsAcp = readStateEvents(stateAcp)
+    assert.equal(evsAcp.filter((e) => e['event'] === 'session/cancel').length, 1)
+    assert.equal(evsAcp.filter((e) => e['event'] === 'session/prompt').length, 1)
+    const archivedAcp = hAcp.getTurns()!.turns[0]!
+    assert.equal(archivedAcp.status, 'completed')
+    assert.equal(archivedAcp.steeredInputs, undefined)
+    assert.equal(archivedAcp.toolSteps.length, 1)
+    assert.equal(archivedAcp.toolSteps[0]!.status, 'error', 'interrupted tool must be finalized cleanly')
+    assert.equal(hAcp.getRuntime()?.processState, 'warm')
+    assert.equal(hAcp.getRuntime()?.activeTurn, null)
+    const statusAcp = await hAcp.listStatus()
+    assert.equal(statusAcp.activeExecutions, 0, 'warm slot must not leak as running')
+    assert.equal(statusAcp.warmIdleProcesses, 1, 'surviving warm slot must return to idle')
+
+    // 2) ACP A -> ordinary LLM
+    const hLlm = await setupProviderHarness()
+    const stateLlm = join(hLlm.tmp, 'switch-llm.json')
+    await hLlm.saveAgent('switch-llm', {
+      FAKE_ACP_STATE_FILE: stateLlm,
+      FAKE_ACP_STEER_GATE_MODE: 'fast',
+    })
+
+    const steerLlm = createSteerQueueSim(1101)
+    const { stream: streamLlm } = hLlm.startTurn({
+      agentId: 'switch-llm',
+      messages: [{ role: 'user', content: 'start on ACP before LLM switch', timestamp: 1000 }],
+      steerSim: steerLlm,
+    })
+
+    await waitFor(() => readStateEvents(stateLlm).some((e) => e['event'] === 'session/prompt'))
+    hLlm.setConversation({ model: 'openai/gpt-5' })
+    steerLlm.enqueue('finish this on ordinary LLM')
+
+    const msgLlm = await streamLlm.result()
+    assert.equal(msgLlm.stopReason, 'stop')
+    assert.ok(assistantTextOf(msgLlm).includes('PRE_STEER_PARTIAL_1'))
+    assert.equal(assistantTextOf(msgLlm).includes('finish this on ordinary LLM'), false)
+    assert.equal(steerLlm.consumedAll.length, 0)
+    assert.equal(steerLlm.getQueued().length, 1)
+    assert.equal(readStateEvents(stateLlm).filter((e) => e['event'] === 'session/prompt').length, 1)
+    assert.equal(hLlm.getRuntime()?.processState, 'warm')
+    const statusLlm = await hLlm.listStatus()
+    assert.equal(statusLlm.activeExecutions, 0, 'warm slot must return to idle on switch to ordinary LLM')
+    assert.equal(statusLlm.warmIdleProcesses, 1)
+  })
+
+  test('mid-turn thinkingLevel change on same ACP model stays in warm run and applies updated thinkingLevel before steered prompt', async () => {
+    const h = await setupProviderHarness()
+    const stateFile = join(h.tmp, 'thinking-warm-steer.json')
+    await h.saveAgent(
+      'think-warm',
+      {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_STEER_GATE_MODE: 'fast',
+      },
+      'auto',
+      [
+        {
+          id: 'fake-model-1',
+          displayName: 'Fake Model 1',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high'],
+        },
+      ],
+    )
+
+    const steerSim = createSteerQueueSim(1201)
+    const { stream } = h.startTurn({
+      agentId: 'think-warm',
+      messages: [{ role: 'user', content: 'initial low thinking task', timestamp: 1000 }],
+      steerSim,
+      reasoning: 'low',
+    })
+
+    await waitFor(() => readStateEvents(stateFile).some((e) => e['event'] === 'session/prompt'))
+    // Switch thinkingLevel from low -> high on the same model mid-turn, then steer
+    h.setConversation({ model: 'acp/think-warm/fake-model-1', thinkingLevel: 'high' })
+    steerSim.enqueue('now reason deeply on high')
+
+    const finalMsg = await stream.result()
+    assert.equal(finalMsg.stopReason, 'stop')
+    assert.equal(finalMsg.providerThinkingLevel, 'high')
+    assert.ok(assistantTextOf(finalMsg).includes('PRE_STEER_PARTIAL_1'))
+    assert.ok(assistantTextOf(finalMsg).includes('thinking=high'))
+    assert.ok(assistantTextOf(finalMsg).includes('now reason deeply on high'))
+    assert.equal(steerSim.consumedAll.length, 1, 'thinkingLevel change on same model must stay in same run')
+
+    const evs = readStateEvents(stateFile)
+    assert.equal(evs.filter((e) => e['event'] === 'session/new').length, 1, 'warm slot must be reused')
+    const prompts = evs.filter((e) => e['event'] === 'session/prompt')
+    assert.equal(prompts.length, 2)
+    assert.equal(prompts[0]!['thinking'], 'low')
+    assert.equal(prompts[1]!['thinking'], 'high')
+
+    const configOpts = evs.filter((e) => e['event'] === 'session/set_config_option')
+    const thoughtUpdates = configOpts
+      .map((e) => e['params'] as { configId?: string; value?: string } | undefined)
+      .filter((p) => p?.configId === 'thought_level')
+      .map((p) => p?.value)
+    assert.deepEqual(thoughtUpdates, ['low', 'high'])
+
+    const archived = h.getTurns()!.turns[0]!
+    assert.equal(archived.thinkingLevel, 'high')
+    assert.equal(archived.steeredInputs?.length, 1)
+  })
+
+  test('mid-turn thinkingLevel change propagates to fresh fallback slot when hung cancel destroys warm slot', async () => {
+    const h = await setupProviderHarness({ cancelDrainMs: 180 })
+    const stateFile = join(h.tmp, 'thinking-hung-steer.json')
+    const hangOnceFile = join(h.tmp, 'thinking-hang-once.flag')
+    await h.saveAgent(
+      'think-hung',
+      {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_STEER_GATE_MODE: 'hang',
+        FAKE_ACP_HANG_ONCE_FILE: hangOnceFile,
+      },
+      'auto',
+      [
+        {
+          id: 'fake-model-1',
+          displayName: 'Fake Model 1',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high'],
+        },
+      ],
+    )
+
+    const steerSim = createSteerQueueSim(1301)
+    const { stream } = h.startTurn({
+      agentId: 'think-hung',
+      messages: [{ role: 'user', content: 'hung low thinking task', timestamp: 1000 }],
+      steerSim,
+      reasoning: 'low',
+    })
+
+    await waitFor(() => readStateEvents(stateFile).some((e) => e['event'] === 'session/prompt'))
+    h.setConversation({ model: 'acp/think-hung/fake-model-1', thinkingLevel: 'high' })
+    steerSim.enqueue('recover on fresh slot with high thinking')
+
+    const finalMsg = await stream.result()
+    assert.equal(finalMsg.stopReason, 'stop')
+    assert.equal(finalMsg.providerThinkingLevel, 'high')
+    assert.ok(assistantTextOf(finalMsg).includes('thinking=high'))
+
+    const evs = readStateEvents(stateFile)
+    assert.equal(evs.filter((e) => e['event'] === 'session/new').length, 2)
+    const prompts = evs.filter((e) => e['event'] === 'session/prompt')
+    assert.equal(prompts.length, 2)
+    assert.equal(prompts[0]!['thinking'], 'low')
+    assert.equal(prompts[1]!['thinking'], 'high')
+    assert.equal(h.getTurns()!.turns[0]!.thinkingLevel, 'high')
+  })
+
+  test('empty conversation model in minimal host mock treats model as unchanged and relays steer normally', async () => {
+    const h = await setupProviderHarness()
+    const stateFile = join(h.tmp, 'empty-summary-steer.json')
+    await h.saveAgent('empty-sum', {
+      FAKE_ACP_STATE_FILE: stateFile,
+      FAKE_ACP_STEER_GATE_MODE: 'fast',
+    })
+    h.setConversation({ model: '', thinkingLevel: '' })
+
+    const steerSim = createSteerQueueSim(1401)
+    const { stream } = h.startTurn({
+      agentId: 'empty-sum',
+      messages: [{ role: 'user', content: 'task with empty summary model', timestamp: 1000 }],
+      steerSim,
+      syncConversationModel: false,
+    })
+
+    await waitFor(() => readStateEvents(stateFile).some((e) => e['event'] === 'session/prompt'))
+    steerSim.enqueue('relay normally with empty summary')
+
+    const finalMsg = await stream.result()
+    assert.equal(finalMsg.stopReason, 'stop')
+    assert.equal(steerSim.consumedAll.length, 1)
+    assert.ok(assistantTextOf(finalMsg).includes('relay normally with empty summary'))
   })
 })

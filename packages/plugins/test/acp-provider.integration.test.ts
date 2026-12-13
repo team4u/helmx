@@ -1763,4 +1763,192 @@ describe('builtin:acp runtime model provider (T1–T7, T12)', () => {
       await stack.close()
     }
   })
+
+  test('T20: mid-turn model switch during ACP steer relay settles Model A and runs steer on Model B (ACP B & faux LLM), while thinkingLevel change stays in warm run', async () => {
+    const stack = await openHubStack('helmx-acp-t20-')
+    try {
+      const { kernel, faux } = stack
+
+      // 1) Mid-turn switch: ACP Model A -> ACP Model B + steer
+      const stateA = join(stack.rootDir, 't20-agent-a.json')
+      const stateB = join(stack.rootDir, 't20-agent-b.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'switch-a',
+        env: {
+          FAKE_ACP_STATE_FILE: stateA,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+        },
+        selectedModels: [
+          {
+            id: 'fake-model-1',
+            displayName: 'Fake Model 1',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+        ],
+      })
+      await saveFakeAcpAgent(kernel, {
+        id: 'switch-b',
+        env: {
+          FAKE_ACP_STATE_FILE: stateB,
+        },
+        selectedModels: [
+          {
+            id: 'fake-model-2',
+            displayName: 'Fake Model 2',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+        ],
+      })
+
+      const convAcp = await kernel.conversations.createConversation({
+        title: 't20-acp-to-acp',
+        model: 'acp/switch-a/fake-model-1',
+      })
+      const subAcp1 = await kernel.conversations.submitInput(convAcp.id, 'initial work on model A')
+      const waitAcp1 = kernel.conversations.waitForInput(convAcp.id, subAcp1.submissionId)
+      await waitFor(
+        () => readStateEvents(stateA).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+
+      await kernel.conversations.updateConversation(convAcp.id, {
+        model: 'acp/switch-b/fake-model-2',
+      })
+      const subAcp2 = await kernel.conversations.submitInput(convAcp.id, 'take over on model B', {
+        whenBusy: 'steer',
+      })
+      const waitAcp2 = kernel.conversations.waitForInput(convAcp.id, subAcp2.submissionId)
+
+      const [resAcp1, resAcp2] = await Promise.all([waitAcp1, waitAcp2])
+      await waitForConvIdle(kernel, convAcp.id, 2)
+      assert.ok(resAcp1.text.includes('PRE_STEER_PARTIAL_1'))
+      assert.equal(resAcp1.text.includes('take over on model B'), false)
+      assert.ok(resAcp2.text.includes('model=fake-model-2'), `expected Model B reply, got: ${resAcp2.text}`)
+
+      const detailAcp = await kernel.conversations.getConversationDetail(convAcp.id)
+      const assistantAcp = detailAcp.entries.filter((e) => e.kind === 'pi.assistant')
+      assert.equal(assistantAcp.length, 2, 'must produce two distinct pi.assistant entries across model switch')
+      const msgAcp1 = assistantAcp[0]!.model?.[0] as { provider?: string; model?: string }
+      const msgAcp2 = assistantAcp[1]!.model?.[0] as { provider?: string; model?: string }
+      assert.equal(msgAcp1.provider, 'acp')
+      assert.equal(msgAcp1.model, 'switch-a/fake-model-1')
+      assert.equal(msgAcp2.provider, 'acp')
+      assert.equal(msgAcp2.model, 'switch-b/fake-model-2')
+
+      assert.equal(readStateEvents(stateA).filter((e) => e['event'] === 'session/prompt').length, 1)
+      assert.equal(readStateEvents(stateA).filter((e) => e['event'] === 'session/cancel').length, 1)
+      const promptsB = readStateEvents(stateB).filter((e) => e['event'] === 'session/prompt')
+      assert.equal(promptsB.length, 1)
+      assert.ok(String(promptsB[0]!['promptText']).includes('take over on model B'))
+
+      // 2) Mid-turn switch: ACP Model A -> ordinary LLM (faux/faux-1) + steer
+      const stateLlm = join(stack.rootDir, 't20-agent-llm.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'switch-llm',
+        env: {
+          FAKE_ACP_STATE_FILE: stateLlm,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+        },
+      })
+      faux.setResponses([fauxAssistantMessage('FAUX_LLM_HANDOVER_REPLY')])
+
+      const convLlm = await kernel.conversations.createConversation({
+        title: 't20-acp-to-llm',
+        model: 'acp/switch-llm/fake-model-1',
+      })
+      const subLlm1 = await kernel.conversations.submitInput(convLlm.id, 'start on ACP before LLM')
+      const waitLlm1 = kernel.conversations.waitForInput(convLlm.id, subLlm1.submissionId)
+      await waitFor(
+        () => readStateEvents(stateLlm).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+
+      await kernel.conversations.updateConversation(convLlm.id, { model: 'faux/faux-1' })
+      const subLlm2 = await kernel.conversations.submitInput(convLlm.id, 'finish on ordinary LLM', {
+        whenBusy: 'steer',
+      })
+      const waitLlm2 = kernel.conversations.waitForInput(convLlm.id, subLlm2.submissionId)
+
+      const [resLlm1, resLlm2] = await Promise.all([waitLlm1, waitLlm2])
+      await waitForConvIdle(kernel, convLlm.id, 2)
+      assert.ok(resLlm1.text.includes('PRE_STEER_PARTIAL_1'))
+      assert.equal(resLlm2.text, 'FAUX_LLM_HANDOVER_REPLY')
+
+      const detailLlm = await kernel.conversations.getConversationDetail(convLlm.id)
+      const assistantLlm = detailLlm.entries.filter((e) => e.kind === 'pi.assistant')
+      assert.equal(assistantLlm.length, 2, 'must produce ACP entry followed by faux LLM entry')
+      const msgLlm1 = assistantLlm[0]!.model?.[0] as { provider?: string; model?: string }
+      const msgLlm2 = assistantLlm[1]!.model?.[0] as { provider?: string; model?: string }
+      assert.equal(msgLlm1.provider, 'acp')
+      assert.equal(msgLlm1.model, 'switch-llm/fake-model-1')
+      assert.equal(msgLlm2.provider, 'faux')
+      assert.equal(msgLlm2.model, 'faux-1')
+
+      const acpList = (await kernel.plugins.invokeAction(ACP_PLUGIN_ID, 'list', {})) as {
+        activeExecutions: number
+      }
+      assert.equal(acpList.activeExecutions, 0, 'no ACP warm slots may leak as active after mid-turn model switches')
+
+      // 3) Same ACP model, mid-turn thinkingLevel switch (low -> high) + steer stays in same warm run
+      const stateThink = join(stack.rootDir, 't20-think.json')
+      await saveFakeAcpAgent(kernel, {
+        id: 'think-e2e',
+        env: {
+          FAKE_ACP_STATE_FILE: stateThink,
+          FAKE_ACP_STEER_GATE_MODE: 'fast',
+        },
+        selectedModels: [
+          {
+            id: 'fake-model-1',
+            displayName: 'Fake Model 1',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'high'],
+          },
+        ],
+      })
+
+      const convThink = await kernel.conversations.createConversation({
+        title: 't20-thinking-switch',
+        model: 'acp/think-e2e/fake-model-1',
+      })
+      await kernel.conversations.updateConversation(convThink.id, { thinkingLevel: 'low' })
+      const subThink1 = await kernel.conversations.submitInput(convThink.id, 'initial low effort task')
+      const waitThink1 = kernel.conversations.waitForInput(convThink.id, subThink1.submissionId)
+      await waitFor(
+        () => readStateEvents(stateThink).some((e) => e['event'] === 'session/prompt'),
+        { timeoutMs: 10_000 },
+      )
+
+      await kernel.conversations.updateConversation(convThink.id, { thinkingLevel: 'high' })
+      await kernel.conversations.submitInput(convThink.id, 'escalate reasoning to high', {
+        whenBusy: 'steer',
+      })
+
+      const resThink = await waitThink1
+      await waitForConvIdle(kernel, convThink.id, 1)
+      assert.ok(resThink.text.includes('PRE_STEER_PARTIAL_1'))
+      assert.ok(resThink.text.includes('thinking=high'))
+
+      const detailThink = await kernel.conversations.getConversationDetail(convThink.id)
+      const assistantThink = detailThink.entries.filter((e) => e.kind === 'pi.assistant')
+      assert.equal(assistantThink.length, 1, 'same-model thinkingLevel change must stay in the same warm turn')
+      const msgThink = assistantThink[0]!.model?.[0] as { providerThinkingLevel?: string }
+      assert.equal(msgThink.providerThinkingLevel, 'high')
+
+      const thinkEvs = readStateEvents(stateThink)
+      assert.equal(thinkEvs.filter((e) => e['event'] === 'session/new').length, 1)
+      const thinkPrompts = thinkEvs.filter((e) => e['event'] === 'session/prompt')
+      assert.equal(thinkPrompts.length, 2)
+      assert.equal(thinkPrompts[0]!['thinking'], 'low')
+      assert.equal(thinkPrompts[1]!['thinking'], 'high')
+      const thinkTurns = kernel.plugins.getPublicSessionDoc(ACP_PLUGIN_ID, ACP_TURNS_DOC, convThink.id)
+        .value as AcpTurnsSessionDoc
+      assert.equal(thinkTurns.turns[0]!.thinkingLevel, 'high')
+      assert.equal(thinkTurns.turns[0]!.steeredInputs?.length, 1)
+    } finally {
+      await stack.close()
+    }
+  })
 })
