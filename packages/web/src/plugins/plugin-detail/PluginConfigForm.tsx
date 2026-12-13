@@ -73,12 +73,48 @@ export function PluginConfigForm({
     [t],
   )
 
+  const syncedSnapshotRef = useRef<string>('')
+  const prevPluginIdRef = useRef<string>(pluginId)
+  const savedPendingReloadRef = useRef<boolean>(false)
+  const pendingResetKeysRef = useRef<Set<string>>(new Set())
+  const valuesRef = useRef(values)
+  valuesRef.current = values
+  const baselineRef = useRef(baselineValues)
+  baselineRef.current = baselineValues
+
   useEffect(() => {
+    const nextSnapshot = JSON.stringify({ pluginId, config })
+    const pluginChanged = prevPluginIdRef.current !== pluginId
+    const forceSync = pluginChanged || savedPendingReloadRef.current
+    const wasDirty = entries.some(([key, schema]) =>
+      isPluginConfigFieldModified(schema, valuesRef.current[key], baselineRef.current[key]),
+    )
+    if (!forceSync && (nextSnapshot === syncedSnapshotRef.current || wasDirty)) {
+      if (!pluginChanged && pendingResetKeysRef.current.size > 0 && nextSnapshot !== syncedSnapshotRef.current) {
+        syncedSnapshotRef.current = nextSnapshot
+        const fresh = initialPluginConfigValues(config)
+        const resetKeys = [...pendingResetKeysRef.current]
+        pendingResetKeysRef.current.clear()
+        setValues((prev) => {
+          const next = { ...prev }
+          for (const k of resetKeys) {
+            const v = fresh[k]
+            if (v !== undefined) next[k] = v
+          }
+          return next
+        })
+      }
+      return
+    }
+    prevPluginIdRef.current = pluginId
+    savedPendingReloadRef.current = false
+    pendingResetKeysRef.current.clear()
+    syncedSnapshotRef.current = nextSnapshot
     setValues(initialPluginConfigValues(config))
     setSubmitAttempted(false)
     setError(null)
-    setSearchQuery('')
-  }, [config])
+    if (pluginChanged) setSearchQuery('')
+  }, [pluginId, config, entries])
 
   useEffect(() => {
     if (submitRef === undefined) return
@@ -125,6 +161,7 @@ export function PluginConfigForm({
     setError(null)
     try {
       await pluginsApi.setConfig(pluginId, buildPluginConfigPayload(config.schema ?? {}, values))
+      savedPendingReloadRef.current = true
       setSubmitAttempted(false)
       notify(
         actions?.pushNotice,
@@ -148,6 +185,14 @@ export function PluginConfigForm({
     const fieldTitle = fieldSchema === undefined ? key : resolveConfigFieldTitle(fieldSchema, key, locale)
     try {
       await pluginsApi.setConfig(pluginId, buildResetFieldPayload(key))
+      const otherDirty = entries.some(
+        ([k, s]) => k !== key && isPluginConfigFieldModified(s, valuesRef.current[k], baselineRef.current[k]),
+      )
+      if (otherDirty) {
+        pendingResetKeysRef.current.add(key)
+      } else {
+        savedPendingReloadRef.current = true
+      }
       notify(
         actions?.pushNotice,
         'info',

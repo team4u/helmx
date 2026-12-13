@@ -615,3 +615,74 @@ test('Direction 9: GlobalDefaultsPanel visualizes 4-layer override chain, suppor
     await mounted.unmount()
   }
 })
+
+test('Direction 9 (#154): GlobalDefaultsPanel preserves unsaved drafts across SSE reference reloads and expands thinkingLevel + tier targets in preview', async () => {
+  localStorage.clear()
+  const modelTiers = [
+    { id: 'coding', model: 'anthropic/claude-3-7-sonnet', thinkingLevel: 'high', available: true, thinkingLevels: ['off', 'low', 'high'] },
+  ]
+  const store = makeTestStore({
+    locale: 'en',
+    models: CATALOG_MODELS,
+    modelTiers,
+    modelDefaults: {
+      defaultModel: 'openai/gpt-4o-mini',
+      defaultThinkingLevel: 'medium',
+      defaultCompactionModel: '',
+      modelThinkingLevels: {},
+    },
+    profiles: [
+      { id: 'coder', name: 'Coder', model: 'tier/coding', defaultModel: 'tier/coding' },
+    ],
+  })
+  const mounted = await mountDomRoot(e(HostStoreProviders, { value: store }, e(ModelCenter)))
+  const { container } = mounted
+  try {
+    const defaultsTab = [...container.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      (b.textContent ?? '').includes('Global default'),
+    )!
+    await actClick(defaultsTab)
+
+    // 1. Baseline displays thinkingLevel on global result
+    assert.ok((container.textContent ?? '').includes('openai/gpt-4o-mini (medium)'))
+
+    // 2. Select tier-bound profile in preview -> shows expanded target and thinkingLevel
+    const { buildGlobalDefaultsOverrideOverview } = await import('../src/models/global-defaults-model.js')
+    const tierOverview = buildGlobalDefaultsOverrideOverview(
+      {
+        globalModel: 'openai/gpt-4o-mini',
+        globalThinkingLevel: 'medium',
+        profiles: [{ id: 'coder', name: 'Coder', model: 'tier/coding', defaultModel: 'tier/coding' }],
+        conversations: [],
+        previewProfileId: 'coder',
+        catalog: { models: CATALOG_MODELS, modelTiers, modelThinkingLevels: {} },
+      },
+      (k) => k,
+    )
+    assert.equal(tierOverview.effectiveModelLabel, 'tier/coding (high) -> anthropic/claude-3-7-sonnet')
+
+    // 3. Edit Global default draft locally (make dirty) -> simulate SSE fresh object reference with updated server compaction -> dirty draft is NOT wiped
+    await actClick(container.querySelector<HTMLButtonElement>('#model-defaults-model')!)
+    const popover = document.body.querySelector('.composer-model-popover')!
+    const sonetOpt = [...popover.querySelectorAll<HTMLButtonElement>('button.composer-model-row-main')].find((b) =>
+      (b.textContent ?? '').includes('claude-3-7-sonnet'),
+    )!
+    await actClick(sonetOpt)
+    assert.ok((container.querySelector('#model-defaults-model')?.textContent ?? '').includes('claude-3-7-sonnet'))
+
+    await act(async () => {
+      ;(store as unknown as { patchCatalog(p: unknown): void }).patchCatalog({
+        modelDefaults: {
+          defaultModel: 'openai/gpt-4o-mini',
+          defaultThinkingLevel: 'medium',
+          defaultCompactionModel: 'openai/gpt-4o-mini',
+          modelThinkingLevels: {},
+        },
+      })
+    })
+    assert.ok((container.querySelector('#model-defaults-model')?.textContent ?? '').includes('claude-3-7-sonnet'))
+  } finally {
+    localStorage.clear()
+    await mounted.unmount()
+  }
+})

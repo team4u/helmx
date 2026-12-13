@@ -790,14 +790,104 @@ test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and
       false,
     )
 
-    // 2. Typing key exposes Save & test, saves first, then calls models.test and renders unsupported badge
-    await actType(container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, 'aws-key-123')
+    // 2. Whitespace-only Save & test rejects pre-save, preserves saveError, never invokes testProvider
+    await actType(container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, '   ')
     await actClick(buttonByText(container, 'Save & test')!)
-    assert.deepEqual(events, ['save:amazon-bedrock', 'test:amazon-bedrock'])
-    assert.match(container.textContent ?? '', /Protocol catalog unsupported/)
-    assert.match(container.textContent ?? '', /Auth OK/)
+    assert.deepEqual(events, [])
+    assert.match(container.textContent ?? '', /whitespace/i)
+
+    // 3. Valid key + failing save stops Save & test cleanly, preserves saveError, and never triggers testProvider
+    let failNextSave = true
+    const mountedFail = await mountWithTestStore(
+      drawerEl({
+        provider: {
+          id: 'amazon-bedrock',
+          name: 'Amazon Bedrock',
+          type: 'commercial',
+          configured: false,
+          modelsCount: 1,
+          models: [{ id: 'claude-3.7', name: 'Claude 3.7', enabled: true }],
+        },
+        onSave: async (id) => {
+          if (failNextSave) throw new Error('Credential store write failed')
+          events.push(`save:${id}`)
+        },
+      }),
+      { locale: 'en' },
+    )
+    try {
+      await actType(mountedFail.container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, 'aws-key-123')
+      await actClick(buttonByText(mountedFail.container, 'Save & test')!)
+      assert.deepEqual(events, [])
+      assert.match(mountedFail.container.textContent ?? '', /Credential store write failed/)
+
+      // Recovery: retrying once save succeeds proceeds to test
+      failNextSave = false
+      await actClick(buttonByText(mountedFail.container, 'Save & test')!)
+      assert.deepEqual(events, ['save:amazon-bedrock', 'test:amazon-bedrock'])
+      assert.match(mountedFail.container.textContent ?? '', /Protocol catalog unsupported/)
+      assert.match(mountedFail.container.textContent ?? '', /Auth OK/)
+    } finally {
+      await mountedFail.unmount()
+    }
   } finally {
     assetsApi.testProvider = origTestProvider
+    await mounted.unmount()
+  }
+})
+
+test('Direction 9 (#160): ModelDetailDrawer discards delayed connection test results after switching providers', async () => {
+  const pendingOpenAi = deferred<{ success: boolean; latencyMs?: number; message?: string }>()
+  const store = makeTestStore({ locale: 'en' })
+  const makeProps = (provider: ProviderItem): React.ReactElement =>
+    e(
+      HostStoreProviders,
+      { value: store },
+      drawerEl({
+        provider,
+        onTestConnection: async (providerId) => {
+          if (providerId === 'openai') return pendingOpenAi.promise
+          return { success: true, latencyMs: 5, message: 'Anthropic OK' }
+        },
+      }),
+    )
+
+  const providerOpenAi: ProviderItem = {
+    id: 'openai',
+    name: 'OpenAI',
+    type: 'commercial',
+    configured: true,
+    modelsCount: 1,
+    models: [{ id: 'gpt-4o', name: 'GPT-4o', enabled: true }],
+  }
+  const providerAnthropic: ProviderItem = {
+    id: 'anthropic',
+    name: 'Anthropic',
+    type: 'commercial',
+    configured: true,
+    modelsCount: 1,
+    models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7', enabled: true }],
+  }
+
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: providerOpenAi,
+      onTestConnection: async (providerId) => {
+        if (providerId === 'openai') return pendingOpenAi.promise
+        return { success: true, latencyMs: 5, message: 'Anthropic OK' }
+      },
+    }),
+    { locale: 'en' },
+  )
+  try {
+    await actClick(buttonByText(mounted.container, 'Test connection')!)
+    await mounted.rerender(makeProps(providerAnthropic))
+    await act(async () => {
+      pendingOpenAi.resolve({ success: true, latencyMs: 42, message: 'Stale OpenAI OK' })
+      await Promise.resolve()
+    })
+    assert.doesNotMatch(mounted.container.textContent ?? '', /Stale OpenAI OK/)
+  } finally {
     await mounted.unmount()
   }
 })

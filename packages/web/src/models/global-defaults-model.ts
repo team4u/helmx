@@ -1,6 +1,13 @@
-import type { ConversationSummary, Profile } from '@helmx/protocol/browser'
+import {
+  MODEL_TIER_PREFIX,
+  parseModelTierRef,
+  type ConversationSummary,
+  type HostModelsSlice,
+  type Profile,
+} from '@helmx/protocol/browser'
 import type { OverrideChainLayer } from '../centers/CenterPrimitives.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { resolveEffectiveProfileModel } from '../profiles/profile-center-model.js'
 import { matchesNormalizedQuery } from '../ui/resource-center-model.js'
 
 export interface ModelThinkingRow {
@@ -122,6 +129,7 @@ export function buildGlobalDefaultsOverrideOverview(
     profiles: ReadonlyArray<Profile>
     conversations: ReadonlyArray<ConversationSummary>
     previewProfileId?: string
+    catalog?: Pick<HostModelsSlice, 'models' | 'modelTiers' | 'modelThinkingLevels'>
   },
   t: WebMessageTranslator,
 ): GlobalDefaultsOverrideOverview {
@@ -141,22 +149,40 @@ export function buildGlobalDefaultsOverrideOverview(
     if (typeof c.modelOverride === 'string' && c.modelOverride.trim() !== '') sessionOverrideCount += 1
   }
 
+  const resolveTierTarget = (modelRef: string | undefined): string | undefined => {
+    if (!modelRef || parseModelTierRef(modelRef) === undefined) return undefined
+    const tierId = modelRef.slice(`${MODEL_TIER_PREFIX}/`.length)
+    return input.catalog?.modelTiers?.find((item) => item.id === tierId)?.model || undefined
+  }
+  const formatModelAndLevel = (modelRef: string | undefined, thinkingLevel: string | undefined): string => {
+    if (!modelRef) return t('models.defaults.notSet')
+    const tierTarget = resolveTierTarget(modelRef)
+    const withLevel = `${modelRef}${thinkingLevel ? ` (${thinkingLevel})` : ''}`
+    return tierTarget ? `${withLevel} -> ${tierTarget}` : withLevel
+  }
+
   const previewProfile =
     input.previewProfileId !== undefined && input.previewProfileId !== ''
       ? input.profiles.find((p) => p.id === input.previewProfileId)
       : undefined
   const previewProfileBound = previewProfile ? (previewProfile.defaultModel ?? previewProfile.model ?? '').trim() : ''
+  const defaultBaseline =
+    globalTrimmed !== '' || input.globalThinkingLevel !== ''
+      ? { defaultModel: globalTrimmed, defaultThinkingLevel: input.globalThinkingLevel }
+      : null
+  const previewEffective =
+    previewProfile !== undefined
+      ? resolveEffectiveProfileModel(previewProfile, defaultBaseline, input.catalog)
+      : undefined
 
   const effectiveForPreview =
-    previewProfile !== undefined
-      ? previewProfileBound !== ''
-        ? previewProfileBound
-        : globalTrimmed || t('models.defaults.notSet')
-      : globalTrimmed || t('models.defaults.notSet')
+    previewEffective !== undefined
+      ? formatModelAndLevel(previewEffective.model, previewEffective.thinkingLevel)
+      : formatModelAndLevel(globalTrimmed || undefined, input.globalThinkingLevel || undefined)
 
   const effectiveSourceLabel =
     previewProfile !== undefined
-      ? previewProfileBound !== ''
+      ? previewEffective?.source === 'bound'
         ? t('models.defaults.sourceProfile', { name: previewProfile.name || previewProfile.id })
         : globalTrimmed !== ''
           ? t('models.defaults.sourceGlobal')
@@ -165,15 +191,12 @@ export function buildGlobalDefaultsOverrideOverview(
         ? t('models.defaults.sourceGlobal')
         : t('models.defaults.notSet')
 
-  const globalValueText =
-    globalTrimmed !== ''
-      ? `${globalTrimmed}${input.globalThinkingLevel ? ` (${input.globalThinkingLevel})` : ''}`
-      : t('models.defaults.notSet')
+  const globalValueText = formatModelAndLevel(globalTrimmed || undefined, input.globalThinkingLevel || undefined)
 
   const profileValueText =
     previewProfile !== undefined
       ? previewProfileBound !== ''
-        ? previewProfileBound
+        ? formatModelAndLevel(previewEffective?.model, previewEffective?.thinkingLevel)
         : t('models.defaults.inheritGlobalTag')
       : t('models.defaults.profileSummaryCount', {
           overridden: profileOverrideCount,
