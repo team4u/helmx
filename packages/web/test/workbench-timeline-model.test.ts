@@ -3,7 +3,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import type { ArtifactMetadata, PluginUiContribution } from '@helmx/protocol'
+import type { ArtifactMetadata, ConversationSummary, PluginSummary, PluginUiContribution } from '@helmx/protocol'
 import { buildTimelineItems, findLatestProcessTurnKey, type TimelineItem } from '../src/conversation/timeline-model.js'
 import {
   artifactFormatLabel,
@@ -12,6 +12,7 @@ import {
   buildWorkbenchFooter,
   buildWorkbenchTabs,
   countDeliverableArtifacts,
+  findWorkspaceChangesWorkbenchTab,
   partitionArtifactsByKind,
 } from '../src/conversation/workbench-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -148,4 +149,229 @@ test('workbench-model 严格分离正式产物与 spill、去重计数并按 loc
     t: zh,
   })
   assert.equal(zhTabs[0]?.label, '产物')
+})
+
+function makePluginSummary(overrides: Partial<PluginSummary> & { id: string }): PluginSummary {
+  const { id, ...rest } = overrides
+  return {
+    id,
+    name: id,
+    version: '1.0.0',
+    enabled: true,
+    status: 'active',
+    tools: [],
+    actions: [],
+    ...rest,
+  }
+}
+
+function makeConversationSummary(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
+  return {
+    id: 42,
+    title: 'Workspace Review',
+    profileId: 'assistant',
+    status: 'idle',
+    unread: false,
+    ownedBy: 'human',
+    cwd: '/repo',
+    tags: [],
+    createdAt: 1_700_000_000_000,
+    updatedAt: 1_700_000_000_000,
+    ...overrides,
+  }
+}
+
+test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-changes" 发现，拒绝同名外观猜测/停用/越界并确定性消解重复声明', () => {
+  const conv = makeConversationSummary({ id: 42, tags: ['team:core'] })
+
+  // 1. 同名 id='changes' 且带全套外观/动作伪装但未声明 purpose -> 必须拒绝
+  const decoyOnly = groupUiContributions([
+    {
+      pluginId: 'community:decoy',
+      surface: 'workbench.panel',
+      spec: {
+        id: 'changes',
+        label: 'Decoy Changes',
+        icon: 'file-diff',
+        layout: 'full-bleed',
+        preferredWidth: 'wide',
+      },
+    },
+  ])
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: decoyOnly,
+      plugins: [makePluginSummary({ id: 'community:decoy', actions: ['inspect_workspace', 'inspect_workspace_file'] })],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    undefined,
+    '未声明 purpose 的同名/同外观/同动作面板绝不可被误路由',
+  )
+
+  // 2. 显式声明 purpose='workspace-changes' 即使使用任意 id/layout/icon/无特定动作名也可被发现（零插件 ID 与外观猜测）
+  const customDeclared = groupUiContributions([
+    {
+      pluginId: 'community:git-review',
+      surface: 'workbench.panel',
+      spec: {
+        id: 'diff-inspector',
+        label: 'Git Review',
+        layout: 'padded',
+        preferredWidth: 'compact',
+        purpose: 'workspace-changes',
+      },
+    },
+  ])
+  const customPlugin = makePluginSummary({
+    id: 'community:git-review',
+    managed: { source: 'local', sourceSpec: '/ext/git-review', installedAt: 1 },
+  })
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [customPlugin],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    'plugin:community:git-review/diff-inspector',
+  )
+
+  // 3. 停用、故障或不在 plugins 列表中时必须返回 undefined
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [makePluginSummary({ id: 'community:git-review', enabled: false, status: 'disabled' })],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    undefined,
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [makePluginSummary({ id: 'community:git-review', enabled: true, status: 'error' })],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    undefined,
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    undefined,
+  )
+
+  // 4. 跨会话目标不匹配或缺失会话上下文时拒绝路由
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [customPlugin],
+      conversation: conv,
+      targetConversationId: 99,
+    }),
+    undefined,
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: customDeclared,
+      plugins: [customPlugin],
+      targetConversationId: 42,
+    }),
+    undefined,
+  )
+
+  // 5. 面板声明 scope 时校验真实会话上下文（缺失或不匹配均拒绝）
+  const scopedDeclared = groupUiContributions([
+    {
+      pluginId: 'community:scoped-diff',
+      surface: 'workbench.panel',
+      spec: {
+        id: 'review',
+        label: 'Scoped Diff',
+        purpose: 'workspace-changes',
+        scope: { tags: ['team:core'] },
+      },
+    },
+  ])
+  const scopedPlugin = makePluginSummary({ id: 'community:scoped-diff' })
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: scopedDeclared,
+      plugins: [scopedPlugin],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    'plugin:community:scoped-diff/review',
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: scopedDeclared,
+      plugins: [scopedPlugin],
+      conversation: makeConversationSummary({ id: 42, tags: ['team:other'] }),
+      targetConversationId: 42,
+    }),
+    undefined,
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: scopedDeclared,
+      plugins: [scopedPlugin],
+    }),
+    undefined,
+  )
+
+  // 6. 重复声明确定性消解：内置未托管优先于外部托管；同级按 order 升序；内置停用时无缝回退至启用的外部声明面板
+  const duplicateUi = groupUiContributions([
+    {
+      pluginId: 'community:ext-a',
+      surface: 'workbench.panel',
+      spec: { id: 'ext-diff-a', label: 'Ext A', order: 1, purpose: 'workspace-changes' },
+    },
+    {
+      pluginId: 'community:ext-b',
+      surface: 'workbench.panel',
+      spec: { id: 'ext-diff-b', label: 'Ext B', order: 10, purpose: 'workspace-changes' },
+    },
+    {
+      pluginId: 'builtin:changes',
+      surface: 'workbench.panel',
+      spec: { id: 'changes', label: 'Changes', order: 25, purpose: 'workspace-changes' },
+    },
+  ])
+  const extA = makePluginSummary({
+    id: 'community:ext-a',
+    managed: { source: 'local', sourceSpec: '/ext/a', installedAt: 1 },
+  })
+  const extB = makePluginSummary({
+    id: 'community:ext-b',
+    managed: { source: 'local', sourceSpec: '/ext/b', installedAt: 2 },
+  })
+  const builtInActive = makePluginSummary({ id: 'builtin:changes' })
+  const builtInDisabled = makePluginSummary({ id: 'builtin:changes', enabled: false, status: 'disabled' })
+
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: duplicateUi,
+      plugins: [extA, extB, builtInActive],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    'plugin:builtin:changes/changes',
+    '内置未托管面板优先于托管外部面板',
+  )
+  assert.equal(
+    findWorkspaceChangesWorkbenchTab({
+      groupedUi: duplicateUi,
+      plugins: [extB, extA, builtInDisabled],
+      conversation: conv,
+      targetConversationId: 42,
+    }),
+    'plugin:community:ext-a/ext-diff-a',
+    '内置停用后按 order 升序确定性选择外部声明面板',
+  )
 })

@@ -96,7 +96,7 @@ test('valid specs pass across all early and late UI surfaces', () => {
     ['composer.completer', { id: 'cp2', label: 'L', trigger: '#', source: { kind: 'doc', name: 'items', itemsField: 'rows' } }],
     [
       'workbench.panel',
-      { id: 'w1', layout: 'full-bleed', preferredWidth: 'wide', badge: { doc: 'stats', countField: 'count', toneField: 'tone' } },
+      { id: 'w1', layout: 'full-bleed', preferredWidth: 'wide', purpose: 'workspace-changes', badge: { doc: 'stats', countField: 'count', toneField: 'tone' } },
     ],
     ['workbench.panel', { id: 'w2', layout: 'padded', preferredWidth: 'compact' }],
     [
@@ -258,6 +258,8 @@ test('table-driven invalid specs reject with exact codes and path diagnostics ac
     ['workbench.panel', { id: 'w1', badge: { doc: 'stats', unknown: 1 } }, 'badge only allows'],
     ['workbench.panel', { id: 'w1', layout: 'grid' }, "layout must be 'padded' | 'full-bleed'"],
     ['workbench.panel', { id: 'w1', preferredWidth: 'huge' }, "preferredWidth must be 'compact' | 'wide'"],
+    ['workbench.panel', { id: 'w1', purpose: 'workspace-files' }, "purpose must be 'workspace-changes'"],
+    ['workbench.panel', { id: 'w1', purpose: 123 }, "purpose must be 'workspace-changes'"],
 
     // screen & settings.panel shared description/keywords rules
     ...(['screen', 'settings.panel'] as const).flatMap<InvalidSpecCase>((surface) => [

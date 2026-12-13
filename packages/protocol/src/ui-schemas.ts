@@ -17,6 +17,7 @@ import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_TRIGGERS,
   WORKBENCH_PANEL_LAYOUTS,
+  WORKBENCH_PANEL_PURPOSES,
   WORKBENCH_PANEL_WIDTHS,
   type CommandSpec,
   type ComposerCompleterSpec,
@@ -147,6 +148,7 @@ const WorkbenchPanelBadgeSchema = TB.strictObj({
 const WorkbenchPanelSpecSchema = Type.Object({
   layout: Type.Optional(Type.Enum(WORKBENCH_PANEL_LAYOUTS)),
   preferredWidth: Type.Optional(Type.Enum(WORKBENCH_PANEL_WIDTHS)),
+  purpose: Type.Optional(Type.Enum(WORKBENCH_PANEL_PURPOSES)),
   badge: Type.Optional(WorkbenchPanelBadgeSchema),
 })
 
@@ -197,7 +199,7 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof ComposerCompleterSpecSchema>, Pick<ComposerCompleterSpec, 'trigger' | 'source'>>,
   AssertExact<Static<typeof COMPOSER_COMPLETION_ITEM_SCHEMA>, ComposerCompletionItem>,
   AssertExact<Static<typeof WorkbenchPanelBadgeSchema>, WorkbenchPanelBadgeSpec>,
-  AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'badge'>>,
+  AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
 ] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
