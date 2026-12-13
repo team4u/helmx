@@ -53,6 +53,7 @@ export function createChangesPlugin(): PluginDefinition {
         order: 25,
         layout: 'full-bleed',
         preferredWidth: 'wide',
+        purpose: 'workspace-changes',
         client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
       })
       ctx.ui.slot({

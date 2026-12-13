@@ -8,7 +8,6 @@
  */
 import {
   DEFAULT_HELMX_LOCALE,
-  PREVIEW_TOOLBAR_SLOT,
   isPluginSummaryActive,
   parseLocalizedText,
   resolveLocalizedText,
@@ -293,21 +292,20 @@ export function artifactIconName(mimeType: string, kind: ArtifactKind): 'file-co
 }
 
 export interface ResolveWorkspaceChangesTabInput {
-  readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels' | 'pluginSlots'> | undefined
+  readonly groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined
   readonly plugins: ReadonlyArray<PluginSummary> | undefined
+  /** Active conversation summary for scope & cross-conversation verification. */
   readonly conversation?: ConversationSummary | null
+  /** Optional target conversation ID passed in deep-link params (must match `conversation.id` when provided). */
   readonly targetConversationId?: number
 }
 
-const REQUIRED_WORKSPACE_CHANGES_ACTIONS = ['inspect_workspace', 'inspect_workspace_file'] as const
-
 /**
- * 统一发现当前会话可用的工作区变更工作台面板 Tab ID（严禁插件 ID 硬编码或仅凭 `spec.id === 'changes'` 猜能力）：
- * - 插件必须在运行时 `plugins` 快照中处于 active 状态；
- * - 显式校验面板语义（`spec.id === 'changes' && layout === 'full-bleed' && preferredWidth === 'wide'`）、
- *   只读工作区变更契约动作（`inspect_workspace` + `inspect_workspace_file`）及预览区差异桥接槽（`PREVIEW_TOOLBAR_SLOT`）；
- * - 当 `conversation` / `targetConversationId` 传入时校验会话归属与 `panel.spec.scope`，阻止跨会话或未命中作用域的误路由；
- * - 多候选时优先未托管内置实现（`managed === undefined`）。
+ * 统一发现当前会话可用的工作区变更工作台面板 Tab ID（基于协议显式声明 `purpose: 'workspace-changes'`）：
+ * - 零插件 ID 硬编码，严禁凭 `spec.id`、图标、布局/宽度外观或动作名猜测能力；
+ * - 面板必须显式声明 `spec.purpose === 'workspace-changes'`，且所属插件在运行时 `plugins` 快照中处于 active 状态；
+ * - 若传入 `targetConversationId`，必须存在同 ID 的活跃 `conversation` 上下文；若面板声明 `spec.scope`，必须通过 `matchesUiScope` 校验；
+ * - 多候选重复声明时按确定性优先级择优：宿主内置未托管插件（`managed === undefined`）优先，其次按 `spec.order ?? 50` 升序，同序保留注册先后。
  */
 export function findWorkspaceChangesWorkbenchTab(
   input: ResolveWorkspaceChangesTabInput,
@@ -316,9 +314,7 @@ export function findWorkspaceChangesWorkbenchTab(
   if (groupedUi === undefined || !Array.isArray(plugins) || plugins.length === 0) return undefined
   if (
     targetConversationId !== undefined &&
-    conversation !== undefined &&
-    conversation !== null &&
-    conversation.id !== targetConversationId
+    (conversation === undefined || conversation === null || conversation.id !== targetConversationId)
   ) {
     return undefined
   }
@@ -327,21 +323,11 @@ export function findWorkspaceChangesWorkbenchTab(
   for (const plugin of plugins) {
     pluginById.set(plugin.id, plugin)
   }
-  const previewSlotContributors = new Set(
-    (groupedUi.pluginSlots ?? [])
-      .filter((entry) => entry.spec.target === PREVIEW_TOOLBAR_SLOT)
-      .map((entry) => entry.pluginId),
-  )
 
-  const candidates: Array<{ tabId: string; builtIn: boolean }> = []
-  for (const panel of groupedUi.workbenchPanels) {
-    if (
-      panel.spec.id !== 'changes' ||
-      panel.spec.layout !== 'full-bleed' ||
-      panel.spec.preferredWidth !== 'wide'
-    ) {
-      continue
-    }
+  const candidates: Array<{ tabId: string; builtIn: boolean; order: number; index: number }> = []
+  for (let index = 0; index < groupedUi.workbenchPanels.length; index += 1) {
+    const panel = groupedUi.workbenchPanels[index]!
+    if (panel.spec.purpose !== 'workspace-changes') continue
     if (panel.spec.scope !== undefined) {
       if (conversation === undefined || conversation === null || !matchesUiScope(conversation, panel.spec.scope)) {
         continue
@@ -349,17 +335,21 @@ export function findWorkspaceChangesWorkbenchTab(
     }
     const plugin = pluginById.get(panel.pluginId)
     if (plugin === undefined || !isPluginSummaryActive(plugin)) continue
-    if (!REQUIRED_WORKSPACE_CHANGES_ACTIONS.every((action) => plugin.actions.includes(action))) {
-      continue
-    }
-    if (!previewSlotContributors.has(panel.pluginId)) continue
     candidates.push({
       tabId: `plugin:${panel.pluginId}/${panel.spec.id}`,
       builtIn: plugin.managed === undefined,
+      order: panel.spec.order ?? 50,
+      index,
     })
   }
 
-  candidates.sort((a, b) => Number(b.builtIn) - Number(a.builtIn))
+  candidates.sort((a, b) => {
+    const builtInDiff = Number(b.builtIn) - Number(a.builtIn)
+    if (builtInDiff !== 0) return builtInDiff
+    const orderDiff = a.order - b.order
+    if (orderDiff !== 0) return orderDiff
+    return a.index - b.index
+  })
   return candidates[0]?.tabId
 }
 
@@ -576,3 +566,22 @@ export function collectRelatedSubtaskArtifacts(input: {
   }
   return groups
 }
+=======
+    candidates.push({
+      tabId: `plugin:${panel.pluginId}/${panel.spec.id}`,
+      builtIn: plugin.managed === undefined,
+      order: panel.spec.order ?? 50,
+      index,
+    })
+  }
+
+  candidates.sort((a, b) => {
+    const builtInDiff = Number(b.builtIn) - Number(a.builtIn)
+    if (builtInDiff !== 0) return builtInDiff
+    const orderDiff = a.order - b.order
+    if (orderDiff !== 0) return orderDiff
+    return a.index - b.index
+  })
+  return candidates[0]?.tabId
+}
+>>>>>>> c33ab3844e5302cce7e25890be0a71561996ee46
