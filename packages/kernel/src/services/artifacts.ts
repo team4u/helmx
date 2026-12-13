@@ -654,8 +654,7 @@ export class ArtifactService {
       }
       // Probe up to maxBytes + 1 on the same open fd so concurrent appends after stat()
       // cannot silently expand past the limit or allocate an unbounded buffer.
-      const probeLimit = maxBytes < Number.MAX_SAFE_INTEGER ? maxBytes + 1 : maxBytes
-      const probe = await readHandleRange(fh, 0, probeLimit)
+      const probe = await readHandleRange(fh, 0, maxBytes + 1)
       if (probe.byteLength > maxBytes) {
         throw new HelmxError(
           'artifact_too_large',

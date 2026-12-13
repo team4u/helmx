@@ -1244,7 +1244,7 @@ export interface HelmxHostActionApi {
 export interface ReadArtifactOptions {
   /**
    * Optional hard cap on bytes read from the opened artifact file on disk. When specified,
-   * rejects with `413 artifact_too_large` if opened file size or bytes read exceed `maxBytes`.
+   * rejects with `413 artifact_too_large` if opened size or bytes read exceed `maxBytes`.
    */
   readonly maxBytes?: number
 }
