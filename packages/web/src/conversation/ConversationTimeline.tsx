@@ -31,7 +31,10 @@ import {
   isEntryInInheritedForkContext,
   partitionForkTimelineItems,
 } from './fork-context-model.js'
+import { resolveActiveReadingContext } from './reading-context-model.js'
 import { TimelineHumanMessage } from './TimelineHumanMessage.js'
+import { TimelineReadingBar } from './TimelineReadingBar.js'
+import { TimelineReadingJumpContext } from './timeline-reading-jump-context.js'
 import { useTimelineEntryActions } from './timeline-actions.js'
 import {
   resolveContainmentClass,
@@ -285,8 +288,10 @@ export function ConversationTimeline({
   const scroll = useTimelineScroll({
     conversationId: conversation.id,
     detailEntries,
+    visibleItems,
     detailsReady,
     isWorking,
+    isError: conversation.status === 'error',
     hasLiveTurn,
     contentFingerprint,
     lastHumanKey,
@@ -298,6 +303,33 @@ export function ConversationTimeline({
     onConversationSwitch: clearProcessToggle,
     fetchEarlierEntries,
   })
+
+  const activeReadingContext = useMemo(
+    () => resolveActiveReadingContext(visibleItems, scroll.readingAnchor, t),
+    [visibleItems, scroll.readingAnchor, t],
+  )
+  const activeQuestionEntryId = activeReadingContext?.question?.entryId
+  useEffect(() => {
+    scroll.syncActiveQuestionEntryId(activeQuestionEntryId)
+  }, [activeQuestionEntryId, scroll.syncActiveQuestionEntryId])
+
+  const handleBeforeAnchorJump = useCallback((): void => {
+    scroll.captureReturnPoint()
+  }, [scroll.captureReturnPoint])
+
+  const handleJumpToQuestion = useCallback(
+    (entryId: string): void => {
+      scroll.jumpToTimelineAnchor({ entryId, captureReturn: true })
+    },
+    [scroll.jumpToTimelineAnchor],
+  )
+
+  const handleJumpToHeading = useCallback(
+    (entryId: string, headingIndex: number): void => {
+      scroll.jumpToTimelineAnchor({ entryId, headingIndex, captureReturn: true })
+    },
+    [scroll.jumpToTimelineAnchor],
+  )
 
   useEffect(() => {
     const onShortcut = (event: Event): void => {
@@ -434,13 +466,15 @@ export function ConversationTimeline({
     }
     const anchorId = timelineAnchorId(item)
     const modelBoundary = modelBoundaries.get(item.key)
+    const entryIdsAttr = item.entryIds.length > 1 ? item.entryIds.join(',') : undefined
     return (
       <div
         key={item.key}
         tabIndex={-1}
-        className={joinCv(highlightClass(anchorId))}
+        className={joinCv(highlightClass(anchorId, item.entryIds))}
         ref={scroll.highlightScrollRef}
         data-entry-id={anchorId}
+        data-entry-ids={entryIdsAttr}
         data-turn-tail-id={item.entryIds.at(-1)}
         data-latest-process-turn={item.key === latestProcessTurnKey ? 'true' : undefined}
       >
@@ -471,6 +505,16 @@ export function ConversationTimeline({
         conversationId={conversation.id}
         detailEntries={detailEntries}
         onBeforeEntriesCommit={scroll.captureBeforeEntriesCommit}
+      />
+      <TimelineReadingBar
+        context={activeReadingContext}
+        questionOutOfView={scroll.questionOutOfView}
+        isScrolledAway={scroll.isScrolledAway}
+        returnPoint={scroll.returnPoint}
+        onJumpToQuestion={handleJumpToQuestion}
+        onJumpToHeading={handleJumpToHeading}
+        onRestoreReturn={scroll.restoreReturnPoint}
+        onDismissReturn={scroll.dismissReturnPoint}
       />
       <div ref={scroll.scrollRef} className="timeline-scroll" tabIndex={0} role="region" aria-label={t('conv.timeline.regionLabel')}>
         {hasLeadingCenterSlot ? (
@@ -524,39 +568,43 @@ export function ConversationTimeline({
           </div>
         ) : null}
         <TimelineToolCallsContext.Provider value={toolCallsStore}>
-          <div ref={scroll.innerRef} className="timeline-inner">
-            {hasForkBoundary ? (
-              <>
-                {!isForkFolded ? forkPartition.inheritedItems.map(renderTimelineItem) : null}
-                <ForkContextBoundary
-                  boundaryRef={forkBoundaryRef}
-                  inheritedCount={forkPartition.inheritedItems.length}
-                  hasOlderHistory={hasOlderCursor}
-                  collapsible={canCollapseFork}
-                  collapsed={isForkFolded}
-                  onToggle={handleToggleForkContext}
-                />
-                {forkPartition.branchItems.map(renderTimelineItem)}
-              </>
-            ) : (
-              items.map(renderTimelineItem)
-            )}
-            {(isWorking && !hasLiveTurn) || (sendingPending && !isWorking) ? (
-              <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} />
-            ) : null}
-            {conversation.status === 'error' ? (
-              <TurnErrorNotice
-                conversation={conversation}
-                editTarget={latestRetryTarget}
-                onRequestEdit={onRequestEdit}
-                onContinueTurn={entryActions.continueTurn}
-                onClearTurnError={entryActions.clearTurnError}
-              />
-            ) : null}
-            {showQueuedIdleNotice ? (
-              <QueuedIdleNotice count={queuedCount} onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))} />
-            ) : null}
-          </div>
+          <TimelineReadingJumpContext.Provider value={handleBeforeAnchorJump}>
+            <div ref={scroll.innerRef} className="timeline-inner">
+              {hasForkBoundary ? (
+                <>
+                  {!isForkFolded ? forkPartition.inheritedItems.map(renderTimelineItem) : null}
+                  <ForkContextBoundary
+                    boundaryRef={forkBoundaryRef}
+                    inheritedCount={forkPartition.inheritedItems.length}
+                    hasOlderHistory={hasOlderCursor}
+                    collapsible={canCollapseFork}
+                    collapsed={isForkFolded}
+                    onToggle={handleToggleForkContext}
+                  />
+                  {forkPartition.branchItems.map(renderTimelineItem)}
+                </>
+              ) : (
+                items.map(renderTimelineItem)
+              )}
+              {(isWorking && !hasLiveTurn) || (sendingPending && !isWorking) ? (
+                <TimelineLiveWaitingRow conversation={conversation} isWorking={isWorking} />
+              ) : null}
+              {conversation.status === 'error' ? (
+                <div ref={scroll.errorNoticeRef} className="timeline-error-notice-wrap">
+                  <TurnErrorNotice
+                    conversation={conversation}
+                    editTarget={latestRetryTarget}
+                    onRequestEdit={onRequestEdit}
+                    onContinueTurn={entryActions.continueTurn}
+                    onClearTurnError={entryActions.clearTurnError}
+                  />
+                </div>
+              ) : null}
+              {showQueuedIdleNotice ? (
+                <QueuedIdleNotice count={queuedCount} onContinueTurn={() => entryActions.continueTurn(t('conv.queued.continueFailedTitle'))} />
+              ) : null}
+            </div>
+          </TimelineReadingJumpContext.Provider>
         </TimelineToolCallsContext.Provider>
         <div ref={scroll.bottomRef} className="timeline-scroll-anchor" />
       </div>
@@ -572,7 +620,11 @@ export function ConversationTimeline({
           <HelmxIcon name="arrow-down" size={hasScrollActivity ? 14 : 16} />
           {hasScrollActivity ? (
             <span className="timeline-scroll-bottom-label">
-              {scroll.hasUnreadScrollUpdates ? t('conv.timeline.newUpdates') : t('conv.timeline.generatingShort')}
+              {scroll.hasUnreadScrollUpdates
+                ? scroll.unreadMessageCount > 1
+                  ? t('conv.timeline.newUpdatesCount', { count: scroll.unreadMessageCount })
+                  : t('conv.timeline.newUpdates')
+                : t('conv.timeline.generatingShort')}
             </span>
           ) : null}
         </button>
