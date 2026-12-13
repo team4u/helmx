@@ -579,12 +579,12 @@ button.attachment-chip:focus-visible:not(:disabled),
   .composer-pinned-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); color: var(--fg); }
 }
 
-/* 队列面板（可见 / 促进补充 / 撤回编辑 / 取消） */
+/* 队列面板（可见 / 转为插话 / 撤回编辑 / 取消） */
 .composer-queue-bar {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  padding: 6px 10px;
+  padding: 5px 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -601,13 +601,18 @@ button.attachment-chip:focus-visible:not(:disabled),
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 0;
+  min-height: 22px;
+  padding: 0 3px;
   border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
   color: var(--fg-secondary);
   font: inherit;
   font-weight: 500;
   cursor: pointer;
+}
+@media (hover: hover) {
+  .composer-queue-toggle:hover { color: var(--fg); }
 }
 .composer-queue-toggle:focus-visible {
   outline: none;
@@ -627,14 +632,15 @@ button.attachment-chip:focus-visible:not(:disabled),
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 3px 6px;
+  min-height: 26px;
+  padding: 2px 4px 2px 6px;
   border-radius: var(--radius-xs);
   background: var(--bg-subtle);
   border: 1px solid var(--border);
 }
 .composer-queue-badge { flex-shrink: 0; font-size: 10.5px; }
 .composer-queue-text {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -652,6 +658,27 @@ button.attachment-chip:focus-visible:not(:disabled),
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+}
+@media (max-width: 860px) {
+  .composer-queue-toggle { min-height: 28px; }
+  .composer-queue-actions .btn.btn-icon-xs {
+    width: var(--control-h-sm);
+    height: var(--control-h-sm);
+    border-radius: var(--control-radius-sm);
+  }
+}
+@media (pointer: coarse) {
+  .composer-queue-toggle { min-height: 32px; }
+  .composer-queue-item {
+    min-height: 34px;
+    padding: 3px 4px 3px 8px;
+  }
+  .composer-queue-actions { gap: 4px; }
+  .composer-queue-actions .btn.btn-icon-xs {
+    width: var(--control-h-md);
+    height: var(--control-h-md);
+    border-radius: var(--control-radius-md);
+  }
 }
 
 .composer-upload-task-chip.is-failed {
@@ -717,7 +744,8 @@ button.attachment-chip:focus-visible:not(:disabled),
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex-shrink: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
   color: var(--fg-muted);
 }
 .composer-env-telemetry-node,
@@ -728,7 +756,8 @@ button.attachment-chip:focus-visible:not(:disabled),
   min-width: 0;
   white-space: nowrap;
 }
-.composer-env-telemetry-cwd { max-width: 240px; }
+.composer-env-telemetry-node { flex-shrink: 0; }
+.composer-env-telemetry-cwd { flex: 0 1 auto; max-width: 240px; }
 .composer-env-telemetry-cwd > span {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -739,6 +768,14 @@ button.attachment-chip:focus-visible:not(:disabled),
   white-space: nowrap;
   color: var(--fg-muted);
   margin-left: auto;
+}
+@media (max-width: 860px), (pointer: coarse), (hover: none) {
+  .composer-mode-badge { display: none; }
+  .composer-env-telemetry-row:not(:has(.composer-env-telemetry)) { display: none; }
+}
+@container (max-width: 680px) {
+  .composer-mode-badge { display: none; }
+  .composer-env-telemetry-row:not(:has(.composer-env-telemetry)) { display: none; }
 }
 .composer-status-row .composer-duration-status {
   order: -1;
@@ -773,14 +810,12 @@ button.attachment-chip:focus-visible:not(:disabled),
 .composer-toolbar .btn-send.btn-primary { background: var(--fg); border-color: transparent; color: var(--fg-on-solid); }
 .composer-toolbar .btn-send.btn-primary:disabled { opacity: 1; background: var(--bg-muted); color: var(--fg-subtle); }
 
-/* 忙态停止钮、1-tap 排队钮与分体发送按钮（分体视觉由 @helmx/ui <SplitButton> 统一承载） */
+/* 忙态停止钮与分体发送按钮（分体视觉由 @helmx/ui <SplitButton> 统一承载） */
 .composer-busy-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.composer-busy-queue-btn { flex-shrink: 0; }
 .composer-busy-dropdown-content { min-width: 240px; }
 
 @media (max-width: 680px) {
   .composer-picker-root { max-width: 170px; }
-  .composer-busy-queue-btn { padding-inline: 8px; }
 }
 @media (hover: none) and (pointer: coarse) {
   .composer-toolbar .btn,

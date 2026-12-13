@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ComposerMenuSlotProps, ComposerScopeProps, ContextReference, ConversationSummary, WhenBusy } from '@helmx/protocol/browser'
 import {
   COMPOSER_DOCK_SLOT,
@@ -19,6 +19,8 @@ import { conversationsApi } from '../lib/api.js'
 import { pluginSlashCommandsFor } from '../lib/commands-model.js'
 import { isElementVisibleInDocument } from '../lib/dom-visibility.js'
 import { isImeComposing } from '../lib/ime.js'
+import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
+import { useIsMobileViewport, useMaxWidthMediaQuery } from '../lib/use-media-query.js'
 import {
   useConversationDetail,
   useConversations,
@@ -66,6 +68,30 @@ import { canRecallOnArrowUp, isPlainArrowUpEvent, latestRecallableQueuedInput } 
 import type { PromptTemplateModelPreset } from './prompt-templates-model.js'
 import { lastEditableHumanInput } from './timeline-model.js'
 import { TemplateSlotComposer, type TemplateSlotComposerHandle } from './TemplateSlotComposer.js'
+
+const TOUCH_MEDIA_QUERIES = ['(pointer: coarse)', '(hover: none) and (pointer: coarse)'] as const
+
+function subscribeTouchMedia(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
+  const lists = TOUCH_MEDIA_QUERIES.map((q) => window.matchMedia(q))
+  for (const mql of lists) {
+    if (typeof mql?.addEventListener === 'function') mql.addEventListener('change', listener)
+  }
+  return () => {
+    for (const mql of lists) {
+      if (typeof mql?.removeEventListener === 'function') mql.removeEventListener('change', listener)
+    }
+  }
+}
+
+function getTouchMediaSnapshot(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return TOUCH_MEDIA_QUERIES.some((q) => window.matchMedia(q)?.matches === true)
+}
+
+function getServerFalse(): boolean {
+  return false
+}
 
 export interface ComposerProps {
   conversation: ConversationSummary
@@ -115,6 +141,10 @@ export const Composer = memo(function Composer({
 
   const compacting = conversation.contextUsage?.compacting === true
   const working = conversation.status === 'working' || conversation.status === 'blocked' || compacting
+  const isCompactMobile = useIsMobileViewport()
+  const isNarrowShell = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const isTouchDevice = useSyncExternalStore(subscribeTouchMedia, getTouchMediaSnapshot, getServerFalse)
+  const hideKeyboardHints = isCompactMobile || isNarrowShell || isTouchDevice
   const detailEntries =
     detail?.nextCursor && !detail.entries.some((entry) => entry.kind === 'pi.reset') ? undefined : detail?.entries
   const envConfigurable = canConfigureSessionEnv(detailEntries, conversation.status)
@@ -305,7 +335,7 @@ export const Composer = memo(function Composer({
     readLiveDraft: sendState.readLiveDraft,
     setDraftState: sendState.setDraftState,
     ariaLabel: t('conv.composer.inputAria'),
-    placeholder: (mobile) => getComposerPlaceholder(working, mobile, t),
+    placeholder: (mobile) => getComposerPlaceholder(working, mobile || hideKeyboardHints, t),
     isSplit,
     shortcutActive: staged,
     conversation,
@@ -474,7 +504,7 @@ export const Composer = memo(function Composer({
               <AskDock conversationId={conversation.id} shortcutPanel={panel} shortcutActive={staged} onFocusReturn={wiring.returnFocusToTextarea} />
               {envConfigurable ? (
                 <SessionEnvBar key={`env-${conversation.id}`} conversation={conversation} sendBlocked={sendState.sendInFlight} onBlockerChange={sendState.handleEnvBlocker} />
-              ) : (envNodeLabel !== '' || (conversation.cwd ?? '') !== '' || working) ? (
+              ) : (envNodeLabel !== '' || (conversation.cwd ?? '') !== '' || (working && !hideKeyboardHints)) ? (
                 <div
                   className="composer-env-telemetry-row"
                   title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeLabel, cwd: conversation.cwd || t('composer.env.notSet') })}
@@ -494,7 +524,7 @@ export const Composer = memo(function Composer({
                       ) : null}
                     </span>
                   ) : null}
-                  {working ? (
+                  {working && !hideKeyboardHints ? (
                     <span className="composer-mode-badge">
                       {t('composer.mode.busySummary', { modEnter: formatModShortcut('Enter') })}
                     </span>
@@ -555,9 +585,9 @@ export const Composer = memo(function Composer({
                       <HelmxIcon name="edit" size={12} />
                       <span>{t(working ? 'conv.composer.editingWorking' : 'conv.composer.editingIdle')}</span>
                     </span>
-                    <Button variant="ghost" size="xs" icon="x" className="composer-edit-cancel" onClick={sendState.cancelEdit} title={t('conv.composer.cancelEditTitle')}>
+                    <Button variant="ghost" size="xs" icon="x" className="composer-edit-cancel" onClick={sendState.cancelEdit} title={hideKeyboardHints ? t('common.cancel') : t('conv.composer.cancelEditTitle')}>
                       <span>{t('common.cancel')}</span>
-                      <Kbd size="sm" desktopOnly>Esc</Kbd>
+                      {hideKeyboardHints ? null : <Kbd size="sm" desktopOnly>Esc</Kbd>}
                     </Button>
                   </div>
                 ) : null}
@@ -597,6 +627,7 @@ export const Composer = memo(function Composer({
               text={sendState.text}
               hasAttachments={sendState.attachments.length > 0}
               hasReferences={sendState.references.length > 0}
+              hideKeyboardHints={hideKeyboardHints}
               send={sendWithTemplateValidation}
               abortTurn={abortTurn}
             />

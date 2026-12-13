@@ -506,7 +506,7 @@ describe('composer-keybindings', () => {
     assert.match(html, /dock-conv:12:ctx:true/)
   })
 
-  test('ComposerSendControls: busy with input uniformly renders .composer-busy-actions (standalone Stop + split Steer button + 2-item dropdown) across mobile and desktop', async () => {
+  test('ComposerSendControls: busy with input uniformly renders .composer-busy-actions (standalone Stop + split Steer button + 2-item dropdown) across mobile and desktop, hiding keyboard hints on mobile/touch', async () => {
     const sent: Array<string | undefined> = []
     let aborted = 0
     for (const isMobileViewport of [true, false]) {
@@ -526,6 +526,7 @@ describe('composer-keybindings', () => {
         })),
       )
       const busyActions = host.querySelector<HTMLElement>('.composer-busy-actions')!
+      assert.ok(busyActions.querySelector('.composer-busy-queue-btn') === null)
       const stopBtn = busyActions.querySelector<HTMLButtonElement>('button.btn-send.composer-abort-button')!
       const splitMain =
         busyActions.querySelector<HTMLButtonElement>(
@@ -536,6 +537,10 @@ describe('composer-keybindings', () => {
       assert.equal(stopBtn.getAttribute('aria-label'), 'Stop the current execution')
       assert.equal(splitMain.textContent?.trim(), 'Steer')
       assert.equal(splitMain.getAttribute('aria-label'), 'Steer')
+      assert.equal(
+        splitMain.getAttribute('title'),
+        isMobileViewport ? 'Inject at the next step boundary' : 'Inject at the next step boundary (Enter)',
+      )
 
       await actClick(stopBtn)
       await actClick(splitMain)
@@ -551,11 +556,18 @@ describe('composer-keybindings', () => {
       assert.equal(menuItems.length, 2)
       assert.equal(menuContent.querySelectorAll('[role="separator"]').length, 0)
       assert.match(menuItems[0]!.textContent ?? '', /Steer/)
-      assert.equal(menuItems[0]!.querySelector('.helmx-kbd')?.textContent, 'Enter')
       const queueItem = menuContent.querySelector<HTMLElement>('.composer-queue-button')!
       assert.ok(queueItem === menuItems[1]!)
       assert.match(queueItem.textContent ?? '', /Queue send/)
-      assert.equal(queueItem.querySelector('.helmx-kbd')?.textContent, 'Ctrl+Enter')
+      if (isMobileViewport) {
+        assert.ok(menuItems[0]!.querySelector('.helmx-kbd') === null)
+        assert.ok(queueItem.querySelector('.helmx-kbd') === null)
+        assert.equal(queueItem.getAttribute('title'), 'Handle after the current turn ends')
+      } else {
+        assert.equal(menuItems[0]!.querySelector('.helmx-kbd')?.textContent, 'Enter')
+        assert.equal(queueItem.querySelector('.helmx-kbd')?.textContent, 'Ctrl+Enter')
+        assert.equal(queueItem.getAttribute('title'), 'Handle after the current turn ends (Ctrl+Enter)')
+      }
 
       await actClick(queueItem)
       assert.deepEqual(sent, ['steer', 'followUp'])
@@ -836,9 +848,11 @@ describe('composer-keybindings', () => {
     const stopBtn = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-abort-button')!
     const steerBtn = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-split-main')!
     const trigger = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-split-trigger')!
+    assert.ok(zhHost.querySelector('.composer-busy-queue-btn') === null)
     assert.equal(stopBtn.getAttribute('aria-label'), '停止当前执行')
     assert.equal(steerBtn.textContent?.trim(), '插话')
     assert.equal(steerBtn.getAttribute('aria-label'), '插话引导')
+    assert.equal(steerBtn.getAttribute('title'), '下一个步骤边界注入（Enter）')
 
     await act(async () => {
       stopBtn.click()
@@ -854,5 +868,23 @@ describe('composer-keybindings', () => {
     await actClick(queueItem)
     assert.equal(aborted, 1)
     assert.deepEqual(sent, ['steer', 'followUp'])
+
+    // Idle send button omits keyboard hint on mobile/touch in zh-CN
+    stubMatchMedia(true)
+    const zhMobileIdle = await mountTree(
+      e(HelmxExternalStoreContext.Provider, { value: makeTestStore({ locale: 'zh-CN' }) }, e(ComposerSendControls, {
+        working: false,
+        editingEntryId: null,
+        sending: false,
+        uploading: 0,
+        envBlocker: { blocked: false, reason: null },
+        text: '你好',
+        send: async () => {},
+        abortTurn: async () => {},
+      })),
+    )
+    const idleSendBtn = zhMobileIdle.querySelector<HTMLButtonElement>('button.btn-send')!
+    assert.equal(idleSendBtn.getAttribute('title'), '发送')
+    assert.equal(idleSendBtn.getAttribute('aria-label'), '发送')
   })
 })

@@ -180,6 +180,7 @@ export function ComposerQueueBar({
                       size="xs"
                       variant="ghost"
                       icon="corner-down-right"
+                      pending={pendingKey === `promote:${item.submissionId}`}
                       disabled={rowLocked}
                       label={t('composer.queue.promoteAction')}
                       title={t('composer.queue.promoteAction')}
@@ -190,7 +191,8 @@ export function ComposerQueueBar({
                   <IconButton
                     size="xs"
                     variant="ghost"
-                    icon="pencil"
+                    icon="edit-3"
+                    pending={pendingKey === `edit:${item.submissionId}`}
                     disabled={rowLocked}
                     label={t('composer.queue.editAction')}
                     title={t('composer.queue.editAction')}
@@ -201,6 +203,7 @@ export function ComposerQueueBar({
                     size="xs"
                     variant="ghost"
                     icon="x"
+                    pending={pendingKey === `cancel:${item.submissionId}`}
                     disabled={rowLocked}
                     label={t('composer.queue.cancelAction')}
                     title={t('composer.queue.cancelAction')}

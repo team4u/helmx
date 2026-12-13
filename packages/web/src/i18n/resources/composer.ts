@@ -176,16 +176,24 @@ export const composerMessages = {
     en: 'Type a message; / for commands and skills, {modV} to paste attachments',
     'zh-CN': '输入消息；/ 命令与技能，{modV} 粘贴附件',
   },
-  'composer.placeholder.workingMobile': { en: 'Add notes or queued instructions…', 'zh-CN': '补充说明或排队指令…' },
+  'composer.placeholder.workingMobile': { en: 'Steer or queue instructions…', 'zh-CN': '插话或排队指令…' },
   'composer.placeholder.working': {
     en: 'Add notes or type the next instruction (Enter steers · {modEnter} queues)',
     'zh-CN': '补充说明或输入下一条指令（Enter 插话引导 · {modEnter} 排队发送）',
   },
 
   // ---- Send / stop controls (busy steering & queueing) ----
+  'composer.sendControls.updateWorkingHint': {
+    en: 'Update and regenerate (overwrites this message and everything after it and stops the current execution)',
+    'zh-CN': '更新并重新生成（将覆盖此条及后续对话并停止当前执行）',
+  },
   'composer.sendControls.updateWorkingTitle': {
     en: 'Update and regenerate (overwrites this message and everything after it and stops the current execution) (Enter)',
     'zh-CN': '更新并重新生成（将覆盖此条及后续对话并停止当前执行） (Enter)',
+  },
+  'composer.sendControls.updateHint': {
+    en: 'Update and regenerate (overwrites this message and everything after it)',
+    'zh-CN': '更新并重新生成（将覆盖此条及后续对话）',
   },
   'composer.sendControls.updateTitle': {
     en: 'Update and regenerate (overwrites this message and everything after it) (Enter)',
@@ -543,26 +551,25 @@ export const composerMessages = {
   'composer.env.nodeOfflineTag': { en: 'offline', 'zh-CN': '离线' },
   'composer.mode.busySummary': {
     en: 'Running: Enter steers · {modEnter} queues',
-    'zh-CN': '运行中：Enter 立即补充 · {modEnter} 排队',
+    'zh-CN': '运行中：Enter 插话 · {modEnter} 排队',
   },
 
   // ---- Busy queue panel & controls ----
   'composer.queue.header': { en: 'Queued ({count})', 'zh-CN': '待发送队列 ({count})' },
   'composer.queue.toggleExpand': { en: 'Toggle queue list', 'zh-CN': '展开或收起队列' },
-  'composer.queue.modeSteer': { en: 'Steer', 'zh-CN': '立即补充' },
+  'composer.queue.modeSteer': { en: 'Steer', 'zh-CN': '插话' },
   'composer.queue.modeFollowUp': { en: 'Queued', 'zh-CN': '排队中' },
   'composer.queue.modePaused': { en: 'Paused', 'zh-CN': '已暂停' },
   'composer.queue.promoteAction': {
-    en: 'Send as immediate supplement (steer)',
-    'zh-CN': '转为立即补充 (插话)',
+    en: 'Promote to steer',
+    'zh-CN': '转为插话',
   },
   'composer.queue.editAction': { en: 'Withdraw and edit', 'zh-CN': '撤回并编辑' },
   'composer.queue.cancelAction': { en: 'Cancel queued message', 'zh-CN': '取消排队消息' },
   'composer.queue.cancelDone': { en: 'Queued message cancelled', 'zh-CN': '已取消排队消息' },
-  'composer.queue.promoteDone': { en: 'Promoted to immediate supplement', 'zh-CN': '已转为立即补充' },
+  'composer.queue.promoteDone': { en: 'Promoted to steer', 'zh-CN': '已转为插话' },
   'composer.queue.attachmentsCount': { en: '{count} attachments', 'zh-CN': '{count} 个附件' },
   'composer.queue.referencesCount': { en: '{count} refs', 'zh-CN': '{count} 个引用' },
-  'composer.sendControls.queueShort': { en: 'Queue', 'zh-CN': '排队' },
 
   // ---- Model switch confirmation ----
   'composer.model.switchedSessionTitle': {
