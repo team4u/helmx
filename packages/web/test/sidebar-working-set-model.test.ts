@@ -38,9 +38,10 @@ const PROFILES: Profile[] = [
 ]
 
 function conv(partial: Partial<ConversationSummary> & { id: number }): ConversationSummary {
+  const { id, ...rest } = partial
   return {
-    id: partial.id,
-    title: partial.title ?? `会话 ${partial.id}`,
+    id,
+    title: partial.title ?? `会话 ${id}`,
     profileId: partial.profileId ?? 'assistant',
     tags: partial.tags ?? [],
     cwd: partial.cwd ?? '/workspace/default',
@@ -52,9 +53,9 @@ function conv(partial: Partial<ConversationSummary> & { id: number }): Conversat
     unread: partial.unread ?? false,
     pinned: partial.pinned ?? false,
     pendingAskCount: partial.pendingAskCount ?? 0,
-    createdAt: partial.createdAt ?? partial.id * 1000,
-    updatedAt: partial.updatedAt ?? partial.id * 1000,
-    ...partial,
+    createdAt: partial.createdAt ?? id * 1000,
+    updatedAt: partial.updatedAt ?? id * 1000,
+    ...rest,
   }
 }
 
@@ -245,6 +246,7 @@ test('hover preview & cached snippet extraction read real state without fabricat
     conversationId: 42,
     text: 'Streaming latest token...',
     tools: [],
+    updatedAt: 1700000001000,
   }
 
   assert.equal(extractCachedConversationSnippet(detail, undefined), 'Checked signature verification and expiry checks.')

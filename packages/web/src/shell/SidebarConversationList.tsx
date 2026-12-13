@@ -71,7 +71,7 @@ import {
   ConversationUpdatedTime,
 } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
-import { patchConversationArchived } from './archive-ops.js'
+import { executeSingleArchiveWithUndo } from './archive-ops.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
 import { ElapsedTimer } from './ElapsedTimer.js'
@@ -1600,16 +1600,15 @@ export function SidebarConversationList({
     rowBtn?.focus({ preventScroll: true })
   }, [renamingId, rovingContainerRef])
 
-  // Single-entry swipe handlers (archive entry aligned for integration with @feedback's archiveConversationWithUndo)
   const handleSwipeArchive = useCallback(
     async (conv: ConversationSummary): Promise<void> => {
       try {
-        await patchConversationArchived(conv, true)
-        store.pushNotice({
-          type: 'notification',
-          level: 'info',
-          title: t('conv.pane.archived'),
-          body: t('conv.row.archivedBody', { id: conv.id }),
+        await executeSingleArchiveWithUndo({
+          conversation: conv,
+          targetArchived: true,
+          getConversation: externalStore?.getConversationSummary,
+          pushNotice: store.pushNotice,
+          t,
         })
       } catch (err) {
         store.pushNotice({
@@ -1623,7 +1622,7 @@ export function SidebarConversationList({
         })
       }
     },
-    [store, t],
+    [externalStore, store, t],
   )
 
   const handleSwipeTogglePin = useCallback(

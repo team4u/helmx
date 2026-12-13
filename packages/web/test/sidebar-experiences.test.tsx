@@ -201,7 +201,7 @@ test('pinning via row menu, project & date grouping, and trimmed duplicate meta 
 
     // 2) Duplicate profile meta omitted when title === profileLabel ("个人助理")
     const dupRow = findRowByTitle(container, '个人助理')
-    assert.equal(dupRow.querySelector('.sidebar-overview-meta-profile'), null)
+    assert.ok(dupRow.querySelector('.sidebar-overview-meta-profile') === null)
     assert.ok(dupRow.querySelector('time') !== null)
 
     // 3) Pin conversation #1 via ··· menu -> PATCH { pinned: true }
@@ -288,7 +288,7 @@ test('inline rename via double-click, menu, and F2 with IME & Escape guards and 
     await actKey(input1, 'Escape')
     await flushMicrotasks()
     assert.equal(patches.length, 0)
-    assert.equal(container.querySelector('input.sidebar-rename-input'), null)
+    assert.ok(container.querySelector('input.sidebar-rename-input') === null)
     const restoredBtn = container.querySelector<HTMLButtonElement>('button.sidebar-overview-open[title="旧标题"]')!
     assert.ok(document.activeElement === restoredBtn)
 
@@ -533,13 +533,15 @@ test('touch gestures: long-press opens quick menu without click leak; left-swipe
     await flushMicrotasks()
     assert.deepEqual(patches[0], { id: 2, body: { pinned: true } })
 
-    // 4) Full left swipe -> archives conversation #2
+    // 4) Full left swipe -> archives conversation #2 via unified executeSingleArchiveWithUndo (includes Undo toast)
     await dispatchTouch(targetRow, 'touchstart', 200, 120)
     await dispatchTouch(targetRow, 'touchmove', 90, 121)
     assert.ok(container.querySelector('.sidebar-swipe-left.is-ready') !== null)
     await dispatchTouch(targetRow, 'touchend', 90, 121)
     await flushMicrotasks()
     assert.deepEqual(patches[1], { id: 2, body: { tags: [ARCHIVED_TAG] } })
+    const archiveNotice = store.getNotices().find((n) => n.tag === 'archive-single:2')
+    assert.ok(archiveNotice?.action !== undefined && archiveNotice.action.label === '撤销')
   } finally {
     fetchStub.restore()
   }

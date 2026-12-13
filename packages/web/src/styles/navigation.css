@@ -757,10 +757,6 @@
   flex: 1;
   min-width: 0;
 }
-.sidebar-rename-input .helmx-input-field:focus-visible {
-  outline: none;
-  box-shadow: none;
-}
 
 .btn.sidebar-group-batch-check {
   width: 22px;
