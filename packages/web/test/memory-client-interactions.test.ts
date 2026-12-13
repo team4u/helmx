@@ -56,7 +56,11 @@ describe("memory-client-interactions", () => {
   }
 
   interface NotifyCall { message: string; tone: string }
-  function context(callAction: ClientContext['callAction'], notifications: NotifyCall[] = []): ClientContext {
+  function context(
+    callAction: ClientContext['callAction'],
+    notifications: NotifyCall[] = [],
+    locale: ClientContext['locale'] = 'en',
+  ): ClientContext {
     return {
       pluginId: 'builtin:memory', callAction,
       fetchRoute: async () => { throw new Error('fetchRoute not implemented in test stub') },
@@ -66,14 +70,14 @@ describe("memory-client-interactions", () => {
       notify: (message, tone = 'info') => { notifications.push({ message, tone }) },
       getPluginDoc: async () => undefined, getPluginSessionDoc: async () => undefined,
       theme: 'dark',
-      locale: 'en',
+      locale,
       translate: (text) => (typeof text === 'string' ? text : ''),
     }
   }
 
-  async function mount(callAction: ClientContext['callAction']) {
+  async function mount(callAction: ClientContext['callAction'], locale: ClientContext['locale'] = 'en') {
     const notifications: NotifyCall[] = []
-    let activeContext = context(callAction, notifications)
+    let activeContext = context(callAction, notifications, locale)
     const host = document.createElement('div')
     document.body.appendChild(host)
     const root = createRoot(host)
@@ -722,6 +726,120 @@ describe("memory-client-interactions", () => {
       await act(async () => { confirmDeleteBtn.click() })
       assert.equal(topicsStore.has('ci-rules'), false, '确认后删除主题')
       assert.equal(await editorValue(ui.host), '# Core\n- Unsaved core draft', '删除当前主题后切回主记忆且仍保留主记忆脏草稿')
+    } finally { ui.unmount() }
+  })
+
+  test('dream 因 agent_turn_model_unsupported 跳过时在中英文下展示 ACP 配置提示，手动触发推送 warning 通知', async () => {
+    const lastRunAt = 1_899_999_000_000
+    const action: ClientContext['callAction'] = async (name, input) => {
+      const id = String((input as { profileId: string }).profileId)
+      if (name === 'get') return memory(id, '原文')
+      if (name === 'dream_status') {
+        return dreamStatus(id, {
+          profiles: [{
+            profileId: id,
+            candidateCount: 3,
+            memoryChars: 20,
+            lastRun: { lastRunAt, ran: false, reason: 'agent_turn_model_unsupported' },
+          }],
+        })
+      }
+      if (name === 'dream') {
+        return { profileId: id, ran: false, reason: 'agent_turn_model_unsupported' }
+      }
+      return {}
+    }
+
+    const uiEn = await mount(action, 'en')
+    try {
+      const notice = uiEn.host.querySelector('.callout.callout-warn .memory-dream-unsupported-notice[role="status"]')
+      assert.ok(notice !== null, '英文环境应渲染 warning Callout 提示')
+      const calloutText = notice.closest('.callout')?.textContent ?? ''
+      assert.match(calloutText, /Dream skipped: ACP model unsupported/)
+      assert.match(calloutText, /external ACP \(agent_turn\) model/)
+      assert.match(calloutText, /builtin:memory/)
+      assert.match(calloutText, /dreamModel/)
+      assert.match(uiEn.host.textContent ?? '', /last run .*: skipped \(external ACP model unsupported\)/)
+      assert.doesNotMatch(uiEn.host.textContent ?? '', /agent_turn_model_unsupported/, '不应直接暴露原始错误枚举给用户')
+
+      await act(async () => { dreamRunButton(uiEn.host).click() })
+      assert.equal(uiEn.notifications.length, 1)
+      assert.equal(uiEn.notifications[0]?.tone, 'warning')
+      assert.match(uiEn.notifications[0]?.message ?? '', /builtin:memory.*dreamModel/)
+    } finally { uiEn.unmount() }
+
+    const uiZh = await mount(action, 'zh-CN')
+    try {
+      const notice = uiZh.host.querySelector('.callout.callout-warn .memory-dream-unsupported-notice[role="status"]')
+      assert.ok(notice !== null, '中文环境应渲染 warning Callout 提示')
+      const calloutText = notice.closest('.callout')?.textContent ?? ''
+      assert.match(calloutText, /已跳过自动整理：ACP 模型不支持/)
+      assert.match(calloutText, /外部 ACP（agent_turn）模型/)
+      assert.match(calloutText, /builtin:memory/)
+      assert.match(calloutText, /dreamModel/)
+      assert.match(uiZh.host.textContent ?? '', /上次整理 .*: 跳过 \(外部 ACP 模型不支持\)/)
+    } finally { uiZh.unmount() }
+  })
+
+  test('agent_turn_model_unsupported 提示在运行中、无 reason 或其他完成/跳过状态下不展示', async () => {
+    const dreamGate = deferred<unknown>()
+    let currentStatus: DreamStatus = dreamStatus('a', {
+      profiles: [{ profileId: 'a', candidateCount: 1, memoryChars: 20 }],
+    })
+    const action: ClientContext['callAction'] = async (name, input) => {
+      const id = String((input as { profileId: string }).profileId)
+      if (name === 'get') return memory(id, '原文')
+      if (name === 'dream_status') return currentStatus
+      if (name === 'dream') return dreamGate.promise
+      return {}
+    }
+
+    // 1. 无 lastRun 时不显示
+    const ui = await mount(action)
+    try {
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, '无 lastRun 时不得展示提示')
+
+      // 2. 已完成状态（ran: true, applied: true）不显示
+      currentStatus = dreamStatus('b', {
+        profiles: [{ profileId: 'b', candidateCount: 0, memoryChars: 20, lastRun: { lastRunAt: 1_899_999_000_000, ran: true, applied: true } }],
+      })
+      await ui.render('b')
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, '已完成状态不得展示提示')
+
+      // 3. 其他跳过原因（no_candidates）不显示
+      currentStatus = dreamStatus('c', {
+        profiles: [{ profileId: 'c', candidateCount: 0, memoryChars: 20, lastRun: { lastRunAt: 1_899_999_000_000, ran: false, reason: 'no_candidates' } }],
+      })
+      await ui.render('c')
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, '其他跳过原因不得展示提示')
+
+      // 4. 后端状态报告该 Profile 正在运行 Dream 时不显示
+      currentStatus = dreamStatus('d', {
+        running: ['d'],
+        profiles: [{ profileId: 'd', candidateCount: 2, memoryChars: 20, lastRun: { lastRunAt: 1_899_999_000_000, ran: false, reason: 'agent_turn_model_unsupported' } }],
+      })
+      await ui.render('d')
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, 'status.running 包含当前角色时不得展示提示')
+
+      // 5. 空闲时展示，手动触发运行中隐藏，运行完成刷新为 applied 后保持隐藏
+      currentStatus = dreamStatus('e', {
+        running: [],
+        profiles: [{ profileId: 'e', candidateCount: 2, memoryChars: 20, lastRun: { lastRunAt: 1_899_999_000_000, ran: false, reason: 'agent_turn_model_unsupported' } }],
+      })
+      await ui.render('e')
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') !== null, '空闲且跳过原因为 agent_turn_model_unsupported 时应展示提示')
+
+      await act(async () => { dreamRunButton(ui.host).click() })
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, '手动触发整理在途时应隐藏提示')
+
+      currentStatus = dreamStatus('e', {
+        running: [],
+        profiles: [{ profileId: 'e', candidateCount: 0, memoryChars: 20, lastRun: { lastRunAt: 1_899_999_100_000, ran: true, applied: true } }],
+      })
+      await act(async () => {
+        dreamGate.resolve({ profileId: 'e', ran: true, applied: true, conflict: false, consumed: 2 })
+      })
+      assert.ok(ui.host.querySelector('.memory-dream-unsupported-notice') === null, '整理完成应用后保持隐藏')
     } finally { ui.unmount() }
   })
 })

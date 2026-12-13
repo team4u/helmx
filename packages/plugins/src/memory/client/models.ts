@@ -9,6 +9,7 @@ export const MAX_TOPIC_CHARS = 8_000
 export const MAX_TOPIC_DESCRIPTION_CHARS = 120
 export const MAX_TOPICS_PER_PROFILE = 32
 export const CORE_TARGET_VALUE = 'MEMORY.md' as const
+export const DREAM_SKIP_REASON_AGENT_TURN_UNSUPPORTED = 'agent_turn_model_unsupported' as const
 
 export interface MemoryTopicSummary {
   topic: string
