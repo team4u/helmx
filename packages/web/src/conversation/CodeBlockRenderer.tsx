@@ -23,6 +23,7 @@ export interface CodeBlockRendererProps {
   conversationId?: number
   chrome?: 'standalone' | 'embedded'
   readOnlyPreview?: boolean
+  disableAutoFold?: boolean
 }
 
 function CodeBlockError({
@@ -74,6 +75,7 @@ export function CodeBlockRenderer({
   conversationId,
   chrome,
   readOnlyPreview,
+  disableAutoFold,
 }: CodeBlockRendererProps): ReactNode {
   const { t } = useWebLocale()
   const { uiContributions, plugins } = usePluginsUi()
@@ -83,7 +85,14 @@ export function CodeBlockRenderer({
     if (chrome === 'embedded') {
       return <SyntaxCode code={code} language={language} />
     }
-    return <StandardCodeBlock language={language} code={code} />
+    return (
+      <StandardCodeBlock
+        language={language}
+        code={code}
+        conversationId={conversationId}
+        disableAutoFold={disableAutoFold === true || readOnlyPreview === true}
+      />
+    )
   }
   const plugin = plugins.find((p) => p.id === match.pluginId)
   const expectedHash =

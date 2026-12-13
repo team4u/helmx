@@ -201,7 +201,7 @@
 }
 
 .helmx-modal-body {
-  padding: 16px;
+  padding: var(--modal-body-pad, 16px);
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -210,7 +210,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: var(--modal-body-gap, 12px);
   box-sizing: border-box;
 }
 
@@ -489,6 +489,7 @@
   font-size: var(--control-font-xs);
   font-weight: 500;
   cursor: pointer;
+  transition: background var(--dur-fast) ease, color var(--dur-fast) ease;
 }
 
 .helmx-modal-minimized-restore:focus-visible {
@@ -519,4 +520,33 @@
 
 .helmx-modal-minimized-close {
   flex-shrink: 0;
+}
+
+@media (max-width: 680px), (pointer: coarse) {
+  .helmx-modal-header-actions,
+  .helmx-modal-window-controls {
+    gap: 8px;
+  }
+  .helmx-modal-header-actions > button,
+  .helmx-modal-window-controls > button {
+    position: relative;
+  }
+  .helmx-modal-header-actions > button::after,
+  .helmx-modal-window-controls > button::after {
+    content: '';
+    position: absolute;
+    inset: -6px -3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .helmx-modal-backdrop,
+  .helmx-modal {
+    animation: none;
+  }
+  .helmx-modal-dock-resizer,
+  .helmx-modal-dock-resizer::after,
+  .helmx-modal-minimized-restore {
+    transition: none;
+  }
 }

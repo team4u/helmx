@@ -81,7 +81,7 @@
 .conversation-outline-origin-icon { color: var(--fg-muted); }
 .conversation-outline-meta { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .conversation-outline-duration { font-size: 11px; color: var(--fg-muted); }
-.conversation-outline-time { font-size: 11px; color: var(--fg-subtle); }
+.conversation-outline-time { font-size: 11px; color: var(--fg-muted); }
 
 .conversation-outline-heading,
 .conversation-outline-assistant,
@@ -104,7 +104,7 @@
 .conversation-outline-heading-h1 { padding-left: 18px; }
 .conversation-outline-heading-h2 { padding-left: 26px; }
 .conversation-outline-heading-h3 { padding-left: 34px; }
-.conversation-outline-heading-marker { font-size: 10px; color: var(--fg-subtle); }
+.conversation-outline-heading-marker { font-size: 10px; color: var(--fg-muted); }
 
 .conversation-outline-divider {
   min-height: 24px;
@@ -116,4 +116,8 @@
   border-bottom: 1px dashed var(--border);
   border-radius: 0;
   margin: 2px 0;
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .conversation-outline-popover { max-height: min(360px, calc(100dvh - 56px)); }
 }

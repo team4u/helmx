@@ -4,7 +4,6 @@
 import { memo, useEffect, useId, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
-  CORE_WORKSPACE_REF_PROVIDER,
   parseLeadingSkillInvocations,
   resolveLocalizedText,
   type ConversationSummary,
@@ -14,6 +13,7 @@ import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import {
+  useOptionalGroupedUi,
   useOptionalPlugins,
   useOptionalSkills,
   useStoreActions,
@@ -21,7 +21,7 @@ import {
 import {
   contextReferenceKey,
   contextReferenceTooltip,
-  parseWorkspaceReferenceTarget,
+  resolveContextReferenceAction,
 } from './context-references.js'
 import { MarkdownView } from './MarkdownView.js'
 import { useOpenWorkspaceFile } from './preview-modal/workspace-file-opener.js'
@@ -90,10 +90,11 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
   onDiscardQueued,
   onPromoteQueued,
 }: TimelineHumanMessageProps) {
-  const { openTarget, pushNotice } = useStoreActions()
+  const { openArtifactPreview, openTarget, pushNotice } = useStoreActions()
   const openFile = useOpenWorkspaceFile()
   const { locale, t } = useWebLocale()
   const plugins = useOptionalPlugins()
+  const groupedUi = useOptionalGroupedUi()
   const [forking, setForking] = useState(false)
   const [withdrawing, setWithdrawing] = useState(false)
   const [discarding, setDiscarding] = useState(false)
@@ -271,32 +272,22 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                 const tooltip = contextReferenceTooltip(ref)
                 const iconName = ref.icon ?? 'file-text'
                 const key = `${contextReferenceKey(ref)}:${idx}`
-                const workspaceTarget =
-                  ref.provider === CORE_WORKSPACE_REF_PROVIDER
-                    ? parseWorkspaceReferenceTarget(ref.id)
-                    : null
-                const targetUrl =
-                  ref.provider !== CORE_WORKSPACE_REF_PROVIDER &&
-                  ref.target !== undefined &&
-                  ref.target !== ''
-                    ? ref.target
-                    : undefined
-                const onClick =
-                  workspaceTarget !== null
-                    ? () => {
-                        void openFile({
-                          conversationId: conversation.id,
-                          path: workspaceTarget.path,
-                          ...(workspaceTarget.startLine !== undefined ? { startLine: workspaceTarget.startLine } : {}),
-                          ...(workspaceTarget.endLine !== undefined ? { endLine: workspaceTarget.endLine } : {}),
-                        })
-                      }
-                    : targetUrl !== undefined
-                      ? () => {
-                          openTarget(targetUrl, { split: true })
-                        }
-                      : undefined
-                if (onClick === undefined) {
+                const action = resolveContextReferenceAction(ref, plugins, groupedUi)
+                if (action.kind === 'target' && action.unavailable) {
+                  return (
+                    <span
+                      key={key}
+                      className="msg-human-file-chip msg-human-file-chip-static msg-human-file-chip-unavailable"
+                      role="link"
+                      aria-disabled="true"
+                      title={t('conv.attachment.targetUnavailable', { target: action.target })}
+                    >
+                      <HelmxIcon name={iconName} size={11} />
+                      <span className="msg-human-file-chip-label">{ref.label}</span>
+                    </span>
+                  )
+                }
+                if (action.kind === 'static') {
                   return (
                     <span
                       key={key}
@@ -307,6 +298,28 @@ export const TimelineHumanMessage = memo(function TimelineHumanMessage({
                       <span className="msg-human-file-chip-label">{ref.label}</span>
                     </span>
                   )
+                }
+                const onClick = (ev: React.MouseEvent<HTMLButtonElement>) => {
+                  const pinned = ev.metaKey || ev.ctrlKey
+                  if (action.kind === 'workspace') {
+                    void openFile({
+                      conversationId: conversation.id,
+                      path: action.file.path,
+                      ...(action.file.startLine !== undefined ? { startLine: action.file.startLine } : {}),
+                      ...(action.file.endLine !== undefined ? { endLine: action.file.endLine } : {}),
+                      ...(pinned ? { mode: 'pinned' as const } : {}),
+                    })
+                    return
+                  }
+                  if (action.kind === 'artifact') {
+                    openArtifactPreview({
+                      artifactId: action.artifactId,
+                      conversationId: conversation.id,
+                      ...(pinned ? { mode: 'pinned' as const } : {}),
+                    })
+                    return
+                  }
+                  openTarget(action.target, pinned ? { tabMode: 'pinned', history: 'push' } : { split: true })
                 }
                 return (
                   <button

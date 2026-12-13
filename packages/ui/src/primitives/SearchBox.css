@@ -125,3 +125,16 @@ input[type="search"]::-moz-search-clear-button {
     flex: 1 1 100%;
   }
 }
+
+@media (pointer: coarse) {
+  .search-box-clear {
+    width: 28px;
+    height: 28px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-box {
+    transition: none;
+  }
+}

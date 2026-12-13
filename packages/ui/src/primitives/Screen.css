@@ -82,6 +82,10 @@
   }
 }
 
+.pane-title-btn:active {
+  background: var(--bg-active);
+}
+
 .pane-title-popover {
   width: min(360px, calc(100vw - 24px));
   padding: 12px 14px;
@@ -123,7 +127,7 @@
 }
 
 .screen-pane {
-  --screen-gutter: 24px;
+  min-width: 0;
 }
 
 .screen-host-toolbar-slot {
@@ -181,7 +185,6 @@
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  --screen-gutter: 24px;
 }
 
 .screen-host-body > .callout {
@@ -211,7 +214,7 @@
 .screen-container {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: var(--screen-gap, 14px);
   width: 100%;
   box-sizing: border-box;
 }
@@ -219,7 +222,7 @@
 .screen-container[data-screen-layout="contained"] {
   max-width: 1480px;
   margin: 0 auto;
-  padding: 20px var(--screen-gutter, 24px) 28px;
+  padding: var(--screen-pad-y, 20px) var(--screen-gutter, 24px) calc(var(--screen-pad-y, 20px) + 8px);
 }
 
 /* 全出血全屏视图（<Screen layout="full-bleed">）：释放舞台宽限与留白 */
@@ -312,6 +315,10 @@
   .screen-section-toggle:hover {
     background: var(--bg-hover);
   }
+}
+
+.screen-section-toggle:active {
+  background: var(--bg-active);
 }
 
 .screen-section-toggle:focus-visible {
@@ -628,4 +635,10 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .screen-section-toggle {
+    transition: none;
+  }
 }

@@ -138,6 +138,9 @@ export function matchesElementEntryId(el: HTMLElement, targetId: string): boolea
 
 function isTimelineItemReleased(item: TimelineItem, releasedEntryIds: ReadonlySet<string>): boolean {
   if (releasedEntryIds.has(timelineAnchorId(item))) return true
+  if (item.kind === 'assistant') {
+    return item.entryIds.some((id) => releasedEntryIds.has(id))
+  }
   if (item.kind === 'plugin-card' && item.entries !== undefined) {
     return item.entries.some((entry) => releasedEntryIds.has(entry.id))
   }
