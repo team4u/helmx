@@ -372,6 +372,20 @@ export interface ProviderDefaultCandidate {
   label: string
 }
 
+/** Returns the owner only when the model reference resolves through the loaded model directory. */
+export function resolveKnownModelProviderId(
+  modelRef: string | undefined,
+  catalogModels: ReadonlyArray<ModelDescriptor>,
+  modelTiers: ReadonlyArray<{ id: string; model: string }> = [],
+): string | undefined {
+  const ref = modelRef?.trim() ?? ''
+  if (ref === '') return undefined
+  const tierId = ref.startsWith('tier/') ? ref.slice('tier/'.length) : undefined
+  const resolvedRef = tierId === undefined ? ref : modelTiers.find((tier) => tier.id === tierId)?.model
+  if (!resolvedRef) return undefined
+  return catalogModels.find((model) => model.id.toLowerCase() === resolvedRef.toLowerCase())?.provider
+}
+
 /**
  * Returns enabled & available models under a provider that can be pinned as global default.
  * Unconfigured/unavailable or disabled models are excluded to match kernel `models.default` validation.

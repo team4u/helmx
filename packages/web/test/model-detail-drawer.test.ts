@@ -653,11 +653,11 @@ test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates 
   const origSetDefaultModel = assetsApi.setDefaultModel
   const origRefreshModels = assetsApi.refreshModels
   const origTestProvider = assetsApi.testProvider
-  assetsApi.setDefaultModel = (async (model: string) => {
+  assetsApi.setDefaultModel = async (model = '') => {
     defaultCalls.push(model)
-    return { defaultModel: model, defaultThinkingLevel: 'medium' }
-  }) as typeof assetsApi.setDefaultModel
-  assetsApi.testProvider = (async (provider: string) => {
+    return { ok: true, defaultModel: model, defaultThinkingLevel: 'medium', modelThinkingLevels: {} }
+  }
+  assetsApi.testProvider = async (provider) => {
     testProviderCalls.push(provider)
     return {
       provider,
@@ -670,16 +670,18 @@ test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates 
       protocol: 'dynamic',
       message: 'Connected; 1 dynamic models available.',
     }
-  }) as typeof assetsApi.testProvider
-  assetsApi.refreshModels = (async (providers?: string[]) => {
+  }
+  const model = { provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true }
+  assetsApi.refreshModels = async (providers) => {
     refreshCalls.push(providers)
     return {
-      models: [
-        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
-      ],
-      refreshed: ['openrouter'],
+      providers: providers ?? [],
+      aborted: false,
+      errors: {},
+      models: [model],
+      providerCatalog: [{ id: 'openrouter', name: 'OpenRouter', dynamic: true, modelCount: 1, authMethods: [] }],
     }
-  }) as typeof assetsApi.refreshModels
+  }
 
   const mounted = await mountWithTestStore(
     drawerEl({
@@ -703,8 +705,8 @@ test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates 
       locale: 'en',
       modelDefaults: { defaultModel: '' },
       models: [
-        { id: 'openrouter/anthropic/claude-3.7-sonnet', provider: 'openrouter', modelId: 'anthropic/claude-3.7-sonnet', available: true },
-        { id: 'openrouter/openai/gpt-4o', provider: 'openrouter', modelId: 'openai/gpt-4o', available: false },
+        { ...model, id: 'openrouter/anthropic/claude-3.7-sonnet', thinkingLevels: ['off'] },
+        { id: 'openrouter/openai/gpt-4o', provider: 'openrouter', modelId: 'openai/gpt-4o', available: false, thinkingLevels: ['off'] },
       ],
     },
   )
@@ -748,10 +750,93 @@ test('Direction 9: ModelDetailDrawer renders guided 4-step checklist, validates 
   }
 })
 
+test('ModelDetailDrawer: a different provider default does not complete the current provider setup guide', async () => {
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'anthropic',
+        name: 'Anthropic',
+        configured: false,
+        modelsCount: 1,
+        models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true }],
+      },
+    }),
+    {
+      modelDefaults: { defaultModel: 'openai/gpt-4o' },
+      models: [
+        { id: 'openai/gpt-4o', provider: 'openai', modelId: 'gpt-4o', available: true, thinkingLevels: ['off'] },
+      ],
+    },
+  )
+  try {
+    const defaultStep = mounted.container.querySelector('[data-step-id="default"]')
+    assert.ok(defaultStep)
+    assert.equal(defaultStep.getAttribute('data-step-status'), 'pending')
+    assert.doesNotMatch(mounted.container.textContent ?? '', /Current: openai\/gpt-4o/)
+  } finally {
+    await mounted.unmount()
+  }
+})
+
+test('ModelDetailDrawer: a tier default completes setup only when its target resolves to this provider in the catalog', async () => {
+  const catalogModel = {
+    id: 'anthropic/claude-3-7-sonnet',
+    provider: 'anthropic',
+    modelId: 'claude-3-7-sonnet',
+    available: true,
+    thinkingLevels: ['off'],
+  }
+  const tierDefaults = {
+    defaultModel: 'tier/primary',
+    modelTiers: [{ id: 'primary', model: catalogModel.id, available: true }],
+  }
+  const mounted = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'anthropic',
+        name: 'Anthropic',
+        configured: true,
+        modelsCount: 1,
+        models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true }],
+      },
+    }),
+    { modelDefaults: tierDefaults, models: [catalogModel] },
+  )
+  try {
+    const defaultStep = mounted.container.querySelector('[data-step-id="default"]')
+    assert.ok(defaultStep)
+    assert.equal(defaultStep.getAttribute('data-step-status'), 'done')
+    assert.match(mounted.container.textContent ?? '', /Current: tier\/primary/)
+  } finally {
+    await mounted.unmount()
+  }
+
+  const unknownTier = await mountWithTestStore(
+    drawerEl({
+      provider: {
+        id: 'anthropic',
+        name: 'Anthropic',
+        configured: true,
+        modelsCount: 1,
+        models: [{ id: 'claude-3-7-sonnet', name: 'Claude 3.7 Sonnet', enabled: true }],
+      },
+    }),
+    { modelDefaults: { defaultModel: 'tier/retired' }, models: [catalogModel] },
+  )
+  try {
+    const defaultStep = unknownTier.container.querySelector('[data-step-id="default"]')
+    assert.ok(defaultStep)
+    assert.equal(defaultStep.getAttribute('data-step-status'), 'current')
+    assert.doesNotMatch(unknownTier.container.textContent ?? '', /Current: tier\/retired/)
+  } finally {
+    await unknownTier.unmount()
+  }
+})
+
 test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and explicitly surfaces unsupported protocol results', async () => {
   const events: string[] = []
   const origTestProvider = assetsApi.testProvider
-  assetsApi.testProvider = (async (provider: string) => {
+  assetsApi.testProvider = async (provider) => {
     events.push(`test:${provider}`)
     return {
       provider,
@@ -763,7 +848,7 @@ test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and
       protocol: 'bedrock-converse-stream',
       message: `Provider '${provider}' uses 'bedrock-converse-stream' without a standardized read-only model catalog endpoint.`,
     }
-  }) as typeof assetsApi.testProvider
+  }
 
   const mounted = await mountWithTestStore(
     drawerEl({
@@ -793,7 +878,7 @@ test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and
     // 2. Whitespace-only Save & test rejects pre-save, preserves saveError, never invokes testProvider
     await actType(container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, '   ')
     await actClick(buttonByText(container, 'Save & test')!)
-    assert.deepEqual(events, [])
+    assert.ok(events.length === 0)
     assert.match(container.textContent ?? '', /whitespace/i)
 
     // 3. Valid key + failing save stops Save & test cleanly, preserves saveError, and never triggers testProvider
@@ -818,7 +903,7 @@ test('Direction 9 (#99): ModelDetailDrawer handles unconfigured Save & test, and
     try {
       await actType(mountedFail.container.querySelector<HTMLInputElement>('input#model-drawer-api-key')!, 'aws-key-123')
       await actClick(buttonByText(mountedFail.container, 'Save & test')!)
-      assert.deepEqual(events, [])
+      assert.ok(events.length === 0)
       assert.match(mountedFail.container.textContent ?? '', /Credential store write failed/)
 
       // Recovery: retrying once save succeeds proceeds to test
