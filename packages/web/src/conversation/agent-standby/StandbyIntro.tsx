@@ -15,7 +15,11 @@ import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts
 import { focusComposerInput } from '../composer-controller.js'
 import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
-import { isCoarseTouchViewport, type StandbyProfileOption } from '../standby-model.js'
+import {
+  isCoarseTouchViewport,
+  type StandbyModelReadiness,
+  type StandbyProfileOption,
+} from '../standby-model.js'
 import {
   presetOfTemplate,
   selectEmptyPinnedStarters,
@@ -32,7 +36,7 @@ export interface StandbyIntroProps {
   label: string
   isSplit?: boolean
   profile: Profile
-  showZeroModelCta: boolean
+  modelReadiness: StandbyModelReadiness
   canSwitchProfile: boolean
   currentRemoteNodeId: string | null
   standbyProfileOptions: ReadonlyArray<StandbyProfileOption>
@@ -52,7 +56,7 @@ export function StandbyIntro({
   label,
   isSplit,
   profile,
-  showZeroModelCta,
+  modelReadiness,
   canSwitchProfile,
   currentRemoteNodeId,
   standbyProfileOptions,
@@ -88,6 +92,8 @@ export function StandbyIntro({
   }, [panel])
 
   const pinnedStarters = selectEmptyPinnedStarters(profile.starters)
+  const showModelCta = modelReadiness !== 'ready'
+  const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
     <>
@@ -105,17 +111,21 @@ export function StandbyIntro({
         />
         <span className="agent-standby-intro-hint">{t('composer.standby.introHint')}</span>
       </div>
-      {showZeroModelCta ? (
+      {showModelCta ? (
         <div className="callout callout-warn" role="status">
           <HelmxIcon name="alert-triangle" size={14} />
           <Stack gap="xs" className="flex-1">
-            <strong>{t('composer.standby.noModelsTitle')}</strong>
-            <span className="callout-text">{t('composer.standby.noModelsHint')}</span>
+            <strong>
+              {t(isNoDefaultModelCta ? 'composer.standby.noDefaultModelTitle' : 'composer.standby.noModelsTitle')}
+            </strong>
+            <span className="callout-text">
+              {t(isNoDefaultModelCta ? 'composer.standby.noDefaultModelHint' : 'composer.standby.noModelsHint')}
+            </span>
             <div>
               <Button
                 variant="primary"
                 size="xs"
-                icon="key"
+                icon={isNoDefaultModelCta ? 'sliders' : 'key'}
                 onClick={() =>
                   openTarget(
                     { kind: 'models' },
@@ -125,7 +135,7 @@ export function StandbyIntro({
                   )
                 }
               >
-                {t('composer.standby.configureModels')}
+                {t(isNoDefaultModelCta ? 'composer.standby.setDefaultModel' : 'composer.standby.configureModels')}
               </Button>
             </div>
           </Stack>
@@ -165,7 +175,7 @@ export function StandbyIntro({
           })}
         </div>
       ) : null}
-      {!showZeroModelCta ? (
+      {!showModelCta ? (
         <div className="agent-standby-shortcuts" aria-label={t('composer.standby.shortcutsAria')}>
           {canSwitchProfile ? (
             <span className="agent-standby-shortcut-item">

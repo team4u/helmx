@@ -205,7 +205,18 @@ describe('agent-standby-commands', () => {
     assert.equal(readInputText(textarea(MAIN_LABEL)), 'r1 正文')
   })
 
-  test('anchored configuration locking: model/env immutable, text editable for retry', async () => {
+  test('anchored configuration: starting env stays locked, model remains patchable in place, empty retry is disabled, and Start over / SSE progress release the anchor', async () => {
+    state.modelsOverride = {
+      models: [
+        { provider: 'faux', modelId: 'glm-4.6', available: true },
+        { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true },
+      ],
+      thinkingLevels: {
+        'faux/glm-4.6': ['off', 'low', 'high'],
+        'anthropic/claude-opus-4-6': ['off', 'high'],
+      },
+      defaultModel: 'faux/glm-4.6',
+    }
     state.submitFailures = 1
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const input = textarea(MAIN_LABEL)
@@ -213,8 +224,28 @@ describe('agent-standby-commands', () => {
     await sendEnter(input)
     await waitForCondition(() => document.body.textContent?.includes('Conversation #9 created') === true)
     assert.ok(document.body.textContent?.includes('Conversation #9 created'))
-    assert.equal(document.querySelector<HTMLButtonElement>('button.composer-model-button')?.disabled, true)
-    assert.equal(buttonByText(document, /^Custom$/).disabled, true)
+    assert.equal(buttonByText(document, /^Custom$/).disabled, true, 'starting env stays locked once created')
+    const modelBtn = document.querySelector<HTMLButtonElement>('button.composer-model-button')!
+    assert.equal(modelBtn.disabled, false, 'model picker stays enabled so user can fix model errors without deadlock')
+
+    // Clearing text disables Retry button (no silent invalid no-op)
+    typeText(input, '')
+    await settle()
+    const retryBtn = document.querySelector<HTMLButtonElement>('.agent-standby-error button:not([aria-label="Close"])')!
+    assert.ok(retryBtn !== null)
+    assert.equal(retryBtn.disabled, true, 'Retry disables when draft has no content')
+
+    // Changing model while anchored patches conversation #9 immediately and clears stale error
+    await actClick(modelBtn)
+    await settle()
+    const opusMain = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) =>
+      b.textContent?.includes('claude-opus-4-6'),
+    )!
+    assert.ok(opusMain !== undefined)
+    await actClick(opusMain)
+    await waitForCondition(() => state.patchCalls.length === 1)
+    assert.deepEqual(state.patchCalls[0], { id: 9, body: { model: 'anthropic/claude-opus-4-6' } })
+    assert.ok(document.querySelector('.agent-standby-error') === null, 'switching model clears stale send error')
 
     typeText(input, '（已修正）')
     await sendEnter(input)
@@ -222,6 +253,54 @@ describe('agent-standby-commands', () => {
     assert.equal(state.createCalls.length, 1)
     assert.equal(state.submitCalls.length, 2)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'conversation', conversationId: 9 })
+  })
+
+  test('anchored standby escape hatches: Start over, /new, and SSE progressed/deleted conversation detach the stale anchor', async () => {
+    state.submitFailures = 2
+    await mountStandbyApp('#/a/assistant')
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const input = textarea(MAIN_LABEL)
+    typeText(input, '锚定后重新开始')
+    await sendEnter(input)
+    await waitForCondition(() => document.querySelector('.agent-standby-anchored') !== null)
+    assert.equal(getStandbyDraft(key).conversationId, 9)
+
+    // 1. Start over releases anchor while preserving authored text
+    await actClick(buttonByText(document, /^Start over$/))
+    await settle()
+    assert.equal(getStandbyDraft(key).conversationId, undefined)
+    assert.ok(document.querySelector('.agent-standby-anchored') === null)
+    assert.equal(readInputText(input), '锚定后重新开始')
+
+    // 2. Re-anchor (#10), then /new clears both text and conversationId
+    await sendEnter(input)
+    await waitForCondition(() => getStandbyDraft(key).conversationId === 10)
+    typeText(input, '/new')
+    await sendEnter(input, 2)
+    await settle()
+    assert.equal(getStandbyDraft(key).conversationId, undefined)
+    assert.equal(getStandbyDraft(key).text, '')
+    assert.ok(document.querySelector('.agent-standby-anchored') === null)
+
+    // 3. Re-anchor (#11), then SSE reports #11 progressed elsewhere -> auto-detaches stale anchor
+    state.submitFailures = 1
+    typeText(input, '别处已回复')
+    await sendEnter(input)
+    await waitForCondition(() => getStandbyDraft(key).conversationId === 11)
+    typeText(input, '')
+    await settle()
+    const created11 = state.conversations.find((c) => c.id === 11)!
+    assert.ok(created11 !== undefined)
+    await act(async () => {
+      const { sendStandbySseEvent } = await import('./helpers/standby-app-harness.js')
+      sendStandbySseEvent({
+        type: 'conversation.upsert',
+        conversation: { ...created11, completionSeq: 1, title: '认识Helmx个人助理' },
+      })
+    })
+    await waitForCondition(() => document.querySelector('.agent-standby-anchored') === null)
+    assert.equal(getStandbyDraft(key).conversationId, undefined)
+    assert.ok(document.querySelector('.agent-standby-error') === null)
   })
 
   test('logout during create wait: releases draft and voids in-flight response', async () => {

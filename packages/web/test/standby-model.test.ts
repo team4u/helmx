@@ -16,6 +16,7 @@ import {
   buildStandbyProfileOptions,
   clearStandbyDraft,
   clearStandbyFocusRequest,
+  detachAnchoredStandbyDraft,
   executeStandbySend,
   filterStandbyProfileOptions,
   formatStandbyBoundModelShort,
@@ -24,11 +25,15 @@ import {
   getStandbyFocusRequest,
   inheritedEnvOf,
   initialStandbyProfileActiveIndex,
+  isAnchoredConversationProgressed,
   mergeStandbyDraftAppendText,
+  reconcileAnchoredStandbyDrafts,
+  releaseStandbyAnchor,
   requestStandbyFocus,
   resetEnvStandbyDraft,
   resetStandbyDrafts,
   resolveStandbyModelDefaultEnv,
+  resolveStandbyModelReadiness,
   setStandbyDraftInputMeta,
   shouldAutoFocusStandbyTextarea,
   standbyDirtyDraftKeys,
@@ -1087,5 +1092,140 @@ describe("standby-model", () => {
       cwd: '/work/custom',
       model: 'acp/remote-codex/o3',
     })
+  })
+
+  test('resolveStandbyModelReadiness distinguishes unknown catalog, no usable models, no default model, and ready', () => {
+    assert.equal(
+      resolveStandbyModelReadiness({
+        catalogLoaded: false,
+        hasUsableModel: false,
+        effectiveModel: undefined,
+        nextTurnModel: undefined,
+      }),
+      'ready',
+    )
+    assert.equal(
+      resolveStandbyModelReadiness({
+        catalogLoaded: true,
+        hasUsableModel: false,
+        effectiveModel: undefined,
+        nextTurnModel: undefined,
+      }),
+      'no-usable-models',
+    )
+    assert.equal(
+      resolveStandbyModelReadiness({
+        catalogLoaded: true,
+        hasUsableModel: true,
+        effectiveModel: undefined,
+        nextTurnModel: undefined,
+      }),
+      'no-default-model',
+    )
+    assert.equal(
+      resolveStandbyModelReadiness({
+        catalogLoaded: true,
+        hasUsableModel: true,
+        effectiveModel: 'magpie/auto/glm-5.4',
+        nextTurnModel: undefined,
+      }),
+      'ready',
+    )
+    assert.equal(
+      resolveStandbyModelReadiness({
+        catalogLoaded: true,
+        hasUsableModel: true,
+        effectiveModel: undefined,
+        nextTurnModel: 'magpie/auto/glm-5.4',
+      }),
+      'ready',
+    )
+  })
+
+  test('executeStandbySend preflight blocks before create when catalog is known and no baseline or next-turn model is configured', async () => {
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const log = makeLog()
+    updateStandbyDraft(key, { text: '未配默认模型首发' })
+    const res = await executeStandbySend(key, 'assistant', makeDeps(log), enT, undefined, { known: true })
+    assert.equal(res, 'failed')
+    assert.equal(log.creates.length, 0, 'never creates an empty zombie conversation when unconfigured')
+    assert.equal(getStandbyDraft(key).conversationId, undefined)
+    assert.ok(getStandbyDraft(key).error !== null)
+    assert.equal(log.errors.length, 1)
+
+    // Providing a one-turn model override satisfies preflight without a global default
+    updateStandbyDraft(key, { nextTurnModel: 'faux/glm-4.6' })
+    const ok = await executeStandbySend(key, 'assistant', makeDeps(log), enT, undefined, { known: true })
+    assert.equal(ok, 'sent')
+    assert.equal(log.creates.length, 1)
+    assert.equal(log.submits.length, 1)
+  })
+
+  test('thinkingLevelSynced avoids redundant patchThinkingLevel on retry after patch already succeeded', async () => {
+    const key = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const log = makeLog()
+    log.failures.submit = new Error('transient submit error')
+    updateStandbyDraft(key, { text: '带思考档位', model: 'faux/glm-4.6', thinkingLevel: 'high' })
+    assert.equal(await run(key, 'assistant', makeDeps(log)), 'failed')
+    assert.equal(log.patches.length, 1)
+    assert.equal(getStandbyDraft(key).thinkingLevelSynced, true)
+
+    assert.equal(await run(key, 'assistant', makeDeps(log)), 'sent')
+    assert.equal(log.patches.length, 1, 'retry skips already-synced thinkingLevel patch')
+    assert.equal(log.submits.length, 2)
+  })
+
+  test('anchor lifecycle helpers: releaseStandbyAnchor, detachAnchoredStandbyDraft, and reconcileAnchoredStandbyDrafts', () => {
+    const emptyKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const textKey = standbyDraftKey({ panel: 'split', profileId: 'assistant' })
+    const sendingKey = standbyDraftKey({ panel: 'primary', profileId: 'coder' })
+
+    updateStandbyDraft(emptyKey, { conversationId: 7, error: 'no model configured' })
+    updateStandbyDraft(textKey, {
+      conversationId: 7,
+      text: 'keep my draft',
+      uploaded: [{ artifactId: 'art-7', name: 'a.txt', size: 1, mimeType: 'text/plain' }],
+      error: 'no model configured',
+    })
+    updateStandbyDraft(sendingKey, { conversationId: 7, text: 'in flight', sending: true })
+
+    assert.equal(isAnchoredConversationProgressed({ completionSeq: 0, status: 'idle', pendingAskCount: 0 }), false)
+    assert.equal(isAnchoredConversationProgressed({ completionSeq: 1, status: 'idle', pendingAskCount: 0 }), true)
+    assert.equal(isAnchoredConversationProgressed({ completionSeq: 0, status: 'working', pendingAskCount: 0 }), true)
+
+    assert.equal(detachAnchoredStandbyDraft(7), true)
+    assert.equal(getStandbyDraft(emptyKey).conversationId, undefined)
+    assert.equal(getStandbyDraft(emptyKey).error, null)
+    assert.equal(getStandbyDraft(textKey).conversationId, undefined)
+    assert.equal(getStandbyDraft(textKey).text, 'keep my draft', 'preserves authored text on detach')
+    assert.deepEqual(getStandbyDraft(textKey).uploaded, [], 'clears artifacts bound to detached conversation')
+    assert.equal(getStandbyDraft(textKey).error, null)
+    assert.equal(getStandbyDraft(sendingKey).conversationId, 7, 'never detaches an in-flight sending draft')
+
+    // Manual Start over via releaseStandbyAnchor
+    updateStandbyDraft(textKey, { conversationId: 12, text: 'manual reset', error: 'err' })
+    assert.equal(releaseStandbyAnchor(textKey), true)
+    assert.equal(getStandbyDraft(textKey).conversationId, undefined)
+    assert.equal(getStandbyDraft(textKey).text, 'manual reset')
+    assert.equal(getStandbyDraft(textKey).error, null)
+
+    // Snapshot reconciliation detaches both deleted and progressed anchors while keeping idle empty shells
+    const idleKey = standbyDraftKey({ panel: 'primary', profileId: 'assistant' })
+    const goneKey = standbyDraftKey({ panel: 'split', profileId: 'coder' })
+    updateStandbyDraft(idleKey, { conversationId: 20, text: 'still empty shell' })
+    updateStandbyDraft(goneKey, { conversationId: 21, error: 'deleted while offline' })
+    updateStandbyDraft(textKey, { conversationId: 22, text: 'progressed elsewhere' })
+    assert.equal(
+      reconcileAnchoredStandbyDrafts([
+        { id: 20, completionSeq: 0, status: 'idle', pendingAskCount: 0 },
+        { id: 22, completionSeq: 1, status: 'idle', pendingAskCount: 0 },
+      ]),
+      true,
+    )
+    assert.equal(getStandbyDraft(idleKey).conversationId, 20, 'idle empty shell stays anchored')
+    assert.equal(getStandbyDraft(goneKey).conversationId, undefined, 'deleted conversation anchor clears')
+    assert.equal(getStandbyDraft(goneKey).error, null)
+    assert.equal(getStandbyDraft(textKey).conversationId, undefined, 'progressed conversation anchor detaches')
+    assert.equal(getStandbyDraft(textKey).text, 'progressed elsewhere')
   })
 })

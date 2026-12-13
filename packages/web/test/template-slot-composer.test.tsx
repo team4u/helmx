@@ -99,6 +99,7 @@ function makeStore(overrides: TestStoreOverrides = {}) {
   const store = makeTestStore({
     profiles: [notesProfile],
     models: defaultModels,
+    modelDefaults: { defaultModel: 'openai/gpt-5' },
     nodes: [{ id: 'local', kind: 'local', online: true }],
     primaryTarget: { kind: 'agent', profileId: 'notes' },
     rightTarget: null,

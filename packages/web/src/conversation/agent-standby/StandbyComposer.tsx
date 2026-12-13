@@ -31,7 +31,9 @@ import { mergeContextReferences, removeContextReference } from '../context-refer
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
 import { StandbyEnvBar, StandbyModelPicker } from '../StandbyControls.js'
 import {
+  clearStandbyDraft,
   getStandbyDraft,
+  releaseStandbyAnchor,
   resolveStandbyEffectiveModel,
   setStandbyDraftInputMeta,
   updateStandbyDraft,
@@ -272,28 +274,53 @@ export function StandbyComposer({
                 <span className="agent-standby-anchored-text">
                   {t('composer.standby.anchoredNotice', { id: draft.conversationId })}
                 </span>
-                <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
-                  <Button
-                    size="sm"
-                    onClick={() => {
-                      if (draft.conversationId === undefined) return
-                      openTarget(
-                        { kind: 'conversation', conversationId: draft.conversationId },
-                        isSplit ? { split: true } : undefined,
-                      )
-                    }}
-                  >
-                    {t('composer.standby.viewConversation')}
-                  </Button>
-                </Tooltip>
+                <div className="agent-standby-callout-actions">
+                  <Tooltip content={t('composer.standby.startOverHint')} side="top">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={draft.sending}
+                      onClick={() => {
+                        releaseStandbyAnchor(draftKey)
+                      }}
+                    >
+                      {t('composer.standby.startOver')}
+                    </Button>
+                  </Tooltip>
+                  <Tooltip content={t('composer.standby.openCreatedInPanel')} side="top">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        if (draft.conversationId === undefined) return
+                        const targetConversationId = draft.conversationId
+                        if (!hasContent) clearStandbyDraft(draftKey)
+                        openTarget(
+                          { kind: 'conversation', conversationId: targetConversationId },
+                          isSplit ? { split: true } : undefined,
+                        )
+                      }}
+                    >
+                      {t('composer.standby.viewConversation')}
+                    </Button>
+                  </Tooltip>
+                </div>
               </div>
             ) : null}
             {draft.error !== null ? (
               <div className="agent-standby-error callout callout-error" role="alert">
                 <span className="agent-standby-error-text">{draft.error}</span>
-                <Button size="sm" disabled={draft.sending} onClick={onSend}>
-                  {t('common.retry')}
-                </Button>
+                <div className="agent-standby-callout-actions">
+                  <Button size="sm" disabled={sendDisabled} onClick={handleSend}>
+                    {t('common.retry')}
+                  </Button>
+                  <IconButton
+                    size="sm"
+                    variant="ghost"
+                    icon={<HelmxIcon name="x" size={12} />}
+                    label={t('common.close')}
+                    onClick={() => updateStandbyDraft(draftKey, { error: null })}
+                  />
+                </div>
               </div>
             ) : null}
           </>
@@ -319,7 +346,8 @@ export function StandbyComposer({
             draft={draft}
             profile={profile}
             modelDefaults={modelDefaults}
-            disabled={configLocked}
+            anchoredConversation={anchoredConversation}
+            disabled={busy}
             isSplit={isSplit}
             onReturnFocus={wiring.returnFocusToTextarea}
           />

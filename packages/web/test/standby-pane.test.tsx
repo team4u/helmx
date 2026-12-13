@@ -66,6 +66,7 @@ function makeStandbyStore(overrides: TestStoreOverrides = {}) {
   const store = makeTestStore({
     profiles: twoProfiles,
     models: defaultModels,
+    modelDefaults: { defaultModel: 'openai/gpt-5' },
     nodes: [
       { id: 'local', kind: 'local', online: true },
       { id: 'remote-1', kind: 'byom', online: true },
@@ -537,9 +538,18 @@ describe('standby-pane UX', () => {
 
     // Zero usable models -> hides hints strip while showing onboarding CTA
     stubMatchMedia(() => false)
-    const zeroRoot = await mountStandby(makeStandbyStore({ models: [] }))
+    const zeroRoot = await mountStandby(makeStandbyStore({ models: [], modelDefaults: {} }))
     assert.ok(zeroRoot.host.querySelector('.callout-warn') !== null)
+    assert.match(zeroRoot.host.querySelector('.callout-warn')?.textContent ?? '', /No available models configured yet/)
     assert.ok(zeroRoot.host.querySelector('.agent-standby-shortcuts') === null)
+    cleanup()
+
+    // Usable models exist but no default model selected -> shows default-model CTA and hides hints strip
+    stubMatchMedia(() => false)
+    const noDefaultRoot = await mountStandby(makeStandbyStore({ models: defaultModels, modelDefaults: {} }))
+    assert.ok(noDefaultRoot.host.querySelector('.callout-warn') !== null)
+    assert.match(noDefaultRoot.host.querySelector('.callout-warn')?.textContent ?? '', /No default model selected yet/)
+    assert.ok(noDefaultRoot.host.querySelector('.agent-standby-shortcuts') === null)
     cleanup()
 
     // Split panel dispatches open-shortcuts with panel='split' and switches profile within split pane

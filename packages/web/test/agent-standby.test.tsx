@@ -329,15 +329,26 @@ describe('agent-standby', () => {
   })
 
   test('model selection restores defaults: create carries no model after reset', async () => {
+    state.modelsOverride = {
+      models: [
+        { provider: 'faux', modelId: 'glm-4.6', available: true },
+        { provider: 'anthropic', modelId: 'claude-opus-4-6', available: true },
+      ],
+      thinkingLevels: {
+        'faux/glm-4.6': ['off', 'low', 'high'],
+        'anthropic/claude-opus-4-6': ['off', 'medium', 'max'],
+      },
+      defaultModel: 'faux/glm-4.6',
+    }
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     clickButton('button.composer-model-button')
-    const glmMain = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) =>
-      b.textContent?.includes('glm-4.6'),
+    const opusMain = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-row-main')].find((b) =>
+      b.textContent?.includes('claude-opus-4-6'),
     )!
-    await actClick(glmMain)
+    await actClick(opusMain)
     await settle()
     assert.ok(document.body.querySelector('.composer-model-popover') === null)
-    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('glm-4.6'))
+    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('claude-opus-4-6'))
 
     clickButton('button.composer-model-button')
     const resetBtn = [...document.body.querySelectorAll<HTMLButtonElement>('button.composer-model-reset')].find((b) =>
@@ -346,7 +357,7 @@ describe('agent-standby', () => {
     assert.equal(resetBtn.disabled, false)
     await actClick(resetBtn)
     await settle()
-    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('Default model'))
+    assert.ok(document.querySelector('button.composer-model-button')?.textContent?.includes('glm-4.6'))
     await typeAndSend(textarea(MAIN_LABEL), 'Default model发送')
     await waitForCondition(() => state.createCalls.length === 1)
     assert.deepEqual(state.createCalls[0], { profileId: 'assistant' })
@@ -396,10 +407,46 @@ describe('agent-standby', () => {
     const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     const ctaBtn = document.querySelector<HTMLButtonElement>('.agent-standby-pane .callout-warn button')
     assert.ok(ctaBtn !== null)
+    assert.ok(document.querySelector('.agent-standby-pane .callout-warn')?.textContent?.includes('No available models configured yet'))
     await actClick(ctaBtn)
     await waitForCondition(() => store.getRightTarget()?.kind === 'models')
     assert.deepEqual(store.getRightTarget(), { kind: 'models' })
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
+  })
+
+  test('usable models without global default: shows CTA, blocks before create, and recovers immediately after picking a model', async () => {
+    state.modelsOverride = {
+      models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }],
+      thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] },
+    }
+    const store = await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
+    const warn = document.querySelector('.agent-standby-pane .callout-warn')
+    assert.ok(warn !== null && warn.textContent?.includes('No default model selected yet'))
+
+    const input = textarea(MAIN_LABEL)
+    await typeAndSend(input, '未选默认模型测试')
+    await waitForCondition(() => document.querySelector('.agent-standby-error') !== null)
+    assert.equal(state.createCalls.length, 0, 'preflight must block before creating a zombie empty conversation')
+    assert.ok(document.querySelector('.agent-standby-anchored') === null)
+
+    // Error banner can be dismissed directly
+    const closeBtn = document.querySelector<HTMLButtonElement>('.agent-standby-error button[aria-label="Close"]')!
+    assert.ok(closeBtn !== null)
+    await actClick(closeBtn)
+    await settle()
+    assert.ok(document.querySelector('.agent-standby-error') === null)
+
+    // Picking a model in the standby composer clears CTA and lets the draft send cleanly
+    await pickModelLevel('glm-4.6', 'high')
+    assert.ok(document.querySelector('.agent-standby-pane .callout-warn') === null)
+    await act(async () => {
+      pressEnter(input)
+    })
+    await waitForCondition(() => store.getPrimaryTarget().kind === 'conversation')
+    assert.equal(state.createCalls.length, 1)
+    assert.equal((state.createCalls[0] as { model?: string }).model, 'faux/glm-4.6')
+    assert.deepEqual(state.patchCalls, [{ id: 9, body: { thinkingLevel: 'high' } }])
+    assert.equal(state.submitCalls.length, 1)
   })
 
   test('standby one-turn override: stages Temp model, supports clear, and sends override on first submit', async () => {

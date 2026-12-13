@@ -48,6 +48,7 @@ export interface StandbyDraftState {
   uploaded: StandbyUploadedAttachment[]
   model: string | undefined
   thinkingLevel: string | undefined
+  thinkingLevelSynced?: boolean
   nextTurnModel: string | undefined
   nextTurnThinkingLevel: string | undefined
   templateModelRollback?: {
@@ -250,6 +251,80 @@ export function clearStandbyDraft(key: string): void {
   if (drafts.delete(key)) notifyListeners()
 }
 
+/** Whether a standby draft still holds user-authored content worth keeping after releasing a stale conversation anchor. */
+function hasPreservableStandbyContent(draft: StandbyDraftState): boolean {
+  return (
+    draft.text.trim() !== '' ||
+    draft.templateSession !== undefined ||
+    draft.references.length > 0 ||
+    draft.localFiles.length > 0
+  )
+}
+
+function detachAnchoredRecord(key: string, draft: StandbyDraftState): boolean {
+  if (draft.conversationId === undefined || draft.sending) return false
+  if (!hasPreservableStandbyContent(draft)) {
+    drafts.delete(key)
+    return true
+  }
+  drafts.set(key, {
+    ...draft,
+    conversationId: undefined,
+    uploaded: [],
+    error: null,
+    thinkingLevelSynced: undefined,
+  })
+  return true
+}
+
+/** Whether an anchored conversation has already progressed beyond an unsent empty standby shell. */
+export function isAnchoredConversationProgressed(
+  conversation: Pick<ConversationSummary, 'completionSeq' | 'status' | 'pendingAskCount'>,
+): boolean {
+  return (
+    conversation.completionSeq > 0 ||
+    conversation.status !== 'idle' ||
+    conversation.pendingAskCount > 0
+  )
+}
+
+/** Release a standby draft's conversation anchor (keeps typed text/local files/references; clears empty shell). */
+export function releaseStandbyAnchor(key: string): boolean {
+  const draft = drafts.get(key)
+  if (draft === undefined) return false
+  const changed = detachAnchoredRecord(key, draft)
+  if (changed) notifyListeners()
+  return changed
+}
+
+/** Detach any non-sending standby draft anchored to a deleted or already-progressed conversation. */
+export function detachAnchoredStandbyDraft(conversationId: number): boolean {
+  let changed = false
+  for (const [key, draft] of [...drafts.entries()]) {
+    if (draft.conversationId !== conversationId) continue
+    if (detachAnchoredRecord(key, draft)) changed = true
+  }
+  if (changed) notifyListeners()
+  return changed
+}
+
+/** Reconcile anchored standby drafts against an authoritative conversation snapshot (detach deleted or progressed anchors). */
+export function reconcileAnchoredStandbyDrafts(
+  conversations: ReadonlyArray<Pick<ConversationSummary, 'id' | 'completionSeq' | 'status' | 'pendingAskCount'>>,
+): boolean {
+  const byId = new Map(conversations.map((conv) => [conv.id, conv] as const))
+  let changed = false
+  for (const [key, draft] of [...drafts.entries()]) {
+    if (draft.conversationId === undefined || draft.sending) continue
+    const summary = byId.get(draft.conversationId)
+    if (summary === undefined || isAnchoredConversationProgressed(summary)) {
+      if (detachAnchoredRecord(key, draft)) changed = true
+    }
+  }
+  if (changed) notifyListeners()
+  return changed
+}
+
 export function resetStandbyDrafts(): void {
   draftEpoch++
   drafts.clear()
@@ -382,6 +457,22 @@ export function resolveStandbyEffectiveModel(
   return firstNonEmpty(draftModel, profileModel, globalDefaultModel)
 }
 
+export type StandbyModelReadiness = 'ready' | 'no-usable-models' | 'no-default-model'
+
+export function resolveStandbyModelReadiness(input: {
+  readonly catalogLoaded: boolean
+  readonly hasUsableModel: boolean
+  readonly effectiveModel: string | undefined
+  readonly nextTurnModel: string | undefined
+}): StandbyModelReadiness {
+  if (!input.catalogLoaded) return 'ready'
+  const hasConfiguredModel =
+    (input.effectiveModel !== undefined && input.effectiveModel.trim() !== '') ||
+    (input.nextTurnModel !== undefined && input.nextTurnModel.trim() !== '')
+  if (hasConfiguredModel) return 'ready'
+  return input.hasUsableModel ? 'no-default-model' : 'no-usable-models'
+}
+
 export function resolveStandbyThinkingLevel(
   levels: ReadonlyArray<string>,
   draftLevel: string | undefined,
@@ -502,12 +593,18 @@ export interface StandbySendDeps {
 
 export type StandbySendResult = 'sent' | 'invalid' | 'busy' | 'failed' | 'stale'
 
+export interface StandbySendModelPreflight {
+  readonly known: boolean
+  readonly baselineModel?: string
+}
+
 export async function executeStandbySend(
   key: string,
   profileId: string,
   deps: StandbySendDeps,
   t: WebMessageTranslator,
   modelDefaultEnv?: StandbyModelDefaultEnv,
+  modelPreflight?: StandbySendModelPreflight,
 ): Promise<StandbySendResult> {
   const record = getStandbyDraft(key)
   const payload = record.text.trim()
@@ -518,6 +615,16 @@ export async function executeStandbySend(
   if (envError !== null) {
     deps.notifyError(t('composer.standby.fixEnvFirst'), envError)
     return 'invalid'
+  }
+  if (
+    record.conversationId === undefined &&
+    modelPreflight?.known === true &&
+    firstNonEmpty(record.model, modelPreflight.baselineModel, record.nextTurnModel?.trim()) === undefined
+  ) {
+    const message = t('composer.standby.noModelSelectedError')
+    updateStandbyDraft(key, { error: message })
+    deps.notifyError(t('composer.standby.noModelSelectedTitle'), message)
+    return 'failed'
   }
   updateStandbyDraft(key, { sending: true, error: null })
   const epoch = currentStandbyDraftEpoch()
@@ -530,9 +637,10 @@ export async function executeStandbySend(
       conversationId = created.id
       updateStandbyDraft(key, { conversationId })
     }
-    if (record.thinkingLevel) {
+    if (record.thinkingLevel && !record.thinkingLevelSynced) {
       await deps.patchThinkingLevel(conversationId, record.thinkingLevel)
       if (stale()) return 'stale'
+      updateStandbyDraft(key, { thinkingLevelSynced: true })
     }
     for (const local of record.localFiles) {
       const meta = await deps.upload(conversationId, local.file)

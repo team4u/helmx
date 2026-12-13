@@ -47,6 +47,7 @@
 }
 .agent-standby-error { justify-content: space-between; }
 .agent-standby-anchored-text { flex: 1; min-width: 0; }
+.agent-standby-callout-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .agent-standby-attachment-state { flex-shrink: 0; }
 
 .agent-standby-profile-picker,

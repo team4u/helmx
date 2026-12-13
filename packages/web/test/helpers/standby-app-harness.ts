@@ -70,6 +70,7 @@ export const DEFAULT_STANDBY_PROFILES = [
 export const DEFAULT_MODEL_CATALOG = {
   models: [{ provider: 'faux', modelId: 'glm-4.6', available: true }],
   thinkingLevels: { 'faux/glm-4.6': ['off', 'low', 'high'] },
+  defaultModel: 'faux/glm-4.6',
 }
 
 export interface StandbyHarnessState {
@@ -103,6 +104,7 @@ export interface StandbyHarnessState {
     | {
         models: Array<{ provider: string; modelId: string; available: boolean }>
         thinkingLevels: Record<string, string[]>
+        defaultModel?: string
       }
     | undefined
 }
@@ -289,7 +291,28 @@ export function installStandbyFetch(): void {
       const id = Number(patchMatch[1])
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
       standbyState.patchCalls.push({ id, body })
-      return jsonResponse(standbyState.conversations.find((c) => c.id === id) ?? summary(id))
+      const idx = standbyState.conversations.findIndex((c) => c.id === id)
+      const current = idx >= 0 ? standbyState.conversations[idx]! : summary(id)
+      const next: ConversationSummary = {
+        ...current,
+        ...(typeof body.model === 'string'
+          ? {
+              model: body.model === '' ? (standbyState.modelsOverride?.defaultModel ?? DEFAULT_MODEL_CATALOG.defaultModel ?? '') : body.model,
+              modelOverride: body.model === '' ? undefined : body.model,
+            }
+          : {}),
+        ...(typeof body.thinkingLevel === 'string'
+          ? {
+              thinkingLevel: body.thinkingLevel,
+              thinkingLevelOverride: body.thinkingLevel === '' ? undefined : body.thinkingLevel,
+            }
+          : {}),
+      }
+      if (idx >= 0) {
+        standbyState.conversations = standbyState.conversations.map((c, i) => (i === idx ? next : c))
+      }
+      sendEvent?.(eventFrame(++eventSeq, { type: 'conversation.upsert', conversation: next }))
+      return jsonResponse(next)
     }
     const detailMatch = /^\/api\/conversations\/(\d+)/.exec(url)
     if (detailMatch && method === 'GET') {
@@ -408,6 +431,7 @@ export async function mountStandbyPane(
   const store = makeTestStore({
     profiles: (standbyState.profiles ?? DEFAULT_STANDBY_PROFILES) as unknown as Profile[],
     models: toModelDescriptors(catalog),
+    modelDefaults: catalog.defaultModel !== undefined ? { defaultModel: catalog.defaultModel } : {},
     skills: standbyState.skills as unknown as TestStoreOverrides['skills'],
     plugins: standbyState.plugins as unknown as TestStoreOverrides['plugins'],
     uiContributions: standbyState.ui as unknown as TestStoreOverrides['uiContributions'],

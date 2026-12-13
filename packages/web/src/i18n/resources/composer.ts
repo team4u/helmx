@@ -36,6 +36,26 @@ export const composerMessages = {
     en: 'Open Models & credentials',
     'zh-CN': '前往配置模型与凭据',
   },
+  'composer.standby.noDefaultModelTitle': {
+    en: 'No default model selected yet',
+    'zh-CN': '尚未选择默认模型',
+  },
+  'composer.standby.noDefaultModelHint': {
+    en: 'Pick a model in the composer below for this topic, or set a global default in Models.',
+    'zh-CN': '可先在下方输入框左下角为本次话题选择模型，或前往模型中心设置全局默认模型。',
+  },
+  'composer.standby.setDefaultModel': {
+    en: 'Set default model',
+    'zh-CN': '前往设置默认模型',
+  },
+  'composer.standby.noModelSelectedTitle': {
+    en: 'Select a model before sending',
+    'zh-CN': '请先选择模型再发送',
+  },
+  'composer.standby.noModelSelectedError': {
+    en: 'No model is configured for this topic yet. Pick a model below or set a global default in Models.',
+    'zh-CN': '当前话题尚未配置模型。请先在左下角选择模型，或前往模型中心设置全局默认模型。',
+  },
   'composer.standby.sentInBackgroundTitle': { en: 'Sent and conversation created', 'zh-CN': '已发送并创建会话' },
   'composer.standby.sentInBackgroundBody': { en: 'First message sent to conversation #{id}', 'zh-CN': '首条消息已发送到会话 #{id}' },
   'composer.standby.attachmentRejectedTitle': { en: 'Attachment cannot be staged: {name}', 'zh-CN': '附件无法暂存：{name}' },
@@ -90,8 +110,13 @@ export const composerMessages = {
 
   // ---- Standby composer: anchored banner / attachments / textarea / send ----
   'composer.standby.anchoredNotice': {
-    en: 'Conversation #{id} created: model and starting environment are locked with it; edit the text or attachments and retry',
-    'zh-CN': '已创建会话 #{id}：模型与起始环境已随会话锁定，可修改正文与附件后重试',
+    en: 'Conversation #{id} created: starting environment is locked with it; you can still adjust the model, text, or attachments and retry',
+    'zh-CN': '已创建会话 #{id}：起始环境已随会话锁定，仍可调整模型、正文或附件后重试',
+  },
+  'composer.standby.startOver': { en: 'Start over', 'zh-CN': '重新开始' },
+  'composer.standby.startOverHint': {
+    en: 'Detach this conversation and start a fresh draft',
+    'zh-CN': '解除当前会话绑定并重新开始草稿',
   },
   'composer.standby.openCreatedInPanel': { en: 'Open the created conversation in this panel', 'zh-CN': '在当前面板查看已创建的会话' },
   'composer.standby.viewConversation': { en: 'View conversation', 'zh-CN': '查看会话' },

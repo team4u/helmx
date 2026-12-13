@@ -52,6 +52,11 @@ import {
   restoreSessionDocSubscriptions,
 } from './session-docs.js'
 import { activeRightStageFrame, collectRightStageConversationIds } from './right-stage-model.js'
+import {
+  detachAnchoredStandbyDraft,
+  isAnchoredConversationProgressed,
+  reconcileAnchoredStandbyDrafts,
+} from '../conversation/standby-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
 import { modalConversationId, type ToastNotice } from './types.js'
@@ -111,6 +116,7 @@ function syncDeletedConversationNav(
   if (primaryHit) store.navActions.applyPrimaryTarget(fallback)
   store.navActions.pruneConversationFromRightStage(deletedConversationId)
   store.pruneDeletedConversation(deletedConversationId)
+  detachAnchoredStandbyDraft(deletedConversationId)
   if (modalHit) store.actions.setActiveModal(null)
 }
 
@@ -140,6 +146,7 @@ function handleSnapshotFrame(payload: unknown, ctx: FrameHandlerContext): void {
 
   // 断线期间增量对账插件客户端缓存：保留启用且 hash 未变的模块与样式，仅逐出变更/停用项。
   reconcilePluginClientCache(snap.plugins)
+  reconcileAnchoredStandbyDrafts(snap.conversations)
 
   const prevPluginById = new Map(prevPlugins.map((p) => [p.id, p]))
   const nextPluginById = new Map(snap.plugins.map((p) => [p.id, p]))
@@ -415,6 +422,9 @@ function dispatchFrameSideEffects(
   }
   if (event.type === 'conversation.upsert' && 'conversation' in event) {
     const conv = event.conversation
+    if (isAnchoredConversationProgressed(conv)) {
+      detachAnchoredStandbyDraft(conv.id)
+    }
     const clearedSeq = unreadSync.unreadClearedSeq.current.get(conv.id)
     if (!conv.unread && clearedSeq !== undefined && conv.stateChangeSeq > clearedSeq) {
       unreadSync.unreadClearedSeq.current.delete(conv.id)

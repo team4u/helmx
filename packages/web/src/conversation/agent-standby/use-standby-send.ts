@@ -16,11 +16,12 @@ import { useLocationTargets, useStoreActions } from '../../lib/store-context.js'
 import type { HelmxStoreActions } from '../../lib/store/types.js'
 import { isSameResolvedTarget, type ResolvedTarget } from '../../lib/types.js'
 import {
+  clearStandbyDraft,
   executeStandbySend,
   getStandbyDraft,
   standbyManageAction,
-  updateStandbyDraft,
   type StandbyModelDefaultEnv,
+  type StandbySendModelPreflight,
   type StandbySendResult,
 } from '../standby-model.js'
 
@@ -35,6 +36,7 @@ export function useStandbySend(input: {
   inheritedNodeId: string | undefined
   inheritedCwd: string | undefined
   modelDefaultEnv?: StandbyModelDefaultEnv
+  modelPreflight?: StandbySendModelPreflight
   isSplit?: boolean
   commandPendingRef: RefObject<boolean>
   executeStandbyPluginCommand: (
@@ -52,6 +54,7 @@ export function useStandbySend(input: {
     inheritedNodeId,
     inheritedCwd,
     modelDefaultEnv,
+    modelPreflight,
     isSplit,
     commandPendingRef,
     executeStandbyPluginCommand,
@@ -119,7 +122,7 @@ export function useStandbySend(input: {
         )
       },
       isStillViewing: () => viewingRef.current,
-    }, t, modelDefaultEnv), [draftKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv])
+    }, t, modelDefaultEnv, modelPreflight), [draftKey, profileId, isSplit, openTarget, pushNotice, t, modelDefaultEnv, modelPreflight])
 
   const submitDraft = useCallback((): void => {
     const record = getStandbyDraft(draftKey)
@@ -135,7 +138,7 @@ export function useStandbySend(input: {
     const action = standbyManageAction(record.text)
     if (action !== null) {
       if (action.kind === 'clear-draft') {
-        updateStandbyDraft(draftKey, { text: '', templateSession: undefined, references: [], localFiles: [], uploaded: [], inputMeta: undefined, error: null })
+        clearStandbyDraft(draftKey)
         pushNotice({ type: 'notification', level: 'info', title: t('composer.standby.newDraftStartedTitle'), body: t('composer.standby.newDraftStartedBody') })
       } else {
         pushNotice({

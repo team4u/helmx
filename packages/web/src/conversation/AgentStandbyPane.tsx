@@ -27,10 +27,13 @@ import { collectEnabledPluginIds, isHumanSelectableProfile } from '../shell/conv
 import { buildNewTopicCandidates } from '../shell/sidebar-model.js'
 import {
   buildStandbyProfileOptions,
+  detachAnchoredStandbyDraft,
   getStandbyDraft,
   inheritedEnvOf,
+  isAnchoredConversationProgressed,
   resolveStandbyEffectiveModel,
   resolveStandbyModelDefaultEnv,
+  resolveStandbyModelReadiness,
   standbyDraftKey,
   standbyEnvError,
   updateStandbyDraft,
@@ -166,7 +169,44 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     if ((hostModels.modelTiers ?? []).some((tier) => tier.available && tier.disabled !== true)) return true
     return false
   }, [hostModels])
-  const showZeroModelCta = assetsLoaded && profile !== undefined && !hasUsableModel
+  const modelReadiness =
+    assetsLoaded && profile !== undefined
+      ? resolveStandbyModelReadiness({
+          catalogLoaded: hostModels !== undefined,
+          hasUsableModel,
+          effectiveModel,
+          nextTurnModel: draft.nextTurnModel,
+        })
+      : 'ready'
+  const baselineModel = resolveStandbyEffectiveModel(undefined, profile?.model, modelDefaults.defaultModel)
+  const modelPreflight = useMemo(
+    () => ({
+      known: assetsLoaded && hostModels !== undefined,
+      ...(baselineModel !== undefined ? { baselineModel } : {}),
+    }),
+    [assetsLoaded, hostModels, baselineModel],
+  )
+  // Release any standby anchor whose conversation has already progressed beyond an unsent empty shell.
+  useEffect(() => {
+    if (draft.sending || draft.conversationId === undefined || anchoredConversation === undefined) return
+    if (isAnchoredConversationProgressed(anchoredConversation)) {
+      detachAnchoredStandbyDraft(anchoredConversation.id)
+    }
+  }, [draft.sending, draft.conversationId, anchoredConversation])
+
+  // Clear a stale send error when the standby pane transitions from unconfigured to having an effective model.
+  const hasConfiguredModel =
+    (effectiveModel !== undefined && effectiveModel.trim() !== '') ||
+    (draft.nextTurnModel !== undefined && draft.nextTurnModel.trim() !== '')
+  const prevHasConfiguredModelRef = useRef(hasConfiguredModel)
+  useEffect(() => {
+    const becameConfigured = !prevHasConfiguredModelRef.current && hasConfiguredModel
+    prevHasConfiguredModelRef.current = hasConfiguredModel
+    if (becameConfigured && !draft.sending && draft.error !== null) {
+      updateStandbyDraft(draftKey, { error: null })
+    }
+  }, [draftKey, hasConfiguredModel, draft.sending, draft.error])
+
   const canAutoSendRef = useRef(false)
   canAutoSendRef.current = envError === null && hasUsableModel && !commands.commandPendingRef.current
   const canAutoSend = useCallback(() => canAutoSendRef.current, [])
@@ -177,6 +217,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     inheritedNodeId,
     inheritedCwd,
     modelDefaultEnv,
+    modelPreflight,
     isSplit,
     commandPendingRef: commands.commandPendingRef,
     executeStandbyPluginCommand: commands.executeStandbyPluginCommand,
@@ -250,7 +291,7 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             label={label}
             isSplit={isSplit}
             profile={profile}
-            showZeroModelCta={showZeroModelCta}
+            modelReadiness={modelReadiness}
             canSwitchProfile={canSwitchProfile}
             currentRemoteNodeId={currentRemoteNodeId}
             standbyProfileOptions={standbyProfileOptions}
