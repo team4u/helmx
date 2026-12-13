@@ -194,7 +194,7 @@ button.dock-tray-row-clickable:focus-visible {
   flex-shrink: 0;
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--fg-subtle);
+  color: var(--fg-muted);
 }
 
 .dock-tray-row-live {

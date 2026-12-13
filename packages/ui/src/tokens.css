@@ -184,6 +184,7 @@
   --fg: #1c1c21;
   --fg-secondary: #484851;
   --fg-muted: #62626b;
+  /* Strictly for decorative icons, dividers, scrollbars & disabled UI (>=3:1 non-text); never use for readable text */
   --fg-subtle: #878792;
   --fg-on-solid: #ffffff;
 
@@ -310,7 +311,8 @@
 
   --fg: #ededf1;
   --fg-secondary: #bcbcc4;
-  --fg-muted: #9898a2;
+  --fg-muted: #a6a6b0;
+  /* Strictly for decorative icons, dividers, scrollbars & disabled UI (>=3:1 non-text); never use for readable text */
   --fg-subtle: #777782;
   --fg-on-solid: #14142a;
 

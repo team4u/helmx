@@ -158,4 +158,5 @@ input:disabled {
 .textarea::placeholder,
 input::placeholder {
   color: var(--fg-muted);
+  opacity: 1;
 }
