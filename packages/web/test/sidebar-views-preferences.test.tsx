@@ -213,6 +213,8 @@ test('Sidebar inline manager pins, unpins, reorders, resets, and handles all-vie
         assert.deepEqual(getQuickLabels(), ['笔记库', '终端'])
         assert.deepEqual(getViewLabels(), ['触发器', 'ACP 代理'])
         assert.deepEqual(getPinnedLabels(), ['笔记库', '终端'])
+        assert.ok(container.querySelector('.sidebar-group-header-row') === null)
+        assert.ok(container.querySelector('.sidebar-header-actions .sidebar-views-manage-btn') !== null)
 
         await actClick(container.querySelector('.sidebar-views-manage-btn'))
         assert.ok(container.querySelector('[data-testid="sidebar-views-manager"]') !== null)

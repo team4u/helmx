@@ -7,6 +7,7 @@
 
 .helmx-sidebar {
   --helmx-sidebar-width: 296px;
+  position: relative;
   width: var(--helmx-sidebar-width);
   min-width: var(--helmx-sidebar-width);
   flex-shrink: 0;
@@ -251,6 +252,27 @@
   pointer-events: none;
   z-index: var(--z-pane-indicator);
 }
+
+.helmx-sidebar[data-helmx-region-ping='true']::after,
+.helmx-primary-pane[data-helmx-region-ping='true']::after,
+.helmx-right-pane[data-helmx-region-ping='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--border-focus);
+  pointer-events: none;
+  z-index: var(--z-pane-indicator);
+}
+
+.helmx-shell.is-focus-mode .helmx-sidebar,
+.helmx-shell.is-focus-mode .helmx-sidebar-resizer,
+.helmx-shell.is-focus-mode .workspace-tab-bar,
+.helmx-shell.is-focus-mode .helmx-modal-dock-slot,
+.helmx-shell.is-focus-mode .mobile-nav-toggle {
+  display: none;
+}
+
+.focus-mode-exit-btn { flex-shrink: 0; }
 
 .desktop-sidebar-expand-btn { display: none; }
 

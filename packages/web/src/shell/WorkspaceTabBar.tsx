@@ -28,6 +28,7 @@ import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   useConversations,
+  useFocusMode,
   useFocusedPanel,
   useGroupedUi,
   useHomeLandingPending,
@@ -43,7 +44,7 @@ import {
   SPLIT_NARROW_MAX_WIDTH,
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
-import { formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
+import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
 import {
   buildWorkspaceTabGroups,
@@ -58,6 +59,7 @@ export interface WorkspaceTabBarProps {
 
 export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode {
   const { primaryTarget, rightOpen, rightMaximized } = useLocationTargets()
+  const focusMode = useFocusMode()
   const focusedPanel = useFocusedPanel()
   const homeLandingPending = useHomeLandingPending()
   const isMobileViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
@@ -80,6 +82,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     reopenLastClosedWorkspaceTab,
     moveWorkspaceTabToRightStage,
     expandRightStage,
+    toggleFocusMode,
   } = useStoreActions()
   const { locale, t } = useWebLocale()
 
@@ -202,8 +205,26 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
   )
 
   const trailing = useMemo<ReactNode>(() => {
-    if (rightOpen) return undefined
     const modJ = formatModShortcut('J')
+    const focusShortcut = formatAltShiftShortcut('F')
+    const focusLabel = t('shell.focusMode.enter')
+    const focusTooltip = t('shell.focusMode.enterWithShortcut', { shortcut: focusShortcut })
+    const focusButton = (
+      <Tooltip content={focusTooltip} side="bottom">
+        <IconButton
+          variant="ghost"
+          size="sm"
+          className="workspace-tab-focus-btn"
+          icon={<HelmxIcon name="maximize-2" size={14} />}
+          aria-label={focusLabel}
+          data-testid="workspace-tab-focus-btn"
+          onClick={toggleFocusMode}
+        />
+      </Tooltip>
+    )
+    if (rightOpen) {
+      return <div className="workspace-tab-split-controls">{focusButton}</div>
+    }
     if (rightStage.tabs.length > 0) {
       const label = t('shell.split.expandRight', { count: rightStage.tabs.length })
       const tooltip = t('shell.split.expandRightWithShortcut', { shortcut: modJ })
@@ -221,6 +242,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
               onClick={expandRightStage}
             />
           </Tooltip>
+          {focusButton}
         </div>
       )
     }
@@ -233,9 +255,10 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
           triggerClassName="workspace-tab-split-picker-btn"
           testId="workspace-tab-split-picker-btn"
         />
+        {focusButton}
       </div>
     )
-  }, [expandRightStage, rightOpen, rightStage.tabs.length, t])
+  }, [expandRightStage, rightOpen, rightStage.tabs.length, t, toggleFocusMode])
 
   const labels = useMemo<TabStripLabels>(
     () => ({
@@ -256,6 +279,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     !shouldShowWorkspaceTabBar(workspaceTabs, {
       isMobileViewport,
       homeLandingPending,
+      focusMode,
       rightMaximized: rightOpen && rightMaximized && isInlineRightStage,
     })
   ) {

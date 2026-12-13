@@ -12,9 +12,11 @@ import type { OmniboxDomainBuildContext, OmniboxDomainModule } from '../omnibox/
 import { dedupeStrings } from '../omnibox/item-helpers.js'
 import type { OmniboxItem } from '../omnibox/types.js'
 import {
+  formatAltShiftShortcut,
   formatModShiftShortcut,
   formatModShortcut,
   resolveNewTopicTarget,
+  type HelmxShortcutDetail,
 } from './shortcuts-model.js'
 import {
   buildWorkspaceClosedTabItems,
@@ -224,6 +226,39 @@ function buildShellUtilityCommands(ctx: OmniboxDomainBuildContext): OmniboxItem[
       intent: {
         type: 'run',
         run: () => toggleSidebarCollapsed?.(),
+      },
+    },
+    {
+      id: 'builtin:toggle-focus-mode',
+      kind: 'command',
+      scope: 'commands',
+      group: 'commands',
+      title: t('shell.focusMode.toggle'),
+      shortcut: formatAltShiftShortcut('F'),
+      icon: 'maximize-2',
+      emptyStateVisible: true,
+      searchTerms: {
+        primary: dedupeStrings([
+          t('shell.focusMode.toggle'),
+          t('shell.focusMode.enter'),
+          t('shell.focusMode.exit'),
+          'Focus mode',
+          'Zen mode',
+          '专注模式',
+        ]),
+        aliases: ['focus', 'zen', 'distraction', 'fullscreen', '专注', '沉浸', '免打扰'],
+      },
+      intent: {
+        type: 'run',
+        run: () => {
+          if (typeof window === 'undefined') return
+          const detail: HelmxShortcutDetail = {
+            action: 'toggle-focus-mode',
+            panel: ctx.activePanel,
+            source: 'palette',
+          }
+          window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
+        },
       },
     },
     {

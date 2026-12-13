@@ -23,6 +23,7 @@ import {
   hasNonWorkbenchDialogOpen,
   isAltArrowConversationKey,
   isAltCloseTabKey,
+  isAltShiftFocusModeKey,
   isAltShiftReopenTabKey,
   isAltTabStepKey,
   isBareSlashSearchKey,
@@ -110,6 +111,30 @@ function focusComposerAfterNavigation(panel: FocusedPanel): () => void {
 export function useGlobalShortcuts(store: HelmxExternalStore): void {
   useEffect(() => {
     let cancelPendingFocusRetry: (() => void) | null = null
+    let pingTimerId: number | null = null
+    let pingedElement: HTMLElement | null = null
+    const clearRegionPing = (): void => {
+      if (pingTimerId !== null) {
+        window.clearTimeout(pingTimerId)
+        pingTimerId = null
+      }
+      if (pingedElement !== null) {
+        pingedElement.removeAttribute('data-helmx-region-ping')
+        pingedElement = null
+      }
+    }
+    const pingRegion = (element: HTMLElement): void => {
+      clearRegionPing()
+      element.setAttribute('data-helmx-region-ping', 'true')
+      pingedElement = element
+      pingTimerId = window.setTimeout(() => {
+        pingTimerId = null
+        if (pingedElement !== null) {
+          pingedElement.removeAttribute('data-helmx-region-ping')
+          pingedElement = null
+        }
+      }, 900)
+    }
     const keydown = (event: KeyboardEvent) => {
       if (!store.getAuthenticated()) return
       if (isImeComposing(event, false)) return
@@ -209,6 +234,12 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           store.actions.closeRightTab(rightStage.activeKey)
           return
         }
+        if (!inEditable && !hasDialogOpen() && store.getFocusMode()) {
+          event.preventDefault()
+          store.navActions.clearEscAbortPrompt()
+          store.actions.setFocusMode(false)
+          return
+        }
         store.navActions.clearEscAbortPrompt()
         return
       }
@@ -239,6 +270,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           store.actions.setFocusedPanel(nextRegion.panel)
         }
         focusElementInRegion(nextRegion)
+        pingRegion(nextRegion.element)
         return
       }
 
@@ -435,6 +467,14 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
         return
       }
 
+      if (isAltShiftFocusModeKey(event)) {
+        if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
+        event.preventDefault()
+        store.navActions.clearEscAbortPrompt()
+        store.actions.toggleFocusMode()
+        return
+      }
+
       if (isAltShiftReopenTabKey(event)) {
         if (store.getWorkspaceTabs().recentlyClosed.length === 0) return
         event.preventDefault()
@@ -562,6 +602,12 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
     const onShortcut = (event: Event) => {
       if (!store.getAuthenticated()) return
       const detail = (event as CustomEvent<Partial<HelmxShortcutDetail> | undefined>).detail
+      if (detail?.action === 'toggle-focus-mode') {
+        if (hasBlockingAlertDialog()) return
+        store.navActions.clearEscAbortPrompt()
+        store.actions.toggleFocusMode()
+        return
+      }
       if (detail?.action !== 'open-shortcuts') return
       if (hasBlockingAlertDialog()) return
       store.navActions.clearEscAbortPrompt()
@@ -571,6 +617,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
     window.addEventListener('keydown', keydown)
     window.addEventListener('helmx:shortcut', onShortcut)
     return () => {
+      clearRegionPing()
       cancelPendingFocusRetry?.()
       cancelPendingFocusRetry = null
       window.removeEventListener('keydown', keydown)

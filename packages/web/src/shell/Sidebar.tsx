@@ -37,6 +37,7 @@ import { matchesScreenEntryTarget } from '../lib/space-navigation.js'
 import {
   useAuthConnection,
   useConversations,
+  useFocusMode,
   useGroupedUi,
   useHelmxExternalStore,
   useLocationTargets,
@@ -55,6 +56,7 @@ import {
   type ResolvedTarget,
   type SidebarSpace,
 } from '../lib/types.js'
+import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
 import { LocaleMenuButton } from '../ui/LocaleMenuButton.js'
 import { PluginUiView } from '../ui/PluginUiView.js'
 import { composeAttentionSummary, type GlobalAttentionIndicator } from './attention-model.js'
@@ -211,15 +213,11 @@ function ViewNavGroup({
   pinnedEntries = [],
   openSidebarTarget,
   onSelectView,
-  canManageViews = false,
-  onStartManageViews,
 }: {
   store: SidebarStoreView
   pinnedEntries?: ReadonlyArray<SidebarViewItem>
   openSidebarTarget: (target: ResolvedTarget, opts?: { tabMode?: 'preview' | 'pinned' }) => void
   onSelectView?: () => void
-  canManageViews?: boolean
-  onStartManageViews?: () => void
 }) {
   const { locale, t } = useWebLocale()
   const navKeys = useArrowItemNavigation({
@@ -299,6 +297,7 @@ function ViewNavGroup({
               icon="columns"
               onClick={(e) => {
                 e.stopPropagation()
+                onSelectView?.()
                 store.openTarget(view.target, { split: true })
               }}
             />
@@ -318,21 +317,6 @@ function ViewNavGroup({
         navKeys.onKeyDown(event)
       }}
     >
-      <div className="sidebar-group-header-row">
-        <div className="sidebar-group-header">{t('shell.sidebar.viewsHeader')}</div>
-        {canManageViews && onStartManageViews !== undefined && (
-          <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
-            <IconButton
-              variant="ghost"
-              size="xs"
-              className="sidebar-views-manage-btn"
-              icon="pin"
-              label={t('shell.sidebar.viewsManageOpen')}
-              onClick={onStartManageViews}
-            />
-          </Tooltip>
-        )}
-      </div>
       {clientItems.map((item) => (
         <div key={`client:${item.pluginId}/${item.spec.id}`} className="sidebar-client-item">
           <PluginUiView
@@ -608,6 +592,7 @@ function ActivityRail({
         </div>
       )}
       <div className="activity-rail-footer">
+        <AppearanceMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
         <LocaleMenuButton tooltipSide="right" menuSide="right" menuAlign="end" />
         <Tooltip content={themeTooltip} side="right">
           <IconButton
@@ -724,6 +709,7 @@ export function Sidebar({
   const uiPreferences = useUiPreferences()
   const sidebarViewsPref = uiPreferences.sidebarViews
   const { primaryTarget, rightTarget, rightOpen, focusedPanel } = useLocationTargets()
+  const focusMode = useFocusMode()
   const sidebarCollapsed = useSidebarCollapsed()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
@@ -916,6 +902,20 @@ export function Sidebar({
       : SPACE_META[space ?? 'settings'].icon
 
   const internalSidebarRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (focusMode || (drawerMode && !drawerOpen)) return
+    const root = internalSidebarRef.current
+    if (!root) return
+    const scrollActive = (selector: string) => {
+      const container = root.querySelector(selector)
+      const active = container?.querySelector<HTMLElement>('[aria-current="page"]')
+      active?.scrollIntoView?.({ block: 'nearest' })
+    }
+    scrollActive('.activity-rail')
+    if (space !== 'conversations') {
+      scrollActive('.sidebar-scroll')
+    }
+  }, [drawerMode, drawerOpen, focusMode, primaryTarget, space])
   const assignSidebarRef = useCallback(
     (node: HTMLElement | null) => {
       internalSidebarRef.current = node
@@ -1027,6 +1027,18 @@ export function Sidebar({
             <span>{headerTitleText}</span>
           </div>
           <div className="sidebar-header-actions">
+            {space === 'views' && !pluginSidebarActive && !managingViews && canonicalScreenEntries.length > 0 && (
+              <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
+                <IconButton
+                  variant="ghost"
+                  size="sm"
+                  className="sidebar-views-manage-btn"
+                  icon="pin"
+                  aria-label={t('shell.sidebar.viewsManageOpen')}
+                  onClick={() => setManagingViews(true)}
+                />
+              </Tooltip>
+            )}
             <Tooltip content={quietNotifyTooltip} side="bottom">
               <IconButton
                 variant="ghost"
@@ -1095,8 +1107,6 @@ export function Sidebar({
                 pinnedEntries={railQuickEntries}
                 openSidebarTarget={openSidebarTarget}
                 onSelectView={() => setShowViewsCatalog(false)}
-                canManageViews={canonicalScreenEntries.length > 0}
-                onStartManageViews={() => setManagingViews(true)}
               />
             )
           ) : space === 'settings' ? (
@@ -1125,6 +1135,9 @@ export function Sidebar({
               : undefined
           }
           data-resizing={canResizeSidebar && resizingSidebar ? 'true' : undefined}
+          data-helmx-region="sidebar"
+          aria-hidden={focusMode || undefined}
+          inert={focusMode || undefined}
         >
           {sidebarContent}
         </aside>
@@ -1166,7 +1179,7 @@ export function Sidebar({
             }}
             onKeyDown={(event) => onContainerTabKeyDown?.(event)}
           >
-            <aside id={id} ref={assignSidebarRef} className="helmx-sidebar">
+            <aside id={id} ref={assignSidebarRef} className="helmx-sidebar" data-helmx-region="sidebar">
               <DialogTitle className="helmx-sr-only">{t('shell.sidebar.mainNavigation')}</DialogTitle>
               {sidebarContent}
             </aside>
