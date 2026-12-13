@@ -5,12 +5,13 @@
  * - Only current conversation artifacts are suggested in `@` completion (`list_artifacts`),
  *   with display names redacted and disk paths (`metadata.path`) never exposed;
  * - Context resolution (`HELMX_CONTEXT_RESOLVER_CAPABILITY_ID`) strictly validates `artifact:<id>`
- *   syntax (rejecting traversal/control chars/invalid line ranges with `400 validation_error`),
- *   verifies real conversation lineage (`self` + `parentConversationId` / `forkedFrom` up to 32 hops)
- *   before reading bytes (`403 artifact_forbidden` on unrelated conversations, `404 not_found` when absent),
- *   and bounds inline reads to `ARTIFACT_MAX_RESOLVE_READ_BYTES` (1 MiB);
+ *   syntax (rejecting traversal/control chars/invalid or out-of-range line specs with `400 validation_error`),
+ *   verifies live conversation lineage (`self` + `parentConversationId` / `forkedFrom` up to 32 hops,
+ *   skipping deleted/tombstoned ancestors) before reading bytes (returning scope-bounded `404 not_found`
+ *   without scanning unrelated conversations or leaking artifact existence), and bounds inline reads
+ *   to `ARTIFACT_MAX_RESOLVE_READ_BYTES` (1 MiB);
  * - Binary payloads and oversized artifacts never emit garbled text or load unbounded buffers; they
- *   report verified metadata and actionable Web preview (`artifact:<id>`) / CLI pull guidance honestly.
+ *   report verified metadata within `maxBytes` and actionable Web preview (`artifact:<id>`) / CLI pull guidance honestly.
  */
 import {
   HelmxError,
@@ -277,12 +278,52 @@ function sliceOneBasedLines(text: string, startLine: number, endLine: number): {
   }
 }
 
+function fitSummaryToBudget(input: {
+  fullText: string
+  compactText: string
+  totalBytes: number
+  hint: string
+  maxBytes: number
+  redact: (text: string) => string
+  preserveFullAsNonTruncated: boolean
+}): ResolvedContextReferenceContent {
+  const { fullText, compactText, totalBytes, hint, maxBytes, redact, preserveFullAsNonTruncated } = input
+  const safeHint = redact(hint)
+  const redactedFull = redact(fullText)
+  if (Buffer.byteLength(redactedFull, 'utf8') <= maxBytes) {
+    if (preserveFullAsNonTruncated) {
+      return {
+        content: redactedFull,
+        contextHint: safeHint,
+      }
+    }
+    return {
+      content: redactedFull,
+      totalBytes,
+      readMoreHint: safeHint,
+    }
+  }
+
+  const redactedCompact = redact(compactText)
+  const boundedContent =
+    Buffer.byteLength(redactedCompact, 'utf8') <= maxBytes
+      ? redactedCompact
+      : truncateUtf8Safe(redactedCompact, maxBytes)
+  return {
+    content: boundedContent,
+    totalBytes: Math.max(totalBytes, Buffer.byteLength(redactedFull, 'utf8')),
+    readMoreHint: safeHint,
+  }
+}
+
 function formatBinaryArtifactSummary(
   metadata: ArtifactMetadata,
   safeName: string,
+  maxBytes: number,
   redact: (text: string) => string,
 ): ResolvedContextReferenceContent {
   const baseMime = normalizeBaseMime(metadata.mimeType)
+  const pullCmd = formatArtifactPullCommand(metadata.id, safeName)
   const lines = [
     `Binary Artifact: ${safeName}`,
     `Artifact ID: ${metadata.id}`,
@@ -292,23 +333,27 @@ function formatBinaryArtifactSummary(
     '',
     'Content is binary and not inlined as text.',
     `- Web preview / link: [${safeName}](artifact:${metadata.id})`,
-    `- Pull locally via CLI in bash: ${formatArtifactPullCommand(metadata.id, safeName)}`,
+    `- Pull locally via CLI in bash: ${pullCmd}`,
     ...(IMAGE_MIMES.has(baseMime)
       ? ['- To inspect this image visually in the turn, attach it directly to the message rather than only referencing it.']
       : []),
   ]
-  return {
-    content: redact(lines.join('\n')),
-    contextHint: redact(
-      `Binary artifact metadata only; preview via artifact:${metadata.id} or pull with helmx artifacts get ${metadata.id}.`,
-    ),
-  }
+  return fitSummaryToBudget({
+    fullText: lines.join('\n'),
+    compactText: `Binary Artifact ${metadata.id} (${safeName}, ${metadata.mimeType}, ${formatArtifactByteSize(metadata.size)}); pull: ${pullCmd}`,
+    totalBytes: metadata.size,
+    hint: `Binary artifact metadata only; preview via artifact:${metadata.id} or pull with helmx artifacts get ${metadata.id}.`,
+    maxBytes,
+    redact,
+    preserveFullAsNonTruncated: true,
+  })
 }
 
 function formatOversizedArtifactSummary(
   metadata: ArtifactMetadata,
   safeName: string,
   maxReadBytes: number,
+  maxBytes: number,
   redact: (text: string) => string,
 ): ResolvedContextReferenceContent {
   const lines = [
@@ -323,61 +368,64 @@ function formatOversizedArtifactSummary(
     `- Web preview / link: [${safeName}](artifact:${metadata.id})`,
     `- Pull locally via CLI in bash: ${formatArtifactPullCommand(metadata.id, safeName)}`,
   ]
-  return {
-    content: redact(lines.join('\n')),
+  return fitSummaryToBudget({
+    fullText: lines.join('\n'),
+    compactText: `Oversized Text Artifact ${metadata.id} (${safeName}, ${formatArtifactByteSize(metadata.size)} > ${maxReadBytes}B limit); use read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }).`,
     totalBytes: metadata.size,
-    readMoreHint: redact(
-      `Artifact exceeds ${maxReadBytes} bytes (${metadata.size} bytes total); inspect with read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }).`,
-    ),
-  }
+    hint: `Artifact exceeds ${maxReadBytes} bytes (${metadata.size} bytes total); inspect with read_artifact({ id: "${metadata.id}", offset: 0, limit: 16384 }).`,
+    maxBytes,
+    redact,
+    preserveFullAsNonTruncated: false,
+  })
 }
 
 export interface ArtifactContextResolverHost {
   getConversation(id: number): ConversationSummary
-  listConversations(filter?: { sort?: 'updatedAt'; limit?: number }): ConversationSummary[]
   listArtifacts(conversationId: number): Promise<ArtifactMetadata[]>
   readArtifact(conversationId: number, artifactId: string): Promise<{ metadata: ArtifactMetadata; bytes: Uint8Array }>
   redact(text: string): string
 }
 
 /**
- * Collect the verified conversation IDs accessible to `conversationId`:
- * itself plus its `parentConversationId` and `forkedFrom.conversationId` lineage (32-hop cycle-safe).
+ * Collect the verified live conversation IDs accessible to `conversationId`:
+ * itself plus its non-deleted `parentConversationId` and `forkedFrom.conversationId` lineage (32-hop cycle-safe).
  */
 export function collectAccessibleArtifactLineageIds(
   getConversation: (id: number) => ConversationSummary,
   conversationId: number,
-): { orderedIds: number[]; seen: Set<number> } {
+): { orderedIds: number[]; accessibleIds: Set<number> } {
   const root = getConversation(conversationId)
   const orderedIds: number[] = []
-  const seen = new Set<number>([root.id])
-  const queue: Array<{ conv: ConversationSummary | undefined; id: number; depth: number }> = [
-    { conv: root, id: root.id, depth: 0 },
+  const accessibleIds = new Set<number>()
+  const visited = new Set<number>([root.id])
+  const queue: Array<{ conv: ConversationSummary; depth: number }> = [
+    { conv: root, depth: 0 },
   ]
 
   for (let i = 0; i < queue.length; i += 1) {
     const entry = queue[i]!
-    orderedIds.push(entry.id)
-    if (entry.depth >= ARTIFACT_LINEAGE_MAX_DEPTH || entry.conv === undefined) continue
+    orderedIds.push(entry.conv.id)
+    accessibleIds.add(entry.conv.id)
+    if (entry.depth >= ARTIFACT_LINEAGE_MAX_DEPTH) continue
     for (const nextId of [entry.conv.parentConversationId, entry.conv.forkedFrom?.conversationId]) {
-      if (typeof nextId !== 'number' || !Number.isSafeInteger(nextId) || nextId <= 0 || seen.has(nextId)) {
+      if (typeof nextId !== 'number' || !Number.isSafeInteger(nextId) || nextId <= 0 || visited.has(nextId)) {
         continue
       }
-      seen.add(nextId)
-      let nextConv: ConversationSummary | undefined
+      visited.add(nextId)
+      let nextConv: ConversationSummary
       try {
         nextConv = getConversation(nextId)
       } catch (err) {
+        // Deleted/tombstoned ancestor or fork-source conversations cannot contribute artifacts.
         if (err instanceof HelmxError && err.code === 'not_found') {
-          nextConv = undefined
-        } else {
-          throw err
+          continue
         }
+        throw err
       }
-      queue.push({ conv: nextConv, id: nextId, depth: entry.depth + 1 })
+      queue.push({ conv: nextConv, depth: entry.depth + 1 })
     }
   }
-  return { orderedIds, seen }
+  return { orderedIds, accessibleIds }
 }
 
 function assertNotAborted(signal: AbortSignal | undefined): void {
@@ -396,8 +444,9 @@ export async function resolveArtifactContextReference(input: {
   const { reference, conversation, maxBytes, signal, host } = input
   assertNotAborted(signal)
 
+  const effectiveMaxBytes = Math.max(0, maxBytes)
   const parsed = parseArtifactReferenceId(reference.id)
-  const { orderedIds, seen } = collectAccessibleArtifactLineageIds(
+  const { orderedIds, accessibleIds } = collectAccessibleArtifactLineageIds(
     (id) => host.getConversation(id),
     conversation.id,
   )
@@ -414,25 +463,13 @@ export async function resolveArtifactContextReference(input: {
   }
 
   if (matchedMeta === undefined) {
-    // Distinguish cross-conversation forbidden (403) from missing (404) via metadata-only lookup,
-    // without reading disk bytes for unauthorized conversations.
-    const others = host.listConversations({ sort: 'updatedAt', limit: 200 })
-    for (const conv of others) {
-      if (seen.has(conv.id)) continue
-      assertNotAborted(signal)
-      const otherArtifacts = await host.listArtifacts(conv.id)
-      if (otherArtifacts.some((item) => item.id === parsed.artifactId)) {
-        throw new HelmxError(
-          'artifact_forbidden',
-          `artifact '${parsed.artifactId}' belongs to conversation ${conv.id} and is not accessible from conversation ${conversation.id}`,
-          403,
-          { conversationId: conversation.id, artifactId: parsed.artifactId },
-        )
-      }
-    }
-    throw new HelmxError('not_found', `artifact not found: ${parsed.artifactId}`, 404, {
-      artifactId: parsed.artifactId,
-    })
+    // Do not scan unrelated conversations or leak existence outside accessible conversation scope.
+    throw new HelmxError(
+      'not_found',
+      `artifact '${parsed.artifactId}' not found in accessible conversation scope`,
+      404,
+      { conversationId: conversation.id, artifactId: parsed.artifactId },
+    )
   }
 
   const redact = (text: string): string => host.redact(text)
@@ -440,34 +477,34 @@ export async function resolveArtifactContextReference(input: {
   const baseMime = normalizeBaseMime(matchedMeta.mimeType)
 
   if (!isArtifactTextMime(baseMime) && baseMime !== 'application/octet-stream') {
-    return formatBinaryArtifactSummary(matchedMeta, safeName, redact)
+    return formatBinaryArtifactSummary(matchedMeta, safeName, effectiveMaxBytes, redact)
   }
 
   if (matchedMeta.size > ARTIFACT_MAX_RESOLVE_READ_BYTES) {
-    return formatOversizedArtifactSummary(matchedMeta, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, redact)
+    return formatOversizedArtifactSummary(matchedMeta, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, effectiveMaxBytes, redact)
   }
 
   const { metadata, bytes } = await host.readArtifact(matchedMeta.conversationId, matchedMeta.id)
   assertNotAborted(signal)
 
-  if (!seen.has(metadata.conversationId)) {
+  if (!accessibleIds.has(metadata.conversationId)) {
     throw new HelmxError(
-      'artifact_forbidden',
-      `artifact '${parsed.artifactId}' is outside conversation ${conversation.id}'s accessible lineage`,
-      403,
+      'not_found',
+      `artifact '${parsed.artifactId}' not found in accessible conversation scope`,
+      404,
       { conversationId: conversation.id, artifactId: parsed.artifactId },
     )
   }
 
   if (bytes.byteLength > ARTIFACT_MAX_RESOLVE_READ_BYTES) {
-    return formatOversizedArtifactSummary(metadata, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, redact)
+    return formatOversizedArtifactSummary(metadata, safeName, ARTIFACT_MAX_RESOLVE_READ_BYTES, effectiveMaxBytes, redact)
   }
 
   const decoded = tryDecodeStrictUtf8(bytes)
   const sniffedBinary =
     baseMime === 'application/octet-stream' && sniffBinaryMime(bytes, metadata.name).inlineSafe
   if (decoded === undefined || sniffedBinary) {
-    return formatBinaryArtifactSummary(metadata, safeName, redact)
+    return formatBinaryArtifactSummary(metadata, safeName, effectiveMaxBytes, redact)
   }
 
   let selectedText = decoded
@@ -475,16 +512,30 @@ export async function resolveArtifactContextReference(input: {
   if (parsed.startLine !== undefined) {
     const endLine = parsed.endLine ?? parsed.startLine
     const sliced = sliceOneBasedLines(decoded, parsed.startLine, endLine)
+    if (parsed.startLine > sliced.totalLines) {
+      throw new HelmxError(
+        'validation_error',
+        `line range ${parsed.startLine}${endLine !== parsed.startLine ? `-${endLine}` : ''} is out of bounds for artifact '${metadata.id}' (${sliced.totalLines} lines total)`,
+        400,
+        {
+          artifactId: metadata.id,
+          startLine: parsed.startLine,
+          endLine,
+          totalLines: sliced.totalLines,
+        },
+      )
+    }
+    const clampedEnd = Math.min(endLine, sliced.totalLines)
+    const clampedSuffix = endLine > sliced.totalLines ? ` (clamped from requested ${endLine})` : ''
     selectedText = sliced.sliced
     lineNote =
-      endLine === parsed.startLine
-        ? `Line ${parsed.startLine} of ${sliced.totalLines}`
-        : `Lines ${parsed.startLine}-${endLine} of ${sliced.totalLines}`
+      clampedEnd === parsed.startLine
+        ? `Line ${parsed.startLine} of ${sliced.totalLines}${clampedSuffix}`
+        : `Lines ${parsed.startLine}-${clampedEnd} of ${sliced.totalLines}${clampedSuffix}`
   }
 
   const redactedText = redact(selectedText)
   const fullBytes = Buffer.byteLength(redactedText, 'utf8')
-  const effectiveMaxBytes = Math.max(0, maxBytes)
   const safeMetaName = sanitizeDisplayLabel(redact(metadata.name), metadata.id)
 
   if (fullBytes > effectiveMaxBytes) {

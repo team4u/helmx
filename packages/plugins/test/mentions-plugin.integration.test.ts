@@ -772,7 +772,7 @@ test('协作6: list_conversations(@) 与 list_artifacts + ContextResolver 端到
     assert.ok(userPrompt.includes('image/png'))
     assert.ok(userPrompt.includes(`[chart.png](artifact:${pngArtifact.id})`))
 
-    // 4. 跨无关会话引用产物：submitInput 必须显式拒绝 403 artifact_forbidden
+    // 4. 跨无关会话引用产物：submitInput 统一返回不泄漏存在性的 scope 内 404 not_found
     await assert.rejects(
       () =>
         kernel.conversations.submitInput(env.rootId, '尝试越界读取', {
@@ -785,7 +785,7 @@ test('协作6: list_conversations(@) 与 list_artifacts + ContextResolver 端到
             },
           ],
         }),
-      (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+      (err: unknown) => err instanceof HelmxError && err.code === 'not_found' && err.status === 404,
     )
 
     // 5. 停用 builtin:mentions 后，动作/completer/resolver 立即失效，绝不静默回退

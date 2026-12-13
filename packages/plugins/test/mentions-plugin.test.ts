@@ -518,6 +518,31 @@ test('composerCompleter：@ 与 # 触发 action 源声明进入 listUi，停用�
     false,
   )
 
+  // 5. list_conversations 标题/角色/标签在检索前与输出时均经过 redact 脱敏
+  const convMarker = 'CONV-SECRET-4410'
+  const convSecretEnv = await makeEnv(t, [], false, {
+    redact: (text) => text.replaceAll(convMarker, '[REDACTED]'),
+  })
+  convSecretEnv.backend.conversations.set(20, {
+    ...makeConversation(20, { profileId: `role-${convMarker}` }),
+    title: `Secret ${convMarker}`,
+    tags: [`tag-${convMarker}`],
+  })
+  const redactedConvList = await invokeMentions<{
+    items: Array<{ id: string; label: string; hint: string; reference: { label: string; hint: string } }>
+  }>(convSecretEnv.host, 'list_conversations', { query: 'secret' }, { conversationId: 1 })
+  assert.equal(redactedConvList.items.length, 1)
+  assert.equal(redactedConvList.items[0]!.label, '#20 Secret [REDACTED]')
+  assert.equal(redactedConvList.items[0]!.hint, '@role-[REDACTED]')
+  assert.equal(JSON.stringify(redactedConvList).includes(convMarker), false)
+  const rawSecretQuery = await invokeMentions<{ items: unknown[] }>(
+    convSecretEnv.host,
+    'list_conversations',
+    { query: convMarker },
+    { conversationId: 1 },
+  )
+  assert.deepEqual(rawSecretQuery.items, [], '不得允许通过 query 对未脱敏会话凭据探测')
+
   await env.host.enable(MENTIONS_PLUGIN_ID)
   assert.equal(env.host.listUi().filter((u) => u.surface === 'composer.completer' &&
     u.pluginId === MENTIONS_PLUGIN_ID).length, 5)
@@ -1095,6 +1120,7 @@ test('list_artifacts：仅返回当前会话产物、服务端上下文优先、
 test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限分流、二进制元数据、谱系校验与跨会话拦截', async (t) => {
   const marker = 'CREDENTIAL-XYZ-7741'
   const readCalls: Array<{ conversationId: number; artifactId: string }> = []
+  let listConversationsCalls = 0
 
   const artifactsByConv = new Map<number, ArtifactMetadata[]>([
     [
@@ -1157,12 +1183,28 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
         },
       ],
     ],
+    [
+      404,
+      [
+        {
+          id: 'art-orphan-deleted',
+          conversationId: 404,
+          kind: 'upload',
+          name: 'orphan.txt',
+          path: 'artifacts/404/orphan.txt',
+          mimeType: 'text/plain',
+          size: 16,
+          createdAt: 60,
+        },
+      ],
+    ],
   ])
 
   const bytesById = new Map<string, Uint8Array>([
     ['art-text', Buffer.from(`line1\nsecret=${marker}\nline3\nline4`, 'utf8')],
     ['art-octet-png', new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])],
     ['art-other-secret', Buffer.from('TOP SECRET CONV 99', 'utf8')],
+    ['art-orphan-deleted', Buffer.from('DELETED PARENT ARTIFACT', 'utf8')],
   ])
 
   const env = await makeEnv(t, [], false, {
@@ -1176,10 +1218,16 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
       return { metadata: meta, bytes: bytesById.get(artifactId) ?? new Uint8Array() }
     },
   })
+  const origListConversations = env.backend.listConversations.bind(env.backend)
+  env.backend.listConversations = (filter) => {
+    listConversationsCalls += 1
+    return origListConversations(filter)
+  }
 
-  // 会话 2 为会话 1 的子会话，会话 3 为会话 1 的分叉会话，会话 99 为无关会话
+  // 会话 2 为会话 1 的子会话，会话 3 为会话 1 的分叉会话，会话 4 指向已删除的父会话 404，会话 99 为无关会话
   env.backend.conversations.set(2, makeConversation(2, { parentConversationId: 1 }))
   env.backend.conversations.set(3, makeConversation(3, { forkedFrom: { conversationId: 1, entryId: 1 } }))
+  env.backend.conversations.set(4, makeConversation(4, { parentConversationId: 404 }))
   env.backend.conversations.set(99, makeConversation(99))
 
   const resolver = env.host
@@ -1189,6 +1237,7 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   const conv1 = env.backend.getConversation(1)
   const conv2 = env.backend.getConversation(2)
   const conv3 = env.backend.getConversation(3)
+  const conv4 = env.backend.getConversation(4)
   const conv99 = env.backend.getConversation(99)
 
   // 1. 当前会话安全文本 + SecretStash 脱敏 + 行切片
@@ -1208,6 +1257,26 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   })
   assert.equal(slicedRes.content, 'secret=[REDACTED]\nline3')
   assert.ok(slicedRes.contextHint?.includes('Lines 2-3'))
+
+  // 1b. 部分超出末行时向下钳制并明确提示；起始行完全越界报 400 validation_error
+  const overhangRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text#L3-L99', label: 'report' },
+    conversation: conv1,
+    maxBytes: 4096,
+  })
+  assert.equal(overhangRes.content, 'line3\nline4')
+  assert.ok(overhangRes.contextHint?.includes('Lines 3-4 of 4 (clamped from requested 99)'))
+
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text#L10-L12', label: 'report' },
+        conversation: conv1,
+        maxBytes: 4096,
+      }),
+    'validation_error',
+    400,
+  )
 
   // 2. maxBytes 截断保留 UTF-8 完整性 + readMoreHint
   const truncatedRes = await resolver.resolve({
@@ -1253,7 +1322,24 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   assert.ok(hugeRes.content.includes('read_artifact'))
   assert.equal(hugeRes.totalBytes, ARTIFACT_MAX_RESOLVE_READ_BYTES + 128)
 
-  // 6. 子会话与分叉谱系可继承引用祖先产物
+  // 5b. 紧缩预算（maxBytes=120）下二进制与超限摘要同样严格守限并保留 readMoreHint
+  const tightBinRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-bin-pdf', label: 'spec.pdf' },
+    conversation: conv1,
+    maxBytes: 120,
+  })
+  assert.ok(Buffer.byteLength(tightBinRes.content, 'utf8') <= 120)
+  assert.ok(tightBinRes.readMoreHint?.includes('helmx artifacts get art-bin-pdf'))
+
+  const tightHugeRes = await resolver.resolve({
+    reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-huge', label: 'huge.log' },
+    conversation: conv1,
+    maxBytes: 120,
+  })
+  assert.ok(Buffer.byteLength(tightHugeRes.content, 'utf8') <= 120)
+  assert.ok(tightHugeRes.readMoreHint?.includes('read_artifact'))
+
+  // 6. 子会话与分叉谱系可继承引用存活祖先产物；已删除父会话产物不继承
   const childRes = await resolver.resolve({
     reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-text', label: 'report' },
     conversation: conv2,
@@ -1267,8 +1353,20 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
   })
   assert.equal(forkRes.content, 'line1\nsecret=[REDACTED]\nline3\nline4')
 
-  // 7. 跨无关会话读取严格报 403 artifact_forbidden 且绝不触发 readArtifact
+  await assertRejectsCode(
+    () =>
+      resolver.resolve({
+        reference: { provider: MENTIONS_PLUGIN_ID, id: 'artifact:art-orphan-deleted', label: 'orphan' },
+        conversation: conv4,
+        maxBytes: 4096,
+      }),
+    'not_found',
+    404,
+  )
+
+  // 7. 跨无关会话引用统一返回不泄漏存在性的 scope 内 404 not_found，绝不扫描无关会话亦不触发 readArtifact
   const readCountBeforeCross = readCalls.length
+  const listConvBeforeCross = listConversationsCalls
   await assertRejectsCode(
     () =>
       resolver.resolve({
@@ -1276,8 +1374,8 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
         conversation: conv1,
         maxBytes: 4096,
       }),
-    'artifact_forbidden',
-    403,
+    'not_found',
+    404,
   )
   await assertRejectsCode(
     () =>
@@ -1286,10 +1384,11 @@ test('HELMX_CONTEXT_RESOLVER_CAPABILITY_ID：安全文本、行切片、超限�
         conversation: conv99,
         maxBytes: 4096,
       }),
-    'artifact_forbidden',
-    403,
+    'not_found',
+    404,
   )
   assert.equal(readCalls.length, readCountBeforeCross, '跨会话拒绝前不得读取产物字节')
+  assert.equal(listConversationsCalls, listConvBeforeCross, '不得为区分 403/404 扫描无关会话列表')
 
   // 8. 不存在产物报 404、非法引用报 400、取消信号报 499
   await assertRejectsCode(
