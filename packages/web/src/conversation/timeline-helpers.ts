@@ -238,6 +238,15 @@ export function findToolView(
     : undefined
 }
 
+const SENSITIVE_INPUT_KEY_RE =
+  /(?:^|[._-])(?:token|secret|password|passwd|api_?key|access_?key|private_?key|authorization|auth_?header|bearer|credentials?|cookie|session_?id)(?:$|[._-])/
+
+/** Whether a tool input key name represents credentials/secrets that must be masked or omitted from summaries. */
+export function isSensitiveToolInputKey(key: string): boolean {
+  const normalized = key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase()
+  return SENSITIVE_INPUT_KEY_RE.test(normalized)
+}
+
 function summarizeValue(value: unknown): string {
   const raw = typeof value === 'string' ? value : JSON.stringify(value) ?? ''
   return raw.length > 24 ? `${raw.slice(0, 24)}…` : raw
@@ -256,6 +265,7 @@ export function toolSummaryText(toolName: string, input: unknown): string {
     raw = input
   } else if (raw === '' && isStringRecord(input)) {
     for (const key of PREFERRED_TOOL_FIELDS) {
+      if (isSensitiveToolInputKey(key)) continue
       const v = input[key]
       if (typeof v === 'string' && v !== '') {
         raw = v
@@ -264,6 +274,7 @@ export function toolSummaryText(toolName: string, input: unknown): string {
     }
     if (raw === '') {
       raw = Object.entries(input)
+        .filter(([k]) => !isSensitiveToolInputKey(k))
         .slice(0, 3)
         .map(([k, v]) => `${k}=${summarizeValue(v)}`)
         .join(' ')

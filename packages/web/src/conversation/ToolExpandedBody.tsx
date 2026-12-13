@@ -614,7 +614,10 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const data = useMemo(() => bashBodyData(tool), [tool])
   const [expanded, setExpanded] = useState(false)
+  const failed = tool.status === 'error' || tool.isError
   const slice = data.output ? tailLines(data.output, BASH_TAIL_LINES) : undefined
+  const exitTone: BadgeTone = data.timedOut || data.exitCode === null || (data.exitCode !== undefined && data.exitCode !== 0) ? 'err' : 'ok'
+  const showMetaRow = data.timedOut || data.exitCode !== undefined || data.cwd !== undefined
   return (
     <>
       {data.command !== undefined ? (
@@ -626,14 +629,21 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
           </div>
         </>
       ) : null}
-      {data.timedOut || data.exitCode !== undefined ? (
-        <div className="trace-tool-note">
-          {data.exitCode === null
-            ? t('conv.bash.noExitCode')
-            : data.exitCode !== undefined
-              ? t(data.exitCode !== 0 ? 'conv.bash.exitCodeNonZero' : 'conv.bash.exitCode', { code: data.exitCode })
-              : null}
-          {data.timedOut ? t('conv.bash.timedOut') : ''}
+      {showMetaRow ? (
+        <div className="trace-tool-meta-row">
+          {data.exitCode === null ? (
+            <Badge tone="err">{t('conv.bash.noExitCode')}</Badge>
+          ) : data.exitCode !== undefined ? (
+            <Badge tone={exitTone} mono>
+              {t(data.exitCode !== 0 ? 'conv.bash.exitCodeNonZero' : 'conv.bash.exitCode', { code: data.exitCode })}
+            </Badge>
+          ) : null}
+          {data.timedOut ? <Badge tone="warn">{t('conv.bash.timedOutBadge')}</Badge> : null}
+          {data.cwd !== undefined ? (
+            <span className="trace-tool-note mono" title={data.cwd}>
+              {t('conv.bash.cwdMeta', { cwd: data.cwd })}
+            </span>
+          ) : null}
         </div>
       ) : null}
       {slice === undefined ? (
@@ -645,10 +655,17 @@ function BashToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
       ) : (
         <>
           <div className="trace-code-head">
-            <div className="trace-section-label">{t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.bash.output')}</div>
+            <div className="trace-section-label">
+              {t(tool.status === 'running' ? 'conv.bash.outputExecuting' : 'conv.bash.output')}
+              {slice.hiddenLines > 0 && !expanded ? (
+                <span className="trace-tool-note">{` · ${t('conv.bash.lastOfLines', { shown: slice.totalLines - slice.hiddenLines, total: slice.totalLines })}`}</span>
+              ) : null}
+            </div>
             {tool.status !== 'running' ? <ResultCopyGate text={data.output!} label={t('conv.bash.copyOutput')} tool={tool} resultFetch={resultFetch} /> : null}
           </div>
-          <pre tabIndex={0} className="code-block-pre">{expanded ? data.output : slice.visible}</pre>
+          <pre tabIndex={0} className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}>
+            {expanded ? data.output : slice.visible}
+          </pre>
           <OutputFoldOrTruncFooter
             tool={tool}
             resultFetch={resultFetch}
@@ -669,6 +686,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
   const { t } = useWebLocale()
   const kv = useMemo(() => inputKvEntries(tool.input), [tool.input])
   const [resultExpanded, setResultExpanded] = useState(false)
+  const failed = tool.status === 'error' || tool.isError
   const slice = tool.resultText !== undefined ? headLines(tool.resultText, GENERIC_RESULT_PREVIEW_LINES) : undefined
   return (
     <>
@@ -690,7 +708,9 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
             <span className="trace-section-label">{t('conv.generic.output')}</span>
             <ResultCopyGate text={tool.resultText!} label={t('conv.generic.copyOutput')} tool={tool} resultFetch={resultFetch} />
           </div>
-          <pre tabIndex={0} className="code-block-pre">{resultExpanded ? tool.resultText : slice.visible}</pre>
+          <pre tabIndex={0} className={failed ? 'code-block-pre trace-error-pre' : 'code-block-pre'}>
+            {resultExpanded ? tool.resultText : slice.visible}
+          </pre>
           <OutputFoldOrTruncFooter
             tool={tool}
             resultFetch={resultFetch}

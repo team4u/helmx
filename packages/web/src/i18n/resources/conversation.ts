@@ -181,6 +181,19 @@ export const conversationMessages = {
   'conv.tool.hideIo': { en: 'Hide input & output', 'zh-CN': '收起输入与输出' },
   'conv.tool.showIoAria': { en: 'Show input & output for {name}', 'zh-CN': '查看 {name} 的输入与输出' },
   'conv.tool.hideIoAria': { en: 'Hide input & output for {name}', 'zh-CN': '收起 {name} 的输入与输出' },
+  'conv.exec.parallel': { en: 'Parallel', 'zh-CN': '并行' },
+  'conv.exec.failedToolSummary': { en: '{names} failed', 'zh-CN': '{names} 失败' },
+  'conv.exec.doneRunningCount': { en: '{done} done · {running} running', 'zh-CN': '已完成 {done} · {running} 进行中' },
+  'conv.exec.runningOnlyCount': { en: '{running} running', 'zh-CN': '{running} 进行中' },
+  'conv.exec.repeatRunToggle': { en: '{name} ×{count} calls', 'zh-CN': '{name} ×{count} 次调用' },
+  'conv.exec.subtasksTitle': { en: 'Subtasks ({count})', 'zh-CN': '子任务 ({count})' },
+  'conv.exec.subtasksParallelTitle': { en: 'Parallel subtasks ({count})', 'zh-CN': '并行子任务 ({count})' },
+  'conv.exec.swarmTasksTitle': { en: 'Swarm tasks ({count})', 'zh-CN': '协作任务 ({count})' },
+  'conv.exec.batchToggle': { en: 'Toggle {title}', 'zh-CN': '展开或收起{title}' },
+  'conv.exec.parallelTimeHint': {
+    en: 'Wall-clock {wall} (parallel cumulative {cumulative})',
+    'zh-CN': '实际并行耗时 {wall}（累计 {cumulative}）',
+  },
 
   // --- Thinking / step groups ----------------------------------------------------
   'conv.thinking.stepsActive': { en: 'Thinking ({count} steps)…', 'zh-CN': '正在思考 ({count} 步)…' },
@@ -569,6 +582,9 @@ export const conversationMessages = {
   'conv.bash.exitCode': { en: 'Exit code {code}', 'zh-CN': '退出码 {code}' },
   'conv.bash.exitCodeNonZero': { en: 'Exit code {code}(non-zero)', 'zh-CN': '退出码 {code}（非 0）' },
   'conv.bash.timedOut': { en: ' · timed out', 'zh-CN': ' · 已超时' },
+  'conv.bash.timedOutBadge': { en: 'Timed out', 'zh-CN': '已超时' },
+  'conv.bash.lastOfLines': { en: 'last {shown} / {total} lines', 'zh-CN': '后 {shown} / {total} 行' },
+  'conv.bash.cwdMeta': { en: 'Directory: {cwd}', 'zh-CN': '工作目录：{cwd}' },
   'conv.bash.executing': { en: 'Executing; no output yet.', 'zh-CN': '执行中，暂无输出。' },
   'conv.bash.noOutput': { en: '(no output)', 'zh-CN': '（无输出）' },
   'conv.bash.output': { en: 'Output', 'zh-CN': '输出' },
@@ -657,6 +673,8 @@ export const conversationMessages = {
   'conv.workspaceFile.lineSingle': { en: 'L{line}', 'zh-CN': '第 {line} 行' },
   'conv.workspaceFile.lineRange': { en: 'L{start}-{end}', 'zh-CN': '第 {start}-{end} 行' },
   'conv.turn.modifiedFilesAria': { en: 'Modified files in this turn', 'zh-CN': '本轮修改的文件' },
+  'conv.turn.modifiedFilesTitle': { en: 'Modified files ({count})', 'zh-CN': '本轮变更文件 ({count})' },
+  'conv.turn.viewInChanges': { en: 'View changes', 'zh-CN': '查看变更' },
   'conv.turn.moreModifiedFiles': { en: '+{count} more', 'zh-CN': '+{count} 个文件' },
   'conv.turn.clickToInspectDiff': { en: 'Inspect turn diff: {path}', 'zh-CN': '查看本轮改动：{path}' },
   'conv.turn.clickToInspectDiffMulti': {
