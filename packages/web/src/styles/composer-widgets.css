@@ -78,7 +78,7 @@
   left: 6px;
   width: min(420px, calc(100% - 12px));
   max-width: calc(100% - 12px);
-  max-height: min(360px, 50dvh);
+  max-height: min(360px, 50dvh, var(--radix-popper-available-height, 50dvh));
   overflow-y: auto;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
@@ -319,6 +319,10 @@
   min-width: 0;
 }
 .composer-history-append-btn { flex-shrink: 0; }
+@media (hover: none) and (pointer: coarse) {
+  .composer-history-item { min-height: 38px; }
+  .composer-history-append-btn { min-width: 32px; min-height: 32px; }
+}
 
 :root[data-helmx-keyboard-open='true'] .composer-popover,
 :root[data-helmx-keyboard-open='true'] .composer-completion-popover,
