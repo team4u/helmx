@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { Button, HelmxIcon, IconButton } from '@helmx/ui'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { errorText } from '../lib/error-text.js'
 import { useConversations, useNotices, useStoreActions } from '../lib/store-context.js'
 import { resolveTargetString, type ResolvedTarget, type ToastNotice } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -25,7 +26,7 @@ const MAX_VISIBLE_TOASTS = 4
 
 function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) {
   const conversations = useConversations()
-  const { openTarget, dismissNotice, pauseNoticeTimer, resumeNoticeTimer } = useStoreActions()
+  const { openTarget, dismissNotice, pauseNoticeTimer, resumeNoticeTimer, pushNotice } = useStoreActions()
   const { t } = useWebLocale()
   const [pendingActionIds, setPendingActionIds] = useState<ReadonlySet<string>>(() => new Set())
   const pendingActionIdsRef = useRef<Set<string>>(new Set())
@@ -43,8 +44,15 @@ function ToastOverlayList({ notices }: { notices: ReadonlyArray<ToastNotice> }) 
       } else {
         resumeNoticeTimer(notice.id)
       }
-    } catch {
+    } catch (err) {
       dismissNotice(notice.id)
+      pushNotice({
+        type: 'notification',
+        level: 'error',
+        ...(notice.tag !== undefined ? { tag: notice.tag } : {}),
+        title: t('shell.toast.actionFailedTitle', { action: action.label }),
+        body: errorText(err),
+      })
     } finally {
       pendingActionIdsRef.current.delete(notice.id)
       setPendingActionIds(new Set(pendingActionIdsRef.current))

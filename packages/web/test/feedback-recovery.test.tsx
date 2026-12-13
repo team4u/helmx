@@ -447,14 +447,22 @@ test('diagnoseTurnError & TurnErrorNotice expose actionable fixes without maskin
   )
 
   const origCompact = conversationsApi.compact
-  let compactCalls = 0
-  conversationsApi.compact = (async () => {
-    compactCalls += 1
+  const compactCalls: Array<{ id: number; instructions?: string; opts?: { expectedStateSeq?: number } }> = []
+  conversationsApi.compact = (async (
+    id: number,
+    instructions?: string,
+    opts?: { expectedStateSeq?: number },
+  ) => {
+    compactCalls.push({ id, instructions, opts })
     return { queued: true }
   }) as unknown as typeof conversationsApi.compact
 
   const store = makeTestStore()
-  const conv = makeConversation(1, { status: 'error', lastError: 'context_length_exceeded: 200k tokens' })
+  const conv = makeConversation(1, {
+    status: 'error',
+    lastError: 'context_length_exceeded: 200k tokens',
+    stateChangeSeq: 7,
+  })
 
   try {
     await withMountedRoot(
@@ -478,7 +486,7 @@ test('diagnoseTurnError & TurnErrorNotice expose actionable fixes without maskin
         assert.ok(compactBtn !== undefined)
         await actClick(compactBtn)
         await flushMicrotasks()
-        assert.equal(compactCalls, 1)
+        assert.deepEqual(compactCalls, [{ id: 1, instructions: undefined, opts: { expectedStateSeq: 7 } }])
         assert.ok(store.getNotices().some((n) => n.title === 'Compaction submitted'))
       },
     )
@@ -600,4 +608,209 @@ test('conversationsApi.continue forwards expectedStateSeq JSON body and surfaces
     { url: '/api/conversations/12/continue', method: 'POST', body: undefined },
     { url: '/api/conversations/12/continue', method: 'POST', body: JSON.stringify({ expectedStateSeq: 4 }) },
   ])
+})
+
+test('single & batch archive Undo succeed immediately before late SSE arrives, while refusing deleted or concurrently changed items', async () => {
+  const { executeSingleArchiveWithUndo } = await import('../src/shell/archive-ops.js')
+  const origPatch = conversationsApi.patch
+  const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
+  conversationsApi.patch = (async (id, body) => {
+    const seq = patchCalls.length + 10
+    patchCalls.push({ id, body: body as Record<string, unknown> })
+    const tags = (body as { tags?: string[] }).tags ?? []
+    return makeConversation(id, { title: `Task ${id}`, tags, stateChangeSeq: seq })
+  }) as typeof conversationsApi.patch
+
+  try {
+    // 1) Single archive quick Undo while store STILL has pre-archive snapshot (late SSE race)
+    const conv1Before = makeConversation(1, { title: 'Task 1', tags: ['keep'], stateChangeSeq: 3 })
+    const singleStore = makeTestStore({ conversations: [conv1Before] })
+    await executeSingleArchiveWithUndo({
+      conversation: conv1Before,
+      targetArchived: true,
+      getConversation: (id) => singleStore.getConversationSummary(id),
+      pushNotice: singleStore.actions.pushNotice,
+      t: enT,
+    })
+    const singleToast = singleStore.getNotices().at(-1)!
+    assert.ok(singleToast?.action !== undefined)
+    await singleToast.action.onAction()
+    // Forward PATCH bumped seq to 10; quick Undo sends { tags: ['keep'], expectedStateSeq: 10 } despite stale store (seq 3).
+    assert.deepEqual(patchCalls[0], { id: 1, body: { tags: ['keep', ARCHIVED_TAG] } })
+    assert.deepEqual(patchCalls[1], { id: 1, body: { tags: ['keep'], expectedStateSeq: 10 } })
+
+    // 2) Single Undo when target was concurrently deleted before Undo click -> warns & skips PATCH
+    const deletedStore = makeTestStore({ conversations: [conv1Before] })
+    await executeSingleArchiveWithUndo({
+      conversation: conv1Before,
+      targetArchived: true,
+      getConversation: (id) => deletedStore.getConversationSummary(id),
+      pushNotice: deletedStore.actions.pushNotice,
+      t: enT,
+    })
+    deletedStore.updateLive((prev) => ({ ...prev, conversations: [] }))
+    const countBeforeDeletedUndo = patchCalls.length
+    await deletedStore.getNotices().at(-1)!.action!.onAction()
+    assert.equal(patchCalls.length, countBeforeDeletedUndo)
+    assert.equal(deletedStore.getNotices().at(-1)?.title, 'Cannot undo')
+
+    // 3) Single Undo when a newer store state already reverted archive -> warns & skips PATCH
+    const flippedStore = makeTestStore({ conversations: [conv1Before] })
+    await executeSingleArchiveWithUndo({
+      conversation: conv1Before,
+      targetArchived: true,
+      getConversation: (id) => flippedStore.getConversationSummary(id),
+      pushNotice: flippedStore.actions.pushNotice,
+      t: enT,
+    })
+    flippedStore.updateLive((prev) => ({
+      ...prev,
+      conversations: [makeConversation(1, { title: 'Task 1', tags: ['keep'], stateChangeSeq: 99 })],
+    }))
+    const countBeforeFlippedUndo = patchCalls.length
+    await flippedStore.getNotices().at(-1)!.action!.onAction()
+    assert.equal(patchCalls.length, countBeforeFlippedUndo)
+    assert.equal(flippedStore.getNotices().at(-1)?.title, 'Archive state already changed')
+
+    // 4) Batch archive quick Undo before late SSE + concurrent deletion of conv2
+    patchCalls.length = 0
+    const b1 = makeConversation(10, { title: 'Batch 10', tags: [], stateChangeSeq: 1 })
+    const b2 = makeConversation(11, { title: 'Batch 11', tags: [], stateChangeSeq: 1 })
+    const batchStore = makeTestStore({ conversations: [b1, b2] })
+    let batchResult: ReturnType<typeof useBulkArchive> | null = null
+    const BatchProbe = () => {
+      batchResult = useBulkArchive({
+        renderedRoots: [b1, b2],
+        targetArchived: true,
+        pushNotice: batchStore.actions.pushNotice,
+        t: enT,
+      })
+      return null
+    }
+    await withMountedRoot(
+      e(HostStoreProviders, { value: batchStore }, e(BatchProbe)),
+      async () => {
+        act(() => {
+          batchResult!.toggleBatchMode()
+          batchResult!.toggleSelect(10)
+          batchResult!.toggleSelect(11)
+        })
+        await act(async () => {
+          await batchResult!.executeBatchArchive()
+        })
+        // Simulate conv 11 deleted concurrently, while conv 10 STILL has stale pre-archive store (stateChangeSeq: 1)!
+        batchStore.updateLive((prev) => ({ ...prev, conversations: [b1] }))
+        const undoNotice = batchStore.getNotices().find((n) => n.action !== undefined)!
+        await act(async () => {
+          await undoNotice.action!.onAction()
+        })
+        const undoCalls = patchCalls.slice(2)
+        assert.equal(undoCalls.length, 1, 'only surviving conv 10 is restored despite stale store')
+        assert.deepEqual(undoCalls[0], { id: 10, body: { tags: [], expectedStateSeq: 10 } })
+      },
+    )
+  } finally {
+    conversationsApi.patch = origPatch
+  }
+})
+
+test('useTimelineEntryActions keys in-flight locks per conversation so switching conversations is never blocked', async () => {
+  const { useTimelineEntryActions } = await import('../src/conversation/timeline-actions.js')
+  const origContinue = conversationsApi.continue
+  const origPatch = conversationsApi.patch
+  const continueGates = new Map<number, ReturnType<typeof deferred<{ submissionId: string }>>>()
+  const patchGates = new Map<number, ReturnType<typeof deferred<ConversationSummary>>>()
+  const continueCalls: Array<{ id: number; seq?: number }> = []
+  const patchCalls: Array<{ id: number; body: Record<string, unknown> }> = []
+
+  conversationsApi.continue = ((id: number, opts?: { expectedStateSeq?: number }) => {
+    continueCalls.push({ id, seq: opts?.expectedStateSeq })
+    const gate = deferred<{ submissionId: string }>()
+    continueGates.set(id, gate)
+    return gate.promise
+  }) as typeof conversationsApi.continue
+  conversationsApi.patch = ((id: number, body: Record<string, unknown>) => {
+    patchCalls.push({ id, body })
+    const gate = deferred<ConversationSummary>()
+    patchGates.set(id, gate)
+    return gate.promise
+  }) as typeof conversationsApi.patch
+
+  const conv1 = makeConversation(1, { status: 'error', stateChangeSeq: 3 })
+  const conv2 = makeConversation(2, { status: 'error', stateChangeSeq: 8 })
+  const store = makeTestStore({ conversations: [conv1, conv2] })
+  let currentConv = conv1
+  let actionsRef: ReturnType<typeof useTimelineEntryActions> | null = null
+  const Probe = ({ conv }: { conv: ConversationSummary }) => {
+    actionsRef = useTimelineEntryActions(conv, () => {})
+    return null
+  }
+
+  try {
+    await withMountedRoot(
+      e(HostStoreProviders, { value: store }, e(Probe, { conv: currentConv })),
+      async ({ root }) => {
+        // Start continue + clearError on conv 1 (still pending), duplicate on conv 1 must ignore,
+        // switching to conv 2 immediately allows conv 2 continue + clearError!
+        const p1c = actionsRef!.continueTurn()
+        const p1cDup = actionsRef!.continueTurn()
+        const p1e = actionsRef!.clearTurnError()
+        const p1eDup = actionsRef!.clearTurnError()
+        assert.deepEqual(continueCalls, [{ id: 1, seq: 3 }])
+        assert.deepEqual(patchCalls, [{ id: 1, body: { clearError: true, expectedStateSeq: 3 } }])
+
+        currentConv = conv2
+        await act(async () => {
+          root.render(e(HostStoreProviders, { value: store }, e(Probe, { conv: currentConv })))
+        })
+        const p2c = actionsRef!.continueTurn()
+        const p2e = actionsRef!.clearTurnError()
+        assert.deepEqual(continueCalls, [
+          { id: 1, seq: 3 },
+          { id: 2, seq: 8 },
+        ])
+        assert.deepEqual(patchCalls, [
+          { id: 1, body: { clearError: true, expectedStateSeq: 3 } },
+          { id: 2, body: { clearError: true, expectedStateSeq: 8 } },
+        ])
+
+        continueGates.get(1)!.resolve({ submissionId: 's1' })
+        continueGates.get(2)!.resolve({ submissionId: 's2' })
+        patchGates.get(1)!.resolve(conv1)
+        patchGates.get(2)!.resolve(conv2)
+        await Promise.all([p1c, p1cDup, p1e, p1eDup, p2c, p2e])
+      },
+    )
+  } finally {
+    conversationsApi.continue = origContinue
+    conversationsApi.patch = origPatch
+  }
+})
+
+test('ToastOverlay surfaces an error notice when a custom action rejects unexpectedly', async () => {
+  const store = makeTestStore({ notices: [] })
+  await withMountedRoot(e(HostStoreProviders, { value: store }, e(ToastOverlay)), async ({ host }) => {
+    await act(async () => {
+      store.pushNotice({
+        type: 'notification',
+        level: 'info',
+        tag: 'custom-op',
+        title: 'Archived',
+        action: {
+          label: 'Undo',
+          onAction: async () => {
+            throw new Error('upstream CAS mismatch')
+          },
+        },
+      })
+    })
+    const actionBtn = host.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+    await actClick(actionBtn)
+    await flushMicrotasks()
+    const notices = store.getNotices()
+    assert.equal(notices.length, 1)
+    assert.equal(notices[0]?.level, 'error')
+    assert.equal(notices[0]?.title, '"Undo" failed')
+    assert.equal(notices[0]?.body, 'upstream CAS mismatch')
+  })
 })

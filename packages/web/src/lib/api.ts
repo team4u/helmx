@@ -230,10 +230,11 @@ export const conversationsApi = {
       conversationId: id,
       ...(handoff !== undefined && handoff.trim() !== '' ? { handoff } : {}),
     }),
-  compact: (id: number, instructions?: string) =>
+  compact: (id: number, instructions?: string, opts?: { expectedStateSeq?: number }) =>
     coreRpc.call('conversations.compact', {
       conversationId: id,
       ...(instructions !== undefined && instructions.trim() !== '' ? { instructions } : {}),
+      ...(opts?.expectedStateSeq !== undefined ? { expectedStateSeq: opts.expectedStateSeq } : {}),
     }),
   fork(id: number, entryId?: string | number, title?: string) {
     return coreRpc.call('conversations.fork', {
