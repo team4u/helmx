@@ -9,9 +9,11 @@
 import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { afterEach, test } from 'vitest'
+import { createPortal } from 'react-dom'
 import * as React from 'react'
 import { act } from 'react'
 import type { ConversationSummary } from '@helmx/protocol'
+import { Dialog, DialogContent, DialogOverlay, DialogPortal, DialogTitle, useIsomorphicLayoutEffect } from '@helmx/ui'
 import { ARCHIVED_TAG } from '../src/conversation/archive-model.js'
 import { diagnoseTurnError } from '../src/conversation/turn-error-recovery-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
@@ -531,7 +533,7 @@ test('ConversationRowActionsMenu delete confirmation renders single DeleteImpact
   const store = makeTestStore({ conversations: [conv1, conv2] })
   const origRemove = conversationsApi.remove
   const removeCalls: number[] = []
-  const gate = deferred<void>()
+  const gate = deferred<{ ok: true }>()
   conversationsApi.remove = ((id: number) => {
     removeCalls.push(id)
     return gate.promise
@@ -568,7 +570,7 @@ test('ConversationRowActionsMenu delete confirmation renders single DeleteImpact
         assert.deepEqual(removeCalls, [1])
 
         await act(async () => {
-          gate.resolve()
+          gate.resolve({ ok: true })
           await flushMicrotasks()
         })
         assert.ok(store.getNotices().some((n) => n.title.includes('Conversation deleted')))
@@ -751,7 +753,7 @@ test('useTimelineEntryActions keys in-flight locks per conversation so switching
   try {
     await withMountedRoot(
       e(HostStoreProviders, { value: store }, e(Probe, { conv: currentConv })),
-      async ({ root }) => {
+      async ({ rerender }) => {
         // Start continue + clearError on conv 1 (still pending), duplicate on conv 1 must ignore,
         // switching to conv 2 immediately allows conv 2 continue + clearError!
         const p1c = actionsRef!.continueTurn()
@@ -762,9 +764,7 @@ test('useTimelineEntryActions keys in-flight locks per conversation so switching
         assert.deepEqual(patchCalls, [{ id: 1, body: { clearError: true, expectedStateSeq: 3 } }])
 
         currentConv = conv2
-        await act(async () => {
-          root.render(e(HostStoreProviders, { value: store }, e(Probe, { conv: currentConv })))
-        })
+        await rerender(e(HostStoreProviders, { value: store }, e(Probe, { conv: currentConv })))
         const p2c = actionsRef!.continueTurn()
         const p2e = actionsRef!.clearTurnError()
         assert.deepEqual(continueCalls, [
@@ -815,4 +815,219 @@ test('ToastOverlay surfaces an error notice when a custom action rejects unexpec
     assert.equal(notices[0]?.title, '"Undo" failed')
     assert.equal(notices[0]?.body, 'upstream CAS mismatch')
   })
+})
+
+test('modal drawer Dialog + single persistent ToastOverlay: preserves aria visibility, Tab trap, Escape priority, backdrop click, and single timer', async () => {
+  const store = makeTestStore({ notices: [] })
+  let mountCount = 0
+  let undoCount = 0
+  let pendingUndoGate: ReturnType<typeof deferred<void>> | null = null
+
+  function DrawerWithSingleToastHarness({ open: initialOpen = false }: { open?: boolean }) {
+    const [open, setOpen] = React.useState(initialOpen)
+    const [shellEl, setShellEl] = React.useState<HTMLDivElement | null>(null)
+    const [drawerEl, setDrawerEl] = React.useState<HTMLElement | null>(null)
+    const toastHostRef = React.useRef<HTMLDivElement | null>(null)
+    if (toastHostRef.current === null) {
+      toastHostRef.current = document.createElement('div')
+      toastHostRef.current.className = 'helmx-toast-portal-host'
+    }
+    const toastHost = toastHostRef.current
+
+    useIsomorphicLayoutEffect(() => {
+      const target = open && drawerEl !== null ? drawerEl : shellEl
+      if (target !== null && toastHost.parentElement !== target) {
+        target.appendChild(toastHost)
+      }
+      return () => {
+        if (open && shellEl !== null && toastHost.parentElement !== shellEl) {
+          shellEl.appendChild(toastHost)
+        }
+      }
+    }, [open, drawerEl, shellEl, toastHost])
+
+    React.useEffect(() => {
+      mountCount += 1
+      return () => {
+        toastHost.remove()
+      }
+    }, [toastHost])
+
+    return e(
+      'div',
+      { ref: setShellEl, className: 'test-drawer-shell' },
+      e(
+        'main',
+        { id: 'helmx-main', 'aria-hidden': open || undefined, inert: open || undefined },
+        e('button', { type: 'button', className: 'main-action-btn', onClick: () => setOpen(true) }, 'Open'),
+      ),
+      e(
+        Dialog,
+        { open, onOpenChange: setOpen },
+        e(
+          DialogPortal,
+          { container: shellEl ?? undefined },
+          e(DialogOverlay, { className: 'sidebar-backdrop' }),
+          e(
+            DialogContent,
+            {
+              asChild: true,
+              'aria-modal': true,
+              onOpenAutoFocus: (ev: Event) => {
+                ev.preventDefault()
+                drawerEl?.focus({ preventScroll: true })
+              },
+            },
+            e(
+              'aside',
+              { ref: setDrawerEl, className: 'helmx-sidebar', tabIndex: -1 },
+              e(DialogTitle, { className: 'helmx-sr-only' }, 'Navigation'),
+              e('button', { type: 'button', className: 'drawer-first-btn' }, 'First'),
+              e('button', { type: 'button', className: 'drawer-close-btn', onClick: () => setOpen(false) }, 'Close'),
+            ),
+          ),
+        ),
+      ),
+      createPortal(e(ToastOverlay), toastHost),
+    )
+  }
+
+  await withMountedRoot(
+    e(HostStoreProviders, { value: store }, e(DrawerWithSingleToastHarness, { open: false })),
+    async ({ host }) => {
+      assert.equal(mountCount, 1)
+      const mainEl = host.querySelector<HTMLElement>('main#helmx-main')!
+      const openBtn = host.querySelector<HTMLButtonElement>('.main-action-btn')!
+
+      // 1. Push toast BEFORE opening drawer, then open drawer: single overlay, non-aria-hidden, main hidden+inert
+      await act(async () => {
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          tag: 'pre-drawer',
+          title: 'Archived conversation',
+          action: {
+            label: 'Undo',
+            onAction: () => {
+              undoCount += 1
+            },
+          },
+        })
+      })
+      assert.equal(mountCount, 1, 'ToastOverlay host must not remount before drawer opens')
+      assert.equal(host.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
+      const overlayBeforeOpen = host.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+      await actClick(openBtn)
+      await flushMicrotasks()
+
+      assert.equal(mountCount, 1, 'ToastOverlay host must not remount when drawer opens')
+      assert.equal(host.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
+      const overlay = host.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+      assert.ok(overlay === overlayBeforeOpen, 'Same ToastOverlay DOM node persists across drawer open')
+      const drawer = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+      assert.equal(drawer.getAttribute('role'), 'dialog')
+      assert.equal(drawer.getAttribute('aria-modal'), 'true')
+      assert.equal(mainEl.getAttribute('aria-hidden'), 'true')
+      assert.equal(mainEl.hasAttribute('inert'), true)
+      assert.equal(overlay.getAttribute('aria-hidden'), null)
+      assert.equal(overlay.hasAttribute('inert'), false)
+      assert.equal(overlay.getAttribute('aria-live'), 'polite')
+      assert.equal(document.body.style.pointerEvents, 'none')
+
+      // 2. Tab / Shift+Tab stays trapped across drawer & toast without escaping to main
+      const firstDrawerBtn = drawer.querySelector<HTMLButtonElement>('.drawer-first-btn')!
+      const undoBtn = overlay.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+      const toastCloseBtn = overlay.querySelector<HTMLButtonElement>('.toast-close-btn')!
+      await act(async () => {
+        toastCloseBtn.focus()
+      })
+      assert.ok(document.activeElement === toastCloseBtn, 'FocusScope must allow focusing toast action/close buttons')
+      const tabFromLast = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      await act(async () => {
+        toastCloseBtn.dispatchEvent(tabFromLast)
+      })
+      assert.equal(tabFromLast.defaultPrevented, true)
+      assert.ok(document.activeElement === firstDrawerBtn, 'Tab from last toast button wraps back to first drawer button')
+
+      const shiftTabFromFirst = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+      await act(async () => {
+        firstDrawerBtn.dispatchEvent(shiftTabFromFirst)
+      })
+      assert.equal(shiftTabFromFirst.defaultPrevented, true)
+      assert.ok(document.activeElement === toastCloseBtn, 'Shift+Tab from first drawer button wraps to last toast button')
+
+      // 3. Escape priority: Escape on toast dismisses ONLY toast and returns focus to drawer; second Escape closes drawer
+      await act(async () => {
+        undoBtn.focus()
+      })
+      const escOnToast = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => {
+        undoBtn.dispatchEvent(escOnToast)
+      })
+      assert.equal(escOnToast.defaultPrevented, true)
+      assert.equal(store.getNotices().length, 0)
+      assert.equal(drawer.getAttribute('data-state'), 'open', 'Escape on toast must keep drawer open')
+      assert.ok(document.activeElement === drawer, 'Dismissing focused toast restores focus inside open drawer')
+
+      const escOnDrawer = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => {
+        drawer.dispatchEvent(escOnDrawer)
+      })
+      assert.equal(escOnDrawer.defaultPrevented, true)
+      assert.ok(host.querySelector('aside.helmx-sidebar') === null, 'Second Escape on drawer dismisses drawer')
+
+      // 4. Reopen drawer, test Enter/click Undo + pending Escape lock + backdrop dismiss
+      await actClick(openBtn)
+      await flushMicrotasks()
+      await act(async () => {
+        store.pushNotice({
+          type: 'notification',
+          level: 'info',
+          tag: 'in-drawer',
+          title: 'Archived in drawer',
+          action: {
+            label: 'Undo',
+            onAction: () => {
+              pendingUndoGate = deferred<void>()
+              undoCount += 1
+              return pendingUndoGate.promise
+            },
+          },
+        })
+      })
+      const drawer2 = host.querySelector<HTMLElement>('aside.helmx-sidebar')!
+      const undoBtn2 = host.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+      await act(async () => {
+        undoBtn2.focus()
+      })
+      await actClick(undoBtn2)
+      assert.equal(undoCount, 1)
+
+      // Pending action blocks Escape dismissal of both toast and drawer
+      const escDuringPending = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => {
+        undoBtn2.dispatchEvent(escDuringPending)
+      })
+      assert.equal(escDuringPending.defaultPrevented, true)
+      assert.equal(store.getNotices().length, 1, 'Pending toast action must block Escape dismissal')
+      assert.equal(drawer2.getAttribute('data-state'), 'open')
+
+      await act(async () => {
+        pendingUndoGate!.resolve()
+        await flushMicrotasks()
+      })
+      assert.equal(store.getNotices().length, 0)
+      assert.ok(document.activeElement === drawer2)
+
+      // Backdrop click still closes drawer and clears main inert
+      const backdrop = host.querySelector<HTMLElement>('.sidebar-backdrop')!
+      await act(async () => {
+        backdrop.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      })
+      await actClick(backdrop)
+      assert.ok(host.querySelector('aside.helmx-sidebar') === null)
+      assert.equal(mainEl.hasAttribute('inert'), false)
+      assert.equal(mountCount, 1)
+    },
+  )
 })
