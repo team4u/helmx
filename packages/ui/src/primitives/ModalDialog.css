@@ -523,13 +523,19 @@
 }
 
 @media (max-width: 680px), (pointer: coarse) {
-  .helmx-modal-header-actions > button {
+  .helmx-modal-header-actions,
+  .helmx-modal-window-controls {
+    gap: 8px;
+  }
+  .helmx-modal-header-actions > button,
+  .helmx-modal-window-controls > button {
     position: relative;
   }
-  .helmx-modal-header-actions > button::after {
+  .helmx-modal-header-actions > button::after,
+  .helmx-modal-window-controls > button::after {
     content: '';
     position: absolute;
-    inset: -6px;
+    inset: -6px -3px;
   }
 }
 
