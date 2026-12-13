@@ -843,7 +843,8 @@ describe('changes-client-interactions', () => {
         ChangesWorkbenchPanel: components.ChangesWorkbenchPanel,
       })
 
-      await withFetchStub(async (url) => {
+      await withFetchStub(async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (url.includes('/api/conversations/1')) {
           return jsonOk(conv1Detail)
         }
@@ -977,7 +978,8 @@ describe('changes-client-interactions', () => {
     })
 
     try {
-      await withFetchStub(async (url, init) => {
+      await withFetchStub(async (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (url.includes('/inspect_workspace_file')) {
           const body = JSON.parse(String(init?.body ?? '{}')) as { input?: { filePath?: string } }
           const fp = body.input?.filePath ?? 'packages/web/src/App.tsx'

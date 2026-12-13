@@ -691,7 +691,8 @@ describe('PreviewShell modal vs surface contracts', () => {
 
     try {
       await withObjectUrlShim(async () => {
-        await withFetchStub(async (url) => {
+        await withFetchStub(async (input) => {
+          const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
           if (url.includes('/files/content')) {
             return new Response('const one = 1\nconst two = 2\nconst three = 3\n', {
               status: 200,

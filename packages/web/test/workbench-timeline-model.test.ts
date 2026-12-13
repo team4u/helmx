@@ -26,6 +26,7 @@ import {
 } from '../src/conversation/workbench-model.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
+import { makeConversation, makePlugin as makePluginSummary } from './helpers/fixtures.js'
 
 function makeArtifact(
   id: string,
@@ -160,55 +161,21 @@ test('workbench-model 严格分离正式产物与 spill、去重计数并按 loc
   assert.equal(zhTabs[0]?.label, '产物')
 })
 
-function makePluginSummary(overrides: Partial<PluginSummary> & { id: string }): PluginSummary {
-  const { id, ...rest } = overrides
-  return {
-    id,
-    name: id,
-    version: '1.0.0',
-    enabled: true,
-    status: 'active',
-    tools: [],
-    actions: [],
-    ...rest,
-  }
-}
-
-function makeConversationSummary(overrides: Partial<ConversationSummary> = {}): ConversationSummary {
-  return {
-    id: 42,
-    title: 'Workspace Review',
-    profileId: 'assistant',
-    status: 'idle',
-    unread: false,
-    ownedBy: 'human',
-    cwd: '/repo',
-    tags: [],
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
-    ...overrides,
-  }
-}
-
 function makeConv(id: number, parentConversationId?: number, profileId = 'code'): ConversationSummary {
-  return {
-    id,
+  return makeConversation(id, {
     profileId,
     title: `Conv #${id}`,
-    createdAt: 1_700_000_000_000,
-    updatedAt: 1_700_000_000_000,
     status: 'done',
-    lastEntryId: 1,
-    entryCount: 1,
-    unread: false,
-    completionSeq: 0,
-    tags: [],
     ...(parentConversationId !== undefined ? { parentConversationId } : {}),
-  }
+  })
+}
+
+function localInstall(id: string, path: string, installedAt: number): NonNullable<PluginSummary['managed']> {
+  return { source: { kind: 'local', raw: path, path }, installId: id, installedVersion: '1.0.0', installedAt }
 }
 
 test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-changes" 发现，拒绝同名外观猜测/停用/越界并确定性消解重复声明', () => {
-  const conv = makeConversationSummary({ id: 42, tags: ['team:core'] })
+  const conv = makeConversation({ id: 42, tags: ['team:core'] })
 
   // 1. 同名 id='changes' 且带全套外观/动作伪装但未声明 purpose -> 必须拒绝
   const decoyOnly = groupUiContributions([
@@ -251,7 +218,7 @@ test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-cha
   ])
   const customPlugin = makePluginSummary({
     id: 'community:git-review',
-    managed: { source: 'local', sourceSpec: '/ext/git-review', installedAt: 1 },
+    managed: localInstall('git-review', '/ext/git-review', 1),
   })
   assert.equal(
     findWorkspaceChangesWorkbenchTab({
@@ -276,7 +243,7 @@ test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-cha
   assert.equal(
     findWorkspaceChangesWorkbenchTab({
       groupedUi: customDeclared,
-      plugins: [makePluginSummary({ id: 'community:git-review', enabled: true, status: 'error' })],
+      plugins: [makePluginSummary({ id: 'community:git-review', enabled: true, status: 'failed' })],
       conversation: conv,
       targetConversationId: 42,
     }),
@@ -338,7 +305,7 @@ test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-cha
     findWorkspaceChangesWorkbenchTab({
       groupedUi: scopedDeclared,
       plugins: [scopedPlugin],
-      conversation: makeConversationSummary({ id: 42, tags: ['team:other'] }),
+      conversation: makeConversation({ id: 42, tags: ['team:other'] }),
       targetConversationId: 42,
     }),
     undefined,
@@ -371,11 +338,11 @@ test('findWorkspaceChangesWorkbenchTab 仅按协议显式 purpose="workspace-cha
   ])
   const extA = makePluginSummary({
     id: 'community:ext-a',
-    managed: { source: 'local', sourceSpec: '/ext/a', installedAt: 1 },
+    managed: localInstall('ext-a', '/ext/a', 1),
   })
   const extB = makePluginSummary({
     id: 'community:ext-b',
-    managed: { source: 'local', sourceSpec: '/ext/b', installedAt: 2 },
+    managed: localInstall('ext-b', '/ext/b', 2),
   })
   const builtInActive = makePluginSummary({ id: 'builtin:changes' })
   const builtInDisabled = makePluginSummary({ id: 'builtin:changes', enabled: false, status: 'disabled' })

@@ -1215,7 +1215,7 @@ describe('timeline-workbench-ux', () => {
 
       const store = makeTestStore({
         conversations: [parentConv, childConv, unrelatedConv],
-        activeConversationId: 1,
+        primaryTarget: { kind: 'conversation', conversationId: 1 },
         conversationDetails: { 1: detail1 },
         conversationArtifacts: { 1: [reg1, reg2, reg3, up1, up2, spill1], 2: [childArt] },
         workbenchOpen: true,

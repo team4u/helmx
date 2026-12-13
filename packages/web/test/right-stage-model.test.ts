@@ -1,6 +1,7 @@
 /** Pure domain unit tests for the unified right-stage tab group model. */
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
+import { makeConversation } from './helpers/fixtures.js'
 import { createWebTranslator } from '../src/i18n/catalog.js'
 import { groupUiContributions } from '../src/lib/types.js'
 import {
@@ -521,33 +522,8 @@ test('right-stage-view-model 跨会话锁定、子任务父上下文提示与左
   const en = createWebTranslator('en')
   const groupedUi = groupUiContributions([])
   const conversations = [
-    {
-      id: 10,
-      profileId: 'code',
-      title: 'Parent Task',
-      createdAt: 1,
-      updatedAt: 1,
-      status: 'done' as const,
-      lastEntryId: 1,
-      entryCount: 1,
-      unread: false,
-      completionSeq: 0,
-      tags: [],
-    },
-    {
-      id: 11,
-      profileId: 'code',
-      title: 'Subtask A',
-      parentConversationId: 10,
-      createdAt: 2,
-      updatedAt: 2,
-      status: 'running' as const,
-      lastEntryId: 1,
-      entryCount: 1,
-      unread: false,
-      completionSeq: 0,
-      tags: [],
-    },
+    makeConversation(10, { title: 'Parent Task', profileId: 'code', status: 'done' }),
+    makeConversation(11, { title: 'Subtask A', profileId: 'code', status: 'working', parentConversationId: 10 }),
   ]
 
   // 1) rightLocked 为 true 时固定未显式绑定 conversationId 的工作台，并在切到其他主会话后显示 #lockedConv · Artifacts
