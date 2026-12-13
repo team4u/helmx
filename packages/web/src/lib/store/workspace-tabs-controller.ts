@@ -525,11 +525,32 @@ export class StoreWorkspaceTabsController {
       : (intent.placement ??
         this.resolvePrimaryPlacement(nav, target, intent, { sameSlot, primaryChanged, replaceTabKey }))
 
+    const effectivePlacement =
+      nav.focusMode && primaryChanged && !sameSlot && placement !== null && !nav.rightLocked
+        ? {
+            stage: placement.stage,
+            collapsed: placement.stage.tabs.length > 0,
+            maximized: false,
+          }
+        : placement
+    const focusSnapshotPatch =
+      nav.focusMode && primaryChanged && !sameSlot && placement !== null && !nav.rightLocked
+        ? {
+            focusModeSnapshot: {
+              sidebarCollapsed: nav.focusModeSnapshot?.sidebarCollapsed ?? nav.sidebarCollapsed,
+              rightCollapsed: placement.collapsed,
+              rightMaximized: placement.maximized,
+              focusedPanel: placement.maximized ? ('split' as const) : ('primary' as const),
+            },
+          }
+        : {}
+
     this.store.runInBatch(() => {
       if (next !== state) this.deps.setWorkspaceTabs(next)
       this.deps.patchNav({
         primaryTarget: target,
-        ...(placement !== null ? rightStageNavPatch(placement) : {}),
+        ...(effectivePlacement !== null ? rightStageNavPatch(effectivePlacement) : {}),
+        ...focusSnapshotPatch,
         ...(intent.rightLocked !== undefined ? { rightLocked: intent.rightLocked } : {}),
         ...(intent.focus !== false ? { focusedPanel: 'primary' as const } : {}),
         ...(intent.highlightedEntry !== undefined ? { highlightedEntry: intent.highlightedEntry } : {}),
@@ -555,6 +576,7 @@ export class StoreWorkspaceTabsController {
     const outgoingTabKey = this.tabKeyOf(nav.primaryTarget)
     const incomingTabKey = this.tabKeyOf(target)
     const live = this.liveRightStageEntry(nav)
+    const outgoingLive = this.resolvePreFocusRightStageEntry(nav, live)
 
     if (intent.promotedRightFrameKey !== undefined) {
       this.lockedAutoCollapsed = false
@@ -572,7 +594,7 @@ export class StoreWorkspaceTabsController {
     if (intent.external !== undefined) {
       this.lockedAutoCollapsed = false
       const { rightFrame } = intent.external
-      if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingTabKey, live)
+      if (!sameSlot && !nav.rightLocked) this.rememberTabRightStage(outgoingTabKey, outgoingLive)
       const base: RightStageState =
         sameSlot || nav.rightLocked
           ? nav.rightStage
@@ -621,7 +643,7 @@ export class StoreWorkspaceTabsController {
       return migrated.tabs.length > 0 ? rightStagePlacementAfterDroppingFrames(nav, migrated) : EMPTY_PLACEMENT
     }
 
-    this.rememberTabRightStage(outgoingTabKey, live)
+    this.rememberTabRightStage(outgoingTabKey, outgoingLive)
     if (replaceTabKey !== undefined && replaceTabKey !== incomingTabKey) {
       // A background tab's slot is replaced: its remembered stage migrates to the incoming tab.
       migrateMapKey(this.tabs.rightMemory, replaceTabKey, incomingTabKey)
@@ -725,14 +747,27 @@ export class StoreWorkspaceTabsController {
     }
   }
 
+  private resolvePreFocusRightStageEntry(
+    nav: NavSlice,
+    live: RememberedTabRightStage | undefined,
+  ): RememberedTabRightStage | undefined {
+    if (!nav.focusMode || nav.focusModeSnapshot === null) return live
+    if (nav.rightStage.tabs.length === 0) return undefined
+    return {
+      stage: nav.rightStage,
+      collapsed: nav.focusModeSnapshot.rightCollapsed,
+      maximized: nav.focusModeSnapshot.rightMaximized,
+    }
+  }
+
   /** All companion stages keyed by tab: non-active memory plus the active tab's live stage. */
   private snapshotRightByKey(): Map<string, RememberedTabRightStage> {
     const nav = this.store.getNavSlice()
     const map = new Map<string, RememberedTabRightStage>(this.tabs.rightMemory)
     const activeKey = this.tabKeyOf(nav.primaryTarget)
-    const live = this.liveRightStageEntry(nav)
-    if (live === undefined) map.delete(activeKey)
-    else map.set(activeKey, live)
+    const effective = this.resolvePreFocusRightStageEntry(nav, this.liveRightStageEntry(nav))
+    if (effective === undefined) map.delete(activeKey)
+    else map.set(activeKey, effective)
     return map
   }
 
