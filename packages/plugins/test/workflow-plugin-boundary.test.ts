@@ -516,7 +516,9 @@ test('工作流库动作全链路：save 真实写入 → list 携带文件事�
   }
   assert.equal(removed.deleted, true)
   assert.equal(removed.name, 'release')
-  assert.ok(removed.path.endsWith('/release.js'))
+  // The library lives in the plugin's own data space (`<dataDir>/plugins/builtin%3Aworkflow/workflows`);
+  // compare with separators unified so Windows backslash paths match too.
+  assert.ok(removed.path.replaceAll('\\', '/').endsWith('/workflows/release.js'))
   await assertRejectsCode(() => host.invokeAction(WORKFLOW_PLUGIN_ID, 'delete', { name: 'release' }), 'not_found')
   assert.deepEqual(((await host.invokeAction(WORKFLOW_PLUGIN_ID, 'list', {})) as { workflows: unknown[] }).workflows,
     [])

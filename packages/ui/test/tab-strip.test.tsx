@@ -1032,6 +1032,8 @@ test('TabStrip overflow Popover group headers and closeShortcut tooltip/menu beh
         ['Conversations', 'Notes'],
       )
       await actClick(host.querySelector('.helmx-tab-strip-overflow-btn'))
+      // Why: the popover's deferred close-focus would otherwise suppress the next focus tooltip.
+      await settleMenuClose()
 
       const activeClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/1"] .helmx-tab-strip-close')!
       const inactiveClose = host.querySelector<HTMLButtonElement>('[data-tab-key="c/2"] .helmx-tab-strip-close')!

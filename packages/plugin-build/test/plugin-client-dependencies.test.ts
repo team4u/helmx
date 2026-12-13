@@ -19,11 +19,11 @@
  */
 import { test, beforeEach, afterEach } from 'vitest'
 import assert from 'node:assert/strict'
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { HelmxError, clientNpmRootsOf, type PluginManagementHost } from '@helmx/protocol'
 import { makePluginSummary } from '@helmx/test-kit'
-import { cleanupDir, makeTempDir, useTempDir } from '@helmx/test-kit/node'
+import { cleanupDir, gitCanonicalPath, makeTempDir, useTempDir } from '@helmx/test-kit/node'
 import {
   buildPluginClientBundleDir,
   clearClientCompilerMemoryCache,
@@ -159,13 +159,15 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink contain
   writeJson(join(tsPrefDir, 'package.json'), { name: 'helmx-ts-pref', helmx: { main: 'entry.mjs', clientRoot: './ui' } })
   writeFileSync(join(tsPrefDir, 'entry.mts'), 'export default { id: "helmx-ts-pref", definePlugin() {} }\n')
   writeFileSync(join(tsPrefDir, 'entry.mjs'), 'export default { id: "helmx-ts-pref", definePlugin() {} }\n')
-  assert.equal(await resolvePluginEntry(tsPrefDir), realpathSync(join(tsPrefDir, 'entry.mts')))
+  // Why: the loader canonicalizes with `realpathSync.native` (Windows resolves 8.3 short temp names
+  // to long names), so the expectation must use the same canonical spelling rather than `realpathSync`.
+  assert.equal(await resolvePluginEntry(tsPrefDir), gitCanonicalPath(join(tsPrefDir, 'entry.mts')))
 
   const jsFallbackDir = join(workDir, 'helmx-js-fallback')
   mkdirSync(jsFallbackDir, { recursive: true })
   writeJson(join(jsFallbackDir, 'package.json'), { name: 'helmx-js-fallback', helmx: { main: 'entry.js' } })
   writeFileSync(join(jsFallbackDir, 'entry.js'), 'export default { id: "helmx-js-fallback", definePlugin() {} }\n')
-  assert.equal(await resolvePluginEntry(jsFallbackDir), realpathSync(join(jsFallbackDir, 'entry.js')))
+  assert.equal(await resolvePluginEntry(jsFallbackDir), gitCanonicalPath(join(jsFallbackDir, 'entry.js')))
 
   // 3. Stage-scoped entry diagnostics match loader and standalone contracts:
   // 3a. plugin.json missing main with numeric clientRoot reports 400 pointing to main (not 500 clientRoot),
@@ -190,7 +192,7 @@ test('inspectPluginDirManifest & resolvePluginEntryFromManifest: symlink contain
   writeJson(join(validMainBadPkg, 'plugin.json'), { id: 'valid-main-bad-pkg', main: 'index.mjs' })
   writeFileSync(join(validMainBadPkg, 'index.mjs'), 'export default { id: "valid-main-bad-pkg", definePlugin() {} }\n')
   writeFileSync(join(validMainBadPkg, 'package.json'), '{corrupt')
-  assert.equal(await resolvePluginEntry(validMainBadPkg), realpathSync(join(validMainBadPkg, 'index.mjs')))
+  assert.equal(await resolvePluginEntry(validMainBadPkg), gitCanonicalPath(join(validMainBadPkg, 'index.mjs')))
 
   // 3c. package.json#helmx.main: "" yields 500 for loader and 400 for standalone, both pointing to package.json helmx.main.
   const emptyHelmxMainDir = join(workDir, 'empty-helmx-main')
@@ -697,10 +699,10 @@ test('external-loader allows alias/symlinked plugin parent paths (e.g. Windows 8
 
   const entry = await resolvePluginEntry(aliasPluginDir)
   assert.ok(entry)
-  assert.equal(verifyDeclaredPrebuiltDir(aliasPluginDir), realpathSync(join(aliasPluginDir, 'dist-client')))
+  assert.equal(verifyDeclaredPrebuiltDir(aliasPluginDir), gitCanonicalPath(join(aliasPluginDir, 'dist-client')))
   const normalized = normalizeDefinition(await importPluginDefinition(aliasPluginDir, entry), aliasPluginDir)
   assert.equal(normalized.clientRoot, join(aliasPluginDir, 'client'))
-  assert.equal(normalized.prebuiltClientDir, realpathSync(join(aliasPluginDir, 'dist-client')))
+  assert.equal(normalized.prebuiltClientDir, gitCanonicalPath(join(aliasPluginDir, 'dist-client')))
 
   const aliasDataDir = join(aliasRoot, 'alias-data-dir')
   mkdirSync(aliasDataDir, { recursive: true })
