@@ -68,6 +68,7 @@ export function errorMessageOf(err: unknown): string {
  * Canonical short display name for a model or tier reference:
  * - `undefined` or blank -> `''`
  * - `tier/<id>` (non-empty tier suffix) -> preserved verbatim (`'tier/<id>'`)
+ * - `.../<prev>/default` (case-insensitive last segment `'default'` with non-empty preceding segment) -> `'<prev>/<lastSegment>'`
  * - `provider/.../model` -> last non-empty path segment after `/`
  * - bare name or trailing-slash value (`'provider/'`) -> trimmed string verbatim
  */
@@ -80,7 +81,15 @@ export function formatModelShortName(modelRef: string | undefined): string {
   }
   const slashIdx = trimmed.lastIndexOf('/')
   if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
-    return trimmed.slice(slashIdx + 1)
+    const lastSegment = trimmed.slice(slashIdx + 1)
+    if (lastSegment.toLowerCase() === 'default' && slashIdx > 0) {
+      const prevSlashIdx = trimmed.lastIndexOf('/', slashIdx - 1)
+      const prevSegment = trimmed.slice(prevSlashIdx + 1, slashIdx)
+      if (prevSegment !== '') {
+        return `${prevSegment}/${lastSegment}`
+      }
+    }
+    return lastSegment
   }
   return trimmed
 }

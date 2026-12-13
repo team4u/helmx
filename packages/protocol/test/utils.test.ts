@@ -110,6 +110,16 @@ test('formatModelShortName: keeps tier/<id>, strips provider/route segments, and
   assert.equal(formatModelShortName('plain-model'), 'plain-model')
   assert.equal(formatModelShortName('provider/'), 'provider/')
   assert.equal(formatModelShortName('/'), '/')
+
+  // Disambiguate trailing 'default' segment (case-insensitive) with its non-empty preceding segment
+  assert.equal(formatModelShortName('acp/claude/default'), 'claude/default')
+  assert.equal(formatModelShortName('claude/default'), 'claude/default')
+  assert.equal(formatModelShortName('acp/claude/DEFAULT'), 'claude/DEFAULT')
+  assert.equal(formatModelShortName('  acp/claude/default  '), 'claude/default')
+  assert.equal(formatModelShortName('default'), 'default')
+  assert.equal(formatModelShortName('/default'), 'default')
+  assert.equal(formatModelShortName('acp//default'), 'default')
+  assert.equal(formatModelShortName('tier/default'), 'tier/default')
 })
 
 test('assertProfileId: guides tier/<id> mistakes to model parameter while preserving illegal profile id diagnostics', () => {

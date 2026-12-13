@@ -16,9 +16,16 @@ const LIVE_CONTENT_BLOCK_SCHEMA = Type.Union([
   TB.strictObj({ type: Type.Literal('toolCall'), name: Type.String(), arguments: Type.Optional(Type.Unknown()) }),
 ])
 
+const LIVE_GENERATION_MODEL_SCHEMA = TB.strictObj({
+  provider: TB.nonEmpty,
+  model: TB.nonEmpty,
+  thinkingLevel: Type.Optional(TB.nonEmpty),
+})
+
 const LIVE_GENERATION_SCHEMA = TB.strictObj({
   taskId: Type.Integer({ minimum: 1 }),
   attempt: Type.Integer({ minimum: 1 }),
+  model: Type.Optional(LIVE_GENERATION_MODEL_SCHEMA),
   message: Type.Optional(
     TB.strictObj({
       content: Type.Array(LIVE_CONTENT_BLOCK_SCHEMA),

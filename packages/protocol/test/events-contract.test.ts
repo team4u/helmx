@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import {
+  EVENT_PAYLOAD_SCHEMAS,
   HelmxError,
   applyConversationLiveDelta,
   applyTextPrefix,
+  checkSchema,
   diffConversationLive,
   diffTextPrefix,
   encodeSessionDocSubParam,
@@ -14,6 +16,7 @@ import {
   type ConversationLive,
   type ConversationLiveDelta,
   type ConversationLiveEvent,
+  type ConversationLiveModelIdentity,
   type ConversationStreamEvent,
   type ConversationSummary,
   type ConversationTurnContextEvent,
@@ -42,6 +45,7 @@ import {
   type SessionDocSubscription,
 } from '../src/index.js'
 import type {
+  ConversationLiveModelIdentity as BrowserConversationLiveModelIdentity,
   ConversationTurnContextEvent as BrowserConversationTurnContextEvent,
   HostEventMap as BrowserHostEventMap,
   HostNodesSlice as BrowserHostNodesSlice,
@@ -551,4 +555,88 @@ test('live-delta: diffConversationLive / applyConversationLiveDelta round-trip m
   const changedMetaDelta = diffConversationLive(withMeta, changedMeta, 10, 12)
   assert.ok(changedMetaDelta.queuedInputs !== undefined)
   assert.deepEqual(applyConversationLiveDelta(withMeta, changedMetaDelta), changedMeta)
+
+  // generation.model identity: exported identically from root/browser, preserved across patch deltas, replaced on model change, validated by schema
+  type BrowserLiveModelMatches = BrowserConversationLiveModelIdentity extends ConversationLiveModelIdentity
+    ? (ConversationLiveModelIdentity extends BrowserConversationLiveModelIdentity ? true : false)
+    : false
+  const liveModelTypeLock: BrowserLiveModelMatches = true
+  assert.equal(liveModelTypeLock, true)
+
+  const startedWithModel: ConversationLive = {
+    conversationId: 42,
+    text: '',
+    tools: [],
+    generation: {
+      taskId: 11,
+      attempt: 1,
+      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+    },
+    updatedAt: 2000,
+    rev: 1,
+  }
+  assert.equal(checkSchema(EVENT_PAYLOAD_SCHEMAS.conversationLive, startedWithModel), true)
+  assert.equal(
+    checkSchema(EVENT_PAYLOAD_SCHEMAS.conversationLive, {
+      ...startedWithModel,
+      generation: { taskId: 11, attempt: 1, model: { provider: '', model: 'claude/default' } },
+    }),
+    false,
+  )
+
+  const streamingWithSameModel: ConversationLive = {
+    ...startedWithModel,
+    text: 'Hello',
+    generation: {
+      taskId: 11,
+      attempt: 1,
+      model: { provider: 'acp', model: 'claude/default', thinkingLevel: 'high' },
+      message: { content: [{ type: 'text', text: 'Hello' }] },
+    },
+    updatedAt: 2100,
+    rev: 2,
+  }
+  assert.equal(sameConversationLiveContent(startedWithModel, streamingWithSameModel), false)
+  const patchDelta = diffConversationLive(startedWithModel, streamingWithSameModel, 1, 2)
+  assert.equal(patchDelta.generation?.mode, 'patch')
+  assert.deepEqual(applyConversationLiveDelta(startedWithModel, patchDelta), streamingWithSameModel)
+
+  // Clearing message blocks while keeping the same model preserves generation.model
+  const backToNoMessageDelta = diffConversationLive(streamingWithSameModel, { ...startedWithModel, rev: 3 }, 2, 3)
+  assert.equal(backToNoMessageDelta.generation?.mode, 'patch')
+  assert.deepEqual(applyConversationLiveDelta(streamingWithSameModel, backToNoMessageDelta), {
+    ...startedWithModel,
+    rev: 3,
+  })
+
+  // Changing generation.model on same (taskId, attempt) emits a replace delta
+  const refinedModel: ConversationLive = {
+    ...streamingWithSameModel,
+    generation: {
+      ...streamingWithSameModel.generation!,
+      model: { provider: 'anthropic', model: 'claude-sonnet-4-6' },
+    },
+    updatedAt: 2200,
+    rev: 4,
+  }
+  assert.equal(sameConversationLiveContent(streamingWithSameModel, refinedModel), false)
+  const modelChangeDelta = diffConversationLive(streamingWithSameModel, refinedModel, 2, 4)
+  assert.equal(modelChangeDelta.generation?.mode, 'replace')
+  assert.deepEqual(applyConversationLiveDelta(streamingWithSameModel, modelChangeDelta), refinedModel)
+
+  // Reject malformed generation.model in replace delta
+  assert.throws(
+    () =>
+      applyConversationLiveDelta(startedWithModel, {
+        conversationId: 42,
+        baseRev: 1,
+        rev: 2,
+        updatedAt: 2100,
+        generation: {
+          mode: 'replace',
+          value: { taskId: 11, attempt: 1, model: { provider: '', model: 'x' } },
+        },
+      }),
+    /replace value/,
+  )
 })

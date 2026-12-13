@@ -11,7 +11,12 @@
  *   any revision/bounds mismatch throws explicitly so the SSE client performs a clean full re-sync.
  */
 
-import type { ConversationLive, ConversationLiveGeneration, ConversationLiveMessage } from './conversation.js'
+import type {
+  ConversationLive,
+  ConversationLiveGeneration,
+  ConversationLiveMessage,
+  ConversationLiveModelIdentity,
+} from './conversation.js'
 
 /** Longest-common-prefix string patch: keep `prefix` leading UTF-16 code units from previous string and append `append`. */
 export type TextPrefixPatch = readonly [prefix: number, append: string]
@@ -96,6 +101,15 @@ export function sameQueuedInputs(
   return sameJsonLike(listA, listB)
 }
 
+function sameGenerationModel(
+  a: ConversationLiveModelIdentity | undefined,
+  b: ConversationLiveModelIdentity | undefined,
+): boolean {
+  if (a === b) return true
+  if (a === undefined || b === undefined) return false
+  return a.provider === b.provider && a.model === b.model && a.thinkingLevel === b.thinkingLevel
+}
+
 function sameGeneration(
   a: ConversationLiveGeneration | undefined,
   b: ConversationLiveGeneration | undefined,
@@ -103,6 +117,7 @@ function sameGeneration(
   if (a === b) return true
   if (a === undefined || b === undefined) return false
   if (a.taskId !== b.taskId || a.attempt !== b.attempt) return false
+  if (!sameGenerationModel(a.model, b.model)) return false
   const msgA = a.message
   const msgB = b.message
   if (msgA === msgB) return true
@@ -182,7 +197,12 @@ function diffGeneration(
   if (next === undefined) {
     return prev === undefined ? undefined : null
   }
-  if (prev === undefined || prev.taskId !== next.taskId || prev.attempt !== next.attempt) {
+  if (
+    prev === undefined ||
+    prev.taskId !== next.taskId ||
+    prev.attempt !== next.attempt ||
+    !sameGenerationModel(prev.model, next.model)
+  ) {
     return { mode: 'replace', value: next }
   }
   const prevMsg = prev.message
@@ -291,6 +311,17 @@ function isValidContentBlock(block: unknown): block is ConversationLiveMessage['
   return false
 }
 
+function isValidGenerationModel(model: unknown): model is ConversationLiveModelIdentity {
+  if (model === null || typeof model !== 'object' || Array.isArray(model)) return false
+  const m = model as Record<string, unknown>
+  if (typeof m['provider'] !== 'string' || m['provider'].length === 0) return false
+  if (typeof m['model'] !== 'string' || m['model'].length === 0) return false
+  if (m['thinkingLevel'] !== undefined && (typeof m['thinkingLevel'] !== 'string' || m['thinkingLevel'].length === 0)) {
+    return false
+  }
+  return true
+}
+
 function applyGenerationDelta(
   prev: ConversationLiveGeneration | undefined,
   genDelta: LiveGenerationDelta,
@@ -305,7 +336,8 @@ function applyGenerationDelta(
       val === null ||
       typeof val !== 'object' ||
       !isPositiveSafeInt(val.taskId) ||
-      !isPositiveSafeInt(val.attempt)
+      !isPositiveSafeInt(val.attempt) ||
+      (val.model !== undefined && !isValidGenerationModel(val.model))
     ) {
       throw new Error('Invalid conversation.live.delta generation replace value')
     }
@@ -324,7 +356,11 @@ function applyGenerationDelta(
     throw new Error('Invalid conversation.live.delta generation patch baseline')
   }
   if (genDelta.blocks === null) {
-    return { taskId: genDelta.taskId, attempt: genDelta.attempt }
+    return {
+      taskId: genDelta.taskId,
+      attempt: genDelta.attempt,
+      ...(prev.model !== undefined ? { model: prev.model } : {}),
+    }
   }
   const prevBlocks = prev.message?.content ?? []
   let content: ConversationLiveMessage['content']
@@ -393,6 +429,7 @@ function applyGenerationDelta(
   return {
     taskId: genDelta.taskId,
     attempt: genDelta.attempt,
+    ...(prev.model !== undefined ? { model: prev.model } : {}),
     message: {
       content,
       ...(usage !== undefined ? { usage } : {}),

@@ -427,6 +427,13 @@ export interface ConversationLive {
   rev?: number
 }
 
+/** Real started model identity for an active generation (never fabricated from conversation config). */
+export interface ConversationLiveModelIdentity {
+  readonly provider: string
+  readonly model: string
+  readonly thinkingLevel?: string
+}
+
 /** Generic streaming execution facts of the current generation (the kernel only passes observed facts through, never computes rates;
  * decoding rate / TTFT / reconciliation policies are derived by consumers such as the builtin:token-speed plugin).
  *
@@ -444,6 +451,8 @@ export interface ConversationLiveGeneration {
   taskId: number
   /** Attempt ordinal within the same generation task (increments on retry; resets to 1 for each new task per tool round). */
   attempt: number
+  /** Real started request model identity for this generation (from streaming message or observed streamSimple request; never fabricated from conversation config). */
+  readonly model?: ConversationLiveModelIdentity
   /** Current accumulated assistant message snapshot (restricted projection; omitted while the message has no content yet). */
   message?: ConversationLiveMessage
 }
