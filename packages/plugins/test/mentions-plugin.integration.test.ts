@@ -43,7 +43,7 @@ import {
   type FauxResponseStep,
 } from '@earendil-works/pi-ai/providers/faux'
 
-import { CORE_WORKSPACE_REF_PROVIDER } from '@helmx/protocol'
+import { CORE_CONVERSATION_REF_PROVIDER, CORE_WORKSPACE_REF_PROVIDER, HelmxError, type ContextReference } from '@helmx/protocol'
 import { createHelmx } from '../../hub/src/app.js'
 import { startHub } from '@helmx/hub-http'
 import { createPluginBuildProvider } from '@helmx/plugin-build'
@@ -208,7 +208,7 @@ function parseItems(raw: string): MentionItem[] {
 // 1. UI 贡献与动作清单：composer.completer('@') + idempotent 动作
 // ---------------------------------------------------------------------------
 
-test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files 与 conversation-mentions）与幂等动作清单', async () => {
+test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace-files、artifact-mentions、conversation-at-mentions 与 conversation-mentions）与幂等动作清单', async () => {
   const env = await makeCollabEnv()
   try {
     const host = env.app.kernel.plugins!
@@ -216,7 +216,7 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     const completers = host.listUi().filter(
       (u) => u.pluginId === 'builtin:mentions' && u.surface === 'composer.completer',
     )
-    assert.equal(completers.length, 3, 'plugins.listUi 应包含 builtin:mentions 的 3 个 composer.completer 贡献')
+    assert.equal(completers.length, 5, 'plugins.listUi 应包含 builtin:mentions 的 5 个 composer.completer 贡献')
 
     type CompleterSpec = {
       id?: unknown
@@ -248,18 +248,38 @@ test('协作1: builtin:mentions 注册 @/# 补全源（role-mentions、workspace
     assert.equal(filesSpec.source?.kind, 'action')
     assert.equal(filesSpec.source?.actionId, 'list_workspace_files')
 
-    const mentionManifest = host
-      .listActions()
-      .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_mentionable')
-    assert.ok(mentionManifest !== undefined, '动作清单应包含 builtin:mentions/list_mentionable')
-    assert.equal(mentionManifest.idempotent, true, '补全源动作必须声明 idempotent:true（高频只读查询前置）')
+    const artifactSpec = byId.get('artifact-mentions')
+    assert.ok(artifactSpec !== undefined, '应包含 artifact-mentions 补全源')
+    assert.deepEqual(artifactSpec.label, { en: 'Artifacts', 'zh-CN': '当前会话产物' })
+    assert.equal(artifactSpec.trigger, '@')
+    assert.equal(artifactSpec.priority, 50)
+    assert.equal(artifactSpec.source?.kind, 'action')
+    assert.equal(artifactSpec.source?.actionId, 'list_artifacts')
 
-    const filesManifest = host
-      .listActions()
-      .find((a) => a.pluginId === 'builtin:mentions' && a.id === 'list_workspace_files')
-    assert.ok(filesManifest !== undefined, '动作清单应包含 builtin:mentions/list_workspace_files')
-    assert.equal(filesManifest.idempotent, true)
-    assert.equal(filesManifest.visibility, 'public')
+    const convAtSpec = byId.get('conversation-at-mentions')
+    assert.ok(convAtSpec !== undefined, '应包含 conversation-at-mentions 补全源')
+    assert.deepEqual(convAtSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+    assert.equal(convAtSpec.trigger, '@')
+    assert.equal(convAtSpec.priority, 40)
+    assert.equal(convAtSpec.source?.kind, 'action')
+    assert.equal(convAtSpec.source?.actionId, 'list_conversations')
+
+    const convSpec = byId.get('conversation-mentions')
+    assert.ok(convSpec !== undefined, '应包含 conversation-mentions 补全源')
+    assert.deepEqual(convSpec.label, { en: 'Conversations', 'zh-CN': '引用会话' })
+    assert.equal(convSpec.trigger, '#')
+    assert.equal(convSpec.priority, 100)
+    assert.equal(convSpec.source?.kind, 'action')
+    assert.equal(convSpec.source?.actionId, 'list_conversations')
+
+    for (const actionId of ['list_mentionable', 'list_workspace_files', 'list_conversations', 'list_artifacts']) {
+      const manifest = host
+        .listActions()
+        .find((a) => a.pluginId === 'builtin:mentions' && a.id === actionId)
+      assert.ok(manifest !== undefined, `动作清单应包含 builtin:mentions/${actionId}`)
+      assert.equal(manifest.idempotent, true, `${actionId} 必须声明 idempotent:true`)
+      assert.equal(manifest.visibility, 'public', `${actionId} 必须声明 visibility:'public'`)
+    }
   } finally {
     await env.close()
   }
@@ -647,6 +667,141 @@ test('协作5: list_workspace_files——真 HTTP/CLI 补全、忽略目录、�
     assert.ok(afterDisable.status === 404 || afterDisable.status === 409, `停用后调用应失败：${afterDisable.status} ${afterDisable.body}`)
   } finally {
     rmSync(workspaceDir, { recursive: true, force: true })
+    await env.close()
+  }
+})
+
+// ---------------------------------------------------------------------------
+// 6. `@` 会话与当前会话产物补全 + Resolver 端到端：真 HTTP/CLI、文本脱敏、二进制元数据、跨会话拦截、停用清理
+// ---------------------------------------------------------------------------
+
+test('协作6: list_conversations(@) 与 list_artifacts + ContextResolver 端到端闭环', async () => {
+  const env = await makeCollabHttpEnv()
+  const { runCli } = await import('../../cli/src/index.js')
+  const run = async (argv: string[], extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number; out: string; err: string }> => {
+    let out = ''
+    let err = ''
+    const code = await runCli(argv, {
+      env: {
+        HELMX_HUB_URL: env.hub.url,
+        HELMX_DATA_DIR: env.dataDir,
+        HELMX_TOKEN: env.token,
+        PATH: process.env.PATH,
+        ...extraEnv,
+      },
+      stdout: (t) => (out += t),
+      stderr: (t) => (err += t),
+    })
+    return { code, out, err }
+  }
+  try {
+    const kernel = env.app.kernel
+    const secretMarker = 'INTEGRATION-SECRET-5501'
+    kernel.stash.addRedaction(secretMarker)
+
+    const textArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: `summary-${secretMarker}.md`,
+      mimeType: 'text/markdown',
+      bytes: Buffer.from(`# Summary\nline2\nsecret=${secretMarker}\n`, 'utf8'),
+    })
+    const pngArtifact = await kernel.conversations.createArtifact(env.rootId, {
+      name: 'chart.png',
+      mimeType: 'image/png',
+      bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    })
+    const otherArtifact = await kernel.conversations.createArtifact(env.secondConvId, {
+      name: 'other-conv.txt',
+      mimeType: 'text/plain',
+      bytes: Buffer.from('only in secondConv', 'utf8'),
+    })
+
+    // 1. `@` 剥离前缀检索会话，保留 `#` 同样可用
+    const atConvRes = await env.callAction('list_conversations', {
+      input: { query: `@${env.secondConvId}` },
+      conversationId: env.rootId,
+    })
+    assert.equal(atConvRes.status, 200, atConvRes.body)
+    const convItems = JSON.parse(atConvRes.body) as {
+      items: Array<{ id: string; reference: ContextReference }>
+    }
+    assert.deepEqual(convItems.items.map((i) => i.id), [String(env.secondConvId)])
+    assert.equal(convItems.items[0]!.reference.provider, CORE_CONVERSATION_REF_PROVIDER)
+    assert.equal(convItems.items[0]!.reference.target, `conversation:${env.secondConvId}`)
+
+    // 2. HTTP & CLI list_artifacts：只返回当前会话产物并脱敏文件名，context.conversationId 优先于 spoofed input
+    const httpArts = await env.callAction('list_artifacts', {
+      input: { query: '', conversationId: env.secondConvId },
+      conversationId: env.rootId,
+    })
+    assert.equal(httpArts.status, 200, httpArts.body)
+    const artItems = JSON.parse(httpArts.body) as {
+      items: Array<{ id: string; label: string; insertText: string; reference: ContextReference }>
+    }
+    assert.deepEqual(artItems.items.map((i) => i.id).sort(), [pngArtifact.id, textArtifact.id].sort())
+    assert.equal(artItems.items.some((i) => i.id === otherArtifact.id), false)
+    const textItem = artItems.items.find((i) => i.id === textArtifact.id)!
+    assert.equal(textItem.label, 'summary-[REDACTED].md')
+    assert.equal(textItem.insertText, '')
+    assert.equal(textItem.reference.provider, 'builtin:mentions')
+    assert.equal(textItem.reference.id, `artifact:${textArtifact.id}`)
+    assert.equal(textItem.reference.target, `artifact:${textArtifact.id}`)
+
+    const cliArts = await run(
+      ['mentions', 'list_artifacts', '--current', '--query', 'chart', '--json'],
+      { HELMX_CONVERSATION_ID: String(env.rootId) },
+    )
+    assert.equal(cliArts.code, 0, cliArts.err)
+    assert.deepEqual(parseItems(cliArts.out).map((i) => i.id), [pngArtifact.id])
+
+    // 3. submitInput 真实注入安全文本（脱敏）与二进制元数据
+    env.faux.setResponses([
+      env.scriptedStep(() => fauxAssistantMessage('已收到文本与二进制产物上下文')),
+    ])
+    const pngItem = artItems.items.find((i) => i.id === pngArtifact.id)!
+    await kernel.conversations.submitInput(env.rootId, '请核对这两个产物', {
+      references: [textItem.reference, pngItem.reference],
+    })
+    await kernel.conversations.waitForIdle(env.rootId)
+
+    const userPrompt = env.requests[env.requests.length - 1]!.userTexts.at(-1) ?? ''
+    assert.ok(userPrompt.includes('<referenced_context>'))
+    assert.ok(userPrompt.includes(`provider="builtin:mentions" id="artifact:${textArtifact.id}"`))
+    assert.ok(userPrompt.includes('secret=[REDACTED]'))
+    assert.equal(userPrompt.includes(secretMarker), false, '模型上下文不得暴露 SecretStash 明文')
+    assert.ok(userPrompt.includes('Binary Artifact: chart.png'))
+    assert.ok(userPrompt.includes('image/png'))
+    assert.ok(userPrompt.includes(`[chart.png](artifact:${pngArtifact.id})`))
+
+    // 4. 跨无关会话引用产物：submitInput 必须显式拒绝 403 artifact_forbidden
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '尝试越界读取', {
+          references: [
+            {
+              provider: 'builtin:mentions',
+              id: `artifact:${otherArtifact.id}`,
+              label: 'other-conv.txt',
+              target: `artifact:${otherArtifact.id}`,
+            },
+          ],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'artifact_forbidden' && err.status === 403,
+    )
+
+    // 5. 停用 builtin:mentions 后，动作/completer/resolver 立即失效，绝不静默回退
+    await kernel.plugins!.disable('builtin:mentions')
+    assert.deepEqual(kernel.plugins!.listUi().filter((u) => u.pluginId === 'builtin:mentions'), [])
+    assert.deepEqual(kernel.plugins!.listActions().filter((a) => a.pluginId === 'builtin:mentions'), [])
+    const disabledArts = await env.callAction('list_artifacts', { input: { conversationId: env.rootId } })
+    assert.ok(disabledArts.status === 404 || disabledArts.status === 409, `停用后调用应失败：${disabledArts.status} ${disabledArts.body}`)
+    await assert.rejects(
+      () =>
+        kernel.conversations.submitInput(env.rootId, '停用后引用', {
+          references: [textItem.reference],
+        }),
+      (err: unknown) => err instanceof HelmxError && err.code === 'reference_provider_unavailable' && err.status === 404,
+    )
+  } finally {
     await env.close()
   }
 })
