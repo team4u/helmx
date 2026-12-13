@@ -607,10 +607,6 @@
 .sidebar-status-slot { width: 22px; height: 20px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
 .sidebar-overview-open { min-height: 20px; }
 .sidebar-overview-open .nav-item-label { font-size: 13px; font-weight: 500; }
-.sidebar-overview-item.nav-item-active .sidebar-overview-open .nav-item-label {
-  font-weight: 600;
-  color: var(--accent);
-}
 .sidebar-overview-head-meta { gap: 4px; }
 .sidebar-batch-bar { position: sticky; top: 0; z-index: var(--z-sticky); margin: 2px 0 6px; }
 .sidebar-batch-check { display: inline-flex; align-items: center; flex-shrink: 0; }
