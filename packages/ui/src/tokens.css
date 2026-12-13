@@ -184,7 +184,8 @@
   --fg: #1c1c21;
   --fg-secondary: #484851;
   --fg-muted: #62626b;
-  --fg-subtle: #9a9aa4;
+  /* Strictly for decorative icons, dividers, scrollbars & disabled UI (>=3:1 non-text); never use for readable text */
+  --fg-subtle: #878792;
   --fg-on-solid: #ffffff;
 
   /* Markdown 正文阅读色阶（Soft Ink）：正文墨阶去眩光，标题/加粗压实锚点，
@@ -310,8 +311,9 @@
 
   --fg: #ededf1;
   --fg-secondary: #bcbcc4;
-  --fg-muted: #9898a2;
-  --fg-subtle: #686873;
+  --fg-muted: #a6a6b0;
+  /* Strictly for decorative icons, dividers, scrollbars & disabled UI (>=3:1 non-text); never use for readable text */
+  --fg-subtle: #777782;
   --fg-on-solid: #14142a;
 
   /* 正文保持墨阶去光晕（Halation）：标题/加粗才提亮，列表符号去噪；
