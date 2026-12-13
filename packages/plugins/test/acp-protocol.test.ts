@@ -1360,4 +1360,159 @@ describe('acp inline effort suffix lock, family aggregation, and configOptions e
       currentModelId: 'm2',
     })
   })
+
+  test('parseSessionOpenResult honors canonical configOptions over legacy models, parses _meta per-model capabilities, and clamps agent defaultThinkingLevel safely', () => {
+    // 1. Canonical configOptions (8 models) + legacy flat suffixed models.availableModels (20+ entries) + mismatched currentModelId
+    const agyLike = parseSessionOpenResult({
+      sessionId: 'sess_agy_1',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-neon',
+          options: [
+            { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+            { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+            { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+            { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+          ],
+        },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+            { value: 'xhigh', name: 'XHigh' },
+          ],
+        },
+      ],
+      models: {
+        currentModelId: 'gemini-4-neon-high',
+        availableModels: [
+          { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)', contextWindow: 1_048_576 },
+          { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+          { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+          { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+          { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+          { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)', contextWindow: 1_000_000 },
+          { modelId: 'legacy-phantom-model', name: 'Legacy Phantom' },
+        ],
+      },
+    })
+    assert.equal(agyLike.currentModelId, 'gemini-4-neon')
+    assert.deepEqual(
+      agyLike.models.map((m) => m.id),
+      ['gemini-4-neon', 'gemini-4-carbon', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5'],
+    )
+    assert.equal(agyLike.models[0]!.defaultEffort, 'high')
+    assert.equal(agyLike.models[0]!.contextWindow, 1_048_576)
+    assert.equal(agyLike.models[3]!.contextWindow, 1_000_000)
+    assert.equal(agyLike.explicitThinkingModelIds, undefined)
+
+    // 2. Per-model _meta metadata (including explicit empty [] suppressing session-level thought_level)
+    const withMeta = parseSessionOpenResult({
+      sessionId: 'sess_meta_1',
+      configOptions: [
+        {
+          id: 'model',
+          category: 'model',
+          currentValue: 'gemini-4-neon',
+          options: [
+            {
+              value: 'gemini-4-neon',
+              name: 'Gemini 4 Neon',
+              _meta: {
+                supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+                defaultEffort: 'high',
+                contextWindow: 1_048_576,
+              },
+            },
+            {
+              value: 'claude-opus-5-5',
+              name: 'Claude Opus 5.5',
+              _meta: {
+                supportedThinkingValues: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+                contextWindow: 1_000_000,
+              },
+            },
+            {
+              value: 'gemini-pro-orchestrator-neon',
+              name: 'Orchestrator (Neon)',
+              _meta: {
+                supportedThinkingValues: [],
+              },
+            },
+          ],
+        },
+        {
+          id: 'thought_level',
+          category: 'thought_level',
+          currentValue: 'high',
+          options: [
+            { value: 'low' },
+            { value: 'medium' },
+            { value: 'high' },
+            { value: 'xhigh' },
+          ],
+        },
+      ],
+    })
+    assert.deepEqual(withMeta.explicitThinkingModelIds, [
+      'gemini-4-neon',
+      'claude-opus-5-5',
+      'gemini-pro-orchestrator-neon',
+    ])
+    assert.deepEqual(withMeta.models[0]!.supportedThinkingValues, ['low', 'medium', 'high', 'xhigh'])
+    assert.equal(withMeta.models[0]!.defaultEffort, 'high')
+    assert.equal(withMeta.models[0]!.contextWindow, 1_048_576)
+    assert.deepEqual(withMeta.models[1]!.supportedThinkingValues, ['low', 'medium', 'high'])
+    assert.equal(withMeta.models[1]!.defaultEffort, 'medium')
+    assert.equal(withMeta.models[1]!.contextWindow, 1_000_000)
+    assert.equal(withMeta.models[2]!.supportedThinkingValues, undefined)
+    assert.equal(withMeta.models[2]!.thinkingOptionId, undefined)
+    assert.equal(withMeta.models[2]!.defaultEffort, undefined)
+
+    // 3. sanitizeModelOptions drops dangling defaultEffort not supported by the model
+    const sanitized = sanitizeModelOptions([
+      { id: 'orch', defaultEffort: 'high' },
+      { id: 'opus', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'xhigh' },
+      { id: 'neon', supportedThinkingValues: ['low', 'high'], defaultEffort: 'HIGH' },
+    ])
+    assert.equal(sanitized[0]!.defaultEffort, undefined)
+    assert.equal(sanitized[1]!.defaultEffort, undefined)
+    assert.equal(sanitized[2]!.defaultEffort, 'high')
+
+    // 4. resolveAgentModelAndThinking clamps agent.defaultThinkingLevel safely across heterogeneous models
+    const heteroAgent: AcpAgentConfig = {
+      id: 'agy',
+      name: 'AGY',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: 'agy',
+      args: ['acp'],
+      env: {},
+      secretEnvKeys: [],
+      approvalMode: 'auto',
+      idleTimeoutSec: 600,
+      maxConcurrentSessions: 4,
+      selectedModels: withMeta.models,
+      defaultModelId: 'gemini-4-neon',
+      defaultThinkingLevel: 'xhigh',
+    }
+    const neonRes = resolveAgentModelAndThinking(heteroAgent, 'gemini-4-neon', undefined)
+    assert.equal(neonRes.thinkingLevel, 'xhigh')
+    const opusRes = resolveAgentModelAndThinking(heteroAgent, 'claude-opus-5-5', undefined)
+    assert.equal(opusRes.thinkingLevel, 'high')
+    const orchRes = resolveAgentModelAndThinking(heteroAgent, 'gemini-pro-orchestrator-neon', undefined)
+    assert.equal(orchRes.thinkingLevel, undefined)
+    // Explicit unsupported effort on claude-opus-5-5 still fails validation
+    assert.throws(
+      () => resolveAgentModelAndThinking(heteroAgent, 'claude-opus-5-5', 'xhigh'),
+      (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
+    )
+  })
 })

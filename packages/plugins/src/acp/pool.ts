@@ -30,6 +30,8 @@ import {
   ACP_PROBE_TIMEOUT_MS,
   assertValidOptionalCwd,
   effortOrderIndex,
+  hasEffortModelIds,
+  isLockedInlineEffortModel,
   secretEnvKey,
   type AcpAgentConfig,
   type AcpAgentStatusCounts,
@@ -56,6 +58,7 @@ import {
   prepareAcpLaunch,
   resolveDefaultSessionModeId,
   settleAcpUsage,
+  type AcpConfigOptionsState,
   type AcpSessionModeOption,
   type ParsedInitializeInfo,
   type ParsedSessionCatalog,
@@ -601,12 +604,15 @@ export class AcpProcessPool {
       })
       launchCleanup = launch.cleanupLogFile
 
+      const probeDeadline = Date.now() + this.probeTimeoutMs
       // Take ownership of the transport first so the `finally` below keeps closing it in the original order.
       const probeTransport = await this.openAcpTransport(launch, { nodeId, cwd, timeoutMs: this.probeTimeoutMs, signal })
       transport = probeTransport
       let probedContextSize: number | undefined
+      let captureInitialContextSize = true
       probeTransport.setHandlers({
         onNotification: (method, params) => {
+          if (!captureInitialContextSize) return
           const size = extractUsageUpdateSize(method, params)
           if (size !== undefined) {
             probedContextSize = size
@@ -628,9 +634,17 @@ export class AcpProcessPool {
             { timeoutMs: this.probeTimeoutMs, signal },
           ),
       })
+      captureInitialContextSize = false
       const sessionCatalog = parseSessionOpenResult(sessionRaw, initInfo.initModels)
+      const refinedModels = await this.probePerModelCapabilities({
+        transport: probeTransport,
+        catalog: sessionCatalog,
+        probeDeadline,
+        diagnostics,
+        signal,
+      })
       const availableModels = applyProbedContextWindow(
-        sessionCatalog.models,
+        refinedModels,
         sessionCatalog.currentModelId,
         probedContextSize,
       )
@@ -680,6 +694,158 @@ export class AcpProcessPool {
       launchCleanup?.()
       for (const release of tempRedactions) release()
     }
+  }
+
+  /**
+   * Discover authoritative per-model `thought_level` capabilities during `probe()` using standard
+   * ACP `session/set_config_option` (`configId: modelConfigOptionId`) whenever `session/new` did
+   * not already supply explicit per-model metadata (`_meta.supportedThinkingValues` etc.).
+   *
+   * Static servers returning `{}` with no `configOptions` / `config_option_update` keep the
+   * parsed `session/new` fallback unchanged.
+   */
+  private async probePerModelCapabilities(opts: {
+    transport: AcpJsonRpcTransport
+    catalog: ParsedSessionCatalog
+    probeDeadline: number
+    diagnostics: string[]
+    signal?: AbortSignal
+  }): Promise<AcpModelOption[]> {
+    const models = opts.catalog.models.map((m) => ({ ...m }))
+    const modelConfigId = opts.catalog.modelConfigOptionId
+    if (!opts.catalog.sessionId || !opts.catalog.hasConfigOptions || !modelConfigId || models.length === 0) {
+      return models
+    }
+
+    const explicitSet = new Set(opts.catalog.explicitThinkingModelIds ?? [])
+    const selectableValues = opts.catalog.configOptionsState?.modelOptionValues
+
+    const applyAuthoritativeThinkingState = (
+      model: AcpModelOption,
+      state: AcpConfigOptionsState,
+    ): AcpModelOption => {
+      const next: AcpModelOption = { ...model }
+      delete next.thinkingOptionId
+      delete next.supportedThinkingValues
+      delete next.defaultEffort
+      if (state.thinkingValues !== undefined && state.thinkingValues.length > 0) {
+        next.thinkingOptionId =
+          state.thinkingConfigOptionId ?? opts.catalog.thinkingConfigOptionId ?? 'thought_level'
+        next.supportedThinkingValues = [...state.thinkingValues]
+        const rawDefault = state.currentThinkingValue?.trim().toLowerCase()
+        if (
+          rawDefault !== undefined &&
+          rawDefault !== '' &&
+          state.thinkingValues.some((v) => v.trim().toLowerCase() === rawDefault)
+        ) {
+          next.defaultEffort = rawDefault
+        }
+      }
+      return next
+    }
+
+    if (opts.catalog.currentModelId !== undefined && opts.catalog.configOptionsState !== undefined) {
+      const currentIdx = models.findIndex((m) => m.id === opts.catalog.currentModelId)
+      if (currentIdx !== -1) {
+        const currentModel = models[currentIdx]!
+        if (
+          !isLockedInlineEffortModel(currentModel) &&
+          !hasEffortModelIds(currentModel) &&
+          !explicitSet.has(currentModel.id)
+        ) {
+          models[currentIdx] = applyAuthoritativeThinkingState(currentModel, opts.catalog.configOptionsState)
+        }
+      }
+    }
+
+    const candidateIndices: number[] = []
+    for (let i = 0; i < models.length; i += 1) {
+      const m = models[i]!
+      if (m.id === opts.catalog.currentModelId) continue
+      if (isLockedInlineEffortModel(m) || hasEffortModelIds(m)) continue
+      if (explicitSet.has(m.id)) continue
+      if (selectableValues !== undefined && !selectableValues.includes(m.id)) continue
+      candidateIndices.push(i)
+    }
+
+    if (candidateIndices.length === 0) {
+      return models
+    }
+
+    const maxChecks = 32
+    const stepTimeoutCapMs = 5_000
+    const targets = candidateIndices.slice(0, maxChecks)
+    if (candidateIndices.length > targets.length) {
+      opts.diagnostics.push(`perModelProbeCapped=${targets.length}/${candidateIndices.length}`)
+    }
+
+    let activeProbeModelId: string | undefined
+    let pendingNotifState: AcpConfigOptionsState | undefined
+    opts.transport.setHandlers({
+      onNotification: (method, params) => {
+        const rawConfig = extractConfigOptionUpdatePayload(method, params, opts.catalog.sessionId)
+        if (rawConfig === undefined || rawConfig.length === 0) return
+        const st = extractConfigOptionsState(rawConfig)
+        if (st !== undefined && (st.currentModelId === undefined || st.currentModelId === activeProbeModelId)) {
+          pendingNotifState = st
+        }
+      },
+    })
+
+    let probedCount = 0
+    for (const idx of targets) {
+      if (opts.signal?.aborted) {
+        throw new HelmxError('aborted', 'ACP probe aborted', 499)
+      }
+      const remainingMs = opts.probeDeadline - Date.now()
+      if (remainingMs <= 1_000) {
+        opts.diagnostics.push(`perModelProbeTruncated=${probedCount}/${targets.length}`)
+        break
+      }
+
+      const targetModel = models[idx]!
+      activeProbeModelId = targetModel.id
+      pendingNotifState = undefined
+      try {
+        const resp = await opts.transport.request(
+          'session/set_config_option',
+          {
+            sessionId: opts.catalog.sessionId,
+            configId: modelConfigId,
+            value: targetModel.id,
+          },
+          { timeoutMs: Math.min(stepTimeoutCapMs, remainingMs), signal: opts.signal },
+        )
+        const respRawConfig = Array.isArray(resp)
+          ? resp
+          : isJsonObject(resp) && Array.isArray(resp['configOptions'])
+            ? resp['configOptions']
+            : undefined
+        const respState =
+          respRawConfig !== undefined && respRawConfig.length > 0
+            ? extractConfigOptionsState(respRawConfig)
+            : undefined
+        const authoritativeState = respState ?? pendingNotifState
+        if (authoritativeState !== undefined) {
+          models[idx] = applyAuthoritativeThinkingState(targetModel, authoritativeState)
+          probedCount += 1
+        }
+      } catch (err) {
+        if (opts.signal?.aborted) throw err
+        if (isMethodNotFoundError(err)) {
+          opts.diagnostics.push('perModelProbeSkipped=method_not_found')
+          break
+        }
+        opts.diagnostics.push(
+          `perModelProbeError(${targetModel.id})=${this.ctx.host.redact(errorMessageOf(err))}`,
+        )
+      }
+    }
+
+    if (probedCount > 0) {
+      opts.diagnostics.push(`perModelProbed=${probedCount}/${targets.length}`)
+    }
+    return models
   }
 
   // -------------------------------------------------------------------------

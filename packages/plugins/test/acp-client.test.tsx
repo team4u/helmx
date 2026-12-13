@@ -856,6 +856,59 @@ describe('builtin:acp Web UI & bundle checks', () => {
     assert.equal(staleBuilt.ok, true)
     if (staleBuilt.ok) assert.equal(staleBuilt.payload['defaultThinkingLevel'], undefined)
 
+    // agentToDraft prefers freshly probed per-model capabilities over stale selectedModels metadata
+    const freshProbeAgent = makeAcpAgent({
+      selectedModels: [
+        {
+          id: 'claude-opus-5-5',
+          displayName: 'Claude Opus 5.5',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        },
+        {
+          id: 'gemini-pro-orchestrator-neon',
+          displayName: 'Orchestrator (Neon)',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        },
+        { id: 'manual-custom-model' },
+      ],
+      defaultModelId: 'claude-opus-5-5',
+      defaultThinkingLevel: 'xhigh',
+      lastProbe: {
+        at: 1700000000001,
+        nodeId: 'local',
+        ok: true,
+        availableModels: [
+          {
+            id: 'claude-opus-5-5',
+            displayName: 'Claude Opus 5.5',
+            thinkingOptionId: 'thought_level',
+            supportedThinkingValues: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+          },
+          {
+            id: 'gemini-pro-orchestrator-neon',
+            displayName: 'Orchestrator (Neon)',
+          },
+        ],
+      },
+    })
+    const refreshedDraft = agentToDraft(freshProbeAgent)
+    assert.deepEqual(
+      refreshedDraft.candidateModels.map((m) => ({
+        id: m.id,
+        supportedThinkingValues: m.supportedThinkingValues,
+        defaultEffort: m.defaultEffort,
+      })),
+      [
+        { id: 'claude-opus-5-5', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        { id: 'gemini-pro-orchestrator-neon', supportedThinkingValues: undefined, defaultEffort: undefined },
+        { id: 'manual-custom-model', supportedThinkingValues: undefined, defaultEffort: undefined },
+      ],
+    )
+    assert.equal(refreshedDraft.defaultThinkingLevel, '')
+
     const harness = createAcpUiHarness({
       locale: 'zh-CN',
       docs: { [`${ACP_PLUGIN_ID}/${ACP_AGENTS_DOC}`]: staleAgentsDoc, [`${ACP_PLUGIN_ID}/${

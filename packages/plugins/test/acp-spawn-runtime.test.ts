@@ -5,7 +5,7 @@
  * redaction using a real child-process Fake ACP CLI (`acp-fake-cli.mjs`).
  */
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import type { AssistantMessage, Message, Provider, TranscriptContext } from '@earendil-works/pi-ai'
@@ -1746,5 +1746,141 @@ describe('builtin:acp provider runtime, priority:250 inheritance, MCP readiness 
     })) as { agent: { defaultThinkingLevel?: string; selectedModels: Array<{ supportedThinkingValues?: string[] }> } }
     assert.equal(saveOut.agent.defaultThinkingLevel, undefined)
     assert.equal(saveOut.agent.selectedModels[0]!.supportedThinkingValues, undefined)
+  })
+
+  test('probe discovers exact per-model thought_level via set_config_option (response & notification), skips redundant RPCs on _meta, and refreshes saved selectedModels capabilities', async () => {
+    const tmp = await makeTempDir('acp-per-model-probe-')
+    const { host } = await setupHost()
+
+    const runProbe = (input: Record<string, unknown>) =>
+      host.invokeAction(ACP_PLUGIN_ID, 'probe', input) as Promise<{
+        ok: boolean
+        availableModels: Array<{
+          id: string
+          displayName?: string
+          thinkingOptionId?: string
+          supportedThinkingValues?: string[]
+          defaultEffort?: string
+        }>
+        diagnostics: string[]
+      }>
+
+    // 1. agy_matrix via RPC response: 4 canonical models (zero flat suffix duplicates) with exact per-model thought_level
+    const respProbe = await runProbe({
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_EFFORT_MODE: 'agy_matrix', FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response' },
+    })
+    assert.equal(respProbe.ok, true)
+    assert.deepEqual(
+      respProbe.availableModels.map((m) => ({
+        id: m.id,
+        supportedThinkingValues: m.supportedThinkingValues,
+        defaultEffort: m.defaultEffort,
+      })),
+      [
+        { id: 'gemini-4-neon', supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'gemini-4-carbon', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'high' },
+        { id: 'gemini-pro-orchestrator-neon', supportedThinkingValues: undefined, defaultEffort: undefined },
+        { id: 'claude-opus-5-5', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+      ],
+    )
+    assert.ok(respProbe.diagnostics.includes('perModelProbed=3/3'))
+
+    // 2. agy_matrix via `config_option_update` notification delivery produces identical exact per-model matrix
+    const notifProbe = await runProbe({
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_EFFORT_MODE: 'agy_matrix', FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'notification' },
+    })
+    assert.deepEqual(notifProbe.availableModels, respProbe.availableModels)
+    assert.ok(notifProbe.diagnostics.includes('perModelProbed=3/3'))
+
+    // 3. Upstream providing `_meta.supportedThinkingValues` (including explicit `[]`) requires ZERO `set_config_option` probes
+    const metaTrace = join(tmp, 'per-model-meta-trace.json')
+    const metaProbe = await runProbe({
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_EFFORT_MODE: 'per_model_meta', FAKE_ACP_STATE_FILE: metaTrace },
+    })
+    assert.deepEqual(
+      metaProbe.availableModels.map((m) => ({
+        id: m.id,
+        supportedThinkingValues: m.supportedThinkingValues,
+        defaultEffort: m.defaultEffort,
+      })),
+      [
+        { id: 'gemini-4-neon', supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' },
+        { id: 'claude-opus-5-5', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        { id: 'gemini-pro-orchestrator-neon', supportedThinkingValues: undefined, defaultEffort: undefined },
+      ],
+    )
+    const metaEvents = JSON.parse(readFileSync(metaTrace, 'utf8')) as Array<{ event: string }>
+    assert.equal(metaEvents.filter((e) => e.event === 'session/set_config_option').length, 0)
+
+    // 4. Static ACP server returning `{}` on `set_config_option` preserves `session/new` thinking values
+    const staticProbe = await runProbe({
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+    })
+    assert.deepEqual(
+      staticProbe.availableModels.map((m) => ({
+        id: m.id,
+        supportedThinkingValues: m.supportedThinkingValues,
+      })),
+      [
+        { id: 'fake-model-1', supportedThinkingValues: ['low', 'medium', 'high'] },
+        { id: 'fake-model-2', supportedThinkingValues: ['low', 'medium', 'high'] },
+      ],
+    )
+
+    // 5. Re-probing an existing agent by `id` refreshes capabilities of already-selected models & clears invalid defaultThinkingLevel
+    await host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'agy-refresh',
+      name: 'AGY Refresh',
+      enabled: true,
+      defaultNodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_EFFORT_MODE: 'agy_matrix', FAKE_ACP_CONFIG_UPDATE_DELIVERY: 'response' },
+      selectedModels: [
+        {
+          id: 'claude-opus-5-5',
+          displayName: 'Claude Opus 5.5',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        },
+        {
+          id: 'gemini-pro-orchestrator-neon',
+          displayName: 'Orchestrator (Neon)',
+          thinkingOptionId: 'thought_level',
+          supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+        },
+      ],
+      defaultModelId: 'claude-opus-5-5',
+      defaultThinkingLevel: 'xhigh',
+    })
+    await runProbe({ id: 'agy-refresh' })
+    const listed = (await host.invokeAction(ACP_PLUGIN_ID, 'list', {})) as {
+      agents: Array<{
+        id: string
+        defaultThinkingLevel?: string
+        selectedModels: Array<{ id: string; supportedThinkingValues?: string[]; defaultEffort?: string }>
+      }>
+    }
+    const refreshed = listed.agents.find((a) => a.id === 'agy-refresh')!
+    // Never auto-enables unselected models (still 2 selected), but refreshes their exact probed capabilities
+    assert.deepEqual(
+      refreshed.selectedModels.map((m) => ({
+        id: m.id,
+        supportedThinkingValues: m.supportedThinkingValues,
+        defaultEffort: m.defaultEffort,
+      })),
+      [
+        { id: 'claude-opus-5-5', supportedThinkingValues: ['low', 'medium', 'high'], defaultEffort: 'medium' },
+        { id: 'gemini-pro-orchestrator-neon', supportedThinkingValues: undefined, defaultEffort: undefined },
+      ],
+    )
+    assert.equal(refreshed.defaultThinkingLevel, undefined, 'xhigh is no longer valid on claude-opus-5-5')
   })
 })

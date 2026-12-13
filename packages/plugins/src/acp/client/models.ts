@@ -236,8 +236,20 @@ export function parseModelOptions(raw: unknown): AcpModelOption[] {
         : undefined
 
     const rawDefaultEffort = asStr(item['defaultEffort'])?.trim()
-    const defaultEffort =
+    const normalizedDefaultEffort =
       !lockedInline && rawDefaultEffort && rawDefaultEffort !== '' ? rawDefaultEffort.toLowerCase() : undefined
+    const validEffortValues =
+      supportedThinkingValues && supportedThinkingValues.length > 0
+        ? supportedThinkingValues
+        : effortModelIds
+          ? Object.keys(effortModelIds)
+          : undefined
+    const defaultEffort =
+      normalizedDefaultEffort !== undefined &&
+      validEffortValues !== undefined &&
+      validEffortValues.some((v) => v.toLowerCase() === normalizedDefaultEffort)
+        ? normalizedDefaultEffort
+        : undefined
 
     const contextWindow = asNum(item['contextWindow'])
     out.push({
@@ -419,13 +431,23 @@ export function createDraftFromPreset(
 export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
   const sanitizedProbed = parseModelOptions(agent.lastProbe?.availableModels ?? [])
   const sanitizedSelected = parseModelOptions(agent.selectedModels)
-  const candidates = mergeCandidateModels(sanitizedProbed, sanitizedSelected)
+  const probedById = new Map(sanitizedProbed.map((m) => [m.id, m]))
+  const candidates = [
+    ...sanitizedProbed,
+    ...sanitizedSelected.filter((m) => !probedById.has(m.id)),
+  ]
+  const selectedIdSet = new Set(sanitizedSelected.map((m) => m.id))
   const defaultModelId = agent.defaultModelId ?? sanitizedSelected[0]?.id ?? ''
   const activeDefaultModel =
-    sanitizedSelected.find((m) => m.id === defaultModelId) ?? sanitizedSelected[0]
-  const hasSupportedThinking =
-    activeDefaultModel?.supportedThinkingValues !== undefined &&
-    activeDefaultModel.supportedThinkingValues.length > 0
+    candidates.find((m) => m.id === defaultModelId && selectedIdSet.has(m.id)) ??
+    candidates.find((m) => selectedIdSet.has(m.id))
+  const supported = activeDefaultModel?.supportedThinkingValues ?? []
+  const nextDefaultThinkingLevel =
+    supported.length > 0 &&
+    agent.defaultThinkingLevel !== undefined &&
+    supported.some((v) => v.toLowerCase() === agent.defaultThinkingLevel!.toLowerCase())
+      ? agent.defaultThinkingLevel
+      : ''
   return {
     id: agent.id,
     name: agent.name,
@@ -443,7 +465,7 @@ export function agentToDraft(agent: AcpAgentConfig): AcpAgentDraft {
     candidateModels: candidates,
     selectedModelIds: sanitizedSelected.map((m) => m.id),
     defaultModelId,
-    defaultThinkingLevel: hasSupportedThinking ? (agent.defaultThinkingLevel ?? '') : '',
+    defaultThinkingLevel: nextDefaultThinkingLevel,
   }
 }
 

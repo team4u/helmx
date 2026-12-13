@@ -23,6 +23,38 @@ const configUpdateDelivery = env['FAKE_ACP_CONFIG_UPDATE_DELIVERY'] || 'response
 const activeTurnConfigUpdate = env['FAKE_ACP_ACTIVE_TURN_CONFIG_UPDATE'] === '1'
 let dynamicThoughtValues = ['low', 'high']
 
+const AGY_MATRIX_CAPABILITIES = {
+  'gemini-4-neon': { values: ['low', 'medium', 'high', 'xhigh'], defaultVal: 'high' },
+  'gemini-4-carbon': { values: ['low', 'medium', 'high'], defaultVal: 'high' },
+  'gemini-pro-orchestrator-neon': null,
+  'claude-opus-5-5': { values: ['low', 'medium', 'high'], defaultVal: 'medium' },
+}
+
+function buildAgyMatrixConfigOptions(modelId, thinkingVal) {
+  const modelOpt = {
+    id: 'model',
+    category: 'model',
+    currentValue: modelId,
+    options: [
+      { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+      { value: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      { value: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { value: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    ],
+  }
+  const cap = AGY_MATRIX_CAPABILITIES[modelId]
+  if (!cap) return [modelOpt]
+  return [
+    modelOpt,
+    {
+      id: 'thought_level',
+      category: 'thought_level',
+      currentValue: thinkingVal || cap.defaultVal,
+      options: cap.values.map((v) => ({ value: v, name: v })),
+    },
+  ]
+}
+
 function buildBareDynamicConfigOptions(modelId, thinkingVal) {
   const modelOpt = {
     id: 'model',
@@ -254,6 +286,90 @@ async function handleRequest(id, method, params) {
         })
         return
       }
+      if (effortMode === 'agy_matrix') {
+        currentModel = 'gemini-4-neon'
+        currentThinking = 'high'
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            sessionId,
+            ...modesPayload,
+            configOptions: buildAgyMatrixConfigOptions(currentModel, currentThinking),
+            models: {
+              currentModelId: 'gemini-4-neon-high',
+              availableModels: [
+                { modelId: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' },
+                { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+                { modelId: 'gemini-4-neon-medium', name: 'Gemini 4 Neon (Medium)' },
+                { modelId: 'gemini-4-neon-low', name: 'Gemini 4 Neon (Low)' },
+                { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' },
+                { modelId: 'gemini-4-carbon-medium', name: 'Gemini 4 Carbon (Medium)' },
+                { modelId: 'gemini-4-carbon-low', name: 'Gemini 4 Carbon (Low)' },
+                { modelId: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+                { modelId: 'claude-opus-5-5-low', name: 'Claude Opus 5.5 (Low)' },
+                { modelId: 'claude-opus-5-5-medium', name: 'Claude Opus 5.5 (Medium)' },
+                { modelId: 'claude-opus-5-5-high', name: 'Claude Opus 5.5 (High)' },
+              ],
+            },
+          },
+        })
+        return
+      }
+      if (effortMode === 'per_model_meta') {
+        currentModel = 'gemini-4-neon'
+        currentThinking = 'high'
+        send({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            sessionId,
+            ...modesPayload,
+            configOptions: [
+              {
+                id: 'model',
+                category: 'model',
+                currentValue: 'gemini-4-neon',
+                options: [
+                  {
+                    value: 'gemini-4-neon',
+                    name: 'Gemini 4 Neon',
+                    _meta: {
+                      supportedThinkingValues: ['low', 'medium', 'high', 'xhigh'],
+                      defaultEffort: 'high',
+                    },
+                  },
+                  {
+                    value: 'claude-opus-5-5',
+                    name: 'Claude Opus 5.5',
+                    _meta: {
+                      supportedThinkingValues: ['low', 'medium', 'high'],
+                      defaultEffort: 'medium',
+                    },
+                  },
+                  {
+                    value: 'gemini-pro-orchestrator-neon',
+                    name: 'Orchestrator (Neon)',
+                    _meta: { supportedThinkingValues: [] },
+                  },
+                ],
+              },
+              {
+                id: 'thought_level',
+                category: 'thought_level',
+                currentValue: 'high',
+                options: [
+                  { value: 'low', name: 'Low' },
+                  { value: 'medium', name: 'Medium' },
+                  { value: 'high', name: 'High' },
+                  { value: 'xhigh', name: 'XHigh' },
+                ],
+              },
+            ],
+          },
+        })
+        return
+      }
       if (effortMode === 'bare_dynamic') {
         currentModel = 'gemini-4-hydrogen'
         currentThinking = ''
@@ -418,6 +534,39 @@ async function handleRequest(id, method, params) {
         }
         send({ jsonrpc: '2.0', id, result: {} })
         return
+      }
+      if (effortMode === 'agy_matrix') {
+        if (params?.configId === 'model') {
+          currentModel = String(params.value)
+          const cap = AGY_MATRIX_CAPABILITIES[currentModel]
+          currentThinking = cap ? cap.defaultVal : ''
+          const nextOpts = buildAgyMatrixConfigOptions(currentModel, currentThinking)
+          if (configUpdateDelivery === 'notification') {
+            notify('session/update', {
+              sessionId: params.sessionId,
+              update: { sessionUpdate: 'config_option_update', configOptions: nextOpts },
+            })
+            send({ jsonrpc: '2.0', id, result: {} })
+          } else {
+            send({ jsonrpc: '2.0', id, result: { configOptions: nextOpts } })
+          }
+          return
+        }
+        if (params?.configId === 'thought_level') {
+          const val = String(params.value)
+          const cap = AGY_MATRIX_CAPABILITIES[currentModel]
+          if (!cap || !cap.values.includes(val)) {
+            send({
+              jsonrpc: '2.0',
+              id,
+              error: { code: -32602, message: `Invalid thought_level '${val}' for model '${currentModel}'` },
+            })
+            return
+          }
+          currentThinking = val
+          send({ jsonrpc: '2.0', id, result: { configOptions: buildAgyMatrixConfigOptions(currentModel, currentThinking) } })
+          return
+        }
       }
       if (effortMode === 'bare_dynamic') {
         if (params?.configId === 'model') {

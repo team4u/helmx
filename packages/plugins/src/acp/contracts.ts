@@ -62,7 +62,7 @@ export const ACP_MODEL_OPTION_SCHEMA = s.object({
   supportedThinkingValues: s.optional(s.array(s.string())),
   /** Effort-level to concrete upstream modelId mapping for aggregated effort-suffixed model families. */
   effortModelIds: s.optional(s.record(s.string())),
-  /** Default effort level for an aggregated effort-suffixed model family. */
+  /** Default effort level reported by upstream or aggregated effort-suffixed model family. */
   defaultEffort: s.optional(s.string()),
   /** Recorded only when upstream explicitly reports a positive integer context window. */
   contextWindow: s.optional(s.integer({ minimum: 1 })),
@@ -495,7 +495,19 @@ export function sanitizeModelOptions(models: readonly AcpModelOption[]): AcpMode
         if (vals.length > 0) option.supportedThinkingValues = vals
       }
       if (typeof m.defaultEffort === 'string' && m.defaultEffort.trim() !== '') {
-        option.defaultEffort = m.defaultEffort.trim().toLowerCase()
+        const normalizedDefault = m.defaultEffort.trim().toLowerCase()
+        const validEffortValues =
+          option.supportedThinkingValues !== undefined
+            ? option.supportedThinkingValues
+            : option.effortModelIds !== undefined
+              ? Object.keys(option.effortModelIds)
+              : undefined
+        if (
+          validEffortValues !== undefined &&
+          validEffortValues.some((v) => v.toLowerCase() === normalizedDefault)
+        ) {
+          option.defaultEffort = normalizedDefault
+        }
       }
     }
     if (typeof m.contextWindow === 'number' && Number.isSafeInteger(m.contextWindow) && m.contextWindow > 0) {
@@ -626,11 +638,17 @@ export function resolveAgentModelAndThinking(
     return { modelOption, isSyntheticDefault: false }
   }
 
+  const explicitEffortRequested = requestedEffort !== undefined && requestedEffort.trim() !== ''
   const matched =
     supported.find((v) => v === rawEffort) ??
     supported.find((v) => v.toLowerCase() === rawEffort.toLowerCase()) ??
-    (hasEffortModelIds(modelOption) ? closestEffort(rawEffort, supported) : undefined)
+    (hasEffortModelIds(modelOption) || !explicitEffortRequested
+      ? closestEffort(rawEffort, supported)
+      : undefined)
   if (matched === undefined) {
+    if (!explicitEffortRequested) {
+      return { modelOption, isSyntheticDefault: false }
+    }
     throw new HelmxError(
       'validation_error',
       `Unsupported thinking level '${rawEffort}' for model '${modelOption.id}' on ACP agent '${agent.id}' (supported: ${supported.join(', ')})`,

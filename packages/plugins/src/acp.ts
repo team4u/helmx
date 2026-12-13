@@ -700,9 +700,29 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
               const current = readAgents()
               const idx = current.findIndex((a) => a.id === targetId)
               if (idx === -1) return
-              const updated = [...current]
-              updated[idx] = {
-                ...current[idx]!,
+              const existingAgent = current[idx]!
+              const probedById = new Map(result.availableModels.map((m) => [m.id, m]))
+              const refreshedSelectedModels =
+                existingAgent.selectedModels.length > 0
+                  ? sanitizeModelOptions(
+                      existingAgent.selectedModels.map((selected) => probedById.get(selected.id) ?? selected),
+                    )
+                  : existingAgent.selectedModels
+              const activeDefaultModel =
+                existingAgent.defaultModelId !== undefined
+                  ? refreshedSelectedModels.find((m) => m.id === existingAgent.defaultModelId)
+                  : refreshedSelectedModels[0]
+              const supportedForDefault = activeDefaultModel?.supportedThinkingValues
+              const keepDefaultThinking =
+                existingAgent.defaultThinkingLevel !== undefined &&
+                (refreshedSelectedModels.length === 0 ||
+                  (supportedForDefault !== undefined &&
+                    supportedForDefault.some(
+                      (v) => v.toLowerCase() === existingAgent.defaultThinkingLevel!.toLowerCase(),
+                    )))
+              const updatedAgent: AcpAgentConfig = {
+                ...existingAgent,
+                selectedModels: refreshedSelectedModels,
                 lastProbe: {
                   at: Date.now(),
                   nodeId: result.nodeId,
@@ -715,6 +735,11 @@ export function createAcpPlugin(options?: CreateAcpPluginOptions): PluginDefinit
                   availableModels: result.availableModels,
                 },
               }
+              if (!keepDefaultThinking) {
+                delete updatedAgent.defaultThinkingLevel
+              }
+              const updated = [...current]
+              updated[idx] = updatedAgent
               await persistAgents(updated)
               await refreshAcpModelCatalog()
             })
