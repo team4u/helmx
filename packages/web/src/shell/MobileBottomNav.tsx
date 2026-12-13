@@ -16,6 +16,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   HelmxIcon,
+  STATUS_LIGHT_PRIORITY,
   StatusLight,
 } from '@helmx/ui'
 import { AppearanceMenuButton } from '../ui/AppearanceMenuButton.js'
@@ -41,7 +42,11 @@ import {
 } from './mobile-bottom-nav-model.js'
 import { buildCanonicalScreenSidebarEntries } from './rail-views-preference.js'
 import { resolveNewTopicTarget } from './shortcuts-model.js'
-import { buildAgentStandings, type SidebarViewItem } from './sidebar-model.js'
+import {
+  buildAgentStandings,
+  resolveSidebarBadgeStatusTone,
+  type SidebarViewItem,
+} from './sidebar-model.js'
 import { useAllScreenEntriesAttention, useGlobalAttention } from './use-attention-indicator.js'
 import { useGlobalActivity } from './use-global-activity.js'
 import { useSidebarBadges } from './use-sidebar-badges.js'
@@ -316,20 +321,24 @@ export function MobileBottomNav({
               appEntries.map((entry) => {
                 const isActive = matchesScreenEntryTarget(primaryTarget, entry.target)
                 const badge = appBadges.get(entry.key) ?? null
+                const badgeStatusTone = badge !== null ? resolveSidebarBadgeStatusTone(badge) : null
+                const showStatusDot =
+                  badgeStatusTone !== null && (STATUS_LIGHT_PRIORITY[badgeStatusTone] ?? 0) > 0
                 return (
                   <DropdownMenuItem
                     key={entry.key}
                     icon={entry.icon}
                     checked={isActive}
                     trailing={
-                      badge !== null && badge.count > 0 ? (
-                        <span className="mobile-bottom-nav-menu-count tabular-nums">{badge.count}</span>
-                      ) : badge !== null && badge.dot ? (
-                        <StatusLight
-                          tone={badge.tone === 'error' ? 'failed' : badge.tone === 'warn' ? 'blocked' : badge.tone === 'ok' ? 'done' : 'working'}
-                          size="sm"
-                          decorative
-                        />
+                      badge !== null && (badge.count > 0 || showStatusDot) ? (
+                        <>
+                          {badge.count > 0 && (
+                            <span className="mobile-bottom-nav-menu-count tabular-nums">{badge.count}</span>
+                          )}
+                          {showStatusDot && badgeStatusTone !== null && (
+                            <StatusLight tone={badgeStatusTone} size="sm" decorative />
+                          )}
+                        </>
                       ) : undefined
                     }
                     onSelect={() => openTarget(entry.target)}

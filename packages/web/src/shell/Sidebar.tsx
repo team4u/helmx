@@ -67,12 +67,12 @@ import {
 } from './rail-views-preference.js'
 import { SidebarViewsManager } from './SidebarViewsManager.js'
 import {
-  SIDEBAR_BADGE_STATUS_TONE,
   composeSidebarBadgeLabel,
   extractSidebarViews,
   isPinnedOpenClickEvent,
   isSplitOpenClickEvent,
   presenceNavClassSuffix,
+  resolveSidebarBadgeStatusTone,
   resolveSidebarTabTarget,
   resolveSidebarTargetPresence,
   shouldSkipNavRowClick,
@@ -280,7 +280,7 @@ function ViewNavGroup({
           )}
           {badge !== null && badge.dot && (
             <StatusLight
-              tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
+              tone={resolveSidebarBadgeStatusTone(badge)}
               size="sm"
               decorative
               className="sidebar-view-badge-dot"
@@ -555,7 +555,7 @@ function ActivityRail({
                   <HelmxIcon name={entry.icon} size={16} />
                   {badge !== null && (
                     <StatusLight
-                      tone={SIDEBAR_BADGE_STATUS_TONE[badge.tone]}
+                      tone={resolveSidebarBadgeStatusTone(badge)}
                       size="sm"
                       decorative
                       className="rail-quick-dot"

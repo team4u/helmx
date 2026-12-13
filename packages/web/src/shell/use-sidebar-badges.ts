@@ -8,11 +8,13 @@
  * 其 UI 贡献与 doc 均从 store 消失，徽标自然归零，无需特判插件 ID。
  */
 import { useEffect, useMemo } from 'react'
-import { useAuthConnection, usePluginDocsSubset, useStoreActions } from '../lib/store-context.js'
+import type { ScreenSpec } from '@helmx/protocol/browser'
+import { useAuthConnection, useGroupedUi, usePluginDocsSubset, useStoreActions } from '../lib/store-context.js'
+import type { QualifiedUiSpec } from '../lib/types.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
   collectSidebarBadgeDocs,
-  resolveSidebarItemBadge,
+  resolveSidebarViewBadge,
   type ResolvedSidebarBadge,
   type SidebarViewItem,
 } from './sidebar-model.js'
@@ -21,9 +23,10 @@ import {
 export function useSidebarBadges(items: ReadonlyArray<SidebarViewItem>): ReadonlyMap<string, ResolvedSidebarBadge> {
   const { authenticated } = useAuthConnection()
   const { locale } = useWebLocale()
+  const groupedUi = useGroupedUi()
   const { ensurePluginDoc } = useStoreActions()
 
-  const badgeDocs = useMemo(() => collectSidebarBadgeDocs(items), [items])
+  const badgeDocs = useMemo(() => collectSidebarBadgeDocs(items, groupedUi.screens), [items, groupedUi.screens])
   const badgeDocKeys = useMemo(
     () => badgeDocs.map((ref) => `${ref.pluginId}/${ref.doc}`),
     [badgeDocs],
@@ -35,13 +38,24 @@ export function useSidebarBadges(items: ReadonlyArray<SidebarViewItem>): Readonl
   }, [badgeDocs, authenticated, ensurePluginDoc])
 
   return useMemo(() => {
+    const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
+    for (const screen of groupedUi.screens) {
+      screenByCoord.set(`${screen.pluginId}/${screen.spec.id}`, screen)
+    }
     const map = new Map<string, ResolvedSidebarBadge>()
     for (const item of items) {
-      const badge = item.badge
-      if (badge === undefined) continue
-      const resolved = resolveSidebarItemBadge(badge, pluginDocs[`${item.pluginId}/${badge.doc}`], locale)
+      const matchedScreen =
+        item.target.kind === 'screen'
+          ? screenByCoord.get(`${item.target.pluginId}/${item.target.screenId}`)
+          : undefined
+      const resolved = resolveSidebarViewBadge({
+        item,
+        screen: matchedScreen,
+        pluginDocs,
+        locale,
+      })
       if (resolved !== null) map.set(item.key, resolved)
     }
     return map
-  }, [items, pluginDocs, locale])
+  }, [items, groupedUi.screens, pluginDocs, locale])
 }

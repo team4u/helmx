@@ -788,6 +788,156 @@ test('Sidebar renders the quiet StatusLight dot when the count is zero and hasRu
   assert.ok(!renderSidebar(badgeScenarioStore({ specBadge: null })).includes('sidebar-view-badge'))
 })
 
+test('Sidebar surfaces ScreenSpec.activity status on rail quickEntry and views row even when sidebar.item badge is silent or lower priority', async () => {
+  const workflowUi: PluginUiContribution[] = [
+    sidebarItemContribution({
+      pluginId: 'builtin:workflow',
+      spec: {
+        id: 'workflow-library',
+        label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+        icon: 'workflow',
+        target: 'screen:builtin:workflow/library',
+        order: 21,
+        quickEntry: true,
+        badge: { doc: 'runs-signal', countField: 'standaloneRunningCount', toneField: 'tone' },
+      },
+    }),
+    screenContribution({
+      pluginId: 'builtin:workflow',
+      spec: {
+        id: 'library',
+        label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+        activity: {
+          doc: 'runs-signal',
+          itemsField: 'activityItems',
+          itemParam: 'run',
+          defaultParams: { tab: 'runs' },
+          quietNotify: false,
+        },
+      },
+    }),
+    // Screen with ScreenSpec.activity only (no sidebar.item badge)
+    sidebarItemContribution({
+      pluginId: 'ext:watcher',
+      spec: {
+        id: 'watcher-view',
+        label: { en: 'Watcher', 'zh-CN': '监控' },
+        icon: 'activity',
+        target: 'screen:ext:watcher/main',
+        order: 22,
+        quickEntry: false,
+      },
+    }),
+    screenContribution({
+      pluginId: 'ext:watcher',
+      spec: {
+        id: 'main',
+        label: { en: 'Watcher', 'zh-CN': '监控' },
+        activity: {
+          doc: 'live-items',
+          itemsField: 'items',
+        },
+      },
+    }),
+  ]
+
+  // 1) Completed standalone workflow run: badge count is 0 & tone is neutral, activityItems has done
+  const doneHtml = renderSidebar(
+    sidebarStore({
+      plugins: [
+        makePlugin({ id: 'builtin:workflow', name: 'Workflow', version: '0.0.0' }),
+        makePlugin({ id: 'ext:watcher', name: 'Watcher', version: '0.0.0' }),
+      ],
+      conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder' })],
+      primaryTarget: { kind: 'screen', pluginId: 'ext:watcher', screenId: 'main' },
+      uiContributions: workflowUi,
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          standaloneRunningCount: 0,
+          tone: 'neutral',
+          activityItems: [
+            { id: 'run-1', title: 'Deploy', statusTone: 'done', statusLabel: { en: 'Completed', 'zh-CN': '已完成' } },
+          ],
+        },
+        'ext:watcher/live-items': {
+          items: [
+            { id: 'w-1', title: 'Build', statusTone: 'failed', statusLabel: { en: 'Failed', 'zh-CN': '失败' } },
+          ],
+        },
+      },
+    }),
+  )
+  const quickBtn = doneHtml.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
+  assert.ok(quickBtn.includes('aria-label="Workflow Library · Completed"'))
+  assert.ok(
+    quickBtn.includes(
+      'class="helmx-status-light helmx-status-light-sm helmx-status-light-done rail-quick-dot" ' +
+        'data-tone="done" aria-hidden="true"',
+    ),
+  )
+  // Pinned views section row for Workflow Library and unpinned Watcher row both get their activity dots
+  assert.ok(
+    doneHtml.includes(
+      'class="helmx-status-light helmx-status-light-sm helmx-status-light-done sidebar-view-badge-dot" ' +
+        'data-tone="done" aria-hidden="true"',
+    ),
+  )
+  assert.ok(
+    doneHtml.includes(
+      'class="helmx-status-light helmx-status-light-sm helmx-status-light-failed sidebar-view-badge-dot" ' +
+        'data-tone="failed" aria-hidden="true"',
+    ),
+  )
+
+  // 2) Running badge (working) + higher-priority unread failed activity item escalates tone to failed
+  const escalatedHtml = renderSidebar(
+    sidebarStore({
+      plugins: [makePlugin({ id: 'builtin:workflow', name: 'Workflow', version: '0.0.0' })],
+      conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder' })],
+      primaryTarget: { kind: 'conversation', conversationId: 50 },
+      uiContributions: workflowUi.slice(0, 2),
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          standaloneRunningCount: 1,
+          tone: 'accent',
+          activityItems: [
+            { id: 'run-1', title: 'Running', statusTone: 'working' },
+            { id: 'run-2', title: 'Broken', statusTone: 'failed', statusLabel: { en: 'Failed', 'zh-CN': '执行失败' } },
+          ],
+        },
+      },
+    }),
+  )
+  const escalatedQuickBtn =
+    escalatedHtml.match(/<button[^>]*class="rail-btn rail-quick-btn[^"]*"[^>]*>[\s\S]*?<\/button>/)?.[0] ?? ''
+  assert.ok(escalatedQuickBtn.includes('data-tone="failed"'))
+
+  // 3) useSidebarBadges discovers and loads ScreenSpec.activity docs even without sidebar.item.badge
+  const docUrls: string[] = []
+  await withFetchStub(
+    async (input) => {
+      docUrls.push(String(input))
+      return jsonOk({
+        key: 'live-items',
+        value: { items: [{ id: 'w-1', title: 'Done', statusTone: 'done', statusLabel: { en: 'Done', 'zh-CN': '已完成' } }] },
+      })
+    },
+    async () => {
+      const store = sidebarStore({
+        plugins: [makePlugin({ id: 'ext:watcher', name: 'Watcher', version: '0.0.0' })],
+        conversations: [conv({ id: 50, title: '当前查看', profileId: 'coder' })],
+        primaryTarget: { kind: 'screen', pluginId: 'ext:watcher', screenId: 'main' },
+        uiContributions: workflowUi.slice(2),
+        pluginDocs: {},
+      })
+      await withStoreElement(store, e(Sidebar), async ({ container }) => {
+        assert.deepEqual(docUrls, ['/api/plugins/ext%3Awatcher/docs/live-items'])
+        assert.ok(container.querySelector('.sidebar-view-badge-dot[data-tone="done"]') !== null)
+      })
+    },
+  )
+})
+
 test('useSidebarBadges discovers and loads the badge doc itself; plugin disable zeroes the residue', async () => {
   const docUrls: string[] = []
   await withFetchStub(

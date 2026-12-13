@@ -48,7 +48,10 @@ import {
 } from './rail-views-preference.js'
 import {
   SIDEBAR_BADGE_STATUS_TONE,
+  resolveScreenActivitySource,
+  resolveSidebarBadgeStatusTone,
   resolveSidebarItemBadge,
+  resolveSidebarViewBadge,
   type ResolvedSidebarBadge,
 } from './screen-status-model.js'
 import {
@@ -128,7 +131,13 @@ export type SidebarStoreView = Pick<
   uiPreferences?: UiPreferences
 }
 
-export { SIDEBAR_BADGE_STATUS_TONE, resolveSidebarItemBadge, type ResolvedSidebarBadge }
+export {
+  SIDEBAR_BADGE_STATUS_TONE,
+  resolveSidebarBadgeStatusTone,
+  resolveSidebarItemBadge,
+  resolveSidebarViewBadge,
+  type ResolvedSidebarBadge,
+}
 
 export function partitionSidebarUi(
   sidebarItems: Array<QualifiedUiSpec<SidebarItemSpec>>,
@@ -611,15 +620,34 @@ export function extractSidebarViews(
   )
 }
 
-export function collectSidebarBadgeDocs(items: ReadonlyArray<SidebarViewItem>): SidebarBadgeDocRef[] {
+export function collectSidebarBadgeDocs(
+  items: ReadonlyArray<SidebarViewItem>,
+  screens?: ReadonlyArray<QualifiedUiSpec<ScreenSpec>>,
+): SidebarBadgeDocRef[] {
+  const screenByCoord = new Map<string, QualifiedUiSpec<ScreenSpec>>()
+  if (screens !== undefined) {
+    for (const screen of screens) {
+      screenByCoord.set(`${screen.pluginId}/${screen.spec.id}`, screen)
+    }
+  }
   const seen = new Set<string>()
   const refs: SidebarBadgeDocRef[] = []
-  for (const item of items) {
-    if (item.badge === undefined) continue
-    const key = `${item.pluginId}/${item.badge.doc}`
-    if (seen.has(key)) continue
+  const pushRef = (pluginId: string, doc: string): void => {
+    const key = `${pluginId}/${doc}`
+    if (seen.has(key)) return
     seen.add(key)
-    refs.push({ pluginId: item.pluginId, doc: item.badge.doc })
+    refs.push({ pluginId, doc })
+  }
+  for (const item of items) {
+    if (item.badge !== undefined) {
+      pushRef(item.pluginId, item.badge.doc)
+    }
+    if (item.target.kind !== 'screen') continue
+    const matchedScreen = screenByCoord.get(`${item.target.pluginId}/${item.target.screenId}`)
+    const activitySource = matchedScreen !== undefined ? resolveScreenActivitySource(matchedScreen.spec) : null
+    if (matchedScreen !== undefined && activitySource !== null) {
+      pushRef(matchedScreen.pluginId, activitySource.doc)
+    }
   }
   return refs
 }

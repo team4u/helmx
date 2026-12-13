@@ -466,6 +466,7 @@ describe('mobile-bottom-nav', () => {
     const notesItem = menuItems.find((el) => el.textContent?.includes('Notes App'))!
     assert.ok(notesItem !== undefined)
     assert.equal(notesItem.querySelector('.mobile-bottom-nav-menu-count')?.textContent, '4')
+    assert.ok(notesItem.querySelector('.helmx-status-light[data-tone="blocked"]') !== null)
     const monitorItem = menuItems.find((el) => el.textContent?.includes('Live Monitor'))!
     assert.ok(monitorItem !== undefined)
     assert.ok(monitorItem.querySelector('.helmx-status-light[data-tone="done"]') !== null)
@@ -707,5 +708,103 @@ describe('mobile-bottom-nav', () => {
     } finally {
       store.dispose()
     }
+  })
+
+  test('ScreenSpec.activity unread done status lights Apps button, expanded Apps menu item, and sidebar rail entry consistently', async () => {
+    setMobileViewport(390, 844, true)
+    await harness.mountApp(
+      '#/c/1',
+      () => harness.getHost()?.querySelector('[data-testid="mobile-bottom-nav"]') !== null,
+      {
+        profiles: [{ id: 'assistant', name: 'Assistant' }],
+        conversations: [makeShortcutConversation(1, { title: 'Topic 1' })],
+        plugins: [
+          makePlugin({ id: 'builtin:workflow', name: 'Workflow', enabled: true, status: 'active' }),
+        ],
+        ui: [
+          {
+            pluginId: 'builtin:workflow',
+            surface: 'screen',
+            spec: {
+              id: 'library',
+              label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+              icon: 'workflow',
+              activity: {
+                doc: 'runs-signal',
+                itemsField: 'activityItems',
+                itemParam: 'run',
+                defaultParams: { tab: 'runs' },
+                quietNotify: false,
+              },
+            },
+          } as unknown as PluginUiContribution,
+          {
+            pluginId: 'builtin:workflow',
+            surface: 'sidebar.item',
+            spec: {
+              id: 'workflow-library',
+              label: { en: 'Workflow Library', 'zh-CN': '工作流库' },
+              icon: 'workflow',
+              target: 'screen:builtin:workflow/library',
+              order: 21,
+              quickEntry: true,
+              badge: {
+                doc: 'runs-signal',
+                countField: 'standaloneRunningCount',
+                toneField: 'tone',
+              },
+            },
+          } as unknown as PluginUiContribution,
+        ],
+      },
+    )
+
+    // Standalone workflow finished (unread done): standaloneRunningCount is 0 and tone is neutral,
+    // while activityItems carries the unread completed run.
+    await act(async () => {
+      sendPluginDocEvent(harness.getSendEvent(), 2, 'builtin:workflow', 'runs-signal', {
+        rev: 2,
+        runningCount: 0,
+        standaloneRunningCount: 0,
+        tone: 'neutral',
+        activityItems: [
+          {
+            id: 'run-done-1',
+            title: 'Deploy',
+            statusTone: 'done',
+            statusLabel: { en: 'Completed', 'zh-CN': '已完成' },
+          },
+        ],
+        updatedAt: Date.now(),
+      })
+    })
+
+    const host = harness.getHost()!
+    const appsTrigger = host.querySelector<HTMLButtonElement>('[data-testid="mobile-nav-apps"]')!
+    await waitForCondition(
+      () => appsTrigger.querySelector('.mobile-bottom-nav-dot[data-tone="done"]') !== null,
+    )
+
+    // Expand Apps menu -> Workflow Library item must show the matching green done dot
+    await act(async () => {
+      appsTrigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') !== null)
+    const wfMenuItem = [
+      ...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-menu [role="menuitem"]'),
+    ].find((el) => el.textContent?.includes('Workflow Library'))!
+    assert.ok(wfMenuItem !== undefined)
+    assert.ok(wfMenuItem.querySelector('.helmx-status-light[data-tone="done"]') !== null)
+
+    // Close Apps menu, open sidebar drawer -> Workflow Library rail icon must also show the green done dot
+    await actKey(host.querySelector<HTMLElement>('.mobile-bottom-nav-menu')!, 'Escape')
+    await waitForCondition(() => host.querySelector('.mobile-bottom-nav-menu') === null)
+    await actClick(host.querySelector<HTMLElement>('.mobile-nav-toggle')!)
+    await waitForCondition(() => host.querySelector('.helmx-shell.sidebar-open') !== null)
+    const wfRailBtn = [
+      ...host.querySelectorAll<HTMLButtonElement>('.activity-rail .rail-quick-btn'),
+    ].find((el) => el.getAttribute('aria-label')?.includes('Workflow Library'))!
+    assert.ok(wfRailBtn !== undefined)
+    assert.ok(wfRailBtn.querySelector('.rail-quick-dot[data-tone="done"]') !== null)
   })
 })

@@ -64,12 +64,30 @@ export const SIDEBAR_BADGE_STATUS_TONE: Readonly<Record<SidebarBadgeTone, Status
   neutral: 'idle',
 }
 
+const STATUS_TONE_TO_SIDEBAR_BADGE_TONE: Readonly<Record<StatusLightTone, SidebarBadgeTone>> = {
+  failed: 'error',
+  blocked: 'warn',
+  done: 'ok',
+  working: 'accent',
+  background: 'accent',
+  aborted: 'neutral',
+  pending: 'neutral',
+  idle: 'neutral',
+}
+
 /** 徽标解析结果：count > 0 为计数徽标；dot 为静默灯点（无计数）；两者皆无即 null（零视觉噪音）。 */
 export interface ResolvedSidebarBadge {
   count: number
   tone: SidebarBadgeTone
   dot: boolean
   summary: string
+  /** Optional exact StatusLightTone when derived/escalated from ScreenSpec.activity (e.g. 'background'). */
+  statusTone?: StatusLightTone
+}
+
+/** 将已解析徽标归一为共享 `StatusLightTone`（保留 `background` 等精确灯色）。 */
+export function resolveSidebarBadgeStatusTone(badge: ResolvedSidebarBadge): StatusLightTone {
+  return badge.statusTone ?? SIDEBAR_BADGE_STATUS_TONE[badge.tone]
 }
 
 /** 声明式插件屏状态灯解析结果（供工作区 Tab 与移动端导航聚合共用）。 */
@@ -347,6 +365,62 @@ export function resolveScreenBadgeDocStatus(
     statusTone: tone,
     ...(resolved.summary !== '' ? { statusLabel: resolved.summary } : {}),
   }
+}
+
+/**
+ * 解析侧栏/移动端应用菜单单个屏幕入口的最终徽标（与 `buildScreenEntriesAttention` 同源，零插件 ID 特判）：
+ * - 先解析 `sidebar.item` `badge`（保留计数徽标语义）；
+ * - 若目标屏声明了 `ScreenSpec.activity` / `workspaceTabs.itemStatus`，同步聚合其活跃状态灯：
+ *   - `badge` 静默时以状态灯点（`dot: true`）补齐，确保「应用」/汉堡父入口亮灯时展开项与侧栏图标一致亮灯；
+ *   - 两者并存且活动源优先级严格高于 `badge`（按 `STATUS_LIGHT_PRIORITY`）时，抬升灯色与空缺摘要。
+ */
+export function resolveSidebarViewBadge(input: {
+  item: {
+    pluginId: string
+    badge?: SidebarItemBadgeSpec
+  }
+  screen?: QualifiedUiSpec<ScreenSpec>
+  pluginDocs: Readonly<Record<string, unknown>> | undefined
+  locale: HelmxLocale
+}): ResolvedSidebarBadge | null {
+  const { item, screen, pluginDocs, locale } = input
+  const badgeResult =
+    item.badge !== undefined && pluginDocs !== undefined
+      ? resolveSidebarItemBadge(item.badge, pluginDocs[`${item.pluginId}/${item.badge.doc}`], locale)
+      : null
+
+  const activitySource = screen !== undefined ? resolveScreenActivitySource(screen.spec) : null
+  const activityStatus =
+    screen !== undefined && activitySource !== null
+      ? resolveScreenAggregateDocStatus(screen.pluginId, activitySource, pluginDocs, locale)
+      : undefined
+  const activityTone = activityStatus?.statusTone
+  const activityRank = activityTone !== undefined ? (STATUS_LIGHT_PRIORITY[activityTone] ?? 0) : 0
+
+  if (badgeResult === null) {
+    if (activityTone === undefined || activityRank <= 0) return null
+    return {
+      count: 0,
+      tone: STATUS_TONE_TO_SIDEBAR_BADGE_TONE[activityTone],
+      dot: true,
+      summary: activityStatus?.statusLabel ?? '',
+      ...(activityTone === 'background' ? { statusTone: 'background' as const } : {}),
+    }
+  }
+
+  if (activityTone !== undefined && activityRank > 0) {
+    const badgeRank = STATUS_LIGHT_PRIORITY[resolveSidebarBadgeStatusTone(badgeResult)] ?? 0
+    if (activityRank > badgeRank) {
+      return {
+        ...badgeResult,
+        tone: STATUS_TONE_TO_SIDEBAR_BADGE_TONE[activityTone],
+        summary: badgeResult.summary !== '' ? badgeResult.summary : (activityStatus?.statusLabel ?? ''),
+        ...(activityTone === 'background' ? { statusTone: 'background' as const } : {}),
+      }
+    }
+  }
+
+  return badgeResult
 }
 
 /** 读取 `ScreenSpec.workspaceTabs.itemStatus` 单文档条目的实时状态灯。 */
