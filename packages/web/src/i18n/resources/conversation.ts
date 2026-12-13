@@ -38,8 +38,8 @@ export const conversationMessages = {
     en: 'Human channel: {label} ({pluginId})',
     'zh-CN': '人类交互渠道：{label}（{pluginId}）',
   },
-  'conv.queued.steer': { en: 'Steer · injected at the next step boundary', 'zh-CN': '插话引导 · 待当前步骤后注入' },
-  'conv.queued.followUp': { en: 'Queued · sent after the current turn ends', 'zh-CN': '排队中 · 待当前回合结束后发送' },
+  'conv.queued.steer': { en: 'Steer · injected at the next step boundary', 'zh-CN': '插话 · 当前步骤结束后发送' },
+  'conv.queued.followUp': { en: 'Queued · sent after the current turn ends', 'zh-CN': '排队 · 当前回合结束后发送' },
   'conv.queued.paused': { en: 'Queued · paused until next send', 'zh-CN': '已保留在队列 · 待继续发送' },
   'conv.queued.idleNotice': {
     en: 'Paused with {count} queued message(s). Send a new message to include them, or send now.',
@@ -48,12 +48,12 @@ export const conversationMessages = {
   'conv.queued.continueNow': { en: 'Send queued', 'zh-CN': '立即发送' },
   'conv.queued.continueTitle': { en: 'Send the queued messages now', 'zh-CN': '立即发送队列中的消息' },
   'conv.queued.continueFailedTitle': { en: 'Failed to send queued messages', 'zh-CN': '发送排队消息失败' },
-  'conv.queued.flushNow': { en: 'Flush now', 'zh-CN': '立即冲刷' },
+  'conv.queued.flushNow': { en: 'Steer', 'zh-CN': '转为插话' },
   'conv.queued.flushNowHint': {
     en: 'Deliver this report at the next step boundary',
-    'zh-CN': '在下一工具步骤边界立即注入此汇报',
+    'zh-CN': '当前步骤结束后发送这条汇报',
   },
-  'conv.queued.flushFailed': { en: 'Failed to flush queued report', 'zh-CN': '立即冲刷失败' },
+  'conv.queued.flushFailed': { en: 'Failed to switch to steer', 'zh-CN': '转为插话失败' },
 
   // --- Human message row -----------------------------------------------------
   'conv.human.expandFullText': { en: 'Expand full text ({count} chars)', 'zh-CN': '展开全文（{count} 字符）' },

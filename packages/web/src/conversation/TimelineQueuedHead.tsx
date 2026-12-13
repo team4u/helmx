@@ -1,5 +1,5 @@
 /**
- * Shared queued-status header (`steer` / `followUp` / paused + agent "Flush now" button)
+ * Shared queued-status header (`steer` / `followUp` / paused + agent report promotion button)
  * reused by both `TimelineHumanMessage` and queued `PluginCard`.
  */
 import { useState } from 'react'

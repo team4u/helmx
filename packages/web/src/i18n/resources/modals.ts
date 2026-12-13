@@ -332,7 +332,7 @@ export const modalsMessages = {
   'modals.shortcuts.item.togglePlusMenu': { en: 'Toggle attachments & actions menu', 'zh-CN': '展开 / 收起附件与操作菜单' },
   'modals.shortcuts.item.toggleProcessSteps': { en: 'Toggle process steps', 'zh-CN': '展开 / 收起过程步骤' },
   'modals.shortcuts.item.abortTurn': { en: 'Abort running turn', 'zh-CN': '中止当前执行' },
-  'modals.shortcuts.item.sendOrSteer': { en: 'Send / steer', 'zh-CN': '发送 / 运行中插话引导' },
+  'modals.shortcuts.item.sendOrSteer': { en: 'Send / steer', 'zh-CN': '发送 / 运行中插话' },
   'modals.shortcuts.item.queueSend': { en: 'Queue send (follow-up)', 'zh-CN': '排队发送（回合结束后）' },
   'modals.shortcuts.item.newline': { en: 'Newline', 'zh-CN': '换行' },
   'modals.shortcuts.item.recallOrEdit': { en: 'Recall queued / edit previous', 'zh-CN': '撤回排队 / 编辑上一条' },

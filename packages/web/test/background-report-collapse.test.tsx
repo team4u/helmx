@@ -378,14 +378,14 @@ test('coalesceAdjacent: 相邻同类插件卡合并为一个卡片，不跨助�
   assert.notEqual(resolveContainmentClass(firstCard, { releasedEntryIds: new Set(), containerWidthPx: 800 }, true), '')
 })
 
-test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染立即冲刷按钮，且 human/agent 排队均支持编辑与丢弃', async () => {
+test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲染转为插话按钮，且 human/agent 排队均支持编辑与丢弃', async () => {
   const origPromote = conversationsApi.promote
   const promotes: Array<{ id: number; submissionId: string | number }> = []
   conversationsApi.promote = async (id, submissionId) => {
     promotes.push({ id, submissionId })
     return { status: 'promoted' }
   }
-  const baseConv = makeConv({ title: '测试冲刷', status: 'working' })
+  const baseConv = makeConv({ title: '测试转为插话', status: 'working' })
   const live: ConversationLive = {
     conversationId: 1,
     text: '',
@@ -415,7 +415,7 @@ test('HumanMessage & ConversationTimeline: 运行中 followUp + origin=agent 渲
   }
 })
 
-test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/followUp、立即冲刷、暂停横幅、containment 豁免、无闪烁转正与不提前合并', async () => {
+test('queuedInputs 携带 meta.renderer 时渲染为插件卡：支持 steer/followUp、转为插话、暂停横幅、containment 豁免、无闪烁转正与不提前合并', async () => {
   const origPromote = conversationsApi.promote
   const promotes: Array<{ id: number; submissionId: string | number }> = []
   conversationsApi.promote = async (id, submissionId) => {
