@@ -343,6 +343,9 @@ export function validateProviderDrawerDraft(
 /** Classifies model-center save/test errors into actionable remediation hints (never echoing secrets). */
 export function resolveModelErrorRemediation(message: string, t: WebMessageTranslator): string | undefined {
   const lower = message.toLowerCase()
+  if (lower.includes('model_provider_not_configured') || lower.includes('is not configured')) {
+    return t('models.remediation.notConfigured')
+  }
   if (lower.includes('model_provider_static') || lower.includes('does not support dynamic refresh')) {
     return t('models.remediation.staticRefresh')
   }

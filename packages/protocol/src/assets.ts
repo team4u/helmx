@@ -358,6 +358,39 @@ export interface ModelProvidersRefreshResult {
   providerCatalog: ModelProviderSummary[]
 }
 
+/** Diagnostic outcome classification for `POST /api/models/test` (`core:models.test`). */
+export type ModelProviderTestStatus =
+  | 'ok'
+  | 'auth_failed'
+  | 'unreachable'
+  | 'endpoint_error'
+  | 'model_unavailable'
+  | 'unsupported'
+  | 'unconfigured'
+
+/** Read-only connection, authentication, and catalog reachability check result for a configured provider. */
+export interface ModelProviderTestResult {
+  provider: string
+  ok: boolean
+  status: ModelProviderTestStatus
+  /** True when the remote catalog/probe endpoint returned an HTTP response (false on timeout/network failure/blocked redirect). */
+  reachable: boolean
+  /** Authentication check outcome (`true` accepted, `false` 401/403 or missing credential, `null` not evaluated/unauthenticated). */
+  authenticated: boolean | null
+  /** Number of models returned by the read-only remote catalog endpoint (when supported). */
+  modelCount?: number
+  /** Bounded sample of remote model IDs returned by the catalog endpoint (max 50, read-only, never persisted). */
+  discoveredModels?: string[]
+  /** When the provider configures explicit model IDs, count of configured IDs found in the remote catalog. */
+  matchedConfiguredModels?: number
+  configuredModelCount?: number
+  latencyMs: number
+  /** Protocol/transport label used for the read-only probe (or reason for unsupported). */
+  protocol: string
+  /** Redacted diagnostic summary suitable for UI / CLI / agent consumption (never contains raw credentials). */
+  message: string
+}
+
 /** `PUT /api/models/filter` request body: per-provider set of explicitly disabled model IDs (empty array = clear all disabled entries for that provider; provider omitted = clear all). */
 export interface SetModelFilterBody {
   provider?: string

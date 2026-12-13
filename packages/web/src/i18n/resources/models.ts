@@ -457,6 +457,21 @@ export const modelsMessages = {
   'models.guide.currentBadge': { en: 'Current', 'zh-CN': '当前步骤' },
 
   'models.test.saveAndTest': { en: 'Save & test', 'zh-CN': '保存并测试连接' },
+  'models.test.saveCredentialsToTest': {
+    en: 'Save credentials or gateway settings first to run a server-verified connection test against the configured provider.',
+    'zh-CN': '请先保存 API Key 或网关配置，随后即可对该已配置供应商执行只读连接测试。',
+  },
+  'models.test.badgeReachable': { en: 'Catalog reachable', 'zh-CN': '目录可达' },
+  'models.test.badgeUnreachable': { en: 'Unreachable', 'zh-CN': '网络不可达' },
+  'models.test.badgeAuthOk': { en: 'Auth OK', 'zh-CN': '认证通过' },
+  'models.test.badgeAuthFailed': { en: 'Auth failed', 'zh-CN': '认证失败' },
+  'models.test.badgeAuthNone': { en: 'Auth n/a', 'zh-CN': '无鉴权/未检验' },
+  'models.test.badgeModelsCount': { en: '{count} models listed', 'zh-CN': '目录返回 {count} 个模型' },
+  'models.test.badgeModelsMatched': {
+    en: '{matched}/{total} configured matched ({remote} listed)',
+    'zh-CN': '已匹配配置模型 {matched}/{total}（远端共 {remote} 个）',
+  },
+  'models.test.badgeUnsupported': { en: 'Protocol catalog unsupported', 'zh-CN': '协议不支持目录测连' },
   'models.test.okWithCount': {
     en: 'Connected; {count} models available',
     'zh-CN': '连接测试成功，当前有 {count} 个可用模型',
@@ -479,6 +494,10 @@ export const modelsMessages = {
     'zh-CN': '检测到首尾空白字符，保存时会自动去除。',
   },
 
+  'models.remediation.notConfigured': {
+    en: 'Save a credential or configure this gateway first; connection probing is restricted to configured providers.',
+    'zh-CN': '请先保存凭据或启用网关配置；测连仅限已配置的供应商。',
+  },
   'models.remediation.staticRefresh': {
     en: 'Static presets cannot fetch live remote models from the server; edit custom gateways or use a dynamic provider.',
     'zh-CN': '静态预设供应商不支持服务端动态拉取列表；请使用内置静态模型，或切换到动态供应商 / 自定义网关。',

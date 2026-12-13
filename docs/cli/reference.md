@@ -185,6 +185,7 @@
 | `helmx models default` | 无写标志为读取当前全局默认配置；写入支持 `--set <provider/model\|''>`、`--thinking <level\|''>`、`--model-thinking <provider/model=level>`、`--compaction <provider/model\|''>`、`--compaction-thinking <level\|''>`（传空字符串清空对应覆写） |
 | `helmx models providers` | 列出模型网关 Provider 摘要（认证方式、是否动态目录） |
 | `helmx models refresh` | `--provider <id>`、`--providers <csv\|json>`（二者互斥）、`--force`（跳过缓存 TTL） |
+| `helmx models test <provider>` | 对已配置供应商执行只读测连（核验目录可达性、认证状态与模型可用性，不触发付费推理或改写配置） |
 | `helmx models filter` | 不传写标志列出禁用模型；传入 `--provider <id>` 配合可重复 `--disable <modelId>` 替换禁用列表，或传 `--clear`（配 `--provider` 清空该网关，省略 `--provider` 清空全部） |
 | `helmx providers list` | 读取已配置的自定义网关列表（不包含密钥） |
 | `helmx providers set` | `--input <jsonArray>`（必填，完整替换 `ProviderConfig[]`，严禁含明文密钥） |

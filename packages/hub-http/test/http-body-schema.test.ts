@@ -313,6 +313,37 @@ test('models/refresh: rejects === "" only (preserves whitespace string); merges 
   ])
 })
 
+test('models/test POST: accepts strictly { provider }; rejects blank/unknown fields like baseUrl or apiKey with 400', async () => {
+  const calls = newCallLog()
+  const kernel = makeKernel(calls)
+  const tested: string[] = []
+  ;(kernel.models as { testProviderConnection?: unknown }).testProviderConnection = async (provider: string) => {
+    tested.push(provider)
+    return {
+      provider,
+      ok: true,
+      status: 'ok',
+      reachable: true,
+      authenticated: true,
+      modelCount: 2,
+      latencyMs: 5,
+      protocol: 'openai-completions',
+      message: 'ok',
+    }
+  }
+  const ok = await call(kernel, 'POST', '/api/models/test', { provider: 'openai' })
+  assert.equal(ok.status, 200)
+  assert.deepEqual(tested, ['openai'])
+  await expectAll400(kernel, 'POST', '/api/models/test', [
+    {},
+    { provider: '' },
+    { provider: '   ' },
+    { provider: 123 },
+    { provider: 'openai', baseUrl: 'https://evil.example.com' },
+    { provider: 'openai', apiKey: 'sk-arbitrary' },
+  ])
+})
+
 test('providers PUT: requires { providers } object; rejects raw array and wrong/unknown item fields with 400', async () => {
   const calls = newCallLog()
   const kernel = makeKernel(calls)

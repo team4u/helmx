@@ -482,6 +482,17 @@ export function createMockRoutesKernel(
         else modelThinkingLevels[model] = level
       },
       listModelProviders: () => [],
+      testProviderConnection: async (provider: string) => ({
+        provider,
+        ok: true,
+        status: 'ok',
+        reachable: true,
+        authenticated: true,
+        modelCount: 0,
+        latencyMs: 1,
+        protocol: 'openai-completions',
+        message: 'ok',
+      }),
     },
     nodes: {
       listNodes: async () => [],

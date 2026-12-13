@@ -436,6 +436,7 @@ test('helmx-cli and plugin-dev skill assets stay synchronized with CLI, UI exten
     'core:models.list',
     'core:models.providers',
     'core:models.refresh',
+    'core:models.test',
     'core:models.default_get',
     'core:models.default',
     'core:models.filter',
