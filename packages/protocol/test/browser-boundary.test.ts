@@ -47,6 +47,7 @@ test('@helmx/protocol/browser: export declarations aligned with the root entry\'
     'WORKBENCH_PANEL_BADGE_FIELDS',
     'COMPOSER_COMPLETER_TRIGGERS',
     'COMPOSER_COMPLETER_DOC_KINDS',
+    'COMPOSER_COMPLETER_PURPOSES',
     'parsePluginUiContribution',
     'RESERVED_SLASH_COMMANDS',
     'RESERVED_PLUGIN_COMMAND_SHORTCUTS',

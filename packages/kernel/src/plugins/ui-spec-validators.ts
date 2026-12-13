@@ -286,6 +286,11 @@ const COMPOSER_COMPLETER_RULES: readonly PathRule[] = [
     "trigger only allows '@' | '#' | ':' ('/' is reserved for commands and skills)",
     (c, id, s) => ({ pluginId: c.pluginId, id, trigger: String(s['trigger']) }),
   ],
+  [
+    '/purpose',
+    "purpose only allows 'workspace-files'",
+    (c, id, s) => ({ pluginId: c.pluginId, id, purpose: s['purpose'] }),
+  ],
 ];
 
 function diagnoseCompleterSource(source: unknown, id: string, pluginId: string): { suffix: string; details: Record<string, unknown> } {
@@ -326,6 +331,14 @@ function validateComposerCompleterSpec(spec: Record<string, unknown>, id: string
     diagnoseCompleterSource(s['source'], id, pluginId),
   );
   const source = spec['source'] as Record<string, unknown>;
+  if (spec['purpose'] === 'workspace-files' && source['kind'] !== 'action') {
+    failCtx(ctx, "purpose 'workspace-files' requires source.kind === 'action'", {
+      pluginId,
+      id,
+      purpose: spec['purpose'],
+      kind: source['kind'],
+    });
+  }
   if ((source['kind'] === 'doc' || source['kind'] === 'sessionDoc') && typeof source['itemsField'] === 'string') {
     assertSafeKey(
       source['itemsField'],

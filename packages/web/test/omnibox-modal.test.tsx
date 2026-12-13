@@ -11,6 +11,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'vitest'
 import React, { act } from 'react'
 import type {
+  ActionManifest,
   ConversationSummary,
   OmniboxSearchResponse,
   OmniboxSuggestResponse,
@@ -1353,5 +1354,452 @@ describe('omnibox-modal', () => {
       input: { preset: 'prod' },
       conversationId: undefined,
     })
+  })
+
+  test('workspace files + message joint search via purpose=workspace-files, direct result preview (Alt+P & Esc), and openFilePreview integration', async () => {
+    const fileOpens: Array<unknown> = []
+    setFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/actions/custom%3Afiles/search_workspace_files')) {
+        return jsonOk({
+          items: [
+            {
+              id: 'src/omnibox/matcher.ts',
+              label: 'matcher.ts',
+              hint: 'src/omnibox/matcher.ts',
+              icon: 'file-code',
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations/1/files/content')) {
+        return new Response('export function scoreOmniboxItem() {\n  return null\n}\n', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain',
+            'x-helmx-resolved-path': encodeURIComponent('/repo/src/omnibox/matcher.ts'),
+            'x-helmx-workspace-path': encodeURIComponent('src/omnibox/matcher.ts'),
+            'x-helmx-inside-cwd': '1',
+          },
+        })
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return jsonOk({
+          query: 'matcher',
+          messages: [
+            {
+              conversationId: 1,
+              entryId: 42,
+              title: 'Omnibox Polish',
+              snippet: 'Updated matcher scoring rules',
+              highlights: [{ start: 8, end: 15 }],
+            },
+          ],
+          pluginItems: [],
+        } satisfies OmniboxSearchResponse)
+      }
+      return jsonOk({})
+    })
+
+    const wsCompleterUi: PluginUiContribution = {
+      pluginId: 'custom:files',
+      surface: 'composer.completer',
+      spec: {
+        id: 'ws-files',
+        label: 'Workspace Files',
+        trigger: '@',
+        purpose: 'workspace-files',
+        source: { kind: 'action', actionId: 'search_workspace_files' },
+      },
+    }
+    const wsActionManifest: ActionManifest = {
+      id: 'search_workspace_files',
+      pluginId: 'custom:files',
+      description: 'Search workspace files',
+      visibility: 'public',
+      idempotent: true,
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+      outputSchema: { type: 'object' },
+    }
+
+    let closedCount = 0
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Omnibox Polish', cwd: '/repo', profileId: 'coder' })],
+      plugins: [makePlugin('custom:files', 'Workspace Files', true)],
+      uiContributions: [wsCompleterUi],
+      actions: [wsActionManifest],
+    })
+    store.actions.openFilePreview = (opts) => {
+      fileOpens.push(opts)
+    }
+
+    await mountModal(store, { onClose: () => { closedCount += 1 }, searchDebounceMs: 15 })
+    const input = getInput()
+    await actType(input, 'matcher')
+    await flushMacrotask(40)
+
+    const fileRow = rowById('workspace-file:1:src/omnibox/matcher.ts')
+    const msgRow = rowById('msg:1:42')
+    assert.ok(fileRow !== undefined, 'workspace file hit should render alongside messages')
+    assert.ok(msgRow !== undefined, 'message hit should render in joint search')
+    assert.ok(
+      fileRow.querySelector('.omnibox-subtitle mark.palette-highlight')?.textContent?.toLowerCase() === 'matcher',
+      'non-message workspace file subtitle should highlight matched query',
+    )
+
+    // Move selection to workspace file row and open direct preview with Alt+P (blocking Option+P `π`)
+    const fileIdx = Number(fileRow.dataset.idx)
+    for (let i = 0; i < fileIdx; i += 1) await actKey(input, 'ArrowDown')
+    assert.equal(selectedId(), 'workspace-file:1:src/omnibox/matcher.ts')
+
+    const altP = await actKey(input, 'π', { code: 'KeyP', altKey: true })
+    assert.equal(altP.defaultPrevented, true)
+    await flushMacrotask(30)
+
+    const previewPane = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.ok(previewPane !== null, 'direct result preview pane should render')
+    assert.ok(previewPane.textContent?.includes('scoreOmniboxItem'), 'preview pane renders real file content')
+
+    // Esc closes preview without clearing query or closing modal
+    await actKey(input, 'Escape')
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    assert.equal(input.value, 'matcher')
+    assert.equal(closedCount, 0)
+
+    // Clicking the workspace file opens it via openWorkspaceFileVerified -> openFilePreview
+    await actClick(fileRow)
+    await flushMacrotask(30)
+    assert.equal(closedCount, 1)
+    assert.deepEqual(fileOpens[0], {
+      conversationId: 1,
+      path: 'src/omnibox/matcher.ts',
+      mode: 'preview',
+    })
+  })
+
+  test('quick actions on results: IME-guarded inline rename (F2/Alt+R/Esc), archive (Alt+Shift+A), and All-scope closed tab restore', async () => {
+    const patches: Array<{ url: string; body: Record<string, unknown> }> = []
+    let liveStore: ReturnType<typeof makeTestStore> | null = null
+    setFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/conversations/') && init?.method === 'PATCH') {
+        const body = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>
+        patches.push({ url, body })
+        const updatedConv = makeConv(2, {
+          title: String(body.title ?? 'Beta thread'),
+          tags: (body.tags as string[]) ?? [],
+        })
+        liveStore?.updateLive((prev) => ({
+          ...prev,
+          conversations: prev.conversations.map((c) => (c.id === 2 ? updatedConv : c)),
+        }))
+        return jsonOk(updatedConv)
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return emptySearch('beta')
+      }
+      return jsonOk({})
+    })
+
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConv(1, { title: 'Alpha thread', profileId: 'coder' }),
+        makeConv(2, { title: 'Beta thread', profileId: 'coder', tags: [] }),
+        makeConv(3, { title: 'Gamma closed', profileId: 'coder' }),
+      ],
+    })
+    liveStore = store
+    store.actions.openTarget({ kind: 'conversation', conversationId: 3 })
+    store.actions.closeWorkspaceTab('c/3')
+
+    let closedCount = 0
+    await mountModal(store, { onClose: () => { closedCount += 1 }, searchDebounceMs: 15 })
+    const input = getInput()
+
+    // Empty state in All scope surfaces recently closed tab for immediate restore
+    assert.ok(hasRow('closed-tab:c/3'), 'recently closed tab should be discoverable in All empty state')
+
+    await actType(input, 'Beta')
+    await flushMacrotask(30)
+    assert.equal(selectedId(), 'conv:2')
+
+    // F2 enters inline rename mode inside the row
+    await actKey(input, 'F2')
+    await flushMacrotask(10)
+    const renameInput = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')
+    assert.ok(renameInput !== null, 'inline rename input should appear')
+
+    // IME composition guards Enter and Escape inside rename input
+    await act(async () => {
+      renameInput.dispatchEvent(new Event('compositionstart'))
+      renameInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true, cancelable: true }))
+    })
+    assert.ok(document.querySelector('.omnibox-rename-form input') !== null, 'IME Esc must not cancel rename')
+    await act(async () => {
+      renameInput.dispatchEvent(new Event('compositionend'))
+    })
+
+    // Esc cancels rename cleanly without closing Omnibox
+    await actKey(renameInput, 'Escape')
+    assert.ok(document.querySelector('.omnibox-rename-form input') === null)
+    assert.equal(closedCount, 0)
+
+    // Alt+R re-enters rename, typing new title + Enter saves via PATCH
+    await actKey(input, 'r', { code: 'KeyR', altKey: true })
+    await flushMacrotask(10)
+    const renameInput2 = document.querySelector<HTMLInputElement>('.omnibox-rename-form input')!
+    assert.ok(renameInput2 !== null)
+    await actType(renameInput2, 'Beta Renamed')
+    await act(async () => {
+      renameInput2.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    })
+    await flushMacrotask(20)
+    assert.equal(patches.length, 1)
+    assert.equal(patches[0]!.url.includes('/api/conversations/2'), true)
+    assert.deepEqual(patches[0]!.body, { title: 'Beta Renamed' })
+    assert.ok(document.querySelector('.omnibox-rename-form input') === null)
+
+    // Alt+Shift+A archives the selected conversation via executeSingleArchiveWithUndo and attaches an Undo toast
+    await actKey(input, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
+    await flushMacrotask(20)
+    assert.equal(patches.length, 2)
+    assert.ok(Array.isArray(patches[1]!.body.tags) && (patches[1]!.body.tags as string[]).includes('helmx:archived'))
+    const archiveNotice = store.getNotices().find((n) => n.tag === 'archive-single:2')
+    assert.ok(archiveNotice?.action !== undefined, 'archive notice should include Undo action')
+    await act(async () => {
+      await archiveNotice!.action!.onAction()
+    })
+    assert.equal(patches.length, 3)
+    assert.ok(Array.isArray(patches[2]!.body.tags) && !(patches[2]!.body.tags as string[]).includes('helmx:archived'))
+  })
+
+  test('missing capability suppresses workspace requests, while plugin disable and logout purge suggest & workspace caches', async () => {
+    const actionRequests: string[] = []
+    let suggestRequests = 0
+    setFetch(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/actions/')) {
+        actionRequests.push(url)
+        return jsonOk({
+          items: [{ id: 'src/app.ts', label: 'app.ts', hint: 'src/app.ts', icon: 'file-code' }],
+        })
+      }
+      if (url.includes('/api/omnibox/suggest')) {
+        suggestRequests += 1
+        return jsonOk({
+          surface: { kind: 'screen', pluginId: 'custom:notes', screenId: 'home' },
+          items: [
+            {
+              id: 'custom:notes/n1',
+              pluginId: 'custom:notes',
+              itemId: 'n1',
+              title: 'Alpha Note',
+              target: 'screen:custom:notes/home?note=n1',
+              score: 90,
+              contextMatch: 'primary',
+            },
+          ],
+          failedPlugins: [],
+        } satisfies OmniboxSuggestResponse)
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return emptySearch('app')
+      }
+      return jsonOk({})
+    })
+
+    const notesScreenUi: PluginUiContribution = {
+      pluginId: 'custom:notes',
+      surface: 'screen',
+      spec: { id: 'home', label: 'Notes Home' },
+    }
+    const wsCompleterUi: PluginUiContribution = {
+      pluginId: 'custom:files',
+      surface: 'composer.completer',
+      spec: {
+        id: 'ws-files',
+        label: 'Workspace Files',
+        trigger: '@',
+        purpose: 'workspace-files',
+        source: { kind: 'action', actionId: 'search_files' },
+      },
+    }
+    const wsAction: ActionManifest = {
+      id: 'search_files',
+      pluginId: 'custom:files',
+      description: 'Search files',
+      visibility: 'public',
+      idempotent: true,
+      inputSchema: { type: 'object', properties: { conversationId: { type: 'number' }, query: { type: 'string' } } },
+      outputSchema: { type: 'object' },
+    }
+
+    // 1. Without purpose=workspace-files capability, zero workspace file action requests fire
+    const noCapStore = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConv(1, { title: 'Conv 1', cwd: '/repo', profileId: 'coder' })],
+      plugins: [makePlugin('custom:notes', 'Notes', true)],
+      uiContributions: [notesScreenUi],
+    })
+    await mountModal(noCapStore, { searchDebounceMs: 10 })
+    await actType(getInput(), 'app')
+    await flushMacrotask(30)
+    assert.equal(actionRequests.length, 0)
+
+    // 2. With active provider, search caches results; disabling plugin invalidates immediately; logout clears suggest & workspace caches
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'screen', pluginId: 'custom:notes', screenId: 'home' },
+      conversations: [makeConv(1, { title: 'Conv 1', cwd: '/repo', profileId: 'coder' })],
+      plugins: [
+        makePlugin('custom:files', 'Files', true),
+        makePlugin('custom:notes', 'Notes', true),
+      ],
+      uiContributions: [notesScreenUi, wsCompleterUi],
+      actions: [wsAction],
+    })
+    await mountModal(store, { searchDebounceMs: 10 })
+    await flushMacrotask(20)
+    assert.equal(suggestRequests, 1)
+    assert.ok(hasRow('plugin-hit:custom:notes/n1'))
+
+    // Switch to conversation to trigger workspace search
+    act(() => {
+      store.actions.openTarget({ kind: 'conversation', conversationId: 1 })
+    })
+    await actType(getInput(), 'app')
+    await flushMacrotask(35)
+    assert.ok(hasRow('workspace-file:1:src/app.ts'))
+    const callsBeforeDisable = actionRequests.length
+    assert.ok(callsBeforeDisable >= 1)
+
+    // Disabling custom:files clears workspace file rows immediately and stops requesting it
+    act(() => {
+      store.updateLive((prev) => ({
+        ...prev,
+        plugins: prev.plugins.map((p) => (p.id === 'custom:files' ? { ...p, enabled: false } : p)),
+      }))
+    })
+    await flushMacrotask(30)
+    assert.equal(hasRow('workspace-file:1:src/app.ts'), false)
+    assert.equal(actionRequests.length, callsBeforeDisable)
+
+    // Re-enabling + clearing query on screen surface re-fetches suggest (was invalidated on plugin toggle)
+    act(() => {
+      store.actions.openTarget({ kind: 'screen', pluginId: 'custom:notes', screenId: 'home' })
+      store.updateLive((prev) => ({
+        ...prev,
+        plugins: prev.plugins.map((p) => (p.id === 'custom:files' ? { ...p, enabled: true } : p)),
+      }))
+    })
+    await actType(getInput(), '')
+    await flushMacrotask(30)
+    assert.equal(suggestRequests, 2)
+
+    // Logout clears suggestCache so subsequent re-login does NOT serve stale suggest cache
+    const internal = store as unknown as { patchAuth: (p: { authenticated: boolean }) => void }
+    act(() => {
+      internal.patchAuth({ authenticated: false })
+    })
+    await flushMacrotask(20)
+    assert.equal(hasRow('plugin-hit:custom:notes/n1'), false)
+
+    act(() => {
+      internal.patchAuth({ authenticated: true })
+    })
+    await flushMacrotask(20)
+    assert.equal(suggestRequests, 3)
+  })
+
+  test('OmniboxItemPreview renders explicit error on detail failure, never marks unread read, isolates item switches, and refreshes on conv revision bump', async () => {
+    const patchCalls: Array<string> = []
+    let conv1DetailCalls = 0
+    setFetch(async (input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.includes('/api/conversations/1') && init?.method === 'PATCH') {
+        patchCalls.push(url)
+        return jsonOk({})
+      }
+      if (url.includes('/api/conversations/1')) {
+        conv1DetailCalls += 1
+        return jsonOk({
+          conversation: makeConv(1, { title: 'Unread Thread', unread: true }),
+          entries: [
+            {
+              id: `e-${conv1DetailCalls}`,
+              kind: 'helmx.input',
+              ts: 1000 * conv1DetailCalls,
+              data: { text: conv1DetailCalls === 1 ? 'First message turn' : 'Updated streaming turn' },
+            },
+          ],
+        })
+      }
+      if (url.includes('/api/conversations/2')) {
+        return new Response(JSON.stringify({ error: { code: 'not_found', message: 'Conversation 2 failed' } }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/omnibox/search')) {
+        return emptySearch('Thread')
+      }
+      return jsonOk({})
+    })
+
+    const store = makeTestStore({
+      activeModal: { kind: 'command-palette' },
+      primaryTarget: { kind: 'overview' },
+      conversations: [
+        makeConv(1, { title: 'Unread Thread', unread: true, lastEntryId: 10, updatedAt: 1000 }),
+        makeConv(2, { title: 'Broken Thread', unread: false, lastEntryId: 20, updatedAt: 900 }),
+      ],
+    })
+
+    await mountModal(store, { searchDebounceMs: 10 })
+    const input = getInput()
+    await actType(input, 'Thread')
+    await flushMacrotask(30)
+
+    assert.equal(selectedId(), 'conv:1')
+    await actKey(input, 'p', { code: 'KeyP', altKey: true })
+    await flushMacrotask(30)
+
+    const preview1 = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.ok(preview1 !== null)
+    assert.ok(preview1.textContent?.includes('First message turn'))
+    assert.equal(patchCalls.length, 0, 'previewing unread conversation must NEVER mark it read')
+
+    // Live revision bump on conv 1 triggers fresh detail fetch in preview
+    act(() => {
+      store.updateLive((prev) => ({
+        ...prev,
+        conversations: prev.conversations.map((c) =>
+          c.id === 1 ? { ...c, lastEntryId: 11, updatedAt: 2000 } : c,
+        ),
+      }))
+    })
+    await flushMacrotask(30)
+    const preview1Updated = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.ok(preview1Updated?.textContent?.includes('Updated streaming turn'))
+
+    // Switching selection to conv 2 immediately isolates preview state and renders explicit error (NOT empty no-messages)
+    await actKey(input, 'ArrowDown')
+    assert.equal(selectedId(), 'conv:2')
+    const previewImmediate = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.equal(
+      previewImmediate?.textContent?.includes('Updated streaming turn'),
+      false,
+      'switching preview target must never retain stale content from previous item',
+    )
+    await flushMacrotask(30)
+    const preview2 = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')
+    assert.ok(preview2 !== null)
+    assert.ok(preview2.textContent?.includes('Unable to load preview'))
+    assert.equal(preview2.textContent?.includes('No recent messages loaded yet'), false)
   })
 })

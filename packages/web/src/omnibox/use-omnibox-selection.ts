@@ -29,6 +29,7 @@ export interface OmniboxSelection {
   listRef: RefObject<HTMLDivElement | null>
   resetSelection: () => void
   moveSelection: (delta: 1 | -1) => void
+  stepSelection: (delta: number) => void
   jumpToBoundary: (edge: 'start' | 'end') => void
   handleRowPointerHover: (rowId: string, clientX: number, clientY: number, isMove: boolean) => void
 }
@@ -180,6 +181,24 @@ export function useOmniboxSelection(
     [rows, searchKey],
   )
 
+  const stepSelection = useCallback(
+    (delta: number) => {
+      ignoreHoverRef.current = true
+      if (rows.length === 0) return
+      const baseIdx = selectedIdx < 0 ? 0 : selectedIdx
+      const nextIdx = Math.min(rows.length - 1, Math.max(0, baseIdx + delta))
+      const targetRow = rows[nextIdx]
+      if (targetRow !== undefined) {
+        setState((prev) => ({
+          key: searchKey,
+          userSelectedId: targetRow.id,
+          implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null,
+        }))
+      }
+    },
+    [rows, searchKey, selectedIdx],
+  )
+
   const handleRowPointerHover = useCallback(
     (rowId: string, clientX: number, clientY: number, isMove: boolean) => {
       const prev = lastPointerPosRef.current
@@ -214,6 +233,7 @@ export function useOmniboxSelection(
     listRef,
     resetSelection,
     moveSelection,
+    stepSelection,
     jumpToBoundary,
     handleRowPointerHover,
   }

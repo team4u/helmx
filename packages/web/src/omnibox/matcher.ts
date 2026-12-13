@@ -10,6 +10,7 @@ import {
   type OmniboxContextMatch,
   type OmniboxSurfaceContext,
 } from '@helmx/protocol/browser'
+import { findPinyinHighlightSpans, matchChinesePinyin } from './pinyin.js'
 import {
   OMNIBOX_SCOPES,
   type HighlightSegment,
@@ -58,7 +59,33 @@ export interface OmniboxMatchResult {
   tier: 0 | 1 | 2 | 3
   isExactTopHit: boolean
   titleHighlights: SearchHighlightSpan[]
+  subtitleHighlights?: SearchHighlightSpan[]
   matchedModelName?: string
+}
+
+function fieldMatchesToken(rawFields: ReadonlyArray<string>, lowerFields: ReadonlyArray<string>, tok: string): boolean {
+  if (lowerFields.some((field) => field.includes(tok))) return true
+  if (tok.length >= 2 && /^[a-z0-9]+$/.test(tok)) {
+    for (const raw of rawFields) {
+      if (matchWordInitialAcronym(raw, tok) !== null) return true
+      if (matchChinesePinyin(raw, tok) !== null) return true
+    }
+  }
+  return false
+}
+
+function computeTitleSpansWithPinyin(title: string, searchText: string, tokens: ReadonlyArray<string>): SearchHighlightSpan[] {
+  const literal = findQueryTokenRanges(title, searchText)
+  const pinyin = findPinyinHighlightSpans(title, tokens)
+  return normalizeHighlightSpans(title.length, [...literal, ...pinyin])
+}
+
+function computeSubtitleSpans(item: OmniboxItem, searchText: string, tokens: ReadonlyArray<string>): SearchHighlightSpan[] | undefined {
+  if (item.kind === 'message' || item.subtitle === undefined || item.subtitle === '') return undefined
+  const literal = findQueryTokenRanges(item.subtitle, searchText)
+  const pinyin = findPinyinHighlightSpans(item.subtitle, tokens)
+  const spans = normalizeHighlightSpans(item.subtitle.length, [...literal, ...pinyin])
+  return spans.length > 0 ? spans : undefined
 }
 
 const sameDefined = <T>(a: T | undefined, b: T | undefined): boolean =>
@@ -214,12 +241,14 @@ export function resolveNextOmniboxScope(current: OmniboxScope, delta: 1 | -1): O
 
 export function resolveOmniboxEscapeAction(state: {
   isComposing: boolean
+  isRenaming?: boolean
   hasPreview: boolean
   query: string
   contextOnly?: boolean
   scope: OmniboxScope
 }): OmniboxEscapeAction {
   if (state.isComposing) return 'ignore-ime'
+  if (state.isRenaming === true) return 'cancel-rename'
   if (state.hasPreview) return 'close-preview'
   if (state.query !== '') return 'clear-query'
   if (state.contextOnly === true) return 'clear-context-only'
@@ -336,7 +365,27 @@ export function resolveTitleHighlightSegments(
   titleHighlights: ReadonlyArray<SearchHighlightSpan> | undefined,
   query: string,
 ): HighlightSegment[] {
-  return resolveHighlightSegments(title, titleHighlights, query)
+  if (titleHighlights !== undefined) {
+    return splitTextByHighlightRanges(title, titleHighlights)
+  }
+  const tokens = splitSearchTerms(query)
+  const literal = findQueryTokenRanges(title, query)
+  const pinyin = findPinyinHighlightSpans(title, tokens)
+  return splitTextByHighlightRanges(title, normalizeHighlightSpans(title.length, [...literal, ...pinyin]))
+}
+
+export function resolveSubtitleHighlightSegments(
+  subtitle: string,
+  subtitleHighlights: ReadonlyArray<SearchHighlightSpan> | undefined,
+  query: string,
+): HighlightSegment[] {
+  if (subtitleHighlights !== undefined) {
+    return splitTextByHighlightRanges(subtitle, subtitleHighlights)
+  }
+  const tokens = splitSearchTerms(query)
+  const literal = findQueryTokenRanges(subtitle, query)
+  const pinyin = findPinyinHighlightSpans(subtitle, tokens)
+  return splitTextByHighlightRanges(subtitle, normalizeHighlightSpans(subtitle.length, [...literal, ...pinyin]))
 }
 
 interface WordInitial {
@@ -464,12 +513,14 @@ function makeMatch(
   tier: 0 | 1 | 2 | 3,
   titleHighlights: SearchHighlightSpan[],
   matchedModelName?: string,
+  subtitleHighlights?: SearchHighlightSpan[],
 ): OmniboxMatchResult {
   return {
     score,
     tier,
     isExactTopHit: tier === 0,
     titleHighlights,
+    ...(subtitleHighlights !== undefined && subtitleHighlights.length > 0 ? { subtitleHighlights } : {}),
     ...(matchedModelName !== undefined ? { matchedModelName } : {}),
   }
 }
@@ -489,32 +540,75 @@ function scoreConversationItem(
   if (parsed.tokens.length === 0) return makeMatch(500 + totalBonus, 2, [])
 
   const titleLower = conv.title.toLowerCase()
+  const displayLower = item.title.toLowerCase()
   const profileLower = conv.profileId.toLowerCase()
   const idPlain = String(conv.id)
   const idWithHash = `#${conv.id}`
-  const extraAliases = (item.searchTerms.aliases ?? []).map((a) => a.toLowerCase())
+  const extraRaw = item.searchTerms.aliases ?? []
+  const extraAliases = extraRaw.map((a) => a.toLowerCase())
+  const primaryRaw = [item.title, ...(conv.title !== '' ? [conv.title] : [])]
+  const matchLower = parsed.tokens.length === 1 ? parsed.tokens[0]! : parsed.searchLower
+  const subSpans = computeSubtitleSpans(item, parsed.searchText, parsed.tokens)
 
+  if (parsed.numericId !== null && conv.id === parsed.numericId) {
+    return makeMatch(990, 0, computeTitleSpansWithPinyin(item.title, parsed.searchText, parsed.tokens), undefined, subSpans)
+  }
+
+  let allLiteral = true
   for (const tok of parsed.tokens) {
     if (/^#\d+$/.test(tok)) {
       if (idWithHash !== tok && !titleLower.includes(tok)) return null
     } else if (/^\d+$/.test(tok)) {
       if (idPlain !== tok && !titleLower.includes(tok) && !profileLower.includes(tok)) return null
-    } else if (
-      !titleLower.includes(tok) &&
-      !profileLower.includes(tok) &&
-      !extraAliases.some((a) => a.includes(tok))
-    ) {
-      return null
+    } else {
+      const litHit =
+        titleLower.includes(tok) ||
+        displayLower.includes(tok) ||
+        profileLower.includes(tok) ||
+        extraAliases.some((a) => a.includes(tok))
+      if (!litHit) {
+        allLiteral = false
+        const pinyinOrAcronym =
+          fieldMatchesToken(primaryRaw, [titleLower, displayLower], tok) ||
+          fieldMatchesToken([conv.profileId, ...extraRaw], [profileLower, ...extraAliases], tok)
+        if (!pinyinOrAcronym) {
+          if (parsed.tokens.length === 1) {
+            const fuzzy = matchFuzzySubsequence(item.title, tok)
+            if (fuzzy !== null) {
+              return makeMatch(fuzzy.score + totalBonus, 3, fuzzy.spans, undefined, subSpans)
+            }
+          }
+          return null
+        }
+      }
     }
   }
 
-  if (parsed.numericId !== null && conv.id === parsed.numericId) return makeMatch(990, 0, [])
-  const matchLower = parsed.tokens.length === 1 ? parsed.tokens[0]! : parsed.searchLower
-  const titleSpans = findQueryTokenRanges(item.title, parsed.searchText)
-  if (titleLower === matchLower) return makeMatch(980, 0, titleSpans)
-  if (titleLower.startsWith(matchLower)) return makeMatch(900 + totalBonus, 1, titleSpans)
-  const base = parsed.tokens.every((tok) => titleLower.includes(tok)) ? 760 : 620
-  return makeMatch(base + totalBonus, 2, titleSpans)
+  const titleSpans = computeTitleSpansWithPinyin(item.title, parsed.searchText, parsed.tokens)
+  if (allLiteral && titleLower === matchLower) return makeMatch(980, 0, titleSpans, undefined, subSpans)
+  if (allLiteral && titleLower.startsWith(matchLower)) {
+    return makeMatch(900 + totalBonus, 1, titleSpans, undefined, subSpans)
+  }
+
+  if (parsed.tokens.length === 1) {
+    const acronym = matchWordInitialAcronym(item.title, matchLower)
+    if (acronym !== null) {
+      return makeMatch((acronym.exact ? 875 : 845) + totalBonus, 1, acronym.spans, undefined, subSpans)
+    }
+    const pinyin = matchChinesePinyin(item.title, matchLower)
+    if (pinyin !== null) {
+      return makeMatch(pinyin.score + totalBonus, pinyin.tier, pinyin.spans, undefined, subSpans)
+    }
+  }
+
+  const base = parsed.tokens.every((tok) => fieldMatchesToken(primaryRaw, [titleLower, displayLower], tok))
+    ? allLiteral
+      ? 760
+      : 720
+    : allLiteral
+      ? 620
+      : 600
+  return makeMatch(base + totalBonus, 2, titleSpans, undefined, subSpans)
 }
 
 export function scoreOmniboxItem(
@@ -541,15 +635,19 @@ export function scoreOmniboxItem(
 
   const primaryRaw = item.searchTerms.primary.filter((s) => s.trim() !== '')
   const primaryLower = primaryRaw.map((s) => s.toLowerCase())
-  const breadcrumbLower = (item.searchTerms.breadcrumb ?? []).map((s) => s.toLowerCase()).filter(Boolean)
-  const aliasesLower = (item.searchTerms.aliases ?? []).map((s) => s.toLowerCase()).filter(Boolean)
-  const exactTokensLower = (item.searchTerms.exactTokens ?? []).map((s) => s.toLowerCase()).filter(Boolean)
+  const breadcrumbRaw = (item.searchTerms.breadcrumb ?? []).filter((s) => s.trim() !== '')
+  const breadcrumbLower = breadcrumbRaw.map((s) => s.toLowerCase())
+  const aliasesRaw = (item.searchTerms.aliases ?? []).filter((s) => s.trim() !== '')
+  const aliasesLower = aliasesRaw.map((s) => s.toLowerCase())
+  const exactTokensRaw = (item.searchTerms.exactTokens ?? []).filter((s) => s.trim() !== '')
+  const exactTokensLower = exactTokensRaw.map((s) => s.toLowerCase())
   const matchedModel = findMatchedProviderModel(item, tokens)
-  const titleSpans = () => findQueryTokenRanges(item.title, searchText)
+  const titleSpans = () => computeTitleSpansWithPinyin(item.title, searchText, tokens)
+  const subSpans = computeSubtitleSpans(item, searchText, tokens)
 
   // Tier 0: Exact canonical token or exact primary title (intentionally omits bonuses)
-  if (exactTokensLower.includes(matchLower)) return makeMatch(1000, 0, titleSpans(), matchedModel)
-  if (primaryLower.includes(matchLower)) return makeMatch(980, 0, titleSpans(), matchedModel)
+  if (exactTokensLower.includes(matchLower)) return makeMatch(1000, 0, titleSpans(), matchedModel, subSpans)
+  if (primaryLower.includes(matchLower)) return makeMatch(980, 0, titleSpans(), matchedModel, subSpans)
 
   // Tier 1a: Prefix match on primary title / any locale primary / exactToken
   const displayLower = item.title.toLowerCase()
@@ -559,16 +657,17 @@ export function scoreOmniboxItem(
       1,
       [{ start: 0, end: Math.min(item.title.length, matchLower.length) }],
       matchedModel,
+      subSpans,
     )
   }
   if (
     primaryLower.some((p) => p.startsWith(matchLower)) ||
     exactTokensLower.some((e) => e.startsWith(matchLower))
   ) {
-    return makeMatch(890 + totalBonus, 1, titleSpans(), matchedModel)
+    return makeMatch(890 + totalBonus, 1, titleSpans(), matchedModel, subSpans)
   }
 
-  // Tier 1b: Word-initial acronym match (`pf` -> `port-forward`, `md` -> `models/defaults`)
+  // Tier 1b: Word-initial acronym & Chinese Pinyin match (`pf` -> `port-forward`, `gzl` -> `工作流`)
   if (tokens.length === 1) {
     const displayAcronym = matchWordInitialAcronym(item.title, matchLower)
     if (displayAcronym !== null) {
@@ -577,51 +676,79 @@ export function scoreOmniboxItem(
         1,
         displayAcronym.spans,
         matchedModel,
+        subSpans,
       )
+    }
+    const displayPinyin = matchChinesePinyin(item.title, matchLower)
+    if (displayPinyin !== null && displayPinyin.tier === 1) {
+      return makeMatch(displayPinyin.score + totalBonus, 1, displayPinyin.spans, matchedModel, subSpans)
     }
     for (const candidate of [
       ...primaryRaw,
-      ...(item.searchTerms.exactTokens ?? []),
-      ...(item.searchTerms.aliases ?? []),
+      ...exactTokensRaw,
+      ...aliasesRaw,
     ]) {
       const acronym = matchWordInitialAcronym(candidate, matchLower)
       if (acronym !== null) {
-        return makeMatch((acronym.exact ? 855 : 825) + totalBonus, 1, titleSpans(), matchedModel)
+        return makeMatch((acronym.exact ? 855 : 825) + totalBonus, 1, titleSpans(), matchedModel, subSpans)
+      }
+      const py = matchChinesePinyin(candidate, matchLower)
+      if (py !== null && py.tier === 1) {
+        return makeMatch((py.score - 15) + totalBonus, 1, titleSpans(), matchedModel, subSpans)
       }
     }
   }
 
-  // Tier 2: Multi-token AND substring matching across weighted fields
+  // Tier 2: Multi-token AND substring + Pinyin matching across weighted fields
+  const allRawFields = [...primaryRaw, ...exactTokensRaw, ...breadcrumbRaw, ...aliasesRaw]
   const allFields = [...primaryLower, ...exactTokensLower, ...breadcrumbLower, ...aliasesLower]
-  if (tokens.every((tok) => allFields.some((field) => field.includes(tok)))) {
-    const anyIn = (list: ReadonlyArray<string>, tok: string) => list.some((s) => s.includes(tok))
+  if (tokens.every((tok) => fieldMatchesToken(allRawFields, allFields, tok))) {
+    const anyIn = (rawList: ReadonlyArray<string>, lowerList: ReadonlyArray<string>, tok: string) =>
+      fieldMatchesToken(rawList, lowerList, tok)
     let baseScore = 620
-    if (tokens.every((tok) => displayLower.includes(tok))) {
+    if (tokens.every((tok) => fieldMatchesToken([item.title], [displayLower], tok))) {
       baseScore = displayLower.startsWith(tokens[0]!) ? 780 : 760
-    } else if (tokens.every((tok) => anyIn(primaryLower, tok))) {
+    } else if (tokens.every((tok) => anyIn(primaryRaw, primaryLower, tok))) {
       baseScore = 740
     } else if (
       tokens.every(
-        (tok) => anyIn(primaryLower, tok) || anyIn(exactTokensLower, tok) || anyIn(breadcrumbLower, tok),
+        (tok) =>
+          anyIn(primaryRaw, primaryLower, tok) ||
+          anyIn(exactTokensRaw, exactTokensLower, tok) ||
+          anyIn(breadcrumbRaw, breadcrumbLower, tok),
       )
     ) {
       baseScore = 690
-    } else if (tokens.some((tok) => anyIn(primaryLower, tok) || anyIn(exactTokensLower, tok))) {
+    } else if (
+      tokens.some(
+        (tok) =>
+          anyIn(primaryRaw, primaryLower, tok) ||
+          anyIn(exactTokensRaw, exactTokensLower, tok),
+      )
+    ) {
       baseScore = 650
     }
-    return makeMatch(baseScore + totalBonus, 2, titleSpans(), matchedModel)
+    return makeMatch(baseScore + totalBonus, 2, titleSpans(), matchedModel, subSpans)
   }
 
-  // Tier 3: Compact ordered fuzzy subsequence on primary titles / exactTokens (single-token only)
+  // Tier 3: Compact ordered fuzzy subsequence & Pinyin fuzzy on primary titles / exactTokens (single-token only)
   if (tokens.length === 1) {
     const displayFuzzy = matchFuzzySubsequence(item.title, matchLower)
     if (displayFuzzy !== null) {
-      return makeMatch(displayFuzzy.score + totalBonus, 3, displayFuzzy.spans, matchedModel)
+      return makeMatch(displayFuzzy.score + totalBonus, 3, displayFuzzy.spans, matchedModel, subSpans)
     }
-    for (const candidate of [...primaryRaw, ...(item.searchTerms.exactTokens ?? [])]) {
+    const displayPinyinFuzzy = matchChinesePinyin(item.title, matchLower)
+    if (displayPinyinFuzzy !== null) {
+      return makeMatch(displayPinyinFuzzy.score + totalBonus, 3, displayPinyinFuzzy.spans, matchedModel, subSpans)
+    }
+    for (const candidate of [...primaryRaw, ...exactTokensRaw]) {
       const fuzzy = matchFuzzySubsequence(candidate, matchLower)
       if (fuzzy !== null) {
-        return makeMatch(Math.max(400, fuzzy.score - 20) + totalBonus, 3, [], matchedModel)
+        return makeMatch(Math.max(400, fuzzy.score - 20) + totalBonus, 3, [], matchedModel, subSpans)
+      }
+      const py = matchChinesePinyin(candidate, matchLower)
+      if (py !== null) {
+        return makeMatch(Math.max(400, py.score - 20) + totalBonus, 3, [], matchedModel, subSpans)
       }
     }
   }

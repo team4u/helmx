@@ -25,7 +25,7 @@ import {
   type WorkspaceTabsCatalog,
 } from './workspace-tabs-model.js'
 
-export const MAX_OMNIBOX_CLOSED_TABS = 5
+export const MAX_OMNIBOX_CLOSED_TABS = 8
 
 function buildCatalog(ctx: OmniboxDomainBuildContext): WorkspaceTabsCatalog {
   return {
