@@ -385,6 +385,13 @@ export function useConversationSummary(conversationId: number | undefined): Conv
   return useHelmxSelector((s) => (conversationId !== undefined ? s.summaryById.get(conversationId) : undefined))
 }
 
+export function useOptionalConversationSummary(conversationId: number | undefined): ConversationSummary | undefined {
+  return useHelmxSelector(
+    (s) => conversationId !== undefined ? s.summaryById.get(conversationId) : undefined,
+    () => undefined,
+  )
+}
+
 export function useConversationTreeWorkspaces(
   conversationId: number | undefined,
 ): ReadonlyArray<WorkspaceConversationNode> {

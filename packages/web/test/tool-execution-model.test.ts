@@ -11,7 +11,6 @@ import {
   extractToolTargetLabel,
   groupTurnRenderSegments,
   resolveBatchableTaskKind,
-  resolveChangesWorkbenchTabId,
   shouldFlattenSingleToolRun,
   summarizeToolCollection,
   summarizeTurnExecution,
@@ -245,7 +244,7 @@ test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal�
   assert.equal(settledErr.summaryText, 'bash failed · read · bash')
 })
 
-test('summarizeTurnTouchedFiles & summarizeTurnExecution & resolveChangesWorkbenchTabId', () => {
+test('summarizeTurnTouchedFiles & summarizeTurnExecution', () => {
   const files: TurnTouchedFile[] = [
     { conversationId: 1, path: 'a.ts', displayPath: 'a.ts', outsideCwd: false, kind: 'edit', addedLines: 5, removedLines: 2 },
     { conversationId: 1, path: 'b.ts', displayPath: 'b.ts', outsideCwd: false, kind: 'write', lineCount: 20 },
@@ -277,29 +276,4 @@ test('summarizeTurnTouchedFiles & summarizeTurnExecution & resolveChangesWorkben
     runningCount: 0,
     hasFinalText: true,
   })
-
-  // Decoy plugin reusing spec.id === 'changes' without workspace inspection actions or panel semantics is ignored
-  assert.equal(
-    resolveChangesWorkbenchTabId(
-      {
-        workbenchPanels: [
-          { pluginId: 'thirdparty:decoy', spec: { id: 'changes', icon: 'puzzle', layout: 'padded', preferredWidth: 'compact' } },
-          { pluginId: 'custom:diff-viewer', spec: { id: 'changes', icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide' } },
-        ],
-      },
-      [
-        { id: 'thirdparty:decoy', enabled: true, actions: [] },
-        { id: 'custom:diff-viewer', enabled: true, actions: ['inspect_workspace', 'inspect_workspace_file'] },
-      ],
-    ),
-    'plugin:custom:diff-viewer/changes',
-  )
-  assert.equal(
-    resolveChangesWorkbenchTabId(
-      { workbenchPanels: [{ pluginId: 'thirdparty:decoy', spec: { id: 'changes' } }] },
-      [{ id: 'thirdparty:decoy', enabled: true, actions: [] }],
-    ),
-    undefined,
-  )
-  assert.equal(resolveChangesWorkbenchTabId({ workbenchPanels: [] }, []), undefined)
 })

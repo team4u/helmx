@@ -8,11 +8,8 @@ import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
 import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
-import {
-  groupTurnRenderSegments,
-  resolveChangesWorkbenchTabId,
-  summarizeTurnTouchedFiles,
-} from './tool-execution-model.js'
+import { groupTurnRenderSegments, summarizeTurnTouchedFiles } from './tool-execution-model.js'
+import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
 import { TurnTouchedFilesContext } from './turn-touched-files-context.js'
 import { isAssistantTurnBusy, assistantModelFullLabel, assistantModelShortLabel, type AssistantModelIdentity, type AssistantTurn, type ProcessShortcutCommand } from './timeline-model.js'
@@ -77,23 +74,29 @@ const MAX_VISIBLE_TOUCHED_FILES = 6
 
 function TurnTouchedFilesBar({
   files,
-  conversationId,
+  conversation,
   turnEntryId,
 }: {
   files: readonly TurnTouchedFile[]
-  conversationId: number
+  conversation: ConversationSummary
   turnEntryId?: string
 }) {
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
   const plugins = usePlugins()
+  const conversationId = conversation.id
   const { openArtifactPreview, openRightWorkbench } = useStoreActions()
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   if (files.length === 0) return null
 
-  const changesTabId = resolveChangesWorkbenchTabId(groupedUi, plugins)
+  const changesTabId = findWorkspaceChangesWorkbenchTab({
+    groupedUi,
+    plugins,
+    targetConversationId: conversationId,
+    conversation,
+  })
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
   const aggregate = summarizeTurnTouchedFiles(files)
@@ -607,7 +610,7 @@ function AssistantTurnContent({
         })}
         <TurnTouchedFilesBar
           files={touchedFiles}
-          conversationId={conversation.id}
+          conversation={conversation}
           turnEntryId={turn.entryIds[0]}
         />
       {showBlockedStopwatch ? (

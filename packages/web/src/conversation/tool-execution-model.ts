@@ -495,52 +495,6 @@ export interface TurnExecutionOutcomeSummary {
   readonly hasFinalText: boolean
 }
 
-export interface WorkbenchChangesPanelCandidate {
-  readonly pluginId: string
-  readonly spec: {
-    readonly id: string
-    readonly icon?: string
-    readonly layout?: string
-    readonly preferredWidth?: string
-  }
-}
-
-export interface WorkbenchChangesPluginCandidate {
-  readonly id: string
-  readonly enabled: boolean
-  readonly actions: ReadonlyArray<string>
-}
-
-/**
- * Discover a read-only workspace changes inspector panel by explicit UI + action semantics
- * rather than bare `spec.id` matching or hardcoded plugin IDs, avoiding misrouting turn/file
- * params to unrelated third-party panels that happen to reuse `id: 'changes'`.
- */
-export function resolveChangesWorkbenchTabId(
-  groupedUi: { readonly workbenchPanels: ReadonlyArray<WorkbenchChangesPanelCandidate> },
-  plugins: ReadonlyArray<WorkbenchChangesPluginCandidate>,
-): string | undefined {
-  const enabledActionSets = new Map<string, ReadonlySet<string>>()
-  for (const plugin of plugins) {
-    if (plugin.enabled) {
-      enabledActionSets.set(plugin.id, new Set(plugin.actions))
-    }
-  }
-  const panel = groupedUi.workbenchPanels.find((p) => {
-    if (
-      p.spec.id !== 'changes' ||
-      p.spec.icon !== 'file-diff' ||
-      p.spec.layout !== 'full-bleed' ||
-      p.spec.preferredWidth !== 'wide'
-    ) {
-      return false
-    }
-    const actions = enabledActionSets.get(p.pluginId)
-    return actions !== undefined && actions.has('inspect_workspace') && actions.has('inspect_workspace_file')
-  })
-  return panel !== undefined ? `plugin:${panel.pluginId}/${panel.spec.id}` : undefined
-}
-
 export function summarizeTurnExecution(turn: AssistantTurn): TurnExecutionOutcomeSummary {
   let toolCount = 0
   let errorCount = 0

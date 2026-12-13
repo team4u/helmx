@@ -1611,6 +1611,7 @@ test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大�
           icon: 'file-diff',
           layout: 'full-bleed',
           preferredWidth: 'wide',
+          purpose: 'workspace-changes',
           client: { module: 'index.tsx', export: 'X' },
         },
       },

@@ -16,12 +16,12 @@ import {
   CODE_BLOCK_AUTO_FOLD_LINES,
   CODE_BLOCK_COLLAPSE_OFFER_LINES,
   extractUnifiedDiffPaths,
-  resolveChangesWorkbenchTabId,
   resolveCodeBlockChangeLink,
   resolveCodeBlockFoldState,
   suggestCodeDownloadFilename,
 } from '../src/conversation/code-block-model.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
+import { findWorkspaceChangesWorkbenchTab } from '../src/conversation/workbench-model.js'
 import { ConversationTimeline, type OutlineScrollRequest } from '../src/conversation/ConversationTimeline.js'
 import { MarkdownView } from '../src/conversation/MarkdownView.js'
 import { countNewTimelineMessages, resolveActiveReadingContext } from '../src/conversation/reading-context-model.js'
@@ -203,6 +203,7 @@ describe('reading-experience', () => {
           order: 25,
           layout: 'full-bleed',
           preferredWidth: 'wide',
+          purpose: 'workspace-changes',
           client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
         },
       },
@@ -212,12 +213,12 @@ describe('reading-experience', () => {
       uiContributions: panelContributions,
     })
     assert.equal(
-      resolveChangesWorkbenchTabId(fakeStore.getSnapshot().groupedUi, [decoyPlugin]),
+      findWorkspaceChangesWorkbenchTab({ groupedUi: fakeStore.getSnapshot().groupedUi, plugins: [decoyPlugin] }),
       undefined,
       'decoy plugin claiming spec.id === changes without inspection actions must be rejected',
     )
     assert.equal(
-      resolveChangesWorkbenchTabId(fakeStore.getSnapshot().groupedUi, [decoyPlugin, realChangesPlugin]),
+      findWorkspaceChangesWorkbenchTab({ groupedUi: fakeStore.getSnapshot().groupedUi, plugins: [decoyPlugin, realChangesPlugin] }),
       'plugin:builtin:changes/changes',
     )
 
@@ -565,6 +566,7 @@ describe('reading-experience', () => {
             order: 25,
             layout: 'full-bleed',
             preferredWidth: 'wide',
+            purpose: 'workspace-changes',
             client: { module: 'workbench.tsx', export: 'ChangesWorkbenchPanel' },
           },
         },

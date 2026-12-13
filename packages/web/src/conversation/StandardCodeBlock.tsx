@@ -6,12 +6,12 @@ import { useId, useMemo, useState, type ReactNode } from 'react'
 import { CopyButton, HelmxIcon, IconButton } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import {
+  useOptionalConversationSummary,
   useOptionalGroupedUi,
   useOptionalPlugins,
   useOptionalStoreActions,
 } from '../lib/store-context.js'
 import {
-  resolveChangesWorkbenchTabId,
   resolveCodeBlockChangeLink,
   resolveCodeBlockFoldState,
   suggestCodeDownloadFilename,
@@ -19,6 +19,7 @@ import {
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
 import { SyntaxCode, type CodeLineRange } from './SyntaxCode.js'
 import { useTurnTouchedFiles } from './turn-touched-files-context.js'
+import { findWorkspaceChangesWorkbenchTab } from './workbench-model.js'
 
 export interface StandardCodeBlockProps {
   language: string
@@ -60,6 +61,7 @@ export function StandardCodeBlock({
   const storeActions = useOptionalStoreActions()
   const groupedUi = useOptionalGroupedUi()
   const plugins = useOptionalPlugins()
+  const conversation = useOptionalConversationSummary(conversationId)
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const touchedFiles = useTurnTouchedFiles()
   const bodyId = useId()
@@ -92,8 +94,8 @@ export function StandardCodeBlock({
   const collapseLabel = isCollapsed ? t('conv.codeblock.expand') : t('conv.codeblock.collapse')
 
   const changesTabId = useMemo(
-    () => resolveChangesWorkbenchTabId(groupedUi, plugins),
-    [groupedUi, plugins],
+    () => findWorkspaceChangesWorkbenchTab({ groupedUi, plugins, conversation, targetConversationId: conversationId }),
+    [groupedUi, plugins, conversation, conversationId],
   )
 
   const openChangedFile = (): void => {

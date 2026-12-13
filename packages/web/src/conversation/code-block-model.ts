@@ -4,8 +4,6 @@
  * - honest filename/extension suggestion for download;
  * - unified-diff path extraction & real touched-file association.
  */
-import { isPluginSummaryActive, type PluginSummary } from '@helmx/protocol/browser'
-import type { GroupedUiSpecs } from '../lib/types.js'
 import { isDiffLanguage, resolveHighlightLanguage, splitCodeLines } from './syntax-code-model.js'
 import type { TurnTouchedFile } from './turn-touched-files.js'
 
@@ -218,35 +216,4 @@ export function resolveCodeBlockChangeLink(
     displayPath: matched.displayPath,
     touchedFile: matched,
   }
-}
-
-/**
- * Discover a Changes-capable workbench panel without hardcoding plugin IDs or routing params
- * blindly to arbitrary third-party decoy panels claiming `id: 'changes'`.
- */
-export function resolveChangesWorkbenchTabId(
-  groupedUi: Pick<GroupedUiSpecs, 'workbenchPanels'> | undefined,
-  plugins: ReadonlyArray<PluginSummary> | undefined,
-): string | undefined {
-  if (groupedUi === undefined || plugins === undefined || plugins.length === 0) return undefined
-  for (const panel of groupedUi.workbenchPanels) {
-    if (
-      panel.spec.id !== 'changes' ||
-      panel.spec.icon !== 'file-diff' ||
-      panel.spec.layout !== 'full-bleed' ||
-      panel.spec.preferredWidth !== 'wide'
-    ) {
-      continue
-    }
-    const owner = plugins.find((p) => p.id === panel.pluginId)
-    if (
-      owner !== undefined &&
-      isPluginSummaryActive(owner) &&
-      owner.actions.includes('inspect_workspace') &&
-      owner.actions.includes('inspect_workspace_file')
-    ) {
-      return `plugin:${panel.pluginId}/${panel.spec.id}`
-    }
-  }
-  return undefined
 }
