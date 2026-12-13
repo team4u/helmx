@@ -2,11 +2,17 @@
  * Shared bulk conversation delete + archive/restore hook used by
  * ConversationOverview and SidebarConversationList.
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
+import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
+import { HelmxExternalStoreContext } from '../lib/store-context.js'
 import type { ToastNotice } from '../lib/types.js'
-import { archiveBatchNotice, patchConversationsArchived } from './archive-ops.js'
+import {
+  ARCHIVE_BATCH_NOTICE_TAG,
+  archiveBatchNotice,
+  patchConversationsArchivedDetailed,
+} from './archive-ops.js'
 import { isConversationArchivable, isConversationBulkSelectable } from './sidebar-model.js'
 import { useBatchConversationDelete, type UseBatchConversationDeleteResult } from './use-batch-conversation-delete.js'
 
@@ -34,6 +40,7 @@ export function useBulkArchive({
   pushNotice,
   t,
 }: UseBulkArchiveOptions): UseBulkArchiveResult {
+  const externalStore = useContext(HelmxExternalStoreContext)
   const [archiving, setArchiving] = useState(false)
 
   const selectableIds = useMemo(
@@ -64,8 +71,50 @@ export function useBulkArchive({
       const pool = archiveSourceRoots ?? renderedRoots
       const convs = pool.filter((conv) => archivableSet.has(conv.id) && isConversationArchivable(conv))
       if (convs.length === 0) return
-      const outcome = await patchConversationsArchived(convs, targetArchived)
-      pushNotice(archiveBatchNotice(targetArchived, outcome, t))
+      const { outcome, succeeded } = await patchConversationsArchivedDetailed(convs, targetArchived)
+      let undone = false
+      const undoAction =
+        outcome.fulfilled > 0 && succeeded.length > 0
+          ? {
+              label: t('common.undo'),
+              icon: 'rotate-ccw',
+              onAction: async () => {
+                if (undone) return
+                undone = true
+                const eligible: ConversationSummary[] = []
+                let skipped = 0
+                for (const item of succeeded) {
+                  const live = externalStore !== null ? externalStore.getConversationSummary(item.id) : item
+                  if (live === undefined || isConversationArchived(live) !== targetArchived) {
+                    skipped += 1
+                    continue
+                  }
+                  eligible.push(live)
+                }
+                if (eligible.length === 0) {
+                  pushNotice({
+                    type: 'notification',
+                    level: 'warning',
+                    tag: ARCHIVE_BATCH_NOTICE_TAG,
+                    title: t('shell.archive.undoMissingTitle'),
+                    body: t('shell.archive.undoBatchNothingLeft'),
+                  })
+                  return
+                }
+                const undoResult = await patchConversationsArchivedDetailed(eligible, !targetArchived, {
+                  useExpectedStateSeq: true,
+                })
+                const baseNotice = archiveBatchNotice(!targetArchived, undoResult.outcome, t)
+                const skippedSuffix = skipped > 0 ? t('shell.archive.undoBatchSkippedSuffix', { skipped }) : ''
+                pushNotice({
+                  ...baseNotice,
+                  tag: ARCHIVE_BATCH_NOTICE_TAG,
+                  body: baseNotice.body + skippedSuffix,
+                })
+              },
+            }
+          : undefined
+      pushNotice(archiveBatchNotice(targetArchived, outcome, t, undoAction))
       batch.exitBatchMode()
     } finally {
       setArchiving(false)
@@ -77,6 +126,7 @@ export function useBulkArchive({
     archiveSourceRoots,
     renderedRoots,
     targetArchived,
+    externalStore,
     pushNotice,
     t,
   ])

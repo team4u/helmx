@@ -91,7 +91,7 @@
   overflow: hidden;
 }
 
-.toast-actions { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.toast-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 
 .btn.toast-action-btn {
   padding: 0 8px;
@@ -112,7 +112,7 @@
   box-shadow: 0 0 0 2px var(--focus-ring-soft);
 }
 
-.toast-trailing { display: inline-flex; align-items: center; flex-shrink: 0; margin-right: 22px; }
+.toast-trailing { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; margin-right: 22px; }
 .toast-item[data-compact='true']:has(.toast-trailing) .toast-title { padding-right: 0; }
 
 .btn.toast-close-btn {
@@ -166,3 +166,48 @@
 
 /* Radix Popper wrapper 内 .composer-popover 改 in-flow 交由 Popper 定位。 */
 [data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }
+
+/* SSE 连接横幅：离线、重连中、真实恢复状态与紧凑动作按钮 */
+.connection-banner[data-state='offline'] {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+  color: var(--err);
+}
+
+.connection-banner[data-state='recovered'] {
+  background: var(--ok-bg);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+
+.connection-banner-icon {
+  flex-shrink: 0;
+  display: inline-flex;
+}
+
+.connection-banner-text {
+  font-weight: 500;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.connection-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.connection-banner-dismiss {
+  flex-shrink: 0;
+  margin-left: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-item {
+    animation: none;
+  }
+  .btn.toast-close-btn {
+    transition: none;
+  }
+}
