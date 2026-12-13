@@ -15,15 +15,15 @@ import {
   buildOverviewCards,
   buildSidebarGroupedWorkingSet,
   loadSidebarGroupBy,
+  overviewProjectKey,
+  overviewProjectLabel,
   saveSidebarGroupBy,
 } from '../src/overview/overview-model.js'
 import {
   buildConversationHoverPreview,
-  buildProjectDisplayLabels,
   extractCachedConversationSnippet,
   isConversationPinnable,
   isConversationRenamable,
-  normalizeProjectPath,
   resolveDateBucket,
   resolveLocateConversationTarget,
   resolveShiftRangeIds,
@@ -144,15 +144,24 @@ test('project and date grouping: normalizes paths, disambiguates colliding basen
   memory.set(SIDEBAR_GROUP_BY_STORAGE_KEY, 'unknown')
   assert.equal(loadSidebarGroupBy(storage), 'status')
 
-  assert.equal(normalizeProjectPath('/Users/me/code/app///'), '/Users/me/code/app')
-  assert.equal(normalizeProjectPath('C:\\'), 'C:/')
-  assert.equal(normalizeProjectPath('  '), '')
+  assert.equal(overviewProjectKey({ cwd: '/Users/me/code/app///' }), '/Users/me/code/app')
+  assert.equal(overviewProjectKey({ cwd: '/' }), '/')
+  assert.equal(overviewProjectKey({ cwd: '///' }), '/')
+  assert.equal(overviewProjectKey({ cwd: 'C:\\' }), 'C:\\')
+  assert.equal(overviewProjectKey({ cwd: 'c:\\\\' }), 'C:\\')
+  assert.equal(overviewProjectKey({ cwd: 'C:/' }), 'C:/')
+  assert.equal(overviewProjectKey({ cwd: 'C:\\work\\app\\' }), 'C:\\work\\app')
+  assert.equal(overviewProjectKey({ cwd: '  ' }), '')
+  assert.equal(overviewProjectKey({ cwd: undefined }), '')
 
-  const labels = buildProjectDisplayLabels(['/work/app', '/personal/app', '/solo/docs', ''], 'No directory')
-  assert.equal(labels.get('/work/app'), 'work/app')
-  assert.equal(labels.get('/personal/app'), 'personal/app')
-  assert.equal(labels.get('/solo/docs'), 'docs')
-  assert.equal(labels.get(''), 'No directory')
+  const projectKeys = ['/work/app', '/personal/app', '/solo/docs', '/', 'C:\\', 'D:\\play\\app', 'C:\\work\\repo\\app']
+  assert.equal(overviewProjectLabel('/work/app', projectKeys), 'work/app')
+  assert.equal(overviewProjectLabel('/personal/app', projectKeys), 'personal/app')
+  assert.equal(overviewProjectLabel('D:\\play\\app', projectKeys), 'play/app')
+  assert.equal(overviewProjectLabel('/solo/docs', projectKeys), 'docs')
+  assert.equal(overviewProjectLabel('/', projectKeys), '/')
+  assert.equal(overviewProjectLabel('C:\\', projectKeys), 'C:')
+  assert.equal(overviewProjectLabel('', projectKeys), '')
 
   const now = new Date(2026, 11, 13, 15, 30, 0).getTime()
   const todayTs = new Date(2026, 11, 13, 9, 0, 0).getTime()
@@ -168,6 +177,10 @@ test('project and date grouping: normalizes paths, disambiguates colliding basen
       conv({ id: 1, title: 'Work App Chat', cwd: '/work/app/', updatedAt: todayTs, createdAt: todayTs }),
       conv({ id: 2, title: 'Personal App Chat', cwd: '/personal/app', updatedAt: yesterdayTs, createdAt: yesterdayTs }),
       conv({ id: 3, title: 'Old No Cwd', cwd: '', updatedAt: earlierTs, createdAt: earlierTs }),
+      conv({ id: 4, title: 'Root Chat', cwd: '/', updatedAt: earlierTs - 1000, createdAt: earlierTs - 1000 }),
+      conv({ id: 5, title: 'Win Root Chat', cwd: 'C:\\', updatedAt: earlierTs - 2000, createdAt: earlierTs - 2000 }),
+      conv({ id: 6, title: 'Win App Chat', cwd: 'D:\\play\\app\\', updatedAt: earlierTs - 3000, createdAt: earlierTs - 3000 }),
+      conv({ id: 7, title: 'Pinned Project Chat', cwd: '/solo/pinned', pinned: true, updatedAt: earlierTs - 4000, createdAt: earlierTs - 4000 }),
     ],
     background: new Map(),
     profiles: PROFILES,
@@ -182,11 +195,15 @@ test('project and date grouping: normalizes paths, disambiguates colliding basen
     t: enT,
   })
   assert.deepEqual(
-    projectWs.groups.map((g) => [g.label, g.cards.map((c) => c.root.id)]),
+    projectWs.groups.map((g) => [g.key, g.label, g.cards.map((c) => c.root.id)]),
     [
-      ['work/app', [1]],
-      ['personal/app', [2]],
-      ['No directory', [3]],
+      ['pinned', 'Pinned', [7]],
+      ['project:/work/app', 'work/app', [1]],
+      ['project:/personal/app', 'personal/app', [2]],
+      ['project:/', '/', [4]],
+      ['project:C:\\', 'C:', [5]],
+      ['project:D:\\play\\app', 'play/app', [6]],
+      ['project:none', 'No project', [3]],
     ],
   )
 
@@ -198,13 +215,39 @@ test('project and date grouping: normalizes paths, disambiguates colliding basen
     t: enT,
   })
   assert.deepEqual(
-    dateWs.groups.map((g) => [g.dateBucket, g.label, g.cards.map((c) => c.root.id)]),
+    dateWs.groups.map((g) => [g.dateBucket ?? g.kind, g.label, g.cards.map((c) => c.root.id)]),
     [
+      ['pinned', 'Pinned', [7]],
       ['today', 'Today', [1]],
       ['yesterday', 'Yesterday', [2]],
-      ['earlier', 'Earlier', [3]],
+      ['earlier', 'Earlier', [3, 4, 5, 6]],
     ],
   )
+
+  const statusWs = buildSidebarGroupedWorkingSet({
+    groupBy: 'status',
+    cards,
+    activeConversationIds: new Set(),
+    t: enT,
+  })
+  assert.equal(statusWs.groups[0]?.kind, 'pinned')
+  assert.deepEqual(statusWs.groups[0]?.cards.map((c) => c.root.id), [7])
+
+  const profileWs = buildSidebarGroupedWorkingSet({
+    groupBy: 'profile',
+    cards,
+    activeConversationIds: new Set(),
+    t: enT,
+  })
+  assert.equal(profileWs.groups[0]?.cards[0]?.root.id, 7)
+
+  const nodeWs = buildSidebarGroupedWorkingSet({
+    groupBy: 'node',
+    cards,
+    activeConversationIds: new Set(),
+    t: enT,
+  })
+  assert.equal(nodeWs.groups[0]?.cards[0]?.root.id, 7)
 })
 
 test('hover preview & cached snippet extraction read real state without fabrication', () => {

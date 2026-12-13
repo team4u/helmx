@@ -6,9 +6,10 @@ import { readStorageItem, writeStorageItem, type StorageReader, type StorageWrit
 import { aggregateAttentionTrees, composeHonestTreeSummary, type AttentionBucket } from '../shell/attention-model.js'
 import { collectEnabledPluginIds, isProfileVisible, type ConversationBackgroundIndex } from '../shell/conversation-status-model.js'
 import { resolveNotificationRootId } from '../shell/quiet-notify-model.js'
+import { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
+
+export { overviewProjectKey, overviewProjectLabel } from './project-path-model.js'
 import {
-  buildProjectDisplayLabels,
-  normalizeProjectPath,
   resolveDateBucket,
   type AgentStanding,
   type SidebarDateBucket,
@@ -91,13 +92,12 @@ export interface SidebarWorkingSet {
   searchActive: boolean
 }
 
-export type SidebarGroupBy = OverviewGroupBy | 'project' | 'date'
+export type SidebarGroupBy = OverviewGroupBy | 'date'
 
 export interface SidebarWorkingSetGroup extends Omit<OverviewCardGroup, 'kind'> {
-  kind: OverviewCardGroup['kind'] | 'pinned' | 'project' | 'date'
+  kind: OverviewCardGroup['kind'] | 'pinned' | 'date'
   profileId?: string
   canCreateConversation?: boolean
-  projectPath?: string
   dateBucket?: SidebarDateBucket
   totalGroupCount: number
 }
@@ -168,34 +168,6 @@ export const isOverviewDescendantActive = ({ conv, backgroundActive }: OverviewD
 
 export const overviewNodeKey = (conv: Pick<ConversationSummary, 'nodeId'>): string =>
   conv.nodeId === undefined || conv.nodeId === '' ? 'local' : conv.nodeId
-
-/** Normalize a conversation's `cwd` into a canonical project key (preserving `/` and drive roots like `C:\`). */
-export function overviewProjectKey(conv: Pick<ConversationSummary, 'cwd'>): string {
-  const trimmed = conv.cwd.trim()
-  if (trimmed === '') return ''
-  if (trimmed === '/' || trimmed === '\\' || /^[A-Za-z]:[/\\]$/.test(trimmed)) return trimmed
-  return trimmed.replace(/[/\\]+$/, '')
-}
-
-function splitPathSegments(projectKey: string): string[] {
-  return projectKey.split(/[/\\]+/).filter((seg) => seg !== '')
-}
-
-/** Human-readable short project label derived from `cwd`, disambiguating colliding leaf names via parent segments. */
-export function overviewProjectLabel(projectKey: string, allKeys?: ReadonlyArray<string>): string {
-  if (projectKey === '') return ''
-  const parts = splitPathSegments(projectKey)
-  if (parts.length === 0) return projectKey
-  const base = parts[parts.length - 1]!
-  if (allKeys === undefined || allKeys.length <= 1) return base
-  const hasCollision = allKeys.some((other) => {
-    if (other === '' || other === projectKey) return false
-    const otherParts = splitPathSegments(other)
-    return otherParts.length > 0 && otherParts[otherParts.length - 1] === base
-  })
-  if (!hasCollision || parts.length < 2) return base
-  return `${parts[parts.length - 2]}/${base}`
-}
 
 function sortOverviewDescendants(
   members: ReadonlyArray<ConversationSummary>,
@@ -762,12 +734,13 @@ export function buildSidebarGroupedWorkingSet(input: {
     // groupBy === 'project'
     const byProject = new Map<string, OverviewCard[]>()
     for (const c of unpinned) {
-      const pKey = normalizeProjectPath(c.root.cwd)
+      const pKey = overviewProjectKey(c.root)
       const list = byProject.get(pKey)
       if (list) list.push(c)
       else byProject.set(pKey, [c])
     }
-    const labels = buildProjectDisplayLabels([...byProject.keys()], t('shell.sidebar.noProject'))
+    const allProjectKeys = [...byProject.keys()].filter((k) => k !== '')
+    const noProjectLabel = t('shell.overview.noProject')
     const projectEntries = [...byProject.entries()].sort(([pathA, cardsA], [pathB, cardsB]) => {
       if ((pathA === '') !== (pathB === '')) return pathA === '' ? 1 : -1
       const activeA = cardsA.some((c) => c.bucket !== 'quiet')
@@ -778,13 +751,13 @@ export function buildSidebarGroupedWorkingSet(input: {
       return latestB - latestA || pathA.localeCompare(pathB)
     })
     for (const [pKey, rawCards] of projectEntries) {
-      const label = labels.get(pKey) ?? (pKey || t('shell.sidebar.noProject'))
-      const key = pKey === '' ? 'project:__none__' : `project:${pKey}`
+      const label = pKey === '' ? noProjectLabel : overviewProjectLabel(pKey, allProjectKeys)
+      const key = pKey === '' ? 'project:none' : `project:${pKey}`
       if (searchActive) {
         groups.push({
           key,
           kind: 'project',
-          projectPath: pKey,
+          projectKey: pKey,
           label,
           cards: sortPinnedSidebarCards(rawCards),
           totalGroupCount: rawCards.length,
@@ -796,7 +769,7 @@ export function buildSidebarGroupedWorkingSet(input: {
       groups.push({
         key,
         kind: 'project',
-        projectPath: pKey,
+        projectKey: pKey,
         label,
         cards: sliced.cards,
         totalGroupCount: rawCards.length,

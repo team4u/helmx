@@ -1244,13 +1244,86 @@ export function SidebarConversationList({
 
   const [renamingId, setRenamingId] = useState<number | null>(null)
   const [titleDraft, setTitleDraft] = useState('')
-  const [renamePending, setRenamePending] = useState(false)
+  const [renamePendingId, setRenamePendingId] = useState<number | null>(null)
+  const titleDraftRef = useRef('')
+  titleDraftRef.current = titleDraft
+  const [heldUnreadIds, setHeldUnreadIds] = useState<ReadonlySet<number>>(() => new Set())
+  const heldUnreadTimersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map())
+  const renamingIdRef = useRef(renamingId)
+  renamingIdRef.current = renamingId
   const [locatedConversationId, setLocatedConversationId] = useState<number | null>(null)
   const pendingScrollTargetIdRef = useRef<number | null>(null)
   const pendingFocusLocateRef = useRef(false)
   const pendingRestoreFocusConvIdRef = useRef<number | null>(null)
   const [batchQuickBusy, setBatchQuickBusy] = useState(false)
   const lastBatchAnchorIdRef = useRef<number | null>(null)
+
+  useEffect(
+    () => () => {
+      for (const timer of heldUnreadTimersRef.current.values()) clearTimeout(timer)
+      heldUnreadTimersRef.current.clear()
+    },
+    [],
+  )
+
+  const releaseHeldUnread = useCallback((conversationId: number) => {
+    const timer = heldUnreadTimersRef.current.get(conversationId)
+    if (timer !== undefined) clearTimeout(timer)
+    heldUnreadTimersRef.current.delete(conversationId)
+    setHeldUnreadIds((prev) => {
+      if (!prev.has(conversationId)) return prev
+      const next = new Set(prev)
+      next.delete(conversationId)
+      return next
+    })
+  }, [])
+
+  const holdUnreadForDoubleClick = useCallback(
+    (conversationId: number) => {
+      const conversation = store.conversations.find((item) => item.id === conversationId)
+      if (conversation?.unread !== true) return
+      const existing = heldUnreadTimersRef.current.get(conversationId)
+      if (existing !== undefined) clearTimeout(existing)
+      setHeldUnreadIds((prev) => {
+        if (prev.has(conversationId)) return prev
+        const next = new Set(prev)
+        next.add(conversationId)
+        return next
+      })
+      const timer = setTimeout(() => {
+        heldUnreadTimersRef.current.delete(conversationId)
+        if (renamingIdRef.current === conversationId) return
+        setHeldUnreadIds((prev) => {
+          if (!prev.has(conversationId)) return prev
+          const next = new Set(prev)
+          next.delete(conversationId)
+          return next
+        })
+      }, 750)
+      heldUnreadTimersRef.current.set(conversationId, timer)
+    },
+    [store.conversations],
+  )
+
+  const effectiveConversations = useMemo(() => {
+    if (heldUnreadIds.size === 0) return store.conversations
+    return store.conversations.map((conversation) =>
+      heldUnreadIds.has(conversation.id) && conversation.unread !== true
+        ? { ...conversation, unread: true }
+        : conversation,
+    )
+  }, [store.conversations, heldUnreadIds])
+
+  const effectiveViewedConversationIds = useMemo(() => {
+    if (heldUnreadIds.size === 0 && renamingId === null) return viewedConversationIds
+    let changed = false
+    const next = new Set(viewedConversationIds)
+    for (const id of heldUnreadIds) {
+      if (next.delete(id)) changed = true
+    }
+    if (renamingId !== null && next.delete(renamingId)) changed = true
+    return changed ? next : viewedConversationIds
+  }, [viewedConversationIds, heldUnreadIds, renamingId])
 
   const handleSelectGroupBy = useCallback((next: SidebarGroupBy): void => {
     setGroupBy(saveSidebarGroupBy(next))
@@ -1280,14 +1353,14 @@ export function SidebarConversationList({
   const allCards = useMemo(
     () =>
       buildOverviewCards({
-        conversations: store.conversations,
+        conversations: effectiveConversations,
         background,
         profiles: store.profiles,
         plugins: store.plugins,
-        viewedConversationIds,
+        viewedConversationIds: effectiveViewedConversationIds,
         t,
       }),
-    [store.conversations, background, store.profiles, store.plugins, viewedConversationIds, t],
+    [effectiveConversations, background, store.profiles, store.plugins, effectiveViewedConversationIds, t],
   )
   const archivedCount = useMemo(
     () =>
@@ -1519,19 +1592,21 @@ export function SidebarConversationList({
   )
   const openConversation = useCallback(
     (conversationId: number, opts?: { pinned?: boolean }) => {
+      holdUnreadForDoubleClick(conversationId)
       openTarget(
         { kind: 'conversation', conversationId },
         opts?.pinned ? { tabMode: 'pinned' } : undefined,
       )
       onNavigate?.()
     },
-    [openTarget, onNavigate],
+    [holdUnreadForDoubleClick, openTarget, onNavigate],
   )
   const openPinnedNoClose = useCallback(
     (conversationId: number) => {
+      holdUnreadForDoubleClick(conversationId)
       openTarget({ kind: 'conversation', conversationId }, { tabMode: 'pinned' })
     },
-    [openTarget],
+    [holdUnreadForDoubleClick, openTarget],
   )
   const openSplit = useCallback(
     (conversationId: number) => {
@@ -1549,19 +1624,22 @@ export function SidebarConversationList({
   )
 
   const handleStartRename = useCallback((conv: ConversationSummary) => {
+    holdUnreadForDoubleClick(conv.id)
+    titleDraftRef.current = conv.title
     setRenamingId(conv.id)
     setTitleDraft(conv.title)
-  }, [])
+  }, [holdUnreadForDoubleClick])
 
   const handleCommitRename = useCallback(
     async (conv: ConversationSummary) => {
-      if (renamePending) return
-      const next = titleDraft.trim()
+      if (renamePendingId === conv.id) return
+      const next = titleDraftRef.current.trim()
       if (next === '' || next === conv.title) {
-        setRenamingId(null)
+        setRenamingId((cur) => (cur === conv.id ? null : cur))
+        releaseHeldUnread(conv.id)
         return
       }
-      setRenamePending(true)
+      setRenamePendingId(conv.id)
       try {
         await conversationsApi.patch(conv.id, { title: next })
         store.pushNotice({
@@ -1570,7 +1648,8 @@ export function SidebarConversationList({
           title: t('shell.sidebar.renamedTitle'),
           body: next,
         })
-        setRenamingId(null)
+        setRenamingId((cur) => (cur === conv.id ? null : cur))
+        releaseHeldUnread(conv.id)
       } catch (err) {
         store.pushNotice({
           type: 'notification',
@@ -1579,16 +1658,17 @@ export function SidebarConversationList({
           body: err instanceof Error ? err.message : String(err),
         })
       } finally {
-        setRenamePending(false)
+        setRenamePendingId((cur) => (cur === conv.id ? null : cur))
       }
     },
-    [renamePending, titleDraft, store, t],
+    [renamePendingId, releaseHeldUnread, store, t],
   )
 
   const handleCancelRename = useCallback((convId: number) => {
     pendingRestoreFocusConvIdRef.current = convId
     setRenamingId(null)
-  }, [])
+    releaseHeldUnread(convId)
+  }, [releaseHeldUnread])
 
   useEffect(() => {
     const convId = pendingRestoreFocusConvIdRef.current
@@ -1762,7 +1842,7 @@ export function SidebarConversationList({
   const dataReady = store.conversations.length > 0 || (assetsLoaded && sseConnected)
   const groupByOptions: ReadonlyArray<{ value: SidebarGroupBy; label: string; icon: string }> = [
     { value: 'status', label: t('shell.overview.groupByStatus'), icon: 'activity' },
-    { value: 'project', label: t('shell.sidebar.groupByProject'), icon: 'folder' },
+    { value: 'project', label: t('shell.overview.groupByProject'), icon: 'folder' },
     { value: 'date', label: t('shell.sidebar.groupByDate'), icon: 'clock' },
     { value: 'profile', label: t('shell.overview.groupByProfile'), icon: 'bot' },
     { value: 'node', label: t('shell.overview.groupByNode'), icon: 'server' },
@@ -1775,7 +1855,7 @@ export function SidebarConversationList({
   const showOverview = () => {
     const params = {
       ...(workingSet.searchActive ? { q: normalizedQuery } : {}),
-      ...(groupBy === 'profile' || groupBy === 'node' ? { group: groupBy } : {}),
+      ...(groupBy === 'profile' || groupBy === 'node' || groupBy === 'project' ? { group: groupBy } : {}),
     }
     openOverview(Object.keys(params).length > 0 ? params : undefined)
   }
@@ -2054,7 +2134,7 @@ export function SidebarConversationList({
                     type="button"
                     className="sidebar-overview-section-toggle"
                     aria-expanded={!collapsed}
-                    title={group.kind === 'project' && group.projectPath ? group.projectPath : undefined}
+                    title={group.kind === 'project' && group.projectKey ? group.projectKey : undefined}
                     onClick={() => toggleGroupCollapsed(group.key)}
                   >
                     {group.kind === 'pinned' && (
@@ -2126,14 +2206,18 @@ export function SidebarConversationList({
                         descendantSlice={descendantSlicesByRoot.get(card.root.id) ?? EMPTY_DESCENDANT_SLICE}
                         expanded={expandedCardIds.has(card.root.id)}
                         store={store}
-                        viewedConversationIds={viewedConversationIds}
+                        viewedConversationIds={effectiveViewedConversationIds}
                         hideProfileMeta={groupBy === 'profile'}
                         hideNodeMeta={groupBy === 'node'}
                         batchMode={batch.batchMode}
                         selected={batch.selectedIds.has(card.root.id)}
                         renamingId={renamingId}
                         titleDraft={titleDraft}
-                        renamePending={renamePending}
+                        renamePending={
+                          renamePendingId !== null &&
+                          (renamePendingId === card.root.id ||
+                            card.descendants.some((d) => d.conv.id === renamePendingId))
+                        }
                         locatedConversationId={locatedConversationId}
                         readConversationCache={readConversationCache}
                         onTitleDraftChange={setTitleDraft}
