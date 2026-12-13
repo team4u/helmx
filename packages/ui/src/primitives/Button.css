@@ -294,6 +294,22 @@
   border-color: transparent;
 }
 
+.btn[data-copied='true']:focus-visible:not(:disabled),
+.btn-secondary[data-copied='true']:focus-visible:not(:disabled) {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
+.btn-ghost[data-copied='true']:focus-visible:not(:disabled),
+.btn-inline[data-copied='true']:focus-visible:not(:disabled) {
+  color: var(--ok);
+  background: var(--ok-bg);
+  border-color: transparent;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
 .btn[data-copy-failed='true'] {
   color: var(--err);
   background: var(--err-bg);
@@ -305,9 +321,24 @@
   border-color: transparent;
 }
 
+.btn[data-copy-failed='true']:focus-visible:not(:disabled),
+.btn-secondary[data-copy-failed='true']:focus-visible:not(:disabled) {
+  color: var(--err);
+  background: var(--err-bg);
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+
+.btn-ghost[data-copy-failed='true']:focus-visible:not(:disabled),
+.btn-inline[data-copy-failed='true']:focus-visible:not(:disabled) {
+  color: var(--err);
+  background: var(--err-bg);
+  border-color: transparent;
+  box-shadow: 0 0 0 1px var(--border-focus);
+}
+
 @media (hover: hover) {
   .btn[data-copied='true']:hover:not(:disabled),
-  .btn-ghost[data-copied='true']:hover:not(:disabled),
   .btn-secondary[data-copied='true']:hover:not(:disabled) {
     color: var(--ok);
     background: var(--ok-bg);
@@ -315,10 +346,11 @@
   }
   .btn-ghost[data-copied='true']:hover:not(:disabled),
   .btn-inline[data-copied='true']:hover:not(:disabled) {
+    color: var(--ok);
+    background: var(--ok-bg);
     border-color: transparent;
   }
   .btn[data-copy-failed='true']:hover:not(:disabled),
-  .btn-ghost[data-copy-failed='true']:hover:not(:disabled),
   .btn-secondary[data-copy-failed='true']:hover:not(:disabled) {
     color: var(--err);
     background: var(--err-bg);
@@ -326,6 +358,8 @@
   }
   .btn-ghost[data-copy-failed='true']:hover:not(:disabled),
   .btn-inline[data-copy-failed='true']:hover:not(:disabled) {
+    color: var(--err);
+    background: var(--err-bg);
     border-color: transparent;
   }
 }
