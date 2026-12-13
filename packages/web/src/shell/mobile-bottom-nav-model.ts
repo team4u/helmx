@@ -111,32 +111,6 @@ export function resolveMobileConversationsJumpTarget(input: {
   return latestAny !== null ? { kind: 'conversation', conversationId: latestAny.id } : null
 }
 
-/**
- * Resolve the MRU open target belonging to a mobile space (`apps` or `settings`).
- */
-export function resolveMobileMruOpenTarget(
-  workspaceTabs: WorkspaceTabsControllerState,
-  kind: 'apps' | 'settings',
-  isTargetAvailable?: (target: ResolvedTarget) => boolean,
-): ResolvedTarget | null {
-  for (const key of buildWorkspaceTabMruKeys(workspaceTabs.strip)) {
-    const target = resolveWorkspaceTabTarget(workspaceTabs, key)
-    if (target === null) continue
-    const matches =
-      kind === 'apps'
-        ? target.kind === 'screen'
-        : target.kind === 'profiles' ||
-          target.kind === 'models' ||
-          target.kind === 'skills' ||
-          target.kind === 'nodes' ||
-          target.kind === 'plugins'
-    if (!matches) continue
-    if (isTargetAvailable !== undefined && !isTargetAvailable(target)) continue
-    return target
-  }
-  return null
-}
-
 export interface MobileBottomNavBadges {
   readonly conversationsTone: StatusLightTone | null
   readonly tasksTone: StatusLightTone | null

@@ -68,7 +68,6 @@ export const shellMessages = {
   'shell.mobileNav.appsAria': { en: 'Apps and views', 'zh-CN': '应用与视图' },
   'shell.mobileNav.settingsSection': { en: 'System settings', 'zh-CN': '系统设置' },
   'shell.mobileNav.toolsSection': { en: 'Tools', 'zh-CN': '工具' },
-  'shell.mobileNav.openFullDrawer': { en: 'Open navigation drawer', 'zh-CN': '打开完整导航栏' },
   'shell.mobileNav.noApps': { en: 'No views available', 'zh-CN': '暂无可用视图' },
   'shell.mobileNav.commandPalette': { en: 'Command palette', 'zh-CN': '命令面板' },
   'shell.mobileNav.toggleTheme': { en: 'Switch theme', 'zh-CN': '切换主题' },

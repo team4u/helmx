@@ -50,6 +50,8 @@ function setMobileViewport(width = 390, height = 844, coarse = true): void {
     let matches = false
     const maxMatch = /\(max-width:\s*(\d+)px\)/.exec(query)
     if (maxMatch !== null) matches = width <= Number(maxMatch[1])
+    const maxHeight = /\(max-height:\s*(\d+)px\)/.exec(query)
+    if (maxHeight !== null) matches = height <= Number(maxHeight[1])
     const minMatch = /\(min-width:\s*(\d+)px\)/.exec(query)
     if (minMatch !== null) matches = width >= Number(minMatch[1])
     if (query.includes('pointer: coarse')) matches = coarse
@@ -311,6 +313,15 @@ describe('mobile-bottom-nav', () => {
     })
     await waitForCondition(() => host.querySelector('[data-testid="mobile-bottom-nav"]') !== null)
     assert.ok(host.querySelector('.mobile-workspace-tab-btn') === null)
+  })
+
+  test('short landscape viewport keeps the tab switcher in the top bar', async () => {
+    setMobileViewport(740, 360)
+    await harness.mountApp('#/c/1', () => Boolean(harness.getHost()?.querySelector('.mobile-workspace-tab-btn')))
+    const host = harness.getHost()!
+    assert.ok(host.querySelector('.mobile-bottom-nav') === null)
+    await actClick(host.querySelector<HTMLButtonElement>('.mobile-workspace-tab-btn')!)
+    await waitForCondition(() => host.querySelector('.mobile-workspace-tab-switcher') !== null)
   })
 
   test('MobileBottomNav + MobileWorkspaceTabControls handle 0 tabs gracefully and switch en <-> zh-CN cleanly', async () => {

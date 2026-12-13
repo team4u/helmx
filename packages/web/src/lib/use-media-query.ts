@@ -4,7 +4,7 @@
  * 订阅回调提升至模块级并按断点缓存，避免每次组件重渲染重复解绑/重绑 MediaQueryList 监听器。
  */
 import { useSyncExternalStore } from 'react'
-import { COMPACT_MOBILE_MAX_WIDTH, isCompactMobileViewport } from './types.js'
+import { COMPACT_MOBILE_MAX_WIDTH, isCompactMobileViewport, SPLIT_NARROW_MAX_WIDTH } from './types.js'
 
 const NOOP_UNSUBSCRIBE = (): void => {}
 const SERVER_FALSE = (): boolean => false
@@ -22,18 +22,16 @@ function subscribeCompactMobileViewport(listener: () => void): () => void {
   return subscribeMediaQuery(COMPACT_MOBILE_QUERY, listener)
 }
 
-interface WidthQueryStore {
+interface MediaQueryStore {
   subscribe: (listener: () => void) => () => void
   getSnapshot: () => boolean
 }
 
-const widthStoreCache = new Map<string, WidthQueryStore>()
+const mediaStoreCache = new Map<string, MediaQueryStore>()
 
-function getWidthQueryStore(mode: 'max' | 'min', px: number): WidthQueryStore {
-  const key = `${mode}:${px}`
-  let entry = widthStoreCache.get(key)
+function getMediaQueryStore(query: string): MediaQueryStore {
+  let entry = mediaStoreCache.get(query)
   if (entry === undefined) {
-    const query = `(${mode}-width: ${px}px)`
     entry = {
       subscribe: (listener: () => void) => subscribeMediaQuery(query, listener),
       getSnapshot: () =>
@@ -41,7 +39,7 @@ function getWidthQueryStore(mode: 'max' | 'min', px: number): WidthQueryStore {
           ? window.matchMedia(query).matches
           : false,
     }
-    widthStoreCache.set(key, entry)
+    mediaStoreCache.set(query, entry)
   }
   return entry
 }
@@ -55,14 +53,21 @@ export function useIsMobileViewport(): boolean {
   )
 }
 
-/** 订阅任意 `(max-width: Npx)` 媒体查询（供 Composer 等按阈值响应式切换，模块级订阅稳定）。 */
-export function useMaxWidthMediaQuery(maxWidth: number): boolean {
-  const store = getWidthQueryStore('max', maxWidth)
+export function useMediaQuery(query: string): boolean {
+  const store = getMediaQueryStore(query)
   return useSyncExternalStore(store.subscribe, store.getSnapshot, SERVER_FALSE)
 }
 
-/** 订阅任意 `(min-width: Npx)` 媒体查询（供宽屏停靠工作台等桌面阈值切换，模块级订阅稳定）。 */
+export function useMaxWidthMediaQuery(maxWidth: number): boolean {
+  return useMediaQuery(`(max-width: ${maxWidth}px)`)
+}
+
 export function useMinWidthMediaQuery(minWidth: number): boolean {
-  const store = getWidthQueryStore('min', minWidth)
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, SERVER_FALSE)
+  return useMediaQuery(`(min-width: ${minWidth}px)`)
+}
+
+export function useHideKeyboardHints(): boolean {
+  const narrow = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
+  const touch = useMediaQuery('(pointer: coarse)')
+  return narrow || touch
 }

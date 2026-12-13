@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react'
 import type { WhenBusy } from '@helmx/protocol/browser'
 import {
   DropdownMenuItem,
@@ -9,8 +8,7 @@ import {
   Tooltip,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { SPLIT_NARROW_MAX_WIDTH } from '../lib/types.js'
-import { useIsMobileViewport, useMaxWidthMediaQuery } from '../lib/use-media-query.js'
+import { useHideKeyboardHints } from '../lib/use-media-query.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import type { SessionEnvBlocker } from './composer-model.js'
 
@@ -23,30 +21,6 @@ import type { SessionEnvBlocker } from './composer-model.js'
 // narrow <= 860px viewports and coarse-pointer touch devices).
 // ---------------------------------------------------------------------------
 
-const TOUCH_MEDIA_QUERIES = ['(pointer: coarse)', '(hover: none) and (pointer: coarse)'] as const
-
-function subscribeTouchMedia(listener: () => void): () => void {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return () => {}
-  const lists = TOUCH_MEDIA_QUERIES.map((q) => window.matchMedia(q))
-  for (const mql of lists) {
-    if (typeof mql?.addEventListener === 'function') mql.addEventListener('change', listener)
-  }
-  return () => {
-    for (const mql of lists) {
-      if (typeof mql?.removeEventListener === 'function') mql.removeEventListener('change', listener)
-    }
-  }
-}
-
-function getTouchMediaSnapshot(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
-  return TOUCH_MEDIA_QUERIES.some((q) => window.matchMedia(q)?.matches === true)
-}
-
-function getServerFalse(): boolean {
-  return false
-}
-
 export interface ComposerSendControlsProps {
   working: boolean
   editingEntryId: number | null
@@ -57,7 +31,6 @@ export interface ComposerSendControlsProps {
   text: string
   hasAttachments?: boolean
   hasReferences?: boolean
-  hideKeyboardHints?: boolean
   send: (busyMode?: WhenBusy, strict?: boolean) => Promise<void>
   abortTurn: () => Promise<void>
 }
@@ -72,15 +45,11 @@ export function ComposerSendControls({
   text,
   hasAttachments = false,
   hasReferences = false,
-  hideKeyboardHints: hideKeyboardHintsProp,
   send,
   abortTurn,
 }: ComposerSendControlsProps) {
   const { t } = useWebLocale()
-  const isCompactMobile = useIsMobileViewport()
-  const isNarrowShell = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
-  const isTouchDevice = useSyncExternalStore(subscribeTouchMedia, getTouchMediaSnapshot, getServerFalse)
-  const hideKeyboardHints = hideKeyboardHintsProp ?? (isCompactMobile || isNarrowShell || isTouchDevice)
+  const hideKeyboardHints = useHideKeyboardHints()
 
   const inFlight = sending || uploading > 0 || commandRunning
   const busyDisabled = inFlight || envBlocker.blocked
@@ -141,7 +110,7 @@ export function ComposerSendControls({
             size="md"
             pill
             icon="corner-down-right"
-            label={<span className="composer-action-label">{t('composer.sendControls.steerShort')}</span>}
+            label={<span className="composer-action-label">{t('composer.sendControls.steer')}</span>}
             mainLabel={
               uploading > 0
                 ? t('composer.sendControls.uploading', { count: uploading })

@@ -5,7 +5,7 @@
  * conversation) so users can recall or append text and staged context references
  * without triggering historical rollback edit.
  */
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type * as React from 'react'
 import type { ContextReference } from '@helmx/protocol/browser'
 import {
@@ -25,15 +25,17 @@ import { isImeComposing } from '../lib/ime.js'
 import type { InputHistoryItem } from './composer-history-draft.js'
 import { isCoarseTouchViewport } from './standby-model.js'
 
-export interface ComposerHistoryPopoverProps {
+export interface ComposerHistorySlotProps {
   items: ReadonlyArray<InputHistoryItem>
   disabled?: boolean
-  open?: boolean
-  onOpenChange?: (open: boolean) => void
-  showTrigger?: boolean
-  anchorRef?: React.RefObject<HTMLElement | null>
-  onReturnFocus?: () => boolean | void
   onSelect: (text: string, references: ReadonlyArray<ContextReference> | undefined, mode: 'replace' | 'append') => void
+}
+
+interface ComposerHistoryPopoverProps extends ComposerHistorySlotProps {
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  anchorRef?: React.RefObject<HTMLElement | null>
+  onReturnFocus: () => boolean
 }
 
 function summarizeHistoryPreview(text: string): string {
@@ -44,29 +46,18 @@ function summarizeHistoryPreview(text: string): string {
 export function ComposerHistoryPopover({
   items,
   disabled = false,
-  open: openProp,
+  open,
   onOpenChange,
-  showTrigger = true,
   anchorRef,
   onReturnFocus,
   onSelect,
 }: ComposerHistoryPopoverProps) {
   const { t } = useWebLocale()
-  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [query, setQuery] = useState('')
   const contentRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const interactedOutsideRef = useRef(false)
   const selectedRef = useRef(false)
-
-  const isControlled = openProp !== undefined
-  const open = isControlled ? openProp : uncontrolledOpen
-
-  useEffect(() => {
-    if (!open) return
-    selectedRef.current = false
-    interactedOutsideRef.current = false
-  }, [open])
 
   const filtered = useMemo(() => {
     const tokens = query.trim().toLowerCase().split(/\s+/).filter((tok) => tok !== '')
@@ -78,19 +69,13 @@ export function ComposerHistoryPopover({
   }, [items, query])
 
   const setOpen = (nextOpen: boolean): void => {
-    if (nextOpen) {
-      selectedRef.current = false
-      interactedOutsideRef.current = false
-    } else {
-      setQuery('')
-    }
-    if (!isControlled) setUncontrolledOpen(nextOpen)
-    onOpenChange?.(nextOpen)
+    if (!nextOpen) setQuery('')
+    onOpenChange(nextOpen)
   }
 
   return (
     <PopoverRoot open={open} onOpenChange={setOpen}>
-      {showTrigger ? (
+      {anchorRef === undefined ? (
         <PopoverTrigger asChild>
           <IconButton
             size="md"
@@ -103,9 +88,9 @@ export function ComposerHistoryPopover({
             className="composer-history-trigger"
           />
         </PopoverTrigger>
-      ) : anchorRef !== undefined ? (
+      ) : (
         <PopoverAnchor virtualRef={anchorRef} />
-      ) : null}
+      )}
       <PopoverContent
         ref={contentRef}
         tabIndex={-1}
@@ -117,6 +102,8 @@ export function ComposerHistoryPopover({
         className="composer-popover composer-history-popover"
         aria-label={t('composer.history.header')}
         onOpenAutoFocus={(event) => {
+          selectedRef.current = false
+          interactedOutsideRef.current = false
           event.preventDefault()
           if (!isCoarseTouchViewport() && items.length > 0) {
             searchInputRef.current?.focus({ preventScroll: true })
@@ -137,7 +124,7 @@ export function ComposerHistoryPopover({
             event.preventDefault()
             return
           }
-          if (!showTrigger && onReturnFocus?.() === true) {
+          if (anchorRef !== undefined && onReturnFocus()) {
             event.preventDefault()
             return
           }

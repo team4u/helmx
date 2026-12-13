@@ -215,6 +215,8 @@ export function ModelPickerControl({
     isAgentTurnModelEntry(currentModel) || isAgentTurnTierEntry(currentTier, modelsById)
   const rawShortName = formatModelShortName(triggerModel)
   const shortName = rawShortName !== '' ? rawShortName : (placeholderLabel ?? copy.defaultLabel)
+  const modelChars = Array.from(shortName)
+  const suffixLength = Math.min(7, Math.floor(modelChars.length / 3))
   const currentLevels = currentModel?.thinkingLevels ?? currentTier?.thinkingLevels ?? ['off']
   const supportsThinking = showThinkingLevels && currentLevels.some((level) => level !== 'off')
   const displayLevelInput = triggerThinkingInput !== '' ? triggerThinkingInput : (currentTier?.thinkingLevel ?? '')
@@ -308,8 +310,17 @@ export function ModelPickerControl({
               title={buttonTitle}
             >
               {pending ? <HelmxIcon name="loader" size={12} className="spin-slow" /> : null}
-              <span className={labelClassName}>{shortName}</span>
-              {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
+              <span className="composer-model-summary">
+                <span className={labelClassName}>
+                  {isFieldVariant || suffixLength === 0 ? shortName : (
+                    <>
+                      <span className="composer-model-prefix">{modelChars.slice(0, -suffixLength).join('')}</span>
+                      <span>{modelChars.slice(-suffixLength).join('')}</span>
+                    </>
+                  )}
+                </span>
+                {showLevel ? <span className="composer-model-level">· {effectiveLevel}</span> : null}
+              </span>
               {badgeText !== undefined ? (
                 <Badge tone="neutral" className="composer-model-temp-badge">
                   {badgeText}

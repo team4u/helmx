@@ -77,7 +77,7 @@ import { useMobileNavAttention } from './shell/use-attention-indicator.js'
 import { HubUpdateCard } from './shell/HubUpdateCard.js'
 import { HubUpgradedNotice } from './shell/HubUpgradedNotice.js'
 import { useMobileDrawerSwipe } from './shell/use-mobile-drawer-swipe.js'
-import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from './lib/use-media-query.js'
+import { useMaxWidthMediaQuery, useMediaQuery, useMinWidthMediaQuery } from './lib/use-media-query.js'
 import {
   DEFAULT_SPLIT_RATIO,
   hasStoredSplitRatio,
@@ -446,8 +446,9 @@ function HelmxShellInner({
   const mobileKeyboardOpen = useMobileKeyboardOpen(
     isDrawerViewport && authenticated && !homeLandingPending && !focusMode,
   )
+  const shortViewport = useMediaQuery('(max-height: 450px)')
   const showMobileBottomNav =
-    isDrawerViewport && authenticated && !homeLandingPending && !focusMode && !mobileKeyboardOpen
+    isDrawerViewport && !shortViewport && authenticated && !homeLandingPending && !focusMode && !mobileKeyboardOpen
   const preFocusElementRef = useRef<HTMLElement | null>(null)
   const preFocusTestIdRef = useRef<string | null>(null)
   const lastPreFocusElementRef = useRef<HTMLElement | null>(null)

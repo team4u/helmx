@@ -181,7 +181,7 @@ export const composerMessages = {
   'composer.placeholder.workingMobile': { en: 'Steer or queue instructions…', 'zh-CN': '插话或排队指令…' },
   'composer.placeholder.working': {
     en: 'Add notes or type the next instruction (Enter steers · {modEnter} queues)',
-    'zh-CN': '补充说明或输入下一条指令（Enter 插话引导 · {modEnter} 排队发送）',
+    'zh-CN': '补充说明或输入下一条指令（Enter 插话 · {modEnter} 排队）',
   },
 
   // ---- Send / stop controls (busy steering & queueing) ----
@@ -207,13 +207,12 @@ export const composerMessages = {
   'composer.sendControls.send': { en: 'Send', 'zh-CN': '发送' },
   'composer.sendControls.stopExecution': { en: 'Stop the current execution', 'zh-CN': '停止当前执行' },
   'composer.sendControls.stopExecutionTitle': { en: 'Stop the current execution (Esc × 2)', 'zh-CN': '停止当前执行 (Esc × 2)' },
-  'composer.sendControls.steer': { en: 'Steer', 'zh-CN': '插话引导' },
-  'composer.sendControls.steerShort': { en: 'Steer', 'zh-CN': '插话' },
-  'composer.sendControls.queueSend': { en: 'Queue send', 'zh-CN': '排队发送' },
-  'composer.sendControls.steerHint': { en: 'Inject at the next step boundary', 'zh-CN': '下一个步骤边界注入' },
-  'composer.sendControls.steerHintEnter': { en: 'Inject at the next step boundary (Enter)', 'zh-CN': '下一个步骤边界注入（Enter）' },
-  'composer.sendControls.queueHint': { en: 'Handle after the current turn ends', 'zh-CN': '当前回合结束后处理' },
-  'composer.sendControls.queueHintKbd': { en: 'Handle after the current turn ends ({modEnter})', 'zh-CN': '当前回合结束后处理（{modEnter}）' },
+  'composer.sendControls.steer': { en: 'Steer', 'zh-CN': '插话' },
+  'composer.sendControls.queueSend': { en: 'Queue send', 'zh-CN': '排队' },
+  'composer.sendControls.steerHint': { en: 'Inject at the next step boundary', 'zh-CN': '当前步骤结束后发送' },
+  'composer.sendControls.steerHintEnter': { en: 'Inject at the next step boundary (Enter)', 'zh-CN': '当前步骤结束后发送（Enter）' },
+  'composer.sendControls.queueHint': { en: 'Handle after the current turn ends', 'zh-CN': '当前回合结束后发送' },
+  'composer.sendControls.queueHintKbd': { en: 'Handle after the current turn ends ({modEnter})', 'zh-CN': '当前回合结束后发送（{modEnter}）' },
   'composer.sendControls.chooseStrategy': { en: 'Choose a send strategy', 'zh-CN': '选择发送策略' },
   'composer.sendControls.chooseStrategyTitle': { en: 'Choose a send strategy (steer / queue)', 'zh-CN': '选择发送策略（插话 / 排队）' },
 
@@ -562,7 +561,7 @@ export const composerMessages = {
   'composer.queue.header': { en: 'Queued ({count})', 'zh-CN': '待发送队列 ({count})' },
   'composer.queue.toggleExpand': { en: 'Toggle queue list', 'zh-CN': '展开或收起队列' },
   'composer.queue.modeSteer': { en: 'Steer', 'zh-CN': '插话' },
-  'composer.queue.modeFollowUp': { en: 'Queued', 'zh-CN': '排队中' },
+  'composer.queue.modeFollowUp': { en: 'Queued', 'zh-CN': '排队' },
   'composer.queue.modePaused': { en: 'Paused', 'zh-CN': '已暂停' },
   'composer.queue.promoteAction': {
     en: 'Promote to steer',

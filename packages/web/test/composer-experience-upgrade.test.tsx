@@ -37,10 +37,7 @@ import {
   flushPendingComposerInserts,
 } from '../src/conversation/composer-insert-bridge.js'
 import { resolveContextReferenceAction } from '../src/conversation/context-references.js'
-import {
-  formatMiddleEllipsisModelName,
-  isComposerLongDraft,
-} from '../src/conversation/composer-model-layout.js'
+import { isComposerLongDraft } from '../src/conversation/composer-model-layout.js'
 import {
   COMPOSER_DRAFT_KEY,
   COMPOSER_INPUT_HISTORY_KEY,
@@ -574,8 +571,6 @@ describe('composer experience upgrades', () => {
       assert.ok(withdrawn.some((w) => w.sub === '502'))
       assert.ok(store.getNotices().some((n) => n.title.includes('cancelled')))
 
-      // Standalone busy queue button is removed; only Stop + Steer SplitButton render in busy actions
-      assert.ok(m.host.querySelector('.composer-busy-queue-btn') === null)
       assert.ok(m.host.querySelector('.composer-split-main') !== null)
     } finally {
       conversationsApi.promote = origPromote
@@ -1009,52 +1004,10 @@ describe('composer experience upgrades', () => {
     }
   })
 
-  test('model layout yields thinking level first and middle-ellipsizes model name keeping tail while protecting temp badge, plugin pills, and busy controls', async () => {
-    assert.equal(formatMiddleEllipsisModelName('claude-sonnet-4-6', 20), 'claude-sonnet-4-6')
-    assert.equal(formatMiddleEllipsisModelName('claude-sonnet-4-6', 10), 'claud…-4-6')
-    assert.equal(formatMiddleEllipsisModelName('deepseek-v4.1-flash', 13), 'deepsee…flash')
+  test('long drafts have an expand action and the model remains identifiable alongside the temporary badge', async () => {
     assert.equal(isComposerLongDraft('short'), false)
     assert.equal(isComposerLongDraft('a'.repeat(120)), true)
     assert.equal(isComposerLongDraft('1\n2\n3\n4'), true)
-
-    const origClientWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth')
-    const origScrollWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollWidth')
-    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')
-
-    // Simulate a constrained toolbar (e.g. busy [Stop][Steer] + Temp badge + plugin pill):
-    // 1) With thinking level visible: label max width is 90px, full model name needs 140px -> hides level
-    // 2) Still overflowing even after hiding level (say 80px budget): middle-ellipsizes preserving tail
-    // 3) When budget expands to 240px: restores full model name and thinking level
-    let labelBudgetPx = 76
-    let toolbarLeftWidthPx = 220
-    let toolbarLeftUsedPx = 220
-
-    const textPixelWidth = (el: HTMLElement): number => (el.textContent ?? '').length * 8
-    Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.classList?.contains('composer-model-label')) return labelBudgetPx
-        if (this.classList?.contains('composer-toolbar-left')) return toolbarLeftWidthPx
-        return 0
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'scrollWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.classList?.contains('composer-model-label')) return textPixelWidth(this)
-        if (this.classList?.contains('composer-toolbar-left')) return toolbarLeftUsedPx
-        return 0
-      },
-    })
-    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.classList?.contains('composer-model-level')) return 56
-        if (this.classList?.contains('composer-plus-trigger')) return 34
-        if (this.classList?.contains('composer-picker-root')) return 120
-        return 0
-      },
-    })
 
     const conv = makeConv(58, {
       status: 'working',
@@ -1083,37 +1036,16 @@ describe('composer experience upgrades', () => {
     )
     try {
       await waitForComposerEditor(m.host)
-      const toolbar = m.host.querySelector<HTMLElement>('.composer-toolbar')!
       const modelBtn = m.host.querySelector<HTMLButtonElement>('.composer-model-button')!
       const modelLabel = m.host.querySelector<HTMLElement>('.composer-model-label')!
       const tempBadge = m.host.querySelector<HTMLElement>('.composer-model-temp-badge')!
 
-      await waitForCondition(() => toolbar.getAttribute('data-hide-model-level') === 'true')
-      assert.equal(modelLabel.getAttribute('data-middle-truncated'), 'true')
-      assert.ok((modelLabel.textContent ?? '').includes('…'))
-      assert.ok((modelLabel.textContent ?? '').endsWith('4-6'))
+      assert.equal(modelLabel.textContent, 'claude-sonnet-4-6')
       assert.ok(tempBadge !== null && tempBadge.textContent === '临时')
       assert.ok(m.host.querySelector('.composer-abort-button') !== null)
       assert.ok(modelBtn.title.includes('claude-sonnet-4-6'))
       assert.ok((modelBtn.getAttribute('aria-label') ?? '').includes('claude-sonnet-4-6'))
-
-      // Widen available space -> restores both full model name and thinking level
-      labelBudgetPx = 220
-      toolbarLeftWidthPx = 360
-      toolbarLeftUsedPx = 220
-      await act(async () => {
-        window.dispatchEvent(new Event('resize'))
-      })
-      await waitForCondition(() => toolbar.getAttribute('data-hide-model-level') === null)
-      assert.equal(modelLabel.getAttribute('data-middle-truncated'), null)
-      assert.equal(modelLabel.textContent, 'claude-sonnet-4-6')
     } finally {
-      if (origClientWidth) Object.defineProperty(HTMLElement.prototype, 'clientWidth', origClientWidth)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth
-      if (origScrollWidth) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', origScrollWidth)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth
-      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, 'offsetWidth', origOffsetWidth)
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth
       m.unmount()
     }
   })
@@ -1514,21 +1446,20 @@ describe('composer experience upgrades', () => {
 
         const queueBar = mNarrow.host.querySelector<HTMLElement>('.composer-queue-bar')!
         const zhBadges = [...queueBar.querySelectorAll('.composer-queue-badge')].map((el) => el.textContent?.trim())
-        assert.deepEqual(zhBadges, ['排队中', '插话'])
+        assert.deepEqual(zhBadges, ['排队', '插话'])
         assert.equal(queueBar.querySelector('.composer-queue-promote-btn')?.getAttribute('title'), '转为插话')
         assert.equal(queueBar.querySelector('.composer-queue-edit-btn svg')?.classList.contains('lucide-pen-line'), true)
 
         await act(async () => setComposerText(ta, '测试'))
-        assert.ok(mNarrow.host.querySelector('.composer-busy-queue-btn') === null)
         const splitMain = mNarrow.host.querySelector<HTMLButtonElement>('.composer-split-main')!
-        assert.equal(splitMain.getAttribute('title'), '下一个步骤边界注入')
+        assert.equal(splitMain.getAttribute('title'), '当前步骤结束后发送')
         const trigger = mNarrow.host.querySelector<HTMLButtonElement>('.composer-split-trigger')!
         await act(async () => {
           trigger.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
         })
         const dropdown = document.body.querySelector<HTMLElement>('.composer-busy-dropdown-content')!
         assert.equal(dropdown.querySelectorAll('.helmx-kbd').length, 0)
-        assert.equal(dropdown.querySelector('.composer-queue-button')?.getAttribute('title'), '当前回合结束后处理')
+        assert.equal(dropdown.querySelector('.composer-queue-button')?.getAttribute('title'), '当前回合结束后发送')
       } finally {
         mNarrow.unmount()
       }
@@ -1563,8 +1494,8 @@ describe('composer experience upgrades', () => {
         const modeBadge = mDesktop.host.querySelector<HTMLElement>('.composer-mode-badge')
         assert.ok(modeBadge !== null)
         assert.equal(modeBadge.textContent?.trim(), '运行中：Enter 插话 · Ctrl+Enter 排队')
-        assert.match(ta.placeholder, /Enter 插话引导/)
-        assert.match(ta.placeholder, /排队发送/)
+        assert.match(ta.placeholder, /Enter 插话/)
+        assert.match(ta.placeholder, /排队/)
       } finally {
         mDesktop.unmount()
       }

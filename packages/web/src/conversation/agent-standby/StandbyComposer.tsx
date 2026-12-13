@@ -22,8 +22,7 @@ import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
 import { useConversations, useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
-import { SPLIT_NARROW_MAX_WIDTH } from '../../lib/types.js'
-import { useMaxWidthMediaQuery } from '../../lib/use-media-query.js'
+import { useHideKeyboardHints } from '../../lib/use-media-query.js'
 import { formatModShortcut } from '../../shell/shortcuts-model.js'
 import { standbySkillScope } from '../../skills/skill-scope-model.js'
 import { ComposerCommandBanner } from '../ComposerCommandBanner.js'
@@ -45,7 +44,6 @@ import { StandbyModelPicker } from '../StandbyControls.js'
 import {
   clearStandbyDraft,
   getStandbyDraft,
-  isCoarseTouchViewport,
   releaseStandbyAnchor,
   resolveStandbyEffectiveModel,
   setStandbyDraftInputMeta,
@@ -118,8 +116,7 @@ export function StandbyComposer({
   showShortcuts,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
-  const isMobileShell = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
-  const hideShortcutHints = isMobileShell || isCoarseTouchViewport()
+  const hideShortcutHints = useHideKeyboardHints()
   const externalStore = useHelmxExternalStore()
   const { loadConversationArtifacts, openTarget, pushNotice, setActiveModal } = useStoreActions()
   const conversations = useConversations()
@@ -381,7 +378,7 @@ export function StandbyComposer({
     setDraftState,
     ariaLabel: t('composer.standby.firstMessageAria', { name: profile.name || profile.id }),
     placeholder: (mobile) =>
-      mobile || isMobileShell
+      mobile || hideShortcutHints
         ? t('composer.standby.placeholderMobile')
         : t('composer.standby.placeholder', { modV: formatModShortcut('V') }),
     locked: busy,

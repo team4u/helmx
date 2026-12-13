@@ -132,7 +132,7 @@ export function MobileBottomNav({
   )
 
   const tabCount = workspaceTabs.strip.tabs.length
-  const tabCountMeta = useMemo(() => formatMobileNavTabCount(tabCount), [tabCount])
+  const tabCountMeta = formatMobileNavTabCount(tabCount)
   const tabBackgroundStatus = useMemo(
     () =>
       tabCount > 0
@@ -282,7 +282,7 @@ export function MobileBottomNav({
       <button
         type="button"
         className={`mobile-bottom-nav-btn mobile-bottom-nav-tabs${tabSwitcherOpen ? ' active' : ''}${tabCountMeta.empty ? ' is-empty' : ''}`}
-        aria-label={tabsAriaLabel}
+        aria-label={tabBackgroundStatus?.statusLabel ? `${tabsAriaLabel} · ${tabBackgroundStatus.statusLabel}` : tabsAriaLabel}
         aria-pressed={tabSwitcherOpen}
         aria-haspopup="dialog"
         title={tabsAriaLabel}

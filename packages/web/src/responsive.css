@@ -79,7 +79,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .composer-action-label { display: none; }
 }
 @media (max-height: 450px) {
-  .mobile-bottom-nav { display: none !important; }
   .ask-dock {
     max-height: min(56dvh, 240px);
     padding: 8px 10px;

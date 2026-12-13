@@ -193,7 +193,7 @@ describe('composer-keybindings', () => {
 
   function stubMatchMedia(isMobile: boolean): void {
     window.matchMedia = ((media: string) => ({
-      matches: media.includes('max-width: 680px') ? isMobile : false,
+      matches: media.includes('max-width:') && isMobile,
       media,
       onchange: null,
       addListener: () => {},
@@ -526,7 +526,7 @@ describe('composer-keybindings', () => {
         })),
       )
       const busyActions = host.querySelector<HTMLElement>('.composer-busy-actions')!
-      assert.ok(busyActions.querySelector('.composer-busy-queue-btn') === null)
+      assert.equal(busyActions.querySelectorAll('button').length, 3)
       const stopBtn = busyActions.querySelector<HTMLButtonElement>('button.btn-send.composer-abort-button')!
       const splitMain =
         busyActions.querySelector<HTMLButtonElement>(
@@ -848,11 +848,10 @@ describe('composer-keybindings', () => {
     const stopBtn = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-abort-button')!
     const steerBtn = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-split-main')!
     const trigger = zhHost.querySelector<HTMLButtonElement>('.composer-busy-actions button.composer-split-trigger')!
-    assert.ok(zhHost.querySelector('.composer-busy-queue-btn') === null)
     assert.equal(stopBtn.getAttribute('aria-label'), '停止当前执行')
     assert.equal(steerBtn.textContent?.trim(), '插话')
-    assert.equal(steerBtn.getAttribute('aria-label'), '插话引导')
-    assert.equal(steerBtn.getAttribute('title'), '下一个步骤边界注入（Enter）')
+    assert.equal(steerBtn.getAttribute('aria-label'), '插话')
+    assert.equal(steerBtn.getAttribute('title'), '当前步骤结束后发送（Enter）')
 
     await act(async () => {
       stopBtn.click()
@@ -862,9 +861,9 @@ describe('composer-keybindings', () => {
     const dropdown = document.body.querySelector<HTMLElement>('.composer-busy-dropdown-content')!
     const menuItems = [...dropdown.querySelectorAll<HTMLElement>('[role="menuitem"]')]
     assert.equal(menuItems.length, 2)
-    assert.match(menuItems[0]!.textContent ?? '', /插话引导/)
+    assert.match(menuItems[0]!.textContent ?? '', /插话/)
     const queueItem = dropdown.querySelector<HTMLElement>('.composer-queue-button')!
-    assert.match(queueItem.textContent ?? '', /排队发送/)
+    assert.match(queueItem.textContent ?? '', /排队/)
     await actClick(queueItem)
     assert.equal(aborted, 1)
     assert.deepEqual(sent, ['steer', 'followUp'])
