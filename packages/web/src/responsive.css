@@ -147,7 +147,8 @@ button, a, input, select, textarea { touch-action: manipulation; }
     padding-bottom: env(safe-area-inset-bottom);
   }
   .sidebar-open .helmx-sidebar {
-    transform: translateX(0);
+    /* Use transform: none (not translateX(0)) so the portalled position: fixed .toast-overlay inside the drawer aligns to the full viewport instead of clipping to the 296px drawer width. */
+    transform: none;
     visibility: visible;
     pointer-events: auto;
     transition: transform 150ms ease, visibility 0s;

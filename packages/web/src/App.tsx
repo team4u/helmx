@@ -15,6 +15,7 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Button,
   HelmxIcon,
@@ -26,6 +27,7 @@ import {
   Stack,
   StatusLight,
   TooltipProvider,
+  useIsomorphicLayoutEffect,
 } from '@helmx/ui'
 import { AgentStandbyPane } from './conversation/AgentStandbyPane.js'
 import { ConversationPane } from './conversation/ConversationPane.js'
@@ -417,6 +419,15 @@ function HelmxShellInner({
     shellRef.current = node
     setShellEl(node)
   }, [])
+  // Single persistent DOM host for ToastOverlay so moving it into/out of the open mobile
+  // drawer dialog keeps ToastOverlay mounted once (preserving in-flight actions and timers).
+  const toastPortalHostRef = useRef<HTMLDivElement | null>(null)
+  if (toastPortalHostRef.current === null && typeof document !== 'undefined') {
+    const host = document.createElement('div')
+    host.className = 'helmx-toast-portal-host'
+    toastPortalHostRef.current = host
+  }
+  const toastPortalHost = toastPortalHostRef.current
   const panesRef = useRef<HTMLDivElement | null>(null)
   const primaryPaneRef = useRef<HTMLDivElement | null>(null)
   const rightPaneRef = useRef<HTMLDivElement | null>(null)
@@ -774,6 +785,19 @@ function HelmxShellInner({
     if (wasOpen) restoreMobileToggleFocusIfEligible()
   }, [isMobileDrawerOpen, restoreMobileToggleFocusIfEligible])
 
+  useIsomorphicLayoutEffect(() => {
+    if (shellEl === null || toastPortalHost === null || isMobileDrawerOpen) return
+    if (toastPortalHost.parentElement !== shellEl) {
+      shellEl.appendChild(toastPortalHost)
+    }
+  }, [shellEl, toastPortalHost, isMobileDrawerOpen])
+
+  useEffect(() => {
+    return () => {
+      toastPortalHost?.remove()
+    }
+  }, [toastPortalHost])
+
   if (!authReady) {
     return (
       <div className="app-loading-screen">
@@ -860,6 +884,7 @@ function HelmxShellInner({
           drawerOpen={sidebarOpen}
           sidebarRef={sidebarRef}
           portalContainer={shellEl}
+          toastPortalHost={toastPortalHost}
           onClose={closeMobileSidebar}
           onNavigateClose={closeMobileSidebarFromNavigation}
           onCloseAutoFocus={handleMobileDrawerCloseAutoFocus}
@@ -1005,7 +1030,7 @@ function HelmxShellInner({
           </Suspense>
         )}
 
-        <ToastOverlay />
+        {toastPortalHost !== null ? createPortal(<ToastOverlay />, toastPortalHost) : <ToastOverlay />}
       </div>
     </ModalWindowProvider>
   )

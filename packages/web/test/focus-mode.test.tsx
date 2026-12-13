@@ -4,7 +4,6 @@ import { afterEach, describe, test } from 'vitest'
 import { act } from 'react'
 import type { PluginUiContribution } from '@helmx/protocol'
 import { clearComposerDirty, setComposerDirty } from '../src/conversation/composer-dirty.js'
-import { groupUiContributions } from '../src/lib/types.js'
 import {
   captureFocusModeSnapshot,
   enterFocusModePatch,

@@ -147,7 +147,9 @@ async function withMobileApp(
           },
           { match: '/api/nodes', respond: [{ id: 'local', kind: 'local', online: true }] },
         ]
-      : []),
+      : [
+          { match: '/api/models', respond: { models: [], thinkingLevels: ['off'] } },
+        ]),
     ...(opts.extraRoutes ?? []),
   ]
   const fetchStub = stubFetchJson(routes, { fallback: [] })
@@ -932,6 +934,224 @@ test('App mobile hamburger attention dot: prioritizes unread done over running a
       await act(async () => window.dispatchEvent(new HashChangeEvent('hashchange')))
       await waitForCondition(() => container.querySelector('.mobile-nav-dot[data-tone="working"]') !== null)
       assert.ok(toggleBtn.querySelector('.helmx-status-light.mobile-nav-dot[data-tone="working"]') !== null)
+    },
+  )
+})
+
+test('mobile sidebar drawer: Undo toast stays inside Radix modal FocusScope without aria-hidden, supports Tab/Enter/Escape priority, swipe guard, and survives drawer close/reopen without remount', async () => {
+  let seq = 1
+  let currentConv = makeConversation({
+    id: 7,
+    title: '待归档会话',
+    status: 'done',
+    tags: [],
+    stateChangeSeq: 1,
+    completionSeq: 1,
+    createdAt: 1000,
+    updatedAt: 1000,
+  })
+  const patchPayloads: Array<{ tags?: string[]; expectedStateSeq?: number }> = []
+  let pushEvent: ((chunk: Uint8Array) => void) | null = null
+
+  const assertNoHiddenAncestor = (el: HTMLElement): void => {
+    let cur: HTMLElement | null = el
+    while (cur !== null && cur !== document.body) {
+      assert.equal(cur.getAttribute('aria-hidden'), null, `ancestor ${cur.className || cur.tagName} must not be aria-hidden`)
+      assert.equal(cur.getAttribute('data-aria-hidden'), null, `ancestor ${cur.className || cur.tagName} must not have data-aria-hidden`)
+      assert.equal(cur.hasAttribute('inert'), false, `ancestor ${cur.className || cur.tagName} must not be inert`)
+      cur = cur.parentElement
+    }
+  }
+
+  const triggerRowArchive = async (sidebar: HTMLElement): Promise<void> => {
+    await waitForCondition(() => sidebar.querySelector<HTMLButtonElement>('.nav-item-row-actions button') !== null)
+    const moreBtn = sidebar.querySelector<HTMLButtonElement>('.nav-item-row-actions button')!
+    assert.ok(moreBtn !== null, 'row more actions button must exist')
+    await act(async () => {
+      moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+    })
+    await waitForCondition(() =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].some((item) =>
+        /Archive|归档/i.test(item.textContent ?? ''),
+      ),
+    )
+    const archiveItem = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) =>
+      /Archive|归档/i.test(item.textContent ?? ''),
+    )!
+    await actClick(archiveItem)
+    await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay] .toast-custom-action-btn') !== null)
+  }
+
+  await withMobileApp(
+    {
+      bootId: 'test-mobile-drawer-toast',
+      conversations: [currentConv],
+      appProps: { connectionBannerDelayMs: 60_000 },
+      onSseSend: (send) => { pushEvent = send },
+      extraRoutes: [
+        {
+          match: /^\/api\/conversations\/7(?:\?|$)/,
+          method: 'PATCH',
+          respond: ({ init }: RecordedFetchCall) => {
+            const body = JSON.parse(String(init?.body ?? '{}')) as { tags?: string[]; expectedStateSeq?: number }
+            patchPayloads.push(body)
+            seq += 1
+            currentConv = {
+              ...currentConv,
+              tags: Array.isArray(body.tags) ? body.tags : currentConv.tags,
+              stateChangeSeq: seq,
+              updatedAt: 1000 + seq * 100,
+            }
+            pushEvent?.(
+              encoder.encode(
+                `event: conversation.upsert\ndata: ${JSON.stringify(
+                  { seq, event: { type: 'conversation.upsert', conversation: currentConv } },
+                )}\n\n`,
+              ),
+            )
+            return currentConv
+          },
+        },
+      ],
+    },
+    async ({ container }) => {
+      await waitForCondition(() => container.querySelector('.helmx-shell') !== null)
+      const shell = container.querySelector<HTMLElement>('.helmx-shell')!
+      const main = container.querySelector<HTMLElement>('main.helmx-main-stage')!
+      const toggleBtn = container.querySelector<HTMLButtonElement>('.mobile-nav-toggle')!
+      const getSidebar = (): HTMLElement => container.querySelector<HTMLElement>('.helmx-sidebar')!
+
+      // 1. Open mobile drawer -> archive conversation -> Undo toast mounts inside modal FocusScope with zero aria-hidden
+      await actClick(toggleBtn)
+      let sidebar = getSidebar()
+      assert.equal(sidebar.getAttribute('role'), 'dialog')
+      assert.equal(sidebar.getAttribute('aria-modal'), 'true')
+      assert.ok(main.hasAttribute('inert') && main.getAttribute('aria-hidden') === 'true')
+
+      await triggerRowArchive(sidebar)
+      assert.equal(document.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
+      const toastOverlay = container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+      const toastItem = toastOverlay.querySelector<HTMLElement>('.toast-item')!
+      const undoBtn = toastOverlay.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+      const toastCloseBtn = toastOverlay.querySelector<HTMLButtonElement>('.toast-close-btn')!
+      assert.ok(sidebar.contains(toastOverlay))
+      assertNoHiddenAncestor(toastOverlay)
+      assert.equal(toastItem.getAttribute('data-swipe-ignore'), 'true')
+      assert.equal(document.body.style.pointerEvents, 'none')
+      assert.equal(sidebar.style.pointerEvents, 'auto')
+      assert.ok(main.hasAttribute('inert') && main.getAttribute('aria-hidden') === 'true')
+
+      // 2. Swiping left on the toast card must not dismiss the mobile drawer
+      await act(async () => swipe(toastItem, [[240, 80], [210, 81], [140, 82]], 200))
+      assert.ok(shell.classList.contains('sidebar-open'))
+
+      // 3. FocusScope keeps focus on Undo button and Tab cycles cleanly between drawer and toast buttons without escaping to main
+      await act(async () => { undoBtn.focus() })
+      assert.ok(document.activeElement === undoBtn)
+      const focusableButtons = Array.from(sidebar.querySelectorAll<HTMLElement>('button:not([disabled])')).filter((el) => {
+        if (el.tabIndex < 0) return false
+        const s = getComputedStyle(el)
+        return s.display !== 'none' && s.visibility !== 'hidden'
+      })
+      const firstBtn = focusableButtons[0]!
+      const lastBtn = focusableButtons[focusableButtons.length - 1]!
+      assert.ok(lastBtn === toastCloseBtn)
+      await act(async () => { toastCloseBtn.focus() })
+      const wrapForward = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      await act(async () => { toastCloseBtn.dispatchEvent(wrapForward) })
+      assert.equal(wrapForward.defaultPrevented, true)
+      assert.ok(document.activeElement === firstBtn)
+      const wrapBack = new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true })
+      await act(async () => { firstBtn.dispatchEvent(wrapBack) })
+      assert.equal(wrapBack.defaultPrevented, true)
+      assert.ok(document.activeElement === toastCloseBtn)
+
+      // 4. Triggering Undo restores tags, replaces Undo action toast with confirmation notice, and keeps mobile drawer open
+      await act(async () => { undoBtn.focus() })
+      await actClick(undoBtn)
+      await waitForCondition(() =>
+        patchPayloads.length === 2 &&
+        document.querySelector('[data-helmx-toast-overlay] .toast-custom-action-btn') === null,
+      )
+      assert.ok(shell.classList.contains('sidebar-open'))
+      assert.deepEqual(patchPayloads[1]?.tags, [])
+      assert.ok(main.hasAttribute('inert') && main.getAttribute('aria-hidden') === 'true')
+      // Dismiss the post-undo confirmation toast cleanly before Step 5
+      const postUndoCloseBtn = container.querySelector<HTMLButtonElement>('[data-helmx-toast-overlay] .toast-close-btn')
+      if (postUndoCloseBtn !== null) {
+        await actClick(postUndoCloseBtn)
+        await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay]') === null)
+      }
+
+      // 5. Escape priority: focused toast dismisses first without closing the drawer; second Escape closes drawer
+      await triggerRowArchive(sidebar)
+      const secondUndoBtn = container.querySelector<HTMLButtonElement>('[data-helmx-toast-overlay] .toast-custom-action-btn')!
+      await act(async () => { secondUndoBtn.focus() })
+      assert.ok(document.activeElement === secondUndoBtn)
+      const escToast = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => { secondUndoBtn.dispatchEvent(escToast) })
+      assert.equal(escToast.defaultPrevented, true)
+      await waitForCondition(() => document.querySelector('[data-helmx-toast-overlay]') === null)
+      assert.ok(shell.classList.contains('sidebar-open'))
+      assert.ok(document.activeElement === sidebar)
+
+      // Restore #7 so we can archive again for close/reopen persistence verification
+      patchPayloads.length = 0
+      seq += 1
+      currentConv = { ...currentConv, tags: [], stateChangeSeq: seq, updatedAt: 1000 + seq * 100 }
+      await act(async () => {
+        pushEvent?.(
+          encoder.encode(
+            `event: conversation.upsert\ndata: ${JSON.stringify(
+              { seq, event: { type: 'conversation.upsert', conversation: currentConv } },
+            )}\n\n`,
+          ),
+        )
+      })
+      await waitForCondition(() => sidebar.querySelector('.nav-item-row-actions button') !== null)
+
+      // 6. Drawer backdrop close + reopen preserves exact same Toast DOM node (no remount, no duplicate) and Undo still works
+      await triggerRowArchive(sidebar)
+      const persistedOverlay = container.querySelector<HTMLElement>('[data-helmx-toast-overlay]')!
+      const persistedItem = persistedOverlay.querySelector<HTMLElement>('.toast-item')!
+      const backdrop = container.querySelector<HTMLElement>('.sidebar-backdrop')!
+      await act(async () => {
+        backdrop.dispatchEvent(new PointerEvent('pointerdown',
+          { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
+      })
+      await actClick(backdrop)
+      assert.ok(!shell.classList.contains('sidebar-open'))
+      assert.ok(document.activeElement === toggleBtn)
+      assert.equal(document.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
+      assert.ok(persistedOverlay.isConnected && container.querySelector('[data-helmx-toast-overlay]') === persistedOverlay)
+      assert.ok(persistedItem.isConnected && container.querySelector('.toast-item') === persistedItem)
+      assert.ok(shell.contains(persistedOverlay))
+      assertNoHiddenAncestor(persistedOverlay)
+
+      await actClick(toggleBtn)
+      sidebar = getSidebar()
+      assert.ok(shell.classList.contains('sidebar-open'))
+      assert.equal(document.querySelectorAll('[data-helmx-toast-overlay]').length, 1)
+      assert.ok(container.querySelector('[data-helmx-toast-overlay]') === persistedOverlay)
+      assert.ok(container.querySelector('.toast-item') === persistedItem)
+      assert.ok(sidebar.contains(persistedOverlay))
+      assertNoHiddenAncestor(persistedOverlay)
+
+      const persistedUndoBtn = persistedItem.querySelector<HTMLButtonElement>('.toast-custom-action-btn')!
+      await actClick(persistedUndoBtn)
+      await waitForCondition(() =>
+        patchPayloads.length === 2 &&
+        document.querySelector('[data-helmx-toast-overlay] .toast-custom-action-btn') === null,
+      )
+      assert.deepEqual(patchPayloads[1]?.tags, [])
+
+      // 7. Escape on drawer (outside toast) closes drawer and restores focus to hamburger toggle
+      await act(async () => { sidebar.focus() })
+      const escDrawer = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+      await act(async () => { sidebar.dispatchEvent(escDrawer) })
+      assert.equal(escDrawer.defaultPrevented, true)
+      assert.ok(!shell.classList.contains('sidebar-open'))
+      assert.ok(document.activeElement === toggleBtn)
     },
   )
 })

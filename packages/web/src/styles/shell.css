@@ -4,6 +4,8 @@
 
 .helmx-shell { display: flex; width: 100vw; height: 100dvh; overflow: hidden; background: var(--bg); }
 .helmx-shell.is-resizing-sidebar { user-select: none; cursor: col-resize; }
+/* Persistent ToastOverlay portal wrapper; display: contents prevents flex layout side-effects in shell/drawer. */
+.helmx-toast-portal-host { display: contents; }
 
 .helmx-sidebar {
   --helmx-sidebar-width: 296px;
