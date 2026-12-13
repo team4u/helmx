@@ -10,7 +10,8 @@ import {
   describeStepGroup,
   extractToolTargetLabel,
   groupTurnRenderSegments,
-  resolveWorkbenchTabIdBySpecId,
+  resolveBatchableTaskKind,
+  resolveChangesWorkbenchTabId,
   shouldFlattenSingleToolRun,
   summarizeToolCollection,
   summarizeTurnExecution,
@@ -80,6 +81,23 @@ test('summarizeToolCollection：仅依真实并发/重叠事实标并行，顺�
   assert.equal(sequential.cumulativeDurationMs, 350)
   assert.equal(sequential.wallDurationMs, 350)
 
+  // 2b. Sequential tools sharing startedAt in one assistant message with missing or 0ms duration => NOT parallel
+  const sameStartNoDuration = summarizeToolCollection([
+    trace({ key: '1', toolName: 'read', startedAt: t0, input: { path: 'a.ts' } }),
+    trace({ key: '2', toolName: 'read', startedAt: t0, durationMs: 0, endedAt: t0, input: { path: 'b.ts' } }),
+  ])
+  assert.equal(sameStartNoDuration.isParallel, false)
+
+  // 2c. Non-empty sensitive keys are omitted from folded summary labels
+  assert.equal(
+    extractToolTargetLabel(trace({ toolName: 'http_call', input: { token: 'sk-live-secret', endpoint: '/v1/ping' } })),
+    'endpoint=/v1/ping',
+  )
+  assert.equal(
+    extractToolTargetLabel(trace({ toolName: 'http_call', input: { apiKey: 'secret-key', password: 'pw' } })),
+    '',
+  )
+
   // 3. 2+ running tools concurrently => parallel
   const concurrentRunning = summarizeToolCollection([
     trace({ key: '1', toolName: 'bash', status: 'running', input: { command: 'pnpm test' } }),
@@ -129,28 +147,62 @@ test('buildStepGroupNodes：连续同名工具折叠为 tool-run，思考与异�
   assert.equal(shouldFlattenSingleToolRun(onlyReads), true)
 })
 
-test('groupTurnRenderSegments：连续 ≥2 个独立 toolView 成批，单个 toolView 与 ask_user 保持独立', () => {
+test('groupTurnRenderSegments：仅真实子任务/协作派发成批且异类不混批，非派发 toolView 卡保持独立', () => {
   const subView = {
     pluginId: 'builtin:workflow',
     spec: { id: 'subagent-card', toolNames: ['subagent'], replaceRow: true, client: { module: 'index.tsx', export: 'SubagentToolView' } },
   }
+  const stepsView = {
+    pluginId: 'builtin:steps',
+    spec: { id: 'steps-tool-row', toolNames: ['update_steps'], replaceRow: true, client: { module: 'index.tsx', export: 'StepsToolRow' } },
+  }
+  const planView = {
+    pluginId: 'builtin:plan',
+    spec: { id: 'plan-tool-row', toolNames: ['plan_propose'], replaceRow: true, client: { module: 'index.tsx', export: 'PlanToolRow' } },
+  }
+  const swarmBoardView = {
+    pluginId: 'builtin:swarm',
+    spec: { id: 'swarm-tool-trace', toolNames: ['swarm_board_read', 'swarm_dispatch_worker'], replaceRow: true, client: { module: 'conversation.tsx', export: 'SwarmToolView' } },
+  }
   const segments: AssistantSegment[] = [
+    { kind: 'tool', key: 'tool:step1', tool: trace({ key: 'tool:step1', toolName: 'update_steps', toolView: stepsView }) },
+    { kind: 'tool', key: 'tool:plan1', tool: trace({ key: 'tool:plan1', toolName: 'plan_propose', toolView: planView }) },
+    { kind: 'tool', key: 'tool:board1', tool: trace({ key: 'tool:board1', toolName: 'swarm_board_read', toolView: swarmBoardView }) },
     { kind: 'tool', key: 'tool:s1', tool: trace({ key: 'tool:s1', toolName: 'subagent', toolView: subView, input: { name: 'Worker A' } }) },
     { kind: 'tool', key: 'tool:s2', tool: trace({ key: 'tool:s2', toolName: 'subagent', toolView: subView, input: { name: 'Worker B' } }) },
+    { kind: 'tool', key: 'tool:sw1', tool: trace({ key: 'tool:sw1', toolName: 'swarm_dispatch_worker', toolView: swarmBoardView, input: { name: 'reading' } }) },
+    { kind: 'tool', key: 'tool:sw2', tool: trace({ key: 'tool:sw2', toolName: 'swarm_dispatch_worker', toolView: swarmBoardView, input: { name: 'bench' } }) },
     { kind: 'tool', key: 'tool:ask', tool: trace({ key: 'tool:ask', toolName: 'ask_user', input: { title: 'Confirm?' } }) },
     { kind: 'tool', key: 'tool:s3', tool: trace({ key: 'tool:s3', toolName: 'subagent', toolView: subView, input: { name: 'Worker C' } }) },
     { kind: 'text', key: 'text:1', text: 'Done.' },
   ]
+  assert.equal(resolveBatchableTaskKind(segments[0]!.kind === 'tool' ? segments[0]!.tool : trace()), undefined)
+  assert.equal(resolveBatchableTaskKind(segments[2]!.kind === 'tool' ? segments[2]!.tool : trace()), undefined)
+  assert.equal(resolveBatchableTaskKind(segments[3]!.kind === 'tool' ? segments[3]!.tool : trace()), 'subagent')
+  assert.equal(resolveBatchableTaskKind(segments[5]!.kind === 'tool' ? segments[5]!.tool : trace()), 'swarm-dispatch')
+
   const blocks = groupTurnRenderSegments(segments)
-  assert.equal(blocks.length, 4)
-  assert.equal(blocks[0]!.kind, 'tool-batch')
-  if (blocks[0]!.kind === 'tool-batch') {
-    assert.equal(blocks[0]!.tools.length, 2)
-    assert.equal(blocks[0]!.summary.targetsPreview, 'Worker A, Worker B')
-  }
+  assert.equal(blocks.length, 8)
+  // update_steps / plan_propose / swarm_board_read stay standalone
+  assert.equal(blocks[0]!.kind, 'tool')
   assert.equal(blocks[1]!.kind, 'tool')
   assert.equal(blocks[2]!.kind, 'tool')
-  assert.equal(blocks[3]!.kind, 'text')
+  // 2 subagents batch together; 2 swarm_dispatch_worker batch separately without mixing
+  assert.equal(blocks[3]!.kind, 'tool-batch')
+  if (blocks[3]!.kind === 'tool-batch') {
+    assert.equal(blocks[3]!.batchKind, 'subagent')
+    assert.equal(blocks[3]!.tools.length, 2)
+    assert.equal(blocks[3]!.summary.targetsPreview, 'Worker A, Worker B')
+  }
+  assert.equal(blocks[4]!.kind, 'tool-batch')
+  if (blocks[4]!.kind === 'tool-batch') {
+    assert.equal(blocks[4]!.batchKind, 'swarm-dispatch')
+    assert.equal(blocks[4]!.tools.length, 2)
+    assert.equal(blocks[4]!.summary.targetsPreview, '@reading, @bench')
+  }
+  assert.equal(blocks[5]!.kind, 'tool')
+  assert.equal(blocks[6]!.kind, 'tool')
+  assert.equal(blocks[7]!.kind, 'text')
 })
 
 test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal，开放多轮不伪造总进度', () => {
@@ -166,19 +218,20 @@ test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal�
   assert.equal(openEnded.hasKnownBatchTotal, false)
   assert.equal(openEnded.summaryText, 'bash: rg foo')
 
-  // Fixed parallel batch (no thinking, 2 concurrent tools) => honest known denominator
+  // Fixed parallel batch (no thinking, evidenced overlapping/concurrent tools) => honest known denominator
   const t0 = 1_700_000_000_000
   const fixedBatch = describeStepGroup(
     [
       { kind: 'tool', tool: trace({ key: 't1', toolName: 'read', status: 'done', startedAt: t0, durationMs: 50, endedAt: t0 + 50, input: { path: 'a.ts' } }) },
-      { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
+      { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'done', startedAt: t0, durationMs: 60, endedAt: t0 + 60, input: { path: 'b.ts' } }) },
+      { kind: 'tool', tool: trace({ key: 't3', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'c.ts' } }) },
     ],
     true,
     enT,
   )
   assert.equal(fixedBatch.hasKnownBatchTotal, true)
   assert.equal(fixedBatch.toolSummary.isParallel, true)
-  assert.equal(fixedBatch.summaryText, 'read: b.ts')
+  assert.equal(fixedBatch.summaryText, 'read: c.ts')
 
   // Settled failure highlights failed tool name in summary
   const settledErr = describeStepGroup(
@@ -192,7 +245,7 @@ test('describeStepGroup：仅在固定并行派发批次设 hasKnownBatchTotal�
   assert.equal(settledErr.summaryText, 'bash failed · read · bash')
 })
 
-test('summarizeTurnTouchedFiles & summarizeTurnExecution & resolveWorkbenchTabIdBySpecId', () => {
+test('summarizeTurnTouchedFiles & summarizeTurnExecution & resolveChangesWorkbenchTabId', () => {
   const files: TurnTouchedFile[] = [
     { conversationId: 1, path: 'a.ts', displayPath: 'a.ts', outsideCwd: false, kind: 'edit', addedLines: 5, removedLines: 2 },
     { conversationId: 1, path: 'b.ts', displayPath: 'b.ts', outsideCwd: false, kind: 'write', lineCount: 20 },
@@ -225,12 +278,28 @@ test('summarizeTurnTouchedFiles & summarizeTurnExecution & resolveWorkbenchTabId
     hasFinalText: true,
   })
 
+  // Decoy plugin reusing spec.id === 'changes' without workspace inspection actions or panel semantics is ignored
   assert.equal(
-    resolveWorkbenchTabIdBySpecId(
-      { workbenchPanels: [{ pluginId: 'builtin:changes', spec: { id: 'changes' } }] },
-      'changes',
+    resolveChangesWorkbenchTabId(
+      {
+        workbenchPanels: [
+          { pluginId: 'thirdparty:decoy', spec: { id: 'changes', icon: 'puzzle', layout: 'padded', preferredWidth: 'compact' } },
+          { pluginId: 'custom:diff-viewer', spec: { id: 'changes', icon: 'file-diff', layout: 'full-bleed', preferredWidth: 'wide' } },
+        ],
+      },
+      [
+        { id: 'thirdparty:decoy', enabled: true, actions: [] },
+        { id: 'custom:diff-viewer', enabled: true, actions: ['inspect_workspace', 'inspect_workspace_file'] },
+      ],
     ),
-    'plugin:builtin:changes/changes',
+    'plugin:custom:diff-viewer/changes',
   )
-  assert.equal(resolveWorkbenchTabIdBySpecId({ workbenchPanels: [] }, 'changes'), undefined)
+  assert.equal(
+    resolveChangesWorkbenchTabId(
+      { workbenchPanels: [{ pluginId: 'thirdparty:decoy', spec: { id: 'changes' } }] },
+      [{ id: 'thirdparty:decoy', enabled: true, actions: [] }],
+    ),
+    undefined,
+  )
+  assert.equal(resolveChangesWorkbenchTabId({ workbenchPanels: [] }, []), undefined)
 })

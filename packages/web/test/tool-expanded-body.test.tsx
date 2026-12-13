@@ -32,7 +32,7 @@ const { ToolExpandedBody } = await import('../src/conversation/ToolExpandedBody.
 const { TraceRow, StepGroup } = await import('../src/conversation/TimelineRows.js')
 const { AssistantTurnView } = await import('../src/conversation/AssistantTurn.js')
 const { useTurnTouchedFiles } = await import('../src/conversation/turn-touched-files-context.js')
-const { bashBodyData } = await import('../src/conversation/tool-body-model.js')
+const { bashBodyData, inputKvEntries } = await import('../src/conversation/tool-body-model.js')
 
 const store = makeTestStore()
 const modalCalls: Array<{ kind: string; artifactId?: string }> = []
@@ -1593,12 +1593,26 @@ test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大�
   const workbenchCalls: Array<{ tab?: string; conversationId?: number; params?: Record<string, unknown> }> = []
   const subStore = makeTestStore({
     locale: 'en',
-    plugins: [makePlugin({ id: 'demo:subtasks', name: 'Subtasks', clientHashes: { 'index.tsx': 'h1' } })],
+    plugins: [
+      makePlugin({ id: 'demo:subtasks', name: 'Subtasks', clientHashes: { 'index.tsx': 'h1' } }),
+      makePlugin({
+        id: 'builtin:changes',
+        name: 'Changes',
+        actions: ['inspect_workspace', 'inspect_workspace_file'],
+      }),
+    ],
     uiContributions: [
       {
         pluginId: 'builtin:changes',
         surface: 'workbench.panel',
-        spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, client: { module: 'index.tsx', export: 'X' } },
+        spec: {
+          id: 'changes',
+          label: { en: 'Changes', 'zh-CN': '变更' },
+          icon: 'file-diff',
+          layout: 'full-bleed',
+          preferredWidth: 'wide',
+          client: { module: 'index.tsx', export: 'X' },
+        },
       },
     ],
   })
@@ -1720,12 +1734,22 @@ test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大�
       },
     )
 
-    // 5. 未启用 builtin:changes 时不显示「查看变更」按钮（零幻影入口）
-    const noChangesStore = makeTestStore({ locale: 'en' })
+    // 5. 未启用 builtin:changes 或仅有无能力声明的同名 decoy changes 面板时均不显示「查看变更」（防误路由）
+    const decoyChangesStore = makeTestStore({
+      locale: 'en',
+      plugins: [makePlugin({ id: 'thirdparty:decoy', name: 'Fake Changes', actions: [] })],
+      uiContributions: [
+        {
+          pluginId: 'thirdparty:decoy',
+          surface: 'workbench.panel',
+          spec: { id: 'changes', label: { en: 'Changes', 'zh-CN': '变更' }, client: { module: 'index.tsx', export: 'Fake' } },
+        },
+      ],
+    })
     await withMountedRoot(
       e(
         HostStoreProviders,
-        { value: noChangesStore },
+        { value: decoyChangesStore },
         e(AssistantTurnView, { turn: makeSubTurn(false), conversation: conv, onForkFromHere: async () => {} }),
       ),
       async ({ host }) => {
@@ -1766,4 +1790,138 @@ test('TurnTouchedFilesContext：缺省返回空数组，Provider 内可读当前
   await withMountedRoot(e(Probe), async ({ host }) => {
     assert.equal(host.querySelector('[data-probe]')?.getAttribute('data-probe'), '')
   })
+})
+
+test('回归：非派发 toolView 卡不折叠进子任务批、0ms 同起顺序调用不误标并行、失败批次不挂绿色 ok、原始数据默认折叠且敏感入参脱敏', async () => {
+  resetPluginClientCache()
+  seedPluginClientModule('demo:cards', 'index.tsx', {
+    CardRow: (props: Record<string, unknown>) =>
+      e(TimelineRow, {
+        title: String(props['toolName']),
+        icon: 'bot',
+        summary: String(props['status']),
+        disclosure: props['disclosure'] as ToolViewProps['disclosure'],
+        statusLight: e(StatusLight, {
+          status: props['status'] === 'error' ? 'failed' : 'done',
+          label: String(props['status']),
+        }),
+      }),
+  })
+  const cardStore = makeTestStore({
+    locale: 'en',
+    plugins: [makePlugin({ id: 'demo:cards', name: 'Cards', clientHashes: { 'index.tsx': 'h1' } })],
+  })
+  const makeCardView = (toolNames: string[]) => ({
+    pluginId: 'demo:cards',
+    spec: { id: `card-${toolNames[0]}`, toolNames, replaceRow: true, client: { module: 'index.tsx', export: 'CardRow' } },
+  })
+  const conv = makeConversation({ id: 22, status: 'idle', cwd: '/repo' })
+  const t0 = 1_700_000_000_000
+
+  const turn: Parameters<typeof AssistantTurnView>[0]['turn'] = {
+    kind: 'assistant',
+    key: 'turn:22',
+    entryIds: ['2201'],
+    live: false,
+    segments: [
+      // 非派发工具（update_steps / plan_propose / swarm_board_read / swarm_board_post）必须保持独立
+      { kind: 'tool', key: 'tool:steps', tool: trace({ key: 'tool:steps', toolName: 'update_steps', toolView: makeCardView(['update_steps']) }) },
+      { kind: 'tool', key: 'tool:plan', tool: trace({ key: 'tool:plan', toolName: 'plan_propose', toolView: makeCardView(['plan_propose']) }) },
+      { kind: 'tool', key: 'tool:bread', tool: trace({ key: 'tool:bread', toolName: 'swarm_board_read', toolView: makeCardView(['swarm_board_read']) }) },
+      { kind: 'tool', key: 'tool:bpost', tool: trace({ key: 'tool:bpost', toolName: 'swarm_board_post', toolView: makeCardView(['swarm_board_post']) }) },
+      // 同消息顺序子任务（无 durationMs / 0ms + 1 失败 1 成功）：不误标并行，展开态计数不为 badge-ok
+      {
+        kind: 'tool',
+        key: 'tool:sub1',
+        tool: trace({
+          key: 'tool:sub1',
+          toolName: 'subagent',
+          status: 'done',
+          startedAt: t0,
+          durationMs: 0,
+          endedAt: t0,
+          input: { name: 'Alpha' },
+          toolView: makeCardView(['subagent']),
+        }),
+      },
+      {
+        kind: 'tool',
+        key: 'tool:sub2',
+        tool: trace({
+          key: 'tool:sub2',
+          toolName: 'subagent',
+          status: 'error',
+          isError: true,
+          startedAt: t0,
+          input: { name: 'Beta' },
+          toolView: makeCardView(['subagent']),
+        }),
+      },
+      // 失败通用工具：折叠摘要隐藏敏感键，KV 脱敏，且 Raw data 保持默认收起由用户主动展开
+      {
+        kind: 'step-group',
+        key: 'group:g1',
+        stepCount: 1,
+        steps: [
+          {
+            kind: 'tool',
+            tool: trace({
+              key: 'tool:gen-err',
+              toolName: 'webhook_call',
+              status: 'error',
+              isError: true,
+              input: { token: 'super-secret-token', apiKey: 'sk-abc', endpoint: '/hooks/build' },
+              resultText: undefined,
+            }),
+          },
+        ],
+      },
+    ],
+  }
+
+  try {
+    await withMountedRoot(
+      e(
+        HostStoreProviders,
+        { value: cardStore },
+        e(AssistantTurnView, { turn, conversation: conv, onForkFromHere: async () => {} }),
+      ),
+      async ({ host }) => {
+        // 1. 仅真实 subagent 形成 1 个批处理组，步骤/计划/看板卡不进批
+        const batches = host.querySelectorAll('.trace-subtask-batch')
+        assert.equal(batches.length, 1)
+        const batchHeader = batches[0]!.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
+        assert.equal(batchHeader.getAttribute('aria-expanded'), 'true')
+        assert.match(batchHeader.textContent ?? '', /Subtasks \(2\)/)
+        assert.doesNotMatch(batchHeader.textContent ?? '', /Parallel/)
+        // 展开含错误态计数徽标不得是绿色 ok
+        assert.ok(batchHeader.querySelector('.badge-ok') === null)
+        assert.equal(batchHeader.querySelector('.badge-err')?.textContent, '1/2')
+
+        // 2. 敏感参数不得上浮进外层摘要，Raw data 默认收起
+        assert.doesNotMatch(host.textContent ?? '', /super-secret-token/)
+        assert.doesNotMatch(host.textContent ?? '', /sk-abc/)
+        assert.match(host.textContent ?? '', /endpoint=\/hooks\/build/)
+        const rawToggles = [...host.querySelectorAll<HTMLButtonElement>('button.btn-inline')].filter(
+          (b) => b.textContent?.includes('Raw data'),
+        )
+        assert.ok(rawToggles.length >= 1)
+        for (const toggle of rawToggles) {
+          assert.equal(toggle.getAttribute('aria-expanded'), 'false')
+        }
+      },
+    )
+
+    assert.deepEqual(
+      inputKvEntries({ token: 'secret-tok', password: 'pw', maxTokens: 500, endpoint: '/ok' }),
+      [
+        { key: 'token', value: '[REDACTED]', block: false },
+        { key: 'password', value: '[REDACTED]', block: false },
+        { key: 'maxTokens', value: '500', block: false },
+        { key: 'endpoint', value: '/ok', block: false },
+      ],
+    )
+  } finally {
+    resetPluginClientCache()
+  }
 })

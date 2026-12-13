@@ -25,6 +25,7 @@ import {
   buildStepGroupNodes,
   describeStepGroup,
   shouldFlattenSingleToolRun,
+  type StandaloneTaskBatchKind,
   type StepGroupNode,
   type ToolCollectionSummary,
 } from './tool-execution-model.js'
@@ -364,11 +365,13 @@ function RepeatedToolRunRow({
 }
 
 export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
+  batchKind,
   tools,
   summary,
   conversationId,
   activeToolCallIds,
 }: {
+  batchKind: StandaloneTaskBatchKind
   tools: ReadonlyArray<ToolTrace>
   summary: ToolCollectionSummary
   conversationId: number
@@ -425,14 +428,11 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
     return () => el.removeEventListener('helmx:reveal-outline-card', onReveal)
   }, [tools])
 
-  const allSubagents = tools.every((tool) => tool.toolName === 'subagent' || tool.toolName === 'SubagentWorkflow')
-  const allSwarm = !allSubagents && tools.every((tool) => tool.toolName.startsWith('swarm_'))
+  const isSubagentBatch = batchKind === 'subagent'
   const isEffectiveParallel = summary.isParallel || effectiveRunningCount >= 2
-  const title = allSubagents
+  const title = isSubagentBatch
     ? t(isEffectiveParallel ? 'conv.exec.subtasksParallelTitle' : 'conv.exec.subtasksTitle', { count: tools.length })
-    : allSwarm
-      ? t('conv.exec.swarmTasksTitle', { count: tools.length })
-      : t('conv.exec.toolTasksTitle', { count: tools.length })
+    : t('conv.exec.swarmTasksTitle', { count: tools.length })
 
   const settledDoneCount = Math.max(
     0,
@@ -452,7 +452,7 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
     <div ref={rootRef} className="trace-group trace-subtask-batch">
       <TimelineRow
         title={title}
-        icon={hasActive ? 'loader' : allSwarm ? 'network' : 'bot'}
+        icon={hasActive ? 'loader' : isSubagentBatch ? 'bot' : 'network'}
         spinning={hasActive}
         error={!open && hasError}
         badges={isEffectiveParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : undefined}
@@ -472,6 +472,8 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
             </>
           ) : !open && hasError ? (
             <Badge tone="err">{t('conv.thinking.errorCount', { count: summary.errorCount })}</Badge>
+          ) : hasError ? (
+            <Badge tone="err" mono>{`${settledDoneCount}/${tools.length}`}</Badge>
           ) : (
             <Badge tone="ok" mono>{`${settledDoneCount}/${tools.length}`}</Badge>
           )

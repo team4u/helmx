@@ -158,7 +158,6 @@ export const conversationMessages = {
   'conv.exec.subtasksTitle': { en: 'Subtasks ({count})', 'zh-CN': '子任务 ({count})' },
   'conv.exec.subtasksParallelTitle': { en: 'Parallel subtasks ({count})', 'zh-CN': '并行子任务 ({count})' },
   'conv.exec.swarmTasksTitle': { en: 'Swarm tasks ({count})', 'zh-CN': '协作任务 ({count})' },
-  'conv.exec.toolTasksTitle': { en: 'Tasks ({count})', 'zh-CN': '任务调用 ({count})' },
   'conv.exec.batchToggle': { en: 'Toggle {title}', 'zh-CN': '展开或收起{title}' },
   'conv.exec.parallelTimeHint': {
     en: 'Wall-clock {wall} (parallel cumulative {cumulative})',

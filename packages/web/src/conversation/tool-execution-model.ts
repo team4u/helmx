@@ -91,43 +91,6 @@ function isToolFailed(tool: ToolTrace): boolean {
   return tool.isError || tool.status === 'error'
 }
 
-function hasSharedStartWithoutSequentialProof(tools: ReadonlyArray<ToolTrace>): boolean {
-  if (tools.length < 2) return false
-  const startCounts = new Map<number, number>()
-  let allAnchoredSequential = true
-  let prevEnd: number | undefined
-
-  for (const tool of tools) {
-    if (typeof tool.startedAt === 'number' && Number.isFinite(tool.startedAt) && tool.startedAt > 0) {
-      startCounts.set(tool.startedAt, (startCounts.get(tool.startedAt) ?? 0) + 1)
-    }
-    const d = tool.durationMs
-    const endedAt = tool.endedAt
-    if (
-      typeof d === 'number' &&
-      Number.isFinite(d) &&
-      d > 0 &&
-      typeof endedAt === 'number' &&
-      Number.isFinite(endedAt) &&
-      endedAt > 0
-    ) {
-      const start = endedAt - d
-      if (prevEnd !== undefined && start < prevEnd) {
-        allAnchoredSequential = false
-      }
-      prevEnd = Math.max(prevEnd ?? start, endedAt)
-    } else {
-      allAnchoredSequential = false
-    }
-  }
-
-  if (allAnchoredSequential) return false
-  for (const count of startCounts.values()) {
-    if (count >= 2) return true
-  }
-  return false
-}
-
 /**
  * Summarize a collection of tool traces (shared across `RepeatedToolRunRow`, `SubtaskBatchGroup`, and `StepGroup`).
  * Only aggregates verified facts: never fabricates unknown durations or edit diffs.
@@ -204,10 +167,10 @@ export function summarizeToolCollection(tools: ReadonlyArray<ToolTrace>): ToolCo
   }
 
   const wallDurationMs = !hasUnanchoredDuration ? unionDurationMs(intervals) : undefined
+  // Only mark parallel when concurrent live execution or genuine interval overlap is evidenced.
   const isParallel =
     runningCount >= 2 ||
-    (wallDurationMs !== undefined && cumulativeDurationMs > wallDurationMs) ||
-    hasSharedStartWithoutSequentialProof(tools)
+    (wallDurationMs !== undefined && cumulativeDurationMs > wallDurationMs)
 
   // Prioritize running, then failed, then remaining targets so active/abnormal targets surface first.
   const orderedTargets = [...runningTargets, ...failedTargets, ...otherTargets]
@@ -307,8 +270,10 @@ export function shouldFlattenSingleToolRun(nodes: ReadonlyArray<StepGroupNode>):
 }
 
 // ---------------------------------------------------------------------------
-// 2. Parallel subtask / standalone toolView batching within an AssistantTurn
+// 2. Parallel subtask / worker-dispatch batching within an AssistantTurn
 // ---------------------------------------------------------------------------
+
+export type StandaloneTaskBatchKind = 'subagent' | 'swarm-dispatch'
 
 export type TurnRenderBlock =
   | { readonly kind: 'text'; readonly key: string; readonly text: string; readonly segmentIndex: number }
@@ -317,25 +282,43 @@ export type TurnRenderBlock =
   | {
       readonly kind: 'tool-batch'
       readonly key: string
+      readonly batchKind: StandaloneTaskBatchKind
       readonly tools: ReadonlyArray<ToolTrace>
       readonly summary: ToolCollectionSummary
     }
 
-function isBatchableStandaloneTool(tool: ToolTrace): boolean {
-  return tool.toolView !== undefined && tool.toolName !== 'ask_user'
+const SUBAGENT_TASK_TOOL_NAMES = new Set(['subagent', 'SubagentWorkflow'])
+const SWARM_DISPATCH_TOOL_NAMES = new Set(['swarm_dispatch_worker'])
+
+/**
+ * Identify genuine standalone task/worker dispatch tools by explicit tool semantics (never
+ * grouping milestone/state cards like `update_steps`, `plan_*`, `switch_model`, or `swarm_board_*`
+ * just because they register a `toolView`, and never branching on `pluginId`).
+ */
+export function resolveBatchableTaskKind(tool: ToolTrace): StandaloneTaskBatchKind | undefined {
+  if (tool.toolView === undefined) return undefined
+  if (SUBAGENT_TASK_TOOL_NAMES.has(tool.toolName)) return 'subagent'
+  if (SWARM_DISPATCH_TOOL_NAMES.has(tool.toolName)) return 'swarm-dispatch'
+  return undefined
 }
 
 /**
- * Group >= 2 consecutive standalone `toolView` calls (e.g., parallel `subagent` / `SubagentWorkflow` /
- * `swarm_dispatch_worker` dispatches) into a collapsible `tool-batch` while keeping single cards and
- * `ask_user` prompts standalone. Underlying `turn.segments` remains untouched for outline compatibility.
+ * Group >= 2 consecutive standalone dispatch cards of the same task kind (`subagent` /
+ * `SubagentWorkflow` or `swarm_dispatch_worker`) into a collapsible `tool-batch`, while keeping
+ * single dispatches, `ask_user`, and all non-dispatch `toolView` cards standalone. Underlying
+ * `turn.segments` remains untouched for outline compatibility.
  */
 export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment>): TurnRenderBlock[] {
   const blocks: TurnRenderBlock[] = []
+  let batchKind: StandaloneTaskBatchKind | undefined
   let batchTools: ToolTrace[] = []
 
   const flushBatch = (): void => {
-    if (batchTools.length === 0) return
+    if (batchTools.length === 0 || batchKind === undefined) {
+      batchTools = []
+      batchKind = undefined
+      return
+    }
     if (batchTools.length === 1) {
       const only = batchTools[0]!
       blocks.push({ kind: 'tool', key: only.key, tool: only })
@@ -343,16 +326,23 @@ export function groupTurnRenderSegments(segments: ReadonlyArray<AssistantSegment
       blocks.push({
         kind: 'tool-batch',
         key: `batch:${batchTools[0]!.key}`,
+        batchKind,
         tools: batchTools,
         summary: summarizeToolCollection(batchTools),
       })
     }
     batchTools = []
+    batchKind = undefined
   }
 
   for (let i = 0; i < segments.length; i++) {
     const seg = segments[i]!
-    if (seg.kind === 'tool' && isBatchableStandaloneTool(seg.tool)) {
+    const nextKind = seg.kind === 'tool' ? resolveBatchableTaskKind(seg.tool) : undefined
+    if (seg.kind === 'tool' && nextKind !== undefined) {
+      if (batchKind !== undefined && batchKind !== nextKind) {
+        flushBatch()
+      }
+      batchKind = nextKind
       batchTools.push(seg.tool)
       continue
     }
@@ -505,11 +495,49 @@ export interface TurnExecutionOutcomeSummary {
   readonly hasFinalText: boolean
 }
 
-export function resolveWorkbenchTabIdBySpecId(
-  groupedUi: { readonly workbenchPanels: ReadonlyArray<{ readonly pluginId: string; readonly spec: { readonly id: string } }> },
-  specId: string,
+export interface WorkbenchChangesPanelCandidate {
+  readonly pluginId: string
+  readonly spec: {
+    readonly id: string
+    readonly icon?: string
+    readonly layout?: string
+    readonly preferredWidth?: string
+  }
+}
+
+export interface WorkbenchChangesPluginCandidate {
+  readonly id: string
+  readonly enabled: boolean
+  readonly actions: ReadonlyArray<string>
+}
+
+/**
+ * Discover a read-only workspace changes inspector panel by explicit UI + action semantics
+ * rather than bare `spec.id` matching or hardcoded plugin IDs, avoiding misrouting turn/file
+ * params to unrelated third-party panels that happen to reuse `id: 'changes'`.
+ */
+export function resolveChangesWorkbenchTabId(
+  groupedUi: { readonly workbenchPanels: ReadonlyArray<WorkbenchChangesPanelCandidate> },
+  plugins: ReadonlyArray<WorkbenchChangesPluginCandidate>,
 ): string | undefined {
-  const panel = groupedUi.workbenchPanels.find((p) => p.spec.id === specId)
+  const enabledActionSets = new Map<string, ReadonlySet<string>>()
+  for (const plugin of plugins) {
+    if (plugin.enabled) {
+      enabledActionSets.set(plugin.id, new Set(plugin.actions))
+    }
+  }
+  const panel = groupedUi.workbenchPanels.find((p) => {
+    if (
+      p.spec.id !== 'changes' ||
+      p.spec.icon !== 'file-diff' ||
+      p.spec.layout !== 'full-bleed' ||
+      p.spec.preferredWidth !== 'wide'
+    ) {
+      return false
+    }
+    const actions = enabledActionSets.get(p.pluginId)
+    return actions !== undefined && actions.has('inspect_workspace') && actions.has('inspect_workspace_file')
+  })
   return panel !== undefined ? `plugin:${panel.pluginId}/${panel.spec.id}` : undefined
 }
 

@@ -2,7 +2,7 @@ import { memo, useContext, useMemo, useState } from 'react'
 import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Badge, Button, CopyButton, HelmxIcon, IconButton, KvGrid, PopoverContent, PopoverRoot, PopoverTrigger, type CopyOption } from '@helmx/ui'
 import { ToolActivityContext, useSharedNowMs } from '@helmx/plugin-client'
-import { useConversationTreeWorkspaces, useGroupedUi, useStoreActions } from '../lib/store-context.js'
+import { useConversationTreeWorkspaces, useGroupedUi, usePlugins, useStoreActions } from '../lib/store-context.js'
 import { MarkdownView } from './MarkdownView.js'
 import { StepGroup, SubtaskBatchGroup, TraceRow } from './TimelineRows.js'
 import { ToolActivityProvider } from './ToolActivityProvider.js'
@@ -10,7 +10,7 @@ import { AppliedDiffView } from './ToolExpandedBody.js'
 import { useWorkspaceFileOpener, workspaceFileRequestKey } from './preview-modal/workspace-file-opener.js'
 import {
   groupTurnRenderSegments,
-  resolveWorkbenchTabIdBySpecId,
+  resolveChangesWorkbenchTabId,
   summarizeTurnTouchedFiles,
 } from './tool-execution-model.js'
 import { extractTurnTouchedFiles, type TurnTouchedFile } from './turn-touched-files.js'
@@ -86,13 +86,14 @@ function TurnTouchedFilesBar({
 }) {
   const { t } = useWebLocale()
   const groupedUi = useGroupedUi()
+  const plugins = usePlugins()
   const { openArtifactPreview, openRightWorkbench } = useStoreActions()
   const { openFile, openingKey } = useWorkspaceFileOpener()
   const [expanded, setExpanded] = useState(false)
   const [activeKey, setActiveKey] = useState<string | null>(null)
   if (files.length === 0) return null
 
-  const changesTabId = resolveWorkbenchTabIdBySpecId(groupedUi, 'changes')
+  const changesTabId = resolveChangesWorkbenchTabId(groupedUi, plugins)
   const hiddenCount = expanded ? 0 : Math.max(0, files.length - MAX_VISIBLE_TOUCHED_FILES)
   const visible = expanded ? files : files.slice(0, MAX_VISIBLE_TOUCHED_FILES)
   const aggregate = summarizeTurnTouchedFiles(files)
@@ -587,6 +588,7 @@ function AssistantTurnContent({
             return (
               <SubtaskBatchGroup
                 key={block.key}
+                batchKind={block.batchKind}
                 tools={block.tools}
                 summary={block.summary}
                 conversationId={conversation.id}

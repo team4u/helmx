@@ -428,7 +428,7 @@ function EditToolBody({ tool, conversationId, resultFetch }: ToolBodyProps): Rea
         <ErrorPreBlock tool={tool} resultFetch={resultFetch} />
         <div className="trace-section-label">{t('conv.edit.requestedHunksFailed')}</div>
         <PendingDiffView pending={pending} />
-        <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen={pending === undefined || pending.kind === 'skipped'} />
+        <RawToolData tool={tool} resultFetch={resultFetch} />
       </>
     )
   }
@@ -723,7 +723,7 @@ function GenericToolBody({ tool, resultFetch }: ToolBodyProps): ReactNode {
       ) : (
         <span className="trace-tool-note">{t(tool.status === 'running' ? 'conv.generic.executing' : 'conv.generic.noOutput')}</span>
       )}
-      <RawToolData tool={tool} resultFetch={resultFetch} defaultOpen={failed && slice === undefined} />
+      <RawToolData tool={tool} resultFetch={resultFetch} />
     </>
   )
 }

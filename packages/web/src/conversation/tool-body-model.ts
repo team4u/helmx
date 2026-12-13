@@ -15,7 +15,7 @@
 import { isRecord, type ToolEditDiff } from '@helmx/protocol/browser'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import type { FoldableStep, ToolResultTruncation, ToolTrace } from './timeline-model.js'
-import { unionDurationMs } from './timeline-helpers.js'
+import { isSensitiveToolInputKey, unionDurationMs } from './timeline-helpers.js'
 import { languageFromFilename } from './code-language.js'
 import { buildPendingEditDiff, checkEditToolResult } from './edit-diff-model.js'
 
@@ -105,6 +105,10 @@ export function inputKvEntries(input: unknown): KvEntry[] {
   }
   const entries: KvEntry[] = []
   for (const [key, value] of Object.entries(record)) {
+    if (isSensitiveToolInputKey(key)) {
+      entries.push({ key, value: '[REDACTED]', block: false })
+      continue
+    }
     if (typeof value === 'string') {
       entries.push({
         key,
