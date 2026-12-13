@@ -20,7 +20,11 @@ export interface OmniboxWorkspaceFileHit {
   readonly hint?: string
   readonly icon?: string
   readonly conversationId: number
+  /** Query sent to the file provider. Empty for the unfiltered workspace snapshot. */
+  readonly serverQuery: string
 }
+
+export type OmniboxWorkspaceFileItem = OmniboxItem & Pick<OmniboxWorkspaceFileHit, 'serverQuery'>
 
 export interface ResolvedWorkspaceFileProvider {
   readonly pluginId: string
@@ -93,9 +97,9 @@ export function buildAsyncWorkspaceFileItems(
   hits: ReadonlyArray<OmniboxWorkspaceFileHit>,
   activeConversation: ConversationSummary | undefined,
   t: WebMessageTranslator,
-): OmniboxItem[] {
+): OmniboxWorkspaceFileItem[] {
   const seen = new Set<string>()
-  const out: OmniboxItem[] = []
+  const out: OmniboxWorkspaceFileItem[] = []
   const groupCrumb = t('modals.omnibox.group.files')
 
   for (const hit of hits) {
@@ -118,6 +122,7 @@ export function buildAsyncWorkspaceFileItems(
       subtitle,
       icon: hit.icon === 'file-text' ? 'file-text' : 'file-code',
       isAsync: true,
+      serverQuery: hit.serverQuery,
       affinity: {
         surfaces: ['conversation'],
         conversationId: hit.conversationId,
