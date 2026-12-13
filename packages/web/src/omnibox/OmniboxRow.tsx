@@ -380,7 +380,7 @@ export function OmniboxRow({
                 )}
                 {canSplit && (
                   <DropdownMenuItem
-                    icon="columns-2"
+                    icon="columns"
                     shortcut={formatModShortcut('Enter')}
                     onSelect={() => onExecute(item, { forceSplit: true })}
                   >

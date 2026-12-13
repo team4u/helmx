@@ -332,6 +332,8 @@ describe('composer experience upgrades', () => {
       await flushAct()
       const favBtn = document.body.querySelector<HTMLButtonElement>('.composer-command-fav-btn')!
       const pinBtn = document.body.querySelector<HTMLButtonElement>('.composer-command-pin-btn')!
+      assert.ok(favBtn.querySelector('svg.lucide-star') !== null, 'favorite action uses star icon')
+      assert.ok(favBtn.querySelector('svg.lucide-circle') === null, 'favorite action does not fall back to circle')
       await actClick(favBtn)
       await actClick(pinBtn)
       assert.ok(document.body.textContent?.includes('Favorites'))

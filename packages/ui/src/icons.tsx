@@ -53,19 +53,23 @@ import FolderOpen from 'lucide-react/icons/folder-open'
 import Gauge from 'lucide-react/icons/gauge'
 import GitBranch from 'lucide-react/icons/git-branch'
 import GitCommitHorizontal from 'lucide-react/icons/git-commit-horizontal'
+import GitCompare from 'lucide-react/icons/git-compare'
 import GitFork from 'lucide-react/icons/git-fork'
 import GitPullRequest from 'lucide-react/icons/git-pull-request'
 import Globe from 'lucide-react/icons/globe'
 import GripVertical from 'lucide-react/icons/grip-vertical'
 import HardDrive from 'lucide-react/icons/hard-drive'
+import Hash from 'lucide-react/icons/hash'
 import History from 'lucide-react/icons/history'
 import Home from 'lucide-react/icons/home'
+import Inbox from 'lucide-react/icons/inbox'
 import Info from 'lucide-react/icons/info'
 import Key from 'lucide-react/icons/key'
 import Keyboard from 'lucide-react/icons/keyboard'
 import Laptop from 'lucide-react/icons/laptop'
 import Layers from 'lucide-react/icons/layers'
 import LayoutGrid from 'lucide-react/icons/layout-grid'
+import LayoutList from 'lucide-react/icons/layout-list'
 import Link from 'lucide-react/icons/link'
 import Link2 from 'lucide-react/icons/link-2'
 import ListFilter from 'lucide-react/icons/list-filter'
@@ -99,6 +103,7 @@ import Puzzle from 'lucide-react/icons/puzzle'
 import RefreshCw from 'lucide-react/icons/refresh-cw'
 import RotateCcw from 'lucide-react/icons/rotate-ccw'
 import RotateCw from 'lucide-react/icons/rotate-cw'
+import Rows3 from 'lucide-react/icons/rows-3'
 import Save from 'lucide-react/icons/save'
 import Search from 'lucide-react/icons/search'
 import Send from 'lucide-react/icons/send'
@@ -109,13 +114,16 @@ import ShieldAlert from 'lucide-react/icons/shield-alert'
 import Sliders from 'lucide-react/icons/sliders'
 import Sparkles from 'lucide-react/icons/sparkles'
 import Square from 'lucide-react/icons/square'
+import Star from 'lucide-react/icons/star'
 import Sun from 'lucide-react/icons/sun'
+import Table from 'lucide-react/icons/table'
 import Terminal from 'lucide-react/icons/terminal'
 import Trash2 from 'lucide-react/icons/trash-2'
 import Upload from 'lucide-react/icons/upload'
 import User from 'lucide-react/icons/user'
 import Users from 'lucide-react/icons/users'
 import Webhook from 'lucide-react/icons/webhook'
+import WifiOff from 'lucide-react/icons/wifi-off'
 import Workflow from 'lucide-react/icons/workflow'
 import WrapText from 'lucide-react/icons/wrap-text'
 import Wrench from 'lucide-react/icons/wrench'
@@ -146,6 +154,7 @@ export type HelmxIconName =
   | 'square'
   | 'git-branch'
   | 'git-commit'
+  | 'git-compare'
   | 'git-fork'
   | 'file'
   | 'file-text'
@@ -247,6 +256,8 @@ export type HelmxIconName =
   | 'circle-slash'
   | 'slash'
   | 'layout-grid'
+  | 'layout-list'
+  | 'rows-3'
   | 'list-filter'
   | 'list-tree'
   | 'outline'
@@ -257,6 +268,11 @@ export type HelmxIconName =
   | 'wrap-text'
   | 'book-open'
   | 'notebook-pen'
+  | 'hash'
+  | 'inbox'
+  | 'star'
+  | 'table'
+  | 'wifi-off'
 
 const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   sparkles: Sparkles,
@@ -280,6 +296,7 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   square: Square,
   'git-branch': GitBranch,
   'git-commit': GitCommitHorizontal,
+  'git-compare': GitCompare,
   'git-fork': GitFork,
   file: File,
   'file-text': FileText,
@@ -381,6 +398,8 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'circle-slash': CircleSlash,
   slash: Slash,
   'layout-grid': LayoutGrid,
+  'layout-list': LayoutList,
+  'rows-3': Rows3,
   'list-filter': ListFilter,
   'list-tree': ListTree,
   outline: ListTree,
@@ -391,6 +410,11 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   'wrap-text': WrapText,
   'book-open': BookOpen,
   'notebook-pen': NotebookPen,
+  hash: Hash,
+  inbox: Inbox,
+  star: Star,
+  table: Table,
+  'wifi-off': WifiOff,
 }
 
 export interface HelmxIconProps {

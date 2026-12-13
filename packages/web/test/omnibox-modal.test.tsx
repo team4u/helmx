@@ -930,6 +930,17 @@ describe('omnibox-modal', () => {
       assert.ok(breadcrumbStyle.flexBasis === '0%' || breadcrumbStyle.flexBasis === '0')
       assert.ok(breadcrumbStyle.minWidth === '0px' || breadcrumbStyle.minWidth === '0')
       assert.equal(breadcrumbStyle.textOverflow, 'ellipsis')
+
+      const moreBtn = document.querySelector<HTMLButtonElement>('.omnibox-row-more-btn')
+      assert.ok(moreBtn !== null)
+      await act(async () => {
+        moreBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
+      })
+      const menuItems = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+      const splitMenuItem = menuItems.find((el) => el.textContent?.includes('Open in right split'))
+      assert.ok(splitMenuItem !== undefined, 'OmniboxRow quick menu renders Open in right split')
+      assert.ok(splitMenuItem.querySelector('svg.lucide-columns-2') !== null, 'Open in right split uses columns-2 icon')
+      assert.ok(splitMenuItem.querySelector('svg.lucide-circle') === null, 'Open in right split does not fall back to circle')
     } finally {
       style.remove()
     }
