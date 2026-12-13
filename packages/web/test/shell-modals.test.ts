@@ -557,13 +557,9 @@ test('批量选择状态计算：全选、反选与单选切换', () => {
   assert.ok(!isAll(sel) && sel.size === 0)
 })
 
-test('SSR 渲染回归：Sidebar 顶栏极简收敛、分组栏新话题/工作集与无 Emoji 验证', () => {
+test('SSR 渲染回归：Sidebar 会话总览、新话题、工作集与无 Emoji 验证', () => {
   const html = renderToString(e(HostStoreProviders, { value: makeTestStore() }, e(Sidebar)))
-  for (const absent of ['sidebar-overview-open-btn', 'sidebar-conv-primary-nav', 'sidebar-batch-bar',
-    'sidebar-conv-mode-switch']) {
-    assert.ok(!html.includes(absent), `unexpected ${absent}`)
-  }
-  for (const present of ['sidebar-new-topic-btn', 'aria-label="Filter conversations"',
+  for (const present of ['aria-label="Conversation overview"', 'sidebar-new-topic-btn', 'aria-label="Filter conversations"',
     'aria-label="Manage conversations in bulk"']) {
     assert.ok(html.includes(present), `missing ${present}`)
   }

@@ -339,6 +339,7 @@ export const shellMessages = {
     en: 'Archived conversations ({count})',
     'zh-CN': '已归档会话 ({count})',
   },
+  'shell.sidebar.overview': { en: 'Overview', 'zh-CN': '会话总览' },
   'shell.sidebar.viewMatchesInOverview': {
     en: 'Open matches in overview',
     'zh-CN': '在会话总览中查看匹配',

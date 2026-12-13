@@ -184,7 +184,7 @@ describe('agent-standby-commands', () => {
     await waitForComposerEditor(document, MAIN_SEL)
     assert.deepEqual(store.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
     assert.equal(readInputText(textarea(MAIN_LABEL)), '跟随正文')
-    assert.ok(document.body.textContent?.includes('Execution environment follows the profile default'))
+    assert.ok(document.body.textContent?.includes('Default environment'))
   })
 
   test('restore defaults (target holds draft): never overwrites and preserves source draft', async () => {

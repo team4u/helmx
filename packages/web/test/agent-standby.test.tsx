@@ -91,7 +91,7 @@ describe('agent-standby', () => {
   test('deep-linked standby pane: renders intro and input with zero POST create throughout', async () => {
     await mountStandbyPane({ kind: 'agent', profileId: 'assistant' })
     assert.ok(document.querySelector('.agent-standby-pane'))
-    assert.ok(document.body.textContent?.includes('Send the first message to start a new topic'))
+    assert.ok(document.body.textContent?.includes('Your first message creates the conversation'))
     assert.ok(document.body.textContent?.includes('打个招呼'))
     assert.ok(textarea(MAIN_LABEL))
     assert.equal(state.createCalls.length, 0)

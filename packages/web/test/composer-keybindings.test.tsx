@@ -802,11 +802,11 @@ describe('composer-keybindings', () => {
           e(AgentStandbyPane, { profileId: 'assistant' }),
         ))
         await waitForCondition(() => host.querySelector<HTMLButtonElement>('button.composer-model-button')?.getAttribute('title')?.includes('magpie/auto/glm-5.3') === true)
-        assert.ok(host.textContent?.includes('发送第一条消息开始新话题；会话将在首次发送时创建'))
+        assert.ok(host.textContent?.includes('发送首条消息后创建会话'))
         const ta = findVisibleComposerEditor(host)!
         assert.equal(ta.getAttribute('aria-label'), '向 个人助理 输入首条消息')
-        assert.equal(ta.placeholder, '输入消息开始新话题；/ 命令与技能，Ctrl+V 粘贴附件')
-        assert.ok(host.textContent?.includes('执行环境跟随角色默认') && host.textContent?.includes('自定义'))
+        assert.equal(ta.placeholder, '描述任务，或用 Ctrl+V 粘贴附件')
+        assert.ok(host.textContent?.includes('默认环境') && host.textContent?.includes('自定义'))
         assert.equal(
           host.querySelector<HTMLButtonElement>('button.composer-model-button')!.getAttribute('title'),
           '当前模型：magpie/auto/glm-5.3 · 思考 max (Ctrl+L)',

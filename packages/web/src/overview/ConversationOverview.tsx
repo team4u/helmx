@@ -24,6 +24,7 @@ import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collap
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
+  ConversationUpdatedTime,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
@@ -217,6 +218,9 @@ const OverviewCardView = memo(function OverviewCardView({
             <span className="overview-card-sub-sep" aria-hidden="true">·</span>
           )}
           {trailingSummary}
+          {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && (
+            <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
+          )}
         </div>
       )}
       <PluginSlot

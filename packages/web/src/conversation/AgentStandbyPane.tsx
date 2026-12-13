@@ -39,6 +39,7 @@ import {
   updateStandbyDraft,
   useStandbyDraft,
 } from './standby-model.js'
+import { StandbyEnvBar } from './StandbyControls.js'
 import { StandbyComposer } from './agent-standby/StandbyComposer.js'
 import { StandbyIntro } from './agent-standby/StandbyIntro.js'
 import { useStandbyDraftActions } from './agent-standby/use-standby-draft-actions.js'
@@ -247,10 +248,12 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
     <div ref={paneRef} className="helmx-pane agent-standby-pane" data-agent={profileId}>
       <header className="pane-topbar conversation-topbar">
         <div className="pane-title-group">
-          <span className="pane-title">{label}</span>
-          <span className="pane-cwd-subtitle">
-            <span className="env-subtitle-full">{t('composer.standby.newTopic')}</span>
-          </span>
+          <span className="pane-title">{t('composer.standby.newTopic')}</span>
+          {standbyReady && draft.conversationId === undefined && (
+            <span className="pane-cwd-subtitle">
+              <span className="env-subtitle-full">{t('composer.standby.introHint')}</span>
+            </span>
+          )}
         </div>
         {!isSplit && hostTopbarTrailing !== null && hostTopbarTrailing !== undefined ? (
           <div className="pane-actions">{hostTopbarTrailing}</div>
@@ -299,39 +302,47 @@ export function AgentStandbyPane({ profileId, nodeId, cwd, isSplit }: AgentStand
             textareaRef={textareaRef}
             onSwitchProfile={switchProfile}
             onApplyStarter={applyPinnedStarter}
-          />
+          >
+            <StandbyEnvBar
+              draftKey={draftKey}
+              draft={draft}
+              profile={profile}
+              modelDefaultEnv={modelDefaultEnv}
+              disabled={configLocked}
+              onResetToDefault={resetEnvToDefault}
+            />
+          </StandbyIntro>
         )}
+        {standbyReady && profile !== undefined ? (
+          <ComposerCommandContext.Provider value={commands.commandRegistry}>
+            <StandbyComposer
+              draftKey={draftKey}
+              draft={draft}
+              profile={profile}
+              modelDefaults={modelDefaults}
+              effectiveModel={effectiveModel}
+              modelDefaultEnv={modelDefaultEnv}
+              envError={envError}
+              anchored={draft.conversationId !== undefined}
+              anchoredConversation={anchoredConversation}
+              standbyScopeTarget={standbyScopeTarget}
+              commandRegistry={commands.commandRegistry}
+              runningCommand={commands.runningCommand}
+              slashPluginCommands={slashPluginCommands}
+              onRunPluginCommand={commands.runPluginCommand}
+              onRunPluginCommandDirect={commands.runPluginCommandDirect}
+              isSplit={isSplit}
+              textareaRef={textareaRef}
+              templateHandleRef={templateHandleRef}
+              onSend={submitDraft}
+              onAddFiles={addFiles}
+              onApplyStarter={applyStarter}
+              onApplySlashTemplate={applySlashTemplate}
+              showShortcuts={modelReadiness === 'ready'}
+            />
+          </ComposerCommandContext.Provider>
+        ) : null}
       </div>
-
-      {standbyReady && profile !== undefined ? (
-        <ComposerCommandContext.Provider value={commands.commandRegistry}>
-          <StandbyComposer
-            draftKey={draftKey}
-            draft={draft}
-            profile={profile}
-            modelDefaults={modelDefaults}
-            effectiveModel={effectiveModel}
-            modelDefaultEnv={modelDefaultEnv}
-            envError={envError}
-            anchored={draft.conversationId !== undefined}
-            anchoredConversation={anchoredConversation}
-            standbyScopeTarget={standbyScopeTarget}
-            commandRegistry={commands.commandRegistry}
-            runningCommand={commands.runningCommand}
-            slashPluginCommands={slashPluginCommands}
-            onRunPluginCommand={commands.runPluginCommand}
-            onRunPluginCommandDirect={commands.runPluginCommandDirect}
-            isSplit={isSplit}
-            textareaRef={textareaRef}
-            templateHandleRef={templateHandleRef}
-            onSend={submitDraft}
-            onAddFiles={addFiles}
-            onApplyStarter={applyStarter}
-            onApplySlashTemplate={applySlashTemplate}
-            onResetEnvToDefault={resetEnvToDefault}
-          />
-        </ComposerCommandContext.Provider>
-      ) : null}
     </div>
   )
 }

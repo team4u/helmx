@@ -20,6 +20,7 @@
 .helmx-sidebar[data-resizing='true'] { user-select: none; }
 
 .activity-rail {
+  --nav-active-fg: var(--accent);
   width: 48px;
   min-width: 48px;
   height: 100%;

@@ -320,17 +320,17 @@ export function StandbyEnvBar({
       modelDefaultEnv?.nodeId !== undefined
         ? (modelDefaultEnv.cwd ?? (modelDefaultEnv.nodeId === (profile.nodeId || 'local') ? profile.cwd : undefined))
         : (modelDefaultEnv?.cwd ?? profile.cwd)
+    const envLabel = t('composer.standby.envFollowsProfile', {
+      node: defaultNodeId !== undefined ? t('composer.standby.envSuffix', { value: defaultNodeId }) : '',
+      cwd: defaultCwd ? t('composer.standby.envSuffix', { value: defaultCwd }) : '',
+    })
     return (
       <div className="composer-env-bar agent-standby-env-bar">
         <HelmxIcon name="monitor" size={12} />
-        <span className="agent-standby-env-hint">
-          {t('composer.standby.envFollowsProfile', {
-            node: defaultNodeId !== undefined ? t('composer.standby.envSuffix', { value: defaultNodeId }) : '',
-            cwd: defaultCwd ? t('composer.standby.envSuffix', { value: defaultCwd }) : '',
-          })}
-        </span>
+        <span className="agent-standby-env-hint" title={envLabel}>{envLabel}</span>
         <Button
           size="sm"
+          variant="inline"
           disabled={disabled}
           onClick={() => {
             if (disabled) return

@@ -1,19 +1,12 @@
-/**
- * Ready content of the standby body: profile picker with hint, zero-model call to action,
- * starter prompts, and the shortcut hints (including the focus-return discipline the picker
- * and its fallback rely on).
- */
-import { useCallback, type RefObject } from 'react'
+/** Standby profile, execution environment, model setup and pinned prompts. */
+import { useCallback, type ReactNode, type RefObject } from 'react'
 import type { Profile } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, Kbd, Stack } from '@helmx/ui'
-import { type HelmxShortcutEventDetail } from '@helmx/plugin-client'
+import { Button, HelmxIcon, Stack } from '@helmx/ui'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import { useHelmxExternalStore, useStoreActions } from '../../lib/store-context.js'
 import { useIsMobileViewport } from '../../lib/use-media-query.js'
 import { shouldOpenCenterInRightSplit } from '../../lib/types.js'
-import { formatModShiftShortcut, formatModShortcut } from '../../shell/shortcuts-model.js'
 import { focusComposerInput } from '../composer-controller.js'
-import { COMPOSER_SHORTCUTS } from '../keybindings-model.js'
 import { StandbyProfilePicker } from '../StandbyProfilePicker.js'
 import {
   isCoarseTouchViewport,
@@ -28,9 +21,8 @@ import {
 } from '../prompt-templates-model.js'
 import { parsePromptTemplate } from '../template-slots-model.js'
 
-const HELMX_SHORTCUT_EVENT = 'helmx:shortcut' as const
-
 export interface StandbyIntroProps {
+  children: ReactNode
   panel: 'primary' | 'split'
   profileId: string
   label: string
@@ -51,6 +43,7 @@ export interface StandbyIntroProps {
 }
 
 export function StandbyIntro({
+  children,
   panel,
   profileId,
   label,
@@ -82,21 +75,16 @@ export function StandbyIntro({
     focusComposerInput(textareaRef)
   }, [textareaRef])
 
-  const openAllShortcuts = useCallback((): void => {
-    if (typeof window === 'undefined') return
-    window.dispatchEvent(
-      new CustomEvent<HelmxShortcutEventDetail>(HELMX_SHORTCUT_EVENT, {
-        detail: { action: 'open-shortcuts', panel },
-      }),
-    )
-  }, [panel])
-
   const pinnedStarters = selectEmptyPinnedStarters(profile.starters)
   const showModelCta = modelReadiness !== 'ready'
   const isNoDefaultModelCta = modelReadiness === 'no-default-model'
 
   return (
     <>
+      <h1 className="agent-standby-heading">
+        <img src="/favicon.svg" alt="" width="42" height="42" />
+        {t('composer.standby.heading')}
+      </h1>
       <div className="agent-standby-intro">
         <StandbyProfilePicker
           profileId={profileId}
@@ -109,7 +97,7 @@ export function StandbyIntro({
           onReturnFocus={returnFocusToStandbyTextarea}
           onFallbackFocusComposer={focusStandbyTextareaFallback}
         />
-        <span className="agent-standby-intro-hint">{t('composer.standby.introHint')}</span>
+        {children}
       </div>
       {showModelCta ? (
         <div className="callout callout-warn" role="status">
@@ -173,36 +161,6 @@ export function StandbyIntro({
               </button>
             )
           })}
-        </div>
-      ) : null}
-      {!showModelCta ? (
-        <div className="agent-standby-shortcuts" aria-label={t('composer.standby.shortcutsAria')}>
-          {canSwitchProfile ? (
-            <span className="agent-standby-shortcut-item">
-              <Kbd size="sm" desktopOnly>{formatModShiftShortcut('O')}</Kbd>
-              <span>{t('composer.standby.shortcutProfile')}</span>
-            </span>
-          ) : null}
-          <span className="agent-standby-shortcut-item">
-            <Kbd size="sm" desktopOnly>{formatModShortcut('K')}</Kbd>
-            <span>{t('composer.standby.shortcutSearch')}</span>
-          </span>
-          <span className="agent-standby-shortcut-item">
-            <Kbd size="sm" desktopOnly>{COMPOSER_SHORTCUTS.toggleModelPicker}</Kbd>
-            <span>{t('composer.standby.shortcutModel')}</span>
-          </span>
-          <span className="agent-standby-shortcut-item">
-            <Kbd size="sm" desktopOnly>/</Kbd>
-            <span>{t('composer.standby.shortcutCommands')}</span>
-          </span>
-          <Button
-            variant="inline"
-            className="agent-standby-shortcuts-all"
-            onClick={openAllShortcuts}
-          >
-            <span>{t('composer.standby.shortcutAll')}</span>
-            <Kbd size="sm" desktopOnly>{formatModShortcut('/')}</Kbd>
-          </Button>
         </div>
       ) : null}
     </>

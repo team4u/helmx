@@ -447,7 +447,7 @@ function ActivityRail({
       onFocusCapture={railNav.onFocusCapture}
     >
       <div className="activity-rail-brand" title="Helmx">
-        <HelmxIcon name="layers" size={17} />
+        <img src="/favicon.svg" alt="" width="30" height="30" />
         <StatusDot connected={sseConnected} />
       </div>
       <Tooltip content={expandWithShortcut} side="right">
@@ -1029,7 +1029,7 @@ export function Sidebar({
           <div className="sidebar-header-actions">
             <Tooltip content={quietNotifyTooltip} side="bottom">
               <IconButton
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 icon={quietNotifyEnabled && readBrowserNotificationPermission() === 'granted' ? 'bell' : 'bell-off'}
                 aria-label={quietNotifyTooltip}
@@ -1039,7 +1039,7 @@ export function Sidebar({
             </Tooltip>
             <Tooltip content={commandPaletteLabel} side="bottom">
               <IconButton
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 icon="search"
                 aria-label={commandPaletteLabel}
@@ -1048,7 +1048,7 @@ export function Sidebar({
             </Tooltip>
             <Tooltip content={collapseWithShortcut} side="bottom">
               <IconButton
-                variant="secondary"
+                variant="ghost"
                 size="sm"
                 className="desktop-sidebar-collapse-btn"
                 icon="chevron-left"

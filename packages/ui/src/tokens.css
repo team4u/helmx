@@ -86,8 +86,8 @@
   --diff-gutter-bg: #f3f3f6;
   --diff-gutter-border: rgba(28, 28, 33, 0.08);
 
-  /* 人类输入胶囊：纸白降半档（低于 elevated 纯白），避免时间线上最亮表面抢视线 */
-  --human-pill-bg: #fbfbfd;
+  /* 人类输入胶囊与长消息底部渐隐共用同一层浅色底 */
+  --human-pill-bg: color-mix(in srgb, var(--bg-elevated) 48%, var(--accent-bg));
   --human-pill-border: #dcdce3;
 
   --fg: #1c1c21;
@@ -127,7 +127,7 @@
   /* 侧栏交互与选中态色阶 */
   --nav-hover-bg: #eeeef3;
   --nav-list-hover-bg: #f0f0f4;
-  --nav-list-active-bg: #e6e6ed;
+  --nav-list-active-bg: var(--accent-bg);
   --nav-split-bg: #f2f2f6;
   --nav-active-bg: var(--bg-elevated);
   --nav-active-fg: var(--fg);
@@ -214,7 +214,7 @@
   --diff-gutter-bg: #1b1b20;
   --diff-gutter-border: rgba(237, 237, 241, 0.08);
 
-  --human-pill-bg: #26262c;
+  --human-pill-bg: color-mix(in srgb, var(--bg-elevated) 48%, var(--accent-bg));
   --human-pill-border: #3a3a45;
 
   --fg: #ededf1;
@@ -252,7 +252,7 @@
 
   --nav-hover-bg: #2a2a31;
   --nav-list-hover-bg: #26262c;
-  --nav-list-active-bg: #31313a;
+  --nav-list-active-bg: var(--accent-bg);
   --nav-split-bg: #27272e;
   --nav-active-bg: #3c3c45;
   --nav-active-fg: var(--fg);

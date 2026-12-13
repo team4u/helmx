@@ -1,7 +1,7 @@
 /**
  * Standby composer: the input shell (shared with active-conversation `Composer` via
  * `useComposerShellWiring`) bound to the standby draft store — attachment chips, plugin
- * menu / toolbar / status slots, env bar, anchored/retry notices, model picker and send control.
+ * menu / toolbar / status slots, quick actions, anchored/retry notices, model picker and send control.
  */
 import { useCallback, useMemo, useRef, type RefObject } from 'react'
 import {
@@ -16,8 +16,8 @@ import {
   type ConversationSummary,
   type Profile,
 } from '@helmx/protocol/browser'
-import { Button, HelmxIcon, IconButton, Tooltip } from '@helmx/ui'
-import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry } from '@helmx/plugin-client'
+import { Button, HelmxIcon, IconButton, Kbd, Tooltip } from '@helmx/ui'
+import { PluginSlot, type ComposerCommandInvokeMeta, type ComposerCommandRegistry, type HelmxShortcutEventDetail } from '@helmx/plugin-client'
 import type { ModelCatalogDefaults } from '../../lib/api.js'
 import { useWebLocale } from '../../i18n/use-web-locale.js'
 import type { QualifiedCommand } from '../../lib/commands-model.js'
@@ -29,7 +29,7 @@ import { ComposerInputShell, type ComposerAttachmentItem } from '../ComposerInpu
 import { useComposerShellWiring, useTemplateExitFocus } from '../composer-shell-props.js'
 import { mergeContextReferences, removeContextReference } from '../context-references.js'
 import type { ApplyStarterOptions, PromptTemplateModelPreset } from '../prompt-templates-model.js'
-import { StandbyEnvBar, StandbyModelPicker } from '../StandbyControls.js'
+import { StandbyModelPicker } from '../StandbyControls.js'
 import {
   clearStandbyDraft,
   getStandbyDraft,
@@ -76,7 +76,7 @@ interface StandbyComposerProps {
     preset?: PromptTemplateModelPreset,
     options?: { autoSend?: boolean },
   ) => void
-  onResetEnvToDefault: () => void
+  showShortcuts: boolean
 }
 
 export function StandbyComposer({
@@ -102,10 +102,10 @@ export function StandbyComposer({
   onAddFiles,
   onApplyStarter,
   onApplySlashTemplate,
-  onResetEnvToDefault,
+  showShortcuts,
 }: StandbyComposerProps) {
   const { t } = useWebLocale()
-  const { openTarget } = useStoreActions()
+  const { openTarget, setActiveModal } = useStoreActions()
   const scopeTarget = anchoredConversation === undefined ? standbyScopeTarget : undefined
   const runCommandDirect = onRunPluginCommandDirect ?? onRunPluginCommand
   const busy = draft.sending
@@ -253,21 +253,13 @@ export function StandbyComposer({
     [draft.localFiles, draft.uploaded, draftKey, busy, t, imagePreviewUrls],
   )
 
-  return (
+  const composer = (
     <ComposerInputShell
       {...wiring.shellProps}
       attachments={attachmentItems}
       slots={{
         aboveBox: (
           <>
-            <StandbyEnvBar
-              draftKey={draftKey}
-              draft={draft}
-              profile={profile}
-              modelDefaultEnv={modelDefaultEnv}
-              disabled={configLocked}
-              onResetToDefault={onResetEnvToDefault}
-            />
             {draft.conversationId !== undefined ? (
               <div className="agent-standby-anchored callout" role="status">
                 <HelmxIcon name="lock" size={12} />
@@ -386,5 +378,48 @@ export function StandbyComposer({
         ),
       }}
     />
+  )
+
+  const { plusMenu, draft: input } = wiring.shellProps
+  return (
+    <>
+      {composer}
+      {showShortcuts && (
+        <div className="agent-standby-shortcuts" role="group" aria-label={t('composer.standby.shortcutsAria')}>
+          <Button size="sm" variant="ghost" icon="paperclip" disabled={busy} onClick={plusMenu.onOpenFilePicker}>
+            {plusMenu.uploadButtonLabel}
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="terminal"
+            disabled={inFlight || draft.text !== '' || draft.templateSession !== undefined}
+            onClick={() => {
+              input.onTextChange('/', 1)
+              wiring.returnFocusToTextarea()
+            }}
+          >
+            {t('composer.standby.shortcutCommands')}
+            <Kbd size="sm" desktopOnly>/</Kbd>
+          </Button>
+          <Button size="sm" variant="ghost" icon="search" onClick={() => setActiveModal({ kind: 'command-palette' })}>
+            {t('composer.standby.shortcutSearch')}
+            <Kbd size="sm" desktopOnly>{formatModShortcut('K')}</Kbd>
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            icon="keyboard"
+            className="agent-standby-shortcuts-all"
+            onClick={() => window.dispatchEvent(new CustomEvent<HelmxShortcutEventDetail>('helmx:shortcut', {
+              detail: { action: 'open-shortcuts', panel: isSplit ? 'split' : 'primary' },
+            }))}
+          >
+            {t('composer.standby.shortcutAll')}
+            <Kbd size="sm" desktopOnly>{formatModShortcut('/')}</Kbd>
+          </Button>
+        </div>
+      )}
+    </>
   )
 }

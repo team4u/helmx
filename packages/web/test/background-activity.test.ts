@@ -1014,7 +1014,7 @@ test('zh-CN sidebar render: conversations working set shows Chinese chrome copy 
 })
 
 test('SidebarConversationList switches copy immediately on setLocale (en -> zh-CN -> en)', async () => {
-  const store = sidebarStore({ locale: 'en' })
+  const store = sidebarStore({ locale: 'en', conversations: [conv({ id: 1, title: 'Project', profileId: 'assistant' })] })
   function Harness(): React.JSX.Element {
     return e(HelmxExternalStoreContext.Provider, { value: store }, e(Sidebar))
   }

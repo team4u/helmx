@@ -10,9 +10,23 @@ import type { ConversationSummary } from '@helmx/protocol/browser'
 import { Checkbox, Kbd, type PointDropdownMenuBindingProps } from '@helmx/ui'
 import type { ConversationStatusIndication } from '../overview/conversation-item-model.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
+import { formatFullTimestamp, formatMessageTime } from '../lib/format.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from './ConversationStatusLight.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from './ConversationRowActionsMenu.js'
+
+/** Keep the short label in the metadata row and expose the full local time on hover. */
+export function ConversationUpdatedTime({ updatedAt }: { updatedAt: number }): ReactNode {
+  const { t } = useWebLocale()
+  const time = formatMessageTime(updatedAt)
+  if (!time) return null
+  const label = t('shell.overview.updatedAt', { time: formatFullTimestamp(updatedAt) })
+  return (
+    <time className="conversation-updated-time tabular-nums" dateTime={new Date(updatedAt).toISOString()} title={label} aria-label={label}>
+      {time}
+    </time>
+  )
+}
 
 /**
  * 行尾动作菜单：以「在右侧打开」为通用前置视图动作（指向卡片直达目标会话），

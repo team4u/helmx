@@ -5,8 +5,7 @@
  *   `toggle-profile-picker`, history:'replace', migrating/preserving draft);
  * - 4-guard auto-focus (focused panel, modals/drawers/DOM dialogs, mobile/coarse pointer, other inputs);
  * - helmx:shortcut `focus-composer` panel-scoped listener;
- * - compact desktop shortcut hints strip (Switch profile hint when switchable + 3 hints +
- *   All shortcuts button dispatching `open-shortcuts`, hidden on zero-model CTA);
+ * - standby quick actions, focus return, draft protection and model setup.
  * - StandbyEnvBar custom-env click auto-focusing the cwd input on desktop non-touch.
  */
 import './helpers/register-happy-dom.js'
@@ -306,7 +305,7 @@ describe('standby-pane UX', () => {
     assert.ok(singleRoot.host.querySelector('.pane-topbar button.agent-standby-profile-trigger') === null)
     assert.ok(singleRoot.host.querySelector('button.agent-standby-profile-trigger') === null)
     assert.ok(singleRoot.host.querySelector('.agent-standby-intro .agent-standby-profile-static') !== null)
-    assert.equal(singleRoot.host.querySelector('span.pane-title')?.textContent, 'Assistant')
+    assert.equal(singleRoot.host.querySelector('.agent-standby-intro-name')?.textContent, 'Assistant')
     cleanup()
 
     // configLocked (conversation anchored) -> static label even with 2 profiles
@@ -318,7 +317,7 @@ describe('standby-pane UX', () => {
     const lockedRoot = await mountStandby(makeStandbyStore())
     assert.ok(lockedRoot.host.querySelector('button.agent-standby-profile-trigger') === null)
     assert.ok(lockedRoot.host.querySelector('.agent-standby-intro .agent-standby-profile-static') !== null)
-    assert.equal(lockedRoot.host.querySelector('span.pane-title')?.textContent, 'Assistant')
+    assert.equal(lockedRoot.host.querySelector('.agent-standby-intro-name')?.textContent, 'Assistant')
     cleanup()
 
     // 2 profiles -> central trigger, popover with metadata + check icon, history:'replace', draft migration
@@ -501,37 +500,44 @@ describe('standby-pane UX', () => {
     assert.ok(document.activeElement === lockedPm)
   })
 
-  test('shortcut hints strip: shows Switch profile hint when switchable, 3 hints for single profile, localizes in zh-CN, and hides on zero-model CTA', async () => {
+  test('quick actions reuse the file picker, open slash completions only for an empty draft and preserve text on search', async () => {
+    stubMatchMedia(() => false)
+    const store = makeStandbyStore()
+    const { host } = await mountStandby(store)
+    const input = await waitForManagedEditable(host)
+    const buttons = [...host.querySelectorAll<HTMLButtonElement>('.agent-standby-shortcuts button')]
+    const action = (label: string) => buttons.find((button) => button.textContent?.includes(label))!
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!
+    let picked = false
+    fileInput.addEventListener('click', () => { picked = true })
+    await actClick(action('Upload attachment'))
+    assert.ok(picked)
+    const commands = action('Commands & skills')
+    await actClick(commands)
+    assert.ok(document.activeElement === input)
+    assert.equal(input.value, '/')
+    assert.ok(host.querySelector('.composer-completion-popover') !== null)
+    await actType(input, 'unsent text')
+    assert.ok(commands.disabled)
+    await actClick(action('Global search'))
+    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
+    assert.equal(input.value, 'unsent text')
+  })
+
+  test('quick actions are localized, respect model readiness and dispatch shortcuts for the current panel', async () => {
     stubMatchMedia(() => false)
     const root = await mountStandby(makeStandbyStore())
-    const strip = root.host.querySelector('.agent-standby-shortcuts')!
-    assert.ok(strip !== null)
-    assert.equal(strip.querySelectorAll('.agent-standby-shortcut-item').length, 4)
-    const stripText = strip.textContent ?? ''
-    for (const pat of [/Switch profile/, /Search & commands/, /Ctrl\+L/, /Switch model/, /Commands & skills/]) {
-      assert.match(stripText, pat)
-    }
-    assert.doesNotMatch(stripText, /New topic/i)
-
-    const allBtn = strip.querySelector<HTMLButtonElement>('button.btn.btn-inline.agent-standby-shortcuts-all')!
+    const allBtn = root.host.querySelector<HTMLButtonElement>('button.agent-standby-shortcuts-all')!
     assert.ok(allBtn !== null && /All shortcuts/.test(allBtn.textContent ?? ''))
     const dispatched = await captureShortcutEvents(() => actClick(allBtn))
     assert.deepEqual(dispatched, [{ action: 'open-shortcuts', panel: 'primary' }])
-    cleanup()
-
-    // Single profile -> omits Switch profile hint (3 hints)
-    stubMatchMedia(() => false)
-    const singleRoot = await mountStandby(makeStandbyStore({ profiles: [{ id: 'assistant', name: 'Assistant' }] }))
-    const singleStrip = singleRoot.host.querySelector('.agent-standby-shortcuts')!
-    assert.equal(singleStrip.querySelectorAll('.agent-standby-shortcut-item').length, 3)
-    assert.doesNotMatch(singleStrip.textContent ?? '', /Switch profile/)
     cleanup()
 
     // zh-CN copy
     stubMatchMedia(() => false)
     const zhRoot = await mountStandby(makeStandbyStore({ locale: 'zh-CN' }))
     const zhText = zhRoot.host.querySelector('.agent-standby-shortcuts')?.textContent ?? ''
-    for (const pat of [/切换角色/, /搜索与命令/, /切换模型/, /命令与技能/, /全部快捷键/]) {
+    for (const pat of [/上传附件/, /全局搜索/, /命令与技能/, /全部快捷键/]) {
       assert.match(zhText, pat)
     }
     cleanup()

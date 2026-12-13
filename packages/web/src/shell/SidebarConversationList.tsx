@@ -14,6 +14,7 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  Button,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -23,6 +24,7 @@ import {
   HelmxIcon,
   IconButton,
   isImeComposingEvent,
+  Kbd,
   LoadingState,
   SearchBox,
   Tooltip,
@@ -55,6 +57,7 @@ import { hasConversationRowActions } from '../overview/conversation-item-model.j
 import {
   ConversationBatchCheckbox,
   ConversationItemHeadMeta,
+  ConversationUpdatedTime,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
@@ -413,6 +416,9 @@ const SidebarWorkingSetTreeItem = memo(
                 )}
                 {interleaveMetaSeparators(trailingParts, 'trail-sep')}
               </div>
+              {!showDescendantToggle && (card.bucket === 'quiet' || card.bucket === 'unread_done') && (
+                <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
+              )}
               {showDescendantToggle && (
                 <Tooltip
                   content={
@@ -804,7 +810,16 @@ export function SidebarConversationList({
   ]
   const currentGroupLabel =
     groupByOptions.find((option) => option.value === groupBy)?.label ?? t('shell.overview.groupByStatus')
+  const showListControls = workingSet.totalRootCount > 0 || archivedCount > 0 || filterOpen || batch.batchMode || cardGroups.length > 0
   const hasVisibleMatchedCards = cardGroups.some((group) => group.cards.length > 0)
+  const showOverview = () => {
+    const params = {
+      ...(workingSet.searchActive ? { q: normalizedQuery } : {}),
+      ...(groupBy !== 'status' ? { group: groupBy } : {}),
+    }
+    openOverview(Object.keys(params).length > 0 ? params : undefined)
+  }
+  const overviewActive = resolveSidebarTargetPresence(store, (target) => target.kind === 'overview').active
 
   const standbyPresence = resolveSidebarTargetPresence(store, (target) => target.kind === 'agent')
   const standbyStateClass = standbyPresence.active
@@ -812,91 +827,105 @@ export function SidebarConversationList({
     : standbyPresence.splitSecondary
       ? ' is-split'
       : ''
-  const newTopicButtonClass = `sidebar-header-icon-btn sidebar-new-topic-btn${standbyStateClass}${standbyPresence.focused ? ' nav-item-focused' : ''}`
+  const newTopicButtonClass = `sidebar-new-topic-btn${standbyStateClass}${standbyPresence.focused ? ' nav-item-focused' : ''}`
 
   return (
     <div className="sidebar-group sidebar-overview-group">
-      <div className="sidebar-group-header sidebar-working-set-header">
-        <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
-          <Tooltip content={t('shell.overview.groupByLabel')} side="top">
-            <DropdownMenuTrigger asChild>
-              <button
-                type="button"
-                className="sidebar-group-by-btn"
-                aria-label={`${t('shell.overview.groupByLabel')}: ${currentGroupLabel}`}
-                aria-haspopup="menu"
-                aria-expanded={groupMenuOpen}
-              >
-                <span className="sidebar-group-by-label">{currentGroupLabel}</span>
-                <HelmxIcon name="chevrons-up-down" size={12} className="sidebar-group-by-chevron" />
-              </button>
-            </DropdownMenuTrigger>
-          </Tooltip>
-          <DropdownMenuPortal>
-            <DropdownMenuContent className="pane-more-popover" align="start" sideOffset={4}>
-              {groupByOptions.map((option) => {
-                const isSelected = groupBy === option.value
-                return (
-                  <DropdownMenuItem
-                    key={option.value}
-                    icon={option.icon}
-                    checked={isSelected}
-                    data-group-by-option={option.value}
-                    data-active={isSelected ? 'true' : undefined}
-                    aria-checked={isSelected}
-                    onSelect={() => handleSelectGroupBy(option.value)}
-                  >
-                    {option.label}
-                  </DropdownMenuItem>
-                )
-              })}
-            </DropdownMenuContent>
-          </DropdownMenuPortal>
-        </DropdownMenu>
-        <div className="sidebar-group-header-actions">
-          <Tooltip
-            content={filterOpen ? t('shell.agents.collapseFilters') : t('shell.sidebar.overviewFilter')}
-            side="top"
-          >
-            <IconButton
-              ref={filterToggleRef}
-              variant="ghost"
-              size="xs"
-              className="sidebar-header-icon-btn sidebar-filter-toggle"
-              icon={<HelmxIcon name="list-filter" size={13} />}
-              aria-label={t('shell.sidebar.overviewFilter')}
-              active={filterOpen}
-              onClick={() => {
-                if (filterOpen) {
-                  setSearch('')
-                  setSearchOpen(false)
-                } else {
-                  setSearchOpen(true)
-                }
-              }}
-            />
-          </Tooltip>
-          <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
-            <IconButton
-              variant="ghost"
-              size="xs"
-              className="sidebar-header-icon-btn sidebar-batch-toggle"
-              icon={<HelmxIcon name="check-square" size={13} />}
-              aria-label={batchModeToggleLabel(batch.batchMode, t)}
-              active={batch.batchMode}
-              disabled={batch.deleting || batch.archiving}
-              onClick={batch.toggleBatchMode}
-            />
-          </Tooltip>
-          <NewTopicButton
-            variant="icon"
-            className={newTopicButtonClass}
-            candidates={newTopicCandidates}
-            active={standbyPresence.active}
-            onSelectProfile={openStandby}
-          />
-        </div>
+      <div className="sidebar-topic-actions">
+        <Button
+          size="sm"
+          icon="activity"
+          aria-label={t('shell.overview.title')}
+          aria-current={overviewActive ? 'page' : undefined}
+          title={t(workingSet.searchActive ? 'shell.sidebar.viewMatchesInOverview' : 'shell.overview.title')}
+          onClick={showOverview}
+        >
+          {t('shell.sidebar.overview')}
+        </Button>
+        <NewTopicButton
+          variant="sidebar"
+          className={newTopicButtonClass}
+          candidates={newTopicCandidates}
+          active={standbyPresence.active}
+          onSelectProfile={openStandby}
+        />
       </div>
+      {showListControls && (
+        <div className="sidebar-group-header sidebar-working-set-header">
+          <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
+            <Tooltip content={t('shell.overview.groupByLabel')} side="top">
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="sidebar-group-by-btn"
+                  aria-label={`${t('shell.overview.groupByLabel')}: ${currentGroupLabel}`}
+                  aria-haspopup="menu"
+                  aria-expanded={groupMenuOpen}
+                >
+                  <span className="sidebar-group-by-label">{currentGroupLabel}</span>
+                  <HelmxIcon name="chevrons-up-down" size={12} className="sidebar-group-by-chevron" />
+                </button>
+              </DropdownMenuTrigger>
+            </Tooltip>
+            <DropdownMenuPortal>
+              <DropdownMenuContent className="pane-more-popover" align="start" sideOffset={4}>
+                {groupByOptions.map((option) => {
+                  const isSelected = groupBy === option.value
+                  return (
+                    <DropdownMenuItem
+                      key={option.value}
+                      icon={option.icon}
+                      checked={isSelected}
+                      data-group-by-option={option.value}
+                      data-active={isSelected ? 'true' : undefined}
+                      aria-checked={isSelected}
+                      onSelect={() => handleSelectGroupBy(option.value)}
+                    >
+                      {option.label}
+                    </DropdownMenuItem>
+                  )
+                })}
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenu>
+          <div className="sidebar-group-header-actions">
+            <Tooltip
+              content={filterOpen ? t('shell.agents.collapseFilters') : t('shell.sidebar.overviewFilter')}
+              side="top"
+            >
+              <IconButton
+                ref={filterToggleRef}
+                variant="ghost"
+                size="sm"
+                className="sidebar-header-icon-btn sidebar-filter-toggle"
+                icon={<HelmxIcon name="list-filter" size={13} />}
+                aria-label={t('shell.sidebar.overviewFilter')}
+                active={filterOpen}
+                onClick={() => {
+                  if (filterOpen) {
+                    setSearch('')
+                    setSearchOpen(false)
+                  } else {
+                    setSearchOpen(true)
+                  }
+                }}
+              />
+            </Tooltip>
+            <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
+              <IconButton
+                variant="ghost"
+                size="sm"
+                className="sidebar-header-icon-btn sidebar-batch-toggle"
+                icon={<HelmxIcon name="check-square" size={13} />}
+                aria-label={batchModeToggleLabel(batch.batchMode, t)}
+                active={batch.batchMode}
+                disabled={batch.deleting || batch.archiving}
+                onClick={batch.toggleBatchMode}
+              />
+            </Tooltip>
+          </div>
+        </div>
+      )}
 
       {filterOpen && (
         <SearchBox
@@ -912,8 +941,22 @@ export function SidebarConversationList({
           clearLabel={t('shell.agents.clearFilter')}
           onCleared={() => searchInputRef.current?.focus()}
           onKeyDown={(e) => {
-            if (e.key !== 'Escape' || isImeComposingEvent(e)) return
+            if (e.defaultPrevented || isImeComposingEvent(e)) return
             if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+            if (e.key === 'ArrowDown') {
+              const first = rovingContainerRef.current?.querySelector<HTMLButtonElement>('.nav-item-main.nav-open')
+              if (first) {
+                e.preventDefault()
+                first.focus()
+              }
+              return
+            }
+            if (e.key === 'Enter' && workingSet.searchActive && !batch.batchMode) {
+              e.preventDefault()
+              showOverview()
+              return
+            }
+            if (e.key !== 'Escape') return
             e.preventDefault()
             e.stopPropagation()
             if (search !== '') {
@@ -941,14 +984,6 @@ export function SidebarConversationList({
           compact
           className="sidebar-overview-empty"
           title={t('shell.sidebar.overviewEmpty')}
-          action={
-            <NewTopicButton
-              variant="empty"
-              className="sidebar-empty-new-topic-btn"
-              candidates={newTopicCandidates}
-              onSelectProfile={openStandby}
-            />
-          }
         />
       ) : cardGroups.length === 0 ? (
         <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
@@ -1075,10 +1110,17 @@ export function SidebarConversationList({
         <button
           type="button"
           className="sidebar-view-all-btn"
-          onClick={() => openOverview(groupBy !== 'status' ? { group: groupBy } : undefined)}
+          onClick={showOverview}
         >
           <span>{t('shell.sidebar.viewAllConversations', { count: workingSet.totalRootCount })}</span>
           <HelmxIcon name="arrow-right" size={12} />
+        </button>
+      )}
+
+      {workingSet.searchActive && (hasVisibleMatchedCards || archivedCount > 0) && (
+        <button type="button" className="sidebar-view-all-btn" onClick={showOverview}>
+          <span>{t('shell.sidebar.viewMatchesInOverview')}</span>
+          {!batch.batchMode && <Kbd size="sm" desktopOnly>Enter</Kbd>}
         </button>
       )}
 
@@ -1089,19 +1131,6 @@ export function SidebarConversationList({
           onClick={() => openOverview({ bucket: 'archived' })}
         >
           <span>{t('shell.sidebar.viewArchivedConversations', { count: archivedCount })}</span>
-          <HelmxIcon name="arrow-right" size={12} />
-        </button>
-      )}
-
-      {workingSet.searchActive && (hasVisibleMatchedCards || archivedCount > 0) && (
-        <button
-          type="button"
-          className="sidebar-view-all-btn"
-          onClick={() =>
-            openOverview(groupBy !== 'status' ? { q: normalizedQuery, group: groupBy } : { q: normalizedQuery })
-          }
-        >
-          <span>{t('shell.sidebar.viewMatchesInOverview')}</span>
           <HelmxIcon name="arrow-right" size={12} />
         </button>
       )}

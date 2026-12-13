@@ -1,6 +1,6 @@
 /**
  * Shared New Topic trigger + dropdown candidate menu used across
- * ConversationOverview toolbar, SidebarConversationList header, and empty guide.
+ * ConversationOverview and the sidebar working set.
  */
 import { useRef, type ReactNode } from 'react'
 import {
@@ -11,9 +11,6 @@ import {
   DropdownMenuPortal,
   DropdownMenuTrigger,
   HelmxIcon,
-  IconButton,
-  Stack,
-  Tooltip,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatModShiftShortcut } from './shortcuts-model.js'
@@ -23,8 +20,7 @@ import { RemoteNodeTag } from './SidebarPrimitives.js'
 export interface NewTopicButtonProps {
   candidates: ReadonlyArray<AgentStanding>
   onSelectProfile: (profileId: string, opts?: { flush?: boolean }) => void
-  /** `'toolbar'` = Overview header button, `'icon'` = compact sidebar icon, `'empty'` = empty state CTA. */
-  variant: 'toolbar' | 'icon' | 'empty'
+  variant: 'toolbar' | 'sidebar'
   className?: string
   align?: 'start' | 'end'
   active?: boolean
@@ -35,7 +31,7 @@ export function NewTopicButton({
   onSelectProfile,
   variant,
   className,
-  align = variant === 'empty' ? 'start' : 'end',
+  align = 'end',
   active = false,
 }: NewTopicButtonProps): ReactNode {
   const { t } = useWebLocale()
@@ -45,46 +41,25 @@ export function NewTopicButton({
   const newTopicShortcut = formatModShiftShortcut('O')
   const singleCandidate = candidates.length === 1 ? (candidates[0] ?? null) : null
 
-  if (singleCandidate !== null) {
-    const title = t('shell.agents.newTopicUnderWithShortcut', {
-      label: singleCandidate.label,
-      shortcut: newTopicShortcut,
-    })
-    if (variant === 'icon') {
-      return (
-        <Tooltip content={title} side="top">
-          <IconButton
-            variant="ghost"
-            size="xs"
-            className={className}
-            icon={<HelmxIcon name="plus" size={13} />}
-            aria-label={t('conv.pane.newTopic')}
-            aria-current={active ? 'page' : undefined}
-            onClick={() => onSelectProfile(singleCandidate.profileId)}
-          />
-        </Tooltip>
-      )
-    }
-    return (
-      <Button
-        variant={variant === 'toolbar' ? 'primary' : 'secondary'}
-        size="sm"
-        className={className}
-        icon={<HelmxIcon name="plus" size={12} />}
-        aria-label={t('conv.pane.newTopic')}
-        title={title}
-        onClick={() => onSelectProfile(singleCandidate.profileId)}
-      >
-        {variant === 'toolbar' ? (
-          <span className="pane-action-label">{t('conv.pane.newTopic')}</span>
-        ) : (
-          t('conv.pane.newTopic')
-        )}
-      </Button>
-    )
-  }
-
-  const multiTitle = t('conv.pane.newTopicWithShortcut', { shortcut: newTopicShortcut })
+  const title = singleCandidate
+    ? t('shell.agents.newTopicUnderWithShortcut', { label: singleCandidate.label, shortcut: newTopicShortcut })
+    : t('conv.pane.newTopicWithShortcut', { shortcut: newTopicShortcut })
+  const trigger = (
+    <Button
+      variant="primary"
+      size="sm"
+      className={className}
+      icon="plus"
+      aria-label={t('conv.pane.newTopic')}
+      aria-current={active ? 'page' : undefined}
+      title={title}
+      onClick={singleCandidate ? () => onSelectProfile(singleCandidate.profileId) : undefined}
+    >
+      <span className={variant === 'toolbar' ? 'pane-action-label' : undefined}>{t('conv.pane.newTopic')}</span>
+      {!singleCandidate && <HelmxIcon name="chevron-down" size={11} />}
+    </Button>
+  )
+  if (singleCandidate) return trigger
 
   return (
     <DropdownMenu
@@ -92,42 +67,7 @@ export function NewTopicButton({
         if (open) pickedRef.current = false
       }}
     >
-      {variant === 'icon' ? (
-        <Tooltip content={multiTitle} side="top">
-          <DropdownMenuTrigger asChild>
-            <IconButton
-              variant="ghost"
-              size="xs"
-              className={className}
-              icon={<HelmxIcon name="plus" size={13} />}
-              aria-label={t('conv.pane.newTopic')}
-              aria-haspopup="menu"
-              aria-current={active ? 'page' : undefined}
-            />
-          </DropdownMenuTrigger>
-        </Tooltip>
-      ) : (
-        <DropdownMenuTrigger asChild>
-          <Button
-            variant={variant === 'toolbar' ? 'primary' : 'secondary'}
-            size="sm"
-            className={className}
-            icon={<HelmxIcon name="plus" size={12} />}
-            aria-label={t('conv.pane.newTopic')}
-            title={multiTitle}
-            aria-haspopup="menu"
-          >
-            <Stack inline direction="horizontal" gap="xs" align="center">
-              {variant === 'toolbar' ? (
-                <span className="pane-action-label">{t('conv.pane.newTopic')}</span>
-              ) : (
-                <span>{t('conv.pane.newTopic')}</span>
-              )}
-              <HelmxIcon name="chevron-down" size={11} />
-            </Stack>
-          </Button>
-        </DropdownMenuTrigger>
-      )}
+      <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
       <DropdownMenuPortal>
         <DropdownMenuContent
           className="pane-more-popover"

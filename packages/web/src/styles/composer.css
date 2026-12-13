@@ -164,11 +164,13 @@
   border-radius: 18px;
   display: flex;
   flex-direction: column;
-  transition: border-color 120ms ease;
+  box-shadow: var(--shadow-sm);
+  transition: border-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease;
 }
-.composer-box:focus-within { border-color: var(--fg-muted); }
-/* 浅色下 --fg-muted 在白底上过重，聚焦边框改用 --border-focus（暗色保持不变）。 */
-:root[data-theme='light'] .composer-box:focus-within { border-color: var(--border-focus); }
+.composer-box:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
 
 .composer-env-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 4px 12px 6px; font-size: 11.5px; color: var(--fg-muted); }
 .composer-env-item { display: inline-flex; align-items: center; gap: 5px; min-width: 0; color: var(--fg-muted); }
@@ -322,6 +324,7 @@ button.attachment-chip:focus-visible:not(:disabled),
 }
 
 /* 输入框与工具栏 */
+.composer-textarea::placeholder { color: var(--fg-muted); opacity: 1; }
 .composer-textarea {
   width: 100%;
   min-height: 36px;

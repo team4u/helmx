@@ -722,7 +722,7 @@ describe('WebUI conversation UX improvements', () => {
           textareaRef: React.createRef<HTMLTextAreaElement | null>(),
           onSend: noop,
           onAddFiles: noop,
-          onResetEnvToDefault: noop,
+          showShortcuts: true,
         }),
       ),
       {

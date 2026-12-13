@@ -108,17 +108,16 @@ const findRow = (needle: string): HTMLElement =>
   [...document.body.querySelectorAll<HTMLElement>(
     '.sidebar-overview-item')].find((el) => el.textContent?.includes(needle))!
 
-test('Sidebar 空间切换：顶栏移除常驻总览按钮，视图/设置空间各自独立渲染且按工作区标签 MRU 恢复已固定总览', async () => {
+test('Sidebar 空间切换：从会话栏打开总览，切换空间后按工作区标签 MRU 恢复总览', async () => {
   const store = makeStore()
   await render(store, e(LiveSidebar))
 
   const body = document.body
   assert.ok(body.querySelector('.activity-rail') && body.querySelector('.sidebar-overview-group'))
-  assert.ok(body.querySelector('.sidebar-header .sidebar-overview-open-btn') === null &&
-    body.querySelector('.sidebar-overview-entry') === null)
+  const overview = body.querySelector<HTMLButtonElement>('button[aria-label="Conversation overview"]')!
   assert.ok(!body.textContent!.includes('Herdr 终端'))
-
-  await act(async () => store.actions.openTarget({ kind: 'overview' }, { tabMode: 'pinned' }))
+  await actClick(overview)
+  assert.equal(overview.getAttribute('aria-current'), 'page')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview' })
   const convSpaceBtn = body.querySelector<HTMLButtonElement>('button[aria-label="Conversations space"]')!
   assert.ok(convSpaceBtn.classList.contains('rail-btn-active'))
@@ -169,11 +168,17 @@ test('Sidebar 工作集截断、在场保底、近期排序与全量搜索透传
   const input = document.body.querySelector<HTMLInputElement>('.sidebar-search-input')!
   assert.ok(document.activeElement === input)
   await actType(input, '历史会话 101')
+  assert.equal(findRow('历史会话 101').querySelector('time')?.getAttribute('datetime'), new Date(101000).toISOString())
   assert.ok(document.body.textContent!.includes('历史会话 101'))
 
   const openMatchesBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-view-all-btn')!
   assert.ok(openMatchesBtn.textContent!.includes('在会话总览中查看匹配'))
-  await actClick(openMatchesBtn)
+  await actKey(input, 'Enter', { isComposing: true })
+  assert.equal(closeCount, 0)
+  await actKey(input, 'ArrowDown')
+  assert.ok(document.activeElement === document.body.querySelector('.sidebar-overview-open'))
+  input.focus()
+  await actKey(input, 'Enter')
   assert.deepEqual(store.getPrimaryTarget(), { kind: 'overview', params: { q: '历史会话 101' } })
   assert.equal(closeCount, 1)
 
@@ -228,16 +233,13 @@ test('Sidebar 分组栏新话题入口与空态引导：单角色直进待命；
   await render(singleStore, e(LiveSidebar, { onClose: () => { closeCount += 1 } }))
 
   assert.ok(document.body.querySelector('.sidebar-overview-empty') !== null)
-  const emptyNewBtn = document.body.querySelector<HTMLButtonElement>(
-    '.sidebar-overview-empty .sidebar-empty-new-topic-btn')!
+  assert.ok(document.body.querySelector('.sidebar-batch-toggle') === null)
+  assert.equal(document.body.querySelectorAll('button[aria-label="新话题"]').length, 1)
   const singleBtn = document.body.querySelector<HTMLButtonElement>('.sidebar-new-topic-btn')!
   assert.ok(singleBtn.classList.contains('is-active'))
   await actClick(singleBtn)
   assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
   assert.equal(closeCount, 1)
-  await actClick(emptyNewBtn)
-  assert.deepEqual(singleStore.getPrimaryTarget(), { kind: 'agent', profileId: 'assistant' })
-  assert.equal(closeCount, 2)
 
   // 多角色：打开下拉不冒泡到 .nav-item 关闭抽屉，选角后导航并关闭
   const multiStore = makeStore()

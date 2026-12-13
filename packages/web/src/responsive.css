@@ -205,7 +205,6 @@ button, a, input, select, textarea { touch-action: manipulation; }
     min-height: 32px;
     height: 32px;
   }
-  .sidebar-header-icon-btn,
   .sidebar-section-plus-slot,
   .sidebar-section-new-topic-btn {
     width: 28px;

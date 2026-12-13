@@ -737,6 +737,9 @@ test('ConversationOverview DOM: renders live waiting/running stopwatches, settle
       assert.equal(intervalCount, 0, 'all-quiet/done overview allocates 0 interval timers')
       const doneTime = cardById(container, 4)?.querySelector<HTMLElement>('.overview-card-sub-time') ?? null
       assert.ok(doneTime !== null)
+      const updated = cardById(container, 4)?.querySelector('time')
+      assert.equal(updated?.getAttribute('aria-label'), '更新于 2026-11-10 14:05:00')
+      assert.match(updated?.textContent ?? '', /14:05$/)
       assert.equal(doneTime.textContent, '累计 2m5s')
       assert.match(doneTime.getAttribute('title') ?? '', /创建于 2026-11-10 14:00:00/)
       assert.match(doneTime.getAttribute('title') ?? '', /更新于 2026-11-10 14:05:00/)

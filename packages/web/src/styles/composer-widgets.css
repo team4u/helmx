@@ -92,7 +92,7 @@
 .composer-popover.composer-model-popover {
   width: min(460px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  max-height: min(440px, 60dvh);
+  max-height: min(440px, 60dvh, var(--radix-popper-available-height, 60dvh));
   padding: 0;
   border-radius: var(--radius-md);
   display: flex;
