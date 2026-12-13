@@ -738,5 +738,50 @@ test('markConversationsRead bounds concurrent PATCH requests and resolveErrorJum
       mixedStore.actions.openTarget({ kind: 'overview', params: { bucket: 'needs_attention' } })
     })
     assert.ok(container.querySelector('.overview-automation-partition') === null, 'empty filtered state hides automation partition')
+    const emptyEl = container.querySelector('.overview-empty')
+    assert.ok(emptyEl !== null && (emptyEl.textContent ?? '').includes('No conversations match'))
   })
+
+  // CAS uses the user-rendered snapshot rather than silently reading a newer background stateChangeSeq.
+  const casBodies: Array<Record<string, unknown>> = []
+  const casStub = stubFetchJson(
+    [
+      {
+        match: '/api/conversations/41',
+        method: 'PATCH',
+        respond: (call: RecordedFetchCall) => {
+          casBodies.push((call.json ?? {}) as Record<string, unknown>)
+          return jsonOk({ error: { code: 'state_seq_conflict', message: 'newer error arrived' } }, 409)
+        },
+      },
+    ],
+    { fallback: [] },
+  )
+  try {
+    const staleStore = overviewStore({
+      conversations: [
+        conv({ id: 41, title: '旧错误', status: 'error', lastError: 'old error', stateChangeSeq: 9 }),
+      ],
+      primaryTarget: { kind: 'overview' },
+    })
+    await withOverview(staleStore, async ({ container }) => {
+      const clearBtn = cardById(container, 41)?.querySelector<HTMLButtonElement>('.overview-error-clear-btn')
+      assert.ok(clearBtn !== undefined && clearBtn !== null)
+      await act(async () => {
+        // Simulate SSE bumping stateChangeSeq to 15 with an unseen error before React commits the click handler update.
+        staleStore.updateLive((s) => ({
+          ...s,
+          conversations: [
+            conv({ id: 41, title: '旧错误', status: 'error', lastError: 'new unseen error', stateChangeSeq: 15 }),
+          ],
+        }))
+        clearBtn.click()
+      })
+      await overviewSettle()
+      assert.deepEqual(casBodies, [{ clearError: true, expectedStateSeq: 9 }])
+      assert.ok(staleStore.getNotices().some((n) => n.level === 'error' && (n.body ?? '').includes('newer error arrived')))
+    })
+  } finally {
+    casStub.restore()
+  }
 })

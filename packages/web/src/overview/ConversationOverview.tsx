@@ -801,43 +801,40 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   )
   const handleClearErrors = useCallback(
     async (members: ReadonlyArray<ConversationSummary>) => {
-      const liveMembers = members.map((m) => externalStore?.getConversationSummary(m.id) ?? m)
-      const outcome = await acknowledgeConversationErrors(liveMembers)
+      // Pass the rendered snapshot so server CAS rejects when a fresher error arrived before UI caught up.
+      const outcome = await acknowledgeConversationErrors(members)
       if (outcome.rejected > 0) {
         pushNotice(clearErrorBatchNotice(outcome, t))
       }
     },
-    [externalStore, pushNotice, t],
+    [pushNotice, t],
   )
   const handleMarkOneRead = useCallback(
     async (conv: ConversationSummary) => {
-      const liveConv = externalStore?.getConversationSummary(conv.id) ?? conv
-      const outcome = await markConversationsRead([liveConv])
+      const outcome = await markConversationsRead([conv])
       if (outcome.rejected > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
     },
-    [externalStore, pushNotice, t],
+    [pushNotice, t],
   )
   const handleMarkAllRead = useCallback(async () => {
     if (markingAllRead || unreadVisibleCards.length === 0) return
     setMarkingAllRead(true)
     try {
-      const targets = unreadVisibleCards.map((c) => externalStore?.getConversationSummary(c.root.id) ?? c.root)
-      const outcome = await markConversationsRead(targets)
+      const outcome = await markConversationsRead(unreadVisibleCards.map((c) => c.root))
       if (outcome.attempted > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
     } finally {
       setMarkingAllRead(false)
     }
-  }, [markingAllRead, unreadVisibleCards, externalStore, pushNotice, t])
+  }, [markingAllRead, unreadVisibleCards, pushNotice, t])
   const handleMarkSelectedRead = useCallback(async () => {
     if (markingSelectedRead || selectedUnreadRoots.length === 0) return
     setMarkingSelectedRead(true)
     try {
-      const targets = selectedUnreadRoots.map((r) => externalStore?.getConversationSummary(r.id) ?? r)
-      const outcome = await markConversationsRead(targets)
+      const outcome = await markConversationsRead(selectedUnreadRoots)
       if (outcome.attempted > 0) {
         pushNotice(markReadBatchNotice(outcome, t))
       }
@@ -847,7 +844,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
     } finally {
       setMarkingSelectedRead(false)
     }
-  }, [markingSelectedRead, selectedUnreadRoots, externalStore, pushNotice, t, batch])
+  }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
   const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } =
     useArrowItemNavigation({
       itemSelector: '.overview-card-open',
