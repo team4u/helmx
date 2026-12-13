@@ -781,6 +781,12 @@ export function Sidebar({
   useEffect(() => {
     if (sidebarClaim === null) setShowViewsCatalog(false)
   }, [sidebarClaim])
+  useEffect(() => {
+    if (drawerMode && !drawerOpen) {
+      setViewsPanelOverride(false)
+      setManagingViews(false)
+    }
+  }, [drawerMode, drawerOpen])
 
   const effectiveViewsOverride = viewsPanelOverride || managingViews
   const space: SidebarSpace | null = effectiveViewsOverride ? 'views' : baseSpace
@@ -789,7 +795,12 @@ export function Sidebar({
     sidebarClaim !== null &&
     (isQuickEntrySpace || (baseSpace === 'views' && !showViewsCatalog))
   const showBackToViewsBtn = !effectiveViewsOverride && baseSpace === 'views' && pluginSidebarActive
-  const hideDesktopContext = !drawerMode && !effectiveViewsOverride && isQuickEntrySpace && sidebarClaim === null
+  const isSidebarlessQuickEntry = !effectiveViewsOverride && isQuickEntrySpace && sidebarClaim === null
+  const hideDesktopContext = !drawerMode && isSidebarlessQuickEntry
+  // Mobile drawer is an on-demand overlay (never shrunk to a 48px icon rail); fall back its context
+  // panel to the Views catalog when a rail quickEntry screen does not host `<Screen sidebar>`.
+  const mobileViewsFallback = drawerMode && isSidebarlessQuickEntry
+  const contextSpace: SidebarSpace | null = mobileViewsFallback ? 'views' : space
 
   const [viewportWidth, setViewportWidth] = useState<number | null>(() =>
     typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
@@ -855,13 +866,13 @@ export function Sidebar({
     ? t('shell.globalSearch')
     : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
-    !effectiveViewsOverride && activeQuickEntry !== null
+    !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
       ? activeQuickEntry.label
-      : t(SPACE_META[space ?? 'settings'].headerKey)
+      : t(SPACE_META[contextSpace ?? 'settings'].headerKey)
   const headerIconName =
-    !effectiveViewsOverride && activeQuickEntry !== null
+    !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
       ? activeQuickEntry.icon
-      : SPACE_META[space ?? 'settings'].icon
+      : SPACE_META[contextSpace ?? 'settings'].icon
 
   const internalSidebarRef = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -874,10 +885,10 @@ export function Sidebar({
       active?.scrollIntoView?.({ block: 'nearest' })
     }
     scrollActive('.activity-rail')
-    if (space !== 'conversations') {
+    if (contextSpace !== 'conversations') {
       scrollActive('.sidebar-scroll')
     }
-  }, [drawerMode, drawerOpen, focusMode, primaryTarget, space])
+  }, [drawerMode, drawerOpen, focusMode, primaryTarget, contextSpace])
   const assignSidebarRef = useCallback(
     (node: HTMLElement | null) => {
       internalSidebarRef.current = node
@@ -939,7 +950,7 @@ export function Sidebar({
               }
               setManagingViews(false)
               setViewsPanelOverride(false)
-              if (hasUnpinnedViews && baseSpace !== 'views') {
+              if (hasUnpinnedViews && baseSpace !== 'views' && !drawerMode) {
                 openSpace('views')
               }
               return
@@ -948,6 +959,10 @@ export function Sidebar({
               if (sidebarCollapsed && !drawerMode) setSidebarCollapsed(false)
               setViewsPanelOverride(true)
               setManagingViews(true)
+              return
+            }
+            if (mobileViewsFallback) {
+              setViewsPanelOverride(true)
               return
             }
             if (baseSpace === 'views') {
@@ -1006,7 +1021,7 @@ export function Sidebar({
             <span>{headerTitleText}</span>
           </div>
           <div className="sidebar-header-actions">
-            {space === 'views' && !pluginSidebarActive && !managingViews && canonicalScreenEntries.length > 0 && (
+            {contextSpace === 'views' && !pluginSidebarActive && !managingViews && canonicalScreenEntries.length > 0 && (
               <Tooltip content={t('shell.sidebar.viewsManageOpen')} side="bottom">
                 <IconButton
                   variant="ghost"
@@ -1051,14 +1066,14 @@ export function Sidebar({
         </div>
 
         <div className="sidebar-scroll">
-          {space === 'conversations' ? (
+          {contextSpace === 'conversations' ? (
             <SidebarConversationList
               store={sidebarStore}
               background={background}
               viewedConversationIds={viewedConversationIds}
               onNavigate={handleNavigate}
             />
-          ) : space === 'views' ? (
+          ) : contextSpace === 'views' ? (
             pluginSidebarActive ? null : managingViews ? (
               <SidebarViewsManager
                 entries={canonicalScreenEntries}
@@ -1075,10 +1090,15 @@ export function Sidebar({
                 store={sidebarStore}
                 pinnedEntries={railQuickEntries}
                 openSidebarTarget={openSidebarTarget}
-                onSelectView={() => setShowViewsCatalog(false)}
+                onSelectView={() => {
+                  setShowViewsCatalog(false)
+                  setViewsPanelOverride(false)
+                  setManagingViews(false)
+                  handleNavigate?.()
+                }}
               />
             )
-          ) : space === 'settings' ? (
+          ) : contextSpace === 'settings' ? (
             <SettingsNavGroup
               store={sidebarStore}
               openSidebarTarget={openSidebarTarget}

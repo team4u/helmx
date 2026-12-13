@@ -980,4 +980,143 @@ describe('screen-sidebar-portal', () => {
     assert.equal(navCloseCount, 2)
     assert.equal(drawerState(), 'closed')
   })
+
+  test('mobile drawer falls back to Views catalog for sidebarless quickEntry without blank panel, dual active rail, or background navigation hijack', async () => {
+    const mobileFallbackUi: PluginUiContribution[] = [
+      ...makeScreenPair('ext:workflow', 'library', 'wf-nav', { en: 'Workflow Library', 'zh-CN': '工作流库' },
+        'workflow', 'WorkflowScreen', { order: 1, quickEntry: true }),
+      ...makeScreenPair('ext:triggers', 'triggers', 'trig-nav', { en: 'Triggers', 'zh-CN': '触发器' },
+        'zap', 'TriggersScreen', { order: 2 }),
+    ]
+
+    seedPluginClientModule(
+      'ext:workflow',
+      'index.tsx',
+      { WorkflowScreen: () => <Screen title="Workflow Library"><div data-testid="wf-stage">Workflows</div></Screen> },
+      'wf-fallback-hash',
+    )
+    seedPluginClientModule(
+      'ext:triggers',
+      'index.tsx',
+      { TriggersScreen: () => <Screen title="Triggers"><div data-testid="trig-stage">Triggers</div></Screen> },
+      'trig-fallback-hash',
+    )
+    stubClientHashes({ 'ext:workflow': 'wf-fallback-hash', 'ext:triggers': 'trig-fallback-hash' })
+
+    const wfTarget = { kind: 'screen', pluginId: 'ext:workflow', screenId: 'library' } as const
+    const mobileStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: wfTarget,
+      uiContributions: mobileFallbackUi,
+    })
+    activeStore = mobileStore
+
+    const host = await mount(
+      <HostStoreProviders value={mobileStore}>
+        <MobileDrawerHarness />
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(0)
+
+    const getSidebar = () => host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
+    const drawerState = () => host.querySelector('[data-testid="drawer-state"]')?.textContent
+
+    // 1) Opening drawer on a sidebarless quickEntry shows Views catalog (header + items + pin manager), never blank
+    const sidebar = getSidebar()
+    assert.ok(!sidebar.classList.contains('helmx-sidebar-rail-only'))
+    assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Views')
+    assert.ok(sidebar.querySelector('.sidebar-views-manage-btn') !== null)
+    const unpinnedLabels = [...sidebar.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')]
+      .map((b) => b.textContent ?? '')
+    const pinnedLabels = [...sidebar.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="sidebar-pinned-views-section"] .nav-item-main')].map((b) => b.textContent ?? '')
+    assert.ok(unpinnedLabels.some((l) => l.includes('Triggers')))
+    assert.ok(pinnedLabels.some((l) => l.includes('Workflow Library')))
+
+    // 2) Activity Rail keeps exactly one aria-current="page" (Workflow Library, not dual-highlighted with Views)
+    const railCurrent = [...sidebar.querySelectorAll<HTMLButtonElement>('.activity-rail [aria-current="page"]')]
+    assert.equal(railCurrent.length, 1)
+    assert.equal(railCurrent[0]!.getAttribute('aria-label'), 'Workflow Library')
+
+    // 3) Clicking Views space on Rail does NOT hijack background primaryTarget away from Workflow Library
+    const viewsRailBtn = sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!
+    await actClick(viewsRailBtn)
+    await flushMacrotask(0)
+    assert.deepEqual(mobileStore.getPrimaryTarget(), wfTarget)
+    const railAfterViewsClick = [...sidebar.querySelectorAll<HTMLButtonElement>('.activity-rail [aria-current="page"]')]
+    assert.equal(railAfterViewsClick.length, 1)
+    assert.equal(railAfterViewsClick[0]!.getAttribute('aria-label'), 'Views space')
+
+    // Closing and reopening drawer resets viewsPanelOverride back to Workflow Library rail highlight
+    await actClick(sidebar.querySelector<HTMLButtonElement>('.mobile-sidebar-close')!)
+    await flushMacrotask(0)
+    assert.equal(drawerState(), 'closed')
+    assert.deepEqual(mobileStore.getPrimaryTarget(), wfTarget)
+    await actClick(host.querySelector<HTMLButtonElement>('[data-testid="reopen-drawer"]')!)
+    await flushMacrotask(0)
+    const reopenedSidebar = getSidebar()
+    assert.equal(
+      reopenedSidebar.querySelector<HTMLButtonElement>('.activity-rail [aria-current="page"]')?.getAttribute('aria-label'),
+      'Workflow Library',
+    )
+
+    // 4) Clicking pin manage button enters SidebarViewsManager; Done returns to Views catalog without hijacking route
+    await actClick(reopenedSidebar.querySelector<HTMLButtonElement>('.sidebar-views-manage-btn')!)
+    assert.ok(reopenedSidebar.querySelector('[data-testid="sidebar-views-manager"]') !== null)
+    const doneBtn = [...reopenedSidebar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Done')!
+    await actClick(doneBtn)
+    assert.ok(reopenedSidebar.querySelector('[data-testid="sidebar-views-manager"]') === null)
+    assert.ok(reopenedSidebar.querySelector('.sidebar-views-unpinned') !== null)
+    assert.deepEqual(mobileStore.getPrimaryTarget(), wfTarget)
+
+    // 5) Selecting an unpinned view from the fallback Views catalog navigates and closes the mobile drawer
+    const triggersBtn = [...reopenedSidebar.querySelectorAll<HTMLButtonElement>('.sidebar-views-unpinned .nav-item-main')]
+      .find((b) => b.textContent?.includes('Triggers'))!
+    await actClick(triggersBtn)
+    await flushMacrotask(0)
+    assert.deepEqual(mobileStore.getPrimaryTarget(), { kind: 'screen', pluginId: 'ext:triggers', screenId: 'triggers' })
+    assert.equal(drawerState(), 'closed')
+  })
+
+  test('mobile drawer on sidebarless quickEntry when all views are pinned shows pinned views and 1-tap Views rail enters manager', async () => {
+    const allPinnedUi: PluginUiContribution[] = [
+      ...makeScreenPair('ext:workflow', 'library', 'wf-nav', { en: 'Workflow Library', 'zh-CN': '工作流库' },
+        'workflow', 'WorkflowScreen', { order: 1, quickEntry: true }),
+    ]
+    seedPluginClientModule(
+      'ext:workflow',
+      'index.tsx',
+      { WorkflowScreen: () => <Screen title="Workflow Library"><div data-testid="wf-stage">Workflows</div></Screen> },
+      'wf-all-pinned-hash',
+    )
+    stubClientHashes({ 'ext:workflow': 'wf-all-pinned-hash' })
+
+    const wfTarget = { kind: 'screen', pluginId: 'ext:workflow', screenId: 'library' } as const
+    const mobileStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: wfTarget,
+      uiContributions: allPinnedUi,
+    })
+    activeStore = mobileStore
+
+    const host = await mount(
+      <HostStoreProviders value={mobileStore}>
+        <MobileDrawerHarness />
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(0)
+
+    const sidebar = host.querySelector<HTMLElement>('.helmx-sidebar:not([inert])')!
+    assert.equal(sidebar.querySelector('.sidebar-context-title')?.textContent, 'Views')
+    const pinnedLabels = [...sidebar.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="sidebar-pinned-views-section"] .nav-item-main')].map((b) => b.textContent ?? '')
+    assert.ok(pinnedLabels.some((l) => l.includes('Workflow Library')))
+
+    // 1-tap Views rail enters SidebarViewsManager without emitting unavailable notice
+    const noticesBefore = mobileStore.getNotices().length
+    await actClick(sidebar.querySelector<HTMLButtonElement>('button[aria-label="Views space"]')!)
+    assert.equal(mobileStore.getNotices().length, noticesBefore)
+    assert.ok(sidebar.querySelector('[data-testid="sidebar-views-manager"]') !== null)
+    assert.deepEqual(mobileStore.getPrimaryTarget(), wfTarget)
+  })
 })
