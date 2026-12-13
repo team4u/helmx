@@ -7,6 +7,16 @@ export interface OverviewCardTiming {
   settledRunMs?: number
 }
 
+/** Honest visual thresholds for flagging long-running turns and long-waiting approvals. */
+export const OVERVIEW_LONG_RUNNING_THRESHOLD_MS = 120_000
+export const OVERVIEW_LONG_WAITING_THRESHOLD_MS = 300_000
+
+export const isOverviewLongRunning = (ms: number | undefined): boolean =>
+  typeof ms === 'number' && Number.isFinite(ms) && ms >= OVERVIEW_LONG_RUNNING_THRESHOLD_MS
+
+export const isOverviewLongWaiting = (ms: number | undefined): boolean =>
+  typeof ms === 'number' && Number.isFinite(ms) && ms >= OVERVIEW_LONG_WAITING_THRESHOLD_MS
+
 const isFiniteTime = (v: number | undefined): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 const hasPendingAsk = (c: Pick<ConversationSummary, 'pendingAskCount'>): boolean =>
   typeof c.pendingAskCount === 'number' && Number.isFinite(c.pendingAskCount) && c.pendingAskCount > 0
@@ -61,7 +71,9 @@ export function resolveOverviewCardTiming(card: OverviewCard, nowMs?: number): O
   }
   if (card.bucket === 'running') {
     const since = resolveOverviewCardRunStartedAt(card)
-    return since !== undefined && hasNow ? { runningMs: Math.max(0, nowMs - since) } : {}
+    if (since !== undefined && hasNow) return { runningMs: Math.max(0, nowMs - since) }
+    const ms = card.root.runDurationMs
+    return typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? { settledRunMs: ms } : {}
   }
   if (card.bucket === 'unread_done' || card.bucket === 'quiet' || card.bucket === 'archived') {
     const ms = card.root.runDurationMs

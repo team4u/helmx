@@ -479,4 +479,8 @@ export const composerMessages = {
   'composer.ask.terminalSnapshot': { en: 'Terminal snapshot (last 40 lines)', 'zh-CN': '终端快照（最后 40 行）' },
   'composer.ask.modelKeepCurrent': { en: 'Keep current model', 'zh-CN': '沿用当前模型' },
   'composer.ask.modelResetTitle': { en: 'Clear override and keep the conversation model', 'zh-CN': '清除覆盖并沿用会话当前模型' },
+  'composer.ask.conflictLockedHint': {
+    en: 'Prompt state changed or was handled elsewhere; cancel or refresh before retrying.',
+    'zh-CN': '审批状态已变更或在别处处理，请取消或刷新后再试。',
+  },
 } satisfies MessageTable
