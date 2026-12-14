@@ -79,6 +79,12 @@
 .helmx-timeline-row-body:first-child {
   padding-inline-start: var(--timeline-row-inset);
 }
+/* Split rows: the body button owns its own hover / focus surface, so its highlight must not sit
+ * flush against the title on the left and the trailing badge on the right. Mirror the vertical
+ * inset (one 1.4em text line centered in --timeline-row-height) on both horizontal edges. */
+.helmx-timeline-row[data-split] .helmx-timeline-row-body {
+  padding-inline: calc((var(--timeline-row-height) - 1.4em) / 2);
+}
 
 .helmx-timeline-row-disclosure {
   flex: none;
