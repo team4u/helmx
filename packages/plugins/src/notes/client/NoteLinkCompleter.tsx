@@ -7,17 +7,19 @@
  * `[Title](screen:builtin:notes/library?vault=...&path=...)` cross-vault) —
  * NEVER `[[WikiLink]]` syntax.
  *
- * Uses `@helmx/ui` canonical `.helmx-popover-content` surface,
- * `<PopoverHeader>`, `<PopoverItem>`, and `useListKeyboardNav` with full
- * `ArrowUp` / `ArrowDown` / `Home` / `End` / `Enter` / `Escape` support and
- * IME composition guards.
+ * Built on `@helmx/ui` `<CompletionPopoverShell>`, `<PopoverHeader>`, `<PopoverItem>`,
+ * and `useListKeyboardNav` so positioning compensates for `.notes-workspace`
+ * `container-type: inline-size` and auto-flips near viewport edges while keeping
+ * editor caret focus intact.
  *
  * Fast Refresh compliant: exports only React components and TS types.
  */
-import { useEffect, useRef, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useRef, type MouseEvent, type ReactNode } from 'react'
 import {
   Badge,
+  CompletionPopoverShell,
   EmptyState,
+  Kbd,
   LoadingState,
   PopoverHeader,
   PopoverItem,
@@ -25,6 +27,8 @@ import {
   resolveLocalizedText,
   useListKeyboardNav,
   useScreenTabHost,
+  type CompletionPopoverMeasurable,
+  type CompletionPopoverRectLike,
 } from '@helmx/ui'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
 import { isVisibleElement } from './shortcuts.ts'
@@ -39,6 +43,8 @@ export interface NoteLinkCompleterItem {
 export interface NoteLinkCompleterAnchorRect {
   top: number
   left: number
+  bottom?: number
+  right?: number
   width?: number
   height?: number
 }
@@ -52,6 +58,8 @@ export interface NoteLinkCompleterProps {
   /** Optional current vault ID used to highlight cross-vault targets with a badge. */
   currentVaultId?: string
   anchorRect?: NoteLinkCompleterAnchorRect | null
+  /** Optional owner editor container so clicks inside the editor never dismiss the popover. */
+  inputRef?: { current: HTMLElement | null }
   onPick: (item: NoteLinkCompleterItem) => void
   onClose: () => void
   className?: string
@@ -59,7 +67,7 @@ export interface NoteLinkCompleterProps {
 
 const COMPLETER_COPY = {
   title: { en: 'Link to note', 'zh-CN': '插入笔记链接' },
-  subtitle: { en: 'Standard Markdown link', 'zh-CN': '标准 Markdown 链接' },
+  navHint: { en: '↑↓ · ↵ · Esc', 'zh-CN': '↑↓ 选 · ↵ 确认 · Esc 关' },
   loading: { en: 'Searching notes...', 'zh-CN': '正在搜索笔记...' },
   emptyTitle: { en: 'No matching notes', 'zh-CN': '未找到匹配笔记' },
   listboxAria: { en: 'Matching notes', 'zh-CN': '匹配笔记列表' },
@@ -67,6 +75,22 @@ const COMPLETER_COPY = {
 
 function preserveFocusOnMouseDown(event: MouseEvent<HTMLButtonElement>): void {
   event.preventDefault()
+}
+
+function toAnchorRectLike(rect: NoteLinkCompleterAnchorRect | null): CompletionPopoverRectLike {
+  if (rect === null) {
+    return { top: 0, left: 0, bottom: 20, right: 1, width: 1, height: 20 }
+  }
+  const width = rect.width ?? 1
+  const height = rect.height ?? 20
+  return {
+    top: rect.top,
+    left: rect.left,
+    bottom: rect.bottom ?? rect.top + height,
+    right: rect.right ?? rect.left + width,
+    width,
+    height,
+  }
 }
 
 export function NoteLinkCompleter({
@@ -77,6 +101,7 @@ export function NoteLinkCompleter({
   locale = 'zh-CN',
   currentVaultId,
   anchorRect = null,
+  inputRef,
   onPick,
   onClose,
   className,
@@ -89,11 +114,27 @@ export function NoteLinkCompleter({
   onCloseRef.current = onClose
   const itemsRef = useRef(items)
   itemsRef.current = items
+  const anchorRectRef = useRef<NoteLinkCompleterAnchorRect | null>(anchorRect)
+  anchorRectRef.current = anchorRect
+
+  const virtualAnchorRef = useRef<CompletionPopoverMeasurable | null>(null)
+  if (virtualAnchorRef.current === null) {
+    virtualAnchorRef.current = {
+      getBoundingClientRect: () => toAnchorRectLike(anchorRectRef.current),
+    }
+  }
+  if (inputRef?.current !== null && inputRef?.current !== undefined) {
+    virtualAnchorRef.current.contextElement = inputRef.current
+  } else {
+    delete virtualAnchorRef.current.contextElement
+  }
+
+  const effectiveOpen = open && screenActive
 
   const nav = useListKeyboardNav({
     count: items.length,
     initialIndex: items.length > 0 ? 0 : -1,
-    enabled: open && !loading && items.length > 0,
+    enabled: effectiveOpen && !loading && items.length > 0,
     onSelect: (index) => {
       const picked = itemsRef.current[index]
       if (picked !== undefined) {
@@ -105,10 +146,10 @@ export function NoteLinkCompleter({
   // Reset highlight to the first result whenever the query changes while open.
   const setActiveIndex = nav.setActiveIndex
   useEffect(() => {
-    if (open && !loading && items.length > 0) {
+    if (effectiveOpen && !loading && items.length > 0) {
       setActiveIndex(0)
     }
-  }, [open, loading, query, items.length, setActiveIndex])
+  }, [effectiveOpen, loading, query, items.length, setActiveIndex])
 
   // Listen on document while open so editor focus can remain in the text caret
   // while ArrowUp / ArrowDown / Enter / Escape drive the completer (with IME guard).
@@ -116,7 +157,7 @@ export function NoteLinkCompleter({
   navKeyDownRef.current = nav.onKeyDown
 
   useEffect(() => {
-    if (!open || !screenActive || typeof document === 'undefined') return
+    if (!effectiveOpen || typeof document === 'undefined') return
     const handleKeyDown = (event: KeyboardEvent): void => {
       if (isImeComposingEvent(event)) {
         return
@@ -145,58 +186,55 @@ export function NoteLinkCompleter({
     return () => {
       document.removeEventListener('keydown', handleKeyDown, true)
     }
-  }, [open, screenActive])
+  }, [effectiveOpen])
 
-  if (!open) {
+  if (!effectiveOpen) {
     return null
   }
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
+  const trimmedQuery = query.trim()
 
-  const positionStyle: CSSProperties | undefined =
-    anchorRect !== null
-      ? {
-          top: Math.max(8, Math.round(anchorRect.top)),
-          left: Math.max(8, Math.round(anchorRect.left)),
-        }
-      : undefined
-
-  const rootClass = [
-    'helmx-popover-content',
-    'notes-link-completer',
-    'flex-col',
-    anchorRect === null ? 'notes-link-completer--inline' : undefined,
-    className,
-  ]
+  const shellClass = ['notes-link-completer', className]
     .filter((token): token is string => token !== undefined && token !== '')
     .join(' ')
 
   return (
-    <div
-      ref={rootRef}
-      className={rootClass}
-      style={positionStyle}
-      role="dialog"
-      aria-label={t(COMPLETER_COPY.title)}
-      data-notes-link-completer="true"
+    <CompletionPopoverShell
+      open={effectiveOpen}
+      anchor={virtualAnchorRef.current}
+      inputRef={inputRef}
+      side="bottom"
+      align="start"
+      sideOffset={6}
+      escapeBehavior="prevent"
+      ariaLabel={t(COMPLETER_COPY.title)}
+      className={shellClass}
+      contentRef={rootRef}
+      contentProps={{
+        role: 'dialog',
+        'data-notes-link-completer': 'true',
+      }}
+      onClose={onClose}
     >
-      <PopoverHeader
-        title={t(COMPLETER_COPY.title)}
-        subtitle={query.trim() !== '' ? `[[${query}` : t(COMPLETER_COPY.subtitle)}
-        divider
-      />
+      <PopoverHeader trailing={<Kbd size="sm" desktopOnly>{t(COMPLETER_COPY.navHint)}</Kbd>}>
+        <span className="helmx-completion-header-title">
+          <span>{t(COMPLETER_COPY.title)}</span>
+          {trimmedQuery !== '' ? <span className="helmx-completion-query mono">[[{trimmedQuery}</span> : null}
+        </span>
+      </PopoverHeader>
 
       {loading ? (
-        <div className="notes-link-completer-empty">
+        <div className="helmx-completion-state">
           <LoadingState label={t(COMPLETER_COPY.loading)} />
         </div>
       ) : items.length === 0 ? (
-        <div className="notes-link-completer-empty">
+        <div className="helmx-completion-state">
           <EmptyState compact title={t(COMPLETER_COPY.emptyTitle)} />
         </div>
       ) : (
         <div
-          className="notes-link-completer-list flex-col"
+          className="helmx-completion-list"
           role="listbox"
           aria-label={t(COMPLETER_COPY.listboxAria)}
         >
@@ -223,12 +261,12 @@ export function NoteLinkCompleter({
                 onMouseDown={preserveFocusOnMouseDown}
                 onClick={() => onPick(item)}
               >
-                {item.title || item.path}
+                <span className="popover-item-label">{item.title || item.path}</span>
               </PopoverItem>
             )
           })}
         </div>
       )}
-    </div>
+    </CompletionPopoverShell>
   )
 }

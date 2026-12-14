@@ -17,12 +17,12 @@ import {
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import {
   Badge,
   Button,
   Callout,
+  CompletionPopoverShell,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
@@ -35,12 +35,8 @@ import {
   IconButton,
   Kbd,
   LoadingState,
-  Popover,
-  PopoverAnchor,
-  PopoverContent,
   PopoverHeader,
   PopoverItem,
-  PopoverPortal,
   SplitButton,
   useListKeyboardNav,
   usePersistedState,
@@ -195,54 +191,6 @@ function spliceWithLeadingSpace(
     next: `${prev.slice(0, safeStart)}${insertion}${prev.slice(safeEnd)}`,
     cursor: safeStart + insertion.length,
   }
-}
-
-interface SendBoxCompletionPopoverProps {
-  anchorRef: RefObject<HTMLDivElement | null>
-  inputRef: RefObject<HTMLTextAreaElement | null>
-  ariaLabel: string
-  testId: string
-  className: string
-  onClose: () => void
-  children: ReactNode
-}
-
-function SendBoxCompletionPopover({
-  anchorRef,
-  inputRef,
-  ariaLabel,
-  testId,
-  className,
-  onClose,
-  children,
-}: SendBoxCompletionPopoverProps): ReactNode {
-  return (
-    <Popover open onOpenChange={(next) => !next && onClose()}>
-      <PopoverAnchor virtualRef={anchorRef} />
-      <PopoverPortal>
-        <PopoverContent
-          side="top"
-          align="start"
-          sideOffset={6}
-          collisionPadding={8}
-          className={className}
-          aria-label={ariaLabel}
-          data-testid={testId}
-          onOpenAutoFocus={(e) => e.preventDefault()}
-          onCloseAutoFocus={(e) => e.preventDefault()}
-          onEscapeKeyDown={(e) => e.preventDefault()}
-          onInteractOutside={(e) => {
-            const inputEl = inputRef.current
-            if (inputEl && e.target instanceof Node && inputEl.contains(e.target)) {
-              e.preventDefault()
-            }
-          }}
-        >
-          {children}
-        </PopoverContent>
-      </PopoverPortal>
-    </Popover>
-  )
 }
 
 export function SendBox({
@@ -1058,39 +1006,48 @@ export function SendBox({
     >
       <div className="term-sendbox-inner">
         {slashOpen && slashContext && slashPartitioned ? (
-          <SendBoxCompletionPopover
-            anchorRef={cardRef}
+          <CompletionPopoverShell
+            open
+            anchor={cardRef.current}
             inputRef={textareaRef}
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={8}
+            portalled
+            escapeBehavior="prevent"
             ariaLabel={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
-            testId="terminal-sendbox-slash"
             className="term-sendbox-mentions term-sendbox-slash"
+            contentProps={{ 'data-testid': 'terminal-sendbox-slash' }}
             onClose={() => setDismissedSlashText(text)}
           >
             <PopoverHeader
-              title={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
-              subtitle={
-                processContext.effectiveProcess
-                  ? `${processContext.effectiveProcess} · ${slashContext.query ? `/${slashContext.query}` : '/'}`
-                  : slashContext.query
-                    ? `/${slashContext.query}`
-                    : '/'
-              }
               trailing={
                 <Kbd size="sm" desktopOnly>
                   {t(TERMINAL_INPUT_COPY.popoverNavHint)}
                 </Kbd>
               }
-              divider
-            />
+            >
+              <span className="helmx-completion-header-title">
+                <span>{t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}</span>
+                <span className="helmx-completion-query mono">
+                  {processContext.effectiveProcess
+                    ? `${processContext.effectiveProcess} · ${slashContext.query ? `/${slashContext.query}` : '/'}`
+                    : slashContext.query
+                      ? `/${slashContext.query}`
+                      : '/'}
+                </span>
+              </span>
+            </PopoverHeader>
             <div
-              className="term-sendbox-mentions-list"
+              className="helmx-completion-list"
               role="listbox"
               aria-label={t(TERMINAL_INPUT_COPY.slashShortcutsHeader)}
             >
               {slashPartitioned.hasScoped &&
               slashPartitioned.recommended.length > 0 &&
               slashPartitioned.others.length > 0 ? (
-                <div className="term-shortcut-section-label">
+                <div className="helmx-completion-group-header">
                   {t(TERMINAL_INPUT_COPY.kbRecommendedSection)}
                 </div>
               ) : null}
@@ -1107,8 +1064,8 @@ export function SendBox({
                 />
               ))}
               {slashPartitioned.others.length > 0 ? (
-                <>
-                  <div className="term-shortcut-section-label">
+                <div className="helmx-completion-group">
+                  <div className="helmx-completion-group-header">
                     {t(TERMINAL_INPUT_COPY.kbOtherPresetsSection)}
                   </div>
                   {slashPartitioned.others.map((kb, idx) => {
@@ -1127,47 +1084,56 @@ export function SendBox({
                       />
                     )
                   })}
-                </>
+                </div>
               ) : null}
             </div>
-          </SendBoxCompletionPopover>
+          </CompletionPopoverShell>
         ) : mentionsOpen && mention ? (
-          <SendBoxCompletionPopover
-            anchorRef={cardRef}
+          <CompletionPopoverShell
+            open
+            anchor={cardRef.current}
             inputRef={textareaRef}
+            side="top"
+            align="start"
+            sideOffset={6}
+            collisionPadding={8}
+            portalled
+            escapeBehavior="prevent"
             ariaLabel={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-            testId="terminal-sendbox-mentions"
             className="term-sendbox-mentions"
+            contentProps={{ 'data-testid': 'terminal-sendbox-mentions' }}
             onClose={() => setMention(null)}
           >
             <PopoverHeader
-              title={t(TERMINAL_INPUT_COPY.mentionsHeader)}
-              subtitle={mention.query ? `@${mention.query}` : '@'}
               trailing={
                 <Kbd size="sm" desktopOnly>
                   {t(TERMINAL_INPUT_COPY.popoverNavHint)}
                 </Kbd>
               }
-              divider
-            />
+            >
+              <span className="helmx-completion-header-title">
+                <span>{t(TERMINAL_INPUT_COPY.mentionsHeader)}</span>
+                <span className="helmx-completion-query mono">
+                  {mention.query ? `@${mention.query}` : '@'}
+                </span>
+              </span>
+            </PopoverHeader>
             {mentionLoading ? (
               <LoadingState
-                className="term-sendbox-mentions-status"
+                className="helmx-completion-state"
                 label={t(TERMINAL_INPUT_COPY.mentionsLoading)}
               />
             ) : mentionError ? (
-              <div className="term-sendbox-mentions-status" role="alert">
+              <div className="helmx-completion-state" role="alert">
                 <Callout tone="err">{t(TERMINAL_INPUT_COPY.mentionsUnavailable)}</Callout>
               </div>
             ) : mentionItems.length === 0 ? (
-              <EmptyState
-                compact
-                className="term-sendbox-mentions-status"
-                title={t(TERMINAL_INPUT_COPY.mentionsEmpty)}
-              />
+              <div className="helmx-completion-state">
+                <EmptyState compact title={t(TERMINAL_INPUT_COPY.mentionsEmpty)} />
+              </div>
             ) : (
               <div
-                className="term-sendbox-mentions-list"
+                className="helmx-completion-list"
                 role="listbox"
                 aria-label={t(TERMINAL_INPUT_COPY.mentionsHeader)}
               >
@@ -1179,7 +1145,7 @@ export function SendBox({
                     aria-selected={listNav.activeIndex === idx}
                     active={listNav.activeIndex === idx}
                     icon={item.icon || 'file'}
-                    meta={item.dir !== '' ? item.dir : undefined}
+                    meta={item.dir !== '' ? <span className="mono">{item.dir}</span> : undefined}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => selectMentionItem(item)}
                   >
@@ -1188,7 +1154,7 @@ export function SendBox({
                 ))}
               </div>
             )}
-          </SendBoxCompletionPopover>
+          </CompletionPopoverShell>
         ) : null}
 
         {pendingMultiLineSubmit !== null ? (

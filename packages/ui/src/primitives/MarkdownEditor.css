@@ -1331,20 +1331,7 @@
   color: var(--err);
 }
 
-/* ---- Document Slash-Command Complex-Block Menu ---- */
-.helmx-md-slash-menu {
-  position: absolute;
-  left: 8px;
-  top: 8px;
-  width: min(304px, calc(100% - 16px));
-  max-height: 320px;
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  background: var(--pop-bg);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  box-shadow: var(--shadow-lg);
-  z-index: var(--z-popover);
-  box-sizing: border-box;
+/* ---- Document Slash-Command Complex-Block Menu (surface owned by CompletionPopoverShell) ---- */
+.helmx-popover-content.helmx-md-slash-menu {
+  width: min(360px, calc(100vw - 16px));
 }

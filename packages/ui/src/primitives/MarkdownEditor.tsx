@@ -49,7 +49,11 @@ import {
   TemplateSlotBuilderPopover,
   TemplateSlotQuickPick,
 } from './TemplateSlotInserter.js'
-import { MarkdownSlashMenu, type MarkdownSlashMenuAnchorOffset } from './MarkdownSlashMenu.js'
+import { MarkdownSlashMenu } from './MarkdownSlashMenu.js'
+import type {
+  CompletionPopoverMeasurable,
+  CompletionPopoverRectLike,
+} from './CompletionPopoverShell.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
 import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
@@ -397,7 +401,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const [quickPickDismissedPrefix, setQuickPickDismissedPrefix] = useState<string | null>(null)
     const [slashOpen, setSlashOpen] = useState<boolean>(false)
     const [slashQuery, setSlashQuery] = useState<string>('')
-    const [slashAnchorOffset, setSlashAnchorOffset] = useState<MarkdownSlashMenuAnchorOffset | null>(null)
+    const lastSlashCaretRectRef = useRef<CompletionPopoverRectLike | null>(null)
     const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
     const [internalUploadingCount, setInternalUploadingCount] = useState<number>(0)
     const [isDragOver, setIsDragOver] = useState<boolean>(false)
@@ -917,26 +921,67 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       setSlashOpen(false)
       slashQueryRef.current = ''
       setSlashQuery('')
+      lastSlashCaretRectRef.current = null
     }, [])
 
-    const computeCaretAnchorOffset = useCallback((): MarkdownSlashMenuAnchorOffset | null => {
-      const anchor = surfaceAnchorRef.current
-      if (anchor === null || typeof window === 'undefined') return null
-      const anchorRect = anchor.getBoundingClientRect?.()
+    const dismissSlashMenu = useCallback((): void => {
+      if (slashOpenRef.current) {
+        slashDismissedPrefixRef.current = `/${slashQueryRef.current}`
+      }
+      closeSlashMenu()
+    }, [closeSlashMenu])
+
+    const readLiveCaretRect = useCallback((): CompletionPopoverRectLike | null => {
+      if (typeof window === 'undefined') return null
+      const container = surfaceAnchorRef.current
       const sel = window.getSelection?.()
-      if (sel && sel.rangeCount > 0 && anchorRect && (anchorRect.width > 0 || anchorRect.height > 0)) {
-        const caretRect = sel.getRangeAt(0).getBoundingClientRect?.()
-        if (caretRect && (caretRect.top !== 0 || caretRect.left !== 0 || caretRect.height !== 0)) {
-          const rawLeft = caretRect.left - anchorRect.left
-          const maxLeft = Math.max(8, anchorRect.width - 310)
-          return {
-            top: Math.max(4, caretRect.bottom - anchorRect.top + 4),
-            left: Math.max(8, Math.min(rawLeft, maxLeft)),
+      if (sel && sel.rangeCount > 0) {
+        const range = sel.getRangeAt(0)
+        const insideEditor =
+          container === null ||
+          (range.commonAncestorContainer !== null && container.contains(range.commonAncestorContainer))
+        if (insideEditor) {
+          const rect = range.getBoundingClientRect?.()
+          if (rect && (rect.top !== 0 || rect.left !== 0 || rect.height !== 0)) {
+            return {
+              top: rect.top,
+              left: rect.left,
+              bottom: rect.bottom,
+              right: rect.right,
+              width: rect.width,
+              height: rect.height,
+            }
           }
         }
       }
       return null
     }, [])
+
+    const slashAnchorRef = useRef<CompletionPopoverMeasurable | null>(null)
+    if (slashAnchorRef.current === null) {
+      slashAnchorRef.current = {
+        getBoundingClientRect: () => {
+          const live = readLiveCaretRect()
+          if (live !== null) {
+            lastSlashCaretRectRef.current = live
+            return live
+          }
+          if (lastSlashCaretRectRef.current !== null) {
+            return lastSlashCaretRectRef.current
+          }
+          const box = surfaceAnchorRef.current?.getBoundingClientRect?.()
+          if (box && (box.width > 0 || box.height > 0 || box.top !== 0 || box.left !== 0)) {
+            const top = box.top + 36
+            const left = box.left + 12
+            return { top, left, bottom: top + 20, right: left + 1, width: 1, height: 20 }
+          }
+          return { top: 0, left: 0, bottom: 20, right: 1, width: 1, height: 20 }
+        },
+      }
+    }
+    if (surfaceAnchorRef.current !== null) {
+      slashAnchorRef.current.contextElement = surfaceAnchorRef.current
+    }
 
     const syncSlashMenuForContext = useCallback(
       (ctx: MarkdownEditorCursorContext, options?: { allowOpen?: boolean }): void => {
@@ -958,14 +1003,17 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           return
         }
         if (slashOpenRef.current || (options?.allowOpen === true && slashDismissedPrefixRef.current !== ctx.textBeforeCursor)) {
+          const liveRect = readLiveCaretRect()
+          if (liveRect !== null) {
+            lastSlashCaretRectRef.current = liveRect
+          }
           slashOpenRef.current = true
           slashQueryRef.current = query
           setSlashOpen(true)
           setSlashQuery(query)
-          setSlashAnchorOffset(computeCaretAnchorOffset())
         }
       },
-      [closeSlashMenu, computeCaretAnchorOffset],
+      [closeSlashMenu, readLiveCaretRect],
     )
 
     const handlePickSlashCommand = useCallback(
@@ -2160,10 +2208,12 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               query={slashQuery}
               items={visibleSlashItems}
               activeIndex={slashNav.activeIndex}
-              anchorOffset={slashAnchorOffset}
+              anchor={slashAnchorRef.current}
+              inputRef={surfaceAnchorRef}
               onActiveIndexChange={slashNav.setActiveIndex}
               getItemRef={slashNav.getItemRef}
               onPickCommand={handlePickSlashCommand}
+              onClose={dismissSlashMenu}
             />
           ) : null}
 

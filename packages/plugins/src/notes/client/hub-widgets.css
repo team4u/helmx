@@ -11,10 +11,8 @@
   overflow: hidden;
 }
 .notes-outline-header { padding: 8px; border-bottom: 1px solid var(--line-2); }
-.notes-outline-list,
-.notes-link-completer-list { overflow-y: auto; padding: 4px; gap: 1px; }
-.notes-outline-empty,
-.notes-link-completer-empty { padding: 8px; }
+.notes-outline-list { overflow-y: auto; padding: 4px; gap: 1px; }
+.notes-outline-empty { padding: 8px; }
 
 .notes-outline-item {
   gap: 6px;
@@ -45,8 +43,6 @@
   .notes-outline-item { min-height: 36px; padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }
   .notes-outline-item[data-level='4'] { font-size: 13px; }
 }
-
-.notes-link-completer--inline { position: relative; }
 
 /* ---- Quiet Reading-View Backlinks Section ---- */
 .notes-backlinks-section { margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--line-2); }
@@ -89,14 +85,9 @@
 .notes-backlink-path { font-size: 11px; }
 .notes-backlink-excerpt { font-size: 12px; color: var(--fg-secondary); line-height: 1.45; }
 
-/* ---- [[ Pure Standard Markdown Link Completer Popover ---- */
-.notes-link-completer {
-  position: fixed;
-  z-index: var(--z-popover);
-  width: min(340px, calc(100vw - 24px));
-  max-height: 300px;
-  padding: 0;
-  overflow: hidden;
+/* ---- [[ Pure Standard Markdown Link Completer Popover (surface owned by CompletionPopoverShell) ---- */
+.helmx-popover-content.notes-link-completer {
+  width: min(360px, calc(100vw - 24px));
 }
 
 /* ---- Transient Editor Selection AI Rewrite Card ---- */

@@ -1,9 +1,9 @@
 /**
  * Shared Radix Popover floating shell above `.composer-box` for CommandPopover
- * and CompletionPopover (preserves textarea focus & ignores clicks inside the input).
+ * and CompletionPopover (thin host adapter over `@helmx/ui` `CompletionPopoverShell`).
  */
 import type { ReactNode } from 'react'
-import { Popover, PopoverAnchor, PopoverContent } from '@helmx/ui'
+import { CompletionPopoverShell } from '@helmx/ui'
 
 export interface ComposerPopoverShellProps {
   open: boolean
@@ -23,27 +23,18 @@ export function ComposerPopoverShell({
   children,
 }: ComposerPopoverShellProps): ReactNode {
   return (
-    <Popover open={open} onOpenChange={(next) => { if (!next) onClose() }}>
-      <PopoverAnchor virtualRef={{ current: anchor }} />
-      <PopoverContent
-        side="top"
-        align="start"
-        sideOffset={8}
-        className="composer-popover composer-completion-popover"
-        onOpenAutoFocus={(event) => event.preventDefault()}
-        onCloseAutoFocus={(event) => event.preventDefault()}
-        onInteractOutside={(event) => {
-          const inputEl = inputRef?.current
-          const target = event.target
-          if (inputEl !== null && inputEl !== undefined && target instanceof Node && inputEl.contains(target)) {
-            event.preventDefault()
-          }
-        }}
-        onEscapeKeyDown={(event) => event.stopPropagation()}
-        aria-label={ariaLabel}
-      >
-        {children}
-      </PopoverContent>
-    </Popover>
+    <CompletionPopoverShell
+      open={open}
+      anchor={anchor}
+      inputRef={inputRef}
+      side="top"
+      align="start"
+      sideOffset={8}
+      className="composer-popover composer-completion-popover"
+      ariaLabel={ariaLabel}
+      onClose={onClose}
+    >
+      {children}
+    </CompletionPopoverShell>
   )
 }

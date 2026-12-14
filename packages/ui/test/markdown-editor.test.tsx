@@ -1433,6 +1433,20 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref }) => {
       await actRender(() => ref.current!.insertText('/'))
       await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      const menu = host.querySelector<HTMLElement>('[data-md-slash-menu="true"]')!
+      assert.ok(menu.classList.contains('helmx-completion-popover'))
+      assert.ok(menu.parentElement?.hasAttribute('data-radix-popper-content-wrapper') === true)
+      assert.ok(menu.querySelector('.popover-header .helmx-kbd') !== null)
+      assert.equal(menu.querySelectorAll('.helmx-md-quickpick-token').length, 0)
+      assert.equal(menu.querySelectorAll('.helmx-completion-group').length, 2)
+      assert.equal(menu.querySelectorAll('.helmx-completion-group-header').length, 2)
+      assert.equal(menu.querySelectorAll('.popover-item-meta').length, 0)
+      assert.ok(menu.querySelectorAll('.helmx-completion-item-hint').length >= 8)
+
+      await actRender(() => ref.current!.insertText('warn'))
+      await waitForCondition(() => menu.querySelector('.helmx-completion-query')?.textContent === '/warn')
+      assert.equal(menu.querySelectorAll('.helmx-completion-group').length, 0)
+
       await actKey(pm, 'Escape')
       await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') === null)
 

@@ -246,6 +246,13 @@ export type {
   PopoverHeaderProps,
   PopoverItemProps,
 } from './primitives/Popover.js'
+export { CompletionPopoverShell } from './primitives/CompletionPopoverShell.js'
+export type {
+  CompletionPopoverAnchor,
+  CompletionPopoverMeasurable,
+  CompletionPopoverRectLike,
+  CompletionPopoverShellProps,
+} from './primitives/CompletionPopoverShell.js'
 export { useListKeyboardNav } from './primitives/use-list-keyboard-nav.js'
 export type {
   UseListKeyboardNavKeyEvent,

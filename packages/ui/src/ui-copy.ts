@@ -51,4 +51,5 @@ export const uiCopy = {
   selectionActions: { en: 'Selection actions', 'zh-CN': '选区操作' },
   askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
   dismissSelectionBar: { en: 'Dismiss selection toolbar', 'zh-CN': '关闭选区操作栏' },
+  completionNavHint: { en: '↑↓ · ↵ · Esc', 'zh-CN': '↑↓ 选 · ↵ 确认 · Esc 关' },
 } as const satisfies Record<string, LocalizedText>

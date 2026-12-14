@@ -128,27 +128,10 @@
 
 .term-sendbox-split-menu { min-width: 220px; }
 
-.term-sendbox-mentions {
+.helmx-popover-content.term-sendbox-mentions {
   width: min(420px, var(--radix-popover-trigger-width, 420px));
-  max-height: min(260px, 42dvh);
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
+  max-height: min(260px, 42dvh, var(--radix-popper-available-height, 42dvh));
 }
-
-.term-sendbox-mentions-list {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-1);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.term-sendbox-mentions-status { padding: var(--space-2) var(--space-3); }
 
 /* --------------------------------------------------------------------------
  * Unified Mobile Terminal Dock & Balanced Keybar

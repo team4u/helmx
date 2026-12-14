@@ -108,11 +108,20 @@ function getCaretViewportRect(container: HTMLElement | null): NoteLinkCompleterA
   if (selection && selection.rangeCount > 0) {
     const rect = selection.getRangeAt(0).getBoundingClientRect?.()
     if (rect && (rect.top !== 0 || rect.left !== 0 || rect.height !== 0)) {
-      return { top: rect.bottom + 6, left: rect.left, width: rect.width, height: rect.height }
+      return {
+        top: rect.top,
+        left: rect.left,
+        bottom: rect.bottom,
+        right: rect.right,
+        width: rect.width,
+        height: rect.height,
+      }
     }
   }
   const box = container?.getBoundingClientRect?.()
-  return box && (box.top !== 0 || box.left !== 0) ? { top: box.top + 56, left: box.left + 24 } : null
+  return box && (box.top !== 0 || box.left !== 0)
+    ? { top: box.top + 56, left: box.left + 24, bottom: box.top + 76, right: box.left + 25, width: 1, height: 20 }
+    : null
 }
 
 function readSelectedEditorText(container: HTMLElement | null): string {
@@ -799,6 +808,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           locale={locale}
           currentVaultId={vaultId}
           anchorRect={linkState.anchorRect}
+          inputRef={containerRef}
           onPick={handlePickNoteLink}
           onClose={closeLinkCompleter}
         />
