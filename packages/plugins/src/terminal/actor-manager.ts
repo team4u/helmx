@@ -63,6 +63,7 @@ import {
   allocateUniqueAutoTerminalTitle,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
+  assertValidWindowsPathInput,
   deletePresetFromDoc,
   filterTerminalsByScope,
   injectModelFlagArgs,
@@ -78,6 +79,18 @@ import {
   type TerminalScopeGuardContext,
 } from './presets.js'
 import {
+  PSMUX_DEFAULT_UNSET_ENV,
+  assertValidOwnerId,
+  assertValidSessionName,
+  buildWindowsProbeScript,
+  getAdapter,
+  namespaceSocketName,
+  parseWindowsProbeJson,
+  type MultiplexerAdapter,
+  type NodeTerminalRuntimeContext,
+  type WindowsProbeResult,
+} from './multiplexer-adapter.js'
+import {
   areTerminalSummariesEqual,
   normalizeCommandName,
   projectTerminalSummary,
@@ -86,19 +99,13 @@ import {
   type TerminalPresetPolicy,
 } from './state-machine.js'
 import {
-  buildKillSessionArgs,
-  buildListSessionsArgs,
-  buildNewSessionArgs,
   buildProbeCommandArgs,
-  buildRespawnPaneArgs,
-  buildSetOptionArgs,
   clampCols,
   clampRows,
-  createUnsupportedWin32Capabilities,
   hasProbeOutputMarker,
   parseListSessionsOutput,
   parseProbeOutput,
-  tmuxSocketName,
+  type ListedTmuxSession,
 } from './tmux-commands.js'
 import {
   findMatchingTextLine,
@@ -183,6 +190,8 @@ export interface TerminalManagerOptions {
   silenceMs?: number
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
+  controlCommandTimeoutMs?: number
+  reconnectBackoffMs?: readonly number[]
   timers?: Partial<StateMachineTimers>
   /** Host redaction applied to `wait` snippets BEFORE length bounding. */
   redact?: TerminalRedact
@@ -218,6 +227,34 @@ interface SendResult {
 }
 
 type RemoteKillStatus = 'killed' | 'absent' | 'unconfirmed'
+
+function toWindowsCapabilities(result: WindowsProbeResult): NodeTmuxCapabilities {
+  const supported = result.errorCode !== 'terminal_platform_unsupported'
+  return {
+    platform: 'win32',
+    supported,
+    backend: 'psmux',
+    status: result.status,
+    available: result.available,
+    ...(result.version !== undefined ? { version: result.version } : {}),
+    ...(result.arch !== undefined ? { arch: result.arch } : {}),
+    ...(result.buildCommit !== undefined ? { buildCommit: result.buildCommit } : {}),
+    ...(result.buildDate !== undefined ? { buildDate: result.buildDate } : {}),
+    ...(result.defaultShell !== undefined ? { defaultShell: result.defaultShell } : {}),
+    ...(result.managedBinDir !== undefined ? { managedBinDir: result.managedBinDir } : {}),
+    ...(result.installHint !== undefined ? { installHint: result.installHint } : {}),
+    supportsControlMode: result.available,
+    supportsExtendedKeys: false,
+    supportsAllowPassthrough: false,
+    supportsSubscription: false,
+    supportsPauseAfter: false,
+    supportsSendKeysHexUtf8: result.available,
+    installedBinaries: result.installedBinaries,
+    probedAt: result.probedAt,
+    ...(result.errorCode !== undefined ? { errorCode: result.errorCode } : {}),
+    ...(result.errorMessage !== undefined ? { errorMessage: result.errorMessage } : {}),
+  }
+}
 
 function generateOwnerId(): string {
   return randomBytes(6).toString('hex')
@@ -335,6 +372,8 @@ export class TerminalManager {
   readonly #silenceMs?: number
   readonly #resizeDebounceMs?: number
   readonly #bgProcessWatchIntervalMs?: number
+  readonly #controlCommandTimeoutMs?: number
+  readonly #reconnectBackoffMs?: readonly number[]
   readonly #timers?: Partial<StateMachineTimers>
   readonly #now: () => number
   readonly #redact: TerminalRedact
@@ -343,6 +382,8 @@ export class TerminalManager {
 
   readonly #actors = new Map<string, TerminalActor>()
   readonly #probeCache = new Map<string, NodeTmuxCapabilities>()
+  /** Process-local runtime context per node (never persisted to docs or exposed in DTOs). */
+  readonly #runtimeContextCache = new Map<string, NodeTerminalRuntimeContext>()
   readonly #modelProbeCache = new Map<string, { items: TerminalPresetModelItem[]; expiresAt: number }>()
   readonly #modelProbeInFlight = new Map<
     string,
@@ -374,6 +415,8 @@ export class TerminalManager {
     this.#silenceMs = options.silenceMs
     this.#resizeDebounceMs = options.resizeDebounceMs
     this.#bgProcessWatchIntervalMs = options.bgProcessWatchIntervalMs
+    this.#controlCommandTimeoutMs = options.controlCommandTimeoutMs
+    this.#reconnectBackoffMs = options.reconnectBackoffMs
     this.#timers = options.timers
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#redact = options.redact ?? identityRedact
@@ -414,6 +457,7 @@ export class TerminalManager {
   /** Handle `node.changed` events (cache invalidation + offline marking + reconcile). */
   async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
     this.#probeCache.delete(nodeId)
+    this.#runtimeContextCache.delete(nodeId)
     for (const key of [...this.#modelProbeCache.keys()]) {
       if (key.startsWith(`${nodeId}:`)) this.#modelProbeCache.delete(key)
     }
@@ -463,6 +507,9 @@ export class TerminalManager {
     const nodeId = input.nodeId.trim()
     const node = this.#provider.getNodeInfo(nodeId)
     if (!node) throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
+    if (!node.online) {
+      throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
+    }
 
     const presets = this.presetsList().items
     const mapPresets = (caps: NodeTmuxCapabilities | undefined) =>
@@ -472,39 +519,76 @@ export class TerminalManager {
         ...(p.probeBinary !== undefined ? { probeBinary: p.probeBinary } : {}),
         available:
           caps !== undefined &&
-          caps.tmuxAvailable &&
+          caps.available &&
           (p.probeBinary === undefined || caps.installedBinaries[p.probeBinary] === true),
         builtin: p.builtin === true,
       }))
 
-    if (node.platform === 'win32') {
-      const caps = createUnsupportedWin32Capabilities(this.#now())
-      this.#probeCache.set(nodeId, caps)
-      return { nodeId, online: node.online, capabilities: caps, presets: mapPresets(undefined) }
+    if (input.refresh) {
+      this.#probeCache.delete(nodeId)
+      this.#runtimeContextCache.delete(nodeId)
     }
-    if (!node.online) {
-      throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
-    }
-
     let caps = input.refresh ? undefined : this.#probeCache.get(nodeId)
     if (caps === undefined) {
       const probeBinaries = presets
         .map((p) => p.probeBinary)
         .filter((b): b is string => typeof b === 'string' && b.length > 0)
-      const { command, args } = buildProbeCommandArgs(probeBinaries)
-      const res = await this.#provider.exec(nodeId, command, args, { timeoutMs: 10_000 })
-      if (res.exitCode !== 0 || !hasProbeOutputMarker(res.stdout)) {
-        const detail = res.stderr.trim()
-        throw new HelmxError(
-          'terminal_probe_failed',
-          `Failed to probe node '${nodeId}' (exitCode=${res.exitCode ?? 'null'})${detail ? `: ${detail}` : ''}`,
-          502,
-          { nodeId, exitCode: res.exitCode },
-        )
+
+      if (node.platform === 'win32') {
+        const { args } = buildWindowsProbeScript(probeBinaries)
+        const res = await this.#provider.exec(nodeId, 'powershell.exe', args, {
+          timeoutMs: 10_000,
+          unsetEnv: PSMUX_DEFAULT_UNSET_ENV,
+        })
+        if (res.exitCode === null || (res.exitCode !== 0 && !res.stdout.includes('{'))) {
+          const detail = res.stderr.trim()
+          throw new HelmxError(
+            'terminal_probe_failed',
+            `Failed to probe Windows node '${nodeId}' (exitCode=${res.exitCode ?? 'null'})${detail ? `: ${detail}` : ''}`,
+            502,
+            { nodeId, exitCode: res.exitCode },
+          )
+        }
+        const parsed = parseWindowsProbeJson(res.stdout, this.#now())
+        if (parsed.status === 'error' && parsed.errorCode === 'terminal_probe_failed') {
+          const detail = res.stderr.trim()
+          throw new HelmxError(
+            'terminal_probe_failed',
+            `${parsed.errorMessage ?? `Failed to probe Windows node '${nodeId}'`}${detail ? ` (${detail})` : ''}`,
+            502,
+            { nodeId, exitCode: res.exitCode },
+          )
+        }
+        caps = toWindowsCapabilities(parsed)
+        if (caps.status === 'ready' && parsed.runtimeContext !== undefined) {
+          this.#probeCache.set(nodeId, caps)
+          this.#runtimeContextCache.set(nodeId, parsed.runtimeContext)
+        } else {
+          this.#probeCache.delete(nodeId)
+          this.#runtimeContextCache.delete(nodeId)
+        }
+      } else {
+        const { command, args } = buildProbeCommandArgs(probeBinaries)
+        const res = await this.#provider.exec(nodeId, command, args, { timeoutMs: 10_000 })
+        if (res.exitCode !== 0 || !hasProbeOutputMarker(res.stdout)) {
+          const detail = res.stderr.trim()
+          throw new HelmxError(
+            'terminal_probe_failed',
+            `Failed to probe node '${nodeId}' (exitCode=${res.exitCode ?? 'null'})${detail ? `: ${detail}` : ''}`,
+            502,
+            { nodeId, exitCode: res.exitCode },
+          )
+        }
+        const platform = (node.platform ?? 'linux') as NodeJS.Platform
+        caps = parseProbeOutput(res.stdout, platform, this.#now())
+        if (caps.status === 'ready') {
+          this.#probeCache.set(nodeId, caps)
+          this.#runtimeContextCache.set(nodeId, { platform, backend: 'tmux', binaryPath: 'tmux' })
+        } else {
+          this.#probeCache.delete(nodeId)
+          this.#runtimeContextCache.delete(nodeId)
+        }
       }
-      caps = parseProbeOutput(res.stdout, node.platform ?? 'linux', this.#now())
-      if (caps.tmuxAvailable) this.#probeCache.set(nodeId, caps)
-      else this.#probeCache.delete(nodeId)
     }
 
     return { nodeId, online: true, capabilities: caps, presets: mapPresets(caps) }
@@ -550,6 +634,9 @@ export class TerminalManager {
         presets,
       })
 
+      const targetNode = this.#provider.getNodeInfo(nodeId)
+      const effectiveCwd = targetNode?.platform === 'win32' ? assertValidWindowsPathInput(input.cwd) : cwd
+
       if (requestId.length > 0) {
         const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
         if (existing !== undefined) {
@@ -573,7 +660,7 @@ export class TerminalManager {
         validatedCmd.args = injectModelFlagArgs(validatedCmd.args, preset.modelFlag, selectedModel)
       }
       const mergedEnv = validateEnvMap({ ...(preset.env ?? {}), ...(input.env ?? {}) })
-      // Explicit caller titles fail fast before spawning tmux; omitted titles are allocated
+      // Explicit caller titles fail fast before spawning the multiplexer; omitted titles are allocated
       // atomically inside the `__sessions_doc__` commit lock to guarantee uniqueness across concurrent creates.
       const explicitTitle = input.title !== undefined ? validateTerminalTitle(input.title) : undefined
 
@@ -582,40 +669,61 @@ export class TerminalManager {
         throw new HelmxError('validation_error', `Maximum of ${MAX_TERMINALS} active terminals reached`, 400)
       }
       this.#provisioning += 1
-      let spawnedSessionName: string | undefined
+      let spawnedSession:
+        | {
+            sessionName: string
+            ownerId: string
+            adapter: MultiplexerAdapter
+            runtimeContext: NodeTerminalRuntimeContext
+          }
+        | undefined
       try {
-        const caps = await this.#requireOnlineTmuxNode(nodeId, true)
+        const { capabilities: caps, runtimeContext, adapter } = await this.#requireOnlineTerminalNode(nodeId, true)
         const id = `term_${randomBytes(6).toString('hex')}`
-        const ownerId = this.ownerId
-        const tmuxSessionName = generateTmuxSessionName(id)
+        const ownerId = assertValidOwnerId(this.ownerId)
+        const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
         const launchEnv = this.#buildLaunchEnv(id, ownerId, mergedEnv)
 
-        const spawnRes = await this.#provider.exec(
+        const spawnRes = await this.#execAdapter(
           nodeId,
-          'tmux',
-          buildNewSessionArgs({
+          adapter,
+          runtimeContext,
+          adapter.buildNewSessionArgs(runtimeContext, {
             ownerId,
             sessionName: tmuxSessionName,
-            cwd,
+            cwd: effectiveCwd,
             cols: clampCols(input.cols),
             rows: clampRows(input.rows),
             env: launchEnv,
             command: validatedCmd.command,
             args: validatedCmd.args,
           }),
-          { cwd, timeoutMs: 15_000 },
+          { cwd: effectiveCwd, env: mergedEnv, detached: true, timeoutMs: 15_000 },
         )
         if (spawnRes.exitCode !== 0) {
-          throw new HelmxError(
-            'terminal_create_failed',
-            `Failed to start tmux session on node '${nodeId}': ${spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`}`,
-            500,
-            { nodeId, stderr: spawnRes.stderr },
-          )
+          const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
+          const baseDetail = spawnRes.stderr.trim() || `exit ${spawnRes.exitCode}`
+          const message =
+            startupLog !== undefined
+              ? `Failed to start ${adapter.kind} session on node '${nodeId}': ${baseDetail}\nserver-startup.log:\n${startupLog}`
+              : `Failed to start ${adapter.kind} session on node '${nodeId}': ${baseDetail}`
+          throw new HelmxError('terminal_create_failed', message, 500, {
+            nodeId,
+            stderr: spawnRes.stderr,
+            ...(startupLog !== undefined ? { startupLog } : {}),
+          })
         }
-        spawnedSessionName = tmuxSessionName
+        spawnedSession = { sessionName: tmuxSessionName, ownerId, adapter, runtimeContext }
 
-        await this.#stampSessionOptions(nodeId, tmuxSessionName, id, ownerId, caps)
+        await this.#stampSessionOptions(
+          nodeId,
+          tmuxSessionName,
+          id,
+          ownerId,
+          caps,
+          adapter,
+          runtimeContext,
+        )
 
         const launch: TerminalLaunchConfig = {
           ...(validatedCmd.command !== undefined ? { command: validatedCmd.command } : {}),
@@ -630,7 +738,7 @@ export class TerminalManager {
               explicitTitle ??
               allocateUniqueAutoTerminalTitle({
                 presetName: preset.name,
-                cwd,
+                cwd: effectiveCwd,
                 existingTitles: new Set(
                   current.filter((s) => s.desiredState === 'open').map((s) => s.title),
                 ),
@@ -638,7 +746,7 @@ export class TerminalManager {
             committedSession = {
               id,
               nodeId,
-              cwd,
+              cwd: effectiveCwd,
               title,
               presetId: preset.id,
               tmuxSessionName,
@@ -658,15 +766,32 @@ export class TerminalManager {
           }),
         )
 
-        const actor = this.#ensureActor(committedSession, caps, launch)
-        await actor.attach().catch(() => undefined)
+        const actor = this.#ensureActor(committedSession, caps, launch, runtimeContext)
+        await actor.attach().catch(async (err) => {
+          const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
+          if (startupLog !== undefined) {
+            actor.markProcessState('error', {
+              errorMessage: this.#redactText(
+                `Failed to attach ${adapter.kind} control pipe: ${errorMessageOf(err)}\nserver-startup.log:\n${startupLog}`,
+              ),
+            })
+          }
+        })
         this.#publishSummary()
         return { item: this.#toViewItem(committedSession), deduplicated: false }
       } catch (err) {
-        if (spawnedSessionName !== undefined) {
-          await this.#provider
-            .exec(nodeId, 'tmux', buildKillSessionArgs(this.#ownerId, spawnedSessionName), { timeoutMs: 10_000 })
-            .catch(() => undefined)
+        if (spawnedSession !== undefined) {
+          await this.#execAdapter(
+            nodeId,
+            spawnedSession.adapter,
+            spawnedSession.runtimeContext,
+            spawnedSession.adapter.buildKillSessionArgs(
+              spawnedSession.runtimeContext,
+              spawnedSession.ownerId,
+              spawnedSession.sessionName,
+            ),
+            { timeoutMs: 10_000 },
+          ).catch(() => undefined)
         }
         throw err
       } finally {
@@ -977,15 +1102,19 @@ export class TerminalManager {
     return this.#locks.enqueue(`term:${input.id}`, async () => {
       const session = this.#resolveOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
-      const caps = await this.#requireOnlineTmuxNode(session.nodeId, false)
+      const { capabilities: caps, runtimeContext, adapter } = await this.#requireOnlineTerminalNode(
+        session.nodeId,
+        false,
+      )
 
       const launch = this.#getLaunch().sessions[session.id]
       const launchEnv = this.#buildLaunchEnv(session.id, session.ownerId, launch?.env)
 
-      const respawnRes = await this.#provider.exec(
+      const respawnRes = await this.#execAdapter(
         session.nodeId,
-        'tmux',
-        buildRespawnPaneArgs({
+        adapter,
+        runtimeContext,
+        adapter.buildRespawnPaneArgs(runtimeContext, {
           ownerId: session.ownerId,
           target: session.tmuxSessionName,
           cwd: session.cwd,
@@ -993,14 +1122,15 @@ export class TerminalManager {
           command: launch?.command,
           args: launch?.args,
         }),
-        { cwd: session.cwd, timeoutMs: 15_000 },
+        { cwd: session.cwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
       )
 
       if (respawnRes.exitCode !== 0) {
-        const recreateRes = await this.#provider.exec(
+        const recreateRes = await this.#execAdapter(
           session.nodeId,
-          'tmux',
-          buildNewSessionArgs({
+          adapter,
+          runtimeContext,
+          adapter.buildNewSessionArgs(runtimeContext, {
             ownerId: session.ownerId,
             sessionName: session.tmuxSessionName,
             cwd: session.cwd,
@@ -1008,22 +1138,34 @@ export class TerminalManager {
             command: launch?.command,
             args: launch?.args,
           }),
-          { cwd: session.cwd, timeoutMs: 15_000 },
+          { cwd: session.cwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
         )
         if (recreateRes.exitCode !== 0) {
+          const startupLog = await this.#readWindowsStartupLogTail(session.nodeId, runtimeContext)
+          const baseDetail = recreateRes.stderr.trim() || `exit ${recreateRes.exitCode}`
           throw new HelmxError(
             'terminal_restart_failed',
-            `Failed to restart terminal '${session.id}': ${recreateRes.stderr.trim() || `exit ${recreateRes.exitCode}`}`,
+            startupLog !== undefined
+              ? `Failed to restart terminal '${session.id}': ${baseDetail}\nserver-startup.log:\n${startupLog}`
+              : `Failed to restart terminal '${session.id}': ${baseDetail}`,
             500,
           )
         }
-        await this.#stampSessionOptions(session.nodeId, session.tmuxSessionName, session.id, session.ownerId, caps)
+        await this.#stampSessionOptions(
+          session.nodeId,
+          session.tmuxSessionName,
+          session.id,
+          session.ownerId,
+          caps,
+          adapter,
+          runtimeContext,
+        )
       }
 
       const updated: TerminalSession = { ...session, generation: session.generation + 1 }
       await this.#mutateSessions((current) => current.map((s) => (s.id === session.id ? updated : s)))
 
-      const actor = this.#ensureActor(updated, caps, launch)
+      const actor = this.#ensureActor(updated, caps, launch, runtimeContext)
       actor.updateSession(updated)
       actor.markProcessState('running', { exitCode: null })
       if (!actor.isPipeAttached) await actor.attach()
@@ -1389,7 +1531,6 @@ export class TerminalManager {
         }
         continue
       }
-      if (node.platform === 'win32') continue
 
       let caps: NodeTmuxCapabilities
       try {
@@ -1397,37 +1538,40 @@ export class TerminalManager {
       } catch {
         continue
       }
-      if (!caps.tmuxAvailable) continue
+      const runtimeContext = this.#runtimeContextCache.get(nodeId)
+      if (!caps.available || caps.status !== 'ready' || runtimeContext === undefined) continue
+      const adapter = getAdapter(runtimeContext.platform)
 
-      const listRes = await this.#provider
-        .exec(nodeId, 'tmux', buildListSessionsArgs(this.ownerId), { timeoutMs: 10_000 })
-        .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+      const listed = await this.#listRemoteSessions(nodeId, this.ownerId, adapter, runtimeContext)
+      if (listed.kind === 'error') continue
 
-      const ownedByTermId = new Map<string, ReturnType<typeof parseListSessionsOutput>[number]>()
-      if (listRes.exitCode === 0) {
-        for (const entry of parseListSessionsOutput(listRes.stdout)) {
-          if (entry.ownerId === this.ownerId && entry.terminalId.length > 0) {
-            ownedByTermId.set(entry.terminalId, entry)
-          }
+      const ownedByTermId = new Map<string, ListedTmuxSession>()
+      for (const entry of listed.entries) {
+        if (entry.ownerId === this.ownerId && entry.terminalId.length > 0) {
+          ownedByTermId.set(entry.terminalId, entry)
         }
       }
 
       for (const session of nodeSessions) {
         const remote = ownedByTermId.get(session.id)
         if (session.desiredState === 'closing') {
-          if (listRes.exitCode !== 0) continue
           if (remote !== undefined && remote.ownerId === this.ownerId) {
-            const killRes = await this.#provider
-              .exec(nodeId, 'tmux', buildKillSessionArgs(this.ownerId, remote.sessionName), { timeoutMs: 10_000 })
-              .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+            const killRes = await this.#execAdapter(
+              nodeId,
+              adapter,
+              runtimeContext,
+              adapter.buildKillSessionArgs(runtimeContext, this.ownerId, remote.sessionName),
+              { timeoutMs: 10_000 },
+            ).catch(() => ({ stdout: '', stderr: '', exitCode: 1 as number | null }))
             if (killRes.exitCode !== 0) continue
           }
           removedTombstoneIds.add(session.id)
           continue
         }
 
-        const actor = this.#ensureActor(session, caps)
+        const actor = this.#ensureActor(session, caps, undefined, runtimeContext)
         actor.updateCapabilities(caps)
+        actor.updateRuntimeContext(runtimeContext, adapter)
         if (remote === undefined) {
           actor.detach()
           actor.markProcessState('exited')
@@ -1517,6 +1661,8 @@ export class TerminalManager {
     }
     this.#sendDedup.clear()
     this.#inFlightSends.clear()
+    this.#probeCache.clear()
+    this.#runtimeContextCache.clear()
     this.#modelProbeCache.clear()
     this.#modelProbeInFlight.clear()
     await this.#locks.drain()
@@ -1545,32 +1691,43 @@ export class TerminalManager {
     }
   }
 
-  async #requireOnlineTmuxNode(nodeId: string, checkPlatform: boolean): Promise<NodeTmuxCapabilities> {
+  async #requireOnlineTerminalNode(
+    nodeId: string,
+    checkExists: boolean,
+  ): Promise<{
+    capabilities: NodeTmuxCapabilities
+    runtimeContext: NodeTerminalRuntimeContext
+    adapter: MultiplexerAdapter
+  }> {
     const node = this.#provider.getNodeInfo(nodeId)
-    if (checkPlatform) {
-      if (!node) throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
-      if (node.platform === 'win32') {
-        throw new HelmxError(
-          'terminal_platform_unsupported',
-          'Persistent terminals are not supported on native win32 nodes; target a Linux, macOS, or WSL2 node instead.',
-          400,
-          { nodeId, platform: 'win32' },
-        )
-      }
+    if (checkExists && !node) {
+      throw new HelmxError('not_found', `Compute node '${nodeId}' not found`, 404, { nodeId })
     }
     if (!node?.online) {
       throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
     }
     const probe = await this.probeNode({ nodeId })
-    if (!probe.capabilities.tmuxAvailable) {
-      throw new HelmxError(
-        'terminal_tmux_unavailable',
-        probe.capabilities.errorMessage ?? `tmux (>= 3.0) is unavailable on node '${nodeId}'`,
-        409,
-        { nodeId, capabilities: probe.capabilities },
-      )
+    const caps = probe.capabilities
+    const runtimeContext = this.#runtimeContextCache.get(nodeId)
+    if (!caps.available || caps.status !== 'ready' || runtimeContext === undefined) {
+      const fallbackCode =
+        caps.backend === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable'
+      const errorCode = caps.errorCode ?? fallbackCode
+      const status = errorCode === 'terminal_platform_unsupported' ? 400 : 409
+      const fallbackMsg =
+        caps.backend === 'psmux'
+          ? `psmux is unavailable on Windows node '${nodeId}'`
+          : `tmux (>= 3.0) is unavailable on node '${nodeId}'`
+      throw new HelmxError(errorCode, caps.errorMessage ?? fallbackMsg, status, {
+        nodeId,
+        capabilities: caps,
+      })
     }
-    return probe.capabilities
+    return {
+      capabilities: caps,
+      runtimeContext,
+      adapter: getAdapter(runtimeContext.platform),
+    }
   }
 
   #buildLaunchEnv(id: string, ownerId: string, env?: Record<string, string>): Record<string, string> {
@@ -1578,8 +1735,97 @@ export class TerminalManager {
       COLORTERM: 'truecolor',
       ...(env ?? {}),
       HELMX_TERMINAL_ID: id,
-      HELMX_TMUX_SOCKET: tmuxSocketName(ownerId),
+      HELMX_TMUX_SOCKET: namespaceSocketName(ownerId),
     }
+  }
+
+  #redactText(text: string): string {
+    const afterProvider = this.#provider.redactText ? this.#provider.redactText(text) : text
+    return this.#redact(afterProvider)
+  }
+
+  async #execAdapter(
+    nodeId: string,
+    adapter: MultiplexerAdapter,
+    runtimeContext: NodeTerminalRuntimeContext,
+    args: readonly string[],
+    options?: {
+      cwd?: string
+      env?: Record<string, string>
+      detached?: boolean
+      timeoutMs?: number
+    },
+  ) {
+    const { env, unsetEnv } = adapter.buildExecEnv(runtimeContext, options?.env)
+    const cwd = options?.cwd ?? runtimeContext.dataDir
+    return this.#provider.exec(nodeId, runtimeContext.binaryPath, args, {
+      ...(cwd !== undefined ? { cwd } : {}),
+      ...(Object.keys(env).length > 0 ? { env } : {}),
+      ...(unsetEnv.length > 0 ? { unsetEnv } : {}),
+      ...(options?.detached === true ? { detached: true } : {}),
+      timeoutMs: options?.timeoutMs ?? 10_000,
+    })
+  }
+
+  async #readWindowsStartupLogTail(
+    nodeId: string,
+    runtimeContext: NodeTerminalRuntimeContext,
+  ): Promise<string | undefined> {
+    if (runtimeContext.backend !== 'psmux' || !runtimeContext.dataDir) return undefined
+    if (!this.#provider.readTextFileTail) return undefined
+    const raw = await this.#provider
+      .readTextFileTail(nodeId, runtimeContext.dataDir, 'server-startup.log', 4096)
+      .catch(() => undefined)
+    if (raw === undefined || raw.trim().length === 0) return undefined
+    return this.#redactText(raw.trim())
+  }
+
+  async #resolveNodeBackend(
+    nodeId: string,
+  ): Promise<{ adapter: MultiplexerAdapter; runtimeContext: NodeTerminalRuntimeContext } | undefined> {
+    const cached = this.#runtimeContextCache.get(nodeId)
+    if (cached !== undefined) {
+      return { adapter: getAdapter(cached.platform), runtimeContext: cached }
+    }
+    const node = this.#provider.getNodeInfo(nodeId)
+    if (!node?.online) return undefined
+    if (node.platform === 'win32') {
+      try {
+        const probe = await this.probeNode({ nodeId })
+        const fresh = this.#runtimeContextCache.get(nodeId)
+        if (probe.capabilities.status === 'ready' && fresh !== undefined) {
+          return { adapter: getAdapter(fresh.platform), runtimeContext: fresh }
+        }
+      } catch {
+        // Fall through: unprobed Windows node cannot be confirmed.
+      }
+      return undefined
+    }
+    const platform = (node.platform ?? 'linux') as NodeJS.Platform
+    return {
+      adapter: getAdapter(platform),
+      runtimeContext: { platform, backend: 'tmux', binaryPath: 'tmux' },
+    }
+  }
+
+  async #listRemoteSessions(
+    nodeId: string,
+    ownerId: string,
+    adapter: MultiplexerAdapter,
+    runtimeContext: NodeTerminalRuntimeContext,
+  ): Promise<{ kind: 'ok'; entries: ListedTmuxSession[] } | { kind: 'error'; message: string }> {
+    const res = await this.#execAdapter(
+      nodeId,
+      adapter,
+      runtimeContext,
+      adapter.buildListSessionsArgs(runtimeContext, ownerId),
+      { timeoutMs: 10_000 },
+    ).catch((err) => ({ stdout: '', stderr: errorMessageOf(err), exitCode: 1 as number | null }))
+
+    const parsed = adapter.parseListSessionsResult(res.stdout, res.stderr, res.exitCode ?? 1)
+    if (parsed.kind === 'empty') return { kind: 'ok', entries: [] }
+    if (parsed.kind === 'error') return { kind: 'error', message: parsed.message }
+    return { kind: 'ok', entries: parseListSessionsOutput(parsed.stdout) }
   }
 
   async #persistPresets(
@@ -1648,11 +1894,31 @@ export class TerminalManager {
     session: TerminalSession,
     caps?: NodeTmuxCapabilities,
     launch?: TerminalLaunchConfig,
+    runtimeContext?: NodeTerminalRuntimeContext,
   ): TerminalActor {
+    const platform = (
+      runtimeContext?.platform ??
+      caps?.platform ??
+      this.#provider.getNodeInfo(session.nodeId)?.platform ??
+      'linux'
+    ) as NodeJS.Platform
+    const cachedCtx = this.#runtimeContextCache.get(session.nodeId)
+    const effectiveRuntimeContext: NodeTerminalRuntimeContext =
+      runtimeContext ??
+      cachedCtx ?? {
+        platform,
+        backend: platform === 'win32' ? 'psmux' : 'tmux',
+        binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
+      }
+    const adapter = getAdapter(effectiveRuntimeContext.platform)
+
     const existing = this.#actors.get(session.id)
     if (existing !== undefined) {
       existing.updateSession(session)
       if (caps !== undefined) existing.updateCapabilities(caps)
+      if (runtimeContext !== undefined || cachedCtx !== undefined) {
+        existing.updateRuntimeContext(effectiveRuntimeContext, adapter)
+      }
       return existing
     }
     const preset = this.#effectivePresets().find((p) => p.id === session.presetId)
@@ -1660,15 +1926,17 @@ export class TerminalManager {
     const fallbackCaps: NodeTmuxCapabilities =
       caps ??
       this.#probeCache.get(session.nodeId) ?? {
-        platform: this.#provider.getNodeInfo(session.nodeId)?.platform ?? 'linux',
+        platform,
         supported: true,
-        tmuxAvailable: true,
+        backend: effectiveRuntimeContext.backend,
+        status: 'ready',
+        available: true,
         supportsControlMode: true,
         supportsExtendedKeys: false,
         supportsAllowPassthrough: false,
         supportsSubscription: false,
         supportsPauseAfter: false,
-        supportsSendKeysHexUtf8: false,
+        supportsSendKeysHexUtf8: effectiveRuntimeContext.backend === 'psmux',
         installedBinaries: {},
         probedAt: 0,
       }
@@ -1678,6 +1946,8 @@ export class TerminalManager {
       preset,
       ...(sessionLaunch !== undefined ? { launch: sessionLaunch } : {}),
       capabilities: fallbackCaps,
+      adapter,
+      runtimeContext: effectiveRuntimeContext,
       provider: this.#provider,
       debounceMs: this.#debounceMs,
       pendingIdleMs: this.#pendingIdleMs,
@@ -1685,6 +1955,26 @@ export class TerminalManager {
       silenceMs: this.#silenceMs,
       resizeDebounceMs: this.#resizeDebounceMs,
       bgProcessWatchIntervalMs: this.#bgProcessWatchIntervalMs,
+      controlCommandTimeoutMs: this.#controlCommandTimeoutMs,
+      reconnectBackoffMs: this.#reconnectBackoffMs,
+      ensureRuntimeContext: async () => {
+        const latest = this.#runtimeContextCache.get(session.nodeId)
+        if (latest !== undefined && (latest.backend !== 'psmux' || latest.dataDir !== undefined)) {
+          return {
+            capabilities: this.#probeCache.get(session.nodeId),
+            runtimeContext: latest,
+            adapter: getAdapter(latest.platform),
+          }
+        }
+        const probe = await this.probeNode({ nodeId: session.nodeId })
+        const fresh = this.#runtimeContextCache.get(session.nodeId)
+        if (probe.capabilities.status !== 'ready' || fresh === undefined) return undefined
+        return {
+          capabilities: probe.capabilities,
+          runtimeContext: fresh,
+          adapter: getAdapter(fresh.platform),
+        }
+      },
       timers: this.#timers,
       resolveForegroundPresetPolicy: (cmd) => this.#resolvePresetPolicyForCommand(cmd),
       onStateChange: (_actor, discreteChanged) => {
@@ -1825,44 +2115,59 @@ export class TerminalManager {
     terminalId: string,
     ownerId: string,
     caps: NodeTmuxCapabilities,
+    adapter: MultiplexerAdapter,
+    runtimeContext: NodeTerminalRuntimeContext,
   ): Promise<void> {
     const required: Array<readonly string[]> = [
-      buildSetOptionArgs(ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
-      buildSetOptionArgs(ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
-      buildSetOptionArgs(ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
+      adapter.buildSetOptionArgs(runtimeContext, ownerId, sessionName, '@helmx_owner', ownerId, 'session'),
+      adapter.buildSetOptionArgs(runtimeContext, ownerId, sessionName, '@helmx_term_id', terminalId, 'session'),
+      adapter.buildSetOptionArgs(runtimeContext, ownerId, sessionName, 'remain-on-exit', 'on', 'window'),
     ]
     for (const args of required) {
-      const res = await this.#provider.exec(nodeId, 'tmux', args, { timeoutMs: 5_000 })
+      const res = await this.#execAdapter(nodeId, adapter, runtimeContext, args, { timeoutMs: 5_000 })
       if (res.exitCode !== 0) {
         throw new HelmxError(
           'terminal_create_failed',
-          `Failed to stamp ownership on tmux session '${sessionName}' (node '${nodeId}'): ${res.stderr.trim() || `exit ${res.exitCode}`}`,
+          `Failed to stamp ownership on ${adapter.kind} session '${sessionName}' (node '${nodeId}'): ${res.stderr.trim() || `exit ${res.exitCode}`}`,
           500,
           { nodeId, sessionName, stderr: res.stderr },
         )
       }
     }
     const optional: Array<[boolean, readonly string[]]> = [
-      [caps.supportsExtendedKeys, buildSetOptionArgs(ownerId, sessionName, 'extended-keys', 'on', 'session')],
-      [caps.supportsAllowPassthrough, buildSetOptionArgs(ownerId, sessionName, 'allow-passthrough', 'on', 'window')],
+      [
+        caps.supportsExtendedKeys,
+        adapter.buildSetOptionArgs(runtimeContext, ownerId, sessionName, 'extended-keys', 'on', 'session'),
+      ],
+      [
+        caps.supportsAllowPassthrough,
+        adapter.buildSetOptionArgs(runtimeContext, ownerId, sessionName, 'allow-passthrough', 'on', 'window'),
+      ],
     ]
     for (const [enabled, args] of optional) {
-      if (enabled) await this.#provider.exec(nodeId, 'tmux', args, { timeoutMs: 5_000 }).catch(() => undefined)
+      if (enabled) {
+        await this.#execAdapter(nodeId, adapter, runtimeContext, args, { timeoutMs: 5_000 }).catch(() => undefined)
+      }
     }
   }
 
   async #killOwnedRemoteSession(session: TerminalSession): Promise<RemoteKillStatus> {
-    const listRes = await this.#provider
-      .exec(session.nodeId, 'tmux', buildListSessionsArgs(session.ownerId), { timeoutMs: 10_000 })
-      .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
-    if (listRes.exitCode !== 0) return 'unconfirmed'
-    const match = parseListSessionsOutput(listRes.stdout).find(
+    const resolved = await this.#resolveNodeBackend(session.nodeId)
+    if (resolved === undefined) return 'unconfirmed'
+    const { adapter, runtimeContext } = resolved
+    const listed = await this.#listRemoteSessions(session.nodeId, session.ownerId, adapter, runtimeContext)
+    if (listed.kind === 'error') return 'unconfirmed'
+    const match = listed.entries.find(
       (entry) => entry.sessionName === session.tmuxSessionName && entry.ownerId === session.ownerId,
     )
     if (match === undefined) return 'absent'
-    const killRes = await this.#provider
-      .exec(session.nodeId, 'tmux', buildKillSessionArgs(session.ownerId, match.sessionName), { timeoutMs: 10_000 })
-      .catch(() => ({ stdout: '', stderr: '', exitCode: 1 }))
+    const killRes = await this.#execAdapter(
+      session.nodeId,
+      adapter,
+      runtimeContext,
+      adapter.buildKillSessionArgs(runtimeContext, session.ownerId, match.sessionName),
+      { timeoutMs: 10_000 },
+    ).catch(() => ({ stdout: '', stderr: '', exitCode: 1 as number | null }))
     return killRes.exitCode === 0 ? 'killed' : 'unconfirmed'
   }
 }

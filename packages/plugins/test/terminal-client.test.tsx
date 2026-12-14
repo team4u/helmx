@@ -3532,7 +3532,9 @@ describe('builtin:terminal client frontend', () => {
       capabilities: {
         platform: 'linux',
         supported: true,
-        tmuxAvailable: false,
+        backend: 'tmux',
+        status: 'missing',
+        available: false,
         errorMessage: 'tmux missing',
         supportsControlMode: false,
         supportsExtendedKeys: false,
@@ -3548,7 +3550,14 @@ describe('builtin:terminal client frontend', () => {
     assert.deepEqual(probe, {
       nodeId: 'n1',
       online: true,
-      capabilities: { platform: 'linux', supported: true, tmuxAvailable: false, errorMessage: 'tmux missing' },
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        backend: 'tmux',
+        status: 'missing',
+        available: false,
+        errorMessage: 'tmux missing',
+      },
       presets: [{ id: 'shell', available: false }],
     })
 
@@ -5794,7 +5803,14 @@ describe('builtin:terminal client frontend', () => {
     const okProbe = (nodeId: string, extraPresets?: unknown[]) => ({
       nodeId,
       online: true,
-      capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+      capabilities: {
+        platform: 'linux',
+        supported: true,
+        backend: 'tmux',
+        status: 'ready',
+        available: true,
+        version: 'tmux 3.5a',
+      },
       presets: extraPresets ?? [{ id: 'shell', name: 'Shell', available: true, builtin: true }],
     })
 
@@ -5859,7 +5875,9 @@ describe('builtin:terminal client frontend', () => {
           capabilities: {
             platform: 'linux',
             supported: true,
-            tmuxAvailable: false,
+            backend: 'tmux',
+            status: 'missing',
+            available: false,
             errorMessage: 'tmux (>= 3.0) was not found on PATH.',
           },
           presets: [
@@ -6365,7 +6383,14 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
           return {
             nodeId,
             online: true,
-            capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+            capabilities: {
+        platform: 'linux',
+        supported: true,
+        backend: 'tmux',
+        status: 'ready',
+        available: true,
+        version: 'tmux 3.5a',
+      },
             presets: [
               { id: 'shell', name: 'Shell', available: true, builtin: true },
               { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },
@@ -6495,7 +6520,14 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
           return {
             nodeId: 'local',
             online: true,
-            capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+            capabilities: {
+        platform: 'linux',
+        supported: true,
+        backend: 'tmux',
+        status: 'ready',
+        available: true,
+        version: 'tmux 3.5a',
+      },
             presets: [{ id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true }],
           }
         }

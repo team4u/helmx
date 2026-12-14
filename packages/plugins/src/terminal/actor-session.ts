@@ -10,6 +10,7 @@ import { errorMessageOf } from '../shared-helpers.js'
 import {
   BG_PROCESS_PROBE_TIMEOUT_MS,
   BG_PROCESS_WATCH_INTERVAL_MS,
+  CONTROL_COMMAND_TIMEOUT_MS,
   DEFAULT_BRACKETED_ENTER_DELAY_MS,
   DEFAULT_READ_CONTEXT_LINES,
   DEFAULT_READ_LINES,
@@ -54,14 +55,12 @@ import {
   type TerminalPresetPolicy,
 } from './state-machine.js'
 import {
-  buildAttachControlArgs,
-  buildControlCapturePaneCommand,
-  buildControlClearHistoryCommand,
+  getAdapter,
+  type MultiplexerAdapter,
+  type NodeTerminalRuntimeContext,
+} from './multiplexer-adapter.js'
+import {
   buildControlContinuePaneCommand,
-  buildControlHydrationQueryCommand,
-  buildControlResizeCommand,
-  buildControlSendLiteralCommands,
-  buildControlSendNamedKeyCommand,
   buildControlSubscriptionCommand,
   clampCols,
   clampRows,
@@ -115,6 +114,8 @@ export interface TerminalActorOptions {
   /** Session-level launch override (private); takes precedence over the preset command for agent classification. */
   launch?: TerminalLaunchConfig
   capabilities: NodeTmuxCapabilities
+  adapter?: MultiplexerAdapter
+  runtimeContext?: NodeTerminalRuntimeContext
   provider: TerminalPipeProvider
   debounceMs?: number
   pendingIdleMs?: number
@@ -122,6 +123,16 @@ export interface TerminalActorOptions {
   silenceMs?: number
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
+  controlCommandTimeoutMs?: number
+  reconnectBackoffMs?: readonly number[]
+  ensureRuntimeContext?: () => Promise<
+    | {
+        capabilities?: NodeTmuxCapabilities
+        runtimeContext: NodeTerminalRuntimeContext
+        adapter: MultiplexerAdapter
+      }
+    | undefined
+  >
   timers?: Partial<StateMachineTimers>
   resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -143,12 +154,17 @@ function assertBoundedInt(value: number, min: number, max: number, label: string
 export class TerminalActor {
   #session: TerminalSession
   #capabilities: NodeTmuxCapabilities
+  #adapter: MultiplexerAdapter
+  #runtimeContext: NodeTerminalRuntimeContext
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
   readonly #hasDirectNonShellRoot: boolean
   #statusStrategy: TerminalStatusStrategy
   readonly #resizeDebounceMs: number
+  readonly #controlCommandTimeoutMs: number
+  readonly #reconnectBackoffMs: readonly number[]
+  readonly #ensureRuntimeContext?: TerminalActorOptions['ensureRuntimeContext']
   readonly #now: () => number
   readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   readonly #onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -194,6 +210,13 @@ export class TerminalActor {
   constructor(options: TerminalActorOptions) {
     this.#session = { ...options.session }
     this.#capabilities = options.capabilities
+    const platform = (options.runtimeContext?.platform ?? options.capabilities.platform ?? 'linux') as NodeJS.Platform
+    this.#runtimeContext = options.runtimeContext ?? {
+      platform,
+      backend: options.capabilities.backend ?? (platform === 'win32' ? 'psmux' : 'tmux'),
+      binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
+    }
+    this.#adapter = options.adapter ?? getAdapter(this.#runtimeContext.platform)
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     const rootCommand = options.launch?.command ?? options.preset?.command
@@ -202,6 +225,15 @@ export class TerminalActor {
       rootCommand.trim().length > 0 &&
       !isInteractiveShellCommand(rootCommand)
     this.#resizeDebounceMs = options.resizeDebounceMs ?? RESIZE_DEBOUNCE_MS
+    this.#controlCommandTimeoutMs =
+      options.controlCommandTimeoutMs !== undefined && options.controlCommandTimeoutMs > 0
+        ? options.controlCommandTimeoutMs
+        : CONTROL_COMMAND_TIMEOUT_MS
+    this.#reconnectBackoffMs =
+      options.reconnectBackoffMs !== undefined && options.reconnectBackoffMs.length > 0
+        ? options.reconnectBackoffMs
+        : RECONNECT_BACKOFF_MS
+    this.#ensureRuntimeContext = options.ensureRuntimeContext
     this.#pendingIdleRecheckMs =
       options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
         ? Math.max(15, Math.floor(options.pendingIdleMs / 2))
@@ -267,6 +299,11 @@ export class TerminalActor {
 
   updateCapabilities(caps: NodeTmuxCapabilities): void {
     this.#capabilities = caps
+  }
+
+  updateRuntimeContext(runtimeContext: NodeTerminalRuntimeContext, adapter?: MultiplexerAdapter): void {
+    this.#runtimeContext = runtimeContext
+    this.#adapter = adapter ?? getAdapter(runtimeContext.platform)
   }
 
   isInSendGrace(): boolean {
@@ -345,7 +382,7 @@ export class TerminalActor {
   async captureVisibleScreenLines(): Promise<string[]> {
     if (this.#disposed || this.#pipe === undefined) return []
     const res = await this.#sendControlCommand(
-      buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
+      this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
     )
     return res.lines
   }
@@ -384,13 +421,35 @@ export class TerminalActor {
       return
     }
 
-    const args = buildAttachControlArgs(this.#session.ownerId, this.#session.tmuxSessionName, {
-      pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
-    })
+    if (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
+      const ensured = await this.#ensureRuntimeContext()
+      if (this.#disposed) return
+      if (ensured !== undefined) {
+        if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
+        this.#runtimeContext = ensured.runtimeContext
+        this.#adapter = ensured.adapter
+      }
+    }
+
+    const args = this.#adapter.buildControlAttachArgs(
+      this.#runtimeContext,
+      this.#session.ownerId,
+      this.#session.tmuxSessionName,
+      {
+        pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
+      },
+    )
+    const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
+    const attachCwd =
+      this.#runtimeContext.platform === 'win32' && this.#runtimeContext.dataDir !== undefined
+        ? this.#runtimeContext.dataDir
+        : this.#session.cwd
     const pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
-      command: 'tmux',
+      command: this.#runtimeContext.binaryPath,
       args,
-      cwd: this.#session.cwd,
+      cwd: attachCwd,
+      ...(Object.keys(execEnv.env).length > 0 ? { env: execEnv.env } : {}),
+      ...(execEnv.unsetEnv.length > 0 ? { unsetEnv: execEnv.unsetEnv } : {}),
       detachable: true,
     })
 
@@ -471,7 +530,8 @@ export class TerminalActor {
 
   #scheduleReconnect(): void {
     if (this.#disposed || this.#timers.has('reconnect') || this.#pipe !== undefined) return
-    const delay = RECONNECT_BACKOFF_MS[Math.min(this.#reconnectAttempt, RECONNECT_BACKOFF_MS.length - 1)]!
+    const delay =
+      this.#reconnectBackoffMs[Math.min(this.#reconnectAttempt, this.#reconnectBackoffMs.length - 1)]!
     this.#reconnectAttempt += 1
     this.#setTimer('reconnect', delay, () => {
       if (this.#disposed || this.#pipe !== undefined) return
@@ -601,7 +661,7 @@ export class TerminalActor {
   /** Perform an on-demand `display-message` query over the control pipe for authoritative pane state. */
   async refreshMetadata(): Promise<void> {
     if (this.#pipe === undefined) return
-    const res = await this.#sendControlCommand(buildControlHydrationQueryCommand(this.#paneTarget()))
+    const res = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(this.#paneTarget()))
     const meta = parseHydrationQueryOutput(res.lines[0] ?? '')
     if (meta === undefined) return
     if (meta.paneId.length > 0) this.#paneId = meta.paneId
@@ -699,7 +759,7 @@ export class TerminalActor {
     if (node?.online && this.#pipe !== undefined) {
       const target = this.#paneTarget()
       try {
-        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        const metaRes = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target))
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta !== undefined) {
           if (meta.paneId.length > 0) this.#paneId = meta.paneId
@@ -710,7 +770,7 @@ export class TerminalActor {
         }
 
         const res = await this.#sendControlCommand(
-          buildControlCapturePaneCommand(target, { ansi, startLine: '-', endLine: '-' }),
+          this.#adapter.buildControlCapturePaneCommand(target, { ansi, startLine: '-', endLine: '-' }),
         )
         const allLines = [...res.lines]
         while (allLines.length > 0 && allLines[allLines.length - 1] === '') allLines.pop()
@@ -852,6 +912,11 @@ export class TerminalActor {
       const bpMode: TerminalBracketedPasteMode =
         input.bracketedPaste ?? (input.humanInteraction === true ? false : 'auto')
 
+      const encodeNamedKey = (key: string): string =>
+        key === 'C-c'
+          ? this.#adapter.buildControlInterruptCommand(target)
+          : this.#adapter.buildControlSendNamedKeyCommand(target, key)
+
       const encodeLiteral = (
         raw: string | Uint8Array,
         maxBytes: number,
@@ -863,9 +928,24 @@ export class TerminalActor {
         const usedBracketedPaste =
           typeof raw === 'string' &&
           (bpMode === true || (bpMode === 'auto' && raw.includes('\n') && this.isKnownTuiOrAgentSession()))
+        if (
+          !usedBracketedPaste &&
+          rawBytes.length === 1 &&
+          rawBytes[0] === 0x03 &&
+          this.#adapter.kind === 'psmux'
+        ) {
+          return {
+            commands: [this.#adapter.buildControlInterruptCommand(target)],
+            usedBracketedPaste: false,
+          }
+        }
         const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
         return {
-          commands: buildControlSendLiteralCommands(target, bytes, this.#capabilities.supportsSendKeysHexUtf8),
+          commands: this.#adapter.buildControlSendLiteralCommands(
+            target,
+            bytes,
+            this.#capabilities.supportsSendKeysHexUtf8,
+          ),
           usedBracketedPaste,
         }
       }
@@ -873,7 +953,7 @@ export class TerminalActor {
       const encodedText = input.text !== undefined ? encodeLiteral(input.text, MAX_SEND_TEXT_BYTES) : undefined
       const textCommands = encodedText?.commands ?? []
       const usedBracketedPaste = encodedText?.usedBracketedPaste ?? false
-      const keyCommands = (input.keys ?? []).map((k) => buildControlSendNamedKeyCommand(target, k))
+      const keyCommands = (input.keys ?? []).map((k) => encodeNamedKey(k))
       const steps = input.steps ?? []
       if (textCommands.length === 0 && input.enter !== true && keyCommands.length === 0 && steps.length === 0) {
         return
@@ -913,7 +993,7 @@ export class TerminalActor {
           input.enterDelayMs ?? (usedBracketedPaste || isMultiLineText ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
         await sleepOrAbort(effectiveEnterDelayMs)
         assertNotAborted()
-        await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'Enter'))
+        await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
       }
 
       for (const cmd of keyCommands) {
@@ -931,7 +1011,7 @@ export class TerminalActor {
         }
         if (step.key !== undefined) {
           assertNotAborted()
-          await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, step.key))
+          await this.#sendControlCommand(encodeNamedKey(step.key))
         }
         if (step.delayMs !== undefined && step.delayMs > 0) {
           await sleepOrAbort(step.delayMs)
@@ -953,7 +1033,9 @@ export class TerminalActor {
       if (pending === undefined || this.#disposed || this.#pipe === undefined) return
       this.#cols = pending.cols
       this.#rows = pending.rows
-      void this.#sendControlCommand(buildControlResizeCommand(pending.cols, pending.rows)).catch(() => undefined)
+      void this.#sendControlCommand(this.#adapter.buildControlResizeCommand(pending.cols, pending.rows)).catch(
+        () => undefined,
+      )
     })
   }
 
@@ -980,9 +1062,9 @@ export class TerminalActor {
     const cols = this.#cols
     const rows = this.#rows
     if (cols > 11) {
-      await this.#sendControlCommand(buildControlResizeCommand(cols - 1, rows)).catch(() => undefined)
+      await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols - 1, rows)).catch(() => undefined)
     }
-    await this.#sendControlCommand(buildControlResizeCommand(cols, rows)).catch(() => undefined)
+    await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(cols, rows)).catch(() => undefined)
     if (client !== undefined && !client.closed) this.#beginClientHydration(client)
     else this.#rehydrateAllClients()
   }
@@ -1004,9 +1086,46 @@ export class TerminalActor {
     }
     const target = this.#paneTarget()
     if (this.#stateMachine.snapshot.processState !== 'exited') {
-      await this.#sendControlCommand(buildControlSendNamedKeyCommand(target, 'C-l')).catch(() => undefined)
+      await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'C-l')).catch(
+        () => undefined,
+      )
     }
-    await this.#sendControlCommand(buildControlClearHistoryCommand(target))
+    if (this.#adapter.clearHistoryMode === 'exec') {
+      if (!this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
+        const ensured = await this.#ensureRuntimeContext()
+        if (ensured !== undefined) {
+          if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
+          this.#runtimeContext = ensured.runtimeContext
+          this.#adapter = ensured.adapter
+        }
+      }
+      const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
+      const clearRes = await this.#provider.exec(
+        this.#session.nodeId,
+        this.#runtimeContext.binaryPath,
+        this.#adapter.buildClearHistoryArgs(
+          this.#runtimeContext,
+          this.#session.ownerId,
+          this.#session.tmuxSessionName,
+        ),
+        {
+          cwd: this.#runtimeContext.dataDir ?? this.#session.cwd,
+          ...(Object.keys(execEnv.env).length > 0 ? { env: execEnv.env } : {}),
+          ...(execEnv.unsetEnv.length > 0 ? { unsetEnv: execEnv.unsetEnv } : {}),
+          timeoutMs: 10_000,
+        },
+      )
+      if (clearRes.exitCode !== 0) {
+        throw new HelmxError(
+          'terminal_clear_failed',
+          `Failed to clear terminal history on node '${this.#session.nodeId}': ${clearRes.stderr.trim() || `exit ${clearRes.exitCode}`}`,
+          500,
+          { id: this.#session.id, nodeId: this.#session.nodeId },
+        )
+      }
+    } else {
+      await this.#sendControlCommand(this.#adapter.buildControlClearHistoryCommand(target))
+    }
     this.#ringBuffer.clear()
     this.#rehydrateAllClients()
     return { clearedHistory: true, alternateScreen: false }
@@ -1068,14 +1187,14 @@ export class TerminalActor {
           if (targetCols !== this.#cols || targetRows !== this.#rows) {
             this.#clearTimer('resize')
             this.#pendingResize = undefined
-            await this.#sendControlCommand(buildControlResizeCommand(targetCols, targetRows))
+            await this.#sendControlCommand(this.#adapter.buildControlResizeCommand(targetCols, targetRows))
             if (client.closed || client.phase !== 'hydrating') return
             this.#cols = targetCols
             this.#rows = targetRows
           }
         }
 
-        const metaRes = await this.#sendControlCommand(buildControlHydrationQueryCommand(target))
+        const metaRes = await this.#sendControlCommand(this.#adapter.buildControlHydrationQueryCommand(target))
         if (client.closed || client.phase !== 'hydrating') return
         const meta = parseHydrationQueryOutput(metaRes.lines[0] ?? '')
         if (meta?.paneId && meta.paneId.length > 0) this.#paneId = meta.paneId
@@ -1102,7 +1221,10 @@ export class TerminalActor {
 
         let snapshotSeq = this.#seq
         const captureRes = await this.#sendControlCommand(
-          buildControlCapturePaneCommand(target, { ansi: true, startLine: alternateOn ? undefined : -2000 }),
+          this.#adapter.buildControlCapturePaneCommand(target, {
+            ansi: true,
+            startLine: alternateOn ? undefined : -2000,
+          }),
           () => { snapshotSeq = this.#seq },
         )
         if (client.closed || client.phase !== 'hydrating') return
@@ -1269,21 +1391,58 @@ export class TerminalActor {
     const pipe = this.#pipe
     const parser = this.#parser
     if (pipe === undefined || parser === undefined) {
-      return Promise.reject(new HelmxError('node_pipe_closed', 'tmux control pipe is not connected', 503))
+      return Promise.reject(new HelmxError('node_pipe_closed', 'terminal control pipe is not connected', 503))
     }
-    const promise = parser.enqueueCommand(onSettledSync)
+    const rawPromise = parser.enqueueCommand(onSettledSync)
     try {
       pipe.stdin.write(`${commandLine}\n`)
     } catch (err) {
       const wrapped = new HelmxError(
         'node_pipe_closed',
-        `Failed to write tmux control command: ${errorMessageOf(err)}`,
+        `Failed to write control command: ${errorMessageOf(err)}`,
         503,
       )
       parser.failPendingCommands(wrapped)
       return Promise.reject(wrapped)
     }
-    return promise
+
+    const timeoutMs = this.#controlCommandTimeoutMs
+    return new Promise<TmuxCommandResult>((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        const err = new HelmxError(
+          'terminal_control_timeout',
+          `Terminal control command timed out after ${timeoutMs}ms`,
+          504,
+          { id: this.#session.id, nodeId: this.#session.nodeId, timeoutMs },
+        )
+        reject(err)
+        if (this.#pipe === pipe && !this.#disposed) {
+          this.detach()
+          if (this.#session.desiredState !== 'closing') {
+            this.#scheduleReconnect()
+          }
+        }
+      }, timeoutMs)
+      timer.unref?.()
+
+      rawPromise.then(
+        (result) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(result)
+        },
+        (err) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(err)
+        },
+      )
+    })
   }
 
   #writeRawToClient(client: ClientAttachment, payload: string): void {
@@ -1419,7 +1578,7 @@ export class TerminalActor {
     this.#lastScreenInspectAt = this.#now()
     try {
       const res = await this.#sendControlCommand(
-        buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
+        this.#adapter.buildControlCapturePaneCommand(this.#paneTarget(), { ansi: false }),
       )
       if (!this.#disposed) {
         this.#stateMachine.onScreenCapture(res.lines)

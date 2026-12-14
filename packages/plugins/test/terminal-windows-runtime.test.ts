@@ -1,0 +1,858 @@
+/**
+ * Wave 2B Windows `psmux` runtime & dual-backend routing tests:
+ * 1. Windows `probeNode` (`ready` / `missing` / `incompatible` / `HELMX_PSMUX_PATH` fail-closed / reconnect cache invalidation);
+ * 2. Windows `create` (`psmux.exe`, `detached: true`, `unsetEnv`, `PSMUX_DATA_DIR`, `PSMUX_NO_WARM=1`, sequential stamping without `;`,
+ *    rollback `kill-session` on stamp failure, `server-startup.log` tail redacted diagnostics, Ctrl+C `\x03`/`C-c` routing);
+ * 3. `createHostTerminalPipeProvider` (`scopedFs.canonicalRoot()` replacing `sh -c`, Windows Junction escape -> `403 path_outside_workspace`,
+ *    platform default `cwd`, explicit `detached`/`unsetEnv`, `readTextFileTail`);
+ * 4. `psmux` `clear()` executing CLI `clear-history -t <session>` via `provider.exec` instead of control channel;
+ * 5. `TerminalActor.#sendControlCommand` timeout circuit breaker (reject + `detach()` + reconnect + unblocked queue);
+ * 6. `list-sessions` empty vs error classification on `close` and `reconcile` (no permanent `closing` tombstone on last session);
+ * 7. Windows `restart` (`respawn-pane -k` with `.cmd`/`.ps1` preset resolution) and `reconcile` recovery of live Windows sessions.
+ */
+import assert from 'node:assert/strict'
+import { PassThrough } from 'node:stream'
+import { describe, it } from 'vitest'
+import { HelmxError } from '@helmx/protocol'
+import { createHostTerminalPipeProvider } from '../src/terminal.js'
+import { TerminalActor, type TerminalPipeOpenInput } from '../src/terminal/actor.js'
+import type { TerminalSessionsDoc } from '../src/terminal/contracts.js'
+import {
+  PSMUX_DEFAULT_UNSET_ENV,
+  PsmuxAdapter,
+  type NodeTerminalRuntimeContext,
+} from '../src/terminal/multiplexer-adapter.js'
+import { BUILTIN_TERMINAL_PRESETS } from '../src/terminal/presets.js'
+import {
+  FakePipeHandle,
+  createMemoryDoc,
+  createTestTerminalManager,
+  makeFakeTmuxProvider,
+  makeNodeTmuxCapabilities,
+  tmuxCmdReply,
+  tmuxPaneMetaLine,
+  waitForCondition,
+} from './helpers/terminal-test-harness.js'
+
+function isHelmxError(code: string, status: number): (err: unknown) => boolean {
+  return (err: unknown) => err instanceof HelmxError && err.code === code && err.status === status
+}
+
+const WIN_BIN_DIR = 'C:\\Users\\dev\\.helmx\\terminal\\bin'
+const WIN_DATA_DIR = 'C:\\Users\\dev\\.helmx\\terminal\\psmux-data'
+const WIN_CONFIG_PATH = 'C:\\Users\\dev\\.helmx\\terminal\\psmux.conf'
+const WIN_PWSH = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+const WIN_PSMUX_EXE = `${WIN_BIN_DIR}\\psmux-bfa1503-x64\\psmux.exe`
+const WIN_CLAUDE_CMD = 'C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd'
+const WIN_AGY_PS1 = 'C:\\Users\\dev\\tools\\agy.ps1'
+
+function makeWindowsProbeJson(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    arch: 'x64',
+    osBuild: 26_300,
+    binDir: WIN_BIN_DIR,
+    dataDir: WIN_DATA_DIR,
+    configPath: WIN_CONFIG_PATH,
+    defaultShell: WIN_PWSH,
+    envOverridePath: null,
+    overrideRejected: false,
+    overrideRejectedPath: null,
+    candidates: [
+      {
+        path: WIN_PSMUX_EXE,
+        source: 'managed',
+        exists: true,
+        versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (bfa1503 2026-12-14)',
+        exitCode: 0,
+        error: null,
+      },
+    ],
+    installedBinaries: { claude: true, codex: false, agy: true },
+    resolvedBinaries: {
+      claude: WIN_CLAUDE_CMD,
+      agy: WIN_AGY_PS1,
+    },
+    configError: null,
+    ...overrides,
+  })
+}
+
+function makeWindowsRuntimeContext(
+  overrides: Partial<NodeTerminalRuntimeContext> = {},
+): NodeTerminalRuntimeContext {
+  return {
+    platform: 'win32',
+    arch: 'x64',
+    backend: 'psmux',
+    binaryPath: WIN_PSMUX_EXE,
+    binDir: WIN_BIN_DIR,
+    configPath: WIN_CONFIG_PATH,
+    dataDir: WIN_DATA_DIR,
+    defaultShell: WIN_PWSH,
+    osBuild: 26_300,
+    resolvedBinaries: {
+      claude: WIN_CLAUDE_CMD,
+      agy: WIN_AGY_PS1,
+    },
+    ...overrides,
+  }
+}
+
+describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => {
+  it('probes Windows nodes across ready, missing, incompatible, HELMX_PSMUX_PATH fail-closed, and reconnect cache invalidation', async () => {
+    let probePayload = makeWindowsProbeJson({ candidates: [] })
+    let probeCalls = 0
+    const { provider, execCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      onOpenPipe: () => {
+        throw new Error('probe must not open a control pipe')
+      },
+      onExec: (nodeId, command, args) => {
+        if (nodeId === 'win-1' && command === 'powershell.exe') {
+          probeCalls += 1
+          assert.equal(args[0], '-NoProfile')
+          assert.equal(args[1], '-NonInteractive')
+          assert.equal(args[2], '-EncodedCommand')
+          return { stdout: probePayload, stderr: '', exitCode: 0 }
+        }
+        return undefined
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winprobe01' })
+    await manager.start()
+
+    try {
+      // 1. Missing psmux -> not cached, create fails with 409 terminal_psmux_unavailable
+      const missing = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(missing.capabilities.platform, 'win32')
+      assert.equal(missing.capabilities.backend, 'psmux')
+      assert.equal(missing.capabilities.supported, true)
+      assert.equal(missing.capabilities.status, 'missing')
+      assert.equal(missing.capabilities.available, false)
+      assert.equal(missing.capabilities.errorCode, 'terminal_psmux_unavailable')
+      assert.ok(missing.capabilities.installHint?.includes('psmux.exe'))
+      assert.deepEqual(execCalls[0]?.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }),
+        isHelmxError('terminal_psmux_unavailable', 409),
+      )
+      assert.equal(probeCalls, 2) // missing is never pinned in cache
+
+      // 2. Incompatible official v3.4.0 (20aa1d7) -> not cached, create fails with 409 terminal_psmux_incompatible
+      probePayload = makeWindowsProbeJson({
+        candidates: [
+          {
+            path: 'C:\\Program Files\\psmux\\psmux.exe',
+            source: 'path',
+            exists: true,
+            versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-01)',
+            exitCode: 0,
+            error: null,
+          },
+        ],
+      })
+      const incompatible = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(incompatible.capabilities.status, 'incompatible')
+      assert.equal(incompatible.capabilities.available, false)
+      assert.equal(incompatible.capabilities.buildCommit, '20aa1d7')
+      assert.equal(incompatible.capabilities.errorCode, 'terminal_psmux_incompatible')
+
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }),
+        isHelmxError('terminal_psmux_incompatible', 409),
+      )
+
+      // 3. HELMX_PSMUX_PATH fail-closed (renamed binary rejected even if a valid managed binary exists)
+      probePayload = makeWindowsProbeJson({
+        envOverridePath: null,
+        overrideRejected: true,
+        overrideRejectedPath: 'C:\\tools\\psmux-renamed.exe',
+      })
+      const rejectedOverride = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(rejectedOverride.capabilities.status, 'incompatible')
+      assert.equal(rejectedOverride.capabilities.available, false)
+      assert.equal(rejectedOverride.capabilities.errorCode, 'terminal_psmux_incompatible')
+      assert.ok(rejectedOverride.capabilities.errorMessage?.includes('psmux.exe'))
+
+      // 4. Ready approved build -> cached, exposes cross-backend metadata without leaking runtimeContext
+      probePayload = makeWindowsProbeJson()
+      const ready = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(ready.capabilities.backend, 'psmux')
+      assert.equal(ready.capabilities.status, 'ready')
+      assert.equal(ready.capabilities.available, true)
+      assert.equal(ready.capabilities.version, 'psmux 3.4.0 (bfa1503 2026-12-14)')
+      assert.equal(ready.capabilities.arch, 'x64')
+      assert.equal(ready.capabilities.buildCommit, 'bfa1503')
+      assert.equal(ready.capabilities.buildDate, '2026-12-14')
+      assert.equal(ready.capabilities.defaultShell, WIN_PWSH)
+      assert.equal(ready.capabilities.managedBinDir, WIN_BIN_DIR)
+      assert.equal(ready.capabilities.supportsControlMode, true)
+      assert.equal(ready.capabilities.supportsExtendedKeys, false)
+      assert.equal(ready.capabilities.supportsAllowPassthrough, false)
+      assert.equal(ready.capabilities.supportsSubscription, false)
+      assert.equal(ready.capabilities.supportsPauseAfter, false)
+      assert.equal(ready.capabilities.supportsSendKeysHexUtf8, true)
+      assert.equal('runtimeContext' in ready, false)
+      assert.equal('runtimeContext' in ready.capabilities, false)
+      assert.equal(ready.presets.find((p) => p.id === 'claude')?.available, true)
+      assert.equal(ready.presets.find((p) => p.id === 'codex')?.available, false)
+
+      const countAfterReady = probeCalls
+      const cached = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(cached.capabilities.available, true)
+      assert.equal(probeCalls, countAfterReady)
+
+      // 5. Node reconnect clears both probeCache and runtimeContextCache
+      await manager.onNodeChanged('win-1', false)
+      probePayload = makeWindowsProbeJson({
+        candidates: [
+          {
+            path: 'C:\\Program Files\\psmux\\psmux.exe',
+            source: 'path',
+            exists: true,
+            versionOutput: 'tmux 3.4.1\npsmux 3.4.1 (abc1234 2026-12-20)',
+            exitCode: 0,
+            error: null,
+          },
+        ],
+      })
+      const reprobed = await manager.probeNode({ nodeId: 'win-1' })
+      assert.equal(probeCalls, countAfterReady + 1)
+      assert.equal(reprobed.capabilities.version, 'psmux 3.4.1 (abc1234 2026-12-20)')
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('creates Windows psmux sessions with detached+unsetEnv+PSMUX_DATA_DIR, sequential stamping, Ctrl+C interrupt routing, and rollback/startup-log diagnostics', async () => {
+    let failMode: 'none' | 'stamp' | 'spawn' = 'none'
+    const startupLogRaw = 'ERROR ConPTY spawn failed with token=SUPER_SECRET_WIN_TOKEN'
+    const { provider, execCalls, openCalls, lastPipe } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 120, height: 32, fgCmd: 'pwsh.exe', title: 'pwsh' }),
+      readTextFileTail: async (nodeId, dirPath, fileName) => {
+        assert.equal(nodeId, 'win-1')
+        assert.equal(dirPath, WIN_DATA_DIR)
+        assert.equal(fileName, 'server-startup.log')
+        return startupLogRaw
+      },
+      redactText: (text) => text.replaceAll('SUPER_SECRET_WIN_TOKEN', '[REDACTED]'),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          if (failMode === 'spawn') return { stdout: '', stderr: 'conpty init failed', exitCode: 1 }
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('set-option')) {
+          if (failMode === 'stamp' && args.includes('@helmx_term_id')) {
+            return { stdout: '', stderr: 'option rejected', exitCode: 1 }
+          }
+          return { stdout: '', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('kill-session')) {
+          return { stdout: '', stderr: '', exitCode: 0 }
+        }
+        return undefined
+      },
+    })
+
+    const { manager, sessionsDoc } = createTestTerminalManager(provider, { ownerId: 'wincreate01' })
+    await manager.start()
+
+    try {
+      // Reserved psmux env vars (including case-variants) and unsafe Windows paths fail fast with 400
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\app', env: { PSMUX_DATA_DIR: 'C:\\evil' } }),
+        isHelmxError('validation_error', 400),
+      )
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\app', env: { psmux_no_warm: '0' } }),
+        isHelmxError('validation_error', 400),
+      )
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:relative\\path' }),
+        isHelmxError('validation_error', 400),
+      )
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\NUL.txt' }),
+        isHelmxError('validation_error', 400),
+      )
+
+      // 1. Happy path create on Windows
+      const created = await manager.create({
+        nodeId: 'win-1',
+        cwd: 'C:\\work\\app',
+        presetId: 'shell',
+        env: { FOO: 'bar' },
+      })
+      assert.equal(created.deduplicated, false)
+      assert.equal(created.item.title, 'Shell (app)')
+
+      const newSessionCall = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))
+      assert.ok(newSessionCall !== undefined)
+      assert.equal(newSessionCall.options?.detached, true)
+      assert.equal(newSessionCall.options?.cwd, 'C:\\work\\app')
+      assert.deepEqual(newSessionCall.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      assert.equal(newSessionCall.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+      assert.equal(newSessionCall.options?.env?.['PSMUX_NO_WARM'], '1')
+      assert.equal(newSessionCall.options?.env?.['FOO'], 'bar')
+      assert.equal(newSessionCall.args[newSessionCall.args.indexOf('-f') + 1], WIN_CONFIG_PATH)
+      assert.equal(newSessionCall.args.includes(';'), false)
+
+      // Sequential stamping: @helmx_owner, @helmx_term_id, remain-on-exit — each in its own exec call, never ';' chained
+      const stampCalls = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('set-option'))
+      assert.equal(stampCalls.length, 3)
+      for (const call of stampCalls) {
+        assert.equal(call.args.includes(';'), false)
+        assert.equal(call.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+        assert.equal(call.options?.env?.['PSMUX_NO_WARM'], '1')
+        assert.deepEqual(call.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      }
+      assert.ok(stampCalls[0]!.args.includes('@helmx_owner'))
+      assert.ok(stampCalls[1]!.args.includes('@helmx_term_id'))
+      assert.ok(stampCalls[2]!.args.includes('remain-on-exit'))
+
+      // Control pipe uses psmux.exe, cwd = dataDir (not '/'), env/unsetEnv, and -C attach-session
+      assert.equal(openCalls.length, 1)
+      const attachCall = openCalls[0]!
+      assert.equal(attachCall.input.command, WIN_PSMUX_EXE)
+      assert.equal(attachCall.input.cwd, WIN_DATA_DIR)
+      assert.equal(attachCall.input.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+      assert.equal(attachCall.input.env?.['PSMUX_NO_WARM'], '1')
+      assert.deepEqual(attachCall.input.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      assert.deepEqual(attachCall.input.args?.slice(0, 6), [
+        '-L',
+        'helmx-wincreate01',
+        '-f',
+        'NUL',
+        '-C',
+        'attach-session',
+      ])
+
+      // Single-byte \x03 (string or binary) and named key C-c all route through PsmuxAdapter.buildControlInterruptCommand (send-keys -t %1 C-c)
+      const pipe = lastPipe()!
+      pipe.writtenCommands.length = 0
+      await manager.send({ id: created.item.id, text: '\x03' })
+      await manager.send({ id: created.item.id, keys: ['C-c'] })
+      assert.deepEqual(pipe.writtenCommands, ['send-keys -t %1 C-c', 'send-keys -t %1 C-c'])
+
+      // 2. Stamp failure rolls back with kill-session and leaves no orphan session in sessionsDoc
+      failMode = 'stamp'
+      const sessionsBeforeFail = sessionsDoc.get().items.length
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\app' }),
+        isHelmxError('terminal_create_failed', 500),
+      )
+      assert.equal(sessionsDoc.get().items.length, sessionsBeforeFail)
+      const rollbackKill = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('kill-session'))
+      assert.ok(rollbackKill !== undefined)
+      assert.equal(rollbackKill.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+      assert.deepEqual(rollbackKill.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+
+      // 3. new-session failure attaches redacted server-startup.log tail to error diagnostics
+      failMode = 'spawn'
+      let spawnErr: unknown
+      try {
+        await manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\app' })
+      } catch (err) {
+        spawnErr = err
+      }
+      assert.ok(spawnErr instanceof HelmxError)
+      assert.equal(spawnErr.code, 'terminal_create_failed')
+      assert.ok(spawnErr.message.includes('server-startup.log:'))
+      assert.ok(spawnErr.message.includes('[REDACTED]'))
+      assert.equal(spawnErr.message.includes('SUPER_SECRET_WIN_TOKEN'), false)
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('attaches redacted server-startup.log diagnostics when initial Windows control attach fails, and routes binary 0x03 to C-c', async () => {
+    const startupLogRaw = 'FATAL pipe attach failed token=ATTACH_SECRET_123'
+    let failAttach = true
+    const { provider, lastPipe } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      readTextFileTail: async () => startupLogRaw,
+      redactText: (text) => text.replaceAll('ATTACH_SECRET_123', '[REDACTED]'),
+      onOpenPipe: () => {
+        if (failAttach) {
+          throw new HelmxError('node_pipe_open_failed', 'psmux control attach refused', 502)
+        }
+        let seq = 1
+        return new FakePipeHandle((cmdLine, p) => {
+          const s = seq++
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(s, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+            return
+          }
+          p.pushStdout(tmuxCmdReply(s, ''))
+        })
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winatt01' })
+    await manager.start()
+    try {
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(created.item.processState, 'error')
+      assert.ok(created.item.errorMessage?.includes('server-startup.log:'))
+      assert.ok(created.item.errorMessage?.includes('[REDACTED]'))
+      assert.equal(created.item.errorMessage?.includes('ATTACH_SECRET_123'), false)
+
+      // Binary 0x03 input on an attached PsmuxAdapter actor also emits send-keys -t %1 C-c
+      failAttach = false
+      const second = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(second.item.processState, 'running')
+      const pipe = lastPipe()!
+      pipe.writtenCommands.length = 0
+      const actor = new TerminalActor({
+        session: { ...second.item },
+        preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell'),
+        capabilities: makeNodeTmuxCapabilities({ platform: 'win32', backend: 'psmux', supportsSendKeysHexUtf8: true }),
+        adapter: PsmuxAdapter,
+        runtimeContext: makeWindowsRuntimeContext(),
+        provider,
+        onStateChange: () => undefined,
+        onClientCountChange: () => undefined,
+      })
+      try {
+        await actor.attach()
+        const actorPipe = lastPipe()!
+        actorPipe.writtenCommands.length = 0
+        await actor.sendInput({ text: new Uint8Array([0x03]), humanInteraction: true })
+        assert.deepEqual(actorPipe.writtenCommands, ['send-keys -t %1 C-c'])
+      } finally {
+        actor.dispose()
+      }
+      assert.equal(pipe.writtenCommands.length, 0)
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('createHostTerminalPipeProvider uses scopedFs.canonicalRoot (blocks Windows Junction escape), platform default cwd, explicit detached/unsetEnv, and readTextFileTail', async () => {
+    const openedInputs: Array<{ nodeId: string; input: TerminalPipeOpenInput }> = []
+    const canonicalCalls: Array<{ nodeId: string; rootPath: string }> = []
+    const readTextCalls: Array<{ nodeId: string; rootPath: string; relPath: string }> = []
+
+    const fakeCtx = {
+      host: {
+        nodeIpc: {
+          listNodes: () => [
+            { id: 'win-remote', online: true, platform: 'win32' },
+            { id: 'linux-remote', online: true, platform: 'linux' },
+          ],
+          isOnline: () => true,
+        },
+        redact: (text: string) => text.replaceAll('TOP_SECRET', '[MASKED]'),
+        scopedFs: (target: { nodeId: string; rootPath: string }) => ({
+          async canonicalRoot() {
+            canonicalCalls.push(target)
+            // Simulate a Windows Directory Junction escaping outside C:\workspace
+            if (target.rootPath.toLowerCase().includes('escape-junction')) {
+              return '\\\\?\\D:\\secrets\\outside'
+            }
+            return `\\\\?\\${target.rootPath}`
+          },
+          async readText(relPath: string) {
+            readTextCalls.push({ nodeId: target.nodeId, rootPath: target.rootPath, relPath })
+            return { content: 'line1\nTOP_SECRET tail', size: 21, mtimeMs: 1, sha256: 'abc' }
+          },
+        }),
+        async openPipeProcess(nodeId: string, input: TerminalPipeOpenInput) {
+          openedInputs.push({ nodeId, input })
+          const stdin = new PassThrough()
+          const stdout = new PassThrough()
+          const stderr = new PassThrough()
+          stdout.end(Buffer.from('ok\n'))
+          stderr.end()
+          return {
+            pipeId: 'pipe-1',
+            stdin,
+            stdout,
+            stderr,
+            exited: Promise.resolve({ exitCode: 0, signal: null }),
+            kill: () => undefined,
+            close: () => undefined,
+          }
+        },
+        execEnv: async () => ({ ok: true, exitCode: 0, output: '', timedOut: false }),
+      },
+    }
+
+    const provider = createHostTerminalPipeProvider(fakeCtx as never)
+
+    // 1. Default cwd is platform-aware; detached is explicit (not sniffed from tmux new-session)
+    await provider.exec('win-remote', 'powershell.exe', ['-NoProfile'], {
+      unsetEnv: PSMUX_DEFAULT_UNSET_ENV,
+    })
+    assert.equal(openedInputs[0]?.input.cwd, 'C:\\Windows')
+    assert.equal(openedInputs[0]?.input.detached, false)
+    assert.deepEqual(openedInputs[0]?.input.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+
+    await provider.exec('linux-remote', 'tmux', ['new-session', '-d'])
+    assert.equal(openedInputs[1]?.input.cwd, '/')
+    assert.equal(openedInputs[1]?.input.detached, false) // no hardcoded command sniffing
+
+    await provider.exec('linux-remote', 'tmux', ['new-session', '-d'], { detached: true })
+    assert.equal(openedInputs[2]?.input.detached, true)
+
+    // 2. canonicalizePath delegates to scopedFs.canonicalRoot with zero sh -c execs
+    const execCountBeforeCanon = openedInputs.length
+    const canon = await provider.canonicalizePath!('win-remote', 'C:\\workspace\\sub')
+    assert.equal(canon, '\\\\?\\C:\\workspace\\sub')
+    assert.equal(openedInputs.length, execCountBeforeCanon)
+    assert.equal(canonicalCalls.length, 1)
+
+    // 3. Windows Junction escape under Profile.restrictToCwd is rejected with 403 path_outside_workspace
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winjunc01' })
+    await manager.start()
+    try {
+      await assert.rejects(
+        manager.create(
+          { nodeId: 'win-remote', cwd: 'C:\\workspace\\escape-junction' },
+          {
+            restricted: true,
+            conversationNodeId: 'win-remote',
+            conversationCwd: 'C:\\workspace',
+            platform: 'win32',
+          },
+        ),
+        isHelmxError('path_outside_workspace', 403),
+      )
+      assert.equal(openedInputs.length, execCountBeforeCanon)
+    } finally {
+      await manager.stop()
+    }
+
+    // 4. readTextFileTail uses scopedFs.readText and redactText hooks ctx.host.redact
+    const tail = await provider.readTextFileTail!('win-remote', WIN_DATA_DIR, 'server-startup.log', 1024)
+    assert.equal(tail, 'line1\nTOP_SECRET tail')
+    assert.equal(readTextCalls[0]?.relPath, 'server-startup.log')
+    assert.equal(provider.redactText!(tail!), 'line1\n[MASKED] tail')
+  })
+
+  it('routes psmux clear() through CLI exec clear-history instead of control pipe stdin', async () => {
+    const { provider, execCalls, lastPipe } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', width: 120, height: 32, fgCmd: 'pwsh.exe', title: 'pwsh' }),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winclear01' })
+    await manager.start()
+
+    try {
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      const pipe = lastPipe()!
+      pipe.writtenCommands.length = 0
+
+      const res = await manager.clear({ id: created.item.id })
+      assert.equal(res.clearedHistory, true)
+      assert.equal(res.alternateScreen, false)
+
+      // Control channel MUST NOT receive clear-history (Spike #3)
+      assert.equal(pipe.writtenCommands.some((line) => line.includes('clear-history')), false)
+      assert.equal(pipe.writtenCommands.includes('send-keys -t %1 C-l'), true)
+
+      // CLI exec runs psmux.exe -L helmx-winclear01 -f NUL clear-history -t <session> with dataDir + env + unsetEnv
+      const clearExec = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('clear-history'))
+      assert.ok(clearExec !== undefined)
+      assert.deepEqual(clearExec.args, [
+        '-L',
+        'helmx-winclear01',
+        '-f',
+        'NUL',
+        'clear-history',
+        '-t',
+        created.item.tmuxSessionName,
+      ])
+      assert.equal(clearExec.options?.cwd, WIN_DATA_DIR)
+      assert.equal(clearExec.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+      assert.equal(clearExec.options?.env?.['PSMUX_NO_WARM'], '1')
+      assert.deepEqual(clearExec.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('enforces control command timeout circuit breaker: rejects, detaches, reconnects, and unblocks queued input', async () => {
+    let pipeAttempt = 0
+    let cmdSeq = 1
+    let hangSendKeys = true
+    const pipes: FakePipeHandle[] = []
+
+    const { provider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      onOpenPipe: () => {
+        pipeAttempt += 1
+        const attempt = pipeAttempt
+        const pipe = new FakePipeHandle((cmdLine, p) => {
+          const seq = cmdSeq++
+          if (attempt === 1 && hangSendKeys && cmdLine.startsWith('send-keys')) {
+            // Simulate a hung psmux server that never replies to this control command
+            return
+          }
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(seq, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+            return
+          }
+          p.pushStdout(tmuxCmdReply(seq, ''))
+        })
+        pipes.push(pipe)
+        return pipe
+      },
+    })
+
+    const shellPreset = BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell')
+    const actor = new TerminalActor({
+      session: {
+        id: 'term-timeout-1',
+        nodeId: 'win-1',
+        cwd: 'C:\\work',
+        title: 'Timeout Test',
+        presetId: 'shell',
+        tmuxSessionName: 'term_timeout1',
+        ownerId: 'wintimeout01',
+        generation: 1,
+        createdAt: 1_000,
+        desiredState: 'open',
+      },
+      preset: shellPreset,
+      capabilities: makeNodeTmuxCapabilities({
+        platform: 'win32',
+        backend: 'psmux',
+        status: 'ready',
+        available: true,
+        supportsExtendedKeys: false,
+        supportsAllowPassthrough: false,
+        supportsSubscription: false,
+        supportsPauseAfter: false,
+        supportsSendKeysHexUtf8: true,
+      }),
+      adapter: PsmuxAdapter,
+      runtimeContext: makeWindowsRuntimeContext(),
+      provider,
+      controlCommandTimeoutMs: 40,
+      reconnectBackoffMs: [20],
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+
+    try {
+      await actor.attach()
+      assert.equal(pipes.length, 1)
+      assert.equal(actor.isPipeAttached, true)
+
+      // Enqueue a command that hangs AND a second command behind it in #inputTail
+      const firstSend = actor.sendInput({ text: 'hang-me' })
+      await assert.rejects(firstSend, isHelmxError('terminal_control_timeout', 504))
+
+      // First pipe was detached & closed immediately on timeout
+      assert.equal(pipes[0]!.closed, true)
+
+      // Reconnect fires automatically and attaches a fresh second pipe
+      hangSendKeys = false
+      await waitForCondition(() => pipes.length >= 2 && actor.isPipeAttached, 2_000)
+
+      // Subsequent input succeeds cleanly on the reconnected pipe (no permanent #inputTail deadlock)
+      await actor.sendInput({ text: 'recovered' })
+      assert.ok(pipes[1]!.writtenCommands.some((line) => line.startsWith('send-keys -t %1 -H ')))
+    } finally {
+      actor.dispose()
+    }
+  })
+
+  it('classifies psmux list-sessions empty ("no server running on ...") vs real error so closing last session leaves no permanent tombstone', async () => {
+    let listMode: 'present' | 'empty' | 'error' = 'empty'
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+
+    const { provider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('list-sessions')) {
+          if (listMode === 'empty') {
+            return {
+              stdout: '',
+              stderr: `no server running on ${WIN_DATA_DIR} (-L helmx-winlist01)`,
+              exitCode: 1,
+            }
+          }
+          if (listMode === 'error') {
+            return { stdout: '', stderr: 'access denied', exitCode: 1 }
+          }
+          const lines = sessionsDoc
+            .get()
+            .items.map((s) => `${s.tmuxSessionName}\t%1\t${s.ownerId}\t${s.id}\t0\t\tpwsh.exe\tpwsh`)
+          return { stdout: lines.join('\n') + '\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winlist01', sessionsDoc })
+    await manager.start()
+
+    try {
+      // 1. Server already exited ("no server running on ...") -> close removes record immediately (tombstoned: false)
+      const first = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      listMode = 'empty'
+      const closedEmpty = await manager.close({ id: first.item.id })
+      assert.equal(closedEmpty.closed, true)
+      assert.equal(closedEmpty.tombstoned, false)
+      assert.equal(sessionsDoc.get().items.length, 0)
+
+      // 2. Real list-sessions error -> close retains closing tombstone, and reconcile keeps it while error persists,
+      //    then clears it once list-sessions reports "no server running on ..."
+      const second = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      listMode = 'error'
+      const closedErr = await manager.close({ id: second.item.id })
+      assert.equal(closedErr.tombstoned, true)
+      assert.equal(sessionsDoc.get().items.length, 1)
+      assert.equal(sessionsDoc.get().items[0]!.desiredState, 'closing')
+
+      await manager.reconcile('win-1')
+      assert.equal(sessionsDoc.get().items.length, 1) // still retained on real error
+
+      listMode = 'empty'
+      await manager.reconcile('win-1')
+      assert.equal(sessionsDoc.get().items.length, 0) // tombstone cleanly pruned on empty
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('restarts Windows .cmd/.ps1 presets via respawn-pane -k and recovers live Windows sessions in reconcile', async () => {
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+    const remoteAlive = new Map<string, { sessionName: string; ownerId: string; terminalId: string }>()
+
+    const { provider, execCalls, openCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('respawn-pane')) {
+          return { stdout: '', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('list-sessions')) {
+          if (remoteAlive.size === 0) {
+            return { stdout: '', stderr: `no server running on ${WIN_DATA_DIR} (-L helmx-winrec01)`, exitCode: 1 }
+          }
+          const lines = [...remoteAlive.values()].map(
+            (s) => `${s.sessionName}\t%1\t${s.ownerId}\t${s.terminalId}\t0\t\tclaude.exe\tclaude`,
+          )
+          return { stdout: lines.join('\n') + '\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager, identityDoc, presetsDoc, launchDoc, summaryDoc } = createTestTerminalManager(provider, {
+      ownerId: 'winrec01',
+      sessionsDoc,
+    })
+    await manager.start()
+
+    try {
+      // 1. Create claude (.cmd) and agy (.ps1) sessions, then restart both via respawn-pane -k
+      const claude = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'claude' })
+      const agy = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work', presetId: 'agy' })
+
+      remoteAlive.set(claude.item.id, {
+        sessionName: claude.item.tmuxSessionName,
+        ownerId: claude.item.ownerId,
+        terminalId: claude.item.id,
+      })
+
+      const restartedClaude = await manager.restart({ id: claude.item.id })
+      assert.equal(restartedClaude.item.generation, 2)
+      const restartedAgy = await manager.restart({ id: agy.item.id })
+      assert.equal(restartedAgy.item.generation, 2)
+
+      const respawnCalls = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane'))
+      assert.equal(respawnCalls.length, 2)
+      // claude -> absolute .cmd path
+      assert.equal(respawnCalls[0]!.options?.detached, true)
+      assert.equal(respawnCalls[0]!.options?.env?.['PSMUX_DATA_DIR'], WIN_DATA_DIR)
+      assert.deepEqual(respawnCalls[0]!.options?.unsetEnv, PSMUX_DEFAULT_UNSET_ENV)
+      assert.deepEqual(respawnCalls[0]!.args.slice(respawnCalls[0]!.args.indexOf('--')), [
+        '--',
+        WIN_CLAUDE_CMD,
+      ])
+      // agy -> pwsh.exe -NoProfile -ExecutionPolicy Bypass -File <abs>.ps1
+      assert.deepEqual(respawnCalls[1]!.args.slice(respawnCalls[1]!.args.indexOf('--')), [
+        '--',
+        WIN_PWSH,
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        WIN_AGY_PS1,
+      ])
+
+      await manager.stop()
+
+      // 2. Simulate Hub restart: fresh TerminalManager reconciles persisted Windows sessions
+      const openCallsBeforeReconcile = openCalls.length
+      const { manager: restartedManager } = createTestTerminalManager(provider, {
+        identityDoc,
+        sessionsDoc,
+        presetsDoc,
+        launchDoc,
+        summaryDoc,
+      })
+      await restartedManager.start()
+      try {
+        await restartedManager.reconcile('win-1')
+        const listed = restartedManager.list({ nodeId: 'win-1' }).items
+        const recoveredClaude = listed.find((item) => item.id === claude.item.id)
+        const missingAgy = listed.find((item) => item.id === agy.item.id)
+
+        assert.equal(recoveredClaude?.processState, 'running')
+        assert.equal(missingAgy?.processState, 'exited')
+
+        // Reconcile re-attached control pipe for the surviving Windows session using psmux.exe + dataDir
+        const newOpenCalls = openCalls.slice(openCallsBeforeReconcile)
+        assert.equal(newOpenCalls.length, 1)
+        assert.equal(newOpenCalls[0]!.input.command, WIN_PSMUX_EXE)
+        assert.equal(newOpenCalls[0]!.input.cwd, WIN_DATA_DIR)
+      } finally {
+        await restartedManager.stop()
+      }
+    } finally {
+      await manager.stop()
+    }
+  })
+})

@@ -345,7 +345,7 @@ export function validateEnvMap(env: Record<string, string> | undefined): Record<
     if (!ENV_KEY_PATTERN.test(key)) {
       throw validationError(`Invalid environment variable name '${key}' (must match ${ENV_KEY_PATTERN.source})`, { key })
     }
-    if (RESERVED_ENV_KEYS.has(key)) {
+    if (RESERVED_ENV_KEYS.has(key) || RESERVED_ENV_KEYS.has(key.toUpperCase())) {
       throw validationError(`Environment variable '${key}' is reserved and cannot be set or overridden`, { key })
     }
     if (typeof value !== 'string') {

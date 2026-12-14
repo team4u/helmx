@@ -16,8 +16,11 @@ import {
   type NodeTmuxCapabilities,
 } from './contracts.js'
 
-const OWNER_ID_PATTERN = /^[a-zA-Z0-9_-]{4,48}$/
-const SESSION_NAME_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/
+const OWNER_ID_MIN_LENGTH = 4
+const OWNER_ID_MAX_LENGTH = 48
+const SESSION_NAME_MAX_LENGTH = 64
+const OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{4,48}$/
+const SESSION_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 const PANE_TARGET_PATTERN = /^(%\d+|[a-zA-Z0-9_-]{1,64})$/
 const PROBE_BINARY_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
 
@@ -29,12 +32,41 @@ function assertPattern(value: string, pattern: RegExp, message: string, details:
   return value
 }
 
+/**
+ * Identifiers end up in `-L` namespaces and in psmux's `<namespace>__<session>.port` registry file, so
+ * besides the charset they must never contain `__` nor any Windows-forbidden file name character.
+ */
+function assertFileSafeIdentifier(
+  value: string,
+  pattern: RegExp,
+  label: 'ownerId' | 'sessionName',
+  minLength: number,
+  maxLength: number,
+): string {
+  if (
+    typeof value !== 'string' ||
+    value.length < minLength ||
+    value.length > maxLength ||
+    !pattern.test(value) ||
+    value.includes('__')
+  ) {
+    throw new HelmxError(
+      'validation_error',
+      `Invalid terminal ${label} '${String(value)}': expected ${minLength}..${maxLength} characters of `
+        + "[A-Za-z0-9_-] without '__' or Windows-forbidden file name characters (<>:\"/\\|?* and control characters)",
+      400,
+      { [label]: value },
+    )
+  }
+  return value
+}
+
 export function assertValidOwnerId(ownerId: string): string {
-  return assertPattern(ownerId, OWNER_ID_PATTERN, `Invalid terminal ownerId '${ownerId}'`, { ownerId })
+  return assertFileSafeIdentifier(ownerId, OWNER_ID_PATTERN, 'ownerId', OWNER_ID_MIN_LENGTH, OWNER_ID_MAX_LENGTH)
 }
 
 export function assertValidSessionName(sessionName: string): string {
-  return assertPattern(sessionName, SESSION_NAME_PATTERN, `Invalid tmux session name '${sessionName}'`, { sessionName })
+  return assertFileSafeIdentifier(sessionName, SESSION_NAME_PATTERN, 'sessionName', 1, SESSION_NAME_MAX_LENGTH)
 }
 
 export function assertValidPaneTarget(target: string): string {
@@ -223,31 +255,118 @@ export function formatTmuxControlArg(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\$/g, '\\$')}"`
 }
 
+const BYTE_ESC = 0x1b
+const BYTE_BEL = 0x07
+const BYTE_BACKSLASH = 0x5c
+
+interface ByteUnit {
+  start: number
+  length: number
+  /** VT sequences and C0 / DEL control bytes are sent as hex; everything else is printable text. */
+  control: boolean
+}
+
+function isContinuationByte(byte: number | undefined): boolean {
+  return byte !== undefined && (byte & 0xc0) === 0x80
+}
+
+/** Length of the VT sequence starting at a lone `ESC`, or 0 when the byte is not `ESC`. */
+function vtSequenceLength(bytes: Uint8Array, index: number): number {
+  const introducer = bytes[index + 1]
+  if (introducer === undefined) return 1
+  const from = index + 2
+  switch (introducer) {
+    // CSI: parameter / intermediate bytes 0x20..0x3f, final byte 0x40..0x7e.
+    case 0x5b: {
+      for (let i = from; i < bytes.length; i += 1) {
+        const b = bytes[i]!
+        if (b >= 0x40 && b <= 0x7e) return i - index + 1
+      }
+      return bytes.length - index
+    }
+    // SS3: `ESC O <ch>`.
+    case 0x4f:
+      return Math.min(3, bytes.length - index)
+    // OSC / DCS / SOS / PM / APC: terminated by BEL or ST (`ESC \`).
+    case 0x5d:
+    case 0x50:
+    case 0x58:
+    case 0x5e:
+    case 0x5f: {
+      for (let i = from; i < bytes.length; i += 1) {
+        if (bytes[i] === BYTE_BEL) return i - index + 1
+        if (bytes[i] === BYTE_ESC && bytes[i + 1] === BYTE_BACKSLASH) return i - index + 2
+      }
+      return bytes.length - index
+    }
+    default:
+      return Math.min(2, bytes.length - index)
+  }
+}
+
+function utf8CodePointLength(bytes: Uint8Array, index: number): number {
+  const lead = bytes[index]!
+  const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
+  let length = 1
+  while (length < expected && isContinuationByte(bytes[index + length])) length += 1
+  return length
+}
+
+/** Split `bytes` into atomic units: UTF-8 code points, VT sequences, or single control bytes. */
+function tokenizeUnits(bytes: Uint8Array): ByteUnit[] {
+  const units: ByteUnit[] = []
+  let index = 0
+  while (index < bytes.length) {
+    const first = bytes[index]!
+    const length = first === BYTE_ESC ? vtSequenceLength(bytes, index) : utf8CodePointLength(bytes, index)
+    units.push({ start: index, length, control: first === BYTE_ESC || first < 0x20 || first === 0x7f })
+    index += length
+  }
+  return units
+}
+
+/**
+ * Split `input` into chunks of at most `maxChunkBytes` without ever cutting a multi-byte UTF-8 code
+ * point or a complete CSI / SS3 / OSC sequence in half. A single sequence longer than `maxChunkBytes`
+ * is kept whole instead of being emitted as a broken fragment.
+ */
+export function splitLiteralChunks(input: Uint8Array | string, maxChunkBytes = LITERAL_CHUNK_MAX_BYTES): Uint8Array[] {
+  const bytes = typeof input === 'string' ? utf8Encoder.encode(input) : input
+  const limit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
+  const units = tokenizeUnits(bytes)
+  const chunks: Uint8Array[] = []
+  let start = -1
+  let end = -1
+  const flush = (): void => {
+    if (start !== -1) chunks.push(bytes.subarray(start, end))
+    start = -1
+    end = -1
+  }
+  for (const unit of units) {
+    if (start !== -1 && unit.start + unit.length - start <= limit) {
+      end = unit.start + unit.length
+      continue
+    }
+    flush()
+    start = unit.start
+    end = unit.start + unit.length
+  }
+  flush()
+  return chunks
+}
+
 function bytesToHexArgs(bytes: Uint8Array): string {
   const parts = new Array<string>(bytes.length)
   for (let i = 0; i < bytes.length; i += 1) parts[i] = bytes[i]!.toString(16).padStart(2, '0')
   return parts.join(' ')
 }
 
-function isPrintableByteForLiteral(byte: number): boolean {
-  return (byte >= 0x20 && byte <= 0x7e) || byte >= 0x80
-}
-
-function sliceUtf8Chunks(bytes: Uint8Array, maxBytes: number): Uint8Array[] {
-  const chunks: Uint8Array[] = []
-  let offset = 0
-  while (offset < bytes.length) {
-    let end = Math.min(offset + maxBytes, bytes.length)
-    if (end < bytes.length) {
-      while (end > offset && (bytes[end]! & 0xc0) === 0x80) end -= 1
-      if (end === offset) end = Math.min(offset + maxBytes, bytes.length)
-    }
-    chunks.push(bytes.subarray(offset, end))
-    offset = end
-  }
-  return chunks
-}
-
+/**
+ * Control-mode literal input. Chunks come from the UTF-8 / VT aware splitter. With `send-keys -H`
+ * support every chunk is hex-encoded (the control stdin stays pure ASCII). Without it, printable runs
+ * are sent with `-l --` as quoted text while VT sequences and control bytes still go through `-H`, so a
+ * key sequence is never split into an `Esc` followed by stray characters.
+ */
 export function buildControlSendLiteralCommands(
   paneTarget: string,
   input: Uint8Array | string,
@@ -258,46 +377,37 @@ export function buildControlSendLiteralCommands(
   const bytes = typeof input === 'string' ? utf8Encoder.encode(input) : input
   if (bytes.length === 0) return []
 
-  const chunkLimit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
-  const commands: string[] = []
-
+  const limit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
   if (supportsSendKeysHexUtf8) {
-    for (let offset = 0; offset < bytes.length; offset += chunkLimit) {
-      commands.push(`send-keys -t ${target} -H ${bytesToHexArgs(bytes.subarray(offset, Math.min(offset + chunkLimit, bytes.length)))}`)
-    }
-    return commands
+    return splitLiteralChunks(bytes, limit).map((chunk) => `send-keys -t ${target} -H ${bytesToHexArgs(chunk)}`)
   }
 
-  let i = 0
-  while (i < bytes.length) {
-    if (
-      bytes[i] === 0x1b &&
-      i + 5 < bytes.length &&
-      bytes[i + 1] === 0x5b &&
-      bytes[i + 2] === 0x32 &&
-      bytes[i + 3] === 0x30 &&
-      (bytes[i + 4] === 0x30 || bytes[i + 4] === 0x31) &&
-      bytes[i + 5] === 0x7e
-    ) {
-      commands.push(`send-keys -t ${target} -H ${bytesToHexArgs(bytes.subarray(i, i + 6))}`)
-      i += 6
-      continue
-    }
-    if (!isPrintableByteForLiteral(bytes[i]!)) {
-      const start = i
-      while (i < bytes.length && !isPrintableByteForLiteral(bytes[i]!) && i - start < chunkLimit) {
-        if (i > start && bytes[i] === 0x1b) break
-        i += 1
-      }
-      commands.push(`send-keys -t ${target} -H ${bytesToHexArgs(bytes.subarray(start, i))}`)
-      continue
-    }
-    const start = i
-    while (i < bytes.length && isPrintableByteForLiteral(bytes[i]!)) i += 1
-    for (const chunk of sliceUtf8Chunks(bytes.subarray(start, i), chunkLimit)) {
-      commands.push(`send-keys -t ${target} -l -- ${formatTmuxControlArg(utf8Decoder.decode(chunk))}`)
-    }
+  const commands: string[] = []
+  let runStart = -1
+  let runEnd = -1
+  let runControl = false
+  const flush = (): void => {
+    if (runStart === -1) return
+    const run = bytes.subarray(runStart, runEnd)
+    commands.push(
+      runControl
+        ? `send-keys -t ${target} -H ${bytesToHexArgs(run)}`
+        : `send-keys -t ${target} -l -- ${formatTmuxControlArg(utf8Decoder.decode(run))}`,
+    )
+    runStart = -1
+    runEnd = -1
   }
+  for (const unit of tokenizeUnits(bytes)) {
+    if (runStart !== -1 && unit.control === runControl && unit.start + unit.length - runStart <= limit) {
+      runEnd = unit.start + unit.length
+      continue
+    }
+    flush()
+    runStart = unit.start
+    runEnd = unit.start + unit.length
+    runControl = unit.control
+  }
+  flush()
   return commands
 }
 
@@ -502,42 +612,37 @@ export function buildProbeCommandArgs(probeBinaries: readonly string[]): { comma
   return { command: '/bin/sh', args: ['-c', POSIX_PROBE_SCRIPT, '--', ...safeBinaries] }
 }
 
-function unavailableCapabilities(
-  platform: string,
-  supported: boolean,
-  installedBinaries: Record<string, boolean>,
-  probedAt: number,
-  errorCode: string,
-  errorMessage: string,
-  tmuxVersion?: string,
-): NodeTmuxCapabilities {
+export function makeUnavailableCapabilities(params: {
+  platform: string
+  backend?: 'tmux' | 'psmux'
+  status: 'missing' | 'incompatible' | 'error'
+  supported: boolean
+  installedBinaries: Record<string, boolean>
+  probedAt: number
+  errorCode: string
+  errorMessage: string
+  version?: string
+  installHint?: string
+}): NodeTmuxCapabilities {
   return {
-    platform,
-    supported,
-    tmuxAvailable: false,
-    ...(tmuxVersion !== undefined ? { tmuxVersion } : {}),
+    platform: params.platform,
+    supported: params.supported,
+    backend: params.backend ?? 'tmux',
+    status: params.status,
+    available: false,
+    ...(params.version !== undefined ? { version: params.version } : {}),
+    ...(params.installHint !== undefined ? { installHint: params.installHint } : {}),
     supportsControlMode: false,
     supportsExtendedKeys: false,
     supportsAllowPassthrough: false,
     supportsSubscription: false,
     supportsPauseAfter: false,
     supportsSendKeysHexUtf8: false,
-    installedBinaries,
-    probedAt,
-    errorCode,
-    errorMessage,
+    installedBinaries: params.installedBinaries,
+    probedAt: params.probedAt,
+    errorCode: params.errorCode,
+    errorMessage: params.errorMessage,
   }
-}
-
-export function createUnsupportedWin32Capabilities(probedAt = Date.now()): NodeTmuxCapabilities {
-  return unavailableCapabilities(
-    'win32',
-    false,
-    {},
-    probedAt,
-    'terminal_platform_unsupported',
-    'Persistent terminals require tmux on a POSIX node (Linux, macOS, or WSL2). Native win32 nodes are not supported.',
-  )
 }
 
 export function hasProbeOutputMarker(stdout: string): boolean {
@@ -545,8 +650,6 @@ export function hasProbeOutputMarker(stdout: string): boolean {
 }
 
 export function parseProbeOutput(stdout: string, platform: string, probedAt = Date.now()): NodeTmuxCapabilities {
-  if (platform === 'win32') return createUnsupportedWin32Capabilities(probedAt)
-
   let tmuxFound = false
   let tmuxVersionRaw = ''
   let capSubscription = false
@@ -569,32 +672,39 @@ export function parseProbeOutput(stdout: string, platform: string, probedAt = Da
 
   const parsedVersion = parseTmuxVersion(tmuxVersionRaw)
   if (!tmuxFound) {
-    return unavailableCapabilities(
+    return makeUnavailableCapabilities({
       platform,
-      true,
+      backend: 'tmux',
+      status: 'missing',
+      supported: true,
       installedBinaries,
       probedAt,
-      'terminal_tmux_unavailable',
-      'tmux (>= 3.0) was not found on PATH. Install tmux (e.g. `apt install tmux` or `brew install tmux`) on the target node.',
-    )
+      errorCode: 'terminal_tmux_unavailable',
+      errorMessage:
+        'tmux (>= 3.0) was not found on PATH. Install tmux (e.g. `apt install tmux` or `brew install tmux`) on the target node.',
+    })
   }
   if (parsedVersion === undefined || !isTmuxVersionAtLeast(parsedVersion, 3, 0)) {
-    return unavailableCapabilities(
+    return makeUnavailableCapabilities({
       platform,
-      true,
+      backend: 'tmux',
+      status: 'incompatible',
+      supported: true,
       installedBinaries,
       probedAt,
-      'terminal_tmux_unavailable',
-      `Detected '${tmuxVersionRaw || 'unknown'}', but builtin:terminal requires tmux >= 3.0.`,
-      parsedVersion?.raw ?? (tmuxVersionRaw || undefined),
-    )
+      errorCode: 'terminal_tmux_unavailable',
+      errorMessage: `Detected '${tmuxVersionRaw || 'unknown'}', but builtin:terminal requires tmux >= 3.0.`,
+      version: parsedVersion?.raw ?? (tmuxVersionRaw || undefined),
+    })
   }
 
   return {
     platform,
     supported: true,
-    tmuxAvailable: true,
-    tmuxVersion: parsedVersion.raw,
+    backend: 'tmux',
+    status: 'ready',
+    available: true,
+    version: parsedVersion.raw,
     supportsControlMode: true,
     supportsExtendedKeys: isTmuxVersionAtLeast(parsedVersion, 3, 2),
     supportsAllowPassthrough: isTmuxVersionAtLeast(parsedVersion, 3, 3),

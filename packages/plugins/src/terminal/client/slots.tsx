@@ -64,7 +64,7 @@ import { useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
 const NO_RUNTIME_DETAILS: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
 
 function isNodeBlocked(probe: TerminalProbeNodeResult | null): boolean {
-  return probe !== null && (!probe.capabilities.supported || !probe.capabilities.tmuxAvailable)
+  return probe !== null && (!probe.capabilities.supported || !probe.capabilities.available)
 }
 
 export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
@@ -182,9 +182,9 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
             <Badge tone={isNodeBlocked(probe) ? 'warn' : 'ok'} icon={isNodeBlocked(probe) ? 'alert-triangle' : 'check-circle'}>
               {!probe.capabilities.supported
                 ? t(TERMINAL_COPY.platformUnsupported)
-                : probe.capabilities.tmuxAvailable
-                  ? probe.capabilities.tmuxVersion
-                    ? formatTmuxVersionBadge(probe.capabilities.tmuxVersion)
+                : probe.capabilities.available
+                  ? probe.capabilities.version
+                    ? formatTmuxVersionBadge(probe.capabilities.version)
                     : t(TERMINAL_COPY.tmuxReady)
                   : t(TERMINAL_COPY.tmuxUnavailable)}
             </Badge>

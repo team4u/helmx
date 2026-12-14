@@ -322,7 +322,7 @@ export function CreateTerminalDrawer({
         })
         if (seq !== probeReqSeqRef.current) return
         const parsed = parseProbeNodeResult(targetNodeId, raw)
-        if (parsed.capabilities.supported && parsed.capabilities.tmuxAvailable) {
+        if (parsed.capabilities.supported && parsed.capabilities.available) {
           nodeProbeCache.set(targetNodeId, {
             result: parsed,
             expiresAt: Date.now() + PROBE_CACHE_TTL_MS,
@@ -453,7 +453,7 @@ export function CreateTerminalDrawer({
         ? ''
         : modelChoice.trim()
 
-  const nodeBlocked = probeResult !== null && (!probeResult.capabilities.supported || !probeResult.capabilities.tmuxAvailable)
+  const nodeBlocked = probeResult !== null && (!probeResult.capabilities.supported || !probeResult.capabilities.available)
   const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
 
   const handleSubmit = async (): Promise<void> => {
@@ -582,8 +582,8 @@ export function CreateTerminalDrawer({
           ) : probeResult !== null ? (
             <div className="flex-row-sm flex-wrap">
               <Badge tone="ok" icon="check-circle">
-                {probeResult.capabilities.tmuxVersion
-                  ? formatTmuxVersionBadge(probeResult.capabilities.tmuxVersion)
+                {probeResult.capabilities.version
+                  ? formatTmuxVersionBadge(probeResult.capabilities.version)
                   : t(TERMINAL_COPY.tmuxReady)}
               </Badge>
               {probeResult.capabilities.platform ? (

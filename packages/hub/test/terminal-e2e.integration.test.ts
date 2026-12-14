@@ -269,7 +269,7 @@ test(
     assert.equal(localProbe.nodeId, 'local')
     assert.equal(localProbe.online, true)
     assert.equal(localProbe.capabilities.supported, true)
-    assert.equal(localProbe.capabilities.tmuxAvailable, true)
+    assert.equal(localProbe.capabilities.available, true)
 
     if (hasAgyCli()) {
       assert.equal(localProbe.capabilities.installedBinaries['agy'], true)
@@ -357,7 +357,7 @@ test(
     })) as TerminalProbeNodeResult
     assert.equal(remoteProbe.nodeId, 'remote-e2e')
     assert.equal(remoteProbe.online, true)
-    assert.equal(remoteProbe.capabilities.tmuxAvailable, true)
+    assert.equal(remoteProbe.capabilities.available, true)
 
     // -----------------------------------------------------------------------
     // 3. Create two terminals: termA on remote-e2e & termB on local (with requestId dedup)

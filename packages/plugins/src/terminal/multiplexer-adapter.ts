@@ -20,15 +20,18 @@
  */
 import { Buffer } from 'node:buffer'
 import { HelmxError } from '@helmx/protocol'
-import { isAllowedNamedKey, LITERAL_CHUNK_MAX_BYTES } from './contracts.js'
+import { isAllowedNamedKey } from './contracts.js'
 import {
   LIST_SESSIONS_FORMAT,
+  assertValidOwnerId,
   assertValidPaneTarget,
+  assertValidSessionName,
   buildAttachControlArgs,
   buildControlCapturePaneCommand,
   buildControlClearHistoryCommand,
   buildControlHydrationQueryCommand,
   buildControlResizeCommand,
+  buildControlSendLiteralCommands,
   buildControlSendNamedKeyCommand,
   buildKillSessionArgs as tmuxKillSessionArgs,
   buildListSessionsArgs as tmuxListSessionsArgs,
@@ -37,8 +40,9 @@ import {
   buildSetOptionArgs as tmuxSetOptionArgs,
   clampCols,
   clampRows,
-  formatTmuxControlArg,
+  splitLiteralChunks,
   tmuxBaseArgs,
+  tmuxSocketName,
 } from './tmux-commands.js'
 
 // ---------------------------------------------------------------------------
@@ -150,57 +154,14 @@ export interface MultiplexerAdapter {
 }
 
 // ---------------------------------------------------------------------------
-// Identifier validation
+// Identifier validation (single source of truth in `tmux-commands.ts`)
 // ---------------------------------------------------------------------------
 
-const OWNER_ID_MIN_LENGTH = 4
-const OWNER_ID_MAX_LENGTH = 48
-const SESSION_NAME_MAX_LENGTH = 64
-const OWNER_ID_PATTERN = /^[A-Za-z0-9_-]{4,48}$/
-const SESSION_NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
-
-/**
- * Identifiers end up in `-L` namespaces and in psmux's `<namespace>__<session>.port` registry file, so
- * besides the charset they must never contain `__` nor any Windows-forbidden file name character.
- */
-function assertFileSafeIdentifier(
-  value: string,
-  pattern: RegExp,
-  label: 'ownerId' | 'sessionName',
-  minLength: number,
-  maxLength: number,
-): string {
-  if (
-    typeof value !== 'string' ||
-    value.length < minLength ||
-    value.length > maxLength ||
-    !pattern.test(value) ||
-    value.includes('__')
-  ) {
-    throw new HelmxError(
-      'validation_error',
-      `Invalid terminal ${label} '${String(value)}': expected ${minLength}..${maxLength} characters of `
-        + "[A-Za-z0-9_-] without '__' or Windows-forbidden file name characters (<>:\"/\\|?* and control characters)",
-      400,
-      { [label]: value },
-    )
-  }
-  return value
-}
-
-export function assertValidOwnerId(ownerId: string): string {
-  return assertFileSafeIdentifier(ownerId, OWNER_ID_PATTERN, 'ownerId', OWNER_ID_MIN_LENGTH, OWNER_ID_MAX_LENGTH)
-}
-
-export function assertValidSessionName(sessionName: string): string {
-  return assertFileSafeIdentifier(sessionName, SESSION_NAME_PATTERN, 'sessionName', 1, SESSION_NAME_MAX_LENGTH)
-}
-
-export { assertValidPaneTarget }
+export { assertValidOwnerId, assertValidPaneTarget, assertValidSessionName }
 
 /** `-L` namespace shared by both backends: `helmx-<ownerId>`. */
 export function namespaceSocketName(ownerId: string): string {
-  return `helmx-${assertValidOwnerId(ownerId)}`
+  return tmuxSocketName(ownerId)
 }
 
 // ---------------------------------------------------------------------------
@@ -1051,113 +1012,10 @@ function requireResolvedWindowsCommand(
 
 // ---------------------------------------------------------------------------
 // UTF-8 code point & ANSI/VT sequence aware literal chunker
+// (single source of truth in `tmux-commands.ts`)
 // ---------------------------------------------------------------------------
 
-const BYTE_ESC = 0x1b
-const BYTE_BEL = 0x07
-const BYTE_BACKSLASH = 0x5c
-
-interface ByteUnit {
-  start: number
-  length: number
-  /** VT sequences and C0 / DEL control bytes are sent as hex; everything else is printable text. */
-  control: boolean
-}
-
-function isContinuationByte(byte: number | undefined): boolean {
-  return byte !== undefined && (byte & 0xc0) === 0x80
-}
-
-/** Length of the VT sequence starting at a lone `ESC`, or 0 when the byte is not `ESC`. */
-function vtSequenceLength(bytes: Uint8Array, index: number): number {
-  const introducer = bytes[index + 1]
-  if (introducer === undefined) return 1
-  const from = index + 2
-  switch (introducer) {
-    // CSI: parameter / intermediate bytes 0x20..0x3f, final byte 0x40..0x7e.
-    case 0x5b: {
-      for (let i = from; i < bytes.length; i += 1) {
-        const b = bytes[i]!
-        if (b >= 0x40 && b <= 0x7e) return i - index + 1
-      }
-      return bytes.length - index
-    }
-    // SS3: `ESC O <ch>`.
-    case 0x4f:
-      return Math.min(3, bytes.length - index)
-    // OSC / DCS / SOS / PM / APC: terminated by BEL or ST (`ESC \`).
-    case 0x5d:
-    case 0x50:
-    case 0x58:
-    case 0x5e:
-    case 0x5f: {
-      for (let i = from; i < bytes.length; i += 1) {
-        if (bytes[i] === BYTE_BEL) return i - index + 1
-        if (bytes[i] === BYTE_ESC && bytes[i + 1] === BYTE_BACKSLASH) return i - index + 2
-      }
-      return bytes.length - index
-    }
-    default:
-      return Math.min(2, bytes.length - index)
-  }
-}
-
-function utf8CodePointLength(bytes: Uint8Array, index: number): number {
-  const lead = bytes[index]!
-  const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
-  let length = 1
-  while (length < expected && isContinuationByte(bytes[index + length])) length += 1
-  return length
-}
-
-/** Split `bytes` into atomic units: UTF-8 code points, VT sequences, or single control bytes. */
-function tokenizeUnits(bytes: Uint8Array): ByteUnit[] {
-  const units: ByteUnit[] = []
-  let index = 0
-  while (index < bytes.length) {
-    const first = bytes[index]!
-    const length = first === BYTE_ESC ? vtSequenceLength(bytes, index) : utf8CodePointLength(bytes, index)
-    units.push({ start: index, length, control: first === BYTE_ESC || first < 0x20 || first === 0x7f })
-    index += length
-  }
-  return units
-}
-
-/**
- * Split `input` into chunks of at most `maxChunkBytes` without ever cutting a multi-byte UTF-8 code
- * point or a complete CSI / SS3 / OSC sequence in half. A single sequence longer than `maxChunkBytes`
- * is kept whole instead of being emitted as a broken fragment.
- */
-export function splitLiteralChunks(input: Uint8Array | string, maxChunkBytes = LITERAL_CHUNK_MAX_BYTES): Uint8Array[] {
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input
-  const limit = Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
-  const units = tokenizeUnits(bytes)
-  const chunks: Uint8Array[] = []
-  let start = -1
-  let end = -1
-  const flush = (): void => {
-    if (start !== -1) chunks.push(bytes.subarray(start, end))
-    start = -1
-    end = -1
-  }
-  for (const unit of units) {
-    if (start !== -1 && unit.start + unit.length - start <= limit) {
-      end = unit.start + unit.length
-      continue
-    }
-    flush()
-    start = unit.start
-    end = unit.start + unit.length
-  }
-  flush()
-  return chunks
-}
-
-function bytesToHexArgs(bytes: Uint8Array): string {
-  const parts = new Array<string>(bytes.length)
-  for (let i = 0; i < bytes.length; i += 1) parts[i] = bytes[i]!.toString(16).padStart(2, '0')
-  return parts.join(' ')
-}
+export { buildControlSendLiteralCommands, splitLiteralChunks }
 
 function assertAllowedNamedKey(target: string, key: string): string {
   const validated = assertValidPaneTarget(target)
@@ -1165,59 +1023,6 @@ function assertAllowedNamedKey(target: string, key: string): string {
     throw new HelmxError('validation_error', `Key '${key}' is not in the allowed named-key allowlist`, 400, { key })
   }
   return `send-keys -t ${validated} ${key}`
-}
-
-/**
- * Control-mode literal input. Chunks come from the UTF-8 / VT aware splitter. With `send-keys -H`
- * support every chunk is hex-encoded (the control stdin stays pure ASCII). Without it, printable runs
- * are sent with `-l --` as quoted text while VT sequences and control bytes still go through `-H`, so a
- * key sequence is never split into an `Esc` followed by stray characters.
- */
-export function buildControlSendLiteralCommands(
-  target: string,
-  input: Uint8Array | string,
-  supportsHexUtf8: boolean,
-  maxChunkBytes?: number,
-): string[] {
-  const validated = assertValidPaneTarget(target)
-  const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input
-  if (bytes.length === 0) return []
-  const limit = maxChunkBytes === undefined
-    ? LITERAL_CHUNK_MAX_BYTES
-    : Math.max(16, Math.min(LITERAL_CHUNK_MAX_BYTES, Math.floor(maxChunkBytes)))
-
-  if (supportsHexUtf8) {
-    return splitLiteralChunks(bytes, limit).map((chunk) => `send-keys -t ${validated} -H ${bytesToHexArgs(chunk)}`)
-  }
-
-  const decoder = new TextDecoder('utf-8', { fatal: false })
-  const commands: string[] = []
-  let runStart = -1
-  let runEnd = -1
-  let runControl = false
-  const flush = (): void => {
-    if (runStart === -1) return
-    const run = bytes.subarray(runStart, runEnd)
-    commands.push(
-      runControl
-        ? `send-keys -t ${validated} -H ${bytesToHexArgs(run)}`
-        : `send-keys -t ${validated} -l -- ${formatTmuxControlArg(decoder.decode(run))}`,
-    )
-    runStart = -1
-    runEnd = -1
-  }
-  for (const unit of tokenizeUnits(bytes)) {
-    if (runStart !== -1 && unit.control === runControl && unit.start + unit.length - runStart <= limit) {
-      runEnd = unit.start + unit.length
-      continue
-    }
-    flush()
-    runStart = unit.start
-    runEnd = unit.start + unit.length
-    runControl = unit.control
-  }
-  flush()
-  return commands
 }
 
 // ---------------------------------------------------------------------------
