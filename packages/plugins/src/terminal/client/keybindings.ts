@@ -34,9 +34,13 @@ export const MAX_KEYBINDING_STEPS = 32
 export const MAX_STEP_TEXT_LENGTH = 4000
 export const TERMINAL_TEMPLATE_SLOT_FORMATS = ['directory', 'file'] as const
 export const PROCESS_SCOPE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/
-const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set([
-  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu', 'elvish', 'xonsh', 'pwsh',
+export const CLIENT_INTERACTIVE_SHELLS: ReadonlySet<string> = new Set([
+  'sh', 'bash', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh', 'nu', 'nushell', 'elvish', 'xonsh', 'pwsh',
+  'powershell', 'cmd',
 ])
+// Windows executable / script-shim suffixes (case-insensitive) that carry no identity of their own:
+// `pwsh.EXE` is `pwsh`, and an npm global `claude.cmd` shim is still `claude`.
+const WINDOWS_EXECUTABLE_SUFFIX_RE = /\.(?:exe|cmd|bat)$/i
 export const MIN_DELAY_MS = 10
 export const MAX_DELAY_MS = 5000
 
@@ -465,13 +469,22 @@ function cloneDefaultKeybindings(): TerminalKeybinding[] {
   return DEFAULT_AGENT_KEYBINDINGS.map((kb) => ({ ...kb, steps: kb.steps.map((s) => ({ ...s })) }))
 }
 
+/**
+ * Normalize a process identifier to the scope key stored on keybindings: strips a leading `-`
+ * (`-zsh`), any `/` / `\` path prefix (POSIX or Windows), and the Windows executable / shim
+ * suffixes `.exe` / `.cmd` / `.bat`, then lower-cases — mirroring the server's
+ * `state-machine.ts` `normalizeCommandName` so `C:\Program Files\PowerShell\7\pwsh.EXE` and
+ * `%APPDATA%\npm\claude.cmd` match scopes `pwsh` and `claude`.
+ */
 export function normalizeProcessScope(raw: string | undefined): string {
   if (raw === undefined) return ''
   const trimmed = raw.trim()
   if (trimmed.length === 0) return ''
   const withoutDash = trimmed.startsWith('-') ? trimmed.slice(1) : trimmed
   const slashIdx = Math.max(withoutDash.lastIndexOf('/'), withoutDash.lastIndexOf('\\'))
-  const base = (slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash).toLowerCase()
+  const base = (slashIdx >= 0 ? withoutDash.slice(slashIdx + 1) : withoutDash)
+    .replace(WINDOWS_EXECUTABLE_SUFFIX_RE, '')
+    .toLowerCase()
   return PROCESS_SCOPE_PATTERN.test(base) ? base : ''
 }
 

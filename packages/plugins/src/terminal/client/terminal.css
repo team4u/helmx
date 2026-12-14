@@ -583,6 +583,16 @@
 .term-recent-cwds { display: flex; flex-direction: column; gap: 4px; }
 .term-recent-cwds-label { font-size: 11px; color: var(--fg-muted); }
 
+/* Probe diagnostics carry Windows / POSIX paths: keep them monospace and wrap long tokens instead of
+   overflowing the drawer or the node-detail card. */
+.term-backend-diagnostic {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .term-select-overlay {
   position: absolute;
   inset: 0;

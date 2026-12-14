@@ -1,94 +1,96 @@
 ---
 name: terminal
-description: Use when autonomously creating, driving, inspecting, waiting on, steering, or handing off persistent cross-node tmux terminals and interactive CLI agents (shell, agy, claude, codex, or custom presets) via builtin:terminal actions.
+description: Use when autonomously creating, driving, inspecting, waiting on, steering, or handing off persistent cross-node terminals and interactive CLI agents (shell, agy, claude, codex, custom presets) via builtin:terminal actions on POSIX (tmux) and native Windows (psmux) nodes.
 managedByPlugin: builtin:terminal
 ---
 
 # Autonomous Cross-Node Terminal Driving (`builtin:terminal`)
 
-Use `builtin:terminal` to launch, drive, inspect, and orchestrate long-lived interactive PTY terminals on local or remote POSIX compute nodes (`Linux`, `macOS`, `WSL2`). Sessions run inside an isolated per-Hub `tmux -L helmx-<ownerId>` server with `history-limit 10000`, so running shells and CLI agents (`agy`, `claude`, `codex`, custom presets) survive browser disconnects, Hub restarts, and node daemon upgrades.
+Use `builtin:terminal` to launch, drive, inspect, and orchestrate long-lived interactive PTY terminals on local or remote compute nodes: POSIX (`Linux`, `macOS`, `WSL2`) nodes run sessions inside an isolated per-Hub `tmux -L helmx-<ownerId>` server, native Windows (`win32`) inside an isolated per-Hub `psmux -L helmx-<ownerId>` server. Both keep `history-limit 10000`, so shells and CLI agents survive browser disconnects, Hub restarts, and node upgrades.
 
-## When to Use `builtin:terminal` vs `bash`
+## Backend Requirements per Node Platform
 
-- **Use `bash`** for quick, non-interactive one-shot commands.
-- **Use `builtin:terminal`** to autonomously drive interactive TUI CLI agents (`agy`, `claude`, `codex`), run long-lived dev servers/builds/REPLs, orchestrate parallel work across multiple compute nodes, or hand off red-tier approvals to a human in the Web terminal UI.
+- POSIX (`linux` / `darwin` / WSL2): `tmux >= 3.0` on `PATH`.
+- Native Windows (`win32`): `psmux >= 3.4.1`, or `3.4.0` built from approved commit `bfa1503cda5f10b87d168af7f51c2f7564447c07`; any other `3.4.0` build (including upstream `v3.4.0` / `20aa1d7`, with control-mode hangs and plaintext debug logs) fails the whitelist gate with `status: 'incompatible'`.
 
-## Recommended Session Geometry & Parallel Multi-Node Orchestration
+Read `capabilities.backend` / `status` / `version` / `installHint` / `errorCode` / `errorMessage` from `probe_node` instead of assuming `tmux`.
 
-- **Launch wide terminals for TUI agents**: pass `cols: 160, rows: 48` on `create` so Ink/React TUIs (`agy`, `claude`, `codex`) avoid cramped line wraps, truncated diffs, or collapsed permission menus.
-- **Idempotent creation**: pass a deterministic `requestId` on retries so a timeout retry never spawns duplicate CLI agent sessions.
-- **Parallel multi-node orchestration**: call `probe_node` across target nodes, spawn independent terminals on multiple `nodeId`s (for example `local`, `gpu-01`, `build-02`) with distinct `cwd`s, drive them in parallel with `send`, and coordinate completion via `wait` (`matchText`, `idle_hint`, `needs_attention`, `exited`).
+## When to Use & Session Geometry
+
+- Use `bash` for quick one-shot commands; use `builtin:terminal` to drive interactive TUI CLI agents (`agy`, `claude`, `codex`), run long-lived dev servers/builds/REPLs, orchestrate parallel work across nodes, or hand off red-tier approvals to a human in the Web terminal.
+- Pass `cols: 160, rows: 48` on `create` so Ink/React TUIs avoid cramped wraps, and a deterministic `requestId` on retries so a timeout never spawns duplicates.
+- Parallel multi-node orchestration: `probe_node` across targets, spawn terminals on multiple `nodeId`s with distinct `cwd`s, drive them with `send`, coordinate via `wait` (`matchText`, `idle_hint`, `needs_attention`, `exited`).
 
 ## Public Actions (`run_action`, Action-First)
 
-Inside Agent turns, always call `run_action({ actionId, input })` (or `run_action({ actionId, describe: true })` to inspect full JSON Schemas) — never shell out to `helmx terminal` via `bash`. Equivalent `helmx terminal <subcmd>` CLI commands are for human terminals or external scripts:
+Inside Agent turns always call `run_action({ actionId, input })` (`describe: true` for full JSON Schemas) — never shell out to `helmx terminal` via `bash`; the CLI is for humans or external scripts:
 
-- `builtin:terminal.probe_node` (`{ nodeId, refresh? }`) — check whether a node supports persistent terminals (`tmux >= 3.0`), detect tmux capabilities, and list installed preset binaries (`agy`, `claude`, `codex`, custom).
-- `builtin:terminal.list` (`{ nodeId?, conversationId? }`) — list active terminals with three-axis runtime status (`processState`, `agentSignal`, `unreadAttention`, `attachedClients`, `nodeOnline`), `foregroundCommand`, and normalized `activeProcess`.
-- `builtin:terminal.mark_read` (`{ id?, all? }`) — clear `unreadAttention` on one terminal (`id`) or all accessible terminals (`all: true`) without dismissing live `needs_attention`.
-- `builtin:terminal.create` (`{ nodeId, cwd, presetId?, model?, title?, cols?, rows?, command?, args?, env?, requestId?, conversationId? }`) — create a persistent terminal (`cols: 160, rows: 48` recommended for TUI agents). Omitting `title` atomically allocates a unique title (`<Preset> (<folder>)`, `#2`, `#3`…). Pass `model` on model-capable presets (`agy`/`claude`/`codex` or custom `modelFlag`); passing `model` without `modelFlag` returns `400 validation_error`. `model` persists across `restart`.
-- `builtin:terminal.duplicate` (`{ id, title?, cols?, rows?, requestId? }`) — duplicate an open terminal on the same node and directory, preserving preset, model, and private launch config (`command`/`args`/`env`) with a unique auto-title (`requestId` idempotent; `restrictToCwd`-guarded).
-- `builtin:terminal.recent_workspaces` (`{ nodeId?, limit? }`) — list deduplicated recent workspaces across active terminals and agent profiles (`restrictToCwd`-guarded).
-- `builtin:terminal.preset_models` (`{ presetId, nodeId?, refresh? }`) — list static and live-probed CLI models (5-minute TTL cache on `agy models`, falling back honestly to curated static options when offline/unavailable).
-- `builtin:terminal.read` (`{ id, lines?, ansi?, offset?, grep?, caseSensitive?, contextLines? }`) — read terminal scrollback (default `120`, max `500` lines per page, up to `10000` tmux scrollback lines).
-  - Returns `{ content, lines, offset, totalLines, hasMore, truncated, alternateScreen, source, processState, generation, matchCount? }`.
-  - **Deterministic pagination**: set `offset` (`0..50000`, lines skipped from the bottom) to walk backwards through scrollback while `hasMore === true`.
-  - **Linear `grep`**: pass `grep` (`1..256` chars, literal `O(N)` substring search without RegExp), optional `caseSensitive` (default `false`), and `contextLines` (`0..10`, default `2`) to retrieve merged `L<lineNum>: <text>` hunks separated by `---` plus `matchCount`, paginated via `offset`/`lines`.
-  - **Offline honesty**: online attached terminals return `source: 'live_tmux'` with live `alternateScreen`. Plain tail reads (`offset === 0 && !grep`) on offline/detached terminals fall back honestly to `source: 'cached_tail'` (`alternateScreen: false`); requesting `offset > 0` or `grep` while offline/detached throws explicit `409 node_offline` (never serves truncated tail as full history). All outputs are redacted by `SecretStash`.
-- `builtin:terminal.send` (`{ id, text?, enter?, keys?, bracketedPaste?, enterDelayMs?, steps?, requestId?, expectedGeneration? }`) — send literal UTF-8 text (`<= 64 KiB`), allowlisted named keys (`Enter`, `Escape`, `Tab`, `BTab`, `BSpace`, `Up/Down/Left/Right`, `Home/End/PageUp/PageDown`, `C-a`..`C-z`, `M-a`..`M-z`, `F1`..`F12`; at most `32` keys per call), and/or controlled multi-step sequences.
-  - **`bracketedPaste` (`'auto' | true | false`, default `'auto'`)**: under `'auto'`, multi-line `text` sent to a known TUI/Agent session (`agy`, `claude`, `codex`, or non-shell `agent-*` strategy) is automatically sanitized (stripping `\x1b`, `\x9b`, DEL, and C0 control chars except `\t`/`\n`) and wrapped in `\x1b[200~...\x1b[201~]` so multi-line prompts never split or break out, while plain `sh`/`cat` sessions never receive stray bracketed-paste bytes.
-  - **`enterDelayMs` (`0..5000`)**: when `enter: true` and text used bracketed paste or contained `\n`, defaults to `40` ms so Ink/TUI apps (`agy`/`claude`/`codex`) reliably submit instead of swallowing `\r` as a pasted newline; defaults to `0` otherwise.
-  - **`steps` (`1..32` items)**: sequential `{ text?, key?, delayMs? }` actions (`text <= 4096B`, `key` in allowlist, `delayMs 0..5000`, total delay `<= 30000ms`); every step must carry at least one of `text`, `key`, or `delayMs` (an empty `{}` or `{ text: '' }` step is rejected with `400 validation_error`), abortable and tracked in plugin `liveTasks`. Ideal for interactive menus (`[{ key: 'Down' }, { delayMs: 40 }, { key: 'Enter' }]`), `y+Enter` confirmations, or `BTab` mode toggles.
-  - Inputs to the same terminal are serialized (never interleaved) and share one operation lock with `restart`.
-  - Pass `expectedGeneration` to guard against writing into a restarted session (`409 terminal_generation_conflict`), and `requestId` to deduplicate retries (a retry issued while the first attempt is still in flight is coalesced instead of typed twice).
-- `builtin:terminal.wait` (`{ id, targets?, timeoutMs?, includeTailLines?, matchText?, matchCaseSensitive? }`) — wait for output text or state transitions (default `60000ms`, max `300000ms`), idempotent and cancellable (`status: 'matched' | 'timeout' | 'cancelled'`).
-  - **`matchText` (`1..256` chars, linear `O(N)` substring match, zero RegExp)**: wakes immediately with `matchedTarget: 'match_text'` and sanitized `matchedLine` (max `240` chars, redacted by `SecretStash`) as soon as `matchText` appears in stripped output or rendered screen captures. When `matchText` is set and `targets` is omitted, `targets` defaults to `['exited', 'offline']` so `wait` will not exit prematurely on `idle_hint`.
-  - Without `matchText`, `targets` defaults to `['needs_attention', 'idle_hint', 'exited', 'offline']`. After `send(..., { enter: true })`, a ~1.5s startup grace prevents resolving immediately on a stale pre-send `idle_hint`.
-- `builtin:terminal.restart` (`{ id, expectedGeneration? }`) — respawn an exited terminal (preserving its privately stored `command`, `args`, `env`, and `model`) and increment `generation`.
-- `builtin:terminal.rename` (`{ id, title }`) — update display title (`1..120` printable characters).
-- `builtin:terminal.close` (`{ id }`) — terminate and remove the terminal. The record is deleted only after the remote tmux session is confirmed gone; when the node is offline or the kill cannot be confirmed the terminal is kept as a `closing` tombstone (`tombstoned: true`) that `reconcile` retries.
-- `builtin:terminal.clear` (`{ id }`) — clear screen and tmux scrollback history on normal buffers (in `alternateScreen`, redraws only without wiping history and reports `clearedHistory: false, alternateScreen: true`).
-- `builtin:terminal.prune_exited` (`{ nodeId?, onlyClean? }`) — batch-close exited terminals in scope (pass `onlyClean: true` to preserve non-zero crash logs).
-- `builtin:terminal.presets_list` (`{}`) — list effective built-in (`shell`, `agy`, `claude`, `codex`) and custom presets (private `command`/`args`/`env` never echoed).
-- `builtin:terminal.preset_save` (`{ id, name, command?, args?, env?, probeBinary?, statusStrategy?, blockedPatterns?, workingPatterns?, modelFlag?, defaultModel?, models? }`) — add/override a preset (strategy/pattern edits hot-apply; omitted `command`/`args`/`env` keep stored values; `restrictToCwd` returns `403`).
-- `builtin:terminal.preset_delete` (`{ id }`) — delete a custom preset or reset a built-in override (`restrictToCwd` returns `403`).
-- `builtin:terminal.complete_terminals` (`{ query?, limit?, nodeId? }`) — list structured `@` context reference candidates.
-- `builtin:terminal.list_workspace_files` (`{ id, query?, limit? }`) — list ranked workspace files for SendBox `@` autocomplete (`409 node_offline` when offline).
-- `builtin:terminal.preferences_get` (`{}`) — read server-synced shortcut macros (`keybindings`) and mobile toolbar order (`mobileToolbarIds`).
-- `builtin:terminal.preferences_save` (`{ upsertKeybindings?, removeKeybindingIds?, keybindings?, mobileToolbarIds? }`) — save shortcut macros and mobile toolbar order (`restrictToCwd` returns `403`). Prefer incremental `upsertKeybindings` / `removeKeybindingIds` (mutually exclusive with full-replacement `keybindings`; removing IDs prunes `kb:<id>` from `mobileToolbarIds`). Keybindings support `processes?: string[]` (empty = common), `target?: 'terminal' | 'sendbox'` (SendBox supports `{{var}}`, `{{var=default}}`, `{{var:a|b}}`, `{{path@file}}`, `{{dir@directory}}`), and `steps` (`delay` steps may omit `value` when `delayMs` is set).
+- `builtin:terminal.probe_node` (`{ nodeId, refresh? }`) — check backend availability (`tmux >= 3.0` / approved `psmux`) and installed preset binaries. `capabilities`: `backend`, `status` (`ready | missing | incompatible | error`), `available`, `version`, `arch`, `buildCommit`, `defaultShell`, `managedBinDir`, `installHint`, `errorCode`, `errorMessage`. Pass `refresh: true` after installing or replacing a backend binary.
+- `builtin:terminal.list` (`{ nodeId?, conversationId? }`) — active terminals with three-axis runtime status (`processState`, `agentSignal`, `unreadAttention`, `attachedClients`, `nodeOnline`), `foregroundCommand`, normalized `activeProcess`.
+- `builtin:terminal.mark_read` (`{ id?, all? }`) — clear `unreadAttention` on one (`id`) or all (`all: true`) accessible terminals without dismissing live `needs_attention`.
+- `builtin:terminal.create` (`{ nodeId, cwd, presetId?, model?, title?, cols?, rows?, command?, args?, env?, requestId?, conversationId? }`) — create a persistent terminal (`cwd` must be an existing absolute directory). Omitting `title` allocates a unique title (`<Preset> (<folder>)`, `#2`, `#3`…). `model` requires a `modelFlag` preset (`agy`/`claude`/`codex` or custom; otherwise `400 validation_error`) and persists across `restart`.
+- `builtin:terminal.duplicate` (`{ id, title?, cols?, rows?, requestId? }`) — duplicate an open terminal on the same node/cwd, keeping preset, model and private launch config (`requestId` idempotent; `restrictToCwd`-guarded).
+- `builtin:terminal.recent_workspaces` (`{ nodeId?, limit? }`) — deduplicated recent workspaces across active terminals and agent profiles (`restrictToCwd`-guarded).
+- `builtin:terminal.preset_models` (`{ presetId, nodeId?, refresh? }`) — static and live-probed CLI models (5-minute TTL on `agy models`; honest curated fallback when offline).
+- `builtin:terminal.read` (`{ id, lines?, ansi?, offset?, grep?, caseSensitive?, contextLines? }`) — read scrollback (default `120`, max `500` lines per page, up to `10000` lines); returns `{ content, lines, offset, totalLines, hasMore, truncated, alternateScreen, source, processState, generation, matchCount? }`. `offset` (`0..50000`) pages backwards while `hasMore === true`; linear `grep` (`1..256` chars, zero RegExp, `contextLines` default `2`) returns `L<lineNum>: <text>` hunks separated by `---` plus `matchCount`.
+  - **Offline honesty**: attached terminals return `source: 'live_tmux'` with live `alternateScreen`; plain tail reads on offline/detached terminals fall back to `source: 'cached_tail'`, while `offset > 0` / `grep` while offline throws `409 node_offline` (never a truncated tail as full history). Output is redacted by `SecretStash`.
+- `builtin:terminal.send` (`{ id, text?, enter?, keys?, bracketedPaste?, enterDelayMs?, steps?, requestId?, expectedGeneration? }`) — send literal UTF-8 text (`<= 64 KiB`), allowlisted named keys (`Enter`, `Escape`, `Tab`, `BTab`, `BSpace`, arrows, `Home/End/PageUp/PageDown`, `C-a`..`C-z`, `M-a`..`M-z`, `F1`..`F12`; max `32`), and/or multi-step sequences.
+  - **`bracketedPaste`**: `'auto'` sanitizes multi-line `text` (strips `\x1b`, `\x9b`, DEL and C0 except `\t`/`\n`) and wraps it in `\x1b[200~...\x1b[201~]` for TUI/Agent sessions (`agy`, `claude`, `codex`, non-shell `agent-*`), never for plain `sh`/`cat`. **`enterDelayMs`** defaults to `40` ms when `enter: true` with pasted/newline text (so Ink/TUI apps submit), else `0`.
+  - **`steps` (`1..32`)**: sequential `{ text?, key?, delayMs? }` (`text <= 4096B`, `delayMs 0..5000`, total `<= 30000ms`); each step needs a field (`400 validation_error`); abortable, tracked in `liveTasks`. Inputs to one terminal are serialized and share one lock with `restart`; `expectedGeneration` refuses writes into a restarted session (`409 terminal_generation_conflict`); `requestId` coalesces in-flight retries.
+- `builtin:terminal.wait` (`{ id, targets?, timeoutMs?, includeTailLines?, matchText?, matchCaseSensitive? }`) — wait for output text or state transitions (default `60000ms`, max `300000ms`), idempotent and cancellable (`status: 'matched' | 'timeout' | 'cancelled'`). `matchText` (`1..256` chars, zero RegExp) wakes immediately with `matchedTarget: 'match_text'` and a sanitized `matchedLine`; `targets` then defaults to `['exited', 'offline']`, otherwise to `['needs_attention', 'idle_hint', 'exited', 'offline']` with a ~1.5s grace after `send(..., { enter: true })` that skips the stale pre-send `idle_hint`.
+- `builtin:terminal.restart` (`{ id, expectedGeneration? }`) — respawn an exited terminal (keeping its private `command`, `args`, `env`, `model`) and increment `generation`.
+- `builtin:terminal.rename` (`{ id, title }`) — update the display title (`1..120` chars).
+- `builtin:terminal.close` (`{ id }`) — terminate and remove the terminal; deleted only after the node session is confirmed gone, otherwise kept as a `closing` tombstone (`tombstoned: true`) that `reconcile` retries.
+- `builtin:terminal.clear` (`{ id }`) — clear screen and scrollback on normal buffers (in `alternateScreen`, redraws only and reports `clearedHistory: false, alternateScreen: true`).
+- `builtin:terminal.prune_exited` (`{ nodeId?, onlyClean? }`) — batch-close exited terminals in scope (`onlyClean: true` keeps non-zero crash logs).
+- `builtin:terminal.presets_list` (`{}`) — effective built-in (`shell`, `agy`, `claude`, `codex`) and custom presets (private `command`/`args`/`env` never echoed).
+- `builtin:terminal.preset_save` (`{ id, name, command?, args?, env?, probeBinary?, statusStrategy?, blockedPatterns?, workingPatterns?, modelFlag?, defaultModel?, models? }`) — add/override a preset (pattern edits hot-apply; omitted `command`/`args`/`env` keep stored values; `restrictToCwd` → `403`).
+- `builtin:terminal.preset_delete` (`{ id }`) — delete a custom preset or reset a built-in override (`restrictToCwd` → `403`).
+- `builtin:terminal.complete_terminals` (`{ query?, limit?, nodeId? }`) — structured `@` context reference candidates.
+- `builtin:terminal.list_workspace_files` (`{ id, query?, limit? }`) — ranked workspace files for SendBox `@` autocomplete (`409 node_offline` offline).
+- `builtin:terminal.preferences_get` (`{}`) — server-synced shortcut macros (`keybindings`) and mobile toolbar order (`mobileToolbarIds`).
+- `builtin:terminal.preferences_save` (`{ upsertKeybindings?, removeKeybindingIds?, keybindings?, mobileToolbarIds? }`) — save shortcut macros and mobile toolbar order (`restrictToCwd` → `403`); prefer incremental `upsertKeybindings` / `removeKeybindingIds` over full-replacement `keybindings` (removed IDs prune `kb:<id>` from `mobileToolbarIds`). Keybindings: `processes?: string[]` (empty = common; `.exe`/`.cmd`/`.bat` and path prefixes are stripped, so `pwsh.exe` / `cmd.exe` are `shell` and `claude.cmd` is `claude`), `target?: 'terminal' | 'sendbox'` (SendBox slots `{{var}}`, `{{var=default}}`, `{{var:a|b}}`, `{{path@file}}`, `{{dir@directory}}`), `steps` (`delay` may omit `value`).
 
-## Agent-First Autonomous Driving Loop & 3-Tier Guardrail Matrix
+## Agent-First Driving Loop & 3-Tier Guardrail Matrix
 
-You are the primary driver of the terminal — do **not** bounce routine prompts back to the human. Follow the drive loop: `send` -> `wait` -> `read` (verify exact screen/prompt) -> act per tier:
+You are the primary driver — do **not** bounce routine prompts back to the human. Loop: `send` -> `wait` -> `read` (verify the screen/prompt) -> act per tier:
 
-| Tier | Scope | Required Action |
-| :--- | :--- | :--- |
-| **Green (Auto-Approve after `read` verification)** | Routine workspace file reads/edits, running tests/linters/builds inside the workspace, harmless TUI mode switches (`BTab` Plan/Auto toggle), confirming project trust inside the assigned workspace. | First call `read` to verify the exact prompt, then drive directly via `send` — e.g. `{ keys: ['Enter'] }`, `{ steps: [{ text: 'y' }, { delayMs: 40 }, { key: 'Enter' }] }`, `{ steps: [{ key: 'Down' }, { delayMs: 40 }, { key: 'Enter' }] }`, or `{ keys: ['BTab'] }` — without interrupting the human. |
-| **Yellow (Auto-Steer)** | The CLI agent is looping, stalled on a bad approach, editing the wrong files, or drifting off-task. | Interrupt cleanly via `send({ keys: ['Escape'] })` or `send({ keys: ['C-c'] })`, verify via `read`, and send a clear corrective multi-line prompt (`send({ text, enter: true })` uses auto bracketed paste + `40ms` enter delay). |
-| **Red (Escalate to Human)** | Out-of-workspace sensitive paths (`~/.ssh`, `/etc`, credentials), destructive deletes (`rm -rf` outside scratch, database drops), remote `git push` / force-push / production deploys, missing credentials / OAuth login / CAPTCHA / 2FA gates. | **Stop immediately** — do NOT approve or bypass. Report the terminal ID, node, title, and the **verbatim prompt** captured via `read` so the human can take over directly in the Helmx Web terminal UI. |
+- **Green (auto-approve after `read`)** — routine workspace file reads/edits, tests/linters/builds inside the workspace, harmless TUI toggles (`BTab`), confirming project trust in the workspace: `read` to verify the prompt, then `send` (`{ keys: ['Enter'] }`, `{ steps: [{ text: 'y' }, { delayMs: 40 }, { key: 'Enter' }] }`, `{ steps: [{ key: 'Down' }, { delayMs: 40 }, { key: 'Enter' }] }`, `{ keys: ['BTab'] }`).
+- **Yellow (auto-steer)** — the CLI agent loops, stalls on a bad approach, edits wrong files, or drifts off-task: `send({ keys: ['Escape'] })` / `send({ keys: ['C-c'] })`, verify via `read`, then send a clear corrective prompt (`send({ text, enter: true })` = auto bracketed paste + `40ms` enter delay).
+- **Red (escalate to human)** — out-of-workspace sensitive paths (`~/.ssh`, `/etc`, credentials), destructive deletes (`rm -rf` outside scratch, DB drops), remote `git push` / force-push / production deploys, missing credentials / OAuth / CAPTCHA / 2FA: **stop immediately**, never approve or bypass; report the terminal ID, node, title and the **verbatim prompt** from `read` so the human takes over in the Web terminal.
 
 ## Long-Output & Alternate-Screen Strategy
 
-- **Check `alternateScreen` in `read` results**: full-screen TUIs (`agy`, `claude`, `codex`, `vim`, `less`) frequently run with `alternateScreen: true`, where tmux keeps only the visible viewport rather than normal scrollback history.
-- **Preferred pattern for multi-screen reports, diffs, or articles**: when asking a CLI agent inside a terminal to generate long output (especially when `alternateScreen: true`), explicitly instruct it to write the result to a workspace file (for example `.helmx-tmp/report.md` or a scratch path inside the repo) and then read that file directly with `read_file` instead of scraping the terminal viewport.
-- **Inspecting existing normal-buffer scrollback (`alternateScreen: false`)**:
-  - Use `read({ id, grep: 'FAIL', contextLines: 4 })` to jump straight to error lines across up to `10000` scrollback lines.
-  - Use `read({ id, lines: 200, offset: 200 })` to paginate backwards deterministically while `hasMore === true`.
+- Full-screen TUIs (`agy`, `claude`, `codex`, `vim`, `less`) run with `alternateScreen: true` (viewport only, no scrollback): for long reports have the agent write a workspace file (e.g. `.helmx-tmp/report.md`) and read it with `read_file` instead of scraping the viewport.
+- Normal-buffer scrollback (`alternateScreen: false`): `read({ id, grep: 'FAIL', contextLines: 4 })` jumps to error lines across up to `10000` lines; `read({ id, lines: 200, offset: 200 })` pages backwards while `hasMore === true`.
 
 ## Evidence-Based Three-Axis Status
 
-Always interpret the three orthogonal status axes honestly:
-
 1. **`processState`**: objective OS process state (`starting | running | exited | offline | error`).
-2. **`agentSignal`**: evidence-based signal with `kind` (`idle_hint | unknown | working | needs_attention`), `source` (`hook | osc_bell | tmux_meta | output_heuristic`), `confidence` (`high | medium | low`), and optional sanitized `summary`. Arbitrary terminal output bytes NEVER flip a terminal to `working`.
-   - **Shell mode**: `idle_hint` (`tmux_meta`) when an interactive shell is at its prompt; `unknown` (`tmux_meta`) while a foreground command runs.
-   - **Agent mode (`agy`, `claude`, `codex`)**: Hook `@helmx_state` (`high`) > OSC 9/777/99 / BEL (`needs_attention`) > throttled rendered-screen & OSC `paneTitle` rules (`PendingIdle` ~1.2s before leaving `working`).
-   - Always call `builtin:terminal.read` after `wait` returns `idle_hint` or `needs_attention` to verify actual terminal output before acting.
-3. **`unreadAttention`**: user-facing unread flag raised on `needs_attention`, exit, or work completion while unfocused; focusing clears `unreadAttention` without mutating `needs_attention`.
+2. **`agentSignal`**: `kind` (`idle_hint | unknown | working | needs_attention`), `source` (`hook | osc_bell | tmux_meta | output_heuristic`), `confidence` (`high | medium | low`), optional sanitized `summary`. Arbitrary output bytes NEVER flip a terminal to `working`. Shell mode: `idle_hint` (`tmux_meta`) at the prompt, `unknown` while a foreground command runs. Agent mode: Hook `@helmx_state` (`high`) > OSC 9/777/99 / BEL (`needs_attention`) > throttled screen & OSC `paneTitle` rules (`PendingIdle` ~1.2s). Always `read` after `wait` returns `idle_hint` / `needs_attention` before acting. Windows has no `ps`-style descendant scanning, so both axes rely on screen heuristics, OSC / BEL and control-channel metadata.
+3. **`unreadAttention`**: unread flag raised on `needs_attention`, exit, or completion while unfocused; focusing clears it without touching `needs_attention`.
+
+## Windows `psmux` Install & Verification Runbook
+
+Use when `probe_node` reports `backend: 'psmux'` with `status: 'missing' | 'incompatible'` (the Web drawer's "Ask assistant to install" prefills this).
+
+1. **Target location**: `<nodeDataDir>\terminal\bin\psmux-<commitOrVer>-<arch>\psmux.exe` (exact path in `capabilities.managedBinDir` / `installHint`; `<arch>` = `capabilities.arch`). The image name **must stay `psmux.exe`** — psmux finds its server by image name, so a renamed `psmux-<commit>-x64.exe` starts a server the Hub can never reattach. Keep it out of `<dataDir>/bin`; `probe_node --refresh` re-probes it without restarting `helmx-node`.
+2. **Build**:
+   - Source build at the locked commit (clean clone so `-V` embeds the real commit; a dirty/shallow tree fails the gate): `cargo install --git https://github.com/psmux/psmux.git --rev bfa1503cda5f10b87d168af7f51c2f7564447c07`, or `git clone` + `git checkout bfa1503cda5f10b87d168af7f51c2f7564447c07` + `cargo install --path . --locked`.
+   - Once upstream publishes `psmux >= 3.4.1`: `winget install psmux` / `scoop install psmux`, then copy `psmux.exe` into the managed directory (or leave it on `PATH`; the probe prefers the higher passing version). `v3.4.0` (`20aa1d7`) **fails the gate**.
+3. **`HELMX_PSMUX_PATH`** (optional, fail-closed): pins one binary; must be an absolute drive / UNC path named exactly `psmux.exe`. If missing or failing the gate the probe errors and **nothing else is probed**.
+4. **Verify**: `helmx terminal probe --node-id <nodeId> --refresh` must return `status: 'ready'` (`psmux 3.4.0 (bfa1503c ...)` or `psmux >= 3.4.1`).
+
+### Windows Behaviour Notes
+
+- **Isolation**: `PSMUX_DATA_DIR=<nodeDataDir>\terminal\psmux-data` + `PSMUX_NO_WARM=1` per session (both reserved in `env` / preset saves); inherited `PSMUX_*_DEBUG`, `PSMUX_LATENCY_LOG`, `TMUX`, `PSMUX`, `SHELL` are stripped.
+- **Shell & cwd**: the managed `psmux.conf` pins the absolute `pwsh.exe` (preferred) or `powershell.exe` found by the probe (`capabilities.defaultShell`). `cwd` must be an existing absolute drive (`C:\...`) or UNC (`\\server\share\...`) directory; drive-relative paths, NT prefixes, Alternate Data Streams and reserved device names are rejected.
+- **Commands**: psmux never searches `PATH` — presets need absolute `.exe` / `.cmd` / `.bat` / `.ps1` paths (npm shims like `%APPDATA%\npm\claude.cmd`; `.ps1` starts via PowerShell). `clear` runs `clear-history` via the CLI (rejected in control mode); `restart` uses `respawn-pane -k`.
+- **Attachments**: unrestricted remote Windows attachment caching returns `501 not_supported`; `restrictToCwd` conversations still upload into the workspace `.helmx/terminal-attachments/`.
 
 ## Guardrails & Error Codes
 
-- **POSIX nodes only**: native `win32` nodes return `400 terminal_platform_unsupported`. Nodes missing `tmux >= 3.0` return `409 terminal_tmux_unavailable`.
-- **Workspace restriction (`Profile.restrictToCwd`)**: restricted conversations may only operate on same-node terminals inside the conversation `cwd` without overriding `command` (`403 path_outside_workspace`). Fail-closed: missing/unreadable conversation or profile refuses all conversation-bound actions and `@` references (`403 path_outside_workspace`). Global writes (`preset_save`, `preset_delete`, `preferences_save`) are allowed in unrestricted conversations/CLI/Web and refused (`403 path_outside_workspace`) under `Profile.restrictToCwd`.
-- **Reserved environment variables**: `HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`, `HELMX_TERMINAL_ID`, `HELMX_TMUX_SOCKET`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, and `DYLD_INSERT_LIBRARIES` are rejected (`400 validation_error`).
-- **Plan Mode**: write actions (`create`, `duplicate`, `send`, `restart`, `rename`, `close`, `clear`, `prune_exited`, `preset_save`, `preset_delete`, `preferences_save`) are non-idempotent and automatically blocked in read-only Plan Mode; read-only actions (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`, `recent_workspaces`, `preferences_get`) remain allowed.
+- **Backend availability**: POSIX nodes need `tmux >= 3.0` (`409 terminal_tmux_unavailable`); native Windows needs an approved `psmux` (`409 terminal_psmux_unavailable` / `terminal_psmux_incompatible`). Other platforms and non-`x64`/`arm64` Windows return `400 terminal_platform_unsupported`.
+- **Workspace restriction (`Profile.restrictToCwd`)**: restricted conversations only operate on same-node terminals inside the conversation `cwd` without overriding `command`; a missing/unreadable conversation or profile fails closed (`403 path_outside_workspace`). Global writes (`preset_save`, `preset_delete`, `preferences_save`) are refused under `Profile.restrictToCwd`.
+- **Reserved environment variables**: `HELMX_TOKEN`, `HELMX_EXECUTION_SCOPE`, `HELMX_TERMINAL_ID`, `HELMX_TMUX_SOCKET`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES`, `PSMUX_DATA_DIR`, `PSMUX_NO_WARM` are rejected (`400 validation_error`).
+- **Plan Mode**: write actions (`create`, `duplicate`, `send`, `restart`, `rename`, `close`, `clear`, `prune_exited`, `preset_save`, `preset_delete`, `preferences_save`) are blocked in read-only Plan Mode; the rest (`list`, `probe_node`, `preset_models`, `read`, `wait`, `presets_list`, `complete_terminals`, `list_workspace_files`, `recent_workspaces`, `preferences_get`) stay allowed.
