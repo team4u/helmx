@@ -1124,7 +1124,9 @@ function assertLexicalDirectoryContainment(
       { cwd: rawTarget, resolved: normTarget.path, root: normRoot.path },
     )
   }
-  return { normalizedTarget: normTarget.path, normalizedRoot: normRoot.path, shape }
+  const normalizedRoot = stripNonRootTrailingSep(normRoot.path, shape === 'win32')
+  const normalizedTarget = stripNonRootTrailingSep(normTarget.path, shape === 'win32')
+  return { normalizedTarget, normalizedRoot, shape }
 }
 
 function requireRestrictedScopeBounds(scope: TerminalScopeGuardContext): {
@@ -1137,15 +1139,26 @@ function requireRestrictedScopeBounds(scope: TerminalScopeGuardContext): {
   return { conversationNodeId: scope.conversationNodeId, conversationCwd: scope.conversationCwd }
 }
 
+export interface ScopeCreateResolution {
+  /** Lexically normalized target path (guaranteed inside `normalizedRoot`). */
+  normalizedTarget: string
+  /** Lexically normalized conversation root path. */
+  normalizedRoot: string
+  /** Canonical target path when `scope.canonicalizePath` was provided (`\\?\` stripped on win32). */
+  canonicalTarget?: string
+  /** Canonical root path when `scope.canonicalizePath` was provided (`\\?\` stripped on win32). */
+  canonicalRoot?: string
+}
+
 export async function assertCreateAllowedByScope(params: {
   scope?: TerminalScopeGuardContext
   nodeId: string
   cwd: string
   commandOverride?: string
   presets: ReadonlyArray<TerminalPreset>
-}): Promise<void> {
+}): Promise<ScopeCreateResolution | undefined> {
   const { scope } = params
-  if (scope === undefined || !scope.restricted) return
+  if (scope === undefined || !scope.restricted) return undefined
   const { conversationNodeId, conversationCwd } = requireRestrictedScopeBounds(scope)
   if (params.nodeId !== conversationNodeId) {
     throw scopeError(
@@ -1196,7 +1209,15 @@ export async function assertCreateAllowedByScope(params: {
         { cwd: params.cwd, canonicalTarget: canonTarget, canonicalRoot: canonRoot },
       )
     }
+    return {
+      normalizedTarget,
+      normalizedRoot,
+      canonicalTarget: canonTarget,
+      canonicalRoot: canonRoot,
+    }
   }
+
+  return { normalizedTarget, normalizedRoot }
 }
 
 export function assertTerminalAccessAllowedByScope(

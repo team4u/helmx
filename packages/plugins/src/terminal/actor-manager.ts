@@ -5,7 +5,7 @@
  * lossless 5-step `stop()` (NEVER kills any node `tmux` server or session).
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { HelmxError, type PluginInUseItem } from '@helmx/protocol'
+import { HelmxError, normalizeTargetPath, type PluginInUseItem } from '@helmx/protocol'
 import { createKeyedQueue, errorMessageOf } from '../shared-helpers.js'
 import {
   ACTIVE_INTERACTION_BUSY_WINDOW_MS,
@@ -529,15 +529,23 @@ export class TerminalManager {
         builtin: p.builtin === true,
       }))
 
-    let probeEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
-    if (input.refresh) {
-      probeEpoch = this.#invalidateNodeRuntimeContext(nodeId)
+    const cachedCaps = input.refresh ? undefined : this.#probeCache.get(nodeId)
+    if (cachedCaps !== undefined) {
+      return { nodeId, online: true, capabilities: cachedCaps, presets: mapPresets(cachedCaps) }
     }
-    let caps = input.refresh ? undefined : this.#probeCache.get(nodeId)
-    if (caps === undefined) {
-      const probeBinaries = presets
-        .map((p) => p.probeBinary)
-        .filter((b): b is string => typeof b === 'string' && b.length > 0)
+
+    const probeBinaries = presets
+      .map((p) => p.probeBinary)
+      .filter((b): b is string => typeof b === 'string' && b.length > 0)
+
+    // Bounded retry (max 2 attempts): if an online `node.changed` event invalidates the epoch
+    // while our probe is in flight and leaves no cached ready/invalid entry for the new epoch,
+    // re-probe once on the latest epoch instead of failing a healthy node with `terminal_probe_stale`.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      let probeEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
+      if (attempt === 0 && input.refresh) {
+        probeEpoch = this.#invalidateNodeRuntimeContext(nodeId)
+      }
 
       let parsedCaps: NodeTmuxCapabilities
       let parsedRuntimeContext: NodeTerminalRuntimeContext | undefined
@@ -610,6 +618,7 @@ export class TerminalManager {
         if (!this.#provider.getNodeInfo(nodeId)?.online) {
           throw new HelmxError('node_offline', `Compute node '${nodeId}' went offline during probe`, 409, { nodeId })
         }
+        if (attempt === 0) continue
         const staleCaps = makeUnavailableCapabilities({
           platform: node.platform ?? 'linux',
           backend: node.platform === 'win32' ? 'psmux' : 'tmux',
@@ -623,15 +632,25 @@ export class TerminalManager {
         return { nodeId, online: true, capabilities: staleCaps, presets: mapPresets(staleCaps) }
       }
 
-      caps = parsedCaps
-      if (caps.status === 'ready' && parsedRuntimeContext !== undefined) {
-        this.#syncNodeRuntimeContext(nodeId, caps, parsedRuntimeContext)
+      if (parsedCaps.status === 'ready' && parsedRuntimeContext !== undefined) {
+        this.#syncNodeRuntimeContext(nodeId, parsedCaps, parsedRuntimeContext)
       } else {
-        this.#invalidateNodeRuntimeContext(nodeId, caps)
+        this.#invalidateNodeRuntimeContext(nodeId, parsedCaps)
       }
+      return { nodeId, online: true, capabilities: parsedCaps, presets: mapPresets(parsedCaps) }
     }
 
-    return { nodeId, online: true, capabilities: caps, presets: mapPresets(caps) }
+    const fallbackCaps = makeUnavailableCapabilities({
+      platform: node.platform ?? 'linux',
+      backend: node.platform === 'win32' ? 'psmux' : 'tmux',
+      status: 'error',
+      supported: true,
+      installedBinaries: {},
+      probedAt: this.#now(),
+      errorCode: 'terminal_probe_stale',
+      errorMessage: `Probe for node '${nodeId}' was superseded by a newer refresh or node state change`,
+    })
+    return { nodeId, online: true, capabilities: fallbackCaps, presets: mapPresets(fallbackCaps) }
   }
 
   async create(
@@ -654,6 +673,7 @@ export class TerminalManager {
         throw new HelmxError('not_found', `Terminal preset '${presetId}' not found`, 404, { presetId })
       }
 
+      const targetNode = this.#provider.getNodeInfo(nodeId)
       const rawCanonicalizer = scope?.canonicalizePath ?? this.#provider.canonicalizePath
       const canonCache = new Map<string, Promise<string>>()
       const memoizedCanonicalize =
@@ -673,11 +693,14 @@ export class TerminalManager {
         scope !== undefined
           ? {
               ...scope,
+              ...(scope.platform === undefined && targetNode?.platform === 'win32'
+                ? { platform: 'win32' as const }
+                : {}),
               ...(memoizedCanonicalize !== undefined ? { canonicalizePath: memoizedCanonicalize } : {}),
             }
           : undefined
 
-      await assertCreateAllowedByScope({
+      const scopeVerdict = await assertCreateAllowedByScope({
         scope: effectiveScope,
         nodeId,
         cwd,
@@ -685,8 +708,22 @@ export class TerminalManager {
         presets,
       })
 
-      const targetNode = this.#provider.getNodeInfo(nodeId)
-      let effectiveCwd = targetNode?.platform === 'win32' ? assertAbsoluteWindowsPathInput(input.cwd) : cwd
+      let sessionCwd = scopeVerdict?.normalizedTarget ?? cwd
+      let spawnCwd = scopeVerdict?.canonicalTarget ?? sessionCwd
+      if (targetNode?.platform === 'win32') {
+        if (scopeVerdict === undefined) {
+          // Unrestricted Windows create: fail-fast lexical absolute check before probe/canonicalize.
+          assertAbsoluteWindowsPathInput(input.cwd)
+        }
+        if (memoizedCanonicalize === undefined) {
+          throw new HelmxError(
+            'not_supported',
+            `Windows terminal creation requires canonical directory verification (canonicalizePath) on node '${nodeId}'`,
+            501,
+            { nodeId },
+          )
+        }
+      }
 
       if (requestId.length > 0) {
         const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
@@ -732,18 +769,45 @@ export class TerminalManager {
         const { capabilities: caps, runtimeContext, adapter, probeEpoch } =
           await this.#requireOnlineTerminalNode(nodeId, true)
         if (runtimeContext.platform === 'win32') {
-          effectiveCwd = assertAbsoluteWindowsPathInput(input.cwd)
-          if (memoizedCanonicalize !== undefined) {
+          if (memoizedCanonicalize === undefined) {
+            throw new HelmxError(
+              'not_supported',
+              `Windows terminal creation requires canonical directory verification (canonicalizePath) on node '${nodeId}'`,
+              501,
+              { nodeId },
+            )
+          }
+          if (scopeVerdict !== undefined) {
+            // Restricted Windows create: reuse the exact canonical target verified by
+            // `assertCreateAllowedByScope` (zero duplicate resolution) for `psmux -c`, while
+            // keeping `sessionCwd` as `scopeVerdict.normalizedTarget` so lexical scope checks
+            // (`list`/`send`/`read`) continue to work when `conversationCwd` itself is a junction.
+            if (scopeVerdict.canonicalTarget === undefined) {
+              throw new HelmxError(
+                'not_supported',
+                `Windows terminal creation requires canonical directory verification (canonicalizePath) on node '${nodeId}'`,
+                501,
+                { nodeId },
+              )
+            }
+            spawnCwd = scopeVerdict.canonicalTarget
+            sessionCwd = scopeVerdict.normalizedTarget
+          } else {
+            const validatedInput = assertAbsoluteWindowsPathInput(input.cwd)
+            const normalized = normalizeTargetPath(validatedInput, 'win32')
+            const targetForCanon = normalized.ok ? normalized.path : validatedInput
             try {
-              const canonical = await memoizedCanonicalize(nodeId, effectiveCwd)
-              effectiveCwd = normalizeWindowsRealPath(canonical)
+              const canonical = await memoizedCanonicalize(nodeId, targetForCanon)
+              const resolvedCwd = normalizeWindowsRealPath(canonical)
+              spawnCwd = resolvedCwd
+              sessionCwd = resolvedCwd
             } catch (err) {
               if (err instanceof HelmxError) throw err
               throw new HelmxError(
                 'validation_error',
-                `Failed to verify Windows working directory '${effectiveCwd}' on node '${nodeId}': ${errorMessageOf(err)}`,
+                `Failed to verify Windows working directory '${targetForCanon}' on node '${nodeId}': ${errorMessageOf(err)}`,
                 400,
-                { nodeId, cwd: effectiveCwd },
+                { nodeId, cwd: targetForCanon },
               )
             }
           }
@@ -771,14 +835,14 @@ export class TerminalManager {
           adapter.buildNewSessionArgs(runtimeContext, {
             ownerId,
             sessionName: tmuxSessionName,
-            cwd: effectiveCwd,
+            cwd: spawnCwd,
             cols: clampCols(input.cols),
             rows: clampRows(input.rows),
             env: launchEnv,
             command: validatedCmd.command,
             args: validatedCmd.args,
           }),
-          { cwd: effectiveCwd, env: mergedEnv, detached: true, timeoutMs: 15_000 },
+          { cwd: spawnCwd, env: mergedEnv, detached: true, timeoutMs: 15_000 },
         )
         if (spawnRes.exitCode !== 0) {
           const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
@@ -818,7 +882,7 @@ export class TerminalManager {
               explicitTitle ??
               allocateUniqueAutoTerminalTitle({
                 presetName: preset.name,
-                cwd: effectiveCwd,
+                cwd: sessionCwd,
                 existingTitles: new Set(
                   current.filter((s) => s.desiredState === 'open').map((s) => s.title),
                 ),
@@ -826,7 +890,7 @@ export class TerminalManager {
             committedSession = {
               id,
               nodeId,
-              cwd: effectiveCwd,
+              cwd: sessionCwd,
               title,
               presetId: preset.id,
               tmuxSessionName,
@@ -849,7 +913,7 @@ export class TerminalManager {
         const actor = this.#ensureActor(committedSession, caps, launch, runtimeContext)
         await actor.attach().catch(async (err) => {
           const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
-          if (startupLog !== undefined) {
+          if (startupLog !== undefined && !actor.isPipeAttached) {
             actor.markProcessState('error', {
               errorMessage: this.#redactText(
                 `Failed to attach ${adapter.kind} control pipe: ${errorMessageOf(err)}\nserver-startup.log:\n${startupLog}`,
@@ -1190,6 +1254,43 @@ export class TerminalManager {
       const launch = this.#getLaunch().sessions[session.id]
       const launchEnv = this.#buildLaunchEnv(session.id, session.ownerId, launch?.env)
 
+      let restartCwd = session.cwd
+      if (runtimeContext.platform === 'win32') {
+        const rawCanonicalizer = scope?.canonicalizePath ?? this.#provider.canonicalizePath
+        if (rawCanonicalizer === undefined) {
+          throw new HelmxError(
+            'not_supported',
+            `Windows terminal restart requires canonical directory verification (canonicalizePath) on node '${session.nodeId}'`,
+            501,
+            { nodeId: session.nodeId },
+          )
+        }
+        if (scope?.restricted) {
+          const verdict = await assertCreateAllowedByScope({
+            scope: { ...scope, platform: 'win32', canonicalizePath: rawCanonicalizer },
+            nodeId: session.nodeId,
+            cwd: session.cwd,
+            presets: this.#effectivePresets(),
+          })
+          restartCwd = verdict?.canonicalTarget ?? session.cwd
+        } else {
+          const validated = assertAbsoluteWindowsPathInput(session.cwd)
+          const normalized = normalizeTargetPath(validated, 'win32')
+          const targetForCanon = normalized.ok ? normalized.path : validated
+          try {
+            restartCwd = normalizeWindowsRealPath(await rawCanonicalizer(session.nodeId, targetForCanon))
+          } catch (err) {
+            if (err instanceof HelmxError) throw err
+            throw new HelmxError(
+              'validation_error',
+              `Failed to verify Windows working directory '${targetForCanon}' on node '${session.nodeId}': ${errorMessageOf(err)}`,
+              400,
+              { nodeId: session.nodeId, cwd: targetForCanon },
+            )
+          }
+        }
+      }
+
       const respawnRes = await this.#execAdapter(
         session.nodeId,
         adapter,
@@ -1197,12 +1298,12 @@ export class TerminalManager {
         adapter.buildRespawnPaneArgs(runtimeContext, {
           ownerId: session.ownerId,
           target: session.tmuxSessionName,
-          cwd: session.cwd,
+          cwd: restartCwd,
           env: launchEnv,
           command: launch?.command,
           args: launch?.args,
         }),
-        { cwd: session.cwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
+        { cwd: restartCwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
       )
 
       if (respawnRes.exitCode !== 0) {
@@ -1213,12 +1314,12 @@ export class TerminalManager {
           adapter.buildNewSessionArgs(runtimeContext, {
             ownerId: session.ownerId,
             sessionName: session.tmuxSessionName,
-            cwd: session.cwd,
+            cwd: restartCwd,
             env: launchEnv,
             command: launch?.command,
             args: launch?.args,
           }),
-          { cwd: session.cwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
+          { cwd: restartCwd, env: launch?.env, detached: true, timeoutMs: 15_000 },
         )
         if (recreateRes.exitCode !== 0) {
           const startupLog = await this.#readWindowsStartupLogTail(session.nodeId, runtimeContext)

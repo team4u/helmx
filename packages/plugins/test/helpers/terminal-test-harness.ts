@@ -551,7 +551,7 @@ export interface FakeTmuxProviderOptions {
     options?: Parameters<TerminalPipeProvider['exec']>[3],
   ) => TerminalExecResult | undefined | Promise<TerminalExecResult | undefined>
   execEnv?: TerminalPipeProvider['execEnv']
-  canonicalizePath?: TerminalPipeProvider['canonicalizePath']
+  canonicalizePath?: TerminalPipeProvider['canonicalizePath'] | null
   readTextFileTail?: TerminalPipeProvider['readTextFileTail']
   redactText?: TerminalPipeProvider['redactText']
 }
@@ -643,7 +643,12 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
       return { stdout: '', stderr: '', exitCode: 0 }
     },
     ...(opts.execEnv ? { execEnv: opts.execEnv } : {}),
-    ...(opts.canonicalizePath ? { canonicalizePath: opts.canonicalizePath } : {}),
+    ...(opts.canonicalizePath === null
+      ? {}
+      : {
+          canonicalizePath:
+            opts.canonicalizePath ?? (async (_nodeId: string, targetPath: string) => targetPath),
+        }),
     ...(opts.readTextFileTail ? { readTextFileTail: opts.readTextFileTail } : {}),
     ...(opts.redactText ? { redactText: opts.redactText } : {}),
   }

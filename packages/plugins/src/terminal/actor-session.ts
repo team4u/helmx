@@ -548,7 +548,6 @@ export class TerminalActor {
 
     this.#pipe = pipe
     this.#parser = parser
-    this.#reconnectAttempt = 0
 
     pipe.stdout.on('data', (chunk: Buffer | Uint8Array) => {
       parser.feed(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk))
@@ -561,14 +560,44 @@ export class TerminalActor {
 
     try {
       await this.refreshMetadata()
+      if (this.#disposed) return
+      if (this.#pipe !== pipe) {
+        throw new HelmxError(
+          'node_pipe_closed',
+          `${this.#adapter.kind} control pipe disconnected during initialization`,
+          503,
+        )
+      }
+      // Only reset reconnect backoff once the first authoritative control response succeeds on this pipe.
+      this.#reconnectAttempt = 0
       if (this.#capabilities.supportsSubscription && this.#paneId !== undefined) {
         await this.#sendControlCommand(
           buildControlSubscriptionCommand(SUBSCRIPTION_NAME, this.#paneId),
         ).catch(() => undefined)
       }
       this.#rehydrateAllClients()
-    } catch {
-      // Pipe may have disconnected mid-bootstrap; exit handler manages reconnect.
+    } catch (err) {
+      if (this.#pipe === pipe) {
+        this.#pipe = undefined
+        this.#parser = undefined
+        parser.failPendingCommands(
+          err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503),
+        )
+        try {
+          pipe.close()
+        } catch {
+          // Best effort close on bootstrap failure.
+        }
+      }
+      if (
+        !this.#disposed &&
+        this.#session.desiredState !== 'closing' &&
+        isRetryableAttachError(err) &&
+        this.#provider.getNodeInfo(this.#session.nodeId)?.online
+      ) {
+        this.#scheduleReconnect()
+      }
+      throw err
     }
   }
 

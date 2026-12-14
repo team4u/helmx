@@ -1317,4 +1317,210 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('reuses single canonical resolution for restricted Windows junction-root create, keeps list/send/restart consistent, and blocks external junction escapes', async () => {
+    const canonCalls: Array<{ nodeId: string; targetPath: string }> = []
+    const { provider, execCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      canonicalizePath: async (nodeId, targetPath) => {
+        canonCalls.push({ nodeId, targetPath })
+        const lower = targetPath.toLowerCase()
+        if (lower === 'c:\\links\\proj') return '\\\\?\\D:\\Actual\\Proj'
+        if (lower === 'c:\\links\\proj\\sub') return '\\\\?\\D:\\Actual\\Proj\\sub'
+        if (lower === 'c:\\links\\proj\\escape') return '\\\\?\\D:\\Secrets'
+        throw new HelmxError('not_found', `Unexpected path: ${targetPath}`, 404)
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winjunc01' })
+    await manager.start()
+
+    const restrictedScope = {
+      restricted: true,
+      conversationNodeId: 'win-1',
+      conversationCwd: 'C:\\links\\proj',
+      platform: 'win32' as const,
+    }
+
+    try {
+      // 1. Create with mixed separators / lowercase drive / redundant slashes under a cross-drive junction root
+      const created = await manager.create(
+        { nodeId: 'win-1', cwd: 'c:/links/proj//sub/' },
+        restrictedScope,
+      )
+
+      // Only 2 canonicalizePath calls total: 1 for normalizedRoot, 1 for normalizedTarget — zero duplicate resolution!
+      assert.deepEqual(
+        canonCalls.map((c) => c.targetPath),
+        ['C:\\links\\proj', 'C:\\links\\proj\\sub'],
+      )
+
+      // psmux receives the verified canonical target stripped of \\?\
+      const spawnCall = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))
+      assert.ok(spawnCall !== undefined)
+      assert.equal(spawnCall.options?.cwd, 'D:\\Actual\\Proj\\sub')
+      assert.equal(spawnCall.args[spawnCall.args.indexOf('-c') + 1], 'D:\\Actual\\Proj\\sub')
+
+      // Persisted session cwd stays aligned with lexical scope so list/send/restart work for the creator
+      assert.equal(created.item.cwd, 'C:\\links\\proj\\sub')
+      const listed = manager.list(undefined, restrictedScope)
+      assert.equal(listed.items.length, 1)
+      assert.equal(listed.items[0]!.id, created.item.id)
+
+      const sent = await manager.send({ id: created.item.id, text: 'echo ok' }, restrictedScope)
+      assert.equal(sent.id, created.item.id)
+
+      const restarted = await manager.restart({ id: created.item.id }, restrictedScope)
+      assert.equal(restarted.item.generation, 2)
+      const respawnCall = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane'))
+      assert.ok(respawnCall !== undefined)
+      assert.equal(respawnCall.options?.cwd, 'D:\\Actual\\Proj\\sub')
+      assert.equal(respawnCall.args[respawnCall.args.indexOf('-c') + 1], 'D:\\Actual\\Proj\\sub')
+
+      // 2. Junction pointing outside canonical root still fails closed with 403 path_outside_workspace
+      const spawnCountBeforeEscape = execCalls.filter(
+        (c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'),
+      ).length
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'c:/links/proj//escape/' }, restrictedScope),
+        isHelmxError('path_outside_workspace', 403),
+      )
+      const spawnCountAfterEscape = execCalls.filter(
+        (c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'),
+      ).length
+      assert.equal(spawnCountAfterEscape, spawnCountBeforeEscape)
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('fails closed with 501 not_supported on Windows create when canonicalizePath capability is unavailable', async () => {
+    const { provider, execCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      canonicalizePath: null,
+      onExec: (_nodeId, command) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winnocanon' })
+    await manager.start()
+
+    try {
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work' }),
+        isHelmxError('not_supported', 501),
+      )
+      await assert.rejects(
+        manager.create(
+          { nodeId: 'win-1', cwd: 'C:\\work\\sub' },
+          {
+            restricted: true,
+            conversationNodeId: 'win-1',
+            conversationCwd: 'C:\\work',
+            platform: 'win32',
+          },
+        ),
+        isHelmxError('not_supported', 501),
+      )
+      assert.equal(
+        execCalls.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')),
+        false,
+      )
+    } finally {
+      await manager.stop()
+    }
+  })
+
+  it('surfaces create() startup-log diagnostics and advances backoff when control pipe exits before first metadata response, then resets backoff after a healthy control reply', async () => {
+    const openTimestamps: number[] = []
+    let openAttempt = 0
+    let cmdSeq = 1
+    const createdPipes: FakePipeHandle[] = []
+
+    const { provider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      readTextFileTail: async () => 'fatal: psmux control client exited token=ghp_earlyexit123456',
+      redactText: (text) => text.replace(/ghp_[a-zA-Z0-9]+/g, '[REDACTED]'),
+      onOpenPipe: () => {
+        openAttempt += 1
+        openTimestamps.push(Date.now())
+        const attempt = openAttempt
+        const pipe = new FakePipeHandle((cmdLine, p) => {
+          if (attempt <= 2) {
+            // Simulate short-lived control process dying before sending any %begin..%end response
+            p.emitExited(1)
+            return
+          }
+          const seq = cmdSeq++
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(seq, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+          } else {
+            p.pushStdout(tmuxCmdReply(seq, ''))
+          }
+        })
+        createdPipes.push(pipe)
+        return pipe
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'winboot01',
+      reconnectBackoffMs: [40, 160, 320],
+    })
+    await manager.start()
+
+    try {
+      // 1. First pipe opens then exits before first metadata reply -> create() runs startup-log diagnostic branch
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(openAttempt, 1)
+      assert.equal(created.item.processState, 'error')
+      assert.ok(created.item.errorMessage?.includes('server-startup.log:'))
+      assert.ok(created.item.errorMessage?.includes('[REDACTED]'))
+      assert.equal(created.item.errorMessage?.includes('ghp_earlyexit123456'), false)
+
+      // 2. Single reconnect timer retries: attempt 2 dies pre-reply (after ~40ms), attempt 3 succeeds (after ~160ms)
+      await waitForCondition(
+        () => manager.list({ nodeId: 'win-1' }).items[0]?.processState === 'running',
+        2_500,
+      )
+      assert.equal(openAttempt, 3)
+
+      const gapAfterFirstExit = openTimestamps[1]! - openTimestamps[0]!
+      const gapAfterSecondExit = openTimestamps[2]! - openTimestamps[1]!
+      assert.ok(
+        gapAfterSecondExit >= 120 && gapAfterSecondExit > gapAfterFirstExit,
+        `expected backoff to advance across consecutive pre-reply exits (gap1=${gapAfterFirstExit}ms, gap2=${gapAfterSecondExit}ms)`,
+      )
+
+      // 3. Once attempt 3 received a valid control response, #reconnectAttempt reset to 0:
+      //    a subsequent healthy pipe disconnect reconnects at the shortest interval (~40ms, not 320ms).
+      const dropAt = Date.now()
+      createdPipes[2]!.emitExited(0)
+      await waitForCondition(() => openAttempt >= 4, 1_500)
+      const gapAfterHealthyDrop = openTimestamps[3]! - dropAt
+      assert.ok(
+        gapAfterHealthyDrop < 130,
+        `expected backoff reset after valid control reply (gap3=${gapAfterHealthyDrop}ms)`,
+      )
+    } finally {
+      await manager.stop()
+    }
+  })
 })
