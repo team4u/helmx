@@ -189,11 +189,15 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
                 <span className="term-backend-diagnostic">
                   {probe.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}
                 </span>
-                {probe.capabilities.installHint ? (
-                  <HelperText className="term-backend-diagnostic">{probe.capabilities.installHint}</HelperText>
-                ) : null}
+                {/* Install guidance only applies to a supported platform with a missing / incompatible backend;
+                    an unsupported platform or failed probe just reports why. */}
                 {isProbeInstallable(probe) ? (
-                  <TerminalBackendInstallActions nodeId={props.nodeId} probe={probe} />
+                  <>
+                    {probe.capabilities.installHint ? (
+                      <HelperText className="term-backend-diagnostic">{probe.capabilities.installHint}</HelperText>
+                    ) : null}
+                    <TerminalBackendInstallActions nodeId={props.nodeId} probe={probe} />
+                  </>
                 ) : null}
               </>
             ) : null}

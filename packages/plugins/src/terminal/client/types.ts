@@ -469,14 +469,16 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
     if (p && id !== undefined) presets.push({ id, available: p['available'] === true })
   }
   const backend = caps['backend'] === 'psmux' ? 'psmux' : 'tmux'
-  const available = caps['available'] === true
   const rawStatus = caps['status']
+  // Fail closed: an unknown / missing status is a probe error, never promoted to `ready` on the strength of
+  // `available`. `available` is then derived from the status (the server only pairs `ready` with
+  // `available: true`), so a self-contradicting payload such as `{ status: 'missing', available: true }`
+  // can never unblock terminal creation.
   const status: TerminalProbeNodeResult['capabilities']['status'] =
     rawStatus === 'ready' || rawStatus === 'missing' || rawStatus === 'incompatible' || rawStatus === 'error'
       ? rawStatus
-      : available
-        ? 'ready'
-        : 'error'
+      : 'error'
+  const available = status === 'ready' && caps['available'] === true
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
@@ -779,10 +781,11 @@ export function normalizeClientWorkspaceCwd(rawCwd: string): string {
   if (end === trimmed.length) return stripped
   // Redundant trailing separators were removed: `C:\\\\` is still the drive root and
   // `\\\\srv\\share\\\\` still the share root (a bare `C:` without any separator stays drive-relative).
+  // Both checks run on the original spelling (never on a `/` -> `\\` rewrite): a POSIX `//server/share/`
+  // or a mixed-separator `\\srv/share/` is not a backslash UNC root, exactly like the server.
   if (WINDOWS_DRIVE_ONLY_RE.test(stripped)) return `${stripped}\\`
-  const backslash = stripped.replace(/\//g, '\\')
   // A UNC path whose body is exactly `server\share` (one separator after the leading `\\`) is the share root.
-  if (WINDOWS_UNC_ABSOLUTE_RE.test(backslash) && backslash.slice(2).split('\\').length === 2) {
+  if (WINDOWS_UNC_ABSOLUTE_RE.test(stripped) && stripped.slice(2).split('\\').length === 2) {
     return `${stripped}\\`
   }
   return stripped
@@ -1434,6 +1437,12 @@ export function formatDefaultShellLabel(defaultShell: string | undefined): strin
 /** Upstream commit the managed Windows build is locked to (single source: `multiplexer-adapter.ts`). */
 export const PSMUX_APPROVED_COMMIT = 'bfa1503cda5f10b87d168af7f51c2f7564447c07'
 export const PSMUX_APPROVED_SHORT_COMMIT = PSMUX_APPROVED_COMMIT.slice(0, 7)
+/**
+ * Commit of the upstream `v3.4.0` release tag. It predates the approved commit and fails the whitelist
+ * gate (control-mode hangs, plaintext debug logs); named in the install guide so the assistant never
+ * installs the official v3.4.0 release assets by mistake.
+ */
+export const PSMUX_REJECTED_UPSTREAM_SHORT_COMMIT = '20aa1d7'
 export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
 
 /**
@@ -1482,21 +1491,27 @@ export function buildBackendInstallPrompt(
       ...(diag !== '' ? ['Probe diagnostics:', diag] : []),
       '',
       'Requirements:',
-      `1. psmux >= 3.4.1, or 3.4.0 built from the approved upstream commit ${PSMUX_APPROVED_COMMIT}.`,
-      '2. Copy the binary to the managed directory on the node (create it if missing):',
+      `1. psmux >= 3.4.1, or 3.4.0 built from the approved upstream commit ${PSMUX_APPROVED_COMMIT} (the probe whitelist gate enforces this).`,
+      '2. There is currently NO official download for this approved build and NO pinned SHA256 manifest: upstream only publishes',
+      `   v3.4.0 (${PSMUX_REJECTED_UPSTREAM_SHORT_COMMIT}, rejected by the gate) and the Helmx-hosted release + checksum manifest is not published yet.`,
+      '   So the only verifiable source today is building from the locked commit yourself.',
+      '   Do NOT install the upstream v3.4.0 release assets, winget or scoop packages: they are the rejected build and stay "incompatible".',
+      `3. Build from a clean clone and verify the checked-out commit before building (\`-V\` embeds the git HEAD; a dirty or shallow tree hides it):`,
+      '   git clone https://github.com/psmux/psmux.git && cd psmux',
+      `   git checkout ${PSMUX_APPROVED_COMMIT}`,
+      `   git rev-parse HEAD   # must print exactly ${PSMUX_APPROVED_COMMIT}`,
+      '   cargo install --path . --locked',
+      '   or in one step (still from a fresh clone so HEAD is the locked commit):',
+      `   cargo install --git https://github.com/psmux/psmux.git --rev ${PSMUX_APPROVED_COMMIT}`,
+      '4. Place the resulting psmux.exe in the managed directory on the node (create it if missing):',
       `   ${installPath}`,
       `   The file name MUST stay "${PSMUX_EXECUTABLE_NAME}" — do not rename it (psmux finds its server by image name).`,
-      '3. Build from a clean clone so `-V` embeds the real commit:',
-      '   git clone https://github.com/psmux/psmux.git',
-      `   cd psmux && git checkout ${PSMUX_APPROVED_COMMIT}`,
-       `   cargo install --path . --locked`,
-       '   or in one step:',
-       `   cargo install --git https://github.com/psmux/psmux.git --rev ${PSMUX_APPROVED_COMMIT}`,
-       '4. Once upstream publishes psmux >= 3.4.1, prefer the official release (winget install psmux or scoop install psmux) instead of the managed copy.',
-       '5. Do not set HELMX_PSMUX_PATH unless you intentionally override the lookup; it is fail-closed and must point at a file named exactly psmux.exe.',
-       `6. Verify on the node: \`${installPath}\` -V must print a version >= 3.4.1, or 3.4.0 with commit ${PSMUX_APPROVED_SHORT_COMMIT}.`,
-      `7. Re-run the probe from the Hub: helmx terminal probe --node-id ${nodeId} --refresh`,
-      'Report the psmux -V output and the probe result when done.',
+      `5. Record the file hash for the report (Get-FileHash -Algorithm SHA256 "${installPath}"); it is informational only because no pinned manifest exists yet.`,
+      '   If a Helmx-hosted release with a published SHA256 manifest becomes available, verify the download against that published hash instead of building.',
+      '6. Do not set HELMX_PSMUX_PATH unless you intentionally override the lookup; it is fail-closed and must point at a file named exactly psmux.exe.',
+      `7. Verify on the node: \`${installPath}\` -V must print a version >= 3.4.1, or 3.4.0 with commit ${PSMUX_APPROVED_SHORT_COMMIT}.`,
+      `8. Re-run the probe from the Hub: helmx terminal probe --node-id ${nodeId} --refresh`,
+      'Report the psmux -V output, the SHA256 you recorded and the probe result when done.',
     ]
     return lines.join('\n')
   }
@@ -1538,9 +1553,14 @@ export function resolveIsWindowsNode(
   return probe?.capabilities.backend === 'psmux'
 }
 
-/** The node cannot host terminals right now: unsupported platform, or backend missing / incompatible / errored. */
+/**
+ * The node cannot host terminals right now. Requires an explicit `ready` status in addition to
+ * `supported` / `available`, so a probe whose status is missing, incompatible or merely unknown can
+ * never unblock creation even if some other path set `available: true`.
+ */
 export function isProbeBlocked(probe: Pick<TerminalProbeNodeResult, 'capabilities'>): boolean {
-  return !probe.capabilities.supported || !probe.capabilities.available
+  const caps = probe.capabilities
+  return !caps.supported || caps.status !== 'ready' || !caps.available
 }
 
 /** `missing` / `incompatible` are installable by an assistant; probe `error` and unsupported platforms are not. */

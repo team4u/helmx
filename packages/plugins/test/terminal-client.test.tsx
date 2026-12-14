@@ -7521,7 +7521,34 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     assert.deepEqual(garbage.capabilities, { platform: '', supported: false, backend: 'tmux', status: 'error', available: false })
     const bogusStatus = parseProbeNodeResult('n2', { capabilities: { backend: 'psmux', status: 'weird', available: true }, presets: [] })
     assert.ok(bogusStatus.capabilities.backend === 'psmux')
-    assert.ok(bogusStatus.capabilities.status === 'ready')
+
+    // Fail closed: an unknown status is a probe error even when `available: true` is claimed, and
+    // `available` is derived from the status so a self-contradicting payload can never unblock creation.
+    const { isProbeBlocked, isProbeInstallable } = await import('../src/terminal/client/types.ts')
+    assert.ok(bogusStatus.capabilities.status === 'error')
+    assert.ok(bogusStatus.capabilities.available === false)
+    assert.ok(isProbeBlocked(bogusStatus) === true)
+    assert.ok(isProbeInstallable(bogusStatus) === false)
+    for (const raw of [undefined, null, 7, '', 'READY', 'ok']) {
+      const p = parseProbeNodeResult('n3', { capabilities: { backend: 'tmux', status: raw, available: true }, presets: [] })
+      assert.ok(p.capabilities.status === 'error', `status ${JSON.stringify(raw)} must project to error`)
+      assert.ok(p.capabilities.available === false)
+      assert.ok(isProbeBlocked(p) === true)
+    }
+    // Known non-ready statuses stay blocked even if a stale `available: true` rides along.
+    for (const status of ['missing', 'incompatible', 'error'] as const) {
+      const p = parseProbeNodeResult('n4', { capabilities: { backend: 'psmux', status, available: true, supported: true }, presets: [] })
+      assert.ok(p.capabilities.status === status)
+      assert.ok(p.capabilities.available === false, `${status} must never project available: true`)
+      assert.ok(isProbeBlocked(p) === true)
+      assert.ok(isProbeInstallable(p) === (status !== 'error'))
+    }
+    // Only an explicit `ready` + `available: true` + `supported: true` unblocks.
+    const readyP = parseProbeNodeResult('n5', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: true }, presets: [] })
+    assert.ok(readyP.capabilities.available === true)
+    assert.ok(isProbeBlocked(readyP) === false)
+    const unsupportedReady = parseProbeNodeResult('n6', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: false }, presets: [] })
+    assert.ok(isProbeBlocked(unsupportedReady) === true)
   })
 
   test('normalizeClientWorkspaceCwd / extractClientFolderName / extractClientParentAndFolder keep POSIX backslashes literal and treat Windows drive & UNC roots as directories', async () => {
@@ -7563,6 +7590,15 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     // (same as the server's `extractTerminalFolderName`).
     assert.ok(extractClientFolderName('\\\\srv\\share\\') === 'share')
     assert.ok(extractClientParentAndFolder('\\\\srv\\share\\') === 'srv\\share')
+    // Forward-slash `//server/share/` and mixed `\\\\srv/share/` are NOT backslash UNC roots: the server
+    // (`normalizeWorkspaceCwd`) treats the former as POSIX and never restores a `\\` on the latter, and its
+    // `assertAbsoluteWindowsPathInput` rejects `//server/share/...` outright — so the client must agree
+    // instead of turning them into Windows roots.
+    assert.ok(normalizeClientWorkspaceCwd('//server/share/') === '//server/share')
+    assert.ok(extractClientFolderName('//server/share/') === 'share')
+    assert.ok(extractClientParentAndFolder('//server/share/sub') === 'share/sub')
+    assert.ok(normalizeClientWorkspaceCwd('\\\\srv/share/') === '\\\\srv/share')
+    assert.ok(extractClientFolderName('\\\\srv/share/') === 'share')
     // A bare drive letter stays drive-relative (never a root).
     assert.ok(normalizeClientWorkspaceCwd('C:') === 'C:')
   })
@@ -7740,10 +7776,24 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
           assert.ok(prompt.includes('The file name MUST stay "psmux.exe"'))
           assert.ok(prompt.includes('bfa1503cda5f10b87d168af7f51c2f7564447c07'))
           assert.ok(prompt.includes('cargo install --git https://github.com/psmux/psmux.git --rev bfa1503cda5f10b87d168af7f51c2f7564447c07'))
-          assert.ok(prompt.includes('winget install psmux or scoop install psmux'))
           assert.ok(prompt.includes('psmux >= 3.4.1'))
           assert.ok(prompt.includes(`helmx terminal probe --node-id ${missingNodeId} --refresh`))
           assert.ok(prompt.includes('psmux was not found on PATH'))
+
+          // Honest provenance: no hosted download / pinned SHA256 exists for the approved build, so the
+          // guide must name the locked-commit build + HEAD check as the only verifiable source, forbid
+          // the rejected upstream v3.4.0 (winget/scoop), and still ask for a recorded SHA256.
+          assert.ok(prompt.includes('NO official download for this approved build and NO pinned SHA256 manifest'))
+          assert.ok(prompt.includes('Do NOT install the upstream v3.4.0 release assets, winget or scoop packages'))
+          assert.ok(prompt.includes('20aa1d7'))
+          assert.ok(prompt.includes('git checkout bfa1503cda5f10b87d168af7f51c2f7564447c07'))
+          assert.ok(prompt.includes('git rev-parse HEAD'))
+          assert.ok(prompt.includes('Get-FileHash -Algorithm SHA256'))
+          assert.ok(prompt.includes('informational only'))
+          assert.ok(prompt.includes('verify the download against that published hash'))
+          // The guide never claims a checksum that does not exist, and never invents a download URL.
+          assert.ok(prompt.includes('releases/download') === false)
+          assert.ok(/\b[0-9a-f]{64}\b/i.test(prompt) === false, 'must not embed a fabricated 64-hex digest')
 
           await actClick(copyBtn)
           await actFlush(10)
@@ -7845,6 +7895,7 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
               capabilities: {
                 platform: 'freebsd', supported: false, backend: 'tmux', status: 'error', available: false,
                 errorCode: 'terminal_platform_unsupported', errorMessage: 'Platform freebsd is not supported.',
+                installHint: 'STRAY-HINT: install something',
                 supportsControlMode: false, supportsExtendedKeys: false, supportsAllowPassthrough: false,
                 supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: false,
                 installedBinaries: {}, probedAt: Date.now(),
@@ -7862,10 +7913,63 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
       unsupported,
       async ({ container }) => {
         await actFlush(10)
-        assert.ok((container.textContent ?? '').includes('Platform unsupported'))
-        assert.ok((container.textContent ?? '').includes('Platform freebsd is not supported.'))
+        const text = container.textContent ?? ''
+        assert.ok(text.includes('Platform unsupported'))
+        assert.ok(text.includes('Platform freebsd is not supported.'))
         assert.ok(mustButtonByText(container, 'Create').disabled === true)
-        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"] button:not([disabled])') === null)
+        // Unsupported platform: no install actions are rendered at all (not even disabled ones), no
+        // backend-specific install copy, and a stray `installHint` is not surfaced as actionable.
+        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
+        assert.ok(text.includes('Install tmux >= 3.0 on this node') === false)
+        assert.ok(text.includes('Install an approved psmux build') === false)
+        assert.ok(text.includes('STRAY-HINT') === false)
+        // Re-probe stays available as the only action.
+        assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
+      },
+    )
+
+    // Supported platform but the probe itself failed (`terminal_probe_failed`, e.g. timed out): blocked and
+    // NOT installable, so no install actions or hint are offered — only the diagnostic and re-probe.
+    const probeFailedId = 'win-probe-failed'
+    const probeFailedHarness = createHarness({
+      locale: 'en',
+      onAction: async (actionId) =>
+        actionId === 'probe_node'
+          ? {
+              nodeId: probeFailedId, online: true,
+              capabilities: {
+                platform: 'win32', supported: true, backend: 'psmux', status: 'error', available: false,
+                arch: 'x64', managedBinDir: 'C:\\ProgramData\\helmx-node\\terminal\\bin',
+                errorCode: 'terminal_probe_failed',
+                errorMessage: "Windows terminal probe found psmux at 'C:\\tools\\psmux.exe' but did not report dataDir, configPath and a default PowerShell.",
+                installHint: 'STRAY-HINT',
+                supportsControlMode: false, supportsExtendedKeys: false, supportsAllowPassthrough: false,
+                supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: false,
+                installedBinaries: {}, probedAt: Date.now(),
+              },
+              presets: [],
+            }
+          : { ok: true },
+    })
+    await withMountedTerminal(
+      React.createElement(CreateTerminalDrawer, {
+        open: true, inline: true, nodes: [{ ...WIN_NODE, id: probeFailedId }], presets: PRESETS,
+        initialNodeId: probeFailedId, initialCwd: 'C:\\workspace\\demo',
+        onClose: () => {}, onCreated: () => {},
+      }),
+      probeFailedHarness,
+      async ({ container }) => {
+        await actFlush(10)
+        const text = container.textContent ?? ''
+        assert.ok(text.includes('Terminal backend unavailable'))
+        assert.ok(text.includes('probe failed'))
+        assert.ok(text.includes("did not report dataDir, configPath and a default PowerShell"))
+        assert.ok(mustButtonByText(container, 'Create').disabled === true)
+        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
+        assert.ok(text.includes('Install an approved psmux build on this Windows node') === false)
+        assert.ok(text.includes('STRAY-HINT') === false)
+        assert.ok(probeFailedHarness.standbyCalls.length === 0)
+        assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
       },
     )
   })
@@ -8015,6 +8119,43 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         await actFlush(10)
         assert.ok((mustQuery(container, '[data-testid="terminal-backend-badges"]').textContent ?? '').includes('tmux 3.5a'))
         assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
+      },
+    )
+
+    // 5. Unsupported platform (x86 Windows): diagnostic only, New disabled, no install actions, no hint.
+    const unsupportedId = 'win-x86-unsupported'
+    const unsupportedSlotHarness = createHarness({
+      locale: 'en',
+      onAction: async (actionId) =>
+        actionId === 'probe_node'
+          ? {
+              nodeId: unsupportedId, online: true,
+              capabilities: {
+                platform: 'win32', supported: false, backend: 'psmux', status: 'error', available: false,
+                arch: 'x86',
+                errorCode: 'terminal_platform_unsupported',
+                errorMessage: "Unsupported or unknown Windows architecture 'x86': builtin:terminal only supports AMD64 (x64) and ARM64 (arm64) nodes.",
+                installHint: 'STRAY-HINT',
+                supportsControlMode: false, supportsExtendedKeys: false, supportsAllowPassthrough: false,
+                supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: false,
+                installedBinaries: {}, probedAt: Date.now(),
+              },
+              presets: [],
+            }
+          : { ok: true },
+    })
+    await withMountedTerminal(
+      React.createElement(NodeTerminalsSection, { nodeId: unsupportedId, isLocal: true, isOnline: true, isNew: false }),
+      unsupportedSlotHarness,
+      async ({ container }) => {
+        await actFlush(10)
+        const text = container.textContent ?? ''
+        assert.ok(text.includes('Platform unsupported'))
+        assert.ok(text.includes("Unsupported or unknown Windows architecture 'x86'"))
+        assert.ok(mustButtonByText(container, 'New Terminal Here').disabled === true)
+        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
+        assert.ok(text.includes('STRAY-HINT') === false)
+        assert.ok(unsupportedSlotHarness.standbyCalls.length === 0)
       },
     )
   })

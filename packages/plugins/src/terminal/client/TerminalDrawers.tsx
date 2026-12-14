@@ -586,7 +586,8 @@ export function CreateTerminalDrawer({
         ? ''
         : modelChoice.trim()
 
-  const nodeBlocked = probeResult !== null && (!probeResult.capabilities.supported || !probeResult.capabilities.available)
+  const nodeBlocked = probeResult !== null && isProbeBlocked(probeResult)
+  const installable = probeResult !== null && isProbeInstallable(probeResult)
   const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
   // Windows path conventions follow the selected node's host platform, then the probe's platform.
   const isWindowsNode = resolveIsWindowsNode(nodes?.find((n) => n.id === nodeId)?.platform, probeResult)
@@ -704,19 +705,23 @@ export function CreateTerminalDrawer({
             <div data-testid="terminal-backend-blocked">
               <Callout tone="err" title={t(TERMINAL_COPY.installBlockedTitle)}>
                 <Stack gap="xs">
-                  <span>
-                    {probeResult.capabilities.backend === 'psmux'
-                      ? t(TERMINAL_COPY.installBlockedDescPsmux)
-                      : t(TERMINAL_COPY.installBlockedDescTmux)}
-                  </span>
+                  {/* Install guidance only makes sense when the platform is supported and the backend is
+                      missing / incompatible; an unsupported platform or a failed probe just reports why. */}
+                  {installable ? (
+                    <span>
+                      {probeResult.capabilities.backend === 'psmux'
+                        ? t(TERMINAL_COPY.installBlockedDescPsmux)
+                        : t(TERMINAL_COPY.installBlockedDescTmux)}
+                    </span>
+                  ) : null}
                   <TerminalBackendBadges probe={probeResult} />
                   <span className="term-backend-diagnostic">
                     {probeResult.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}
                   </span>
-                  {probeResult.capabilities.installHint ? (
+                  {installable && probeResult.capabilities.installHint ? (
                     <HelperText>{probeResult.capabilities.installHint}</HelperText>
                   ) : null}
-                  <TerminalBackendInstallActions nodeId={nodeId} probe={probeResult} />
+                  {installable ? <TerminalBackendInstallActions nodeId={nodeId} probe={probeResult} /> : null}
                   <div>
                     <Button
                       variant="inline"
