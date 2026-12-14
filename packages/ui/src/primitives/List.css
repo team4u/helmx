@@ -30,7 +30,7 @@
 }
 
 .helmx-list-row.is-selected {
-  background: var(--accent-bg);
+  background: var(--nav-list-active-bg);
 }
 
 .helmx-list-row-warn {
@@ -51,7 +51,7 @@
 }
 
 .helmx-list-row-interactive.is-selected:focus-within:not(.is-disabled) {
-  background: var(--accent-bg);
+  background: var(--nav-list-active-bg);
 }
 
 .helmx-list-row:first-child {
@@ -226,7 +226,7 @@
   }
 
   .helmx-list-row-interactive.is-selected:hover:not(.is-disabled) {
-    background: var(--accent-bg);
+    background: var(--nav-list-active-bg);
   }
 
   .helmx-list-row .helmx-list-row-actions {

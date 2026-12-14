@@ -177,8 +177,8 @@
   --diff-gutter-bg: #f3f3f6;
   --diff-gutter-border: rgba(28, 28, 33, 0.08);
 
-  /* 人类输入胶囊与长消息底部渐隐共用同一层浅色底 */
-  --human-pill-bg: color-mix(in srgb, var(--bg-elevated) 48%, var(--accent-bg));
+  /* 人类输入胶囊：纸白降半档（低于 elevated 纯白），避免时间线上最亮表面抢视线 */
+  --human-pill-bg: #fbfbfd;
   --human-pill-border: #dcdce3;
 
   --fg: #1c1c21;
@@ -197,7 +197,7 @@
   --prose-code-fg: #323544;
   --prose-code-bg: color-mix(in srgb, var(--fg) 6%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 10%, transparent);
-  --prose-link: #4338ca;
+  --prose-link: #2454c4;
 
   --border: #e1e1e7;
   --border-strong: #ccccd4;
@@ -219,16 +219,21 @@
   /* 侧栏交互与选中态色阶 */
   --nav-hover-bg: #eeeef3;
   --nav-list-hover-bg: #f0f0f4;
-  --nav-list-active-bg: var(--accent-bg);
+  --nav-list-active-bg: #e6e6ed;
   --nav-split-bg: #f2f2f6;
   --nav-active-bg: var(--bg-elevated);
   --nav-active-fg: var(--fg);
   --nav-active-muted: var(--fg-muted);
 
+  /* 主按钮与拆分主按钮石墨色令牌 */
+  --primary-bg: #1c1c21;
+  --primary-hover-bg: #32323a;
+  --primary-fg: #ffffff;
+
   /* 主强调色与语义指示色 */
-  --accent: #4f46e5;
-  --accent-bg: #eeedfd;
-  --accent-border: rgba(79, 70, 229, 0.25);
+  --accent: #2454c4;
+  --accent-bg: #ecf2fc;
+  --accent-border: rgba(36, 84, 196, 0.24);
   /* 仅蓝色进行中灯使用的极轻呼吸微光圈 */
   --accent-halo: color-mix(in srgb, var(--accent) 16%, transparent);
 
@@ -306,7 +311,7 @@
   --diff-gutter-bg: #1b1b20;
   --diff-gutter-border: rgba(237, 237, 241, 0.08);
 
-  --human-pill-bg: color-mix(in srgb, var(--bg-elevated) 48%, var(--accent-bg));
+  --human-pill-bg: #26262c;
   --human-pill-border: #3a3a45;
 
   --fg: #ededf1;
@@ -314,7 +319,7 @@
   --fg-muted: #a6a6b0;
   /* Strictly for decorative icons, dividers, scrollbars & disabled UI (>=3:1 non-text); never use for readable text */
   --fg-subtle: #777782;
-  --fg-on-solid: #14142a;
+  --fg-on-solid: #16161a;
 
   /* 正文保持墨阶去光晕（Halation）：标题/加粗才提亮，列表符号去噪；
      Inline code uses translucent neutral tint so it adapts cleanly across alerts, tables, and pills */
@@ -325,7 +330,7 @@
   --prose-code-fg: #d5d8e6;
   --prose-code-bg: color-mix(in srgb, var(--fg) 8%, transparent);
   --prose-code-border: color-mix(in srgb, var(--fg) 12%, transparent);
-  --prose-link: #a5b4fc;
+  --prose-link: #8bb9fe;
 
   --border: #323239;
   --border-strong: #42424b;
@@ -345,15 +350,20 @@
 
   --nav-hover-bg: #2a2a31;
   --nav-list-hover-bg: #26262c;
-  --nav-list-active-bg: var(--accent-bg);
+  --nav-list-active-bg: #31313a;
   --nav-split-bg: #27272e;
   --nav-active-bg: #3c3c45;
   --nav-active-fg: var(--fg);
   --nav-active-muted: var(--fg-muted);
 
-  --accent: #90b7fe;
-  --accent-bg: #2b2c47;
-  --accent-border: rgba(144, 183, 254, 0.3);
+  /* 主按钮与拆分主按钮石墨色令牌 */
+  --primary-bg: #ededf1;
+  --primary-hover-bg: #d6d6df;
+  --primary-fg: #16161a;
+
+  --accent: #7ab0ff;
+  --accent-bg: #1f2b3e;
+  --accent-border: rgba(122, 176, 255, 0.28);
   /* 仅蓝色进行中灯使用的极轻呼吸微光圈 */
   --accent-halo: color-mix(in srgb, var(--accent) 22%, transparent);
 

@@ -288,7 +288,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     outline-offset: -2px;
   }
   .mobile-bottom-nav-btn.active {
-    color: var(--accent);
+    color: var(--fg);
   }
   .mobile-bottom-nav-btn.active .mobile-bottom-nav-label {
     font-weight: 600;
@@ -299,7 +299,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
       color: var(--fg);
     }
     .mobile-bottom-nav-btn.active:hover {
-      color: var(--accent);
+      color: var(--fg);
     }
   }
   .mobile-bottom-nav-icon {
@@ -329,7 +329,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   }
   .mobile-bottom-nav-btn.active .mobile-bottom-nav-create-pill {
     background: var(--nav-active-bg);
-    color: var(--accent);
+    color: var(--fg);
     border-color: var(--border-focus);
   }
   .mobile-bottom-nav-tabs-frame {

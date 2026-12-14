@@ -45,8 +45,8 @@
 
 .helmx-tab-count-btn.is-active,
 .helmx-tab-count-btn[data-state='open'] {
-  background: var(--accent-bg);
-  color: var(--accent);
+  background: var(--nav-list-active-bg);
+  color: var(--fg);
 }
 
 .helmx-tab-count-frame {
@@ -87,7 +87,7 @@
 
   .helmx-tab-count-btn.is-active:hover:not(:disabled),
   .helmx-tab-count-btn[data-state='open']:hover:not(:disabled) {
-    background: var(--accent-bg);
-    color: var(--accent);
+    background: var(--nav-list-active-bg);
+    color: var(--fg);
   }
 }

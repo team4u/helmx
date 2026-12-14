@@ -77,9 +77,9 @@
 }
 .sidebar-topic-actions > .btn { flex: 1 0 auto; }
 .sidebar-topic-actions .btn-secondary[aria-current='page']:not(:focus-visible) {
-  color: var(--accent);
-  background: var(--accent-bg);
-  border-color: var(--accent-border);
+  color: var(--fg);
+  background: var(--nav-list-active-bg);
+  border-color: var(--border-strong);
 }
 
 @media (hover: hover) {

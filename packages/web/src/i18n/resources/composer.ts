@@ -559,22 +559,4 @@ export const composerMessages = {
 
   // ---- Context reference count label ----
   'composer.queue.referencesCount': { en: '{count} refs', 'zh-CN': '{count} 个引用' },
-
-  // ---- Model switch confirmation ----
-  'composer.model.switchedSessionTitle': {
-    en: 'Session model updated: {model}',
-    'zh-CN': '已持续切换会话模型：{model}',
-  },
-  'composer.model.thinkingSwitchedTitle': {
-    en: 'Thinking level updated: {level}',
-    'zh-CN': '已切换思考档位：{level}',
-  },
-  'composer.model.stagedNextTurnNotice': {
-    en: 'Next turn only: {model}',
-    'zh-CN': '已设仅下轮生效：{model}',
-  },
-  'composer.model.restoredDefaultNotice': {
-    en: 'Restored profile/global default model',
-    'zh-CN': '已恢复角色/全局默认模型',
-  },
 } satisfies MessageTable

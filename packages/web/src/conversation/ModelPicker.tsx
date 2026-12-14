@@ -93,15 +93,6 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     try {
       await conversationsApi.patch(conversation.id, body)
       nextTurnMode?.onChange(null)
-      const shortModel = formatModelShortName(model) || model
-      pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: sameModel
-          ? t('composer.model.thinkingSwitchedTitle', { level: level ?? 'off' })
-          : t('composer.model.switchedSessionTitle', { model: shortModel }),
-        target: { kind: 'conversation', conversationId: conversation.id },
-      })
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -120,12 +111,6 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     try {
       await conversationsApi.patch(conversation.id, { model: '', thinkingLevel: '' })
       nextTurnMode?.onChange(null)
-      pushNotice({
-        type: 'notification',
-        level: 'info',
-        title: t('composer.model.restoredDefaultNotice'),
-        target: { kind: 'conversation', conversationId: conversation.id },
-      })
     } catch (err) {
       pushNotice({
         type: 'notification',
@@ -223,38 +208,12 @@ export function ModelPicker({ conversation, isSplit, nextTurnMode, onReturnFocus
     })
   }
 
-  const wrappedNextTurnMode: ModelPickerNextTurnMode | undefined =
-    nextTurnMode !== undefined
-      ? {
-          ...nextTurnMode,
-          onChange: (next) => {
-            nextTurnMode.onChange(next)
-            if (next !== null) {
-              const targetModel =
-                next.model !== undefined && next.model !== ''
-                  ? formatModelShortName(next.model) || next.model
-                  : formatModelShortName(displayEffectiveModel) || displayEffectiveModel
-              const suffix =
-                next.thinkingLevel !== undefined && next.thinkingLevel !== ''
-                  ? ` · ${next.thinkingLevel}`
-                  : ''
-              pushNotice({
-                type: 'notification',
-                level: 'info',
-                title: t('composer.model.stagedNextTurnNotice', { model: `${targetModel}${suffix}` }),
-                target: { kind: 'conversation', conversationId: conversation.id },
-              })
-            }
-          },
-        }
-      : undefined
-
   return (
     <ModelPickerControl
       effectiveModel={displayEffectiveModel}
       effectiveTierRef={tierRef}
       activeThinkingLevel={displayThinkingLevel}
-      nextTurnMode={wrappedNextTurnMode}
+      nextTurnMode={nextTurnMode}
       runtimeOverride={isRuntimeOverride}
       resetLabel={t('composer.model.clearOverride')}
       resetTitle={t('composer.model.clearOverride')}

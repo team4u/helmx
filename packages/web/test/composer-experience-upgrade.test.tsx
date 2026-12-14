@@ -532,7 +532,7 @@ describe('composer experience upgrades', () => {
     }
   })
 
-  test('per-file upload failure keeps Retry/Dismiss chip and model switch pushes Session vs Temp confirmation', async () => {
+  test('per-file upload failure keeps Retry/Dismiss chip and model switch applies Session vs Temp without info toast', async () => {
     const origUpload = conversationsApi.uploadArtifact
     const origPatch = conversationsApi.patch
     let failFirst = true
@@ -590,7 +590,8 @@ describe('composer experience upgrades', () => {
       await waitForCondition(() => m.host.querySelector('.composer-upload-task-chip') === null)
       assert.ok(m.host.querySelector('.attachment-chip-name')?.textContent?.includes('broken.log'))
 
-      // Open ModelPicker -> switch session model -> explicit confirmation toast
+      // Open ModelPicker -> switch session model -> silent patch (no info toast)
+      const noticesBeforeModelSwitch = store.getNotices().length
       const modelBtn = m.host.querySelector<HTMLButtonElement>('button.composer-model-button')!
       await actClick(modelBtn)
       await waitForCondition(() => document.body.querySelector('.composer-model-popover') !== null)
@@ -600,9 +601,10 @@ describe('composer experience upgrades', () => {
       await actClick(gptRowBtn)
       await flushAct()
       assert.equal(patchCalls.length, 1)
-      assert.ok(store.getNotices().some((n) => n.title.includes('Session model updated')))
+      assert.equal(store.getNotices().length, noticesBeforeModelSwitch)
+      assert.equal(store.getNotices().some((n) => n.level === 'info'), false)
 
-      // Open ModelPicker again -> select Temp mode -> staged confirmation notice
+      // Open ModelPicker again -> select Temp mode -> staged Temp badge active without info toast
       await actClick(modelBtn)
       await waitForCondition(() => document.body.querySelector('.composer-model-popover') !== null)
       const tempTab = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-popover [role="radio"], .composer-model-popover button')].find((b) =>
@@ -614,7 +616,10 @@ describe('composer experience upgrades', () => {
       )!
       await actClick(sonnetBtn)
       await flushAct()
-      assert.ok(store.getNotices().some((n) => n.title.includes('Next turn only')))
+      assert.ok(m.host.querySelector('.composer-picker-root[data-next-turn="true"]') !== null)
+      assert.equal(m.host.querySelector('button.composer-model-button .composer-model-temp-badge')?.textContent?.trim(), 'Temp')
+      assert.equal(store.getNotices().length, noticesBeforeModelSwitch)
+      assert.equal(store.getNotices().some((n) => n.level === 'info'), false)
     } finally {
       conversationsApi.uploadArtifact = origUpload
       conversationsApi.patch = origPatch

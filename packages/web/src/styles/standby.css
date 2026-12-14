@@ -79,7 +79,7 @@
 }
 .agent-standby-profile-picker { justify-content: center; }
 .agent-standby-profile-static { gap: 6px; }
-.agent-standby-profile-icon { flex-shrink: 0; color: var(--accent); }
+.agent-standby-profile-icon { flex-shrink: 0; color: var(--fg-muted); }
 
 .agent-standby-profile-trigger {
   display: inline-flex;

@@ -46,7 +46,7 @@ export function NewTopicButton({
     : t('conv.pane.newTopicWithShortcut', { shortcut: newTopicShortcut })
   const trigger = (
     <Button
-      variant="primary"
+      variant={variant === 'sidebar' ? 'secondary' : 'primary'}
       size="sm"
       className={className}
       icon="plus"
