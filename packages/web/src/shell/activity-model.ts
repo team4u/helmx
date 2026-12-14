@@ -1,6 +1,7 @@
 /**
  * Pure, zero-React / zero-DOM aggregation model for Global Activity Overview
- * (desktop `<GlobalActivityPopover>`, mobile `<TabSwitcherDialog>` Activity segment,
+ * (desktop `<WorkspaceActivityButton>` + `<OmniboxModal>` `activity` scope,
+ * mobile `<TabSwitcherDialog>` Activity segment with shared inline preview,
  * mobile Tabs status dot, and Omnibox unopened plugin activity items).
  *
  * Single source of truth:
@@ -65,6 +66,7 @@ export interface GlobalActivityItem {
   readonly openTabKey: string | null
   readonly isViewed: boolean
   readonly updatedAt?: number
+  readonly rootConversationId?: number
   readonly conversationId?: number
   readonly pluginId?: string
   readonly screenId?: string
@@ -328,6 +330,7 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
       openTabKey,
       isViewed,
       updatedAt: maxUpdatedAt,
+      rootConversationId: root.id,
       conversationId: aggregate.targetConversationId,
     })
   }
@@ -579,4 +582,148 @@ export function buildGlobalActivityOmniboxItems(
     })
   }
   return out
+}
+
+function activityBucketToOmniboxGroup(bucket: GlobalActivityBucket): 'activity-needs' | 'activity-done' | 'activity-running' {
+  switch (bucket) {
+    case 'needs_attention':
+      return 'activity-needs'
+    case 'unread_done':
+      return 'activity-done'
+    case 'running':
+      return 'activity-running'
+  }
+}
+
+/**
+ * Convert a single `GlobalActivityItem` into a rich `OmniboxItem` for the
+ * `activity` Omnibox scope and shared mobile inline `<OmniboxItemPreview>`.
+ *
+ * Preserves exact `resolveActivityItemNavigationAction` semantics (activate
+ * matching open tab, update deep-link `sp.*` params on navigate, and allow
+ * right split via `splitTarget`) plus tree-aware conversation & plugin metadata.
+ */
+export function buildActivityScopeOmniboxItem(
+  item: GlobalActivityItem,
+  ctx: {
+    conversations: ReadonlyArray<ConversationSummary>
+    workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>
+    t: WebMessageTranslator
+  },
+): OmniboxItem {
+  const targetConv =
+    item.conversationId !== undefined
+      ? ctx.conversations.find((c) => c.id === item.conversationId)
+      : undefined
+  const rootConv =
+    targetConv === undefined && item.rootConversationId !== undefined
+      ? ctx.conversations.find((c) => c.id === item.rootConversationId)
+      : undefined
+  const conv = targetConv ?? rootConv
+
+  const openTab =
+    item.openTabKey !== null
+      ? ctx.workspaceTabs.strip.tabs.find((tab) => tab.key === item.openTabKey)
+      : undefined
+  const isActiveTab = item.openTabKey !== null && item.openTabKey === ctx.workspaceTabs.strip.activeKey
+  const isClosableTab = openTab !== undefined && openTab.fixed !== true
+
+  const navAction = resolveActivityItemNavigationAction(item, ctx.workspaceTabs)
+  const intent: OmniboxItem['intent'] =
+    navAction.kind === 'activate-tab'
+      ? {
+          type: 'activate-tab',
+          tabKey: navAction.tabKey,
+          splitTarget: item.target,
+        }
+      : {
+          type: 'navigate',
+          target: item.target,
+        }
+
+  const subtitle =
+    item.detail !== undefined && item.detail.trim() !== ''
+      ? item.detail.trim()
+      : item.statusLabel
+
+  return {
+    id: `activity-scope:${item.id}`,
+    kind: item.sourceKind === 'conversation' ? 'conversation' : 'resource',
+    scope: 'activity',
+    group: activityBucketToOmniboxGroup(item.bucket),
+    title: item.title,
+    breadcrumb: [item.sourceLabel],
+    ...(subtitle !== '' ? { subtitle } : {}),
+    ...(item.metaText !== undefined ? { metaText: item.metaText } : {}),
+    icon: item.icon,
+    ...(item.openTabKey !== null
+      ? {
+          statusBadge: {
+            label: isActiveTab ? ctx.t('modals.omnibox.status.current') : ctx.t('shell.activity.openCue'),
+            tone: isActiveTab ? ('accent' as const) : ('neutral' as const),
+          },
+          workspaceTabKey: item.openTabKey,
+          ...(isActiveTab ? { workspaceTabActive: true } : {}),
+          ...(isClosableTab ? { workspaceTabClosable: true } : {}),
+        }
+      : {}),
+    workspaceTabStatusTone: item.statusTone,
+    workspaceTabStatusLabel: item.statusLabel,
+    ...(conv !== undefined ? { conv } : {}),
+    activity: {
+      bucket: item.bucket,
+      sourceKind: item.sourceKind,
+      statusTone: item.statusTone,
+      statusLabel: item.statusLabel,
+      sourceLabel: item.sourceLabel,
+      ...(item.detail !== undefined ? { detail: item.detail } : {}),
+      ...(item.updatedAt !== undefined ? { updatedAt: item.updatedAt } : {}),
+      openTabKey: item.openTabKey,
+      ...(item.rootConversationId !== undefined ? { rootConversationId: item.rootConversationId } : {}),
+      ...(item.rootConversationId !== undefined ? { rootTitle: item.title } : {}),
+      ...(item.conversationId !== undefined ? { targetConversationId: item.conversationId } : {}),
+    },
+    affinity:
+      item.sourceKind === 'conversation'
+        ? {
+            surfaces: ['conversation', 'overview'],
+            ...(item.conversationId !== undefined ? { conversationId: item.conversationId } : {}),
+            ...(conv?.profileId !== undefined ? { profileId: conv.profileId } : {}),
+          }
+        : {
+            surfaces: ['screen'],
+            ...(item.pluginId !== undefined ? { pluginId: item.pluginId } : {}),
+            ...(item.screenId !== undefined ? { screenId: item.screenId } : {}),
+          },
+    searchTerms: {
+      primary: dedupeStrings([item.title]),
+      breadcrumb: dedupeStrings([item.sourceLabel]),
+      aliases: dedupeStrings([
+        ...buildStatusSearchAliases(item.statusTone, false, false, item.statusLabel),
+        item.detail,
+        item.metaText,
+        item.pluginId,
+        item.screenId,
+        item.pluginId !== undefined && item.screenId !== undefined
+          ? `${item.pluginId}/${item.screenId}`
+          : undefined,
+        conv?.profileId,
+        conv?.cwd,
+      ]),
+    },
+    intent,
+  }
+}
+
+/** Build ordered 0ms Omnibox items for the dedicated `activity` scope. */
+export function buildGlobalActivityScopeItems(
+  summary: GlobalActivitySummary | undefined,
+  ctx: {
+    conversations: ReadonlyArray<ConversationSummary>
+    workspaceTabs: Pick<WorkspaceTabsControllerState, 'strip' | 'targetByKey'>
+    t: WebMessageTranslator
+  },
+): OmniboxItem[] {
+  if (summary === undefined || summary.items.length === 0) return []
+  return summary.items.map((item) => buildActivityScopeOmniboxItem(item, ctx))
 }

@@ -1,9 +1,14 @@
 /**
  * DOM & integration UI tests for Global Activity Overview:
  * - `GlobalActivityList` (Inbox Zero, adaptive grouping >= 2 buckets & >= 4 items,
- *   desktop split action vs mobile omission, >= 8 frameless search + Esc clear, roving keys);
- * - `GlobalActivityPopover` & `WorkspaceTabBar` (calm 28×28 vs active pill, Overview button,
- *   deep-link navigation vs tab activation, `toggle-activity` shortcut);
+ *   desktop split action vs mobile omission, inline shared `<OmniboxItemPreview>` + Back,
+ *   >= 8 frameless search + Esc clear, roving keys);
+ * - `WorkspaceActivityButton` & `WorkspaceTabBar` (calm 28×28 vs active corner dot,
+ *   clicking opens/closes Omnibox `activity` scope, focus mode hides chrome cleanly);
+ * - `OmniboxModal` `activity` scope (dynamic pill visibility, desktop default-open
+ *   persisted split preview, tree-aware child conversation preview & plugin structured
+ *   card, single-Esc close without mutating pref, `Alt+Shift+A` toggle, live selection
+ *   anchoring, and Overview directory jump);
  * - `MobileWorkspaceTabControls` (2-segment Tabs/Activity switcher, auto-default on 0 tabs +
  *   active items, reset on close, `toggle-activity` shortcut, `.pane-action-label` on New topic);
  * - `MobileBottomNav` (strict 5 destinations + combined `resolveTabsButtonStatusLight` dot);
@@ -42,10 +47,13 @@ const { ScreenFrame, TooltipProvider } = await import('@helmx/ui')
 const { HostStoreProviders } = await import('./helpers/host-store.js')
 const { mountSharedPluginNamespaces } = await import('./helpers/builtin-clients.js')
 const { GlobalActivityList } = await import('../src/shell/GlobalActivityList.js')
-const { GlobalActivityPopover } = await import('../src/shell/GlobalActivityPopover.js')
+const { WorkspaceActivityButton } = await import('../src/shell/WorkspaceActivityButton.js')
 const { WorkspaceTabBar } = await import('../src/shell/WorkspaceTabBar.js')
 const { MobileWorkspaceTabControls } = await import('../src/shell/MobileWorkspaceTabControls.js')
 const { MobileBottomNav } = await import('../src/shell/MobileBottomNav.js')
+const { OmniboxModal } = await import('../src/omnibox/OmniboxModal.js')
+
+const origFetch = globalThis.fetch
 
 const origMatchMedia = window.matchMedia
 const origInnerWidth = window.innerWidth
@@ -161,6 +169,7 @@ describe('global-activity-ui', () => {
     document.body.innerHTML = ''
     window.matchMedia = origMatchMedia
     Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+    globalThis.fetch = origFetch
   })
 
   test('GlobalActivityList renders Inbox Zero, adaptive grouping, desktop split action, and >= 8 frameless search with Esc clear', async () => {
@@ -256,12 +265,57 @@ describe('global-activity-ui', () => {
     await actKey(rowBtns[0]!, 'ArrowDown')
     assert.ok(document.activeElement === rowBtns[1])
     await actKey(rowBtns[1]!, 'ArrowRight')
+    assert.ok((document.activeElement as HTMLElement | null)?.classList.contains('activity-list-preview-btn') === true)
+    await actKey(document.activeElement as HTMLElement, 'ArrowRight')
     assert.ok((document.activeElement as HTMLElement | null)?.classList.contains('activity-list-split-btn') === true)
     await actKey(document.activeElement as HTMLElement, 'ArrowLeft')
+    assert.ok((document.activeElement as HTMLElement | null)?.classList.contains('activity-list-preview-btn') === true)
+    await actKey(document.activeElement as HTMLElement, 'ArrowLeft')
     assert.ok(document.activeElement === rowBtns[1])
+
+    // Inline shared OmniboxItemPreview works inside GlobalActivityList (mobile preview flow)
+    const pluginItem = makeItem({
+      id: 'plugin:builtin:workflow/library:run-1',
+      sourceKind: 'plugin',
+      bucket: 'running',
+      statusTone: 'working',
+      statusLabel: 'Running',
+      title: 'Deploy prod',
+      sourceLabel: 'Workflows',
+      detail: 'Step 2/4: Building image',
+      target: { kind: 'screen', pluginId: 'builtin:workflow', screenId: 'library', params: { tab: 'runs', run: 'run-1' } },
+      tabKey: 'screen:builtin:workflow/library',
+    })
+    const previewHost = await mount(
+      <HostStoreProviders value={store}>
+        <GlobalActivityList
+          summary={makeSummary([pluginItem])}
+          onSelectItem={() => {}}
+          allowSplit={false}
+        />
+      </HostStoreProviders>,
+    )
+    const previewBtn = previewHost.querySelector<HTMLButtonElement>(
+      '[data-activity-preview-btn="plugin:builtin:workflow/library:run-1"]',
+    )!
+    assert.ok(previewBtn !== null)
+    await actClick(previewBtn)
+    await flushMacrotask(0)
+    const inlinePreview = previewHost.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
+    assert.ok(inlinePreview !== null)
+    assert.ok(inlinePreview.classList.contains('is-inline-preview'))
+    assert.ok(inlinePreview.querySelector('[data-testid="omnibox-preview-activity-card"]') !== null)
+    assert.ok(inlinePreview.textContent?.includes('Deploy prod') === true)
+    assert.ok(inlinePreview.textContent?.includes('Step 2/4: Building image') === true)
+    const backBtn = inlinePreview.querySelector<HTMLButtonElement>('.omnibox-preview-back-inline')!
+    assert.ok(backBtn !== null)
+    await actClick(backBtn)
+    await flushMacrotask(0)
+    assert.ok(previewHost.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    assert.ok(previewHost.querySelector('.activity-list-scroll') !== null)
   })
 
-  test('GlobalActivityPopover & WorkspaceTabBar render icon + corner status light, manage keyboard focus, support focus-mode anchor, and deep-link plugin runs', async () => {
+  test('WorkspaceActivityButton & WorkspaceTabBar render icon + corner dot and toggle Omnibox activity scope', async () => {
     setViewport(1280, false)
     const store = makeTestStore({
       localePreference: 'en',
@@ -293,9 +347,9 @@ describe('global-activity-ui', () => {
     assert.equal(trigger.textContent?.trim(), '')
     assert.ok(trigger.querySelector('.workspace-activity-status') === null)
 
-    // Inject active plugin run + blocked conversation -> stays icon-only with corner StatusLight (no text or count)
+    // Inject active plugin run + blocked conversation -> stays icon-only with corner StatusLight
     const internalStore = store as unknown as {
-      getState(): { live: Record<string, unknown>; nav: { primaryTarget: unknown } }
+      getState(): { live: Record<string, unknown>; nav: { primaryTarget: unknown; activeModal: unknown } }
       commit(p: Record<string, unknown>): void
     }
     await act(async () => {
@@ -310,7 +364,7 @@ describe('global-activity-ui', () => {
           pluginDocs: {
             'builtin:workflow/runs-signal': {
               activityItems: [
-                { id: 'run-9', title: 'Deploy prod', statusTone: 'working', statusLabel: 'Running' },
+                { id: 'run-9', title: 'Deploy prod', statusTone: 'working', statusLabel: 'Running', subtitle: 'Step 3/5' },
               ],
             },
           },
@@ -323,76 +377,32 @@ describe('global-activity-ui', () => {
     assert.equal(activeTrigger.getAttribute('data-status-tone'), 'blocked')
     assert.equal(activeTrigger.textContent?.trim(), '')
     assert.ok(activeTrigger.querySelector('.workspace-activity-status') !== null)
-    assert.ok(activeTrigger.querySelector('.workspace-activity-label') === null)
-    assert.ok(activeTrigger.querySelector('.workspace-activity-count') === null)
 
-    // Test inline popover toggle via `helmx:shortcut` (`toggle-activity`):
-    // opening moves focus directly to the first activity item (NOT header Overview button),
-    // ArrowDown navigates rows immediately, and second toggle restores prior focus.
-    const popHost = await mount(
+    // Clicking button opens Omnibox directly on `activity` scope; clicking again closes it
+    await actClick(activeTrigger)
+    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
+    assert.ok(activeTrigger.classList.contains('is-open'))
+    await actClick(activeTrigger)
+    assert.equal(store.getActiveModal(), null)
+
+    // Standalone WorkspaceActivityButton mirrors open state cleanly
+    await mount(
       <HostStoreProviders value={store}>
         <TooltipProvider>
-          <input data-testid="prior-composer" />
-          <GlobalActivityPopover inline />
+          <WorkspaceActivityButton />
         </TooltipProvider>
       </HostStoreProviders>,
     )
-    const priorInput = popHost.querySelector<HTMLInputElement>('[data-testid="prior-composer"]')!
-    priorInput.focus()
-    assert.ok(popHost.querySelector('[data-testid="global-activity-popover"]') === null)
-    let claimed = false
+    const standaloneBtn = document.querySelector<HTMLButtonElement>('[data-testid="workspace-activity-trigger"]')!
+    assert.ok(standaloneBtn !== null)
+    await actClick(standaloneBtn)
+    assert.deepEqual(store.getActiveModal(), { kind: 'command-palette', initialScope: 'activity' })
+
+    // Focus mode hides WorkspaceTabBar cleanly (Alt+Shift+A is handled globally in use-global-shortcuts)
     await act(async () => {
-      const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary' }
-      const ev = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail, cancelable: true })
-      window.dispatchEvent(ev)
-      claimed = ev.defaultPrevented
+      store.actions.setActiveModal(null)
+      store.actions.setFocusMode(true)
     })
-    await flushMacrotask(0)
-    assert.equal(claimed, true)
-
-    const popover = popHost.querySelector<HTMLElement>('[data-testid="global-activity-popover"]')!
-    assert.ok(popover !== null)
-    assert.ok(popover.textContent?.includes('Global activity') === true)
-    assert.ok(popover.textContent?.includes('Overview') === true)
-    const popItems = [...popover.querySelectorAll<HTMLButtonElement>('.activity-list-item')]
-    assert.equal(popItems.length, 2)
-    assert.ok(document.activeElement === popItems[0], 'opening popover focuses first activity item, not Overview')
-    await actKey(popItems[0]!, 'ArrowDown')
-    assert.ok(document.activeElement === popItems[1], 'ArrowDown immediately advances to second activity item')
-
-    // Second toggle closes popover and restores focus to prior input
-    await act(async () => {
-      const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary' }
-      window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail, cancelable: true }))
-    })
-    await flushMacrotask(0)
-    assert.ok(popHost.querySelector('[data-testid="global-activity-popover"]') === null)
-    assert.ok(document.activeElement === priorInput, 'dismissing popover restores prior focus')
-
-    // Re-open and click plugin run to verify deep-linking
-    await act(async () => {
-      const detail: HelmxShortcutDetail = { action: 'toggle-activity', panel: 'primary', source: 'palette' }
-      window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
-    })
-    await flushMacrotask(0)
-
-    const reopenedPopover = popHost.querySelector<HTMLElement>('[data-testid="global-activity-popover"]')!
-    const wfRowBtn = reopenedPopover.querySelector<HTMLButtonElement>(
-      '[data-activity-id="plugin:builtin:workflow/library:run-9"] .activity-list-item',
-    )!
-    assert.ok(wfRowBtn !== null)
-    await actClick(wfRowBtn)
-    await flushMacrotask(0)
-
-    assert.ok(popHost.querySelector('[data-testid="global-activity-popover"]') === null)
-    assert.deepEqual(internalStore.getState().nav.primaryTarget, {
-      kind: 'screen',
-      pluginId: 'builtin:workflow',
-      screenId: 'library',
-      params: { tab: 'runs', run: 'run-9' },
-    })
-
-    // Focus mode hides WorkspaceTabBar chrome but keeps floating anchor alive for toggle-activity
     const focusHost = await mount(
       <HostStoreProviders value={store}>
         <TooltipProvider>
@@ -400,26 +410,201 @@ describe('global-activity-ui', () => {
         </TooltipProvider>
       </HostStoreProviders>,
     )
-    await act(async () => {
-      store.actions.setFocusMode(true)
-    })
     assert.ok(focusHost.querySelector('.workspace-tab-bar') === null)
-    assert.ok(focusHost.querySelector('.workspace-activity-floating-anchor') !== null)
-    let focusModeClaimed = false
-    await act(async () => {
-      const ev = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', {
-        detail: { action: 'toggle-activity', panel: 'primary' },
-        cancelable: true,
-      })
-      window.dispatchEvent(ev)
-      focusModeClaimed = ev.defaultPrevented
-    })
-    await flushMacrotask(0)
-    assert.equal(focusModeClaimed, true)
-    assert.ok(document.querySelector('[data-testid="global-activity-popover"]') !== null)
     await act(async () => {
       store.actions.setFocusMode(false)
     })
+  })
+
+  test('OmniboxModal activity scope supports dynamic pill visibility, tree-aware & plugin preview, single-Esc close, persisted preview pref, Alt+Shift+A toggle, and live anchor stability', async () => {
+    setViewport(1280, false)
+    const fetchedUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      fetchedUrls.push(url)
+      if (url.includes('/api/conversations/20?limit=8')) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              { id: 'e1', kind: 'pi.user', data: { text: 'Run integration checks' } },
+              { id: 'e2', kind: 'pi.assistant', model: [{ content: 'Blocked awaiting approval for schema drop.' }] },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ items: [], failedPlugins: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    // 1. When 0 activities exist and opened via Mod+K (`all` scope), `activity` pill is hidden
+    const quietStore = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 })],
+      profiles: DEFAULT_PROFILES,
+    })
+    activeStore = quietStore
+    let closeCount = 0
+    await mount(
+      <HostStoreProviders value={quietStore}>
+        <TooltipProvider>
+          <OmniboxModal onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    assert.ok(document.querySelector('[data-omnibox-scope="activity"]') === null, 'activity scope pill hides at 0 count')
+
+    // Opening explicitly on `activity` scope at 0 count shows All quiet + Overview action without split preview
+    await mount(
+      <HostStoreProviders value={quietStore}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    assert.ok(document.querySelector('[data-omnibox-scope="activity"]') !== null)
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    assert.ok(document.body.textContent?.includes('All quiet') === true)
+    assert.ok(document.body.textContent?.includes('Overview') === true)
+
+    // 2. Active items: root conversation #2 with blocked child #20 + running workflow plugin item
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+        makeConversation(2, { title: 'Root migration task', status: 'idle', updatedAt: 200 }),
+        makeConversation(20, {
+          title: 'Child worker',
+          parentConversationId: 2,
+          status: 'blocked',
+          pendingAskCount: 1,
+          updatedAt: 250,
+          profileId: 'coder',
+          cwd: '/repo/app',
+        }),
+      ],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' })],
+      uiContributions: WORKFLOW_UI,
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          activityItems: [
+            { id: 'run-9', title: 'Deploy prod', statusTone: 'working', statusLabel: 'Running', subtitle: 'Step 3/5: Smoke tests' },
+          ],
+        },
+      },
+    })
+    activeStore = store
+
+    closeCount = 0
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(20)
+
+    // Desktop activity scope auto-opens split preview and fetches focused child conversation #20
+    const preview = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
+    assert.ok(preview !== null, 'desktop activity scope auto-opens split preview')
+    assert.ok(preview.querySelector('[data-testid="omnibox-preview-activity-banner"]') !== null)
+    assert.ok(preview.textContent?.includes('Focused sub-conversation #20') === true)
+    assert.ok(preview.textContent?.includes('Blocked awaiting approval for schema drop.') === true)
+    assert.ok(fetchedUrls.some((u) => u.includes('/api/conversations/20?limit=8')))
+
+    // Overview directory action is attached on the first activity section header
+    assert.ok(document.querySelector('[data-omnibox-directory-btn="true"]')?.textContent?.includes('Overview') === true)
+
+    // Live background error inserted ABOVE row 0 does NOT hijack the pinned preview of conv #2
+    const internalStore = store as unknown as {
+      getState(): { live: Record<string, unknown> }
+      commit(p: Record<string, unknown>): void
+    }
+    await act(async () => {
+      const prevLive = internalStore.getState().live
+      internalStore.commit({
+        live: {
+          ...prevLive,
+          conversations: [
+            makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+            makeConversation(2, { title: 'Root migration task', status: 'idle', updatedAt: 200 }),
+            makeConversation(20, {
+              title: 'Child worker',
+              parentConversationId: 2,
+              status: 'blocked',
+              pendingAskCount: 1,
+              updatedAt: 250,
+              profileId: 'coder',
+              cwd: '/repo/app',
+            }),
+            makeConversation(3, { title: 'Urgent crash', status: 'error', updatedAt: 500 }),
+          ],
+        },
+      })
+    })
+    await flushMacrotask(10)
+    assert.ok(
+      document.querySelector('[data-testid="omnibox-item-preview"]')?.textContent?.includes('Root migration task') === true,
+      'live insertion at top must keep preview anchored to the item currently being read',
+    )
+
+    // ArrowDown to plugin activity item renders structured plugin preview card
+    const input = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    await actKey(input, 'ArrowDown')
+    await flushMacrotask(10)
+    const pluginPreview = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
+    assert.ok(pluginPreview.querySelector('[data-testid="omnibox-preview-activity-card"]') !== null)
+    assert.ok(pluginPreview.textContent?.includes('Deploy prod') === true)
+    assert.ok(pluginPreview.textContent?.includes('Step 3/5: Smoke tests') === true)
+    assert.ok(pluginPreview.textContent?.includes('Workflows') === true)
+
+    // Single Esc in desktop activity scope closes modal directly WITHOUT mutating persisted preview pref
+    await actKey(input, 'Escape')
+    await flushMacrotask(0)
+    assert.equal(closeCount, 1)
+
+    // Remount confirms persisted preview pref stayed true; toggling Alt+P persists false across remount
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(10)
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') !== null)
+    const input2 = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    await actKey(input2, 'p', { code: 'KeyP', altKey: true })
+    await flushMacrotask(0)
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+
+    // Alt+Shift+A inside activity scope closes the modal
+    await actKey(input2, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
+    await flushMacrotask(0)
+    assert.equal(closeCount, 2)
+
+    // Remount verifies persisted false preference is remembered; Alt+Shift+A from `all` switches to `activity`
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    const input3 = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    await actKey(input3, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
+    await flushMacrotask(0)
+    assert.equal(
+      document.querySelector('[data-omnibox-scope="activity"]')?.getAttribute('data-state'),
+      'active',
+    )
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null, 'persisted off pref respected')
   })
 
   test('MobileWorkspaceTabControls switches Tabs / Activity modes, auto-opens Activity on 0 tabs + activity, and MobileBottomNav combines unviewed dot', async () => {

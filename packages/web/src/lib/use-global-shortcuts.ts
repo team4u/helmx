@@ -375,9 +375,10 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           cancelable: true,
         })
         window.dispatchEvent(claimEvent)
-        if (claimEvent.defaultPrevented) {
-          event.preventDefault()
-          store.navActions.clearEscAbortPrompt()
+        event.preventDefault()
+        store.navActions.clearEscAbortPrompt()
+        if (!claimEvent.defaultPrevented) {
+          store.navActions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
         }
         return
       }

@@ -96,6 +96,7 @@ export interface OmniboxDomainBuildContext {
   onInvokePluginCommand: (cmd: QualifiedCommand) => void
   openTargetRaw: (target: string) => void
   openShortcuts: () => void
+  openActivity?: () => void
   toggleSidebarCollapsed?: () => void
   toggleTheme: () => void
   setLocalePreference?: (pref: LocalePreference) => void

@@ -222,6 +222,12 @@
   background: var(--bg-subtle);
   min-height: 0;
 }
+.omnibox-item-preview.is-inline-preview {
+  flex: 1 1 auto;
+  max-width: none;
+  min-width: 0;
+  border-left: none;
+}
 .omnibox-item-preview-header {
   display: flex;
   align-items: center;
@@ -245,6 +251,7 @@
 .omnibox-item-preview-meta { font-size: 11.5px; color: var(--fg-muted); flex-shrink: 0; }
 .omnibox-item-preview-close-wrap { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .omnibox-preview-back-mobile { display: none; }
+.omnibox-preview-back-inline { display: inline-flex; }
 .omnibox-item-preview-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -330,6 +337,89 @@
   overflow: hidden;
 }
 .omnibox-preview-models { display: flex; flex-wrap: wrap; gap: 4px; }
+.omnibox-preview-activity-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
+.omnibox-preview-activity-status-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  min-width: 0;
+}
+.omnibox-preview-activity-status-text {
+  font-weight: 500;
+  color: var(--fg);
+}
+.omnibox-preview-activity-time {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--fg-muted);
+}
+.omnibox-preview-activity-detail {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.omnibox-preview-activity-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.omnibox-preview-activity-kv {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.omnibox-preview-activity-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  min-width: 0;
+}
+.omnibox-preview-activity-kv-row dt {
+  color: var(--fg-muted);
+  flex-shrink: 0;
+}
+.omnibox-preview-activity-kv-row dd {
+  margin: 0;
+  color: var(--fg);
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.omnibox-preview-activity-status-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.omnibox-preview-activity-detail-box {
+  padding: 8px 10px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+}
 .omnibox-item-preview-actions {
   display: flex;
   flex-wrap: wrap;

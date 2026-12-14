@@ -44,9 +44,9 @@ import {
   SPLIT_NARROW_MAX_WIDTH,
 } from '../lib/types.js'
 import { useMaxWidthMediaQuery, useMinWidthMediaQuery } from '../lib/use-media-query.js'
-import { GlobalActivityPopover } from './GlobalActivityPopover.js'
 import { formatAltShiftShortcut, formatModShiftShortcut, formatModShortcut } from './shortcuts-model.js'
 import { SplitOpenMenu } from './SplitOpenMenu.js'
+import { WorkspaceActivityButton } from './WorkspaceActivityButton.js'
 import {
   buildWorkspaceTabGroups,
   resolvePrimaryNewTopicProfileId,
@@ -226,7 +226,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     if (rightOpen) {
       return (
         <div className="workspace-tab-split-controls">
-          <GlobalActivityPopover />
+          <WorkspaceActivityButton />
           {focusButton}
         </div>
       )
@@ -236,7 +236,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       const tooltip = t('shell.split.expandRightWithShortcut', { shortcut: modJ })
       return (
         <div className="workspace-tab-split-controls">
-          <GlobalActivityPopover />
+          <WorkspaceActivityButton />
           <Tooltip content={tooltip} side="bottom">
             <IconButton
               variant="ghost"
@@ -255,7 +255,7 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
     }
     return (
       <div className="workspace-tab-split-controls">
-        <GlobalActivityPopover />
+        <WorkspaceActivityButton />
         <SplitOpenMenu
           triggerIcon="panel-right"
           triggerLabel={t('shell.split.openPicker')}
@@ -291,9 +291,6 @@ export function WorkspaceTabBar({ className }: WorkspaceTabBarProps): ReactNode 
       rightMaximized: rightOpen && rightMaximized && isInlineRightStage,
     })
   ) {
-    if (!isMobileViewport && !homeLandingPending) {
-      return <GlobalActivityPopover floatingAnchorOnly />
-    }
     return null
   }
 

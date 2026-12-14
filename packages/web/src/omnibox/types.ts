@@ -13,7 +13,7 @@ import type {
 } from '@helmx/protocol/browser'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 
-export const OMNIBOX_SCOPES = ['all', 'tabs', 'conversations', 'pages', 'commands'] as const
+export const OMNIBOX_SCOPES = ['all', 'activity', 'tabs', 'conversations', 'pages', 'commands'] as const
 export type OmniboxScope = (typeof OMNIBOX_SCOPES)[number]
 export type DedicatedOmniboxScope = Exclude<OmniboxScope, 'all'>
 
@@ -28,6 +28,9 @@ export type OmniboxKind =
 
 export type OmniboxGroupKey =
   | 'top-hit'
+  | 'activity-needs'
+  | 'activity-done'
+  | 'activity-running'
   | 'open-tabs'
   | 'closed-tabs'
   | 'surface-context'
@@ -163,6 +166,20 @@ export interface OmniboxProviderModelHint {
   name: string
 }
 
+export interface OmniboxActivityMeta {
+  readonly bucket: 'needs_attention' | 'unread_done' | 'running'
+  readonly sourceKind: 'conversation' | 'plugin'
+  readonly statusTone: Exclude<StatusLightTone, 'aborted' | 'pending' | 'idle'>
+  readonly statusLabel: string
+  readonly sourceLabel: string
+  readonly detail?: string
+  readonly updatedAt?: number
+  readonly openTabKey: string | null
+  readonly rootConversationId?: number
+  readonly rootTitle?: string
+  readonly targetConversationId?: number
+}
+
 /**
  * Declarative intent swap for single-entity dedup items (e.g., Profiles,
  * screen-bearing Plugins) when browsing the Pages scope or querying with
@@ -234,6 +251,8 @@ export interface OmniboxItem {
   workspaceTabMruRank?: number
   /** Deduplicated subtitle used inside grouped `tabs` sections (omits redundant app prefix). */
   groupedSubtitle?: string
+  /** Structured Global Activity metadata (powers `activity` scope bucketing & tree/plugin preview). */
+  activity?: OmniboxActivityMeta
 }
 
 export interface OmniboxTabGroupBucket {

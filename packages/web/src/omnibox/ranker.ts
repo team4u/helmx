@@ -66,6 +66,8 @@ const DEFAULT_ASYNC_SECTION_ORDER: ReadonlyArray<'resources' | 'files' | 'messag
 export interface BuildOmniboxViewInput {
   query: string
   scope: OmniboxScope
+  /** Synchronous 0ms Global Activity items ordered by `needs_attention > unread_done > running`. */
+  activityItems?: ReadonlyArray<OmniboxItem>
   /** Synchronous 0ms open workspace tabs in stable `strip.tabs` order (carrying `workspaceTabMruRank`). */
   openTabItems?: ReadonlyArray<OmniboxItem>
   /** Synchronous 0ms recently closed persistable workspace tabs (most recent first). */
@@ -110,6 +112,8 @@ export interface BuildOmniboxViewInput {
   formatFilterToSurfaceLabel?: (label: string) => string
   /** Label for the dedicated Conversations scope jump action to `#/overview?sp.q=<query>`. */
   formatOverviewFilterLabel?: () => string
+  /** Label for the `activity` scope jump action to `#/overview`. */
+  formatActivityOverviewLabel?: () => string
 }
 
 export interface BuildOmniboxViewResult {
@@ -468,10 +472,57 @@ function pickExactTopHitSection(
   }
 }
 
+const ACTIVITY_GROUP_ORDER: ReadonlyArray<'activity-needs' | 'activity-done' | 'activity-running'> = [
+  'activity-needs',
+  'activity-done',
+  'activity-running',
+]
+
+function buildActivityBucketSections(
+  items: ReadonlyArray<OmniboxItem>,
+  overviewAction?: OmniboxSection['directoryAction'],
+): OmniboxSection[] {
+  if (items.length === 0) return []
+  const byGroup = new Map<'activity-needs' | 'activity-done' | 'activity-running', OmniboxItem[]>([
+    ['activity-needs', []],
+    ['activity-done', []],
+    ['activity-running', []],
+  ])
+  for (const item of items) {
+    const key =
+      item.group === 'activity-needs' || item.group === 'activity-done' || item.group === 'activity-running'
+        ? item.group
+        : item.activity?.bucket === 'needs_attention'
+          ? 'activity-needs'
+          : item.activity?.bucket === 'unread_done'
+            ? 'activity-done'
+            : 'activity-running'
+    byGroup.get(key)!.push(item)
+  }
+  const out: OmniboxSection[] = []
+  let attachedOverview = false
+  for (const key of ACTIVITY_GROUP_ORDER) {
+    const bucketItems = byGroup.get(key)!
+    if (bucketItems.length === 0) continue
+    const directoryAction = !attachedOverview ? overviewAction : undefined
+    if (directoryAction !== undefined) attachedOverview = true
+    out.push({
+      key,
+      zone: 'sync',
+      items: bucketItems,
+      count: bucketItems.length,
+      totalCount: bucketItems.length,
+      ...(directoryAction !== undefined ? { directoryAction } : {}),
+    })
+  }
+  return out
+}
+
 function appendDedicatedScopeSections(
   sections: OmniboxSection[],
   scope: Exclude<OmniboxScope, 'all'>,
   pools: {
+    activity: ReadonlyArray<ScoredItem>
     openTabs: ReadonlyArray<ScoredItem>
     closedTabs: ReadonlyArray<ScoredItem>
     pages: ReadonlyArray<ScoredItem>
@@ -485,6 +536,7 @@ function appendDedicatedScopeSections(
   },
   limits: { sync: number; async: number; useSlicedTotalCount: boolean },
   overviewDirectoryAction?: OmniboxSection['directoryAction'],
+  activityOverviewAction?: OmniboxSection['directoryAction'],
 ): boolean {
   let truncated = false
   const pushScored = (
@@ -512,7 +564,11 @@ function appendDedicatedScopeSections(
     })
   }
 
-  if (scope === 'tabs') {
+  if (scope === 'activity') {
+    const sliced = pools.activity.slice(0, limits.sync).map((s) => s.item)
+    if (pools.activity.length > sliced.length) truncated = true
+    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
+  } else if (scope === 'tabs') {
     pushScored('open-tabs', pools.openTabs)
     pushScored('closed-tabs', pools.closedTabs)
   } else if (scope === 'pages') {
@@ -557,6 +613,14 @@ function buildEmptyStateView(
   effectiveContextOnly: boolean,
   frecencyEntries: ReadonlyArray<FrecencyEntry>,
 ): BuildOmniboxViewResult {
+  const activityItems = deduplicateById(input.activityItems ?? [])
+  const activityOverviewAction: OmniboxSection['directoryAction'] =
+    activeSurface?.kind !== 'overview' && input.formatActivityOverviewLabel !== undefined
+      ? {
+          label: input.formatActivityOverviewLabel(),
+          target: { kind: 'overview' },
+        }
+      : undefined
   const openTabItems = deduplicateById(input.openTabItems ?? [])
   const closedTabItems = deduplicateById(input.closedTabItems ?? [])
   const sortedSuggestEntries = sortPluginHitsByAffinityAndScore(
@@ -570,6 +634,7 @@ function buildEmptyStateView(
   if (effectiveContextOnly && activeSurface !== undefined) {
     const onSurface = (item: OmniboxItem) =>
       computeItemSurfaceAffinity(item, activeSurface) !== 'none'
+    const surfaceActivityItems = activityItems.filter(onSurface)
     const surfaceOpenTabs = openTabItems.filter(onSurface)
     const surfaceClosedTabs = closedTabItems.filter(onSurface)
     const surfaceContextCmds = deduplicateById(input.contextItems.filter(onSurface))
@@ -619,6 +684,7 @@ function buildEmptyStateView(
 
     const scopeCounts: OmniboxScopeCounts = {
       all: surfaceContextCmds.length + allContextualSlice.length,
+      activity: surfaceActivityItems.length,
       tabs: surfaceOpenTabs.length,
       pages: pagesPool.length,
       commands: commandsPool.length,
@@ -633,6 +699,10 @@ function buildEmptyStateView(
       pushSimpleSection(sections, 'surface-context', 'sync', allContextualSlice, {
         decoration: buildSurfaceSectionDecoration(input, false),
       })
+    } else if (parsed.effectiveScope === 'activity') {
+      const sliced = surfaceActivityItems.slice(0, contextSyncLimit)
+      hasMoreLocal = surfaceActivityItems.length > sliced.length
+      sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
     } else if (parsed.effectiveScope === 'tabs') {
       sections.push(...buildGroupedOpenTabSections(surfaceOpenTabs, input.tabGroups))
       pushSimpleSection(sections, 'closed-tabs', 'sync', surfaceClosedTabs)
@@ -700,6 +770,7 @@ function buildEmptyStateView(
       recentCombined.length +
       visibleEmptyClosedTabs.length +
       quickCombined.length,
+    activity: activityItems.length,
     tabs: openTabItems.length,
     pages: input.pageItems.length,
     commands: allCommandItems.length,
@@ -723,6 +794,10 @@ function buildEmptyStateView(
       ...(closedTabItems.length > visibleEmptyClosedTabs.length ? { viewAllScope: 'tabs' as const } : {}),
     })
     pushSimpleSection(sections, 'quick', 'sync', quickCombined)
+  } else if (parsed.effectiveScope === 'activity') {
+    const sliced = activityItems.slice(0, syncLimit)
+    hasMoreLocal = activityItems.length > sliced.length
+    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
   } else if (parsed.effectiveScope === 'tabs') {
     sections.push(...buildGroupedOpenTabSections(openTabItems, input.tabGroups))
     pushSimpleSection(sections, 'closed-tabs', 'sync', closedTabItems)
@@ -770,6 +845,14 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     return buildEmptyStateView(input, parsed, activeSurface, effectiveContextOnly, frecencyEntries)
   }
 
+  const activityItems = deduplicateById(input.activityItems ?? [])
+  const activityOverviewAction: OmniboxSection['directoryAction'] =
+    activeSurface?.kind !== 'overview' && input.formatActivityOverviewLabel !== undefined
+      ? {
+          label: input.formatActivityOverviewLabel(),
+          target: { kind: 'overview' },
+        }
+      : undefined
   const openTabItems = deduplicateById(input.openTabItems ?? [])
   const closedTabItems = deduplicateById(input.closedTabItems ?? [])
   const frecencyById = indexFrecencyEntries(frecencyEntries)
@@ -816,6 +899,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     return scored.sort(compareScoredSync)
   }
 
+  const allScoredActivity = scoreList(activityItems, null)
   const allScoredOpenTabs = scoreList(openTabItems, null)
   const allScoredClosedTabs = scoreList(closedTabItems, null)
   const allScoredPages = scoreList(input.pageItems, pageSwapOpts)
@@ -966,6 +1050,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
   if (effectiveContextOnly && activeSurface !== undefined) {
     const keepAffinity = <T extends { affinity: OmniboxAffinityLevel }>(list: ReadonlyArray<T>) =>
       list.filter((entry) => entry.affinity !== 'none')
+    const filteredActivity = keepAffinity(allScoredActivity)
     const filteredOpenTabs = keepAffinity(allScoredOpenTabs)
     const filteredClosedTabs = keepAffinity(allScoredClosedTabs)
     const filteredPages = keepAffinity(allScoredPages)
@@ -990,6 +1075,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
     const conversationsTotal = filteredConversations.length + filteredMessages.length
     const scopeCounts: OmniboxScopeCounts = {
       all: pagesTotal + commandsTotal + conversationsTotal,
+      activity: filteredActivity.length,
       tabs: filteredOpenTabs.length + filteredClosedTabs.length,
       pages: pagesTotal,
       commands: commandsTotal,
@@ -1050,6 +1136,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         sections,
         parsed.effectiveScope,
         {
+          activity: filteredActivity,
           openTabs: filteredOpenTabs,
           closedTabs: filteredClosedTabs,
           pages: filteredPages,
@@ -1063,6 +1150,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         },
         { sync: contextSyncLimit, async: contextAsyncLimit, useSlicedTotalCount: true },
         overviewDirectoryAction,
+        activityOverviewAction,
       )
     }
     return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
@@ -1090,6 +1178,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       conversationsTotal +
       extraNonCanonicalOpenTabCount +
       extraNonCanonicalClosedTabCount,
+    activity: allScoredActivity.length,
     tabs: allScoredOpenTabs.length + allScoredClosedTabs.length,
     pages: pagesTotal,
     commands: commandsTotal,
@@ -1299,6 +1388,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       sections,
       parsed.effectiveScope,
       {
+        activity: allScoredActivity,
         openTabs: allScoredOpenTabs,
         closedTabs: allScoredClosedTabs,
         pages: allScoredPages,
@@ -1316,6 +1406,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         useSlicedTotalCount: false,
       },
       overviewDirectoryAction,
+      activityOverviewAction,
     )
   }
 

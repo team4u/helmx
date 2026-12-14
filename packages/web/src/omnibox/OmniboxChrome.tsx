@@ -39,6 +39,7 @@ export interface OmniboxHeaderProps {
   surfaceIcon?: string
   onClearContextOnly: () => void
   splitMode?: boolean
+  effectiveScope?: OmniboxScope
 }
 
 export function OmniboxHeader({
@@ -56,13 +57,16 @@ export function OmniboxHeader({
   surfaceIcon,
   onClearContextOnly,
   splitMode = false,
+  effectiveScope = 'all',
 }: OmniboxHeaderProps): React.JSX.Element {
   const { t } = useWebLocale()
   const placeholder = splitMode
     ? t('modals.palette.splitModePlaceholder')
     : contextOnly && !contextSuspended && surfaceLabel !== ''
       ? t('modals.omnibox.contextSearchPlaceholder', { label: surfaceLabel })
-      : t('modals.palette.searchPlaceholder')
+      : effectiveScope === 'activity'
+        ? t('shell.activity.searchPlaceholder')
+        : t('modals.palette.searchPlaceholder')
 
   return (
     <div className="palette-header">
@@ -136,6 +140,7 @@ export function OmniboxHeader({
 export interface OmniboxScopeBarProps {
   effectiveScope: OmniboxScope
   scopeCounts: OmniboxScopeCounts
+  visibleScopes?: ReadonlyArray<OmniboxScope>
   onSelectScope: (scope: OmniboxScope) => void
   contextOnly?: boolean
   canFilterToSurface?: boolean
@@ -150,6 +155,7 @@ export interface OmniboxScopeBarProps {
 export function OmniboxScopeBar({
   effectiveScope,
   scopeCounts,
+  visibleScopes = OMNIBOX_SCOPES,
   onSelectScope,
   contextOnly = false,
   canFilterToSurface = false,
@@ -181,7 +187,7 @@ export function OmniboxScopeBar({
         }}
       >
         <TabsList scrollable aria-label={t('modals.omnibox.scope.aria')}>
-          {OMNIBOX_SCOPES.map((scope) => (
+          {visibleScopes.map((scope) => (
             <TabsTrigger key={scope} value={scope} data-omnibox-scope={scope}>
               <span>{t(omniboxScopeLabelKey(scope))}</span>
               <TabCount>{scopeCounts[scope]}</TabCount>

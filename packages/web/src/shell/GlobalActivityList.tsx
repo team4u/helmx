@@ -1,13 +1,15 @@
 /**
- * Shared Global Activity list UI (`@helmx/web`), mounted identically inside:
- * - Desktop `<GlobalActivityPopover>` (`allowSplit={true}`, `autoFocusSearch={true}`)
- * - Mobile `<TabSwitcherDialog>` Activity segment (`allowSplit={false}`, `autoFocusSearch={false}`)
+ * Mobile Global Activity list UI (`@helmx/web`), mounted inside the mobile
+ * `<TabSwitcherDialog>` Activity segment (desktop Global Activity lives
+ * directly inside `<OmniboxModal>`'s `activity` scope).
  *
  * Follows Helmx UI HIG strictly:
  * - Adaptive bucket headers (`needs_attention` > `unread_done` > `running`) only when
  *   `>= 2` buckets and `>= 4` items are visible;
  * - Right-aligned `<StatusLight>` at a constant distance from the row edge;
- * - Sibling desktop split `<IconButton>` (zero nested interactive elements);
+ * - Optional inline preview (`allowPreview={true}`) reusing `<OmniboxItemPreview>`
+ *   with a Back button so mobile shares the exact same conversation/plugin preview;
+ * - Sibling trailing action `<IconButton>`s (zero nested interactive elements);
  * - Composite `:has(.activity-list-item:focus-visible)` focus delegation and
  *   `useArrowItemNavigation` roving keyboard support;
  * - Frameless `<SearchBox>` only when `items.length >= searchThreshold` (default `8`),
@@ -32,10 +34,13 @@ import {
   useArrowItemNavigation,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import type {
-  GlobalActivityGroup,
-  GlobalActivityItem,
-  GlobalActivitySummary,
+import { useConversations, useWorkspaceTabs } from '../lib/store-context.js'
+import { OmniboxItemPreview } from '../omnibox/OmniboxItemPreview.js'
+import {
+  buildActivityScopeOmniboxItem,
+  type GlobalActivityGroup,
+  type GlobalActivityItem,
+  type GlobalActivitySummary,
 } from './activity-model.js'
 import { isModModifier } from './shortcuts-model.js'
 
@@ -43,6 +48,7 @@ export interface GlobalActivityListProps {
   summary: GlobalActivitySummary
   onSelectItem: (item: GlobalActivityItem, options?: { split?: boolean }) => void
   allowSplit?: boolean
+  allowPreview?: boolean
   autoFocusSearch?: boolean
   searchThreshold?: number
   className?: string
@@ -72,15 +78,21 @@ function matchesActivityQuery(item: GlobalActivityItem, normalizedQuery: string)
 function GlobalActivityRow({
   item,
   allowSplit,
+  allowPreview,
   onSelectItem,
+  onPreviewItem,
   openCueLabel,
   splitActionLabel,
+  previewActionLabel,
 }: {
   item: GlobalActivityItem
   allowSplit: boolean
+  allowPreview: boolean
   onSelectItem: (item: GlobalActivityItem, options?: { split?: boolean }) => void
+  onPreviewItem: (item: GlobalActivityItem) => void
   openCueLabel: string
   splitActionLabel: string
+  previewActionLabel: string
 }): ReactNode {
   const navHandlers = createNavigableItemHandlers({
     onOpen: () => onSelectItem(item),
@@ -130,6 +142,18 @@ function GlobalActivityRow({
           />
         </span>
       </button>
+      {allowPreview && (
+        <IconButton
+          variant="ghost"
+          size="xs"
+          icon={<HelmxIcon name="eye" size={12} />}
+          className="activity-list-preview-btn"
+          data-activity-preview-btn={item.id}
+          aria-label={previewActionLabel}
+          title={previewActionLabel}
+          onClick={() => onPreviewItem(item)}
+        />
+      )}
       {allowSplit && (
         <IconButton
           variant="ghost"
@@ -149,13 +173,39 @@ export function GlobalActivityList({
   summary,
   onSelectItem,
   allowSplit = false,
+  allowPreview = true,
   autoFocusSearch = false,
   searchThreshold = 8,
   className,
 }: GlobalActivityListProps): ReactNode {
   const { t } = useWebLocale()
+  const conversations = useConversations()
+  const workspaceTabs = useWorkspaceTabs()
   const [query, setQuery] = useState('')
+  const [previewItemId, setPreviewItemId] = useState<string | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+
+  const previewActivityItem = useMemo(
+    () => (previewItemId !== null ? summary.items.find((item) => item.id === previewItemId) ?? null : null),
+    [previewItemId, summary.items],
+  )
+  const previewOmniboxItem = useMemo(
+    () =>
+      previewActivityItem !== null
+        ? buildActivityScopeOmniboxItem(previewActivityItem, {
+            conversations,
+            workspaceTabs,
+            t,
+          })
+        : null,
+    [previewActivityItem, conversations, workspaceTabs, t],
+  )
+
+  useEffect(() => {
+    if (previewItemId !== null && previewActivityItem === null) {
+      setPreviewItemId(null)
+    }
+  }, [previewItemId, previewActivityItem])
 
   const showSearch = summary.items.length >= searchThreshold
   const normalizedQuery = query.trim().toLowerCase()
@@ -193,13 +243,22 @@ export function GlobalActivityList({
 
   const showGroupHeaders = visibleGroups.length >= 2 && visibleItems.length >= 4
 
+  const rowActionSelector =
+    allowPreview && allowSplit
+      ? '.activity-list-preview-btn, .activity-list-split-btn'
+      : allowPreview
+        ? '.activity-list-preview-btn'
+        : allowSplit
+          ? '.activity-list-split-btn'
+          : undefined
+
   const arrowNav = useArrowItemNavigation<HTMLDivElement>({
     itemSelector: '.activity-list-item',
     rowSelector: '.activity-list-row',
-    ...(allowSplit ? { rowActionSelector: '.activity-list-split-btn' } : {}),
+    ...(rowActionSelector !== undefined ? { rowActionSelector } : {}),
     orientation: 'vertical',
     roving: true,
-    enabled: visibleItems.length > 0,
+    enabled: visibleItems.length > 0 && previewOmniboxItem === null,
   })
 
   const handleSearchKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>): void => {
@@ -275,6 +334,29 @@ export function GlobalActivityList({
 
   const openCueLabel = t('shell.activity.openCue')
 
+  if (previewActivityItem !== null && previewOmniboxItem !== null) {
+    return (
+      <div
+        className={className ? `activity-list-root ${className}` : 'activity-list-root'}
+        data-testid="global-activity-list"
+      >
+        <OmniboxItemPreview
+          key={previewOmniboxItem.id}
+          item={previewOmniboxItem}
+          searchText={query}
+          t={t}
+          allowSplit={allowSplit}
+          alwaysShowBack
+          onClose={() => setPreviewItemId(null)}
+          onExecute={(_omniboxItem, options) => {
+            setPreviewItemId(null)
+            onSelectItem(previewActivityItem, options?.forceSplit ? { split: true } : undefined)
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div
       className={className ? `activity-list-root ${className}` : 'activity-list-root'}
@@ -333,9 +415,12 @@ export function GlobalActivityList({
                       key={item.id}
                       item={item}
                       allowSplit={allowSplit}
+                      allowPreview={allowPreview}
                       onSelectItem={onSelectItem}
+                      onPreviewItem={(target) => setPreviewItemId(target.id)}
                       openCueLabel={openCueLabel}
                       splitActionLabel={t('shell.activity.splitAction', { title: item.title })}
+                      previewActionLabel={t('shell.activity.previewAction', { title: item.title })}
                     />
                   ))}
                 </div>
@@ -345,9 +430,12 @@ export function GlobalActivityList({
                   key={item.id}
                   item={item}
                   allowSplit={allowSplit}
+                  allowPreview={allowPreview}
                   onSelectItem={onSelectItem}
+                  onPreviewItem={(target) => setPreviewItemId(target.id)}
                   openCueLabel={openCueLabel}
                   splitActionLabel={t('shell.activity.splitAction', { title: item.title })}
+                  previewActionLabel={t('shell.activity.previewAction', { title: item.title })}
                 />
               ))}
         </div>

@@ -257,9 +257,10 @@ describe('omnibox-model', () => {
     }
   })
 
-  test('scope cycling and 6-layer Escape action (including clear-context-only) cover all states', () => {
+  test('scope cycling (with optional availableScopes) and 6-layer Escape action (including homeScope) cover all states', () => {
     for (const [from, dir, expected] of [
-      ['all', 1, 'tabs'],
+      ['all', 1, 'activity'],
+      ['activity', 1, 'tabs'],
       ['tabs', 1, 'conversations'],
       ['conversations', 1, 'pages'],
       ['pages', 1, 'commands'],
@@ -270,6 +271,11 @@ describe('omnibox-model', () => {
       assert.equal(resolveNextOmniboxScope(from, dir), expected)
     }
 
+    // Dynamic scope omission when `activity` has 0 items
+    const withoutActivity = ['all', 'tabs', 'conversations', 'pages', 'commands'] as const
+    assert.equal(resolveNextOmniboxScope('all', 1, withoutActivity), 'tabs')
+    assert.equal(resolveNextOmniboxScope('tabs', -1, withoutActivity), 'all')
+
     const escCases: Array<[Parameters<typeof resolveOmniboxEscapeAction>[0], string]> = [
       [{ isComposing: true, isRenaming: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'ignore-ime'],
       [{ isComposing: false, isRenaming: true, hasPreview: true, query: 'x', contextOnly: true, scope: 'pages' }, 'cancel-rename'],
@@ -278,6 +284,8 @@ describe('omnibox-model', () => {
       [{ isComposing: false, hasPreview: false, query: '', contextOnly: true, scope: 'pages' }, 'clear-context-only'],
       [{ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'pages' }, 'reset-scope'],
       [{ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'all' }, 'close-modal'],
+      [{ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'activity', homeScope: 'activity' }, 'close-modal'],
+      [{ isComposing: false, hasPreview: false, query: '', contextOnly: false, scope: 'tabs', homeScope: 'activity' }, 'reset-scope'],
     ]
     for (const [state, expected] of escCases) assert.equal(resolveOmniboxEscapeAction(state), expected)
   })

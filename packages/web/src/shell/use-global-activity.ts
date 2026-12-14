@@ -1,6 +1,6 @@
 /**
  * Narrow store hook powering Global Activity Overview across desktop
- * `<GlobalActivityPopover>`, mobile `<MobileWorkspaceTabControls>` /
+ * `<WorkspaceActivityButton>`, mobile `<MobileWorkspaceTabControls>` /
  * `<MobileBottomNav>`, and `<OmniboxModal>` (`use-omnibox-catalog.ts`).
  *
  * Subscribes strictly to narrow store slices (`usePluginDocsSubset`,

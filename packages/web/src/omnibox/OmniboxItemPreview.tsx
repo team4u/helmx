@@ -1,8 +1,9 @@
 import React, { Fragment, useEffect, useState } from 'react'
-import { Badge, Button, EmptyState, HelmxIcon, IconButton, LoadingState } from '@helmx/ui'
+import { Badge, Button, EmptyState, HelmxIcon, IconButton, LoadingState, StatusLight } from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from '../lib/api.js'
+import { formatMessageTime } from '../lib/format.js'
 import { isAbortError } from '../lib/request-manager.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { canSplitOmniboxItem } from './item-helpers.js'
@@ -25,6 +26,11 @@ export interface OmniboxItemPreviewProps {
   onToggleArchive?: (item: OmniboxItem) => void
   onCloseTab?: (tabKey: string) => void
   onCopyText?: (text: string) => void
+  /** Allow right-split button in preview footer (default `true`; set `false` on mobile inline preview). */
+  allowSplit?: boolean
+  /** Always render the Back button instead of the desktop close `×` icon (used inside mobile inline hosts). */
+  alwaysShowBack?: boolean
+  className?: string
 }
 
 type FilePreviewState =
@@ -41,9 +47,13 @@ type ConvPreviewState =
   | { status: 'error'; targetKey: string; message: string }
 
 function resolvePreviewConvId(item: OmniboxItem): number | undefined {
+  if (item.activity?.targetConversationId !== undefined) return item.activity.targetConversationId
   if (item.conv !== undefined) return item.conv.id
   if (item.intent.type === 'navigate' && item.intent.target.kind === 'conversation') {
     return item.intent.target.conversationId
+  }
+  if (item.intent.type === 'activate-tab' && item.intent.splitTarget?.kind === 'conversation') {
+    return item.intent.splitTarget.conversationId
   }
   return undefined
 }
@@ -58,15 +68,19 @@ export function OmniboxItemPreview({
   onToggleArchive,
   onCloseTab,
   onCopyText,
+  allowSplit = true,
+  alwaysShowBack = false,
+  className,
 }: OmniboxItemPreviewProps): React.JSX.Element {
   const [fileState, setFileState] = useState<FilePreviewState>({ status: 'idle', targetKey: item.id })
   const [convState, setConvState] = useState<ConvPreviewState>({ status: 'idle', targetKey: item.id })
 
   const fileIntent = item.intent.type === 'workspace-file' ? item.intent : null
   const previewConvId = fileIntent === null ? resolvePreviewConvId(item) : undefined
+  // Exclude high-frequency `updatedAt` ticks so streaming turns do not spam `getDetail`.
   const previewConvRevision =
     previewConvId !== undefined
-      ? `${previewConvId}:${item.conv?.lastEntryId ?? ''}:${item.conv?.completionSeq ?? ''}:${item.conv?.stateChangeSeq ?? ''}:${item.conv?.updatedAt ?? ''}`
+      ? `${previewConvId}:${item.conv?.lastEntryId ?? ''}:${item.conv?.completionSeq ?? ''}:${item.conv?.stateChangeSeq ?? ''}`
       : ''
 
   useEffect(() => {
@@ -140,7 +154,7 @@ export function OmniboxItemPreview({
         ? { status: 'loading', targetKey: item.id }
         : { status: 'idle', targetKey: item.id }
 
-  const canSplit = canSplitOmniboxItem(item)
+  const canSplit = allowSplit && canSplitOmniboxItem(item)
   const canRename = item.conv !== undefined && onStartRename !== undefined
   const canArchive =
     item.conv !== undefined &&
@@ -155,6 +169,16 @@ export function OmniboxItemPreview({
         ? t('modals.omnibox.previewRun')
         : t('modals.omnibox.previewOpen')
 
+  const activityMeta = item.activity
+  const focusedChildConvId =
+    activityMeta?.rootConversationId !== undefined &&
+    activityMeta.targetConversationId !== undefined &&
+    activityMeta.rootConversationId !== activityMeta.targetConversationId
+      ? activityMeta.targetConversationId
+      : undefined
+  const activityUpdatedText =
+    activityMeta?.updatedAt !== undefined ? formatMessageTime(activityMeta.updatedAt) : ''
+
   const snippetSegments =
     item.kind === 'message' && item.subtitle !== undefined && item.subtitle !== ''
       ? resolveSnippetHighlightSegments(item.subtitle, item.snippetHighlights, searchText)
@@ -162,7 +186,11 @@ export function OmniboxItemPreview({
 
   return (
     <aside
-      className="omnibox-item-preview"
+      className={
+        className
+          ? `omnibox-item-preview${alwaysShowBack ? ' is-inline-preview' : ''} ${className}`
+          : `omnibox-item-preview${alwaysShowBack ? ' is-inline-preview' : ''}`
+      }
       aria-label={t('modals.omnibox.previewToggle')}
       data-testid="omnibox-item-preview"
     >
@@ -184,20 +212,22 @@ export function OmniboxItemPreview({
             type="button"
             variant="ghost"
             size="xs"
-            className="omnibox-preview-back-mobile"
+            className={alwaysShowBack ? 'omnibox-preview-back-inline' : 'omnibox-preview-back-mobile'}
             onClick={onClose}
           >
             {t('modals.omnibox.previewBack')}
           </Button>
-          <IconButton
-            icon="x"
-            size="xs"
-            variant="ghost"
-            className="omnibox-preview-close-desktop"
-            label={t('modals.omnibox.previewClose')}
-            title={t('modals.omnibox.previewClose')}
-            onClick={onClose}
-          />
+          {!alwaysShowBack && (
+            <IconButton
+              icon="x"
+              size="xs"
+              variant="ghost"
+              className="omnibox-preview-close-desktop"
+              label={t('modals.omnibox.previewClose')}
+              title={t('modals.omnibox.previewClose')}
+              onClick={onClose}
+            />
+          )}
         </div>
       </div>
 
@@ -255,6 +285,26 @@ export function OmniboxItemPreview({
 
         {fileIntent === null && previewConvId !== undefined && (
           <div className="omnibox-preview-conv-wrap">
+            {activityMeta !== undefined && (
+              <div className="omnibox-preview-activity-banner" data-testid="omnibox-preview-activity-banner">
+                <div className="omnibox-preview-activity-status-line">
+                  <StatusLight tone={activityMeta.statusTone} size="sm" decorative />
+                  <span className="omnibox-preview-activity-status-text">{activityMeta.statusLabel}</span>
+                  {focusedChildConvId !== undefined && (
+                    <Badge tone="neutral" className="mono tabular-nums">
+                      {t('modals.omnibox.previewActivityFocusChild', { id: focusedChildConvId })}
+                    </Badge>
+                  )}
+                  {activityUpdatedText !== '' && (
+                    <span className="omnibox-preview-activity-time tabular-nums">{activityUpdatedText}</span>
+                  )}
+                </div>
+                {activityMeta.detail !== undefined && activityMeta.detail !== '' && (
+                  <p className="omnibox-preview-activity-detail">{activityMeta.detail}</p>
+                )}
+              </div>
+            )}
+
             {item.conv !== undefined && (
               <div className="omnibox-preview-kv">
                 <span className="mono">@{item.conv.profileId}</span>
@@ -311,7 +361,44 @@ export function OmniboxItemPreview({
           </div>
         )}
 
-        {fileIntent === null && previewConvId === undefined && (
+        {fileIntent === null && previewConvId === undefined && activityMeta !== undefined && (
+          <div className="omnibox-preview-activity-card" data-testid="omnibox-preview-activity-card">
+            <dl className="omnibox-preview-activity-kv">
+              <div className="omnibox-preview-activity-kv-row">
+                <dt>{t('modals.omnibox.previewActivityStatus')}</dt>
+                <dd className="omnibox-preview-activity-status-cell">
+                  <StatusLight tone={activityMeta.statusTone} size="sm" decorative />
+                  <span>{activityMeta.statusLabel}</span>
+                </dd>
+              </div>
+              <div className="omnibox-preview-activity-kv-row">
+                <dt>{t('modals.omnibox.previewActivitySource')}</dt>
+                <dd>{activityMeta.sourceLabel}</dd>
+              </div>
+              <div className="omnibox-preview-activity-kv-row">
+                <dt>{t('modals.omnibox.previewActivityTab')}</dt>
+                <dd>
+                  {activityMeta.openTabKey !== null
+                    ? t('shell.activity.openCue')
+                    : t('modals.omnibox.previewActivityNotOpen')}
+                </dd>
+              </div>
+              {activityUpdatedText !== '' && (
+                <div className="omnibox-preview-activity-kv-row">
+                  <dt>{t('modals.omnibox.previewActivityUpdated')}</dt>
+                  <dd className="tabular-nums">{activityUpdatedText}</dd>
+                </div>
+              )}
+            </dl>
+            {activityMeta.detail !== undefined && activityMeta.detail !== '' && (
+              <div className="omnibox-preview-activity-detail-box">
+                <p className="omnibox-preview-activity-detail">{activityMeta.detail}</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {fileIntent === null && previewConvId === undefined && activityMeta === undefined && (
           <div className="omnibox-preview-generic">
             {item.subtitle !== undefined && item.subtitle !== '' && (
               <p className="omnibox-preview-subtitle">{item.subtitle}</p>

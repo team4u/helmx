@@ -7,6 +7,9 @@ import type { OmniboxGroupKey, OmniboxScope } from './types.js'
 
 const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
   'top-hit': 'modals.omnibox.group.topHit',
+  'activity-needs': 'modals.omnibox.group.activityNeeds',
+  'activity-done': 'modals.omnibox.group.activityDone',
+  'activity-running': 'modals.omnibox.group.activityRunning',
   'open-tabs': 'modals.omnibox.group.openTabs',
   'closed-tabs': 'modals.omnibox.group.closedTabs',
   'surface-context': 'modals.omnibox.group.surfaceContext',
@@ -23,6 +26,7 @@ const GROUP_LABEL_KEYS: Record<OmniboxGroupKey, WebMessageKey> = {
 
 const SCOPE_LABEL_KEYS: Record<OmniboxScope, WebMessageKey> = {
   all: 'modals.omnibox.scope.all',
+  activity: 'modals.omnibox.scope.activity',
   tabs: 'modals.omnibox.scope.tabs',
   conversations: 'modals.omnibox.scope.conversations',
   pages: 'modals.omnibox.scope.pages',

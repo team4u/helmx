@@ -52,6 +52,7 @@ import {
   useWorkspaceTabs,
 } from '../lib/store-context.js'
 import type { ResolvedTarget } from '../lib/types.js'
+import { buildGlobalActivityScopeItems } from '../shell/activity-model.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
@@ -212,6 +213,11 @@ export function useOmniboxCatalog({
     actions.setActiveModal({ kind: 'shortcuts' })
   }, [actions.setActiveModal])
 
+  const openActivityModal = useCallback(() => {
+    skipCloseAutoFocusRef.current = true
+    actions.setActiveModal({ kind: 'command-palette', initialScope: 'activity' })
+  }, [actions.setActiveModal])
+
   const invokePluginCommand = useCallback(
     (cmd: QualifiedCommand) => {
       if (
@@ -313,6 +319,7 @@ export function useOmniboxCatalog({
         onInvokePluginCommand: invokePluginCommand,
         openTargetRaw,
         openShortcuts: openShortcutsModal,
+        openActivity: openActivityModal,
         toggleSidebarCollapsed: actions.toggleSidebarCollapsed,
         toggleTheme: actions.toggleTheme,
         setLocalePreference: actions.setLocalePreference,
@@ -358,7 +365,18 @@ export function useOmniboxCatalog({
       invokePluginCommand,
       openTargetRaw,
       openShortcutsModal,
+      openActivityModal,
     ],
+  )
+
+  const activityItems = useMemo(
+    () =>
+      buildGlobalActivityScopeItems(globalActivity, {
+        conversations,
+        workspaceTabs,
+        t,
+      }),
+    [globalActivity, conversations, workspaceTabs, t],
   )
 
   const asyncMessageItems = useMemo(
@@ -387,6 +405,7 @@ export function useOmniboxCatalog({
         expanded,
         activeSurface,
         activeSurfaceSpec: domainCatalog.activeSurfaceSpec,
+        activityItems,
         openTabItems: domainCatalog.openTabItems,
         closedTabItems: domainCatalog.closedTabItems,
         tabGroups: domainCatalog.tabGroups,
@@ -407,6 +426,7 @@ export function useOmniboxCatalog({
         formatSurfaceSectionTitle: (label) => t('modals.omnibox.surfaceSectionTitle', { label }),
         formatFilterToSurfaceLabel: (label) => t('modals.omnibox.filterToSurface', { label }),
         formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
+        formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
       }),
     [
       query,
@@ -415,6 +435,7 @@ export function useOmniboxCatalog({
       expanded,
       activeSurface,
       domainCatalog,
+      activityItems,
       asyncPluginItems,
       asyncFileItems,
       asyncMessageItems,

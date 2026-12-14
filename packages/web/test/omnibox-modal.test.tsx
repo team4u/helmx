@@ -1568,7 +1568,7 @@ describe('omnibox-modal', () => {
     })
   })
 
-  test('quick actions on results: IME-guarded inline rename (F2/Alt+R/Esc), archive (Alt+Shift+A), and All-scope closed tab restore', async () => {
+  test('quick actions on results: IME-guarded inline rename (F2/Alt+R/Esc), preview archive with Undo, and All-scope closed tab restore', async () => {
     const patches: Array<{ url: string; body: Record<string, unknown> }> = []
     let liveStore: ReturnType<typeof makeTestStore> | null = null
     setFetch(async (input, init) => {
@@ -1652,8 +1652,13 @@ describe('omnibox-modal', () => {
     assert.deepEqual(patches[0]!.body, { title: 'Beta Renamed' })
     assert.ok(document.querySelector('.omnibox-rename-form input') === null)
 
-    // Alt+Shift+A archives the selected conversation via executeSingleArchiveWithUndo and attaches an Undo toast
-    await actKey(input, 'A', { code: 'KeyA', altKey: true, shiftKey: true })
+    // Preview pane Archive button archives the selected conversation via executeSingleArchiveWithUndo and attaches an Undo toast
+    await actKey(input, 'p', { code: 'KeyP', altKey: true })
+    await flushMacrotask(10)
+    const previewActions = [...document.querySelectorAll<HTMLButtonElement>('.omnibox-item-preview-actions button')]
+    const archiveBtn = previewActions.find((b) => b.textContent?.trim() === 'Archive')!
+    assert.ok(archiveBtn !== undefined, 'preview panel should render Archive action for archivable conversation')
+    await actClick(archiveBtn)
     await flushMacrotask(20)
     assert.equal(patches.length, 2)
     assert.ok(Array.isArray(patches[1]!.body.tags) && (patches[1]!.body.tags as string[]).includes('helmx:archived'))

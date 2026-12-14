@@ -114,11 +114,15 @@ export function OmniboxRow({
   const leadingIcon =
     item.icon ?? (item.conv !== undefined || isMessage ? 'message-square' : 'arrow-right')
   const convBackground = item.conv !== undefined ? background.get(item.conv.id) : undefined
+  const hasActivityStatusLight = item.activity !== undefined
   const hasConvStatusLight =
+    !hasActivityStatusLight &&
     item.conv !== undefined &&
     hasConversationStatusLight({ conv: item.conv, background: convBackground })
-  const hasTabStatusLight = !hasConvStatusLight && item.workspaceTabStatusTone !== undefined
-  const hasTabDirtyDot = !hasConvStatusLight && !hasTabStatusLight && item.workspaceTabDirty === true
+  const hasTabStatusLight =
+    !hasActivityStatusLight && !hasConvStatusLight && item.workspaceTabStatusTone !== undefined
+  const hasTabDirtyDot =
+    !hasActivityStatusLight && !hasConvStatusLight && !hasTabStatusLight && item.workspaceTabDirty === true
   const canCloseTab =
     item.workspaceTabClosable === true &&
     item.workspaceTabKey !== undefined &&
@@ -438,6 +442,14 @@ export function OmniboxRow({
           </DropdownMenu>
         )}
         <span className="omnibox-status-slot">
+          {hasActivityStatusLight && item.activity !== undefined && (
+            <StatusLight
+              tone={item.activity.statusTone}
+              size="sm"
+              decorative
+              title={item.activity.statusLabel}
+            />
+          )}
           {hasConvStatusLight && item.conv !== undefined && (
             <ConversationStatusLight conv={item.conv} background={convBackground} />
           )}

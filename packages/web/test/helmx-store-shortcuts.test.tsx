@@ -879,17 +879,18 @@ describe('helmx-store-shortcuts', () => {
       assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
       assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
 
-      // 2b) Alt+Shift+A dispatches toggle-activity (including while .workspace-activity-popover dialog is open,
-      //     and macOS Option+Shift+A key='Å' with code='KeyA'), but stays quiet while Omnibox modal is open.
+      // 2b) Alt+Shift+A dispatches toggle-activity (and macOS Option+Shift+A key='Å' with code='KeyA'):
+      //     when claimed (mobile switcher), leaves activeModal untouched; when unclaimed (desktop),
+      //     opens Omnibox directly on `activity` scope. Stays quiet while Omnibox modal is already open.
       const claimActivity = (event: Event): void => {
         const detail = (event as CustomEvent<{ action?: string }>).detail
         if (detail?.action === 'toggle-activity') event.preventDefault()
       }
       window.addEventListener('helmx:shortcut', claimActivity)
-      const activityDialog = appendDom('<div role="dialog" class="helmx-popover-content workspace-activity-popover"></div>')
       try {
         assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
         assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
+        assert.equal(capturedStore?.activeModal, null)
         assert.equal(dispatchWindowKey({ key: 'Å', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
         assert.deepEqual(fired.at(-1), { action: 'toggle-activity', panel: 'primary' })
         await act(async () => capturedStore?.setActiveModal({ kind: 'command-palette' }))
@@ -898,9 +899,12 @@ describe('helmx-store-shortcuts', () => {
         assert.equal(fired.length, countBeforeOmnibox)
         await act(async () => capturedStore?.setActiveModal(null))
       } finally {
-        activityDialog.remove()
         window.removeEventListener('helmx:shortcut', claimActivity)
       }
+      // Desktop unclaimed Alt+Shift+A opens Omnibox directly on `activity` scope
+      assert.equal(dispatchWindowKey({ key: 'A', code: 'KeyA', altKey: true, shiftKey: true }).defaultPrevented, true)
+      assert.deepEqual(capturedStore?.activeModal, { kind: 'command-palette', initialScope: 'activity' })
+      await act(async () => capturedStore?.setActiveModal(null))
 
       // 3) Alt+[/] switches tabs, Alt+W closes, Alt+Shift+T reopens
       await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 2 },

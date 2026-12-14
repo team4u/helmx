@@ -147,7 +147,7 @@ export const hasNonOutlinePopoverDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not(.right-stage-overlay-dialog)')
 export const hasNonActivityOverlayDialogOpen = (): boolean =>
   hasVisibleOverlay(
-    '[role="alertdialog"], [role="dialog"]:not(.workspace-activity-popover):not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)',
+    '[role="alertdialog"], [role="dialog"]:not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)',
   )
 export const hasNonPlusMenuOverlayOpen = (): boolean =>
   hasVisibleOverlay('[role="menu"]:not(.composer-plus-menu), [role="listbox"]')

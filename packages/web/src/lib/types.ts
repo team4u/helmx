@@ -1,3 +1,4 @@
+import type { OmniboxScope } from '../omnibox/types.js'
 import type {
   ActionManifest,
   ArtifactMetadata,
@@ -76,7 +77,7 @@ export type ResolvedTarget =
   | { kind: 'models'; providerId?: string; tab?: ModelsCenterTab }
 
 export type ActiveModal =
-  | { kind: 'command-palette'; splitMode?: boolean }
+  | { kind: 'command-palette'; splitMode?: boolean; initialScope?: OmniboxScope }
   | { kind: 'shortcuts' }
   | { kind: 'hub-changelog'; from?: string }
   | { kind: 'artifact-preview'; artifactId: string; conversationId?: number }

@@ -234,9 +234,14 @@ export function parseOmniboxQuery(raw: string, selectedScope: OmniboxScope): Par
   }
 }
 
-export function resolveNextOmniboxScope(current: OmniboxScope, delta: 1 | -1): OmniboxScope {
-  const idx = OMNIBOX_SCOPES.indexOf(current)
-  return OMNIBOX_SCOPES[((idx === -1 ? 0 : idx) + delta + OMNIBOX_SCOPES.length) % OMNIBOX_SCOPES.length]!
+export function resolveNextOmniboxScope(
+  current: OmniboxScope,
+  delta: 1 | -1,
+  availableScopes: ReadonlyArray<OmniboxScope> = OMNIBOX_SCOPES,
+): OmniboxScope {
+  const list = availableScopes.length > 0 ? availableScopes : OMNIBOX_SCOPES
+  const idx = list.indexOf(current)
+  return list[((idx === -1 ? 0 : idx) + delta + list.length) % list.length]!
 }
 
 export function resolveOmniboxEscapeAction(state: {
@@ -246,13 +251,15 @@ export function resolveOmniboxEscapeAction(state: {
   query: string
   contextOnly?: boolean
   scope: OmniboxScope
+  homeScope?: OmniboxScope
 }): OmniboxEscapeAction {
   if (state.isComposing) return 'ignore-ime'
   if (state.isRenaming === true) return 'cancel-rename'
   if (state.hasPreview) return 'close-preview'
   if (state.query !== '') return 'clear-query'
   if (state.contextOnly === true) return 'clear-context-only'
-  if (state.scope !== 'all') return 'reset-scope'
+  const homeScope = state.homeScope ?? 'all'
+  if (state.scope !== homeScope) return 'reset-scope'
   return 'close-modal'
 }
 

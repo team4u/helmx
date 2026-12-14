@@ -19,6 +19,8 @@ export interface UseOmniboxSelectionOptions {
   scope?: OmniboxScope
   contextOnly?: boolean
   isSearchPending?: boolean
+  /** Pin the first painted row by stable `id` even on empty query (prevents live activity reorder from hijacking preview). */
+  pinSelection?: boolean
 }
 
 export interface OmniboxSelection {
@@ -28,6 +30,7 @@ export interface OmniboxSelection {
   rowIndexById: Map<string, number>
   listRef: RefObject<HTMLDivElement | null>
   resetSelection: () => void
+  selectRowId: (rowId: string) => void
   moveSelection: (delta: 1 | -1) => void
   stepSelection: (delta: number) => void
   jumpToBoundary: (edge: 'start' | 'end') => void
@@ -48,9 +51,10 @@ export function useOmniboxSelection(
   const scope = options?.scope ?? 'all'
   const contextOnly = options?.contextOnly === true
   const isSearchPending = options?.isSearchPending === true
+  const pinSelection = options?.pinSelection === true
 
   const searchKey = `${query}\0${scope}\0${contextOnly ? '1' : '0'}`
-  const canCaptureAnchor = query.trim() !== '' && isSearchPending && !contextOnly
+  const canCaptureAnchor = pinSelection || (query.trim() !== '' && isSearchPending && !contextOnly)
 
   const [state, setState] = useState<SelectionState>(() => ({
     key: searchKey,
@@ -225,6 +229,18 @@ export function useOmniboxSelection(
     [searchKey],
   )
 
+  const selectRowId = useCallback(
+    (rowId: string) => {
+      ignoreHoverRef.current = true
+      setState((prev) => ({
+        key: searchKey,
+        userSelectedId: rowId,
+        implicitAnchorId: prev.key === searchKey ? prev.implicitAnchorId : null,
+      }))
+    },
+    [searchKey],
+  )
+
   return {
     selectedId: effectiveSelectedId,
     implicitAnchorId,
@@ -232,6 +248,7 @@ export function useOmniboxSelection(
     rowIndexById,
     listRef,
     resetSelection,
+    selectRowId,
     moveSelection,
     stepSelection,
     jumpToBoundary,

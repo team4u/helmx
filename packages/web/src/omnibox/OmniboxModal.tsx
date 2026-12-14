@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
+  Button,
   ConfirmDialog,
   Dialog,
   DialogContent,
@@ -9,6 +10,7 @@ import {
   EmptyState,
   HelmxIcon,
   LoadingState,
+  usePersistedState,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { isImeComposing } from '../lib/ime.js'
@@ -22,8 +24,12 @@ import {
   usePlugins,
 } from '../lib/store-context.js'
 import { resolveWorkspaceFileSearchProviders } from './workspace-files.js'
-import { isConversationArchivable } from '../shell/sidebar-model.js'
-import { focusVisibleElementInContainer, formatModShortcut, isAltCloseTabKey } from '../shell/shortcuts-model.js'
+import {
+  focusVisibleElementInContainer,
+  formatModShortcut,
+  isAltCloseTabKey,
+  isAltShiftActivityKey,
+} from '../shell/shortcuts-model.js'
 import { canPreviewOmniboxItem } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
@@ -37,7 +43,7 @@ import { OmniboxItemPreview } from './OmniboxItemPreview.js'
 import { OmniboxList } from './OmniboxList.js'
 import { getOmniboxQueryHistory } from './query-history.js'
 import { resolveOmniboxSurfaceContext } from './surface-protocol.js'
-import type { DedicatedOmniboxScope, OmniboxItem, OmniboxScope } from './types.js'
+import { OMNIBOX_SCOPES, type DedicatedOmniboxScope, type OmniboxItem, type OmniboxScope } from './types.js'
 import { useOmniboxCatalog } from './use-omnibox-catalog.js'
 import {
   OMNIBOX_CONTEXT_ONLY_REMOTE_LIMIT,
@@ -84,34 +90,34 @@ function isRenameShortcutKey(e: React.KeyboardEvent): boolean {
   )
 }
 
-function isAltShiftArchiveKey(e: React.KeyboardEvent): boolean {
-  return (
-    e.altKey &&
-    e.shiftKey &&
-    !e.metaKey &&
-    !e.ctrlKey &&
-    (e.code === 'KeyA' || e.key.toLowerCase() === 'a')
-  )
+function isNarrowOmniboxViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 680px)').matches) {
+    return true
+  }
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth <= 680
 }
 
 export interface OmniboxModalProps {
   onClose: () => void
   splitMode?: boolean
+  initialScope?: OmniboxScope
   searchDebounceMs?: number
   suggestNow?: () => number
 }
 
 /**
  * Context-aware Global Omnibox ("Search Everywhere") modal:
- * - 5 static scope tabs (`All`, `Tabs`, `Conversations`, `Pages & Settings`, `Commands`) cycled via `Tab` / `Shift+Tab`
+ * - Static scope tabs (`All`, conditional `Activity`, `Tabs`, `Conversations`, `Pages & Settings`, `Commands`) cycled via `Tab` / `Shift+Tab`
  * - Removable Context Pill (`contextOnly`) to scope results to the active surface (suspended cleanly by `>` / `#`)
- * - 0ms domain-autonomous local catalog (including all open/closed workspace tabs) + 0ms SWR empty-state `/api/omnibox/suggest`
+ * - 0ms domain-autonomous local catalog (including Global Activity & open/closed workspace tabs) + 0ms SWR empty-state `/api/omnibox/suggest`
  * - 200ms debounced `/api/omnibox/search` protected by First-Paint Anchor anti-race selection
- * - Single-entity dedup with `Alt+W` in-place tab close, `Alt+Enter` secondary action, and `Cmd/Ctrl+Enter` split navigation
+ * - Single-entity dedup with `Alt+W` in-place tab close, `Alt+Enter` secondary action, `Alt+P` preview, and `Cmd/Ctrl+Enter` split navigation
  */
 export function OmniboxModal({
   onClose,
   splitMode = false,
+  initialScope,
   searchDebounceMs = 200,
   suggestNow,
 }: OmniboxModalProps) {
@@ -122,13 +128,28 @@ export function OmniboxModal({
   const plugins = usePlugins()
   const groupedUi = useGroupedUi()
   const catalogActions = useCatalogActions(authenticated)
-  const [scope, setScope] = useState<OmniboxScope>('all')
+  const homeScope: OmniboxScope = initialScope ?? 'all'
+  const [scope, setScope] = useState<OmniboxScope>(homeScope)
   const [contextOnly, setContextOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [itemPreviewOpen, setItemPreviewOpen] = useState(false)
+  const [manualPreviewOpen, setManualPreviewOpen] = useState(false)
+  const [activityPreviewPref, setActivityPreviewPref] = usePersistedState<boolean>(
+    'omnibox-activity-preview',
+    true,
+    {
+      tier: 'local',
+      parse: (raw) => (typeof raw === 'boolean' ? raw : undefined),
+    },
+  )
   const [renamingItemId, setRenamingItemId] = useState<string | null>(null)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (initialScope !== undefined) {
+      setScope(initialScope)
+    }
+  }, [initialScope])
 
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -258,12 +279,33 @@ export function OmniboxModal({
     [rawExecuteItem, splitMode],
   )
 
+  const isLocalOnlyScope = effectiveScope === 'tabs' || effectiveScope === 'activity'
   const remoteQuery = parsed.exactConversationId !== null ? '' : parsed.searchText
   const isSearchPending =
-    effectiveScope !== 'tabs' &&
+    !isLocalOnlyScope &&
     remoteQuery !== '' &&
     (search.isComposing || search.searching || !search.settledForCurrentSearch)
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
+
+  const isNarrowViewport = isNarrowOmniboxViewport()
+  const isActivityDesktopPreview = effectiveScope === 'activity' && !isNarrowViewport
+  const itemPreviewOpen = isActivityDesktopPreview ? activityPreviewPref : manualPreviewOpen
+  const setItemPreviewOpen = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      if (isActivityDesktopPreview) {
+        setActivityPreviewPref(next)
+      } else {
+        setManualPreviewOpen(next)
+      }
+    },
+    [isActivityDesktopPreview, setActivityPreviewPref],
+  )
+
+  const showActivityScope = scopeCounts.activity > 0 || effectiveScope === 'activity'
+  const visibleScopes = useMemo(
+    () => (showActivityScope ? OMNIBOX_SCOPES : OMNIBOX_SCOPES.filter((s) => s !== 'activity')),
+    [showActivityScope],
+  )
 
   const previewMatchingCommand = useMemo(
     () =>
@@ -279,7 +321,7 @@ export function OmniboxModal({
     if (
       expanded ||
       (effectiveScope === 'all' && !effectiveContextOnly) ||
-      effectiveScope === 'tabs' ||
+      isLocalOnlyScope ||
       remoteQuery === '' ||
       !search.settledForCurrentSearch ||
       search.requestFailed
@@ -356,8 +398,9 @@ export function OmniboxModal({
     scope: effectiveScope,
     contextOnly: effectiveContextOnly,
     isSearchPending,
+    pinSelection: itemPreviewOpen && previewCmd === null,
   })
-  const { selectedIdx, rowIndexById, listRef, resetSelection, moveSelection, stepSelection, jumpToBoundary, handleRowPointerHover } = selection
+  const { selectedIdx, rowIndexById, listRef, resetSelection, selectRowId, moveSelection, stepSelection, jumpToBoundary, handleRowPointerHover } = selection
 
   const prevPreviewCmdRef = useRef(previewCmd)
   useEffect(() => {
@@ -444,8 +487,9 @@ export function OmniboxModal({
   const handlePreviewItem = useCallback((item: OmniboxItem) => {
     if (!canPreviewOmniboxItem(item)) return
     setPreviewCmd(null)
+    selectRowId(item.id)
     setItemPreviewOpen(true)
-  }, [setPreviewCmd])
+  }, [selectRowId, setItemPreviewOpen, setPreviewCmd])
 
   const canFilterToSurface = activeSurfaceSpec.filterable !== false && activeSurfaceSpec.label !== ''
 
@@ -523,12 +567,13 @@ export function OmniboxModal({
       }
       return
     }
-    if (isAltShiftArchiveKey(e)) {
-      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
-      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
-      if (row?.conv !== undefined && isConversationArchivable(row.conv)) {
-        e.preventDefault()
-        void catalog.toggleArchiveConversationFromOmnibox(row)
+    if (isAltShiftActivityKey(e)) {
+      e.preventDefault()
+      if (effectiveScope === 'activity') {
+        onClose()
+      } else {
+        setPreviewCmd(null)
+        handleSelectScope('activity')
       }
       return
     }
@@ -564,13 +609,13 @@ export function OmniboxModal({
       previewCmd === null
     ) {
       e.preventDefault()
-      const nextScope = resolveNextOmniboxScope(effectiveScope, e.key === 'ArrowRight' ? 1 : -1)
+      const nextScope = resolveNextOmniboxScope(effectiveScope, e.key === 'ArrowRight' ? 1 : -1, visibleScopes)
       handleSelectScope(nextScope)
       return
     }
     if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault()
-      const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1)
+      const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1, visibleScopes)
       handleSelectScope(nextScope)
       return
     }
@@ -651,13 +696,16 @@ export function OmniboxModal({
   const showItemPreview = itemPreviewOpen && previewCmd === null && selectedRow !== undefined && canPreviewOmniboxItem(selectedRow)
 
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    const hasDismissiblePreview =
+      previewCmd !== null || (showItemPreview && !isActivityDesktopPreview)
     const action = resolveOmniboxEscapeAction({
       isComposing: search.composingRef.current || isImeComposing(event),
       isRenaming: renamingItemId !== null,
-      hasPreview: previewCmd !== null || showItemPreview,
+      hasPreview: hasDismissiblePreview,
       query: search.query,
       contextOnly,
       scope,
+      homeScope,
     })
     if (action === 'ignore-ime') {
       event.preventDefault()
@@ -688,7 +736,7 @@ export function OmniboxModal({
     }
     if (action === 'reset-scope') {
       event.preventDefault()
-      setScope('all')
+      setScope(homeScope)
       setExpanded(false)
       resetSelection()
       inputRef.current?.focus()
@@ -697,25 +745,27 @@ export function OmniboxModal({
 
   const isEmptyQuery = parsed.trimmed === ''
   const degradedMessages: string[] = []
-  if (isEmptyQuery) {
-    if (search.suggestFailed) {
-      degradedMessages.push(t('modals.omnibox.suggestFailed'))
-    } else if (search.suggestFailedPlugins.length > 0) {
-      degradedMessages.push(
-        t('modals.omnibox.failedPlugins', { plugins: search.suggestFailedPlugins.join(', ') }),
-      )
-    }
-  } else if (settledCurrentQuery && search.requestFailed) {
-    degradedMessages.push(t('modals.omnibox.searchFailed'))
-  } else if (settledCurrentQuery) {
-    if (search.messagesUnavailable) {
-      degradedMessages.push(t('modals.palette.searchUnavailable'))
-    }
-    if (search.workspaceFilesUnavailable) {
-      degradedMessages.push(t('modals.omnibox.workspaceFilesUnavailable'))
-    }
-    if (search.failedPlugins.length > 0) {
-      degradedMessages.push(t('modals.omnibox.failedPlugins', { plugins: search.failedPlugins.join(', ') }))
+  if (!isLocalOnlyScope) {
+    if (isEmptyQuery) {
+      if (search.suggestFailed) {
+        degradedMessages.push(t('modals.omnibox.suggestFailed'))
+      } else if (search.suggestFailedPlugins.length > 0) {
+        degradedMessages.push(
+          t('modals.omnibox.failedPlugins', { plugins: search.suggestFailedPlugins.join(', ') }),
+        )
+      }
+    } else if (settledCurrentQuery && search.requestFailed) {
+      degradedMessages.push(t('modals.omnibox.searchFailed'))
+    } else if (settledCurrentQuery) {
+      if (search.messagesUnavailable) {
+        degradedMessages.push(t('modals.palette.searchUnavailable'))
+      }
+      if (search.workspaceFilesUnavailable) {
+        degradedMessages.push(t('modals.omnibox.workspaceFilesUnavailable'))
+      }
+      if (search.failedPlugins.length > 0) {
+        degradedMessages.push(t('modals.omnibox.failedPlugins', { plugins: search.failedPlugins.join(', ') }))
+      }
     }
   }
 
@@ -725,7 +775,7 @@ export function OmniboxModal({
     selectedVirtualRow !== undefined ? `${listboxId}-opt-${selectedIdx}` : undefined
   const contextSuspended = contextOnly && parsed.prefixMode !== null
   const isBusy =
-    effectiveScope !== 'tabs' && (search.searching || (isEmptyQuery && search.suggestLoading))
+    !isLocalOnlyScope && (search.searching || (isEmptyQuery && search.suggestLoading))
   const canPreviewSelected = selectedRow !== undefined && canPreviewOmniboxItem(selectedRow)
   const canRenameSelected = selectedRow?.conv !== undefined
 
@@ -770,11 +820,13 @@ export function OmniboxModal({
               {...(activeSurfaceSpec.icon !== undefined ? { surfaceIcon: activeSurfaceSpec.icon } : {})}
               onClearContextOnly={handleClearContextOnly}
               splitMode={splitMode}
+              effectiveScope={effectiveScope}
             />
 
             <OmniboxScopeBar
               effectiveScope={effectiveScope}
               scopeCounts={scopeCounts}
+              visibleScopes={visibleScopes}
               onSelectScope={handleSelectScope}
               contextOnly={contextOnly}
               canFilterToSurface={activeSurfaceSpec.filterable !== false}
@@ -816,12 +868,42 @@ export function OmniboxModal({
                 )}
 
                 {rows.length === 0 && (
-                  isSearchPending || (effectiveScope !== 'tabs' && isEmptyQuery && search.suggestLoading) ? (
+                  isSearchPending || (!isLocalOnlyScope && isEmptyQuery && search.suggestLoading) ? (
                     <LoadingState
                       label={t('modals.palette.searchingHint')}
                       iconSize={13}
                       className="palette-empty"
                     />
+                  ) : effectiveScope === 'activity' ? (
+                    <div role="status">
+                      {parsed.searchText === '' ? (
+                        <EmptyState
+                          compact
+                          icon="check-circle"
+                          className="palette-empty"
+                          title={t('shell.activity.emptyTitle')}
+                          hint={t('shell.activity.emptyDesc')}
+                          action={
+                            primaryTarget.kind !== 'overview' ? (
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => catalog.openDirectoryTarget({ kind: 'overview' })}
+                              >
+                                {t('shell.activity.openOverview')}
+                              </Button>
+                            ) : undefined
+                          }
+                        />
+                      ) : (
+                        <EmptyState
+                          compact
+                          className="palette-empty"
+                          title={t('shell.activity.noMatches')}
+                        />
+                      )}
+                    </div>
                   ) : (
                     <div role="status">
                       <EmptyState
@@ -885,7 +967,9 @@ export function OmniboxModal({
                   }}
                   onExecute={executeItem}
                   onStartRename={(item) => {
-                    setItemPreviewOpen(false)
+                    if (!isActivityDesktopPreview) {
+                      setManualPreviewOpen(false)
+                    }
                     handleStartRename(item)
                   }}
                   onToggleArchive={(item) => {

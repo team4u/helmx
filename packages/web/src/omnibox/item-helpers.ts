@@ -69,7 +69,7 @@ export function canSplitOmniboxItem(item: OmniboxItem): boolean {
 
 export function canPreviewOmniboxItem(item: OmniboxItem): boolean {
   if (item.intent.type === 'workspace-file') return true
-  if (item.conv !== undefined || item.kind === 'message') return true
+  if (item.conv !== undefined || item.kind === 'message' || item.activity !== undefined) return true
   return (
     item.subtitle !== undefined ||
     item.providerModels !== undefined ||
