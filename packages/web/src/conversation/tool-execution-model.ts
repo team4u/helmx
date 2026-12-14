@@ -399,11 +399,10 @@ export function describeStepGroup(
       if (toolSummary.runningCount === 1 && toolSummary.runningToolLabels[0] !== undefined) {
         summaryText = toolSummary.runningToolLabels[0]
       } else if (toolSummary.runningCount > 1) {
-        const runningBreakdown = toolSummary.toolBreakdown
+        summaryText = toolSummary.toolBreakdown
           .filter((b) => b.runningCount > 0)
           .map((b) => (b.runningCount > 1 ? `${b.toolName} ×${b.runningCount}` : b.toolName))
           .join(' · ')
-        summaryText = `${t('conv.exec.parallel')} · ${runningBreakdown}`
       } else {
         const digest = formatToolBreakdownDigest(toolSummary.toolBreakdown)
         summaryText = toolSummary.targetsPreview !== '' ? `${digest} (${toolSummary.targetsPreview})` : digest

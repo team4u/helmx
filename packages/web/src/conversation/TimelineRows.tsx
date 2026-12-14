@@ -34,7 +34,7 @@ import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatStopwatchMs } from '../lib/format.js'
 
 // ---------------------------------------------------------------------------
-// 工具单行轨迹 / 重复工具折叠 / 并行子任务组 / 思考折叠组
+// 工具单行轨迹 / 重复工具折叠 / 子任务组 / 思考折叠组
 // ---------------------------------------------------------------------------
 
 /**
@@ -310,10 +310,7 @@ function RepeatedToolRunRow({
         spinning={hasRunning}
         error={!open && hasError}
         badges={
-          <>
-            <span className="trace-repeat-count">{`×${tools.length}`}</span>
-            {summary.isParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : null}
-          </>
+          <span className="trace-repeat-count">{`×${tools.length}`}</span>
         }
         summary={summary.targetsPreview !== '' ? summary.targetsPreview : undefined}
         disclosure={{
@@ -415,9 +412,8 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
   }, [tools])
 
   const isSubagentBatch = batchKind === 'subagent'
-  const isEffectiveParallel = summary.isParallel || effectiveRunningCount >= 2
   const title = isSubagentBatch
-    ? t(isEffectiveParallel ? 'conv.exec.subtasksParallelTitle' : 'conv.exec.subtasksTitle', { count: tools.length })
+    ? t('conv.exec.subtasksTitle', { count: tools.length })
     : t('conv.exec.swarmTasksTitle', { count: tools.length })
 
   const settledDoneCount = Math.max(
@@ -441,7 +437,6 @@ export const SubtaskBatchGroup = memo(function SubtaskBatchGroup({
         icon={hasActive ? 'loader' : isSubagentBatch ? 'bot' : 'network'}
         spinning={hasActive}
         error={!open && hasError}
-        badges={isEffectiveParallel ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge> : undefined}
         summary={summary.targetsPreview !== '' ? summary.targetsPreview : undefined}
         disclosure={{
           open,
@@ -594,11 +589,6 @@ function MultiStepGroup({
         icon={active ? 'loader' : undefined}
         spinning={active}
         error={showErrorBadge}
-        badges={
-          description.toolSummary.isParallel && !description.hasOnlyThinking
-            ? <Badge tone="neutral">{t('conv.exec.parallel')}</Badge>
-            : undefined
-        }
         summary={!open || active ? description.summaryText : undefined}
         disclosure={{
           open,

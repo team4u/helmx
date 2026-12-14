@@ -198,7 +198,7 @@ describe('notes-client-editor', () => {
     )
   })
 
-  test('Pure standard Markdown plain notes: body-only edits stay 100% YAML-free and double-clicking title renames file via notes.rename', async () => {
+  test('Pure standard Markdown plain notes: body-only edits stay 100% YAML-free and editing the reading title renames file via notes.rename', async () => {
     const plainContent = 'Just a raw plain note without frontmatter or H1.'
     const mem = createNotesMemoryActions({ shaPrefix: 'sha-saved-no-fm' })
     mem.noteStore['topics/plain.md'] = makeNoteFixture('topics/plain.md', 'plain', plainContent, {
@@ -221,12 +221,14 @@ describe('notes-client-editor', () => {
         const docTitleEl = stageHost.querySelector('h1.notes-doc-title') as HTMLElement | null
         assert.ok(docTitleEl !== null)
         await act(async () => docTitleEl.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+        await flushAct(2)
+        assert.ok(queryTitleInput(stageHost) === null, 'double-clicking reading title must NOT enter edit mode')
+        assert.ok(stageHost.querySelector('h1.notes-doc-title') !== null)
+
+        await enterEdit(stageHost)
         await waitForProseMirror(stageHost)
         const editablePlainTitle = queryTitleInput(stageHost)
-        assert.ok(
-          document.activeElement === editablePlainTitle,
-          'double-clicking reading title must focus title editor',
-        )
+        assert.ok(editablePlainTitle !== null && editablePlainTitle.value === 'plain', 'Edit button enters edit mode with the filename title')
         await actType(editablePlainTitle, 'Renamed Plain Note')
         await clickAndSettle(buttonByText(stageHost, 'Done'))
 
@@ -1199,15 +1201,10 @@ describe('notes-client-editor', () => {
     )
   })
 
-  test('Reading <-> Editing viewport anchor preserves block position with sticky toolbar compensation, double-click relative coordinates, and loading minHeight guard', async () => {
+  test('Reading <-> Editing viewport anchor preserves block position with sticky toolbar compensation and loading minHeight guard', async () => {
     const anchorMod = (await importBuiltinClientModule('builtin:notes', 'viewport-anchor.ts')) as {
-      captureNoteViewportSnapshot: (
-        scroller: HTMLElement | null,
-        sourceMode: 'read' | 'edit',
-        options?: { clickedElement?: Element | null; clientX?: number; clientY?: number },
-      ) => {
+      captureNoteViewportSnapshot: (scroller: HTMLElement | null, sourceMode: 'read' | 'edit') => {
         sourceMode: 'read' | 'edit'
-        intent: 'viewport' | 'double-click'
         scrollTop: number
         scrollRatio: number
         contentHeight: number
@@ -1218,7 +1215,6 @@ describe('notes-client-editor', () => {
           blockIndex: number
           totalBlocks: number
           offsetFromVisibleTop: number
-          pointer?: { clientX: number; ratioY: number }
         } | null
       } | null
       restoreNoteViewportSnapshot: (
@@ -1266,23 +1262,11 @@ describe('notes-client-editor', () => {
 
     const readViewportSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'read')
     assert.ok(readViewportSnap !== null)
-    assert.equal(readViewportSnap.intent, 'viewport')
     assert.equal(readViewportSnap.block?.tag, 'text')
     assert.equal(readViewportSnap.block?.textKey, 'Tight list item in reading view')
     assert.equal(readViewportSnap.block?.blockIndex, 1)
     assert.equal(readViewportSnap.block?.totalBlocks, 3)
     assert.equal(readViewportSnap.block?.offsetFromVisibleTop, 10)
-
-    const dblSnap = anchorMod.captureNoteViewportSnapshot(scroller, 'read', {
-      clickedElement: readP2,
-      clientX: 180,
-      clientY: 350,
-    })
-    assert.ok(dblSnap !== null)
-    assert.equal(dblSnap.intent, 'double-click')
-    assert.equal(dblSnap.block?.occurrence, 1)
-    assert.equal(dblSnap.block?.pointer?.clientX, 180)
-    assert.equal(dblSnap.block?.pointer?.ratioY, 0.5)
 
     scroller.replaceChildren()
     const toolbar = mkEl('div', undefined, 'helmx-md-toolbar')
@@ -1315,27 +1299,7 @@ describe('notes-client-editor', () => {
     assert.equal(viewportFocusTarget.avoidCodeBlockPreview, true)
     assert.ok(viewportFocusTarget.point.clientY >= 100 + 40 + 12)
 
-    scroller.scrollTop = 0
-    syncEditRects()
-    const dblRestored = anchorMod.restoreNoteViewportSnapshot(scroller, 'edit', dblSnap)
-    assert.ok(dblRestored.matchedBlockEl === editP2)
-    assert.equal(dblRestored.appliedScrollTop, 1140)
-    syncEditRects()
-    const dblFocusTarget = anchorMod.computeEditorFocusTarget(dblRestored, dblSnap)
-    assert.ok(dblFocusTarget !== null)
-    assert.equal(dblFocusTarget.avoidCodeBlockPreview, false)
-    assert.equal(dblFocusTarget.point.clientX, 180)
-    assert.equal(dblFocusTarget.point.clientY, 350)
-
     assert.ok(anchorMod.captureNoteViewportSnapshot(scroller, 'edit') !== null)
-    const nearTopReadDbl = { ...dblSnap, block: { ...dblSnap.block!, offsetFromVisibleTop: 10 } }
-    scroller.scrollTop = 0
-    syncEditRects()
-    const nudgedRestored = anchorMod.restoreNoteViewportSnapshot(scroller, 'edit', nearTopReadDbl)
-    assert.equal(nudgedRestored.appliedScrollTop, 1312)
-    syncEditRects()
-    const nudgedFocus = anchorMod.computeEditorFocusTarget(nudgedRestored, nearTopReadDbl)
-    assert.equal(nudgedFocus?.point.clientY, 100 + 48 + 30)
 
     scroller.scrollTop = 1100
     syncEditRects()
@@ -1428,27 +1392,20 @@ describe('notes-client-editor', () => {
         const mdBody = stageHost.querySelector('.notes-reader-prose-host .notes-markdown-body') as HTMLElement
         const targetPara = mkEl('p', 'Section 6 paragraph content for long reading.')
         mdBody.appendChild(targetPara)
-        mockRect(targetPara, 220, 40, 24, 680)
-        await act(async () => targetPara.dispatchEvent(new MouseEvent('dblclick', {
-          bubbles: true,
-          clientX: 210,
-          clientY: 240,
-        })))
-        await waitForProseMirror(stageHost)
-        assert.equal(focusCalls.length, 1)
-        if (focusCalls[0]!.kind === 'focusAtPoint') {
-          assert.equal(focusCalls[0]!.clientX, 210)
-          assert.equal(focusCalls[0]!.avoidCodeBlockPreview, false)
-        }
+        await act(async () => {
+          targetPara.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+          targetPara.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, clientX: 210, clientY: 240 }))
+        })
+        await flushAct(2)
+        assert.equal(focusCalls.length, 0)
+        assert.ok(stageHost.querySelector('.notes-reader-prose-host') !== null, 'double-clicking prose must NOT enter edit mode')
 
-        await actClick(buttonByText(stageHost, 'Done'))
-        await waitForCondition(() => stageHost.querySelector('h1.notes-doc-title') !== null)
-        focusCalls.length = 0
-        await act(async () =>
-          stageHost.querySelector('h1.notes-doc-title')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
-        )
-        await waitForProseMirror(stageHost)
-        assert.ok(document.activeElement === queryTitleInput(stageHost))
+        const docTitle = stageHost.querySelector('h1.notes-doc-title')!
+        assert.ok(docTitle !== null)
+        await act(async () => docTitle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
+        await flushAct(2)
+        assert.ok(document.activeElement !== queryTitleInput(stageHost))
+        assert.ok(queryTitleInput(stageHost) === null, 'double-clicking reading title must NOT enter edit mode')
         assert.equal(focusCalls.length, 0)
       },
     )

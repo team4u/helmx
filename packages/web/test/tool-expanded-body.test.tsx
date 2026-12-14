@@ -1728,7 +1728,7 @@ test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功�
     assert.equal(updatedRepeatBtn.querySelector('.helmx-timeline-row-status .badge')?.textContent, '1 failed')
   })
 
-  // 6. 并行多工具运行中（含已完成与进行中、无思考、无错误）：MultiStepGroup 在展开与手动收起态均不渲染 done/total 或进行中状态胶囊
+  // 6. 多工具运行中（含已完成与进行中、无思考、无错误）：MultiStepGroup 在展开与手动收起态均不渲染 done/total、进行中状态胶囊或并行徽标
   const t0 = 1_700_000_000_000
   const parallelRunningSteps: FoldableStep[] = [
     { kind: 'tool', tool: trace({ key: 'p-1', toolName: 'read', status: 'done', startedAt: t0, durationMs: 40, endedAt: t0 + 40, input: { path: 'a.ts' } }) },
@@ -1738,7 +1738,7 @@ test('StepGroup：连续同名工具自动折叠为 RepeatedToolRunRow（成功�
   await withMountedRoot(stepGroupUi(parallelRunningSteps, true), async ({ host }) => {
     const rootBtn = host.querySelector<HTMLButtonElement>(SUMMARY_BTN_SEL)!
     assert.equal(rootBtn.getAttribute('aria-expanded'), 'true')
-    assert.match(rootBtn.textContent ?? '', /Parallel/)
+    assert.doesNotMatch(rootBtn.textContent ?? '', /Parallel|并行/)
     assert.ok(rootBtn.querySelector('.helmx-timeline-row-status .badge') === null)
     assert.doesNotMatch(rootBtn.textContent ?? '', /1\/3|running|进行中/)
 
@@ -1866,13 +1866,13 @@ test('AssistantTurnView：并行子任务批处理自动展开/成功收敛/大�
         e(AssistantTurnView, { turn: makeSubTurn(true), conversation: conv, onForkFromHere: async () => {} }),
       ),
       async ({ host, rerender }) => {
-        // 1. 运行中：并行子任务批处理自动展开，显示 Parallel 徽标但不渲染 0/2 进行中胶囊
+        // 1. 运行中：子任务批处理自动展开，不渲染 Parallel 徽标与 0/2 进行中胶囊
         const batch = host.querySelector<HTMLElement>('.trace-subtask-batch')!
         assert.ok(batch !== null)
         const batchBtn = batch.querySelector<HTMLButtonElement>('button.helmx-timeline-row-body')!
         assert.equal(batchBtn.getAttribute('aria-expanded'), 'true')
-        assert.match(batchBtn.textContent ?? '', /Parallel subtasks \(2\)/)
-        assert.match(batchBtn.textContent ?? '', /Parallel/)
+        assert.match(batchBtn.textContent ?? '', /Subtasks \(2\)/)
+        assert.doesNotMatch(batchBtn.textContent ?? '', /Parallel|并行/)
         assert.ok(batchBtn.querySelector('.helmx-timeline-row-status .badge') === null)
         assert.doesNotMatch(batchBtn.textContent ?? '', /0\/2/)
 

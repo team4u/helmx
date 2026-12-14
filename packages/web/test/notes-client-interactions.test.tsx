@@ -524,7 +524,8 @@ describe('notes-client-interactions', () => {
         }
 
         await act(async () => mdBody.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })))
-        assert.ok(stageHost.querySelector('textarea') === null)
+        await flushAct(2)
+        assert.ok(stageHost.querySelector('.notes-editor-wrap') === null, 'double-clicking prose must NOT enter edit mode')
 
         const relLink = [...stageHost.querySelectorAll('a')].find((a) => a.getAttribute('href') === './linked.md')
         await clickAndSettle(relLink)
