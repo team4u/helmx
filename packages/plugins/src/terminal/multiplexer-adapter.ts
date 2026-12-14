@@ -221,6 +221,16 @@ export const APPROVED_3_4_0_SHORT_COMMIT = APPROVED_3_4_0_COMMITS[0]!.slice(0, 7
 export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
 
 /**
+ * The image name must stay exactly `psmux.exe`: psmux looks its own server up by image name, so a renamed
+ * binary (`psmux-custom.exe`) starts a server it can never find again. Applies to `HELMX_PSMUX_PATH` too.
+ */
+function hasPsmuxExecutableBasename(path: string): boolean {
+  // Split on both separators without a platform-dependent `path` module (Hub may be POSIX while the node is win32).
+  const basename = path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1)
+  return basename.toLowerCase() === PSMUX_EXECUTABLE_NAME
+}
+
+/**
  * Managed binary layout: `<binDir>\psmux-<commitOrVer>-<arch>\psmux.exe`. The image name must stay
  * `psmux.exe` — psmux looks its server up by image name, so a renamed `psmux-<commit>-x64.exe` starts a
  * server it can never find again.
@@ -338,6 +348,10 @@ const UNKNOWN_VERSION: ParsedPsmuxVersion = { raw: '', semver: '0.0.0', major: 0
 /**
  * Pick the `psmux.exe` to use.
  *
+ * A candidate only reaches the version gate when `psmux -V` provably succeeded (`exitCode === 0`): a
+ * build that prints a whitelisted version but exits non-zero, or whose exit code could not be determined,
+ * is treated as unverified and never `ready`.
+ *
  * With `envOverridePath` the selection is fail-closed: only that exact candidate is considered and a
  * missing or unapproved build is reported as such — it is never replaced by another candidate.
  *
@@ -354,7 +368,7 @@ export function selectBestPsmuxCandidate(
     const candidate = candidates.find((c) => c.path.toLowerCase() === override.toLowerCase())
     if (candidate === undefined || !candidate.exists) return { kind: 'missing' }
     const version = parsePsmuxVersionOutput(candidate.versionOutput ?? '')
-    return evaluatePsmuxVersion(version) === 'ready'
+    return candidate.exitCode === 0 && evaluatePsmuxVersion(version) === 'ready'
       ? { kind: 'selected', candidate, version: version! }
       : { kind: 'incompatible', candidate, ...(version !== undefined ? { version } : {}) }
   }
@@ -365,8 +379,11 @@ export function selectBestPsmuxCandidate(
     if (!candidate.exists) continue
     const version = parsePsmuxVersionOutput(candidate.versionOutput ?? '')
     const ranked: RankedCandidate = { candidate, version: version ?? UNKNOWN_VERSION }
-    if (version !== undefined && evaluatePsmuxVersion(version) === 'ready') approved.push(ranked)
-    else failed.push(ranked)
+    if (candidate.exitCode === 0 && version !== undefined && evaluatePsmuxVersion(version) === 'ready') {
+      approved.push(ranked)
+    } else {
+      failed.push(ranked)
+    }
   }
   if (approved.length > 0) {
     approved.sort(compareRanked)
@@ -389,11 +406,30 @@ export function selectBestPsmuxCandidate(
 // ---------------------------------------------------------------------------
 
 /**
- * Host environment variables removed before every `psmux.exe` run: stale debug switches would re-enable
+ * Environment variables removed before every `psmux.exe` run: stale debug switches would re-enable
  * plaintext logging, `TMUX` / `PSMUX` make the nested multiplexer refuse to start, and a Git Bash / MSYS2
  * `SHELL` hijacks the default shell.
+ *
+ * The pipe merges `inherited -> unsetEnv -> explicit env`, so an explicit env entry always wins over the
+ * removal list. `buildExecEnv` therefore ALSO filters caller env against these same patterns; otherwise a
+ * caller-supplied `PSMUX_CC_DEBUG=1` would re-enable the plaintext debug log that `unsetEnv` just removed.
  */
 export const PSMUX_DEFAULT_UNSET_ENV = ['PSMUX_*_DEBUG', 'PSMUX_LATENCY_LOG', 'TMUX', 'PSMUX', 'SHELL'] as const
+
+/** Case-insensitive matcher for the `PSMUX_DEFAULT_UNSET_ENV` patterns (`*` matches any run of characters). */
+function envKeyMatchesUnsetPattern(key: string, pattern: string): boolean {
+  const source = pattern
+    .split('*')
+    .map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('[\\s\\S]*')
+  return new RegExp(`^${source}$`, 'i').test(key)
+}
+
+/** `true` when `key` matches any `PSMUX_DEFAULT_UNSET_ENV` pattern or is a psmux reserved env key. */
+function isPsmuxUnsetEnvKey(key: string): boolean {
+  if (PSMUX_RESERVED_ENV_KEYS.has(key.toUpperCase())) return true
+  return PSMUX_DEFAULT_UNSET_ENV.some((pattern) => envKeyMatchesUnsetPattern(key, pattern))
+}
 
 /** Environment keys the adapter owns; callers can never override them through `extraEnv`. */
 const PSMUX_RESERVED_ENV_KEYS: ReadonlySet<string> = new Set(['PSMUX_DATA_DIR', 'PSMUX_NO_WARM'])
@@ -473,6 +509,9 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     `$fallbackShell = ${psSingleQuoted(WINDOWS_FALLBACK_SHELL)}`,
     `$approvedDirPattern = ${psSingleQuoted(MANAGED_DIR_NAME_PATTERN.source)}`,
     `$approvedCommitPrefixes = @(${[APPROVED_3_4_0_COMMITS[0]!.slice(0, 7)].map(psSingleQuoted).join(', ')})`,
+    `$psmuxExeName = ${psSingleQuoted(PSMUX_EXECUTABLE_NAME)}`,
+    '$overrideRejected = $false',
+    '$overrideRejectedPath = $null',
     '$candidates = New-Object System.Collections.ArrayList',
     'function Add-Candidate([string] $path, [string] $source) {',
     '  if ([string]::IsNullOrWhiteSpace($path)) { return }',
@@ -519,7 +558,10 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '',
     '$rawArch = $env:PROCESSOR_ARCHITEW6432',
     'if ([string]::IsNullOrWhiteSpace($rawArch)) { $rawArch = $env:PROCESSOR_ARCHITECTURE }',
-    "$arch = 'x64'",
+    '# Only the two supported architectures are mapped; anything else stays empty so the Hub refuses it',
+    '# instead of silently pretending an unknown / unsupported machine is x64.',
+    '$arch = ""',
+    "if ($rawArch -eq 'AMD64') { $arch = 'x64' }",
     "if ($rawArch -eq 'ARM64') { $arch = 'arm64' }",
     '$osBuild = [System.Environment]::OSVersion.Version.Build',
     '',
@@ -543,7 +585,15 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '$envOverridePath = $env:HELMX_PSMUX_PATH',
     'if ($null -ne $envOverridePath) { $envOverridePath = $envOverridePath.Trim() }',
     'if (-not [string]::IsNullOrWhiteSpace($envOverridePath)) {',
-    "  Add-Candidate $envOverridePath 'override'",
+    '  # The image name must stay psmux.exe: a renamed binary starts a server it can never find again.',
+    '  $overrideName = Split-Path -Leaf $envOverridePath',
+    '  if ($overrideName -ne $psmuxExeName) {',
+    "    $envOverridePath = $null",
+    "    $overrideRejected = $true",
+    '    $overrideRejectedPath = $env:HELMX_PSMUX_PATH',
+    '  } else {',
+    "    Add-Candidate $envOverridePath 'override'",
+    '  }',
     '} else {',
     '  $envOverridePath = $null',
     '  # Only psmux.exe is probed; the tmux.exe alias hides the commit and can never pass the gate.',
@@ -627,6 +677,8 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '  configPath = $configPath',
     '  defaultShell = $defaultShell',
     '  envOverridePath = $envOverridePath',
+    '  overrideRejected = $overrideRejected',
+    '  overrideRejectedPath = $overrideRejectedPath',
     '  candidates = @($candidates)',
     '  installedBinaries = $installedBinaries',
     '  resolvedBinaries = $resolvedBinaries',
@@ -644,7 +696,8 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
 export interface WindowsProbeResult {
   status: TerminalBackendStatus
   available: boolean
-  arch: TerminalArchitecture
+  /** Absent when the node reported an unsupported / unknown architecture. */
+  arch?: TerminalArchitecture
   /** Windows OS build number (ConPTY capability diagnostics). */
   osBuild?: number
   version?: string
@@ -673,6 +726,8 @@ interface RawProbeJson {
   installedBinaries?: unknown
   resolvedBinaries?: unknown
   configError?: unknown
+  overrideRejected?: unknown
+  overrideRejectedPath?: unknown
 }
 
 function asString(value: unknown): string | undefined {
@@ -724,6 +779,19 @@ function probeError(
 }
 
 /**
+ * Map the node's `PROCESSOR_ARCHITEW6432` / `PROCESSOR_ARCHITECTURE` value onto a supported architecture.
+ * Only `AMD64` and `ARM64` are supported; anything else (including `x86`, an empty value or a corrupted
+ * field) returns `undefined` so the caller fails closed instead of pretending the machine is x64.
+ */
+function parseProbeArchitecture(raw: unknown): TerminalArchitecture | undefined {
+  if (typeof raw !== 'string') return undefined
+  const normalized = raw.trim().toUpperCase()
+  if (normalized === 'X64' || normalized === 'AMD64') return 'x64'
+  if (normalized === 'ARM64') return 'arm64'
+  return undefined
+}
+
+/**
  * Parse the single-line JSON printed by `buildWindowsProbeScript` and run the whitelist gate. The
  * `runtimeContext` is produced only for `status === 'ready'`.
  */
@@ -732,7 +800,7 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
     .split(/\r?\n/)
     .map((l) => l.trim())
     .find((l) => l.startsWith('{') && l.endsWith('}'))
-  const unprobed = { arch: 'x64' as TerminalArchitecture, installedBinaries: {}, probedAt }
+  const unprobed = { installedBinaries: {}, probedAt }
   if (line === undefined) {
     return probeError(unprobed, 'terminal_probe_failed', 'Windows terminal probe returned no JSON result.')
   }
@@ -748,7 +816,7 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
     )
   }
 
-  const arch: TerminalArchitecture = typeof parsed.arch === 'string' && parsed.arch.toLowerCase() === 'arm64' ? 'arm64' : 'x64'
+  const arch = parseProbeArchitecture(parsed.arch)
   const osBuild = typeof parsed.osBuild === 'number' && Number.isFinite(parsed.osBuild) ? parsed.osBuild : undefined
   const binDir = asString(parsed.binDir)
   const dataDir = asString(parsed.dataDir)
@@ -765,12 +833,41 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
       })
     : []
   const common = {
-    arch,
+    ...(arch !== undefined ? { arch } : {}),
     ...(osBuild !== undefined ? { osBuild } : {}),
     ...(defaultShell !== undefined ? { defaultShell } : {}),
     ...(binDir !== undefined ? { managedBinDir: binDir } : {}),
     installedBinaries,
     probedAt,
+  }
+
+  // An unknown / unsupported architecture is refused before any install hint or runtime context is
+  // produced: it would otherwise advertise an x64 binary for a machine that cannot run it.
+  if (arch === undefined) {
+    return probeError(
+      common,
+      'terminal_platform_unsupported',
+      `Unsupported or unknown Windows architecture '${typeof parsed.arch === 'string' ? parsed.arch : ''}': `
+        + 'builtin:terminal only supports AMD64 (x64) and ARM64 (arm64) nodes.',
+    )
+  }
+
+  // `HELMX_PSMUX_PATH` must keep the image name `psmux.exe`: a renamed binary starts a server that psmux
+  // can never find again (Spike red line #1). Enforced on both sides: the node script and this parser,
+  // so a hand-crafted / stale probe payload cannot slip a renamed binary through.
+  const overrideRejectedPath = asString(parsed.overrideRejectedPath)
+  if (parsed.overrideRejected === true || (envOverridePath !== undefined && !hasPsmuxExecutableBasename(envOverridePath))) {
+    const rejectedPath = overrideRejectedPath ?? envOverridePath ?? ''
+    return {
+      ...common,
+      status: 'incompatible',
+      available: false,
+      errorCode: 'terminal_psmux_incompatible',
+      errorMessage:
+        `HELMX_PSMUX_PATH must point at a binary named exactly '${PSMUX_EXECUTABLE_NAME}', but it points at `
+        + `'${rejectedPath}'. psmux locates its own server by image name, so a renamed binary can never be used. `
+        + 'No other location was probed.',
+    }
   }
 
   const selection = selectBestPsmuxCandidate(candidates, envOverridePath)
@@ -828,6 +925,7 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
     ...common,
     status: 'ready',
     available: true,
+    arch,
     version: version.raw,
     ...(version.commit !== undefined ? { buildCommit: version.commit } : {}),
     ...(version.buildDate !== undefined ? { buildDate: version.buildDate } : {}),
@@ -850,24 +948,76 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
 // Windows preset command resolution
 // ---------------------------------------------------------------------------
 
+/** Outcome of resolving a preset command for a Windows node. */
+export type ResolvedWindowsCommand =
+  | { kind: 'resolved'; command: string; args: readonly string[] }
+  | { kind: 'unresolved'; reason: string }
+
+/** Windows drive-absolute (`C:\...`) or UNC (`\\server\share\...`) path, either separator. */
+const WINDOWS_ABSOLUTE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/])/
+/** NT device / extended-length prefixes are never launchable commands (`\\?\`, `\\.\`). */
+const WINDOWS_NT_PREFIX_RE = /^\\\\[?.]/
+
+/** Launchable Windows shim extensions, in probe resolution priority order. */
+const WINDOWS_SHIM_EXTENSIONS = ['.exe', '.cmd', '.bat', '.ps1'] as const
+
+/** `true` when `value` is an absolute path to one of the launchable shim types (case-insensitive extension). */
+function isLaunchableWindowsPath(value: string): boolean {
+  if (WINDOWS_NT_PREFIX_RE.test(value)) return false
+  if (!WINDOWS_ABSOLUTE_PATH_RE.test(value)) return false
+  return WINDOWS_SHIM_EXTENSIONS.some((ext) => value.toLowerCase().endsWith(ext))
+}
+
 /**
- * Resolve a preset command for a Windows node. `.exe` / `.cmd` / `.bat` start directly from their
- * absolute path (psmux never searches PATH for a bare name); `.ps1` cannot be started by
- * `CreateProcessW` and is wrapped with `powershell -NoProfile -ExecutionPolicy Bypass -File`.
+ * Resolve a preset command for a Windows node.
+ *
+ * psmux never searches `PATH`: a bare name (`claude`) or a relative path cannot be started, and `.ps1`
+ * additionally cannot be started by `CreateProcessW` at all (Spike #6). Resolution therefore FAILS CLOSED
+ * — a command is only returned when it is a verified absolute `.exe` / `.cmd` / `.bat` / `.ps1` path,
+ * either looked up in the probe's `resolvedBinaries` or already supplied as such by the caller. `.ps1`
+ * is wrapped with `powershell -NoProfile -ExecutionPolicy Bypass -File`; every other shim starts directly.
  */
 export function resolveWindowsCommand(
   command: string,
   args: readonly string[],
   ctx: NodeTerminalRuntimeContext,
-): { command: string; args: readonly string[] } {
+): ResolvedWindowsCommand {
   const resolved = ctx.resolvedBinaries?.[command]
     ?? Object.entries(ctx.resolvedBinaries ?? {}).find(([key]) => key.toLowerCase() === command.toLowerCase())?.[1]
   const target = resolved !== undefined && resolved.length > 0 ? resolved : command
-  if (!/\.ps1$/i.test(target)) return { command: target, args }
+  if (!isLaunchableWindowsPath(target)) {
+    return {
+      kind: 'unresolved',
+      reason: resolved !== undefined
+        ? `probe resolved '${command}' to '${resolved}', which is not an absolute .exe/.cmd/.bat/.ps1 path`
+        : `'${command}' is not a known preset binary on this node and is not an absolute .exe/.cmd/.bat/.ps1 path; psmux never searches PATH (Windows npm shims need their absolute path)`,
+    }
+  }
+  if (!/\.ps1$/i.test(target)) return { kind: 'resolved', command: target, args }
   return {
+    kind: 'resolved',
     command: ctx.defaultShell ?? 'powershell.exe',
     args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', target, ...args],
   }
+}
+
+/** Resolve a preset command or throw a `400 validation_error` carrying the diagnostic reason. */
+function requireResolvedWindowsCommand(
+  command: string | undefined,
+  args: readonly string[],
+  ctx: NodeTerminalRuntimeContext,
+): ResolvedWindowsCommand | undefined {
+  if (command === undefined || command.length === 0) return undefined
+  const resolved = resolveWindowsCommand(command, args, ctx)
+  if (resolved.kind === 'unresolved') {
+    throw new HelmxError(
+      'validation_error',
+      `Cannot launch preset command on Windows node: ${resolved.reason}`,
+      400,
+      { command },
+    )
+  }
+  return resolved
 }
 
 // ---------------------------------------------------------------------------
@@ -1154,8 +1304,10 @@ export const PsmuxAdapter: MultiplexerAdapter = {
     const dataDir = requirePsmuxField(ctx, 'dataDir')
     const env: Record<string, string> = {}
     for (const [key, value] of Object.entries(extraEnv ?? {})) {
-      // Managed keys are owned by the adapter, case-insensitively (Windows env semantics).
-      if (!PSMUX_RESERVED_ENV_KEYS.has(key.toUpperCase())) env[key] = value
+      // Managed keys and every PSMUX_DEFAULT_UNSET_ENV match are owned by the adapter: a caller env entry
+      // would otherwise override the node-side `unsetEnv` removal (explicit env always wins).
+      if (isPsmuxUnsetEnvKey(key)) continue
+      env[key] = value
     }
     env['PSMUX_DATA_DIR'] = dataDir
     env['PSMUX_NO_WARM'] = '1'
@@ -1164,7 +1316,7 @@ export const PsmuxAdapter: MultiplexerAdapter = {
 
   buildNewSessionArgs(ctx, params) {
     const configPath = requirePsmuxField(ctx, 'configPath')
-    const resolved = params.command === undefined ? undefined : resolveWindowsCommand(params.command, params.args ?? [], ctx)
+    const resolved = requireResolvedWindowsCommand(params.command, params.args ?? [], ctx)
     const argv: string[] = [
       '-L',
       namespaceSocketName(params.ownerId),
@@ -1183,7 +1335,9 @@ export const PsmuxAdapter: MultiplexerAdapter = {
     ]
     appendEnvArgs(argv, params.env)
     argv.push('-P', '-F', '#{pane_id}')
-    if (resolved !== undefined && resolved.command.length > 0) argv.push('--', resolved.command, ...resolved.args)
+    if (resolved !== undefined && resolved.kind === 'resolved' && resolved.command.length > 0) {
+      argv.push('--', resolved.command, ...resolved.args)
+    }
     return argv
   },
 
@@ -1194,7 +1348,7 @@ export const PsmuxAdapter: MultiplexerAdapter = {
   },
 
   buildRespawnPaneArgs(ctx, params) {
-    const resolved = params.command === undefined ? undefined : resolveWindowsCommand(params.command, params.args ?? [], ctx)
+    const resolved = requireResolvedWindowsCommand(params.command, params.args ?? [], ctx)
     const argv: string[] = [
       ...psmuxCliBaseArgs(params.ownerId),
       'respawn-pane',
@@ -1205,7 +1359,9 @@ export const PsmuxAdapter: MultiplexerAdapter = {
       params.cwd,
     ]
     appendEnvArgs(argv, params.env)
-    if (resolved !== undefined && resolved.command.length > 0) argv.push('--', resolved.command, ...resolved.args)
+    if (resolved !== undefined && resolved.kind === 'resolved' && resolved.command.length > 0) {
+      argv.push('--', resolved.command, ...resolved.args)
+    }
     return argv
   },
 

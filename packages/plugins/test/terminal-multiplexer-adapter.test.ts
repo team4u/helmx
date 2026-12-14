@@ -214,6 +214,68 @@ describe('psmux candidate selection', () => {
     assert.ok(broken.kind === 'incompatible' && broken.version === undefined)
   })
 
+  it('fail-closed: a whitelisted version string is not enough unless `psmux -V` exited 0', () => {
+    // A build that prints an approved version but exits non-zero, or whose exit code could not be
+    // determined, is unverified and must never be selected as ready.
+    const approvedOutput = approvedVersionOutput()
+    const nonzeroExit = selectBestPsmuxCandidate([{ path: managedPath, source: 'managed', exists: true, versionOutput: approvedOutput, exitCode: 1 }])
+    assert.equal(nonzeroExit.kind, 'incompatible', 'exitCode 1 -> incompatible despite approved version')
+    assert.ok(nonzeroExit.kind === 'incompatible' && nonzeroExit.version?.commit === 'bfa1503')
+
+    const unknownExit = selectBestPsmuxCandidate([{ path: managedPath, source: 'managed', exists: true, versionOutput: approvedOutput }])
+    assert.equal(unknownExit.kind, 'incompatible', 'missing exitCode -> incompatible despite approved version')
+
+    const negExit = selectBestPsmuxCandidate([{ path: managedPath, source: 'managed', exists: true, versionOutput: approvedOutput, exitCode: -1 }])
+    assert.equal(negExit.kind, 'incompatible', 'signal-killed `-V` -> incompatible')
+
+    // Same rule under HELMX_PSMUX_PATH (fail-closed, no fallback to the working managed build).
+    const override = 'D:\\tools\\psmux.exe'
+    const overrideBadExit = {
+      path: override,
+      source: 'override' as const,
+      exists: true,
+      versionOutput: approvedOutput,
+      exitCode: 1,
+    }
+    const viaOverride = selectBestPsmuxCandidate([candidate(managedPath, approvedOutput), overrideBadExit], override)
+    assert.equal(viaOverride.kind, 'incompatible')
+    assert.ok(viaOverride.kind === 'incompatible' && viaOverride.candidate?.path === override)
+
+    // A clean candidate still wins over a same-version candidate whose `-V` failed.
+    const clean = candidate(pathPsmux, approvedOutput, 'path')
+    const dirty = { ...candidate(managedPath, approvedOutput), exitCode: 1 }
+    const mixed = selectBestPsmuxCandidate([dirty, clean])
+    assert.ok(mixed.kind === 'selected' && mixed.candidate.path === pathPsmux, 'clean candidate wins')
+
+    // And a verified build is selected when it is the only one that passed `-V`.
+    assert.ok(selectBestPsmuxCandidate([clean]).kind === 'selected')
+  })
+
+  it('parseWindowsProbeJson refuses a candidate whose `-V` did not exit 0', () => {
+    // The probe reports the exit code of `psmux -V`; a non-zero code means the build is unverified even
+    // when its stdout happens to contain a whitelisted version.
+    const ready = parseWindowsProbeJson(probeJson())
+    assert.equal(ready.status, 'ready')
+    const failed = parseWindowsProbeJson(
+      probeJson({
+        candidates: [
+          {
+            path: 'C:\\Users\\dev\\.helmx\\terminal\\bin\\psmux-bfa1503-x64\\psmux.exe',
+            source: 'managed',
+            exists: true,
+            versionOutput: approvedVersionOutput(),
+            exitCode: 1,
+            error: null,
+          },
+        ],
+      }),
+    )
+    assert.equal(failed.status, 'incompatible')
+    assert.equal(failed.available, false)
+    assert.equal(failed.runtimeContext, undefined)
+    assert.match(failed.errorMessage ?? '', /bfa1503/)
+  })
+
   it('prefers the highest version, then PATH over managed, then the newer build date', () => {
     const newer = candidate(managedPath, 'tmux 3.4.1\npsmux 3.4.1 (abc1234 2026-12-20)', 'managed')
     const approved = candidate(pathPsmux, approvedVersionOutput(), 'path')
@@ -534,6 +596,110 @@ describe('parseWindowsProbeJson', () => {
     assert.equal(invalid.status, 'error')
     assert.match(invalid.errorMessage ?? '', /invalid JSON/)
   })
+
+  it('refuses unknown / unsupported architectures instead of defaulting to x64 (#30)', () => {
+    // Only AMD64 and ARM64 are supported. Anything else must not produce a ready runtimeContext or an
+    // x64 install hint for a machine that cannot run that binary.
+    const x86 = parseWindowsProbeJson(probeJson({ arch: 'x86' }))
+    assert.equal(x86.status, 'error')
+    assert.equal(x86.available, false)
+    assert.equal(x86.errorCode, 'terminal_platform_unsupported')
+    assert.equal(x86.arch, undefined, 'no architecture may be invented')
+    assert.equal(x86.runtimeContext, undefined)
+    assert.equal(x86.installHint, undefined, 'no x64 install hint for an unsupported machine')
+    assert.match(x86.errorMessage ?? '', /x86/)
+
+    for (const bad of ['', '   ', 'ia64', 'wow64', 'UNKNOWN', 'null', 'x64_']) {
+      const result = parseWindowsProbeJson(probeJson({ arch: bad }))
+      assert.equal(result.status, 'error', `arch ${JSON.stringify(bad)}`)
+      assert.equal(result.errorCode, 'terminal_platform_unsupported', `arch ${JSON.stringify(bad)}`)
+      assert.equal(result.arch, undefined, `arch ${JSON.stringify(bad)}`)
+      assert.equal(result.runtimeContext, undefined, `arch ${JSON.stringify(bad)}`)
+      assert.equal(result.installHint, undefined, `arch ${JSON.stringify(bad)}`)
+    }
+    // A missing / non-string field is refused the same way (a corrupted payload never becomes x64).
+    for (const bad of [undefined, null, 42, {}, []]) {
+      const result = parseWindowsProbeJson(probeJson({ arch: bad }))
+      assert.equal(result.status, 'error')
+      assert.equal(result.errorCode, 'terminal_platform_unsupported')
+      assert.equal(result.arch, undefined)
+    }
+    // Supported spellings are mapped explicitly, case-insensitively.
+    assert.equal(parseWindowsProbeJson(probeJson({ arch: 'AMD64' })).arch, 'x64')
+    assert.equal(parseWindowsProbeJson(probeJson({ arch: 'x64' })).arch, 'x64')
+    assert.equal(parseWindowsProbeJson(probeJson({ arch: 'amd64' })).status, 'ready')
+    assert.equal(parseWindowsProbeJson(probeJson({ arch: 'ARM64' })).arch, 'arm64')
+    assert.equal(parseWindowsProbeJson(probeJson({ arch: 'arm64' })).status, 'ready')
+    // The probe script itself only maps AMD64 / ARM64 and leaves everything else empty.
+    const { script } = buildWindowsProbeScript([])
+    assert.ok(script.includes("if ($rawArch -eq 'AMD64') { $arch = 'x64' }"), 'explicit AMD64 mapping')
+    assert.ok(script.includes("if ($rawArch -eq 'ARM64') { $arch = 'arm64' }"), 'explicit ARM64 mapping')
+    assert.ok(script.includes('$arch = ""'), 'no x64 default in the probe script')
+    assert.ok(!script.includes("else { $arch = 'x64' }"), 'no silent x64 fallback')
+  })
+
+  it('rejects a HELMX_PSMUX_PATH override whose image name is not exactly psmux.exe (#29)', () => {
+    // Spike red line #1: psmux finds its own server by image name, so `psmux-custom.exe` can never work.
+    const cases: Array<[string, string]> = [
+      ['C:\\tools\\psmux-custom.exe', 'psmux-custom.exe'],
+      ['C:\\tools\\PSMUX-BFA1503-X64.EXE', 'PSMUX-BFA1503-X64.EXE'],
+      ['C:\\tools\\psmux.exe.bak', 'psmux.exe.bak'],
+      ['C:\\tools\\tmux.exe', 'tmux.exe'],
+      ['D:\\psmux', 'psmux'],
+    ]
+    for (const [override, basename] of cases) {
+      // Node-side rejection (the probe script reports overrideRejected) ...
+      const viaNode = parseWindowsProbeJson(
+        probeJson({ envOverridePath: override, overrideRejected: true, overrideRejectedPath: override, candidates: [] }),
+      )
+      assert.equal(viaNode.status, 'incompatible', `${basename} must be rejected`)
+      assert.equal(viaNode.available, false)
+      assert.equal(viaNode.errorCode, 'terminal_psmux_incompatible')
+      assert.equal(viaNode.runtimeContext, undefined)
+      assert.match(viaNode.errorMessage ?? '', /must point at a binary named exactly 'psmux\.exe'/)
+      assert.ok((viaNode.errorMessage ?? '').includes(basename), 'diagnostic names the offending path')
+      assert.match(viaNode.errorMessage ?? '', /No other location was probed/)
+
+      // ... and Hub-side defence in depth: a payload that claims the override was accepted is still
+      // refused, because the parser re-checks the basename itself.
+      const viaHub = parseWindowsProbeJson(
+        probeJson({
+          envOverridePath: override,
+          candidates: [
+            {
+              path: override,
+              source: 'override',
+              exists: true,
+              versionOutput: approvedVersionOutput(),
+              exitCode: 0,
+              error: null,
+            },
+          ],
+        }),
+      )
+      assert.equal(viaHub.status, 'incompatible', `${basename} must be rejected even when the node reported it ready`)
+      assert.equal(viaHub.runtimeContext, undefined, `${basename} must never reach a runtimeContext`)
+    }
+    // An override with the correct image name (any casing / separator) is still accepted.
+    for (const ok of ['C:\\tools\\psmux.exe', 'C:\\Tools\\PSMUX.EXE', 'C:/tools/psmux.exe', 'D:\\psmux dir\\psmux.exe']) {
+      const result = parseWindowsProbeJson(
+        probeJson({
+          envOverridePath: ok,
+          candidates: [
+            { path: ok, source: 'override', exists: true, versionOutput: approvedVersionOutput(), exitCode: 0, error: null },
+          ],
+        }),
+      )
+      assert.equal(result.status, 'ready', `${ok} should be accepted`)
+      assert.equal(result.runtimeContext?.binaryPath, ok)
+    }
+    // The probe script enforces the same rule before ever running the binary.
+    const { script } = buildWindowsProbeScript([])
+    assert.ok(script.includes('$overrideName = Split-Path -Leaf $envOverridePath'), 'override basename is inspected')
+    assert.ok(script.includes('if ($overrideName -ne $psmuxExeName) {'), 'override basename must equal psmux.exe')
+    assert.ok(script.includes("$psmuxExeName = 'psmux.exe'"), 'the expected image name is psmux.exe')
+    assert.ok(script.includes('overrideRejected = $overrideRejected'), 'rejection is reported to the Hub')
+  })
 })
 
 // ===========================================================================
@@ -543,29 +709,103 @@ describe('parseWindowsProbeJson', () => {
 describe('resolveWindowsCommand', () => {
   it('passes .exe / .cmd / .bat absolute paths straight through', () => {
     assert.deepEqual(resolveWindowsCommand('codex', ['--model', 'gpt-5.4'], PSMUX_CTX), {
+      kind: 'resolved',
       command: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\codex.exe',
       args: ['--model', 'gpt-5.4'],
     })
     assert.deepEqual(resolveWindowsCommand('claude', [], PSMUX_CTX), {
+      kind: 'resolved',
       command: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd',
       args: [],
     })
     // Already absolute commands are kept, and lookups are case-insensitive.
-    assert.deepEqual(resolveWindowsCommand('C:\\tools\\x.bat', ['a'], PSMUX_CTX), { command: 'C:\\tools\\x.bat', args: ['a'] })
-    assert.deepEqual(resolveWindowsCommand('CLAUDE', [], PSMUX_CTX), { command: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd', args: [] })
-    // Unknown names are returned unchanged for the caller to decide.
-    assert.deepEqual(resolveWindowsCommand('unknown-cli', ['x'], PSMUX_CTX), { command: 'unknown-cli', args: ['x'] })
+    assert.deepEqual(resolveWindowsCommand('C:\\tools\\x.bat', ['a'], PSMUX_CTX), { kind: 'resolved', command: 'C:\\tools\\x.bat', args: ['a'] })
+    assert.deepEqual(resolveWindowsCommand('CLAUDE', [], PSMUX_CTX), { kind: 'resolved', command: 'C:\\Users\\dev\\AppData\\Roaming\\npm\\claude.cmd', args: [] })
+    // Either separator and UNC paths count as absolute.
+    assert.equal(resolveWindowsCommand('c:/tools/x.cmd', [], PSMUX_CTX).kind, 'resolved')
+    assert.equal(resolveWindowsCommand('\\\\srv\\share\\claude.exe', [], PSMUX_CTX).kind, 'resolved')
+    assert.equal(resolveWindowsCommand('C:\\Tools\\Script.PS1', [], PSMUX_CTX).kind, 'resolved')
   })
 
   it('wraps .ps1 shims with powershell -NoProfile -ExecutionPolicy Bypass -File', () => {
     assert.deepEqual(resolveWindowsCommand('agy', ['--resume'], PSMUX_CTX), {
+      kind: 'resolved',
       command: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
       args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Users\\dev\\tools\\agy.ps1', '--resume'],
     })
     assert.deepEqual(resolveWindowsCommand('C:\\Tools\\Script.PS1', [], { platform: 'win32', backend: 'psmux', binaryPath: 'x' }), {
+      kind: 'resolved',
       command: 'powershell.exe',
       args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'C:\\Tools\\Script.PS1'],
     })
+  })
+
+  it('fails closed on bare names, relative paths and non-launchable targets (psmux never searches PATH)', () => {
+    // Spike #6: a bare name or PATH lookup cannot be started by psmux, so it must never reach the argv.
+    for (const bad of [
+      'unknown-cli', // not in resolvedBinaries
+      'agy.ps1', // bare name even with a launchable extension
+      'codex.exe', // bare name with an extension is still a bare name
+      './claude.cmd',
+      '..\\claude.exe',
+      'tools\\claude.cmd',
+      'C:claude.exe', // drive-relative
+      'C:\\tools\\', // directory
+      'C:\\tools\\claude', // absolute but no launchable extension
+      'C:\\tools\\claude.sh', // absolute but not a Windows shim
+      'C:\\tools\\claude.exe.txt',
+      '\\\\?\\C:\\tools\\claude.exe', // NT extended-length prefix
+      '\\\\.\\C:\\tools\\claude.exe', // NT device prefix
+      '',
+    ]) {
+      const resolved = resolveWindowsCommand(bad, ['x'], PSMUX_CTX)
+      assert.equal(resolved.kind, 'unresolved', `${JSON.stringify(bad)} must not resolve`)
+      assert.ok(resolved.kind === 'unresolved' && resolved.reason.length > 0)
+    }
+    // A probe-resolved path that is itself not launchable is reported, not silently used.
+    const brokenCtx: NodeTerminalRuntimeContext = {
+      platform: 'win32',
+      backend: 'psmux',
+      binaryPath: 'x',
+      resolvedBinaries: { claude: 'claude' },
+    }
+    const broken = resolveWindowsCommand('claude', [], brokenCtx)
+    assert.equal(broken.kind, 'unresolved')
+    assert.ok(broken.kind === 'unresolved' && /not an absolute .exe/.test(broken.reason))
+  })
+
+  it('rejects unlaunchable preset commands at the adapter boundary with 400 validation_error', () => {
+    // A bare name on a node that does not have it must fail BEFORE spawning, never reach psmux.
+    assert.throws(
+      () => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'unknown-cli' }),
+      isHelmxError('validation_error', 400),
+    )
+    assert.throws(
+      () =>
+          PsmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work', command: '.\\claude.cmd' }),
+      isHelmxError('validation_error', 400),
+    )
+    assert.throws(
+      () => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'C:\\tools\\claude' }),
+      isHelmxError('validation_error', 400),
+    )
+    // The diagnostic explains that PATH is never searched, so the user knows to use an absolute path.
+    assert.throws(
+      () => PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work', command: 'nope' }),
+      (err: unknown) => err instanceof HelmxError && /never searches PATH/.test(err.message),
+    )
+  })
+
+  it('still creates a shell session when no preset command is requested', () => {
+    // `command: undefined` means "just the default shell" and must not be affected by the fail-closed gate.
+    const argv = PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_01', cwd: 'C:\\work' })
+    assert.equal(argv.includes('--'), false)
+    assert.deepEqual(argv.slice(-3), ['-P', '-F', '#{pane_id}'])
+    const respawn = PsmuxAdapter.buildRespawnPaneArgs(PSMUX_CTX, { ownerId: OWNER, target: 'term_01', cwd: 'C:\\work' })
+    assert.equal(respawn.includes('--'), false)
+    // An empty-string command is treated as "no command", not as a bare name to reject.
+    const emptyCmd = PsmuxAdapter.buildNewSessionArgs(PSMUX_CTX, { ownerId: OWNER, sessionName: 'term_02', cwd: 'C:\\work', command: '' })
+    assert.equal(emptyCmd.includes('--'), false)
   })
 })
 
@@ -844,16 +1084,48 @@ describe('PsmuxAdapter', () => {
     })
     assert.deepEqual(PSMUX_DEFAULT_UNSET_ENV, ['PSMUX_*_DEBUG', 'PSMUX_LATENCY_LOG', 'TMUX', 'PSMUX', 'SHELL'])
     // Managed keys cannot be overridden, whatever the casing.
-    const hostile = PsmuxAdapter.buildExecEnv(PSMUX_CTX, { psmux_data_dir: 'C:\\evil', PSMUX_NO_WARM: '0', PSMUX_CC_DEBUG: '1' })
+    const hostile = PsmuxAdapter.buildExecEnv(PSMUX_CTX, { psmux_data_dir: 'C:\\evil', PSMUX_NO_WARM: '0' })
     assert.equal(hostile.env['PSMUX_DATA_DIR'], 'C:\\Users\\dev\\.helmx\\terminal\\psmux-data')
     assert.equal(hostile.env['PSMUX_NO_WARM'], '1')
     assert.equal('psmux_data_dir' in hostile.env, false)
-    assert.equal(hostile.env['PSMUX_CC_DEBUG'], '1', 'unsetEnv removes it on the node side; env keeps caller entries')
+    // The caller's `PSMUX_NO_WARM=0` must not survive: the adapter always forces '1'.
+    assert.ok(!Object.entries(hostile.env).some(([k, v]) => k.toUpperCase() === 'PSMUX_NO_WARM' && v !== '1'))
     // A runtime context without dataDir is a programming error, never a silent fallback.
     assert.throws(
       () => PsmuxAdapter.buildExecEnv({ platform: 'win32', backend: 'psmux', binaryPath: 'x' }, undefined),
       isHelmxError('terminal_psmux_unavailable', 500),
     )
+  })
+
+  it('filters caller env that matches PSMUX_DEFAULT_UNSET_ENV, because explicit env would override the node-side unsetEnv', () => {
+    // The pipe merges inherited -> unsetEnv -> explicit env, so a caller-supplied `PSMUX_CC_DEBUG=1`
+    // would re-enable the plaintext debug log that `unsetEnv` just removed. Both layers must hold.
+    const spec = PsmuxAdapter.buildExecEnv(PSMUX_CTX, {
+      PSMUX_CC_DEBUG: '1',
+      psmux_cc_debug: '1',
+      PSMUX_LATENCY_LOG: 'C:\\tmp\\latency.log',
+      PSMUX_TCP_DEBUG: '1',
+      TMUX: '/tmp/tmux-1000/default',
+      tmux: '/tmp/tmux-1000/default',
+      PSMUX: '/tmp/psmux-1000/default',
+      SHELL: '/usr/bin/bash',
+      Shell: 'C:\\Git\\bin\\bash.exe',
+      COLORTERM: 'truecolor',
+      HELMX_TERMINAL_ID: 'term_01',
+      PSMUX_KEEP_ME: '1', // not matched by any unset pattern: preserved
+    })
+    assert.deepEqual(spec.env, {
+      COLORTERM: 'truecolor',
+      HELMX_TERMINAL_ID: 'term_01',
+      PSMUX_KEEP_ME: '1',
+      PSMUX_DATA_DIR: 'C:\\Users\\dev\\.helmx\\terminal\\psmux-data',
+      PSMUX_NO_WARM: '1',
+    })
+    // The removal list is still handed to the pipe so inherited host variables are pruned too.
+    assert.deepEqual(spec.unsetEnv, ['PSMUX_*_DEBUG', 'PSMUX_LATENCY_LOG', 'TMUX', 'PSMUX', 'SHELL'])
+    // Regression for the reviewed hole: this exact entry used to survive into the explicit env.
+    assert.equal('PSMUX_CC_DEBUG' in spec.env, false)
+    assert.equal('psmux_cc_debug' in spec.env, false)
   })
 
   it('builds new-session with the managed config, split short flags and a resolved preset command', () => {
