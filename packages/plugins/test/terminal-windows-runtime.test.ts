@@ -1523,4 +1523,154 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('never injects stale runtimeContext into newly constructed actors when probe invalidates during create() stamp/flush or reconcile() multi-session window', async () => {
+    const UPGRADED_PSMUX_EXE = `${WIN_BIN_DIR}\\psmux-3.4.2-x64\\psmux.exe`
+    const incompatiblePayload = makeWindowsProbeJson({
+      candidates: [
+        {
+          path: 'C:\\Program Files\\psmux\\psmux.exe',
+          source: 'path',
+          exists: true,
+          versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-01)',
+          exitCode: 0,
+          error: null,
+        },
+      ],
+    })
+    const upgradedPayload = makeWindowsProbeJson({
+      candidates: [
+        {
+          path: UPGRADED_PSMUX_EXE,
+          source: 'managed',
+          exists: true,
+          versionOutput: 'tmux 3.4.2\npsmux 3.4.2 (def5678 2026-12-22)',
+          exitCode: 0,
+          error: null,
+        },
+      ],
+    })
+
+    let probePayload = makeWindowsProbeJson()
+    let holdFirstStamp = true
+    let resolveDeferredStamp: (() => void) | undefined
+    let holdFirstReconcileOpen = false
+    let resolveDeferredReconcileOpen: (() => void) | undefined
+
+    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({ items: [] })
+    const { provider, openCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      onOpenPipe: async (_nodeId, _input) => {
+        if (holdFirstReconcileOpen) {
+          holdFirstReconcileOpen = false
+          await new Promise<void>((resolve) => {
+            resolveDeferredReconcileOpen = resolve
+          })
+        }
+        return new FakePipeHandle((cmdLine, p) => {
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(1, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+          } else {
+            p.pushStdout(tmuxCmdReply(1, ''))
+          }
+        })
+      },
+      onExec: async (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: probePayload, stderr: '', exitCode: 0 }
+        }
+        if ((command === WIN_PSMUX_EXE || command === UPGRADED_PSMUX_EXE) && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('set-option') && holdFirstStamp) {
+          holdFirstStamp = false
+          await new Promise<void>((resolve) => {
+            resolveDeferredStamp = resolve
+          })
+          return { stdout: '', stderr: '', exitCode: 0 }
+        }
+        if ((command === WIN_PSMUX_EXE || command === UPGRADED_PSMUX_EXE) && args.includes('list-sessions')) {
+          const lines = sessionsDoc
+            .get()
+            .items.map((s) => `${s.tmuxSessionName}\t%1\t${s.ownerId}\t${s.id}\t0\t\tpwsh.exe\tpwsh`)
+          return { stdout: lines.join('\n') + '\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager, identityDoc, presetsDoc, launchDoc, summaryDoc } = createTestTerminalManager(provider, {
+      ownerId: 'winstamp01',
+      sessionsDoc,
+    })
+    await manager.start()
+
+    try {
+      // 1. Start create() while healthy; pause inside set-option stamping BEFORE actor exists
+      const createPromise = manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      await waitForCondition(() => resolveDeferredStamp !== undefined, 1_000)
+
+      // 2. While create() is awaiting stamp, a refresh probe reports INCOMPATIBLE (clears cache)
+      probePayload = incompatiblePayload
+      const refreshed = await manager.probeNode({ nodeId: 'win-1', refresh: true })
+      assert.equal(refreshed.capabilities.status, 'incompatible')
+
+      // 3. Resume stamping & doc flush: newly constructed actor MUST stay stale and refuse old WIN_PSMUX_EXE
+      resolveDeferredStamp!()
+      const created = await createPromise
+      assert.equal(
+        openCalls.length,
+        0,
+        'actor created after mid-create invalidation must NOT inherit stale WIN_PSMUX_EXE or open pipe',
+      )
+
+      await assert.rejects(
+        manager.send({ id: created.item.id, text: 'must-stay-blocked' }),
+        isHelmxError('terminal_psmux_incompatible', 409),
+      )
+      assert.equal(openCalls.length, 0)
+
+      // 4. Once an upgraded approved binary is present, send() ensures fresh context and opens UPGRADED_PSMUX_EXE
+      probePayload = upgradedPayload
+      await manager.send({ id: created.item.id, text: 'after-upgrade' })
+      assert.equal(openCalls.length, 1)
+      assert.equal(openCalls[0]!.input.command, UPGRADED_PSMUX_EXE)
+
+      // 5. Add a second persisted session and verify reconcile() does not attach session #2 with stale context
+      //    if probe invalidates while session #1's attach is in flight
+      const second = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(second.deduplicated, false)
+      await manager.stop()
+
+      const { manager: reconcileManager } = createTestTerminalManager(provider, {
+        identityDoc,
+        sessionsDoc,
+        presetsDoc,
+        launchDoc,
+        summaryDoc,
+      })
+      await reconcileManager.start()
+      try {
+        const opensBeforeReconcile = openCalls.length
+        holdFirstReconcileOpen = true
+        const reconcilePromise = reconcileManager.reconcile('win-1')
+        await waitForCondition(() => resolveDeferredReconcileOpen !== undefined, 1_000)
+
+        probePayload = incompatiblePayload
+        const midReconcileRefresh = await reconcileManager.probeNode({ nodeId: 'win-1', refresh: true })
+        assert.equal(midReconcileRefresh.capabilities.status, 'incompatible')
+
+        resolveDeferredReconcileOpen!()
+        await reconcilePromise
+
+        // Session #1 had already started openPipeProcess before invalidation; session #2 MUST NOT open with stale context
+        assert.equal(openCalls.length - opensBeforeReconcile, 1)
+      } finally {
+        await reconcileManager.stop()
+      }
+    } finally {
+      await manager.stop()
+    }
+  })
 })

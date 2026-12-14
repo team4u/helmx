@@ -910,7 +910,7 @@ export class TerminalManager {
           }),
         )
 
-        const actor = this.#ensureActor(committedSession, caps, launch, runtimeContext)
+        const actor = this.#ensureActor(committedSession, launch)
         await actor.attach().catch(async (err) => {
           const startupLog = await this.#readWindowsStartupLogTail(nodeId, runtimeContext)
           if (startupLog !== undefined && !actor.isPipeAttached) {
@@ -1346,7 +1346,7 @@ export class TerminalManager {
       const updated: TerminalSession = { ...session, generation: session.generation + 1 }
       await this.#mutateSessions((current) => current.map((s) => (s.id === session.id ? updated : s)))
 
-      const actor = this.#ensureActor(updated, caps, launch, runtimeContext)
+      const actor = this.#ensureActor(updated, launch)
       actor.updateSession(updated)
       actor.markProcessState('running', { exitCode: null })
       if (!actor.isPipeAttached) await actor.attach()
@@ -1736,6 +1736,7 @@ export class TerminalManager {
       }
 
       for (const session of nodeSessions) {
+        if (this.#stopped || (this.#nodeProbeEpoch.get(nodeId) ?? 0) !== probeEpoch) break
         const remote = ownedByTermId.get(session.id)
         if (session.desiredState === 'closing') {
           if (remote !== undefined && remote.ownerId === this.ownerId) {
@@ -1752,9 +1753,7 @@ export class TerminalManager {
           continue
         }
 
-        const actor = this.#ensureActor(session, caps, undefined, runtimeContext)
-        actor.updateCapabilities(caps)
-        actor.updateRuntimeContext(runtimeContext, adapter)
+        const actor = this.#ensureActor(session)
         if (remote === undefined) {
           actor.detach()
           actor.markProcessState('exited')
@@ -2124,56 +2123,53 @@ export class TerminalManager {
     return found
   }
 
-  #ensureActor(
-    session: TerminalSession,
-    caps?: NodeTmuxCapabilities,
-    launch?: TerminalLaunchConfig,
-    runtimeContext?: NodeTerminalRuntimeContext,
-  ): TerminalActor {
+  #ensureActor(session: TerminalSession, launch?: TerminalLaunchConfig): TerminalActor {
+    // Always derive probe capabilities & runtimeContext from the live per-node cache — callers
+    // must never re-inject stale contexts captured before async `new-session`/stamp/flush/attach awaits.
+    const cachedCtx = this.#runtimeContextCache.get(session.nodeId)
+    const cachedCaps = this.#probeCache.get(session.nodeId)
     const platform = (
-      runtimeContext?.platform ??
-      caps?.platform ??
+      cachedCtx?.platform ??
+      cachedCaps?.platform ??
       this.#provider.getNodeInfo(session.nodeId)?.platform ??
       'linux'
     ) as NodeJS.Platform
-    const cachedCtx = this.#runtimeContextCache.get(session.nodeId)
-    const effectiveRuntimeContext: NodeTerminalRuntimeContext =
-      runtimeContext ??
-      cachedCtx ?? {
-        platform,
-        backend: platform === 'win32' ? 'psmux' : 'tmux',
-        binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
-      }
+    const hasFreshCache = cachedCtx !== undefined && cachedCaps !== undefined
+    const effectiveRuntimeContext: NodeTerminalRuntimeContext = cachedCtx ?? {
+      platform,
+      backend: platform === 'win32' ? 'psmux' : 'tmux',
+      binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
+    }
     const adapter = getAdapter(effectiveRuntimeContext.platform)
 
     const existing = this.#actors.get(session.id)
     if (existing !== undefined) {
       existing.updateSession(session)
-      if (caps !== undefined) existing.updateCapabilities(caps)
-      if (runtimeContext !== undefined || cachedCtx !== undefined) {
-        existing.updateRuntimeContext(effectiveRuntimeContext, adapter)
+      if (hasFreshCache) {
+        existing.updateCapabilities(cachedCaps)
+        existing.updateRuntimeContext(cachedCtx, adapter)
+      } else {
+        existing.invalidateRuntimeContext()
       }
       return existing
     }
     const preset = this.#effectivePresets().find((p) => p.id === session.presetId)
     const sessionLaunch = launch ?? this.#getLaunch().sessions[session.id]
-    const fallbackCaps: NodeTmuxCapabilities =
-      caps ??
-      this.#probeCache.get(session.nodeId) ?? {
-        platform,
-        supported: true,
-        backend: effectiveRuntimeContext.backend,
-        status: 'ready',
-        available: true,
-        supportsControlMode: true,
-        supportsExtendedKeys: false,
-        supportsAllowPassthrough: false,
-        supportsSubscription: false,
-        supportsPauseAfter: false,
-        supportsSendKeysHexUtf8: effectiveRuntimeContext.backend === 'psmux',
-        installedBinaries: {},
-        probedAt: 0,
-      }
+    const fallbackCaps: NodeTmuxCapabilities = cachedCaps ?? {
+      platform,
+      supported: true,
+      backend: effectiveRuntimeContext.backend,
+      status: 'ready',
+      available: true,
+      supportsControlMode: true,
+      supportsExtendedKeys: false,
+      supportsAllowPassthrough: false,
+      supportsSubscription: false,
+      supportsPauseAfter: false,
+      supportsSendKeysHexUtf8: effectiveRuntimeContext.backend === 'psmux',
+      installedBinaries: {},
+      probedAt: 0,
+    }
 
     const actor = new TerminalActor({
       session,
@@ -2182,6 +2178,7 @@ export class TerminalManager {
       capabilities: fallbackCaps,
       adapter,
       runtimeContext: effectiveRuntimeContext,
+      runtimeContextStale: !hasFreshCache,
       provider: this.#provider,
       debounceMs: this.#debounceMs,
       pendingIdleMs: this.#pendingIdleMs,

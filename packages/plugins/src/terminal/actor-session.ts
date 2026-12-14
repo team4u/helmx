@@ -144,6 +144,8 @@ export interface TerminalActorOptions {
   capabilities: NodeTmuxCapabilities
   adapter?: MultiplexerAdapter
   runtimeContext?: NodeTerminalRuntimeContext
+  /** Force `ensureRuntimeContext` before the next pipe open (e.g. when node cache is empty/invalidated). */
+  runtimeContextStale?: boolean
   provider: TerminalPipeProvider
   debounceMs?: number
   pendingIdleMs?: number
@@ -246,7 +248,8 @@ export class TerminalActor {
       binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
     }
     this.#adapter = options.adapter ?? getAdapter(this.#runtimeContext.platform)
-    this.#runtimeContextStale = this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir
+    this.#runtimeContextStale =
+      options.runtimeContextStale === true || (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir)
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     const rootCommand = options.launch?.command ?? options.preset?.command
