@@ -222,6 +222,25 @@ describe('terminal Windows directory containment matrix', () => {
     assert.equal(isEqualOrInsideDirectory('/Workspace/Proj', '/workspace/proj', 'posix'), false)
     assert.equal(isEqualOrInsideDirectory('/workspace/proj/.cache', '/workspace/proj', 'posix'), true)
   })
+
+  it('never treats a trailing literal backslash as a POSIX separator (restrictToCwd bypass guard)', () => {
+    // POSIX: `proj\` is a different directory that merely shares a prefix with `proj`.
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj\\', '/workspace/proj', 'posix'), false)
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj', '/workspace/proj\\', 'posix'), false)
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj\\', '/workspace/proj\\', 'posix'), true)
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj\\/sub', '/workspace/proj', 'posix'), false)
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj/sub\\', '/workspace/proj', 'posix'), true)
+    // A backslash elsewhere in the name is also just a character, not a boundary.
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj\\evil', '/workspace/proj', 'posix'), false)
+    assert.equal(isEqualOrInsideDirectory('/workspace/proj/..\\cache', '/workspace/proj', 'posix'), true)
+    // The drive-less root `\` is NOT a POSIX root; only `/` is.
+    assert.equal(isEqualOrInsideDirectory('/etc', '\\', 'posix'), false)
+    assert.equal(isEqualOrInsideDirectory('\\etc', '/', 'posix'), false)
+    // Windows keeps treating both separators as boundaries (mixed-separator spellings stay equal).
+    assert.equal(isEqualOrInsideDirectory('C:\\work\\sub/', 'C:\\work', 'win32'), true)
+    assert.equal(isEqualOrInsideDirectory('C:/work/sub\\', 'c:\\work\\', 'win32'), true)
+    assert.equal(isEqualOrInsideDirectory('C:\\work2\\', 'C:\\work', 'win32'), false)
+  })
 })
 
 describe('terminal Profile.restrictToCwd on win32 nodes', () => {
@@ -343,6 +362,15 @@ describe('terminal Profile.restrictToCwd on win32 nodes', () => {
     )
     // A literal backslash is an ordinary character in POSIX names, not a separator.
     await assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd: '/workspace/proj/a\\b', presets: BUILTIN_TERMINAL_PRESETS })
+    // `proj\` is a sibling directory, never the conversation cwd itself (trailing-backslash bypass guard).
+    await assert.rejects(
+      assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd: '/workspace/proj\\', presets: BUILTIN_TERMINAL_PRESETS }),
+      isHelmxError('path_outside_workspace', 403),
+    )
+    await assert.rejects(
+      assertCreateAllowedByScope({ scope: posixScope, nodeId: 'node-a', cwd: '/workspace/proj\\evil', presets: BUILTIN_TERMINAL_PRESETS }),
+      isHelmxError('path_outside_workspace', 403),
+    )
   })
 })
 

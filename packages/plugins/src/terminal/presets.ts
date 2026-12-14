@@ -1015,8 +1015,10 @@ export function normalizeWindowsRealPath(rawPath: string): string {
 function stripNonRootTrailingSep(p: string, isWin: boolean): string {
   if (p.length <= 1) return p
   if (isWin ? isWindowsRootPath(p) : p === '/') return p
+  // POSIX keeps `\` as an ordinary filename character: `proj\` is a sibling of `proj`, never the same dir.
+  const isSep = isWin ? isPathSeparator : (ch: string): boolean => ch === '/'
   let end = p.length
-  while (end > 1 && isPathSeparator(p[end - 1]!)) end -= 1
+  while (end > 1 && isSep(p[end - 1]!)) end -= 1
   return p.slice(0, end)
 }
 
@@ -1029,8 +1031,10 @@ export function isEqualOrInsideDirectory(target: string, root: string, shape: 'p
   const isWin = shape === 'win32'
   const sep = isWin ? '\\' : '/'
   const fold = (p: string): string => (isWin ? p.toLowerCase() : p)
-  const normTarget = fold(stripNonRootTrailingSep(target, isWin))
-  const normRoot = fold(stripNonRootTrailingSep(root, isWin))
+  // Windows accepts both separators interchangeably, so unify `/` to `\\` before comparing; POSIX keeps
+  // `\\` as an ordinary character.
+  const normTarget = fold(stripNonRootTrailingSep(isWin ? target.replace(/\//g, '\\') : target, isWin))
+  const normRoot = fold(stripNonRootTrailingSep(isWin ? root.replace(/\//g, '\\') : root, isWin))
   if (normTarget === normRoot) return true
   // A `..` segment cannot be proven inside anything by prefix matching; callers must resolve it first.
   if (normTarget.split(sep).includes('..')) return false
