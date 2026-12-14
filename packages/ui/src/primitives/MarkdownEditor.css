@@ -286,33 +286,6 @@
   padding: 0 4px;
 }
 
-.helmx-md-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 11px;
-  line-height: 1;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-
-.helmx-md-glyph--bold {
-  font-weight: 700;
-  font-size: 12px;
-}
-
-.helmx-md-glyph--italic {
-  font-style: italic;
-  font-family: Georgia, serif;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.helmx-md-glyph--strike {
-  text-decoration: line-through;
-  font-size: 12px;
-}
-
 /* ---- Link Popover ---- */
 .helmx-md-link-popover {
   width: 280px;

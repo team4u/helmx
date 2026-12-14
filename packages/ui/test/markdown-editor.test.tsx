@@ -1041,8 +1041,22 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     await withStatefulEditor('```ts\nconst x = 1\n```', { variant: 'document' }, async ({ host }) => {
       const toolbarSel = '.helmx-md-toolbar[role="toolbar"] .helmx-md-toolbar-controls button'
       const toolbarBtns = [...host.querySelectorAll<HTMLButtonElement>(toolbarSel)]
-      assert.ok(toolbarBtns.length >= 3)
+      assert.ok(toolbarBtns.length >= 17)
       assert.equal(toolbarBtns.filter((b) => b.tabIndex === 0).length, 1)
+      // Every toolbar control renders a unified 12x12 Lucide SVG via HelmxIcon (no font-metric glyph spans or fallback circles).
+      assert.equal(host.querySelectorAll('.helmx-md-toolbar .helmx-md-glyph').length, 0)
+      for (const btn of toolbarBtns) {
+        const svg = btn.querySelector('svg')
+        assert.ok(svg !== null, `toolbar button "${btn.getAttribute('aria-label')}" must render an SVG icon`)
+        assert.equal(svg.getAttribute('width'), '12')
+        assert.equal(svg.getAttribute('height'), '12')
+        assert.equal(svg.getAttribute('viewBox'), '0 0 24 24')
+        assert.equal(
+          svg.classList.contains('lucide-circle'),
+          false,
+          `toolbar button "${btn.getAttribute('aria-label')}" must map to a dedicated HelmxIcon instead of Circle fallback`,
+        )
+      }
 
       const tabIdx = (el: HTMLElement) => el.tabIndex
       await actRender(() => toolbarBtns[0]!.focus())
