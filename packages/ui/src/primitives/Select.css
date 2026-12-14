@@ -84,7 +84,7 @@
   flex: 1 1 auto;
   min-width: 0;
   display: block;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   text-align: left;
@@ -285,7 +285,8 @@
 
 .helmx-select-option-label {
   flex: 1 1 auto;
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: clip;
   text-overflow: ellipsis;
 }
 

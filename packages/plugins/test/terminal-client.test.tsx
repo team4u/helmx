@@ -6433,7 +6433,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       harness,
       async (mounted) => {
         await actFlush(20)
-        const gpuChip = mustButtonByText(mounted.container, 'proj-gpu @ GPU Box', {
+        const gpuChip = mustButtonByText(mounted.container, 'proj-gpu @ gpu-1', {
           includes: true,
           selector: '[data-testid="terminal-recent-cwds"] button',
         })

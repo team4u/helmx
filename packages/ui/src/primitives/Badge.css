@@ -18,7 +18,7 @@
   font-variant-numeric: tabular-nums;
   max-width: 100%;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   box-sizing: border-box;
 }
 .badge > svg {
@@ -26,8 +26,9 @@
 }
 .badge > span {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
+  line-height: 1.35;
 }
 .badge-neutral {
   background: var(--bg-subtle);
@@ -72,7 +73,7 @@
   font-family: inherit;
   font-size: var(--control-font-xs);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
   flex-shrink: 0;
@@ -196,7 +197,7 @@ button.helmx-toolbar-pill[aria-busy='true']:disabled {
   font-family: inherit;
   font-size: var(--control-font-xs);
   font-weight: 500;
-  line-height: 1;
+  line-height: 1.35;
   white-space: nowrap;
   cursor: pointer;
 }

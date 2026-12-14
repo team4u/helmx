@@ -546,11 +546,23 @@ export function KbCorpus({ active, el }: { active: boolean; el: HTMLElement | nu
 .resizer:focus-visible { outline: none; box-shadow: none; }
 .resizer:focus-visible::after { opacity: 1; background: var(--accent); }
 .ungated:hover { color: red; }
+.ellipsis-hidden { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ellipsis-x-hidden { overflow-x: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ellipsis-y-hidden { overflow-x: clip; overflow-y: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ellipsis-no-minw { overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
+.ellipsis-tight-lh { overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.2; }
+.ellipsis-ok { overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; min-width: 0; line-height: 1.35; }
+.ellipsis-clamp-ok { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.3; }
 `;
   assert.deepEqual(rulesOf(scanPluginCssUiHygiene('client/kb.css', cssCorpus)), [
     [1, 'focus-ring-erasure'],
     [2, 'focus-ring-erasure'],
     [10, 'hover-media-gate'],
+    [11, 'ellipsis-vertical-clip'],
+    [12, 'ellipsis-vertical-clip'],
+    [13, 'ellipsis-vertical-clip'],
+    [14, 'ellipsis-vertical-clip'],
+    [15, 'ellipsis-vertical-clip'],
   ]);
 
   const repoCssFiles = collectSourceCssFiles(repoRoot);

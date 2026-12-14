@@ -5,7 +5,7 @@
  * Rules are documented in the scripts/lib/test-hygiene.mjs header comment:
  *   no-node-test-import / skip-without-reason / suite-timeout-env /
  *   unsafe-dom-assert / cross-package-test-helper（AGENTS §5）。
- *   hover-media-gate / focus-ring-erasure（packages/plugin-build/src/plugin-ui-hygiene.ts，AGENTS §5 & docs/conventions/web-frontend.md：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；:focus-visible 禁同时擦除 outline 与 box-shadow 且无显式焦点框或同表委托环）。
+ *   hover-media-gate / focus-ring-erasure / ellipsis-vertical-clip（packages/plugin-build/src/plugin-ui-hygiene.ts，AGENTS §5 & docs/conventions/web-frontend.md：:hover 规则必须门禁进 @media (hover: hover) 或显式 (hover: none)；:focus-visible 禁同时擦除 outline 与 box-shadow 且无显式焦点框或同表委托环；单行 text-overflow: ellipsis 必须用 overflow-x: clip + min-width: 0 且禁紧缩行高 < 1.35）。
  *   no-native-select / no-search-input / no-ui-emoji / no-raw-control-class / no-positive-tabindex / no-nested-interactive / no-unconditional-keydown-stop / no-raw-global-keydown-in-plugin（packages/plugin-build/src/plugin-ui-hygiene.ts，.helmx/skills/helmx-ui/SKILL.md：业务 TSX 禁原生 <select>、禁 <input type="search">、禁 UI Emoji、禁原生标签绕过 SDK 直写 .btn/.input 类名、禁正数 tabIndex、禁静态嵌套交互元素、禁 onKeyDown 无条件 stopPropagation、插件客户端禁裸 window/document keydown/keyup 监听）。
  * All rules run uniformly in both whole-repo mode and --changed/--files mode with zero
  * baseline exemptions and fail unconditionally.

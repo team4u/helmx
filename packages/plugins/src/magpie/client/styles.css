@@ -9,8 +9,8 @@
   overflow-wrap: anywhere;
 }
 
-.magpie-quota-trigger { max-width: 320px; text-overflow: ellipsis; }
-.magpie-quota-trigger-items { display: inline-flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; }
+.magpie-quota-trigger { max-width: 320px; }
+.magpie-quota-trigger-items { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .magpie-quota-trigger-item { display: inline-flex; align-items: center; gap: 3px; }
 .magpie-quota-trigger-sep { opacity: 0.45; }
 .magpie-quota-trigger-reset { color: var(--fg-muted); }

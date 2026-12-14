@@ -267,8 +267,9 @@
   --radius-lg: 14px;
   --radius-pill: 999px;
 
-  /* 统一桌面原生字体栈 (Mac / iOS / Win / Linux 中英文混排优雅回退) */
-  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+  /* 西文优先 + 平台原生 hinting 字体优先：避免 Windows 被无 ClearType hinting 的 Noto Sans SC 抢占，
+     且在 macOS/Windows 命中后再落到 system-ui 供 Android/Linux 遵循系统字体配置 */
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, "Noto Sans SC", "Noto Sans CJK SC", sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Cascadia Mono", monospace;
   --font: var(--font-sans);
   --code: var(--font-mono);

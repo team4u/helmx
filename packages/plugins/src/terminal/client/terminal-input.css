@@ -259,7 +259,7 @@
   flex-shrink: 0;
   font-size: 11.5px;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   user-select: none;
   -webkit-user-select: none;
@@ -467,7 +467,7 @@
   font-weight: 500;
   line-height: 1.35;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   cursor: pointer;
   touch-action: manipulation;
   box-sizing: border-box;
@@ -813,7 +813,7 @@
   flex: 1 1 0%;
   width: 0;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -839,7 +839,7 @@
   height: 24px;
   max-width: 200px;
   padding: 0 8px;
-  overflow: hidden;
+  overflow-x: clip;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border);
   background: var(--bg-elevated);
@@ -851,7 +851,7 @@
 
 .term-kb-step-chip-label {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -913,7 +913,7 @@
   padding: 0 8px;
   font-size: 11.5px;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   cursor: grab;
   touch-action: none;

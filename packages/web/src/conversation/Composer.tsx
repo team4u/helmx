@@ -452,7 +452,12 @@ export const Composer = memo(function Composer({
 
   const envNodeId = conversation.nodeId || 'local'
   const envNodeInfo = useMemo(() => nodes.find((node) => node.id === envNodeId), [nodes, envNodeId])
-  const envNodeLabel = envNodeInfo?.hostname || envNodeId
+  const envNodeLabel = envNodeId === 'local' ? t('shell.overview.localNode') : envNodeId
+  const envNodeHostname = envNodeInfo?.hostname?.trim() || ''
+  const envNodeTooltip =
+    envNodeHostname !== '' && envNodeHostname !== envNodeLabel && envNodeHostname !== envNodeId
+      ? `${envNodeLabel} (${envNodeHostname})`
+      : envNodeLabel
   const envNodeOffline = envNodeInfo !== undefined && !envNodeInfo.online
 
   return (
@@ -471,7 +476,7 @@ export const Composer = memo(function Composer({
               ) : (envNodeLabel !== '' || (conversation.cwd ?? '') !== '' || (working && !hideKeyboardHints)) ? (
                 <div
                   className="composer-env-telemetry-row"
-                  title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeLabel, cwd: conversation.cwd || t('composer.env.notSet') })}
+                  title={t('composer.env.subtitleTooltip', { profileId: conversation.profileId, nodeId: envNodeTooltip, cwd: conversation.cwd || t('composer.env.notSet') })}
                 >
                   {(envNodeLabel !== '' || (conversation.cwd ?? '') !== '') ? (
                     <span className="composer-env-telemetry">

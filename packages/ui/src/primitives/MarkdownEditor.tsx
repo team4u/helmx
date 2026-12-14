@@ -58,7 +58,6 @@ import {
   buildPresetQuickToken,
   filterTemplateSlotPresets,
   hasTrailingDoubleBraceTrigger,
-  type MarkdownToolbarIconSpec,
 } from './markdown-editor/config.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import {
@@ -261,67 +260,6 @@ function computeSourceCursorContext(text: string, selectionStart: number, select
     isAtDocEnd: empty && clampedEnd === text.length,
     inStructuredBlock,
   }
-}
-
-const GLYPH_VARIANT_CLASS: Record<'bold' | 'italic' | 'strike', string> = {
-  bold: 'helmx-md-glyph helmx-md-glyph--bold',
-  italic: 'helmx-md-glyph helmx-md-glyph--italic',
-  strike: 'helmx-md-glyph helmx-md-glyph--strike',
-}
-
-function ToolbarSvgGlyph({ name }: { name: 'bulletList' | 'orderedList' | 'blockquote' | 'table' | 'link' }): ReactNode {
-  return (
-    <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {name === 'bulletList' ? (
-        <>
-          <line x1="9" y1="6" x2="20" y2="6" />
-          <line x1="9" y1="12" x2="20" y2="12" />
-          <line x1="9" y1="18" x2="20" y2="18" />
-          <circle cx="4.5" cy="6" r="1" fill="currentColor" />
-          <circle cx="4.5" cy="12" r="1" fill="currentColor" />
-          <circle cx="4.5" cy="18" r="1" fill="currentColor" />
-        </>
-      ) : name === 'orderedList' ? (
-        <>
-          <line x1="10" y1="6" x2="21" y2="6" />
-          <line x1="10" y1="12" x2="21" y2="12" />
-          <line x1="10" y1="18" x2="21" y2="18" />
-          <path d="M4 6h1v4" />
-          <path d="M4 10h2" />
-          <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
-        </>
-      ) : name === 'blockquote' ? (
-        <>
-          <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V21z" />
-          <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3z" />
-        </>
-      ) : name === 'link' ? (
-        <>
-          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-        </>
-      ) : (
-        <>
-          <rect x="3" y="4" width="18" height="16" rx="2" />
-          <line x1="3" y1="10" x2="21" y2="10" />
-          <line x1="9" y1="4" x2="9" y2="20" />
-          <line x1="15" y1="4" x2="15" y2="20" />
-        </>
-      )}
-    </svg>
-  )
-}
-
-function renderToolbarIcon(spec: MarkdownToolbarIconSpec): string | ReactNode {
-  if (spec.kind === 'icon') return spec.name
-  if (spec.kind === 'glyph') {
-    return (
-      <span className={spec.variant !== undefined ? GLYPH_VARIANT_CLASS[spec.variant] : 'helmx-md-glyph'}>
-        {spec.text}
-      </span>
-    )
-  }
-  return <ToolbarSvgGlyph name={spec.name} />
 }
 
 export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEditorProps>(
@@ -1639,7 +1577,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                                     label={t(MARKDOWN_EDITOR_COPY.link)}
                                     active={activeState.linkHref !== null}
                                     disabled={toolbarDisabled}
-                                    icon={<ToolbarSvgGlyph name="link" />}
+                                    icon="link"
                                   />
                                 </PopoverTrigger>
                                 <PopoverPortal container={portalContainer}>
@@ -1699,7 +1637,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                               label={t(MARKDOWN_EDITOR_COPY[item.labelKey])}
                               active={item.isActive?.(activeState)}
                               disabled={toolbarDisabled}
-                              icon={renderToolbarIcon(item.icon)}
+                              icon={item.icon}
                               onMouseDown={preventFocusLoss}
                               onClick={() => {
                                 if (editorRef.current !== null) item.run(editorRef.current)

@@ -674,7 +674,8 @@
 }
 
 .activity-list-group-label {
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -742,9 +743,9 @@
 .activity-list-title {
   font-size: 13px;
   font-weight: 500;
-  line-height: 1.3;
+  line-height: 1.35;
   color: var(--fg);
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
@@ -769,9 +770,10 @@
 
 .activity-list-line2 {
   font-size: 11.5px;
-  line-height: 1.3;
+  line-height: 1.35;
   color: var(--fg-muted);
-  overflow: hidden;
+  min-width: 0;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

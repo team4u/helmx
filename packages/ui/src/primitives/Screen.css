@@ -37,7 +37,7 @@
 
 .pane-title-group > .screen-subtitle {
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   min-width: 0;
 }
@@ -47,7 +47,7 @@
   font-weight: 500;
   color: var(--fg);
   line-height: 46px;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: default;
@@ -111,11 +111,12 @@
 .pane-title-meta-link {
   margin: -2px -4px;
   max-width: 100%;
+  min-width: 0;
   color: var(--accent);
   font-size: inherit;
   text-align: left;
   justify-content: flex-start;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
 }
 
@@ -334,7 +335,7 @@
 
 .screen-section-title-text {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -534,7 +535,7 @@
   border-radius: var(--radius-xs);
   padding: 1px 6px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

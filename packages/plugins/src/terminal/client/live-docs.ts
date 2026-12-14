@@ -279,9 +279,9 @@ export function useTerminalPreferences(override?: TerminalPreferencesDoc): Termi
   return useMemo(() => override ?? parsePreferencesDoc(raw), [override, raw])
 }
 
-/** Node display names (`hostname`, else the localized local label, else the id). */
+/** Node display names (localized local label for `'local'`, else the custom node id). */
 export function buildNodeDisplayNames(nodes: HostNodesSlice | undefined, localNodeLabel: string): Map<string, string> {
   const names = new Map<string, string>()
-  for (const n of nodes ?? []) names.set(n.id, n.hostname || (n.id === 'local' ? localNodeLabel : n.id))
+  for (const n of nodes ?? []) names.set(n.id, n.id === 'local' ? localNodeLabel : n.id)
   return names
 }

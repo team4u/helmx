@@ -14,12 +14,10 @@ import {
   type StandbyProfileOption,
 } from '../standby-model.js'
 import {
-  presetOfTemplate,
   selectEmptyPinnedStarters,
-  templateActionIcon,
   type PromptTemplateModelPreset,
 } from '../prompt-templates-model.js'
-import { parsePromptTemplate } from '../template-slots-model.js'
+import { StarterPromptList } from '../StarterPromptList.js'
 
 export interface StandbyIntroProps {
   children: ReactNode
@@ -81,10 +79,20 @@ export function StandbyIntro({
 
   return (
     <>
-      <h1 className="agent-standby-heading">
-        <img src="/favicon.svg" alt="" width="42" height="42" />
-        {t('composer.standby.heading')}
-      </h1>
+      <div className="agent-standby-hero">
+        <h1 className="agent-standby-heading">
+          <img src="/favicon.svg" alt="" width="42" height="42" />
+          {t('composer.standby.heading')}
+        </h1>
+        {pinnedStarters.length > 0 ? (
+          <StarterPromptList
+            starters={pinnedStarters}
+            disabled={sending}
+            className="agent-standby-starters"
+            onSelect={onApplyStarter}
+          />
+        ) : null}
+      </div>
       <div className="agent-standby-intro">
         <StandbyProfilePicker
           profileId={profileId}
@@ -127,40 +135,6 @@ export function StandbyIntro({
               </Button>
             </div>
           </Stack>
-        </div>
-      ) : null}
-      {pinnedStarters.length > 0 ? (
-        <div className="timeline-starters">
-          {pinnedStarters.map((starter, index) => {
-            const parsed = parsePromptTemplate(starter.prompt)
-            const isAutoSend = !parsed.hasSlots && starter.autoSend === true
-            return (
-              <button
-                key={`starter-${index}-${starter.label}`}
-                type="button"
-                className={`timeline-starter-btn${parsed.hasSlots ? ' timeline-starter-btn-template' : ''}`}
-                title={starter.prompt}
-                disabled={sending}
-                data-template-slots={parsed.hasSlots ? parsed.slots.length : undefined}
-                data-template-auto-send={isAutoSend ? 'true' : undefined}
-                onClick={() =>
-                  onApplyStarter(
-                    starter.prompt,
-                    presetOfTemplate(starter),
-                    isAutoSend ? { autoSend: true } : undefined,
-                  )
-                }
-              >
-                <HelmxIcon name={templateActionIcon(parsed.hasSlots, starter.autoSend)} size={11} />
-                <span className="timeline-starter-label">{starter.label}</span>
-                {parsed.hasSlots ? (
-                  <span className="timeline-starter-slot-count mono tabular-nums" aria-hidden="true">
-                    {parsed.slots.length}
-                  </span>
-                ) : null}
-              </button>
-            )
-          })}
         </div>
       ) : null}
     </>
