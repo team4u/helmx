@@ -20,6 +20,7 @@ import {
   type HelmxLocale,
   type LocalizedText,
   type Profile,
+  type ScreenActivityMarkReadSpec,
   type ScreenSpec,
 } from '@helmx/protocol/browser'
 import { STATUS_LIGHT_PRIORITY, type HelmxIconName, type StatusLightTone } from '@helmx/ui'
@@ -68,8 +69,13 @@ export interface GlobalActivityItem {
   readonly updatedAt?: number
   readonly rootConversationId?: number
   readonly conversationId?: number
+  readonly previewConversationId?: number
+  readonly erroredConversationIds?: ReadonlyArray<number>
+  readonly unreadConversationId?: number
   readonly pluginId?: string
   readonly screenId?: string
+  readonly pluginItemId?: string
+  readonly markRead?: ScreenActivityMarkReadSpec
 }
 
 export interface GlobalActivityGroup {
@@ -313,6 +319,13 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
     const tabKey = targetToWorkspaceTabKey(target, enabledScreens)
     const openTabKey = resolveMatchingOpenTabKey(tabKey, target, openTabKeys, openTabTargetsByKey)
     const title = root.title.trim() || t('shell.conversationFallback', { id: root.id })
+    const erroredConversationIds = aggregate.hasError
+      ? members.filter((member) => member.status === 'error').map((member) => member.id)
+      : []
+    const previewConversationId =
+      aggregate.hasError && !aggregate.hasWaiting
+        ? aggregate.representative.id
+        : aggregate.targetConversationId
 
     items.push({
       id: `conv:${root.id}`,
@@ -332,6 +345,9 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
       updatedAt: maxUpdatedAt,
       rootConversationId: root.id,
       conversationId: aggregate.targetConversationId,
+      previewConversationId,
+      ...(erroredConversationIds.length > 0 ? { erroredConversationIds } : {}),
+      ...(bucket === 'unread_done' ? { unreadConversationId: root.id } : {}),
     })
   }
 
@@ -382,6 +398,14 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
 
     const tabKey = targetToWorkspaceTabKey(pluginItem.target, enabledScreens)
     const openTabKey = resolveMatchingOpenTabKey(tabKey, pluginItem.target, openTabKeys, openTabTargetsByKey)
+    const declaredMarkRead = pluginItem.source.markRead
+    const eligibleMarkReadTones = declaredMarkRead?.tones ?? ['done']
+    const markRead =
+      declaredMarkRead !== undefined &&
+      (pluginItem.statusTone === 'done' || pluginItem.statusTone === 'failed') &&
+      eligibleMarkReadTones.includes(pluginItem.statusTone)
+        ? declaredMarkRead
+        : undefined
 
     items.push({
       id: `plugin:${pluginItem.pluginId}/${pluginItem.screenId}:${pluginItem.itemId}`,
@@ -399,6 +423,8 @@ export function buildGlobalActivitySummary(input: BuildGlobalActivityInput): Glo
       isViewed,
       pluginId: pluginItem.pluginId,
       screenId: pluginItem.screenId,
+      pluginItemId: pluginItem.itemId,
+      ...(markRead !== undefined ? { markRead } : {}),
     })
   }
 
@@ -611,9 +637,10 @@ export function buildActivityScopeOmniboxItem(
     t: WebMessageTranslator
   },
 ): OmniboxItem {
+  const focusedConvId = item.previewConversationId ?? item.conversationId
   const targetConv =
-    item.conversationId !== undefined
-      ? ctx.conversations.find((c) => c.id === item.conversationId)
+    focusedConvId !== undefined
+      ? ctx.conversations.find((c) => c.id === focusedConvId)
       : undefined
   const rootConv =
     targetConv === undefined && item.rootConversationId !== undefined
@@ -682,6 +709,12 @@ export function buildActivityScopeOmniboxItem(
       ...(item.rootConversationId !== undefined ? { rootConversationId: item.rootConversationId } : {}),
       ...(item.rootConversationId !== undefined ? { rootTitle: item.title } : {}),
       ...(item.conversationId !== undefined ? { targetConversationId: item.conversationId } : {}),
+      ...(item.previewConversationId !== undefined ? { previewConversationId: item.previewConversationId } : {}),
+      ...(item.erroredConversationIds !== undefined ? { erroredConversationIds: item.erroredConversationIds } : {}),
+      ...(item.unreadConversationId !== undefined ? { unreadConversationId: item.unreadConversationId } : {}),
+      ...(item.pluginId !== undefined ? { pluginId: item.pluginId } : {}),
+      ...(item.pluginItemId !== undefined ? { pluginItemId: item.pluginItemId } : {}),
+      ...(item.markRead !== undefined ? { markRead: item.markRead } : {}),
     },
     affinity:
       item.sourceKind === 'conversation'

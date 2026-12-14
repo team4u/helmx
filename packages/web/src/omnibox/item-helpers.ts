@@ -67,6 +67,94 @@ export function canSplitOmniboxItem(item: OmniboxItem): boolean {
   return false
 }
 
+export type OmniboxDismissIndicatorAction =
+  | {
+      readonly kind: 'mark-conv-read'
+      readonly conversationId: number
+      readonly labelKey: 'shell.overview.markRead'
+      readonly footerKey: 'modals.omnibox.footerMarkRead'
+    }
+  | {
+      readonly kind: 'clear-conv-error'
+      readonly conversationIds: ReadonlyArray<number>
+      readonly labelKey: 'shell.overview.dismissError'
+      readonly footerKey: 'modals.omnibox.footerDismissError'
+    }
+  | {
+      readonly kind: 'mark-plugin-read'
+      readonly pluginId: string
+      readonly actionId: string
+      readonly itemIdParam: string
+      readonly itemId: string
+      readonly labelKey: 'shell.overview.markRead' | 'shell.overview.dismissError'
+      readonly footerKey: 'modals.omnibox.footerMarkRead' | 'modals.omnibox.footerDismissError'
+    }
+
+/**
+ * Resolve whether an Omnibox/Activity item carries an honestly dismissible
+ * status indicator (`unread_done` mark-read, conversation tree `clearError`,
+ * or declarative plugin `markRead`). Never dismisses live `working` or `blocked`.
+ */
+export function resolveOmniboxItemDismissAction(
+  item: OmniboxItem | undefined,
+): OmniboxDismissIndicatorAction | null {
+  if (item === undefined) return null
+  const act = item.activity
+  if (act !== undefined) {
+    if (act.sourceKind === 'conversation') {
+      if (act.erroredConversationIds !== undefined && act.erroredConversationIds.length > 0) {
+        return {
+          kind: 'clear-conv-error',
+          conversationIds: act.erroredConversationIds,
+          labelKey: 'shell.overview.dismissError',
+          footerKey: 'modals.omnibox.footerDismissError',
+        }
+      }
+      if (act.unreadConversationId !== undefined) {
+        return {
+          kind: 'mark-conv-read',
+          conversationId: act.unreadConversationId,
+          labelKey: 'shell.overview.markRead',
+          footerKey: 'modals.omnibox.footerMarkRead',
+        }
+      }
+      return null
+    }
+    if (act.markRead !== undefined && act.pluginId !== undefined && act.pluginItemId !== undefined) {
+      const isFailed = act.statusTone === 'failed'
+      return {
+        kind: 'mark-plugin-read',
+        pluginId: act.pluginId,
+        actionId: act.markRead.actionId,
+        itemIdParam: act.markRead.itemIdParam ?? 'id',
+        itemId: act.pluginItemId,
+        labelKey: isFailed ? 'shell.overview.dismissError' : 'shell.overview.markRead',
+        footerKey: isFailed ? 'modals.omnibox.footerDismissError' : 'modals.omnibox.footerMarkRead',
+      }
+    }
+    return null
+  }
+  if (item.conv !== undefined) {
+    if (item.conv.status === 'error') {
+      return {
+        kind: 'clear-conv-error',
+        conversationIds: [item.conv.id],
+        labelKey: 'shell.overview.dismissError',
+        footerKey: 'modals.omnibox.footerDismissError',
+      }
+    }
+    if (item.conv.unread === true && item.conv.status === 'done') {
+      return {
+        kind: 'mark-conv-read',
+        conversationId: item.conv.id,
+        labelKey: 'shell.overview.markRead',
+        footerKey: 'modals.omnibox.footerMarkRead',
+      }
+    }
+  }
+  return null
+}
+
 export function canPreviewOmniboxItem(item: OmniboxItem): boolean {
   if (item.intent.type === 'workspace-file') return true
   if (item.conv !== undefined || item.kind === 'message' || item.activity !== undefined) return true

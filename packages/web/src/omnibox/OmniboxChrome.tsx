@@ -10,11 +10,13 @@ import {
   LoadingState,
   SearchBox,
   Stack,
+  StatusLight,
   TabCount,
   Tabs,
   TabsList,
   TabsTrigger,
   formatShortcutDisplay,
+  type StatusLightTone,
 } from '@helmx/ui'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -141,6 +143,7 @@ export interface OmniboxScopeBarProps {
   effectiveScope: OmniboxScope
   scopeCounts: OmniboxScopeCounts
   visibleScopes?: ReadonlyArray<OmniboxScope>
+  activityHighestTone?: StatusLightTone | null
   onSelectScope: (scope: OmniboxScope) => void
   contextOnly?: boolean
   canFilterToSurface?: boolean
@@ -156,6 +159,7 @@ export function OmniboxScopeBar({
   effectiveScope,
   scopeCounts,
   visibleScopes = OMNIBOX_SCOPES,
+  activityHighestTone = null,
   onSelectScope,
   contextOnly = false,
   canFilterToSurface = false,
@@ -190,6 +194,14 @@ export function OmniboxScopeBar({
           {visibleScopes.map((scope) => (
             <TabsTrigger key={scope} value={scope} data-omnibox-scope={scope}>
               <span>{t(omniboxScopeLabelKey(scope))}</span>
+              {scope === 'activity' && scopeCounts.activity > 0 && activityHighestTone !== null && (
+                <StatusLight
+                  tone={activityHighestTone}
+                  size="sm"
+                  decorative
+                  className="omnibox-scope-status-dot"
+                />
+              )}
               <TabCount>{scopeCounts[scope]}</TabCount>
             </TabsTrigger>
           ))}
@@ -234,6 +246,7 @@ export function OmniboxScopeBar({
 
 export interface OmniboxFooterProps {
   secondaryActionLabel?: string
+  dismissIndicatorLabel?: string
   canCloseTab?: boolean
   canPreview?: boolean
   canRename?: boolean
@@ -244,6 +257,7 @@ export interface OmniboxFooterProps {
 
 export function OmniboxFooter({
   secondaryActionLabel,
+  dismissIndicatorLabel,
   canCloseTab = false,
   canPreview = false,
   canRename = false,
@@ -256,6 +270,9 @@ export function OmniboxFooter({
     { key: 'select', kbd: '↑↓', label: t('modals.palette.footerSelect') },
     { key: 'open', kbd: 'Enter', label: t('modals.palette.footerOpen') },
     { key: 'split', kbd: formatModShortcut('Enter'), label: t('modals.palette.footerSplit') },
+    ...(dismissIndicatorLabel !== undefined
+      ? [{ key: 'dismiss', kbd: formatShortcutDisplay('Alt+M'), label: dismissIndicatorLabel }]
+      : []),
     ...(canPreview
       ? [{ key: 'preview', kbd: formatShortcutDisplay('Alt+P'), label: t('modals.omnibox.footerPreview') }]
       : []),

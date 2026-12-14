@@ -34,8 +34,10 @@ import {
   useArrowItemNavigation,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
-import { useConversations, useWorkspaceTabs } from '../lib/store-context.js'
+import { useConversations, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
+import { resolveOmniboxItemDismissAction } from '../omnibox/item-helpers.js'
 import { OmniboxItemPreview } from '../omnibox/OmniboxItemPreview.js'
+import { executeOmniboxDismissAction } from './activity-dismiss.js'
 import {
   buildActivityScopeOmniboxItem,
   type GlobalActivityGroup,
@@ -181,8 +183,10 @@ export function GlobalActivityList({
   const { t } = useWebLocale()
   const conversations = useConversations()
   const workspaceTabs = useWorkspaceTabs()
+  const { invokePluginAction, pushNotice } = useStoreActions()
   const [query, setQuery] = useState('')
   const [previewItemId, setPreviewItemId] = useState<string | null>(null)
+  const [dismissPending, setDismissPending] = useState(false)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   const previewActivityItem = useMemo(
@@ -347,7 +351,22 @@ export function GlobalActivityList({
           t={t}
           allowSplit={allowSplit}
           alwaysShowBack
+          dismissPending={dismissPending}
           onClose={() => setPreviewItemId(null)}
+          onDismissIndicator={(omniboxItem) => {
+            const action = resolveOmniboxItemDismissAction(omniboxItem)
+            if (action === null || dismissPending) return
+            setDismissPending(true)
+            void executeOmniboxDismissAction(action, {
+              conversations,
+              invokePluginAction,
+              pushNotice,
+              t,
+            }).then((ok) => {
+              setDismissPending(false)
+              if (ok) setPreviewItemId(null)
+            })
+          }}
           onExecute={(_omniboxItem, options) => {
             setPreviewItemId(null)
             onSelectItem(previewActivityItem, options?.forceSplit ? { split: true } : undefined)

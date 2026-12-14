@@ -1331,6 +1331,36 @@ export class TerminalManager {
     return this.#resolveOpenSession(id, scope)
   }
 
+  markRead(
+    input: { id?: string; all?: boolean },
+    scope?: TerminalScopeGuardContext,
+  ): { cleared: number } {
+    const trimmedId = input.id?.trim()
+    const hasId = trimmedId !== undefined && trimmedId !== ''
+    const hasAll = input.all === true
+    if (hasId === hasAll) {
+      throw new HelmxError('validation_error', 'Must specify exactly one of id or all: true', 400, {
+        ...(input.id !== undefined ? { id: input.id } : {}),
+        ...(input.all !== undefined ? { all: input.all } : {}),
+      })
+    }
+    if (hasId) {
+      const session = this.#resolveOpenSession(trimmedId!, scope)
+      const actor = this.#actors.get(session.id)
+      const cleared = actor?.clearUnreadAttention() === true ? 1 : 0
+      if (cleared > 0) this.#publishSummary()
+      return { cleared }
+    }
+    const visible = this.list(undefined, scope).items
+    let cleared = 0
+    for (const item of visible) {
+      const actor = this.#actors.get(item.id)
+      if (actor?.clearUnreadAttention() === true) cleared += 1
+    }
+    if (cleared > 0) this.#publishSummary()
+    return { cleared }
+  }
+
   getSessionIds(): Set<string> {
     return new Set(this.#getSessions().map((s) => s.id))
   }

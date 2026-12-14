@@ -30,7 +30,7 @@ import {
   isAltCloseTabKey,
   isAltShiftActivityKey,
 } from '../shell/shortcuts-model.js'
-import { canPreviewOmniboxItem } from './item-helpers.js'
+import { canPreviewOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveNextOmniboxScope, resolveOmniboxEscapeAction } from './matcher.js'
 import { stripOmniboxPrefix } from './omnibox-labels.js'
 import {
@@ -90,6 +90,16 @@ function isRenameShortcutKey(e: React.KeyboardEvent): boolean {
   )
 }
 
+function isAltMarkReadKey(e: React.KeyboardEvent): boolean {
+  return (
+    e.altKey &&
+    !e.metaKey &&
+    !e.ctrlKey &&
+    !e.shiftKey &&
+    (e.code === 'KeyM' || e.key.toLowerCase() === 'm')
+  )
+}
+
 function isNarrowOmniboxViewport(): boolean {
   if (typeof window === 'undefined') return false
   if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 680px)').matches) {
@@ -129,10 +139,10 @@ export function OmniboxModal({
   const groupedUi = useGroupedUi()
   const catalogActions = useCatalogActions(authenticated)
   const homeScope: OmniboxScope = initialScope ?? 'all'
+  const openedForActivity = homeScope === 'activity'
   const [scope, setScope] = useState<OmniboxScope>(homeScope)
   const [contextOnly, setContextOnly] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [manualPreviewOpen, setManualPreviewOpen] = useState(false)
   const [activityPreviewPref, setActivityPreviewPref] = usePersistedState<boolean>(
     'omnibox-activity-preview',
     true,
@@ -141,15 +151,24 @@ export function OmniboxModal({
       parse: (raw) => (typeof raw === 'boolean' ? raw : undefined),
     },
   )
+  const [itemPreviewOpen, setItemPreviewOpenState] = useState<boolean>(
+    () => openedForActivity && !isNarrowOmniboxViewport() && activityPreviewPref,
+  )
   const [renamingItemId, setRenamingItemId] = useState<string | null>(null)
   const [inputEl, setInputEl] = useState<HTMLInputElement | null>(null)
   const [modalEl, setModalEl] = useState<HTMLDivElement | null>(null)
 
+  const prevInitialScopeRef = useRef(initialScope)
   useEffect(() => {
-    if (initialScope !== undefined) {
+    const prev = prevInitialScopeRef.current
+    prevInitialScopeRef.current = initialScope
+    if (initialScope !== undefined && initialScope !== prev) {
       setScope(initialScope)
+      if (initialScope === 'activity' && !isNarrowOmniboxViewport()) {
+        setItemPreviewOpenState(activityPreviewPref)
+      }
     }
-  }, [initialScope])
+  }, [initialScope, activityPreviewPref])
 
   const listboxId = useId()
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -288,23 +307,18 @@ export function OmniboxModal({
   const settledCurrentQuery = remoteQuery !== '' && search.settledForCurrentSearch
 
   const isNarrowViewport = isNarrowOmniboxViewport()
-  const isActivityDesktopPreview = effectiveScope === 'activity' && !isNarrowViewport
-  const itemPreviewOpen = isActivityDesktopPreview ? activityPreviewPref : manualPreviewOpen
+  const isActivityDesktopSession = openedForActivity && !isNarrowViewport
   const setItemPreviewOpen = useCallback(
     (next: boolean | ((prev: boolean) => boolean)) => {
-      if (isActivityDesktopPreview) {
-        setActivityPreviewPref(next)
-      } else {
-        setManualPreviewOpen(next)
-      }
+      setItemPreviewOpenState((prev) => {
+        const resolved = typeof next === 'function' ? next(prev) : next
+        if (isActivityDesktopSession) {
+          setActivityPreviewPref(resolved)
+        }
+        return resolved
+      })
     },
-    [isActivityDesktopPreview, setActivityPreviewPref],
-  )
-
-  const showActivityScope = scopeCounts.activity > 0 || effectiveScope === 'activity'
-  const visibleScopes = useMemo(
-    () => (showActivityScope ? OMNIBOX_SCOPES : OMNIBOX_SCOPES.filter((s) => s !== 'activity')),
-    [showActivityScope],
+    [isActivityDesktopSession, setActivityPreviewPref],
   )
 
   const previewMatchingCommand = useMemo(
@@ -577,6 +591,16 @@ export function OmniboxModal({
       }
       return
     }
+    if (isAltMarkReadKey(e)) {
+      // Unconditionally suppress macOS Option+M (`µ`) character injection into the search box.
+      e.preventDefault()
+      const selectedVirtual = selectedIdx >= 0 ? virtualRows[selectedIdx] : undefined
+      const row = selectedVirtual?.kind === 'item' ? selectedVirtual.item : undefined
+      if (row !== undefined && resolveOmniboxItemDismissAction(row) !== null) {
+        void catalog.dismissItemIndicatorFromOmnibox(row)
+      }
+      return
+    }
     if (isAltCloseTabKey(e)) {
       // Unconditionally suppress macOS Option+W (`∑`) character injection into the search box.
       e.preventDefault()
@@ -609,13 +633,13 @@ export function OmniboxModal({
       previewCmd === null
     ) {
       e.preventDefault()
-      const nextScope = resolveNextOmniboxScope(effectiveScope, e.key === 'ArrowRight' ? 1 : -1, visibleScopes)
+      const nextScope = resolveNextOmniboxScope(effectiveScope, e.key === 'ArrowRight' ? 1 : -1)
       handleSelectScope(nextScope)
       return
     }
     if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
       e.preventDefault()
-      const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1, visibleScopes)
+      const nextScope = resolveNextOmniboxScope(effectiveScope, e.shiftKey ? -1 : 1)
       handleSelectScope(nextScope)
       return
     }
@@ -697,7 +721,7 @@ export function OmniboxModal({
 
   const handleEscapeKeyDown = (event: KeyboardEvent) => {
     const hasDismissiblePreview =
-      previewCmd !== null || (showItemPreview && !isActivityDesktopPreview)
+      previewCmd !== null || (showItemPreview && !isActivityDesktopSession)
     const action = resolveOmniboxEscapeAction({
       isComposing: search.composingRef.current || isImeComposing(event),
       isRenaming: renamingItemId !== null,
@@ -778,6 +802,7 @@ export function OmniboxModal({
     !isLocalOnlyScope && (search.searching || (isEmptyQuery && search.suggestLoading))
   const canPreviewSelected = selectedRow !== undefined && canPreviewOmniboxItem(selectedRow)
   const canRenameSelected = selectedRow?.conv !== undefined
+  const selectedDismissAction = resolveOmniboxItemDismissAction(selectedRow)
 
   return (
     <>
@@ -826,7 +851,8 @@ export function OmniboxModal({
             <OmniboxScopeBar
               effectiveScope={effectiveScope}
               scopeCounts={scopeCounts}
-              visibleScopes={visibleScopes}
+              visibleScopes={OMNIBOX_SCOPES}
+              activityHighestTone={catalog.activityHighestTone}
               onSelectScope={handleSelectScope}
               contextOnly={contextOnly}
               canFilterToSurface={activeSurfaceSpec.filterable !== false}
@@ -946,6 +972,14 @@ export function OmniboxModal({
                     void catalog.toggleArchiveConversationFromOmnibox(item)
                   }}
                   onCopyText={catalog.copyTextFromOmnibox}
+                  onDismissIndicator={(item) => {
+                    void catalog.dismissItemIndicatorFromOmnibox(item)
+                  }}
+                  onSectionAction={(actionId) => {
+                    if (actionId === 'mark-all-done-read') {
+                      void catalog.markAllDoneActivityReadFromOmnibox()
+                    }
+                  }}
                   onOpenDirectory={catalog.openDirectoryTarget}
                   onHover={handleRowPointerHover}
                   onJumpScope={handleSelectScope}
@@ -967,8 +1001,8 @@ export function OmniboxModal({
                   }}
                   onExecute={executeItem}
                   onStartRename={(item) => {
-                    if (!isActivityDesktopPreview) {
-                      setManualPreviewOpen(false)
+                    if (!isActivityDesktopSession) {
+                      setItemPreviewOpenState(false)
                     }
                     handleStartRename(item)
                   }}
@@ -977,12 +1011,16 @@ export function OmniboxModal({
                   }}
                   onCloseTab={catalog.closeWorkspaceTabFromOmnibox}
                   onCopyText={catalog.copyTextFromOmnibox}
+                  onDismissIndicator={(item) => {
+                    void catalog.dismissItemIndicatorFromOmnibox(item)
+                  }}
                 />
               )}
             </div>
 
             <OmniboxFooter
               secondaryActionLabel={selectedRow?.secondaryAction?.label}
+              dismissIndicatorLabel={selectedDismissAction !== null ? t(selectedDismissAction.footerKey) : undefined}
               canCloseTab={selectedRow?.workspaceTabClosable === true}
               canPreview={canPreviewSelected}
               canRename={canRenameSelected}

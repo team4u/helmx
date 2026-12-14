@@ -26,6 +26,8 @@ export interface OmniboxListProps {
   onCancelRename?: () => void
   onToggleArchive?: (item: OmniboxItem) => void
   onCopyText?: (text: string) => void
+  onDismissIndicator?: (item: OmniboxItem) => void
+  onSectionAction?: (actionId: 'mark-all-done-read') => void
   onOpenDirectory?: (target: ResolvedTarget) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
   onJumpScope: (scope: DedicatedOmniboxScope) => void
@@ -53,6 +55,8 @@ export function OmniboxList({
   onCancelRename,
   onToggleArchive,
   onCopyText,
+  onDismissIndicator,
+  onSectionAction,
   onOpenDirectory,
   onHover,
   onJumpScope,
@@ -95,29 +99,47 @@ export function OmniboxList({
                   <span className="omnibox-section-count tabular-nums">{section.count}</span>
                 )}
               </span>
-              {section.filterToSurfaceAction !== undefined && onEnableContextOnly !== undefined && (
-                <Button
-                  type="button"
-                  variant="inline"
-                  size="xs"
-                  className="omnibox-filter-surface-btn"
-                  data-omnibox-section-filter="true"
-                  onClick={onEnableContextOnly}
-                >
-                  {section.filterToSurfaceAction.label}
-                </Button>
-              )}
-              {section.directoryAction !== undefined && onOpenDirectory !== undefined && (
-                <Button
-                  type="button"
-                  variant="inline"
-                  size="xs"
-                  className="omnibox-view-all-btn"
-                  data-omnibox-directory-btn="true"
-                  onClick={() => onOpenDirectory(section.directoryAction!.target)}
-                >
-                  {section.directoryAction.label}
-                </Button>
+              {(section.filterToSurfaceAction !== undefined ||
+                section.sectionAction !== undefined ||
+                section.directoryAction !== undefined) && (
+                <span className="omnibox-section-actions">
+                  {section.filterToSurfaceAction !== undefined && onEnableContextOnly !== undefined && (
+                    <Button
+                      type="button"
+                      variant="inline"
+                      size="xs"
+                      className="omnibox-filter-surface-btn"
+                      data-omnibox-section-filter="true"
+                      onClick={onEnableContextOnly}
+                    >
+                      {section.filterToSurfaceAction.label}
+                    </Button>
+                  )}
+                  {section.sectionAction !== undefined && onSectionAction !== undefined && (
+                    <Button
+                      type="button"
+                      variant="inline"
+                      size="xs"
+                      className="omnibox-view-all-btn"
+                      data-omnibox-section-action={section.sectionAction.id}
+                      onClick={() => onSectionAction(section.sectionAction!.id)}
+                    >
+                      {section.sectionAction.label}
+                    </Button>
+                  )}
+                  {section.directoryAction !== undefined && onOpenDirectory !== undefined && (
+                    <Button
+                      type="button"
+                      variant="inline"
+                      size="xs"
+                      className="omnibox-view-all-btn"
+                      data-omnibox-directory-btn="true"
+                      onClick={() => onOpenDirectory(section.directoryAction!.target)}
+                    >
+                      {section.directoryAction.label}
+                    </Button>
+                  )}
+                </span>
               )}
             </div>
             {section.items.map((item) => {
@@ -143,6 +165,7 @@ export function OmniboxList({
                   onCancelRename={onCancelRename}
                   onToggleArchive={onToggleArchive}
                   onCopyText={onCopyText}
+                  onDismissIndicator={onDismissIndicator}
                   onHover={onHover}
                 />
               )

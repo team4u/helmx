@@ -7,6 +7,7 @@ import { splitSearchTerms, type OmniboxSurfaceContext } from '@helmx/protocol/br
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { computeFrecencyBonus, indexFrecencyEntries, type FrecencyEntry } from './frecency.js'
+import { resolveOmniboxItemDismissAction } from './item-helpers.js'
 import {
   affinityRank,
   computeAffinityBonus,
@@ -114,6 +115,8 @@ export interface BuildOmniboxViewInput {
   formatOverviewFilterLabel?: () => string
   /** Label for the `activity` scope jump action to `#/overview`. */
   formatActivityOverviewLabel?: () => string
+  /** Label for the `activity-done` section header batch mark-all-read action. */
+  formatActivityMarkAllReadLabel?: () => string
 }
 
 export interface BuildOmniboxViewResult {
@@ -481,6 +484,7 @@ const ACTIVITY_GROUP_ORDER: ReadonlyArray<'activity-needs' | 'activity-done' | '
 function buildActivityBucketSections(
   items: ReadonlyArray<OmniboxItem>,
   overviewAction?: OmniboxSection['directoryAction'],
+  markAllDoneReadLabel?: string,
 ): OmniboxSection[] {
   if (items.length === 0) return []
   const byGroup = new Map<'activity-needs' | 'activity-done' | 'activity-running', OmniboxItem[]>([
@@ -506,6 +510,12 @@ function buildActivityBucketSections(
     if (bucketItems.length === 0) continue
     const directoryAction = !attachedOverview ? overviewAction : undefined
     if (directoryAction !== undefined) attachedOverview = true
+    const sectionAction: OmniboxSection['sectionAction'] =
+      key === 'activity-done' &&
+      markAllDoneReadLabel !== undefined &&
+      bucketItems.some((item) => resolveOmniboxItemDismissAction(item) !== null)
+        ? { id: 'mark-all-done-read', label: markAllDoneReadLabel }
+        : undefined
     out.push({
       key,
       zone: 'sync',
@@ -513,6 +523,7 @@ function buildActivityBucketSections(
       count: bucketItems.length,
       totalCount: bucketItems.length,
       ...(directoryAction !== undefined ? { directoryAction } : {}),
+      ...(sectionAction !== undefined ? { sectionAction } : {}),
     })
   }
   return out
@@ -537,6 +548,7 @@ function appendDedicatedScopeSections(
   limits: { sync: number; async: number; useSlicedTotalCount: boolean },
   overviewDirectoryAction?: OmniboxSection['directoryAction'],
   activityOverviewAction?: OmniboxSection['directoryAction'],
+  markAllDoneReadLabel?: string,
 ): boolean {
   let truncated = false
   const pushScored = (
@@ -567,7 +579,7 @@ function appendDedicatedScopeSections(
   if (scope === 'activity') {
     const sliced = pools.activity.slice(0, limits.sync).map((s) => s.item)
     if (pools.activity.length > sliced.length) truncated = true
-    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
+    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction, markAllDoneReadLabel))
   } else if (scope === 'tabs') {
     pushScored('open-tabs', pools.openTabs)
     pushScored('closed-tabs', pools.closedTabs)
@@ -702,7 +714,13 @@ function buildEmptyStateView(
     } else if (parsed.effectiveScope === 'activity') {
       const sliced = surfaceActivityItems.slice(0, contextSyncLimit)
       hasMoreLocal = surfaceActivityItems.length > sliced.length
-      sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
+      sections.push(
+        ...buildActivityBucketSections(
+          sliced,
+          activityOverviewAction,
+          input.formatActivityMarkAllReadLabel?.(),
+        ),
+      )
     } else if (parsed.effectiveScope === 'tabs') {
       sections.push(...buildGroupedOpenTabSections(surfaceOpenTabs, input.tabGroups))
       pushSimpleSection(sections, 'closed-tabs', 'sync', surfaceClosedTabs)
@@ -797,7 +815,13 @@ function buildEmptyStateView(
   } else if (parsed.effectiveScope === 'activity') {
     const sliced = activityItems.slice(0, syncLimit)
     hasMoreLocal = activityItems.length > sliced.length
-    sections.push(...buildActivityBucketSections(sliced, activityOverviewAction))
+    sections.push(
+      ...buildActivityBucketSections(
+        sliced,
+        activityOverviewAction,
+        input.formatActivityMarkAllReadLabel?.(),
+      ),
+    )
   } else if (parsed.effectiveScope === 'tabs') {
     sections.push(...buildGroupedOpenTabSections(openTabItems, input.tabGroups))
     pushSimpleSection(sections, 'closed-tabs', 'sync', closedTabItems)
@@ -1151,6 +1175,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
         { sync: contextSyncLimit, async: contextAsyncLimit, useSlicedTotalCount: true },
         overviewDirectoryAction,
         activityOverviewAction,
+        input.formatActivityMarkAllReadLabel?.(),
       )
     }
     return finalizeView(parsed, effectiveContextOnly, sections, scopeCounts, hasMoreLocal)
@@ -1407,6 +1432,7 @@ export function buildOmniboxView(input: BuildOmniboxViewInput): BuildOmniboxView
       },
       overviewDirectoryAction,
       activityOverviewAction,
+      input.formatActivityMarkAllReadLabel?.(),
     )
   }
 

@@ -111,6 +111,7 @@ helmx terminal workspaces --limit 20 --json
 | 动作 | CLI 命令 | 幂等 | 说明 |
 | :--- | :--- | :---: | :--- |
 | `list` | `helmx terminal list` | 是 | 列出全部受管终端及三轴运行态、`nodeOnline` |
+| `mark_read` | `helmx terminal mark-read [--id <id>] [--all]` | 是 | 清除单个或全部可访问终端的未读提醒状态（`unreadAttention`） |
 | `probe_node` | `helmx terminal probe --node-id <id>` | 是 | 探测目标节点平台支持、`tmux` 能力与已安装 Preset |
 | `create` | `helmx terminal create --node-id <id> --cwd <dir>` | 否 | 创建持久终端；支持 `--preset-id`、`--model`、`--title`、`--command`、`--args`、`--env`、`--request-id` 去重；省略 `--title` 时在提交锁内自动分配不重名标题（`<Preset> (<folder>)`、`<Preset> #2 (<folder>)`…） |
 | `duplicate` | `helmx terminal duplicate --id <id> [--title <str>] [--cols <n>] [--rows <n>] [--request-id <id>]` | 否 | 在原终端同一节点与工作目录下克隆新终端，保留预设、模型与私有启动配置并自动去重命名（受 `restrictToCwd` 守卫） |

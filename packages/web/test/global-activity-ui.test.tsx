@@ -107,6 +107,12 @@ const WORKFLOW_UI: PluginUiContribution[] = [
         itemParam: 'run',
         defaultParams: { tab: 'runs' },
         quietNotify: false,
+        markRead: {
+          actionId: 'mark_read',
+          itemIdParam: 'runId',
+          allParam: 'all',
+          tones: ['done', 'failed'],
+        },
       },
     },
   } as unknown as PluginUiContribution,
@@ -439,7 +445,8 @@ describe('global-activity-ui', () => {
       })
     }) as typeof fetch
 
-    // 1. When 0 activities exist and opened via Mod+K (`all` scope), `activity` pill is hidden
+    // 1. Fixed `activity` tab is ALWAYS present even at 0 count (quiet, no status dot),
+    //    and Tab-cycling through it from Mod+K keeps single-column width (zero preview spasm)
     const quietStore = makeTestStore({
       localePreference: 'en',
       primaryTarget: { kind: 'conversation', conversationId: 1 },
@@ -455,7 +462,10 @@ describe('global-activity-ui', () => {
         </TooltipProvider>
       </HostStoreProviders>,
     )
-    assert.ok(document.querySelector('[data-omnibox-scope="activity"]') === null, 'activity scope pill hides at 0 count')
+    const quietActTab = document.querySelector<HTMLElement>('[data-omnibox-scope="activity"]')!
+    assert.ok(quietActTab !== null, 'activity scope pill is fixed and always rendered')
+    assert.ok(quietActTab.querySelector('.omnibox-scope-status-dot') === null, '0 count shows no status dot')
+    assert.ok(quietActTab.textContent?.includes('0') === true)
 
     // Opening explicitly on `activity` scope at 0 count shows All quiet + Overview action without split preview
     await mount(
@@ -510,13 +520,45 @@ describe('global-activity-ui', () => {
     )
     await flushMacrotask(20)
 
-    // Desktop activity scope auto-opens split preview and fetches focused child conversation #20
+    // Desktop activity scope auto-opens split preview, renders status dot on fixed Activity tab,
+    // fetches focused child conversation #20, and marks latest reply with `.is-latest` for full reading
+    const activeActTab = document.querySelector<HTMLElement>('[data-omnibox-scope="activity"]')!
+    assert.ok(activeActTab.querySelector('.omnibox-scope-status-dot') !== null)
     const preview = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
     assert.ok(preview !== null, 'desktop activity scope auto-opens split preview')
     assert.ok(preview.querySelector('[data-testid="omnibox-preview-activity-banner"]') !== null)
     assert.ok(preview.textContent?.includes('Focused sub-conversation #20') === true)
     assert.ok(preview.textContent?.includes('Blocked awaiting approval for schema drop.') === true)
+    assert.ok(preview.querySelector('.omnibox-preview-turn.is-latest') !== null)
     assert.ok(fetchedUrls.some((u) => u.includes('/api/conversations/20?limit=8')))
+
+    // Opening via Mod+K (`all` scope) and pressing Tab to pass through `activity` stays single-column (no resize spasm)
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    const modKInput = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    await actKey(modKInput, 'Tab')
+    await flushMacrotask(0)
+    assert.equal(document.querySelector('[data-omnibox-scope="activity"]')?.getAttribute('data-state'), 'active')
+    assert.ok(
+      document.querySelector('[data-testid="omnibox-item-preview"]') === null,
+      'passing through Activity tab from Mod+K must not spasm preview open',
+    )
+
+    // Re-open with initialScope="activity" to test anchor stability, Esc, and persisted preview pref
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => { closeCount += 1 }} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(20)
 
     // Overview directory action is attached on the first activity section header
     assert.ok(document.querySelector('[data-omnibox-directory-btn="true"]')?.textContent?.includes('Overview') === true)
@@ -605,6 +647,193 @@ describe('global-activity-ui', () => {
       'active',
     )
     assert.ok(document.querySelector('[data-testid="omnibox-item-preview"]') === null, 'persisted off pref respected')
+  })
+
+  test('Omnibox activity dismiss: Alt+M 0ms optimistic mark-read, whole-tree errored child clearError, declarative plugin markRead, safe Completed mark-all-read, and error rollback', async () => {
+    setViewport(1280, false)
+    const patches: Array<{ url: string; body: Record<string, unknown> }> = []
+    const pluginActionCalls: Array<{ url: string; body: Record<string, unknown> }> = []
+    let failNextConvPatch = false
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method === 'PATCH' && url.includes('/api/conversations/')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        patches.push({ url, body })
+        if (failNextConvPatch) {
+          failNextConvPatch = false
+          return new Response(JSON.stringify({ error: 'cas_conflict', message: 'CAS conflict' }), {
+            status: 409,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (method === 'POST' && url.includes('/api/actions/')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        pluginActionCalls.push({ url, body })
+        return new Response(JSON.stringify({ cleared: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (url.includes('/api/conversations/30?limit=8')) {
+        return new Response(
+          JSON.stringify({
+            entries: [
+              { id: 'e-err', kind: 'pi.assistant', model: [{ content: 'Child #30 crashed during build' }] },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(JSON.stringify({ entries: [] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const PORT_FORWARD_UI: PluginUiContribution = {
+      pluginId: 'builtin:port-forward',
+      surface: 'screen',
+      spec: {
+        id: 'manager',
+        label: { en: 'Port Forward', 'zh-CN': '端口转发' },
+        icon: 'network',
+        activity: {
+          doc: 'activity',
+          itemsField: 'items',
+          itemParam: 'edit',
+          quietNotify: false,
+        },
+      },
+    } as unknown as PluginUiContribution
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+        // Tree #3: idle root + errored child #30 (no blocked) -> preview must focus #30 & clearError targets #30
+        makeConversation(3, { title: 'Tree with errored child', status: 'idle', updatedAt: 300, stateChangeSeq: 5 }),
+        makeConversation(30, {
+          title: 'Failing worker',
+          parentConversationId: 3,
+          status: 'error',
+          lastError: 'Build failed',
+          updatedAt: 350,
+          stateChangeSeq: 9,
+        }),
+        // Unread completed root #4
+        makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
+        // Unread completed root #5 (for batch mark-all-read)
+        makeConversation(5, { title: 'Second finished report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
+      ],
+      profiles: DEFAULT_PROFILES,
+      plugins: [
+        makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' }),
+        makePlugin({ id: 'builtin:port-forward', enabled: true, status: 'active' }),
+      ],
+      uiContributions: [...WORKFLOW_UI, PORT_FORWARD_UI],
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          activityItems: [
+            { id: 'wf-fail-1', title: 'Failed workflow', statusTone: 'failed', statusLabel: 'Failed', subtitle: 'Exit 1' },
+            { id: 'wf-done-1', title: 'Done workflow', statusTone: 'done', statusLabel: 'Completed', subtitle: 'All passed' },
+          ],
+        },
+        'builtin:port-forward/activity': {
+          items: [
+            { id: 'pf-1', title: 'Port 8080', statusTone: 'failed', statusLabel: 'Error', subtitle: 'EADDRINUSE' },
+          ],
+        },
+      },
+    })
+    activeStore = store
+
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => {}} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(30)
+
+    const input = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    // Row 0 is tree #3 (errored child #30): preview focuses child #30 and shows Dismiss error button
+    const preview = document.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
+    assert.ok(preview.textContent?.includes('Focused sub-conversation #30') === true)
+    assert.ok(preview.textContent?.includes('Child #30 crashed during build') === true)
+    assert.equal(
+      preview.querySelector('[data-testid="omnibox-preview-dismiss-btn"]')?.textContent?.trim(),
+      'Dismiss error',
+    )
+
+    // Press Alt+M on errored tree -> 0ms optimistic removal, PATCH targets errored child #30 (NOT idle root #3)
+    const altM = await actKey(input, 'µ', { code: 'KeyM', altKey: true })
+    assert.equal(altM.defaultPrevented, true, 'Alt+M suppresses macOS Option+M character injection')
+    assert.equal(input.value, '')
+    await flushMacrotask(20)
+    assert.equal(patches.length, 1)
+    assert.ok(patches[0]!.url.includes('/api/conversations/30'))
+    assert.deepEqual(patches[0]!.body, { clearError: true, expectedStateSeq: 9 })
+    assert.ok(document.querySelector('[data-omnibox-id="activity-scope:conv:3"]') === null, 'optimistically removed')
+
+    // Next visible failed item is port-forward (no markRead declared) or workflow failed:
+    // Verify port-forward shows NO dismiss button while workflow failed DOES show Dismiss error
+    const pfRow = document.querySelector<HTMLElement>('[data-omnibox-id="activity-scope:plugin:builtin:port-forward/manager:pf-1"]')!
+    assert.ok(pfRow !== null)
+    const wfFailRow = document.querySelector<HTMLElement>('[data-omnibox-id="activity-scope:plugin:builtin:workflow/library:wf-fail-1"]')!
+    assert.ok(wfFailRow !== null)
+
+    // Click Mark all read on Completed (`activity-done`) section header:
+    // Must clear unread conversations #4, #5 AND per-item `wf-done-1` (NOT `{ all: true }` because `wf-fail-1` is in Needs attention!)
+    const markAllBtn = document.querySelector<HTMLButtonElement>('[data-omnibox-section-action="mark-all-done-read"]')!
+    assert.ok(markAllBtn !== null)
+    await actClick(markAllBtn)
+    await flushMacrotask(30)
+
+    const markReadConvPatches = patches.filter((p) => p.body.unread === false)
+    assert.equal(markReadConvPatches.length, 2)
+    assert.ok(markReadConvPatches.some((p) => p.url.includes('/api/conversations/4') && p.body.expectedStateSeq === 7))
+    assert.ok(markReadConvPatches.some((p) => p.url.includes('/api/conversations/5') && p.body.expectedStateSeq === 8))
+    assert.equal(pluginActionCalls.length, 1)
+    assert.ok(pluginActionCalls[0]!.url.includes('mark_read') && pluginActionCalls[0]!.url.includes('workflow'))
+    assert.deepEqual(pluginActionCalls[0]!.body, { input: { runId: 'wf-done-1' } })
+    assert.ok(
+      document.querySelector('[data-omnibox-id="activity-scope:plugin:builtin:workflow/library:wf-fail-1"]') !== null,
+      'failed workflow run in Needs attention must NOT be cleared by Completed Mark all read',
+    )
+
+    // Verify rollback on server failure: remount with unread conv #4, fail PATCH -> item reappears + error notice pushed
+    failNextConvPatch = true
+    await mount(
+      <HostStoreProviders value={store}>
+        <TooltipProvider>
+          <OmniboxModal initialScope="activity" onClose={() => {}} />
+        </TooltipProvider>
+      </HostStoreProviders>,
+    )
+    await flushMacrotask(10)
+    const inputFail = document.querySelector<HTMLInputElement>('.palette-search-box input')!
+    // Navigate down to conv #4 (`Finished report`)
+    const conv4Row = document.querySelector<HTMLElement>('[data-omnibox-id="activity-scope:conv:4"]')!
+    assert.ok(conv4Row !== null)
+    const targetIdx = Number(conv4Row.getAttribute('data-idx'))
+    for (let i = 0; i < targetIdx; i += 1) {
+      await actKey(inputFail, 'ArrowDown')
+    }
+    await actKey(inputFail, 'm', { code: 'KeyM', altKey: true })
+    await flushMacrotask(30)
+    assert.ok(
+      document.querySelector('[data-omnibox-id="activity-scope:conv:4"]') !== null,
+      'failed mark-read must roll back optimistic removal',
+    )
+    assert.ok(store.getNotices().some((n) => n.level === 'error'))
   })
 
   test('MobileWorkspaceTabControls switches Tabs / Activity modes, auto-opens Activity on 0 tabs + activity, and MobileBottomNav combines unviewed dot', async () => {

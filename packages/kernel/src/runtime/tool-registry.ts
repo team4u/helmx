@@ -70,7 +70,7 @@ type PluginToolApi = Pick<ToolExecutionApi, 'conversationId'> & {
   output?: (chunk: string) => void
 }
 
-const MAX_DISCOVER_DESCRIPTION_CHARS = 38
+const MAX_DISCOVER_DESCRIPTION_CHARS = 34
 const MAX_DISCOVER_PARAM_SUMMARY_CHARS = 62
 
 /**

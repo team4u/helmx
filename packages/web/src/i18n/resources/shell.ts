@@ -316,6 +316,7 @@ export const shellMessages = {
   'shell.activity.bucketRunning': { en: 'Running', 'zh-CN': '正在运行' },
   'shell.activity.openCue': { en: 'Open', 'zh-CN': '已打开' },
   'shell.activity.openOverview': { en: 'Overview', 'zh-CN': '会话总览' },
+  'shell.activity.markAllDoneRead': { en: 'Mark all read', 'zh-CN': '全部标为已读' },
   'shell.activity.splitAction': { en: 'Open {title} in right panel', 'zh-CN': '在右侧分屏打开 {title}' },
   'shell.activity.previewAction': { en: 'Preview {title}', 'zh-CN': '预览 {title}' },
   'shell.activity.searchPlaceholder': { en: 'Search activity...', 'zh-CN': '搜索活动...' },

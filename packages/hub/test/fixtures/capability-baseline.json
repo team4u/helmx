@@ -2169,6 +2169,14 @@
       ]
     },
     {
+      "qualifiedId": "builtin:terminal:mark_read",
+      "visibility": "public",
+      "inputFields": [
+        "all",
+        "id"
+      ]
+    },
+    {
       "qualifiedId": "builtin:terminal:preferences_get",
       "visibility": "public",
       "inputFields": []

@@ -163,6 +163,26 @@ export interface ScreenActivityItem {
 /** Zero-breaking alias for existing multi-doc tab status producers (e.g. `builtin:terminal`). */
 export type WorkspaceTabStatusItem = ScreenActivityItem
 
+/** Dismissible tones supported by declarative plugin activity `markRead`. */
+export const SCREEN_ACTIVITY_MARK_READ_TONES = ['done', 'failed'] as const
+export type ScreenActivityMarkReadTone = (typeof SCREEN_ACTIVITY_MARK_READ_TONES)[number]
+
+/**
+ * Declarative host-invocable mark-read action for plugin activity items
+ * (shared by `ScreenSpec.activity` and `ScreenSpec.workspaceTabs.itemStatus`;
+ * zero plugin-ID hardcoding on the host).
+ */
+export interface ScreenActivityMarkReadSpec {
+  /** Action ID registered by this plugin (invoked via `invokePluginAction(pluginId, actionId, input)`). */
+  actionId: string
+  /** Input field receiving the activity item's `id` (defaults to `'id'`; e.g. `'runId'`). */
+  itemIdParam?: string
+  /** Optional boolean input field set to `true` for batch mark-all-read (e.g. `'all'`). */
+  allParam?: string
+  /** Activity status tones eligible for mark-read (defaults to `['done']`; e.g. `['done', 'failed']`). */
+  tones?: ScreenActivityMarkReadTone[]
+}
+
 export interface ScreenActivitySpec {
   /** Plugin public doc name containing the `ScreenActivityItem[]` array. */
   doc: string
@@ -184,6 +204,8 @@ export interface ScreenActivitySpec {
    * `NotificationEvent` directly (e.g. `builtin:workflow`) never double-notify.
    */
   quietNotify?: boolean
+  /** Optional declarative mark-read action so host Activity/Omnibox preview can dismiss unread items. */
+  markRead?: ScreenActivityMarkReadSpec
 }
 
 /**
@@ -209,6 +231,8 @@ export interface ScreenWorkspaceTabItemStatusSpec {
    * on initial scene reconciliation or removed in subsequent doc updates.
    */
   pruneMissing?: boolean
+  /** Optional declarative mark-read action so host Activity/Omnibox preview can dismiss unread items. */
+  markRead?: ScreenActivityMarkReadSpec
 }
 
 /** Declarative multi-document workspace tab flattening spec for a plugin screen. */

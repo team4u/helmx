@@ -149,14 +149,17 @@ describe('omnibox-modal', () => {
     assert.ok(viewAllBtn.textContent?.includes('View all 8'))
 
     await actKey(input, 'Tab')
-    assert.equal(isScopeActive('tabs'), true, 'first Tab should switch active scope to tabs')
+    assert.equal(isScopeActive('activity'), true, 'first Tab should switch active scope to fixed activity tab')
     assert.ok(document.activeElement === input, 'focus must stay on the search input after Tab')
 
     await actKey(input, 'Tab')
-    assert.equal(isScopeActive('conversations'), true, 'second Tab should switch active scope to conversations')
+    assert.equal(isScopeActive('tabs'), true, 'second Tab should switch active scope to tabs')
 
     await actKey(input, 'Tab')
-    assert.equal(isScopeActive('pages'), true, 'third Tab should switch active scope to pages')
+    assert.equal(isScopeActive('conversations'), true, 'third Tab should switch active scope to conversations')
+
+    await actKey(input, 'Tab')
+    assert.equal(isScopeActive('pages'), true, 'fourth Tab should switch active scope to pages')
     assert.ok(document.activeElement === input, 'focus must stay on the search input after Tab')
     assert.equal(
       getRows().filter((r) => r.textContent?.includes('Skill Alpha')).length,
@@ -164,7 +167,7 @@ describe('omnibox-modal', () => {
       'dedicated Pages scope should display all 8 matched skills',
     )
 
-    for (let i = 0; i < 3; i += 1) await actKey(input, 'Tab', { shiftKey: true })
+    for (let i = 0; i < 4; i += 1) await actKey(input, 'Tab', { shiftKey: true })
     assert.equal(isScopeActive('all'), true, 'Shift+Tab should cycle back to all')
 
     const jumpBtn = document.querySelector<HTMLButtonElement>('.omnibox-view-all-btn')
@@ -979,6 +982,7 @@ describe('omnibox-modal', () => {
     await mountModal(store, { onClose: () => { closeCount += 1 } })
     const input2 = getInput()
     await actKey(input2, 'Tab')
+    await actKey(input2, 'Tab')
     assert.deepEqual(
       getRows().map((r) => r.getAttribute('data-workspace-tab-key')),
       ['c/1', 'c/2', 'overview', 'c/3'],
@@ -1034,15 +1038,19 @@ describe('omnibox-modal', () => {
     assert.ok(footerText().includes('←→'), 'empty-state footer should hint ←→ for scope switching')
 
     await actKey(input, 'ArrowRight')
-    assert.equal(isScopeActive('tabs'), true, 'ArrowRight from empty All should switch to tabs')
+    assert.equal(isScopeActive('activity'), true, 'ArrowRight from empty All should switch to fixed activity tab')
     assert.ok(document.activeElement === input, 'focus stays in input after ArrowRight')
 
     await actKey(input, 'ArrowRight')
-    assert.equal(isScopeActive('conversations'), true, 'second ArrowRight should switch to conversations')
+    assert.equal(isScopeActive('tabs'), true, 'second ArrowRight should switch to tabs')
+
+    await actKey(input, 'ArrowRight')
+    assert.equal(isScopeActive('conversations'), true, 'third ArrowRight should switch to conversations')
 
     await actKey(input, 'ArrowLeft')
     await actKey(input, 'ArrowLeft')
-    assert.equal(isScopeActive('all'), true, 'ArrowLeft twice should return to all')
+    await actKey(input, 'ArrowLeft')
+    assert.equal(isScopeActive('all'), true, 'ArrowLeft three times should return to all')
 
     await actKey(input, 'ArrowLeft')
     assert.equal(isScopeActive('commands'), true, 'ArrowLeft from All wraps to commands')

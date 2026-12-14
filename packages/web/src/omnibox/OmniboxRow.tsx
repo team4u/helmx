@@ -23,7 +23,7 @@ import type { ConversationBackgroundIndex } from '../shell/conversation-status-m
 import { isConversationArchivable } from '../shell/sidebar-model.js'
 import { formatModShortcut } from '../shell/shortcuts-model.js'
 import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
-import { canPreviewOmniboxItem, canSplitOmniboxItem } from './item-helpers.js'
+import { canPreviewOmniboxItem, canSplitOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import {
   resolveSnippetHighlightSegments,
   resolveSubtitleHighlightSegments,
@@ -65,6 +65,7 @@ export interface OmniboxRowProps {
   onCancelRename?: () => void
   onToggleArchive?: (item: OmniboxItem) => void
   onCopyText?: (text: string) => void
+  onDismissIndicator?: (item: OmniboxItem) => void
   onHover: (rowId: string, clientX: number, clientY: number, fromMove: boolean) => void
 }
 
@@ -86,6 +87,7 @@ export function OmniboxRow({
   onCancelRename,
   onToggleArchive,
   onCopyText,
+  onDismissIndicator,
   onHover,
 }: OmniboxRowProps) {
   const [renameDraft, setRenameDraft] = useState('')
@@ -137,9 +139,10 @@ export function OmniboxRow({
   const archived = item.conv !== undefined && isConversationArchived(item.conv)
   const fileCopyPath = item.intent.type === 'workspace-file' ? item.intent.path : undefined
   const canCopyPath = fileCopyPath !== undefined && onCopyText !== undefined
+  const dismissAction = onDismissIndicator !== undefined ? resolveOmniboxItemDismissAction(item) : null
   const hasQuickMenu =
     !isRenaming &&
-    (canPreview || canSplit || canRename || canArchive || canCopyPath)
+    (canPreview || canSplit || dismissAction !== null || canRename || canArchive || canCopyPath)
 
   const rowTitle =
     isNavigable && item.secondaryAction !== undefined
@@ -410,6 +413,15 @@ export function OmniboxRow({
                 )}
                 {(canRename || canArchive || canCloseTab) && (
                   <DropdownMenuSeparator className="popover-separator" />
+                )}
+                {dismissAction !== null && (
+                  <DropdownMenuItem
+                    icon="check"
+                    shortcut={formatShortcutDisplay('Alt+M')}
+                    onSelect={() => onDismissIndicator?.(item)}
+                  >
+                    {t(dismissAction.labelKey)}
+                  </DropdownMenuItem>
                 )}
                 {canRename && (
                   <DropdownMenuItem

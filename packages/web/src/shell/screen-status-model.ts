@@ -13,6 +13,7 @@ import {
   resolveLocalizedText,
   type HelmxLocale,
   type LocalizedText,
+  type ScreenActivityMarkReadSpec,
   type ScreenSpec,
   type ScreenWorkspaceTabsSpec,
   type SidebarBadgeTone,
@@ -30,6 +31,7 @@ export interface ResolvedScreenActivitySource {
   readonly itemParam?: string
   readonly defaultParams?: Readonly<Record<string, string>>
   readonly quietNotify: boolean
+  readonly markRead?: ScreenActivityMarkReadSpec
 }
 
 /** 需订阅的插件屏活动 public doc 引用。 */
@@ -137,6 +139,7 @@ export function resolveScreenActivitySource(spec: ScreenSpec): ResolvedScreenAct
       ...(typeof act.itemParam === 'string' && act.itemParam !== '' ? { itemParam: act.itemParam } : {}),
       ...(act.defaultParams !== undefined ? { defaultParams: act.defaultParams } : {}),
       quietNotify: act.quietNotify === true,
+      ...(act.markRead !== undefined ? { markRead: act.markRead } : {}),
     }
   }
   const ws = spec.workspaceTabs
@@ -149,6 +152,7 @@ export function resolveScreenActivitySource(spec: ScreenSpec): ResolvedScreenAct
       itemsField: is.itemsField ?? 'items',
       ...(typeof itemParam === 'string' && itemParam !== '' ? { itemParam } : {}),
       quietNotify: true,
+      ...(is.markRead !== undefined ? { markRead: is.markRead } : {}),
     }
   }
   return null
@@ -170,6 +174,7 @@ function normalizeActivitySource(
     itemsField: is.itemsField ?? 'items',
     ...(typeof itemParam === 'string' && itemParam !== '' ? { itemParam } : {}),
     quietNotify: true,
+    ...(is.markRead !== undefined ? { markRead: is.markRead } : {}),
   }
 }
 

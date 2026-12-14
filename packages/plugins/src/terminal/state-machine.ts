@@ -1038,6 +1038,13 @@ export class TerminalStateMachine {
     }
   }
 
+  clearUnreadAttention(): boolean {
+    if (this.#disposed || !this.#unreadAttention) return false
+    this.#unreadAttention = false
+    this.#emit(true)
+    return true
+  }
+
   setDetectedRuntimeAgent(kind: DetectedAgentKind | null): void {
     if (!this.#disposed && this.#detectedRuntimeAgent !== kind) this.#detectedRuntimeAgent = kind
   }

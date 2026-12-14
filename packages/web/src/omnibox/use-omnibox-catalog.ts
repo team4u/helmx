@@ -51,7 +51,9 @@ import {
   useWorkbenchState,
   useWorkspaceTabs,
 } from '../lib/store-context.js'
+import type { StatusLightTone } from '@helmx/ui'
 import type { ResolvedTarget } from '../lib/types.js'
+import { executeMarkAllDoneActivityRead, executeOmniboxDismissAction } from '../shell/activity-dismiss.js'
 import { buildGlobalActivityScopeItems } from '../shell/activity-model.js'
 import { executeSingleArchiveWithUndo } from '../shell/archive-ops.js'
 import { collectEnabledPluginIds } from '../shell/conversation-status-model.js'
@@ -61,6 +63,7 @@ import { useGlobalActivity } from '../shell/use-global-activity.js'
 import type { OmniboxActiveSurfaceSpec } from './domain-module.js'
 import { collectOmniboxDomainCatalog } from './domain-registry.js'
 import { loadFrecencyEntries, recordFrecencyUse, type FrecencyEntry } from './frecency.js'
+import { resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { buildAsyncPluginResourceItems } from './plugin-resources.js'
 import { clearOmniboxQueryHistory, recordOmniboxQueryHistory } from './query-history.js'
 import { buildOmniboxView } from './ranker.js'
@@ -112,6 +115,7 @@ export interface OmniboxCatalog {
   sections: OmniboxSection[]
   rows: OmniboxItem[]
   scopeCounts: OmniboxScopeCounts
+  activityHighestTone: StatusLightTone | null
   hasMoreLocal: boolean
   previewCmd: OmniboxPreviewCommand | null
   setPreviewCmd: (next: OmniboxPreviewCommand | null) => void
@@ -124,6 +128,8 @@ export interface OmniboxCatalog {
   closeWorkspaceTabFromOmnibox: (tabKey: string) => void
   renameConversationFromOmnibox: (item: OmniboxItem, nextTitle: string) => Promise<boolean>
   toggleArchiveConversationFromOmnibox: (item: OmniboxItem) => Promise<void>
+  dismissItemIndicatorFromOmnibox: (item: OmniboxItem) => Promise<void>
+  markAllDoneActivityReadFromOmnibox: () => Promise<void>
   copyTextFromOmnibox: (text: string) => void
   openDirectoryTarget: (target: ResolvedTarget) => void
   handleCloseAutoFocus: (event: Event) => void
@@ -169,6 +175,8 @@ export function useOmniboxCatalog({
   const [pendingConfirmAction, setPendingConfirmAction] = useState<OmniboxPluginActionIntent | null>(null)
   const [confirmActionPending, setConfirmActionPending] = useState(false)
   const confirmInFlightRef = useRef(false)
+  const [optimisticallyDismissedIds, setOptimisticallyDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const dismissInFlightRef = useRef<Set<string>>(new Set())
   const [frecencyEntries, setFrecencyEntries] = useState<FrecencyEntry[]>(() => loadFrecencyEntries())
   const skipCloseAutoFocusRef = useRef(false)
   const pendingCloseTabKeyRef = useRef<string | null>(null)
@@ -369,7 +377,7 @@ export function useOmniboxCatalog({
     ],
   )
 
-  const activityItems = useMemo(
+  const rawActivityItems = useMemo(
     () =>
       buildGlobalActivityScopeItems(globalActivity, {
         conversations,
@@ -378,6 +386,32 @@ export function useOmniboxCatalog({
       }),
     [globalActivity, conversations, workspaceTabs, t],
   )
+
+  useEffect(() => {
+    setOptimisticallyDismissedIds((prev) => {
+      if (prev.size === 0) return prev
+      const liveIds = new Set(rawActivityItems.map((item) => item.id))
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (liveIds.has(id)) {
+          next.add(id)
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [rawActivityItems])
+
+  const activityItems = useMemo(
+    () =>
+      optimisticallyDismissedIds.size === 0
+        ? rawActivityItems
+        : rawActivityItems.filter((item) => !optimisticallyDismissedIds.has(item.id)),
+    [rawActivityItems, optimisticallyDismissedIds],
+  )
+  const activityHighestTone = activityItems[0]?.activity?.statusTone ?? null
 
   const asyncMessageItems = useMemo(
     () => buildAsyncMessageItems(asyncMessages, conversations, t, activeConversation?.id),
@@ -427,6 +461,7 @@ export function useOmniboxCatalog({
         formatFilterToSurfaceLabel: (label) => t('modals.omnibox.filterToSurface', { label }),
         formatOverviewFilterLabel: () => t('modals.omnibox.filterInOverview'),
         formatActivityOverviewLabel: () => t('shell.activity.openOverview'),
+        formatActivityMarkAllReadLabel: () => t('shell.activity.markAllDoneRead'),
       }),
     [
       query,
@@ -697,6 +732,77 @@ export function useOmniboxCatalog({
     [actions, t],
   )
 
+  const dismissItemIndicatorFromOmnibox = useCallback(
+    async (item: OmniboxItem): Promise<void> => {
+      const action = resolveOmniboxItemDismissAction(item)
+      if (action === null) return
+      const key = item.id
+      if (dismissInFlightRef.current.has(key)) return
+      dismissInFlightRef.current.add(key)
+      if (item.activity !== undefined) {
+        setOptimisticallyDismissedIds((prev) => {
+          if (prev.has(key)) return prev
+          const next = new Set(prev)
+          next.add(key)
+          return next
+        })
+      }
+      try {
+        const ok = await executeOmniboxDismissAction(action, {
+          conversations,
+          invokePluginAction: actions.invokePluginAction,
+          pushNotice: actions.pushNotice,
+          t,
+        })
+        if (!ok && item.activity !== undefined) {
+          setOptimisticallyDismissedIds((prev) => {
+            if (!prev.has(key)) return prev
+            const next = new Set(prev)
+            next.delete(key)
+            return next
+          })
+        }
+      } finally {
+        dismissInFlightRef.current.delete(key)
+      }
+    },
+    [conversations, actions.invokePluginAction, actions.pushNotice, t],
+  )
+
+  const markAllDoneActivityReadFromOmnibox = useCallback(async (): Promise<void> => {
+    const doneItems = activityItems.filter(
+      (item) => item.activity?.bucket === 'unread_done' && resolveOmniboxItemDismissAction(item) !== null,
+    )
+    if (doneItems.length === 0) return
+    const batchKey = '__batch:mark-all-done-read__'
+    if (dismissInFlightRef.current.has(batchKey)) return
+    dismissInFlightRef.current.add(batchKey)
+    const pendingIds = doneItems.map((item) => item.id)
+    setOptimisticallyDismissedIds((prev) => {
+      const next = new Set(prev)
+      for (const id of pendingIds) next.add(id)
+      return next
+    })
+    try {
+      const failedIds = await executeMarkAllDoneActivityRead(activityItems, {
+        conversations,
+        invokePluginAction: actions.invokePluginAction,
+        pushNotice: actions.pushNotice,
+        t,
+      })
+      if (failedIds.length > 0) {
+        const failedSet = new Set(failedIds)
+        setOptimisticallyDismissedIds((prev) => {
+          const next = new Set(prev)
+          for (const id of failedSet) next.delete(id)
+          return next
+        })
+      }
+    } finally {
+      dismissInFlightRef.current.delete(batchKey)
+    }
+  }, [activityItems, conversations, actions.invokePluginAction, actions.pushNotice, t])
+
   const openDirectoryTarget = useCallback(
     (target: ResolvedTarget) => {
       skipCloseAutoFocusRef.current = true
@@ -728,6 +834,7 @@ export function useOmniboxCatalog({
     sections: view.sections,
     rows: view.rows,
     scopeCounts: view.scopeCounts,
+    activityHighestTone,
     hasMoreLocal: view.hasMoreLocal,
     previewCmd,
     setPreviewCmd,
@@ -740,6 +847,8 @@ export function useOmniboxCatalog({
     closeWorkspaceTabFromOmnibox,
     renameConversationFromOmnibox,
     toggleArchiveConversationFromOmnibox,
+    dismissItemIndicatorFromOmnibox,
+    markAllDoneActivityReadFromOmnibox,
     copyTextFromOmnibox,
     openDirectoryTarget,
     handleCloseAutoFocus,

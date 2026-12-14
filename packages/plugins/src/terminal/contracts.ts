@@ -290,6 +290,15 @@ export const LIST_OUTPUT_SCHEMA = s.object({
   }),
 })
 
+export const MARK_READ_INPUT_SCHEMA = s.object({
+  id: s.optional(s.string({ description: 'Terminal ID whose unread attention badge should be cleared' })),
+  all: s.optional(s.boolean({ description: 'Set true to clear unread attention on all accessible terminals' })),
+})
+
+export const MARK_READ_OUTPUT_SCHEMA = s.object({
+  cleared: s.integer({ description: 'Number of terminals whose unread attention flag was cleared' }),
+})
+
 // 2. probe_node
 export const PROBE_NODE_INPUT_SCHEMA = s.object({
   nodeId: s.string({ description: 'Target compute node ID to probe' }),

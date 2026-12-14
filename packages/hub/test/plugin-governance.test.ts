@@ -699,6 +699,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'duplicate',
         'list',
         'list_workspace_files',
+        'mark_read',
         'preferences_get',
         'preferences_save',
         'preset_delete',
@@ -727,6 +728,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
     assert.equal(terminalManifest.actions.find((a) => a.id === 'presets_list')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'preset_models')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'list_workspace_files')?.idempotent, true)
+    assert.equal(terminalManifest.actions.find((a) => a.id === 'mark_read')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'complete_terminals')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'preferences_get')?.idempotent, true)
     assert.equal(terminalManifest.actions.find((a) => a.id === 'recent_workspaces')?.idempotent, true)

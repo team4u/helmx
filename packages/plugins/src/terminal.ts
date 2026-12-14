@@ -91,6 +91,8 @@ import {
   DUPLICATE_OUTPUT_SCHEMA,
   LIST_INPUT_SCHEMA,
   LIST_OUTPUT_SCHEMA,
+  MARK_READ_INPUT_SCHEMA,
+  MARK_READ_OUTPUT_SCHEMA,
   LIST_WORKSPACE_FILES_INPUT_SCHEMA,
   LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
   MAX_KEYBINDINGS,
@@ -948,6 +950,19 @@ export function createTerminalPlugin(): PluginDefinition {
         },
       })
 
+      registerScopedAction<{ id?: string; all?: boolean }, { cleared: number }>({
+        id: 'mark_read',
+        description: 'Clear terminal unread badge',
+        idempotent: true,
+        inputSchema: MARK_READ_INPUT_SCHEMA,
+        outputSchema: MARK_READ_OUTPUT_SCHEMA,
+        cliCommand: ['terminal', 'mark-read'],
+        cliDescription: 'Clear unread attention indicator on one or all terminals',
+        handler(input, scope) {
+          return manager.markRead(input, scope)
+        },
+      })
+
       registerScopedAction<{ nodeId: string; refresh?: boolean }, TerminalProbeNodeResult>({
         id: 'probe_node',
         description: 'Probe a node for tmux capabilities and installed CLI presets',
@@ -1167,7 +1182,7 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerScopedAction<{ id: string; query?: string; limit?: number }, { items: TerminalWorkspaceFileItem[] }>({
         id: 'list_workspace_files',
-        description: 'List workspace files in a terminal working directory for SendBox @ autocomplete',
+        description: 'List workspace files in a terminal directory',
         idempotent: true,
         inputSchema: LIST_WORKSPACE_FILES_INPUT_SCHEMA,
         outputSchema: LIST_WORKSPACE_FILES_OUTPUT_SCHEMA,
@@ -1209,7 +1224,7 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerAction<Record<string, never>, TerminalPreferencesDoc>({
         id: 'preferences_get',
-        description: 'Get server-synced terminal keybindings and mobile toolbar preferences',
+        description: 'Get terminal keybindings and mobile toolbar preferences',
         idempotent: true,
         inputSchema: PREFERENCES_GET_INPUT_SCHEMA,
         outputSchema: PREFERENCES_OUTPUT_SCHEMA,
@@ -1220,8 +1235,7 @@ export function createTerminalPlugin(): PluginDefinition {
 
       registerAction<TerminalPreferencesSaveInput, TerminalPreferencesDoc>({
         id: 'preferences_save',
-        description:
-          'Save server-synced terminal keybindings and mobile toolbar preferences (supports full replacement or incremental upsertKeybindings/removeKeybindingIds)',
+        description: 'Save terminal keybindings and mobile toolbar preferences',
         idempotent: false,
         inputSchema: PREFERENCES_SAVE_INPUT_SCHEMA,
         outputSchema: PREFERENCES_OUTPUT_SCHEMA,
@@ -1645,6 +1659,12 @@ export function createTerminalPlugin(): PluginDefinition {
             itemsField: 'terminals',
             keyParam: 'id',
             pruneMissing: true,
+            markRead: {
+              actionId: 'mark_read',
+              itemIdParam: 'id',
+              allParam: 'all',
+              tones: ['done'],
+            },
           },
         },
         client: { module: 'screen.tsx', export: 'TerminalWorkspaceScreen' },

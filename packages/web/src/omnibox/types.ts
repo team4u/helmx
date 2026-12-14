@@ -10,6 +10,7 @@ import type {
   ConversationSummary,
   OmniboxContextMatch,
   OmniboxSurfaceKind,
+  ScreenActivityMarkReadSpec,
 } from '@helmx/protocol/browser'
 import type { FocusedPanel, ResolvedTarget } from '../lib/types.js'
 
@@ -178,6 +179,15 @@ export interface OmniboxActivityMeta {
   readonly rootConversationId?: number
   readonly rootTitle?: string
   readonly targetConversationId?: number
+  /** Focused conversation ID for preview (e.g. errored representative child when `hasError && !hasWaiting`). */
+  readonly previewConversationId?: number
+  /** All errored conversation IDs in this tree (for whole-tree `clearError` CAS acknowledgement). */
+  readonly erroredConversationIds?: ReadonlyArray<number>
+  /** Root conversation ID eligible for `unread: false` mark-read. */
+  readonly unreadConversationId?: number
+  readonly pluginId?: string
+  readonly pluginItemId?: string
+  readonly markRead?: ScreenActivityMarkReadSpec
 }
 
 /**
@@ -288,6 +298,11 @@ export interface OmniboxSection {
   directoryAction?: {
     label: string
     target: ResolvedTarget
+  }
+  /** Optional inline header action (e.g. `Mark all read` on `activity-done` bucket). */
+  sectionAction?: {
+    id: 'mark-all-done-read'
+    label: string
   }
 }
 

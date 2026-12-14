@@ -351,6 +351,11 @@ export class TerminalActor {
     return res.lines
   }
 
+  clearUnreadAttention(): boolean {
+    if (this.#disposed) return false
+    return this.#stateMachine.clearUnreadAttention()
+  }
+
   markProcessState(
     state: 'starting' | 'running' | 'exited' | 'offline' | 'error',
     meta?: { exitCode?: number | null; errorMessage?: string },

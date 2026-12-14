@@ -5363,4 +5363,43 @@ describe('SP-6a terminal backend refactor invariants', () => {
       'shell pane redraw must not send SIGCONT',
     )
   })
+
+  it('TerminalStateMachine.clearUnreadAttention clears unreadAttention without wiping live needs_attention', () => {
+    const clock = createFakeClock(10_000)
+    const ring = new TerminalRingBuffer()
+    let discreteEvents = 0
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      presetCommand: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 200,
+      pendingIdleMs: 1_200,
+      sendGraceMs: 1_500,
+      timers: clock.timers,
+      getTailLines: (n) => ring.getTailLines(n),
+      onChange: (discrete) => {
+        if (discrete) discreteEvents += 1
+      },
+    })
+    sm.setProcessState('running')
+    sm.setFocusedClients(0)
+    sm.onScreenCapture([
+      'Requesting permission for: bash(rm -rf dist)',
+      'Allow once / Allow always',
+      'Tab amend · Edit command',
+    ])
+    clock.advanceBy(250)
+    assert.equal(sm.snapshot.unreadAttention, true)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention')
+
+    const beforeEvents = discreteEvents
+    assert.equal(sm.clearUnreadAttention(), true)
+    assert.equal(sm.snapshot.unreadAttention, false)
+    assert.equal(sm.snapshot.agentSignal.kind, 'needs_attention', 'ongoing needs_attention stays intact')
+    assert.ok(discreteEvents > beforeEvents)
+
+    // Idempotent second call returns false
+    assert.equal(sm.clearUnreadAttention(), false)
+    sm.dispose()
+  })
 })

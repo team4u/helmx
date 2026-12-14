@@ -801,6 +801,12 @@ test('runs-signal activityItems 与 mark_read：仅投影独立运行、未读�
       itemParam: 'run',
       defaultParams: { tab: 'runs' },
       quietNotify: false,
+      markRead: {
+        actionId: 'mark_read',
+        itemIdParam: 'runId',
+        allParam: 'all',
+        tones: ['done', 'failed'],
+      },
     })
 
     // 2. 会话内运行不进入 activityItems

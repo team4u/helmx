@@ -58,8 +58,10 @@
 .omnibox-context-pill { max-width: 196px; }
 .omnibox-context-pill.is-suspended { opacity: 0.55; }
 .omnibox-context-pill-label { cursor: default; overflow: hidden; }
-.omnibox-context-toggle-btn { max-width: 168px; }
+.omnibox-context-toggle-btn { max-width: 148px; }
 .omnibox-scope-bar-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.omnibox-scope-status-dot { flex-shrink: 0; }
+.omnibox-section-actions { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .omnibox-preview-toggle-btn { color: var(--fg-muted); flex-shrink: 0; }
 .omnibox-preview-toggle-btn.is-active { color: var(--accent); background: var(--accent-bg); }
 
@@ -335,6 +337,13 @@
   line-clamp: 4;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.omnibox-preview-turn.is-latest .omnibox-preview-turn-text {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+  white-space: pre-wrap;
 }
 .omnibox-preview-models { display: flex; flex-wrap: wrap; gap: 4px; }
 .omnibox-preview-activity-banner {

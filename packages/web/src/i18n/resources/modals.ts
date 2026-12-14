@@ -187,6 +187,8 @@ export const modalsMessages = {
   'modals.omnibox.footerCloseTab': { en: 'close tab', 'zh-CN': '关闭标签页' },
   'modals.omnibox.footerPreview': { en: 'preview', 'zh-CN': '预览' },
   'modals.omnibox.footerRename': { en: 'rename', 'zh-CN': '重命名' },
+  'modals.omnibox.footerMarkRead': { en: 'mark read', 'zh-CN': '标为已读' },
+  'modals.omnibox.footerDismissError': { en: 'dismiss error', 'zh-CN': '忽略异常' },
   'modals.omnibox.previewToggle': { en: 'Toggle result preview', 'zh-CN': '切换结果预览' },
   'modals.omnibox.previewClose': { en: 'Close result preview', 'zh-CN': '关闭结果预览' },
   'modals.omnibox.previewBack': { en: 'Back', 'zh-CN': '返回' },

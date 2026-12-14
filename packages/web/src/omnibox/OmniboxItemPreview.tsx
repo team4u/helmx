@@ -1,12 +1,21 @@
 import React, { Fragment, useEffect, useState } from 'react'
-import { Badge, Button, EmptyState, HelmxIcon, IconButton, LoadingState, StatusLight } from '@helmx/ui'
+import {
+  Badge,
+  Button,
+  EmptyState,
+  HelmxIcon,
+  IconButton,
+  LoadingState,
+  StatusLight,
+  formatShortcutDisplay,
+} from '@helmx/ui'
 import { isConversationArchived } from '../conversation/archive-model.js'
 import type { WebMessageTranslator } from '../i18n/catalog.js'
 import { conversationsApi } from '../lib/api.js'
 import { formatMessageTime } from '../lib/format.js'
 import { isAbortError } from '../lib/request-manager.js'
 import { isConversationArchivable } from '../shell/sidebar-model.js'
-import { canSplitOmniboxItem } from './item-helpers.js'
+import { canSplitOmniboxItem, resolveOmniboxItemDismissAction } from './item-helpers.js'
 import { resolveSnippetHighlightSegments } from './matcher.js'
 import {
   extractOmniboxPreviewTurns,
@@ -26,6 +35,8 @@ export interface OmniboxItemPreviewProps {
   onToggleArchive?: (item: OmniboxItem) => void
   onCloseTab?: (tabKey: string) => void
   onCopyText?: (text: string) => void
+  onDismissIndicator?: (item: OmniboxItem) => void
+  dismissPending?: boolean
   /** Allow right-split button in preview footer (default `true`; set `false` on mobile inline preview). */
   allowSplit?: boolean
   /** Always render the Back button instead of the desktop close `×` icon (used inside mobile inline hosts). */
@@ -47,6 +58,7 @@ type ConvPreviewState =
   | { status: 'error'; targetKey: string; message: string }
 
 function resolvePreviewConvId(item: OmniboxItem): number | undefined {
+  if (item.activity?.previewConversationId !== undefined) return item.activity.previewConversationId
   if (item.activity?.targetConversationId !== undefined) return item.activity.targetConversationId
   if (item.conv !== undefined) return item.conv.id
   if (item.intent.type === 'navigate' && item.intent.target.kind === 'conversation') {
@@ -68,6 +80,8 @@ export function OmniboxItemPreview({
   onToggleArchive,
   onCloseTab,
   onCopyText,
+  onDismissIndicator,
+  dismissPending = false,
   allowSplit = true,
   alwaysShowBack = false,
   className,
@@ -170,12 +184,14 @@ export function OmniboxItemPreview({
         : t('modals.omnibox.previewOpen')
 
   const activityMeta = item.activity
+  const focusedConvId = activityMeta?.previewConversationId ?? activityMeta?.targetConversationId
   const focusedChildConvId =
     activityMeta?.rootConversationId !== undefined &&
-    activityMeta.targetConversationId !== undefined &&
-    activityMeta.rootConversationId !== activityMeta.targetConversationId
-      ? activityMeta.targetConversationId
+    focusedConvId !== undefined &&
+    activityMeta.rootConversationId !== focusedConvId
+      ? focusedConvId
       : undefined
+  const dismissAction = resolveOmniboxItemDismissAction(item)
   const activityUpdatedText =
     activityMeta?.updatedAt !== undefined ? formatMessageTime(activityMeta.updatedAt) : ''
 
@@ -345,8 +361,11 @@ export function OmniboxItemPreview({
             )}
             {effectiveConvState.status === 'ready' && effectiveConvState.turns.length > 0 && (
               <div className="omnibox-preview-turns">
-                {effectiveConvState.turns.map((turn) => (
-                  <div key={turn.id} className={`omnibox-preview-turn is-${turn.role}`}>
+                {effectiveConvState.turns.map((turn, idx) => (
+                  <div
+                    key={turn.id}
+                    className={`omnibox-preview-turn is-${turn.role}${idx === effectiveConvState.turns.length - 1 ? ' is-latest' : ''}`}
+                  >
                     <span className="omnibox-preview-turn-role" aria-hidden="true">
                       <HelmxIcon name={turn.role === 'user' ? 'user' : 'bot'} size={12} />
                     </span>
@@ -428,6 +447,19 @@ export function OmniboxItemPreview({
             onClick={() => onExecute(item, { forceSplit: true })}
           >
             {t('modals.omnibox.previewOpenSplit')}
+          </Button>
+        )}
+        {dismissAction !== null && onDismissIndicator !== undefined && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            pending={dismissPending}
+            data-testid="omnibox-preview-dismiss-btn"
+            title={`${t(dismissAction.labelKey)} (${formatShortcutDisplay('Alt+M')})`}
+            onClick={() => onDismissIndicator(item)}
+          >
+            {t(dismissAction.labelKey)}
           </Button>
         )}
         {item.secondaryAction !== undefined && (

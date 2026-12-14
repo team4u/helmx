@@ -17,6 +17,7 @@ import {
   COMPOSER_COMPLETER_DOC_KINDS,
   COMPOSER_COMPLETER_PURPOSES,
   COMPOSER_COMPLETER_TRIGGERS,
+  SCREEN_ACTIVITY_MARK_READ_TONES,
   WORKBENCH_PANEL_LAYOUTS,
   WORKBENCH_PANEL_PURPOSES,
   WORKBENCH_PANEL_WIDTHS,
@@ -26,6 +27,7 @@ import {
   type ComposerCompletionSource,
   type MarkdownCodeBlockSpec,
   type PluginSlotContributionSpec,
+  type ScreenActivityMarkReadSpec,
   type ScreenActivitySpec,
   type ScreenSpec,
   type ScreenWorkspaceTabItemStatusSpec,
@@ -62,11 +64,19 @@ const CompleterDocName = TB.pattern(UI_SPEC_PATTERNS.completerDocName)
 const CompleterItemsField = TB.pattern(UI_SPEC_PATTERNS.completerItemsField)
 const ScreenParamKey = TB.pattern(UI_SPEC_PATTERNS.screenParamKey, { minLength: 1 })
 
+const ScreenActivityMarkReadSchema = TB.strictObj({
+  actionId: TB.pattern(UI_SPEC_PATTERNS.commandActionId),
+  itemIdParam: Type.Optional(ScreenParamKey),
+  allParam: Type.Optional(ScreenParamKey),
+  tones: Type.Optional(Type.Array(Type.Enum(SCREEN_ACTIVITY_MARK_READ_TONES), { minItems: 1 })),
+})
+
 const ScreenWorkspaceTabItemStatusSchema = TB.strictObj({
   doc: CompleterDocName,
   itemsField: Type.Optional(CompleterItemsField),
   keyParam: Type.Optional(ScreenParamKey),
   pruneMissing: Type.Optional(Type.Boolean()),
+  markRead: Type.Optional(ScreenActivityMarkReadSchema),
 })
 
 const ScreenWorkspaceTabsSchema = TB.strictObj({
@@ -89,6 +99,7 @@ const ScreenActivitySchema = TB.strictObj({
     }),
   ),
   quietNotify: Type.Optional(Type.Boolean()),
+  markRead: Type.Optional(ScreenActivityMarkReadSchema),
 })
 
 const CommandPaletteSpecSchema = Type.Object({
@@ -204,6 +215,7 @@ const _uiSchemaParityLocks: [
     Static<typeof CommandPaletteSpecSchema>,
     Pick<CommandSpec, 'slash' | 'acceptsArgs' | 'argField' | 'actionId' | 'actionPluginId' | 'shortcut' | 'target' | 'keywords' | 'surfaces' | 'screenIds'>
   >,
+  AssertExact<Static<typeof ScreenActivityMarkReadSchema>, ScreenActivityMarkReadSpec>,
   AssertExact<Static<typeof ScreenWorkspaceTabItemStatusSchema>, ScreenWorkspaceTabItemStatusSpec>,
   AssertExact<Static<typeof ScreenWorkspaceTabsSchema>, ScreenWorkspaceTabsSpec>,
   AssertExact<Static<typeof ScreenActivitySchema>, ScreenActivitySpec>,
@@ -221,5 +233,5 @@ const _uiSchemaParityLocks: [
   AssertExact<Static<typeof WorkbenchPanelSpecSchema>, Pick<WorkbenchPanelSpec, 'layout' | 'preferredWidth' | 'purpose' | 'badge'>>,
   AssertExact<Static<typeof SidebarItemBadgeSchema>, SidebarItemBadgeSpec>,
   AssertExact<Static<typeof SidebarItemSpecSchema>, Pick<SidebarItemSpec, 'badge'>>,
-] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
+] = [true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true]
 void _uiSchemaParityLocks

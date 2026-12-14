@@ -144,12 +144,13 @@ export function extractOmniboxPreviewTurns(
   const out: OmniboxPreviewTurn[] = []
   for (let i = entries.length - 1; i >= 0 && out.length < maxTurns; i -= 1) {
     const entry = entries[i]!
+    const isLatest = out.length === 0
     if (entry.kind === 'helmx.input' || entry.kind === 'pi.user') {
       const data = entry.data !== null && typeof entry.data === 'object' ? (entry.data as Record<string, unknown>) : null
       const rawText = typeof data?.['text'] === 'string' ? data['text'] : ''
       const clean = rawText.trim()
       if (clean !== '') {
-        out.unshift({ id: entry.id, role: 'user', text: clean.slice(0, 400) })
+        out.unshift({ id: entry.id, role: 'user', text: clean.slice(0, isLatest ? 1600 : 400) })
       }
       continue
     }
@@ -164,7 +165,7 @@ export function extractOmniboxPreviewTurns(
       }
       const joined = parts.join('\n').trim()
       if (joined !== '') {
-        out.unshift({ id: entry.id, role: 'assistant', text: joined.slice(0, 600) })
+        out.unshift({ id: entry.id, role: 'assistant', text: joined.slice(0, isLatest ? 4000 : 600) })
       }
     }
   }

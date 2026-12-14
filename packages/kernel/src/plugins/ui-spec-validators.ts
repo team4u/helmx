@@ -404,15 +404,52 @@ const SCREEN_RULES: readonly PathRule[] = [
   ['/workspaceTabs/itemStatus/itemsField', 'workspaceTabs.itemStatus.itemsField must be a valid field identifier (/^[a-zA-Z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/keyParam', 'workspaceTabs.itemStatus.keyParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
   ['/workspaceTabs/itemStatus/pruneMissing', 'workspaceTabs.itemStatus.pruneMissing must be a boolean'],
-  ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing? }'],
+  ['/workspaceTabs/itemStatus/markRead/actionId', 'workspaceTabs.itemStatus.markRead.actionId must be a valid action identifier'],
+  ['/workspaceTabs/itemStatus/markRead/itemIdParam', 'workspaceTabs.itemStatus.markRead.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus/markRead/allParam', 'workspaceTabs.itemStatus.markRead.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/workspaceTabs/itemStatus/markRead/tones', "workspaceTabs.itemStatus.markRead.tones must be a non-empty array of 'done' | 'failed'"],
+  ['/workspaceTabs/itemStatus/markRead', 'workspaceTabs.itemStatus.markRead only allows { actionId, itemIdParam?, allParam?, tones? }'],
+  ['/workspaceTabs/itemStatus', 'workspaceTabs.itemStatus only allows { doc, itemsField?, keyParam?, pruneMissing?, markRead? }'],
   ['/workspaceTabs', 'workspaceTabs only allows { keyParams, requiredKeyParams?, itemIcon?, titleParam?, itemStatus? }'],
   ['/activity/doc', 'activity.doc must be a valid doc name (/^[A-Za-z0-9._-]+$/)'],
   ['/activity/itemsField', 'activity.itemsField must be a valid field identifier (/^[A-Za-z0-9_$][A-Za-z0-9_$-]{0,127}$/)'],
   ['/activity/itemParam', 'activity.itemParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
   ['/activity/defaultParams', 'activity.defaultParams must be a non-empty record (1..16 entries) of valid param keys to non-empty trimmed strings (max 256 chars)'],
   ['/activity/quietNotify', 'activity.quietNotify must be a boolean'],
-  ['/activity', 'activity only allows { doc, itemsField?, itemParam?, defaultParams?, quietNotify? }'],
+  ['/activity/markRead/actionId', 'activity.markRead.actionId must be a valid action identifier'],
+  ['/activity/markRead/itemIdParam', 'activity.markRead.itemIdParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/activity/markRead/allParam', 'activity.markRead.allParam must be a valid param key (/^[A-Za-z0-9._-]+$/)'],
+  ['/activity/markRead/tones', "activity.markRead.tones must be a non-empty array of 'done' | 'failed'"],
+  ['/activity/markRead', 'activity.markRead only allows { actionId, itemIdParam?, allParam?, tones? }'],
+  ['/activity', 'activity only allows { doc, itemsField?, itemParam?, defaultParams?, quietNotify?, markRead? }'],
 ];
+
+function validateMarkReadSpec(
+  markRead: { itemIdParam?: string; allParam?: string; tones?: string[] } | undefined,
+  prefix: string,
+  id: string,
+  ctx: UiSpecContext,
+): void {
+  if (markRead === undefined) return;
+  const { pluginId } = ctx;
+  if (markRead.itemIdParam !== undefined) {
+    assertSafeKey(markRead.itemIdParam, ctx, `${prefix}.itemIdParam "${markRead.itemIdParam}" is forbidden (prototype key)`, {
+      pluginId,
+      id,
+      itemIdParam: markRead.itemIdParam,
+    });
+  }
+  if (markRead.allParam !== undefined) {
+    assertSafeKey(markRead.allParam, ctx, `${prefix}.allParam "${markRead.allParam}" is forbidden (prototype key)`, {
+      pluginId,
+      id,
+      allParam: markRead.allParam,
+    });
+  }
+  if (markRead.tones !== undefined) {
+    assertUnique(markRead.tones, ctx, id, `${prefix}.tones`);
+  }
+}
 
 function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSpecContext): void {
   const { pluginId } = ctx;
@@ -426,10 +463,27 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
   validateWithRules('screen', spec, id, ctx, SCREEN_RULES, 'keywords must be an array of non-empty trimmed strings');
 
   const tabs = spec['workspaceTabs'] as
-    | { keyParams: string[]; requiredKeyParams?: string[]; titleParam?: string; itemStatus?: { doc: string; itemsField?: string; keyParam?: string } }
+    | {
+        keyParams: string[];
+        requiredKeyParams?: string[];
+        titleParam?: string;
+        itemStatus?: {
+          doc: string;
+          itemsField?: string;
+          keyParam?: string;
+          markRead?: { itemIdParam?: string; allParam?: string; tones?: string[] };
+        };
+      }
     | undefined;
   const activity = spec['activity'] as
-    | { doc: string; itemsField?: string; itemParam?: string; defaultParams?: Record<string, string>; quietNotify?: boolean }
+    | {
+        doc: string;
+        itemsField?: string;
+        itemParam?: string;
+        defaultParams?: Record<string, string>;
+        quietNotify?: boolean;
+        markRead?: { itemIdParam?: string; allParam?: string; tones?: string[] };
+      }
     | undefined;
 
   if (tabs?.itemStatus !== undefined && activity !== undefined) {
@@ -469,6 +523,7 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
         keyParam: tabs.itemStatus.keyParam,
       });
     }
+    validateMarkReadSpec(tabs.itemStatus?.markRead, 'workspaceTabs.itemStatus.markRead', id, ctx);
   }
 
   if (activity !== undefined) {
@@ -502,6 +557,7 @@ function validateScreenSpec(spec: Record<string, unknown>, id: string, ctx: UiSp
         });
       }
     }
+    validateMarkReadSpec(activity.markRead, 'activity.markRead', id, ctx);
   }
 }
 
