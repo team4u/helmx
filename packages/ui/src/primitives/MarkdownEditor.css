@@ -308,6 +308,10 @@
   gap: 6px;
 }
 
+.helmx-md-link-actions-spacer {
+  flex: 1 1 auto;
+}
+
 /* ---- Slots around Surface ---- */
 .helmx-md-warnings {
   display: flex;
@@ -1329,6 +1333,90 @@
 
 .helmx-md-table-bar-danger {
   color: var(--err);
+}
+
+/* ---- Sticky Inline Find & Replace Sub-Bar ---- */
+.helmx-md-root--document .helmx-md-find-bar {
+  position: sticky;
+  top: 36px;
+  z-index: var(--z-sticky);
+}
+
+.helmx-md-find-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.helmx-md-root--field .helmx-md-find-bar {
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.helmx-md-find-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.helmx-md-find-input {
+  flex: 1 1 180px;
+  min-width: 120px;
+}
+
+.helmx-md-find-count {
+  font-size: 11px;
+  color: var(--fg-muted);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.helmx-md-find-count:empty {
+  display: none;
+}
+
+.helmx-md-find-count--empty {
+  color: var(--err);
+}
+
+.helmx-md-find-nav,
+.helmx-md-replace-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.helmx-md-find-indent {
+  width: var(--control-h-sm);
+  flex-shrink: 0;
+}
+
+@container (max-width: 480px) {
+  .helmx-md-find-indent {
+    display: none;
+  }
+}
+
+.helmx-md-prosemirror .helmx-md-find-match {
+  background: color-mix(in srgb, var(--warn-bg) 72%, var(--warn) 18%);
+  border-radius: 2px;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.helmx-md-prosemirror .helmx-md-find-match--active {
+  background: color-mix(in srgb, var(--accent-bg) 55%, var(--accent) 30%);
+  box-shadow: 0 0 0 1px var(--accent-border);
 }
 
 /* ---- Document Slash-Command Complex-Block Menu (surface owned by CompletionPopoverShell) ---- */

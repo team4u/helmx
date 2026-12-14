@@ -443,13 +443,19 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
 
   const hasOpenInnerOverlay = useCallback((target: EventTarget | null): boolean => {
     if (latestRef.current.linkOpen) return true
-    if (containerRef.current?.querySelector('.helmx-popover-content, [data-notes-link-completer="true"]') !== null) {
+    if (
+      containerRef.current?.querySelector(
+        '.helmx-popover-content, [data-notes-link-completer="true"], [data-md-find-bar="true"]',
+      ) !== null
+    ) {
       return true
     }
     return (
       typeof Element !== 'undefined' &&
       target instanceof Element &&
-      target.closest('.helmx-popover-content, [role="dialog"], [role="listbox"], [role="menu"]') !== null
+      target.closest(
+        '.helmx-popover-content, [data-md-find-bar="true"], [role="dialog"], [role="listbox"], [role="menu"]',
+      ) !== null
     )
   }, [])
 

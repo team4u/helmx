@@ -265,12 +265,38 @@ export function createDomWysiwygLoader(counters?: {
           toggleBlockquote: noop,
           insertAlert: noop,
           insertHr: noop,
-          setLink: (href: string) => {
+          setLink: (href: string, linkOpts?: { text?: string; replaceText?: boolean }) => {
             const trimmed = href.trim()
-            mutate(trimmed === '' ? currentMd : `${currentMd} [${trimmed}](${trimmed})`, {
+            const label = linkOpts?.text?.trim() || trimmed
+            mutate(trimmed === '' ? currentMd : `${currentMd} [${label}](${trimmed})`, {
               linkHref: trimmed === '' ? null : trimmed,
             })
           },
+          getLinkContext: () => ({
+            href: currentState.linkHref,
+            text: '',
+            hasSelection: false,
+          }),
+          getSelectedText: () => '',
+          setFindQuery: (params: { query: string; matchCase: boolean }) => {
+            if (params.query === '') return { count: 0, activeIndex: -1 }
+            const hay = params.matchCase ? currentMd : currentMd.toLowerCase()
+            const needle = params.matchCase ? params.query : params.query.toLowerCase()
+            let count = 0
+            let pos = 0
+            while (pos <= hay.length - needle.length) {
+              const idx = hay.indexOf(needle, pos)
+              if (idx === -1) break
+              count += 1
+              pos = idx + needle.length
+            }
+            return { count, activeIndex: count > 0 ? 0 : -1 }
+          },
+          findNextMatch: () => ({ count: 0, activeIndex: -1 }),
+          findPrevMatch: () => ({ count: 0, activeIndex: -1 }),
+          replaceCurrentMatch: () => ({ count: 0, activeIndex: -1 }),
+          replaceAllMatches: () => ({ replaced: 0, state: { count: 0, activeIndex: -1 } }),
+          clearFind: noop,
           insertImage: (attrs: { src: string; alt?: string; title?: string }) =>
             mutate(`${currentMd}\n\n![${attrs.alt ?? ''}](${attrs.src})`),
           insertLink: (attrs: { href: string; text: string }) =>

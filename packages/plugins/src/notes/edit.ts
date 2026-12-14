@@ -42,7 +42,13 @@ function assertEditedSizeWithinLimit(content: string, relPath: string): void {
   }
 }
 
-function validateSingleReplacement(oldText: unknown, newText: unknown, label: string): NoteTextEdit {
+function validateSingleReplacement(
+  oldText: unknown,
+  newText: unknown,
+  replaceAll: unknown,
+  allowEmbeddedMatch: unknown,
+  label: string,
+): NoteTextEdit {
   if (typeof oldText !== 'string' || oldText.length === 0) {
     throw new HelmxError('validation_error', `${label}.oldText must be a non-empty string`, 400)
   }
@@ -52,7 +58,18 @@ function validateSingleReplacement(oldText: unknown, newText: unknown, label: st
   if (oldText === newText) {
     throw new HelmxError('validation_error', `${label}.newText must differ from ${label}.oldText`, 400)
   }
-  return { oldText, newText }
+  if (replaceAll !== undefined && typeof replaceAll !== 'boolean') {
+    throw new HelmxError('validation_error', `${label}.replaceAll must be a boolean`, 400)
+  }
+  if (allowEmbeddedMatch !== undefined && typeof allowEmbeddedMatch !== 'boolean') {
+    throw new HelmxError('validation_error', `${label}.allowEmbeddedMatch must be a boolean`, 400)
+  }
+  return {
+    oldText,
+    newText,
+    ...(replaceAll === true ? { replaceAll: true } : {}),
+    ...(allowEmbeddedMatch === true ? { allowEmbeddedMatch: true } : {}),
+  }
 }
 
 function validateEditParams(input: EditNoteInput): NormalizedEditParams {
@@ -64,6 +81,13 @@ function validateEditParams(input: EditNoteInput): NormalizedEditParams {
     throw new HelmxError(
       'validation_error',
       'Specify exactly one edit mode: "oldText"+"newText", "edits", or "append"',
+      400,
+    )
+  }
+  if (!hasSingle && (input.replaceAll !== undefined || input.allowEmbeddedMatch !== undefined)) {
+    throw new HelmxError(
+      'validation_error',
+      '"replaceAll" and "allowEmbeddedMatch" at top level are only valid with "oldText"+"newText" single-edit mode',
       400,
     )
   }
@@ -87,7 +111,18 @@ function validateEditParams(input: EditNoteInput): NormalizedEditParams {
     }
     return {
       relPath,
-      mode: { kind: 'replace', edits: [validateSingleReplacement(input.oldText, input.newText, 'edit')] },
+      mode: {
+        kind: 'replace',
+        edits: [
+          validateSingleReplacement(
+            input.oldText,
+            input.newText,
+            input.replaceAll,
+            input.allowEmbeddedMatch,
+            'edit',
+          ),
+        ],
+      },
       ...shaField,
     }
   }
@@ -108,7 +143,13 @@ function validateEditParams(input: EditNoteInput): NormalizedEditParams {
           index: i,
         })
       }
-      return validateSingleReplacement(item.oldText, item.newText, `edits[${i}]`)
+      return validateSingleReplacement(
+        item.oldText,
+        item.newText,
+        item.replaceAll,
+        item.allowEmbeddedMatch,
+        `edits[${i}]`,
+      )
     })
     return { relPath, mode: { kind: 'replace', edits: validated }, ...shaField }
   }
@@ -190,6 +231,19 @@ function mapEditScopedFsError(err: unknown, relPath: string): never {
         throw new HelmxError(
           'notes_edit_overlap',
           `${pairLabel} overlap in '${relPath}'; merge adjacent changes into a single edit`,
+          409,
+          details,
+        )
+      }
+      case 'edit_embedded_match': {
+        const editIndex = typeof details['editIndex'] === 'number' ? details['editIndex'] : 0
+        const line = typeof details['line'] === 'number' ? details['line'] : undefined
+        const token = typeof details['surroundingToken'] === 'string' ? details['surroundingToken'] : undefined
+        const locSuffix = line !== undefined ? ` at line ${line}` : ''
+        const tokenSuffix = token !== undefined && token !== '' ? ` inside "${token}"` : ''
+        throw new HelmxError(
+          'notes_edit_embedded_match',
+          `Edit ${editIndex + 1} replaceAll matched an embedded identifier${locSuffix}${tokenSuffix} in '${relPath}'; pass allowEmbeddedMatch: true to replace inside longer tokens`,
           409,
           details,
         )

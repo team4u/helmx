@@ -983,13 +983,14 @@ export function createNotesPlugin(options: CreateNotesPluginOptions = {}): Plugi
 
       registerNotesAction<EditNoteInput, EditNoteResult>({
         id: 'edit',
-        description: 'Apply targeted exact unique replacement(s) or end-of-note append to a Markdown note with optimistic CAS protection',
+        description:
+          'Apply targeted exact replacement(s) (unique or replaceAll) or end-of-note append to a Markdown note with optimistic CAS protection',
         idempotent: false,
         inputSchema: EDIT_INPUT_SCHEMA,
         outputSchema: EDIT_OUTPUT_SCHEMA,
         cli: {
           command: ['notes', 'edit'],
-          description: 'Apply targeted replacement(s) or body-end append to a Markdown note',
+          description: 'Apply targeted replacement(s) (unique or --replace-all) or body-end append to a Markdown note',
           positional: [{ field: 'path', required: true }],
         },
         handler: (input, context) =>

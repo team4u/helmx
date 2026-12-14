@@ -24,6 +24,14 @@ import {
   hasTrailingDoubleBraceTrigger,
 } from '../src/primitives/markdown-editor/config.js'
 import {
+  extractFindSeedFromSelection,
+  findLiteralRangesInText,
+  isFindShortcut,
+  isPlainPasteShortcut,
+  isReplaceShortcut,
+  replaceAllInPlainText,
+} from '../src/primitives/markdown-editor/find-replace.js'
+import {
   hasSemanticRichHtml,
   isSingleHttpUrl,
   looksLikeMarkdownText,
@@ -1502,6 +1510,268 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       await actClick(bar.querySelector('button[aria-label="Delete row"]'))
       await waitForCondition(() => host.querySelector('[data-md-table-bar="true"]') === null)
       assert.equal(ref.current!.getActiveState().table, null)
+    })
+  })
+
+  test('in-document Find & Replace: pure helpers, WYSIWYG decorations/case/replace/1-step-undo/mermaid auto-expand, Source mode, and field/composer scope guard', async () => {
+    // 1) Pure matching & cross-platform shortcut helpers (macOS Cmd+Option+F vs Win/Linux Ctrl+H)
+    assert.deepEqual(findLiteralRangesInText('Foo foo FOO', 'foo', false), [
+      { from: 0, to: 3 },
+      { from: 4, to: 7 },
+      { from: 8, to: 11 },
+    ])
+    assert.deepEqual(findLiteralRangesInText('Foo foo FOO', 'foo', true), [{ from: 4, to: 7 }])
+    // Turkish `İ` expands from 1 -> 2 UTF-16 code units on `.toLowerCase()`; subsequent match offsets must stay exact
+    const turkishText = 'İstanbul foo'
+    const turkishHits = findLiteralRangesInText(turkishText, 'FOO', false)
+    assert.deepEqual(turkishHits, [{ from: 9, to: 12 }])
+    assert.equal(turkishText.slice(turkishHits[0]!.from, turkishHits[0]!.to), 'foo')
+    assert.deepEqual(replaceAllInPlainText('Alpha alpha ALPHA', 'alpha', 'beta', false), {
+      nextText: 'beta beta beta',
+      count: 3,
+    })
+    assert.equal(extractFindSeedFromSelection('hello'), 'hello')
+    assert.equal(extractFindSeedFromSelection('line1\nline2'), '')
+    assert.equal(isFindShortcut({ key: 'f', metaKey: true, ctrlKey: false }, true), true)
+    assert.equal(isFindShortcut({ key: 'f', metaKey: false, ctrlKey: true }, false), true)
+    assert.equal(isReplaceShortcut({ key: 'f', metaKey: true, ctrlKey: false, altKey: true }, true), true)
+    assert.equal(isReplaceShortcut({ key: 'h', metaKey: true, ctrlKey: false, altKey: false }, true), false)
+    assert.equal(isReplaceShortcut({ key: 'h', metaKey: false, ctrlKey: true, altKey: false }, false), true)
+    assert.equal(isPlainPasteShortcut({ key: 'v', metaKey: true, ctrlKey: false, shiftKey: true }, true), true)
+    assert.equal(
+      isPlainPasteShortcut({ key: 'v', metaKey: true, ctrlKey: false, shiftKey: true, altKey: true }, true),
+      true,
+    )
+    assert.equal(isPlainPasteShortcut({ key: 'v', metaKey: false, ctrlKey: true, shiftKey: true }, false), true)
+
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+
+    // 2) WYSIWYG Find & Replace: count, case toggle, replace-one without loop, single-transaction Replace All + 1-step Undo, Esc dismiss
+    await withStatefulEditor(
+      'Alpha beta **Alpha**.\n\nalpha gamma Alpha.',
+      { variant: 'document', loader },
+      async ({ host, pm, ref, getVal }) => {
+        const openFindBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Find & replace"]')!
+        assert.ok(openFindBtn !== null)
+        await actClick(openFindBtn)
+        await waitForCondition(() => host.querySelector('[data-md-find-bar="true"]') !== null)
+
+        const findBar = host.querySelector<HTMLElement>('[data-md-find-bar="true"]')!
+        const findInput = findBar.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!
+        await actType(findInput, 'alpha')
+        await waitForCondition(() => findBar.querySelector('.helmx-md-find-count')?.textContent === '1/4')
+        assert.equal(pm.querySelectorAll('.helmx-md-find-match').length, 4)
+        assert.equal(pm.querySelectorAll('.helmx-md-find-match--active').length, 1)
+
+        // Toggle Match Case -> moves to lowercase `alpha` (1/1); toggle back -> stays on that match (3/4)
+        const caseBtn = findBar.querySelector<HTMLButtonElement>('button[aria-label="Match case"]')!
+        await actClick(caseBtn)
+        await waitForCondition(() => findBar.querySelector('.helmx-md-find-count')?.textContent === '1/1')
+        await actClick(caseBtn)
+        await waitForCondition(() => findBar.querySelector('.helmx-md-find-count')?.textContent === '3/4')
+
+        // Step next, wrap to 1/4, step prev wraps back to 4/4, step next returns to 1/4
+        await actKey(findInput, 'Enter')
+        assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '4/4')
+        await actKey(findInput, 'Enter')
+        assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '1/4')
+        await actEvent(
+          findInput,
+          new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+        )
+        assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '4/4')
+        await actKey(findInput, 'Enter')
+        assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '1/4')
+
+        // Expand replace row and replace current with text containing the query (`AlphaX`) -> advances cleanly to next match
+        await actClick(findBar.querySelector('button[aria-label="Toggle replace"]'))
+        const replaceInput = findBar.querySelector<HTMLInputElement>('input[aria-label="Replacement text"]')!
+        await actType(replaceInput, 'AlphaX')
+        await actClick(
+          [...findBar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Replace')!,
+        )
+        assert.ok(getVal().startsWith('AlphaX beta'))
+
+        // Replace All replaces all occurrences in ONE ProseMirror transaction -> single Undo restores them all
+        await actType(findInput, 'alpha')
+        await actType(replaceInput, 'Omega')
+        const beforeReplaceAll = getVal()
+        await actClick(
+          [...findBar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Replace all')!,
+        )
+        assert.equal(getVal().toLowerCase().includes('alpha'), false)
+        assert.equal(getVal().split('Omega').length - 1, 4)
+
+        await actClick(host.querySelector('button[aria-label="Undo"]'))
+        assert.equal(getVal(), beforeReplaceAll, 'single Undo must revert the entire Replace All batch')
+
+        // Escape closes find bar and clears highlights without bubbling to window
+        let leakedEsc = false
+        const onWindowEsc = (e: KeyboardEvent) => {
+          if (e.key === 'Escape') leakedEsc = true
+        }
+        window.addEventListener('keydown', onWindowEsc)
+        try {
+          await actKey(findInput, 'Escape')
+          await waitForCondition(() => host.querySelector('[data-md-find-bar="true"]') === null)
+        } finally {
+          window.removeEventListener('keydown', onWindowEsc)
+        }
+        assert.equal(leakedEsc, false)
+        assert.equal(pm.querySelectorAll('.helmx-md-find-match').length, 0)
+      },
+    )
+
+    // 3) Collapsed Mermaid preview code block auto-expands when navigating to a match inside it
+    const withMermaid = 'Intro line\n\n```mermaid\ngraph TD\n  NeedleNode --> End\n```'
+    let mermaidVal = withMermaid
+    const mermaidRef = React.createRef<MarkdownEditorHandle>()
+    function MermaidFindHarness() {
+      const [v, setV] = React.useState(withMermaid)
+      mermaidVal = v
+      return (
+        <MarkdownEditorHostProvider
+          hasCodeBlockPreview={(lang) => lang === 'mermaid'}
+          renderCodeBlockPreview={() => <div className="fake-mermaid-preview">diagram</div>}
+        >
+          <MarkdownEditor ref={mermaidRef} variant="document" value={v} onChange={setV} loader={loader} />
+        </MarkdownEditorHostProvider>
+      )
+    }
+    await withMountedRoot(<MermaidFindHarness />, async ({ host }) => {
+      await waitForCondition(() => host.querySelector('.helmx-md-codeblock-pre') !== null)
+      const preBefore = host.querySelector<HTMLElement>('.helmx-md-codeblock-pre')!
+      assert.ok(preBefore.classList.contains('helmx-md-codeblock-pre--collapsed'))
+
+      await actClick(host.querySelector('button[aria-label="Find & replace"]'))
+      const findInput = host.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!
+      await actType(findInput, 'NeedleNode')
+      await waitForCondition(() => host.querySelector('.helmx-md-find-count')?.textContent === '1/1')
+      assert.equal(
+        preBefore.classList.contains('helmx-md-codeblock-pre--collapsed'),
+        false,
+        'navigating to a match inside a collapsed preview code block must auto-expand its source',
+      )
+      assert.ok(mermaidVal.includes('NeedleNode'))
+    })
+
+    // 4) Source mode Find & Replace works on textarea
+    await withStatefulEditor(
+      'foo bar foo',
+      { variant: 'document', defaultMode: 'source', loader },
+      async ({ host, getVal }) => {
+        await actClick(host.querySelector('button[aria-label="Find & replace"]'))
+        const findBar = host.querySelector<HTMLElement>('[data-md-find-bar="true"]')!
+        await actType(findBar.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!, 'foo')
+        assert.equal(findBar.querySelector('.helmx-md-find-count')?.textContent, '1/2')
+        await actClick(findBar.querySelector('button[aria-label="Toggle replace"]'))
+        await actType(findBar.querySelector<HTMLInputElement>('input[aria-label="Replacement text"]')!, 'baz')
+        await actClick(
+          [...findBar.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Replace all')!,
+        )
+        assert.equal(getVal(), 'baz bar baz')
+      },
+      '.helmx-md-source-textarea',
+    )
+
+    // 5) Scope guard: field & composer variants do NOT render or open Find & Replace by default
+    await withStatefulEditor('hello world', { variant: 'field', loader }, async ({ host, pm }) => {
+      assert.ok(host.querySelector('button[aria-label="Find & replace"]') === null)
+      const findEv = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true })
+      await actEvent(pm, findEv)
+      assert.ok(host.querySelector('[data-md-find-bar="true"]') === null)
+    })
+  })
+
+  test('Link Popover supports Display Text editing (preserving rich marks when unchanged) and delegates Open Link to onLinkClick', async () => {
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+    const openedHrefs: string[] = []
+
+    // 1) Empty selection with URL + Display Text inserts `[Docs](./docs.md)`, and Open Link delegates to onLinkClick
+    await withStatefulEditor(
+      '',
+      {
+        variant: 'document',
+        loader,
+        onLinkClick: (href) => openedHrefs.push(href),
+      },
+      async ({ host, ref, getVal }) => {
+        await actClick(host.querySelector('button[aria-label="Link"]'))
+        await waitForCondition(() => host.querySelector('.helmx-md-link-popover') !== null)
+        const pop = host.querySelector<HTMLElement>('.helmx-md-link-popover')!
+        const inputs = [...pop.querySelectorAll<HTMLInputElement>('input')]
+        assert.equal(inputs.length, 2)
+        await actType(inputs[0]!, './docs.md')
+        await actType(inputs[1]!, 'Project Docs')
+        await actClick(
+          [...pop.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === 'Apply')!,
+        )
+        await waitForCondition(() => host.querySelector('.helmx-md-link-popover') === null)
+        assert.equal(getVal(), '[Project Docs](./docs.md)')
+
+        // Move caret into the link, re-open Popover, verify both URL and Display Text prefill, and click Open Link
+        await actRender(() => ref.current!.focus('start'))
+        await actClick(host.querySelector('button[aria-label="Link"]'))
+        await waitForCondition(() => host.querySelector('.helmx-md-link-popover') !== null)
+        const pop2 = host.querySelector<HTMLElement>('.helmx-md-link-popover')!
+        const inputs2 = [...pop2.querySelectorAll<HTMLInputElement>('input')]
+        assert.equal(inputs2[0]!.value, './docs.md')
+        assert.equal(inputs2[1]!.value, 'Project Docs')
+        const openBtn = pop2.querySelector<HTMLButtonElement>('button[aria-label="Open link"]')!
+        assert.ok(openBtn !== null)
+        await actClick(openBtn)
+        await waitForCondition(() => host.querySelector('.helmx-md-link-popover') === null)
+        assert.deepEqual(openedHrefs, ['./docs.md'])
+      },
+    )
+
+    // 2) Editing an existing link's URL without editing Display Text preserves inner rich marks (`**bold**`)
+    await withWysiwygRuntime('[**bold** word](https://old.example)', {}, (editor) => {
+      editor.focus('start')
+      const ctx = editor.getLinkContext()
+      assert.equal(ctx.href, 'https://old.example')
+      assert.equal(ctx.text, 'bold word')
+
+      editor.setLink('https://new.example', { text: 'bold word', replaceText: false })
+      assert.equal(editor.getMarkdown(), '[**bold** word](https://new.example)')
+
+      // Explicitly editing display text updates the label
+      editor.setLink('https://new.example', { text: 'Renamed', replaceText: true })
+      assert.ok(editor.getMarkdown().includes('[**Renamed**](https://new.example)') || editor.getMarkdown().includes('[Renamed](https://new.example)'))
+    })
+  })
+
+  test('Mod+Shift+V plain-text paste bypasses Markdown auto-parsing while normal paste still parses Markdown', async () => {
+    const mdSample = '# Heading\n\n- bullet'
+
+    // Normal paste parses Markdown into heading + bullet list
+    await withWysiwygRuntime('', {}, (editor, mount) => {
+      const pm = mount.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+      editor.focus('start')
+      dispatchPaste(pm, mdSample)
+      assert.ok(pm.querySelector('h1') !== null, 'normal paste should parse Markdown heading')
+      assert.ok(pm.querySelector('ul li') !== null, 'normal paste should parse Markdown list')
+    })
+
+    // Mod+Shift+V keydown immediately followed by paste inserts literal plain text without creating H1/UL nodes
+    await withWysiwygRuntime('', {}, (editor, mount) => {
+      const pm = mount.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+      editor.focus('start')
+      pm.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'V',
+          code: 'KeyV',
+          ctrlKey: true,
+          shiftKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      )
+      dispatchPaste(pm, mdSample)
+      assert.ok(pm.querySelector('h1') === null, 'Mod+Shift+V paste must NOT convert `# Heading` into an <h1> node')
+      assert.ok(pm.querySelector('ul') === null, 'Mod+Shift+V paste must NOT convert `- bullet` into a <ul> node')
+      assert.ok(pm.textContent?.includes('# Heading'))
+      assert.ok(pm.textContent?.includes('- bullet'))
     })
   })
 })

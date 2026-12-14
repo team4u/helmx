@@ -47,10 +47,26 @@ export const MARKDOWN_EDITOR_COPY = {
   blockquote: { en: 'Blockquote', 'zh-CN': '引用块' },
   horizontalRule: { en: 'Horizontal rule', 'zh-CN': '分隔线' },
   link: { en: 'Link', 'zh-CN': '链接' },
+  linkTextLabel: { en: 'Display text', 'zh-CN': '显示文字' },
+  linkTextPlaceholder: { en: 'Optional link label', 'zh-CN': '可选链接文字' },
   linkUrlLabel: { en: 'Link URL', 'zh-CN': '链接地址' },
   linkUrlPlaceholder: { en: 'https://... or ./doc.md', 'zh-CN': 'https://... 或 ./doc.md' },
+  linkOpen: { en: 'Open link', 'zh-CN': '打开链接' },
   linkApply: { en: 'Apply', 'zh-CN': '应用' },
   linkRemove: { en: 'Remove', 'zh-CN': '移除' },
+  findAndReplace: { en: 'Find & replace', 'zh-CN': '查找与替换' },
+  findBarAria: { en: 'Find and replace in document', 'zh-CN': '文内查找与替换' },
+  findPlaceholder: { en: 'Find in document...', 'zh-CN': '在文中查找...' },
+  findInputAria: { en: 'Find text', 'zh-CN': '查找文本' },
+  replacePlaceholder: { en: 'Replace with...', 'zh-CN': '替换为...' },
+  replaceInputAria: { en: 'Replacement text', 'zh-CN': '替换文本' },
+  toggleReplaceRow: { en: 'Toggle replace', 'zh-CN': '展开或收起替换' },
+  matchCaseLabel: { en: 'Match case', 'zh-CN': '区分大小写' },
+  findPrev: { en: 'Previous match (Shift+Enter)', 'zh-CN': '上一个匹配 (Shift+Enter)' },
+  findNext: { en: 'Next match (Enter)', 'zh-CN': '下一个匹配 (Enter)' },
+  replaceOne: { en: 'Replace', 'zh-CN': '替换' },
+  replaceAll: { en: 'Replace all', 'zh-CN': '全部替换' },
+  closeFind: { en: 'Close find bar (Esc)', 'zh-CN': '关闭查找栏 (Esc)' },
   table: { en: 'Insert table', 'zh-CN': '插入表格' },
   attachFile: { en: 'Upload attachment', 'zh-CN': '上传附件' },
   undo: { en: 'Undo', 'zh-CN': '撤销' },
@@ -146,6 +162,7 @@ export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
 // ---- Shortcut matching & toolbar tooltip formatting ----
 
 export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
+export const MARKDOWN_TOOLBAR_FIND_SHORTCUT = 'Mod+F' as const
 export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
 
 export interface EditorShortcutKeyEventLike {

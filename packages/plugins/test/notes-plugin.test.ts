@@ -1418,13 +1418,53 @@ test('builtin:notes.edit: single/batch snapshot replace, overlap/0/multi-hit dia
   assert.equal(h.readRev(), revBefore + 1)
   assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'uniquefuzzytoken' })).hits.some((x) => x.path === 'topics/editable.md'))
 
-  // 2) 0-match & ambiguous line diagnostics (relative path only)
+  // 2) 0-match & ambiguous line diagnostics (relative path only), plus replaceAll & embedded-match guard
   const notFoundErr = (await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Non-existent snippet', newText: 'Replacement' }), 'notes_edit_not_found', 400)) as HelmxError
   assert.equal(notFoundErr.message.includes(h.vaultDir), false)
   const ambiguousErr = (await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', oldText: 'Repeated token.', newText: 'Disambiguated' }), 'notes_edit_ambiguous', 409)) as HelmxError
   assert.deepEqual((ambiguousErr.details as Record<string, unknown> | undefined)?.['lines'], [8, 10])
   assert.ok(ambiguousErr.message.includes('8, 10'))
   assert.equal(ambiguousErr.message.includes(h.vaultDir), false)
+
+  // replaceAll replaces every exact occurrence atomically and updates FTS5
+  const replaceAllRes = await h.invoke<EditNoteResult>('edit', {
+    path: 'topics/editable.md',
+    oldText: 'Repeated token.',
+    newText: 'ReplacedAllToken.',
+    replaceAll: true,
+  })
+  assert.equal(replaceAllRes.appliedEdits, 2)
+  const afterReplaceAll = await readFile(crlfPath, 'utf-8')
+  assert.equal(afterReplaceAll.includes('Repeated token.'), false)
+  assert.equal(afterReplaceAll.split('ReplacedAllToken.').length - 1, 2)
+  assert.ok((await h.invoke<SearchNotesResult>('search', { query: 'ReplacedAllToken' })).hits.some((x) => x.path === 'topics/editable.md'))
+
+  // replaceAll guards against partial-identifier corruption (409 notes_edit_embedded_match) unless allowEmbeddedMatch: true
+  await h.invoke('create', { folder: 'topics', title: 'embed-guard', content: 'Context and createContext and Context\n' })
+  const embeddedErr = (await assertRejectsCode(
+    () => h.invoke('edit', { path: 'topics/embed-guard.md', oldText: 'Context', newText: 'Scope', replaceAll: true }),
+    'notes_edit_embedded_match',
+    409,
+  )) as HelmxError
+  assert.equal(embeddedErr.message.includes(h.vaultDir), false)
+  assert.ok(embeddedErr.message.includes('createContext'))
+  const allowEmbeddedRes = await h.invoke<EditNoteResult>('edit', {
+    path: 'topics/embed-guard.md',
+    oldText: 'Context',
+    newText: 'Scope',
+    replaceAll: true,
+    allowEmbeddedMatch: true,
+  })
+  assert.equal(allowEmbeddedRes.appliedEdits, 3)
+  assert.equal(await readFile(path.join(h.vaultDir, 'topics/embed-guard.md'), 'utf-8'), 'Scope and createScope and Scope\n')
+
+  // Batch edit item with replaceAll: true
+  const batchReplaceAllRes = await h.invoke<EditNoteResult>('edit', {
+    path: 'topics/embed-guard.md',
+    edits: [{ oldText: 'Scope', newText: 'Ctx', replaceAll: true, allowEmbeddedMatch: true }],
+  })
+  assert.equal(batchReplaceAllRes.appliedEdits, 3)
+  assert.equal(await readFile(path.join(h.vaultDir, 'topics/embed-guard.md'), 'utf-8'), 'Ctx and createCtx and Ctx\n')
 
   // 3) Atomic batch rollback, snapshot non-overlapping batch, overlap 409, exact matching (fuzzy: false), invalid UTF-8 & size limit
   const beforeBatchDisk = await readFile(crlfPath, 'utf-8')
@@ -1507,6 +1547,8 @@ test('builtin:notes.edit: single/batch snapshot replace, overlap/0/multi-hit dia
   for (const bad of [
     {}, { oldText: 'only old' }, { newText: 'only new' }, { oldText: 'same', newText: 'same' },
     { oldText: 'a', newText: 'b', append: 'c' }, { edits: [{ oldText: 'a', newText: 'b' }], append: 'c' },
+    { edits: [{ oldText: 'a', newText: 'b' }], replaceAll: true },
+    { append: 'more', replaceAll: true },
     { edits: [] }, { append: '   ' },
   ]) {
     await assertRejectsCode(() => h.invoke('edit', { path: 'topics/editable.md', ...bad }), 'validation_error', 400)

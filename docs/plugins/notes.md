@@ -37,8 +37,9 @@
   - **`Mod+G`**：阅读态与编辑态均可一键开关文档大纲浮层（含标题筛选与章节跳转）；
   - **独立空行行首 `/`（复杂块命令菜单）**：快速插入表格、5 种 GitHub Alert 提示框（Note/Tip/Important/Warning/Caution）、Mermaid 图表、代码块（自动弹语言选择）与上传附件；简单块（`# ` / `- ` / `1. ` / `> ` / `[ ] ` / `---`）直接手打 Markdown 语法即可，路径输入（如 `/root/code`）与行中 `/` 不误触；
   - **表格内 `Tab` 与上下文操作栏**：表格末格按 `Tab` 自动追加新行并聚焦首格（普通 `Enter` 跳出表格）；光标位于表格内时顶部自动显示紧凑表格操作栏（插行/插列/删行/删列/整列左中右对齐落盘/删表，带表头行保护）；
-  - **`Mod+Shift+K` / `Mod+Shift+Enter` / `Mod+Shift+R`**：编辑态分别用于开关链接浮层、结构内动作（任务列表项内勾选/取消勾选，代码块内向下方新建段落并跳出）以及选区 AI 改写（无选区时拦截穿透防浏览器硬刷新）；工具栏仅对高频行内/历史快捷键（`Mod+B/I/E`、`Mod+Shift+K`、`Mod+Z/Shift+Z`）展示平台自适应提示；
-  - **`Esc` / `Ctrl+Enter` / `Cmd+Enter`**：编辑态立即刷盘保存并返回阅读模式（保存失败或冲突时留在编辑态显示错误；`Esc` 分层生效，优先关闭 `[[` 链接补全、链接编辑、代码块语言等浮层，其次关闭 AI 改写卡片，最后退出编辑）；
+  - **`Mod+F` / `Ctrl+H`（macOS `Cmd+Option+F`）**：编辑态打开粘性文内查找与替换栏（支持区分大小写 `Aa`、上/下一个跳转、单个替换与单次可撤销事务的全部替换，以及折叠预览代码块自动展开；阅读态保留浏览器原生查找）；
+  - **`Mod+Shift+K` / `Mod+Shift+Enter` / `Mod+Shift+R`**：编辑态分别用于开关链接浮层（支持编辑地址与显示文字、一键打开链接）、结构内动作（任务列表项内勾选/取消勾选，代码块内向下方新建段落并跳出）以及选区 AI 改写（无选区时拦截穿透防浏览器硬刷新）；`Mod+Shift+V`（macOS 亦支持 `Cmd+Option+Shift+V`）纯文本粘贴自动跳过 Markdown 解析；工具栏仅对高频行内/历史快捷键（`Mod+B/I/E`、`Mod+Shift+K`、`Mod+Z/Shift+Z`）展示平台自适应提示；
+  - **`Esc` / `Ctrl+Enter` / `Cmd+Enter`**：编辑态立即刷盘保存并返回阅读模式（保存失败或冲突时留在编辑态显示错误；`Esc` 分层生效，优先关闭 `[[` 链接补全、查找替换栏、链接编辑、代码块语言等浮层，其次关闭 AI 改写卡片，最后退出编辑）；
   - **`Ctrl+S` / `Cmd+S`**：编辑态立即手动刷盘并留在编辑模式（同时支持 `800ms` 静默自动保存与切标签前自动刷盘）。
 
 ## 核心能力与工作机制
@@ -88,7 +89,7 @@
 | `search` | `helmx notes search <query> [--vault <id>] [--folder <dir>] [--limit <n>] [--offset <n>]` | 是 | 基于插件隔离 `<ctx.dataDir>/notes-index.sqlite` 执行混合 FTS5 `trigram` + 短词 `LIKE` 跨库全文检索，返回带片段与相关度分数的 `{ hits, hasMore }`；可按目录前缀（`folder`）过滤并支持 `offset` 翻页（空查询的浏览模式同样分页） |
 | `read` | `helmx notes read <path> [--vault <id>] [--offset <n>] [--limit <n>]` | 是 | 读取单篇 `.md`，返回唯一正文真源 `content` 与 1-based 分页元字段 `{ path, title, content, totalLines, startLine, endLine, hasMore, backlinks?, modifiedAt, size, sha256 }`（不传 `offset`/`limit` 时逐字节无损返回全文） |
 | `grep` | `helmx notes grep <path> [query] [--vault <id>] [--queries <json>] [--ignore-case] [--context-lines <n>] [--max-matches <n>]` | 是 | 单篇笔记内按字面子串（`query` 或多词 OR `queries`，禁用正则）精准定位 1-based 行号与上下文行，返回 `{ path, totalLines, matches: [{ line, text, before?, after? }], truncated }`（单行 `<= 500` 字符、总输出 `<= 32 KiB`、脱敏防护） |
-| `edit` | `helmx notes edit <path> [--vault <id>] [--old-text <text>] [--new-text <text>] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]` | 否 | 经 `ScopedNodeFs.editText` / `updateTextCas` 在单文件统一写锁内对单篇笔记执行唯一精确替换（`fuzzy: false`，单处或 1~50 处基于当前快照的原子无重叠批量替换，重叠报 `409 notes_edit_overlap`）或文末追加（保留 BOM/CRLF），支持可选 `expectedSha256` CAS 校验，仅返回精简元数据 `{ path, sha256, modifiedAt, size, totalLines, appliedEdits }` |
+| `edit` | `helmx notes edit <path> [--vault <id>] [--old-text <text>] [--new-text <text>] [--replace-all] [--allow-embedded-match] [--edits <json>] [--append <text>] [--expected-sha256 <sha>]` | 否 | 经 `ScopedNodeFs.editText` / `updateTextCas` 在单文件统一写锁内对单篇笔记执行精确替换（`fuzzy: false`，单处唯一匹配、开启 `replaceAll` 全文替换并防半词误伤 `409 notes_edit_embedded_match`，或 1~50 处基于当前快照的原子无重叠批量替换，重叠报 `409 notes_edit_overlap`）或文末追加（保留 BOM/CRLF），支持可选 `expectedSha256` CAS 校验，仅返回精简元数据 `{ path, sha256, modifiedAt, size, totalLines, appliedEdits }` |
 | `create` | `helmx notes create [--vault <id>] [--folder <dir>] [--title <title>] [--content <md>]` | 否 | 免覆盖原子新建标准 `.md` 笔记（直接以可读标题命名 `<标题>.md`，冲突自动追加 ` 2`/` 3`；空目录默认写入默认库 `inbox/YYYY-MM/` 或外挂库根目录）、更新索引并递增 `meta.rev` |
 | `import` | `helmx notes import [sourcePath] [--artifact-id <id>] [--conversation-id <id>] [--node-id <id>] [--vault <id>] [--folder <dir>] [--title <title>]` | 否 | 免复述无损导入本机/远端节点 Markdown 或 UTF-8 文本文件（`sourcePath`，相对路径按当前会话 `cwd` 解析并校验 `restrictToCwd`）或对话产物（`artifactId`，与 `sourcePath` 互斥）至指定 Vault；100% 原样脱敏落盘、同步索引并返回精简元数据与 `target` 深链 |
 | `save` | `helmx notes save <path> --content <md> [--vault <id>] [--expected-sha256 <sha>]` | 否 | 轻量编辑保存，支持 `expectedSha256` CAS 校验（冲突报 `409 conflict`）、脱敏原子落盘、更新索引并递增 `meta.rev` |

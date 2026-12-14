@@ -36,6 +36,27 @@ export interface CodeHighlightSpan {
   readonly className: string
 }
 
+export interface MarkdownFindMatchState {
+  readonly count: number
+  readonly activeIndex: number
+}
+
+export interface MarkdownFindQuery {
+  readonly query: string
+  readonly matchCase: boolean
+}
+
+export interface MarkdownEditorLinkContext {
+  readonly href: string | null
+  readonly text: string
+  readonly hasSelection: boolean
+}
+
+export interface MarkdownSetLinkOptions {
+  readonly text?: string
+  readonly replaceText?: boolean
+}
+
 export interface MarkdownEditorActiveState {
   headingLevel: 0 | 1 | 2 | 3
   bold: boolean
@@ -129,6 +150,8 @@ export interface MarkdownWysiwygEditorOptions {
   onKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorCursorContext) => boolean | void
   onRequestCodeLanguagePicker?: (req: CodeLanguagePickerRequest) => void
   onRequestLinkPopover?: () => boolean | void
+  onRequestFind?: (options?: { replace?: boolean }) => boolean | void
+  onFindMatchChange?: (state: MarkdownFindMatchState) => void
   onSave?: () => void
   onLinkClick?: (href: string, event: MouseEvent) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
@@ -166,7 +189,15 @@ export interface MarkdownWysiwygEditorInstance {
   toggleBlockquote: () => void
   insertAlert: (kind: GitHubAlertKind) => void
   insertHr: () => void
-  setLink: (href: string) => void
+  setLink: (href: string, options?: MarkdownSetLinkOptions) => void
+  getLinkContext: () => MarkdownEditorLinkContext
+  getSelectedText: () => string
+  setFindQuery: (params: MarkdownFindQuery & { readonly reveal?: boolean }) => MarkdownFindMatchState
+  findNextMatch: () => MarkdownFindMatchState
+  findPrevMatch: () => MarkdownFindMatchState
+  replaceCurrentMatch: (replacement: string) => MarkdownFindMatchState
+  replaceAllMatches: (replacement: string) => { readonly replaced: number; readonly state: MarkdownFindMatchState }
+  clearFind: () => void
   insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
   insertLink: (attrs: { href: string; text: string }) => void
   insertTable: (rows?: number, cols?: number) => void

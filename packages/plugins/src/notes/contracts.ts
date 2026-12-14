@@ -374,8 +374,19 @@ export const GREP_OUTPUT_SCHEMA = s.object({
 })
 
 const NOTE_TEXT_EDIT_SCHEMA = s.object({
-  oldText: s.string({ minLength: 1, description: 'Exact unique text to replace' }),
+  oldText: s.string({ minLength: 1, description: 'Exact text to replace (unique unless replaceAll is true)' }),
   newText: s.string({ description: 'Replacement text (must differ from oldText)' }),
+  replaceAll: s.optional(
+    s.boolean({
+      description: 'Replace every exact occurrence of oldText in the note instead of requiring a unique match (defaults to false)',
+    }),
+  ),
+  allowEmbeddedMatch: s.optional(
+    s.boolean({
+      description:
+        'When replaceAll is true, allow replacing occurrences embedded inside longer identifier tokens (defaults to false)',
+    }),
+  ),
 })
 
 export const EDIT_INPUT_SCHEMA = s.object({
@@ -385,7 +396,7 @@ export const EDIT_INPUT_SCHEMA = s.object({
     s.string({
       minLength: 1,
       description:
-        'Exact unique text to replace in single-edit mode (requires newText; mutually exclusive with edits and append)',
+        'Exact text to replace in single-edit mode (requires newText; mutually exclusive with edits and append; unique unless replaceAll is true)',
     }),
   ),
   newText: s.optional(
@@ -393,12 +404,24 @@ export const EDIT_INPUT_SCHEMA = s.object({
       description: 'Replacement text in single-edit mode (requires oldText; must differ from oldText)',
     }),
   ),
+  replaceAll: s.optional(
+    s.boolean({
+      description:
+        'Single-edit mode only: replace every exact occurrence of oldText in the note instead of requiring a unique match (defaults to false)',
+    }),
+  ),
+  allowEmbeddedMatch: s.optional(
+    s.boolean({
+      description:
+        'Single-edit mode only (with replaceAll: true): allow replacing occurrences embedded inside longer identifier tokens (defaults to false)',
+    }),
+  ),
   edits: s.optional(
     s.array(NOTE_TEXT_EDIT_SCHEMA, {
       minItems: 1,
       maxItems: NOTES_EDIT_MAX_BATCH_EDITS,
       description:
-        'Atomic list of non-overlapping exact unique text replacements applied against the current note snapshot (1-50 items; mutually exclusive with oldText/newText and append)',
+        'Atomic list of non-overlapping exact text replacements applied against the current note snapshot (1-50 items; mutually exclusive with oldText/newText and append)',
     }),
   ),
   append: s.optional(

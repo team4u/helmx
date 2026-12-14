@@ -1463,4 +1463,32 @@ describe('notes-client-editor', () => {
       },
     )
   })
+
+  test('Notes edit mode layered Escape closes Find & Replace bar first without exiting edit mode, then second Escape exits', async () => {
+    const notePath = 'inbox/2026-04/20260412-1030-idea.md'
+    const mem = createNotesMemoryActions({ shaPrefix: 'sha-find-esc' })
+
+    await withNotesMounted(
+      { locale: 'en', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction },
+      { path: notePath },
+      async ({ stageHost }) => {
+        await enterEdit(stageHost)
+        const findBtn = stageHost.querySelector<HTMLButtonElement>('button[aria-label="Find & replace"]')!
+        assert.ok(findBtn !== null, 'Notes document editor should expose Find & replace button')
+        await actClick(findBtn)
+        await waitForCondition(() => stageHost.querySelector('[data-md-find-bar="true"]') !== null)
+
+        // First Escape inside Find bar closes Find bar while staying in edit mode
+        const findInput = stageHost.querySelector<HTMLInputElement>('input[aria-label="Find text"]')!
+        await actKey(findInput, 'Escape')
+        await waitForCondition(() => stageHost.querySelector('[data-md-find-bar="true"]') === null)
+        assert.ok(queryTitleInput(stageHost) !== null, 'closing Find bar with Esc must stay in edit mode')
+
+        // Second Escape inside editor exits edit mode cleanly back to reading view
+        const pm = stageHost.querySelector<HTMLElement>('.helmx-md-prosemirror')!
+        await actKey(pm, 'Escape')
+        await waitForCondition(() => stageHost.querySelector('.notes-reader-prose-host') !== null)
+      },
+    )
+  })
 })

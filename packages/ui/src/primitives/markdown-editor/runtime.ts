@@ -85,14 +85,27 @@ import type {
   MarkdownEditorCursorContext,
   MarkdownEditorFocusPoint,
   MarkdownEditorFocusPointOptions,
+  MarkdownEditorLinkContext,
   MarkdownEditorRuntime,
   MarkdownEditorTableState,
+  MarkdownFindMatchState,
+  MarkdownFindQuery,
   MarkdownHardBreakStyle,
+  MarkdownSetLinkOptions,
   MarkdownSetOptions,
   MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 } from './types.js'
+import {
+  findClosestMatchIndex,
+  findLiteralRangesInText,
+  isFindShortcut,
+  isPlainPasteShortcut,
+  isReplaceShortcut,
+  stepMatchIndex,
+  type TextMatchRange,
+} from './find-replace.js'
 import {
   createCodeBlockNodeView,
   type CodeBlockNodeViewController,
@@ -610,20 +623,137 @@ function findMarkRange(
   const $pos = state.doc.resolve(pos)
   const parent = $pos.parent
   const parentStart = $pos.start()
-  let from = -1
-  let to = -1
-
+  const segments: Array<{ from: number; to: number; mark: ReturnType<MarkType['isInSet']> }> = []
   parent.forEach((child, offset) => {
-    const childStart = parentStart + offset
-    const childEnd = childStart + child.nodeSize
-    if (childStart <= pos && pos <= childEnd && markType.isInSet(child.marks)) {
-      if (from === -1) from = childStart
-      to = childEnd
-    }
+    segments.push({
+      from: parentStart + offset,
+      to: parentStart + offset + child.nodeSize,
+      mark: markType.isInSet(child.marks),
+    })
   })
 
-  if (from === -1 || to === -1) return null
-  return { from, to }
+  let hitIdx = -1
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!
+    if (seg.mark && seg.from <= pos && pos <= seg.to) {
+      hitIdx = i
+      break
+    }
+  }
+  if (hitIdx === -1) return null
+
+  const targetMark = segments[hitIdx]!.mark!
+  let startIdx = hitIdx
+  while (startIdx > 0) {
+    const prev = segments[startIdx - 1]!
+    if (prev.mark && prev.mark.eq(targetMark)) startIdx -= 1
+    else break
+  }
+  let endIdx = hitIdx
+  while (endIdx + 1 < segments.length) {
+    const next = segments[endIdx + 1]!
+    if (next.mark && next.mark.eq(targetMark)) endIdx += 1
+    else break
+  }
+  return { from: segments[startIdx]!.from, to: segments[endIdx]!.to }
+}
+
+function findMatchesInProseDoc(
+  doc: ProseNode,
+  query: string,
+  matchCase: boolean,
+): TextMatchRange[] {
+  if (query === '') return []
+  const results: TextMatchRange[] = []
+  doc.descendants((node, pos) => {
+    if (!node.isTextblock) return true
+    let text = ''
+    const posMap: number[] = []
+    node.forEach((child, offset) => {
+      const childPos = pos + 1 + offset
+      if (child.isText && typeof child.text === 'string') {
+        text += child.text
+        for (let i = 0; i < child.text.length; i += 1) {
+          posMap.push(childPos + i)
+        }
+      } else {
+        text += '\uFFFC'
+        posMap.push(childPos)
+      }
+    })
+    if (text === '') return false
+    const ranges = findLiteralRangesInText(text, query, matchCase)
+    for (const r of ranges) {
+      const pmFrom = posMap[r.from]
+      const pmLastCharPos = posMap[r.to - 1]
+      if (pmFrom !== undefined && pmLastCharPos !== undefined) {
+        results.push({ from: pmFrom, to: pmLastCharPos + 1 })
+      }
+    }
+    return false
+  })
+  return results
+}
+
+interface FindPluginState {
+  readonly query: string
+  readonly matchCase: boolean
+  readonly matches: ReadonlyArray<TextMatchRange>
+  readonly activeIndex: number
+  readonly decorations: DecorationSet
+}
+
+type FindPluginMeta =
+  | { readonly type: 'set-query'; readonly query: string; readonly matchCase: boolean; readonly anchorPos: number }
+  | { readonly type: 'set-active'; readonly activeIndex: number }
+  | { readonly type: 'after-replace'; readonly anchorPos: number }
+  | { readonly type: 'clear' }
+
+const EMPTY_FIND_STATE: FindPluginState = Object.freeze({
+  query: '',
+  matchCase: false,
+  matches: [],
+  activeIndex: -1,
+  decorations: DecorationSet.empty,
+})
+
+const EMPTY_FIND_MATCH_STATE: MarkdownFindMatchState = Object.freeze({
+  count: 0,
+  activeIndex: -1,
+})
+
+const EMPTY_LINK_CONTEXT: MarkdownEditorLinkContext = Object.freeze({
+  href: null,
+  text: '',
+  hasSelection: false,
+})
+
+function buildFindDecorations(
+  doc: ProseNode,
+  matches: ReadonlyArray<TextMatchRange>,
+  activeIndex: number,
+): DecorationSet {
+  if (matches.length === 0) return DecorationSet.empty
+  const decos: Decoration[] = []
+  for (let i = 0; i < matches.length; i += 1) {
+    const m = matches[i]!
+    if (m.from >= 0 && m.to <= doc.content.size && m.to > m.from) {
+      decos.push(
+        Decoration.inline(m.from, m.to, {
+          class:
+            i === activeIndex
+              ? 'helmx-md-find-match helmx-md-find-match--active'
+              : 'helmx-md-find-match',
+        }),
+      )
+    }
+  }
+  return decos.length > 0 ? DecorationSet.create(doc, decos) : DecorationSet.empty
+}
+
+function toPublicFindState(state: FindPluginState | undefined): MarkdownFindMatchState {
+  if (state === undefined || state.matches.length === 0) return EMPTY_FIND_MATCH_STATE
+  return { count: state.matches.length, activeIndex: state.activeIndex }
 }
 
 function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEditorInstance {
@@ -646,6 +776,14 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     insertAlert: noop,
     insertHr: noop,
     setLink: noop,
+    getLinkContext: () => EMPTY_LINK_CONTEXT,
+    getSelectedText: () => '',
+    setFindQuery: () => EMPTY_FIND_MATCH_STATE,
+    findNextMatch: () => EMPTY_FIND_MATCH_STATE,
+    findPrevMatch: () => EMPTY_FIND_MATCH_STATE,
+    replaceCurrentMatch: () => EMPTY_FIND_MATCH_STATE,
+    replaceAllMatches: () => ({ replaced: 0, state: EMPTY_FIND_MATCH_STATE }),
+    clearFind: noop,
     insertImage: noop,
     insertLink: noop,
     insertTable: noop,
@@ -683,6 +821,7 @@ const INTERACTION_PLUGIN_KEY = new PluginKey('helmx-md-editor-interaction')
 const SLOT_DECORATION_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-slot-decorations')
 const CODE_HIGHLIGHT_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-code-highlight')
 const ALERT_DECORATION_PLUGIN_KEY = new PluginKey<DecorationSet>('helmx-md-alert-decorations')
+const FIND_DECORATION_PLUGIN_KEY = new PluginKey<FindPluginState>('helmx-md-find-decorations')
 
 // In `promptSafe` mode (Composer / system prompts), raw HTML parsing is disabled, so emitting
 // `<br />` empty-line placeholders would leak literal `<br />` into prompts and fail to fold back.
@@ -1012,6 +1151,97 @@ export async function createMarkdownWysiwygEditor(
     buildGitHubAlertDecorations,
   )
 
+  let plainPasteRequestedUntil = 0
+  let lastEmittedFindState: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+  const emitFindMatchState = (next: MarkdownFindMatchState): void => {
+    if (next.count === lastEmittedFindState.count && next.activeIndex === lastEmittedFindState.activeIndex) {
+      return
+    }
+    lastEmittedFindState = next
+    options.onFindMatchChange?.(next)
+  }
+
+  const scrollActiveFindMatchIntoView = (view: EditorView): void => {
+    const activeEl = view.dom.querySelector<HTMLElement>('.helmx-md-find-match--active')
+    if (activeEl !== null && typeof activeEl.scrollIntoView === 'function') {
+      try {
+        activeEl.scrollIntoView({ block: 'nearest' })
+      } catch {
+        // Ignore scroll errors in non-layout DOM environments.
+      }
+    }
+  }
+
+  const findDecorationPlugin = $prose(
+    () =>
+      new Plugin<FindPluginState>({
+        key: FIND_DECORATION_PLUGIN_KEY,
+        state: {
+          init: () => EMPTY_FIND_STATE,
+          apply: (tr, prev, _oldState, newState) => {
+            const meta = tr.getMeta(FIND_DECORATION_PLUGIN_KEY) as FindPluginMeta | undefined
+            if (meta !== undefined) {
+              if (meta.type === 'clear') return EMPTY_FIND_STATE
+              if (meta.type === 'set-query') {
+                if (meta.query === '') return EMPTY_FIND_STATE
+                const matches = findMatchesInProseDoc(newState.doc, meta.query, meta.matchCase)
+                const activeIndex = findClosestMatchIndex(matches, meta.anchorPos, 1)
+                return {
+                  query: meta.query,
+                  matchCase: meta.matchCase,
+                  matches,
+                  activeIndex,
+                  decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+                }
+              }
+              if (meta.type === 'set-active') {
+                if (prev.matches.length === 0) return prev
+                const activeIndex =
+                  ((meta.activeIndex % prev.matches.length) + prev.matches.length) % prev.matches.length
+                if (activeIndex === prev.activeIndex && !tr.docChanged) return prev
+                return {
+                  ...prev,
+                  activeIndex,
+                  decorations: buildFindDecorations(newState.doc, prev.matches, activeIndex),
+                }
+              }
+              if (meta.type === 'after-replace') {
+                if (prev.query === '') return EMPTY_FIND_STATE
+                const matches = findMatchesInProseDoc(newState.doc, prev.query, prev.matchCase)
+                const activeIndex = findClosestMatchIndex(matches, meta.anchorPos, 1)
+                return {
+                  ...prev,
+                  matches,
+                  activeIndex,
+                  decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+                }
+              }
+            }
+            if (tr.docChanged && prev.query !== '') {
+              const matches = findMatchesInProseDoc(newState.doc, prev.query, prev.matchCase)
+              const activeIndex =
+                matches.length === 0
+                  ? -1
+                  : prev.activeIndex >= 0 && prev.activeIndex < matches.length
+                    ? prev.activeIndex
+                    : findClosestMatchIndex(matches, newState.selection.from, 1)
+              return {
+                ...prev,
+                matches,
+                activeIndex,
+                decorations: buildFindDecorations(newState.doc, matches, activeIndex),
+              }
+            }
+            return prev
+          },
+        },
+        props: {
+          decorations: (state) =>
+            FIND_DECORATION_PLUGIN_KEY.getState(state)?.decorations ?? DecorationSet.empty,
+        },
+      }),
+  )
+
   const exitCodeBlockInView = (view: EditorView): boolean => {
     if (!editable) return false
     const { state } = view
@@ -1062,6 +1292,7 @@ export async function createMarkdownWysiwygEditor(
                 options.onSelectionChange?.(computeActiveState(view.state))
                 options.onCursorContextChange?.(computeCursorContext(view.state))
               }
+              emitFindMatchState(toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state)))
               if (!hydrated || suppressUserChange || !docChanged) return
               const nextMarkdown = serializeDoc(view.state.doc)
               options.onUserMarkdownChange(nextMarkdown)
@@ -1120,6 +1351,30 @@ export async function createMarkdownWysiwygEditor(
                 options.onSave()
                 return true
               }
+            }
+
+            if (options.onRequestFind !== undefined) {
+              if (isFindShortcut(event)) {
+                const handled = options.onRequestFind({ replace: false })
+                if (handled !== false) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  return true
+                }
+              } else if (isReplaceShortcut(event)) {
+                const handled = options.onRequestFind({ replace: true })
+                if (handled !== false) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  return true
+                }
+              }
+            }
+
+            if (editable && isPlainPasteShortcut(event)) {
+              // Browser `ClipboardEvent('paste')` strips modifier flags; record a brief
+              // intent window so the immediately following paste bypasses Markdown parsing.
+              plainPasteRequestedUntil = Date.now() + 200
             }
 
             if (
@@ -1224,7 +1479,19 @@ export async function createMarkdownWysiwygEditor(
                   const plain = dt.getData('text/plain')
                   if (plain === '') return false
                   // Inside a code block, always keep literal plain text paste.
-                  if (findEnclosingNodeDepth(view.state, 'code_block') !== -1) return false
+                  if (findEnclosingNodeDepth(view.state, 'code_block') !== -1) {
+                    plainPasteRequestedUntil = 0
+                    return false
+                  }
+                  const wantsPlainPaste =
+                    plainPasteRequestedUntil > 0 && Date.now() <= plainPasteRequestedUntil
+                  plainPasteRequestedUntil = 0
+                  if (wantsPlainPaste) {
+                    event.preventDefault()
+                    const { from, to } = view.state.selection
+                    replaceRangeWithPlainFragment(view, from, to, plain, hardBreakStyle)
+                    return true
+                  }
                   const html = dt.getData('text/html')
                   if (hasSemanticRichHtml(html)) return false
 
@@ -1378,6 +1645,7 @@ export async function createMarkdownWysiwygEditor(
       .use(slotDecorationPlugin)
       .use(codeHighlightPlugin)
       .use(alertDecorationPlugin)
+      .use(findDecorationPlugin)
       .use(interactionPlugin)
 
     editor = candidate
@@ -1667,9 +1935,11 @@ export async function createMarkdownWysiwygEditor(
         })
       },
       insertHr: () => runMilkdownCommand(insertHrCommand.key),
-      setLink(href) {
+      setLink(href, linkOptions?: MarkdownSetLinkOptions) {
         if (destroyed || editor === null) return
         const trimmed = href.trim()
+        const customText = linkOptions?.text?.trim() ?? ''
+        const replaceText = linkOptions?.replaceText === true && customText !== ''
         editor.action((ctx) => {
           const view = ctx.get(editorViewCtx)
           view.focus()
@@ -1691,12 +1961,33 @@ export async function createMarkdownWysiwygEditor(
 
           const mark = linkType.create({ href: trimmed })
           if (!empty) {
+            if (replaceText) {
+              const textNode = state.schema.text(customText, [mark])
+              let tr = state.tr.replaceWith(from, to, textNode)
+              tr = tr.setSelection(TextSelection.create(tr.doc, from + customText.length))
+              tr = tr.setStoredMarks([])
+              view.dispatch(tr.scrollIntoView())
+              return
+            }
+            // Preserve inline marks (bold/italic/code) inside the selection when display text is unchanged.
             view.dispatch(state.tr.removeMark(from, to, linkType).addMark(from, to, mark))
             return
           }
 
           const existingRange = findMarkRange(state, from, linkType)
           if (existingRange !== null) {
+            if (replaceText) {
+              const preservedMarks = state.doc
+                .resolve(Math.min(existingRange.from + 1, existingRange.to))
+                .marks()
+                .filter((m) => m.type !== linkType)
+              const textNode = state.schema.text(customText, [...preservedMarks, mark])
+              let tr = state.tr.replaceWith(existingRange.from, existingRange.to, textNode)
+              tr = tr.setSelection(TextSelection.create(tr.doc, existingRange.from + customText.length))
+              tr = tr.setStoredMarks([])
+              view.dispatch(tr.scrollIntoView())
+              return
+            }
             view.dispatch(
               state.tr
                 .removeMark(existingRange.from, existingRange.to, linkType)
@@ -1705,11 +1996,213 @@ export async function createMarkdownWysiwygEditor(
             return
           }
 
-          const textNode = state.schema.text(trimmed, [mark])
-          const tr = state.tr.replaceSelectionWith(textNode, false)
-          view.dispatch(tr.setSelection(TextSelection.create(tr.doc, from + trimmed.length)))
+          const label = customText || trimmed
+          const textNode = state.schema.text(label, [mark])
+          let tr = state.tr.replaceSelectionWith(textNode, false)
+          tr = tr.setSelection(TextSelection.create(tr.doc, from + label.length))
+          tr = tr.setStoredMarks([])
+          view.dispatch(tr.scrollIntoView())
         })
         emitSelectionAndCursor()
+      },
+      getLinkContext(): MarkdownEditorLinkContext {
+        if (destroyed || editor === null) return EMPTY_LINK_CONTEXT
+        return editor.action((ctx) => {
+          const { state } = ctx.get(editorViewCtx)
+          const linkType = state.schema.marks.link
+          const href = getActiveLinkHref(state, linkType)
+          const { from, to, empty } = state.selection
+          if (!empty) {
+            return {
+              href,
+              text: state.doc.textBetween(from, to, ' ', ''),
+              hasSelection: true,
+            }
+          }
+          if (linkType !== undefined) {
+            const existingRange = findMarkRange(state, from, linkType)
+            if (existingRange !== null) {
+              return {
+                href,
+                text: state.doc.textBetween(existingRange.from, existingRange.to, ' ', ''),
+                hasSelection: false,
+              }
+            }
+          }
+          return { href, text: '', hasSelection: false }
+        })
+      },
+      getSelectedText(): string {
+        if (destroyed || editor === null) return ''
+        return editor.action((ctx) => {
+          const { state } = ctx.get(editorViewCtx)
+          const { from, to, empty } = state.selection
+          if (empty) return ''
+          return state.doc.textBetween(from, to, '\n', '')
+        })
+      },
+      setFindQuery(params: MarkdownFindQuery & { readonly reveal?: boolean }): MarkdownFindMatchState {
+        if (destroyed || editor === null) return EMPTY_FIND_MATCH_STATE
+        let result: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const tr = view.state.tr
+            .setMeta(FIND_DECORATION_PLUGIN_KEY, {
+              type: 'set-query',
+              query: params.query,
+              matchCase: params.matchCase,
+              anchorPos: view.state.selection.from,
+            } satisfies FindPluginMeta)
+            .setMeta('addToHistory', false)
+          view.dispatch(tr)
+          const next = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          result = toPublicFindState(next)
+          if (params.reveal !== false && next !== undefined && next.activeIndex >= 0) {
+            const active = next.matches[next.activeIndex]
+            if (active !== undefined) {
+              const selTr = view.state.tr
+                .setSelection(TextSelection.create(view.state.doc, active.from, active.to))
+                .setMeta('addToHistory', false)
+              view.dispatch(selTr)
+              scrollActiveFindMatchIntoView(view)
+            }
+          }
+        })
+        return result
+      },
+      findNextMatch(): MarkdownFindMatchState {
+        if (destroyed || editor === null) return EMPTY_FIND_MATCH_STATE
+        let result: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          if (cur === undefined || cur.matches.length === 0) {
+            result = EMPTY_FIND_MATCH_STATE
+            return
+          }
+          const nextIdx = stepMatchIndex(cur.matches.length, cur.activeIndex, 1)
+          const target = cur.matches[nextIdx]
+          if (target === undefined) return
+          const tr = view.state.tr
+            .setMeta(FIND_DECORATION_PLUGIN_KEY, {
+              type: 'set-active',
+              activeIndex: nextIdx,
+            } satisfies FindPluginMeta)
+            .setSelection(TextSelection.create(view.state.doc, target.from, target.to))
+            .setMeta('addToHistory', false)
+          view.dispatch(tr)
+          scrollActiveFindMatchIntoView(view)
+          result = toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state))
+        })
+        return result
+      },
+      findPrevMatch(): MarkdownFindMatchState {
+        if (destroyed || editor === null) return EMPTY_FIND_MATCH_STATE
+        let result: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          if (cur === undefined || cur.matches.length === 0) {
+            result = EMPTY_FIND_MATCH_STATE
+            return
+          }
+          const prevIdx = stepMatchIndex(cur.matches.length, cur.activeIndex, -1)
+          const target = cur.matches[prevIdx]
+          if (target === undefined) return
+          const tr = view.state.tr
+            .setMeta(FIND_DECORATION_PLUGIN_KEY, {
+              type: 'set-active',
+              activeIndex: prevIdx,
+            } satisfies FindPluginMeta)
+            .setSelection(TextSelection.create(view.state.doc, target.from, target.to))
+            .setMeta('addToHistory', false)
+          view.dispatch(tr)
+          scrollActiveFindMatchIntoView(view)
+          result = toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state))
+        })
+        return result
+      },
+      replaceCurrentMatch(replacement: string): MarkdownFindMatchState {
+        if (destroyed || editor === null || !editable) return EMPTY_FIND_MATCH_STATE
+        let result: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          if (cur === undefined || cur.matches.length === 0 || cur.activeIndex < 0) {
+            result = toPublicFindState(cur)
+            return
+          }
+          const target = cur.matches[cur.activeIndex]
+          if (target === undefined) return
+          const anchorAfter = target.from + replacement.length
+          let tr =
+            replacement === ''
+              ? view.state.tr.delete(target.from, target.to)
+              : view.state.tr.insertText(replacement, target.from, target.to)
+          tr = tr.setMeta(FIND_DECORATION_PLUGIN_KEY, {
+            type: 'after-replace',
+            anchorPos: anchorAfter,
+          } satisfies FindPluginMeta)
+          view.dispatch(tr)
+
+          const next = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          result = toPublicFindState(next)
+          if (next !== undefined && next.activeIndex >= 0) {
+            const nextMatch = next.matches[next.activeIndex]
+            if (nextMatch !== undefined) {
+              const selTr = view.state.tr
+                .setSelection(TextSelection.create(view.state.doc, nextMatch.from, nextMatch.to))
+                .setMeta('addToHistory', false)
+              view.dispatch(selTr)
+              scrollActiveFindMatchIntoView(view)
+            }
+          }
+        })
+        return result
+      },
+      replaceAllMatches(replacement: string): { readonly replaced: number; readonly state: MarkdownFindMatchState } {
+        if (destroyed || editor === null || !editable) {
+          return { replaced: 0, state: EMPTY_FIND_MATCH_STATE }
+        }
+        let replaced = 0
+        let stateResult: MarkdownFindMatchState = EMPTY_FIND_MATCH_STATE
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          if (cur === undefined || cur.matches.length === 0) {
+            stateResult = toPublicFindState(cur)
+            return
+          }
+          let tr = view.state.tr
+          for (let i = cur.matches.length - 1; i >= 0; i -= 1) {
+            const m = cur.matches[i]!
+            tr =
+              replacement === ''
+                ? tr.delete(m.from, m.to)
+                : tr.insertText(replacement, m.from, m.to)
+          }
+          replaced = cur.matches.length
+          tr = tr.setMeta(FIND_DECORATION_PLUGIN_KEY, {
+            type: 'after-replace',
+            anchorPos: 0,
+          } satisfies FindPluginMeta)
+          view.dispatch(tr)
+          stateResult = toPublicFindState(FIND_DECORATION_PLUGIN_KEY.getState(view.state))
+        })
+        return { replaced, state: stateResult }
+      },
+      clearFind(): void {
+        if (destroyed || editor === null) return
+        editor.action((ctx) => {
+          const view = ctx.get(editorViewCtx)
+          const cur = FIND_DECORATION_PLUGIN_KEY.getState(view.state)
+          if (cur === undefined || cur.query === '') return
+          view.dispatch(
+            view.state.tr
+              .setMeta(FIND_DECORATION_PLUGIN_KEY, { type: 'clear' } satisfies FindPluginMeta)
+              .setMeta('addToHistory', false),
+          )
+        })
       },
       insertImage(attrs) {
         if (destroyed || editor === null) return

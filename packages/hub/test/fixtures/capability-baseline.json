@@ -1622,12 +1622,14 @@
       "qualifiedId": "builtin:notes:edit",
       "visibility": "public",
       "inputFields": [
+        "allowEmbeddedMatch",
         "append",
         "edits",
         "expectedSha256",
         "newText",
         "oldText",
         "path",
+        "replaceAll",
         "vault"
       ]
     },
