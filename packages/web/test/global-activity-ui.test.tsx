@@ -321,6 +321,158 @@ describe('global-activity-ui', () => {
     assert.ok(previewHost.querySelector('.activity-list-scroll') !== null)
   })
 
+  test('GlobalActivityList supports row-level quick mark-read/dismiss and safe Mark all read in both flat and grouped views with rollback', async () => {
+    setViewport(390, true)
+    const patches: Array<{ url: string; body: Record<string, unknown> }> = []
+    const pluginActionCalls: Array<{ url: string; body: Record<string, unknown> }> = []
+    let deferredPatchResolve: ((res: Response) => void) | null = null
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (method === 'PATCH' && url.includes('/api/conversations/')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        patches.push({ url, body })
+        if (body.expectedStateSeq === 8 && url.includes('/api/conversations/5') && patches.length === 2) {
+          return await new Promise<Response>((resolve) => {
+            deferredPatchResolve = resolve
+          })
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      if (method === 'POST' && url.includes('/api/actions/')) {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+        pluginActionCalls.push({ url, body })
+        return new Response(JSON.stringify({ cleared: 1 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }) as typeof fetch
+
+    const store = makeTestStore({
+      localePreference: 'en',
+      primaryTarget: { kind: 'conversation', conversationId: 1 },
+      conversations: [
+        makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+        makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
+        makeConversation(5, { title: 'Second report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
+        makeConversation(6, { title: 'Broken build', status: 'error', lastError: 'Boom', updatedAt: 300, stateChangeSeq: 11 }),
+      ],
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' })],
+      uiContributions: WORKFLOW_UI,
+    })
+    activeStore = store
+
+    const t = createWebTranslator('en')
+    const flatSummary = buildGlobalActivitySummary({
+      conversations: [
+        makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+        makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
+        makeConversation(5, { title: 'Second report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
+      ],
+      background: new Map(),
+      profiles: DEFAULT_PROFILES,
+      plugins: [],
+      screens: [],
+      pluginDocs: {},
+      locale: 'en',
+      t,
+    })
+
+    // 1. Flat mode (< 4 items) exposes both per-row check button and Mark all read action bar
+    const flatHost = await mount(
+      <HostStoreProviders value={store}>
+        <GlobalActivityList summary={flatSummary} onSelectItem={() => {}} allowSplit={false} />
+      </HostStoreProviders>,
+    )
+    assert.equal(flatHost.querySelectorAll('.activity-list-group-header').length, 0)
+    assert.ok(flatHost.querySelector('[data-activity-mark-all-read="true"]') !== null)
+    const conv4DismissBtn = flatHost.querySelector<HTMLButtonElement>('[data-activity-dismiss-btn="conv:4"]')!
+    assert.ok(conv4DismissBtn !== null)
+    assert.equal(conv4DismissBtn.getAttribute('aria-label'), 'Mark read')
+
+    await actClick(conv4DismissBtn)
+    // 0ms optimistic removal
+    assert.ok(flatHost.querySelector('[data-activity-id="conv:4"]') === null)
+    await flushMacrotask(20)
+    assert.equal(patches.length, 1)
+    assert.ok(patches[0]!.url.includes('/api/conversations/4'))
+    assert.deepEqual(patches[0]!.body, { unread: false, expectedStateSeq: 7 })
+
+    // Failed single-row dismiss optimistically hides first, then rolls back on server 409
+    const conv5DismissBtn = flatHost.querySelector<HTMLButtonElement>('[data-activity-dismiss-btn="conv:5"]')!
+    await actClick(conv5DismissBtn)
+    assert.ok(flatHost.querySelector('[data-activity-id="conv:5"]') === null)
+    assert.ok(deferredPatchResolve !== null)
+    await act(async () => {
+      deferredPatchResolve!(
+        new Response(JSON.stringify({ error: 'cas_conflict', message: 'CAS conflict' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      deferredPatchResolve = null
+    })
+    await flushMacrotask(30)
+    assert.ok(flatHost.querySelector('[data-activity-id="conv:5"]') !== null)
+
+    // 2. Grouped mode (>= 2 buckets & >= 4 items) renders Mark all read inside Completed group header
+    //    and preserves failed workflow item in Needs attention (never sends `{ all: true }`)
+    patches.length = 0
+    pluginActionCalls.length = 0
+    const groupedSummary = buildGlobalActivitySummary({
+      conversations: [
+        makeConversation(1, { title: 'Main chat', status: 'idle', updatedAt: 100 }),
+        makeConversation(4, { title: 'Finished report', status: 'done', unread: true, updatedAt: 260, stateChangeSeq: 7 }),
+        makeConversation(5, { title: 'Second report', status: 'done', unread: true, updatedAt: 240, stateChangeSeq: 8 }),
+        makeConversation(6, { title: 'Broken build', status: 'error', lastError: 'Boom', updatedAt: 300, stateChangeSeq: 11 }),
+      ],
+      background: new Map(),
+      profiles: DEFAULT_PROFILES,
+      plugins: [makePlugin({ id: 'builtin:workflow', enabled: true, status: 'active' })],
+      screens: [{ pluginId: 'builtin:workflow', spec: WORKFLOW_UI[0]!.spec as never }],
+      pluginDocs: {
+        'builtin:workflow/runs-signal': {
+          activityItems: [
+            { id: 'wf-fail-1', title: 'Failed workflow', statusTone: 'failed', statusLabel: 'Failed' },
+            { id: 'wf-done-1', title: 'Done workflow', statusTone: 'done', statusLabel: 'Completed' },
+          ],
+        },
+      },
+      locale: 'en',
+      t,
+    })
+
+    const groupedHost = await mount(
+      <HostStoreProviders value={store}>
+        <GlobalActivityList summary={groupedSummary} onSelectItem={() => {}} allowSplit={false} />
+      </HostStoreProviders>,
+    )
+    const doneGroup = groupedHost.querySelector<HTMLElement>('[data-activity-group="unread_done"]')!
+    assert.ok(doneGroup !== null)
+    const markAllBtn = doneGroup.querySelector<HTMLButtonElement>('[data-activity-mark-all-read="true"]')!
+    assert.ok(markAllBtn !== null)
+    await actClick(markAllBtn)
+    await flushMacrotask(30)
+
+    const markReadPatches = patches.filter((p) => p.body.unread === false)
+    assert.equal(markReadPatches.length, 2)
+    assert.equal(pluginActionCalls.length, 1)
+    assert.deepEqual(pluginActionCalls[0]!.body, { input: { runId: 'wf-done-1' } })
+    assert.ok(groupedHost.querySelector('[data-activity-id="conv:4"]') === null)
+    assert.ok(groupedHost.querySelector('[data-activity-id="conv:5"]') === null)
+    assert.ok(groupedHost.querySelector('[data-activity-id="plugin:builtin:workflow/library:wf-done-1"]') === null)
+    assert.ok(groupedHost.querySelector('[data-activity-id="plugin:builtin:workflow/library:wf-fail-1"]') !== null)
+  })
+
   test('WorkspaceActivityButton & WorkspaceTabBar render icon + corner dot and toggle Omnibox activity scope', async () => {
     setViewport(1280, false)
     const store = makeTestStore({

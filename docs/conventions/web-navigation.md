@@ -125,7 +125,7 @@ flowchart LR
 4. **移动端 `[N]` `<TabCountButton>`、槽位去重与自适应轻分组 `<TabSwitcherDialog>`**：
    - 移动端（`<= 860px`）复用同一套对象分级打开策略（工作对象默认 `pinned`、自动可替换导航壳保持同族作用域 `preview`）；同时已处多文档子页且桌面侧栏展开时，再次点击 Activity Rail 对应入口或使用标签菜单 / 分组头 `目录` 可直达目录母页；
    - 隐藏桌面 `<WorkspaceTabBar />`。底栏「新建」左侧的「标签页」显示真实打开数量 `[N]`，角标状态灯通过 `resolveTabsButtonStatusLight` 合并后台打开标签与未查看全局活动的最高优先级灯色。软键盘弹出、进入专注模式或横屏高度不足时，由 [MobileWorkspaceTabControls.tsx](../../packages/web/src/shell/MobileWorkspaceTabControls.tsx) 经 `ScreenTopbarTrailingContext` 把 `[N]` `<TabCountButton>` 放到主舞台顶栏。两个位置互斥，共用同一个切换器。
-   - 点击 `[N]` 弹出共享 `<TabSwitcherDialog>`（`<= 680px` 底部抽屉、`> 680px` 居中弹层）：单层 `46px` 顶栏内嵌「`标签页 | 活动`」双模式分段开关（各带实时计数与活动最高灯色，无标签且有活动时默认落入「活动」，关闭后重置回「标签页」；`+ 新话题` 文本包在 `.pane-action-label` 内以适配 `320px` 窄屏）。「活动」模式复用 `<GlobalActivityList />`；「标签页」模式始终按 `strip.tabs` 稳定顺序渲染（打开时自动将当前激活行居中滚入可视区，切换标签不置顶跳动）；总标签 `<= 3` 或全属单组时保持纯平铺列表；当总标签 `>= 4` 且跨 `>= 2` 个声明式分组（对话 → 各 `workspaceTabs` 多文档应用 → 视图 → 设置，零插件 ID 硬编码的确定性分类序）时，自动分段并去重子路径副标题，组内严格保持 `strip.tabs` 顺序，多文档组头提供 `目录` 直达入口、非搜索态且可关闭标签 `>= 2` 时提供 `×` 组关闭（经异步脏态守卫）；PC 顶部 `<WorkspaceTabBar />` 横条保持纯粹单行不变，右上角 `[▾ N]` 溢出 Popover 与 Omnibox `tabs` 全量页同步同一套稳定分组与顺序（MRU 仅服务于关闭回退、Activity Rail 恢复与 Omnibox `all` 首页最近后台标签及搜索加权）；标签数 `>= 6` 时显示无边框 `<SearchBox surface="frameless">`（移动端不自动聚焦以免弹出软键盘），提供 `+ 新话题`、恢复最近关闭、关闭其他与关闭全部动作。
+   - 点击 `[N]` 弹出共享 `<TabSwitcherDialog>`（`<= 680px` 底部抽屉、`> 680px` 居中弹层）：单层 `46px` 顶栏内嵌「`标签页 | 活动`」双模式分段开关（各带实时计数与活动最高灯色，无标签且有活动时默认落入「活动」，关闭后重置回「标签页」；`+ 新话题` 文本包在 `.pane-action-label` 内以适配 `320px` 窄屏）。「活动」模式复用 `<GlobalActivityList />`（支持行尾一键标为已读/忽略异常与「全部标为已读」乐观消灯）；「标签页」模式始终按 `strip.tabs` 稳定顺序渲染（打开时自动将当前激活行居中滚入可视区，切换标签不置顶跳动）；总标签 `<= 3` 或全属单组时保持纯平铺列表；当总标签 `>= 4` 且跨 `>= 2` 个声明式分组（对话 → 各 `workspaceTabs` 多文档应用 → 视图 → 设置，零插件 ID 硬编码的确定性分类序）时，自动分段并去重子路径副标题，组内严格保持 `strip.tabs` 顺序，多文档组头提供 `目录` 直达入口、非搜索态且可关闭标签 `>= 2` 时提供 `×` 组关闭（经异步脏态守卫）；PC 顶部 `<WorkspaceTabBar />` 横条保持纯粹单行不变，右上角 `[▾ N]` 溢出 Popover 与 Omnibox `tabs` 全量页同步同一套稳定分组与顺序（MRU 仅服务于关闭回退、Activity Rail 恢复与 Omnibox `all` 首页最近后台标签及搜索加权）；标签数 `>= 6` 时显示无边框 `<SearchBox surface="frameless">`（移动端不自动聚焦以免弹出软键盘），提供 `+ 新话题`、恢复最近关闭、关闭其他与关闭全部动作。
 5. **全部 5 类主标签独立记忆伴随右侧舞台（`RememberedTabRightStage`）**：
    - 导航状态统一以主标签键 `tabKey: string` 为索引（有界 LRU 默认上限 40），为**全部 5 类主标签**——会话（`c/<id>`）、多智能体总览（`overview`）、插件页面（`screen:*` 及多文档 `screen:<id>?...`）、设置中心（`settings:*`）与新建待命页（`agent:*`）——保存并恢复各自的 `{ stage, collapsed, maximized }`；
    - 跨所有视口宽度一致保存，在 `openTarget`、`activateWorkspaceTab`、`promoteRightTargetToPrimary`、`reopenLastClosedWorkspaceTab` 与 `applyExternalLocation` 往返切换时自动切换对应的伴随右侧舞台与展开/收起/放大态。
@@ -146,7 +146,7 @@ flowchart LR
 
 ### 5.2.1 移动端单手底部导航栏（`<= 860px`）与偏好设置入口
 
-- 登录并完成加载后，移动端（`<= 860px`）在 `main.helmx-main-stage` 底部显示 `<MobileBottomNav />`（`会话 · 标签页 · 新建 · 应用 · 设置`）。
+- 登录并完成加载后，移动端（`<= 860px`）在 `main.helmx-main-stage` 底部显示紧凑纯图标 `<MobileBottomNav />`（`会话 · 标签页 · 新建 · 应用 · 设置`，通过 `aria-label` 与 `title` 保留完整语义）。
   - **会话 / 新建**：从其他空间点击「会话」按 `WorkspaceTabs` MRU 或最近活跃人类会话直达，已处会话空间再点打开完整侧栏抽屉；点击「新建」始终走 `#/a/<profileId>` 待命页与首发原子落库；
   - 点击「标签页」或在正文区左滑，打开共享的 `<TabSwitcherDialog>`。
   - 点击「应用」查看已启用的应用。点击「设置」访问 5 个系统中心、偏好设置、专注模式、全局搜索和版本与更新。会话侧栏的「会话总览」可查看所有任务。

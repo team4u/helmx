@@ -573,7 +573,7 @@
     );
     max-height: min(
       70dvh,
-      calc(100dvh - var(--mobile-bottom-nav-h, 52px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      calc(100dvh - var(--mobile-bottom-nav-h, 40px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
       var(--radix-popover-content-available-height, 70dvh)
     );
   }
@@ -678,6 +678,25 @@
   overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.activity-list-group-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.activity-list-actions-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 2px 6px 4px;
+}
+
+.activity-list-mark-all-btn {
+  font-weight: 500;
+  color: var(--fg-secondary);
 }
 
 .activity-list-group-count {
@@ -786,6 +805,7 @@
   justify-content: center;
 }
 
+.activity-list-dismiss-btn,
 .activity-list-preview-btn,
 .activity-list-split-btn {
   flex-shrink: 0;
@@ -793,6 +813,7 @@
   transition: opacity 0.12s ease;
 }
 
+.activity-list-row:focus-within .activity-list-dismiss-btn,
 .activity-list-row:focus-within .activity-list-preview-btn,
 .activity-list-row:focus-within .activity-list-split-btn {
   opacity: 1;
@@ -806,6 +827,7 @@
   .activity-list-row:hover {
     background: var(--bg-subtle);
   }
+  .activity-list-row:hover .activity-list-dismiss-btn,
   .activity-list-row:hover .activity-list-preview-btn,
   .activity-list-row:hover .activity-list-split-btn {
     opacity: 1;
@@ -813,6 +835,7 @@
 }
 
 @media (hover: none) {
+  .activity-list-dismiss-btn,
   .activity-list-preview-btn,
   .activity-list-split-btn {
     opacity: 1;
@@ -822,5 +845,10 @@
 @media (pointer: coarse), (max-width: 860px) {
   .activity-list-row {
     min-height: 44px;
+  }
+  .activity-list-dismiss-btn,
+  .activity-list-preview-btn {
+    min-width: 32px;
+    min-height: 32px;
   }
 }

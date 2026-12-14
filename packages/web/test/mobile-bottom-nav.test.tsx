@@ -359,16 +359,19 @@ describe('mobile-bottom-nav', () => {
       await flushMacrotask(0)
       assert.ok(host.querySelector('.mobile-workspace-tab-switcher') === null)
 
-      // Switching locale to zh-CN updates all 5 bottom nav labels & empty state immediately
+      // Switching locale to zh-CN updates all 5 icon-only bottom nav tooltips/aria-labels & empty state immediately
       await act(async () => {
         store.setLocale('zh-CN')
         ;(store as unknown as { commit(p: { workspaceTabs: WorkspaceTabsControllerState }): void }).commit({
           workspaceTabs: createEmptyWorkspaceTabsState(),
         })
       })
+      assert.equal(host.querySelectorAll('.mobile-bottom-nav-label').length, 0)
       assert.deepEqual(
-        [...host.querySelectorAll<HTMLElement>('.mobile-bottom-nav-label')].map((el) => el.textContent?.trim()),
-        ['会话', '标签页', '新建', '应用', '设置'],
+        [...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map(
+          (el) => el.getAttribute('title'),
+        ),
+        ['会话', '已打开标签页（0）', '新建', '应用', '设置'],
       )
       await actClick(zeroTabsBtn)
       const zhSwitcher = host.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
@@ -532,13 +535,14 @@ describe('mobile-bottom-nav', () => {
     await waitForCondition(() => document.querySelector('.appearance-preferences-popover') === null)
     await actClick(host.querySelector<HTMLElement>('.mobile-sidebar-close')!)
     await waitForCondition(() =>
-      host.querySelector('[data-testid="mobile-nav-tabs"]')?.textContent?.includes('标签页') === true,
+      host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('title')?.includes('标签页') === true,
     )
+    assert.equal(host.querySelectorAll('[data-testid="mobile-bottom-nav"] .mobile-bottom-nav-label').length, 0)
     assert.deepEqual(
-      [...host.querySelectorAll<HTMLElement>('[data-testid="mobile-bottom-nav"] .mobile-bottom-nav-label')].map((el) =>
-        el.textContent?.trim(),
+      [...host.querySelectorAll<HTMLButtonElement>('[data-testid="mobile-bottom-nav"] button[data-testid]')].map((el) =>
+        el.getAttribute('aria-label'),
       ),
-      ['会话', '标签页', '新建', '应用', '设置'],
+      ['会话列表', host.querySelector('[data-testid="mobile-nav-tabs"]')?.getAttribute('aria-label'), '新建话题', '应用与视图', '设置与工具'],
     )
 
     await act(async () => {

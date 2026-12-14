@@ -224,6 +224,7 @@ export function MobileBottomNav({
         type="button"
         className={`mobile-bottom-nav-btn${activeTab === 'conversations' ? ' active' : ''}`}
         aria-label={t('shell.mobileNav.conversationsAria')}
+        title={t('shell.mobileNav.conversations')}
         aria-current={activeTab === 'conversations' ? 'page' : undefined}
         data-testid="mobile-nav-chats"
         onClick={handleChatsClick}
@@ -239,7 +240,6 @@ export function MobileBottomNav({
             />
           )}
         </span>
-        <span className="mobile-bottom-nav-label">{t('shell.mobileNav.conversations')}</span>
       </button>
 
       <button
@@ -271,13 +271,13 @@ export function MobileBottomNav({
             />
           )}
         </span>
-        <span className="mobile-bottom-nav-label">{t('shell.mobileNav.tabs')}</span>
       </button>
 
       <button
         type="button"
         className={`mobile-bottom-nav-btn${activeTab === 'new' ? ' active' : ''}`}
         aria-label={t('shell.mobileNav.newAria')}
+        title={t('shell.mobileNav.new')}
         aria-current={activeTab === 'new' ? 'page' : undefined}
         data-testid="mobile-nav-new"
         onClick={handleNewClick}
@@ -285,7 +285,6 @@ export function MobileBottomNav({
         <span className="mobile-bottom-nav-create-pill">
           <HelmxIcon name="plus" size={18} />
         </span>
-        <span className="mobile-bottom-nav-label">{t('shell.mobileNav.new')}</span>
       </button>
 
       <DropdownMenu open={menu === 'apps'} onOpenChange={(open) => setMenu(open ? 'apps' : null)}>
@@ -294,6 +293,7 @@ export function MobileBottomNav({
             type="button"
             className={`mobile-bottom-nav-btn${activeTab === 'apps' || menu === 'apps' ? ' active' : ''}`}
             aria-label={t('shell.mobileNav.appsAria')}
+            title={t('shell.mobileNav.apps')}
             data-testid="mobile-nav-apps"
           >
             <span className="mobile-bottom-nav-icon">
@@ -302,7 +302,6 @@ export function MobileBottomNav({
                 <StatusLight tone={screenAttention.tone} size="sm" decorative className="mobile-bottom-nav-dot" />
               )}
             </span>
-            <span className="mobile-bottom-nav-label">{t('shell.mobileNav.apps')}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuPortal container={portalContainer ?? undefined}>
@@ -365,12 +364,12 @@ export function MobileBottomNav({
             ref={settingsRef}
             className={`mobile-bottom-nav-btn${activeTab === 'settings' || menu === 'settings' || menu === 'preferences' ? ' active' : ''}`}
             aria-label={t('shell.mobileNav.settingsAria')}
+            title={t('shell.mobileNav.settings')}
             data-testid="mobile-nav-settings"
           >
             <span className="mobile-bottom-nav-icon">
               <HelmxIcon name="settings" size={18} />
             </span>
-            <span className="mobile-bottom-nav-label">{t('shell.mobileNav.settings')}</span>
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuPortal container={portalContainer ?? undefined}>
