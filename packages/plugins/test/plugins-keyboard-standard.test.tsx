@@ -415,7 +415,7 @@ describe('builtin:terminal keyboard standard', () => {
     // Sidebar is rendered inside popover trigger when sidebarHosted=false; verify sidebar row navigation directly when opened
     const menuBtn = host.querySelector<HTMLButtonElement>('[data-testid="terminal-sidebar-actions-t1"]')
     if (menuBtn) {
-      const mainBtn = menuBtn.closest('.term-sidebar-row')?.querySelector<HTMLButtonElement>('.term-sidebar-row-main')
+      const mainBtn = menuBtn.closest('.helmx-working-set-row')?.querySelector<HTMLButtonElement>('.helmx-working-set-row-open')
       assert.ok(mainBtn !== null && mainBtn !== undefined)
       act(() => { mainBtn.focus() })
       dispatchKey(mainBtn, { key: 'ArrowRight' })
