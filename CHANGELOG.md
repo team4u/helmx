@@ -2,297 +2,117 @@
 
 ## v0.12.0 (2026-12-14)
 
-- refactor(plugins,protocol,hub-http): 补齐 memory 与核心动作描述/Schema 并收敛 worktree 与 swarm 单真源描述
-- refactor(memory): 移除 compaction 进 Dream 采集并收紧长期记忆四端准入与清退引导
-- feat(ui,web): 优化移动端底栏高亮与图标比例，下沉水平切页手势至公共组件
-- fix(notes): 修复单短横线 GFM 表格分隔行与预览首行多余空行
-- feat(notes): 将查找替换收入笔记下拉菜单并支持列表卡片 Markdown 轻量渲染
-- feat(web): 精简移动端纯图标底栏并补齐标签抽屉活动一键已读
-- feat(notes): 补齐文档查找替换闭环、链接文字编辑与纯文本粘贴旁路
-- refactor(terminal): 拆分 Windows 探测、节点探测缓存与前端指引模块并精简长函数
-- fix(terminal): psmux settle 等待方中止时不得解除后续输入的门闩
-- fix(terminal): psmux 命名键后输入静默丢弃（B1）并修复 Windows E2E 四处测试缺陷
-- docs(plugins): 总览表同步 builtin:terminal 支持 POSIX tmux 与原生 Windows psmux 双后端
-- fix(terminal): 不支持平台即使声称 ready 也不展示为后端就绪
-- fix(terminal): 未知 probe backend 不再被默认为 tmux 并解锁创建
-- feat(ui,web,plugins): 下沉 CompletionPopoverShell 公共浮层壳并统一笔记、会话与终端输入补全样式
-- fix(terminal): 探测状态 fail-closed、psmux 安装指引如实标注来源与 SHA256、阻断态仅在可安装时提供安装动作
-- style(ui): 对齐 Markdown 编辑器表格排版与阅读态尺寸
-- style(web): 恢复阅读态 Markdown 表格样式，仅编辑态保留单元格内边框
-- style(web,ui): 为全局 Markdown 表格及编辑器补齐单元格内边框
-- fix(terminal-e2e): 统一 Windows 套件隔离根为节点 daemon dataDir 并移除进程 env 修改
-- feat(terminal): 前端适配原生 Windows psmux 后端引导、跨 OS 路径与安装指引
-- fix(ui,notes): 修复正文输入 / 重复弹出斜杠菜单并为空白笔记添加 / 引导提示
-- test(terminal): 开放原生 Windows psmux 端到端验收套件并同步终端双后端文档
-- feat(ui,web,plugins): 沉淀 SelectionAskBar 与 useSelectionAsk 为 HIG 公共原语并统一预览、笔记与 Diff 选区提问风格
-- fix(test): 每个 DOM 用例后排空 Radix 裸 setTimeout 遗留的 teardown 回调，消除共享 worker 跨用例焦点抢占
-- fix(web): 移除时间线工具分组摘要 32 字符硬截断以按可用宽度完整展开
-- feat(ui,notes): 新增文档斜杠复杂块菜单、表格上下文操作栏与代码块跳出，精简冗余三键快捷键
-- fix(terminal): restart 在 respawn-pane 与 fallback new-session 前复核节点探测代次
-- fix(terminal): 受限 Windows 路径预检未裁剪控制字符并独立保留无日志首次连接错误
-- fix(terminal): 强制 actor 仅消费实时探测缓存并在跨 await 失效窗口保持 stale
-- fix(terminal): 统一受限 Windows 路径单次解析语义并修复控制管道初始化失败退避与诊断
-- feat(ui,web,notes): 补齐笔记编辑器快捷键、工具栏提示与大纲/历史快捷入口
-- chore(notes): 移除历史版本面板顶部的自动提交提示横幅
-- fix(terminal): 引入每节点探测代次守卫防止迟到旧结果覆写失效上下文
-- refactor(notes): 历史版本提交切换统一收口为顶部下拉与翻页，释放全部差异阅读宽度
-- fix(terminal): Windows 建会话全路径强制绝对路径预检与 canonicalizePath 规范化
-- fix(ui,notes): 修复可停靠弹窗保活与右分屏守卫，笔记历史直接以右侧停靠面板打开
-- fix(terminal): 节点上下文缓存失效时标记既存 actor 过期并强制重探防越权启动旧二进制
-- fix(terminal): 初始控制管道瞬时打开失败进入退避重连并隔离永久错误
-- fix(envfabric,terminal): 为 ScopedNodeFs 补齐 O(1) 定位尾读 readTextTail 以支持超 256KiB 日志诊断
-- feat(ui,notes): 下沉共享 DiffView 原语并升级笔记历史版本差异预览与可停靠大屏检视
-- feat(terminal): 接入原生 Windows psmux 双后端运行时与跨后端探测契约
-- fix(kernel,plugins): 收口子代理 restrictToCwd 校验、区分人类/Agent handoff 边界并完善交接指引
-- test(terminal): 锁定 psmux probe 脚本无数组省略空洞
-- fix(terminal): HELMX_PSMUX_PATH 必须为绝对路径并保持 psmux.exe 镜像名
-- fix(test): unsetEnv 用例按宿主平台处理 win32 大小写不敏感的 process.env 孪生键
-- fix(terminal): psmux 适配器补齐 fail-closed 安全门禁
-- fix(web,plugins): 节点展示统一优先使用自定义节点名而非系统主机名
-- fix(web): 调整新会话待命页提示模板布局至标题下方并统一样式
-- fix(terminal): psmux 受管目录清理仅删除确认失效的目录
-- feat(terminal): 新增 tmux/psmux 双后端无状态适配器与版本白名单门禁
-- fix(ui): 统一 Markdown 工具栏图标为 HelmxIcon 矢量图标以消除斜体 I 基线偏移
-- fix(ui,web,plugins): 单行省略改用 overflow-x clip 并新增静态门禁防止字母下伸裁切
-- fix(ui): 恢复西文与 ClearType 字体优先顺序以修复中文界面发虚
-- fix(web): 右舞台会话帧跨主标签保活并纳入缓存保护
-- refactor(notes,web): 移除笔记双击编辑与时间线「并行」徽标
-- fix(ui): 时间线分体行 hover 高亮补齐横向内边距
-- fix(web): 移除侧栏会话列表主分微标并统一分屏高亮样式
-- docs(archive): 新增 builtin-terminal 原生 Windows 后端 psmux 接入设计文档
-- fix(terminal): POSIX 目录边界不再把字面反斜杠当作分隔符
-- feat(terminal): 加固 Windows 路径边界、状态机与控制模式协议解析
-- fix(env): unsetEnv 拒绝连续 `**` 并明确通配符契约注释
-- feat(env): 管道进程支持 unsetEnv 剔除继承环境变量，待命会话支持绑定节点与目录
-- fix(web): 移除重连成功后的绿色「连接已恢复」提示
-- fix(terminal): 修复超长 OSC 52 误报待处理及跨块控制串解析问题
-- fix(terminal): 去除原始字节活跃噪音并固定终端列表按创建时间排序
-- fix(terminal): 修复终端列表活跃时间回退创建时间与跨重启丢失问题
-- fix(workflow): runs-signal 节流心跳晚于 PluginHost dispose 触发时视为停机
-- fix(env-io): 修复 Windows 任务计划 XML UTF-16 编码与 schtasks 输出代码页解码
-- feat(web): 固定 Omnibox 活动标签并支持预览消灯与插件声明式已读
-- feat(web): 将全局活动收拢为 Omnibox 活动视图并共享预览面板
-- style(web): 将重复工具调用次数改为等宽静音文本展示
-- style(ui): 大幅淡化键盘聚焦边框与柔光环令牌颜色
-- refactor(terminal): 移除终端列表无意义的定位当前终端按钮及相关逻辑
-- fix(terminal): 放宽快捷键芯片 line-height 避免字母下伸部裁切
-- refactor(terminal): 迁移至 WorkingSet/TriageCard 原语并修复状态分桶与排序缺陷
-- refactor(web): 迁移对话侧栏工作集与总览页至 @helmx/ui WorkingSet 与 TriageCard 原语
-- feat(web): 桌面端全局活动改为图标指示灯，补充 Alt+Shift+A 快捷键与浮层键盘焦点控制
-- feat(ui): 沉淀 TriageCard 与 WorkingSet 共享原语及 SDK 导出
-- feat(web,terminal): 支持终端界面通过 Mod+I 聚焦输入画布
-- refactor(web): 将全局搜索按钮从次级侧栏顶栏移至主活动栏
-- feat(terminal): 对齐终端侧栏与总览页的分组、排版及顶部入口至会话列表风格
-- feat(acp): 升级文件编辑分段 Diff 与诚实行号、按需表单提问及坏槽位自愈
-- test(web): 等待移动端底栏浮层关闭后的异步焦点归还
-- style(web): 优化移动端底栏激活高亮与未激活新建胶囊视觉层次
-- style(ui,web): 收口 Quiet Surface 中性视觉与石墨主按钮并移除模型切换冗余提示
-- test(acp): 补齐外部智能体上下文能力端到端集成测试并更新插件文档
-- feat(plugins): 为五个内置插件注册外部智能体上下文能力提供方
-- refactor(acp): 改为基于通用外部智能体上下文能力的插件无关组装机制
-- feat(protocol): 新增外部智能体上下文能力契约并抽离 MCP 工具投影单真源
-- feat(memory): 在 Dream 状态区展示 ACP 模型不支持的明确配置提示
-- fix(ui): 居中对齐工具栏状态胶囊内的 StatusLight 包裹元素
-- fix(web): 统一侧栏与移动应用菜单的 ScreenSpec.activity 状态灯展示
-- fix(web): 移动端无自持侧栏快捷视图打开抽屉时回落展示视图目录
-- fix(ui): 修复未注册图标名回退为空心圆的问题
-- fix(web): 单页插件屏活动条目仅在目标参数精确匹配时标为已打开
-- fix(web): 恢复侧栏选中会话标题默认字重与中性前景色
-- docs: 补充全局活动总览、ScreenSpec.activity 与 workflows mark-read 文档
-- feat(web): 实现全局活动总览与桌面弹窗/移动端切换器/Omnibox 集成
-- feat(protocol,kernel,plugins): 新增 ScreenSpec.activity 契约及工作流/端口映射/终端活动总览投影
-- refactor(web): 移除时间线执行组运行中状态胶囊
-- fix(hub,acp): 优化优雅重启关闭顺序并统一 ACP 重启冷恢复路径
-- feat(ui): TabSwitcherDialog 支持顶部模式分段切换与自定义主体
-- fix(ui): 下划线页签焦点环改为内缩伪元素以避免掰弯底部激活线
-- refactor(acp): 移除废弃的回合无进展与槽位排队超时死代码
-- feat(terminal): 紧凑化终端快捷键展开面板为流式键帽云并补齐快捷新建入口
-- fix(acp): 取消默认回合无进展与槽位排队强杀上限并补全队列停用清理
-- fix(ws,node): 抽取公共 WS ping/pong 保活原语并修复节点管道 EOF 孤儿进程泄漏
-- fix(ui): 补全 corner-up-left 与 message-circle 图标映射
-- fix(web): 补充时间线转为插话竞态提示并统一排队提示文案
-- refactor(web): 移除输入框上方待发送队列栏并收口移动端偏好设置对接
-- fix(web): 取消普通工具失败自动展开并补齐 Radix Popover 运行时 CSS 变量白名单
-- feat(web): 将标签页放到移动底栏第二位并恢复居中新建与独立应用设置入口
-- fix(web): 保留窄屏型号后缀并修复历史菜单焦点与横屏标签切换
-- feat(web): 重构移动端底栏为会话/任务/标签页/新建/更多
-- fix(web): 在移动端模型提示中仅展示当前配置
-- feat(web): 优化移动端与窄分屏输入框工具栏及模型名自适应布局
-- fix(web): 让手机模型列表换行显示完整型号
-- fix(web): 精简队列发送控件并统一移动端与插话排队提示
-- fix(web): 统一时间线和快捷键说明中的插话与排队文案
-- docs(web): 更新手机标签页切换和输入工具指南
-- test(web): 为引用跳转旧夹具补全插件与屏幕注册
-- fix(web): 对齐引用三态契约并在登出和删会话时清理待回填队列
-- fix(web): 修复对话阅读分页、宽表切页和插件引用校验
-- test: 补齐模型测连契约与失败恢复夹具
-- fix(web): 过滤全局检索中的无关工作区文件快照
-- test(web): 对齐工作台测试夹具与当前契约
-- fix(ui): 注册输入区的斜杠命令图标
-- fix(web): 统一按声明发现工作区变更面板
-- fix(web): 按供应商目录标记模型向导默认步骤
-- fix(kernel): 确保产物读取限额探测越界字节
-- fix(web): 统一侧栏项目键并锁定双击重命名目标
-- fix(web,changes): 接入宿主左右交换、加固子目录 cwd 变更联动与跨会话安全守卫并补齐回归测试
-- test(plugins): 为 git-diff.test.ts workbenchPanel 回调参数补齐 WorkbenchPanelSpec 显式类型
-- fix(web): 通过唯一持久 Portal 宿主修复移动抽屉撤销 Toast 可达性并补齐测试类型
-- fix(kernel,plugins): 为 readArtifact 与 mentions 解析补齐同句柄字节硬上限及边界测试
-- test(web): 修正 focus-mode 测试中 screen 贡献缺少 label 字段的夹具错误
-- fix(web,protocol,kernel,plugins): 改用静态拼音词典、动态工作区文件发现与预览缓存修复
-- test: 对齐集成树跨分支路由数与测试夹具精确类型
-- fix(web): 修复会话切换草稿串写、待命发送生命周期及输入区可见性与互斥边界
-- fix(web): 完善模态抽屉内 Toast 的 Escape 优先级、Tab 焦点闭环与测试类型
-- feat(protocol,plugins,web): 新增 workbenchPanel 显式 purpose='workspace-changes' 能力声明与统一发现 helper
-- fix(models,web): 修复测连全阶段超时与脱敏、保存测试联锁、覆盖链草稿保护及插件表单空数字校验
-- fix(web): 统一总览来源筛选语义与独立自动化分区批量交互
-- fix(web): 统一拖放与引用判别单源并补齐元数据校验、对比度及安全回归
-- fix(sse,acp,web): 根治多路 sessionDoc SSE 握手背压断流闪烁与 ACP 文档体积膨胀
-- fix(web): 为 Toast 通知项补充移动端划动豁免标记以配合抽屉可达性
-- feat(models): 新增已配置模型供应商只读测连接口与全端配置引导闭环
-- feat(web): 优化长对话大纲阅读、上下文引用、宽表展开与代码块浏览体验
-- fix(web): 修复晚到 SSE 快速撤销竞态、compact CAS、跨会话锁与 Toast 异常提示
-- feat(web,changes): 实现预览提问引用、按轮变更视图与右屏联动能力
-- fix(mentions): 补齐会话脱敏、无泄漏作用域检验、越界与紧缩预算处理
-- feat(web): 统一工作区变更工作台能力发现与产物关联模型
-- fix(web): 锁定 CAS 使用渲染态水位并提升总览空态及审批快捷键说明对比度
-- fix(web): 响应审校建议收敛批量空态自动化分区并加固划选防误触
-- fix(protocol): 统一 bodyMode=none 可选 CAS 序列号路由序列化并移除旧批量归档包装
-- fix(web): 隔离专注模式跨标签切页布局还原并同步用户文档
-- feat(web): 落地方向5高效输入与移动输入体验升级
-- fix(plugins): 提升六个内置插件可读小字与占位文本对比度至 4.5:1
-- fix(web): 为总览清错与已读操作补充 CAS 并发限流及非助手尾条诚实跳转
-- fix(web): 修正子任务语义分批、并行取证、变更能力识别与参数脱敏
-- fix(ui): 提升小字可读对比度至 4.5:1 并限定弱化令牌仅用于装饰图标
-- feat(web): 落地工作区减负、专注模式、单手移动底部导航与基座接入
-- fix(web): 补齐行菜单删除影响清单、修复 continue CAS 传参并清理兼容分支
-- feat(web): 升级管理中心配置向导、覆盖链可视化与插件诊断体验
-- feat(web): 全局检索单条归档接入统一撤销队列
-- fix(ui): 修复弹窗头部触控热区重叠、CopyButton 键盘焦点反馈及次要文本对比度
-- feat(web): 增强全局检索拼音匹配、结果预览、工作区文件联合检索与快捷操作
-- feat(web): 侧栏左滑归档接入统一撤销并修复样式与测试卫生规则
-- test(hub): 同步 builtin:mentions 补全动作与能力基线快照
-- feat(web): 将总览升级为可操作注意力中心并优化 AskDock 窄屏审批交互
-- feat(web): 补齐误删影响范围提示、会话加载与回合失败恢复及防重提交保障
-- feat(plugins): 为 builtin:mentions 补齐 @ 会话与当前会话产物引用及安全解析
-- feat(web): 实现侧栏会话置顶、项目日期分组、重命名、定位与触屏手势
-- fix(swarm): 协同看板消息与唤醒时间线卡片默认全折叠
-- feat(ui): 统一阅读视觉令牌、共享反馈动效与外观密度字号偏好
-- feat(web): 升级工具执行轨迹与并行子任务组织及异常自动展开
-- feat(web): 补齐归档撤销动作、Toast 动作交互与 SSE 连接恢复横幅基础能力
-- feat(web): 新增输入区拖放契约与工作台回填桥接模块
-- feat(web): 新增 TurnTouchedFilesContext 供回合变更文件跨组件只读共享
-- feat(web): 集中新话题操作并优化会话导航与阅读体验
-- fix(web): 根治待命页未配默认模型首发死锁与锚定草稿残留
-- fix(docker): 在 pnpm install 前复制 patches 目录以支持 patchedDependencies
-- fix(terminal): 补丁移除 xterm 6.1 Gesture 触控劫持以恢复移动端轻触唤起软键盘
-- fix(acp): 逐模型探测 thought_level 能力并以 configOptions 为唯一权威目录
-- fix(acp): 补齐 steer 中继期间回合内切换模型与思考档位处理
-- feat(web): 完善流式模型切换分割线消歧与思考档位解析
-- feat(kernel): 投影真实流式生成模型身份并即时推送 live 帧
-- feat(protocol): 补充流式生成模型身份与 default 短名消歧
-- fix(plugins): 消除端口转发随机 UUID 与纯数字查询的模糊搜索假阳性
-- test(plugin-build): 插件路径断言改为规范化判等，兼容 Windows 短名与分隔符差异
-- test: 修复测试夹具统一后残留的时序耦合与 Windows 路径断言
-- test(infra): 统一后端与基础包测试夹具并精简冗余样板与碎片用例
-- test(kernel): 复用共享夹具与临时目录辅助原语精简内核测试套件
-- test(plugins): 统一非终端插件测试夹具与临时目录辅助并精简重复样板
-- test(plugins): 抽取终端测试共享夹具并精简冗余样板代码
-- test(web): 复用共享前端测试基座精简内置插件客户端与资源中心测试
-- test(web): 复用共享前端测试基座精简会话、输入栏、时间线与预览测试套件
-- test(ui,plugin-client): 复用本地 DOM 测试基座并精简前端单测样板与三禁违规
-- test(web): 复用共享前端测试基座精简 Shell、工作区与导航测试套件
-- feat(acp): 实现标准 ACP v1 回合内 steer 接力与热槽位延续
-- feat(web): 支持外部追踪回合内 steer 锚点拆分渲染
-- feat(kernel): 实现 TurnRequestContext 回合内 steer 观测与原子消费机制
-- feat(protocol): 补充回合内 steer 接力与外部追踪锚点契约
-- test(web): 补充前端测试共享挂载、fetch 路由桩与夹具辅助原语
-- refactor(workflow): 收敛客户端重复视图与状态逻辑
-- refactor(plugins): 精简 workflow 服务端冗余逻辑
-- refactor(web,ui): 收口工作区标签侧表并精简场景与导航胶水层
-- refactor(web): 抽取 6 个管理与总览中心共享脚手架并精简冗余实现
-- refactor(cli): 统一核心命令至声明式操作引擎并精简重复脚手架
-- refactor(protocol,plugins): 消除契约 schema、接口与客户端解析层的冗余定义
-- feat(protocol,kernel,plugins): 扩展启动节点回连等待至插件恢复依赖节点
-- refactor(protocol,plugins,plugin-client): 收窄输入守卫边界为纯等价 IME 共享并同步客户端缓存版本
-- fix(envfabric): 延迟单微任务拒绝 writeFailed 以对齐同轮回包与写错 FIFO 优先级
-- refactor(envfabric): 改用 birpc 公开 onRequest 与 WeakMap 传递单次 WS 异步写失败
-- fix(plugin-build): 恢复安装阶段非对象 package.json 的 422 诊断分类
-- fix(ui,plugins): 收窄输入守卫行为差异并对齐 visibility collapse、contenteditable 与公开类型契约
-- fix(plugin-build): 恢复 loader 完整 helmx 校验与 CLI 输出路径守卫优先序
-- test(web): 冻结词差分测试时钟并改用 diff spy 锁定单次调用契约
-- fix(envfabric): 传播 WS 异步写回调错误、修复 CLOSING 到期分类并收紧新节点编译期能力契约
-- fix(plugin-build): 恢复 manifest 分阶段校验顺序与 CLI 宽松构建策略
-- refactor(ui,web,plugins): 收敛跨包 IME、DOM 可见性与可编辑目标输入守卫
-- fix(env): 恢复目录扫描严格 errno 分类与 Hub 预中止写入文案
-- fix(cli): 保留 conversations file 无参提示与 omnibox --conversation 校验顺序
-- fix(cli): 恢复 entry/grep/search/omnibox 的参数解析顺序、字面量语义与帮助元数据
-- refactor(web): 单次词差分同步生成双侧高亮并消除超时单侧撕裂
-- refactor(env): 收敛本地宿主文件错误分类、原子写入与 Node 冗余转发封装
-- refactor(plugin-build): 收敛外部插件 manifest 读取与路径边界为单真源
-- fix(envfabric): 以注册握手能力作为 envScanTree 真源并收紧 WS 出站传输与错误分类
-- refactor(protocol,cli): 统一核心 HTTP 路由构造并将 search/entry/grep/skills 收回表驱动
-- fix(plugin-build): 使用 errorRecovery 严格放行组合参数装饰器并补齐真实 doctor 用例
-- fix(plugin-build): 兼容实验性参数装饰器回退与未声明类型导出
-- fix(plugin-build): 修复 UI hygiene AST 扫描器装饰器、声明初始化与源码行号映射
-- refactor(envfabric)!: 删除 envScanTree 旧节点 listDir 兼容回退，缺能力显式报 501
-- refactor(plugin-build): 使用 @babel/parser 与 PostCSS AST 替换自制 UI hygiene 解析器
-- chore(test): 将 swarm-single-track.test.ts 纳入 vitest DOM 测试池并收窄集成测试类型
-- fix(swarm): 经 pi_submissions 权威核验 lastWakeCompletionSeq 避免崩溃/撤回后的静默唤醒死锁
-- fix(envfabric): 消除 remote-pipe 断连销毁时多流解绑导致的 TOCTOU 未捕获 error 崩溃
-- chore(plugins,web,hub,docs): 完成 Swarm+ACP 单轨集成收尾、空闲工作树进程释放与基线同步
-- fix(acp): 解耦展示行数预算与剩余单元计算预算以保留精确增删计数
-- fix(acp): 恢复多对 diff 单元预检预算并兼容 hunk 节名行分隔符
-- refactor(acp): 复用 git-diff-parser 与 diff 包收敛服务端 diff 构建
-- refactor(swarm): 净化为单轨标准会话架构并接入通用 MCP 能力与模型默认目标
-- refactor(acp): 收敛单轨标准会话架构并支持 MCP 就绪校验与 FIFO 队列
-- refactor(plugins): 移除废弃的 AcpInspectInput 聚合导出
-- refactor(plugins,hub-http,plugin-client): 统一外部 MCP 能力契约、直出工具投影与模型选择器列表
-- fix(plugins): 先脱敏再裁剪 501 能力错误 cause 并固定 envScanTree 能力名
-- refactor(hub-http): 收紧核心路由必选端口并移除残缺测试桩专属 501 守卫与静默回退
-- fix(plugins): 脱敏重建 mentions 工作区扫描 501 能力错误
-- refactor(web,plugin-client): 技能胶囊恢复到人类消息气泡顶部并清理行内令牌通道
-- refactor(tiers): 移除 Tiers 管理列表中冗余的 ACP 徽标
-- refactor(ui): 移除 ModelPicker 中冗余的 ACP 徽标与副标题后缀
-- fix(acp): 抽屉清理内联后缀假思考徽章与默认档位并保留聚合家族路由映射
-- fix(acp): 锁定内联思考档位后缀、聚合家族模型并按动态 configOptions 三路路由
-- chore(deps): 升级 @earendil-works/pi-* 与 chord 至 1.10.0
-- fix(acp): 内存兜底随归档裁剪，注释如实说明失败时的重复与报告
-- fix(acp): 交付标记只在归档写满时走内存兜底，其余写入失败显式报告
-- fix(acp): 归档写满时不再淘汰回合，改用进程内兜底
-- fix(acp): 交接标记直接记录接收回合，去掉内存状态
-- fix(acp): 交接摘要在交付当下落库，不再依赖回合结算钩子
-- fix(kernel): 文档注册只在会话文档分支读取宿主端口
-- fix(acp): 交接标记改挂在归档回合上，并绑定接收摘要的模型运行
-- fix(kernel): 补发改为逐帧出队，事件归属与注册端口读取按复审修正
-- fix(kernel): 文档注册先占位再执行插件代码，重入同名注册不再逃逸回收
-- fix(kernel): 事件流补发只统计待投递帧，隔离异常订阅者并固定多文档帧目标
-- fix(acp): 交接摘要在交付时登记，紧跟的下一回合不再重复注入
-- refactor(kernel): 统一事件流补发和关闭逻辑，修复重入乱序与订阅残留
-- test(kernel): 补充 PluginDocRegistry 公开私有、合法 null、事件隔离与失效回收回归测试
-- refactor(kernel): 统一插件文档注册与快照读取，保留会话隔离和回收行为
-- docs(archive): 新增外部 ACP 代理一等模型接入与全量 MCP 能力平权设计文档
-- refactor(ui): 移除模型选择器触发按钮上的 agent_turn 芯片图标
-- feat(acp): 完善原生能力平权（只读热保持、首轮白名单上下文、分叉轨迹继承与交接优化）
-- feat(acp,tiers): 升级 ACP 至原生时间线轨迹、归一化工具载荷并收敛对话 UI
-- feat(protocol,kernel,web): 支持外部 agent_turn 回合工具轨迹原生内联渲染并移除 turn-aux 槽位
-- refactor: 集成十项生产与工具链单源收敛及重复清理切片
-- feat(acp): 接入 usage_update 上下文占用管线并重构 Quiet Surface 胶囊与浮层
-- feat(acp,plugins): 完成一等模型四分支集成胶水、基线同步与跨插件端到端验证
-- feat(web): 实现 ACP 一等模型前端诚实展示与轨迹抽屉
-- feat(acp): 接入一等运行时模型供应商、游标同步与防重放护栏
-- feat(plugins): 补齐主对话 MCP 编排平权、Swarm 模型路由与 agent_turn 辅助插件门禁
-- feat(kernel): 扩展协议与微内核运行时 Provider 执行模式及回合上下文端口
-- fix(ui,notes): 排除阅读态元数据卡片视口锚点干扰并统一顶栏排布
-- fix(terminal): 升级 xterm WebGL 图集修复、刷新画面重建渲染器并消除隔离撞桶
-- fix(ui,web,kernel): 在右键原语统一兜底 Portal 合成冒泡并同步 UI HIG 单源文档
-- feat(plugins): 为 Notes、Terminal、Port-forward 接入坐标右键菜单并修复跨平台 Mod+Click 测试
-- feat(web,docs): 集成宿主会话行与总览卡坐标右键菜单并同步 UI HIG 规范
-- feat(ui,protocol): 下沉平台感知 Mod 判定、通用坐标右键菜单原语并集成 TabStrip 右键菜单
-- feat(web): 支持桌面端左侧导航栏可拖拽调宽与键盘无障碍调整
-- fix(ui): 注册 panel-right-open 图标避免展开分屏按钮退化为空心圆
-- fix(ui,web,plugins): 下沉通用导航分屏手势原语并修复分屏锁定、移屏与窄屏边界缺陷
-- feat(web,plugins): 完善外层侧栏、顶栏与终端的通用分屏入口并支持锁定右侧分屏
-- feat(ui,web,plugins): 建立全站多端紧凑工具栏标准并迁移至 PaneToolbar
+### 破坏性变更
+
+- **远端节点需升级到本版**：工作区文件补全与目录扫描（`envScanTree`）不再兼容旧版 `helmx-node`，未升级的远端节点上这两项功能显式报错（能力不支持），不再回退到逐层列目录的旧路径。请先执行 `helmx nodes upgrade` 把所有远端节点升到 0.12.0。
+
+### 对话体验
+
+- **全局活动总览**：桌面端活动栏改为图标指示灯，`Alt+Shift+A` 打开全局活动弹窗，集中查看所有会话、工作流与终端里待处理的事项；插件可声明各视图的活动状态与「已读」。
+- **总览页是注意力中心**：总览里的会话按状态分组（需处理 / 运行中 / 对话），清错、标记已读与批量操作都有并发保护；自动化会话有独立分区。
+- **侧栏会话管理**：会话支持置顶、按项目与日期分组、双击重命名与「在侧栏定位」；触屏左滑归档，归档可撤销。
+- **删除前先看影响**：删除会话前弹窗列出会一并删除的内容与受影响的项，批量删除同样先提示再确认。
+- **专注模式**：隐藏侧栏，只留对话正文；切换标签页后布局如实还原。
+- **移动端底栏重构**：底栏改为「会话 / 任务 / 标签页 / 新建 / 更多」，标签页固定在第二位，新建按钮居中；输入区工具栏与模型名按屏宽自适应，模型列表换行显示完整型号。
+- **全局检索（Omnibox）**：支持拼音匹配，结果带预览面板，可联合检索工作区文件，单条归档接入撤销队列。
+- **引用其他会话**：`#` 引用支持只带标题、带摘要、带全文三档；引用、拖放与会话引用统一判定；登出或删除会话时清理待回填的引用队列。
+- **长对话阅读**：新增阅读进度条并与大纲联动，代码块可折叠与导出，宽表可展开。
+- **时间线**：工具分组摘要不再按 32 字符截断，按可用宽度完整展开；重复的工具调用次数改为等宽静音文本；普通工具失败不再自动展开。
+- **队列与插话**：移除输入框上方的待发送队列栏，排队提示与快捷键说明统一文案；时间线转为插话遇到竞态时给出明确提示。
+- **会话加载与失败恢复**：修复会话切换时草稿串写、回合加载分页与宽表切页问题；回合失败可基于当前进度续跑，并有防重复提交保护。
+
+### 输入与引用
+
+- **`@` 引用工作区文件与产物**：输入 `@` 可补全当前会话工作区的文件（本地、Windows 与远端节点均可用）和当前会话的产物，发送时由内核安全读取并注入；补全按文件名脱敏，不暴露服务器磁盘路径。
+- **`@` 也能引用会话**：保留 `#` 触发会话补全的同时，`@` 菜单里也有会话候选。
+- **新会话待命页**：待命页可预先绑定节点与目录；未配置默认模型时不再卡死，可以正常发出第一条消息。
+- **拖放与回填**：输入区支持拖放文件与工作台回填，拖放目标与引用类型统一判定。
+- **选区提问**：在回复、笔记、Diff 里划选文字后，统一出现「就这段提问」操作条。
+- **坐标右键菜单**：会话行、总览卡片、标签页、笔记、终端与端口映射都支持右键菜单，`Mod+Click` 的平台差异已处理。
+- **分屏与侧栏**：左侧导航栏可拖拽调宽（也支持键盘微调）；侧栏、顶栏与终端都提供分屏入口，右侧分屏可锁定；右侧分屏里的会话切换标签页后仍保留。
+
+### 改动检视（工作台「改动」页签）
+
+- **按轮查看改动**：可切换「本轮修改的文件」与整个工作区的改动，并与右侧分屏联动。
+- **在改动上提问**：选中一段 Diff 直接提问，或把它作为引用带进输入框。
+- **左右分屏交换**：支持交换对话与改动的左右位置；子目录下的变更联动与跨会话安全守卫已加固。
+
+### 外部智能体（ACP）
+
+- **外部智能体是一等模型**：在 `builtin:acp` 里配置的 ACP 编码代理（`agy`、`grok` 等）直接出现在模型选择器里，可用于主对话、子代理、工作流与 Swarm，不需要再借助辅助插件中转。
+- **工具轨迹原生显示**：外部智能体的工具调用在时间线里与内置模型同样渲染，不再挤在一个辅助卡片里；可展开轨迹抽屉查看详情。
+- **能力与内置模型对齐**：支持只读热保持、首轮上下文白名单、分叉对话时继承轨迹、回合内插话（steer）接力。
+- **交接更可靠**：交接摘要与标记在交付当下落盘，紧跟的下一回合不再重复注入；交接目标直接记录接收回合。
+- **模型与思考档位**：逐模型探测思考档位能力，回合内切换模型或思考档位时中继不中断；`configOptions` 是档位的唯一权威来源。
+- **上下文占用可见**：接入 `usage_update`，胶囊与浮层显示上下文占用。
+- **文件编辑**：分段 Diff 展示并使用真实行号，坏槽位可自愈；需要补充信息时按需弹出表单提问。
+- **取消默认强杀**：不再默认对「回合无进展」和「槽位排队」设置强杀上限。
+- **长期记忆**：Dream 状态区会明确提示 ACP 模型不支持整理，而不是静默跳过。
+- **MCP 平权**：外部智能体可挂载全量工具；`memory`、`plan`、`swarm`、`workflow`、`worktree` 五个内置插件对外部智能体提供与内置模型相同的上下文（记忆、计划、协作看板、工作流与工作树状态）。
+- **重启**：优化了优雅重启的关闭顺序，ACP 冷启动恢复路径统一。
+
+### 终端
+
+- **原生 Windows 节点可用**：Windows 节点（`win32`）现在可以创建持久终端，后端使用 `psmux`（需 `>= 3.4.1`），与 POSIX 节点的 `tmux` 走同一套界面与通道协议。Hub 按节点平台自动路由，Linux、macOS、Windows 的 Hub 连接本地或远端 Windows 节点是同一条路径。
+- **后端缺失时如实阻断**：节点上没有合格的后端时，创建按钮禁用并显示原因；提供「让助理安装」（打开绑定该节点的待命对话并预填含下载源与 SHA256 的安装指引）与「复制安装指引」。安装后执行 `helmx terminal probe --node-id <id> --refresh` 立即生效，无需重启 `helmx-node`。
+- **探测不再误判**：不支持的平台即使后端声称就绪也不显示为就绪；未知的后端类型不再默认当作 `tmux`。
+- **侧栏与总览对齐会话列表**：终端列表的分组、排序与顶部入口与会话列表风格一致，按创建时间稳定排序；移除了「定位当前终端」按钮。
+- **快捷键面板**：快捷键展开面板改为紧凑的键帽云，并提供快捷新建入口。
+- **`Mod+I` 聚焦输入**：在终端界面按 `Mod+I` 直接聚焦输入画布。
+- **修复**：终端的活跃时间不再回退为创建时间，重启后不丢；`restart` 前复核节点探测结果，避免用到过期信息；节点上下文失效后强制重新探测，防止误启动旧二进制；控制管道瞬时打开失败进入退避重连，永久错误单独隔离；OSC 52 超长串不再误报；受管目录清理只删除确认失效的目录。
+- **环境变量剔除**：新建终端进程时可剔除继承的环境变量（支持通配符）。
+
+### 笔记
+
+- **编辑器**：补齐快捷键与工具栏提示，新增大纲与历史的快捷入口；输入 `/` 可插入表格、代码块等复杂块，表格有上下文操作栏，代码块可快速跳出。
+- **查找替换**：收进笔记下拉菜单，支持链接文字编辑与纯文本粘贴。
+- **列表卡片**：支持 Markdown 轻量渲染。
+- **历史版本**：以右侧停靠面板打开，差异预览升级，可放大检视；提交切换收口为顶部下拉与翻页。
+- **修复**：正文输入 `/` 不再重复弹出斜杠菜单；单短横线表格分隔行与预览首行多余空行已修复。
+
+### 模型与配置
+
+- **模型供应商测连接**：已配置的供应商可一键测试连接（只读，不改配置），五端都有入口与配置引导；测试全阶段有超时与脱敏。
+- **流式切换模型**：回合中途切换模型时，时间线用分割线标出切换点；界面显示的模型身份取自真实生成流。
+- **管理中心**：配置向导、覆盖链可视化与插件诊断体验升级；模型向导按供应商目录标记默认步骤。
+- **节点名称**：节点展示优先使用自定义名称，而不是系统主机名。
+- **待命会话绑定节点与目录**：新建对话的待命页可预先选择节点与工作目录。
+
+### Swarm、工作流与子代理
+
+- **Swarm 单轨架构**：协同看板与唤醒走标准会话链路，接入通用 MCP 能力与模型默认目标；看板消息与唤醒卡片默认折叠。
+- **唤醒不再静默卡死**：崩溃或撤回后，唤醒不会因等待一个不会到来的完成信号而卡住。
+- **工作流停机判定**：心跳节流晚于插件宿主销毁时视为停机，不再误判为仍在运行。
+- **子代理与交接边界**：收口子代理的目录限制校验，区分人类交接与智能体交接，交接指引更明确。
+- **空闲工作树释放**：空闲工作树的进程会被释放。
+
+### 稳定性与修复
+
+- **事件流**：多路会话文档同时订阅时不再出现背压断流闪烁；补发只统计待投递的帧，异常的订阅者被隔离，不影响其他订阅者。
+- **插件文档注册**：重入注册同名文档不再逃逸回收；文档注册只在会话文档分支读取宿主端口。
+- **节点连接**：抽取了公共的 WebSocket 保活原语；修复节点管道 EOF 造成的孤儿进程泄漏与多流解绑时的未捕获异常。
+- **Windows 任务计划**：修复 XML 的 UTF-16 编码与 `schtasks` 输出的代码页解码。
+- **产物读取**：产物与引用解析补齐同一句柄的字节硬上限，越界字节正确探测。
+- **日志尾读**：超 256 KiB 的日志可按位置定位读取，用于诊断。
+- **CAS 与并发**：锁定 CAS 使用渲染态水位；`compact`、总览清错与已读操作的并发保护已加固。
+- **Toast**：模态抽屉内的 Toast 优先响应 `Esc`，`Tab` 焦点闭环；移动端抽屉里的撤销 Toast 可达。
+
+### 界面
+
+- **可读性**：小字与占位文本的对比度提升到 4.5:1；恢复西文字体的优先顺序，修复中文界面发虚。
+- **键盘焦点**：焦点边框与柔光环大幅淡化，但仍满足高对比要求；下划线页签的焦点环不再压弯激活线。
+- **工具栏**：全站多端采用统一的紧凑工具栏标准。
+- **Markdown**：阅读态表格恢复无边框样式，编辑态保留单元格内边框；工具栏图标统一为矢量图标。
+- **图标**：未注册的图标名不再回退为空心圆；补齐 `corner-up-left`、`message-circle`、`panel-right-open` 与斜杠命令图标。
+- **其他**：重连成功后不再显示绿色「连接已恢复」提示；侧栏选中会话的标题恢复默认字重；时间线移除执行组「运行中」状态胶囊。
+
+### 工程
+
+- 外部插件构建：UI 卫生检查改用 `@babel/parser` 与 PostCSS 的 AST，替代自制解析器；恢复并加固 manifest 校验顺序与错误恢复。
+- 核心命令：CLI 的核心命令统一为声明式操作引擎，HTTP 路由构造统一。
+- 测试：各包统一测试夹具并精简样板；DOM 用例结束后排空遗留的回调，消除共享进程里的焦点抢占；Windows 路径断言兼容短名与分隔符差异。
+- Docker：`pnpm install` 前先复制 `patches` 目录。
+- 升级 `@earendil-works/pi-*` 与 `chord` 至 1.10.0；升级 xterm 以修复 WebGL 渲染问题。
 
 ## v0.11.0 (2026-12-11)
 
