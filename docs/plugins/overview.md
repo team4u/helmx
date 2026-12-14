@@ -55,7 +55,7 @@ flowchart LR
 | 界面渲染与过程 | `builtin:mermaid` | Mermaid 图表 | 接管 `mermaid` 代码围栏，将 Mermaid 文本渲染为可缩放矢量图表 | [mermaid](mermaid.md) |
 | 自动化与运维 | `builtin:triggers` | 触发器 | Cron 定时与防重放 Webhook 签名（`x-helmx-timestamp` + `x-helmx-delivery-id`）入站连接器，投递防逃逸信封，并提供 Profile 详情触发器插槽 | [triggers](triggers.md) |
 | 自动化与运维 | `builtin:port-forward` | 端口映射 | 基于 EnvFabric `openTunnel` 的持久化 Hub 到本地/远程节点 TCP 端口映射与节点详情插槽 | [port-forward](port-forward.md) |
-| 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离 `tmux -C` 的交互式 Web 终端，内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
+| 自动化与运维 | `builtin:terminal` | 跨节点持久终端 | 基于 EnvFabric `openPipeProcess`（`/ws/node-pipe`）、传输中立 `ctx.channel` 与按 Hub 隔离复用器的交互式 Web 终端（POSIX 节点 `tmux -C`，原生 Windows 节点 `psmux`，按节点平台路由），内置 `shell`/`agy`/`claude`/`codex` 预设、三轴状态角标、工作台/顶层分屏、`@` 引用与 `terminal` 受管技能 | [terminal](terminal.md) |
 | 自动化与运维 | `builtin:skill-kits` | 伴生技能套件 | `helmx/kit.json` 伴生套件的五态对账、`kits-state.json` 基线账本与两级密钥门禁脱敏导出：三个 `internal` 动作是唯一实现，原 `core:skills.kits_*` 身份（`run_action` / Workflow / `/api/skills/kits*` / `helmx skills kits*`）经 protocol `CoreOperationSpec.delegate` 委托到这些动作，并由动作目录按插件启停门控；经 `ctx.host.kitSync` 窄端口读取内核坐标与外部插件管理 / 构建能力，内核不再持有 `KitSyncService` | [skill-kits](skill-kits.md) |
 
 ## `definePlugin(ctx)` 完整契约与启动屏障
