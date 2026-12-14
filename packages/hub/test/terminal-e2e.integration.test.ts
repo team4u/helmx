@@ -16,15 +16,17 @@
  *   while keeping `tmux` alive, Hub restart `reconcile()` re-attaching without loss, `close` destroying
  *   the isolated `tmux` session).
  * - **Native Windows `psmux`** (win32 hosts where `probe_node` reports `backend === 'psmux'` and
- *   `status === 'ready'`): runs against an isolated BYOM `@helmx/node` daemon whose `HELMX_DATA_DIR`
- *   points at a throwaway directory, so `PSMUX_DATA_DIR` is `<isolated>\terminal\psmux-data` and the
- *   host's `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` are never touched. Stage 1 covers the P0
+ *   `status === 'ready'`): runs against an isolated BYOM `@helmx/node` daemon whose own `dataDir` is the
+ *   node's `HELMX_DATA_DIR`, so `PSMUX_DATA_DIR` is `<nodeDataDir>\terminal\psmux-data` and the host's
+ *   `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` are never touched. Stage 1 covers the P0
  *   lifecycle (Directory Junction escape -> `403`, create + UTF-8 `$PID` capture, browser WS refresh
  *   hydration, Hub restart `reconcile()`, node daemon restart, exit retention + `restart` + `clear` +
  *   `close`); stage 2 covers P1 interaction (continuous resize, `Ctrl+C` without killing the session,
  *   Chinese + >512B multi-line input). When the probe is not `ready` the suite skips with the probe's
  *   diagnostic (`status` + `errorMessage`/`errorCode`), and every test tears its `psmux` server down
  *   through `psmux.exe -L helmx-<ownerId> kill-server` under the same isolated `PSMUX_DATA_DIR`.
+ *   Neither suite touches this test process's environment: the Windows suite forwards an approved
+ *   `psmux.exe` through the daemon-scoped `envServer.shellEnv` override instead of `process.env`.
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -134,25 +136,17 @@ function hasPsmuxOnPath(): boolean {
 }
 
 /**
- * Resolve the `psmux.exe` the isolated node will actually use, for the teardown `kill-server`.
- * Mirrors the probe's fail-closed precedence: an explicit `HELMX_PSMUX_PATH` wins, then `PATH`, then the
- * managed candidate forwarded above.
- */
-function resolveEffectivePsmuxPath(): string | undefined {
-  const explicit = process.env['HELMX_PSMUX_PATH']?.trim()
-  if (explicit !== undefined && explicit.length > 0) return explicit
-  if (hasPsmuxOnPath()) return 'psmux.exe'
-  return listHostManagedPsmuxCandidates()[0]
-}
-
-/**
- * Resolve the managed `psmux.exe` for the ISOLATED test environment.
+ * Resolve the managed `psmux.exe` to FORWARD into the isolated node through the fail-closed
+ * `HELMX_PSMUX_PATH` override.
  *
- * The isolated `HELMX_DATA_DIR` makes the node probe look for a managed binary under
- * `<isolatedHome>\terminal\bin`, where nothing is installed. To keep the acceptance suite runnable on
- * a developer / lx machine without extra setup, an already installed approved build under
- * `%USERPROFILE%\.helmx\terminal\bin\psmux-*\psmux.exe` is forwarded through the fail-closed
- * `HELMX_PSMUX_PATH` override. An explicit `HELMX_PSMUX_PATH` or a `psmux.exe` on `PATH` wins as-is.
+ * The node's isolated `HELMX_DATA_DIR` makes the probe look for a managed binary under
+ * `<nodeDataDir>\terminal\bin`, where nothing is installed. To keep the acceptance suite runnable on a
+ * developer / lx machine without extra setup, an already installed approved build under
+ * `%USERPROFILE%\.helmx\terminal\bin\psmux-*\psmux.exe` is forwarded to the daemon. An explicit
+ * `HELMX_PSMUX_PATH` in this process environment or a `psmux.exe` on `PATH` already satisfies the
+ * probe as-is, so nothing is overridden in that case.
+ *
+ * Returns the absolute path to forward, or `undefined` when no override is needed.
  */
 function resolveIsolatedPsmuxOverride(): string | undefined {
   const explicit = process.env['HELMX_PSMUX_PATH']?.trim()
@@ -164,10 +158,11 @@ function resolveIsolatedPsmuxOverride(): string | undefined {
 /**
  * Tear the isolated `psmux` server for one owner down. Runs with the SAME isolated `PSMUX_DATA_DIR`
  * and `PSMUX_NO_WARM=1` the node used, so it only ever reaches sessions this test created and never a
- * developer's own `%USERPROFILE%\.psmux` registry.
+ * developer's own `%USERPROFILE%\.psmux` registry. No-op when no binary was resolvable (the suite skips
+ * before creating anything in that case).
  */
-function killPsmuxServerBestEffort(psmuxPath: string, ownerId: string, dataDir: string | undefined): void {
-  if (!ownerId || dataDir === undefined) return
+function killPsmuxServerBestEffort(psmuxPath: string | undefined, ownerId: string, dataDir: string): void {
+  if (!ownerId || psmuxPath === undefined) return
   try {
     spawnSync(
       psmuxPath,
@@ -1360,20 +1355,23 @@ test(
     if (!IS_WIN32_HOST) t.skip(`native Windows psmux suite runs only on win32 hosts (platform=${process.platform})`)
 
     // -----------------------------------------------------------------------
-    // Isolated environment: `HELMX_DATA_DIR` -> `PSMUX_DATA_DIR=<isolated>\terminal\psmux-data`
+    // Isolated environment. The node daemon's own `dataDir` IS the node's `HELMX_DATA_DIR`
+    // (`createDaemonConnectionManager` injects it into the daemon-managed `baseShellEnv`, which wins over
+    // any inherited `process.env`), so `PSMUX_DATA_DIR` derives to `<nodeDataDir>\terminal\psmux-data`
+    // and nothing under the host's `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` is ever touched.
+    // The binary override travels through the daemon-scoped `envServer.shellEnv` (the same managed
+    // channel), never through this test process's environment.
     // -----------------------------------------------------------------------
     const root = await makeTempDir('helmx-terminal-e2e-win-')
     const hubDir = join(root, 'hub')
-    const nodeDir = join(root, 'node')
-    const isolatedHome = join(root, 'isolated-home')
+    const nodeDataDir = join(root, 'node-data')
     const workDir = join(root, 'work')
     const scopedDir = join(workDir, 'scoped')
     const outsideDir = join(root, 'outside-workspace')
     const junctionPath = join(scopedDir, 'escape-link')
     await Promise.all([
       mkdir(hubDir, { recursive: true }),
-      mkdir(nodeDir, { recursive: true }),
-      mkdir(isolatedHome, { recursive: true }),
+      mkdir(nodeDataDir, { recursive: true }),
       mkdir(join(workDir, 'src'), { recursive: true }),
       mkdir(scopedDir, { recursive: true }),
       mkdir(outsideDir, { recursive: true }),
@@ -1381,29 +1379,22 @@ test(
     await writeFile(join(outsideDir, 'OUTSIDE_MARKER.txt'), 'must survive junction removal\n')
     await writeFile(join(workDir, 'README.md'), '# Windows Terminal E2E\n')
 
-    const savedEnv: Record<string, string | undefined> = {}
-    const setEnv = (name: string, value: string | undefined): void => {
-      savedEnv[name] = process.env[name]
-      if (value === undefined) delete process.env[name]
-      else process.env[name] = value
-    }
-    setEnv('HELMX_DATA_DIR', isolatedHome)
     const psmuxOverride = resolveIsolatedPsmuxOverride()
-    if (psmuxOverride !== undefined) setEnv('HELMX_PSMUX_PATH', psmuxOverride)
-    const restoreEnv = (): void => {
-      for (const [name, value] of Object.entries(savedEnv)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
-    }
+    const psmuxDataDirForCleanup = join(nodeDataDir, 'terminal', 'psmux-data')
+    // The teardown binary must be the one the probe actually selected. The probe is fail-closed, so the
+    // precedence is exactly: inherited explicit `HELMX_PSMUX_PATH` > the override forwarded below > `PATH`.
+    // When none applies the probe reports `missing` and the suite skips before creating any session.
+    const inheritedPsmuxOverride = process.env['HELMX_PSMUX_PATH']?.trim() ?? ''
+    const psmuxPathForCleanup: string | undefined =
+      inheritedPsmuxOverride.length > 0
+        ? inheritedPsmuxOverride
+        : psmuxOverride ?? (hasPsmuxOnPath() ? 'psmux.exe' : undefined)
 
     let hubEnv: HubHttpTestEnv | undefined
     let hubEnv2: HubHttpTestEnv | undefined
     let daemon: NodeDaemon | undefined
     const ownerIds = new Set<string>()
     const openWsClients: ConnectedTerminalWs[] = []
-    let psmuxPathForCleanup: string | undefined
-    let psmuxDataDirForCleanup: string | undefined
 
     t.onTestFinished(async () => {
       for (const client of openWsClients) client.close()
@@ -1411,10 +1402,9 @@ test(
       if (hubEnv2 !== undefined) await hubEnv2.close().catch(() => undefined)
       if (hubEnv !== undefined) await hubEnv.close().catch(() => undefined)
       for (const ownerId of ownerIds) {
-        killPsmuxServerBestEffort(psmuxPathForCleanup ?? 'psmux.exe', ownerId, psmuxDataDirForCleanup)
+        killPsmuxServerBestEffort(psmuxPathForCleanup, ownerId, psmuxDataDirForCleanup)
       }
       await removeDirectoryJunction(junctionPath)
-      restoreEnv()
       await cleanupDir(root)
     })
 
@@ -1430,7 +1420,11 @@ test(
       const created = await createNodeDaemon({
         hubUrl: targetHubUrl,
         identity: { nodeId: 'remote-e2e', token: issued.token },
-        dataDir: nodeDir,
+        // The daemon's `dataDir` doubles as the node's `HELMX_DATA_DIR` (see the isolation note above).
+        dataDir: nodeDataDir,
+        ...(psmuxOverride !== undefined
+          ? { envServer: { shellEnv: { HELMX_PSMUX_PATH: psmuxOverride } } }
+          : {}),
         reconnectBaseDelayMs: 50,
         log: () => undefined,
       })
@@ -1462,14 +1456,14 @@ test(
       `probe must resolve a PowerShell default shell, got ${JSON.stringify(caps.defaultShell)}`,
     )
 
-    // Isolated data dir: everything the node touches lives under the throwaway HELMX_DATA_DIR.
-    psmuxDataDirForCleanup = join(isolatedHome, 'terminal', 'psmux-data')
+    // Isolation proof: the probe derived its managed bin dir under the daemon's own `HELMX_DATA_DIR`,
+    // so `PSMUX_DATA_DIR` / `psmux.conf` live under the throwaway directory, never under the host's
+    // `%USERPROFILE%\.helmx`. (Only meaningful once the probe is `ready`, hence asserted after the gate.)
     assert.ok(
       caps.managedBinDir !== undefined &&
-        caps.managedBinDir.toLowerCase().startsWith(`${isolatedHome.toLowerCase()}\\`),
+        caps.managedBinDir.toLowerCase().startsWith(`${nodeDataDir.toLowerCase()}\\`),
       `probe must derive the managed bin dir under the isolated HELMX_DATA_DIR, got ${JSON.stringify(caps.managedBinDir)}`,
     )
-    psmuxPathForCleanup = resolveEffectivePsmuxPath()
     assert.ok(psmuxPathForCleanup !== undefined, 'a psmux.exe must be resolvable for cleanup')
 
     // -----------------------------------------------------------------------
@@ -1691,9 +1685,9 @@ test(
       items: TerminalViewItem[]
     }
     assert.equal(afterClose.items.some((i) => i.id === termId), false, 'closed terminal must be removed')
-    assert.ok(psmuxDataDirForCleanup !== undefined)
+    assert.ok(psmuxPathForCleanup !== undefined)
     assert.deepEqual(
-      listPsmuxSessions(psmuxPathForCleanup!, term.ownerId, psmuxDataDirForCleanup).filter(
+      listPsmuxSessions(psmuxPathForCleanup, term.ownerId, psmuxDataDirForCleanup).filter(
         (s) => s.sessionName === term.item.tmuxSessionName,
       ),
       [],
