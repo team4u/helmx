@@ -62,6 +62,7 @@ import {
   flushAct,
   mountDomRoot,
   resetHappyDom,
+  settle,
   waitForCondition,
 } from './helpers/dom-harness.js'
 import {
@@ -606,7 +607,10 @@ describe('composer experience upgrades', () => {
       assert.equal(store.getNotices().length, noticesBeforeModelSwitch)
       assert.equal(store.getNotices().some((n) => n.level === 'info'), false)
 
-      // Open ModelPicker again -> select Temp mode -> staged Temp badge active without info toast
+      // Open ModelPicker again -> select Temp mode -> staged Temp badge active without info toast.
+      // Radix DismissableLayer schedules its outside-click bookkeeping through a bare `setTimeout(0)`;
+      // drain it before reopening so the stale callback cannot dismiss the freshly opened popover.
+      await settle()
       await actClick(modelBtn)
       await waitForCondition(() => document.body.querySelector('.composer-model-popover') !== null)
       const tempTab = [...document.body.querySelectorAll<HTMLButtonElement>('.composer-model-popover [role="radio"], .composer-model-popover button')].find((b) =>
