@@ -44,11 +44,13 @@ import {
 import type { AcpMcpStatus } from './session-doc-types.js'
 import {
   buildInitializeParams,
+  classifyAcpSoftError,
   closestEffort,
-  extractAgySoftErrorDetail,
   extractConfigOptionsState,
   extractInlineModelEffort,
   findReadOnlySessionModeId,
+  isAcpRetryNoiseChunk,
+  isAcpSessionInvalidatedError,
   orderAuthMethodsForHeadless,
   parseAcpContextOccupancy,
   parseInitializeResult,
@@ -139,6 +141,8 @@ export interface AcpFreshSlotOptions {
   tokenHandle?: ScopedProcessTokenHandle
   allowActionsKey?: string
   hadExtraMcpActions?: boolean
+  /** Advertise `clientCapabilities.elicitation.form` (only for interactive human-owned top-level sessions). */
+  enableFormElicitation?: boolean
   onContextOccupancyUpdate?: (occupancy: AcpContextOccupancy) => void
   signal?: AbortSignal
 }
@@ -1197,6 +1201,10 @@ export class AcpProcessPool {
       onNotification: (method, params) => {
         if (method !== 'session/update') return
         const obj = isJsonObject(params) ? params : undefined
+        const meta = obj && isJsonObject(obj['_meta']) ? obj['_meta'] : undefined
+        if (meta?.['isReplay'] === true) {
+          return
+        }
         if (
           obj &&
           typeof obj['sessionId'] === 'string' &&
@@ -1215,7 +1223,7 @@ export class AcpProcessPool {
 
         if (kind === 'agent_message_chunk' || kind === 'message_chunk') {
           const text = extractChunkText(update)
-          if (text !== '') {
+          if (text !== '' && !isAcpRetryNoiseChunk(text)) {
             assistantText += text
             slot.lastActiveAt = Date.now()
             opts.onTextDelta?.(text)
@@ -1468,16 +1476,18 @@ export class AcpProcessPool {
         }
       }
 
-      const softErr = extractAgySoftErrorDetail(
+      const softErr = classifyAcpSoftError(
         assistantText,
         settledUsage,
         slot.logFilePath,
         (t) => this.ctx.host.redact(t),
       )
       if (softErr !== undefined) {
-        throw new HelmxError('acp_upstream_error', softErr, 502, {
+        const statusCode = softErr.errorCode === 'acp_auth_required' ? 401 : 502
+        throw new HelmxError(softErr.errorCode, softErr.message, statusCode, {
           executionId: slot.executionId,
           agentId: agent.id,
+          ...(softErr.sessionInvalidated ? { sessionInvalidated: true } : {}),
         })
       }
 
@@ -1499,7 +1509,8 @@ export class AcpProcessPool {
       slot.activeTurnAbort = undefined
       const now = Date.now()
       const isAbortErr = aborted || (err instanceof HelmxError && err.code === 'aborted')
-      if (!slot.transport.isClosed && !isAbortErr) {
+      const sessionBroken = isAcpSessionInvalidatedError(err)
+      if (!slot.transport.isClosed && !isAbortErr && !sessionBroken) {
         slot.status = 'idle'
         slot.lastActiveAt = now
       } else {
@@ -1657,7 +1668,9 @@ export class AcpProcessPool {
           }
         },
       })
-      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, params.signal)
+      const initInfo = await this.initializeTransport(transport, ACP_PIPE_OPEN_TIMEOUT_MS, params.signal, {
+        enableFormElicitation: params.enableFormElicitation === true,
+      })
 
       if (params.requireMcpHttp && !initInfo.supportsMcpHttp) {
         throw new HelmxError(
@@ -1781,8 +1794,9 @@ export class AcpProcessPool {
     transport: AcpJsonRpcTransport,
     timeoutMs: number,
     signal?: AbortSignal,
+    opts?: { enableFormElicitation?: boolean },
   ): Promise<ParsedInitializeInfo> {
-    const initRaw = await transport.request('initialize', buildInitializeParams(), { timeoutMs, signal })
+    const initRaw = await transport.request('initialize', buildInitializeParams(opts), { timeoutMs, signal })
     return parseInitializeResult(initRaw)
   }
 

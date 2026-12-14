@@ -140,6 +140,7 @@ function PendingDiffView({ pending }: { pending: PendingEditDiff | undefined }):
 export function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
   const { t } = useWebLocale()
   const [expanded, setExpanded] = useState(false)
+  const numbered = diff.lineNumbersKnown !== false
   const rows = useMemo(() => decorateAppliedDiffRows(diff.rows), [diff])
   const visible = expanded ? rows : rows.slice(0, DIFF_FOLD_ROWS)
   const hidden = rows.length - visible.length
@@ -152,7 +153,7 @@ export function AppliedDiffView({ diff }: { diff: ToolEditDiff }): ReactNode {
           row.oldLine > (visible[index - 1] as Extract<AppliedDiffRowView, { kind: 'context' }>).oldLine + 1 ? (
             <div className="trace-diff-note">{t('conv.diff.unchangedOmitted')}</div>
           ) : null}
-          <DiffRowView row={row} numbered />
+          <DiffRowView row={row} numbered={numbered} />
         </Fragment>
       ))}
       {rows.length > DIFF_FOLD_ROWS ? (

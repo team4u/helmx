@@ -12,6 +12,8 @@
  *   `conversation.deleted` slot cleanup, and idle slot park on `swarm-worker-archived` upsert.
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, describe, test } from 'vitest'
 import type { AssistantMessage, Message, Provider, TranscriptContext } from '@earendil-works/pi-ai'
 import { PluginHost } from '@helmx/kernel'
@@ -714,5 +716,77 @@ describe('builtin:acp approval, security, LLM handoff, and lifecycle', () => {
     assert.equal(res4.stopReason, 'aborted')
     const res3 = await turn3
     assert.equal(res3.stopReason, 'stop')
+  })
+
+  test('scoped form elicitation advertisement, retry-noise suppression, and broken-slot self-healing on session loss', async () => {
+    const env = await setup()
+    const stateFile = join(env.tmp, 'heal-state.json')
+
+    // 1. Probe never advertises elicitation; top-level human conversation advertises elicitation.form only.
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'probe', {
+      nodeId: 'local',
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: { FAKE_ACP_STATE_FILE: stateFile },
+    })
+    await env.host.invokeAction(ACP_PLUGIN_ID, 'save', {
+      id: 'heal-agent',
+      name: 'Heal Agent',
+      enabled: true,
+      command: process.execPath,
+      args: [FAKE_CLI_PATH],
+      env: {
+        FAKE_ACP_STATE_FILE: stateFile,
+        FAKE_ACP_RETRY_NOISE: '1',
+        FAKE_ACP_SESSION_LOST_ON_TURN_2: '1',
+      },
+      selectedModels: [{ id: 'fake-model-1' }],
+    })
+
+    // Turn 1 succeeds and filters out `⚠ Model produced invalid output.` noise chunks.
+    const msg1 = await env.runProviderTurn({ conversationId: 1, agentId: 'heal-agent', prompt: 'hello one' })
+    assert.equal(msg1.stopReason, 'stop')
+    assert.equal(assistantTextOf(msg1).includes('Model produced invalid output'), false)
+    assert.match(assistantTextOf(msg1), /echo=hello one/)
+
+    // Turn 2 hits `Failed to rebuild agent` soft error -> destroys warm slot & clears acp_session binding.
+    const msg2 = await env.runProviderTurn({
+      conversationId: 1,
+      agentId: 'heal-agent',
+      prompt: 'hello two',
+      history: [{ role: 'user', content: 'hello one', timestamp: Date.now() }, msg1],
+    })
+    assert.equal(msg2.stopReason, 'error')
+    assert.match(msg2.errorMessage ?? '', /Failed to rebuild agent/)
+
+    const rawBindingAfterLoss = env.sessionDocs.get(ACP_PLUGIN_ID, 'acp_session', 1)
+    assert.equal(
+      rawBindingAfterLoss === undefined ? null : JSON.parse(rawBindingAfterLoss),
+      null,
+      'poisoned session binding must be cleared on session loss',
+    )
+
+    // Turn 3 spawns a fresh process & session cleanly instead of reusing the broken slot.
+    const msg3 = await env.runProviderTurn({
+      conversationId: 1,
+      agentId: 'heal-agent',
+      prompt: 'hello three',
+      history: [{ role: 'user', content: 'hello one', timestamp: Date.now() }, msg1],
+    })
+    assert.equal(msg3.stopReason, 'stop')
+    assert.match(assistantTextOf(msg3), /turn=1 .*<conversation_history_handoff>/)
+
+    const events = JSON.parse(readFileSync(stateFile, 'utf8')) as Array<{
+      pid: number
+      event: string
+      clientCapabilities?: Record<string, unknown>
+    }>
+    const inits = events.filter((e) => e.event === 'initialize')
+    // 1 probe + 1 initial process + 1 fresh self-healed process = 3 initialize calls
+    assert.equal(inits.length, 3)
+    assert.equal('elicitation' in (inits[0]!.clientCapabilities ?? {}), false)
+    assert.deepEqual(inits[1]!.clientCapabilities?.['elicitation'], { form: {} })
+    assert.deepEqual(inits[2]!.clientCapabilities?.['elicitation'], { form: {} })
+    assert.notEqual(inits[1]!.pid, inits[2]!.pid, 'turn 3 must run on a newly spawned process after slot destruction')
   })
 })

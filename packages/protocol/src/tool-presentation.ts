@@ -51,8 +51,9 @@ const toolEditDiffSchema = s.object({
   rows: s.array(toolDiffRowSchema, { maxItems: TOOL_DIFF_MAX_ROWS }),
   addedLines: nonNegativeInt,
   removedLines: nonNegativeInt,
-  firstChangedLine: lineNumber,
+  firstChangedLine: s.optional(lineNumber),
   truncated: s.boolean(),
+  lineNumbersKnown: s.optional(s.boolean()),
 })
 
 export type ToolEditDiff = Infer<typeof toolEditDiffSchema>

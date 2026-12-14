@@ -36,6 +36,27 @@ export {
 
 export const AGY_SOFT_ERROR_MARKER = '⚠ Agent execution terminated due to error.'
 
+const AGY_RETRY_NOISE_RE = /^\s*⚠ Model produced invalid output\.\s*$/
+const AGY_SESSION_LOST_NOTICE_RE =
+  /^(?:Agent connection was lost and could not be re-established:\s*Failed to rebuild agent:[\s\S]*|⚠\s*Failed to rebuild agent:[\s\S]*)$/
+const AGY_AUTH_SOFT_ERROR_RE =
+  /^(?:⚠\s*UNAUTHENTICATED \(code 401\):[^\n]*|API key not valid\.\s*Please pass a valid API key\.)$/
+const AGY_EXECUTOR_SOFT_ERROR_RE =
+  /^(?:⚠\s*(?:agent executor error|failed to construct executor):[^\n]*|Agent execution error:\s*failed to create Gemini client:[^\n]*)$/
+const ACP_SESSION_INVALIDATED_MESSAGE_RE =
+  /(?:failed to rebuild agent|session\s+not\s+found|unknown\s+session(?:\s+id)?|session\s+(?:has\s+)?expired|invalid\s+session(?:\s+id)?)/i
+
+export interface AcpSoftErrorClassification {
+  readonly errorCode: 'acp_upstream_error' | 'acp_session_lost' | 'acp_auth_required'
+  readonly message: string
+  readonly sessionInvalidated: boolean
+}
+
+/** True for transient upstream empty-reply retry notices (e.g. `agy 1.5+`) that should not pollute assistant text. */
+export function isAcpRetryNoiseChunk(text: string): boolean {
+  return AGY_RETRY_NOISE_RE.test(text)
+}
+
 export interface PreparedLaunchSpec {
   command: string
   args: string[]
@@ -110,7 +131,16 @@ export function resolveDefaultSessionModeId(
   )
 }
 
-export function buildInitializeParams(): Record<string, unknown> {
+export interface AcpInitializeOptions {
+  /**
+   * Opt-in `elicitation.form` advertisement for human interactive sessions only.
+   * Disabled for probes and background/headless subagent or workflow sessions so agents do not
+   * stall awaiting interactive forms when no human is watching.
+   */
+  readonly enableFormElicitation?: boolean
+}
+
+export function buildInitializeParams(opts?: AcpInitializeOptions): Record<string, unknown> {
   return {
     protocolVersion: 1,
     clientInfo: {
@@ -123,6 +153,7 @@ export function buildInitializeParams(): Record<string, unknown> {
         writeTextFile: false,
       },
       terminal: false,
+      ...(opts?.enableFormElicitation === true ? { elicitation: { form: {} } } : {}),
     },
   }
 }
@@ -209,38 +240,107 @@ export function prepareAcpLaunch(input: {
   }
 }
 
+function readTailLogFile(logFilePath: string | undefined, redact: (s: string) => string): string {
+  if (logFilePath === undefined || logFilePath === '') return ''
+  try {
+    const raw = readFileSync(logFilePath, 'utf8')
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0)
+    let logTail = lines.slice(-20).join('\n')
+    if (logTail.length > 2000) {
+      logTail = logTail.slice(logTail.length - 2000)
+    }
+    return redact(logTail)
+  } catch {
+    // Log file may not have been created or accessible on remote node.
+    return ''
+  }
+}
+
+/**
+ * Classify upstream soft errors that arrive inside a nominally successful `end_turn` text reply
+ * (e.g. `agy` 401 auth failures, executor failures, poisoned/lost sessions, or soft termination markers).
+ */
+export function classifyAcpSoftError(
+  text: string,
+  usage: AcpUsage | undefined,
+  logFilePath: string | undefined,
+  redact: (s: string) => string,
+): AcpSoftErrorClassification | undefined {
+  const trimmed = text.trim()
+  if (trimmed === '') return undefined
+
+  if (AGY_SESSION_LOST_NOTICE_RE.test(trimmed)) {
+    return {
+      errorCode: 'acp_session_lost',
+      message: redact(trimmed),
+      sessionInvalidated: true,
+    }
+  }
+
+  if (AGY_AUTH_SOFT_ERROR_RE.test(trimmed)) {
+    return {
+      errorCode: 'acp_auth_required',
+      message: redact(trimmed),
+      sessionInvalidated: true,
+    }
+  }
+
+  if (AGY_EXECUTOR_SOFT_ERROR_RE.test(trimmed)) {
+    const invalidated = ACP_SESSION_INVALIDATED_MESSAGE_RE.test(trimmed)
+    return {
+      errorCode: invalidated ? 'acp_session_lost' : 'acp_upstream_error',
+      message: redact(trimmed),
+      sessionInvalidated: invalidated,
+    }
+  }
+
+  const hasMarker = text.includes(AGY_SOFT_ERROR_MARKER)
+  if (!hasMarker) return undefined
+  const hasValidUsage = usage !== undefined && usage.totalTokens > 0
+  if (hasValidUsage) return undefined
+
+  const redactedTail = readTailLogFile(logFilePath, redact)
+  const message = redactedTail !== ''
+    ? `${AGY_SOFT_ERROR_MARKER}\n${redactedTail}`
+    : AGY_SOFT_ERROR_MARKER
+  const invalidated = ACP_SESSION_INVALIDATED_MESSAGE_RE.test(message)
+  return {
+    errorCode: invalidated ? 'acp_session_lost' : 'acp_upstream_error',
+    message,
+    sessionInvalidated: invalidated,
+  }
+}
+
 export function extractAgySoftErrorDetail(
   text: string,
   usage: AcpUsage | undefined,
   logFilePath: string | undefined,
   redact: (s: string) => string,
 ): string | undefined {
-  const hasMarker = text.includes(AGY_SOFT_ERROR_MARKER)
-  if (!hasMarker) return undefined
-  const hasValidUsage = usage !== undefined && usage.totalTokens > 0
-  if (hasValidUsage) return undefined
+  return classifyAcpSoftError(text, usage, logFilePath, redact)?.message
+}
 
-  let logTail = ''
-  if (logFilePath !== undefined && logFilePath !== '') {
-    try {
-      const raw = readFileSync(logFilePath, 'utf8')
-      const lines = raw
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter((l) => l.length > 0)
-      logTail = lines.slice(-20).join('\n')
-      if (logTail.length > 2000) {
-        logTail = logTail.slice(logTail.length - 2000)
-      }
-    } catch {
-      // Log file may not have been created or accessible on remote node.
-    }
+/**
+ * True when an ACP turn error proves the upstream session or slot credentials are no longer usable
+ * and the warm slot + persisted `acpSessionId` binding must be discarded for clean recovery.
+ */
+export function isAcpSessionInvalidatedError(err: unknown): boolean {
+  if (err === null || err === undefined || typeof err !== 'object') return false
+  const rec = err as { code?: unknown; message?: unknown; details?: unknown }
+  if (
+    rec.code === 'acp_session_lost' ||
+    rec.code === 'acp_session_unresumable' ||
+    rec.code === 'acp_auth_required'
+  ) {
+    return true
   }
-
-  const redactedTail = redact(logTail)
-  return redactedTail !== ''
-    ? `${AGY_SOFT_ERROR_MARKER}\n${redactedTail}`
-    : AGY_SOFT_ERROR_MARKER
+  if (isJsonObject(rec.details) && rec.details['sessionInvalidated'] === true) {
+    return true
+  }
+  return typeof rec.message === 'string' && ACP_SESSION_INVALIDATED_MESSAGE_RE.test(rec.message)
 }
 
 /**

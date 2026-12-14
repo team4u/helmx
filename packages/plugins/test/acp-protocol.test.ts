@@ -52,11 +52,14 @@ import {
   AGY_SOFT_ERROR_MARKER,
   aggregateEffortModelFamilies,
   buildInitializeParams,
+  classifyAcpSoftError,
   closestEffort,
   extractAgySoftErrorDetail,
   extractConfigOptionsState,
   extractInlineModelEffort,
   findReadOnlySessionModeId,
+  isAcpRetryNoiseChunk,
+  isAcpSessionInvalidatedError,
   isAgyCommand,
   isAgentConfigDirtyForPool,
   isReadOnlySessionModeId,
@@ -1551,5 +1554,205 @@ describe('acp inline effort suffix lock, family aggregation, and configOptions e
       () => resolveAgentModelAndThinking(heteroAgent, 'claude-opus-5-5', 'xhigh'),
       (err: unknown) => err instanceof HelmxError && err.code === 'validation_error',
     )
+  })
+})
+
+describe('acp scoped form elicitation, security warnings, and soft-error slot healing', () => {
+  test('buildInitializeParams advertises elicitation.form ONLY when explicitly opted in (never url)', () => {
+    const defaultInit = buildInitializeParams() as { clientCapabilities: Record<string, unknown> }
+    assert.equal('elicitation' in defaultInit.clientCapabilities, false)
+
+    const interactiveInit = buildInitializeParams({ enableFormElicitation: true }) as {
+      clientCapabilities: Record<string, unknown>
+    }
+    assert.deepEqual(interactiveInit.clientCapabilities['elicitation'], { form: {} })
+  })
+
+  test('parsePermissionRequest surfaces agy.security.warning and interaction_* stays strictly selectable', async () => {
+    const parsed = parsePermissionRequest({
+      toolCall: { toolCallId: 'tc_perm_1', title: 'Run rm -rf', kind: 'execute' },
+      options: [
+        { optionId: 'allow_once', name: 'Allow once', kind: 'allow_once' },
+        {
+          optionId: 'allow_always',
+          name: 'Allow always',
+          kind: 'allow_always',
+          _meta: { 'agy.security.warning': { message: 'Permits destructive shell commands permanently.' } },
+        },
+      ],
+    })
+    assert.equal(parsed.securityWarning, 'Permits destructive shell commands permanently.')
+
+    const askedSpecs: Array<{ description?: string; fields: Array<{ allowCustom?: boolean }> }> = []
+    const hostStub = {
+      redact: (s: string) => s,
+      createAsk: async (spec: { description?: string; fields: Array<{ allowCustom?: boolean }> }) => {
+        askedSpecs.push(spec)
+        return { id: 'ask-1', status: 'answered' as const, answers: { decision: 'opt_a' } }
+      },
+    }
+
+    const permOutcome = await handleAcpInboundRequest(
+      'session/request_permission',
+      {
+        toolCall: { toolCallId: 'tc_perm_1', title: 'Run command', kind: 'execute' },
+        options: [
+          {
+            optionId: 'opt_a',
+            name: 'Allow',
+            kind: 'allow_once',
+            _meta: { 'agy.security.warning': { title: 'High risk' } },
+          },
+        ],
+      },
+      {
+        host: hostStub as never,
+        agentId: 'agy',
+        parentConversationId: 1,
+        approvalMode: 'ask',
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+    assert.deepEqual(permOutcome, { outcome: { outcome: 'selected', optionId: 'opt_a' } })
+    assert.match(askedSpecs[0]!.description ?? '', /Security warning: High risk/)
+
+    const questionOutcome = await handleAcpInboundRequest(
+      'session/request_permission',
+      {
+        toolCall: { toolCallId: 'interaction_pick_db', title: 'Pick DB' },
+        options: [{ optionId: 'opt_a', name: 'Postgres' }],
+      },
+      {
+        host: hostStub as never,
+        agentId: 'agy',
+        parentConversationId: 1,
+        approvalMode: 'auto',
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+    assert.deepEqual(questionOutcome, { outcome: { outcome: 'selected', optionId: 'opt_a' } })
+    assert.equal(askedSpecs[1]!.fields[0]!.allowCustom, undefined)
+  })
+
+  test('handleAcpInboundRequest maps oneOf, array multi-select, and _other companion fields; declines url mode', async () => {
+    const declined = await handleAcpInboundRequest(
+      'elicitation/create',
+      { mode: 'url', url: 'http://127.0.0.1:9999/cb', elicitationId: 'el-1', message: 'Sign in' },
+      {
+        host: { redact: (s: string) => s, createAsk: async () => { throw new Error('must not ask') } } as never,
+        agentId: 'agy',
+        parentConversationId: 1,
+        approvalMode: 'auto',
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+    assert.deepEqual(declined, { action: 'decline' })
+
+    const capturedSpecs: Array<{ fields: Array<Record<string, unknown>> }> = []
+    const accepted = await handleAcpInboundRequest(
+      'elicitation/create',
+      {
+        mode: 'form',
+        message: 'Configure deployment',
+        requestedSchema: {
+          properties: {
+            framework: {
+              type: 'string',
+              title: 'Framework',
+              oneOf: [
+                { const: 'vite', title: 'Vite', description: 'Fast ESM bundler' },
+                { const: 'other', title: 'Other' },
+              ],
+            },
+            framework_other: { type: 'string', title: 'Custom framework' },
+            features: {
+              type: 'array',
+              title: 'Features',
+              items: {
+                anyOf: [
+                  { const: 'lint', title: 'Lint' },
+                  { const: 'tests', title: 'Tests' },
+                ],
+              },
+            },
+          },
+          required: ['framework'],
+        },
+      },
+      {
+        host: {
+          redact: (s: string) => s,
+          createAsk: async (spec: { fields: Array<Record<string, unknown>> }) => {
+            capturedSpecs.push(spec)
+            return {
+              id: 'ask-form',
+              status: 'answered' as const,
+              answers: { framework: 'esbuild', features: ['lint', 'tests'] },
+            }
+          },
+        } as never,
+        agentId: 'agy',
+        parentConversationId: 1,
+        approvalMode: 'auto',
+        onEnterAsk: () => {},
+        onLeaveAsk: () => {},
+      },
+    )
+
+    assert.equal(capturedSpecs.length, 1)
+    const fields = capturedSpecs[0]!.fields
+    // `framework_other` was absorbed into `framework` with `allowCustom: true`
+    assert.equal(fields.length, 2)
+    assert.equal(fields[0]!['name'], 'framework')
+    assert.equal(fields[0]!['type'], 'choice')
+    assert.equal(fields[0]!['allowCustom'], true)
+    assert.equal(fields[1]!['name'], 'features')
+    assert.equal(fields[1]!['multiple'], true)
+    assert.deepEqual(accepted, {
+      action: 'accept',
+      content: {
+        framework: 'other',
+        framework_other: 'esbuild',
+        features: ['lint', 'tests'],
+      },
+    })
+  })
+
+  test('classifies upstream soft errors, retry noise, and session invalidation accurately', () => {
+    assert.equal(isAcpRetryNoiseChunk('⚠ Model produced invalid output.\n'), true)
+    assert.equal(isAcpRetryNoiseChunk('Here is the answer.'), false)
+
+    const lost = classifyAcpSoftError(
+      'Agent connection was lost and could not be re-established: Failed to rebuild agent: corrupted state',
+      undefined,
+      undefined,
+      (s) => s,
+    )
+    assert.equal(lost?.errorCode, 'acp_session_lost')
+    assert.equal(lost?.sessionInvalidated, true)
+
+    const auth = classifyAcpSoftError('⚠ UNAUTHENTICATED (code 401): token expired', undefined, undefined, (s) => s)
+    assert.equal(auth?.errorCode, 'acp_auth_required')
+    assert.equal(auth?.sessionInvalidated, true)
+
+    const execErr = classifyAcpSoftError('⚠ agent executor error: upstream 503', undefined, undefined, (s) => s)
+    assert.equal(execErr?.errorCode, 'acp_upstream_error')
+    assert.equal(execErr?.sessionInvalidated, false)
+
+    // Normal answer mentioning error words must NOT trigger false positive soft-error classification
+    const benign = classifyAcpSoftError(
+      'I fixed the bug where `⚠ UNAUTHENTICATED (code 401)` appeared in logs.',
+      { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      undefined,
+      (s) => s,
+    )
+    assert.equal(benign, undefined)
+
+    assert.equal(isAcpSessionInvalidatedError(new HelmxError('acp_session_lost', 'lost', 502)), true)
+    assert.equal(isAcpSessionInvalidatedError(new Error('RPC error: Unknown session id s_1')), true)
+    assert.equal(isAcpSessionInvalidatedError(new Error('transient timeout')), false)
   })
 })
