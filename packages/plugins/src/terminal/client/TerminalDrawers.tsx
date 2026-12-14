@@ -1,5 +1,8 @@
 /**
  * Right-side Quiet Surface `<DetailDrawer>` components for `builtin:terminal`:
+ * - `TerminalBackendBadges` / `TerminalBackendInstallActions`: shared backend identity badges (tmux /
+ *   psmux version, commit, default shell) and the "Ask assistant to install" / "Copy install guide"
+ *   quick actions for blocked nodes (consumed by `CreateTerminalDrawer` and `slots.tsx`).
  * - `CreateTerminalDrawer`: Node Radix `<Select>`, `<DirectoryInput>`, auto-probed presets,
  *   live CLI / static model picker, startup env vars, and optional title.
  * - `PresetManagerDrawer`: Full CRUD for custom CLI presets gated with `<ConfirmDialog danger />`.
@@ -35,18 +38,24 @@ import {
 } from '@helmx/ui'
 import {
   DirectoryInput,
+  useHostProfiles,
   usePluginContext,
   usePluginLocale,
   usePluginTranslator,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
+  buildBackendInstallPrompt,
   buildProjectWorkspaceSuggestions,
+  formatBackendCommitLabel,
+  formatDefaultShellLabel,
   formatEnvTextError,
   formatErrorMessage,
   formatLineTextError,
   formatPresetModelsText,
-  formatTmuxVersionBadge,
+  isProbeBlocked,
+  isProbeInstallable,
+  resolveBackendBadgeLabel,
   normalizeClientWorkspaceCwd,
   parseEnvText,
   parsePersistedModelByPreset,
@@ -57,6 +66,8 @@ import {
   parseProbeNodeResult,
   parseRecentWorkspacesResult,
   recordRecentCwd,
+  resolveDefaultProfileId,
+  resolveIsWindowsNode,
   resolvePresetIcon,
   type CreateTerminalInput,
   type TerminalCreateResult,
@@ -67,6 +78,7 @@ import {
   type TerminalSession,
   type TerminalStatusStrategy,
 } from './types.ts'
+import { copyTextPreservingFocus } from './clipboard-links.ts'
 import { buildNodeDisplayNames } from './live-docs.ts'
 
 const MODEL_DEFAULT_SENTINEL = '__default__'
@@ -94,6 +106,130 @@ function splitTrimmedLines(text: string): string[] {
     .split('\n')
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
+}
+
+// ---------------------------------------------------------------------------
+// Shared backend status & install-guidance blocks (CreateTerminalDrawer + NodeTerminalsSection)
+// ---------------------------------------------------------------------------
+
+/** Backend identity badges: backend + version, commit, default shell, arch and platform (mono, zero emoji). */
+export function TerminalBackendBadges({
+  probe,
+  showPlatform = true,
+}: {
+  probe: TerminalProbeNodeResult
+  showPlatform?: boolean
+}): ReactNode {
+  const locale = usePluginLocale()
+  const t = usePluginTranslator()
+  const blocked = isProbeBlocked(probe)
+  // Identity badges (commit / shell / arch) describe a backend the node actually has; an unsupported
+  // platform has none, so only the status badge and the platform are shown — never a stray version hash.
+  const showIdentity = probe.capabilities.supported
+  const commit = showIdentity ? formatBackendCommitLabel(probe.capabilities.buildCommit) : undefined
+  const shell = showIdentity ? formatDefaultShellLabel(probe.capabilities.defaultShell) : undefined
+  return (
+    <div className="flex-row-sm flex-wrap" data-testid="terminal-backend-badges">
+      <Badge tone={blocked ? 'warn' : 'ok'} icon={blocked ? 'alert-triangle' : 'check-circle'} mono={probe.capabilities.available}>
+        {resolveBackendBadgeLabel(probe, locale)}
+      </Badge>
+      {commit !== undefined ? (
+        <Badge tone="neutral" mono title={`${probe.capabilities.backend} commit ${probe.capabilities.buildCommit}`}>
+          {t(TERMINAL_COPY.backendBuildCommit)} {commit}
+        </Badge>
+      ) : null}
+      {shell !== undefined ? (
+        <Badge tone="neutral" mono title={`${t(TERMINAL_COPY.backendDefaultShell)}: ${probe.capabilities.defaultShell}`}>
+          {shell}
+        </Badge>
+      ) : null}
+      {showIdentity && probe.capabilities.arch ? (
+        <Badge tone="neutral" mono title={t(TERMINAL_COPY.backendArch)}>
+          {probe.capabilities.arch}
+        </Badge>
+      ) : null}
+      {showPlatform && probe.capabilities.platform ? (
+        <Badge tone="neutral" mono>
+          {probe.capabilities.platform}
+        </Badge>
+      ) : null}
+    </div>
+  )
+}
+
+/**
+ * Two quick actions for a blocked backend: "Ask assistant to install" opens a standby conversation bound
+ * to the target node with the structured install guide prefilled (idempotent via `dedupeToken`), and
+ * "Copy install guide" puts the same guide on the clipboard.
+ */
+export function TerminalBackendInstallActions({
+  nodeId,
+  probe,
+  onCopied,
+}: {
+  nodeId: string
+  probe: TerminalProbeNodeResult
+  onCopied?: () => void
+}): ReactNode {
+  const ctx = usePluginContext()
+  const profiles = useHostProfiles()
+  const t = usePluginTranslator()
+  const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const handleAsk = useCallback(() => {
+    const installPrompt = buildBackendInstallPrompt(probe)
+    ctx.openAgentStandby(resolveDefaultProfileId(profiles), {
+      split: true,
+      nodeId,
+      appendText: installPrompt,
+      dedupeToken: `terminal-install:${nodeId}:${probe.capabilities.backend}:${probe.capabilities.status}`,
+    })
+  }, [ctx, profiles, nodeId, probe])
+
+  const handleCopy = useCallback(() => {
+    void copyTextPreservingFocus(buildBackendInstallPrompt(probe)).then((ok) => {
+      setCopied(ok ? 'copied' : 'failed')
+      if (ok) onCopied?.()
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied('idle')
+      }, 2000)
+    })
+  }, [probe, onCopied])
+
+  return (
+    <Stack gap="xs">
+      <div className="flex-row-sm flex-wrap" data-testid="terminal-backend-install-actions">
+        <Button
+          variant="secondary"
+          size="xs"
+          icon="bot"
+          disabled={!isProbeInstallable(probe)}
+          onClick={handleAsk}
+        >
+          {t(TERMINAL_COPY.askAssistantInstall)}
+        </Button>
+        <Button
+          variant="ghost"
+          size="xs"
+          icon={copied === 'copied' ? 'check' : 'copy'}
+          disabled={!isProbeInstallable(probe)}
+          onClick={handleCopy}
+        >
+          {copied === 'copied' ? t(TERMINAL_COPY.installGuideCopied) : t(TERMINAL_COPY.copyInstallGuide)}
+        </Button>
+      </div>
+      {copied === 'failed' ? <HelperText>{t(TERMINAL_COPY.installGuideCopyFailed)}</HelperText> : null}
+    </Stack>
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -453,8 +589,13 @@ export function CreateTerminalDrawer({
         ? ''
         : modelChoice.trim()
 
-  const nodeBlocked = probeResult !== null && (!probeResult.capabilities.supported || !probeResult.capabilities.available)
+  const nodeBlocked = probeResult !== null && isProbeBlocked(probeResult)
+  const installable = probeResult !== null && isProbeInstallable(probeResult)
   const canCreate = !submitting && nodeId.trim() !== '' && cwd.trim() !== '' && !nodeBlocked
+  // Windows path conventions follow the selected node's host platform, then the probe's platform.
+  const isWindowsNode = resolveIsWindowsNode(nodes?.find((n) => n.id === nodeId)?.platform, probeResult)
+  const cwdPlaceholder = isWindowsNode ? t(TERMINAL_COPY.fieldCwdPlaceholderWindows) : t(TERMINAL_COPY.fieldCwdPlaceholder)
+  const cwdHint = isWindowsNode ? t(TERMINAL_COPY.fieldCwdHintWindows) : t(TERMINAL_COPY.fieldCwdHintPosix)
 
   const handleSubmit = async (): Promise<void> => {
     if (!canCreate) return
@@ -563,44 +704,51 @@ export function CreateTerminalDrawer({
                 </div>
               </Stack>
             </Callout>
-          ) : nodeBlocked ? (
-            <Callout tone="err" title={t(TERMINAL_COPY.tmuxUnavailable)}>
-              <Stack gap="xs">
-                <span>{probeResult?.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}</span>
-                <div>
-                  <Button
-                    variant="inline"
-                    size="xs"
-                    icon="refresh-cw"
-                    onClick={() => void runProbe(nodeId, true)}
-                  >
-                    {t(TERMINAL_COPY.reprobe)}
-                  </Button>
-                </div>
-              </Stack>
-            </Callout>
-          ) : probeResult !== null ? (
-            <div className="flex-row-sm flex-wrap">
-              <Badge tone="ok" icon="check-circle">
-                {probeResult.capabilities.version
-                  ? formatTmuxVersionBadge(probeResult.capabilities.version)
-                  : t(TERMINAL_COPY.tmuxReady)}
-              </Badge>
-              {probeResult.capabilities.platform ? (
-                <Badge tone="neutral" mono>
-                  {probeResult.capabilities.platform}
-                </Badge>
-              ) : null}
+          ) : nodeBlocked && probeResult !== null ? (
+            <div data-testid="terminal-backend-blocked">
+              <Callout tone="err" title={t(TERMINAL_COPY.installBlockedTitle)}>
+                <Stack gap="xs">
+                  {/* Install guidance only makes sense when the platform is supported and the backend is
+                      missing / incompatible; an unsupported platform or a failed probe just reports why. */}
+                  {installable ? (
+                    <span>
+                      {probeResult.capabilities.backend === 'psmux'
+                        ? t(TERMINAL_COPY.installBlockedDescPsmux)
+                        : t(TERMINAL_COPY.installBlockedDescTmux)}
+                    </span>
+                  ) : null}
+                  <TerminalBackendBadges probe={probeResult} />
+                  <span className="term-backend-diagnostic">
+                    {probeResult.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}
+                  </span>
+                  {installable && probeResult.capabilities.installHint ? (
+                    <HelperText>{probeResult.capabilities.installHint}</HelperText>
+                  ) : null}
+                  {installable ? <TerminalBackendInstallActions nodeId={nodeId} probe={probeResult} /> : null}
+                  <div>
+                    <Button
+                      variant="inline"
+                      size="xs"
+                      icon="refresh-cw"
+                      onClick={() => void runProbe(nodeId, true)}
+                    >
+                      {t(TERMINAL_COPY.reprobe)}
+                    </Button>
+                  </div>
+                </Stack>
+              </Callout>
             </div>
+          ) : probeResult !== null ? (
+            <TerminalBackendBadges probe={probeResult} />
           ) : null}
 
-          <Field label={t(TERMINAL_COPY.fieldCwd)} required>
+          <Field label={t(TERMINAL_COPY.fieldCwd)} required hint={cwdHint}>
             <Stack gap="xs">
               <DirectoryInput
                 nodeId={nodeId}
                 value={cwd}
                 onChange={setCwd}
-                placeholder={t(TERMINAL_COPY.fieldCwdPlaceholder)}
+                placeholder={cwdPlaceholder}
                 disabled={submitting}
                 inline={inline}
                 locale={locale}

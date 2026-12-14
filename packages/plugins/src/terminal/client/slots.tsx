@@ -43,7 +43,8 @@ import {
   TERMINAL_MOBILE_FONT_SIZE_KEY,
   buildTerminalScreenTarget,
   formatErrorMessage,
-  formatTmuxVersionBadge,
+  isProbeBlocked,
+  isProbeInstallable,
   parsePersistedBoolean,
   parsePersistedFontSize,
   parsePersistedKeybarVisibility,
@@ -59,12 +60,13 @@ import {
   type TerminalThemeMode,
 } from './types.ts'
 import { useTerminalList, useTerminalLiveDocs } from './live-docs.ts'
+import { TerminalBackendBadges, TerminalBackendInstallActions } from './TerminalDrawers.tsx'
 
 /** Slots and the settings panel never hydrate `list` runtime details; live `summary` is their only runtime source. */
 const NO_RUNTIME_DETAILS: ReadonlyMap<string, TerminalRuntimeDetail> = new Map()
 
 function isNodeBlocked(probe: TerminalProbeNodeResult | null): boolean {
-  return probe !== null && (!probe.capabilities.supported || !probe.capabilities.available)
+  return probe !== null && isProbeBlocked(probe)
 }
 
 export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
@@ -127,6 +129,8 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
     [sessions, summaryById, props.nodeId, props.isLocal, props.isOnline],
   )
 
+  const availablePresets = useMemo(() => probe?.presets.filter((p) => p.available) ?? [], [probe])
+
   if (props.isNew) return null
 
   return (
@@ -178,24 +182,35 @@ export function NodeTerminalsSection(props: NodeDetailSlotProps): ReactNode {
             <span>{probeError}</span>
           </Callout>
         ) : probe !== null ? (
-          <div className="flex-row-sm flex-wrap">
-            <Badge tone={isNodeBlocked(probe) ? 'warn' : 'ok'} icon={isNodeBlocked(probe) ? 'alert-triangle' : 'check-circle'}>
-              {!probe.capabilities.supported
-                ? t(TERMINAL_COPY.platformUnsupported)
-                : probe.capabilities.available
-                  ? probe.capabilities.version
-                    ? formatTmuxVersionBadge(probe.capabilities.version)
-                    : t(TERMINAL_COPY.tmuxReady)
-                  : t(TERMINAL_COPY.tmuxUnavailable)}
-            </Badge>
-            {probe.presets
-              .filter((p) => p.available)
-              .map((p) => (
-                <Badge key={p.id} tone="neutral" mono>
-                  {p.id}
-                </Badge>
-              ))}
-          </div>
+          <Stack gap="xs">
+            <TerminalBackendBadges probe={probe} showPlatform={false} />
+            {isNodeBlocked(probe) ? (
+              <>
+                <span className="term-backend-diagnostic">
+                  {probe.capabilities.errorMessage ?? t(TERMINAL_COPY.nodeUnsupported)}
+                </span>
+                {/* Install guidance only applies to a supported platform with a missing / incompatible backend;
+                    an unsupported platform or failed probe just reports why. */}
+                {isProbeInstallable(probe) ? (
+                  <>
+                    {probe.capabilities.installHint ? (
+                      <HelperText className="term-backend-diagnostic">{probe.capabilities.installHint}</HelperText>
+                    ) : null}
+                    <TerminalBackendInstallActions nodeId={props.nodeId} probe={probe} />
+                  </>
+                ) : null}
+              </>
+            ) : null}
+            {availablePresets.length > 0 ? (
+              <div className="flex-row-sm flex-wrap">
+                {availablePresets.map((p) => (
+                  <Badge key={p.id} tone="neutral" mono>
+                    {p.id}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+          </Stack>
         ) : null}
 
         {nodeTerminals.length === 0 ? (
