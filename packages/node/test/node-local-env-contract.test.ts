@@ -527,14 +527,16 @@ test('getShellEnv(unsetEnv): prunes the inherited baseline (exact + glob, case r
   const other = 'HELMX_TEST_GETSHELLENV_OTHER';
   const saved = new Map<string, string | undefined>([
     [upper, process.env[upper]],
-    [lower, process.env[lower]],
     [glob, process.env[glob]],
     [other, process.env[other]],
   ]);
+  const savedLower = process.platform === 'win32' ? undefined : process.env[lower];
   process.env[upper] = 'host-upper';
-  process.env[lower] = 'host-lower';
   process.env[glob] = 'host-glob';
   process.env[other] = 'host-other';
+  // The win32 `process.env` proxy is case-insensitive: a lowercase twin cannot coexist with the uppercase
+  // entry (assigning it would overwrite the uppercase value), so the twin is only materialised on POSIX hosts.
+  if (process.platform !== 'win32') process.env[lower] = 'host-lower';
   try {
     const pick = (env: Record<string, string>, key: string): string | null => {
       const found = Object.keys(env).find((k) => (process.platform === 'win32' ? k.toUpperCase() === key.toUpperCase() : k === key));
@@ -550,7 +552,9 @@ test('getShellEnv(unsetEnv): prunes the inherited baseline (exact + glob, case r
       { unsetEnv: [upper, 'HELMX_TEST_GETSHELLENV_GLOB_*'] },
     );
     assert.equal(pick(posix, upper), 'explicit', 'extraEnv is overlaid after unsetEnv and wins');
-    assert.equal(pick(posix, lower), 'host-lower');
+    // On a win32 host the lowercase lookup resolves to the uppercase key (case-insensitive proxy), which the
+    // prune removed from the baseline and extraEnv then re-set.
+    assert.equal(pick(posix, lower), process.platform === 'win32' ? 'explicit' : 'host-lower');
     assert.equal(pick(posix, glob), null);
     assert.equal(pick(posix, other), 'host-other');
     assert.equal(pick(posix, 'HELMX_HUB_URL'), 'http://hub');
@@ -586,6 +590,11 @@ test('getShellEnv(unsetEnv): prunes the inherited baseline (exact + glob, case r
     for (const [key, value] of saved) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
+    }
+    // Only POSIX hosts ever carried the lowercase twin (see above), so only they restore it.
+    if (process.platform !== 'win32') {
+      if (savedLower === undefined) delete process.env[lower];
+      else process.env[lower] = savedLower;
     }
   }
 });
