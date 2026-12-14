@@ -81,7 +81,7 @@
 .dock-tray-frontline {
   flex: 0 100 auto;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);
@@ -91,7 +91,7 @@
 .dock-tray-count {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-secondary);
@@ -181,7 +181,7 @@ button.dock-tray-row-clickable:focus-visible {
   font-weight: 500;
   color: var(--fg);
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   min-width: 0;
 }
@@ -200,7 +200,7 @@ button.dock-tray-row-clickable:focus-visible {
 .dock-tray-row-live {
   flex: 1 100 0%;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);

@@ -21,7 +21,8 @@
  *      (use `ctx.ui.command` + `usePluginCommand` or container-level `onKeyDown`; narrow opt-out requires
  *      `// helmx-hygiene-allow(no-raw-global-keydown-in-plugin): <reason>` on the same or preceding line);
  *   9. `hover-media-gate`: `:hover` CSS rule outside `@media (hover: hover)` or `@media (hover: none)` forbidden;
- *  10. `focus-ring-erasure`: `:focus-visible` CSS rule erasing both `outline` and `box-shadow` without explicit focus border/ring or stylesheet delegation forbidden.
+ *  10. `focus-ring-erasure`: `:focus-visible` CSS rule erasing both `outline` and `box-shadow` without explicit focus border/ring or stylesheet delegation forbidden;
+ *  11. `ellipsis-vertical-clip`: single-line `text-overflow: ellipsis` CSS rule using vertical clipping (`overflow: hidden`, `overflow-x: hidden`, `overflow-y: hidden/clip`), omitting `min-width` with `overflow-x: clip`, or setting tight unitless/em `line-height < 1.35` forbidden.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -40,7 +41,8 @@ export type PluginUiHygieneRule =
   | 'no-unconditional-keydown-stop'
   | 'no-raw-global-keydown-in-plugin'
   | 'hover-media-gate'
-  | 'focus-ring-erasure';
+  | 'focus-ring-erasure'
+  | 'ellipsis-vertical-clip';
 
 export interface PluginUiHygieneViolation {
   file: string;
@@ -81,6 +83,104 @@ const CSS_STRING_RE = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
 const ZERO_LENGTH_RE = /^0(?:[a-z%]+)?$/i;
 const BORDER_PROP_RE = /^border(?:-(?:top|right|bottom|left|inline|block)(?:-(?:start|end))?)?(?:-color)?$/;
 const FOCUS_TOKEN_RE = /--(?:border-focus|accent|focus-ring-soft)\b/;
+const UNITLESS_OR_EM_RE = /^(\d+(?:\.\d+)?)(?:em)?$/i;
+const MIN_SINGLE_LINE_ELLIPSIS_LINE_HEIGHT = 1.35;
+
+function stripImportant(value: string): string {
+  return value.replace(/\s*!important\s*$/i, '').trim();
+}
+
+function checkEllipsisVerticalClip(
+  filePath: string,
+  line: number,
+  selector: string,
+  rule: Rule,
+  violations: PluginUiHygieneViolation[],
+): void {
+  let hasEllipsis = false;
+  let hasLineClamp = false;
+  let hasOverflowDecl = false;
+  let overflowX: string | undefined;
+  let overflowY: string | undefined;
+  let hasMinWidth = false;
+  let tightLineHeight: string | undefined;
+
+  for (const child of rule.nodes) {
+    if (child.type !== 'decl') continue;
+    const prop = child.prop.trim().toLowerCase();
+    const cleanVal = stripImportant(child.value);
+    if (prop === '' || cleanVal === '') continue;
+    const valLower = cleanVal.toLowerCase();
+
+    if (prop === 'text-overflow') {
+      hasEllipsis = /\bellipsis\b/.test(valLower);
+    } else if (prop === '-webkit-line-clamp' || prop === 'line-clamp') {
+      hasLineClamp = valLower !== 'none' && valLower !== '0';
+    } else if (prop === 'overflow') {
+      hasOverflowDecl = true;
+      const parts = valLower.split(/\s+/).filter(Boolean);
+      if (parts.length === 1) {
+        overflowX = parts[0];
+        overflowY = parts[0];
+      } else if (parts.length >= 2) {
+        overflowX = parts[0];
+        overflowY = parts[1];
+      }
+    } else if (prop === 'overflow-x' || prop === 'overflow-inline') {
+      hasOverflowDecl = true;
+      overflowX = valLower;
+    } else if (prop === 'overflow-y' || prop === 'overflow-block') {
+      hasOverflowDecl = true;
+      overflowY = valLower;
+    } else if (prop === 'min-width' || prop === 'min-inline-size') {
+      hasMinWidth = true;
+    } else if (prop === 'line-height') {
+      const m = UNITLESS_OR_EM_RE.exec(valLower);
+      if (m) {
+        const numeric = Number.parseFloat(m[1]!);
+        if (Number.isFinite(numeric) && numeric < MIN_SINGLE_LINE_ELLIPSIS_LINE_HEIGHT) {
+          tightLineHeight = cleanVal;
+        } else {
+          tightLineHeight = undefined;
+        }
+      } else {
+        tightLineHeight = undefined;
+      }
+    }
+  }
+
+  if (!hasEllipsis || hasLineClamp) return;
+
+  const shortSel = normalizeSelector(selector).slice(0, 120);
+  if (hasOverflowDecl) {
+    const clipsVertically = overflowY !== undefined && overflowY !== 'visible';
+    const invalidX = overflowX !== undefined && overflowX !== 'clip';
+    if (clipsVertically || invalidX) {
+      violations.push({
+        file: filePath,
+        line,
+        rule: 'ellipsis-vertical-clip',
+        message: `single-line text-overflow: ellipsis must clip horizontally only with "overflow-x: clip" and "min-width: 0" (never "overflow: hidden", "overflow-x: hidden", or "overflow-y: hidden") so ascenders/descenders are not clipped: ${shortSel}`,
+      });
+    } else if (overflowX === 'clip' && !hasMinWidth) {
+      violations.push({
+        file: filePath,
+        line,
+        rule: 'ellipsis-vertical-clip',
+        message: `single-line text-overflow: ellipsis with "overflow-x: clip" must declare "min-width" (e.g. "min-width: 0") so flex/grid items can shrink: ${shortSel}`,
+      });
+    }
+  }
+
+  if (tightLineHeight !== undefined) {
+    violations.push({
+      file: filePath,
+      line,
+      rule: 'ellipsis-vertical-clip',
+      message: `single-line text-overflow: ellipsis must not set tight line-height (${tightLineHeight} < ${MIN_SINGLE_LINE_ELLIPSIS_LINE_HEIGHT}); use >= ${MIN_SINGLE_LINE_ELLIPSIS_LINE_HEIGHT} or normal: ${shortSel}`,
+    });
+  }
+}
 
 function hoverMediaGate(params: string, splitComma: (value: string) => string[]): 'hover' | 'none' | null {
   const branches = splitComma(params).filter((b) => b !== '');
@@ -258,6 +358,9 @@ export function scanPluginCssUiHygiene(filePath: string, css: string): PluginUiH
         rule: 'hover-media-gate',
         message: `":hover" rule must sit inside @media (hover: hover) or @media (hover: none): ${normalizeSelector(selector).slice(0, 120)}`,
       });
+    }
+    if (selector !== '') {
+      checkEllipsisVerticalClip(filePath, line, selector, rule, violations);
     }
 
     analyzed.push({

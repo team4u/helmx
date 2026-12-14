@@ -1,7 +1,7 @@
 /* builtin:plan plugin-specific styles (.plan-* prefix; primitives & tokens inherited from host). */
 
 /* ---- Composer toolbar pill ---- */
-.plan-toolbar-btn-label { overflow: hidden; text-overflow: ellipsis; }
+.plan-toolbar-btn-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .plan-toolbar-btn-close { opacity: 0.65; transition: opacity var(--dur-fast) ease; }
 @media (hover: hover) {
   .plan-toolbar-btn:hover:not(:disabled) .plan-toolbar-btn-close { opacity: 1; }

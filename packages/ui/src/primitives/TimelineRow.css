@@ -154,7 +154,7 @@
   align-items: center;
   gap: var(--timeline-row-gap);
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   white-space: nowrap;
   color: var(--fg-muted);
   font-family: var(--font-mono);
@@ -165,7 +165,7 @@
 .helmx-timeline-row-summary {
   flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--fg-muted);

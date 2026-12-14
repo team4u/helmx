@@ -416,7 +416,8 @@ test('PreviewModalShell 分流文档工具条与纯媒体顶栏、锁定标题�
 
       const ts = getComputedStyle(titleEl)
       assert.equal(ts.display, 'block')
-      assert.equal(ts.overflow, 'hidden')
+      assert.equal(ts.overflowX, 'clip')
+      assert.notEqual(ts.overflowY, 'hidden')
       assert.equal(ts.textOverflow, 'ellipsis')
       assert.equal(ts.whiteSpace, 'nowrap')
       assert.equal(getComputedStyle(titleRow).flexWrap, 'nowrap')

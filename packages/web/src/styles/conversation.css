@@ -17,7 +17,7 @@
   color: var(--fg-muted);
   font-size: 11px;
   white-space: nowrap;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
 }
 .pane-fork-link,
@@ -31,7 +31,7 @@
 .pane-more-item-label svg { flex-shrink: 0; }
 .pane-parent-link > span,
 .pane-fork-link > span,
-.pane-fork-deleted > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pane-fork-deleted > span { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 
 .pane-parent-link:focus-visible,
 .pane-fork-link:focus-visible { outline: none; color: var(--fg); border-radius: var(--radius-xs); box-shadow: 0 0 0 1px var(--border-focus); }
@@ -47,7 +47,7 @@
   border: none;
   padding: 0;
   max-width: 320px;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: default;
@@ -76,7 +76,7 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: inherit;
@@ -159,7 +159,7 @@
 .artifact-spill-section { display: flex; flex-direction: column; gap: 8px; }
 .artifact-spill-section { border-top: 1px solid var(--border); padding-top: 10px; }
 .artifact-section-head { display: flex; align-items: center; gap: 6px; padding: 0 2px; }
-.artifact-section-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-section-title { font-size: 12px; font-weight: 600; color: var(--fg-secondary); min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-turn-badge { font-size: 10.5px; }
 .artifact-related-groups { display: flex; flex-direction: column; gap: 10px; }
 .artifact-related-group { display: flex; flex-direction: column; gap: 6px; }
@@ -181,7 +181,7 @@
 .artifact-thumb-compact { width: 24px; height: 24px; }
 .artifact-thumb-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .artifact-format { color: var(--fg-secondary); }
-.artifact-mime { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.artifact-mime { max-width: 140px; min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-spill-toggle {
   width: 100%;
   display: flex;
@@ -269,7 +269,7 @@
 @media (hover: hover) {
   .timeline-starter-btn:hover { background: var(--nav-active-bg); border-color: var(--fg-muted); }
 }
-.timeline-starter-btn .timeline-starter-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.timeline-starter-btn .timeline-starter-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
 .timeline-starter-slot-count {
   display: inline-flex;
   align-items: center;

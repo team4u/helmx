@@ -399,14 +399,13 @@
   color: var(--fg-secondary);
 }
 
-/* 省略号依赖 overflow: hidden，行盒必须覆盖字体自然高度（ ascent + descent > 1em），
-   否则继承 trigger 的 line-height: 1 会裁掉 q/y 下伸部与括号底部 */
+/* 省略号依赖水平裁切，使用 overflow-x: clip 避免纵轴裁掉 q/y 下伸部与括号底部 */
 .helmx-tab-strip-label,
 .helmx-tab-strip-compact-label,
 .helmx-tab-strip-popover-group-label,
 .helmx-tab-strip-popover-label {
   min-width: 0;
-  overflow: hidden;
+  overflow-x: clip;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

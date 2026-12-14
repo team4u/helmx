@@ -6,7 +6,7 @@
 > - **核心速览**：
 >   - **Quiet Surface 单一真源**：CSS 固定 6 层 `@layer`；零 Emoji（统一 `HelmxIcon`）；三档高度 `32/28/22px`、`Button` 5 变体默认 `secondary`；全仓禁原生 `<select>` 与手写浮层。
 >   - **精确三类弹窗 + 3 档阅读标尺**：区分 URL 持久化弹窗（产物/工作区文件）、瞬态 `ActiveModal`（Omnibox/快捷键/更新日志）与局部 `<ModalDialog>`（目录选择器/图片灯箱）。
->   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；5 项键盘/焦点静态门禁（`focus-ring-erasure`、`no-positive-tabindex`、`no-nested-interactive`、`no-unconditional-keydown-stop`、`no-raw-global-keydown-in-plugin`）在 `pnpm check:hygiene` 与 `helmx plugins doctor` 双端 1:1 强制拦截；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
+>   - **工程硬门禁**：所有 `:hover` 必须包在 `@media (hover: hover)` 内；6 项静态门禁（`focus-ring-erasure`、`ellipsis-vertical-clip`、`no-positive-tabindex`、`no-nested-interactive`、`no-unconditional-keydown-stop`、`no-raw-global-keydown-in-plugin`）在 `pnpm check:hygiene` 与 `helmx plugins doctor` 双端 1:1 强制拦截；单行文本省略统一用 `.truncate` 或 `overflow-x: clip; min-width: 0; white-space: nowrap; text-overflow: ellipsis`（禁 `overflow: hidden` 与 `< 1.35` 行高裁切字母上下伸部）；`.tsx` 严守 Fast Refresh 只导组件与 TS 类型；全量设置写用 `PUT`，局部修改用 `PATCH`。
 
 ---
 
