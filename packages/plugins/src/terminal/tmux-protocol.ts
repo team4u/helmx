@@ -331,6 +331,9 @@ export class TmuxControlParser {
 
     const line = stripTrailingCr(rawLine)
     const text = utf8Decoder.decode(line)
+    // psmux opens the attach stream with a bare `\n` and may emit blank lines between notifications;
+    // outside a block they carry no meaning and must neither reach the command queue nor raise an event.
+    if (text.length === 0) return
 
     if (text.startsWith('%begin ')) {
       const header = parseBlockDirective(text, '%begin')
