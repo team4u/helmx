@@ -28,6 +28,7 @@ import {
 import { BUILTIN_TERMINAL_PRESETS } from '../src/terminal/presets.js'
 import { cleanupDir, makeTempDir } from './helpers/plugin-test-env.js'
 import {
+  FakeChannelClient,
   FakePipeHandle,
   createMemoryDoc,
   createTestTerminalManager,
@@ -443,6 +444,107 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(pipe.writtenCommands.length, 0)
     } finally {
       await manager.stop()
+    }
+  })
+
+  it('auto-retries transient initial openPipeProcess failures with backoff until attach succeeds, while stopping on permanent config/version errors', async () => {
+    let openAttempts = 0
+    let seq = 1
+    const { provider } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      readTextFileTail: async () => 'transient startup race',
+      onOpenPipe: () => {
+        openAttempts += 1
+        if (openAttempts === 1) {
+          throw new HelmxError('node_pipe_open_failed', 'psmux server still warming up', 502)
+        }
+        return new FakePipeHandle((cmdLine, p) => {
+          const s = seq++
+          if (cmdLine.startsWith('display-message')) {
+            p.pushStdout(tmuxCmdReply(s, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+            return
+          }
+          if (cmdLine.startsWith('capture-pane')) {
+            p.pushStdout(tmuxCmdReply(s, 'PS C:\\work> '))
+            return
+          }
+          p.pushStdout(tmuxCmdReply(s, ''))
+        })
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'winretry01',
+      reconnectBackoffMs: [20, 40],
+    })
+    await manager.start()
+    try {
+      // 1. Initial attach fails transiently during create -> marked error, then auto-recovers on backoff retry without node.changed/restart
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(openAttempts, 1)
+      assert.equal(created.item.processState, 'error')
+
+      await waitForCondition(() => {
+        const item = manager.list({ nodeId: 'win-1' }).items.find((x) => x.id === created.item.id)
+        return openAttempts >= 2 && item?.processState === 'running' && item.errorMessage === undefined
+      }, 2_000)
+
+      // Attached WS client hydrates cleanly on the auto-recovered pipe
+      const client = new FakeChannelClient()
+      manager.attachClient(created.item.id, client)
+      await waitForCondition(
+        () => client.jsonMessages.some((m) => m.type === 'status' && m.phase === 'ready'),
+        2_000,
+      )
+    } finally {
+      await manager.stop()
+    }
+
+    // 2. Permanent version/capability errors must NOT enter an infinite retry loop
+    let permanentAttempts = 0
+    const { provider: permProvider } = makeFakeTmuxProvider({
+      nodes: { 'win-perm': { id: 'win-perm', online: true, platform: 'win32' } },
+      onOpenPipe: () => {
+        permanentAttempts += 1
+        throw new HelmxError('terminal_psmux_incompatible', 'psmux build rejected by whitelist', 409)
+      },
+    })
+    const permActor = new TerminalActor({
+      session: {
+        id: 'term-perm-1',
+        nodeId: 'win-perm',
+        cwd: 'C:\\work',
+        title: 'Permanent Fail',
+        presetId: 'shell',
+        tmuxSessionName: 'term_perm1',
+        ownerId: 'winperm01',
+        generation: 1,
+        createdAt: 1_000,
+        desiredState: 'open',
+      },
+      preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell'),
+      capabilities: makeNodeTmuxCapabilities({ platform: 'win32', backend: 'psmux' }),
+      adapter: PsmuxAdapter,
+      runtimeContext: makeWindowsRuntimeContext(),
+      provider: permProvider,
+      reconnectBackoffMs: [15, 15],
+      onStateChange: () => undefined,
+      onClientCountChange: () => undefined,
+    })
+    try {
+      await assert.rejects(permActor.attach(), isHelmxError('terminal_psmux_incompatible', 409))
+      // Wait well past 2 backoff windows (15ms + 15ms) and verify no extra retry was scheduled
+      await new Promise<void>((r) => setTimeout(r, 80))
+      assert.equal(permanentAttempts, 1)
+    } finally {
+      permActor.dispose()
     }
   })
 

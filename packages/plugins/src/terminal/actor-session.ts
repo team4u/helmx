@@ -86,6 +86,34 @@ const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const MAX_PENDING_TERMINAL_INPUTS = 128
 
+/**
+ * Permanent configuration / capability / version errors that will not self-heal on a blind timer retry;
+ * retrying only makes sense after the user fixes the node or a `node.changed` event triggers reconcile.
+ */
+const NON_RETRYABLE_ATTACH_ERROR_CODES: ReadonlySet<string> = new Set([
+  'validation_error',
+  'not_found',
+  'not_supported',
+  'node_capability_unsupported',
+  'node_offline',
+  'path_outside_workspace',
+  'terminal_platform_unsupported',
+  'terminal_tmux_unavailable',
+  'terminal_psmux_unavailable',
+  'terminal_psmux_incompatible',
+  'terminal_psmux_config_failed',
+])
+
+function isRetryableAttachError(err: unknown): boolean {
+  if (err instanceof HelmxError) {
+    if (NON_RETRYABLE_ATTACH_ERROR_CODES.has(err.code)) return false
+    if (err.status >= 400 && err.status < 500 && err.status !== 408 && err.status !== 409 && err.status !== 429) {
+      return false
+    }
+  }
+  return true
+}
+
 type ActorTimerSlot =
   | 'resize'
   | 'reconnect'
@@ -421,37 +449,49 @@ export class TerminalActor {
       return
     }
 
-    if (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
-      const ensured = await this.#ensureRuntimeContext()
-      if (this.#disposed) return
-      if (ensured !== undefined) {
-        if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
-        this.#runtimeContext = ensured.runtimeContext
-        this.#adapter = ensured.adapter
+    let pipe: TerminalPipeHandle
+    try {
+      if (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
+        const ensured = await this.#ensureRuntimeContext()
+        if (this.#disposed) return
+        if (ensured !== undefined) {
+          if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
+          this.#runtimeContext = ensured.runtimeContext
+          this.#adapter = ensured.adapter
+        }
       }
-    }
 
-    const args = this.#adapter.buildControlAttachArgs(
-      this.#runtimeContext,
-      this.#session.ownerId,
-      this.#session.tmuxSessionName,
-      {
-        pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
-      },
-    )
-    const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
-    const attachCwd =
-      this.#runtimeContext.platform === 'win32' && this.#runtimeContext.dataDir !== undefined
-        ? this.#runtimeContext.dataDir
-        : this.#session.cwd
-    const pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
-      command: this.#runtimeContext.binaryPath,
-      args,
-      cwd: attachCwd,
-      ...(Object.keys(execEnv.env).length > 0 ? { env: execEnv.env } : {}),
-      ...(execEnv.unsetEnv.length > 0 ? { unsetEnv: execEnv.unsetEnv } : {}),
-      detachable: true,
-    })
+      const args = this.#adapter.buildControlAttachArgs(
+        this.#runtimeContext,
+        this.#session.ownerId,
+        this.#session.tmuxSessionName,
+        {
+          pauseAfterSec: this.#capabilities.supportsPauseAfter ? 5 : undefined,
+        },
+      )
+      const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
+      const attachCwd =
+        this.#runtimeContext.platform === 'win32' && this.#runtimeContext.dataDir !== undefined
+          ? this.#runtimeContext.dataDir
+          : this.#session.cwd
+      pipe = await this.#provider.openPipeProcess(this.#session.nodeId, {
+        command: this.#runtimeContext.binaryPath,
+        args,
+        cwd: attachCwd,
+        ...(Object.keys(execEnv.env).length > 0 ? { env: execEnv.env } : {}),
+        ...(execEnv.unsetEnv.length > 0 ? { unsetEnv: execEnv.unsetEnv } : {}),
+        detachable: true,
+      })
+    } catch (err) {
+      if (!this.#disposed && this.#session.desiredState !== 'closing') {
+        if (err instanceof HelmxError && err.code === 'node_offline') {
+          this.#stateMachine.setProcessState('offline')
+        } else if (isRetryableAttachError(err) && this.#provider.getNodeInfo(this.#session.nodeId)?.online) {
+          this.#scheduleReconnect()
+        }
+      }
+      throw err
+    }
 
     if (this.#disposed) {
       pipe.exited.catch(() => undefined)
@@ -536,8 +576,10 @@ export class TerminalActor {
     this.#setTimer('reconnect', delay, () => {
       if (this.#disposed || this.#pipe !== undefined) return
       if (!this.#provider.getNodeInfo(this.#session.nodeId)?.online) return
-      void this.attach().catch(() => {
-        if (!this.#disposed && this.#pipe === undefined) this.#scheduleReconnect()
+      void this.attach().catch((err) => {
+        if (!this.#disposed && this.#pipe === undefined && isRetryableAttachError(err)) {
+          this.#scheduleReconnect()
+        }
       })
     })
   }

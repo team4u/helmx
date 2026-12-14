@@ -988,7 +988,7 @@ export interface TerminalStateMachineOptions {
   onPendingIdleChange?: (active: boolean) => void
 }
 
-const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set(['starting', 'offline'])
+const RESUMABLE_PROCESS_STATES: ReadonlySet<TerminalProcessState> = new Set(['starting', 'offline', 'error'])
 type SmTimerSlot = 'debounce' | 'sendGrace' | 'oscProgress'
 
 export class TerminalStateMachine {
