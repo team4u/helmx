@@ -34,6 +34,14 @@ function getWorkerBaseline() {
 
 const baseline = getWorkerBaseline();
 
+/**
+ * Radix overlay teardown (FocusScope close auto-focus, DismissableLayer outside-click bookkeeping,
+ * Presence animation-fill reset) is scheduled through bare `setTimeout(…, 0)` calls that React `act()`
+ * does not own, and each drained callback may schedule the next one. Draining this many macrotask
+ * turns after every test covers the observed three-deep chain; the cost is ~1ms per turn in DOM workers.
+ */
+const RADIX_TEARDOWN_MACROTASK_TURNS = 3;
+
 function restoreEnvAndGlobals() {
   for (const key of Object.keys(process.env)) {
     if (!(key in baseline.env)) {
@@ -76,10 +84,17 @@ function clearBuiltinClientBuses() {
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   restoreEnvAndGlobals();
+  if (globalThis.window !== undefined && globalThis.document !== undefined) {
+    // Drain Radix teardown timers while this test's DOM is still mounted so they cannot fire into the
+    // next test (or, in a shared worker, into the next file) and steal focus or dismiss the next open.
+    for (let i = 0; i < RADIX_TEARDOWN_MACROTASK_TURNS; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
 });
 
 afterAll(async () => {

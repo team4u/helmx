@@ -2,7 +2,7 @@ import './helpers/register-happy-dom.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import type { ConversationEntry, ConversationSummary } from '@helmx/protocol'
-import { actClick, ensureHappyDom, flushMicrotasks, mountDomRoot } from './helpers/dom-harness.js'
+import { actClick, ensureHappyDom, flushMicrotasks, mountDomRoot, settle } from './helpers/dom-harness.js'
 import { makeConversation } from './helpers/fixtures.js'
 
 ensureHappyDom()
@@ -220,6 +220,9 @@ test('ConversationTimeline：含工具调用的多段回合，复制按钮只复
     assert.equal(copyBtn.getAttribute('aria-haspopup'), 'menu')
 
     const pickCopyMenuItem = async (label: string) => {
+      // Radix DismissableLayer schedules its outside-click bookkeeping through a bare `setTimeout(0)`;
+      // drain it before reopening so the stale callback cannot dismiss the freshly opened menu.
+      await settle()
       await act(async () => {
         copyBtn.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true }))
         await Promise.resolve()
