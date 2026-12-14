@@ -1808,4 +1808,111 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await slowTailManager.stop()
     }
   })
+
+  it('aborts Windows restart before respawn-pane and fallback new-session when probeEpoch invalidates to incompatible mid-canonicalize or mid-respawn', async () => {
+    const incompatiblePayload = makeWindowsProbeJson({
+      candidates: [
+        {
+          path: 'C:\\Program Files\\psmux\\psmux.exe',
+          source: 'path',
+          exists: true,
+          versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-01)',
+          exitCode: 0,
+          error: null,
+        },
+      ],
+    })
+
+    let probePayload = makeWindowsProbeJson()
+    let deferNextCanonicalize = false
+    let resolveDeferredCanon: ((val: string) => void) | undefined
+    let deferNextRespawn = false
+    let resolveDeferredRespawn: ((val: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
+
+    const { provider, execCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      canonicalizePath: async (_nodeId, targetPath) => {
+        if (deferNextCanonicalize) {
+          deferNextCanonicalize = false
+          return new Promise<string>((resolve) => {
+            resolveDeferredCanon = resolve
+          })
+        }
+        return `\\\\?\\${targetPath}`
+      },
+      onExec: async (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          return { stdout: probePayload, stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('respawn-pane') && deferNextRespawn) {
+          deferNextRespawn = false
+          return new Promise((resolve) => {
+            resolveDeferredRespawn = resolve
+          })
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winrst01' })
+    await manager.start()
+
+    try {
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+
+      // 1. Probe turns incompatible while restart() is awaiting canonicalizePath -> must abort BEFORE respawn-pane
+      deferNextCanonicalize = true
+      const restartPromise1 = manager.restart({ id: created.item.id })
+      await waitForCondition(() => resolveDeferredCanon !== undefined, 1_000)
+
+      probePayload = incompatiblePayload
+      const refreshed1 = await manager.probeNode({ nodeId: 'win-1', refresh: true })
+      assert.equal(refreshed1.capabilities.status, 'incompatible')
+
+      const respawnBefore1 = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane')).length
+      const spawnBefore1 = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length
+      resolveDeferredCanon!('\\\\?\\C:\\work')
+
+      await assert.rejects(restartPromise1, isHelmxError('terminal_psmux_incompatible', 409))
+      assert.equal(
+        execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('respawn-pane')).length,
+        respawnBefore1,
+        'must NOT execute respawn-pane with stale binary after mid-canonicalize invalidation',
+      )
+      assert.equal(
+        execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length,
+        spawnBefore1,
+      )
+
+      // 2. Restore ready probe, then invalidate to incompatible while respawn-pane is in flight and exits non-zero ->
+      //    must abort BEFORE fallback new-session!
+      probePayload = makeWindowsProbeJson()
+      const recovered = await manager.probeNode({ nodeId: 'win-1', refresh: true })
+      assert.equal(recovered.capabilities.status, 'ready')
+
+      deferNextRespawn = true
+      const restartPromise2 = manager.restart({ id: created.item.id })
+      await waitForCondition(() => resolveDeferredRespawn !== undefined, 1_000)
+
+      probePayload = incompatiblePayload
+      const refreshed2 = await manager.probeNode({ nodeId: 'win-1', refresh: true })
+      assert.equal(refreshed2.capabilities.status, 'incompatible')
+
+      const spawnBefore2 = execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length
+      resolveDeferredRespawn!({ stdout: '', stderr: 'can\'t find session', exitCode: 1 })
+
+      await assert.rejects(restartPromise2, isHelmxError('terminal_psmux_incompatible', 409))
+      assert.equal(
+        execCalls.filter((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')).length,
+        spawnBefore2,
+        'must NOT execute fallback new-session with stale binary after mid-respawn invalidation',
+      )
+    } finally {
+      await manager.stop()
+    }
+  })
 })

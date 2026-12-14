@@ -812,17 +812,7 @@ export class TerminalManager {
             }
           }
         }
-        if (this.#stopped || (this.#nodeProbeEpoch.get(nodeId) ?? 0) !== probeEpoch) {
-          const latestOnline = this.#provider.getNodeInfo(nodeId)?.online === true
-          throw new HelmxError(
-            latestOnline ? 'terminal_probe_stale' : 'node_offline',
-            latestOnline
-              ? `Terminal backend context on node '${nodeId}' was invalidated before session creation`
-              : `Compute node '${nodeId}' went offline before session creation`,
-            409,
-            { nodeId },
-          )
-        }
+        this.#assertProbeEpochFresh(nodeId, probeEpoch, 'session creation')
         const id = `term_${randomBytes(6).toString('hex')}`
         const ownerId = assertValidOwnerId(this.ownerId)
         const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
@@ -1249,7 +1239,7 @@ export class TerminalManager {
     return this.#locks.enqueue(`term:${input.id}`, async () => {
       const session = this.#resolveOpenSession(input.id, scope)
       this.#assertGeneration(session, input.expectedGeneration)
-      const { capabilities: caps, runtimeContext, adapter } = await this.#requireOnlineTerminalNode(
+      const { capabilities: caps, runtimeContext, adapter, probeEpoch } = await this.#requireOnlineTerminalNode(
         session.nodeId,
         false,
       )
@@ -1294,6 +1284,8 @@ export class TerminalManager {
         }
       }
 
+      this.#assertProbeEpochFresh(session.nodeId, probeEpoch, 'terminal restart')
+
       const respawnRes = await this.#execAdapter(
         session.nodeId,
         adapter,
@@ -1310,6 +1302,7 @@ export class TerminalManager {
       )
 
       if (respawnRes.exitCode !== 0) {
+        this.#assertProbeEpochFresh(session.nodeId, probeEpoch, 'terminal restart fallback')
         const recreateRes = await this.#execAdapter(
           session.nodeId,
           adapter,
@@ -1882,6 +1875,39 @@ export class TerminalManager {
         { id: session.id, expectedGeneration, currentGeneration: session.generation },
       )
     }
+  }
+
+  #assertProbeEpochFresh(nodeId: string, probeEpoch: number, phase: string): void {
+    if (!this.#stopped && (this.#nodeProbeEpoch.get(nodeId) ?? 0) === probeEpoch) return
+    const latestOnline = this.#provider.getNodeInfo(nodeId)?.online === true
+    if (!latestOnline) {
+      throw new HelmxError(
+        'node_offline',
+        `Compute node '${nodeId}' went offline before ${phase}`,
+        409,
+        { nodeId },
+      )
+    }
+    const latestInvalid = this.#lastInvalidProbe.get(nodeId)
+    if (latestInvalid !== undefined && latestInvalid.epoch === (this.#nodeProbeEpoch.get(nodeId) ?? 0)) {
+      const caps = latestInvalid.capabilities
+      const fallbackCode =
+        caps.backend === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable'
+      const errorCode = caps.errorCode ?? fallbackCode
+      const status = errorCode === 'terminal_platform_unsupported' ? 400 : 409
+      throw new HelmxError(
+        errorCode,
+        caps.errorMessage ?? `Terminal backend context on node '${nodeId}' became unavailable before ${phase}`,
+        status,
+        { nodeId, capabilities: caps },
+      )
+    }
+    throw new HelmxError(
+      'terminal_probe_stale',
+      `Terminal backend context on node '${nodeId}' was invalidated before ${phase}`,
+      409,
+      { nodeId },
+    )
   }
 
   #invalidateNodeRuntimeContext(nodeId: string, invalidCaps?: NodeTmuxCapabilities): number {
