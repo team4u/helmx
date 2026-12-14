@@ -42,10 +42,16 @@ import {
   TabsTrigger,
   TabStrip,
   Tooltip,
+  WORKING_SET_ROW_TRIGGER_SELECTOR,
+  WorkingSetActionBar,
+  WorkingSetControlRow,
+  WorkingSetGroupTrigger,
+  WorkingSetList,
+  WorkingSetRow,
+  WorkingSetSection,
   createNavigableItemHandlers,
   formatShortcutDisplay,
   isImeComposingEvent,
-  useArrowItemNavigation,
   useContextMenuTrigger,
   usePersistedState,
   useScreenSidebarHosted,
@@ -72,10 +78,7 @@ import {
   formatRelativeActivityTime,
   isPluginActive,
   parsePersistedCollapsedNodes,
-  parsePersistedRecentOpenedAt,
   parseTerminalListRuntimeDetails,
-  pruneRecentOpenedAt,
-  recordRecentOpenedAt,
   resolvePresetIcon,
   resolveTerminalRecencyTimestamp,
   resolveTerminalStatusPresentation,
@@ -151,7 +154,6 @@ interface SidebarListProps {
   onGroupByChange: (next: TerminalGroupBy) => void
   searchQuery: string
   onSearchChange: (q: string) => void
-  recentOpenedAt: Readonly<Record<string, number>>
   nodeNames: ReadonlyMap<string, string>
   nodeOnlineMap: ReadonlyMap<string, boolean>
   collapsedGroups: Readonly<Record<string, boolean>>
@@ -170,7 +172,7 @@ interface SidebarListProps {
 function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLElement): boolean {
   if (!(target instanceof Element)) return false
   const interactive = target.closest(
-    'button, a, input, select, textarea, [role="button"], [role="menuitem"], .term-sidebar-row-actions',
+    'button, a, input, select, textarea, [role="button"], [role="menuitem"], .helmx-working-set-row-actions',
   )
   return interactive !== null && interactive !== rowEl
 }
@@ -184,19 +186,6 @@ function findTerminalRowElement(container: HTMLElement | null, targetId: string)
   return null
 }
 
-function interleaveSidebarMeta(parts: ReactNode[]): ReactNode[] {
-  return parts.flatMap((part, index) =>
-    index === 0
-      ? [part]
-      : [
-          <span key={`sep-${index}`} className="term-sidebar-row-meta-sep" aria-hidden="true">
-            ·
-          </span>,
-          part,
-        ],
-  )
-}
-
 function TerminalSidebar({
   items,
   presets,
@@ -207,7 +196,6 @@ function TerminalSidebar({
   onGroupByChange,
   searchQuery,
   onSearchChange,
-  recentOpenedAt,
   nodeNames,
   nodeOnlineMap,
   collapsedGroups,
@@ -231,21 +219,15 @@ function TerminalSidebar({
   const [now, setNow] = useState<number>(() => Date.now())
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
+  const listContainerRef = useRef<HTMLDivElement | null>(null)
   const pendingLocateIdRef = useRef<string | null>(null)
 
   const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
   const contextMenu = useContextMenuTrigger<string>({
-    returnFocusSelector: '.term-sidebar-row-main',
+    returnFocusSelector: WORKING_SET_ROW_TRIGGER_SELECTOR,
     onOpen: closeBtnMenu,
   })
   const closeContextMenu = contextMenu.close
-  const nav = useArrowItemNavigation<HTMLDivElement>({
-    itemSelector: '.term-sidebar-row-main',
-    rowSelector: '.term-sidebar-row',
-    rowActionSelector: '.term-sidebar-row-actions button',
-    orientation: 'vertical',
-    roving: true,
-  })
 
   const presetNameById = useMemo(() => {
     const map = new Map<string, string>()
@@ -267,13 +249,12 @@ function TerminalSidebar({
       groupTerminalItems({
         items: filtered,
         groupBy,
-        recentOpenedAt,
         nodeNames,
         nodeOnlineMap,
         locale,
         allProjectKeys,
       }),
-    [filtered, groupBy, recentOpenedAt, nodeNames, nodeOnlineMap, locale, allProjectKeys],
+    [filtered, groupBy, nodeNames, nodeOnlineMap, locale, allProjectKeys],
   )
 
   const visibleItemIds = useMemo(() => {
@@ -323,23 +304,20 @@ function TerminalSidebar({
     return () => clearTimeout(timer)
   }, [locatedId])
 
-  const scrollRowIntoView = useCallback(
-    (targetId: string, focusButton: boolean) => {
-      const row = findTerminalRowElement(nav.containerRef.current, targetId)
-      if (row === null) return
-      row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
-      if (focusButton) {
-        row.querySelector<HTMLButtonElement>('.term-sidebar-row-main')?.focus({ preventScroll: true })
-      }
-      setLocatedId(targetId)
-    },
-    [nav.containerRef],
-  )
+  const scrollRowIntoView = useCallback((targetId: string, focusButton: boolean) => {
+    const row = findTerminalRowElement(listContainerRef.current, targetId)
+    if (row === null) return
+    row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    if (focusButton) {
+      row.querySelector<HTMLButtonElement>(WORKING_SET_ROW_TRIGGER_SELECTOR)?.focus({ preventScroll: true })
+    }
+    setLocatedId(targetId)
+  }, [])
 
   useEffect(() => {
     const pendingId = pendingLocateIdRef.current
     if (pendingId === null) return
-    const row = findTerminalRowElement(nav.containerRef.current, pendingId)
+    const row = findTerminalRowElement(listContainerRef.current, pendingId)
     if (row === null) return
     pendingLocateIdRef.current = null
     scrollRowIntoView(pendingId, true)
@@ -357,13 +335,13 @@ function TerminalSidebar({
       onExpandGroup(targetGroup.key)
       return
     }
-    const row = findTerminalRowElement(nav.containerRef.current, activeId)
+    const row = findTerminalRowElement(listContainerRef.current, activeId)
     if (row !== null) {
       scrollRowIntoView(activeId, true)
     } else {
       pendingLocateIdRef.current = activeId
     }
-  }, [activeId, searchActive, onSearchChange, groups, collapsedGroups, onExpandGroup, nav.containerRef, scrollRowIntoView])
+  }, [activeId, searchActive, onSearchChange, groups, collapsedGroups, onExpandGroup, scrollRowIntoView])
 
   const groupByOptions: ReadonlyArray<{ value: TerminalGroupBy; label: string; icon: HelmxIconName }> = [
     { value: 'status', label: t(TERMINAL_COPY.groupByStatus), icon: 'activity' },
@@ -438,7 +416,7 @@ function TerminalSidebar({
 
   return (
     <div className="term-sidebar" data-testid="terminal-sidebar">
-      <div className="term-sidebar-top-actions">
+      <WorkingSetActionBar>
         <Button
           size="sm"
           icon="layout-grid"
@@ -463,86 +441,85 @@ function TerminalSidebar({
         >
           {t(TERMINAL_COPY.newTerminal)}
         </Button>
-      </div>
+      </WorkingSetActionBar>
 
       {showListControls ? (
-        <div className="term-sidebar-controls">
-          <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
-            <Tooltip content={t(TERMINAL_COPY.groupByLabel)} side="top">
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="term-sidebar-group-by-btn"
-                  data-testid="terminal-sidebar-group-by-btn"
-                  aria-label={`${t(TERMINAL_COPY.groupByLabel)}: ${currentGroupLabel}`}
-                  aria-haspopup="menu"
-                  aria-expanded={groupMenuOpen}
-                >
-                  <span className="term-sidebar-group-by-label">{currentGroupLabel}</span>
-                  <HelmxIcon name="chevrons-up-down" size={12} className="term-sidebar-group-by-chevron" />
-                </button>
-              </DropdownMenuTrigger>
-            </Tooltip>
-            <DropdownMenuPortal>
-              <DropdownMenuContent align="start" sideOffset={4}>
-                {groupByOptions.map((option) => {
-                  const isSelected = groupBy === option.value
-                  return (
-                    <DropdownMenuItem
-                      key={option.value}
-                      icon={option.icon}
-                      checked={isSelected}
-                      data-testid={`terminal-sidebar-group-by-${option.value}`}
-                      aria-checked={isSelected}
-                      onSelect={() => onGroupByChange(option.value)}
-                    >
-                      {option.label}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenu>
-
-          <div className="term-sidebar-controls-actions">
-            {activeId !== '' && items.length > 0 ? (
-              <Tooltip content={t(TERMINAL_COPY.locateCurrent)} side="top">
+        <WorkingSetControlRow
+          start={
+            <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
+              <Tooltip content={t(TERMINAL_COPY.groupByLabel)} side="top">
+                <DropdownMenuTrigger asChild>
+                  <WorkingSetGroupTrigger
+                    label={currentGroupLabel}
+                    data-testid="terminal-sidebar-group-by-btn"
+                    aria-label={`${t(TERMINAL_COPY.groupByLabel)}: ${currentGroupLabel}`}
+                    aria-haspopup="menu"
+                    aria-expanded={groupMenuOpen}
+                  />
+                </DropdownMenuTrigger>
+              </Tooltip>
+              <DropdownMenuPortal>
+                <DropdownMenuContent align="start" sideOffset={4}>
+                  {groupByOptions.map((option) => {
+                    const isSelected = groupBy === option.value
+                    return (
+                      <DropdownMenuItem
+                        key={option.value}
+                        icon={option.icon}
+                        checked={isSelected}
+                        data-testid={`terminal-sidebar-group-by-${option.value}`}
+                        aria-checked={isSelected}
+                        onSelect={() => onGroupByChange(option.value)}
+                      >
+                        {option.label}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenu>
+          }
+          actions={
+            <>
+              {activeId !== '' && items.length > 0 ? (
+                <Tooltip content={t(TERMINAL_COPY.locateCurrent)} side="top">
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="term-sidebar-header-icon-btn"
+                    icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
+                    aria-label={t(TERMINAL_COPY.locateCurrent)}
+                    data-testid="terminal-sidebar-locate-btn"
+                    onClick={handleLocateActive}
+                  />
+                </Tooltip>
+              ) : null}
+              <Tooltip
+                content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)}
+                side="top"
+              >
                 <IconButton
+                  ref={filterToggleRef}
                   variant="ghost"
                   size="sm"
                   className="term-sidebar-header-icon-btn"
-                  icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
-                  aria-label={t(TERMINAL_COPY.locateCurrent)}
-                  data-testid="terminal-sidebar-locate-btn"
-                  onClick={handleLocateActive}
+                  icon={<HelmxIcon name="list-filter" size={13} />}
+                  aria-label={t(TERMINAL_COPY.sidebarFilter)}
+                  active={filterOpen}
+                  data-testid="terminal-sidebar-filter-toggle"
+                  onClick={() => {
+                    if (filterOpen) {
+                      onSearchChange('')
+                      setSearchOpen(false)
+                    } else {
+                      setSearchOpen(true)
+                    }
+                  }}
                 />
               </Tooltip>
-            ) : null}
-            <Tooltip
-              content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)}
-              side="top"
-            >
-              <IconButton
-                ref={filterToggleRef}
-                variant="ghost"
-                size="sm"
-                className="term-sidebar-header-icon-btn"
-                icon={<HelmxIcon name="list-filter" size={13} />}
-                aria-label={t(TERMINAL_COPY.sidebarFilter)}
-                active={filterOpen}
-                data-testid="terminal-sidebar-filter-toggle"
-                onClick={() => {
-                  if (filterOpen) {
-                    onSearchChange('')
-                    setSearchOpen(false)
-                  } else {
-                    setSearchOpen(true)
-                  }
-                }}
-              />
-            </Tooltip>
-          </div>
-        </div>
+            </>
+          }
+        />
       ) : null}
 
       {filterOpen ? (
@@ -561,7 +538,9 @@ function TerminalSidebar({
               if (event.defaultPrevented || isImeComposingEvent(event)) return
               if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
               if (event.key === 'ArrowDown') {
-                const first = nav.containerRef.current?.querySelector<HTMLButtonElement>('.term-sidebar-row-main')
+                const first = listContainerRef.current?.querySelector<HTMLButtonElement>(
+                  WORKING_SET_ROW_TRIGGER_SELECTOR,
+                )
                 if (first) {
                   event.preventDefault()
                   first.focus()
@@ -582,12 +561,7 @@ function TerminalSidebar({
         </div>
       ) : null}
 
-      <div
-        ref={nav.containerRef}
-        className="term-sidebar-sections"
-        onKeyDown={nav.onKeyDown}
-        onFocusCapture={nav.onFocusCapture}
-      >
+      <WorkingSetList ref={listContainerRef} variant="sections" keyboardNav>
         {groups.length === 0 ? (
           <EmptyState
             compact
@@ -601,46 +575,42 @@ function TerminalSidebar({
             const groupCreateLabel =
               group.kind === 'project' ? t(TERMINAL_COPY.projectSlotNew) : t(TERMINAL_COPY.nodeSlotNew)
             return (
-              <section key={group.key} className="term-sidebar-section" data-group-key={group.key}>
-                <div className="term-sidebar-section-head">
-                  <button
-                    type="button"
-                    className="term-sidebar-section-toggle"
-                    aria-expanded={!collapsed}
-                    title={group.title}
-                    onClick={() => onToggleGroup(group.key)}
-                  >
-                    <span className={`term-sidebar-section-title${group.monoTitle ? ' mono' : ''}`}>
-                      {group.label}
-                    </span>
-                    <HelmxIcon
-                      name={collapsed ? 'chevron-right' : 'chevron-down'}
-                      size={12}
-                      className="term-sidebar-section-chevron"
+              <WorkingSetSection
+                key={group.key}
+                data-group-key={group.key}
+                title={group.label}
+                monoTitle={group.monoTitle}
+                open={!collapsed}
+                onToggle={() => onToggleGroup(group.key)}
+                toggleTitle={group.title}
+                badge={
+                  group.nodeOnline === false ? (
+                    <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge>
+                  ) : undefined
+                }
+                count={group.items.length}
+                collapsedAttention={
+                  collapsedTone !== null ? (
+                    <StatusLight
+                      size="sm"
+                      tone={collapsedTone}
+                      label={t(TERMINAL_COPY.collapsedAttentionBadge)}
+                      title={t(TERMINAL_COPY.collapsedAttentionBadge)}
                     />
-                    {group.nodeOnline === false ? (
-                      <Badge tone="warn">{t(TERMINAL_COPY.nodeOffline)}</Badge>
-                    ) : null}
-                    <span className="term-sidebar-section-count tabular-nums">{group.items.length}</span>
-                    {collapsedTone !== null ? (
-                      <span
-                        className="term-sidebar-section-attention"
-                        data-testid={
+                  ) : undefined
+                }
+                collapsedAttentionProps={
+                  collapsedTone !== null
+                    ? {
+                        'data-testid':
                           group.nodeId !== undefined
                             ? `terminal-node-collapsed-attention-${group.nodeId}`
-                            : `terminal-group-collapsed-attention-${group.key}`
-                        }
-                      >
-                        <StatusLight
-                          size="sm"
-                          tone={collapsedTone}
-                          label={t(TERMINAL_COPY.collapsedAttentionBadge)}
-                          title={t(TERMINAL_COPY.collapsedAttentionBadge)}
-                        />
-                      </span>
-                    ) : null}
-                  </button>
-                  {group.createSeed !== undefined ? (
+                            : `terminal-group-collapsed-attention-${group.key}`,
+                      }
+                    : undefined
+                }
+                actions={
+                  group.createSeed !== undefined ? (
                     <Tooltip content={groupCreateLabel} side="top">
                       <IconButton
                         variant="ghost"
@@ -653,158 +623,191 @@ function TerminalSidebar({
                         onClick={() => onOpenCreate(group.createSeed)}
                       />
                     </Tooltip>
-                  ) : null}
-                </div>
+                  ) : undefined
+                }
+              >
+                <WorkingSetList role="list" keyboardNav={false}>
+                  {group.items.map((item) => {
+                    const isActive = item.id === activeId
+                    const isLocated = item.id === locatedId
+                    const status = resolveTerminalStatusPresentation(item, locale)
+                    const emphasized = isTerminalEmphasized(item)
+                    const isAttention = isTerminalNeedsAttention(item)
+                    const isErrorTone =
+                      item.processState === 'error' ||
+                      item.processState === 'offline' ||
+                      (item.processState === 'exited' &&
+                        item.unreadAttention &&
+                        item.exitCode !== undefined &&
+                        item.exitCode !== null &&
+                        item.exitCode !== 0)
+                    const presetName = presetNameById.get(item.presetId) ?? item.presetId
+                    const nodeLabel =
+                      nodeNames.get(item.nodeId) ??
+                      (item.nodeId === 'local' ? t(TERMINAL_COPY.localNode) : item.nodeId)
+                    const projectKey = resolveTerminalProjectKey(item)
+                    const projectLabel =
+                      projectKey !== ''
+                        ? resolveTerminalProjectLabel(projectKey, allProjectKeys, locale)
+                        : ''
+                    const summaryText = resolveTerminalContextSummary(item)
+                    const recencyTs = resolveTerminalRecencyTimestamp(item)
+                    const relativeTime = formatRelativeActivityTime(recencyTs, locale, now)
 
-                {!collapsed ? (
-                  <div className="term-sidebar-list" role="list">
-                    {group.items.map((item) => {
-                      const isActive = item.id === activeId
-                      const isLocated = item.id === locatedId
-                      const status = resolveTerminalStatusPresentation(item, locale)
-                      const emphasized = isTerminalEmphasized(item)
-                      const isAttention = isTerminalNeedsAttention(item)
-                      const isErrorTone = item.processState === 'error' || item.processState === 'offline'
-                      const presetName = presetNameById.get(item.presetId) ?? item.presetId
-                      const nodeLabel =
-                        nodeNames.get(item.nodeId) ??
-                        (item.nodeId === 'local' ? t(TERMINAL_COPY.localNode) : item.nodeId)
-                      const projectKey = resolveTerminalProjectKey(item)
-                      const projectLabel =
-                        projectKey !== ''
-                          ? resolveTerminalProjectLabel(projectKey, allProjectKeys, locale)
-                          : ''
-                      const summaryText = resolveTerminalContextSummary(item)
-                      const recencyTs = resolveTerminalRecencyTimestamp(item, recentOpenedAt)
-                      const relativeTime = formatRelativeActivityTime(recencyTs, locale, now)
-
-                      const metaParts: ReactNode[] = []
-                      if (presetName !== '' && presetName.trim() !== item.title.trim()) {
+                    // Cap sidebar metadata to at most 2 concise items so narrow rows never
+                    // squeeze a trailing item to 0px behind a stray `·` separator.
+                    const metaParts: ReactNode[] = []
+                    if (isAttention && summaryText !== undefined) {
+                      if (item.nodeId !== 'local' && groupBy !== 'node') {
                         metaParts.push(
-                          <span key="preset" className="term-sidebar-meta-preset" title={presetName}>
-                            {presetName}
+                          <span
+                            key="node"
+                            className="term-sidebar-meta-item term-sidebar-meta-node mono"
+                            title={nodeLabel}
+                          >
+                            @{nodeLabel}
+                          </span>,
+                        )
+                      } else if (groupBy !== 'project' && projectLabel !== '') {
+                        metaParts.push(
+                          <span
+                            key="project"
+                            className="term-sidebar-meta-item term-sidebar-meta-project mono"
+                            title={item.cwd}
+                          >
+                            {projectLabel}
                           </span>,
                         )
                       }
+                      metaParts.push(
+                        <span
+                          key="summary"
+                          className={`term-sidebar-meta-item ${isErrorTone ? 'term-sidebar-meta-err' : 'term-sidebar-meta-warn'}`}
+                          title={summaryText}
+                        >
+                          {summaryText}
+                        </span>,
+                      )
+                    } else {
                       if (item.nodeId !== 'local' && groupBy !== 'node') {
                         metaParts.push(
-                          <span key="node" className="term-sidebar-meta-node mono" title={nodeLabel}>
+                          <span
+                            key="node"
+                            className="term-sidebar-meta-item term-sidebar-meta-node mono"
+                            title={nodeLabel}
+                          >
                             @{nodeLabel}
                           </span>,
                         )
                       }
                       if (groupBy !== 'project' && projectLabel !== '') {
                         metaParts.push(
-                          <span key="project" className="term-sidebar-meta-project mono" title={item.cwd}>
+                          <span
+                            key="project"
+                            className="term-sidebar-meta-item term-sidebar-meta-project mono"
+                            title={item.cwd}
+                          >
                             {projectLabel}
                           </span>,
                         )
                       }
-                      if (summaryText !== undefined) {
-                        const summaryClass = isErrorTone
-                          ? 'term-sidebar-meta-err'
-                          : isAttention
-                            ? 'term-sidebar-meta-warn'
-                            : 'term-sidebar-meta-summary'
+                      if (metaParts.length < 2 && presetName !== '' && presetName.trim() !== item.title.trim()) {
                         metaParts.push(
-                          <span key="summary" className={summaryClass} title={summaryText}>
+                          <span
+                            key="preset"
+                            className="term-sidebar-meta-item term-sidebar-meta-preset"
+                            title={presetName}
+                          >
+                            {presetName}
+                          </span>,
+                        )
+                      }
+                      if (metaParts.length < 2 && summaryText !== undefined) {
+                        metaParts.push(
+                          <span
+                            key="summary"
+                            className="term-sidebar-meta-item term-sidebar-meta-summary"
+                            title={summaryText}
+                          >
                             {summaryText}
                           </span>,
                         )
                       }
+                    }
 
-                      const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
-                        onOpen: () => onSelectTerminal(item.id),
-                        onOpenSplit: () => onOpenSplitTerminal(item.id),
-                        shouldIgnoreRowEvent: shouldSkipTerminalRowClick,
-                      })
-                      return (
-                        <div
-                          key={item.id}
-                          role="listitem"
-                          data-terminal-row-id={item.id}
-                          data-sidebar-nav-close="true"
-                          className={`term-sidebar-row${isActive ? ' term-sidebar-row--active' : ''}${emphasized ? ' term-sidebar-row--emphasized' : ' term-sidebar-row--quiet'}${isLocated ? ' is-located' : ''}`}
-                          {...rowHandlers}
-                          {...contextMenu.getTriggerProps(item.id)}
-                        >
-                          <div className="term-sidebar-row-head">
-                            <button
-                              type="button"
-                              className="term-sidebar-row-main"
-                              data-sidebar-nav-close="true"
-                              aria-current={isActive ? 'page' : undefined}
-                              title={item.title}
-                              {...buttonHandlers}
-                            >
-                              <span className="term-sidebar-row-title">{item.title}</span>
-                            </button>
-
-                            <div
-                              className={`term-sidebar-row-trailing${status.tone === null ? ' term-sidebar-row-trailing--actions-only' : ''}`}
-                            >
-                              {status.tone !== null ? (
-                                <span className="term-sidebar-status-slot">
-                                  <StatusLight
-                                    size="sm"
-                                    tone={status.tone}
-                                    label={status.badgeLabel ?? status.tooltip}
-                                    title={status.tooltip}
-                                  />
-                                </span>
-                              ) : null}
-                              <div
-                                className="term-sidebar-row-actions"
-                                data-sidebar-nav-close="false"
-                                onClick={(e) => e.stopPropagation()}
-                              >
-                                <DropdownMenu
-                                  open={openBtnMenuId === item.id}
-                                  onOpenChange={(open) => {
-                                    if (open) closeContextMenu()
-                                    setOpenBtnMenuId(open ? item.id : null)
-                                  }}
-                                >
-                                  <DropdownMenuTrigger asChild>
-                                    <IconButton
-                                      variant="ghost"
-                                      size="xs"
-                                      icon="more-horizontal"
-                                      label={t(TERMINAL_COPY.moreActions)}
-                                      tabIndex={-1}
-                                      data-testid={`terminal-sidebar-actions-${item.id}`}
-                                    />
-                                  </DropdownMenuTrigger>
-                                  <DropdownMenuPortal>
-                                    <DropdownMenuContent align="end" sideOffset={4}>
-                                      {renderTerminalMenuItems(item, closeBtnMenu)}
-                                    </DropdownMenuContent>
-                                  </DropdownMenuPortal>
-                                </DropdownMenu>
-                              </div>
-                            </div>
-                          </div>
-
-                          {metaParts.length > 0 || relativeTime !== '' ? (
-                            <div className="term-sidebar-row-meta">
-                              <div className="term-sidebar-row-meta-text">
-                                {interleaveSidebarMeta(metaParts)}
-                              </div>
-                              {relativeTime !== '' ? (
-                                <span className="term-sidebar-row-time tabular-nums">{relativeTime}</span>
-                              ) : null}
-                            </div>
-                          ) : null}
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : null}
-              </section>
+                    const { rowHandlers, buttonHandlers } = createNavigableItemHandlers({
+                      onOpen: () => onSelectTerminal(item.id),
+                      onOpenSplit: () => onOpenSplitTerminal(item.id),
+                      shouldIgnoreRowEvent: shouldSkipTerminalRowClick,
+                    })
+                    return (
+                      <WorkingSetRow
+                        key={item.id}
+                        role="listitem"
+                        data-terminal-row-id={item.id}
+                        data-sidebar-nav-close="true"
+                        title={item.title}
+                        titleTitle={item.title}
+                        active={isActive}
+                        quiet={!emphasized}
+                        located={isLocated}
+                        triggerProps={{
+                          'data-sidebar-nav-close': 'true',
+                          ...buttonHandlers,
+                        }}
+                        status={
+                          status.tone !== null ? (
+                            <StatusLight
+                              size="sm"
+                              tone={status.tone}
+                              label={status.badgeLabel ?? status.tooltip}
+                              title={status.tooltip}
+                            />
+                          ) : undefined
+                        }
+                        actionsProps={{ 'data-sidebar-nav-close': 'false' }}
+                        actions={
+                          <DropdownMenu
+                            open={openBtnMenuId === item.id}
+                            onOpenChange={(open) => {
+                              if (open) closeContextMenu()
+                              setOpenBtnMenuId(open ? item.id : null)
+                            }}
+                          >
+                            <DropdownMenuTrigger asChild>
+                              <IconButton
+                                variant="ghost"
+                                size="xs"
+                                icon="more-horizontal"
+                                label={t(TERMINAL_COPY.moreActions)}
+                                tabIndex={-1}
+                                data-testid={`terminal-sidebar-actions-${item.id}`}
+                              />
+                            </DropdownMenuTrigger>
+                            <DropdownMenuPortal>
+                              <DropdownMenuContent align="end" sideOffset={4}>
+                                {renderTerminalMenuItems(item, closeBtnMenu)}
+                              </DropdownMenuContent>
+                            </DropdownMenuPortal>
+                          </DropdownMenu>
+                        }
+                        meta={metaParts.length > 0 ? metaParts : undefined}
+                        metaTrailing={
+                          relativeTime !== '' ? (
+                            <span className="term-sidebar-row-time tabular-nums">{relativeTime}</span>
+                          ) : undefined
+                        }
+                        {...rowHandlers}
+                        {...contextMenu.getTriggerProps(item.id)}
+                      />
+                    )
+                  })}
+                </WorkingSetList>
+              </WorkingSetSection>
             )
           })
         )}
-      </div>
+      </WorkingSetList>
       <PointDropdownMenu {...contextMenu.menuProps} aria-label={t(TERMINAL_COPY.moreActions)}>
         {contextTargetItem !== null
           ? renderTerminalMenuItems(contextTargetItem, closeContextMenu)
@@ -910,11 +913,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     {},
     { tier: 'local', parse: parsePersistedCollapsedNodes },
   )
-  const [recentOpenedAt, setRecentOpenedAt] = usePersistedState<Record<string, number>>(
-    'recent-terminal-opened-at',
-    {},
-    { tier: 'local', parse: parsePersistedRecentOpenedAt },
-  )
   const [shortcutsPinned, setShortcutsPinned] = usePersistedState<boolean>(
     'desktop-shortcuts-pinned',
     false,
@@ -1001,20 +999,9 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     enabled: hasActiveTerminal,
   })
 
-  const touchRecentTerminal = useCallback(
-    (id: string): void => {
-      if (id) setRecentOpenedAt((prev) => recordRecentOpenedAt(prev, id))
-    },
-    [setRecentOpenedAt],
-  )
-
   useEffect(() => {
     setTitlePopoverOpen(false)
   }, [activeTerminalId])
-
-  useEffect(() => {
-    if (activeTerminalId) touchRecentTerminal(activeTerminalId)
-  }, [activeTerminalId, touchRecentTerminal])
 
   const mergeRuntimeDetails = useCallback((res: unknown): void => {
     const details = parseTerminalListRuntimeDetails(res)
@@ -1092,20 +1079,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const handleSelectTerminal = useCallback(
     (id: string): void => {
       setSidebarPopoverOpen(false)
-      touchRecentTerminal(id)
       if (tabHost.multiDocHosted) ctx.openScreen(buildTerminalScreenTarget({ id }))
       else updateParams({ id }, { push: true })
     },
-    [tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
+    [tabHost.multiDocHosted, ctx, updateParams],
   )
 
   const handleOpenSplitTerminal = useCallback(
     (id: string): void => {
       setSidebarPopoverOpen(false)
-      touchRecentTerminal(id)
       ctx.openSplitScreen(buildTerminalScreenTarget({ id }))
     },
-    [ctx, touchRecentTerminal],
+    [ctx],
   )
 
   const handleOpenOverview = useCallback((): void => {
@@ -1152,14 +1137,13 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       setCreateDrawerInitialCwd(undefined)
       setCreateDrawerInitialPresetId(undefined)
       setCreateDrawerInitialModel(undefined)
-      touchRecentTerminal(terminalId)
       if (tabHost.multiDocHosted) {
         ctx.openScreen(buildTerminalScreenTarget({ id: terminalId }), { tabMode: 'pinned' })
       } else {
         updateParams({ id: terminalId }, { push: true })
       }
     },
-    [drawer, tabHost.multiDocHosted, ctx, updateParams, touchRecentTerminal],
+    [drawer, tabHost.multiDocHosted, ctx, updateParams],
   )
 
   const handleDuplicateTerminal = useCallback(
@@ -1195,7 +1179,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         await ctx.callAction('close', { id: target.id })
         setPendingCloseItem(null)
         setSidebarPopoverOpen(false)
-        setRecentOpenedAt((prev) => pruneRecentOpenedAt(prev, target.id))
         if (tabHost.multiDocHosted && target.id === paramId) {
           ctx.closeScreen?.(buildTerminalScreenTarget({ id: target.id }), { force: true })
         } else if (target.id === paramId) {
@@ -1208,7 +1191,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
         setClosing(false)
       }
     },
-    [ctx, tabHost.multiDocHosted, paramId, updateParams, setRecentOpenedAt, closeMobileSidebar],
+    [ctx, tabHost.multiDocHosted, paramId, updateParams, closeMobileSidebar],
   )
 
   const handleRequestCloseTerminal = useCallback(
@@ -1222,21 +1205,17 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   const handleConfirmPruneExited = useCallback(async (): Promise<void> => {
     setPruningExited(true)
     try {
-      const res = (await ctx.callAction(
+      await ctx.callAction(
         'prune_exited',
         selectedNodeFilter !== 'all' ? { nodeId: selectedNodeFilter } : {},
-      )) as { closedIds?: string[]; tombstonedIds?: string[] }
-      const removedIds = [...(res?.closedIds ?? []), ...(res?.tombstonedIds ?? [])]
-      if (removedIds.length > 0) {
-        setRecentOpenedAt((prev) => removedIds.reduce(pruneRecentOpenedAt, prev))
-      }
+      )
       setConfirmPruneOpen(false)
     } catch (err) {
       ctx.notify(formatErrorMessage(err), 'error')
     } finally {
       setPruningExited(false)
     }
-  }, [ctx, selectedNodeFilter, setRecentOpenedAt])
+  }, [ctx, selectedNodeFilter])
 
   const handleConfirmRename = useCallback(async (): Promise<void> => {
     if (!renamingItem) return
@@ -1269,7 +1248,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
       onGroupByChange={setSidebarGroupBy}
       searchQuery={sidebarSearchQuery}
       onSearchChange={setSidebarSearchQuery}
-      recentOpenedAt={recentOpenedAt}
       nodeNames={nodeNames}
       nodeOnlineMap={nodeOnlineMap}
       collapsedGroups={sidebarCollapsedGroups}
@@ -1448,6 +1426,18 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
             {t(TERMINAL_COPY.statusFilterRunning)}
             <TabCount>{overviewStatusCounts.running}</TabCount>
           </TabsTrigger>
+          {overviewStatusCounts.unread > 0 || statusFilter === 'unread' ? (
+            <TabsTrigger value="unread" data-testid="terminal-overview-filter-unread">
+              {t(TERMINAL_COPY.statusFilterUnread)}
+              <TabCount>{overviewStatusCounts.unread}</TabCount>
+            </TabsTrigger>
+          ) : null}
+          {overviewStatusCounts.idle > 0 || statusFilter === 'idle' ? (
+            <TabsTrigger value="idle" data-testid="terminal-overview-filter-idle">
+              {t(TERMINAL_COPY.statusFilterIdle)}
+              <TabCount>{overviewStatusCounts.idle}</TabCount>
+            </TabsTrigger>
+          ) : null}
           <TabsTrigger value="exited" data-testid="terminal-overview-filter-exited">
             {t(TERMINAL_COPY.statusFilterExited)}
             <TabCount>{overviewStatusCounts.exited}</TabCount>
@@ -1655,7 +1645,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
               presets={presets}
               nodeNames={nodeNames}
               nodeOnlineMap={nodeOnlineMap}
-              recentOpenedAt={recentOpenedAt}
               groupBy={overviewGroupBy}
               collapsedGroups={overviewCollapsedGroups}
               onToggleGroup={(groupKey) =>

@@ -618,7 +618,7 @@ export function resolvePresetIcon(presetId: string, presets: readonly TerminalPr
 // URL target builders & persisted state validators
 // ---------------------------------------------------------------------------
 
-export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'exited'
+export type TerminalOverviewStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'idle' | 'exited'
 export type TerminalScreenDrawerId = 'presets' | 'shortcuts' | 'shortcuts-create' | 'toolbar'
 
 export function buildTerminalScreenTarget(params?: {
@@ -911,61 +911,18 @@ export function parsePersistedCollapsedNodes(raw: unknown): Record<string, boole
   return out
 }
 
-export const RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES = 100
-
-function clampRecentOpenedAtMap(entries: ReadonlyArray<readonly [string, number]>): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const [k, v] of [...entries].sort((a, b) => b[1] - a[1]).slice(0, RECENT_TERMINAL_OPENED_AT_MAX_ENTRIES)) {
-    out[k] = v
-  }
-  return out
-}
-
-export function parsePersistedRecentOpenedAt(raw: unknown): Record<string, number> | undefined {
-  const rec = asRecord(raw)
-  if (!rec) return undefined
-  const valid: Array<[string, number]> = []
-  for (const [k, v] of Object.entries(rec)) {
-    if (k !== '' && typeof v === 'number' && Number.isFinite(v) && v > 0) valid.push([k, Math.floor(v)])
-  }
-  return clampRecentOpenedAtMap(valid)
-}
-
-export function recordRecentOpenedAt(
-  prev: Readonly<Record<string, number>>,
-  id: string,
-  now = Date.now(),
-): Record<string, number> {
-  if (!id || !Number.isFinite(now) || now <= 0) return { ...prev }
-  const nextEntries: Array<[string, number]> = []
-  for (const [k, v] of Object.entries(prev)) {
-    if (k !== id && typeof v === 'number' && Number.isFinite(v) && v > 0) nextEntries.push([k, v])
-  }
-  nextEntries.push([id, Math.floor(now)])
-  return clampRecentOpenedAtMap(nextEntries)
-}
-
-export function pruneRecentOpenedAt(prev: Readonly<Record<string, number>>, id: string): Record<string, number> {
-  if (!(id in prev)) return prev as Record<string, number>
-  const next = { ...prev }
-  delete next[id]
-  return next
-}
-
 export function resolveTerminalRecencyTimestamp(
-  item: Pick<TerminalListItem, 'id' | 'lastActivityAt' | 'createdAt'>,
-  recentOpenedAt: Readonly<Record<string, number>>,
+  item: Pick<TerminalListItem, 'lastActivityAt' | 'createdAt'>,
 ): number {
-  return Math.max(recentOpenedAt[item.id] ?? 0, item.lastActivityAt ?? 0, item.createdAt)
+  return Math.max(item.lastActivityAt ?? 0, item.createdAt)
 }
 
 export function sortTerminalsByRecentActivity(
   items: readonly TerminalListItem[],
-  recentOpenedAt: Readonly<Record<string, number>>,
 ): TerminalListItem[] {
   return [...items].sort(
     (a, b) =>
-      resolveTerminalRecencyTimestamp(b, recentOpenedAt) - resolveTerminalRecencyTimestamp(a, recentOpenedAt) ||
+      resolveTerminalRecencyTimestamp(b) - resolveTerminalRecencyTimestamp(a) ||
       b.createdAt - a.createdAt ||
       a.id.localeCompare(b.id),
   )
@@ -1235,7 +1192,9 @@ export const TERMINAL_COPY = {
   groupByProject: { en: 'By project', 'zh-CN': '按项目' },
   groupByNode: { en: 'By node', 'zh-CN': '按节点' },
   sectionAttention: { en: 'Needs attention', 'zh-CN': '需处理' },
-  sectionRunning: { en: 'Running', 'zh-CN': '运行中' },
+  sectionRunning: { en: 'Running', 'zh-CN': '进行中' },
+  sectionUnread: { en: 'Unread', 'zh-CN': '最近完成' },
+  sectionIdle: { en: 'Idle', 'zh-CN': '空闲' },
   sectionExited: { en: 'Exited', 'zh-CN': '已退出' },
   locateCurrent: { en: 'Locate current terminal', 'zh-CN': '定位当前终端' },
   sidebarFilter: { en: 'Filter terminals', 'zh-CN': '筛选终端' },
@@ -1270,8 +1229,10 @@ export const TERMINAL_COPY = {
   pruneExitedConfirmTitle: { en: 'Close all exited terminals?', 'zh-CN': '清理全部已退出终端？' },
   pruneExitedConfirmDesc: { en: 'This permanently destroys exited tmux sessions and their saved scrollback logs.', 'zh-CN': '此操作将永久销毁全部已退出终端的 tmux 会话及回滚日志。' },
   statusFilterAll: { en: 'All', 'zh-CN': '全部' },
-  statusFilterAttention: { en: 'Attention', 'zh-CN': '待确认' },
-  statusFilterRunning: { en: 'Running', 'zh-CN': '运行中' },
+  statusFilterAttention: { en: 'Needs attention', 'zh-CN': '需处理' },
+  statusFilterRunning: { en: 'Running', 'zh-CN': '进行中' },
+  statusFilterUnread: { en: 'Unread', 'zh-CN': '最近完成' },
+  statusFilterIdle: { en: 'Idle', 'zh-CN': '空闲' },
   statusFilterExited: { en: 'Exited', 'zh-CN': '已退出' },
   recentDirectories: { en: 'Recent directories', 'zh-CN': '最近目录' },
   quickWorkspaces: { en: 'Projects & recent directories', 'zh-CN': '常用项目与最近目录' },

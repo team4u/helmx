@@ -60,6 +60,10 @@ const {
   resolveTerminalStatusPresentation,
 } = await import('../src/terminal/client/types.ts')
 const {
+  computeTerminalStatusCounts,
+  resolveTerminalStatusBucket,
+} = await import('../src/terminal/client/list-model.ts')
+const {
   TERMINAL_TICKET_ENDPOINT,
   TERMINAL_WS_PATH,
   TerminalWsClient,
@@ -2687,7 +2691,7 @@ describe('builtin:terminal client frontend', () => {
     }
   })
 
-  test('TerminalOverviewStage hydrates via list action, sorts by max(recentOpenedAt, lastActivityAt, createdAt), prevents duplicate SearchBox when sidebarHosted, and supports SelectCard actions & click-to-open', async () => {
+  test('TerminalOverviewStage hydrates via list action, aligns status buckets 1:1 with StatusLight, never reorders on click, and uses shared TriageCard & WorkingSet primitives', async () => {
     const { ctors } = createFakeXtermCtors()
     const docs = makeScreenDocs(
       [
@@ -2696,7 +2700,7 @@ describe('builtin:terminal client frontend', () => {
           id: 'term-active', nodeId: 'gpu-1', cwd: '/workspace/helmx', title: 'agy · helmx',
           presetId: 'agy', model: 'gemini-4-neon-high', createdAt: 1500,
         },
-        { id: 'term-recent-open', cwd: '/workspace/docs', title: 'docs-claude', presetId: 'claude', createdAt: 1200 },
+        { id: 'term-idle-shell', cwd: '/workspace/docs', title: 'docs-claude', presetId: 'claude', createdAt: 1200 },
       ],
       {
         attentionCount: 1, attentionTone: 'warn', hasWorking: true,
@@ -2710,7 +2714,7 @@ describe('builtin:terminal client frontend', () => {
             unreadAttention: false, attachedClients: 2,
           },
           {
-            id: 'term-recent-open', processState: 'running', signalKind: 'unknown',
+            id: 'term-idle-shell', processState: 'running', signalKind: 'unknown',
             unreadAttention: false, attachedClients: 0,
           },
         ],
@@ -2738,7 +2742,7 @@ describe('builtin:terminal client frontend', () => {
                   agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'medium', updatedAt: 9000 },
                 },
                 {
-                  id: 'term-recent-open', processState: 'running', unreadAttention: false,
+                  id: 'term-idle-shell', processState: 'running', unreadAttention: false,
                   attachedClients: 0, lastActivityAt: 3000, nodeOnline: true,
                   agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 },
                 },
@@ -2746,12 +2750,6 @@ describe('builtin:terminal client frontend', () => {
             }
           : { ok: true },
     })
-
-    harness.uiStore.set(
-      { owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' },
-      { 'term-recent-open': 12000 },
-      { tier: 'local' },
-    )
 
     ensureHappyDom({ react: React })
     const hostSidebarSlot = document.createElement('div')
@@ -2774,47 +2772,49 @@ describe('builtin:terminal client frontend', () => {
           // Overview toolbar keeps its own SearchBox while sidebar search is collapsed by default
           assert.equal(hostToolbarSlot.querySelectorAll('input').length, 1)
           assert.equal(hostSidebarSlot.querySelectorAll('input').length, 0)
-          for (const s of ['全部', '待确认', '运行中', '已退出', '按状态']) {
+          for (const s of ['全部', '需处理', '进行中', '空闲', '已退出', '按状态']) {
             assert.ok((hostToolbarSlot.textContent ?? '').includes(s))
           }
 
-          // Default grouping is by status (`attention` first, then `running` sorted by recent activity)
+          // Default grouping is by status (`attention` -> `running` -> `idle`) matching StatusLight 1:1
           const sections = [...container.querySelectorAll('.term-overview-section')]
           assert.deepEqual(
             sections.map((el) => el.getAttribute('data-group-key')),
-            ['status:attention', 'status:running'],
+            ['status:attention', 'status:running', 'status:idle'],
           )
 
           const cards = [...container.querySelectorAll('[data-testid="terminal-overview-card"]')]
           assert.deepEqual(
             cards.map((c) => c.getAttribute('data-terminal-id')),
-            ['term-old', 'term-recent-open', 'term-active'],
+            ['term-old', 'term-active', 'term-idle-shell'],
           )
 
           const attentionCard = cards[0]!
-          assert.ok(attentionCard.classList.contains('term-overview-card--attention'))
+          assert.ok(attentionCard.classList.contains('helmx-triage-card-attention'))
           assert.ok((attentionCard.textContent ?? '').includes('Waiting for approval'))
           assert.ok(attentionCard.querySelector('.helmx-select-card-icon') === null)
 
-          const quietRunningCard = cards[1]!
-          assert.ok(quietRunningCard.classList.contains('term-overview-card--quiet'))
-
-          const activeCard = cards[2]!
+          const activeCard = cards[1]!
+          assert.ok(activeCard.classList.contains('helmx-triage-card-running'))
           for (const s of ['pnpm test', 'gemini-4-neon-high', '2 连接']) {
             assert.ok((activeCard.textContent ?? '').includes(s))
           }
 
-          const trigger = mustQuery<HTMLButtonElement>(activeCard, '.term-overview-card-open')
+          const quietIdleCard = cards[2]!
+          assert.ok(quietIdleCard.classList.contains('helmx-triage-card-quiet'))
+          assert.ok(quietIdleCard.querySelector('.helmx-status-light') === null)
+
+          const trigger = mustQuery<HTMLButtonElement>(activeCard, '.helmx-triage-card-open')
           const actionsBtn = mustQuery<HTMLButtonElement>(
             activeCard, '[data-testid="terminal-overview-actions-term-active"]',
           )
           assert.equal(trigger.contains(actionsBtn), false)
-          assert.equal(activeCard.querySelectorAll('.term-overview-card-actions button').length, 1)
+          assert.equal(activeCard.querySelectorAll('.helmx-triage-card-actions button').length, 1)
 
           // Sidebar list rows omit leading icons and use quiet weight for non-emphasized terminals
-          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row-main svg').length, 0)
-          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row--quiet').length, 1)
-          assert.equal(hostSidebarSlot.querySelectorAll('.term-sidebar-row--emphasized').length, 2)
+          assert.equal(hostSidebarSlot.querySelectorAll('.helmx-working-set-row-open svg').length, 0)
+          assert.equal(hostSidebarSlot.querySelectorAll('.helmx-working-set-row-quiet').length, 1)
+          assert.equal(hostSidebarSlot.querySelectorAll('.helmx-working-set-row:not(.helmx-working-set-row-quiet)').length, 2)
 
           // Expanding sidebar filter toggle reveals its independent SearchBox
           await actClick(mustQuery<HTMLButtonElement>(hostSidebarSlot, '[data-testid="terminal-sidebar-filter-toggle"]'))
@@ -3987,33 +3987,33 @@ describe('builtin:terminal client frontend', () => {
           const newBtn = mustQuery<HTMLButtonElement>(sidebarSlot, '[data-testid="terminal-sidebar-new-btn"]')
           assert.equal(newBtn.getAttribute('data-sidebar-nav-close'), 'true')
 
-          const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.term-sidebar-row-main')]
+          const rowButtons = [...sidebarSlot.querySelectorAll<HTMLButtonElement>('.helmx-working-set-row-open')]
           assert.equal(rowButtons.length, 2)
           for (const btn of rowButtons) assert.equal(btn.getAttribute('data-sidebar-nav-close'), 'true')
 
-          const sessionRows = [...sidebarSlot.querySelectorAll<HTMLElement>('.term-sidebar-row[role="listitem"]')]
+          const sessionRows = [...sidebarSlot.querySelectorAll<HTMLElement>('.helmx-working-set-row[role="listitem"]')]
           assert.equal(sessionRows.length, 2)
           for (const row of sessionRows) {
             assert.equal(row.getAttribute('data-sidebar-nav-close'), 'true')
-            const actionsWrap = mustQuery<HTMLElement>(row, '.term-sidebar-row-actions')
+            const actionsWrap = mustQuery<HTMLElement>(row, '.helmx-working-set-row-actions')
             assert.equal(actionsWrap.getAttribute('data-sidebar-nav-close'), 'false')
           }
 
           const betaRow = sessionRows[1]!
-          const betaTrailing = mustQuery<HTMLElement>(betaRow, '.term-sidebar-row-trailing')
+          const betaTrailing = mustQuery<HTMLElement>(betaRow, '.helmx-working-set-row-head-meta')
           assert.equal(betaTrailing.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'true')
           const openCallsBefore = harness.openScreenCalls.length
           await actClick(betaTrailing)
           assert.equal(harness.openScreenCalls.length, openCallsBefore + 1)
-          assert.ok(harness.openScreenCalls[harness.openScreenCalls.length - 1]!.includes('id=term-sb-2'))
+          assert.ok(harness.openScreenCalls[harness.openScreenCalls.length - 1]!.includes('id=term-sb-1'))
 
-          const betaActions = mustQuery<HTMLElement>(betaRow, '.term-sidebar-row-actions')
+          const betaActions = mustQuery<HTMLElement>(betaRow, '.helmx-working-set-row-actions')
           assert.equal(betaActions.closest('[data-sidebar-nav-close]')?.getAttribute('data-sidebar-nav-close'), 'false')
           const openCallsAfterSelect = harness.openScreenCalls.length
           await actClick(betaActions)
           assert.equal(harness.openScreenCalls.length, openCallsAfterSelect)
 
-          const groupToggle = mustQuery<HTMLButtonElement>(sidebarSlot, '.term-sidebar-section-toggle')
+          const groupToggle = mustQuery<HTMLButtonElement>(sidebarSlot, '.helmx-working-set-section-toggle')
           assert.equal(groupToggle.getAttribute('data-sidebar-nav-close'), null)
 
           // Switch sidebar grouping to "By node" to verify per-group "+" create trigger marks nav-close
@@ -4601,16 +4601,16 @@ describe('builtin:terminal client frontend', () => {
         mustQuery<HTMLButtonElement>(document.body, '[data-testid="terminal-sidebar-all-btn"]')
         mustQuery<HTMLButtonElement>(document.body, '[data-testid="terminal-sidebar-new-btn"]')
 
-        assert.ok(document.body.querySelector('.term-sidebar-row-main .helmx-status-light') === null)
+        assert.ok(document.body.querySelector('.helmx-working-set-row-open .helmx-status-light') === null)
         assert.equal(
-          document.body.querySelectorAll('.term-sidebar-row-trailing .term-sidebar-status-slot .helmx-status-light')
+          document.body.querySelectorAll('.helmx-working-set-row-head-meta .helmx-working-set-row-status-slot .helmx-status-light')
             .length,
           2,
         )
 
         // Default sidebar grouping is by status; collapsing Needs attention shows collapsed attention light
         const attnToggle = mustButtonByText(document.body, 'Needs attention', {
-          includes: true, selector: '.term-sidebar-section-toggle',
+          includes: true, selector: '.helmx-working-set-section-toggle',
         })
         await actClick(attnToggle)
         mustQuery(document.body, '[data-testid="terminal-group-collapsed-attention-status:attention"]')
@@ -4621,7 +4621,7 @@ describe('builtin:terminal client frontend', () => {
         await actClick(mustQuery<HTMLElement>(document.body, '[data-testid="terminal-sidebar-group-by-node"]'))
         await actFlush(20)
         const gpuToggle = mustButtonByText(document.body, 'gpu-01', {
-          includes: true, selector: '.term-sidebar-section-toggle',
+          includes: true, selector: '.helmx-working-set-section-toggle',
         })
         await actClick(gpuToggle)
         mustQuery(document.body, '[data-testid="terminal-node-collapsed-attention-gpu-01"]')
@@ -4629,7 +4629,7 @@ describe('builtin:terminal client frontend', () => {
 
         assert.equal(
           mounted.container.querySelectorAll(
-            '[data-testid="terminal-overview-card"] .term-overview-card-status-slot .helmx-status-light',
+            '[data-testid="terminal-overview-card"] .helmx-triage-card-status-slot .helmx-status-light',
           ).length,
           2,
         )
@@ -6504,7 +6504,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         await actClick(sidebarToggle, 20)
         const sidebarRowBtn = mustQuery<HTMLButtonElement>(
           document.body,
-          '.term-sidebar-row-main:not([data-testid="terminal-sidebar-all-btn"])',
+          '.helmx-working-set-row-open',
         )
         await act(async () => {
           sidebarRowBtn.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))
@@ -6836,15 +6836,15 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
           await actFlush(20)
           await actClick(mustQuery<HTMLElement>(document.body, '[data-testid="terminal-sidebar-group-by-project"]'))
 
-          const sectionTitles = [...sidebarSlot.querySelectorAll('.term-sidebar-section-title')].map((el) =>
+          const sectionTitles = [...sidebarSlot.querySelectorAll('.helmx-working-set-section-title')].map((el) =>
             (el.textContent ?? '').trim(),
           )
           assert.deepEqual(sectionTitles, ['docs', 'work/helm', 'code/helm'])
-          assert.equal(sidebarSlot.querySelectorAll('.term-sidebar-section-head .term-sidebar-section-toggle svg').length, 3)
+          assert.equal(sidebarSlot.querySelectorAll('.helmx-working-set-section-head .helmx-working-set-section-toggle svg').length, 3)
 
           const remoteSection = mustQuery<HTMLElement>(
             sidebarSlot,
-            '.term-sidebar-section[data-group-key="project:/srv/work/helm"]',
+            '.helmx-working-set-section[data-group-key="project:/srv/work/helm"]',
           )
           const createInProjectBtn = mustQuery<HTMLButtonElement>(remoteSection, '.term-sidebar-section-new-btn')
           await actClick(createInProjectBtn)
@@ -6856,6 +6856,205 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       )
     } finally {
       sidebarSlot.remove()
+    }
+  })
+
+  test('Terminal sidebar and overview never reorder on click, align status buckets 1:1 with StatusLight, and never emit stray trailing dot separators', async () => {
+    // 1. Exhaustive 1:1 contract between resolveTerminalStatusBucket and resolveTerminalStatusPresentation
+    const makeItem = (overrides: Partial<ReturnType<typeof makeTerminalViewItem>>) =>
+      makeTerminalViewItem({
+        id: 't-check',
+        processState: 'running',
+        agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 },
+        unreadAttention: false,
+        exitCode: null,
+        ...overrides,
+      })
+
+    const bucketCases: Array<[Partial<ReturnType<typeof makeTerminalViewItem>>, string, string | null]> = [
+      [{ processState: 'error', errorMessage: 'boom' }, 'attention', 'failed'],
+      [{ processState: 'offline' }, 'attention', 'idle'],
+      [
+        { processState: 'running', agentSignal: { kind: 'needs_attention', source: 'hook', confidence: 'high', updatedAt: 1 } },
+        'attention',
+        'blocked',
+      ],
+      [{ processState: 'exited', exitCode: 137, unreadAttention: true }, 'attention', 'failed'],
+      [{ processState: 'starting' }, 'running', 'working'],
+      [
+        { processState: 'running', agentSignal: { kind: 'working', source: 'tmux_meta', confidence: 'high', updatedAt: 1 } },
+        'running',
+        'working',
+      ],
+      [{ processState: 'running', unreadAttention: true }, 'unread', 'done'],
+      [{ processState: 'exited', exitCode: 0, unreadAttention: true }, 'unread', 'done'],
+      [{ processState: 'running', agentSignal: { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: 0 } }, 'idle', null],
+      [{ processState: 'running', agentSignal: { kind: 'idle_hint', source: 'output_heuristic', confidence: 'low', updatedAt: 0 } }, 'idle', null],
+      [{ processState: 'exited', exitCode: 0, unreadAttention: false }, 'exited', null],
+    ]
+
+    for (const [override, expectedBucket, expectedTone] of bucketCases) {
+      const item = makeItem(override)
+      assert.equal(resolveTerminalStatusBucket(item), expectedBucket)
+      assert.equal(resolveTerminalStatusPresentation(item, 'zh-CN').tone, expectedTone)
+    }
+
+    const counts = computeTerminalStatusCounts(bucketCases.map(([override], i) => makeItem({ id: `t-${i}`, ...override })))
+    assert.equal(counts.attention + counts.running + counts.unread + counts.idle + counts.exited, counts.all)
+    assert.equal(counts.running, 2)
+    assert.equal(counts.unread, 2)
+    assert.equal(counts.idle, 2)
+    assert.equal(counts.exited, 1)
+
+    // 2. Rendered DOM: clicking a lower-ranked terminal in sidebar or overview must NEVER reorder it;
+    // idle shell sits in `status:idle` (not `status:running`); narrow sidebar meta has zero stray `·`.
+    const { ctors } = createFakeXtermCtors()
+    const sessions = [
+      makeTerminalSession({ id: 't-work-1', nodeId: 'code2', cwd: '/work/helm', title: 'Agy (helm)', presetId: 'agy', createdAt: 1000 }),
+      makeTerminalSession({ id: 't-work-2', nodeId: 'code2', cwd: '/work/helm', title: 'Agy #2 (helm)', presetId: 'agy', createdAt: 2000 }),
+      makeTerminalSession({ id: 't-work-3', nodeId: 'code2', cwd: '/work/helm', title: 'Agy #3 (helm)', presetId: 'agy', createdAt: 3000 }),
+      makeTerminalSession({ id: 't-idle-1', nodeId: 'local', cwd: '/root/code/helm', title: 'Shell (helm)', presetId: 'shell', createdAt: 4000 }),
+      makeTerminalSession({ id: 't-done-1', nodeId: 'local', cwd: '/root/code/helm', title: 'Codex (helm)', presetId: 'codex', createdAt: 5000 }),
+    ]
+    const summary = {
+      attentionCount: 0,
+      attentionTone: 'neutral' as const,
+      hasWorking: true,
+      items: [
+        { id: 't-work-1', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 },
+        { id: 't-work-2', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 },
+        { id: 't-work-3', processState: 'running' as const, signalKind: 'working' as const, unreadAttention: false, attachedClients: 0 },
+        { id: 't-idle-1', processState: 'running' as const, signalKind: 'idle_hint' as const, unreadAttention: false, attachedClients: 0 },
+        { id: 't-done-1', processState: 'running' as const, signalKind: 'idle_hint' as const, unreadAttention: true, attachedClients: 0 },
+      ],
+    }
+    const runtimeItems = [
+      makeTerminalViewItem({ ...sessions[0]!, processState: 'running', lastActivityAt: 10_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 10_000 } }),
+      makeTerminalViewItem({ ...sessions[1]!, processState: 'running', lastActivityAt: 20_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 20_000 } }),
+      makeTerminalViewItem({ ...sessions[2]!, processState: 'running', lastActivityAt: 30_000, foregroundCommand: 'agy', agentSignal: { kind: 'working', source: 'output_heuristic', confidence: 'medium', updatedAt: 30_000 } }),
+      makeTerminalViewItem({ ...sessions[3]!, processState: 'running', lastActivityAt: 40_000, foregroundCommand: 'zsh', agentSignal: { kind: 'idle_hint', source: 'none', confidence: 'low', updatedAt: 0 } }),
+      makeTerminalViewItem({ ...sessions[4]!, processState: 'running', lastActivityAt: 50_000, unreadAttention: true, agentSignal: { kind: 'idle_hint', source: 'hook', confidence: 'high', updatedAt: 50_000 } }),
+    ]
+
+    const harness = createHarness({
+      locale: 'zh-CN',
+      nodes: [
+        { id: 'local', kind: 'local', hostname: 'local', online: true },
+        { id: 'code2', kind: 'byom', hostname: 'code2', online: true },
+      ],
+      docs: makeScreenDocs(sessions, summary),
+      onAction: async (actionId) => (actionId === 'list' ? { items: runtimeItems } : { ok: true }),
+    })
+
+    ensureHappyDom({ react: React })
+    const sidebarSlot = document.createElement('div')
+    const toolbarSlot = document.createElement('div')
+    document.body.appendChild(sidebarSlot)
+    document.body.appendChild(toolbarSlot)
+
+    try {
+      await withMountedTerminal(
+        React.createElement(TerminalWorkspaceScreen, {
+          params: {},
+          inlineDrawer: true,
+          wsOptionsOverride: makeWsOptions({ ticket: 'tkt-no-reorder' }).wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+        harness,
+        async ({ container }) => {
+          await actFlush(10)
+
+          // Verify honest 1:1 status sections in both sidebar and overview
+          const sidebarSections = [...sidebarSlot.querySelectorAll('.helmx-working-set-section')]
+          assert.deepEqual(
+            sidebarSections.map((el) => el.getAttribute('data-group-key')),
+            ['status:running', 'status:unread', 'status:idle'],
+          )
+          const overviewSections = [...container.querySelectorAll('.term-overview-section')]
+          assert.deepEqual(
+            overviewSections.map((el) => el.getAttribute('data-group-key')),
+            ['status:running', 'status:unread', 'status:idle'],
+          )
+
+          // Running section contains ONLY the 3 blue-dot working terminals (sorted strictly by lastActivityAt desc)
+          const getSidebarRunningIds = () =>
+            [...sidebarSlot.querySelectorAll('.helmx-working-set-section[data-group-key="status:running"] [data-terminal-row-id]')]
+              .map((el) => el.getAttribute('data-terminal-row-id'))
+          const getOverviewRunningIds = () =>
+            [...container.querySelectorAll('.term-overview-section[data-group-key="status:running"] [data-testid="terminal-overview-card"]')]
+              .map((el) => el.getAttribute('data-terminal-id'))
+
+          assert.deepEqual(getSidebarRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+          assert.deepEqual(getOverviewRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+
+          // Idle Shell sits calmly in `status:idle` with quiet weight and ZERO status light
+          const idleCard = mustQuery<HTMLElement>(
+            container,
+            '.term-overview-section[data-group-key="status:idle"] [data-terminal-id="t-idle-1"]',
+          )
+          assert.ok(idleCard.classList.contains('helmx-triage-card-quiet'))
+          assert.ok(idleCard.querySelector('.helmx-status-light') === null)
+
+          // Clicking the oldest working terminal (`t-work-1`) in sidebar MUST NOT jump it to the top
+          const oldestSidebarBtn = mustQuery<HTMLButtonElement>(
+            sidebarSlot,
+            '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-open',
+          )
+          await actClick(oldestSidebarBtn)
+          await actFlush(10)
+          assert.deepEqual(getSidebarRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+          assert.deepEqual(getOverviewRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+          assert.equal(
+            harness.uiStore.get({ owner: `plugin:${TERMINAL_PLUGIN_ID}`, key: 'recent-terminal-opened-at' }),
+            undefined,
+          )
+
+          // Clicking `t-work-1` in overview MUST NOT jump it to the top either
+          const oldestOverviewBtn = mustQuery<HTMLButtonElement>(
+            container,
+            '[data-terminal-id="t-work-1"] .helmx-triage-card-open',
+          )
+          await actClick(oldestOverviewBtn)
+          await actFlush(10)
+          assert.deepEqual(getOverviewRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+          assert.deepEqual(getSidebarRunningIds(), ['t-work-3', 't-work-2', 't-work-1'])
+
+          // Narrow sidebar metadata: zero standalone separator spans, max 2 items, never trailing `·`
+          assert.equal(sidebarSlot.querySelectorAll('.term-sidebar-row-meta-sep').length, 0)
+          const remoteRowMeta = mustQuery<HTMLElement>(
+            sidebarSlot,
+            '[data-terminal-row-id="t-work-1"] .helmx-working-set-row-meta-text',
+          )
+          const metaItems = remoteRowMeta.querySelectorAll('.term-sidebar-meta-item')
+          assert.ok(metaItems.length >= 1 && metaItems.length <= 2)
+          assert.equal((remoteRowMeta.textContent ?? '').trim().endsWith('·'), false)
+
+          // Filtering by `进行中` shows ONLY the 3 working terminals (never the idle Shell)
+          await actClick(mustQuery<HTMLButtonElement>(toolbarSlot, '[data-testid="terminal-overview-filter-running"]'))
+          assert.deepEqual(
+            [...container.querySelectorAll('[data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id')),
+            ['t-work-3', 't-work-2', 't-work-1'],
+          )
+
+          // Filtering by `最近完成` shows ONLY the green-dot unread terminal
+          await actClick(mustQuery<HTMLButtonElement>(toolbarSlot, '[data-testid="terminal-overview-filter-unread"]'))
+          assert.deepEqual(
+            [...container.querySelectorAll('[data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id')),
+            ['t-done-1'],
+          )
+
+          // Filtering by `空闲` shows ONLY the idle Shell
+          await actClick(mustQuery<HTMLButtonElement>(toolbarSlot, '[data-testid="terminal-overview-filter-idle"]'))
+          assert.deepEqual(
+            [...container.querySelectorAll('[data-testid="terminal-overview-card"]')].map((el) => el.getAttribute('data-terminal-id')),
+            ['t-idle-1'],
+          )
+        },
+        { hosted: true, multiDocHosted: true, sidebarSlot, toolbarSlot },
+      )
+    } finally {
+      sidebarSlot.remove()
+      toolbarSlot.remove()
     }
   })
 

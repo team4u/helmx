@@ -18,7 +18,7 @@ import {
 } from './types.ts'
 
 export type TerminalGroupBy = 'status' | 'project' | 'node'
-export type TerminalStatusBucket = 'attention' | 'running' | 'exited'
+export type TerminalStatusBucket = 'attention' | 'running' | 'unread' | 'idle' | 'exited'
 
 export interface TerminalCreateSeed {
   nodeId?: string
@@ -43,6 +43,8 @@ export interface TerminalStatusCounts {
   all: number
   attention: number
   running: number
+  unread: number
+  idle: number
   exited: number
 }
 
@@ -65,29 +67,55 @@ export function parsePersistedTerminalGroupBy(raw: unknown): TerminalGroupBy | u
   return typeof raw === 'string' && VALID_GROUP_BY.has(raw) ? (raw as TerminalGroupBy) : undefined
 }
 
+const STATUS_BUCKET_PRIORITY: Record<TerminalStatusBucket, number> = {
+  attention: 0,
+  running: 1,
+  unread: 2,
+  idle: 3,
+  exited: 4,
+}
+
+/**
+ * 1:1 status-bucket predicates aligned with `resolveTerminalStatusPresentation`:
+ * - `attention` (red/orange/offline light): `error`, `offline`, running `needs_attention`, or unread non-zero exit;
+ * - `running` (blue `working` light): `starting` or running with `agentSignal.kind === 'working'`;
+ * - `unread` (green `done` light): `unreadAttention` not already in `attention` or `running`;
+ * - `idle` (no light): alive `running` terminals without active working/attention/unread signal;
+ * - `exited` (no light): `exited` terminals without unread attention.
+ */
 export function isTerminalNeedsAttention(item: TerminalListItem): boolean {
-  return (
-    item.processState === 'error' ||
-    item.processState === 'offline' ||
-    item.agentSignal.kind === 'needs_attention' ||
-    item.unreadAttention
-  )
+  if (item.processState === 'error' || item.processState === 'offline') return true
+  if (item.processState === 'exited') {
+    return item.unreadAttention && item.exitCode !== undefined && item.exitCode !== null && item.exitCode !== 0
+  }
+  return item.processState === 'running' && item.agentSignal.kind === 'needs_attention'
 }
 
 export function isTerminalRunning(item: TerminalListItem): boolean {
-  return item.processState === 'running' || item.processState === 'starting'
+  return (
+    item.processState === 'starting' ||
+    (item.processState === 'running' && item.agentSignal.kind === 'working')
+  )
 }
 
-/** Mutually exclusive triage bucket for grouping & card visual hierarchy (`attention > running > exited`). */
+export function isTerminalUnread(item: TerminalListItem): boolean {
+  if (isTerminalNeedsAttention(item) || isTerminalRunning(item)) return false
+  return item.unreadAttention
+}
+
+/** Mutually exclusive triage bucket aligned 1:1 with `resolveTerminalStatusPresentation`. */
 export function resolveTerminalStatusBucket(item: TerminalListItem): TerminalStatusBucket {
   if (isTerminalNeedsAttention(item)) return 'attention'
   if (isTerminalRunning(item)) return 'running'
-  return 'exited'
+  if (item.unreadAttention) return 'unread'
+  if (item.processState === 'exited') return 'exited'
+  return 'idle'
 }
 
-/** Whether a terminal row/card should use emphasized title weight (`attention` or active agent `working`). */
+/** Whether a terminal row/card should use emphasized title weight (`attention`, `running`, or `unread`). */
 export function isTerminalEmphasized(item: TerminalListItem): boolean {
-  return isTerminalNeedsAttention(item) || (isTerminalRunning(item) && item.agentSignal.kind === 'working')
+  const bucket = resolveTerminalStatusBucket(item)
+  return bucket === 'attention' || bucket === 'running' || bucket === 'unread'
 }
 
 export function resolveTerminalProjectKey(item: Pick<TerminalListItem, 'cwd'>): string {
@@ -115,25 +143,45 @@ export function resolveTerminalProjectLabel(
 export function resolveCollapsedTerminalGroupTone(
   groupItems: readonly TerminalListItem[],
 ): StatusLightTone | null {
+  let hasBlocked = false
   let hasUnread = false
   for (const item of groupItems) {
-    if (item.processState === 'error' || item.processState === 'offline') return 'failed'
-    if (item.agentSignal.kind === 'needs_attention') return 'blocked'
-    if (item.unreadAttention) hasUnread = true
+    if (
+      item.processState === 'error' ||
+      item.processState === 'offline' ||
+      (item.processState === 'exited' &&
+        item.unreadAttention &&
+        item.exitCode !== undefined &&
+        item.exitCode !== null &&
+        item.exitCode !== 0)
+    ) {
+      return 'failed'
+    }
+    if (item.processState === 'running' && item.agentSignal.kind === 'needs_attention') {
+      hasBlocked = true
+    } else if (item.unreadAttention) {
+      hasUnread = true
+    }
   }
+  if (hasBlocked) return 'blocked'
   return hasUnread ? 'done' : null
 }
 
 export function computeTerminalStatusCounts(items: readonly TerminalListItem[]): TerminalStatusCounts {
   let attention = 0
   let running = 0
+  let unread = 0
+  let idle = 0
   let exited = 0
   for (const item of items) {
-    if (isTerminalNeedsAttention(item)) attention += 1
-    if (isTerminalRunning(item)) running += 1
-    if (item.processState === 'exited') exited += 1
+    const bucket = resolveTerminalStatusBucket(item)
+    if (bucket === 'attention') attention += 1
+    else if (bucket === 'running') running += 1
+    else if (bucket === 'unread') unread += 1
+    else if (bucket === 'idle') idle += 1
+    else exited += 1
   }
-  return { all: items.length, attention, running, exited }
+  return { all: items.length, attention, running, unread, idle, exited }
 }
 
 export function matchesTerminalStatusFilter(
@@ -141,9 +189,7 @@ export function matchesTerminalStatusFilter(
   statusFilter: TerminalOverviewStatusFilter,
 ): boolean {
   if (statusFilter === 'all') return true
-  if (statusFilter === 'attention') return isTerminalNeedsAttention(item)
-  if (statusFilter === 'running') return isTerminalRunning(item)
-  return item.processState === 'exited'
+  return resolveTerminalStatusBucket(item) === statusFilter
 }
 
 export function matchesTerminalSearch(
@@ -224,20 +270,21 @@ export function buildTerminalNodeOptions(
 export function groupTerminalItems(opts: {
   items: readonly TerminalListItem[]
   groupBy: TerminalGroupBy
-  recentOpenedAt: Readonly<Record<string, number>>
   nodeNames: ReadonlyMap<string, string>
   nodeOnlineMap?: ReadonlyMap<string, boolean>
   locale: HelmxLocale
   allProjectKeys?: readonly string[]
 }): TerminalGroupSection[] {
-  const { items, groupBy, recentOpenedAt, nodeNames, nodeOnlineMap, locale } = opts
-  const sorted = sortTerminalsByRecentActivity(items, recentOpenedAt)
+  const { items, groupBy, nodeNames, nodeOnlineMap, locale } = opts
+  const sorted = sortTerminalsByRecentActivity(items)
   if (sorted.length === 0) return []
 
   if (groupBy === 'status') {
     const buckets: Record<TerminalStatusBucket, TerminalListItem[]> = {
       attention: [],
       running: [],
+      unread: [],
+      idle: [],
       exited: [],
     }
     for (const item of sorted) {
@@ -246,6 +293,8 @@ export function groupTerminalItems(opts: {
     const order: readonly { bucket: TerminalStatusBucket; label: string }[] = [
       { bucket: 'attention', label: resolveLocalizedText(TERMINAL_COPY.sectionAttention, locale) },
       { bucket: 'running', label: resolveLocalizedText(TERMINAL_COPY.sectionRunning, locale) },
+      { bucket: 'unread', label: resolveLocalizedText(TERMINAL_COPY.sectionUnread, locale) },
+      { bucket: 'idle', label: resolveLocalizedText(TERMINAL_COPY.sectionIdle, locale) },
       { bucket: 'exited', label: resolveLocalizedText(TERMINAL_COPY.sectionExited, locale) },
     ]
     const sections: TerminalGroupSection[] = []
@@ -299,11 +348,11 @@ export function groupTerminalItems(opts: {
   }
 
   const groupPriority = (groupItems: readonly TerminalListItem[]): number => {
-    let best = 2
+    let best = 4
     for (const item of groupItems) {
-      const b = resolveTerminalStatusBucket(item)
-      if (b === 'attention') return 0
-      if (b === 'running') best = 1
+      const priority = STATUS_BUCKET_PRIORITY[resolveTerminalStatusBucket(item)]
+      if (priority < best) best = priority
+      if (best === 0) return 0
     }
     return best
   }
@@ -311,7 +360,7 @@ export function groupTerminalItems(opts: {
   const groupLatestTs = (groupItems: readonly TerminalListItem[]): number => {
     let maxTs = 0
     for (const item of groupItems) {
-      const ts = resolveTerminalRecencyTimestamp(item, recentOpenedAt)
+      const ts = resolveTerminalRecencyTimestamp(item)
       if (ts > maxTs) maxTs = ts
     }
     return maxTs

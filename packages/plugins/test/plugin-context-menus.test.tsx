@@ -547,7 +547,6 @@ describe('built-in plugin context menus', () => {
           items: [runningItem, exitedItem],
           presets: BUILTIN_DEFAULT_PRESETS,
           nodeNames: new Map([['local', 'Local']]),
-          recentOpenedAt: {},
           groupBy: 'status',
           collapsedGroups: {},
           onToggleGroup: () => {},
@@ -588,8 +587,8 @@ describe('built-in plugin context menus', () => {
     const exitedCard = overviewHost.querySelector<HTMLElement>(
       '[data-testid="terminal-overview-card"][data-terminal-id="term-exit"]',
     )!
-    const exitedTrigger = exitedCard.querySelector<HTMLButtonElement>('.term-overview-card-open')!
-    const subtitleEl = exitedCard.querySelector<HTMLElement>('.term-overview-card-sub')!
+    const exitedTrigger = exitedCard.querySelector<HTMLButtonElement>('.helmx-triage-card-open')!
+    const subtitleEl = exitedCard.querySelector<HTMLElement>('.helmx-triage-card-sub')!
 
     // Active text selection inside overview card passes through native Copy context menu
     selectTextInside(subtitleEl)
@@ -694,10 +693,10 @@ describe('built-in plugin context menus', () => {
         termHarness.hostPort,
       )
 
-      const sidebarRows = [...sidebarSlot.querySelectorAll<HTMLDivElement>('.term-sidebar-list .term-sidebar-row')]
+      const sidebarRows = [...sidebarSlot.querySelectorAll<HTMLDivElement>('.helmx-working-set-list .helmx-working-set-row')]
       assert.equal(sidebarRows.length, 2)
-      const runRow = sidebarRows[0]!
-      const runRowMain = runRow.querySelector<HTMLButtonElement>('.term-sidebar-row-main')!
+      const runRow = sidebarSlot.querySelector<HTMLDivElement>('[data-terminal-row-id="term-run"]')!
+      const runRowMain = runRow.querySelector<HTMLButtonElement>('.helmx-working-set-row-open')!
 
       // Compare left-click `...` button menu with right-click menu
       const moreBtn = runRow.querySelector<HTMLButtonElement>('[data-testid="terminal-sidebar-actions-term-run"]')!
@@ -720,7 +719,7 @@ describe('built-in plugin context menus', () => {
       await settleMenuClose()
       assert.equal(splitTargets.length, 1)
       assert.equal(runRow.getAttribute('data-context-menu-open'), null)
-      assert.ok(document.activeElement === runRowMain, 'focus returns to .term-sidebar-row-main')
+      assert.ok(document.activeElement === runRowMain, 'focus returns to .helmx-working-set-row-open')
 
       // Shift + Right-click passes through on sidebar row
       let sidebarShiftEv!: MouseEvent
