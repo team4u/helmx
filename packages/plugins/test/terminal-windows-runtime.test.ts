@@ -1066,4 +1066,94 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('refuses to launch stale psmux binary on attachClient/send after node offline/online when refreshed probe is not ready, and switches to upgraded binary once ready', async () => {
+    const UPGRADED_PSMUX_EXE = `${WIN_BIN_DIR}\\psmux-3.4.1-x64\\psmux.exe`
+    let nodeOnline = true
+    let probePayload = makeWindowsProbeJson()
+    let probeCalls = 0
+    const { provider, openCalls } = makeFakeTmuxProvider({
+      getNodeInfo: (id) => (id === 'win-1' ? { id: 'win-1', online: nodeOnline, platform: 'win32' } : undefined),
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          probeCalls += 1
+          return { stdout: probePayload, stderr: '', exitCode: 0 }
+        }
+        if ((command === WIN_PSMUX_EXE || command === UPGRADED_PSMUX_EXE) && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        if ((command === WIN_PSMUX_EXE || command === UPGRADED_PSMUX_EXE) && args.includes('list-sessions')) {
+          return { stdout: '', stderr: `no server running on ${WIN_DATA_DIR} (-L helmx-winstale01)`, exitCode: 1 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, {
+      ownerId: 'winstale01',
+      reconnectBackoffMs: [15, 15],
+    })
+    await manager.start()
+
+    try {
+      // 1. Initial create succeeds using WIN_PSMUX_EXE
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(openCalls.length, 1)
+      assert.equal(openCalls[0]!.input.command, WIN_PSMUX_EXE)
+
+      // 2. Node goes offline, then returns online with an INCOMPATIBLE psmux build
+      nodeOnline = false
+      await manager.onNodeChanged('win-1', false)
+
+      probePayload = makeWindowsProbeJson({
+        candidates: [
+          {
+            path: 'C:\\Program Files\\psmux\\psmux.exe',
+            source: 'path',
+            exists: true,
+            versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-01)',
+            exitCode: 0,
+            error: null,
+          },
+        ],
+      })
+      nodeOnline = true
+      await manager.onNodeChanged('win-1', true)
+      assert.equal(openCalls.length, 1) // reconcile skipped non-ready node
+
+      // 3. Subsequent WS attachClient and send MUST re-probe and refuse to launch the stale WIN_PSMUX_EXE
+      const probeCallsBeforeAttach = probeCalls
+      const client = new FakeChannelClient()
+      manager.attachClient(created.item.id, client)
+      await waitForCondition(() => probeCalls > probeCallsBeforeAttach, 1_000)
+      await new Promise<void>((r) => setTimeout(r, 60))
+      assert.equal(openCalls.length, 1, 'must NOT open pipe with stale psmux binary after probe became incompatible')
+
+      await assert.rejects(
+        manager.send({ id: created.item.id, text: 'hello' }),
+        isHelmxError('terminal_psmux_incompatible', 409),
+      )
+      assert.equal(openCalls.length, 1)
+
+      // 4. Once an upgraded approved psmux.exe is installed, attaching refreshes context and launches the NEW binary
+      probePayload = makeWindowsProbeJson({
+        candidates: [
+          {
+            path: UPGRADED_PSMUX_EXE,
+            source: 'managed',
+            exists: true,
+            versionOutput: 'tmux 3.4.1\npsmux 3.4.1 (abc1234 2026-12-20)',
+            exitCode: 0,
+            error: null,
+          },
+        ],
+      })
+      await manager.send({ id: created.item.id, text: 'after-upgrade' })
+      assert.equal(openCalls.length, 2)
+      assert.equal(openCalls[1]!.input.command, UPGRADED_PSMUX_EXE)
+    } finally {
+      await manager.stop()
+    }
+  })
 })

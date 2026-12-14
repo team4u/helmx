@@ -456,8 +456,7 @@ export class TerminalManager {
 
   /** Handle `node.changed` events (cache invalidation + offline marking + reconcile). */
   async onNodeChanged(nodeId: string, online: boolean): Promise<void> {
-    this.#probeCache.delete(nodeId)
-    this.#runtimeContextCache.delete(nodeId)
+    this.#invalidateNodeRuntimeContext(nodeId)
     for (const key of [...this.#modelProbeCache.keys()]) {
       if (key.startsWith(`${nodeId}:`)) this.#modelProbeCache.delete(key)
     }
@@ -525,8 +524,7 @@ export class TerminalManager {
       }))
 
     if (input.refresh) {
-      this.#probeCache.delete(nodeId)
-      this.#runtimeContextCache.delete(nodeId)
+      this.#invalidateNodeRuntimeContext(nodeId)
     }
     let caps = input.refresh ? undefined : this.#probeCache.get(nodeId)
     if (caps === undefined) {
@@ -561,11 +559,9 @@ export class TerminalManager {
         }
         caps = toWindowsCapabilities(parsed)
         if (caps.status === 'ready' && parsed.runtimeContext !== undefined) {
-          this.#probeCache.set(nodeId, caps)
-          this.#runtimeContextCache.set(nodeId, parsed.runtimeContext)
+          this.#syncNodeRuntimeContext(nodeId, caps, parsed.runtimeContext)
         } else {
-          this.#probeCache.delete(nodeId)
-          this.#runtimeContextCache.delete(nodeId)
+          this.#invalidateNodeRuntimeContext(nodeId)
         }
       } else {
         const { command, args } = buildProbeCommandArgs(probeBinaries)
@@ -582,11 +578,9 @@ export class TerminalManager {
         const platform = (node.platform ?? 'linux') as NodeJS.Platform
         caps = parseProbeOutput(res.stdout, platform, this.#now())
         if (caps.status === 'ready') {
-          this.#probeCache.set(nodeId, caps)
-          this.#runtimeContextCache.set(nodeId, { platform, backend: 'tmux', binaryPath: 'tmux' })
+          this.#syncNodeRuntimeContext(nodeId, caps, { platform, backend: 'tmux', binaryPath: 'tmux' })
         } else {
-          this.#probeCache.delete(nodeId)
-          this.#runtimeContextCache.delete(nodeId)
+          this.#invalidateNodeRuntimeContext(nodeId)
         }
       }
     }
@@ -1691,6 +1685,30 @@ export class TerminalManager {
     }
   }
 
+  #invalidateNodeRuntimeContext(nodeId: string): void {
+    this.#probeCache.delete(nodeId)
+    this.#runtimeContextCache.delete(nodeId)
+    for (const actor of this.#actors.values()) {
+      if (actor.session.nodeId === nodeId) actor.invalidateRuntimeContext()
+    }
+  }
+
+  #syncNodeRuntimeContext(
+    nodeId: string,
+    caps: NodeTmuxCapabilities,
+    runtimeContext: NodeTerminalRuntimeContext,
+  ): void {
+    this.#probeCache.set(nodeId, caps)
+    this.#runtimeContextCache.set(nodeId, runtimeContext)
+    const adapter = getAdapter(runtimeContext.platform)
+    for (const actor of this.#actors.values()) {
+      if (actor.session.nodeId === nodeId) {
+        actor.updateCapabilities(caps)
+        actor.updateRuntimeContext(runtimeContext, adapter)
+      }
+    }
+  }
+
   async #requireOnlineTerminalNode(
     nodeId: string,
     checkExists: boolean,
@@ -1958,22 +1976,9 @@ export class TerminalManager {
       controlCommandTimeoutMs: this.#controlCommandTimeoutMs,
       reconnectBackoffMs: this.#reconnectBackoffMs,
       ensureRuntimeContext: async () => {
-        const latest = this.#runtimeContextCache.get(session.nodeId)
-        if (latest !== undefined && (latest.backend !== 'psmux' || latest.dataDir !== undefined)) {
-          return {
-            capabilities: this.#probeCache.get(session.nodeId),
-            runtimeContext: latest,
-            adapter: getAdapter(latest.platform),
-          }
-        }
-        const probe = await this.probeNode({ nodeId: session.nodeId })
-        const fresh = this.#runtimeContextCache.get(session.nodeId)
-        if (probe.capabilities.status !== 'ready' || fresh === undefined) return undefined
-        return {
-          capabilities: probe.capabilities,
-          runtimeContext: fresh,
-          adapter: getAdapter(fresh.platform),
-        }
+        const { capabilities, runtimeContext: fresh, adapter: freshAdapter } =
+          await this.#requireOnlineTerminalNode(session.nodeId, false)
+        return { capabilities, runtimeContext: fresh, adapter: freshAdapter }
       },
       timers: this.#timers,
       resolveForegroundPresetPolicy: (cmd) => this.#resolvePresetPolicyForCommand(cmd),

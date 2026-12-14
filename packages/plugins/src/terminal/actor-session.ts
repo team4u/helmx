@@ -184,6 +184,7 @@ export class TerminalActor {
   #capabilities: NodeTmuxCapabilities
   #adapter: MultiplexerAdapter
   #runtimeContext: NodeTerminalRuntimeContext
+  #runtimeContextStale: boolean
   readonly #provider: TerminalPipeProvider
   readonly #ringBuffer = new TerminalRingBuffer()
   readonly #stateMachine: TerminalStateMachine
@@ -245,6 +246,7 @@ export class TerminalActor {
       binaryPath: platform === 'win32' ? 'psmux.exe' : 'tmux',
     }
     this.#adapter = options.adapter ?? getAdapter(this.#runtimeContext.platform)
+    this.#runtimeContextStale = this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir
     this.#provider = options.provider
     this.#statusStrategy = options.preset?.statusStrategy ?? 'shell'
     const rootCommand = options.launch?.command ?? options.preset?.command
@@ -332,6 +334,12 @@ export class TerminalActor {
   updateRuntimeContext(runtimeContext: NodeTerminalRuntimeContext, adapter?: MultiplexerAdapter): void {
     this.#runtimeContext = runtimeContext
     this.#adapter = adapter ?? getAdapter(runtimeContext.platform)
+    this.#runtimeContextStale = this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir
+  }
+
+  /** Mark cached node runtime context stale so the next attach/exec must re-verify probe readiness. */
+  invalidateRuntimeContext(): void {
+    this.#runtimeContextStale = true
   }
 
   isInSendGrace(): boolean {
@@ -441,6 +449,28 @@ export class TerminalActor {
     return run
   }
 
+  async #refreshRuntimeContextIfNeeded(): Promise<void> {
+    if (this.#ensureRuntimeContext === undefined) return
+    const needsRefresh =
+      this.#runtimeContextStale || (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir)
+    if (!needsRefresh) return
+    const ensured = await this.#ensureRuntimeContext()
+    if (this.#disposed) return
+    if (ensured === undefined) {
+      // Fail-closed: never launch a stale binary path or bypass a failed version gate.
+      throw new HelmxError(
+        this.#adapter.kind === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable',
+        `Terminal backend on node '${this.#session.nodeId}' is not ready`,
+        409,
+        { id: this.#session.id, nodeId: this.#session.nodeId },
+      )
+    }
+    if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
+    this.#runtimeContext = ensured.runtimeContext
+    this.#adapter = ensured.adapter
+    this.#runtimeContextStale = false
+  }
+
   async #doAttach(): Promise<void> {
     this.#clearTimer('reconnect')
     const node = this.#provider.getNodeInfo(this.#session.nodeId)
@@ -451,15 +481,8 @@ export class TerminalActor {
 
     let pipe: TerminalPipeHandle
     try {
-      if (this.#adapter.kind === 'psmux' && !this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
-        const ensured = await this.#ensureRuntimeContext()
-        if (this.#disposed) return
-        if (ensured !== undefined) {
-          if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
-          this.#runtimeContext = ensured.runtimeContext
-          this.#adapter = ensured.adapter
-        }
-      }
+      await this.#refreshRuntimeContextIfNeeded()
+      if (this.#disposed) return
 
       const args = this.#adapter.buildControlAttachArgs(
         this.#runtimeContext,
@@ -1133,14 +1156,7 @@ export class TerminalActor {
       )
     }
     if (this.#adapter.clearHistoryMode === 'exec') {
-      if (!this.#runtimeContext.dataDir && this.#ensureRuntimeContext !== undefined) {
-        const ensured = await this.#ensureRuntimeContext()
-        if (ensured !== undefined) {
-          if (ensured.capabilities !== undefined) this.#capabilities = ensured.capabilities
-          this.#runtimeContext = ensured.runtimeContext
-          this.#adapter = ensured.adapter
-        }
-      }
+      await this.#refreshRuntimeContextIfNeeded()
       const execEnv = this.#adapter.buildExecEnv(this.#runtimeContext)
       const clearRes = await this.#provider.exec(
         this.#session.nodeId,
