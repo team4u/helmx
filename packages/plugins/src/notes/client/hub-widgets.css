@@ -166,7 +166,7 @@
   background: var(--bg-subtle);
 }
 
-/* ---- Dockable Version History Panel (default right-docked, adaptive split) ---- */
+/* ---- Dockable Version History Panel (default right-docked, full-width diff) ---- */
 .notes-history-panel {
   container-type: inline-size;
 }
@@ -175,15 +175,16 @@
   height: min(82vh, 760px);
 }
 .notes-history-rev-select-wrap {
-  min-width: 180px;
+  min-width: 190px;
   max-width: 340px;
 }
 .notes-history-rev-select-wrap > .helmx-select {
   width: 100%;
   max-width: 100%;
 }
-.notes-history-toolbar-rev {
-  display: none;
+.notes-history-pager-count {
+  color: var(--fg-muted);
+  padding: 0 2px;
 }
 .notes-history-diff-stats {
   gap: 6px;
@@ -194,28 +195,6 @@
 .notes-history-notices {
   padding: 10px 14px 0;
 }
-.notes-history-split {
-  display: flex;
-  flex-direction: row;
-  overflow: hidden;
-}
-.notes-history-sidebar {
-  display: none;
-  width: 260px;
-  flex-shrink: 0;
-  border-right: 1px solid var(--border);
-  background: var(--bg-subtle);
-}
-.notes-history-sidebar-title {
-  padding: 8px 12px 6px;
-  font-size: 11.5px;
-  font-weight: 500;
-  border-bottom: 1px solid var(--line-2);
-}
-.notes-history-sidebar-scroll {
-  overflow-y: auto;
-  padding: 6px;
-}
 .notes-history-diff-pane {
   padding: 12px 14px;
   overflow: auto;
@@ -223,18 +202,6 @@
 .notes-history-empty-wrap {
   padding: 20px;
   overflow-y: auto;
-}
-
-@container (min-width: 720px) {
-  .notes-history-sidebar {
-    display: flex;
-  }
-  .notes-history-rev-select-wrap {
-    display: none;
-  }
-  .notes-history-toolbar-rev {
-    display: inline-flex;
-  }
 }
 
 @container (max-width: 680px) {

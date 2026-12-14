@@ -4,10 +4,9 @@
  *
  * - Opens directly docked to the right side on desktop (`42%`, resizable `24%–66%`),
  *   keeping the note reader/editor live on the left with 0ms draft diff sync;
- * - Adapts automatically by container width (`@container (min-width: 720px)`):
- *   wide/fullscreen shows a split revisions sidebar + full-height `<DiffView>`,
- *   compact/docked shows a top `<Select>` revision switcher so `<DiffView>` gets
- *   100% of the panel area;
+ * - Follows `builtin:changes` single-file commit UX: top `<PaneToolbar>` hosts the
+ *   revision `<Select>` dropdown, optional prev/next revision stepper, diff stats,
+ *   and line-wrap toggle so 100% of the body width & height goes to `<DiffView>`;
  * - Degrades automatically to a wide modal/fullscreen when mounted inside a narrow
  *   viewport or inside a split `.helmx-right-pane`.
  *
@@ -22,8 +21,6 @@ import {
   DiffView,
   EmptyState,
   IconButton,
-  List,
-  ListRow,
   LoadingState,
   ModalDialog,
   PaneToolbar,
@@ -50,13 +47,9 @@ export interface NoteHistoryDrawerProps {
   locale: HelmxLocale
   noteTitle: string
   notePath: string
-  isDefaultVault?: boolean
   gitAvailable: boolean
   canInitGit: boolean
-  autoCommit?: boolean
-  isOwnRepo?: boolean
   initializingGit: boolean
-  enablingAutoCommit?: boolean
   entries: readonly NoteHistoryEntry[]
   selectedRev: string | null | undefined
   selectedContent: string | null | undefined
@@ -68,7 +61,6 @@ export interface NoteHistoryDrawerProps {
   inline?: boolean
   onSelectRev: (rev: string) => void
   onInitGit: () => void
-  onEnableAutoCommit?: () => void
   onRestore: (rev: string) => void
 }
 
@@ -87,23 +79,14 @@ const HISTORY_COPY = {
     'zh-CN': '当前笔记库未在 Git 仓库内且宿主未检测到 Git，无法读取或初始化历史版本。',
   },
   initGitButton: { en: 'Initialize Git', 'zh-CN': '初始化 Git' },
-  autoCommitDisabledDesc: {
-    en: 'Auto-commit is off for this vault. Only manual commits are shown.',
-    'zh-CN': '此笔记本未开启自动提交，仅显示手动提交的版本',
-  },
-  enableAutoCommitButton: { en: 'Enable auto-commit', 'zh-CN': '开启自动提交' },
-  parentRepoNotice: {
-    en: 'This vault is inside a parent Git repository, so auto-commit will not take effect.',
-    'zh-CN': '此笔记本位于上层 Git 仓库内，自动提交不会生效',
-  },
   emptyCommitsTitle: { en: 'No recorded revisions yet', 'zh-CN': '尚无历史提交记录' },
   emptyCommitsDesc: {
     en: 'This note has not been committed to Git history yet.',
     'zh-CN': '这篇笔记尚未产生 Git 提交记录。',
   },
-  commitsSectionLabel: { en: 'Revisions', 'zh-CN': '提交记录' },
   revisionSelectLabel: { en: 'Select revision', 'zh-CN': '切换历史版本' },
-  diffSectionLabel: { en: 'Changes if restored', 'zh-CN': '恢复变更预览' },
+  prevRevision: { en: 'Newer revision', 'zh-CN': '较新版本' },
+  nextRevision: { en: 'Older revision', 'zh-CN': '更早版本' },
   diffAria: { en: 'Revision diff preview', 'zh-CN': '历史版本差异预览' },
   wrapLines: { en: 'Wrap long lines', 'zh-CN': '自动换行' },
   unwrapLines: { en: 'Disable line wrap', 'zh-CN': '取消换行' },
@@ -112,8 +95,8 @@ const HISTORY_COPY = {
     'zh-CN': '该历史版本与当前笔记内容完全一致。',
   },
   selectRevisionHint: {
-    en: 'Select a revision to preview differences.',
-    'zh-CN': '选择任意提交以预览与当前内容的差异。',
+    en: 'Select a revision above to preview differences.',
+    'zh-CN': '选择上方任意提交以预览与当前内容的差异。',
   },
   restoreButton: { en: 'Restore this version', 'zh-CN': '恢复到此版本' },
   confirmRestoreTitle: { en: 'Restore this version?', 'zh-CN': '确认恢复到此版本？' },
@@ -133,13 +116,9 @@ export function NoteHistoryDrawer({
   locale,
   noteTitle,
   notePath,
-  isDefaultVault = false,
   gitAvailable,
   canInitGit,
-  autoCommit = true,
-  isOwnRepo = true,
   initializingGit,
-  enablingAutoCommit = false,
   entries,
   selectedRev,
   selectedContent,
@@ -151,7 +130,6 @@ export function NoteHistoryDrawer({
   inline,
   onSelectRev,
   onInitGit,
-  onEnableAutoCommit,
   onRestore,
 }: NoteHistoryDrawerProps): ReactNode {
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -175,51 +153,25 @@ export function NoteHistoryDrawer({
       entries.map((entry) => ({
         value: entry.rev,
         label: entry.subject !== '' ? `${entry.shortRev} · ${entry.subject}` : entry.shortRev,
-        meta: entry.date,
+        meta: entry.author !== '' ? `${entry.author} · ${entry.date}` : entry.date,
       })),
     [entries],
   )
 
   const t = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const selectedEntry = selectedRev ? entries.find((item) => item.rev === selectedRev) : undefined
+  const selectedIndex = selectedRev ? entries.findIndex((item) => item.rev === selectedRev) : -1
+  const selectedEntry = selectedIndex >= 0 ? entries[selectedIndex] : undefined
   const canRestore =
     gitAvailable && !loadingHistory && !loadingRevision && !restoring && !!selectedRev && hasSelectedContent
   const hasVisibleDiff = diffResult.changed && diffResult.hunks.length > 0
   const showRevisionsStage = !loadingHistory && gitAvailable && entries.length > 0
+  const showPager = entries.length > 1 && selectedIndex >= 0
 
-  const notices = (
-    <>
-      {error ? (
-        <Callout tone="err">
-          <div className="break-word">{error}</div>
-        </Callout>
-      ) : null}
-      {gitAvailable && !loadingHistory ? (
-        !isOwnRepo ? (
-          <Callout tone={autoCommit ? 'warn' : 'info'}>
-            <div>{t(HISTORY_COPY.parentRepoNotice)}</div>
-          </Callout>
-        ) : !autoCommit && !isDefaultVault ? (
-          <Callout tone="info">
-            <Stack gap="xs" align="start">
-              <div>{t(HISTORY_COPY.autoCommitDisabledDesc)}</div>
-              {onEnableAutoCommit !== undefined ? (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  pending={enablingAutoCommit}
-                  disabled={enablingAutoCommit}
-                  onClick={onEnableAutoCommit}
-                >
-                  {t(HISTORY_COPY.enableAutoCommitButton)}
-                </Button>
-              ) : null}
-            </Stack>
-          </Callout>
-        ) : null
-      ) : null}
-    </>
-  )
+  const errorNotice = error ? (
+    <Callout tone="err">
+      <div className="break-word">{error}</div>
+    </Callout>
+  ) : null
 
   return (
     <>
@@ -259,12 +211,8 @@ export function NoteHistoryDrawer({
               }
               meta={
                 <>
-                  <span className="notes-history-toolbar-label text-xs text-muted">
-                    {t(HISTORY_COPY.diffSectionLabel)}
-                  </span>
                   {selectedEntry !== undefined ? (
-                    <span className="notes-history-toolbar-rev flex-row gap-2 text-xs text-muted">
-                      <span className="mono">{selectedEntry.shortRev}</span>
+                    <span className="notes-history-toolbar-meta flex-row gap-2 text-xs text-muted">
                       {selectedEntry.author !== '' ? <span>{selectedEntry.author}</span> : null}
                       <span className="tabular-nums">{selectedEntry.date}</span>
                     </span>
@@ -282,14 +230,45 @@ export function NoteHistoryDrawer({
                 </>
               }
               actions={
-                <IconButton
-                  variant="ghost"
-                  size="sm"
-                  icon="wrap-text"
-                  active={wrapLines}
-                  label={t(wrapLines ? HISTORY_COPY.unwrapLines : HISTORY_COPY.wrapLines)}
-                  onClick={() => setWrapLines((v) => !v)}
-                />
+                <>
+                  {showPager ? (
+                    <div className="flex-row-sm">
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        icon="chevron-left"
+                        disabled={selectedIndex <= 0}
+                        label={t(HISTORY_COPY.prevRevision)}
+                        onClick={() => {
+                          const prev = entries[selectedIndex - 1]
+                          if (prev !== undefined) onSelectRev(prev.rev)
+                        }}
+                      />
+                      <span className="notes-history-pager-count text-xs mono tabular-nums">
+                        {`${selectedIndex + 1}/${entries.length}`}
+                      </span>
+                      <IconButton
+                        variant="ghost"
+                        size="sm"
+                        icon="chevron-right"
+                        disabled={selectedIndex >= entries.length - 1}
+                        label={t(HISTORY_COPY.nextRevision)}
+                        onClick={() => {
+                          const next = entries[selectedIndex + 1]
+                          if (next !== undefined) onSelectRev(next.rev)
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    icon="wrap-text"
+                    active={wrapLines}
+                    label={t(wrapLines ? HISTORY_COPY.unwrapLines : HISTORY_COPY.wrapLines)}
+                    onClick={() => setWrapLines((v) => !v)}
+                  />
+                </>
               }
             />
           ) : undefined
@@ -323,54 +302,30 @@ export function NoteHistoryDrawer({
       >
         {showRevisionsStage ? (
           <div className="notes-history-stage flex-col flex-1 min-h-0">
-            {error || !isOwnRepo || (!autoCommit && !isDefaultVault) ? (
-              <div className="notes-history-notices flex-col gap-2 shrink-0">{notices}</div>
+            {errorNotice !== null ? (
+              <div className="notes-history-notices flex-col gap-2 shrink-0">{errorNotice}</div>
             ) : null}
-            <div className="notes-history-split flex-1 min-h-0">
-              <aside className="notes-history-sidebar flex-col min-h-0" aria-label={t(HISTORY_COPY.commitsSectionLabel)}>
-                <div className="notes-history-sidebar-title text-muted">{t(HISTORY_COPY.commitsSectionLabel)}</div>
-                <div className="notes-history-sidebar-scroll flex-1 min-h-0">
-                  <List density="compact">
-                    {entries.map((entry) => (
-                      <ListRow
-                        key={entry.rev}
-                        selected={entry.rev === selectedRev}
-                        title={entry.subject || entry.shortRev}
-                        meta={
-                          <span className="notes-history-meta-row flex-row flex-wrap gap-2">
-                            <span className="mono">{entry.shortRev}</span>
-                            {entry.author !== '' ? <span>{entry.author}</span> : null}
-                            <span className="tabular-nums">{entry.date}</span>
-                          </span>
-                        }
-                        onSelect={() => onSelectRev(entry.rev)}
-                      />
-                    ))}
-                  </List>
-                </div>
-              </aside>
-              <div className="notes-history-diff-pane flex-col flex-1 min-w-0 min-h-0">
-                {loadingRevision ? (
-                  <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
-                ) : !selectedRev ? (
-                  <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.selectRevisionHint)}</div>
-                ) : !hasSelectedContent ? null : hasVisibleDiff ? (
-                  <DiffView
-                    hunks={diffResult.hunks}
-                    wrapLines={wrapLines}
-                    resetKey={selectedRev}
-                    ariaLabel={t(HISTORY_COPY.diffAria)}
-                  />
-                ) : (
-                  <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.diffUnchanged)}</div>
-                )}
-              </div>
+            <div className="notes-history-diff-pane flex-col flex-1 min-w-0 min-h-0">
+              {loadingRevision ? (
+                <LoadingState label={t(HISTORY_COPY.loadingRevision)} />
+              ) : !selectedRev ? (
+                <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.selectRevisionHint)}</div>
+              ) : !hasSelectedContent ? null : hasVisibleDiff ? (
+                <DiffView
+                  hunks={diffResult.hunks}
+                  wrapLines={wrapLines}
+                  resetKey={selectedRev}
+                  ariaLabel={t(HISTORY_COPY.diffAria)}
+                />
+              ) : (
+                <div className="notes-diff-unchanged text-muted">{t(HISTORY_COPY.diffUnchanged)}</div>
+              )}
             </div>
           </div>
         ) : (
           <div className="notes-history-empty-wrap">
             <Stack gap="md">
-              {notices}
+              {errorNotice}
               {loadingHistory ? (
                 <LoadingState label={t(HISTORY_COPY.loadingHistory)} />
               ) : !gitAvailable ? (
