@@ -80,7 +80,7 @@ npm install -g @helmx/node
 helmx-node service install --hub 'https://hub.example.com' --token '<nodeId>:<secret>'
 ```
 
-Nodes open outbound connections to the Hub—no inbound SSH required. Bind conversations or Profiles to any node, launch persistent interactive **Terminals** (isolated `tmux` for shells, `agy`, `claude`, `codex`, and custom CLI presets—surviving browser disconnects, Hub restarts, and node upgrades), expose remote services via persistent **Port Forwarding** rules or `helmx nodes forward`, and let nodes auto-upgrade with the Hub after stability dwell checks and bounded retries (`helmx nodes retry-upgrade <nodeId>`). [Installation & nodes (Chinese)](docs/getting-started/installation.md) · [Persistent terminals (Chinese)](docs/plugins/terminal.md) · [Remote nodes & ops (Chinese)](docs/guides/remote-nodes-and-ops.md)
+Nodes open outbound connections to the Hub—no inbound SSH required. Bind conversations or Profiles to any node, launch persistent interactive **Terminals** (isolated `tmux` on POSIX nodes or native `psmux` on Windows nodes for shells, `agy`, `claude`, `codex`, and custom CLI presets—surviving browser disconnects, Hub restarts, and node upgrades), expose remote services via persistent **Port Forwarding** rules or `helmx nodes forward`, and let nodes auto-upgrade with the Hub after stability dwell checks and bounded retries (`helmx nodes retry-upgrade <nodeId>`). [Installation & nodes (Chinese)](docs/getting-started/installation.md) · [Persistent terminals (Chinese)](docs/plugins/terminal.md) · [Remote nodes & ops (Chinese)](docs/guides/remote-nodes-and-ops.md)
 
 ## Profiles, Skills, and long-term Memory
 

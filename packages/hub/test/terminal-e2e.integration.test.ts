@@ -1,20 +1,38 @@
 /**
- * Full-stack end-to-end integration tests for `builtin:terminal`:
- * - Real `createHelmx()` + `startHub({ port: 0 })` + real local `tmux` + real `agy` CLI probe
- *   + real remote `@helmx/node` daemon over `/ws/node` & `/ws/node-pipe`;
- * - Bearer ticket -> `/ws/plugins/builtin%3Aterminal/attach` WS gateway:
- *   Origin `null` & third-party `403`, resource-bound ticket isolation, interactive binary I/O;
- * - `read` (`live_tmux` + `SecretStash` redaction), `send` (UTF-8 literal + allowlisted keys +
+ * Full-stack end-to-end integration tests for `builtin:terminal`.
+ *
+ * Both multiplexer backends are gated on the TARGET NODE's real capability, never on an unconditional
+ * host platform shortcut:
+ *
+ * - **POSIX `tmux`** (Linux / macOS / WSL2 hosts with `tmux >= 3.0`): real `createHelmx()` +
+ *   `startHub({ port: 0 })` + real local `tmux` + real `agy` CLI probe + real remote `@helmx/node`
+ *   daemon over `/ws/node` & `/ws/node-pipe`; Bearer ticket -> `/ws/plugins/builtin%3Aterminal/attach`
+ *   WS gateway (Origin `null` & third-party `403`, resource-bound ticket isolation, interactive binary
+ *   I/O); `read` (`live_tmux` + `SecretStash` redaction), `send` (UTF-8 literal + allowlisted keys +
  *   `requestId` dedup + `expectedGeneration` CAS), `wait` (Hook `@helmx_state` wake + abort cancel);
- * - Ecosystem surfaces: `@` `complete_terminals` + `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` redaction,
- *   `HELMX_SEARCH_CAPABILITY_ID` (`search`/`suggest`), managed `terminal` skill lifecycle;
- * - Governance & recovery: `inUse()` `409 plugin_in_use`, `--force` disable closing WS with
- *   `4009 plugin_stopped` while keeping `tmux` alive, Hub restart `reconcile()` re-attaching
- *   without loss, and `close` destroying the isolated `tmux` session.
+ *   ecosystem surfaces (`@` `complete_terminals` + `HELMX_CONTEXT_RESOLVER_CAPABILITY_ID` redaction,
+ *   `HELMX_SEARCH_CAPABILITY_ID` `search`/`suggest`, managed `terminal` skill lifecycle); governance &
+ *   recovery (`inUse()` `409 plugin_in_use`, `--force` disable closing WS with `4009 plugin_stopped`
+ *   while keeping `tmux` alive, Hub restart `reconcile()` re-attaching without loss, `close` destroying
+ *   the isolated `tmux` session).
+ * - **Native Windows `psmux`** (win32 hosts where `probe_node` reports `backend === 'psmux'` and
+ *   `status === 'ready'`): runs against an isolated BYOM `@helmx/node` daemon whose own `dataDir` is the
+ *   node's `HELMX_DATA_DIR`, so `PSMUX_DATA_DIR` is `<nodeDataDir>\terminal\psmux-data` and the host's
+ *   `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` are never touched. Stage 1 covers the P0
+ *   lifecycle (Directory Junction escape -> `403`, create + UTF-8 `$PID` capture, browser WS refresh
+ *   hydration, Hub restart `reconcile()`, node daemon restart, exit retention + `restart` + `clear` +
+ *   `close`); stage 2 covers P1 interaction (continuous resize, `Ctrl+C` without killing the session,
+ *   Chinese + >512B multi-line input). When the probe is not `ready` the suite skips with the probe's
+ *   diagnostic (`status` + `errorMessage`/`errorCode`), and every test tears its `psmux` server down
+ *   through `psmux.exe -L helmx-<ownerId> kill-server` under the same isolated `PSMUX_DATA_DIR`.
+ *   Neither suite touches this test process's environment: the Windows suite forwards an approved
+ *   `psmux.exe` through the daemon-scoped `envServer.shellEnv` override instead of `process.env`.
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { existsSync, readdirSync } from 'node:fs'
+import { mkdir, rmdir, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'vitest'
 import WebSocket from 'ws'
@@ -48,12 +66,12 @@ import {
   makeTempDir,
   openHubHttpEnv,
   openHubTestEnv,
+  sleep,
   waitFor,
   type HubHttpTestEnv,
 } from './helpers/hub-test-env.js'
 
 function hasRealTmux(): boolean {
-  if (process.platform === 'win32') return false
   const res = spawnSync('tmux', ['-V'], { encoding: 'utf8' })
   return res.status === 0
 }
@@ -77,6 +95,144 @@ function killTmuxServerBestEffort(ownerId: string): void {
   } catch {
     // Ignore cleanup errors.
   }
+}
+
+// ---------------------------------------------------------------------------
+// Native Windows `psmux` helpers (used by the win32 acceptance suite only)
+// ---------------------------------------------------------------------------
+
+const IS_WIN32_HOST = process.platform === 'win32'
+const WINDOWS_PSMUX_EXE_NAME = 'psmux.exe'
+
+/** `<userProfile>\.helmx\terminal\bin\psmux-*\psmux.exe` candidates shipped by the host installer. */
+function listHostManagedPsmuxCandidates(): string[] {
+  const profile = process.env['USERPROFILE'] ?? homedir()
+  if (profile.length === 0) return []
+  const binDir = join(profile, '.helmx', 'terminal', 'bin')
+  let entries: string[]
+  try {
+    entries = readdirSync(binDir)
+  } catch {
+    return []
+  }
+  const found: string[] = []
+  for (const entry of entries) {
+    if (!entry.startsWith('psmux-')) continue
+    const exe = join(binDir, entry, WINDOWS_PSMUX_EXE_NAME)
+    try {
+      if (existsSync(exe)) found.push(exe)
+    } catch {
+      // Unreadable entry.
+    }
+  }
+  // Descending directory name: `psmux-<commitOrVer>-<arch>` with a newer version / commit sorts last.
+  return found.sort((a, b) => b.localeCompare(a))
+}
+
+/** A `psmux.exe` directly reachable on `PATH` already satisfies the probe without any override. */
+function hasPsmuxOnPath(): boolean {
+  const res = spawnSync('where.exe', ['psmux.exe'], { encoding: 'utf8' })
+  return res.status === 0 && res.stdout.trim().length > 0
+}
+
+/**
+ * Resolve the managed `psmux.exe` to FORWARD into the isolated node through the fail-closed
+ * `HELMX_PSMUX_PATH` override.
+ *
+ * The node's isolated `HELMX_DATA_DIR` makes the probe look for a managed binary under
+ * `<nodeDataDir>\terminal\bin`, where nothing is installed. To keep the acceptance suite runnable on a
+ * developer / lx machine without extra setup, an already installed approved build under
+ * `%USERPROFILE%\.helmx\terminal\bin\psmux-*\psmux.exe` is forwarded to the daemon. An explicit
+ * `HELMX_PSMUX_PATH` in this process environment or a `psmux.exe` on `PATH` already satisfies the
+ * probe as-is, so nothing is overridden in that case.
+ *
+ * Returns the absolute path to forward, or `undefined` when no override is needed.
+ */
+function resolveIsolatedPsmuxOverride(): string | undefined {
+  const explicit = process.env['HELMX_PSMUX_PATH']?.trim()
+  if (explicit !== undefined && explicit.length > 0) return undefined
+  if (hasPsmuxOnPath()) return undefined
+  return listHostManagedPsmuxCandidates()[0]
+}
+
+/**
+ * Tear the isolated `psmux` server for one owner down. Runs with the SAME isolated `PSMUX_DATA_DIR`
+ * and `PSMUX_NO_WARM=1` the node used, so it only ever reaches sessions this test created and never a
+ * developer's own `%USERPROFILE%\.psmux` registry. No-op when no binary was resolvable (the suite skips
+ * before creating anything in that case).
+ */
+function killPsmuxServerBestEffort(psmuxPath: string | undefined, ownerId: string, dataDir: string): void {
+  if (!ownerId || psmuxPath === undefined) return
+  try {
+    spawnSync(
+      psmuxPath,
+      ['-L', `helmx-${ownerId}`, '-f', 'NUL', 'kill-server'],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' },
+        timeout: 10_000,
+      },
+    )
+  } catch {
+    // Ignore cleanup errors.
+  }
+}
+
+/** `psmux.exe -L helmx-<ownerId> list-sessions -F <format>` under the isolated data dir (`[]` when none). */
+function listPsmuxSessions(
+  psmuxPath: string,
+  ownerId: string,
+  dataDir: string,
+): Array<{ sessionName: string; ownerId: string; terminalId: string }> {
+  const res = spawnSync(
+    psmuxPath,
+    [
+      '-L',
+      `helmx-${ownerId}`,
+      '-f',
+      'NUL',
+      'list-sessions',
+      '-F',
+      '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}',
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, PSMUX_DATA_DIR: dataDir, PSMUX_NO_WARM: '1' },
+      timeout: 10_000,
+    },
+  )
+  if (res.status !== 0) return []
+  return res.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => {
+      const [sessionName = '', , ownerId = '', terminalId = ''] = line.split('\t')
+      return { sessionName, ownerId, terminalId }
+    })
+}
+
+/**
+ * Remove a Directory Junction created by `mklink /J` WITHOUT following it into the target: `rmdir`
+ * deletes the reparse point itself, so the pointed-to directory and its content stay untouched.
+ */
+async function removeDirectoryJunction(linkPath: string): Promise<void> {
+  try {
+    await rmdir(linkPath)
+  } catch {
+    // Already gone.
+  }
+}
+
+/** Create a Directory Junction (`cmd.exe /c mklink /J`), returning the link path. */
+function createDirectoryJunction(linkPath: string, targetDir: string): void {
+  const res = spawnSync('cmd.exe', ['/c', 'mklink', '/J', linkPath, targetDir], { encoding: 'utf8' })
+  assert.equal(
+    res.status,
+    0,
+    `mklink /J failed (status=${res.status}): ${res.stderr || res.stdout}`,
+  )
+  assert.ok(existsSync(linkPath), `junction '${linkPath}' must exist after mklink /J`)
 }
 
 interface WsUpgradeFailure {
@@ -206,9 +362,11 @@ async function requestTicket(
 const TMUX_AVAILABLE = hasRealTmux()
 
 test(
-  'builtin:terminal full-stack E2E: local tmux + agy, remote @helmx/node /ws/node-pipe, WS ticket/Origin, Hook wait, SecretStash redaction, --force disable & restart reconcile',
+  'builtin:terminal full-stack E2E (POSIX tmux): local tmux + agy, remote @helmx/node /ws/node-pipe, WS ticket/Origin, Hook wait, SecretStash redaction, --force disable & restart reconcile',
   async (t) => {
-    if (!TMUX_AVAILABLE) t.skip('requires POSIX host with tmux >= 3.0 installed')
+    if (process.platform === 'win32' || !TMUX_AVAILABLE) {
+      t.skip(`requires a POSIX host with tmux >= 3.0 installed (platform=${process.platform}, tmux=${TMUX_AVAILABLE})`)
+    }
     const root = await makeTempDir('helmx-terminal-e2e-')
     const hubDir = join(root, 'hub')
     const nodeDir = join(root, 'node')
@@ -1113,3 +1271,549 @@ test('builtin:terminal recent_workspaces aggregates terminals and profiles (excl
     await env.close()
   }
 })
+
+// ===========================================================================
+// Native Windows `psmux` acceptance suite (win32 hosts only)
+// ===========================================================================
+
+interface WinTerminalHandle {
+  item: TerminalViewItem
+  ownerId: string
+}
+
+/** Read `terminal.read` until its content includes `needle` (live `psmux` capture). */
+async function waitTerminalReadContains(
+  kernel: HubHttpTestEnv['kernel'],
+  id: string,
+  needle: string,
+  timeoutMs = 10_000,
+): Promise<TerminalReadResult> {
+  let result!: TerminalReadResult
+  await waitFor(
+    async () => {
+      result = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'read', {
+        id,
+        lines: 200,
+      })) as TerminalReadResult
+      return result.source === 'live_tmux' && result.content.includes(needle)
+    },
+    { timeoutMs, intervalMs: 50, message: `terminal.read should contain '${needle}'` },
+  )
+  return result
+}
+
+/** Wait until `terminal.list` reports the expected objective process state for one terminal. */
+async function waitTerminalState(
+  kernel: HubHttpTestEnv['kernel'],
+  id: string,
+  predicate: (item: TerminalViewItem) => boolean,
+  message: string,
+  timeoutMs = 10_000,
+): Promise<TerminalViewItem> {
+  let found!: TerminalViewItem
+  let lastSeen = '<missing>'
+  try {
+    await waitFor(
+      async () => {
+        const listed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
+          items: TerminalViewItem[]
+        }
+        const item = listed.items.find((i) => i.id === id)
+        if (item === undefined) return false
+        lastSeen = `${item.processState} exitCode=${String(item.exitCode)} fg=${item.foregroundCommand ?? '-'} nodeOnline=${item.nodeOnline} err=${item.errorMessage ?? '-'}`
+        if (!predicate(item)) return false
+        found = item
+        return true
+      },
+      { timeoutMs, intervalMs: 50, message },
+    )
+  } catch (err) {
+    throw new Error(`${message} (last seen: ${lastSeen}): ${err instanceof Error ? err.message : String(err)}`)
+  }
+  return found
+}
+
+/** Extract the first `HELMX_PID=<digits>` / `PID<n>=<digits>` style value from terminal output. */
+function extractPidMarker(text: string, label: string): string | undefined {
+  const match = text.match(new RegExp(`(?:^|[^A-Za-z0-9_])${label}=(\\d+)`))
+  return match?.[1]
+}
+
+/** Wait for a freshly connected WS to finish authentication + hydration (`ok` then `reset`). */
+async function waitWsHydrated(client: ConnectedTerminalWs, timeoutMs = 15_000): Promise<void> {
+  await waitFor(
+    () =>
+      client.controlFrames.some((f) => f['type'] === 'ok') &&
+      client.controlFrames.some((f) => f['type'] === 'reset'),
+    { timeoutMs, intervalMs: 25, message: 'WS should authenticate and hydrate with a reset snapshot' },
+  )
+}
+
+test(
+  'builtin:terminal native Windows E2E (psmux): Junction escape, UTF-8 $PID, WS refresh, Hub & node restart recovery, exit/restart/clear/close, resize, Ctrl+C, Chinese multi-line paste',
+  async (t) => {
+    if (!IS_WIN32_HOST) t.skip(`native Windows psmux suite runs only on win32 hosts (platform=${process.platform})`)
+
+    // -----------------------------------------------------------------------
+    // Isolated environment. The node daemon's own `dataDir` IS the node's `HELMX_DATA_DIR`
+    // (`createDaemonConnectionManager` injects it into the daemon-managed `baseShellEnv`, which wins over
+    // any inherited `process.env`), so `PSMUX_DATA_DIR` derives to `<nodeDataDir>\terminal\psmux-data`
+    // and nothing under the host's `%USERPROFILE%\.helmx` / `%USERPROFILE%\.psmux` is ever touched.
+    // The binary override travels through the daemon-scoped `envServer.shellEnv` (the same managed
+    // channel), never through this test process's environment.
+    // -----------------------------------------------------------------------
+    const root = await makeTempDir('helmx-terminal-e2e-win-')
+    const hubDir = join(root, 'hub')
+    const nodeDataDir = join(root, 'node-data')
+    const workDir = join(root, 'work')
+    const scopedDir = join(workDir, 'scoped')
+    const outsideDir = join(root, 'outside-workspace')
+    const junctionPath = join(scopedDir, 'escape-link')
+    await Promise.all([
+      mkdir(hubDir, { recursive: true }),
+      mkdir(nodeDataDir, { recursive: true }),
+      mkdir(join(workDir, 'src'), { recursive: true }),
+      mkdir(scopedDir, { recursive: true }),
+      mkdir(outsideDir, { recursive: true }),
+    ])
+    await writeFile(join(outsideDir, 'OUTSIDE_MARKER.txt'), 'must survive junction removal\n')
+    await writeFile(join(workDir, 'README.md'), '# Windows Terminal E2E\n')
+
+    const psmuxOverride = resolveIsolatedPsmuxOverride()
+    const psmuxDataDirForCleanup = join(nodeDataDir, 'terminal', 'psmux-data')
+    // The teardown binary must be the one the probe actually selected. The probe is fail-closed, so the
+    // precedence is exactly: inherited explicit `HELMX_PSMUX_PATH` > the override forwarded below > `PATH`.
+    // When none applies the probe reports `missing` and the suite skips before creating any session.
+    const inheritedPsmuxOverride = process.env['HELMX_PSMUX_PATH']?.trim() ?? ''
+    const psmuxPathForCleanup: string | undefined =
+      inheritedPsmuxOverride.length > 0
+        ? inheritedPsmuxOverride
+        : psmuxOverride ?? (hasPsmuxOnPath() ? 'psmux.exe' : undefined)
+
+    let hubEnv: HubHttpTestEnv | undefined
+    let hubEnv2: HubHttpTestEnv | undefined
+    let daemon: NodeDaemon | undefined
+    const ownerIds = new Set<string>()
+    const openWsClients: ConnectedTerminalWs[] = []
+
+    t.onTestFinished(async () => {
+      for (const client of openWsClients) client.close()
+      if (daemon !== undefined) await daemon.close().catch(() => undefined)
+      if (hubEnv2 !== undefined) await hubEnv2.close().catch(() => undefined)
+      if (hubEnv !== undefined) await hubEnv.close().catch(() => undefined)
+      for (const ownerId of ownerIds) {
+        killPsmuxServerBestEffort(psmuxPathForCleanup, ownerId, psmuxDataDirForCleanup)
+      }
+      await removeDirectoryJunction(junctionPath)
+      await cleanupDir(root)
+    })
+
+    hubEnv = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+    const { kernel, hubUrl, token } = hubEnv
+
+    // -----------------------------------------------------------------------
+    // 0. Gate on the real target node capability: an isolated BYOM node daemon
+    // -----------------------------------------------------------------------
+    /** Start (or restart) the isolated BYOM `@helmx/node` daemon against the given Hub. */
+    const issued = await kernel.nodes.issueNodeToken('remote-e2e', { hubUrl })
+    const startDaemon = async (targetHubUrl: string): Promise<NodeDaemon> => {
+      const created = await createNodeDaemon({
+        hubUrl: targetHubUrl,
+        identity: { nodeId: 'remote-e2e', token: issued.token },
+        // The daemon's `dataDir` doubles as the node's `HELMX_DATA_DIR` (see the isolation note above).
+        dataDir: nodeDataDir,
+        ...(psmuxOverride !== undefined
+          ? { envServer: { shellEnv: { HELMX_PSMUX_PATH: psmuxOverride } } }
+          : {}),
+        reconnectBaseDelayMs: 50,
+        log: () => undefined,
+      })
+      assert.equal(await created.waitUntilRegistered(15_000), true)
+      return created
+    }
+    daemon = await startDaemon(hubUrl)
+    await waitFor(
+      () => kernel.nodes.listOnlineNodeIds().includes('remote-e2e'),
+      { timeoutMs: 10_000, intervalMs: 25, message: 'remote-e2e node should become online' },
+    )
+
+    const probe = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'probe_node', {
+      nodeId: 'remote-e2e',
+      refresh: true,
+    })) as TerminalProbeNodeResult
+    const caps = probe.capabilities
+    if (caps.backend !== 'psmux' || caps.status !== 'ready') {
+      t.skip(
+        `psmux unavailable on win32 (${caps.status}): ${caps.errorMessage ?? caps.errorCode ?? 'unknown'}`,
+      )
+    }
+    assert.equal(caps.backend, 'psmux')
+    assert.equal(caps.available, true)
+    assert.ok(caps.arch === 'x64' || caps.arch === 'arm64', 'probe must report a supported architecture')
+    assert.ok(caps.version !== undefined && caps.version.startsWith('psmux '), 'probe must report the psmux version')
+    assert.ok(
+      caps.defaultShell !== undefined && /[\\/]powershell\.exe$/i.test(caps.defaultShell),
+      `probe must resolve a PowerShell default shell, got ${JSON.stringify(caps.defaultShell)}`,
+    )
+
+    // Isolation proof: the probe derived its managed bin dir under the daemon's own `HELMX_DATA_DIR`,
+    // so `PSMUX_DATA_DIR` / `psmux.conf` live under the throwaway directory, never under the host's
+    // `%USERPROFILE%\.helmx`. (Only meaningful once the probe is `ready`, hence asserted after the gate.)
+    assert.ok(
+      caps.managedBinDir !== undefined &&
+        caps.managedBinDir.toLowerCase().startsWith(`${nodeDataDir.toLowerCase()}\\`),
+      `probe must derive the managed bin dir under the isolated HELMX_DATA_DIR, got ${JSON.stringify(caps.managedBinDir)}`,
+    )
+    assert.ok(psmuxPathForCleanup !== undefined, 'a psmux.exe must be resolvable for cleanup')
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 1. Directory Junction escape -> 403 path_outside_workspace
+    // -----------------------------------------------------------------------
+    await kernel.profiles.save({
+      id: 'scoped-win',
+      name: 'Scoped Windows Worker',
+      tags: [],
+      skills: [],
+      nodeId: 'remote-e2e',
+      cwd: scopedDir,
+      restrictToCwd: true,
+    })
+    const scopedConv = await kernel.conversations.createConversation({
+      title: 'scoped windows terminal guard',
+      profileId: 'scoped-win',
+      nodeId: 'remote-e2e',
+      cwd: scopedDir,
+    })
+    createDirectoryJunction(junctionPath, outsideDir)
+    const scopeRefused = (err: unknown): boolean =>
+      err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403
+    await assert.rejects(
+      kernel.plugins.invokeAction(
+        TERMINAL_PLUGIN_ID,
+        'create',
+        { nodeId: 'remote-e2e', cwd: junctionPath, presetId: 'shell', title: 'Junction Escape' },
+        { conversationId: scopedConv.id },
+      ),
+      scopeRefused,
+    )
+    assert.ok(existsSync(join(outsideDir, 'OUTSIDE_MARKER.txt')), 'junction escape refusal must not touch the target')
+    await removeDirectoryJunction(junctionPath)
+    assert.ok(existsSync(join(outsideDir, 'OUTSIDE_MARKER.txt')), 'junction removal must not delete the target')
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 2. Create PowerShell terminal, UTF-8 output and `$PID` capture
+    // -----------------------------------------------------------------------
+    const createTerminal = async (title: string): Promise<WinTerminalHandle> => {
+      const created = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
+        nodeId: 'remote-e2e',
+        cwd: workDir,
+        presetId: 'shell',
+        title,
+      })) as { item: TerminalViewItem }
+      ownerIds.add(created.item.ownerId)
+      return { item: created.item, ownerId: created.item.ownerId }
+    }
+    const term = await createTerminal('Windows PSMUX Lifecycle')
+    const termId = term.item.id
+    await waitTerminalState(kernel, termId, (i) => i.processState === 'running', 'new terminal should be running')
+
+    const openWs = async (): Promise<ConnectedTerminalWs> => {
+      // `cols` / `rows` belong to the resource-bound ticket scope (never to the first-frame auth payload).
+      const ticketRes = await requestTicket(hubUrl, token, { terminalId: termId, cols: 120, rows: 40 })
+      assert.equal(ticketRes.status, 200)
+      const client = await connectTerminalWs(hubUrl, String(ticketRes.body['ticket']))
+      openWsClients.push(client)
+      await waitWsHydrated(client)
+      return client
+    }
+    const ws1 = await openWs()
+
+    ws1.sendJson({ type: 'data', data: 'Write-Output "HELMX_PID=$PID 中文验收测试"\r' })
+    await waitFor(
+      () => ws1.allOutputText().includes('中文验收测试'),
+      { timeoutMs: 15_000, intervalMs: 40, message: 'WS should stream UTF-8 PowerShell output without mojibake' },
+    )
+    const ws1Text = ws1.allOutputText()
+    const initialPid = extractPidMarker(ws1Text, 'HELMX_PID')
+    assert.ok(initialPid !== undefined, `WS output should carry the expanded $PID, got: ${JSON.stringify(ws1Text)}`)
+    const read1 = await waitTerminalReadContains(kernel, termId, '中文验收测试')
+    assert.ok(read1.content.includes(`HELMX_PID=${initialPid}`), 'terminal.read must return the same UTF-8 output')
+    assert.equal(read1.alternateScreen, false)
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 3. Browser WS refresh -> hydration snapshot keeps history, `$PID` unchanged
+    // -----------------------------------------------------------------------
+    ws1.close()
+    const ws2 = await openWs()
+    await waitFor(
+      () => ws2.allOutputText().includes('中文验收测试'),
+      { timeoutMs: 15_000, intervalMs: 40, message: 're-connected WS hydration snapshot should restore prior output' },
+    )
+    ws2.sendJson({ type: 'data', data: 'Write-Output "PID2=$PID"\r' })
+    await waitFor(
+      () => extractPidMarker(ws2.allOutputText(), 'PID2') !== undefined,
+      { timeoutMs: 15_000, intervalMs: 40, message: 'PID2 should be printed after WS refresh' },
+    )
+    assert.equal(extractPidMarker(ws2.allOutputText(), 'PID2'), initialPid, '$PID must survive a browser refresh')
+    ws2.close()
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 4. Hub restart + reconcile() -> terminal re-attached, history & $PID intact
+    //
+    // The node token issued for the first Hub instance is reused against the restarted Hub (same
+    // persisted `dataDir`), so the restarted Hub's `reconcile()` adopts the surviving `psmux` session
+    // through `-L helmx-<ownerId>` + `@helmx_owner` / `@helmx_term_id` instead of a fresh create.
+    // -----------------------------------------------------------------------
+    for (const client of openWsClients) client.close()
+    await daemon!.close()
+    daemon = undefined
+    await hubEnv.close()
+    hubEnv = undefined
+    hubEnv2 = await openHubHttpEnv({ dataDir: hubDir, cwd: workDir, swallowCloseError: true })
+    const kernel2 = hubEnv2.kernel
+    const hubUrl2 = hubEnv2.hubUrl
+    const token2 = hubEnv2.token
+    daemon = await startDaemon(hubUrl2)
+    await waitFor(
+      () => kernel2.nodes.listOnlineNodeIds().includes('remote-e2e'),
+      { timeoutMs: 20_000, intervalMs: 50, message: 'node should re-register with the restarted Hub' },
+    )
+    const recovered = await waitTerminalState(
+      kernel2,
+      termId,
+      (i) => i.processState === 'running',
+      'reconcile() should recover the surviving psmux session after Hub restart',
+      20_000,
+    )
+    assert.equal(recovered.generation, 1)
+    const ticket3 = await requestTicket(hubUrl2, token2, { terminalId: termId, cols: 120, rows: 40 })
+    assert.equal(ticket3.status, 200)
+    const ws3 = await connectTerminalWs(hubUrl2, String(ticket3.body['ticket']))
+    openWsClients.push(ws3)
+    await waitWsHydrated(ws3)
+    await waitFor(
+      () => ws3.allOutputText().includes('中文验收测试'),
+      { timeoutMs: 15_000, intervalMs: 40, message: 'history must be recovered after Hub restart' },
+    )
+    ws3.sendJson({ type: 'data', data: 'Write-Output "PID3=$PID"\r' })
+    await waitFor(
+      () => extractPidMarker(ws3.allOutputText(), 'PID3') !== undefined,
+      { timeoutMs: 15_000, intervalMs: 40, message: 'PID3 should be printed after Hub restart' },
+    )
+    assert.equal(extractPidMarker(ws3.allOutputText(), 'PID3'), initialPid, '$PID must survive a Hub restart')
+    ws3.close()
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 5. Windows `@helmx/node` daemon restart -> node reconnected, `$PID` intact
+    // -----------------------------------------------------------------------
+    for (const client of openWsClients) client.close()
+    await daemon!.close()
+    daemon = undefined
+    await waitFor(
+      async () => {
+        const listed = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
+          items: TerminalViewItem[]
+        }
+        const item = listed.items.find((i) => i.id === termId)
+        return item !== undefined && (item.processState === 'offline' || item.nodeOnline === false)
+      },
+      { timeoutMs: 15_000, intervalMs: 50, message: 'terminal should report the node as offline' },
+    )
+    daemon = await startDaemon(hubUrl2)
+    await waitFor(
+      () => kernel2.nodes.listOnlineNodeIds().includes('remote-e2e'),
+      { timeoutMs: 20_000, intervalMs: 50, message: 'node daemon should re-register after restart' },
+    )
+    await waitTerminalState(
+      kernel2,
+      termId,
+      (i) => i.processState === 'running' && i.nodeOnline,
+      'reconcile() should re-attach the terminal after node daemon restart',
+      20_000,
+    )
+    const ticket4 = await requestTicket(hubUrl2, token2, { terminalId: termId, cols: 120, rows: 40 })
+    assert.equal(ticket4.status, 200)
+    const ws4 = await connectTerminalWs(hubUrl2, String(ticket4.body['ticket']))
+    openWsClients.push(ws4)
+    await waitWsHydrated(ws4)
+    ws4.sendJson({ type: 'data', data: 'Write-Output "PID4=$PID"\r' })
+    await waitFor(
+      () => extractPidMarker(ws4.allOutputText(), 'PID4') !== undefined,
+      { timeoutMs: 15_000, intervalMs: 40, message: 'PID4 should be printed after node daemon restart' },
+    )
+    assert.equal(extractPidMarker(ws4.allOutputText(), 'PID4'), initialPid, '$PID must survive a node daemon restart')
+
+    // -----------------------------------------------------------------------
+    // Stage 1 / 6. Exit retention (`exit 42`), `restart`, `clear` (CLI clear-history), `close`
+    // -----------------------------------------------------------------------
+    ws4.sendJson({ type: 'data', data: 'exit 42\r' })
+    const exited = await waitTerminalState(
+      kernel2,
+      termId,
+      (i) => i.processState === 'exited' && i.exitCode === 42,
+      'exit 42 must be retained as exited with exitCode 42',
+      20_000,
+    )
+    assert.equal(exited.exitCode, 42)
+    ws4.close()
+
+    const restarted = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'restart', { id: termId })) as {
+      item: TerminalViewItem
+    }
+    assert.equal(restarted.item.generation, 2, 'restart must bump generation')
+    await waitTerminalState(
+      kernel2,
+      termId,
+      (i) => i.processState === 'running',
+      'restart must bring the terminal back to running',
+      15_000,
+    )
+    const cleared = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'clear', { id: termId })) as {
+      clearedHistory: boolean
+      alternateScreen: boolean
+    }
+    assert.equal(cleared.clearedHistory, true, 'clear must run psmux clear-history through the CLI')
+    assert.equal(cleared.alternateScreen, false)
+
+    const closed = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: termId })) as {
+      closed: boolean
+      tombstoned: boolean
+    }
+    assert.equal(closed.closed, true)
+    assert.equal(closed.tombstoned, false)
+    const afterClose = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
+      items: TerminalViewItem[]
+    }
+    assert.equal(afterClose.items.some((i) => i.id === termId), false, 'closed terminal must be removed')
+    assert.ok(psmuxPathForCleanup !== undefined)
+    assert.deepEqual(
+      listPsmuxSessions(psmuxPathForCleanup, term.ownerId, psmuxDataDirForCleanup).filter(
+        (s) => s.sessionName === term.item.tmuxSessionName,
+      ),
+      [],
+      'close must destroy the psmux session (no orphan left in the isolated namespace)',
+    )
+
+    // -----------------------------------------------------------------------
+    // Stage 2 / 1. Continuous resize without control-channel errors
+    // -----------------------------------------------------------------------
+    const termB = await createTerminalOn(kernel2, workDir, 'Windows PSMUX Interaction', ownerIds)
+    const termBId = termB.item.id
+    await waitTerminalState(kernel2, termBId, (i) => i.processState === 'running', 'stage 2 terminal should be running')
+    const wsB = await openWsFor(hubUrl2, token2, termBId, openWsClients)
+    const assertNoControlError = (client: ConnectedTerminalWs, phase: string): void => {
+      const bad = client.controlFrames.find(
+        (f) =>
+          (f['type'] === 'status' && f['phase'] === 'error') ||
+          f['type'] === 'desynced',
+      )
+      assert.equal(bad, undefined, `${phase}: control channel must stay healthy, got ${JSON.stringify(bad)}`)
+    }
+    // Resizes only reach psmux for the focused client, exactly like a real browser viewport.
+    wsB.sendJson({ type: 'focus', focused: true })
+    for (const [cols, rows] of [
+      [100, 30],
+      [140, 42],
+      [80, 24],
+    ] as const) {
+      wsB.sendJson({ type: 'resize', cols, rows })
+      await waitFor(
+        () => wsB.controlFrames.some((f) => f['type'] === 'reset' && f['cols'] === cols && f['rows'] === rows),
+        { timeoutMs: 15_000, intervalMs: 25, message: `resize to ${cols}x${rows} should be applied and re-hydrated` },
+      )
+      assertNoControlError(wsB, `resize ${cols}x${rows}`)
+    }
+    wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_RESIZE_OK"\r' })
+    await waitFor(
+      () => wsB.allOutputText().includes('AFTER_RESIZE_OK'),
+      { timeoutMs: 15_000, intervalMs: 40, message: 'terminal must stay interactive after resizes' },
+    )
+
+    // -----------------------------------------------------------------------
+    // Stage 2 / 2. `Ctrl+C` interrupts the running command without killing the session
+    // -----------------------------------------------------------------------
+    wsB.sendJson({ type: 'data', data: 'Start-Sleep -Seconds 30\r' })
+    await waitFor(
+      () => wsB.allOutputText().includes('Start-Sleep'),
+      { timeoutMs: 10_000, intervalMs: 40, message: 'long-running command should be echoed' },
+    )
+    // Let PowerShell actually enter the sleeping cmdlet before interrupting it (the echo alone does not
+    // prove the pipeline started). Bounded and short; the interruption itself is verified by output.
+    await sleep(400)
+    wsB.sendJson({ type: 'keys', keys: ['C-c'] })
+    wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_CTRLC_OK"\r' })
+    await waitFor(
+      () => wsB.allOutputText().includes('AFTER_CTRLC_OK'),
+      { timeoutMs: 15_000, intervalMs: 40, message: 'Ctrl+C must interrupt Start-Sleep and keep the shell usable' },
+    )
+    const afterCtrlC = await waitTerminalState(
+      kernel2,
+      termBId,
+      (i) => i.processState === 'running',
+      'Ctrl+C must not kill the terminal session',
+    )
+    assert.equal(afterCtrlC.processState, 'running')
+
+    // -----------------------------------------------------------------------
+    // Stage 2 / 3. Chinese + >512B multi-line input: no truncation, no mojibake, no disconnect
+    // -----------------------------------------------------------------------
+    const pasteLines = [1, 2, 3].map(
+      (n) => `Write-Output "PASTE_${n}_中文_${'x'.repeat(220)}_END${n}"`,
+    )
+    const pasted = `${pasteLines.join('\r')}\r`
+    assert.ok(Buffer.byteLength(pasted, 'utf8') > 512, 'multi-line input must exceed the 512B chunk boundary')
+    wsB.sendJson({ type: 'data', data: pasted })
+    for (const n of [1, 2, 3]) {
+      await waitFor(
+        () => wsB.allOutputText().includes(`PASTE_${n}_中文_`) && wsB.allOutputText().includes(`_END${n}`),
+        { timeoutMs: 15_000, intervalMs: 40, message: `pasted line ${n} must arrive complete and un-corrupted` },
+      )
+    }
+    assertNoControlError(wsB, 'multi-line Chinese paste')
+    assert.equal(wsB.ws.readyState, WebSocket.OPEN, 'WS must stay open after a large multi-line paste')
+    const pasteRead = await waitTerminalReadContains(kernel2, termBId, 'PASTE_3_中文_')
+    for (const n of [1, 2, 3]) {
+      assert.ok(pasteRead.content.includes(`PASTE_${n}_中文_`), `terminal.read must carry pasted line ${n}`)
+      assert.ok(pasteRead.content.includes(`_END${n}`), `terminal.read must carry the tail marker of line ${n}`)
+    }
+    wsB.close()
+    const closeB = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'close', { id: termBId })) as {
+      closed: boolean
+      tombstoned: boolean
+    }
+    assert.equal(closeB.closed, true)
+  },
+)
+
+/** Create a shell terminal on the remote-e2e node and register its owner for cleanup. */
+async function createTerminalOn(
+  kernel: HubHttpTestEnv['kernel'],
+  cwd: string,
+  title: string,
+  ownerIds: Set<string>,
+): Promise<WinTerminalHandle> {
+  const created = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'create', {
+    nodeId: 'remote-e2e',
+    cwd,
+    presetId: 'shell',
+    title,
+  })) as { item: TerminalViewItem }
+  ownerIds.add(created.item.ownerId)
+  return { item: created.item, ownerId: created.item.ownerId }
+}
+
+/** Request a fresh ticket for one terminal and connect a hydrated WS client. */
+async function openWsFor(
+  hubUrl: string,
+  token: string,
+  terminalId: string,
+  openWsClients: ConnectedTerminalWs[],
+): Promise<ConnectedTerminalWs> {
+  // `cols` / `rows` belong to the resource-bound ticket scope (never to the first-frame auth payload).
+  const ticketRes = await requestTicket(hubUrl, token, { terminalId, cols: 120, rows: 40 })
+  assert.equal(ticketRes.status, 200)
+  const client = await connectTerminalWs(hubUrl, String(ticketRes.body['ticket']))
+  openWsClients.push(client)
+  await waitWsHydrated(client)
+  return client
+}
