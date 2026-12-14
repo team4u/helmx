@@ -26,6 +26,8 @@
 
 `pnpm release` 在锁步 bump 的同时维护仓库根 `CHANGELOG.md`（`## vX.Y.Z (日期)`），随 `chore(release)` 提交一起进 tag。变更正文支持三种来源（按优先级）：① `CHANGELOG.md` 中已预先写好目标版本 `## vX.Y.Z (YYYY-MM-DD)` 小节时直接沿用不覆盖；② 通过 `--notes-file <路径>` 传入人工精选的 Markdown 变更说明并写入顶部；③ 未提供人工变更说明时自动提炼上一 tag 至 `HEAD` 的提交明细（过滤 `chore(release)` 与 merge 提交）。该文件随后打进 Hub payload 根（manifest `changelog` 条目），是 Web 端「版本与更新」界面（已安装版本变更日志，离线可读）的唯一数据源；GitHub Release 正文由流水线 notes 作业在 npm 发布后渲染，优先复用 `CHANGELOG.md` 中对应版本小节的内容，二者保持同源。
 
+来源 ③ 是兜底而非发布路径：它产出的是提交标题列表，只供起草时参考。正式发版必须走 ① 或 ②，内容须是面向用户重写的说明（见「发布操作步骤」）。
+
 ## npm 制品发布（每个制品一个 manifest 权威）
 
 发布依据**只有**各制品的构建产物 manifest：
@@ -49,6 +51,8 @@ CLI 与 node 的附加门：
 - **node 两依赖精确版本硬校验**：`dist-node/package.json` 的 `dependencies` 必须恰为 `birpc` / `ws` 两项且每项为精确版本（无范围符号）；bin 必须唯一为 `helmx-node` 且指向 `dist/cli.js`；
 
 ## 发布操作步骤
+
+**发版前先写变更说明（必做）**：`CHANGELOG.md` 的版本小节面向用户，按主题分组、每条带加粗标题、写行为变化而不是提交标题（格式对齐既往版本小节）。先在 `CHANGELOG.md` 顶部预写 `## vX.Y.Z (YYYY-MM-DD)` 小节并单独提交，再运行发版脚本；脚本对小节已存在的版本沿用不覆盖。提交明细的自动提炼只是兜底，**不得把原始提交列表发出去**。预览时若「变更来源」显示为自动汇总提交，说明小节还没写，停下。
 
 推荐用本地发版编排脚本一条龙完成（守卫、变更明细预览、可选全量门禁、锁步 bump、提交、tag、推送）：
 
@@ -144,6 +148,7 @@ python3 -c "import yaml; yaml.safe_load(open('.github/workflows/release.yml'))"
 | `npm publish` 被 registry 拒绝（provenance） | 确认制品 `repository` 与实际仓库一致、令牌有目标包权限 |
 | Release 已创建，但 `npm view @helmx/<pkg> version` 仍是旧版本 | npm 发布后校验排队，不是失败：作业日志有 `+ @helmx/<pkg>@<版本>` 即已接受；用 `npm view @helmx/<pkg>@<版本> version --prefer-online` 轮询等待（见「发布后的 npm 可见性」） |
 | 重跑同 tag 时 `npm publish` 报 E403（cannot publish over previously published） | 上一轮已部分发布（三制品按序）：先 `npm view` 核实三制品各自状态，改发新的 patch 版本，不复用该 tag |
+| 发布后 `CHANGELOG.md` / Release 正文是原始提交列表 | 发版前没写面向用户的变更说明，走了自动提炼兜底。GitHub Release 正文可直接编辑；已发布制品内的文本改不了，下一个版本起按「发布操作步骤」先写说明再发版 |
 
 ## 源码与测试入口
 
