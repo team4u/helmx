@@ -1129,6 +1129,9 @@ export class TerminalStateMachine {
       if (nextState === 'exited' && prevProcess !== 'exited' && this.#focusedClients === 0) {
         this.#unreadAttention = true
       }
+      if (prevProcess === 'running' && (nextState === 'exited' || nextState === 'error')) {
+        this.#lastActivityAt = this.#timers.now()
+      }
       if (nextState === 'exited' && this.#agentSignal.kind === 'working') {
         this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: this.#timers.now() }
       }
@@ -1141,18 +1144,9 @@ export class TerminalStateMachine {
     )
   }
 
-  /** Seed `lastActivityAt` from recovery metadata (e.g. tmux `window_activity`), monotonic-only. */
-  seedLastActivityAt(timestampMs: number): void {
-    if (this.#disposed || !Number.isFinite(timestampMs) || timestampMs <= 0) return
-    if (this.#lastActivityAt === undefined || timestampMs > this.#lastActivityAt) {
-      this.#lastActivityAt = timestampMs
-    }
-  }
-
   onOutputBytes(rawBytes: Uint8Array): void {
     if (this.#disposed || rawBytes.length === 0) return
     const now = this.#timers.now()
-    this.#lastActivityAt = now
     if (this.#processState === 'starting') this.#processState = 'running'
 
     const notifications = this.#oscParser.feed(rawBytes)
@@ -1211,7 +1205,7 @@ export class TerminalStateMachine {
       this.#agentSignal = { kind: 'unknown', source: 'none', confidence: 'low', updatedAt: now }
       discreteChanged = true
     }
-    if (discreteChanged) this.#emit(true)
+    if (discreteChanged || options?.submitted === true) this.#emit(discreteChanged)
   }
 
   onTmuxMetadata(meta: {
@@ -1226,8 +1220,12 @@ export class TerminalStateMachine {
     let metaChanged = false
 
     if (meta.foregroundCommand !== undefined && meta.foregroundCommand !== this.#foregroundCommand) {
+      const prevForeground = this.#foregroundCommand
       this.#foregroundCommand = meta.foregroundCommand
       metaChanged = true
+      // Only treat real post-hydration foreground transitions as activity; initial `undefined -> cmd`
+      // discovery after boot/reconcile must not stamp idle terminals as recently active.
+      if (prevForeground !== undefined) this.#lastActivityAt = now
       this.#detectedRuntimeProcess = null
       if (isInteractiveShellCommand(meta.foregroundCommand)) {
         this.#detectedRuntimeAgent = null
@@ -1592,10 +1590,14 @@ export class TerminalStateMachine {
       this.#clearSendGrace()
       this.#unreadAttention = false
     }
+    const enteredWorking = next.kind === 'working' && prevKind !== 'working'
+    const enteredNeedsAttention = next.kind === 'needs_attention' && prevKind !== 'needs_attention'
+    const completedRealWorkToIdle =
+      next.kind === 'idle_hint' && (prevKind === 'working' || (prevKind === 'unknown' && this.#hadActiveWork))
+    if (enteredWorking || enteredNeedsAttention || completedRealWorkToIdle) {
+      this.#lastActivityAt = next.updatedAt
+    }
     if (this.#focusedClients === 0) {
-      const enteredNeedsAttention = next.kind === 'needs_attention' && prevKind !== 'needs_attention'
-      const completedRealWorkToIdle =
-        next.kind === 'idle_hint' && (prevKind === 'working' || (prevKind === 'unknown' && this.#hadActiveWork))
       if (enteredNeedsAttention || completedRealWorkToIdle) this.#unreadAttention = true
     }
     if (next.kind === 'idle_hint') this.#hadActiveWork = false

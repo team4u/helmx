@@ -11,8 +11,7 @@ import {
 } from '@helmx/ui'
 import {
   TERMINAL_COPY,
-  resolveTerminalRecencyTimestamp,
-  sortTerminalsByRecentActivity,
+  sortTerminalsByCreatedAt,
   type TerminalListItem,
   type TerminalOverviewStatusFilter,
 } from './types.ts'
@@ -276,7 +275,7 @@ export function groupTerminalItems(opts: {
   allProjectKeys?: readonly string[]
 }): TerminalGroupSection[] {
   const { items, groupBy, nodeNames, nodeOnlineMap, locale } = opts
-  const sorted = sortTerminalsByRecentActivity(items)
+  const sorted = sortTerminalsByCreatedAt(items)
   if (sorted.length === 0) return []
 
   if (groupBy === 'status') {
@@ -357,11 +356,10 @@ export function groupTerminalItems(opts: {
     return best
   }
 
-  const groupLatestTs = (groupItems: readonly TerminalListItem[]): number => {
+  const groupLatestCreatedAt = (groupItems: readonly TerminalListItem[]): number => {
     let maxTs = 0
     for (const item of groupItems) {
-      const ts = resolveTerminalRecencyTimestamp(item)
-      if (ts > maxTs) maxTs = ts
+      if (item.createdAt > maxTs) maxTs = item.createdAt
     }
     return maxTs
   }
@@ -372,7 +370,7 @@ export function groupTerminalItems(opts: {
       if (keyB === '' && keyA !== '') return -1
       return (
         groupPriority(itemsA) - groupPriority(itemsB) ||
-        groupLatestTs(itemsB) - groupLatestTs(itemsA) ||
+        groupLatestCreatedAt(itemsB) - groupLatestCreatedAt(itemsA) ||
         keyA.localeCompare(keyB)
       )
     })

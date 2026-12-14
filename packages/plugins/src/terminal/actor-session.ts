@@ -74,7 +74,7 @@ import {
   abortableSleep,
   boundLinesToByteBudget,
   buildHydrationSnapshotPayload,
-  isPureMouseWheelInput,
+  isPassiveTerminalInput,
   linkAbortSignals,
   utf8Decoder,
   utf8Encoder,
@@ -87,7 +87,6 @@ const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
 const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const MAX_PENDING_TERMINAL_INPUTS = 128
-const ACTIVITY_RUNTIME_BROADCAST_THROTTLE_MS = 15_000
 
 type ActorTimerSlot =
   | 'resize'
@@ -97,7 +96,6 @@ type ActorTimerSlot =
   | 'pendingIdle'
   | 'sendRecheck'
   | 'bgWatch'
-  | 'activityRuntimeSync'
 
 interface ClientAttachment {
   readonly clientId: string
@@ -125,7 +123,6 @@ export interface TerminalActorOptions {
   silenceMs?: number
   resizeDebounceMs?: number
   bgProcessWatchIntervalMs?: number
-  activityBroadcastThrottleMs?: number
   timers?: Partial<StateMachineTimers>
   resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
   onStateChange: (actor: TerminalActor, discreteChanged: boolean) => void
@@ -185,9 +182,6 @@ export class TerminalActor {
   #screenInspectInFlight = false
   readonly #pendingIdleRecheckMs: number
   readonly #bgWatchIntervalMs: number
-  readonly #activityBroadcastThrottleMs: number
-  #lastRuntimeBroadcastAt = -Infinity
-  #lastBroadcastActivityAt: number | undefined
   #runtimeProbeSeq = 0
   #lastProbedForeground: string | undefined
   #baselineDescendantPids: Set<number> | undefined
@@ -214,8 +208,6 @@ export class TerminalActor {
         ? Math.max(15, Math.floor(options.pendingIdleMs / 2))
         : 250
     this.#bgWatchIntervalMs = options.bgProcessWatchIntervalMs ?? BG_PROCESS_WATCH_INTERVAL_MS
-    this.#activityBroadcastThrottleMs =
-      options.activityBroadcastThrottleMs ?? ACTIVITY_RUNTIME_BROADCAST_THROTTLE_MS
     this.#now = options.timers?.now ?? (() => Date.now())
     this.#resolveForegroundPresetPolicy = options.resolveForegroundPresetPolicy
     this.#onStateChange = options.onStateChange
@@ -364,12 +356,6 @@ export class TerminalActor {
     return this.#stateMachine.clearUnreadAttention()
   }
 
-  /** Seed `lastActivityAt` from recovery metadata (e.g. tmux `window_activity`) without firing a state transition. */
-  seedLastActivityAt(timestampMs: number): void {
-    if (this.#disposed) return
-    this.#stateMachine.seedLastActivityAt(timestampMs)
-  }
-
   markProcessState(
     state: 'starting' | 'running' | 'exited' | 'offline' | 'error',
     meta?: { exitCode?: number | null; errorMessage?: string },
@@ -501,7 +487,6 @@ export class TerminalActor {
   detach(): void {
     this.#clearTimer('reconnect')
     this.#clearTimer('resize')
-    this.#clearTimer('activityRuntimeSync')
     this.#clearInspectTimers()
     this.#runtimeProbeSeq += 1
     const pipe = this.#pipe
@@ -565,7 +550,6 @@ export class TerminalActor {
       attachment.closed = true
       this.#clearClientRehydrateTimer(attachment)
       this.#clients.delete(clientId)
-      if (this.#clients.size === 0) this.#clearTimer('activityRuntimeSync')
       this.#syncFocusedCount()
       this.#onClientCountChange(this)
     })
@@ -591,7 +575,6 @@ export class TerminalActor {
       this.#cleanupClient(client, code, reason)
     }
     this.#clients.clear()
-    this.#clearTimer('activityRuntimeSync')
     this.#syncFocusedCount()
     this.#onClientCountChange(this)
   }
@@ -908,7 +891,7 @@ export class TerminalActor {
         textHasEnter ||
         steps.some((s) => s.key === 'Enter' || (s.text !== undefined && (s.text.includes('\r') || s.text.includes('\n'))))
 
-      if (!isPureMouseWheelInput(input)) {
+      if (!isPassiveTerminalInput(input)) {
         if (input.humanInteraction) this.#lastHumanInteractionAt = this.#now()
         if (submitted) {
           this.#baselineCaptureSeq += 1
@@ -918,7 +901,6 @@ export class TerminalActor {
           if (this.#stateMachine.activeAgentKind === null) this.#pendingShellBgCheck = true
         }
         this.#stateMachine.onUserInput({ submitted })
-        this.#scheduleActivityRuntimeBroadcast()
       }
 
       for (const cmd of textCommands) {
@@ -1037,7 +1019,6 @@ export class TerminalActor {
 
     this.#ringBuffer.append(data)
     this.#stateMachine.onOutputBytes(data)
-    this.#scheduleActivityRuntimeBroadcast()
     if (this.#outputListeners.size > 0) {
       // Only terminated lines are match candidates: a chunk boundary can cut the line being written
       // (and a registered secret inside it) in two, and SecretStash redacts whole values only.
@@ -1176,9 +1157,7 @@ export class TerminalActor {
         client.phase = 'live'
         this.#sendJsonToClient(client, { type: 'seq', seq: this.#seq, sync: true })
         this.#sendJsonToClient(client, { type: 'status', phase: 'ready' })
-        const hydratedDetail = this.getDetailedRuntime()
-        this.#lastBroadcastActivityAt = hydratedDetail.lastActivityAt
-        this.#sendJsonToClient(client, { type: 'runtime', detail: hydratedDetail })
+        this.#sendJsonToClient(client, { type: 'runtime', detail: this.getDetailedRuntime() })
       } catch {
         if (!client.closed && this.#pipe !== undefined) {
           this.#markClientDesynced(client, 'hydration_failed')
@@ -1333,39 +1312,9 @@ export class TerminalActor {
   }
 
   #broadcastRuntime(): void {
-    this.#clearTimer('activityRuntimeSync')
     if (this.#clients.size > 0) {
-      const detail = this.getDetailedRuntime()
-      this.#lastRuntimeBroadcastAt = this.#now()
-      this.#lastBroadcastActivityAt = detail.lastActivityAt
-      this.#broadcastControl({ type: 'runtime', detail })
+      this.#broadcastControl({ type: 'runtime', detail: this.getDetailedRuntime() })
     }
-  }
-
-  #hasLiveClient(): boolean {
-    for (const client of this.#clients.values()) {
-      if (!client.closed && client.phase === 'live') return true
-    }
-    return false
-  }
-
-  #scheduleActivityRuntimeBroadcast(): void {
-    if (this.#disposed || !this.#hasLiveClient()) return
-    const lastActivityAt = this.#stateMachine.snapshot.lastActivityAt
-    if (lastActivityAt === undefined || lastActivityAt === this.#lastBroadcastActivityAt) return
-    const elapsed = this.#now() - this.#lastRuntimeBroadcastAt
-    if (elapsed >= this.#activityBroadcastThrottleMs) {
-      this.#broadcastRuntime()
-      return
-    }
-    if (this.#timers.has('activityRuntimeSync')) return
-    this.#setTimer('activityRuntimeSync', Math.max(1, this.#activityBroadcastThrottleMs - elapsed), () => {
-      if (this.#disposed || !this.#hasLiveClient()) return
-      const currentActivityAt = this.#stateMachine.snapshot.lastActivityAt
-      if (currentActivityAt !== undefined && currentActivityAt !== this.#lastBroadcastActivityAt) {
-        this.#broadcastRuntime()
-      }
-    })
   }
 
   #notifyWaiters(): void {

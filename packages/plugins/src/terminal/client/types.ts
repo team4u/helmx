@@ -917,14 +917,15 @@ export function resolveTerminalRecencyTimestamp(
   return Math.max(item.lastActivityAt ?? 0, item.createdAt)
 }
 
-export function sortTerminalsByRecentActivity(
+/**
+ * Stable descending creation-time sort (matching Conversation sidebar & overview).
+ * Deliberately does NOT sort by `lastActivityAt` so list items never jump around during activity.
+ */
+export function sortTerminalsByCreatedAt(
   items: readonly TerminalListItem[],
 ): TerminalListItem[] {
   return [...items].sort(
-    (a, b) =>
-      resolveTerminalRecencyTimestamp(b) - resolveTerminalRecencyTimestamp(a) ||
-      b.createdAt - a.createdAt ||
-      a.id.localeCompare(b.id),
+    (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
   )
 }
 

@@ -42,6 +42,7 @@ import {
   TerminalActor,
   TerminalManager,
   buildHydrationSnapshotPayload,
+  isPassiveTerminalInput,
   isPureMouseWheelInput,
   mergePresetModelItems,
   parseAgyModelsOutput,
@@ -196,7 +197,6 @@ import {
   buildNewSessionArgs,
   buildProbeCommandArgs,
   hasProbeOutputMarker,
-  parseListSessionsOutput,
   parseProbeOutput,
   parseTmuxVersion,
   sanitizeBracketedPasteText,
@@ -2029,7 +2029,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         if (command === 'tmux' && args.includes('list-sessions')) {
           const lines = sessionsDoc
             .get()
-            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\t\ttitle`)
+            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`)
           return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
         }
         if (command === 'tmux' && args.includes('kill-session')) {
@@ -2245,7 +2245,7 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
         if (command === 'tmux' && args.includes('list-sessions')) {
           const lines = sessionsDoc
             .get()
-            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\t\ttitle`)
+            .items.map((s) => `${s.tmuxSessionName}\t%0\t${s.ownerId}\t${s.id}\t0\t\tbash\ttitle`)
           return { exitCode: 0, stderr: '', stdout: lines.join('\n') + '\n' }
         }
         if (command === 'tmux' && args.includes('kill-session')) {
@@ -3961,8 +3961,8 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
             return {
               exitCode: 0,
               stdout: [
-                `term_t_run\t%1\t${ownerHex}\tt_run\t0\t\tzsh\t\tRunning`,
-                `term_t_clean\t%2\t${ownerHex}\tt_clean\t1\t0\tzsh\t\tClean Exit`,
+                `term_t_run\t%1\t${ownerHex}\tt_run\t0\t\tzsh\tRunning`,
+                `term_t_clean\t%2\t${ownerHex}\tt_clean\t1\t0\tzsh\tClean Exit`,
               ].join('\n'),
               stderr: '',
             }
@@ -3970,7 +3970,7 @@ describe('builtin:terminal hydration scrollback & pre-hydration resize invariant
           if (nodeId === 'gpu-1') {
             return {
               exitCode: 0,
-              stdout: `term_t_err\t%3\t${ownerHex}\tt_err\t1\t1\tzsh\t\tError Exit\n`,
+              stdout: `term_t_err\t%3\t${ownerHex}\tt_err\t1\t1\tzsh\tError Exit\n`,
               stderr: '',
             }
           }
@@ -4119,7 +4119,7 @@ function createLifecycleProvider(hooks: LifecycleHooks): TerminalPipeProvider & 
           stderr: '',
           stdout:
             hooks.remoteSessions
-              .map((s) => `${s.sessionName}\t%0\t${s.ownerId}\t${s.terminalId}\t0\t\tbash\t\ttitle`)
+              .map((s) => `${s.sessionName}\t%0\t${s.ownerId}\t${s.terminalId}\t0\t\tbash\ttitle`)
               .join('\n') + '\n',
         }
       }
@@ -5404,106 +5404,79 @@ describe('SP-6a terminal backend refactor invariants', () => {
     sm.dispose()
   })
 
-  it('parseListSessionsOutput extracts window_activity epoch ms and TerminalManager reconcile seeds clamped monotonic lastActivityAt across Hub restart', async () => {
-    const parsed = parseListSessionsOutput([
-      'term_a\t%1\towner1\ta\t0\t\tzsh\t1700001200\tMy\tTabbed Title',
-      'term_b\t%2\towner1\tb\t0\t\tzsh\t\tNo Activity',
-      'term_bad\t%3\towner1\tc\t0\t\tzsh\tnot-a-num\tBad Activity',
-    ].join('\n'))
-    assert.equal(parsed.length, 3)
-    assert.equal(parsed[0]!.windowActivityAt, 1_700_001_200_000)
-    assert.equal(parsed[0]!.paneTitle, 'My\tTabbed Title')
-    assert.equal(parsed[1]!.windowActivityAt, undefined)
-    assert.equal(parsed[2]!.windowActivityAt, undefined)
-
-    const nowMs = 1_700_002_000_000
-    const createdAt = 1_700_000_000_000
-    const clock = createFakeClock(nowMs)
-    const ownerId = 'reconcile_act_01'
-    const sessionsDoc = createMemoryDoc<TerminalSessionsDoc>({
-      items: [
-        {
-          id: 't-recent',
-          nodeId: 'remote-1',
-          cwd: '/work/helm',
-          title: 'Agy (helm)',
-          presetId: 'agy',
-          tmuxSessionName: 'term_recent',
-          ownerId,
-          generation: 1,
-          createdAt,
-          desiredState: 'open',
-        },
-        {
-          id: 't-skew-future',
-          nodeId: 'remote-1',
-          cwd: '/work/helm',
-          title: 'Future Skew',
-          presetId: 'shell',
-          tmuxSessionName: 'term_skew',
-          ownerId,
-          generation: 1,
-          createdAt,
-          desiredState: 'open',
-        },
-        {
-          id: 't-before-create',
-          nodeId: 'remote-1',
-          cwd: '/work/helm',
-          title: 'Old Stamp',
-          presetId: 'shell',
-          tmuxSessionName: 'term_old',
-          ownerId,
-          generation: 1,
-          createdAt,
-          desiredState: 'open',
-        },
-      ],
-    })
-
-    const { provider } = makeFakeTmuxProvider({
-      getNodeInfo: (id) => (id === 'remote-1' ? { id: 'remote-1', online: true, platform: 'linux' } : undefined),
-      paneMeta: tmuxPaneMetaLine({ width: 100, height: 30, fgCmd: 'zsh', title: 'zsh', panePid: 3210 }),
-      onExec(_nodeId, command, args) {
-        if (command === 'tmux' && args.includes('list-sessions')) {
-          return {
-            exitCode: 0,
-            stderr: '',
-            stdout: [
-              // 100s before now (> createdAt) -> seeded verbatim
-              `term_recent\t%1\t${ownerId}\tt-recent\t0\t\tzsh\t1700001900\tzsh`,
-              // 600s in the future (remote clock skew) -> clamped to nowMs
-              `term_skew\t%2\t${ownerId}\tt-skew-future\t0\t\tzsh\t1700002600\tzsh`,
-              // Earlier than session.createdAt -> ignored so recency stays at createdAt
-              `term_old\t%3\t${ownerId}\tt-before-create\t0\t\tzsh\t1699999000\tzsh`,
-            ].join('\n') + '\n',
-          }
-        }
-        return undefined
-      },
-    })
-
-    const { manager } = createTestTerminalManager(provider, {
-      ownerId,
-      sessionsDoc,
+  it('TerminalStateMachine ignores idle PTY output/hydration noise and updates lastActivityAt only on real input or state transitions', () => {
+    const clock = createFakeClock(100_000)
+    const ring = new TerminalRingBuffer()
+    const sm = new TerminalStateMachine({
+      presetId: 'agy',
+      presetCommand: 'agy',
+      statusStrategy: 'agent-heuristic',
+      debounceMs: 0,
+      pendingIdleMs: 0,
+      sendGraceMs: 0,
       timers: clock.timers,
-      debounceMs: 10,
-      pendingIdleMs: 10,
-      sendGraceMs: 10,
+      getTailLines: (n) => ring.getTailLines(n),
     })
-    try {
-      await manager.start()
-      await manager.reconcile('remote-1')
-      const listed = new Map(manager.list().items.map((item) => [item.id, item]))
-      assert.equal(listed.get('t-recent')?.lastActivityAt, 1_700_001_900_000)
-      assert.equal(listed.get('t-skew-future')?.lastActivityAt, nowMs)
-      assert.equal(listed.get('t-before-create')?.lastActivityAt, undefined)
-    } finally {
-      await manager.stop()
-    }
+
+    // 1. Boot/hydration transitions & idle PTY bytes (cursor blink, status repaint) MUST NOT stamp lastActivityAt
+    sm.setProcessState('running')
+    sm.onTmuxMetadata({ foregroundCommand: 'agy', paneTitle: 'Agy' })
+    sm.onScreenCapture(['> Ready for prompt'])
+    sm.onOutputBytes(utf8Encoder.encode('\x1b[?25l\x1b[?25h'))
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.lastActivityAt, undefined, 'idle hydration and raw PTY redraw bytes must not set lastActivityAt')
+
+    // 2. Genuine working transition advances lastActivityAt
+    clock.advanceBy(5_000)
+    sm.onScreenCapture(['Thinking… (esc to interrupt)'])
+    assert.equal(sm.snapshot.agentSignal.kind, 'working')
+    assert.equal(sm.snapshot.lastActivityAt, 105_000)
+
+    // 3. Raw PTY bytes while working/idle do not spam lastActivityAt on their own
+    clock.advanceBy(2_000)
+    sm.onOutputBytes(utf8Encoder.encode('stream chunk'))
+    assert.equal(sm.snapshot.lastActivityAt, 105_000)
+
+    // 4. Completing real work back to idle_hint advances lastActivityAt
+    clock.advanceBy(3_000)
+    sm.onScreenCapture(['Done.\n> '])
+    assert.equal(sm.snapshot.agentSignal.kind, 'idle_hint')
+    assert.equal(sm.snapshot.lastActivityAt, 110_000)
+
+    // 5. Real post-hydration foreground command change advances lastActivityAt
+    clock.advanceBy(4_000)
+    sm.onTmuxMetadata({ foregroundCommand: 'zsh', paneTitle: 'zsh' })
+    assert.equal(sm.snapshot.lastActivityAt, 114_000)
+
+    // 6. Real user input advances lastActivityAt
+    clock.advanceBy(6_000)
+    sm.onUserInput({ submitted: true })
+    assert.equal(sm.snapshot.lastActivityAt, 120_000)
+
+    // 7. Process exit from running advances lastActivityAt
+    clock.advanceBy(5_000)
+    sm.setProcessState('exited', { exitCode: 0 })
+    assert.equal(sm.snapshot.lastActivityAt, 125_000)
+
+    sm.dispose()
   })
 
-  it('TerminalActor throttles WS runtime broadcasts on shell activity without discrete state transitions', async () => {
+  it('isPassiveTerminalInput ignores focus/mouse/protocol traffic and TerminalActor only updates lastActivityAt & broadcasts runtime on real submitted input', async () => {
+    const passiveCases: Array<[Parameters<typeof isPassiveTerminalInput>[0], boolean]> = [
+      [{ text: '\x1b[I' }, true],
+      [{ text: '\x1b[O' }, true],
+      [{ text: '\x1b[<64;10;5M' }, true],
+      [{ text: '\x1b[<35;12;8M' }, true],
+      [{ text: '\x1b[?1;2c' }, true],
+      [{ text: '\x1b[1;1R' }, true],
+      [{ text: 'ls\n' }, false],
+      [{ text: '\x1b[I', enter: true }, false],
+      [{ keys: ['Enter'] }, false],
+    ]
+    for (const [input, expected] of passiveCases) {
+      assert.equal(isPassiveTerminalInput(input), expected)
+    }
+
     let nowMs = 1_700_000_010_000
     const { provider, lastPipe } = makeFakeTmuxProvider({
       getNodeInfo: (id) => ({ id, online: true, platform: 'linux' }),
@@ -5540,7 +5513,6 @@ describe('SP-6a terminal backend refactor invariants', () => {
         probedAt: nowMs,
       },
       provider,
-      activityBroadcastThrottleMs: 40,
       timers: { now: () => nowMs },
       onStateChange: () => {},
       onClientCountChange: () => {},
@@ -5558,28 +5530,21 @@ describe('SP-6a terminal backend refactor invariants', () => {
       await waitForCondition(() => runtimeFrames().length >= 1, 1_000)
       const pipe = lastPipe()!
       const afterHydrationCount = runtimeFrames().length
+      assert.equal(actor.getDetailedRuntime().lastActivityAt, undefined)
 
-      // 1. Leading edge: first output after hydration broadcasts immediately even though signalKind stays idle_hint
+      // 1. Passive focus report + raw PTY redraw bytes MUST NOT stamp lastActivityAt or broadcast runtime
       nowMs += 5_000
-      pipe.stdout.write('%output %1 hello\\012\n')
+      await actor.sendInput({ text: '\x1b[I', humanInteraction: true })
+      pipe.stdout.write('%output %1 \x1b[?25h\n')
+      assert.equal(actor.getDetailedRuntime().lastActivityAt, undefined)
+      assert.equal(runtimeFrames().length, afterHydrationCount)
+
+      // 2. Real submitted command updates lastActivityAt and broadcasts runtime once
+      nowMs += 5_000
+      await actor.sendInput({ text: 'ls', enter: true, humanInteraction: true })
+      assert.equal(actor.getDetailedRuntime().lastActivityAt, nowMs)
       assert.equal(runtimeFrames().length, afterHydrationCount + 1)
       assert.equal(runtimeFrames().at(-1)?.detail.lastActivityAt, nowMs)
-
-      // 2. Burst within throttle window (40ms): suppressed immediately, coalesced into a single trailing frame
-      const burstTs1 = (nowMs += 5)
-      pipe.stdout.write('%output %1 chunk1\\012\n')
-      const burstTs2 = (nowMs += 5)
-      pipe.stdout.write('%output %1 chunk2\\012\n')
-      assert.notEqual(burstTs1, burstTs2)
-      assert.equal(
-        runtimeFrames().length,
-        afterHydrationCount + 1,
-        'rapid burst within throttle window must not spam runtime frames',
-      )
-
-      // 3. Trailing edge delivers latest lastActivityAt once
-      await waitForCondition(() => runtimeFrames().length === afterHydrationCount + 2, 1_000)
-      assert.equal(runtimeFrames().at(-1)?.detail.lastActivityAt, burstTs2)
     } finally {
       actor.dispose()
     }

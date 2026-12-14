@@ -6980,7 +6980,7 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
             ['status:running', 'status:unread', 'status:idle'],
           )
 
-          // Running section contains ONLY the 3 blue-dot working terminals (sorted strictly by lastActivityAt desc)
+          // Running section contains ONLY the 3 blue-dot working terminals (sorted strictly by createdAt desc)
           const getSidebarRunningIds = () =>
             [...sidebarSlot.querySelectorAll('.helmx-working-set-section[data-group-key="status:running"] [data-terminal-row-id]')]
               .map((el) => el.getAttribute('data-terminal-row-id'))
@@ -7267,7 +7267,15 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
             'must not fall back to 12h-old createdAt when hydrated lastActivityAt is recent',
           )
 
-          // A fresher WS runtime update shared across tabs must not be regressed by a slower stale list response.
+          // Even though `t-other` has a newer `lastActivityAt` than `t-active`, sidebar order stays
+          // pinned to `createdAt` desc so rows never jump around during activity.
+          const rowIdsBefore = [...sidebarSlot.querySelectorAll('[data-terminal-row-id]')].map((el) =>
+            el.getAttribute('data-terminal-row-id'),
+          )
+          assert.deepEqual(rowIdsBefore, ['t-active', 't-other'])
+
+          // A fresher WS runtime update shared across tabs must not be regressed by a slower stale list response,
+          // and must NOT reorder rows in the sidebar.
           await act(async () => {
             updateTerminalRuntimeDetail({
               id: 't-other',
@@ -7275,6 +7283,10 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
               lastActivityAt: fresherWsActivity,
             })
           })
+          const rowIdsAfterWs = [...sidebarSlot.querySelectorAll('[data-terminal-row-id]')].map((el) =>
+            el.getAttribute('data-terminal-row-id'),
+          )
+          assert.deepEqual(rowIdsAfterWs, ['t-active', 't-other'])
           listResponseLastActivity = twelveHoursAgo + 60_000
           await act(async () => {
             await hydrateTerminalRuntimeList(

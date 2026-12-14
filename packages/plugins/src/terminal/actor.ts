@@ -18,6 +18,8 @@ export const utf8Decoder = new TextDecoder('utf-8', { fatal: false })
 
 const AGY_MODEL_LINE_REGEX = /^([A-Za-z0-9][A-Za-z0-9._:/@-]{0,127})\t(.+)$/
 const PURE_SGR_MOUSE_WHEEL_RE = /^(?:\x1b\[<6[4-7];\d+;\d+M)+$/
+const PASSIVE_TERMINAL_INPUT_RE =
+  /^(?:(?:\x1b\[<(?:6[4-7]|3[2-5]);\d+;\d+[Mm])+|\x1b\[[IO]|\x1b\[[?>=][\d;]*c|\x1b\[\??\d+;\d+\$y|\x1b\[\??\d+(?:;\d+)*[Rn]|\x1b\[\d+(?:;\d+)*t|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP(?:[^\x1b]|\x1b(?!\\))*\x1b\\)+$/
 
 /**
  * Returns true when `input` consists solely of SGR mouse-wheel reports
@@ -40,6 +42,30 @@ export function isPureMouseWheelInput(input: {
   }
   const text = typeof input.text === 'string' ? input.text : utf8Decoder.decode(input.text)
   return text.length > 0 && text.charCodeAt(0) === 0x1b && PURE_SGR_MOUSE_WHEEL_RE.test(text)
+}
+
+/**
+ * Returns true when `input` consists solely of passive/synthetic terminal protocol payloads
+ * (mouse wheel/motion, focus in/out `\x1b[I`/`\x1b[O`, DA/DECRPM/CPR/DSR/OSC/DCS replies)
+ * with no keys, steps, or Enter submit, so passive terminal traffic never clears
+ * `unreadAttention` or stamps `lastActivityAt`.
+ */
+export function isPassiveTerminalInput(input: {
+  text?: string | Uint8Array
+  enter?: boolean
+  keys?: readonly string[]
+  steps?: readonly TerminalSendStep[]
+}): boolean {
+  if (
+    input.enter === true ||
+    (input.keys !== undefined && input.keys.length > 0) ||
+    (input.steps !== undefined && input.steps.length > 0) ||
+    input.text === undefined
+  ) {
+    return false
+  }
+  const text = typeof input.text === 'string' ? input.text : utf8Decoder.decode(input.text)
+  return text.length > 0 && text.charCodeAt(0) === 0x1b && PASSIVE_TERMINAL_INPUT_RE.test(text)
 }
 
 export function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {

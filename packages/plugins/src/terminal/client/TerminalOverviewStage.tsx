@@ -47,7 +47,7 @@ import {
   formatRelativeActivityTime,
   resolveTerminalRecencyTimestamp,
   resolveTerminalStatusPresentation,
-  sortTerminalsByRecentActivity,
+  sortTerminalsByCreatedAt,
   type TerminalListItem,
   type TerminalOverviewStatusFilter,
   type TerminalPreset,
@@ -155,7 +155,7 @@ export function TerminalOverviewStage({
       if (!matchesTerminalStatusFilter(item, statusFilter)) return false
       return matchesTerminalSearch(item, searchQuery, nodeNames, presetNameById)
     })
-    return sortTerminalsByRecentActivity(matched)
+    return sortTerminalsByCreatedAt(matched)
   }, [
     items,
     selectedNodeFilter,

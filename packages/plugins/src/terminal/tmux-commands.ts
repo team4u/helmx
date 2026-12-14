@@ -150,7 +150,7 @@ export function buildKillSessionArgs(ownerId: string, sessionName: string): stri
 }
 
 export const LIST_SESSIONS_FORMAT =
-  '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{window_activity}\t#{pane_title}'
+  '#{session_name}\t#{pane_id}\t#{@helmx_owner}\t#{@helmx_term_id}\t#{pane_dead}\t#{pane_dead_status}\t#{pane_current_command}\t#{pane_title}'
 
 export function buildListSessionsArgs(ownerId: string): string[] {
   return [...tmuxBaseArgs(ownerId), 'list-sessions', '-F', LIST_SESSIONS_FORMAT]
@@ -164,8 +164,6 @@ export interface ListedTmuxSession {
   paneDead: boolean
   exitCode: number | null
   foregroundCommand: string
-  /** Epoch milliseconds parsed from tmux `#{window_activity}` (Unix seconds), when valid. */
-  windowActivityAt?: number
   paneTitle: string
 }
 
@@ -175,20 +173,12 @@ function parseExitCode(raw: string | undefined): number | null {
   return Number.isFinite(n) ? n : null
 }
 
-function parseEpochSecondsToMs(raw: string | undefined): number | undefined {
-  if (!raw || raw.length === 0) return undefined
-  const sec = Number(raw)
-  if (!Number.isFinite(sec) || sec <= 0) return undefined
-  return Math.floor(sec * 1000)
-}
-
 export function parseListSessionsOutput(stdout: string): ListedTmuxSession[] {
   const items: ListedTmuxSession[] = []
   for (const rawLine of stdout.split(/\r?\n/)) {
     if (rawLine.length === 0) continue
     const parts = rawLine.split('\t')
-    if (parts.length < 9) continue
-    const windowActivityAt = parseEpochSecondsToMs(parts[7])
+    if (parts.length < 8) continue
     items.push({
       sessionName: parts[0]!,
       paneId: parts[1]!,
@@ -197,8 +187,7 @@ export function parseListSessionsOutput(stdout: string): ListedTmuxSession[] {
       paneDead: parts[4] === '1',
       exitCode: parseExitCode(parts[5]),
       foregroundCommand: parts[6]!,
-      ...(windowActivityAt !== undefined ? { windowActivityAt } : {}),
-      paneTitle: parts.slice(8).join('\t'),
+      paneTitle: parts.slice(7).join('\t'),
     })
   }
   return items
