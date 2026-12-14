@@ -72,7 +72,6 @@ import {
   type LocalePreference,
   type ResolvedTarget,
   type SseConnectionPhase,
-  type SseRecoveryMode,
   type ThemeMode,
   type ThemePreference,
   type ToastNotice,
@@ -586,7 +585,6 @@ export class HelmxExternalStore {
   setSseConnectionMeta = (meta: {
     ssePhase?: SseConnectionPhase
     sseReconnectAttempt?: number
-    sseLastRecoveryMode?: SseRecoveryMode | null
   }): void => {
     this.patchAuth(meta)
   }
@@ -953,7 +951,6 @@ export class HelmxExternalStore {
         sseConnected: false,
         ssePhase: 'disconnected',
         sseReconnectAttempt: 0,
-        sseLastRecoveryMode: null,
         connectionError: null,
       })
       this.patchPrefs({ uiPreferences: createDefaultUiPreferences() })

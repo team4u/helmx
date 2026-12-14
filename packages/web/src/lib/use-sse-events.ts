@@ -59,7 +59,7 @@ import {
 } from '../conversation/standby-model.js'
 import { standbyFallbackTarget } from './space-navigation.js'
 import { isArtifactsWatermarkCurrent, isConversationStatusActive } from './sync-watermarks.js'
-import { modalConversationId, type SseRecoveryMode, type ToastNotice } from './types.js'
+import { modalConversationId, type ToastNotice } from './types.js'
 import type { UseUnreadSyncResult } from './use-unread-sync.js'
 
 export interface UseSseEventsOptions {
@@ -617,10 +617,6 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
         const announceLive = (): void => {
           if (streamState.liveAnnounced) return
           streamState.liveAnnounced = true
-          const recoveryMode: SseRecoveryMode | null =
-            hadLiveSession || retry > 0 || store.getAuthSlice().connectionError !== null
-              ? (streamState.mode === 'resumed' ? 'resumed' : 'snapshot')
-              : null
           hadLiveSession = true
           store.runInBatch(() => {
             store.setSseConnected(true)
@@ -628,7 +624,6 @@ export function useSseEvents({ store, authenticated, logout, unreadSync }: UseSs
             store.setSseConnectionMeta({
               ssePhase: 'connected',
               sseReconnectAttempt: 0,
-              sseLastRecoveryMode: recoveryMode,
             })
           })
         }

@@ -25,7 +25,6 @@ import type {
   ResolvedTarget,
   SearchFocusAnchor,
   SseConnectionPhase,
-  SseRecoveryMode,
   ThemeMode,
   ThemePreference,
 } from '../types.js'
@@ -45,7 +44,6 @@ export interface AuthSlice {
   sseConnected: boolean
   ssePhase: SseConnectionPhase
   sseReconnectAttempt: number
-  sseLastRecoveryMode: SseRecoveryMode | null
   connectionError: string | null
   kernelBootId: string | null
 }

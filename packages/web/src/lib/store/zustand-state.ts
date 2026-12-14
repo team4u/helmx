@@ -191,7 +191,6 @@ export function createInitialZustandState(options: {
       sseConnected: false,
       ssePhase: 'disconnected',
       sseReconnectAttempt: 0,
-      sseLastRecoveryMode: null,
       connectionError: null,
       kernelBootId: null,
     },

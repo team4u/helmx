@@ -138,7 +138,7 @@ function hydrationSurface(store: HelmxExternalStore): StoreHydrationSurface {
 export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternalStore {
   const {
     authReady, authConfigured, authenticated, authError, connectionError, sseConnected,
-    ssePhase, sseReconnectAttempt, sseLastRecoveryMode, kernelBootId,
+    ssePhase, sseReconnectAttempt, kernelBootId,
     theme, themePreference, locale, localePreference, quietNotifyEnabled,
     conversations, conversationDetails, conversationLives, pendingAsks,
     plugins, uiContributions, pluginDocs, nodes, nodesLoaded,
@@ -189,7 +189,6 @@ export function makeTestStore(overrides: TestStoreOverrides = {}): HelmxExternal
       sseConnected: sseConnected ?? true,
       ssePhase: ssePhase ?? ((sseConnected ?? true) ? 'connected' : 'disconnected'),
       sseReconnectAttempt: sseReconnectAttempt ?? 0,
-      sseLastRecoveryMode: sseLastRecoveryMode ?? null,
       kernelBootId: kernelBootId ?? null,
     })
     hydrate.patchPrefs({

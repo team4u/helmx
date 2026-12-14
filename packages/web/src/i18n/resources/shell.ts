@@ -35,14 +35,6 @@ export const shellMessages = {
     'zh-CN': '正在自动重连（第 {attempt} 次尝试）…',
   },
   'shell.connection.reconnectNow': { en: 'Reconnect now', 'zh-CN': '立即重连' },
-  'shell.connection.restoredResumed': {
-    en: 'Live connection restored · missed updates synced',
-    'zh-CN': '实时连接已恢复 · 已同步断线期间更新',
-  },
-  'shell.connection.restoredSnapshot': {
-    en: 'Live connection restored · workspace synced',
-    'zh-CN': '实时连接已恢复 · 状态已重新同步',
-  },
   'shell.nav.toggleNav': { en: 'Toggle navigation bar', 'zh-CN': '切换导航栏' },
   'shell.nav.closeNav': { en: 'Close navigation bar', 'zh-CN': '关闭导航栏' },
   'shell.nav.skipToMain': { en: 'Skip to main content', 'zh-CN': '跳到主内容' },

@@ -2,7 +2,7 @@
  * Direction 11 regression & behavior tests:
  * - Single & batch archive Undo (live tag merge, CAS expectedStateSeq, concurrent delete/change honesty, no double-click);
  * - Deletion impact scope (cascade sub-conversations, active runs, pending asks, workspace-files reassurance) & submit mutex;
- * - SSE connection interruption (offline / reconnect attempt / manual Reconnect now) & genuine recovery confirmation;
+ * - SSE connection interruption (offline / reconnect attempt / manual Reconnect now) & silent recovery (banner leaves, no restored notice);
  * - ConversationPaneError recovery (pending retry, offline/404 hints, Back to overview) & TurnErrorNotice diagnosis/actions;
  * - Toast keyboard Escape dismissal & non-focus-stealing behavior.
  */
@@ -300,7 +300,7 @@ test('computeDeletionImpact & delete dialogs surface cascade subtrees, active ru
   )
 })
 
-test('ConnectionBanner shows offline / reconnect attempt / manual Reconnect now and genuine recovery confirmation', async () => {
+test('ConnectionBanner shows offline / reconnect attempt / manual Reconnect now, then leaves silently once recovered', async () => {
   patchSseClientTimings({
     idleTimeoutMs: 30_000,
     reconnectBaseMs: 2_000,
@@ -357,7 +357,7 @@ test('ConnectionBanner shows offline / reconnect attempt / manual Reconnect now 
         e(
           HelmxStoreProvider,
           null,
-          e(ConnectionBanner, { connectionBannerDelayMs: 30, recoveredBannerDurationMs: 60 }),
+          e(ConnectionBanner, { connectionBannerDelayMs: 30 }),
         ),
         async ({ host }) => {
           await waitForCondition(() => eventsCalls === 1, 5_000, 10)
@@ -376,17 +376,15 @@ test('ConnectionBanner shows offline / reconnect attempt / manual Reconnect now 
           await actClick(reconnectBtn)
           await waitForCondition(() => eventsCalls === 2, 5_000, 10)
 
+          // 第二条流先发 `resumed` 控制帧（真实恢复路径），再保持打开。
           await act(async () => {
             secondGate.resolve()
           })
-          await waitForCondition(
-            () => host.querySelector('.connection-banner')?.getAttribute('data-state') === 'recovered',
-            5_000,
-            10,
-          )
-          assert.ok(host.querySelector('.connection-banner')?.textContent?.includes('missed updates synced'))
-
+          // 恢复后横幅直接消失：黄条离开本身就是恢复确认，不再弹绿色"已恢复"提示。
           await waitForCondition(() => host.querySelector('.connection-banner') === null, 5_000, 10)
+          await flushMacrotask(20)
+          assert.ok(host.querySelector('.connection-banner') === null, '恢复后不得再出现任何连接横幅')
+          assert.ok(!host.textContent?.includes('restored'))
         },
       )
     },

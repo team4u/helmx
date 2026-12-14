@@ -167,17 +167,11 @@
 /* Radix Popper wrapper 内 .composer-popover 改 in-flow 交由 Popper 定位。 */
 [data-radix-popper-content-wrapper] .composer-popover { position: static; bottom: auto; left: auto; }
 
-/* SSE 连接横幅：离线、重连中、真实恢复状态与紧凑动作按钮 */
+/* SSE 连接横幅：离线、重连中与紧凑动作按钮 */
 .connection-banner[data-state='offline'] {
   background: var(--err-bg);
   border-color: var(--err-border);
   color: var(--err);
-}
-
-.connection-banner[data-state='recovered'] {
-  background: var(--ok-bg);
-  border-color: var(--ok-border);
-  color: var(--ok);
 }
 
 .connection-banner-icon {
@@ -196,11 +190,6 @@
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.connection-banner-dismiss {
-  flex-shrink: 0;
-  margin-left: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
