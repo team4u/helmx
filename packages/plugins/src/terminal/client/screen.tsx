@@ -158,7 +158,6 @@ interface SidebarListProps {
   nodeOnlineMap: ReadonlyMap<string, boolean>
   collapsedGroups: Readonly<Record<string, boolean>>
   onToggleGroup: (groupKey: string) => void
-  onExpandGroup: (groupKey: string) => void
   onOpenOverview: () => void
   onSelectTerminal: (id: string) => void
   onOpenSplitTerminal: (id: string) => void
@@ -177,15 +176,6 @@ function shouldSkipTerminalRowClick(target: EventTarget | null, rowEl: HTMLEleme
   return interactive !== null && interactive !== rowEl
 }
 
-function findTerminalRowElement(container: HTMLElement | null, targetId: string): HTMLElement | null {
-  if (container === null) return null
-  const rows = container.querySelectorAll<HTMLElement>('[data-terminal-row-id]')
-  for (const row of rows) {
-    if (row.getAttribute('data-terminal-row-id') === targetId) return row
-  }
-  return null
-}
-
 function TerminalSidebar({
   items,
   presets,
@@ -200,7 +190,6 @@ function TerminalSidebar({
   nodeOnlineMap,
   collapsedGroups,
   onToggleGroup,
-  onExpandGroup,
   onOpenOverview,
   onSelectTerminal,
   onOpenSplitTerminal,
@@ -215,12 +204,10 @@ function TerminalSidebar({
   const [openBtnMenuId, setOpenBtnMenuId] = useState<string | null>(null)
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
-  const [locatedId, setLocatedId] = useState<string | null>(null)
   const [now, setNow] = useState<number>(() => Date.now())
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const filterToggleRef = useRef<HTMLButtonElement | null>(null)
   const listContainerRef = useRef<HTMLDivElement | null>(null)
-  const pendingLocateIdRef = useRef<string | null>(null)
 
   const closeBtnMenu = useCallback(() => setOpenBtnMenuId(null), [])
   const contextMenu = useContextMenuTrigger<string>({
@@ -297,51 +284,6 @@ function TerminalSidebar({
     }, 30_000)
     return () => clearInterval(timer)
   }, [])
-
-  useEffect(() => {
-    if (locatedId === null) return
-    const timer = setTimeout(() => setLocatedId(null), 900)
-    return () => clearTimeout(timer)
-  }, [locatedId])
-
-  const scrollRowIntoView = useCallback((targetId: string, focusButton: boolean) => {
-    const row = findTerminalRowElement(listContainerRef.current, targetId)
-    if (row === null) return
-    row.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
-    if (focusButton) {
-      row.querySelector<HTMLButtonElement>(WORKING_SET_ROW_TRIGGER_SELECTOR)?.focus({ preventScroll: true })
-    }
-    setLocatedId(targetId)
-  }, [])
-
-  useEffect(() => {
-    const pendingId = pendingLocateIdRef.current
-    if (pendingId === null) return
-    const row = findTerminalRowElement(listContainerRef.current, pendingId)
-    if (row === null) return
-    pendingLocateIdRef.current = null
-    scrollRowIntoView(pendingId, true)
-  })
-
-  const handleLocateActive = useCallback(() => {
-    if (activeId === '') return
-    if (searchActive) {
-      onSearchChange('')
-      setSearchOpen(false)
-    }
-    const targetGroup = groups.find((g) => g.items.some((item) => item.id === activeId))
-    if (targetGroup !== undefined && collapsedGroups[targetGroup.key] === true) {
-      pendingLocateIdRef.current = activeId
-      onExpandGroup(targetGroup.key)
-      return
-    }
-    const row = findTerminalRowElement(listContainerRef.current, activeId)
-    if (row !== null) {
-      scrollRowIntoView(activeId, true)
-    } else {
-      pendingLocateIdRef.current = activeId
-    }
-  }, [activeId, searchActive, onSearchChange, groups, collapsedGroups, onExpandGroup, scrollRowIntoView])
 
   const groupByOptions: ReadonlyArray<{ value: TerminalGroupBy; label: string; icon: HelmxIconName }> = [
     { value: 'status', label: t(TERMINAL_COPY.groupByStatus), icon: 'activity' },
@@ -480,44 +422,29 @@ function TerminalSidebar({
             </DropdownMenu>
           }
           actions={
-            <>
-              {activeId !== '' && items.length > 0 ? (
-                <Tooltip content={t(TERMINAL_COPY.locateCurrent)} side="top">
-                  <IconButton
-                    variant="ghost"
-                    size="sm"
-                    className="term-sidebar-header-icon-btn"
-                    icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
-                    aria-label={t(TERMINAL_COPY.locateCurrent)}
-                    data-testid="terminal-sidebar-locate-btn"
-                    onClick={handleLocateActive}
-                  />
-                </Tooltip>
-              ) : null}
-              <Tooltip
-                content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)}
-                side="top"
-              >
-                <IconButton
-                  ref={filterToggleRef}
-                  variant="ghost"
-                  size="sm"
-                  className="term-sidebar-header-icon-btn"
-                  icon={<HelmxIcon name="list-filter" size={13} />}
-                  aria-label={t(TERMINAL_COPY.sidebarFilter)}
-                  active={filterOpen}
-                  data-testid="terminal-sidebar-filter-toggle"
-                  onClick={() => {
-                    if (filterOpen) {
-                      onSearchChange('')
-                      setSearchOpen(false)
-                    } else {
-                      setSearchOpen(true)
-                    }
-                  }}
-                />
-              </Tooltip>
-            </>
+            <Tooltip
+              content={filterOpen ? t(TERMINAL_COPY.collapseFilters) : t(TERMINAL_COPY.sidebarFilter)}
+              side="top"
+            >
+              <IconButton
+                ref={filterToggleRef}
+                variant="ghost"
+                size="sm"
+                className="term-sidebar-header-icon-btn"
+                icon={<HelmxIcon name="list-filter" size={13} />}
+                aria-label={t(TERMINAL_COPY.sidebarFilter)}
+                active={filterOpen}
+                data-testid="terminal-sidebar-filter-toggle"
+                onClick={() => {
+                  if (filterOpen) {
+                    onSearchChange('')
+                    setSearchOpen(false)
+                  } else {
+                    setSearchOpen(true)
+                  }
+                }}
+              />
+            </Tooltip>
           }
         />
       ) : null}
@@ -629,7 +556,6 @@ function TerminalSidebar({
                 <WorkingSetList role="list" keyboardNav={false}>
                   {group.items.map((item) => {
                     const isActive = item.id === activeId
-                    const isLocated = item.id === locatedId
                     const status = resolveTerminalStatusPresentation(item, locale)
                     const emphasized = isTerminalEmphasized(item)
                     const isAttention = isTerminalNeedsAttention(item)
@@ -750,7 +676,6 @@ function TerminalSidebar({
                         titleTitle={item.title}
                         active={isActive}
                         quiet={!emphasized}
-                        located={isLocated}
                         triggerProps={{
                           'data-sidebar-nav-close': 'true',
                           ...buttonHandlers,
@@ -1257,11 +1182,6 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
           [groupKey]: !sidebarCollapsedGroups[groupKey],
         })
       }
-      onExpandGroup={(groupKey) => {
-        if (sidebarCollapsedGroups[groupKey] === true) {
-          setSidebarCollapsedGroups({ ...sidebarCollapsedGroups, [groupKey]: false })
-        }
-      }}
       onOpenOverview={handleOpenOverview}
       onSelectTerminal={handleSelectTerminal}
       onOpenSplitTerminal={handleOpenSplitTerminal}

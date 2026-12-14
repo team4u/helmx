@@ -1196,7 +1196,6 @@ export const TERMINAL_COPY = {
   sectionUnread: { en: 'Unread', 'zh-CN': '最近完成' },
   sectionIdle: { en: 'Idle', 'zh-CN': '空闲' },
   sectionExited: { en: 'Exited', 'zh-CN': '已退出' },
-  locateCurrent: { en: 'Locate current terminal', 'zh-CN': '定位当前终端' },
   sidebarFilter: { en: 'Filter terminals', 'zh-CN': '筛选终端' },
   collapseFilters: { en: 'Hide filter', 'zh-CN': '收起筛选' },
   clearFilter: { en: 'Clear filter', 'zh-CN': '清空筛选' },
