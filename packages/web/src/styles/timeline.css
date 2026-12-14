@@ -203,7 +203,6 @@
   color: var(--fg-muted);
   font-size: 12px;
 }
-.timeline-center-slot .timeline-starters { justify-content: center; }
 .timeline-human-wrap { display: flex; flex-direction: column; align-items: stretch; min-width: 0; }
 
 .tl-cv-xs { content-visibility: auto; contain-intrinsic-size: auto 48px; }

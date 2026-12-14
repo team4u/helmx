@@ -245,8 +245,18 @@ describe('TemplateSlotComposer & starter integration', () => {
     await mountStandby(store)
     await waitForComposerEditor(mounted!.host)
 
+    const hero = mounted!.host.querySelector<HTMLElement>('.agent-standby-hero')!
+    const heading = mounted!.host.querySelector<HTMLElement>('.agent-standby-heading')!
+    const starters = mounted!.host.querySelector<HTMLElement>('.agent-standby-starters')!
+    const intro = mounted!.host.querySelector<HTMLElement>('.agent-standby-intro')!
+    assert.ok(hero !== null && hero.contains(heading) && hero.contains(starters))
+    assert.ok((heading.compareDocumentPosition(starters) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+    assert.ok((starters.compareDocumentPosition(intro) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0)
+
     const starterBtns = [...mounted!.host.querySelectorAll<HTMLButtonElement>('.timeline-starter-btn')]
     assert.deepEqual(starterBtns.map((b) => b.getAttribute('data-template-slots')), [null, '2', '2', '2'])
+    assert.ok(mounted!.host.querySelector('.timeline-starter-slot-count') === null)
+    assert.match(starterBtns[1]!.title, /2 slots|2 个变量/)
     assert.doesNotMatch(mounted!.host.innerHTML, EMOJI_REGEX)
 
     await actClick(starterBtns[0])

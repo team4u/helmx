@@ -248,39 +248,67 @@
 .pane-loading { align-items: center; justify-content: center; color: var(--fg-muted); font-size: 12px; }
 .pane-loading .loading-state { padding: 0; }
 
-/* 空白会话引导词按钮组 */
-.timeline-starters { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 0 12px; }
+/* 空白会话与待命页提示模板胶囊组 */
+.timeline-starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 8px;
+  width: 100%;
+  padding: 2px 0 8px;
+}
 .timeline-starter-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: var(--control-h-sm);
   max-width: 100%;
-  padding: 5px 10px;
+  padding: 0 11px;
   border: 1px solid var(--border);
-  border-radius: 999px;
-  background: transparent;
-  color: var(--fg);
-  font-size: 12px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-elevated);
+  color: var(--fg-secondary);
+  font-family: inherit;
+  font-size: var(--control-font-sm);
+  font-weight: 500;
   line-height: 1.4;
   cursor: pointer;
   text-align: left;
+  transition: background-color var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.timeline-starter-btn:focus-visible { outline: none; background: var(--nav-active-bg); border-color: var(--border-focus); box-shadow: 0 0 0 2px var(--focus-ring-soft); }
-@media (hover: hover) {
-  .timeline-starter-btn:hover { background: var(--nav-active-bg); border-color: var(--fg-muted); }
-}
-.timeline-starter-btn .timeline-starter-label { min-width: 0; overflow-x: clip; text-overflow: ellipsis; white-space: nowrap; }
-.timeline-starter-slot-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  border-radius: var(--radius-xs);
-  background: var(--bg-muted);
-  color: var(--fg-muted);
-  font-size: 10.5px;
-  line-height: 1;
+.timeline-starter-icon {
   flex-shrink: 0;
+  color: var(--fg-muted);
+  transition: color var(--dur-fast) ease;
+}
+.timeline-starter-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.timeline-starter-btn:focus-visible {
+  outline: none;
+  background: var(--bg-hover);
+  border-color: var(--border-focus);
+  color: var(--fg);
+  box-shadow: 0 0 0 2px var(--focus-ring-soft);
+}
+.timeline-starter-btn:focus-visible .timeline-starter-icon {
+  color: var(--fg);
+}
+@media (hover: hover) {
+  .timeline-starter-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: var(--border-strong);
+    color: var(--fg);
+  }
+  .timeline-starter-btn:hover:not(:disabled) .timeline-starter-icon {
+    color: var(--fg);
+  }
+}
+.timeline-starter-btn .timeline-starter-label {
+  min-width: 0;
+  overflow-x: clip;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.4;
 }

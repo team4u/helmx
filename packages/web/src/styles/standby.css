@@ -12,16 +12,24 @@
   flex-direction: column;
   align-items: center;
   justify-content: safe center;
-  gap: 12px;
+  gap: 8px;
   padding: 24px var(--conversation-gutter) max(24px, env(safe-area-inset-bottom));
 }
 .agent-standby-body > * { flex-shrink: 0; max-width: min(100%, 740px); }
+.agent-standby-hero {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 16px;
+}
 .agent-standby-heading {
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 12px;
-  margin: 0 0 16px;
+  margin: 0;
   font-size: clamp(21px, 3cqi, 28px);
   line-height: 1.3;
   font-weight: 600;
@@ -29,6 +37,10 @@
   text-wrap: balance;
 }
 .agent-standby-heading img { flex-shrink: 0; }
+.agent-standby-starters {
+  max-width: min(100%, 660px);
+  padding: 0;
+}
 .agent-standby-intro {
   width: 100%;
   display: flex;
@@ -154,10 +166,13 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: 4px 10px;
+  margin-top: 4px;
 }
 @container (max-width: 680px) {
-  .agent-standby-heading { font-size: 21px; margin-bottom: 10px; gap: 8px; }
+  .agent-standby-hero { gap: 10px; margin-bottom: 10px; }
+  .agent-standby-heading { font-size: 21px; gap: 8px; }
   .agent-standby-heading img { width: 34px; height: 34px; }
+  .agent-standby-starters { max-width: 100%; }
   .agent-standby-intro { gap: 6px; }
   .agent-standby-intro .agent-standby-env-bar { padding: 0; }
   .agent-standby-env-bar[data-dirty] .composer-env-cwd-wrap { flex: 1 0 min(100%, 200px); }
@@ -175,11 +190,11 @@
   .agent-standby-shortcuts .btn { min-height: var(--control-h-md); }
 }
 @media (max-height: 520px) {
-  .agent-standby-heading { display: none; }
+  .agent-standby-hero { display: none; }
   .agent-standby-body { gap: 8px; padding-block: 12px; }
   .agent-standby-body .composer-textarea { min-height: 48px; padding-block: 10px 6px; }
 }
-:root[data-helmx-keyboard-open='true'] .agent-standby-heading,
+:root[data-helmx-keyboard-open='true'] .agent-standby-hero,
 :root[data-helmx-keyboard-open='true'] .agent-standby-shortcuts {
   display: none;
 }
