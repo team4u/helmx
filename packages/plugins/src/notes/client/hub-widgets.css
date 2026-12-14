@@ -44,39 +44,8 @@
   .notes-outline-popover { width: min(320px, calc(100vw - 24px)); }
   .notes-outline-item { min-height: 36px; padding-top: 8px; padding-bottom: 8px; font-size: 13.5px; }
   .notes-outline-item[data-level='4'] { font-size: 13px; }
-  .notes-selection-ask-bar--floating {
-    top: auto;
-    bottom: max(12px, calc(8px + env(safe-area-inset-bottom)));
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: calc(100vw - 24px);
-  }
 }
 
-/* ---- Reading Selection Ask Bar (floating & bottom-dock) ---- */
-.notes-selection-ask-bar {
-  --notes-sel-top: 8px;
-  --notes-sel-left: 8px;
-  position: fixed;
-  z-index: var(--z-popover);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  background: var(--pop-bg);
-  backdrop-filter: blur(12px);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  box-shadow: var(--shadow-md);
-}
-.notes-selection-ask-bar--floating { top: var(--notes-sel-top, 8px); left: var(--notes-sel-left, 8px); }
-.notes-selection-ask-bar--bottom-dock {
-  bottom: max(12px, calc(8px + env(safe-area-inset-bottom)));
-  left: 50%;
-  transform: translateX(-50%);
-  max-width: calc(100vw - 24px);
-}
-.notes-selection-ask-bar--inline,
 .notes-link-completer--inline { position: relative; }
 
 /* ---- Quiet Reading-View Backlinks Section ---- */

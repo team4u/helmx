@@ -54,7 +54,6 @@ interface CompiledModules {
   locateSelectionLineRange: (rawContent: string, selectedText: string) => SelectionLineRangeResult
   formatSelectionQuote: (selectedText: string, sourceLabel?: string) => string
   NoteOutlinePopover: React.ComponentType<Record<string, unknown>>
-  SelectionAskBar: React.ComponentType<Record<string, unknown>>
   NoteBacklinksSection: React.ComponentType<Record<string, unknown>>
   NoteLinkCompleter: React.ComponentType<Record<string, unknown>>
   SelectionRewriteCard: React.ComponentType<Record<string, unknown>>
@@ -68,11 +67,10 @@ let mods: CompiledModules
 describe('notes-hub-widgets', () => {
   beforeAll(async () => {
     mountSharedPluginNamespaces()
-    const [toc, quote, outline, askBar, backlinks, completer, rewrite, history, capture, previewSave] = await Promise.all([
+    const [toc, quote, outline, backlinks, completer, rewrite, history, capture, previewSave] = await Promise.all([
       importBuiltinClientModule('builtin:notes', 'toc.ts'),
       importBuiltinClientModule('builtin:notes', 'selection-quote.ts'),
       importBuiltinClientModule('builtin:notes', 'NoteOutlinePopover.tsx'),
-      importBuiltinClientModule('builtin:notes', 'SelectionAskBar.tsx'),
       importBuiltinClientModule('builtin:notes', 'NoteBacklinksSection.tsx'),
       importBuiltinClientModule('builtin:notes', 'NoteLinkCompleter.tsx'),
       importBuiltinClientModule('builtin:notes', 'SelectionRewriteCard.tsx'),
@@ -86,7 +84,6 @@ describe('notes-hub-widgets', () => {
       locateSelectionLineRange: quote['locateSelectionLineRange'] as CompiledModules['locateSelectionLineRange'],
       formatSelectionQuote: quote['formatSelectionQuote'] as CompiledModules['formatSelectionQuote'],
       NoteOutlinePopover: outline['NoteOutlinePopover'] as CompiledModules['NoteOutlinePopover'],
-      SelectionAskBar: askBar['SelectionAskBar'] as CompiledModules['SelectionAskBar'],
       NoteBacklinksSection: backlinks['NoteBacklinksSection'] as CompiledModules['NoteBacklinksSection'],
       NoteLinkCompleter: completer['NoteLinkCompleter'] as CompiledModules['NoteLinkCompleter'],
       SelectionRewriteCard: rewrite['SelectionRewriteCard'] as CompiledModules['SelectionRewriteCard'],
@@ -208,106 +205,6 @@ describe('notes-hub-widgets', () => {
       )
     } finally {
       scrollTargetContainer.remove()
-    }
-  })
-
-  test('SelectionAskBar renders floating 28px sm Ask AI action, clamps edges/top-flip, supports bottom-dock dismiss, and preserves selection on pointerdown', async () => {
-    const asked: string[] = []
-    let dismissed = 0
-    const onAskSelection = (t: string) => asked.push(t)
-    const onDismiss = () => void (dismissed += 1)
-
-    await withMountedRoot(
-      e(mods.SelectionAskBar, { open: false, selectionText: 'Important insight', locale: 'zh-CN', onAskSelection }),
-      ({ host }) => assert.equal(host.innerHTML, ''),
-    )
-
-    const origInnerWidth = window.innerWidth
-    const origInnerHeight = window.innerHeight
-    Object.defineProperty(window, 'innerWidth', { value: 1024, configurable: true })
-    Object.defineProperty(window, 'innerHeight', { value: 768, configurable: true })
-    try {
-      await withMountedRoot(
-        e(mods.SelectionAskBar, {
-          open: true,
-          selectionText: '  Important insight  ',
-          placement: 'floating',
-          anchorRect: { top: 120, bottom: 142, left: 240 },
-          locale: 'zh-CN',
-          onAskSelection,
-          onDismiss,
-        }),
-        async ({ host, rerender }) => {
-          const toolbar = host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
-          assert.equal(toolbar.getAttribute('data-placement'), 'floating')
-          assert.ok(toolbar.className.includes('notes-selection-ask-bar--floating'))
-          assert.equal(toolbar.style.getPropertyValue('--notes-sel-top'), '76px')
-          assert.equal(toolbar.style.getPropertyValue('--notes-sel-left'), '240px')
-          assert.equal(toolbar.style.top, '')
-          assert.equal(toolbar.style.left, '')
-
-          const buttons = host.querySelectorAll<HTMLButtonElement>('button')
-          assert.equal(buttons.length, 1)
-          assert.ok(buttons[0]!.textContent?.includes('问 AI'))
-          assert.ok(!EMOJI_RE.test(host.textContent ?? ''))
-
-          for (const btn of buttons) {
-            const pdEvent = new Event('pointerdown', { bubbles: true, cancelable: true })
-            act(() => void btn.dispatchEvent(pdEvent))
-            assert.equal(pdEvent.defaultPrevented, true)
-          }
-
-          await actClick(buttons[0])
-          assert.deepEqual(asked, ['Important insight'])
-          await actKey(document, 'Escape')
-          assert.equal(dismissed, 1)
-
-          await rerender(
-            e(mods.SelectionAskBar, {
-              open: true,
-              selectionText: 'Near top-right edge',
-              placement: 'floating',
-              anchorRect: { top: 20, bottom: 42, left: 980 },
-              locale: 'zh-CN',
-              onAskSelection,
-              onDismiss,
-            }),
-          )
-          const clampedToolbar = host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
-          assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-top'), '50px')
-          assert.equal(clampedToolbar.style.getPropertyValue('--notes-sel-left'), '912px')
-
-          await rerender(
-            e(mods.SelectionAskBar, {
-              open: true,
-              selectionText: 'Mobile touch selection',
-              placement: 'bottom-dock',
-              anchorRect: { top: 120, bottom: 142, left: 240 },
-              locale: 'zh-CN',
-              onAskSelection,
-              onDismiss,
-            }),
-          )
-          const dockToolbar = host.querySelector<HTMLElement>('[data-notes-selection-bar="true"]')!
-          assert.equal(dockToolbar.getAttribute('data-placement'), 'bottom-dock')
-          assert.ok(dockToolbar.className.includes('notes-selection-ask-bar--bottom-dock'))
-          assert.equal(dockToolbar.style.getPropertyValue('--notes-sel-top'), '')
-          assert.equal(dockToolbar.style.getPropertyValue('--notes-sel-left'), '')
-
-          const dockButtons = host.querySelectorAll<HTMLButtonElement>('button')
-          assert.equal(dockButtons.length, 2)
-          const dismissPd = new Event('pointerdown', { bubbles: true, cancelable: true })
-          act(() => {
-            dockButtons[1]!.dispatchEvent(dismissPd)
-            dockButtons[1]!.click()
-          })
-          assert.equal(dismissPd.defaultPrevented, true)
-          assert.equal(dismissed, 2)
-        },
-      )
-    } finally {
-      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true })
-      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true })
     }
   })
 
@@ -775,10 +672,6 @@ describe('notes-hub-widgets', () => {
               ],
               locale: 'en',
             }),
-            e(
-              mods.SelectionAskBar,
-              { open: true, selectionText: 'Selected passage', locale: 'en', onAskSelection: () => {} },
-            ),
             e(mods.NoteBacklinksSection, {
               locale: 'en',
               backlinks: [{ vault: 'default', path: 'a.md', title: 'Alpha Note' }],
@@ -820,7 +713,6 @@ describe('notes-hub-widgets', () => {
 
     for (const label of [
       'Outline',
-      'Ask AI',
       'Mentioned by (1)',
       'Link to note',
       'Rewrite selection',

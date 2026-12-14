@@ -1498,6 +1498,8 @@ export const UI_SHARED_EXPORTS = [
   'ScreenSection',
   'ScreenToolbar',
   'PaneToolbar',
+  'SelectionAskBar',
+  'useSelectionAsk',
   'MasterDetail',
   'BatchBar',
   'DataTable',

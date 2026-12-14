@@ -20,33 +20,6 @@
 .preview-surface-path[draggable='true'] { cursor: grab; }
 .preview-surface-path[draggable='true']:active { cursor: grabbing; }
 
-.preview-selection-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 14px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-subtle);
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-.preview-selection-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--fg-secondary);
-}
-.preview-selection-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-  flex-shrink: 0;
-}
-
 .preview-modal-code[data-line-clickable='true'] .code-line-num {
   cursor: pointer;
 }
@@ -63,11 +36,6 @@
 
 @container (max-width: 680px) {
   .preview-surface-body { padding: 14px 16px; }
-  .preview-selection-bar { padding: 6px 12px; }
-}
-
-@media (max-width: 680px), (pointer: coarse) {
-  .preview-selection-actions > button { min-height: 30px; }
 }
 
 .helmx-modal-fullscreen .preview-modal-pdf,

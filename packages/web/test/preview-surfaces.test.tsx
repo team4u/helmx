@@ -734,8 +734,8 @@ describe('PreviewShell modal vs surface contracts', () => {
               await act(async () => {
                 document.dispatchEvent(new Event('selectionchange'))
               })
-              await waitForCondition(() => host.querySelector('.preview-selection-bar') !== null)
-              const askBtn = host.querySelector<HTMLButtonElement>('.preview-selection-actions button')!
+              await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
+              const askBtn = host.querySelector<HTMLButtonElement>('[data-helmx-selection-bar="true"] button')!
               await actClick(askBtn)
 
               assert.equal(delivered.length, 1)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type ReactNode, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, type DragEvent, type ReactNode, type RefObject } from 'react'
 import { PREVIEW_TOOLBAR_SLOT, type PreviewToolbarSlotProps } from '@helmx/protocol/browser'
 import { PluginSlot } from '@helmx/plugin-client'
 import {
@@ -7,11 +7,12 @@ import {
   Callout,
   CopyButton,
   HelmxIcon,
-  IconButton,
   LoadingState,
   ModalDialog,
   PaneToolbar,
   SegmentedControl,
+  SelectionAskBar,
+  useSelectionAsk,
   type ModalWindowMode,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
@@ -22,7 +23,6 @@ import { MarkdownOutlinePopover } from './MarkdownOutlinePopover.js'
 import type { OutlineHeadingNode } from './outline-model.js'
 import {
   extractPreviewSelection,
-  formatPreviewDisplayRange,
   type PreviewSelectionSnapshot,
 } from './preview-selection-model.js'
 import type { CodeLineRange } from './syntax-code-model.js'
@@ -226,40 +226,21 @@ export function PreviewShell({
   const loaded = preview.state.phase === 'loaded'
   const textExceeded = preview.textState === 'exceeded'
   const surface = presentation.kind
-  const [selectionSnapshot, setSelectionSnapshot] = useState<PreviewSelectionSnapshot | null>(null)
 
-  const syncSelection = useCallback(() => {
-    if (!active || !loaded || onAskSelection === undefined) {
-      setSelectionSnapshot(null)
-      return
-    }
-    setSelectionSnapshot(extractPreviewSelection(preview.modalBodyRef.current))
-  }, [active, loaded, onAskSelection, preview.modalBodyRef])
+  const extractSelection = useCallback((container: HTMLElement) => {
+    const snapshot = extractPreviewSelection(container)
+    return snapshot !== null ? { text: snapshot.text, data: snapshot } : null
+  }, [])
 
-  const clearSelection = useCallback(() => {
-    setSelectionSnapshot(null)
-    const bodyEl = preview.modalBodyRef.current
-    const doc = bodyEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
-    doc?.getSelection?.()?.removeAllRanges?.()
-  }, [preview.modalBodyRef])
+  const selectionAsk = useSelectionAsk<PreviewSelectionSnapshot>({
+    containerRef: preview.modalBodyRef,
+    enabled: active && loaded && onAskSelection !== undefined,
+    extract: extractSelection,
+  })
 
   useEffect(() => {
-    setSelectionSnapshot(null)
-  }, [title, loaded, preview.view])
-
-  useEffect(() => {
-    if (!active || !loaded || onAskSelection === undefined) return
-    const bodyEl = preview.modalBodyRef.current
-    const doc = bodyEl?.ownerDocument ?? (typeof document !== 'undefined' ? document : undefined)
-    if (doc === undefined) return
-    const onSelectionChange = (): void => {
-      setSelectionSnapshot(extractPreviewSelection(preview.modalBodyRef.current))
-    }
-    doc.addEventListener('selectionchange', onSelectionChange)
-    return () => {
-      doc.removeEventListener('selectionchange', onSelectionChange)
-    }
-  }, [active, loaded, onAskSelection, preview.modalBodyRef])
+    selectionAsk.clear(false)
+  }, [title, loaded, preview.view, selectionAsk.clear])
 
   const toolbarSlotProps = useMemo<PreviewToolbarSlotProps>(
     () => ({
@@ -328,59 +309,32 @@ export function PreviewShell({
     </>
   )
 
-  const selectionRangeText =
-    selectionSnapshot?.startLine !== undefined
-      ? formatPreviewDisplayRange(selectionSnapshot.startLine, selectionSnapshot.endLine).slice(1)
-      : ''
-
   const selectionBarNode =
-    selectionSnapshot !== null && onAskSelection !== undefined ? (
-      <div className="preview-selection-bar" role="region" aria-label={t('conv.preview.selectionBarAria')}>
-        <div className="preview-selection-meta">
-          {selectionRangeText !== '' ? (
-            <Badge tone="accent" mono className="tabular-nums">
-              {`L${selectionRangeText}`}
-            </Badge>
-          ) : null}
-          <span className="preview-selection-count tabular-nums">
-            {t('conv.preview.selectionChars', { count: selectionSnapshot.text.length })}
-          </span>
-        </div>
-        <div className="preview-selection-actions">
-          <Button
-            variant="primary"
-            size="xs"
-            icon={<HelmxIcon name="message-square" size={11} />}
-            onClick={() => {
-              const snap = selectionSnapshot
-              clearSelection()
-              onAskSelection(snap)
-            }}
-          >
-            {t('conv.preview.askSelection')}
-          </Button>
-          <IconButton
-            variant="ghost"
-            size="xs"
-            icon="x"
-            label={t('conv.preview.clearSelection')}
-            onClick={clearSelection}
-          />
-        </div>
-      </div>
+    onAskSelection !== undefined ? (
+      <SelectionAskBar
+        open={selectionAsk.open}
+        selectionText={selectionAsk.text}
+        placement={selectionAsk.placement}
+        anchorRect={selectionAsk.anchorRect}
+        active={active}
+        onAskSelection={() => {
+          const snap = selectionAsk.data
+          selectionAsk.clear(true)
+          if (snap !== null) onAskSelection(snap)
+        }}
+        onDismiss={() => selectionAsk.clear(true)}
+      />
     ) : null
 
   const bodyNode = (
     <>
-      {selectionBarNode}
       <div
         className={presentation.kind === 'surface' ? 'preview-modal-body preview-surface-body' : 'preview-modal-body'}
         ref={preview.modalBodyRef}
         tabIndex={0}
         role="region"
         aria-label={title}
-        onMouseUp={syncSelection}
-        onKeyUp={syncSelection}
+        {...selectionAsk.containerProps}
       >
         {preview.state.phase === 'loading' ? (
           <LoadingState label={loadingLabel} iconSize={14} className="preview-modal-loading" />
@@ -424,6 +378,7 @@ export function PreviewShell({
           />
         ) : null}
       </div>
+      {selectionBarNode}
     </>
   )
 

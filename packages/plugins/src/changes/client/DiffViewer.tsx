@@ -13,7 +13,9 @@ import {
   IconButton,
   LoadingState,
   PaneToolbar,
+  SelectionAskBar,
   resolveLocalizedText,
+  useSelectionAsk,
   type BadgeTone,
   type LocalizedText,
 } from '@helmx/ui'
@@ -93,16 +95,15 @@ function closestLineNumber(node: Node | null): number | undefined {
   return Number.isSafeInteger(raw) && raw > 0 ? raw : undefined
 }
 
-function readDiffSelection(container: HTMLElement | null): DiffTextSelection | null {
-  if (container === null || typeof document === 'undefined' || typeof document.getSelection !== 'function') {
+function readDiffSelection(
+  container: HTMLElement,
+  selection: Selection,
+  range: Range,
+): { text: string; data: DiffTextSelection } | null {
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) {
     return null
   }
-  const sel = document.getSelection()
-  if (sel === null || sel.isCollapsed || sel.rangeCount === 0) return null
-  const range = sel.getRangeAt(0)
-  const ancestor = range.commonAncestorContainer
-  if (!container.contains(ancestor)) return null
-  const text = sel.toString().trim()
+  const text = selection.toString().trim()
   if (text === '') return null
   const start = closestLineNumber(range.startContainer)
   const end = closestLineNumber(range.endContainer)
@@ -110,8 +111,11 @@ function readDiffSelection(container: HTMLElement | null): DiffTextSelection | n
   const endLine = start !== undefined && end !== undefined ? Math.max(start, end) : (end ?? start)
   return {
     text,
-    ...(startLine !== undefined ? { startLine } : {}),
-    ...(endLine !== undefined ? { endLine } : {}),
+    data: {
+      text,
+      ...(startLine !== undefined ? { startLine } : {}),
+      ...(endLine !== undefined ? { endLine } : {}),
+    },
   }
 }
 
@@ -133,33 +137,24 @@ export function DiffContent(props: DiffContentProps): ReactNode {
     onAskSelection,
     stateClassName = 'chg-viewer-state',
   } = props
-  const [textSelection, setTextSelection] = useState<DiffTextSelection | null>(null)
   const surfaceRef = useRef<HTMLDivElement | null>(null)
 
   const currentKey = `${filePath}\u0000${diffBase}\u0000${baseCommit ?? ''}\u0000${selectedCommit ?? ''}`
 
-  const refreshSelection = useCallback(() => {
-    if (onAskSelection === undefined) return
-    setTextSelection(readDiffSelection(surfaceRef.current))
-  }, [onAskSelection])
+  const extractDiffSelection = useCallback(
+    (container: HTMLElement, selection: Selection, range: Range) => readDiffSelection(container, selection, range),
+    [],
+  )
 
-  const clearSelection = useCallback(() => {
-    setTextSelection(null)
-    document.getSelection()?.removeAllRanges?.()
-  }, [])
-
-  useEffect(() => {
-    setTextSelection(null)
-  }, [currentKey])
+  const selectionAsk = useSelectionAsk<DiffTextSelection>({
+    containerRef: surfaceRef,
+    enabled: onAskSelection !== undefined,
+    extract: extractDiffSelection,
+  })
 
   useEffect(() => {
-    if (onAskSelection === undefined || typeof document === 'undefined') return
-    const handleSelectionChange = () => {
-      refreshSelection()
-    }
-    document.addEventListener('selectionchange', handleSelectionChange)
-    return () => document.removeEventListener('selectionchange', handleSelectionChange)
-  }, [onAskSelection, refreshSelection])
+    selectionAsk.clear(false)
+  }, [currentKey, selectionAsk.clear])
 
   const hunks = result && (result.kind === 'diff' || result.kind === 'untracked') ? result.hunks : []
 
@@ -234,42 +229,33 @@ export function DiffContent(props: DiffContentProps): ReactNode {
   const jumpTitle = onJumpToLine !== undefined ? t(CHG_COPY.jumpToLineTitle) : undefined
 
   return (
-    <DiffView
-      hunks={hunks}
-      wrapLines={wrapLines}
-      resetKey={currentKey}
-      surfaceRef={surfaceRef}
-      onMouseUp={refreshSelection}
-      onKeyUp={refreshSelection}
-      onJumpToLine={onJumpToLine}
-      jumpToLineTitle={jumpTitle}
-      banner={result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : undefined}
-      topSlot={
-        textSelection !== null && onAskSelection !== undefined ? (
-          <div className="chg-selection-bar" role="region" aria-label={t(CHG_COPY.askDiffSelection)}>
-            <Button
-              size="xs"
-              variant="primary"
-              icon="message-square"
-              onClick={() => {
-                onAskSelection(textSelection)
-                clearSelection()
-              }}
-            >
-              {t(CHG_COPY.askDiffSelection)}
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              icon="x"
-              onClick={clearSelection}
-            >
-              {t(CHG_COPY.clearDiffSelection)}
-            </Button>
-          </div>
-        ) : undefined
-      }
-    />
+    <>
+      <DiffView
+        hunks={hunks}
+        wrapLines={wrapLines}
+        resetKey={currentKey}
+        surfaceRef={surfaceRef}
+        {...selectionAsk.containerProps}
+        onJumpToLine={onJumpToLine}
+        jumpToLineTitle={jumpTitle}
+        banner={result.kind === 'untracked' ? <div className="chg-diff-banner">{t(CHG_COPY.untrackedBadge)}</div> : undefined}
+      />
+      {onAskSelection !== undefined ? (
+        <SelectionAskBar
+          open={selectionAsk.open}
+          selectionText={selectionAsk.text}
+          placement={selectionAsk.placement}
+          anchorRect={selectionAsk.anchorRect}
+          locale={locale}
+          onAskSelection={() => {
+            const snap = selectionAsk.data
+            selectionAsk.clear(true)
+            if (snap !== null) onAskSelection(snap)
+          }}
+          onDismiss={() => selectionAsk.clear(true)}
+        />
+      ) : null}
+    </>
   )
 }
 

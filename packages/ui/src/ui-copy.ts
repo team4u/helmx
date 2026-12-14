@@ -48,4 +48,7 @@ export const uiCopy = {
   keepTabOpen: { en: 'Keep Open', 'zh-CN': '固定页签' },
   closeGroup: { en: 'Close group', 'zh-CN': '关闭本组' },
   collapseDiff: { en: 'Collapse diff', 'zh-CN': '收起差异' },
+  selectionActions: { en: 'Selection actions', 'zh-CN': '选区操作' },
+  askAi: { en: 'Ask AI', 'zh-CN': '问 AI' },
+  dismissSelectionBar: { en: 'Dismiss selection toolbar', 'zh-CN': '关闭选区操作栏' },
 } as const satisfies Record<string, LocalizedText>

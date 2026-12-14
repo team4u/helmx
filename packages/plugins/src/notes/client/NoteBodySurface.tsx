@@ -5,22 +5,20 @@
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import {
-  useCallback,
   useEffect,
   useMemo,
   useRef,
-  useState,
   type MouseEvent,
-  type PointerEvent,
   type ReactNode,
-  type RefObject,
 } from 'react'
 import {
   Button,
   Callout,
   EmptyState,
   LoadingState,
+  SelectionAskBar,
   Stack,
+  useSelectionAsk,
   type MarkdownEditorHandle,
   type MarkdownEditorLoader,
 } from '@helmx/ui'
@@ -32,27 +30,7 @@ import { NoteAttachmentsStrip } from './NoteAttachmentsStrip.tsx'
 import { NoteBacklinksSection } from './NoteBacklinksSection.tsx'
 import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { NoteWysiwygEditor, type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
-import {
-  SelectionAskBar,
-  type SelectionAnchorRect,
-  type SelectionAskBarPlacement,
-} from './SelectionAskBar.tsx'
 import { NOTES_COPY } from './copy.ts'
-
-const MOBILE_SELECTION_MAX_WIDTH = 680
-const TOUCH_SELECTION_DEBOUNCE_MS = 150
-
-interface ReadingSelectionState {
-  text: string
-  anchorRect: SelectionAnchorRect | null
-  placement: SelectionAskBarPlacement
-}
-
-const EMPTY_SELECTION: ReadingSelectionState = {
-  text: '',
-  anchorRect: null,
-  placement: 'floating',
-}
 
 export interface NoteBodySurfaceProps {
   locale: HelmxLocale
@@ -66,7 +44,6 @@ export interface NoteBodySurfaceProps {
   error: string | undefined
   editing: boolean
   isActiveTab?: boolean
-  scrollContainerRef?: RefObject<HTMLElement | null>
   draftContent: string
   draftTitle?: string
   titleError?: string
@@ -114,7 +91,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     error,
     editing,
     isActiveTab = true,
-    scrollContainerRef,
     draftContent,
     draftTitle,
     titleError,
@@ -150,138 +126,15 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
   } = props
 
   const t = usePluginTranslator()
-  const [selectionState, setSelectionState] = useState<ReadingSelectionState>(EMPTY_SELECTION)
   const readerProseRef = useRef<HTMLDivElement | null>(null)
-  const lastPointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
-  const pointerDownActiveRef = useRef(false)
-  const touchDebounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const clearDebounceTimer = useCallback((): void => {
-    if (touchDebounceTimerRef.current !== null) {
-      clearTimeout(touchDebounceTimerRef.current)
-      touchDebounceTimerRef.current = null
-    }
-  }, [])
-
-  const clearFloatingSelection = useCallback((): void => {
-    setSelectionState((prev) => (prev.text !== '' && prev.placement === 'floating' ? EMPTY_SELECTION : prev))
-  }, [])
-
-  const clearSelectionBar = useCallback(
-    (clearDomSelection = false): void => {
-      clearDebounceTimer()
-      setSelectionState((prev) => (prev.text === '' ? prev : EMPTY_SELECTION))
-      if (clearDomSelection && typeof window !== 'undefined') {
-        window.getSelection?.()?.removeAllRanges()
-      }
-    },
-    [clearDebounceTimer],
-  )
-
-  const isBottomDockContext = useCallback((): boolean => {
-    if (lastPointerTypeRef.current === 'touch' || lastPointerTypeRef.current === 'pen') return true
-    return typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth <= MOBILE_SELECTION_MAX_WIDTH
-  }, [])
+  const selectionAsk = useSelectionAsk({
+    containerRef: readerProseRef,
+    enabled: isActiveTab && !editing && onAskSelection !== undefined,
+  })
 
   useEffect(() => {
-    clearSelectionBar(false)
-  }, [sessionKey, note?.path, editing, clearSelectionBar])
-
-  useEffect(() => {
-    if (!isActiveTab) {
-      pointerDownActiveRef.current = false
-      clearSelectionBar(false)
-    }
-  }, [isActiveTab, clearSelectionBar])
-
-  const syncReadingSelection = useCallback((): void => {
-    if (!isActiveTab || editing || typeof window === 'undefined') {
-      clearSelectionBar(false)
-      return
-    }
-    const container = readerProseRef.current
-    if (container === null) return
-    const sel = window.getSelection?.()
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      clearSelectionBar(false)
-      return
-    }
-    const range = sel.getRangeAt(0)
-    const text = container.contains(range.commonAncestorContainer) ? sel.toString().trim() : ''
-    if (text === '') {
-      clearSelectionBar(false)
-      return
-    }
-    const placement: SelectionAskBarPlacement = isBottomDockContext() ? 'bottom-dock' : 'floating'
-    const rect = range.getBoundingClientRect?.()
-    const anchorRect: SelectionAnchorRect | null =
-      placement === 'floating' &&
-      rect !== undefined &&
-      (rect.top !== 0 || rect.left !== 0 || rect.width !== 0 || rect.bottom !== 0)
-        ? { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width, height: rect.height }
-        : null
-    setSelectionState({ text, anchorRect, placement })
-  }, [clearSelectionBar, editing, isActiveTab, isBottomDockContext])
-
-  useEffect(() => {
-    if (!isActiveTab || editing || typeof document === 'undefined') return
-    const handleSelectionChange = (): void => {
-      if (isBottomDockContext()) {
-        const sel = typeof window !== 'undefined' ? window.getSelection?.() : null
-        if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-          clearSelectionBar(false)
-          return
-        }
-        clearDebounceTimer()
-        touchDebounceTimerRef.current = setTimeout(() => {
-          touchDebounceTimerRef.current = null
-          syncReadingSelection()
-        }, TOUCH_SELECTION_DEBOUNCE_MS)
-        return
-      }
-      if (!pointerDownActiveRef.current) syncReadingSelection()
-    }
-    const handleWindowPointerUp = (): void => {
-      if (!pointerDownActiveRef.current) return
-      pointerDownActiveRef.current = false
-      if (!isBottomDockContext()) syncReadingSelection()
-    }
-    document.addEventListener('selectionchange', handleSelectionChange)
-    window.addEventListener('pointerup', handleWindowPointerUp)
-    return () => {
-      clearDebounceTimer()
-      document.removeEventListener('selectionchange', handleSelectionChange)
-      window.removeEventListener('pointerup', handleWindowPointerUp)
-    }
-  }, [clearDebounceTimer, clearSelectionBar, editing, isActiveTab, isBottomDockContext, syncReadingSelection])
-
-  useEffect(() => {
-    if (!isActiveTab || editing) return
-    const scrollTarget = scrollContainerRef?.current
-    if (!scrollTarget) return
-    scrollTarget.addEventListener('scroll', clearFloatingSelection, { passive: true })
-    return () => {
-      scrollTarget.removeEventListener('scroll', clearFloatingSelection)
-    }
-  }, [clearFloatingSelection, editing, isActiveTab, scrollContainerRef])
-
-  const handleProsePointerDown = useCallback(
-    (event: PointerEvent<HTMLDivElement>): void => {
-      const pointerType =
-        event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse'
-      lastPointerTypeRef.current = pointerType
-      if (pointerType === 'mouse' && event.button === 0) {
-        pointerDownActiveRef.current = true
-        clearFloatingSelection()
-      }
-    },
-    [clearFloatingSelection],
-  )
-
-  const handleProsePointerUp = useCallback((): void => {
-    pointerDownActiveRef.current = false
-    if (!isBottomDockContext()) syncReadingSelection()
-  }, [isBottomDockContext, syncReadingSelection])
+    selectionAsk.clear(false)
+  }, [sessionKey, note?.path, selectionAsk.clear])
 
   const attachmentLinks = useMemo(
     () => (note !== undefined ? extractNoteAssetLinks(note.path, note.content) : []),
@@ -389,9 +242,7 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
       <div
         ref={readerProseRef}
         className="notes-reader-prose-host min-w-0"
-        onPointerDown={handleProsePointerDown}
-        onPointerUp={handleProsePointerUp}
-        onMouseUp={handleProsePointerUp}
+        {...selectionAsk.containerProps}
       >
         {note.content.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />
@@ -407,16 +258,18 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
 
       {onAskSelection !== undefined ? (
         <SelectionAskBar
-          open={selectionState.text !== ''}
-          selectionText={selectionState.text}
-          placement={selectionState.placement}
-          anchorRect={selectionState.anchorRect}
+          open={selectionAsk.open}
+          selectionText={selectionAsk.text}
+          placement={selectionAsk.placement}
+          anchorRect={selectionAsk.anchorRect}
           locale={locale}
+          askTitle={`${t(NOTES_COPY.askAi)} (A)`}
+          active={isActiveTab}
           onAskSelection={(selected) => {
-            clearSelectionBar(false)
+            selectionAsk.clear(true)
             onAskSelection(selected)
           }}
-          onDismiss={() => clearSelectionBar(true)}
+          onDismiss={() => selectionAsk.clear(true)}
         />
       ) : null}
 

@@ -187,16 +187,5 @@
   .chg-viewer-state { padding: 14px 12px; }
 }
 
-.chg-selection-bar {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border);
-  background: var(--bg-elevated);
-}
 .chg-file-row[draggable='true'] { cursor: grab; }
 .chg-file-row[draggable='true']:active { cursor: grabbing; }

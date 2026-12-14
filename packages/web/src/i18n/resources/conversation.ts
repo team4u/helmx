@@ -709,11 +709,6 @@ export const conversationMessages = {
   'conv.preview.zoomReset': { en: 'Reset', 'zh-CN': '重置' },
   'conv.preview.openOriginal': { en: 'Open original', 'zh-CN': '打开原图' },
   'conv.preview.metadataHeading': { en: 'Metadata', 'zh-CN': '元数据' },
-  'conv.preview.askSelection': { en: 'Ask about selection', 'zh-CN': '针对选中提问' },
-  'conv.preview.askSelectionShort': { en: 'Ask', 'zh-CN': '提问' },
-  'conv.preview.selectionBarAria': { en: 'Selection actions', 'zh-CN': '选中内容操作' },
-  'conv.preview.selectionChars': { en: '{count} chars selected', 'zh-CN': '已选 {count} 字符' },
-  'conv.preview.clearSelection': { en: 'Clear selection', 'zh-CN': '清除选中' },
   'conv.preview.referenceInComposer': { en: 'Reference', 'zh-CN': '引用到输入框' },
   'conv.preview.referenceInComposerTitle': {
     en: 'Reference in composer input',

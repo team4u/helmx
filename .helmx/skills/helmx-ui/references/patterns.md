@@ -669,3 +669,58 @@ export function DocumentReaderHeader({ filePath, content, byteLength, lineCount,
 
 - **Priority order at `@container (max-width: 680px)`**: P0 `start` (`SegmentedControl` `flex-shrink: 0`) stays Row 1 left; P1 `actions` pins Row 1 right while `.pane-action-label` buttons and `<CopyButton responsiveLabel />` auto-collapse to `28×28` square icons (buttons with sibling `<Badge>`, dual-icon dropdowns, or `.helmx-copy-menu-trigger` preserve readable width); P2 `.helmx-pane-toolbar-title` ellipsizes; P3 `meta` drops onto Row 2 full-width only when `start` is non-empty (stays Row 1 left without `start`; zero Row 2 markup when `meta` is omitted).
 - **Modal integration**: Inside `<ModalDialog toolbar={<PaneToolbar surface="transparent" border="none" ... />} />`, `.helmx-modal-toolbar > .helmx-pane-toolbar` strips outer chrome automatically so there are zero double borders.
+
+## 9. Text Selection Action Bar (`SelectionAskBar` + `useSelectionAsk`)
+
+Use `<SelectionAskBar>` + `useSelectionAsk` on every read-only prose, Markdown/file preview, or diff surface that supports asking AI about highlighted text—never render an in-flow top selection banner.
+
+```tsx
+import { useEffect, useRef, type ReactNode } from 'react'
+import { SelectionAskBar, useSelectionAsk } from '@helmx/ui'
+
+interface ReaderSelectionSurfaceProps {
+  docKey: string
+  active?: boolean
+  onAskSelection: (text: string) => void
+  children: ReactNode
+}
+
+export function ReaderSelectionSurface({
+  docKey,
+  active = true,
+  onAskSelection,
+  children,
+}: ReaderSelectionSurfaceProps): ReactNode {
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const selectionAsk = useSelectionAsk({ containerRef, enabled: active })
+
+  useEffect(() => {
+    selectionAsk.clear(false)
+  }, [docKey, selectionAsk.clear])
+
+  const handleAsk = (selected: string): void => {
+    selectionAsk.clear(true)
+    onAskSelection(selected)
+  }
+
+  return (
+    <>
+      <div ref={containerRef} {...selectionAsk.containerProps}>
+        {children}
+      </div>
+      <SelectionAskBar
+        open={selectionAsk.open}
+        selectionText={selectionAsk.text}
+        placement={selectionAsk.placement}
+        anchorRect={selectionAsk.anchorRect}
+        active={active}
+        onAskSelection={handleAsk}
+        onDismiss={() => selectionAsk.clear(true)}
+      />
+    </>
+  )
+}
+```
+
+- **Domain metadata extraction**: Pass `extract: (container, selection, range) => ({ text, data }) | null` to `useSelectionAsk<TData>` when attaching line ranges or source metadata without adding extra chrome to the bar.
+- **In-tree placement inside `<ModalDialog>`**: Render `<SelectionAskBar>` inside the dialog/surface tree (never portalled to `document.body` outside Radix `DialogContent`) so clicks bypass `onPointerDownOutside` and stack-aware `Esc` dismisses the selection bar before closing the modal.

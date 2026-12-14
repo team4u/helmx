@@ -588,7 +588,7 @@ describe('notes-client-editor', () => {
           sel.addRange(range)
           document.dispatchEvent(new Event('selectionchange'))
         })
-        assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') !== null)
+        assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') !== null)
         await act(async () => dispatchNotesCommand('ask-ai-note'))
         assert.equal(harness.logs.standbyCalls.length, 2)
         assert.deepEqual(harness.logs.standbyCalls[1], {
@@ -607,7 +607,7 @@ describe('notes-client-editor', () => {
             ],
           },
         })
-        assert.ok(stageHost.querySelector('[data-notes-selection-bar="true"]') === null)
+        assert.ok(stageHost.querySelector('[data-helmx-selection-bar="true"]') === null)
 
         await act(async () => dispatchNotesCommand('edit-note'))
         const pm = await waitForProseMirror(stageHost)

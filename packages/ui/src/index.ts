@@ -502,6 +502,19 @@ export type {
   PaneToolbarBorder,
   PaneToolbarDensity,
 } from './primitives/PaneToolbar.js'
+export { SelectionAskBar } from './primitives/SelectionAskBar.js'
+export type {
+  SelectionAskBarProps,
+  SelectionAskBarPlacement,
+  SelectionAnchorRect,
+} from './primitives/SelectionAskBar.js'
+export { useSelectionAsk } from './primitives/use-selection-ask.js'
+export type {
+  SelectionAskExtracted,
+  UseSelectionAskOptions,
+  UseSelectionAskContainerProps,
+  UseSelectionAskResult,
+} from './primitives/use-selection-ask.js'
 export { MasterDetail, BatchBar } from './primitives/LayoutPrimitives.js'
 export type { MasterDetailMobilePane, MasterDetailProps, BatchBarProps } from './primitives/LayoutPrimitives.js'
 export { Callout } from './callout.js'

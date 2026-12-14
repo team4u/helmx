@@ -52,9 +52,10 @@ import { isInside, realpathOrNull, safeFileName, sha256 } from './client-paths.j
  * v26: add `isPinnedOpenClick`, `isSplitOpenClick`, `isSplitOpenKey`, `createNavigableItemHandlers` to `UI_SHARED_EXPORTS`;
  * v27: add `PointDropdownMenu`, `useContextMenuTrigger`, and context-menu guardrail helpers to `UI_SHARED_EXPORTS`;
  * v28: add `isImeComposingEvent` to `UI_SHARED_EXPORTS`;
- * v29: add `DiffView`, `buildTextDiffHunks`, `computeWordDiffSegments`, and `decorateDiffHunks` to `UI_SHARED_EXPORTS`.
+ * v29: add `DiffView`, `buildTextDiffHunks`, `computeWordDiffSegments`, and `decorateDiffHunks` to `UI_SHARED_EXPORTS`;
+ * v30: add `SelectionAskBar` and `useSelectionAsk` to `UI_SHARED_EXPORTS`.
  */
-export const DEPS_LIST_VERSION = 29;
+export const DEPS_LIST_VERSION = 30;
 const MAX_MEMORY_COMPILED_CACHE = 128;
 const CONTENT_HASH_PATTERN = /^[a-f0-9]{16,64}$/i;
 

@@ -47,8 +47,6 @@ export const CHG_COPY = {
   ),
   locateTurnInConv: L('Locate in conversation', '在对话中定位'),
   referenceInComposer: L('Reference in composer', '引用到输入框'),
-  askDiffSelection: L('Ask about selection', '询问选中变更'),
-  clearDiffSelection: L('Clear selection', '清除选中'),
   jumpToLineTitle: L('Jump to line', '点击跳转到文件对应行'),
   dragRefTooltip: L('Drag to composer or click to inspect', '可拖入输入框引用或点击查看差异'),
   notGitTitle: L('Not a Git repository', '当前目录不是 Git 仓库'),

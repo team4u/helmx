@@ -610,7 +610,7 @@ test('helmx-ui HIG single-source sync: repo skill (.helmx/skills/helmx-ui) match
   )
 
   const patternTsxBlocks = extractTsxBlocks(patternsRaw)
-  assert.equal(patternTsxBlocks.length, 8, '.helmx/skills/helmx-ui/references/patterns.md must provide all 8 canonical tsx recipes (incl. TimelineRow cards and PaneToolbar)')
+  assert.equal(patternTsxBlocks.length, 9, '.helmx/skills/helmx-ui/references/patterns.md must provide all 9 canonical tsx recipes (incl. TimelineRow cards, PaneToolbar, and SelectionAskBar)')
   for (const [index, block] of patternTsxBlocks.entries()) {
     assert.ok(
       !block.includes('variant="default"') &&

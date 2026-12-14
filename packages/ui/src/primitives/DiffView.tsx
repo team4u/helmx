@@ -15,6 +15,7 @@ import {
   useState,
   type KeyboardEventHandler,
   type MouseEventHandler,
+  type PointerEventHandler,
   type ReactNode,
   type Ref,
 } from 'react'
@@ -46,8 +47,6 @@ export interface DiffViewProps {
   resetKey?: string
   /** Optional banner rendered inside the top of the diff surface (e.g. untracked notice). */
   banner?: ReactNode
-  /** Optional slot rendered at the top of the surface before the banner/table (e.g. sticky selection action bar). */
-  topSlot?: ReactNode
   /** Optional click handler on line numbers and hunk headers (receives 1-based line number). */
   onJumpToLine?: (line: number) => void
   /** Tooltip / title attribute on line-jump buttons. */
@@ -58,6 +57,8 @@ export interface DiffViewProps {
   className?: string
   /** Optional ref to the `.helmx-diff-surface` container. */
   surfaceRef?: Ref<HTMLDivElement>
+  onPointerDown?: PointerEventHandler<HTMLDivElement>
+  onPointerUp?: PointerEventHandler<HTMLDivElement>
   onMouseUp?: MouseEventHandler<HTMLDivElement>
   onKeyUp?: KeyboardEventHandler<HTMLDivElement>
 }
@@ -134,12 +135,13 @@ export function DiffView({
   foldThresholdRows = DEFAULT_FOLD_THRESHOLD_ROWS,
   resetKey = '',
   banner,
-  topSlot,
   onJumpToLine,
   jumpToLineTitle,
   ariaLabel,
   className,
   surfaceRef,
+  onPointerDown,
+  onPointerUp,
   onMouseUp,
   onKeyUp,
 }: DiffViewProps): ReactNode {
@@ -161,10 +163,11 @@ export function DiffView({
       className={joinClass('helmx-diff-surface', 'selectable', wrapLines && 'is-wrap', className)}
       role={ariaLabel !== undefined ? 'region' : undefined}
       aria-label={ariaLabel}
+      onPointerDown={onPointerDown}
+      onPointerUp={onPointerUp}
       onMouseUp={onMouseUp}
       onKeyUp={onKeyUp}
     >
-      {topSlot}
       {banner}
       <div className="helmx-diff-table flex-col mono">
         {decoratedHunks.map((hunk, hIdx) => {

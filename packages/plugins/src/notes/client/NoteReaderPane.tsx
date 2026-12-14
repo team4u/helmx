@@ -352,7 +352,6 @@ export function NoteReaderPane({
             error={noteError}
             editing={editing}
             isActiveTab={isActiveTab}
-            scrollContainerRef={readerBodyRef}
             draftContent={draftContent}
             draftTitle={draftTitle}
             titleError={titleError}

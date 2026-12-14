@@ -747,7 +747,7 @@ describe('changes-client-interactions', () => {
     })
 
     try {
-      // 1) 行号点击传 exact line；.chg-file-row 拖放写入 MIME；选中 diff 文本展示 .chg-selection-bar
+      // 1) 行号点击传 exact line；.chg-file-row 拖放写入 MIME；选中 diff 文本展示统一 SelectionAskBar
       const h = createChangesHarness({ conversationId: 1, conversations: [makeConv(1)], onAction: handleSampleAction })
       await h.withMount(e(components.ChangesWorkbenchPanel, { conversation: makeConv(1) }), async ({ container }) => {
         const lineBtns = container.querySelectorAll<HTMLButtonElement>('.helmx-diff-num-btn')
@@ -776,7 +776,7 @@ describe('changes-client-interactions', () => {
         sel.addRange(range)
         document.dispatchEvent(new Event('selectionchange'))
         await flushMacrotask(0)
-        assert.ok(container.querySelector('.chg-selection-bar') !== null)
+        assert.ok(container.querySelector('[data-helmx-selection-bar="true"]') !== null)
       })
 
       // 2) 通过宿主 WorkbenchSurfaceBody + scope:'turn' 验证非 Git 仓库按轮差异、定位对话与选区回填输入框
@@ -902,8 +902,8 @@ describe('changes-client-interactions', () => {
             sel.addRange(range)
             document.dispatchEvent(new Event('selectionchange'))
             await flushMacrotask(0)
-            await waitForCondition(() => host.querySelector('.chg-selection-bar') !== null)
-            await clickAndFlush(buttonByText(host, 'Ask about selection')!)
+            await waitForCondition(() => host.querySelector('[data-helmx-selection-bar="true"]') !== null)
+            await clickAndFlush(buttonByText(host, 'Ask AI')!)
 
             assert.equal(inserted.length, 1)
             assert.equal(inserted[0]!.references[0]?.provider, 'core:workspace')
