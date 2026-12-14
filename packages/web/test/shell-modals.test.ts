@@ -608,10 +608,14 @@ test('Sidebar 双层导航：Activity Rail 空间切换与系统中心直达（S
     'sidebar-footer']) {
     assert.ok(!html.includes(absent), `unexpected ${absent}`)
   }
+  const railHtml = html.match(/<nav[^>]*class="activity-rail"[\s\S]*?<\/nav>/)?.[0] ?? ''
+  const headerHtml = html.match(/<div class="sidebar-header">[\s\S]*?<div class="sidebar-scroll">/)?.[0] ?? ''
   assert.ok(
-    html.includes('aria-label="Open global search and command palette (Ctrl+K)"') ||
-      html.includes('aria-label="Open global search and command palette (⌘K)"'),
+    railHtml.includes('rail-search-btn') &&
+      (railHtml.includes('aria-label="Open global search and command palette (Ctrl+K)"') ||
+        railHtml.includes('aria-label="Open global search and command palette (⌘K)"')),
   )
+  assert.ok(!headerHtml.includes('Open global search and command palette'))
 })
 
 test('Sidebar 设置空间：系统中心纵向列表与激活高亮（SSR）', () => {

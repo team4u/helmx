@@ -1,6 +1,6 @@
 /**
  * 主导航侧栏（Activity Rail + Context Sidebar）。
- * Activity Rail（48px）承载三空间切换、插件 quickEntry 及偏好设置与版本更新；
+ * Activity Rail（48px）承载全局搜索、三空间切换、插件 quickEntry 及偏好设置与版本更新；
  * Context Sidebar 承载对应空间列表、`<Screen sidebar={...}>` 插件槽位与移动端抽屉。
  */
 import {
@@ -361,6 +361,7 @@ function ActivityRail({
   drawerMode = false,
   hasActivePluginSidebar = false,
   onExpandSidebar,
+  onOpenCommandPalette,
   attentionIndicator,
   space,
   suppressQuickEntryActive = false,
@@ -377,6 +378,7 @@ function ActivityRail({
   drawerMode?: boolean
   hasActivePluginSidebar?: boolean
   onExpandSidebar?: () => void
+  onOpenCommandPalette: () => void
   attentionIndicator: GlobalAttentionIndicator
   space: SidebarSpace | null
   suppressQuickEntryActive?: boolean
@@ -398,6 +400,9 @@ function ActivityRail({
   const attentionSummary = composeAttentionSummary(attentionIndicator, t)
   const hasAttentionSignal = attentionIndicator.totalCount > 0 && attentionIndicator.tone !== null
   const expandWithShortcut = t('shell.sidebar.expandNavWithShortcut', { shortcut: formatModShortcut('B') })
+  const commandPaletteLabel = drawerMode
+    ? t('shell.globalSearch')
+    : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   return (
     <nav
       ref={railNav.containerRef}
@@ -418,6 +423,16 @@ function ActivityRail({
           onClick={() => onToggleSidebarCollapsed?.()}
         >
           <HelmxIcon name="chevron-right" size={16} />
+        </button>
+      </Tooltip>
+      <Tooltip content={commandPaletteLabel} side="right">
+        <button
+          type="button"
+          className="rail-btn rail-search-btn"
+          aria-label={commandPaletteLabel}
+          onClick={onOpenCommandPalette}
+        >
+          <HelmxIcon name="search" size={16} />
         </button>
       </Tooltip>
       <div className="activity-rail-spaces">
@@ -862,9 +877,6 @@ export function Sidebar({
   }, [canResizeSidebar, resizingSidebar, onResizingChange])
 
   const collapseWithShortcut = t('shell.sidebar.collapseNavWithShortcut', { shortcut: formatModShortcut('B') })
-  const commandPaletteLabel = drawerMode
-    ? t('shell.globalSearch')
-    : t('shell.sidebar.openCommandPalette', { shortcut: formatModShortcut('K') })
   const spaceHeaderLabel =
     !effectiveViewsOverride && !mobileViewsFallback && activeQuickEntry !== null
       ? activeQuickEntry.label
@@ -937,6 +949,7 @@ export function Sidebar({
         drawerMode={drawerMode}
         hasActivePluginSidebar={pluginSidebarActive}
         onExpandSidebar={() => setSidebarCollapsed(false)}
+        onOpenCommandPalette={() => setActiveModal({ kind: 'command-palette' })}
         attentionIndicator={attentionIndicator}
         space={space}
         suppressQuickEntryActive={effectiveViewsOverride}
@@ -1033,15 +1046,6 @@ export function Sidebar({
                 />
               </Tooltip>
             )}
-            <Tooltip content={commandPaletteLabel} side="bottom">
-              <IconButton
-                variant="ghost"
-                size="sm"
-                icon="search"
-                aria-label={commandPaletteLabel}
-                onClick={() => setActiveModal({ kind: 'command-palette' })}
-              />
-            </Tooltip>
             <Tooltip content={collapseWithShortcut} side="bottom">
               <IconButton
                 variant="ghost"
