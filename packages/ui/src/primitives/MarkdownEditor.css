@@ -989,7 +989,7 @@
 
 .helmx-md-prosemirror .helmx-md-table-wrap {
   width: 100%;
-  margin: 10px 0;
+  margin: 12px 0;
   overflow-x: auto;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
@@ -1002,14 +1002,18 @@
 .helmx-md-prosemirror table {
   width: 100%;
   border-collapse: collapse;
-  margin: 10px 0;
-  font-size: 13px;
+  margin: 12px 0;
+  font-size: var(--reading-secondary-font-size, 13.5px);
   font-variant-numeric: tabular-nums;
   word-break: normal;
   overflow-wrap: break-word;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   overflow: hidden;
+}
+
+.helmx-md-prosemirror table :is(a, code:not(pre code)) {
+  overflow-wrap: break-word;
 }
 
 .helmx-md-prosemirror .helmx-md-table-wrap > table {
@@ -1030,6 +1034,14 @@
   text-align: left;
 }
 
+.helmx-md-root .helmx-md-prosemirror :is(th, td) p {
+  margin: 0;
+}
+
+.helmx-md-root .helmx-md-prosemirror :is(th, td) p + p {
+  margin-top: 4px;
+}
+
 .helmx-md-prosemirror th:last-child,
 .helmx-md-prosemirror td:last-child {
   border-right: none;
@@ -1037,10 +1049,11 @@
 
 .helmx-md-prosemirror th {
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--fg-secondary);
   background: var(--bg-subtle);
   border-bottom: 1px solid var(--border);
+  white-space: nowrap;
 }
 
 .helmx-md-prosemirror tbody > tr:last-child > th,
