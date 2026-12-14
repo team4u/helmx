@@ -2019,6 +2019,12 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     }
     const sendKeysOnly = (stamped: StampedCommand[]): StampedCommand[] =>
       stamped.filter((s) => s.cmd.startsWith('send-keys'))
+    /**
+     * `sendInput()` queues its work onto the `#inputTail` promise chain, so a send only starts waiting
+     * on the settle after a microtask turn. One `setImmediate` (macrotask, no timer) lets that chain
+     * drain, guaranteeing the waiter is parked inside the settle before the test aborts / disposes.
+     */
+    const letQueuedSendStartWaiting = (): Promise<void> => new Promise<void>((resolve) => setImmediate(resolve))
 
     // --- 1. psmux: `C-c` named key then text queued back-to-back (the #90 reproduction: two WS frames, 0ms apart)
     const psmux = await makeAttachedActor('psmux', SETTLE_MS)
@@ -2124,25 +2130,28 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       psmuxDetach.actor.dispose()
     }
 
-    // --- 7. dispose() releases a pending settle: a queued send resolves as `aborted` without waiting
+    // --- 7. dispose() releases a settle that is ACTIVELY being awaited: the queued send resolves as
+    //         `aborted` without sleeping out the (5s) settle
     const psmuxDispose = await makeAttachedActor('psmux', LONG_SETTLE_MS)
     try {
       await psmuxDispose.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
       const pending = psmuxDispose.actor.sendInput({ text: 'echo G\r', humanInteraction: true })
+      await letQueuedSendStartWaiting()
       psmuxDispose.actor.dispose()
       const t0 = performance.now()
       await assert.rejects(pending, isHelmxError('aborted', 499))
-      assert.ok(performance.now() - t0 < 2_000, 'dispose() must cancel the pending settle timer')
+      assert.ok(performance.now() - t0 < 2_000, 'dispose() must cancel the awaited settle timer')
     } finally {
       psmuxDispose.actor.dispose()
     }
 
-    // --- 8. caller AbortSignal cancels a settle that is already being awaited
+    // --- 8. caller AbortSignal cancels a settle that is ACTIVELY being awaited
     const psmuxAbort = await makeAttachedActor('psmux', LONG_SETTLE_MS)
     try {
       await psmuxAbort.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
       const controller = new AbortController()
       const pending = psmuxAbort.actor.sendInput({ text: 'echo H\r', signal: controller.signal })
+      await letQueuedSendStartWaiting()
       controller.abort()
       const t0 = performance.now()
       await assert.rejects(pending, isHelmxError('aborted', 499))
@@ -2150,6 +2159,36 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(sendKeysOnly(psmuxAbort.stamped).length, 1, 'aborted input must never reach the pipe')
     } finally {
       psmuxAbort.actor.dispose()
+    }
+
+    // --- 9. A waiter aborted mid-settle must NOT un-gate the input queued behind it: the next send has to
+    //         wait out the REMAINING settle measured from the original named-key, not write immediately.
+    const LATCH_SETTLE_MS = 300
+    const psmuxLatch = await makeAttachedActor('psmux', LATCH_SETTLE_MS)
+    try {
+      await psmuxLatch.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      const ctrlCmdAt = sendKeysOnly(psmuxLatch.stamped)[0]!.at
+      const controller = new AbortController()
+      const first = psmuxLatch.actor.sendInput({ text: 'echo I\r', signal: controller.signal })
+      const second = psmuxLatch.actor.sendInput({ text: 'echo J\r' })
+      await letQueuedSendStartWaiting()
+      controller.abort()
+      await assert.rejects(first, isHelmxError('aborted', 499))
+      await second
+      const sends = sendKeysOnly(psmuxLatch.stamped)
+      assert.deepEqual(
+        sends.map((s) => s.cmd),
+        ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 4a 0d'],
+        'the aborted send must never write; the second send must still be written afterwards',
+      )
+      const gap = sends[1]!.at - ctrlCmdAt
+      assert.ok(
+        gap >= LATCH_SETTLE_MS - TIMER_GRACE_MS,
+        `second send must wait out the remaining settle (${LATCH_SETTLE_MS}ms from C-c), got ${gap.toFixed(2)}ms`,
+      )
+      assert.ok(gap < 2_000, `second send must not stall beyond the settle, got ${gap.toFixed(2)}ms`)
+    } finally {
+      psmuxLatch.actor.dispose()
     }
   })
 })

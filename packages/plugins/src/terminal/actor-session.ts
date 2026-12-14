@@ -1553,14 +1553,21 @@ export class TerminalActor {
     this.#namedKeySettleWait = abortableSleep(this.#psmuxNamedKeySettleMs, this.#controlEpoch.signal)
   }
 
-  /** Block until the armed named-key settle elapsed (or the caller aborted); a no-op when none is armed. */
+  /**
+   * Block until the armed named-key settle elapsed (or the caller aborted); a no-op when none is armed.
+   *
+   * The latch is cleared ONLY after the settle ran to completion (and only if it is still the same
+   * latch): a caller that aborts mid-wait must not un-gate the input queued behind it, which then has
+   * to wait out the remaining settle itself.
+   */
   async #awaitNamedKeySettle(callerSignal: AbortSignal): Promise<void> {
     const pending = this.#namedKeySettleWait
-    this.#namedKeySettleWait = undefined
     if (pending === undefined) return
     // A control-pipe loss resolves the settle early: the next control command decides the outcome
     // (`node_pipe_closed`, or success after a reconnect on a fresh pipe with nothing buffered).
-    await raceAbort(pending, callerSignal)
+    // `undefined` means the wait did not run to completion (caller aborted): leave the latch in place.
+    const elapsed = await raceAbort(pending, callerSignal)
+    if (elapsed !== undefined && this.#namedKeySettleWait === pending) this.#namedKeySettleWait = undefined
     if (callerSignal.aborted || this.#disposed) {
       throw new HelmxError('aborted', 'Terminal send aborted', 499)
     }
