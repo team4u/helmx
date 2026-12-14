@@ -104,6 +104,7 @@ import {
   clampCols,
   clampRows,
   hasProbeOutputMarker,
+  makeUnavailableCapabilities,
   parseListSessionsOutput,
   parseProbeOutput,
   type ListedTmuxSession,
@@ -385,6 +386,10 @@ export class TerminalManager {
   readonly #probeCache = new Map<string, NodeTmuxCapabilities>()
   /** Process-local runtime context per node (never persisted to docs or exposed in DTOs). */
   readonly #runtimeContextCache = new Map<string, NodeTerminalRuntimeContext>()
+  /** Monotonic invalidation epoch per node guarding async probes/reconcile against stale overwrites. */
+  readonly #nodeProbeEpoch = new Map<string, number>()
+  /** Latest non-ready probe result recorded at the current epoch for honest diagnostics on superseded calls. */
+  readonly #lastInvalidProbe = new Map<string, { epoch: number; capabilities: NodeTmuxCapabilities }>()
   readonly #modelProbeCache = new Map<string, { items: TerminalPresetModelItem[]; expiresAt: number }>()
   readonly #modelProbeInFlight = new Map<
     string,
@@ -524,14 +529,18 @@ export class TerminalManager {
         builtin: p.builtin === true,
       }))
 
+    let probeEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
     if (input.refresh) {
-      this.#invalidateNodeRuntimeContext(nodeId)
+      probeEpoch = this.#invalidateNodeRuntimeContext(nodeId)
     }
     let caps = input.refresh ? undefined : this.#probeCache.get(nodeId)
     if (caps === undefined) {
       const probeBinaries = presets
         .map((p) => p.probeBinary)
         .filter((b): b is string => typeof b === 'string' && b.length > 0)
+
+      let parsedCaps: NodeTmuxCapabilities
+      let parsedRuntimeContext: NodeTerminalRuntimeContext | undefined
 
       if (node.platform === 'win32') {
         const { args } = buildWindowsProbeScript(probeBinaries)
@@ -558,12 +567,8 @@ export class TerminalManager {
             { nodeId, exitCode: res.exitCode },
           )
         }
-        caps = toWindowsCapabilities(parsed)
-        if (caps.status === 'ready' && parsed.runtimeContext !== undefined) {
-          this.#syncNodeRuntimeContext(nodeId, caps, parsed.runtimeContext)
-        } else {
-          this.#invalidateNodeRuntimeContext(nodeId)
-        }
+        parsedCaps = toWindowsCapabilities(parsed)
+        parsedRuntimeContext = parsed.runtimeContext
       } else {
         const { command, args } = buildProbeCommandArgs(probeBinaries)
         const res = await this.#provider.exec(nodeId, command, args, { timeoutMs: 10_000 })
@@ -577,12 +582,52 @@ export class TerminalManager {
           )
         }
         const platform = (node.platform ?? 'linux') as NodeJS.Platform
-        caps = parseProbeOutput(res.stdout, platform, this.#now())
-        if (caps.status === 'ready') {
-          this.#syncNodeRuntimeContext(nodeId, caps, { platform, backend: 'tmux', binaryPath: 'tmux' })
-        } else {
-          this.#invalidateNodeRuntimeContext(nodeId)
+        parsedCaps = parseProbeOutput(res.stdout, platform, this.#now())
+        if (parsedCaps.status === 'ready') {
+          parsedRuntimeContext = { platform, backend: 'tmux', binaryPath: 'tmux' }
         }
+      }
+
+      // Epoch guard: never let a stale in-flight probe overwrite a newer refresh, invalidation, node.changed, or stop().
+      const currentEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
+      if (this.#stopped || currentEpoch !== probeEpoch) {
+        if (this.#stopped) {
+          throw new HelmxError('aborted', `Terminal manager stopped while probing node '${nodeId}'`, 499, { nodeId })
+        }
+        const latestReady = this.#probeCache.get(nodeId)
+        if (latestReady !== undefined) {
+          return { nodeId, online: true, capabilities: latestReady, presets: mapPresets(latestReady) }
+        }
+        const latestInvalid = this.#lastInvalidProbe.get(nodeId)
+        if (latestInvalid !== undefined && latestInvalid.epoch === currentEpoch) {
+          return {
+            nodeId,
+            online: this.#provider.getNodeInfo(nodeId)?.online === true,
+            capabilities: latestInvalid.capabilities,
+            presets: mapPresets(latestInvalid.capabilities),
+          }
+        }
+        if (!this.#provider.getNodeInfo(nodeId)?.online) {
+          throw new HelmxError('node_offline', `Compute node '${nodeId}' went offline during probe`, 409, { nodeId })
+        }
+        const staleCaps = makeUnavailableCapabilities({
+          platform: node.platform ?? 'linux',
+          backend: node.platform === 'win32' ? 'psmux' : 'tmux',
+          status: 'error',
+          supported: true,
+          installedBinaries: {},
+          probedAt: this.#now(),
+          errorCode: 'terminal_probe_stale',
+          errorMessage: `Probe for node '${nodeId}' was superseded by a newer refresh or node state change`,
+        })
+        return { nodeId, online: true, capabilities: staleCaps, presets: mapPresets(staleCaps) }
+      }
+
+      caps = parsedCaps
+      if (caps.status === 'ready' && parsedRuntimeContext !== undefined) {
+        this.#syncNodeRuntimeContext(nodeId, caps, parsedRuntimeContext)
+      } else {
+        this.#invalidateNodeRuntimeContext(nodeId, caps)
       }
     }
 
@@ -684,7 +729,8 @@ export class TerminalManager {
           }
         | undefined
       try {
-        const { capabilities: caps, runtimeContext, adapter } = await this.#requireOnlineTerminalNode(nodeId, true)
+        const { capabilities: caps, runtimeContext, adapter, probeEpoch } =
+          await this.#requireOnlineTerminalNode(nodeId, true)
         if (runtimeContext.platform === 'win32') {
           effectiveCwd = assertAbsoluteWindowsPathInput(input.cwd)
           if (memoizedCanonicalize !== undefined) {
@@ -701,6 +747,17 @@ export class TerminalManager {
               )
             }
           }
+        }
+        if (this.#stopped || (this.#nodeProbeEpoch.get(nodeId) ?? 0) !== probeEpoch) {
+          const latestOnline = this.#provider.getNodeInfo(nodeId)?.online === true
+          throw new HelmxError(
+            latestOnline ? 'terminal_probe_stale' : 'node_offline',
+            latestOnline
+              ? `Terminal backend context on node '${nodeId}' was invalidated before session creation`
+              : `Compute node '${nodeId}' went offline before session creation`,
+            409,
+            { nodeId },
+          )
         }
         const id = `term_${randomBytes(6).toString('hex')}`
         const ownerId = assertValidOwnerId(this.ownerId)
@@ -1561,12 +1618,14 @@ export class TerminalManager {
       } catch {
         continue
       }
+      const probeEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
       const runtimeContext = this.#runtimeContextCache.get(nodeId)
       if (!caps.available || caps.status !== 'ready' || runtimeContext === undefined) continue
       const adapter = getAdapter(runtimeContext.platform)
 
       const listed = await this.#listRemoteSessions(nodeId, this.ownerId, adapter, runtimeContext)
       if (listed.kind === 'error') continue
+      if (this.#stopped || (this.#nodeProbeEpoch.get(nodeId) ?? 0) !== probeEpoch) continue
 
       const ownedByTermId = new Map<string, ListedTmuxSession>()
       for (const entry of listed.entries) {
@@ -1684,8 +1743,16 @@ export class TerminalManager {
     }
     this.#sendDedup.clear()
     this.#inFlightSends.clear()
+    for (const nodeId of new Set([
+      ...this.#nodeProbeEpoch.keys(),
+      ...this.#probeCache.keys(),
+      ...this.#runtimeContextCache.keys(),
+    ])) {
+      this.#nodeProbeEpoch.set(nodeId, (this.#nodeProbeEpoch.get(nodeId) ?? 0) + 1)
+    }
     this.#probeCache.clear()
     this.#runtimeContextCache.clear()
+    this.#lastInvalidProbe.clear()
     this.#modelProbeCache.clear()
     this.#modelProbeInFlight.clear()
     await this.#locks.drain()
@@ -1714,12 +1781,20 @@ export class TerminalManager {
     }
   }
 
-  #invalidateNodeRuntimeContext(nodeId: string): void {
+  #invalidateNodeRuntimeContext(nodeId: string, invalidCaps?: NodeTmuxCapabilities): number {
+    const nextEpoch = (this.#nodeProbeEpoch.get(nodeId) ?? 0) + 1
+    this.#nodeProbeEpoch.set(nodeId, nextEpoch)
     this.#probeCache.delete(nodeId)
     this.#runtimeContextCache.delete(nodeId)
+    if (invalidCaps !== undefined) {
+      this.#lastInvalidProbe.set(nodeId, { epoch: nextEpoch, capabilities: invalidCaps })
+    } else {
+      this.#lastInvalidProbe.delete(nodeId)
+    }
     for (const actor of this.#actors.values()) {
       if (actor.session.nodeId === nodeId) actor.invalidateRuntimeContext()
     }
+    return nextEpoch
   }
 
   #syncNodeRuntimeContext(
@@ -1729,6 +1804,7 @@ export class TerminalManager {
   ): void {
     this.#probeCache.set(nodeId, caps)
     this.#runtimeContextCache.set(nodeId, runtimeContext)
+    this.#lastInvalidProbe.delete(nodeId)
     const adapter = getAdapter(runtimeContext.platform)
     for (const actor of this.#actors.values()) {
       if (actor.session.nodeId === nodeId) {
@@ -1745,6 +1821,7 @@ export class TerminalManager {
     capabilities: NodeTmuxCapabilities
     runtimeContext: NodeTerminalRuntimeContext
     adapter: MultiplexerAdapter
+    probeEpoch: number
   }> {
     const node = this.#provider.getNodeInfo(nodeId)
     if (checkExists && !node) {
@@ -1754,26 +1831,35 @@ export class TerminalManager {
       throw new HelmxError('node_offline', `Compute node '${nodeId}' is offline`, 409, { nodeId })
     }
     const probe = await this.probeNode({ nodeId })
-    const caps = probe.capabilities
+    const cachedCaps = this.#probeCache.get(nodeId)
     const runtimeContext = this.#runtimeContextCache.get(nodeId)
-    if (!caps.available || caps.status !== 'ready' || runtimeContext === undefined) {
+    const probeEpoch = this.#nodeProbeEpoch.get(nodeId) ?? 0
+    if (
+      this.#stopped ||
+      cachedCaps === undefined ||
+      !cachedCaps.available ||
+      cachedCaps.status !== 'ready' ||
+      runtimeContext === undefined
+    ) {
+      const effectiveCaps = cachedCaps ?? probe.capabilities
       const fallbackCode =
-        caps.backend === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable'
-      const errorCode = caps.errorCode ?? fallbackCode
+        effectiveCaps.backend === 'psmux' ? 'terminal_psmux_unavailable' : 'terminal_tmux_unavailable'
+      const errorCode = effectiveCaps.errorCode ?? fallbackCode
       const status = errorCode === 'terminal_platform_unsupported' ? 400 : 409
       const fallbackMsg =
-        caps.backend === 'psmux'
+        effectiveCaps.backend === 'psmux'
           ? `psmux is unavailable on Windows node '${nodeId}'`
           : `tmux (>= 3.0) is unavailable on node '${nodeId}'`
-      throw new HelmxError(errorCode, caps.errorMessage ?? fallbackMsg, status, {
+      throw new HelmxError(errorCode, effectiveCaps.errorMessage ?? fallbackMsg, status, {
         nodeId,
-        capabilities: caps,
+        capabilities: effectiveCaps,
       })
     }
     return {
-      capabilities: caps,
+      capabilities: cachedCaps,
       runtimeContext,
       adapter: getAdapter(runtimeContext.platform),
+      probeEpoch,
     }
   }
 

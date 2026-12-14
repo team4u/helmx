@@ -1220,4 +1220,101 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('guards concurrent probeNode against stale late ready results after refresh incompatible, node.changed, or stop()', async () => {
+    const incompatiblePayload = makeWindowsProbeJson({
+      candidates: [
+        {
+          path: 'C:\\Program Files\\psmux\\psmux.exe',
+          source: 'path',
+          exists: true,
+          versionOutput: 'tmux 3.4.0\npsmux 3.4.0 (20aa1d7 2026-10-01)',
+          exitCode: 0,
+          error: null,
+        },
+      ],
+    })
+
+    let probeSeq = 0
+    let resolveDeferredOldProbe: ((val: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
+    let resolveDeferredStopProbe: ((val: { stdout: string; stderr: string; exitCode: number }) => void) | undefined
+    let probeMode: 'initial-ready' | 'defer-old' | 'incompatible-now' | 'defer-for-stop' = 'initial-ready'
+
+    const { provider, openCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') {
+          probeSeq += 1
+          if (probeMode === 'initial-ready') {
+            return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+          }
+          if (probeMode === 'defer-old') {
+            return new Promise((resolve) => {
+              resolveDeferredOldProbe = resolve
+            })
+          }
+          if (probeMode === 'incompatible-now') {
+            return { stdout: incompatiblePayload, stderr: '', exitCode: 0 }
+          }
+          return new Promise((resolve) => {
+            resolveDeferredStopProbe = resolve
+          })
+        }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager } = createTestTerminalManager(provider, { ownerId: 'winepoch01' })
+    await manager.start()
+
+    try {
+      // 1. Create a Windows terminal while healthy so an actor exists holding WIN_PSMUX_EXE
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work' })
+      assert.equal(openCalls.length, 1)
+      assert.equal(openCalls[0]!.input.command, WIN_PSMUX_EXE)
+
+      // Detach actor via node offline -> online transition so it is detached and stale
+      await manager.onNodeChanged('win-1', false)
+
+      // 2. Start an old probe that will resolve LATE with `ready` (old WIN_PSMUX_EXE)
+      probeMode = 'defer-old'
+      const lateOldReadyProbe = manager.probeNode({ nodeId: 'win-1', refresh: true })
+      await waitForCondition(() => resolveDeferredOldProbe !== undefined, 1_000)
+
+      // 3. While old probe is still in flight, a newer refresh=true probe runs and finishes FIRST with `incompatible`
+      probeMode = 'incompatible-now'
+      const newerIncompatible = await manager.probeNode({ nodeId: 'win-1', refresh: true })
+      assert.equal(newerIncompatible.capabilities.status, 'incompatible')
+      assert.equal(newerIncompatible.capabilities.available, false)
+
+      // 4. Now resolve the stale earlier probe with `ready` -> epoch guard MUST reject it
+      resolveDeferredOldProbe!({ stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 })
+      const settledOld = await lateOldReadyProbe
+      assert.equal(settledOld.capabilities.status, 'incompatible')
+      assert.equal(settledOld.capabilities.available, false)
+
+      // 5. Subsequent attach/send/create MUST still enforce the current incompatible gate and NEVER launch old WIN_PSMUX_EXE
+      const probesBeforeSend = probeSeq
+      await assert.rejects(
+        manager.send({ id: created.item.id, text: 'must-not-run' }),
+        isHelmxError('terminal_psmux_incompatible', 409),
+      )
+      assert.ok(probeSeq > probesBeforeSend)
+      assert.equal(openCalls.length, 1, 'late ready probe must never clear actor stale or revive old binary')
+
+      // 6. Probe in flight when stop() runs must abort cleanly without repopulating cache
+      probeMode = 'defer-for-stop'
+      const inFlightAtStop = manager.probeNode({ nodeId: 'win-1', refresh: true })
+      await waitForCondition(() => resolveDeferredStopProbe !== undefined, 1_000)
+      await manager.stop()
+      resolveDeferredStopProbe!({ stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 })
+      await assert.rejects(inFlightAtStop, isHelmxError('aborted', 499))
+    } finally {
+      await manager.stop()
+    }
+  })
 })
