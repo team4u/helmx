@@ -901,6 +901,7 @@ export class NodeRegistry {
       ...(normalized.args.length > 0 ? { args: [...normalized.args] } : {}),
       cwd: normalized.cwd,
       ...(normalized.env !== undefined ? { env: { ...normalized.env } } : {}),
+      ...(normalized.unsetEnv !== undefined ? { unsetEnv: [...normalized.unsetEnv] } : {}),
       ...(normalized.detached ? { detached: true } : {}),
       ...(normalized.detachable ? { detachable: true } : {}),
       timeoutMs,

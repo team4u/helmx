@@ -519,3 +519,73 @@ test('getShellEnv(win32): overriding baseEnv/extraEnv never creates duplicate Pa
     else delete process.env['Path'];
   }
 });
+
+test('getShellEnv(unsetEnv): prunes the inherited baseline (exact + glob, case rules per platform) before baseEnv/extraEnv', () => {
+  const upper = 'HELMX_TEST_GETSHELLENV_UNSET_UPPER';
+  const lower = 'helmx_test_getshellenv_unset_upper';
+  const glob = 'HELMX_TEST_GETSHELLENV_GLOB_A';
+  const other = 'HELMX_TEST_GETSHELLENV_OTHER';
+  const saved = new Map<string, string | undefined>([
+    [upper, process.env[upper]],
+    [lower, process.env[lower]],
+    [glob, process.env[glob]],
+    [other, process.env[other]],
+  ]);
+  process.env[upper] = 'host-upper';
+  process.env[lower] = 'host-lower';
+  process.env[glob] = 'host-glob';
+  process.env[other] = 'host-other';
+  try {
+    const pick = (env: Record<string, string>, key: string): string | null => {
+      const found = Object.keys(env).find((k) => (process.platform === 'win32' ? k.toUpperCase() === key.toUpperCase() : k === key));
+      return found === undefined ? null : env[found]!;
+    };
+
+    // POSIX: exact-case only; the lowercase twin survives a `HELMX_TEST_GETSHELLENV_UNSET_UPPER` entry.
+    const posix = getShellEnv(
+      { HELMX_HUB_URL: 'http://hub' },
+      { [upper]: 'explicit', EXTRA: '1' },
+      true,
+      'linux',
+      { unsetEnv: [upper, 'HELMX_TEST_GETSHELLENV_GLOB_*'] },
+    );
+    assert.equal(pick(posix, upper), 'explicit', 'extraEnv is overlaid after unsetEnv and wins');
+    assert.equal(pick(posix, lower), 'host-lower');
+    assert.equal(pick(posix, glob), null);
+    assert.equal(pick(posix, other), 'host-other');
+    assert.equal(pick(posix, 'HELMX_HUB_URL'), 'http://hub');
+    assert.equal(pick(posix, 'EXTRA'), '1');
+
+    // win32: every case variant of an exact key is removed and globs match case-insensitively.
+    const win = getShellEnv(undefined, undefined, true, 'win32', {
+      unsetEnv: ['helmx_test_getshellenv_unset_upper', 'HELMX_TEST_GETSHELLENV_GLOB_*'],
+    });
+    assert.equal(pick(win, upper), null);
+    assert.equal(pick(win, lower), null);
+    assert.equal(pick(win, glob), null);
+    assert.equal(pick(win, other), 'host-other');
+
+    // Without unsetEnv the baseline is inherited unchanged (same object shape as before the option existed).
+    const untouched = getShellEnv(undefined, undefined, true, 'linux');
+    assert.equal(pick(untouched, upper), 'host-upper');
+    assert.equal(pick(untouched, glob), 'host-glob');
+
+    // Managed identity keys are still stripped and a baseEnv key named by unsetEnv is NOT removed
+    // (the prune touches only the inherited host baseline).
+    process.env['HELMX_EXECUTION_SCOPE'] = 'leak';
+    try {
+      const contract = getShellEnv({ [glob]: 'from-base' }, undefined, true, 'linux', {
+        unsetEnv: ['HELMX_TEST_GETSHELLENV_GLOB_*', 'HELMX_EXECUTION_SCOPE'],
+      });
+      assert.equal(pick(contract, glob), 'from-base');
+      assert.equal(pick(contract, 'HELMX_EXECUTION_SCOPE'), null);
+    } finally {
+      delete process.env['HELMX_EXECUTION_SCOPE'];
+    }
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

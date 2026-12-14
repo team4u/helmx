@@ -1,7 +1,8 @@
 /**
  * Shared binary framing codec for `/ws/node-pipe` (`[1B type][4B uint32BE length][payload]`),
  * bounded WebSocket `RawData` UTF-8 decoding, and strict `OpenPipeProcessInput` / `NodePipeOpenInput`
- * boundary validation — single source of truth shared by `@helmx/envfabric` and `@helmx/node`.
+ * boundary validation (including the `unsetEnv` inherited-variable removal list) — single source of truth
+ * shared by `@helmx/envfabric` and `@helmx/node`.
  */
 import {
   HelmxError,
@@ -209,7 +210,20 @@ export function decodeWsRawData(raw: unknown, maxBytes?: number): string {
 
 const DEFAULT_PIPE_TIMEOUT_MS = 15_000;
 const MAX_STRING_ARG_CHARS = 4096;
-const BASE_PIPE_KEYS = ['command', 'args', 'cwd', 'env', 'detached', 'detachable', 'timeoutMs'] as const;
+/** Maximum number of `unsetEnv` entries accepted per pipe open. */
+export const MAX_UNSET_ENV_ENTRIES = 64;
+/**
+ * Valid `unsetEnv` entry: starts with a letter or underscore, continues with letters / digits / underscores
+ * and single `*` wildcards (at most 64 chars, at least one non-`*` character, no consecutive `**`).
+ *
+ * `*` may sit anywhere in the key (prefix / infix / suffix) because the terminal plugin's default removal
+ * list itself needs an infix glob (`PSMUX_*_DEBUG`); each `*` matches any run of characters, so the design
+ * doc's trailing-only `KEY*` form is a strict subset of this rule. Regex metacharacters other than `*` are
+ * rejected, so there is no regex injection surface (matching escapes everything but `*`). Consecutive `**`
+ * is rejected as a redundant spelling of `*`.
+ */
+const UNSET_ENV_ENTRY_PATTERN = /^[A-Za-z_][A-Za-z0-9_*]{0,63}$/;
+const BASE_PIPE_KEYS = ['command', 'args', 'cwd', 'env', 'unsetEnv', 'detached', 'detachable', 'timeoutMs'] as const;
 
 export interface NormalizedPipeProcessInput {
   readonly pipeId?: string;
@@ -217,9 +231,16 @@ export interface NormalizedPipeProcessInput {
   readonly args: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>> | undefined;
+  /** De-duplicated (order-preserving) inherited env names / `*` glob patterns to strip from the child env. */
+  readonly unsetEnv: readonly string[] | undefined;
   readonly detached: boolean;
   readonly detachable: boolean;
   readonly timeoutMs: number;
+}
+
+/** Validate a single `unsetEnv` entry; returns `true` when acceptable. */
+export function validateUnsetEnvEntry(entry: string): boolean {
+  return UNSET_ENV_ENTRY_PATTERN.test(entry) && /[A-Za-z0-9_]/.test(entry) && !entry.includes('**');
 }
 
 export function normalizePipeProcessInput(
@@ -288,6 +309,32 @@ export function normalizePipeProcessInput(
       env[k] = v;
     }
   }
+  const rawUnsetEnv = record['unsetEnv'];
+  let unsetEnv: string[] | undefined;
+  if (rawUnsetEnv !== undefined) {
+    if (!Array.isArray(rawUnsetEnv)) {
+      return { ok: false, message: `${label} unsetEnv must be an array of env key names or "*" glob patterns` };
+    }
+    if (rawUnsetEnv.length > MAX_UNSET_ENV_ENTRIES) {
+      return {
+        ok: false,
+        message: `${label} unsetEnv accepts at most ${MAX_UNSET_ENV_ENTRIES} entries (got ${rawUnsetEnv.length})`,
+      };
+    }
+    unsetEnv = [];
+    for (let i = 0; i < rawUnsetEnv.length; i += 1) {
+      const item = rawUnsetEnv[i];
+      if (typeof item !== 'string' || !validateUnsetEnvEntry(item)) {
+        return {
+          ok: false,
+          message: `${label} unsetEnv[${i}] must be a non-empty env key name or "*" glob pattern matching /^[A-Za-z_][A-Za-z0-9_*]{0,63}$/ with at least one non-"*" character`,
+          details: { index: i },
+        };
+      }
+      if (!unsetEnv.includes(item)) unsetEnv.push(item);
+    }
+    if (unsetEnv.length === 0) unsetEnv = undefined;
+  }
   const detached = record['detached'];
   if (detached !== undefined && typeof detached !== 'boolean') {
     return { ok: false, message: `${label} detached must be a boolean` };
@@ -308,6 +355,7 @@ export function normalizePipeProcessInput(
       args,
       cwd,
       env,
+      unsetEnv,
       detached: detached === true,
       detachable: detachable === true,
       timeoutMs: rawTimeout !== undefined ? Math.floor(rawTimeout) : defaultTimeoutMs,

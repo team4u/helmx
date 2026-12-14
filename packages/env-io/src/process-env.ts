@@ -75,6 +75,46 @@ export function deleteEnvEntry(
 }
 
 /**
+ * Remove every env variable matched by `unsetEnv` entries from `env` (in place) and return it.
+ *
+ * An entry without `*` is an exact key name; an entry containing `*` is a glob pattern where each `*`
+ * matches any run of characters, in any position (so `PSMUX_*_DEBUG` matches `PSMUX_CC_DEBUG`, `PSMUX_*_DEBUG*`
+ * also matches `PSMUX_CC_DEBUG2`, and `PSMUX*` matches every `PSMUX`-prefixed variable). Matching is
+ * case-insensitive on `win32` (Windows env semantics) and exact on POSIX. Entries are expected to be
+ * pre-validated by `validateUnsetEnvEntry` (callers that bypass validation simply get no match for malformed
+ * entries, never a throw).
+ */
+export function applyUnsetEnv<T extends Record<string, string | undefined>>(
+  env: T,
+  unsetEnv: readonly string[] | undefined,
+  platform: NodeJS.Platform = process.platform,
+): T {
+  if (unsetEnv === undefined || unsetEnv.length === 0) return env
+  const caseInsensitive = platform === 'win32'
+  for (const entry of unsetEnv) {
+    if (entry === '') continue
+    if (!entry.includes('*')) {
+      deleteEnvEntry(env, entry, platform)
+      continue
+    }
+    const matcher = globEnvMatcher(entry, caseInsensitive)
+    for (const existing of Object.keys(env)) {
+      if (matcher(existing)) delete env[existing]
+    }
+  }
+  return env
+}
+
+function globEnvMatcher(pattern: string, caseInsensitive: boolean): (key: string) => boolean {
+  const source = pattern
+    .split('*')
+    .map((segment) => segment.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('[\\s\\S]*')
+  const regex = new RegExp(`^${source}$`, caseInsensitive ? 'i' : '')
+  return (key: string) => regex.test(key)
+}
+
+/**
  * Prepend `prefixDir` to `PATH` (preserving the host's existing key casing such as `'Path'` on win32
  * and removing duplicate case variants so a newly inserted `'PATH'` does not clobber `'Path'`).
  */

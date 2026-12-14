@@ -58,6 +58,11 @@ test('nodePipeOpen validates parameters strictly', async () => {
       { pipeId: 'p1', command: 'echo', cwd: dir, args: ['a\u0000b'] },
       { pipeId: 'p1', command: 'echo', cwd: dir, env: { 'A=B': '1' } },
       { pipeId: 'p1', command: 'echo', cwd: dir, env: { K: 'v\u0000' } },
+      { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: 'TMUX' },
+      { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: ['TMUX', 'A=B'] },
+      { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: ['*'] },
+      { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: [42] },
+      { pipeId: 'p1', command: 'echo', cwd: dir, unsetEnv: Array.from({ length: 65 }, (_, i) => `K${i}`) },
       { pipeId: 'p1', command: 'echo', cwd: dir, detached: 'yes' },
       { pipeId: 'p1', command: 'echo', cwd: dir, detachable: 1 },
       { pipeId: 'p1', command: 'echo', cwd: dir, timeoutMs: -5 },
@@ -100,6 +105,94 @@ test('nodePipeOpen NEVER spawns child process if /ws/node-pipe handshake fails (
     await cleanupDir(dir);
   }
 });
+
+test('nodePipeOpen applies unsetEnv to the inherited baseline before shellEnv and input.env overlays', async () => {
+  const dir = await makeTempDir('helmx-node-pipe-unsetenv-');
+  const hostKey = 'HELMX_TEST_NODE_UNSET_HOST';
+  const globKey = 'HELMX_TEST_NODE_UNSET_GLOB_Y';
+  const overlayKey = 'HELMX_TEST_NODE_UNSET_OVERLAY';
+  const shellEnvKey = 'HELMX_TEST_NODE_UNSET_SHELLENV';
+  const saved = new Map<string, string | undefined>([
+    [hostKey, process.env[hostKey]],
+    [globKey, process.env[globKey]],
+    [overlayKey, process.env[overlayKey]],
+    [shellEnvKey, process.env[shellEnvKey]],
+  ])
+  // The daemon inherits the same process.env in this in-process harness, so host variables stand in for the baseline.
+  process.env[hostKey] = 'inherited-host'
+  process.env[globKey] = 'inherited-glob'
+  process.env[overlayKey] = 'inherited-overlay'
+  process.env[shellEnvKey] = 'inherited-shellenv'
+  const [nodeSide, hubSide] = duplexPair();
+  const server = createNodeEnvRpcServer({
+    defaultCwd: dir,
+    // Daemon-injected base env is merged AFTER the unsetEnv prune (node contract keys are never host-inherited).
+    shellEnv: { [shellEnvKey]: 'daemon-shellenv', HELMX_HUB_URL: 'http://hub.test' },
+    openPipeStream: async () => nodeSide,
+  })
+  try {
+    hubSide.on('error', () => undefined)
+    const res = await server.nodePipeOpen({
+      pipeId: 'p-unsetenv',
+      command: process.execPath,
+      args: [
+        '-e',
+        [
+          'process.stdin.resume();',
+          'process.stdin.on("end", () => {',
+          '  const pick = k => process.env[k] ?? null;',
+          '  process.stdout.write(JSON.stringify({',
+          `    host: pick(${JSON.stringify(hostKey)}),`,
+          `    glob: pick(${JSON.stringify(globKey)}),`,
+          `    overlay: pick(${JSON.stringify(overlayKey)}),`,
+          `    shellEnv: pick(${JSON.stringify(shellEnvKey)}),`,
+          '    hub: pick("HELMX_HUB_URL"),',
+          '  }));',
+          '  process.exit(0);',
+          '});',
+        ].join(''),
+      ],
+      cwd: dir,
+      env: { [overlayKey]: 'explicit-input' },
+      unsetEnv: [hostKey, 'HELMX_TEST_NODE_UNSET_GLOB_*', overlayKey, shellEnvKey],
+    })
+    assert.equal(res.ok, true)
+    const decoder = new NodePipeFrameDecoder()
+    const stdout: Buffer[] = []
+    let exitSeen = false
+    const exited = new Promise<void>((resolve) => {
+      hubSide.on('data', (chunk: Buffer) => {
+        for (const frame of decoder.push(chunk)) {
+          if (frame.type === NODE_PIPE_FRAME.STDOUT) stdout.push(frame.payload)
+          if (frame.type === NODE_PIPE_FRAME.EXIT) {
+            exitSeen = true
+            resolve()
+          }
+        }
+      })
+    })
+    // Signal stdin EOF via the protocol frame; ending the raw transport would be treated as a WS drop.
+    hubSide.write(encodeNodePipeFrame(NODE_PIPE_FRAME.STDIN_EOF))
+    await exited
+    assert.equal(exitSeen, true)
+    assert.deepEqual(JSON.parse(Buffer.concat(stdout).toString('utf8')), {
+      host: null,
+      glob: null,
+      // input.env is overlaid after unsetEnv, so an explicitly re-set key still reaches the child.
+      overlay: 'explicit-input',
+      // shellEnv (daemon contract) is merged after the prune as well.
+      shellEnv: 'daemon-shellenv',
+      hub: 'http://hub.test',
+    })
+  } finally {
+    await server.dispose()
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await cleanupDir(dir)
+  }
+})
 
 test('openNodePipeStream performs hello handshake and respects ok vs error frames and generation check', async () => {
   const wss = new WebSocketServer({ port: 0, host: '127.0.0.1' });

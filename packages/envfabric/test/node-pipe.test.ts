@@ -33,6 +33,7 @@ import {
   encodePipeFramesChunked,
   isValidPipeFrameType,
   NodeRegistry,
+  normalizeOpenPipeProcessInput,
   PipeFrameDecoder,
 } from '../src/index.js'
 import { testRegistryOf } from '../src/testing.js'
@@ -80,6 +81,10 @@ test('openPipeProcess: validation (400), offline (409), unsupported capability (
       { command: 'echo', cwd: '/tmp', args: [123] },
       { command: 'echo', cwd: '/tmp', env: { 'BAD=KEY': '1' } },
       { command: 'echo', cwd: '/tmp', env: { OK: 'bad\u0000val' } },
+      { command: 'echo', cwd: '/tmp', unsetEnv: 'TMUX' },
+      { command: 'echo', cwd: '/tmp', unsetEnv: ['A=B'] },
+      { command: 'echo', cwd: '/tmp', unsetEnv: ['*'] },
+      { command: 'echo', cwd: '/tmp', unsetEnv: ['PSMUX_=X'] },
       { command: 'echo', cwd: '/tmp', timeoutMs: 0 },
       { command: 'echo', cwd: '/tmp', extraField: true },
     ]) {
@@ -119,6 +124,37 @@ test('openPipeProcess: validation (400), offline (409), unsupported capability (
       (err: unknown) => err instanceof HelmxError && err.code === 'node_draining' && err.status === 503,
     )
     drainSocket.close()
+
+    // unsetEnv is forwarded verbatim (de-duplicated, order preserved) inside NodePipeOpenInput; an empty
+    // list is collapsed to `undefined` and never sent.
+    const seenInputs: NodePipeOpenInput[] = []
+    const wireSocket = await registerFakeNode(registry, 'wire-node', {
+      pipeProcess: true,
+      nodePipeOpen: async (input) => {
+        seenInputs.push(input)
+        return {
+          ok: false,
+          error: { code: 'spawn_error', message: 'stop before stream grant' },
+        }
+      },
+    })
+    await assert.rejects(
+      registry.openPipeProcess('wire-node', {
+        command: 'psmux',
+        args: ['-L', 'helmx-x'],
+        cwd: 'C:\\',
+        env: { PSMUX_DATA_DIR: 'C:\\data' },
+        unsetEnv: ['PSMUX_*_DEBUG', 'TMUX', 'PSMUX', 'SHELL', 'TMUX'],
+      }),
+    )
+    await assert.rejects(
+      registry.openPipeProcess('wire-node', { command: 'psmux', cwd: 'C:\\', unsetEnv: [] }),
+    )
+    assert.equal(seenInputs.length, 2)
+    assert.deepEqual(seenInputs[0]!.unsetEnv, ['PSMUX_*_DEBUG', 'TMUX', 'PSMUX', 'SHELL'])
+    assert.deepEqual(seenInputs[0]!.env, { PSMUX_DATA_DIR: 'C:\\data' })
+    assert.equal(Object.hasOwn(seenInputs[1]!, 'unsetEnv'), false)
+    wireSocket.close()
   } finally {
     await registry.close()
   }
@@ -261,6 +297,82 @@ test('local openPipeProcess: bidirectional stdio, stdin_eof separation, kill/clo
   }
 })
 
+test('local openPipeProcess: unsetEnv strips inherited host variables (exact + glob) before the explicit env overlay', async () => {
+  const dir = await makeTempDir('helmx-local-pipe-unsetenv-')
+  const fabric = createEnvFabric({ authenticate: () => false })
+  const keys = [
+    'HELMX_TEST_UNSET_EXACT',
+    'HELMX_TEST_UNSET_GLOB_A',
+    'HELMX_TEST_UNSET_GLOB_B',
+    'HELMX_TEST_UNSET_RESHAPED',
+    'HELMX_TEST_UNSET_KEPT',
+  ] as const
+  const saved = new Map<string, string | undefined>()
+  for (const key of keys) {
+    saved.set(key, process.env[key])
+    process.env[key] = `host-${key}`
+  }
+  // The exact-match rule is case-sensitive on POSIX, so the lowercase twin survives there and is
+  // removed on win32 (case-insensitive); the child reports it so the assertion is platform-aware.
+  const lowerKey = 'helmx_test_unset_exact'
+  const hadLower = Object.hasOwn(process.env, lowerKey)
+  const savedLower = process.env[lowerKey]
+  if (process.platform !== 'win32') process.env[lowerKey] = 'host-lower'
+  try {
+    const script = [
+      'const keys = [',
+      `  '${keys[0]}', '${keys[1]}', '${keys[2]}', '${keys[3]}', '${keys[4]}', '${lowerKey}',`,
+      "  'HELMX_TEST_UNSET_OVERLAY', 'PATH',",
+      '];',
+      'process.stdin.resume();',
+      'process.stdin.on("end", () => {',
+      '  process.stdout.write(JSON.stringify(Object.fromEntries(keys.map(k => [k, process.env[k] ?? null]))));',
+      '});',
+    ].join('')
+    const handle = await fabric.execution.openPipeProcess('local', {
+      command: process.execPath,
+      args: ['-e', script],
+      cwd: dir,
+      env: { HELMX_TEST_UNSET_OVERLAY: 'explicit-wins', HELMX_TEST_UNSET_EXACT: 'explicit-override' },
+      unsetEnv: ['HELMX_TEST_UNSET_EXACT', 'HELMX_TEST_UNSET_GLOB_*', 'HELMX_TEST_UNSET_RESHAPED', 'HELMX_TEST_UNSET_KEPT*NOPE'],
+    })
+    const outPromise = readAll(handle.stdout)
+    handle.stdin.end()
+    const [exit, outBuf] = await Promise.all([handle.exited, outPromise])
+    assert.deepEqual(exit, { exitCode: 0, signal: null })
+    const childEnv = JSON.parse(outBuf.toString('utf8')) as Record<string, string | null>
+    // Explicit `env` is applied AFTER unsetEnv, so an overlay of an unset key still reaches the child.
+    assert.equal(childEnv['HELMX_TEST_UNSET_EXACT'], 'explicit-override')
+    assert.equal(childEnv['HELMX_TEST_UNSET_OVERLAY'], 'explicit-wins')
+    // Glob and exact removals drop the inherited host values.
+    assert.equal(childEnv['HELMX_TEST_UNSET_GLOB_A'], null)
+    assert.equal(childEnv['HELMX_TEST_UNSET_GLOB_B'], null)
+    assert.equal(childEnv['HELMX_TEST_UNSET_RESHAPED'], null)
+    // An entry naming no host key is a no-op, and unrelated inherited variables (PATH) stay intact.
+    assert.equal(childEnv['HELMX_TEST_UNSET_KEPT'], `host-${keys[4]}`)
+    assert.equal(typeof childEnv['PATH'], 'string')
+    assert.equal(
+      childEnv[lowerKey],
+      process.platform === 'win32' ? null : 'host-lower',
+      'exact entries are case-insensitive only on win32',
+    )
+    // Hub-side normalization de-duplicates (order preserved) and collapses an empty list to `undefined`.
+    assert.deepEqual(normalizeOpenPipeProcessInput({ command: 'x', cwd: dir, unsetEnv: ['B', 'A', 'B'] }).unsetEnv, ['B', 'A'])
+    assert.equal(normalizeOpenPipeProcessInput({ command: 'x', cwd: dir, unsetEnv: [] }).unsetEnv, undefined)
+    assert.equal(normalizeOpenPipeProcessInput({ command: 'x', cwd: dir }).unsetEnv, undefined)
+  } finally {
+    await fabric.dispose()
+    for (const key of keys) {
+      const value = saved.get(key)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    if (hadLower && savedLower !== undefined) process.env[lowerKey] = savedLower
+    else delete process.env[lowerKey]
+    await cleanupDir(dir)
+  }
+})
+
 test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpressure, detachable busy check, and node_pipe_closed on disconnect', async () => {
   const dir = await makeTempDir('helmx-remote-pipe-')
   const nodeId = 'pipe-node-1'
@@ -316,6 +428,52 @@ test('remote @helmx/node end-to-end: stdio roundtrip, stdin_eof vs exit, backpre
       assert.deepEqual(exit, { exitCode: 42, signal: null })
       assert.equal(outBuf.toString('utf8'), 'ECHO:part1-跨节点中文:from-hub')
       assert.equal(errBuf.toString('utf8'), 'STDERR_OK')
+    }
+
+    // 1b. unsetEnv travels the NodePipeOpenInput wire and is applied on the node before the env overlay
+    {
+      const hostKey = 'HELMX_TEST_REMOTE_UNSET_HOST'
+      const globKey = 'HELMX_TEST_REMOTE_UNSET_GLOB_X'
+      const savedHost = process.env[hostKey]
+      const savedGlob = process.env[globKey]
+      process.env[hostKey] = 'inherited-host'
+      process.env[globKey] = 'inherited-glob'
+      try {
+        const script = [
+          'process.stdin.resume();',
+          'process.stdin.on("end", () => {',
+          '  const pick = k => process.env[k] ?? null;',
+          '  process.stdout.write(JSON.stringify({',
+          `    host: pick(${JSON.stringify(hostKey)}),`,
+          `    glob: pick(${JSON.stringify(globKey)}),`,
+          '    overlay: pick("HELMX_TEST_REMOTE_UNSET_OVERLAY"),',
+          '    reshaped: pick("HELMX_TEST_REMOTE_UNSET_RESHAPED"),',
+          '  }));',
+          '});',
+        ].join('')
+        const handle = await fabric.execution.openPipeProcess(nodeId, {
+          command: process.execPath,
+          args: ['-e', script],
+          cwd: dir,
+          env: { HELMX_TEST_REMOTE_UNSET_OVERLAY: 'explicit-wins' },
+          unsetEnv: [hostKey, 'HELMX_TEST_REMOTE_UNSET_GLOB_*', 'HELMX_TEST_REMOTE_UNSET_RESHAPED'],
+        })
+        const outPromise = readAll(handle.stdout)
+        handle.stdin.end()
+        const [exit, outBuf] = await Promise.all([handle.exited, outPromise])
+        assert.deepEqual(exit, { exitCode: 0, signal: null })
+        assert.deepEqual(JSON.parse(outBuf.toString('utf8')), {
+          host: null,
+          glob: null,
+          overlay: 'explicit-wins',
+          reshaped: null,
+        })
+      } finally {
+        if (savedHost === undefined) delete process.env[hostKey]
+        else process.env[hostKey] = savedHost
+        if (savedGlob === undefined) delete process.env[globKey]
+        else process.env[globKey] = savedGlob
+      }
     }
 
     // 2. Bidirectional backpressure (> 1 MiB stdout with consumer pause/resume + > 512 KiB stdin)

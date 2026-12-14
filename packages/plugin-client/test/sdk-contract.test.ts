@@ -754,6 +754,8 @@ test('createPluginClientContext: actions, input, nav, notifications, docs forwar
     references: [sampleRef],
     appendText: '[Overview](topics/overview.md)\n',
     dedupeToken: '(topics/overview.md)',
+    nodeId: 'win-node-1',
+    cwd: 'C:\\work\\repo',
   }
   ctx.openAgentStandby('  notes  ', standbyOpts)
   assert.deepEqual(log.targets, [
