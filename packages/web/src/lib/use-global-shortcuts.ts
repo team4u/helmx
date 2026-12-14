@@ -344,6 +344,26 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
       if (isMod && keyLower === 'g') {
         if (activeModal !== null || hasNonOutlinePopoverDialogOpen()) return
         const activeRight = rightOpen ? activeRightStageFrame(rightStage) : undefined
+        const claimablePanel: FocusedPanel | null = overlayRightOpen
+          ? (activeRight !== undefined && activeRight.kind !== 'conversation' ? 'split' : null)
+          : panel === 'split'
+            ? (activeRight !== undefined && activeRight.kind !== 'conversation' ? 'split' : null)
+            : !rightMaximized && primaryTarget.kind !== 'conversation'
+              ? 'primary'
+              : null
+        if (claimablePanel !== null) {
+          const detail: HelmxShortcutDetail = { action: 'toggle-outline', panel: claimablePanel }
+          const claimEvent = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', {
+            detail,
+            cancelable: true,
+          })
+          window.dispatchEvent(claimEvent)
+          if (claimEvent.defaultPrevented) {
+            event.preventDefault()
+            store.navActions.clearEscAbortPrompt()
+            return
+          }
+        }
         const targetPanel: FocusedPanel | null = overlayRightOpen
           ? (activeRight?.kind === 'conversation' ? 'split' : null)
           : panel === 'split'

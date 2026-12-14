@@ -49,15 +49,23 @@ import {
   TemplateSlotBuilderPopover,
   TemplateSlotQuickPick,
 } from './TemplateSlotInserter.js'
+import { MarkdownSlashMenu, type MarkdownSlashMenuAnchorOffset } from './MarkdownSlashMenu.js'
 import { CodeLanguagePicker } from './CodeLanguagePicker.js'
 import { useArrowItemNavigation } from './use-arrow-item-navigation.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
   MARKDOWN_TOOLBAR_GROUPS,
+  MARKDOWN_TOOLBAR_LINK_SHORTCUT,
   buildPresetQuickToken,
+  extractSlashCommandQuery,
+  filterMarkdownSlashCommands,
   filterTemplateSlotPresets,
+  formatMarkdownToolbarTooltip,
   hasTrailingDoubleBraceTrigger,
+  isStrictModModifier,
+  resolveEditorShortcutKeyLower,
+  type MarkdownSlashCommandSpec,
 } from './markdown-editor/config.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import {
@@ -122,6 +130,8 @@ export interface MarkdownEditorProps {
   hardBreakStyle?: MarkdownHardBreakStyle
   highlightTemplateSlots?: boolean
   enableTemplateSlotInserter?: boolean
+  /** Enable standalone empty-line `/` complex-block command menu (`true` by default for `variant="document"`). */
+  enableSlashCommands?: boolean
   /** Optional allowlist of `@format` slot presets shown in the template slot inserter. */
   templateSlotFormats?: ReadonlyArray<TemplateSlotFormat>
   toolbarVisible?: boolean
@@ -156,6 +166,7 @@ const INITIAL_ACTIVE_STATE: MarkdownEditorActiveState = {
   taskList: false,
   blockquote: false,
   linkHref: null,
+  table: null,
 }
 
 interface FrontmatterEditorState {
@@ -287,6 +298,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
       hardBreakStyle,
       highlightTemplateSlots = false,
       enableTemplateSlotInserter = false,
+      enableSlashCommands,
       templateSlotFormats,
       toolbarVisible,
       allowSourceMode = true,
@@ -342,6 +354,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const showToolbar = toolbarVisible ?? variant !== 'composer'
     const canEdit = !disabled && !readOnly
     const supportsFrontmatter = variant !== 'composer'
+    const slashCommandsEnabled = enableSlashCommands ?? variant === 'document'
 
     const initialParsedRef = useRef<{ frontmatter: FrontmatterEditorState; body: string } | null>(null)
     if (initialParsedRef.current === null) {
@@ -382,6 +395,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const [codePreviewSlots, setCodePreviewSlots] = useState<ReadonlyArray<CodeBlockPreviewSlot>>([])
     const [quickPickOpen, setQuickPickOpen] = useState<boolean>(false)
     const [quickPickDismissedPrefix, setQuickPickDismissedPrefix] = useState<string | null>(null)
+    const [slashOpen, setSlashOpen] = useState<boolean>(false)
+    const [slashQuery, setSlashQuery] = useState<string>('')
+    const [slashAnchorOffset, setSlashAnchorOffset] = useState<MarkdownSlashMenuAnchorOffset | null>(null)
     const [portalContainer, setPortalContainer] = useState<HTMLDivElement | null>(null)
     const [internalUploadingCount, setInternalUploadingCount] = useState<number>(0)
     const [isDragOver, setIsDragOver] = useState<boolean>(false)
@@ -389,6 +405,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const linkInputId = useId()
 
     const hostRef = useRef<HTMLDivElement | null>(null)
+    const surfaceAnchorRef = useRef<HTMLDivElement | null>(null)
     const fileInputRef = useRef<HTMLInputElement | null>(null)
     const sourceTextareaRef = useRef<HTMLTextAreaElement | null>(null)
     const sourceSelectionRef = useRef<{ start: number; end: number }>({
@@ -419,6 +436,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     editorLoadingRef.current = editorLoading
     const canEditRef = useRef(canEdit)
     canEditRef.current = canEdit
+    const showToolbarRef = useRef(showToolbar)
+    showToolbarRef.current = showToolbar
+    const linkOpenRef = useRef(linkOpen)
+    linkOpenRef.current = linkOpen
     const onChangeRef = useRef(onChange)
     onChangeRef.current = onChange
     const onModeChangeRef = useRef(onModeChange)
@@ -443,6 +464,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     quickPickOpenRef.current = quickPickOpen
     const dismissedPrefixRef = useRef(quickPickDismissedPrefix)
     dismissedPrefixRef.current = quickPickDismissedPrefix
+    const slashEnabledRef = useRef(slashCommandsEnabled)
+    slashEnabledRef.current = slashCommandsEnabled
+    const slashOpenRef = useRef(slashOpen)
+    slashOpenRef.current = slashOpen
+    const slashQueryRef = useRef(slashQuery)
+    slashQueryRef.current = slashQuery
+    const slashDismissedPrefixRef = useRef<string | null>(null)
 
     const setMode = useCallback(
       (nextMode: MarkdownEditorMode): void => {
@@ -874,6 +902,169 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     const syncQuickPickRef = useRef(syncQuickPickForContext)
     syncQuickPickRef.current = syncQuickPickForContext
 
+    const visibleSlashItems = useMemo(
+      () =>
+        filterMarkdownSlashCommands(slashQuery, {
+          allowUpload: onUploadFiles !== undefined,
+        }),
+      [slashQuery, onUploadFiles],
+    )
+    const visibleSlashItemsRef = useRef(visibleSlashItems)
+    visibleSlashItemsRef.current = visibleSlashItems
+
+    const closeSlashMenu = useCallback((): void => {
+      slashOpenRef.current = false
+      setSlashOpen(false)
+      slashQueryRef.current = ''
+      setSlashQuery('')
+    }, [])
+
+    const computeCaretAnchorOffset = useCallback((): MarkdownSlashMenuAnchorOffset | null => {
+      const anchor = surfaceAnchorRef.current
+      if (anchor === null || typeof window === 'undefined') return null
+      const anchorRect = anchor.getBoundingClientRect?.()
+      const sel = window.getSelection?.()
+      if (sel && sel.rangeCount > 0 && anchorRect && (anchorRect.width > 0 || anchorRect.height > 0)) {
+        const caretRect = sel.getRangeAt(0).getBoundingClientRect?.()
+        if (caretRect && (caretRect.top !== 0 || caretRect.left !== 0 || caretRect.height !== 0)) {
+          const rawLeft = caretRect.left - anchorRect.left
+          const maxLeft = Math.max(8, anchorRect.width - 310)
+          return {
+            top: Math.max(4, caretRect.bottom - anchorRect.top + 4),
+            left: Math.max(8, Math.min(rawLeft, maxLeft)),
+          }
+        }
+      }
+      return null
+    }, [])
+
+    const syncSlashMenuForContext = useCallback(
+      (ctx: MarkdownEditorCursorContext, options?: { allowOpen?: boolean }): void => {
+        if (!slashEnabledRef.current || !canEditRef.current || effectiveModeRef.current !== 'wysiwyg') {
+          if (slashOpenRef.current) closeSlashMenu()
+          return
+        }
+        const query = extractSlashCommandQuery(ctx)
+        if (query === null) {
+          if (slashDismissedPrefixRef.current !== null) slashDismissedPrefixRef.current = null
+          if (slashOpenRef.current) closeSlashMenu()
+          return
+        }
+        const matched = filterMarkdownSlashCommands(query, {
+          allowUpload: onUploadFilesRef.current !== undefined,
+        })
+        if (matched.length === 0) {
+          if (slashOpenRef.current) closeSlashMenu()
+          return
+        }
+        if (slashOpenRef.current || (options?.allowOpen === true && slashDismissedPrefixRef.current !== ctx.textBeforeCursor)) {
+          slashOpenRef.current = true
+          slashQueryRef.current = query
+          setSlashOpen(true)
+          setSlashQuery(query)
+          setSlashAnchorOffset(computeCaretAnchorOffset())
+        }
+      },
+      [closeSlashMenu, computeCaretAnchorOffset],
+    )
+
+    const handlePickSlashCommand = useCallback(
+      (item: MarkdownSlashCommandSpec): void => {
+        const deleteChars = slashQueryRef.current.length + 1
+        slashDismissedPrefixRef.current = null
+        closeSlashMenu()
+        const inst = editorRef.current
+        if (inst === null) return
+        inst.replaceBeforeCursor(deleteChars, '')
+        if (item.id === 'table') {
+          inst.insertTable()
+        } else if (item.alertKind !== undefined) {
+          inst.insertAlert(item.alertKind)
+        } else if (item.id === 'mermaid') {
+          inst.insertCodeBlock('mermaid')
+        } else if (item.id === 'code-block') {
+          inst.insertCodeBlockWithLanguagePicker()
+        } else if (item.id === 'upload') {
+          if (canEditRef.current && onUploadFilesRef.current !== undefined) {
+            fileInputRef.current?.click()
+          }
+        }
+      },
+      [closeSlashMenu],
+    )
+
+    const slashNav = useListKeyboardNav({
+      count: visibleSlashItems.length,
+      initialIndex: 0,
+      loop: true,
+      enabled: slashOpen && slashCommandsEnabled && visibleSlashItems.length > 0,
+      onSelect: (index) => {
+        const picked = visibleSlashItemsRef.current[index]
+        if (picked !== undefined) handlePickSlashCommand(picked)
+      },
+    })
+    const slashNavRef = useRef(slashNav)
+    slashNavRef.current = slashNav
+
+    const setSlashActiveIndex = slashNav.setActiveIndex
+    useEffect(() => {
+      if (slashOpen && visibleSlashItems.length > 0) {
+        setSlashActiveIndex(0)
+      }
+    }, [slashOpen, slashQuery, visibleSlashItems.length, setSlashActiveIndex])
+
+    const interceptSlashMenuKey = useCallback(
+      (event: KeyboardEvent, ctx: MarkdownEditorCursorContext): boolean => {
+        if (!slashOpenRef.current || !slashEnabledRef.current || visibleSlashItemsRef.current.length === 0) {
+          return false
+        }
+        if (event.isComposing || event.keyCode === 229) return false
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+
+        if (
+          event.key === 'ArrowDown' ||
+          event.key === 'ArrowUp' ||
+          event.key === 'Home' ||
+          event.key === 'End' ||
+          event.key === 'Enter'
+        ) {
+          slashNavRef.current.onKeyDown(event)
+          return true
+        }
+
+        if (event.key === 'Tab') {
+          const picked = visibleSlashItemsRef.current[slashNavRef.current.activeIndex]
+          if (picked !== undefined) {
+            event.preventDefault()
+            handlePickSlashCommand(picked)
+            return true
+          }
+        }
+
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          slashDismissedPrefixRef.current = ctx.textBeforeCursor
+          closeSlashMenu()
+          return true
+        }
+
+        return false
+      },
+      [closeSlashMenu, handlePickSlashCommand],
+    )
+
+    const interceptSlashMenuKeyRef = useRef(interceptSlashMenuKey)
+    interceptSlashMenuKeyRef.current = interceptSlashMenuKey
+    const syncSlashMenuRef = useRef(syncSlashMenuForContext)
+    syncSlashMenuRef.current = syncSlashMenuForContext
+
+    useEffect(() => {
+      if (!slashCommandsEnabled || !canEdit || effectiveMode !== 'wysiwyg') {
+        closeSlashMenu()
+      }
+    }, [slashCommandsEnabled, canEdit, effectiveMode, closeSlashMenu])
+
     // Close quick-pick if template slot inserter is turned off or editor becomes read-only/disabled.
     useEffect(() => {
       if (!enableTemplateSlotInserter || !canEdit) {
@@ -1058,6 +1249,22 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 setCodeLangPicker(req)
               }
             },
+            onRequestLinkPopover: () => {
+              if (
+                abortController.signal.aborted ||
+                !canEditRef.current ||
+                !showToolbarRef.current ||
+                effectiveModeRef.current !== 'wysiwyg'
+              ) {
+                return false
+              }
+              const nextOpen = !linkOpenRef.current
+              setLinkOpen(nextOpen)
+              if (nextOpen) {
+                setLinkDraft(editorRef.current?.getActiveState().linkHref ?? '')
+              }
+              return true
+            },
             onUserMarkdownChange: (nextBody) => {
               if (abortController.signal.aborted) return
               bodyValueRef.current = nextBody
@@ -1066,7 +1273,9 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               valueRef.current = nextFull
               onChangeRef.current(nextFull)
               if (editorRef.current !== null) {
-                syncQuickPickRef.current(editorRef.current.getCursorContext(), { allowOpen: true })
+                const cursorCtx = editorRef.current.getCursorContext()
+                syncQuickPickRef.current(cursorCtx, { allowOpen: true })
+                syncSlashMenuRef.current(cursorCtx, { allowOpen: true })
               }
             },
             onSelectionChange: (nextState) => {
@@ -1077,9 +1286,13 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
             onCursorContextChange: (ctx) => {
               if (abortController.signal.aborted) return
               syncQuickPickRef.current(ctx, { allowOpen: false })
+              syncSlashMenuRef.current(ctx, { allowOpen: false })
               onCursorContextChangeRef.current?.(ctx)
             },
             onKeyDown: (event, cursorCtx) => {
+              if (interceptSlashMenuKeyRef.current(event, cursorCtx)) {
+                return true
+              }
               if (interceptQuickPickKeyRef.current(event, cursorCtx)) {
                 return true
               }
@@ -1363,11 +1576,19 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const handleLinkKeyDown = useCallback(
       (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+        if (event.nativeEvent.isComposing) return
         if (event.key === 'Enter') {
           event.preventDefault()
           applyLink()
-        } else if (event.key === 'Escape') {
+        } else if (
+          event.key === 'Escape' ||
+          (isStrictModModifier(event) &&
+            event.shiftKey &&
+            !event.altKey &&
+            resolveEditorShortcutKeyLower(event) === 'k')
+        ) {
           event.preventDefault()
+          event.stopPropagation()
           setLinkOpen(false)
           editorRef.current?.focus()
         }
@@ -1575,6 +1796,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                                     variant="ghost"
                                     size="xs"
                                     label={t(MARKDOWN_EDITOR_COPY.link)}
+                                    title={formatMarkdownToolbarTooltip(
+                                      t(MARKDOWN_EDITOR_COPY.link),
+                                      MARKDOWN_TOOLBAR_LINK_SHORTCUT,
+                                    )}
                                     active={activeState.linkHref !== null}
                                     disabled={toolbarDisabled}
                                     icon="link"
@@ -1586,6 +1811,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                                     align="start"
                                     sideOffset={6}
                                     className="helmx-md-link-popover"
+                                    onCloseAutoFocus={(event) => {
+                                      event.preventDefault()
+                                      editorRef.current?.focus()
+                                    }}
                                   >
                                     <label className="helmx-md-link-label" htmlFor={linkInputId}>
                                       {t(MARKDOWN_EDITOR_COPY.linkUrlLabel)}
@@ -1629,12 +1858,14 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                               />
                             ) : null
                           }
+                          const itemLabel = t(MARKDOWN_EDITOR_COPY[item.labelKey])
                           return (
                             <IconButton
                               key={item.id}
                               variant="ghost"
                               size="xs"
-                              label={t(MARKDOWN_EDITOR_COPY[item.labelKey])}
+                              label={itemLabel}
+                              title={formatMarkdownToolbarTooltip(itemLabel, item.shortcut)}
                               active={item.isActive?.(activeState)}
                               disabled={toolbarDisabled}
                               icon={item.icon}
@@ -1667,7 +1898,20 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               )}
             </div>
 
-            {enableTemplateSlotInserter ? (
+            {slashCommandsEnabled ? (
+            <MarkdownSlashMenu
+              open={slashOpen}
+              query={slashQuery}
+              items={visibleSlashItems}
+              activeIndex={slashNav.activeIndex}
+              anchorOffset={slashAnchorOffset}
+              onActiveIndexChange={slashNav.setActiveIndex}
+              getItemRef={slashNav.getItemRef}
+              onPickCommand={handlePickSlashCommand}
+            />
+          ) : null}
+
+          {enableTemplateSlotInserter ? (
               <div className="helmx-md-toolbar-actions">
                 <TemplateSlotBuilderPopover
                   open={builderOpen}
@@ -1708,6 +1952,121 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           />
         ) : null}
 
+        {showToolbar && effectiveMode === 'wysiwyg' && canEdit && activeState.table !== null ? (
+          <div
+            className="helmx-md-table-bar"
+            role="toolbar"
+            aria-label={t(MARKDOWN_EDITOR_COPY.tableToolbarLabel)}
+            data-md-table-bar="true"
+          >
+            <div className="helmx-md-toolbar-group">
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="arrow-up"
+                label={t(MARKDOWN_EDITOR_COPY.tableAddRowBefore)}
+                disabled={toolbarDisabled || activeState.table.inHeaderRow}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.addTableRowBefore()}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="arrow-down"
+                label={t(MARKDOWN_EDITOR_COPY.tableAddRowAfter)}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.addTableRowAfter()}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="minus"
+                label={t(MARKDOWN_EDITOR_COPY.tableDeleteRow)}
+                disabled={toolbarDisabled || activeState.table.inHeaderRow}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.deleteTableRow()}
+              />
+            </div>
+            <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+            <div className="helmx-md-toolbar-group">
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="arrow-left"
+                label={t(MARKDOWN_EDITOR_COPY.tableAddColBefore)}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.addTableColBefore()}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="arrow-right"
+                label={t(MARKDOWN_EDITOR_COPY.tableAddColAfter)}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.addTableColAfter()}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="x"
+                label={t(MARKDOWN_EDITOR_COPY.tableDeleteCol)}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.deleteTableCol()}
+              />
+            </div>
+            <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+            <div className="helmx-md-toolbar-group">
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="align-left"
+                label={t(MARKDOWN_EDITOR_COPY.tableAlignLeft)}
+                active={activeState.table.alignment === 'left'}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.setTableColumnAlignment('left')}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="align-center"
+                label={t(MARKDOWN_EDITOR_COPY.tableAlignCenter)}
+                active={activeState.table.alignment === 'center'}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.setTableColumnAlignment('center')}
+              />
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="align-right"
+                label={t(MARKDOWN_EDITOR_COPY.tableAlignRight)}
+                active={activeState.table.alignment === 'right'}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.setTableColumnAlignment('right')}
+              />
+            </div>
+            <span className="helmx-md-toolbar-sep" aria-hidden="true" />
+            <div className="helmx-md-toolbar-group">
+              <IconButton
+                variant="ghost"
+                size="xs"
+                icon="trash-2"
+                className="helmx-md-table-bar-danger"
+                label={t(MARKDOWN_EDITOR_COPY.tableDelete)}
+                disabled={toolbarDisabled}
+                onMouseDown={preventFocusLoss}
+                onClick={() => editorRef.current?.deleteTable()}
+              />
+            </div>
+          </div>
+        ) : null}
+
         {warningSlot !== undefined && warningSlot !== null ? (
           <div className="helmx-md-warnings">{warningSlot}</div>
         ) : null}
@@ -1725,7 +2084,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
           <div className="helmx-md-header-slot">{headerSlot}</div>
         ) : null}
 
-        <div className="helmx-md-surface-anchor">
+        <div ref={surfaceAnchorRef} className="helmx-md-surface-anchor">
           {effectiveMode === 'wysiwyg' ? (
             <div
               className="helmx-md-surface"
@@ -1807,6 +2166,19 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               onSelect={(e) => handleSourceSelectOrMove(e.currentTarget)}
             />
           )}
+
+          {slashCommandsEnabled ? (
+            <MarkdownSlashMenu
+              open={slashOpen}
+              query={slashQuery}
+              items={visibleSlashItems}
+              activeIndex={slashNav.activeIndex}
+              anchorOffset={slashAnchorOffset}
+              onActiveIndexChange={slashNav.setActiveIndex}
+              getItemRef={slashNav.getItemRef}
+              onPickCommand={handlePickSlashCommand}
+            />
+          ) : null}
 
           {enableTemplateSlotInserter ? (
             <TemplateSlotQuickPick

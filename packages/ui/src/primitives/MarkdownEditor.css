@@ -1272,3 +1272,59 @@
   padding: 1px 5px;
   white-space: nowrap;
 }
+
+/* ---- Table Contextual Action Bar ---- */
+.helmx-md-root--document .helmx-md-table-bar {
+  position: sticky;
+  top: 36px;
+  z-index: var(--z-sticky);
+}
+
+.helmx-md-table-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+
+.helmx-md-table-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.helmx-md-root--field .helmx-md-table-bar {
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.helmx-md-table-bar-danger {
+  color: var(--err);
+}
+
+/* ---- Document Slash-Command Complex-Block Menu ---- */
+.helmx-md-slash-menu {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  width: min(304px, calc(100% - 16px));
+  max-height: 320px;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--pop-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  z-index: var(--z-popover);
+  box-sizing: border-box;
+}

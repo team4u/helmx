@@ -364,8 +364,8 @@ describe('changes-client-interactions', () => {
         assert.equal(stageEl.getAttribute('data-mobile-pane'), 'master')
         assert.ok(container.querySelector('.chg-mobile-back') === null)
 
-        assert.ok(container.querySelectorAll('.chg-diff-num-single').length > 0)
-        assert.equal(container.querySelector('.chg-diff-surface')?.classList.contains('is-wrap'), false)
+        assert.ok(container.querySelectorAll('.helmx-diff-num-single').length > 0)
+        assert.equal(container.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), false)
         const wrapBtn = container.querySelector<HTMLButtonElement>('button[aria-label="Wrap lines"]')!
         assert.equal(wrapBtn.getAttribute('aria-pressed'), 'false')
         await actClick(wrapBtn)
@@ -373,7 +373,7 @@ describe('changes-client-interactions', () => {
           container.querySelector('button[aria-label="Horizontal scroll"]')?.getAttribute('aria-pressed'),
           'true',
         )
-        assert.equal(container.querySelector('.chg-diff-surface')?.classList.contains('is-wrap'), true)
+        assert.equal(container.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
 
         await clickAndFlush(buttonByText(container, 'logo.png')!)
         assert.match(container.textContent ?? '', /Binary file/)
@@ -500,7 +500,7 @@ describe('changes-client-interactions', () => {
       assert.equal(stageEl.getAttribute('data-mobile-pane'), 'master')
       assert.match(text, /const x = oldVal/)
       assert.match(text, /const x = newVal/)
-      assert.ok(container.querySelectorAll('.chg-diff-num-single').length > 0)
+      assert.ok(container.querySelectorAll('.helmx-diff-num-single').length > 0)
 
       const targetTrigger = container.querySelector<HTMLButtonElement>('button[aria-label="Change target"]')!
       await actKey(targetTrigger, 'Enter')
@@ -750,7 +750,7 @@ describe('changes-client-interactions', () => {
       // 1) 行号点击传 exact line；.chg-file-row 拖放写入 MIME；选中 diff 文本展示 .chg-selection-bar
       const h = createChangesHarness({ conversationId: 1, conversations: [makeConv(1)], onAction: handleSampleAction })
       await h.withMount(e(components.ChangesWorkbenchPanel, { conversation: makeConv(1) }), async ({ container }) => {
-        const lineBtns = container.querySelectorAll<HTMLButtonElement>('.chg-diff-num-btn')
+        const lineBtns = container.querySelectorAll<HTMLButtonElement>('.helmx-diff-num-btn')
         assert.ok(lineBtns.length > 0)
         await clickAndFlush(lineBtns[0]!)
         assert.ok(h.logs.workspaceFileOpens.length >= 1)
@@ -768,7 +768,7 @@ describe('changes-client-interactions', () => {
         rowApp.dispatchEvent(dragEv)
         assert.match(dragData.get('application/x-helmx-context-ref') ?? '', /"id":"src\/app\.ts"/)
 
-        const diffTextCell = container.querySelector<HTMLElement>('.chg-diff-row-add .chg-diff-content')!
+        const diffTextCell = container.querySelector<HTMLElement>('.helmx-diff-row-add .helmx-diff-content')!
         const sel = document.getSelection()!
         const range = document.createRange()
         range.selectNodeContents(diffTextCell)
@@ -894,7 +894,7 @@ describe('changes-client-interactions', () => {
             await clickAndFlush(locateBtn)
             assert.deepEqual(store.zustand.getState().nav.highlightedEntry, { conversationId: 1, entryId: '22' })
 
-            const addCell = host.querySelector<HTMLElement>('.chg-diff-row-add .chg-diff-content')!
+            const addCell = host.querySelector<HTMLElement>('.helmx-diff-row-add .helmx-diff-content')!
             const sel = document.getSelection()!
             const range = document.createRange()
             range.selectNodeContents(addCell)

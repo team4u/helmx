@@ -1,6 +1,6 @@
 /**
- * Pure data models, boundary parsers, URL target builders, and bounded word-diff
- * highlighter for `builtin:changes`. Zero React/DOM dependencies (Fast Refresh compliant).
+ * Pure data models, boundary parsers, and URL target builders for `builtin:changes`.
+ * Zero React/DOM dependencies (Fast Refresh compliant).
  */
 import type {
   GitDiffCommitEntry,
@@ -57,26 +57,10 @@ export type ChangesTargetSelection =
   | { kind: 'workspace'; conversationId: number; terminalId?: undefined }
   | { kind: 'workspace'; terminalId: string; conversationId?: undefined }
 
-export interface WordSegment {
-  text: string
-  changed: boolean
-}
-
-export interface DecoratedHunkRow extends GitDiffHunkRow {
-  word?: WordSegment[]
-}
-
-export interface DecoratedHunk extends Omit<GitDiffHunk, 'rows'> {
-  rows: DecoratedHunkRow[]
-}
-
 const FILE_STATUSES = new Set<GitDiffFileStatus>(['M', 'A', 'D', 'R', 'C', 'U'])
 const WORKTREE_SCOPES = new Set<WorktreeDiffScope>(['all', 'committed', 'uncommitted'])
 const WORKSPACE_SCOPES = new Set<WorkspaceDiffScope>(['working', 'unpushed', 'commit', 'since'])
 const DIFF_BASES = new Set<'baseCommit' | 'HEAD' | 'upstream' | 'commit'>(['baseCommit', 'HEAD', 'upstream', 'commit'])
-
-const WORD_DIFF_MAX_LINE_CHARS = 2_048
-const WORD_DIFF_MAX_CELLS = 12_000
 
 const asObj = (v: unknown): Record<string, unknown> | undefined =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined
@@ -463,82 +447,6 @@ export function filterFiles(files: readonly GitDiffFileEntry[], query: string): 
   return q === ''
     ? [...files]
     : files.filter((f) => f.path.toLowerCase().includes(q) || (f.oldPath?.toLowerCase().includes(q) ?? false))
-}
-
-function mergeSegments(segments: WordSegment[]): WordSegment[] {
-  const merged: WordSegment[] = []
-  for (const seg of segments) {
-    if (seg.text === '') continue
-    const last = merged.at(-1)
-    if (last && last.changed === seg.changed) last.text += seg.text
-    else merged.push({ ...seg })
-  }
-  return merged
-}
-
-/**
- * Compute bounded word-level diff segments for an isolated remove+add line pair.
- * Guarantees exact text reconstruction and skips huge/complex lines cleanly.
- */
-export function computeWordDiffSegments(
-  oldLine: string,
-  newLine: string,
-): { oldSegments: WordSegment[]; newSegments: WordSegment[] } | undefined {
-  if (oldLine.length > WORD_DIFF_MAX_LINE_CHARS || newLine.length > WORD_DIFF_MAX_LINE_CHARS) return undefined
-  const a = oldLine.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]/g) ?? []
-  const b = newLine.match(/[A-Za-z0-9_]+|\s+|[^A-Za-z0-9_\s]/g) ?? []
-  const m = a.length
-  const n = b.length
-  if (m === 0 || n === 0 || m * n > WORD_DIFF_MAX_CELLS) return undefined
-
-  const width = n + 1
-  const dp = new Uint16Array((m + 1) * width)
-  for (let i = m - 1; i >= 0; i -= 1) {
-    const row = i * width
-    const next = row + width
-    const ai = a[i]!
-    for (let j = n - 1; j >= 0; j -= 1) {
-      dp[row + j] = ai === b[j]! ? dp[next + j + 1]! + 1 : Math.max(dp[next + j]!, dp[row + j + 1]!)
-    }
-  }
-
-  const oldSegs: WordSegment[] = []
-  const newSegs: WordSegment[] = []
-  let i = 0
-  let j = 0
-  while (i < m && j < n) {
-    if (a[i]! === b[j]!) {
-      oldSegs.push({ text: a[i]!, changed: false })
-      newSegs.push({ text: b[j]!, changed: false })
-      i += 1
-      j += 1
-    } else if (dp[(i + 1) * width + j]! >= dp[i * width + j + 1]!) {
-      oldSegs.push({ text: a[i++]!, changed: true })
-    } else {
-      newSegs.push({ text: b[j++]!, changed: true })
-    }
-  }
-  while (i < m) oldSegs.push({ text: a[i++]!, changed: true })
-  while (j < n) newSegs.push({ text: b[j++]!, changed: true })
-  return { oldSegments: mergeSegments(oldSegs), newSegments: mergeSegments(newSegs) }
-}
-
-export function decorateHunksWithWordDiff(hunks: readonly GitDiffHunk[]): DecoratedHunk[] {
-  return hunks.map((hunk) => {
-    const rows: DecoratedHunkRow[] = hunk.rows.map((r) => ({ ...r }))
-    for (let i = 0; i < rows.length - 1; i += 1) {
-      const cur = rows[i]!
-      const nxt = rows[i + 1]!
-      if (cur.kind !== 'remove' || nxt.kind !== 'add') continue
-      if (rows[i - 1]?.kind === 'remove' || rows[i + 2]?.kind === 'add') continue
-      const word = computeWordDiffSegments(cur.text, nxt.text)
-      if (word) {
-        cur.word = word.oldSegments
-        nxt.word = word.newSegments
-      }
-    }
-    return { ...hunk, rows }
-  })
 }
 
 export function formatInspectGitCommand(params: {

@@ -7,14 +7,18 @@
  * - Declarative WYSIWYG toolbar configuration (`MARKDOWN_TOOLBAR_GROUPS`)
  */
 import {
+  formatShortcutDisplay,
   formatTemplateSlotToken,
+  isApplePlatform,
   type LocalizedText,
   type TemplateSlotFormat,
   type TemplateSlotKind,
 } from '@helmx/protocol/browser'
 import type { HelmxIconName } from '../../icons.js'
 import type {
+  GitHubAlertKind,
   MarkdownEditorActiveState,
+  MarkdownEditorCursorContext,
   MarkdownWysiwygEditorInstance,
 } from './types.js'
 
@@ -101,9 +105,95 @@ export const MARKDOWN_EDITOR_COPY = {
   frontmatterTitle: { en: 'Metadata', 'zh-CN': '元数据' },
   frontmatterRemove: { en: 'Remove', 'zh-CN': '移除' },
   frontmatterTextareaLabel: { en: 'YAML frontmatter', 'zh-CN': 'YAML 元数据' },
+  slashMenuTitle: { en: 'Insert block', 'zh-CN': '插入复杂块' },
+  slashMenuHint: { en: 'Type to filter', 'zh-CN': '输入关键词筛选' },
+  slashMenuAria: { en: 'Insert block commands', 'zh-CN': '插入块命令列表' },
+  slashTable: { en: 'Table', 'zh-CN': '表格' },
+  slashTableDesc: { en: '3×3 Markdown table', 'zh-CN': '3×3 Markdown 表格' },
+  slashAlertNote: { en: 'Note callout', 'zh-CN': '提示框 (Note)' },
+  slashAlertTip: { en: 'Tip callout', 'zh-CN': '技巧框 (Tip)' },
+  slashAlertImportant: { en: 'Important callout', 'zh-CN': '重要提示 (Important)' },
+  slashAlertWarning: { en: 'Warning callout', 'zh-CN': '警告框 (Warning)' },
+  slashAlertCaution: { en: 'Caution callout', 'zh-CN': '危险警示 (Caution)' },
+  slashMermaid: { en: 'Mermaid diagram', 'zh-CN': 'Mermaid 图表' },
+  slashMermaidDesc: { en: 'Flowchart, sequence, or diagram', 'zh-CN': '流程图、时序图等可视化图表' },
+  slashCodeBlock: { en: 'Code block', 'zh-CN': '代码块' },
+  slashCodeBlockDesc: { en: 'Insert and pick language', 'zh-CN': '插入代码块并选择语言' },
+  slashUpload: { en: 'Upload attachment', 'zh-CN': '上传图片 / 附件' },
+  slashUploadDesc: { en: 'Insert image or file', 'zh-CN': '上传并插入图片或文件' },
+  tableToolbarLabel: { en: 'Table actions', 'zh-CN': '表格操作栏' },
+  tableAddRowBefore: { en: 'Insert row above', 'zh-CN': '上方插入行' },
+  tableAddRowAfter: { en: 'Insert row below', 'zh-CN': '下方插入行' },
+  tableDeleteRow: { en: 'Delete row', 'zh-CN': '删除当前行' },
+  tableAddColBefore: { en: 'Insert column left', 'zh-CN': '左侧插入列' },
+  tableAddColAfter: { en: 'Insert column right', 'zh-CN': '右侧插入列' },
+  tableDeleteCol: { en: 'Delete column', 'zh-CN': '删除当前列' },
+  tableAlignLeft: { en: 'Align column left', 'zh-CN': '列左对齐' },
+  tableAlignCenter: { en: 'Align column center', 'zh-CN': '列居中对齐' },
+  tableAlignRight: { en: 'Align column right', 'zh-CN': '列右对齐' },
+  tableDelete: { en: 'Delete table', 'zh-CN': '删除表格' },
 } as const satisfies Record<string, LocalizedText>
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
+
+// ---- Shortcut matching & toolbar tooltip formatting ----
+
+export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
+export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
+
+export interface EditorShortcutKeyEventLike {
+  readonly key: string
+  readonly code?: string
+  readonly metaKey: boolean
+  readonly ctrlKey: boolean
+  readonly altKey?: boolean
+  readonly shiftKey?: boolean
+}
+
+/**
+ * Strict platform `Mod` matcher: `Cmd` (`metaKey && !ctrlKey`) on Apple platforms,
+ * `Ctrl` (`ctrlKey && !metaKey`) elsewhere — never hijacks macOS `Ctrl+<key>` chords.
+ */
+export function isStrictModModifier(
+  event: Pick<EditorShortcutKeyEventLike, 'metaKey' | 'ctrlKey'>,
+  apple: boolean = isApplePlatform(),
+): boolean {
+  return apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+/**
+ * Resolve lowercase key token for modified editor shortcuts, falling back to physical
+ * `event.code` (`KeyA`-`KeyZ`, `Digit0`-`Digit9`) when idle IME emits `Process` or
+ * Option/Alt produces a composed symbol on macOS (e.g. `Option+9` -> `ª`).
+ */
+export function resolveEditorShortcutKeyLower(
+  event: Pick<EditorShortcutKeyEventLike, 'key' | 'code'>,
+): string {
+  const code = event.code ?? ''
+  if (
+    /^Key[A-Z]$/.test(code) &&
+    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
+  ) {
+    return code.slice(3).toLowerCase()
+  }
+  if (
+    /^Digit[0-9]$/.test(code) &&
+    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
+  ) {
+    return code.slice(5)
+  }
+  return event.key.toLowerCase()
+}
+
+export function formatMarkdownToolbarTooltip(
+  label: string,
+  shortcut?: string,
+  options?: { apple?: boolean },
+): string {
+  if (shortcut === undefined || shortcut.trim() === '') return label
+  const formatted = formatShortcutDisplay(shortcut, options)
+  return formatted !== '' ? `${label} (${formatted})` : label
+}
 
 // ---- Declarative WYSIWYG toolbar configuration ----
 
@@ -113,6 +203,7 @@ export type MarkdownToolbarItemSpec =
       readonly id: string
       readonly labelKey: MarkdownEditorCopyKey
       readonly icon: HelmxIconName
+      readonly shortcut?: string
       readonly isActive?: (state: MarkdownEditorActiveState) => boolean
       readonly run: (editor: MarkdownWysiwygEditorInstance) => void
     }
@@ -162,6 +253,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'bold',
         labelKey: 'bold',
         icon: 'bold',
+        shortcut: 'Mod+B',
         isActive: (s) => s.bold,
         run: (ed) => ed.toggleBold(),
       },
@@ -170,6 +262,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'italic',
         labelKey: 'italic',
         icon: 'italic',
+        shortcut: 'Mod+I',
         isActive: (s) => s.italic,
         run: (ed) => ed.toggleItalic(),
       },
@@ -186,6 +279,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'inlineCode',
         labelKey: 'inlineCode',
         icon: 'code',
+        shortcut: 'Mod+E',
         isActive: (s) => s.inlineCode,
         run: (ed) => ed.toggleInlineCode(),
       },
@@ -260,6 +354,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'undo',
         labelKey: 'undo',
         icon: 'rotate-ccw',
+        shortcut: 'Mod+Z',
         run: (ed) => ed.undo(),
       },
       {
@@ -267,11 +362,172 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'redo',
         labelKey: 'redo',
         icon: 'rotate-cw',
+        shortcut: 'Mod+Shift+Z',
         run: (ed) => ed.redo(),
       },
     ],
   },
 ] as const
+
+// ---- Document slash-command catalog & strict empty-line trigger ----
+
+export type MarkdownSlashCommandId =
+  | 'table'
+  | 'alert-note'
+  | 'alert-tip'
+  | 'alert-important'
+  | 'alert-warning'
+  | 'alert-caution'
+  | 'mermaid'
+  | 'code-block'
+  | 'upload'
+
+export interface MarkdownSlashCommandSpec {
+  readonly id: MarkdownSlashCommandId
+  readonly labelKey: MarkdownEditorCopyKey
+  readonly descKey?: MarkdownEditorCopyKey
+  readonly syntaxHint: string
+  readonly icon: HelmxIconName
+  readonly alertKind?: GitHubAlertKind
+  readonly requiresUpload?: boolean
+  readonly keywords: ReadonlyArray<string>
+}
+
+export const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
+  {
+    id: 'table',
+    labelKey: 'slashTable',
+    descKey: 'slashTableDesc',
+    syntaxHint: '/table',
+    icon: 'table',
+    keywords: ['table', 'grid', 'tbl', '表格', '表'],
+  },
+  {
+    id: 'alert-note',
+    labelKey: 'slashAlertNote',
+    syntaxHint: '> [!NOTE]',
+    icon: 'info',
+    alertKind: 'note',
+    keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'],
+  },
+  {
+    id: 'alert-tip',
+    labelKey: 'slashAlertTip',
+    syntaxHint: '> [!TIP]',
+    icon: 'sparkles',
+    alertKind: 'tip',
+    keywords: ['tip', 'callout', 'alert', '技巧', '建议'],
+  },
+  {
+    id: 'alert-important',
+    labelKey: 'slashAlertImportant',
+    syntaxHint: '> [!IMPORTANT]',
+    icon: 'alert-circle',
+    alertKind: 'important',
+    keywords: ['important', 'callout', 'alert', '重要'],
+  },
+  {
+    id: 'alert-warning',
+    labelKey: 'slashAlertWarning',
+    syntaxHint: '> [!WARNING]',
+    icon: 'alert-triangle',
+    alertKind: 'warning',
+    keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'],
+  },
+  {
+    id: 'alert-caution',
+    labelKey: 'slashAlertCaution',
+    syntaxHint: '> [!CAUTION]',
+    icon: 'shield-alert',
+    alertKind: 'caution',
+    keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'],
+  },
+  {
+    id: 'mermaid',
+    labelKey: 'slashMermaid',
+    descKey: 'slashMermaidDesc',
+    syntaxHint: '```mermaid',
+    icon: 'workflow',
+    keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'],
+  },
+  {
+    id: 'code-block',
+    labelKey: 'slashCodeBlock',
+    descKey: 'slashCodeBlockDesc',
+    syntaxHint: '/code',
+    icon: 'file-code',
+    keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'],
+  },
+  {
+    id: 'upload',
+    labelKey: 'slashUpload',
+    descKey: 'slashUploadDesc',
+    syntaxHint: '/upload',
+    icon: 'paperclip',
+    requiresUpload: true,
+    keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'],
+  },
+] as const
+
+const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/
+
+/**
+ * Extract the slash-command filter query ONLY when the cursor is on a standalone
+ * empty paragraph starting at column 0 with `/<token>` (no spaces, no second `/`,
+ * no trailing text on the line, no active selection, and outside structured blocks).
+ * Prevents false triggers on file paths (`/root/code/helm`), URLs, or mid-line `/`.
+ */
+export function extractSlashCommandQuery(ctx: MarkdownEditorCursorContext): string | null {
+  if (ctx.hasSelection === true || ctx.inStructuredBlock) return null
+  const after = ctx.textAfterCursor ?? ''
+  const nextNl = after.indexOf('\n')
+  const lineAfter = nextNl === -1 ? after : after.slice(0, nextNl)
+  if (lineAfter.trim() !== '') return null
+
+  const lastNl = ctx.textBeforeCursor.lastIndexOf('\n')
+  const lineBefore = lastNl === -1 ? ctx.textBeforeCursor : ctx.textBeforeCursor.slice(lastNl + 1)
+  const match = EMPTY_LINE_SLASH_RE.exec(lineBefore)
+  return match !== null ? (match[1] ?? '') : null
+}
+
+export function filterMarkdownSlashCommands(
+  rawQuery: string,
+  options?: { allowUpload?: boolean },
+): ReadonlyArray<MarkdownSlashCommandSpec> {
+  const allowUpload = options?.allowUpload === true
+  const base = allowUpload
+    ? MARKDOWN_SLASH_COMMANDS
+    : MARKDOWN_SLASH_COMMANDS.filter((item) => item.requiresUpload !== true)
+  const q = rawQuery.trim().toLowerCase()
+  if (q === '') return base
+
+  const prefixMatches: MarkdownSlashCommandSpec[] = []
+  const substringMatches: MarkdownSlashCommandSpec[] = []
+
+  for (const item of base) {
+    const labelEn = MARKDOWN_EDITOR_COPY[item.labelKey].en.toLowerCase()
+    const labelZh = MARKDOWN_EDITOR_COPY[item.labelKey]['zh-CN'].toLowerCase()
+    const isPrefix =
+      item.id.startsWith(q) ||
+      labelEn.startsWith(q) ||
+      labelZh.startsWith(q) ||
+      item.keywords.some((k) => k.toLowerCase().startsWith(q))
+    if (isPrefix) {
+      prefixMatches.push(item)
+      continue
+    }
+    const isSub =
+      item.id.includes(q) ||
+      labelEn.includes(q) ||
+      labelZh.includes(q) ||
+      item.keywords.some((k) => k.toLowerCase().includes(q))
+    if (isSub) {
+      substringMatches.push(item)
+    }
+  }
+
+  return [...prefixMatches, ...substringMatches]
+}
 
 // ---- Code block language catalog & search filter ----
 

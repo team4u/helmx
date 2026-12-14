@@ -646,7 +646,7 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
     )
   })
 
-  it('parses tmux versions and probe outputs across modern, legacy, missing, and win32 nodes', () => {
+  it('parses tmux versions and probe outputs across modern, legacy, old, and missing POSIX nodes', () => {
     assert.deepEqual(parseTmuxVersion('tmux 3.5a'), { major: 3, minor: 5, raw: 'tmux 3.5a' })
     assert.deepEqual(parseTmuxVersion('tmux next-3.6'), { major: 3, minor: 6, raw: 'tmux next-3.6' })
 
@@ -665,7 +665,10 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
       1000,
     )
     assert.equal(modern.supported, true)
-    assert.equal(modern.tmuxAvailable, true)
+    assert.equal(modern.backend, 'tmux')
+    assert.equal(modern.status, 'ready')
+    assert.equal(modern.available, true)
+    assert.equal(modern.version, 'tmux 3.5a')
     assert.equal(modern.supportsExtendedKeys, true)
     assert.equal(modern.supportsAllowPassthrough, true)
     assert.equal(modern.supportsSubscription, true)
@@ -678,24 +681,27 @@ describe('builtin:terminal tmux-commands & capability probe', () => {
       'linux',
       1000,
     )
-    assert.equal(legacy30.tmuxAvailable, true)
+    assert.equal(legacy30.backend, 'tmux')
+    assert.equal(legacy30.status, 'ready')
+    assert.equal(legacy30.available, true)
     assert.equal(legacy30.supportsControlMode, true)
     assert.equal(legacy30.supportsSubscription, false)
     assert.equal(legacy30.supportsPauseAfter, false)
     assert.equal(legacy30.supportsSendKeysHexUtf8, false)
 
     const tooOld = parseProbeOutput('TMUX_FOUND=1\nTMUX_VERSION=tmux 2.9a\n', 'linux', 1000)
-    assert.equal(tooOld.tmuxAvailable, false)
+    assert.equal(tooOld.backend, 'tmux')
+    assert.equal(tooOld.status, 'incompatible')
+    assert.equal(tooOld.available, false)
+    assert.equal(tooOld.version, 'tmux 2.9a')
     assert.equal(tooOld.errorCode, 'terminal_tmux_unavailable')
 
     const missing = parseProbeOutput('TMUX_FOUND=0\nBIN:claude=1\n', 'darwin', 1000)
-    assert.equal(missing.tmuxAvailable, false)
+    assert.equal(missing.backend, 'tmux')
+    assert.equal(missing.status, 'missing')
+    assert.equal(missing.available, false)
     assert.equal(missing.errorCode, 'terminal_tmux_unavailable')
     assert.equal(missing.installedBinaries['claude'], true)
-
-    const win = parseProbeOutput('', 'win32', 1000)
-    assert.equal(win.supported, false)
-    assert.equal(win.errorCode, 'terminal_platform_unsupported')
 
     // Probe command passes binary names strictly as positional args after `--`.
     const probeCmd = buildProbeCommandArgs(['agy', 'claude', 'bad;rm -rf /', 'codex'])
@@ -1863,14 +1869,33 @@ describe('builtin:terminal presets, security validation & restrictToCwd', () => 
 // ===========================================================================
 
 describe('builtin:terminal actor & manager (mocked pipes)', () => {
-  it('rejects win32 nodes immediately with 400 terminal_platform_unsupported and probes mocked claude/codex presets', async () => {
+  it('probes win32 nodes via PowerShell psmux probe (rejecting unsupported arch with 400) and probes mocked claude/codex presets on linux', async () => {
     const { provider } = makeFakeTmuxProvider({
       nodes: {
-        'win-box': { id: 'win-box', online: true, platform: 'win32' },
+        'win-x86': { id: 'win-x86', online: true, platform: 'win32' },
         'linux-box': { id: 'linux-box', online: true, platform: 'linux' },
       },
       onOpenPipe: () => {
         throw new Error('should not open pipe')
+      },
+      onExec: (nodeId, command) => {
+        if (nodeId === 'win-x86' && command === 'powershell.exe') {
+          return {
+            exitCode: 0,
+            stderr: '',
+            stdout: JSON.stringify({
+              arch: 'x86',
+              binDir: 'C:\\Users\\dev\\.helmx\\terminal\\bin',
+              dataDir: 'C:\\Users\\dev\\.helmx\\terminal\\psmux-data',
+              configPath: 'C:\\Users\\dev\\.helmx\\terminal\\psmux.conf',
+              defaultShell: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+              candidates: [],
+              installedBinaries: {},
+              resolvedBinaries: {},
+            }),
+          }
+        }
+        return undefined
       },
       probeStdout: (nodeId) => {
         if (nodeId === 'linux-box') {
@@ -1889,17 +1914,22 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
     const { manager } = createTestTerminalManager(provider, { ownerId: '' })
     await manager.start()
 
-    const winProbe = await manager.probeNode({ nodeId: 'win-box' })
+    const winProbe = await manager.probeNode({ nodeId: 'win-x86' })
+    assert.equal(winProbe.capabilities.backend, 'psmux')
     assert.equal(winProbe.capabilities.supported, false)
+    assert.equal(winProbe.capabilities.available, false)
+    assert.equal(winProbe.capabilities.status, 'error')
     assert.equal(winProbe.capabilities.errorCode, 'terminal_platform_unsupported')
 
     await assert.rejects(
-      manager.create({ nodeId: 'win-box', cwd: 'C:\\repo' }),
+      manager.create({ nodeId: 'win-x86', cwd: 'C:\\repo' }),
       isHelmxError('terminal_platform_unsupported', 400),
     )
 
     const linuxProbe = await manager.probeNode({ nodeId: 'linux-box' })
-    assert.equal(linuxProbe.capabilities.tmuxAvailable, true)
+    assert.equal(linuxProbe.capabilities.backend, 'tmux')
+    assert.equal(linuxProbe.capabilities.status, 'ready')
+    assert.equal(linuxProbe.capabilities.available, true)
     assert.equal(linuxProbe.presets.find((p) => p.id === 'claude')?.available, true)
     assert.equal(linuxProbe.presets.find((p) => p.id === 'codex')?.available, true)
     assert.equal(linuxProbe.presets.find((p) => p.id === 'agy')?.available, false)
@@ -1957,20 +1987,22 @@ describe('builtin:terminal actor & manager (mocked pipes)', () => {
       await assert.rejects(manager.probeNode({ nodeId: 'code2' }), isHelmxError('terminal_probe_failed', 502))
 
       const missing = await manager.probeNode({ nodeId: 'code2' })
-      assert.equal(missing.capabilities.tmuxAvailable, false)
+      assert.equal(missing.capabilities.available, false)
+      assert.equal(missing.capabilities.status, 'missing')
       assert.equal(missing.capabilities.errorCode, 'terminal_tmux_unavailable')
 
       // Must re-probe rather than returning a pinned negative cache entry.
       const ready = await manager.probeNode({ nodeId: 'code2' })
-      assert.equal(ready.capabilities.tmuxAvailable, true)
-      assert.equal(ready.capabilities.tmuxVersion, 'tmux 3.5a')
+      assert.equal(ready.capabilities.available, true)
+      assert.equal(ready.capabilities.status, 'ready')
+      assert.equal(ready.capabilities.version, 'tmux 3.5a')
       assert.equal(ready.presets.find((p) => p.id === 'agy')?.available, true)
       assert.equal(ready.presets.find((p) => p.id === 'codex')?.available, false)
       assert.equal(execCount, 4)
 
       // Healthy result IS cached until refresh=true.
       const cached = await manager.probeNode({ nodeId: 'code2' })
-      assert.equal(cached.capabilities.tmuxAvailable, true)
+      assert.equal(cached.capabilities.available, true)
       assert.equal(execCount, 4)
 
       const refreshed = await manager.probeNode({ nodeId: 'code2', refresh: true })
@@ -3095,8 +3127,10 @@ describe('builtin:terminal real local tmux 3.5a & agy integration', () => {
     // 1. Live probeNode against local tmux 3.5a & agy
     const probe = await managerA.probeNode({ nodeId: 'local' })
     assert.equal(probe.capabilities.supported, true)
-    assert.equal(probe.capabilities.tmuxAvailable, true)
-    assert.ok(probe.capabilities.tmuxVersion?.includes('tmux'))
+    assert.equal(probe.capabilities.backend, 'tmux')
+    assert.equal(probe.capabilities.status, 'ready')
+    assert.equal(probe.capabilities.available, true)
+    assert.ok(probe.capabilities.version?.includes('tmux'))
     // The probe must be honest about this host: `agy` is only reported when it is really on PATH.
     assert.equal(probe.capabilities.installedBinaries['agy'], REAL_AGY_AVAILABLE)
     assert.equal(probe.presets.find((p) => p.id === 'agy')?.available, REAL_AGY_AVAILABLE)
@@ -5624,8 +5658,10 @@ describe('SP-6a terminal backend refactor invariants', () => {
       capabilities: {
         platform: 'linux',
         supported: true,
-        tmuxAvailable: true,
-        tmuxVersion: '3.5a',
+        backend: 'tmux',
+        status: 'ready',
+        available: true,
+        version: '3.5a',
         supportsControlMode: true,
         supportsExtendedKeys: true,
         supportsAllowPassthrough: true,

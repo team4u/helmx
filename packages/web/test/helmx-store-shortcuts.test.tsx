@@ -879,6 +879,32 @@ describe('helmx-store-shortcuts', () => {
       assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
       assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
 
+      // 2a) Mod+G on a plugin screen dispatches cancelable toggle-outline (claims when handled, passes through when unclaimed,
+      //     and remains active while a generic [data-helmx-outline-popover="true"] dialog is open)
+      await act(async () =>
+        capturedStore?.openTarget({ kind: 'screen', pluginId: 'ext:notes', screenId: 'library' }),
+      )
+      assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, false)
+      assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
+
+      const fakeOutlineDialog = document.createElement('div')
+      fakeOutlineDialog.setAttribute('role', 'dialog')
+      fakeOutlineDialog.setAttribute('data-helmx-outline-popover', 'true')
+      document.body.appendChild(fakeOutlineDialog)
+      const claimOutline = (event: Event): void => {
+        const detail = (event as CustomEvent<{ action?: string; panel?: string }>).detail
+        if (detail?.action === 'toggle-outline' && detail.panel === 'primary') event.preventDefault()
+      }
+      window.addEventListener('helmx:shortcut', claimOutline)
+      try {
+        assert.equal(dispatchWindowKey(modInit('g')).defaultPrevented, true)
+        assert.deepEqual(fired.at(-1), { action: 'toggle-outline', panel: 'primary' })
+      } finally {
+        window.removeEventListener('helmx:shortcut', claimOutline)
+        fakeOutlineDialog.remove()
+      }
+      await act(async () => capturedStore?.openTarget({ kind: 'conversation', conversationId: 1 }))
+
       // 2b) Alt+Shift+A dispatches toggle-activity (and macOS Option+Shift+A key='Å' with code='KeyA'):
       //     when claimed (mobile switcher), leaves activeModal untouched; when unclaimed (desktop),
       //     opens Omnibox directly on `activity` scope. Stays quiet while Omnibox modal is already open.

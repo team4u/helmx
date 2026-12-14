@@ -345,7 +345,7 @@ export function validateEnvMap(env: Record<string, string> | undefined): Record<
     if (!ENV_KEY_PATTERN.test(key)) {
       throw validationError(`Invalid environment variable name '${key}' (must match ${ENV_KEY_PATTERN.source})`, { key })
     }
-    if (RESERVED_ENV_KEYS.has(key)) {
+    if (RESERVED_ENV_KEYS.has(key) || RESERVED_ENV_KEYS.has(key.toUpperCase())) {
       throw validationError(`Environment variable '${key}' is reserved and cannot be set or overridden`, { key })
     }
     if (typeof value !== 'string') {
@@ -985,6 +985,24 @@ export function assertValidWindowsPathInput(rawPath: string): string {
 }
 
 /**
+ * Strict Windows directory input check for terminal creation: applies `assertValidWindowsPathInput` AND
+ * requires a complete drive-absolute (`C:\...` / `C:/...`) or UNC (`\\server\share...`) path so bare
+ * relative paths (`work\app`) and drive-less rooted paths (`\work`) can never resolve against psmux's CWD.
+ */
+export function assertAbsoluteWindowsPathInput(rawPath: string): string {
+  const trimmed = assertValidWindowsPathInput(rawPath)
+  const isDriveAbsolute = /^[a-zA-Z]:[\\/]/.test(trimmed)
+  const isUncAbsolute = /^\\\\[^\\/?#]+\\[^\\/?#]+(?:[\\/]|$)/.test(trimmed)
+  if (!isDriveAbsolute && !isUncAbsolute) {
+    throw windowsPathError(
+      `Windows working directory '${trimmed}' must be an absolute drive (C:\\...) or UNC (\\\\server\\share\\...) path`,
+      { path: rawPath },
+    )
+  }
+  return trimmed
+}
+
+/**
  * Normalize a real path reported by a Windows node (e.g. `fs.realpath`, whose results may carry the
  * Win32 `GetFinalPathNameByHandleW` `\\?\` / `\\?\UNC\` prefixes) into the plain absolute spelling
  * handed back to `psmux -c`. Refuses anything that is not a complete drive-absolute or UNC path.
@@ -1063,12 +1081,12 @@ function assertLexicalDirectoryContainment(
     )
   }
   if (platform === 'win32') {
-    // Refuse NT prefixes, ADS, reserved device names etc. before any remote resolution; the
-    // drive-relative form is rejected here too because `isAbsoluteTargetPath` would only report it
-    // as a vague "relative path". Every refusal is reported as a scope violation (403) like the rest
-    // of the containment chain.
+    // Refuse NT prefixes, ADS, reserved device names, and raw control chars (e.g. trailing TAB/LF)
+    // before trimming or any remote resolution; the drive-relative form is rejected here too because
+    // `isAbsoluteTargetPath` would only report it as a vague "relative path". Every refusal is reported
+    // as a scope violation (403) like the rest of the containment chain.
     try {
-      assertValidWindowsPathInput(trimmed)
+      assertValidWindowsPathInput(rawTarget)
       assertValidWindowsPathInput(rawRoot)
     } catch (err) {
       throw scopeError(`path_outside_workspace: ${err instanceof Error ? err.message : String(err)}`, { cwd: rawTarget })
@@ -1106,7 +1124,9 @@ function assertLexicalDirectoryContainment(
       { cwd: rawTarget, resolved: normTarget.path, root: normRoot.path },
     )
   }
-  return { normalizedTarget: normTarget.path, normalizedRoot: normRoot.path, shape }
+  const normalizedRoot = stripNonRootTrailingSep(normRoot.path, shape === 'win32')
+  const normalizedTarget = stripNonRootTrailingSep(normTarget.path, shape === 'win32')
+  return { normalizedTarget, normalizedRoot, shape }
 }
 
 function requireRestrictedScopeBounds(scope: TerminalScopeGuardContext): {
@@ -1119,15 +1139,26 @@ function requireRestrictedScopeBounds(scope: TerminalScopeGuardContext): {
   return { conversationNodeId: scope.conversationNodeId, conversationCwd: scope.conversationCwd }
 }
 
+export interface ScopeCreateResolution {
+  /** Lexically normalized target path (guaranteed inside `normalizedRoot`). */
+  normalizedTarget: string
+  /** Lexically normalized conversation root path. */
+  normalizedRoot: string
+  /** Canonical target path when `scope.canonicalizePath` was provided (`\\?\` stripped on win32). */
+  canonicalTarget?: string
+  /** Canonical root path when `scope.canonicalizePath` was provided (`\\?\` stripped on win32). */
+  canonicalRoot?: string
+}
+
 export async function assertCreateAllowedByScope(params: {
   scope?: TerminalScopeGuardContext
   nodeId: string
   cwd: string
   commandOverride?: string
   presets: ReadonlyArray<TerminalPreset>
-}): Promise<void> {
+}): Promise<ScopeCreateResolution | undefined> {
   const { scope } = params
-  if (scope === undefined || !scope.restricted) return
+  if (scope === undefined || !scope.restricted) return undefined
   const { conversationNodeId, conversationCwd } = requireRestrictedScopeBounds(scope)
   if (params.nodeId !== conversationNodeId) {
     throw scopeError(
@@ -1178,7 +1209,15 @@ export async function assertCreateAllowedByScope(params: {
         { cwd: params.cwd, canonicalTarget: canonTarget, canonicalRoot: canonRoot },
       )
     }
+    return {
+      normalizedTarget,
+      normalizedRoot,
+      canonicalTarget: canonTarget,
+      canonicalRoot: canonRoot,
+    }
   }
+
+  return { normalizedTarget, normalizedRoot }
 }
 
 export function assertTerminalAccessAllowedByScope(

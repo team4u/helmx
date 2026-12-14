@@ -26,8 +26,10 @@ import type {
   MarkdownEditorLoader,
   MarkdownEditorResolvedImage,
   MarkdownEditorRuntime,
+  MarkdownEditorTableState,
   MarkdownHardBreakStyle,
   MarkdownSerializationOptions,
+  MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 } from './types.js'
@@ -48,8 +50,10 @@ export type {
   MarkdownEditorLoader,
   MarkdownEditorResolvedImage,
   MarkdownEditorRuntime,
+  MarkdownEditorTableState,
   MarkdownHardBreakStyle,
   MarkdownSerializationOptions,
+  MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 }

@@ -232,7 +232,20 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const registry = useModalWindowRegistry()
   const snap = useModalWindowSnapshot()
   const contentRef = useRef<HTMLDivElement | null>(null)
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
   const scrollMapRef = useRef<Map<HTMLElement, { top: number; left: number }>>(new Map())
+  const persistedWindowStateRef = useRef<{
+    mode: ModalWindowMode
+    restoreMode: ModalWindowRestoreMode
+  } | null>(null)
+  const prevWindowIdRef = useRef(windowId)
+  if (prevWindowIdRef.current !== windowId) {
+    prevWindowIdRef.current = windowId
+    persistedWindowStateRef.current = null
+  }
+  const openRef = useRef(props.open)
+  openRef.current = props.open
+  const [insideRightStage, setInsideRightStage] = useState(false)
 
   const {
     open,
@@ -265,22 +278,53 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   const [fallbackMode, setFallbackMode] = useState<ModalWindowMode>(defaultWindowMode)
   const resolvedTitleText = (windowTitle?.trim() || extractModalWindowTitleText(title)).trim()
 
+  if (!open) {
+    persistedWindowStateRef.current = null
+  }
+
   useIsomorphicLayoutEffect(() => {
+    const inRightPane = Boolean(
+      anchorRef.current?.closest('[data-helmx-panel="split"], .helmx-right-pane'),
+    )
+    setInsideRightStage(inRightPane)
+
     if (!open) {
       scrollMapRef.current.clear()
+      persistedWindowStateRef.current = null
       if (registry !== null) registry.unregister(windowId)
       return
     }
     if (registry === null) return
+
+    const fallbackNonDockMode: ModalWindowRestoreMode = size === 'fullscreen' ? 'fullscreen' : 'modal'
+    const saved = persistedWindowStateRef.current
+    const candidateMode: ModalWindowMode = saved?.mode ?? defaultWindowMode
+    const candidateRestoreMode: ModalWindowRestoreMode =
+      saved?.restoreMode ?? (candidateMode === 'minimized' ? defaultWindowMode : candidateMode)
+    const registerMode: ModalWindowMode =
+      inRightPane && candidateMode === 'docked' ? fallbackNonDockMode : candidateMode
+    const registerRestoreMode: ModalWindowRestoreMode =
+      inRightPane && candidateRestoreMode === 'docked' ? fallbackNonDockMode : candidateRestoreMode
+
     registry.register(
       windowId,
       { title, titleText: resolvedTitleText, icon, closeDisabled, onClose },
-      defaultWindowMode,
+      registerMode,
+      registerRestoreMode,
     )
     return () => {
+      if (openRef.current) {
+        const latest = registry.getEntry(windowId)
+        if (latest !== undefined) {
+          persistedWindowStateRef.current = {
+            mode: latest.mode,
+            restoreMode: latest.restoreMode,
+          }
+        }
+      }
       registry.unregister(windowId)
     }
-  }, [open, registry, windowId])
+  }, [open, registry, windowId, defaultWindowMode, size])
 
   useIsomorphicLayoutEffect(() => {
     if (!open || registry === null) return
@@ -294,10 +338,18 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   }, [open, registry, windowId, title, resolvedTitleText, icon, closeDisabled, onClose])
 
   const registeredEntry = registry !== null ? snap.entries.find((e) => e.id === windowId) : undefined
+  if (open && registeredEntry !== undefined) {
+    persistedWindowStateRef.current = {
+      mode: registeredEntry.mode,
+      restoreMode: registeredEntry.restoreMode,
+    }
+  }
   const rawMode: ModalWindowMode =
-    registry !== null ? (registeredEntry?.mode ?? defaultWindowMode) : fallbackMode
+    registry !== null
+      ? (registeredEntry?.mode ?? persistedWindowStateRef.current?.mode ?? defaultWindowMode)
+      : fallbackMode
 
-  const canDock = registry !== null && snap.canDock
+  const canDock = registry !== null && snap.canDock && !insideRightStage
   const canMinimize = registry !== null
   const effectiveMode: ModalWindowMode =
     rawMode === 'docked' && !canDock
@@ -466,8 +518,10 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
   ) : undefined
 
   return (
-    <Dialog
-      open={open}
+    <>
+      <span ref={anchorRef} hidden aria-hidden="true" />
+      <Dialog
+        open={open}
       modal={false}
       overlayActive={open && isModalSurface}
       inline={inline}
@@ -569,6 +623,7 @@ function DockableModalDialog(props: ModalDialogProps): ReactNode {
         </DockableFrameWrapper>
       </DialogPortal>
     </Dialog>
+    </>
   )
 }
 

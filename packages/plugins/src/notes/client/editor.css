@@ -24,6 +24,16 @@
   background: var(--bg);
 }
 
+.notes-wysiwyg-root .helmx-md-table-bar {
+  top: 32px;
+  margin-inline: calc(-1 * var(--notes-paper-gutter, 0px));
+  padding: 4px var(--notes-paper-gutter, 0px);
+  border: none;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--bg-subtle);
+}
+
 .notes-wysiwyg-root .helmx-md-surface {
   min-height: 260px;
   border: none;

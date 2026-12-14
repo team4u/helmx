@@ -90,6 +90,7 @@ export const PRESET_MODELS_PROBE_TIMEOUT_MS = 15_000
 export const SEND_DEDUP_TTL_MS = 10 * 60 * 1000
 export const SEND_DEDUP_MAX_ENTRIES = 200
 export const ACTIVE_INTERACTION_BUSY_WINDOW_MS = 30_000
+export const CONTROL_COMMAND_TIMEOUT_MS = 5_000
 export const DEFAULT_TERMINAL_COLS = 120
 export const DEFAULT_TERMINAL_ROWS = 32
 export const MIN_TERMINAL_COLS = 10
@@ -121,6 +122,8 @@ export const RESERVED_ENV_KEYS: ReadonlySet<string> = new Set([
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
   'DYLD_INSERT_LIBRARIES',
+  'PSMUX_DATA_DIR',
+  'PSMUX_NO_WARM',
 ])
 
 function buildAllowedNamedKeys(): ReadonlySet<string> {
@@ -307,21 +310,41 @@ export const PROBE_NODE_INPUT_SCHEMA = s.object({
   ),
 })
 
+const TERMINAL_BACKEND_SCHEMA = s.enum(['tmux', 'psmux'] as const, {
+  description: 'Terminal multiplexer backend used on the target node',
+})
+
+const TERMINAL_BACKEND_STATUS_SCHEMA = s.enum(['ready', 'missing', 'incompatible', 'error'] as const, {
+  description: 'Availability and compatibility status of the terminal multiplexer backend',
+})
+
 const NODE_TMUX_CAPABILITIES_SCHEMA = s.object({
   platform: s.string({ description: 'Target node OS platform identifier' }),
   supported: s.boolean({ description: 'Whether persistent terminals are supported on this platform' }),
-  tmuxAvailable: s.boolean({ description: 'Whether tmux >= 3.0 is installed and usable' }),
-  tmuxVersion: s.optional(s.string({ description: 'Detected tmux version string' })),
-  supportsControlMode: s.boolean({ description: 'Whether tmux -C control mode is supported' }),
-  supportsExtendedKeys: s.boolean({ description: 'Whether tmux extended-keys option is supported' }),
-  supportsAllowPassthrough: s.boolean({ description: 'Whether tmux allow-passthrough option is supported' }),
-  supportsSubscription: s.boolean({ description: 'Whether tmux refresh-client -B subscriptions are supported' }),
-  supportsPauseAfter: s.boolean({ description: 'Whether tmux pause-after flow control is supported' }),
+  backend: TERMINAL_BACKEND_SCHEMA,
+  status: TERMINAL_BACKEND_STATUS_SCHEMA,
+  available: s.boolean({
+    description: 'Whether the terminal multiplexer backend is installed and meets version requirements',
+  }),
+  version: s.optional(s.string({ description: 'Detected terminal multiplexer version string' })),
+  arch: s.optional(s.string({ description: 'Detected target node CPU architecture (for example x64 or arm64)' })),
+  buildCommit: s.optional(s.string({ description: 'Detected backend build commit hash when reported' })),
+  buildDate: s.optional(s.string({ description: 'Detected backend build date string when reported' })),
+  defaultShell: s.optional(s.string({ description: 'Resolved default shell path on the target node' })),
+  managedBinDir: s.optional(s.string({ description: 'Managed plugin binary directory path on the target node' })),
+  installHint: s.optional(
+    s.string({ description: 'Actionable installation or upgrade hint when the backend is unavailable' }),
+  ),
+  supportsControlMode: s.boolean({ description: 'Whether control mode is supported by the backend' }),
+  supportsExtendedKeys: s.boolean({ description: 'Whether extended-keys option is supported' }),
+  supportsAllowPassthrough: s.boolean({ description: 'Whether allow-passthrough option is supported' }),
+  supportsSubscription: s.boolean({ description: 'Whether refresh-client -B subscriptions are supported' }),
+  supportsPauseAfter: s.boolean({ description: 'Whether pause-after flow control is supported' }),
   supportsSendKeysHexUtf8: s.boolean({
-    description: 'Whether tmux send-keys -H handles multi-byte UTF-8 safely',
+    description: 'Whether send-keys -H handles multi-byte UTF-8 safely',
   }),
   installedBinaries: s.record(s.boolean(), {
-    description: 'Map of probed binary names to PATH availability',
+    description: 'Map of probed binary names to availability on the target node',
   }),
   probedAt: s.number({ description: 'Probe completion timestamp in epoch milliseconds' }),
   errorCode: s.optional(s.string({ description: 'Diagnostic error code when unsupported or unavailable' })),

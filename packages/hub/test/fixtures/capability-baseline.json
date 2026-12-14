@@ -3407,6 +3407,7 @@
     "builtin:notes:commandPalette:create-note",
     "builtin:notes:commandPalette:edit-note",
     "builtin:notes:commandPalette:new-note",
+    "builtin:notes:commandPalette:note-history",
     "builtin:notes:commandPalette:open-assistant",
     "builtin:notes:commandPalette:open-library",
     "builtin:notes:commandPalette:view-all-notes",

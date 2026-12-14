@@ -448,8 +448,10 @@ export function makeNodeTmuxCapabilities(
   return {
     platform: 'linux',
     supported: true,
-    tmuxAvailable: true,
-    tmuxVersion: 'tmux 3.5a',
+    backend: 'tmux',
+    status: 'ready',
+    available: true,
+    version: 'tmux 3.5a',
     supportsControlMode: true,
     supportsExtendedKeys: true,
     supportsAllowPassthrough: true,
@@ -546,9 +548,12 @@ export interface FakeTmuxProviderOptions {
     nodeId: string,
     command: string,
     args: readonly string[],
-    options?: { cwd?: string; env?: Record<string, string>; timeoutMs?: number; detachable?: boolean },
+    options?: Parameters<TerminalPipeProvider['exec']>[3],
   ) => TerminalExecResult | undefined | Promise<TerminalExecResult | undefined>
   execEnv?: TerminalPipeProvider['execEnv']
+  canonicalizePath?: TerminalPipeProvider['canonicalizePath'] | null
+  readTextFileTail?: TerminalPipeProvider['readTextFileTail']
+  redactText?: TerminalPipeProvider['redactText']
 }
 
 export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
@@ -638,6 +643,14 @@ export function makeFakeTmuxProvider(opts: FakeTmuxProviderOptions = {}): {
       return { stdout: '', stderr: '', exitCode: 0 }
     },
     ...(opts.execEnv ? { execEnv: opts.execEnv } : {}),
+    ...(opts.canonicalizePath === null
+      ? {}
+      : {
+          canonicalizePath:
+            opts.canonicalizePath ?? (async (_nodeId: string, targetPath: string) => targetPath),
+        }),
+    ...(opts.readTextFileTail ? { readTextFileTail: opts.readTextFileTail } : {}),
+    ...(opts.redactText ? { redactText: opts.redactText } : {}),
   }
 
   return {
@@ -1098,7 +1111,7 @@ export function createTerminalHostPort(options?: TerminalHostHarnessOptions): Te
       return {
         nodeId: (input as { nodeId?: string })?.nodeId ?? 'local',
         online: true,
-        capabilities: { platform: 'linux', supported: true, tmuxAvailable: true, tmuxVersion: 'tmux 3.5a' },
+        capabilities: { platform: 'linux', supported: true, backend: 'tmux', status: 'ready', available: true, version: 'tmux 3.5a' },
         presets: [
           { id: 'shell', name: 'Shell', available: true, builtin: true },
           { id: 'agy', name: 'Agy', probeBinary: 'agy', available: true, builtin: true },

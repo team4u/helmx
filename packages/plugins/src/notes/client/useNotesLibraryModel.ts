@@ -408,7 +408,6 @@ export function useNotesLibraryModel(props: NotesLibraryScreenProps): NotesLibra
     resolveNoteLabel: vaultDomain.resolveNoteLabel,
     expandDirAndAncestors: vaultDomain.expandDirAndAncestors,
     fetchIndex: vaultDomain.fetchIndex,
-    fetchVaults: vaultDomain.fetchVaults,
     cleanupUnusedAssetsSilently: vaultDomain.cleanupUnusedAssetsSilently,
     stagedRemovedAssetsByPathRef: vaultDomain.stagedRemovedAssetsByPathRef,
     sessionUploadedAssetsByPathRef: vaultDomain.sessionUploadedAssetsByPathRef,

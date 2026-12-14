@@ -33,6 +33,8 @@ import {
   type ScopedFsOpenBinaryStreamOptions,
   type ScopedFsReadTextOptions,
   type ScopedFsReadTextResult,
+  type ScopedFsReadTextTailOptions,
+  type ScopedFsReadTextTailResult,
   type ScopedFsRemoveDirOptions,
   type ScopedFsRemoveFileOptions,
   type ScopedFsRenameDirOptions,
@@ -64,6 +66,8 @@ const DEFAULT_BINARY_STREAM_CHUNK_BYTES = 1024 * 1024 // 1 MiB
 const MIN_BINARY_STREAM_CHUNK_BYTES = 4 * 1024 // 4 KiB
 const MAX_BINARY_STREAM_CHUNK_BYTES = 8 * 1024 * 1024 // 8 MiB
 const HEAD_SNIFF_BYTES = 16 * 1024 // 16 KiB (within 4 KiB - 64 KiB)
+const DEFAULT_TEXT_TAIL_MAX_BYTES = 64 * 1024 // 64 KiB
+const MAX_TEXT_TAIL_BYTES = 1024 * 1024 // 1 MiB
 
 export type TargetLockFn = <T>(
   target: TargetPathRef,
@@ -861,6 +865,90 @@ export function createScopedNodeFs(deps: ScopedFsHostDeps, target: ScopedFsTarge
         size: read.size,
         mtimeMs: read.mtimeMs,
         sha256: read.sha256,
+      }
+    },
+
+    async readTextTail(relPath: string, opts?: ScopedFsReadTextTailOptions): Promise<ScopedFsReadTextTailResult> {
+      const normRel = normalizeScopedRelPath(relPath)
+      assertValidMaxBytes(opts?.maxBytes, nodeId)
+      const budget = Math.min(MAX_TEXT_TAIL_BYTES, opts?.maxBytes ?? DEFAULT_TEXT_TAIL_MAX_BYTES)
+
+      const { canonRoot, shape, env, ctx } = await resolveRoot(opts?.signal)
+      const resolved = await resolveExistingContained(env, canonRoot, normRel, shape, ctx, {
+        rejectSymlinkLeaf: true,
+      })
+      if (resolved.info.kind === 'directory') {
+        throw new HelmxError('is_directory', `path is a directory on node ${nodeId}: ${normRel}`, 400, {
+          nodeId,
+          path: normRel,
+        })
+      }
+
+      const opened = await env.openBinaryReader(resolved.absPath, { noFollow: true }, ctx)
+      if (!opened.ok) {
+        if (opened.error.code === 'invalid') {
+          const recheck = await env.fileInfo(resolved.absPath, ctx)
+          if (recheck.ok && recheck.value.kind === 'symlink') {
+            throw pathEscapeError(nodeId, normRel, `symbolic link leaf rejected for '${normRel}'`)
+          }
+        }
+        throw mapFsError(opened.error, nodeId, normRel)
+      }
+
+      const reader = opened.value
+      try {
+        const infoRes = await reader.info(ctx)
+        if (!infoRes.ok) throw mapFsError(infoRes.error, nodeId, normRel)
+        const info = infoRes.value
+        if (info.kind !== 'file') {
+          throw new HelmxError(
+            info.kind === 'directory' ? 'is_directory' : 'validation_error',
+            `path is not a regular file on node ${nodeId}: ${normRel}`,
+            400,
+            { nodeId, path: normRel },
+          )
+        }
+        if (info.size === 0 || budget === 0) {
+          return { content: '', size: info.size, mtimeMs: info.mtimeMs, truncated: info.size > 0 }
+        }
+
+        const startOffset = Math.max(0, info.size - budget)
+        const targetBytes = info.size - startOffset
+        const chunks: Uint8Array[] = []
+        let offset = startOffset
+        let collected = 0
+        while (collected < targetBytes) {
+          assertOnline(opts?.signal)
+          const readRes = await reader.read(offset, targetBytes - collected, ctx)
+          if (!readRes.ok) throw mapFsError(readRes.error, nodeId, normRel)
+          const chunk = readRes.value
+          if (chunk.byteLength === 0) break
+          chunks.push(chunk)
+          offset += chunk.byteLength
+          collected += chunk.byteLength
+        }
+
+        const merged = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
+        // Skip any leading UTF-8 continuation bytes when seeking mid-file so a split multi-byte char never yields U+FFFD.
+        let trimStart = 0
+        if (startOffset > 0) {
+          while (trimStart < merged.byteLength && (merged[trimStart]! & 0xc0) === 0x80) {
+            trimStart += 1
+          }
+        }
+        const content = Buffer.from(
+          merged.buffer,
+          merged.byteOffset + trimStart,
+          merged.byteLength - trimStart,
+        ).toString('utf8')
+        return {
+          content,
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          truncated: startOffset > 0,
+        }
+      } finally {
+        await reader.close(BACKGROUND_CONTEXT).catch(() => undefined)
       }
     },
 
