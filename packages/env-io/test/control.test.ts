@@ -10,6 +10,8 @@ import {
   controlRequest,
   createControlServer,
   CONTROL_TIMEOUT_MS,
+  decodeServiceOutput,
+  encodeServiceFileContent,
   getOsServiceStatus,
   installOsService,
   isLinuxUnitCrashed,
@@ -889,14 +891,16 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
     profile: testProfile,
     serviceHome: 'C:\\Users\\test',
   })
+  assert.ok(winSpec.content.startsWith('<?xml version="1.0" encoding="UTF-16"?>\r\n'))
   assert.ok(winSpec.content.includes('<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>'))
 
   // On POSIX hosts path.win32.join mixes `/` and `\`; keeping both dir segments nested inside `root`
   // ensures test writes stay isolated inside the temp dir on every OS.
   const winDataDir = join(root, 'win-data')
   const winHome = join(root, 'win-home')
+  const winCliEntry = join(root, 'cli-中文.js')
   const winTrace: string[] = []
-  const winOk = await installOsService(join(root, 'cli.js'), winDataDir, testProfile, {
+  const winOk = await installOsService(winCliEntry, winDataDir, testProfile, {
     platform: 'win32',
     nodePath: 'C:\\Program Files\\nodejs\\node.exe',
     serviceHome: winHome,
@@ -914,10 +918,21 @@ test('installOsService orders stop -> beforeStart -> write -> register/start, ch
   assert.equal(winOk.ok, true)
   assert.equal(winOk.started, true)
   assert.equal(winOk.startWarning, undefined)
+  // Both local and OS-active Windows task XML files must be written as UTF-16 LE with BOM
+  // matching `<?xml version="1.0" encoding="UTF-16"?>` so `schtasks /Create /XML` never hits
+  // MSXML's `(1,40)` UTF-8/UTF-16 encoding-switch error and preserves non-ASCII paths.
+  for (const writtenPath of [winOk.configPath, winOk.targetPath!]) {
+    const raw = await fsp.readFile(process.platform === 'win32' ? writtenPath : writtenPath.replaceAll('\\', '/'))
+    assert.equal(raw[0], 0xff, `${writtenPath} must start with UTF-16 LE BOM`)
+    assert.equal(raw[1], 0xfe, `${writtenPath} must start with UTF-16 LE BOM`)
+    const decoded = raw.subarray(2).toString('utf16le')
+    assert.equal(decoded, winOk.content)
+    assert.ok(decoded.includes('cli-中文.js'))
+  }
   const winTarget = renderServiceSpec({
     platform: 'win32',
     nodePath: 'C:\\Program Files\\nodejs\\node.exe',
-    cliEntryPath: join(root, 'cli.js'),
+    cliEntryPath: winCliEntry,
     dataDir: winDataDir,
     profile: testProfile,
     serviceHome: winHome,
@@ -1077,4 +1092,50 @@ test('installOsService stops transitional Linux units, auto-enables linger, invo
     testProfile.linuxUnit,
   )
   assert.match(fallbackLogs, /Active: activating \(auto-restart\)/)
+})
+
+test('encodeServiceFileContent emits UTF-16 LE BOM only on win32 and decodeServiceOutput decodes Windows code pages cleanly', () => {
+  // 1. Service file encoding
+  assert.equal(encodeServiceFileContent('linux', 'hello'), 'hello')
+  assert.equal(encodeServiceFileContent('darwin', 'hello'), 'hello')
+  const winBytes = encodeServiceFileContent('win32', '<?xml version="1.0" encoding="UTF-16"?>\r\n<Task>中文</Task>\r\n')
+  assert.ok(winBytes instanceof Uint8Array)
+  assert.equal(winBytes[0], 0xff)
+  assert.equal(winBytes[1], 0xfe)
+  assert.equal(Buffer.from(winBytes.subarray(2)).toString('utf16le'), '<?xml version="1.0" encoding="UTF-16"?>\r\n<Task>中文</Task>\r\n')
+
+  // 2. Windows CP936/GBK output (Chinese `schtasks` error & status lines)
+  const gbkErr = Uint8Array.from([
+    180, 237, 206, 243, 58, 32, 200, 206, 206, 241, 32, 88, 77, 76, 32, 184, 241, 202, 189, 180, 237, 206, 243, 161, 163, 13, 10,
+    40, 49, 44, 52, 48, 41, 58, 58, 58, 32, 178, 187, 214, 167, 179, 214, 180, 211, 181, 177, 199, 176, 177, 224, 194, 235, 199,
+    208, 187, 187, 181, 189, 214, 184, 182, 168, 181, 196, 177, 224, 194, 235, 161, 163,
+  ])
+  const gbkRunning = Uint8Array.from([34, 72, 101, 108, 109, 120, 78, 111, 100, 101, 34, 44, 34, 213, 253, 212, 218, 212, 203, 208, 208, 34, 13, 10])
+  const gbkReady = Uint8Array.from([34, 72, 101, 108, 109, 120, 78, 111, 100, 101, 34, 44, 34, 190, 205, 208, 247, 34, 13, 10])
+  assert.equal(
+    decodeServiceOutput(gbkErr, { platform: 'win32', locale: 'zh-CN' }),
+    '错误: 任务 XML 格式错误。\r\n(1,40)::: 不支持从当前编码切换到指定的编码。',
+  )
+  assert.equal(decodeServiceOutput(gbkErr, { platform: 'win32', locale: 'en-US', codePage: 936 }), '错误: 任务 XML 格式错误。\r\n(1,40)::: 不支持从当前编码切换到指定的编码。')
+  assert.equal(decodeServiceOutput(gbkRunning, { platform: 'win32', locale: 'zh-CN' }), '"HelmxNode","正在运行"\r\n')
+  assert.equal(decodeServiceOutput(gbkReady, { platform: 'win32', locale: 'zh-CN' }), '"HelmxNode","就绪"\r\n')
+
+  // 3. Other Windows legacy encodings (Big5, Shift_JIS, Windows-1252)
+  const big5Running = Uint8Array.from([34, 72, 101, 108, 109, 120, 78, 111, 100, 101, 34, 44, 34, 165, 191, 166, 98, 176, 245, 166, 230, 34, 13, 10])
+  const sjisReady = Uint8Array.from([34, 72, 101, 108, 109, 120, 78, 111, 100, 101, 34, 44, 34, 143, 128, 148, 245, 138, 174, 151, 185, 34, 13, 10])
+  const cp1252Err = Uint8Array.from([
+    70, 69, 72, 76, 69, 82, 58, 32, 65, 117, 102, 103, 97, 98, 101, 32, 101, 120, 105, 115, 116, 105, 101, 114, 116, 32, 110, 105,
+    99, 104, 116, 32, 40, 102, 252, 114, 32, 66, 101, 110, 117, 116, 122, 101, 114, 41, 46,
+  ])
+  assert.equal(decodeServiceOutput(big5Running, { platform: 'win32', locale: 'zh-TW' }), '"HelmxNode","正在執行"\r\n')
+  assert.equal(decodeServiceOutput(sjisReady, { platform: 'win32', locale: 'ja-JP' }), '"HelmxNode","準備完了"\r\n')
+  assert.equal(decodeServiceOutput(cp1252Err, { platform: 'win32', locale: 'de-DE' }), 'FEHLER: Aufgabe existiert nicht (für Benutzer).')
+
+  // 4. Valid UTF-8 (including mid-character leading truncation) and non-win32 UTF-8 stay lossless
+  const utf8Bytes = new TextEncoder().encode('"HelmxNode","正在运行"\r\n')
+  assert.equal(decodeServiceOutput(utf8Bytes, { platform: 'win32', locale: 'zh-CN' }), '"HelmxNode","正在运行"\r\n')
+  const truncatedUtf8 = new TextEncoder().encode('中文OK').subarray(1)
+  assert.equal(decodeServiceOutput(truncatedUtf8, { platform: 'win32', locale: 'zh-CN', truncated: true }), '文OK')
+  assert.equal(decodeServiceOutput(utf8Bytes, { platform: 'linux' }), '"HelmxNode","正在运行"\r\n')
+  assert.equal(decodeServiceOutput(new Uint8Array(), { platform: 'win32' }), '')
 })

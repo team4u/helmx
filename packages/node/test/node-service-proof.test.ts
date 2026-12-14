@@ -21,6 +21,7 @@ test('Windows registration uses Task Scheduler XML so args skip cmd expansion', 
     dataDir: 'C:\\中文 %USERPROFILE% & $x\\', serviceHome: '/tmp/home',
   })
   assert.deepEqual(spec.installCmd, ['schtasks', '/Create', '/F', '/TN', 'HelmxNode', '/XML', spec.targetPath])
+  assert.ok(spec.content.startsWith('<?xml version="1.0" encoding="UTF-16"?>\r\n'))
   assert.match(spec.content, /<Task version="1\.2" xmlns="http:\/\/schemas\.microsoft\.com\/windows\/2004\/02\/mit\/task">/)
   assert.match(spec.content, /<LogonType>InteractiveToken<\/LogonType>/)
   assert.match(spec.content, /<Command>C:\\Program Files\\node\.exe<\/Command>/)

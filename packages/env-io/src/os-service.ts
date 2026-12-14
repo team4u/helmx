@@ -79,18 +79,143 @@ export interface ServiceExec {
 
 export const SERVICE_EXEC_TIMEOUT_MS = 30_000;
 const SERVICE_EXEC_MAX_OUTPUT_CHARS = 65_536;
+const SERVICE_EXEC_MAX_OUTPUT_BYTES = SERVICE_EXEC_MAX_OUTPUT_CHARS * 4;
 
-function appendBoundedOutput(current: string, chunk: string): string {
-  if (chunk.length >= SERVICE_EXEC_MAX_OUTPUT_CHARS) {
-    return chunk.slice(chunk.length - SERVICE_EXEC_MAX_OUTPUT_CHARS);
+const WINDOWS_CODEPAGE_ENCODINGS: Readonly<Record<number, string>> = {
+  65001: 'utf-8',
+  936: 'gb18030',
+  54936: 'gb18030',
+  950: 'big5',
+  932: 'shift_jis',
+  949: 'euc-kr',
+  1250: 'windows-1250',
+  1251: 'windows-1251',
+  1252: 'windows-1252',
+  1253: 'windows-1253',
+  1254: 'windows-1254',
+  1255: 'windows-1255',
+  1256: 'windows-1256',
+  1257: 'windows-1257',
+  1258: 'windows-1258',
+  874: 'windows-874',
+  866: 'ibm866',
+};
+
+function resolveWindowsFallbackEncoding(locale: string | undefined, codePage: number | undefined): string {
+  if (codePage !== undefined) {
+    const mapped = WINDOWS_CODEPAGE_ENCODINGS[codePage];
+    if (mapped !== undefined) return mapped;
   }
-  const combined = current + chunk;
-  return combined.length > SERVICE_EXEC_MAX_OUTPUT_CHARS
-    ? combined.slice(combined.length - SERVICE_EXEC_MAX_OUTPUT_CHARS)
-    : combined;
+  const normalized = (locale ?? '').trim().toLowerCase().replaceAll('_', '-');
+  if (normalized.startsWith('zh-hant') || normalized.startsWith('zh-tw') || normalized.startsWith('zh-hk') || normalized.startsWith('zh-mo')) {
+    return 'big5';
+  }
+  if (normalized.startsWith('zh')) return 'gb18030';
+  if (normalized.startsWith('ja')) return 'shift_jis';
+  if (normalized.startsWith('ko')) return 'euc-kr';
+  if (/^(ru|uk|be|bg|sr|mk)\b/.test(normalized)) return 'windows-1251';
+  if (/^(pl|cs|sk|hu|ro|hr|sl)\b/.test(normalized)) return 'windows-1250';
+  if (normalized.startsWith('tr')) return 'windows-1254';
+  if (normalized.startsWith('el')) return 'windows-1253';
+  if (normalized.startsWith('he') || normalized.startsWith('iw')) return 'windows-1255';
+  if (/^(ar|fa|ur)\b/.test(normalized)) return 'windows-1256';
+  if (normalized.startsWith('vi')) return 'windows-1258';
+  if (normalized.startsWith('th')) return 'windows-874';
+  if (/^(lt|lv|et)\b/.test(normalized)) return 'windows-1257';
+  return 'windows-1252';
 }
 
-/** Default `ServiceExec` using async `spawn` with UTF-8-safe bounded output and a hard timeout. */
+export interface DecodeServiceOutputOptions {
+  platform?: NodeJS.Platform;
+  /** Locale override used on Windows when output is not valid UTF-8 (defaults to runtime locale). */
+  locale?: string;
+  /** Explicit Windows code page override (e.g. `936` for GBK/CP936). */
+  codePage?: number;
+  /** True when leading bytes were dropped to stay within the output byte cap. */
+  truncated?: boolean;
+}
+
+/**
+ * Decode raw subprocess output bytes. On Windows, native tools such as `schtasks.exe` write to
+ * redirected pipes using the host ANSI/OEM code page (e.g. CP936/GBK on Simplified Chinese Windows)
+ * rather than UTF-8; strict UTF-8 is tried first (lossless for ASCII and UTF-8) before falling back
+ * to the Windows code page / locale encoding.
+ */
+export function decodeServiceOutput(bytes: Uint8Array, options: DecodeServiceOutputOptions = {}): string {
+  if (bytes.byteLength === 0) return '';
+  const platform = options.platform ?? process.platform;
+  if (platform !== 'win32') {
+    return new TextDecoder('utf-8').decode(bytes);
+  }
+  // When leading bytes were truncated at a fixed cap, skip up to 3 leading UTF-8 continuation bytes
+  // so valid UTF-8 output does not fail strict validation merely due to a mid-character boundary cut.
+  let utf8Start = 0;
+  if (options.truncated === true) {
+    while (utf8Start < Math.min(3, bytes.byteLength) && (bytes[utf8Start]! & 0xc0) === 0x80) {
+      utf8Start += 1;
+    }
+  }
+  const utf8View = utf8Start > 0 ? bytes.subarray(utf8Start) : bytes;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(utf8View);
+  } catch {
+    const locale = options.locale ?? Intl.DateTimeFormat().resolvedOptions().locale;
+    const encoding = resolveWindowsFallbackEncoding(locale, options.codePage);
+    return new TextDecoder(encoding).decode(bytes);
+  }
+}
+
+/**
+ * Encode rendered service definition content for writing to disk.
+ * Windows `schtasks /Create /XML` loads the XML file into a UTF-16 COM `BSTR` before MSXML parses
+ * it; emitting UTF-16 LE with BOM matches `<?xml version="1.0" encoding="UTF-16"?>` and preserves
+ * non-ASCII paths/usernames regardless of the host Windows ANSI code page.
+ */
+export function encodeServiceFileContent(platform: NodeJS.Platform, content: string): string | Uint8Array {
+  if (platform !== 'win32') return content;
+  return Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(content, 'utf16le')]);
+}
+
+interface BoundedByteBuffer {
+  chunks: Buffer[];
+  totalBytes: number;
+  truncated: boolean;
+}
+
+function appendBoundedBytes(buf: BoundedByteBuffer, chunk: Buffer): void {
+  if (chunk.byteLength === 0) return;
+  if (chunk.byteLength >= SERVICE_EXEC_MAX_OUTPUT_BYTES) {
+    buf.chunks = [chunk.subarray(chunk.byteLength - SERVICE_EXEC_MAX_OUTPUT_BYTES)];
+    buf.totalBytes = SERVICE_EXEC_MAX_OUTPUT_BYTES;
+    buf.truncated = true;
+    return;
+  }
+  buf.chunks.push(chunk);
+  buf.totalBytes += chunk.byteLength;
+  while (buf.totalBytes > SERVICE_EXEC_MAX_OUTPUT_BYTES && buf.chunks.length > 0) {
+    const excess = buf.totalBytes - SERVICE_EXEC_MAX_OUTPUT_BYTES;
+    const head = buf.chunks[0]!;
+    if (head.byteLength <= excess) {
+      buf.chunks.shift();
+      buf.totalBytes -= head.byteLength;
+    } else {
+      buf.chunks[0] = head.subarray(excess);
+      buf.totalBytes -= excess;
+    }
+    buf.truncated = true;
+  }
+}
+
+function decodeBoundedBuffer(buf: BoundedByteBuffer): string {
+  if (buf.totalBytes === 0) return '';
+  const combined = buf.chunks.length === 1 ? buf.chunks[0]! : Buffer.concat(buf.chunks, buf.totalBytes);
+  const decoded = decodeServiceOutput(combined, { truncated: buf.truncated });
+  return decoded.length > SERVICE_EXEC_MAX_OUTPUT_CHARS
+    ? decoded.slice(decoded.length - SERVICE_EXEC_MAX_OUTPUT_CHARS)
+    : decoded;
+}
+
+/** Default `ServiceExec` using async `spawn` with bounded output, Windows code-page decoding, and a hard timeout. */
 export const defaultServiceExec: ServiceExec = {
   async run(command, args) {
     return await new Promise((resolve) => {
@@ -105,22 +230,22 @@ export const defaultServiceExec: ServiceExec = {
         resolve({ code: null, stdout: '', stderr: `spawn ${command} failed: ${error instanceof Error ? error.message : String(error)}`, timedOut: false });
         return;
       }
-      let stdout = '';
-      let stderr = '';
+      const stdoutBuf: BoundedByteBuffer = { chunks: [], totalBytes: 0, truncated: false };
+      const stderrBuf: BoundedByteBuffer = { chunks: [], totalBytes: 0, truncated: false };
       let settled = false;
       let killed = false;
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => {
-        stdout = appendBoundedOutput(stdout, chunk);
+      child.stdout?.on('data', (chunk: Buffer | string) => {
+        appendBoundedBytes(stdoutBuf, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
       });
-      child.stderr?.on('data', (chunk: string) => {
-        stderr = appendBoundedOutput(stderr, chunk);
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        appendBoundedBytes(stderrBuf, typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : chunk);
       });
       const finish = (code: number | null, errorText?: string): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        const stdout = decodeBoundedBuffer(stdoutBuf);
+        const stderr = decodeBoundedBuffer(stderrBuf);
         resolve({
           code,
           stdout,
@@ -371,14 +496,16 @@ ${envBlock}  <key>RunAtLoad</key>
     const targetPath = join(home, `${profile.winTask}.xml`);
     const argumentsText = [cliEntryPath, ...profile.cliArgs].map(quoteWindowsArg).join(' ');
     const account = [process.env.USERDOMAIN, process.env.USERNAME ?? os.userInfo().username].filter(Boolean).join('\\');
-    const content = `<?xml version="1.0" encoding="UTF-8"?>
-<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${escapeXml(account)}</UserId></LogonTrigger></Triggers>
-  <Principals><Principal id="Author"><UserId>${escapeXml(account)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
-  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure></Settings>
-  <Actions Context="Author"><Exec><Command>${escapeXml(nodePath)}</Command><Arguments>${escapeXml(argumentsText)}</Arguments></Exec></Actions>
-</Task>
-`;
+    const content = [
+      '<?xml version="1.0" encoding="UTF-16"?>',
+      '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+      `  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>${escapeXml(account)}</UserId></LogonTrigger></Triggers>`,
+      `  <Principals><Principal id="Author"><UserId>${escapeXml(account)}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>`,
+      '  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure></Settings>',
+      `  <Actions Context="Author"><Exec><Command>${escapeXml(nodePath)}</Command><Arguments>${escapeXml(argumentsText)}</Arguments></Exec></Actions>`,
+      '</Task>',
+      '',
+    ].join('\r\n');
     return {
       platform: 'win32', nodePath, configPath, targetPath, content,
       installCmd: ['schtasks', '/Create', '/F', '/TN', profile.winTask, '/XML', targetPath],
@@ -728,6 +855,7 @@ export async function installOsService(
 
   const hostConfigPath = toHostFsPath(desc.configPath, desc.platform);
   const hostTargetPath = toHostFsPath(desc.targetPath, desc.platform);
+  const encodedContent = encodeServiceFileContent(desc.platform, desc.content);
 
   try {
     await fsp.mkdir(path.dirname(hostConfigPath), { recursive: true });
@@ -735,14 +863,14 @@ export async function installOsService(
     throw new Error(`failed to create service config directory (${path.dirname(desc.configPath)}): ${error instanceof Error ? error.message : String(error)}`);
   }
   try {
-    await atomicWriteFile(hostConfigPath, desc.content, { mode: 0o644 });
+    await atomicWriteFile(hostConfigPath, encodedContent, { mode: 0o644 });
   } catch (error) {
     throw new Error(`failed to write service config (${desc.configPath}): ${error instanceof Error ? error.message : String(error)}`);
   }
 
   try {
     await fsp.mkdir(path.dirname(hostTargetPath), { recursive: true });
-    await atomicWriteFile(hostTargetPath, desc.content, { mode: 0o644 });
+    await atomicWriteFile(hostTargetPath, encodedContent, { mode: 0o644 });
   } catch (error) {
     throw new Error(
       `failed to write platform service file (${desc.targetPath}): ${error instanceof Error ? error.message : String(error)}; local copy saved at ${desc.configPath}`,
