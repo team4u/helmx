@@ -165,13 +165,16 @@ export class ModalWindowRegistry {
   register(
     id: string,
     meta: ModalWindowMeta,
-    initialMode: ModalWindowRestoreMode = 'modal',
+    initialMode: ModalWindowMode = 'modal',
+    initialRestoreMode?: ModalWindowRestoreMode,
   ): void {
     const existing = this.records.get(id)
     if (existing !== undefined) {
       this.updateMeta(id, meta)
       return
     }
+    const restoreMode: ModalWindowRestoreMode =
+      initialRestoreMode ?? (initialMode === 'minimized' ? 'modal' : initialMode)
     let enteredDock = false
     if (initialMode === 'docked') {
       this.demoteOtherDocked(id)
@@ -181,7 +184,7 @@ export class ModalWindowRegistry {
       id,
       meta,
       mode: initialMode,
-      restoreMode: initialMode,
+      restoreMode,
     })
     this.commit()
     if (enteredDock && this.canDock) this.onDockActivate?.()

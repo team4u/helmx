@@ -18,6 +18,7 @@ import {
 } from './helpers/dom-harness.js'
 import {
   DEFAULT_MODAL_DOCK_RATIO,
+  KeepAliveBoundary,
   MAX_MODAL_DOCK_RATIO,
   MIN_MODAL_DOCK_RATIO,
   ModalDialog,
@@ -379,4 +380,105 @@ test('ModalDialog dockable focus lifecycle: minimize/restore, Tab trap, IME Esca
     await flushMacrotask(10)
     assert.ok(closeAutoFocusCalls >= 1)
   })
+})
+
+test('ModalDialog dockable preserves docked/fullscreen/minimized across KeepAliveBoundary hide/show and resets on true close', async () => {
+  const registry = new ModalWindowRegistry({ canDock: true })
+
+  const renderTree = (active: boolean, open: boolean) => (
+    <ModalWindowProvider registry={registry} canDock>
+      <div className="helmx-shell">
+        <KeepAliveBoundary active={active}>
+          <ModalDialog
+            open={open}
+            dockable
+            windowId="win-keepalive"
+            title="Keep-alive diff"
+            onClose={() => {}}
+          >
+            <div id="keepalive-body">Diff content</div>
+          </ModalDialog>
+        </KeepAliveBoundary>
+        <ModalDockStageSlot />
+        <ModalMinimizedBar />
+      </div>
+    </ModalWindowProvider>
+  )
+
+  await withMountedRoot(renderTree(true, true), async ({ rerender }) => {
+    // 1. Switch to docked
+    await actRender(() => registry.setMode('win-keepalive', 'docked'))
+    assert.equal(registry.getSnapshot().dockedEntry?.id, 'win-keepalive')
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null)
+
+    // 2. Simulate switching away to another workspace tab (<Activity mode="hidden">)
+    await rerender(renderTree(false, true))
+    assert.equal(registry.getSnapshot().dockedEntry, null)
+    assert.equal(registry.getSnapshot().entries.length, 0)
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
+
+    // 3. Switch back (<Activity mode="visible">): must restore docked without resetting to modal
+    await rerender(renderTree(true, true))
+    assert.equal(registry.getSnapshot().dockedEntry?.id, 'win-keepalive')
+    assert.equal(registry.getEntry('win-keepalive')?.mode, 'docked')
+    assert.ok(document.querySelector('.helmx-modal-dock-stage') !== null)
+    assert.ok(document.querySelector('[data-window-mode="docked"]') !== null)
+
+    // 4. Minimize from docked, hide tab, wake tab: stays minimized and restores back to docked
+    await actRender(() => registry.setMode('win-keepalive', 'minimized'))
+    assert.equal(registry.getEntry('win-keepalive')?.mode, 'minimized')
+    assert.equal(registry.getEntry('win-keepalive')?.restoreMode, 'docked')
+    await rerender(renderTree(false, true))
+    assert.equal(registry.getSnapshot().entries.length, 0)
+    await rerender(renderTree(true, true))
+    assert.equal(registry.getEntry('win-keepalive')?.mode, 'minimized')
+    assert.equal(registry.getEntry('win-keepalive')?.restoreMode, 'docked')
+    await actRender(() => registry.restore('win-keepalive'))
+    assert.equal(registry.getEntry('win-keepalive')?.mode, 'docked')
+
+    // 5. True close (open=false -> open=true) resets back to defaultWindowMode ('modal')
+    await rerender(renderTree(true, false))
+    assert.equal(registry.getSnapshot().entries.length, 0)
+    await rerender(renderTree(true, true))
+    assert.equal(registry.getEntry('win-keepalive')?.mode, 'modal')
+    assert.equal(registry.getSnapshot().dockedEntry, null)
+  })
+})
+
+test('ModalDialog dockable inside .helmx-right-pane disables docking and never triggers onDockActivate', async () => {
+  let dockActivateCalls = 0
+  const registry = new ModalWindowRegistry({
+    canDock: true,
+    onDockActivate: () => {
+      dockActivateCalls += 1
+    },
+  })
+
+  await withMountedRoot(
+    <ModalWindowProvider registry={registry} canDock onDockActivate={() => { dockActivateCalls += 1 }}>
+      <div className="helmx-right-pane" data-helmx-panel="split">
+        <ModalDialog
+          open
+          dockable
+          defaultWindowMode="docked"
+          windowId="win-in-split"
+          title="Split note history"
+          onClose={() => {}}
+        >
+          <div>Diff inside split pane</div>
+        </ModalDialog>
+      </div>
+      <ModalDockStageSlot />
+    </ModalWindowProvider>,
+    async () => {
+      assert.equal(dockActivateCalls, 0)
+      assert.equal(registry.getSnapshot().dockedEntry, null)
+      assert.equal(registry.getEntry('win-in-split')?.mode, 'modal')
+      assert.ok(document.querySelector('.helmx-modal-dock-stage') === null)
+      assert.ok(document.querySelector('[data-window-mode="modal"]') !== null)
+      assert.ok(
+        document.querySelector('button[aria-label="Dock to side"], button[aria-label="侧边停靠"]') === null,
+      )
+    },
+  )
 })

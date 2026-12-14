@@ -1202,6 +1202,12 @@ export interface HelmxHostAgentApi {
     requestCwd?: string
     /** 是否按上下文分叉派生规则解析（缺省 false）。 */
     fork?: boolean
+    /**
+     * 是否跳过父会话 `Profile.restrictToCwd` 校验（缺省 false，严格 fail-closed）。
+     * 仅限人类显式触发的顶层跨角色交接（如 `/handoff`、`plan_propose` 人工审批交接）使用，
+     * Agent 或受限子代理派工不得跳过。
+     */
+    ignoreParentCwdScope?: boolean
   }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }>
   /**
    * 当前进程内仍在执行的 spawn 执行事实（通用机制面）：包含每次在途

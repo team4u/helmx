@@ -85,6 +85,7 @@ import {
 } from './code-block-node-view.js'
 import { buildCodeBlockHighlightDecorations } from './code-highlight.js'
 import { createResolvedImageNodeView } from './image-node-view.js'
+import { isStrictModModifier, resolveEditorShortcutKeyLower } from './config.js'
 import {
   hasSemanticRichHtml,
   isSingleHttpUrl,
@@ -136,19 +137,19 @@ const GITHUB_ALERT_CLASSES = {
 const GITHUB_ALERT_PREFIX_RE = /^[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=[ \t]*(?:\n|$))/i
 
 const MARK_COMMAND_SPEC = {
-  bold: { markName: 'strong', cmd: toggleStrongCommand.key },
-  italic: { markName: 'emphasis', cmd: toggleEmphasisCommand.key },
-  strike: { markName: 'strike_through', cmd: toggleStrikethroughCommand.key },
-  inlineCode: { markName: 'inlineCode', cmd: toggleInlineCodeCommand.key },
+  bold: { markName: 'strong', cmd: toggleStrongCommand },
+  italic: { markName: 'emphasis', cmd: toggleEmphasisCommand },
+  strike: { markName: 'strike_through', cmd: toggleStrikethroughCommand },
+  inlineCode: { markName: 'inlineCode', cmd: toggleInlineCodeCommand },
 } as const
 
 type ListWrapKind = 'bulletList' | 'orderedList' | 'taskList' | 'blockquote'
 
-const LIST_WRAP_COMMAND_SPEC: Record<ListWrapKind, { wrapCmd: CmdKey<unknown> }> = {
-  bulletList: { wrapCmd: wrapInBulletListCommand.key },
-  orderedList: { wrapCmd: wrapInOrderedListCommand.key },
-  taskList: { wrapCmd: wrapInBulletListCommand.key },
-  blockquote: { wrapCmd: wrapInBlockquoteCommand.key },
+const LIST_WRAP_COMMAND_SPEC: Record<ListWrapKind, { wrapCmd: { key: CmdKey<unknown> } }> = {
+  bulletList: { wrapCmd: wrapInBulletListCommand },
+  orderedList: { wrapCmd: wrapInOrderedListCommand },
+  taskList: { wrapCmd: wrapInBulletListCommand },
+  blockquote: { wrapCmd: wrapInBlockquoteCommand },
 }
 
 export const EMPTY_ACTIVE_STATE: MarkdownEditorActiveState = Object.freeze({
@@ -601,6 +602,7 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     toggleBulletList: noop,
     toggleOrderedList: noop,
     toggleTaskList: noop,
+    toggleTaskItemChecked: () => false,
     toggleBlockquote: noop,
     insertHr: noop,
     setLink: noop,
@@ -804,6 +806,7 @@ export async function createMarkdownWysiwygEditor(
   }
 
   let editor: Editor | null = null
+  let liveInstance: MarkdownWysiwygEditorInstance | null = null
   const activeNodeViewCleanups = new Set<() => void>()
   const activeCodeBlockControllers = new Set<CodeBlockNodeViewController>()
   const previewSlotsById = new Map<string, CodeBlockPreviewSlot>()
@@ -883,6 +886,7 @@ export async function createMarkdownWysiwygEditor(
     if (cleanedUp) return
     cleanedUp = true
     destroyed = true
+    liveInstance = null
     options.signal?.removeEventListener('abort', onAbort)
     flushNodeViewCleanups()
     mountEl.remove()
@@ -960,6 +964,21 @@ export async function createMarkdownWysiwygEditor(
     buildGitHubAlertDecorations,
   )
 
+  const toggleTaskItemCheckedInView = (view: EditorView): boolean => {
+    if (!editable) return false
+    const { state } = view
+    const { $from } = state.selection
+    for (let depth = $from.depth; depth >= 1; depth -= 1) {
+      const node = $from.node(depth)
+      if (node.type.name === 'list_item' && node.attrs.checked !== null && node.attrs.checked !== undefined) {
+        const itemPos = $from.before(depth)
+        view.dispatch(state.tr.setNodeAttribute(itemPos, 'checked', !node.attrs.checked))
+        return true
+      }
+    }
+    return false
+  }
+
   const interactionPlugin = $prose(
     () =>
       new Plugin({
@@ -1019,7 +1038,9 @@ export async function createMarkdownWysiwygEditor(
           },
           handleKeyDown: (view, event) => {
             if (destroyed) return false
-            if (event.isComposing || event.keyCode === 229) return false
+            if (event.isComposing) return false
+            const hasModifier = event.ctrlKey || event.metaKey || event.altKey
+            if (event.keyCode === 229 && !hasModifier) return false
 
             if (options.onKeyDown !== undefined) {
               const ctx = computeCursorContext(view.state)
@@ -1029,12 +1050,42 @@ export async function createMarkdownWysiwygEditor(
               }
             }
 
-            if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 's') {
+            const keyLower = resolveEditorShortcutKeyLower(event)
+            if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && keyLower === 's') {
               if (options.onSave !== undefined) {
                 event.preventDefault()
                 event.stopPropagation()
                 options.onSave()
                 return true
+              }
+            }
+
+            if (editable && isStrictModModifier(event)) {
+              const inCodeBlock = findEnclosingNodeDepth(view.state, 'code_block') !== -1
+              if (!inCodeBlock) {
+                if (event.shiftKey && !event.altKey && keyLower === 'k' && options.onRequestLinkPopover !== undefined) {
+                  const handled = options.onRequestLinkPopover()
+                  if (handled !== false) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    return true
+                  }
+                }
+
+                if (event.altKey && !event.shiftKey && (keyLower === '9' || event.code === 'Digit9') && liveInstance !== null) {
+                  event.preventDefault()
+                  event.stopPropagation()
+                  liveInstance.toggleTaskList()
+                  return true
+                }
+
+                if (event.shiftKey && !event.altKey && event.key === 'Enter') {
+                  if (toggleTaskItemCheckedInView(view)) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    return true
+                  }
+                }
               }
             }
 
@@ -1315,13 +1366,13 @@ export async function createMarkdownWysiwygEditor(
     }
 
     const toggleListOrQuote = (kind: ListWrapKind): void => {
-      const { wrapCmd } = LIST_WRAP_COMMAND_SPEC[kind]
+      const wrapCmdKey = LIST_WRAP_COMMAND_SPEC[kind].wrapCmd.key
       runEditorAction((view, ctx) => {
         if (kind === 'blockquote') {
           if (findEnclosingNodeDepth(view.state, 'blockquote') !== -1) {
             lift(view.state, view.dispatch)
           } else {
-            ctx.get(commandsCtx).call(wrapCmd)
+            ctx.get(commandsCtx).call(wrapCmdKey)
           }
           return
         }
@@ -1339,7 +1390,7 @@ export async function createMarkdownWysiwygEditor(
               view.dispatch(view.state.tr.setNodeMarkup(pos, bulletListSchema.type(ctx)))
             }
           } else {
-            ctx.get(commandsCtx).call(wrapCmd)
+            ctx.get(commandsCtx).call(wrapCmdKey)
           }
           return
         }
@@ -1360,7 +1411,7 @@ export async function createMarkdownWysiwygEditor(
               view.dispatch(tr)
             }
           } else {
-            ctx.get(commandsCtx).call(wrapCmd)
+            ctx.get(commandsCtx).call(wrapCmdKey)
           }
           return
         }
@@ -1383,7 +1434,7 @@ export async function createMarkdownWysiwygEditor(
           setTaskCheckedInCurrentList(view, false)
           return
         }
-        if (ctx.get(commandsCtx).call(wrapCmd)) {
+        if (ctx.get(commandsCtx).call(wrapCmdKey)) {
           setTaskCheckedInCurrentList(view, false)
         }
       })
@@ -1399,10 +1450,10 @@ export async function createMarkdownWysiwygEditor(
           }
         })
       },
-      toggleBold: () => runMilkdownCommand(MARK_COMMAND_SPEC.bold.cmd),
-      toggleItalic: () => runMilkdownCommand(MARK_COMMAND_SPEC.italic.cmd),
-      toggleStrike: () => runMilkdownCommand(MARK_COMMAND_SPEC.strike.cmd),
-      toggleInlineCode: () => runMilkdownCommand(MARK_COMMAND_SPEC.inlineCode.cmd),
+      toggleBold: () => runMilkdownCommand(MARK_COMMAND_SPEC.bold.cmd.key),
+      toggleItalic: () => runMilkdownCommand(MARK_COMMAND_SPEC.italic.cmd.key),
+      toggleStrike: () => runMilkdownCommand(MARK_COMMAND_SPEC.strike.cmd.key),
+      toggleInlineCode: () => runMilkdownCommand(MARK_COMMAND_SPEC.inlineCode.cmd.key),
       insertCodeBlock(language = '') {
         runEditorAction((view, ctx) => {
           if (computeActiveState(view.state).codeBlock) {
@@ -1455,6 +1506,13 @@ export async function createMarkdownWysiwygEditor(
       toggleBulletList: () => toggleListOrQuote('bulletList'),
       toggleOrderedList: () => toggleListOrQuote('orderedList'),
       toggleTaskList: () => toggleListOrQuote('taskList'),
+      toggleTaskItemChecked() {
+        let toggled = false
+        runEditorAction((view) => {
+          toggled = toggleTaskItemCheckedInView(view)
+        })
+        return toggled
+      },
       toggleBlockquote: () => toggleListOrQuote('blockquote'),
       insertHr: () => runMilkdownCommand(insertHrCommand.key),
       setLink(href) {
@@ -1746,6 +1804,7 @@ export async function createMarkdownWysiwygEditor(
       },
     }
 
+    liveInstance = instance
     emitSelectionAndCursor()
     return instance
   } catch (err) {

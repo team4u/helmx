@@ -222,14 +222,16 @@ export class RuntimeAgentSpawn {
 
   /**
    * Shared `Profile.restrictToCwd` boundary guard used by both `assertSpawnCwdScope` (at `spawnAgent`
-   * entry before hooks) and `resolveSpawnTarget` (ensuring remote `profile.nodeId`, explicit `requestNodeId`,
-   * and explicit `requestCwd` are enforced consistently across both entrypoints).
+   * entry before hooks) and `resolveSpawnTarget` (ensuring remote `profile.nodeId`, out-of-workspace
+   * `profile.cwd`, explicit `requestNodeId`, and explicit `requestCwd` are enforced consistently across
+   * both entrypoints).
    */
   private assertParentCwdScopeViolations(options: {
     parentConversationId: number
     parentNodeId?: string
     parentCwd?: string
     profileNodeId?: string
+    profileCwd?: string
     forkSameProfile: boolean
     requestNodeId?: string
     requestCwd?: string
@@ -265,16 +267,27 @@ export class RuntimeAgentSpawn {
         },
       )
     }
-    if (options.requestCwd !== undefined && options.parentCwd !== undefined) {
+    const trimmedProfileCwd = options.profileCwd?.trim()
+    const usableProfileCwd =
+      options.forkSameProfile !== true &&
+      trimmedProfileCwd !== undefined &&
+      trimmedProfileCwd !== '' &&
+      (options.profileNodeId === undefined || options.profileNodeId === effectiveNodeId)
+        ? trimmedProfileCwd
+        : undefined
+    const targetCwd = options.requestCwd ?? usableProfileCwd
+    if (targetCwd !== undefined && options.parentCwd !== undefined) {
       const parentPlatform = resolveTargetPlatform(
         parentNodeId,
         trustedPlatformFromEnvFabric(this.deps.envFabric),
       )
-      const violation = cwdScopeViolationText(options.requestCwd, options.parentCwd, parentPlatform)
+      const violation = cwdScopeViolationText(targetCwd, options.parentCwd, parentPlatform, { allowRoot: true })
       if (violation !== undefined) {
         throw new HelmxError('path_outside_workspace', violation, 403, {
           parentConversationId: options.parentConversationId,
-          requestedCwd: options.requestCwd,
+          ...(options.requestCwd !== undefined
+            ? { requestedCwd: options.requestCwd }
+            : { profileCwd: targetCwd }),
           parentCwd: options.parentCwd,
         })
       }
@@ -283,8 +296,9 @@ export class RuntimeAgentSpawn {
 
   /**
    * `Profile.restrictToCwd` guardrail at the spawn entry: when the parent conversation's Profile restricts
-   * to its cwd, both explicit `request.nodeId` / remote `profile.nodeId` and explicit `request.cwd` must stay
-   * within the parent's node and working directory before `agent_spawn` hooks execute.
+   * to its cwd, both explicit `request.nodeId` / remote `profile.nodeId` and effective cwd (`request.cwd`
+   * or same-node `profile.cwd`) must stay within the parent's node and working directory before
+   * `agent_spawn` hooks execute.
    */
   private async assertSpawnCwdScope(request: AgentSpawnRequest): Promise<void> {
     if (
@@ -302,7 +316,7 @@ export class RuntimeAgentSpawn {
     const profile =
       request.reattach === undefined &&
       request.resume === undefined &&
-      request.nodeId === undefined &&
+      (request.nodeId === undefined || request.cwd === undefined) &&
       !profileId.includes(':') &&
       typeof this.deps.conversations?.readProfile === 'function'
         ? await this.deps.conversations.readProfile(profileId)
@@ -312,6 +326,7 @@ export class RuntimeAgentSpawn {
       parentNodeId: parent.nodeId,
       parentCwd: parent.cwd,
       profileNodeId: profile?.nodeId,
+      profileCwd: profile?.cwd,
       forkSameProfile,
       requestNodeId: request.nodeId,
       requestCwd: request.cwd,
@@ -606,6 +621,7 @@ export class RuntimeAgentSpawn {
     requestNodeId?: string
     requestCwd?: string
     fork?: boolean
+    ignoreParentCwdScope?: boolean
   }): Promise<{ nodeId: string; sourceCwd: string; parentCwd: string | undefined }> {
     if (input.requestNodeId !== undefined && !isValidNodeId(input.requestNodeId)) {
       throw new HelmxError(
@@ -628,6 +644,7 @@ export class RuntimeAgentSpawn {
       throw new HelmxError('not_found', `agentType '${profileId}' is not a registered Profile (profiles/${profileId} not found)`, 404)
     }
     if (
+      input.ignoreParentCwdScope !== true &&
       this.deps.toolDeps.restrictToCwdOf !== undefined &&
       (await this.deps.toolDeps.restrictToCwdOf(input.parentConversationId))
     ) {
@@ -636,6 +653,7 @@ export class RuntimeAgentSpawn {
         parentNodeId: parent.nodeId,
         parentCwd: parent.cwd,
         profileNodeId: profile?.nodeId,
+        profileCwd: profile?.cwd,
         forkSameProfile,
         requestNodeId: input.requestNodeId,
         requestCwd: input.requestCwd,

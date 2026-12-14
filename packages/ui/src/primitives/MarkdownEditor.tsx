@@ -55,9 +55,13 @@ import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 import {
   MARKDOWN_EDITOR_COPY,
   MARKDOWN_TOOLBAR_GROUPS,
+  MARKDOWN_TOOLBAR_LINK_SHORTCUT,
   buildPresetQuickToken,
   filterTemplateSlotPresets,
+  formatMarkdownToolbarTooltip,
   hasTrailingDoubleBraceTrigger,
+  isStrictModModifier,
+  resolveEditorShortcutKeyLower,
 } from './markdown-editor/config.js'
 import { useMarkdownEditorHost } from './markdown-editor/host-context.js'
 import {
@@ -419,6 +423,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
     editorLoadingRef.current = editorLoading
     const canEditRef = useRef(canEdit)
     canEditRef.current = canEdit
+    const showToolbarRef = useRef(showToolbar)
+    showToolbarRef.current = showToolbar
+    const linkOpenRef = useRef(linkOpen)
+    linkOpenRef.current = linkOpen
     const onChangeRef = useRef(onChange)
     onChangeRef.current = onChange
     const onModeChangeRef = useRef(onModeChange)
@@ -1058,6 +1066,22 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                 setCodeLangPicker(req)
               }
             },
+            onRequestLinkPopover: () => {
+              if (
+                abortController.signal.aborted ||
+                !canEditRef.current ||
+                !showToolbarRef.current ||
+                effectiveModeRef.current !== 'wysiwyg'
+              ) {
+                return false
+              }
+              const nextOpen = !linkOpenRef.current
+              setLinkOpen(nextOpen)
+              if (nextOpen) {
+                setLinkDraft(editorRef.current?.getActiveState().linkHref ?? '')
+              }
+              return true
+            },
             onUserMarkdownChange: (nextBody) => {
               if (abortController.signal.aborted) return
               bodyValueRef.current = nextBody
@@ -1363,11 +1387,19 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
 
     const handleLinkKeyDown = useCallback(
       (event: ReactKeyboardEvent<HTMLInputElement>): void => {
+        if (event.nativeEvent.isComposing) return
         if (event.key === 'Enter') {
           event.preventDefault()
           applyLink()
-        } else if (event.key === 'Escape') {
+        } else if (
+          event.key === 'Escape' ||
+          (isStrictModModifier(event) &&
+            event.shiftKey &&
+            !event.altKey &&
+            resolveEditorShortcutKeyLower(event) === 'k')
+        ) {
           event.preventDefault()
+          event.stopPropagation()
           setLinkOpen(false)
           editorRef.current?.focus()
         }
@@ -1575,6 +1607,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                                     variant="ghost"
                                     size="xs"
                                     label={t(MARKDOWN_EDITOR_COPY.link)}
+                                    title={formatMarkdownToolbarTooltip(
+                                      t(MARKDOWN_EDITOR_COPY.link),
+                                      MARKDOWN_TOOLBAR_LINK_SHORTCUT,
+                                    )}
                                     active={activeState.linkHref !== null}
                                     disabled={toolbarDisabled}
                                     icon="link"
@@ -1586,6 +1622,10 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                                     align="start"
                                     sideOffset={6}
                                     className="helmx-md-link-popover"
+                                    onCloseAutoFocus={(event) => {
+                                      event.preventDefault()
+                                      editorRef.current?.focus()
+                                    }}
                                   >
                                     <label className="helmx-md-link-label" htmlFor={linkInputId}>
                                       {t(MARKDOWN_EDITOR_COPY.linkUrlLabel)}
@@ -1629,12 +1669,14 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
                               />
                             ) : null
                           }
+                          const itemLabel = t(MARKDOWN_EDITOR_COPY[item.labelKey])
                           return (
                             <IconButton
                               key={item.id}
                               variant="ghost"
                               size="xs"
-                              label={t(MARKDOWN_EDITOR_COPY[item.labelKey])}
+                              label={itemLabel}
+                              title={formatMarkdownToolbarTooltip(itemLabel, item.shortcut)}
                               active={item.isActive?.(activeState)}
                               disabled={toolbarDisabled}
                               icon={item.icon}

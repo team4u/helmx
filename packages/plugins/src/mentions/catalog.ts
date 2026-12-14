@@ -113,8 +113,9 @@ export function renderProfileCatalogSection(
     '<available_profiles>',
     '可 @点名 协作的角色（@<id> 是文本约定，引用或代码中的 @ 非派工）：',
     ...lines,
-    `- 委派时用 ${tools} 的 ${profileParamHint} 指定 Profile id；不自动读取对方 SYSTEM/MEMORY 全文或本会话全部历史，仅按需转述上下文与当前会话有权使用的产物。`,
-    '- 不同 node/cwd 没有自动文件同步（执行位置见 at，缺省继承当前会话）。',
+    `- 委派子任务并等待回传时，用 ${tools} 的 ${profileParamHint} 指定 Profile id；不自动读取对方 SYSTEM/MEMORY 全文或本会话全部历史，仅按需转述上下文与当前会话有权使用的产物。`,
+    '- 勿用子代理替代整会话交接：若用户要求把当前对话 handoff / 交接给另一角色独立接管，先通过 load_skill 加载对应交接技能，或在受限时提示用户直接使用斜杠交接命令。',
+    '- 不同 node/cwd 没有自动文件同步（执行位置见 at，缺省继承当前会话）；受限会话（restrictToCwd）下子代理不得越出当前会话节点与工作目录。',
     '</available_profiles>',
   ].join('\n')
 }

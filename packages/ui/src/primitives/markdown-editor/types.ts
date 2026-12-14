@@ -117,6 +117,7 @@ export interface MarkdownWysiwygEditorOptions {
   onCursorContextChange?: (ctx: MarkdownEditorCursorContext) => void
   onKeyDown?: (event: KeyboardEvent, ctx: MarkdownEditorCursorContext) => boolean | void
   onRequestCodeLanguagePicker?: (req: CodeLanguagePickerRequest) => void
+  onRequestLinkPopover?: () => boolean | void
   onSave?: () => void
   onLinkClick?: (href: string, event: MouseEvent) => void
   resolveImageSrc?: (src: string, signal: AbortSignal) => Promise<MarkdownEditorResolvedImage | null>
@@ -148,6 +149,7 @@ export interface MarkdownWysiwygEditorInstance {
   toggleBulletList: () => void
   toggleOrderedList: () => void
   toggleTaskList: () => void
+  toggleTaskItemChecked: () => boolean
   toggleBlockquote: () => void
   insertHr: () => void
   setLink: (href: string) => void

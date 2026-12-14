@@ -1,6 +1,6 @@
 /**
- * Pure reading-selection line-range locator, Markdown quote formatter, and
- * lightweight deterministic line diff for `builtin:notes` Knowledge Hub widgets.
+ * Pure reading-selection line-range locator and Markdown quote formatter for
+ * `builtin:notes` Knowledge Hub widgets.
  *
  * Honesty contract for `locateSelectionLineRange`:
  * - Line numbers are 1-based against `rawContent` so `#L<start>-L<end>` matches
@@ -28,11 +28,6 @@ export type SelectionLineRangeResult =
       /** Trimmed excerpt text used as an honest fallback when range is ambiguous or absent. */
       excerpt: string
     }
-
-export interface TextDiffLine {
-  kind: 'context' | 'add' | 'remove'
-  text: string
-}
 
 /**
  * Strip simple block prefixes and inline Markdown markers from a single line
@@ -227,102 +222,4 @@ export function formatSelectionQuote(selectedText: string, sourceLabel?: string)
     return `${quoted}\n\n— ${sourceLabel.trim()}`
   }
   return quoted
-}
-
-const MAX_LCS_CELLS = 160_000
-
-/**
- * Lightweight, deterministic line-by-line diff (prefix/suffix trim + LCS DP)
- * shared by `SelectionRewriteCard` and `NoteHistoryDrawer`.
- */
-export function computeTextLineDiff(before: string, after: string): TextDiffLine[] {
-  if (before === after) {
-    if (before === '') return []
-    return before.split(/\r?\n/).map((text) => ({ kind: 'context', text }))
-  }
-
-  const a = before === '' ? [] : before.split(/\r?\n/)
-  const b = after === '' ? [] : after.split(/\r?\n/)
-
-  let prefix = 0
-  while (prefix < a.length && prefix < b.length && a[prefix] === b[prefix]) {
-    prefix += 1
-  }
-
-  let suffix = 0
-  while (
-    suffix < a.length - prefix &&
-    suffix < b.length - prefix &&
-    a[a.length - 1 - suffix] === b[b.length - 1 - suffix]
-  ) {
-    suffix += 1
-  }
-
-  const midA = a.slice(prefix, a.length - suffix)
-  const midB = b.slice(prefix, b.length - suffix)
-  const result: TextDiffLine[] = []
-
-  for (let i = 0; i < prefix; i += 1) {
-    result.push({ kind: 'context', text: a[i]! })
-  }
-
-  const m = midA.length
-  const n = midB.length
-
-  if (m === 0) {
-    for (const line of midB) result.push({ kind: 'add', text: line })
-  } else if (n === 0) {
-    for (const line of midA) result.push({ kind: 'remove', text: line })
-  } else if (m * n > MAX_LCS_CELLS) {
-    // Bounded fallback for very large middle regions so UI never stalls.
-    for (const line of midA) result.push({ kind: 'remove', text: line })
-    for (const line of midB) result.push({ kind: 'add', text: line })
-  } else {
-    const cols = n + 1
-    const dp = new Uint32Array((m + 1) * cols)
-    for (let i = m - 1; i >= 0; i -= 1) {
-      const rowOffset = i * cols
-      const nextRowOffset = (i + 1) * cols
-      const lineA = midA[i]!
-      for (let j = n - 1; j >= 0; j -= 1) {
-        if (lineA === midB[j]) {
-          dp[rowOffset + j] = dp[nextRowOffset + j + 1]! + 1
-        } else {
-          const down = dp[nextRowOffset + j]!
-          const right = dp[rowOffset + j + 1]!
-          dp[rowOffset + j] = down >= right ? down : right
-        }
-      }
-    }
-
-    let i = 0
-    let j = 0
-    while (i < m && j < n) {
-      if (midA[i] === midB[j]) {
-        result.push({ kind: 'context', text: midA[i]! })
-        i += 1
-        j += 1
-      } else if (dp[(i + 1) * cols + j]! >= dp[i * cols + j + 1]!) {
-        result.push({ kind: 'remove', text: midA[i]! })
-        i += 1
-      } else {
-        result.push({ kind: 'add', text: midB[j]! })
-        j += 1
-      }
-    }
-    while (i < m) {
-      result.push({ kind: 'remove', text: midA[i]! })
-      i += 1
-    }
-    while (j < n) {
-      result.push({ kind: 'add', text: midB[j]! })
-      j += 1
-    }
-  }
-
-  for (let i = a.length - suffix; i < a.length; i += 1) {
-    result.push({ kind: 'context', text: a[i]! })
-  }
-
-  return result
 }

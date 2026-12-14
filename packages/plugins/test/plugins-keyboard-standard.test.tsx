@@ -570,7 +570,7 @@ describe('builtin:terminal keyboard standard', () => {
 })
 
 describe('builtin:notes keyboard standard', () => {
-  test('notes.ts declares screen-scoped N/E/A commands while keeping create-note global', () => {
+  test('notes.ts declares screen-scoped N/E/A/H commands while keeping create-note global', () => {
     const commands = collectRegisteredCommands(createNotesPlugin)
     const globalCreate = commands.find((c) => c['id'] === 'create-note')
     assert.ok(globalCreate !== undefined)
@@ -580,6 +580,7 @@ describe('builtin:notes keyboard standard', () => {
       ['new-note', 'N'],
       ['edit-note', 'E'],
       ['ask-ai-note', 'A'],
+      ['note-history', 'H'],
     ] as const) {
       const cmd = commands.find((c) => c['id'] === id)
       assert.ok(cmd !== undefined, `notes command ${id} must exist`)

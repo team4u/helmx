@@ -144,7 +144,9 @@ export const hasNonModelPickerDialogOpen = (): boolean =>
 export const hasNonProfilePickerDialogOpen = (): boolean =>
   hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.agent-standby-profile-popover)')
 export const hasNonOutlinePopoverDialogOpen = (): boolean =>
-  hasVisibleOverlay('[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not(.right-stage-overlay-dialog)')
+  hasVisibleOverlay(
+    '[role="alertdialog"], [role="dialog"]:not(.conversation-outline-popover):not([data-helmx-outline-popover="true"]):not(.right-stage-overlay-dialog)',
+  )
 export const hasNonActivityOverlayDialogOpen = (): boolean =>
   hasVisibleOverlay(
     '[role="alertdialog"], [role="dialog"]:not(.helmx-tab-switcher):not(.right-stage-overlay-dialog)',

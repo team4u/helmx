@@ -595,4 +595,59 @@ describe('notes-outline-jump', () => {
       },
     )
   })
+
+  test('responds to host toggle-outline (Mod+G) shortcut for owning panel, claims cancelable event, and stamps outline popover attribute', async () => {
+    const headings: HeadingItem[] = [
+      { id: 'intro', level: 2, text: 'Intro', line: 1 },
+      { id: 'details', level: 2, text: 'Details', line: 5 },
+    ]
+    await withMountedRoot(
+      e(
+        'div',
+        { 'data-helmx-panel': 'primary' },
+        e(mods.NoteOutlinePopover, {
+          headings,
+          documentTitle: 'Shortcut Note',
+          locale: 'en',
+          portalContainer: document.body,
+        }),
+      ),
+      async ({ host }) => {
+        const trigger = getTrigger(host)
+        assert.ok(trigger.title.includes('G'))
+
+        const wrongPanelEv = new CustomEvent('helmx:shortcut', {
+          detail: { action: 'toggle-outline', panel: 'split' },
+          cancelable: true,
+        })
+        await act(async () => {
+          window.dispatchEvent(wrongPanelEv)
+        })
+        assert.equal(wrongPanelEv.defaultPrevented, false)
+        assert.ok(document.body.querySelector('.notes-outline-popover') === null)
+
+        const openEv = new CustomEvent('helmx:shortcut', {
+          detail: { action: 'toggle-outline', panel: 'primary' },
+          cancelable: true,
+        })
+        await act(async () => {
+          window.dispatchEvent(openEv)
+        })
+        assert.equal(openEv.defaultPrevented, true)
+        const popover = document.body.querySelector<HTMLElement>('.notes-outline-popover')
+        assert.ok(popover !== null)
+        assert.equal(popover.getAttribute('data-helmx-outline-popover'), 'true')
+
+        const closeEv = new CustomEvent('helmx:shortcut', {
+          detail: { action: 'toggle-outline', panel: 'primary' },
+          cancelable: true,
+        })
+        await act(async () => {
+          window.dispatchEvent(closeEv)
+        })
+        assert.equal(closeEv.defaultPrevented, true)
+        assert.ok(document.body.querySelector('.notes-outline-popover') === null)
+      },
+    )
+  })
 })

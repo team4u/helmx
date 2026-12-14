@@ -47,7 +47,7 @@ import {
 } from './NoteLinkCompleter.tsx'
 import { SelectionRewriteCard, type SelectionRewritePresetId } from './SelectionRewriteCard.tsx'
 import { NOTES_DEFAULT_VAULT_ID, buildClientNoteMarkdownLink, getNoteBasenameTitle } from './models.ts'
-import { isModEnterKey, isPlainEscapeKey } from './shortcuts.ts'
+import { isModEnterKey, isModShiftRewriteKey, isPlainEscapeKey } from './shortcuts.ts'
 
 export interface NoteRewriteRequest {
   text: string
@@ -508,10 +508,11 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
         }
         return true
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r') {
-        if (openRewriteForCurrentSelection()) {
+      if (isModShiftRewriteKey(event)) {
+        if (latestRef.current.props.onRewriteSelection !== undefined) {
           event.preventDefault()
           event.stopPropagation()
+          openRewriteForCurrentSelection()
           return true
         }
       }
