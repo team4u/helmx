@@ -114,6 +114,15 @@ test('Sidebar 空间切换：从会话栏打开总览，切换空间后按工作
 
   const body = document.body
   assert.ok(body.querySelector('.activity-rail') && body.querySelector('.sidebar-overview-group'))
+  const railSearchBtn = body.querySelector<HTMLButtonElement>('.activity-rail button.rail-search-btn')
+  assert.ok(railSearchBtn !== null, 'global search button should live in ActivityRail')
+  assert.ok(
+    body.querySelector('.sidebar-header button[aria-label*="search"], .sidebar-header button[aria-label*="搜索"]') === null,
+    'global search button should not render inside contextual sidebar-header',
+  )
+  await actClick(railSearchBtn)
+  assert.deepEqual(store.getActiveModal(), { kind: 'command-palette' })
+  store.actions.setActiveModal(null)
   const overview = body.querySelector<HTMLButtonElement>('button[aria-label="Conversation overview"]')!
   assert.ok(!body.textContent!.includes('Herdr 终端'))
   await actClick(overview)
