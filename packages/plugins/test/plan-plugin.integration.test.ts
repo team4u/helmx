@@ -15,6 +15,8 @@
  * - T8: spawned `subagent` reads approved `plan-v1.md` via `read_artifact`; deleting parent cleans KV/sessionDoc/badges.
  */
 import assert from 'node:assert/strict'
+import { mkdirSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterAll, beforeAll, test } from 'vitest'
 import { fauxAssistantMessage, fauxToolCall, type FauxResponseStep } from '@earendil-works/pi-ai/providers/faux'
 import { getCurrentTools } from '@earendil-works/pi-ai/utils/transcript'
@@ -1534,5 +1536,132 @@ test('T9: cross-profile approve_handoff and standalone builtin:plan.handoff rout
     await kernel.models.setDisabledModels('faux', [])
     await kernel.plugins.setConfig(PLAN_PLUGIN_ID, { executionModel: '' })
     await kernel.profiles.delete('remote-offline').catch(() => {})
+  }
+})
+
+test('T10: Profile.restrictToCwd blocks agent/process handoff to outside profile while allowing human /handoff and plan_propose approval', async () => {
+  const { kernel } = sharedEnv.app
+  const restrictedDir = join(sharedEnv.dataDir, 'restricted-notes')
+  const projectDir = join(sharedEnv.dataDir, 'external-project')
+  mkdirSync(restrictedDir, { recursive: true })
+  mkdirSync(projectDir, { recursive: true })
+
+  await kernel.profiles.save({
+    id: 'restricted-notes',
+    name: 'Restricted Notes',
+    cwd: restrictedDir,
+    restrictToCwd: true,
+    system: 'Restricted notes profile.',
+  })
+  await kernel.profiles.save({
+    id: 'external-coder',
+    name: 'External Coder',
+    cwd: projectDir,
+    system: 'External project coder profile.',
+  })
+
+  try {
+    const sourceConv = await kernel.conversations.createConversation({
+      title: 'Restricted source',
+      profileId: 'restricted-notes',
+      cwd: restrictedDir,
+    })
+    sharedEnv.faux.setResponses([fauxAssistantMessage('Captured notes about the bug.')])
+    await kernel.conversations.submitInput(sourceConv.id, 'Log bug context')
+    await kernel.conversations.waitForIdle(sourceConv.id)
+
+    const countBefore = kernel.conversations.listConversations({}).length
+
+    // 1) Agent run_action handoff from restricted profile to outside profile -> 403 path_outside_workspace + /handoff hint
+    await assert.rejects(
+      () =>
+        kernel.plugins.invokeAction(
+          PLAN_PLUGIN_ID,
+          PLAN_ACTION_HANDOFF,
+          { profileId: 'external-coder', note: 'Fix bug' },
+          { conversationId: sourceConv.id },
+          { surface: 'run_action' },
+        ),
+      (err: unknown) =>
+        err instanceof HelmxError &&
+        err.code === 'path_outside_workspace' &&
+        err.status === 403 &&
+        err.message.includes('/handoff @external-coder'),
+    )
+    // 2) Process-token HTTP handoff from restricted profile -> 403 path_outside_workspace
+    await assert.rejects(
+      () =>
+        kernel.plugins.invokeAction(
+          PLAN_PLUGIN_ID,
+          PLAN_ACTION_HANDOFF,
+          { conversationId: sourceConv.id, profileId: 'external-coder', note: 'Fix bug' },
+          { conversationId: sourceConv.id },
+          { surface: 'http', authKind: 'process' },
+        ),
+      (err: unknown) => err instanceof HelmxError && err.code === 'path_outside_workspace' && err.status === 403,
+    )
+    assert.equal(kernel.conversations.listConversations({}).length, countBefore, 'rejected agent/process handoffs create zero conversations')
+
+    // 3) Human Web UI /handoff (authKind: 'user') succeeds even when source profile sets restrictToCwd: true
+    const humanHandoffReqs: CapturedTurnRequest[] = []
+    sharedEnv.faux.setResponses([captureRequest(humanHandoffReqs, 'External coder took over.')])
+    const humanRes = (await kernel.plugins.invokeAction(
+      PLAN_PLUGIN_ID,
+      PLAN_ACTION_HANDOFF,
+      { conversationId: sourceConv.id, args: '@external-coder Take over fix' },
+      { conversationId: sourceConv.id },
+      { surface: 'http', authKind: 'user' },
+    )) as PlanHandoffResult
+    await kernel.conversations.waitForIdle(humanRes.conversationId)
+    assert.equal(humanRes.profileId, 'external-coder')
+    assert.equal(humanRes.cwd, projectDir)
+    assert.equal(humanHandoffReqs.length, 1)
+
+    // 4) Human plan_propose approve_handoff to outside profile also succeeds from a restrictToCwd source profile
+    const planSource = await kernel.conversations.createConversation({
+      title: 'Restricted plan source',
+      profileId: 'restricted-notes',
+      cwd: restrictedDir,
+    })
+    await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'set_mode', { conversationId: planSource.id, mode: 'planning' })
+    const proposeReqs: CapturedTurnRequest[] = []
+    sharedEnv.faux.setResponses([
+      () =>
+        fauxAssistantMessage(
+          [fauxToolCall(PLAN_TOOL_SAVE, { title: 'Cross-dir Fix', markdown: '## Goal\nFix issue in external project.' })],
+          { stopReason: 'toolUse' },
+        ),
+      () =>
+        fauxAssistantMessage([fauxToolCall(PLAN_TOOL_PROPOSE, { summary: 'Approve cross-profile handoff.' })], {
+          stopReason: 'toolUse',
+        }),
+      captureRequest(proposeReqs, 'Plan handed off.'),
+      captureRequest(proposeReqs, 'Executing approved plan in external project.'),
+    ])
+    await kernel.conversations.submitInput(planSource.id, 'Draft and propose fix')
+    await waitFor(() => kernel.asks.listPendingByConversation(planSource.id).length === 1, { timeoutMs: 10_000 })
+    const ask = kernel.asks.listPendingByConversation(planSource.id)[0]!
+    await kernel.asks.answerAsk(
+      ask.id,
+      {
+        decision: 'approve_handoff',
+        executionProfileId: 'external-coder',
+        feedback: 'Run full test suite',
+      },
+      ask.expectedStateSeq,
+    )
+    await kernel.conversations.waitForIdle(planSource.id)
+    const view = (await kernel.plugins.invokeAction(PLAN_PLUGIN_ID, 'get', {
+      conversationId: planSource.id,
+    })) as PlanSessionView
+    assert.ok(view.approved?.handoffConversationId !== undefined)
+    await kernel.conversations.waitForIdle(view.approved!.handoffConversationId!)
+    const targetConv = kernel.conversations.getConversation(view.approved!.handoffConversationId!)
+    assert.equal(targetConv.profileId, 'external-coder')
+    assert.equal(targetConv.cwd, projectDir)
+    assert.equal(targetConv.ownedBy, 'human')
+  } finally {
+    await kernel.profiles.delete('restricted-notes').catch(() => {})
+    await kernel.profiles.delete('external-coder').catch(() => {})
   }
 })

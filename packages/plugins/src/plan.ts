@@ -287,6 +287,10 @@ export function createPlanPlugin(options: PlanPluginOptions = {}): PluginDefinit
             state,
             sourceConversationId: resolveTargetConversationId(input.conversationId, context),
             input,
+            // Human UI/CLI (`authKind === 'user'`) or unbound host callers are never blocked by source
+            // Profile.restrictToCwd; agent `run_action` and process-token callers remain strictly guarded.
+            enforceSourceCwdScope:
+              context.authKind !== 'user' && (context.conversationId !== undefined || context.authKind === 'process'),
           }),
       })
 

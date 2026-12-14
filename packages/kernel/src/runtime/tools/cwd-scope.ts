@@ -24,15 +24,27 @@ function pathOutsideCwdText(raw: string, resolvedAbs: string, cwd: string): stri
 /**
  * Resolve `raw` against `base` (conversation cwd) and return the violation text when the lexical result
  * escapes; `undefined` means inside (or unresolvable — invalid shapes reject separately in each tool).
+ *
+ * File tools keep the default `allowRoot: false` (strict child of `base`); directory-level boundaries
+ * such as subagent `cwd` pass `allowRoot: true` so the conversation cwd itself (`.` or `base`) is permitted.
  */
 export function cwdScopeViolationText(
   raw: string,
   base: string,
   platform?: TargetPlatform,
+  options?: { allowRoot?: boolean },
 ): string | undefined {
   const resolved = resolveTargetPath(raw, base, platform)
   if (!resolved.ok) return undefined
-  const shape = platform === 'win32' ? 'win32' : targetPathShape(base) ?? targetPathShape(resolved.abs)
-  if (isStrictlyInsideRoot(resolved.abs, base, shape)) return undefined
+  const baseResolved = resolveTargetPath('.', base, platform)
+  const normBase = baseResolved.ok ? baseResolved.abs : base
+  const shape = platform === 'win32' ? 'win32' : targetPathShape(normBase) ?? targetPathShape(resolved.abs)
+  if (options?.allowRoot === true) {
+    const isWin = shape === 'win32'
+    const t = isWin ? resolved.abs.toLowerCase() : resolved.abs
+    const r = isWin ? normBase.toLowerCase() : normBase
+    if (t === r) return undefined
+  }
+  if (isStrictlyInsideRoot(resolved.abs, normBase, shape)) return undefined
   return pathOutsideCwdText(raw, resolved.abs, base)
 }

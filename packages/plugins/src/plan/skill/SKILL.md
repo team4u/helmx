@@ -1,6 +1,6 @@
 ---
 name: plan
-description: Use when working in or managing read-only Plan Mode (/plan, Ctrl+.)—covers planning tools, self-contained drafts, AskDoc approval/handoff, and builtin:plan actions.
+description: Use for read-only Plan Mode (/plan, Ctrl+.) OR handing off / transferring a conversation or plan to another profile (/handoff @<profileId>, builtin:plan.handoff)—covers planning tools, self-contained drafts, AskDoc approval, cross-profile handoff, and builtin:plan actions.
 managedByPlugin: builtin:plan
 ---
 
@@ -47,9 +47,20 @@ The `plan_propose` approval card offers `decision`, optional `executionProfileId
 - **Honest failure**: if target profile validation, node resolution (`409 node_offline`), or model switching (`409 model_disabled`, `404 model_tier_not_found`) fails, `plan_propose` returns an error, stays in `planning`, creates no artifact, and never falls back silently.
 - **Human draft edits**: users can edit the draft directly in the Plan workbench panel (`update_draft`); approving archives the latest edited version.
 
+## Standalone Cross-Profile Handoff (`builtin:plan.handoff` & `/handoff`)
+
+Use `builtin:plan.handoff` whenever the user asks to **hand off / transfer** the current conversation or plan to another profile so that profile takes over in a **new top-level `ownedBy: "human"` conversation**:
+
+- **Never substitute `subagent` for a full-conversation handoff**: `subagent` spawns a child task that reports back to the current conversation and stays bound to the parent conversation's `Profile.restrictToCwd` boundary; `builtin:plan.handoff` transfers the active/approved plan (or bounded neutral `<upstream_context>`) to an independent top-level conversation under the target profile (resolving its `(nodeId, cwd)` automatically—do not pass a manual `cwd`).
+- **Normal mode vs. Planning mode**:
+  - In **`normal` mode**: call `run_action({ actionId: "builtin:plan.handoff", input: { profileId: "<targetProfileId>", note?: "<concise handoff instructions>" } })`.
+  - In **`planning` mode**: `builtin:plan.handoff` is non-idempotent and blocked by the read-only planning guard (`403 action_read_only_violation`); either finish with `plan_save` + `plan_propose` (where the user picks `executionProfileId` and approves `approve_handoff`) or ask the user to run `/handoff @<profileId> [note]` directly in the composer.
+- **Restricted source conversations (`Profile.restrictToCwd`)**: if `run_action("builtin:plan.handoff")` fails with `403 path_outside_workspace` because this conversation's Profile restricts its working directory/node, do **not** retry via `subagent` or workarounds—tell the user clearly and ask them to run `/handoff @<profileId> [note]` directly in the composer (human-initiated `/handoff` creates an independent top-level target conversation without being blocked by the source profile's `restrictToCwd`).
+- **After `builtin:plan.handoff` succeeds**: unlike composer `/handoff`, `run_action` does not auto-switch the user's screen while the new target conversation immediately starts executing. **Stop this turn without duplicating the handed-off work**, report the new conversation `#<conversationId>` (clickable in Web UI), target `profileId`, and `cwd`, and optionally note that `/handoff @<profileId> [note]` jumps directly in one step next time.
+
 ## Public Actions (`run_action`)
 
-Inside Agent turns, always call actions via `run_action({ actionId, input })` (or `run_action({ actionId, describe: true })` to inspect schemas) — do not shell out to `helmx` via `bash`. During `planning` mode, `run_action` is reachable for read-only `builtin:plan.get`; state-mutating actions (`toggle`, `set_mode`, `update_draft`) are for `normal` mode, human UI, or external terminals/scripts. `conversationId` defaults to the current conversation (`--current` in CLI); passing a conflicting `conversationId` fails with `400 validation_error`:
+Inside Agent turns, always call actions via `run_action({ actionId, input })` (or `run_action({ actionId, describe: true })` to inspect schemas) — do not shell out to `helmx` via `bash`. During `planning` mode, `run_action` is reachable for read-only `builtin:plan.get`; state-mutating actions (`toggle`, `set_mode`, `update_draft`, `handoff`) are for `normal` mode, human UI, or external terminals/scripts. `conversationId` defaults to the current conversation (`--current` in CLI); passing a conflicting `conversationId` fails with `400 validation_error`:
 
 - `builtin:plan.get` (`{ conversationId? }`) — read `PlanSessionView` (`mode`, `awaitingApproval`, `draft?`, `previousDraft?`, `approved?`); read-only and safe via `run_action` in both `normal` and `planning` modes. (CLI for terminals/scripts: `helmx plan get --current --json`)
 - `builtin:plan.toggle` (`{ conversationId? }`) — toggle between `normal` and `planning` (exiting to `normal` cancels any pending plan ask; normal mode / human UI / external CLI only). (CLI for terminals/scripts: `helmx plan toggle --current`)

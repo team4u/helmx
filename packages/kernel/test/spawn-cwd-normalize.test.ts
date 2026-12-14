@@ -373,7 +373,7 @@ function spawnTargetResolver(options: {
       throw new Error('unused in this test')
     }) as never,
   })
-  return (input: { parentConversationId: number; profileId?: string; requestNodeId?: string; requestCwd?: string; fork?: boolean }) =>
+  return (input: Parameters<RuntimeAgentSpawn['resolveSpawnTarget']>[0]) =>
     spawn.resolveSpawnTarget(input)
 }
 
@@ -479,6 +479,8 @@ test('spawnAgent guard: inside cwd / unrestricted parent / absent cwd all pass t
   const restricted = spawnEntryGuard({ restricted: true, parentCwd: '/tmp/helmx/repo' })
   // Inside subdir and the cwd itself pass; execution proceeds until the hook sentinel.
   await assert.rejects(restricted({ parentConversationId: 1, prompt: 'x', cwd: '/tmp/helmx/repo/sub' }), /past-guard/)
+  await assert.rejects(restricted({ parentConversationId: 1, prompt: 'x', cwd: '/tmp/helmx/repo' }), /past-guard/)
+  await assert.rejects(restricted({ parentConversationId: 1, prompt: 'x', cwd: '.' }), /past-guard/)
   const unrestricted = spawnEntryGuard({ restricted: false, parentCwd: '/tmp/helmx/repo' })
   await assert.rejects(unrestricted({ parentConversationId: 1, prompt: 'x', cwd: '/etc' }), /past-guard/)
   await assert.rejects(restricted({ parentConversationId: 1, prompt: 'x' }), /past-guard/)
@@ -720,22 +722,58 @@ test('spawnAgent entry guard: rejects invalid nodeId, resume+nodeId, and restric
   const unrestricted = spawnEntryGuard({ restricted: false, parentCwd: '/tmp/helmx/repo' })
   await assert.rejects(unrestricted({ parentConversationId: 1, prompt: 'x', nodeId: 'gpu-1' }), /past-guard/)
 
-  // Remote profile.nodeId must also be enforced consistently at spawnAgent entry when request.nodeId & request.cwd are omitted.
+  // Remote profile.nodeId and same-node out-of-cwd profile.cwd must also be enforced consistently at spawnAgent entry.
   const restrictedRemoteProfile = spawnEntryGuard({
     restricted: true,
     parentCwd: '/tmp/helmx/repo',
     parentNodeId: 'local',
     profiles: {
+      worker: { nodeId: 'local', cwd: '/tmp/helmx/other-root' },
       'remote-gpu': { nodeId: 'gpu-1', cwd: '/srv/gpu' },
       'local-prof': { nodeId: 'local', cwd: '/tmp/helmx/repo' },
+      'local-sub': { nodeId: 'local', cwd: '/tmp/helmx/repo/sub' },
+      'local-outside': { nodeId: 'local', cwd: '/tmp/helmx/outside' },
     },
   })
   await assert.rejects(
     restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'remote-gpu' }),
     (e: unknown) => e instanceof HelmxError && e.code === 'path_outside_workspace' && e.status === 403,
   )
+  // Same-node profile with outside cwd rejects even when request.cwd is omitted (and even when request.nodeId is 'local').
+  await assert.rejects(
+    restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'local-outside' }),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'path_outside_workspace' &&
+      e.status === 403 &&
+      (e.details as { profileCwd?: string })?.profileCwd === '/tmp/helmx/outside',
+  )
+  await assert.rejects(
+    restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'local-outside', nodeId: 'local' }),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'path_outside_workspace' &&
+      e.status === 403 &&
+      (e.details as { profileCwd?: string })?.profileCwd === '/tmp/helmx/outside',
+  )
+  // Same-node profiles inside parent cwd pass.
   await assert.rejects(
     restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'local-prof' }),
+    /past-guard/,
+  )
+  await assert.rejects(
+    restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'local-sub' }),
+    /past-guard/,
+  )
+  // Same-profile fork inherits parent.cwd rather than profile.cwd, so it passes assertSpawnCwdScope
+  // (reaches preflightForkRequest on the minimal stub harness instead of rejecting with path_outside_workspace).
+  await assert.rejects(
+    restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', fork: true }),
+    (e: unknown) => !(e instanceof HelmxError && e.code === 'path_outside_workspace'),
+  )
+  // Overriding a remote profile back to parent's own node ignores the remote profile.cwd (inherits parent.cwd) and passes.
+  await assert.rejects(
+    restrictedRemoteProfile({ parentConversationId: 1, prompt: 'x', agentType: 'remote-gpu', nodeId: 'local' }),
     /past-guard/,
   )
 })
@@ -746,8 +784,9 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd aga
     hubPlatform: 'linux',
     parent: { cwd: '/tmp/helmx/repo', nodeId: 'local', profileId: 'assistant' },
     profiles: {
-      assistant: {},
+      assistant: { nodeId: 'local', cwd: '/tmp/helmx/other-root' },
       'remote-prof': { nodeId: 'gpu-1', cwd: '/srv/work' },
+      'outside-local': { nodeId: 'local', cwd: '/tmp/helmx/outside' },
     },
     restricted: true,
   })
@@ -768,6 +807,32 @@ test('resolveSpawnTarget: validates requestNodeId and enforces restrictToCwd aga
   await assert.rejects(
     restricted({ parentConversationId: 1, profileId: 'remote-prof' }),
     (e: unknown) => e instanceof HelmxError && e.code === 'path_outside_workspace' && e.status === 403,
+  )
+
+  // 3b. Same-node out-of-cwd profile.cwd (even without requestCwd) -> 403 path_outside_workspace.
+  await assert.rejects(
+    restricted({ parentConversationId: 1, profileId: 'outside-local' }),
+    (e: unknown) =>
+      e instanceof HelmxError &&
+      e.code === 'path_outside_workspace' &&
+      e.status === 403 &&
+      (e.details as { profileCwd?: string })?.profileCwd === '/tmp/helmx/outside',
+  )
+
+  // 3c. Explicit ignoreParentCwdScope: true (human-initiated top-level handoff) resolves cross-node & out-of-cwd profiles.
+  assert.deepEqual(
+    await restricted({ parentConversationId: 1, profileId: 'outside-local', ignoreParentCwdScope: true }),
+    { nodeId: 'local', sourceCwd: '/tmp/helmx/outside', parentCwd: '/tmp/helmx/repo' },
+  )
+  assert.deepEqual(
+    await restricted({ parentConversationId: 1, profileId: 'remote-prof', ignoreParentCwdScope: true }),
+    { nodeId: 'gpu-1', sourceCwd: '/srv/work', parentCwd: '/tmp/helmx/repo' },
+  )
+
+  // 3d. Same-profile fork inherits parent.cwd even when parent's profile.cwd points elsewhere.
+  assert.deepEqual(
+    await restricted({ parentConversationId: 1, fork: true }),
+    { nodeId: 'local', sourceCwd: '/tmp/helmx/repo', parentCwd: '/tmp/helmx/repo' },
   )
 
   // 4. Same-node out-of-cwd requestCwd -> 403 path_outside_workspace.

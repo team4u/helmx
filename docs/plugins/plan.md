@@ -100,7 +100,7 @@ flowchart TD
 在任意顶层会话中，无需先走完 `plan_propose` 审批，也可直接通过 `/handoff @<profileId> [说明]` 或 CLI `helmx plan handoff` 将上下文交接给指定角色的新会话：
 
 - **上下文选取**：若源会话存在计划草稿或已批准计划，直接交接该计划（附带源会话 `conversation:<id>` 与可选归档产物引用）；否则自动将 `pi.reset` 之后的有界近期轮次序列化为中性防讨好 `<upstream_context>`（全量经 `ctx.host.redact` 脱敏、零额外 LLM 调用、绝不以 `role: 'assistant'` 注入上游回复）；
-- **目标解析与诚实失败**：校验目标 Profile 存在且活跃，通过 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（远端离线即报 `409 node_offline`），创建新的顶层 `ownedBy: 'human'` 会话并提交交接提示词，返回 `{ conversationId, profileId, nodeId, cwd, sourceConversationId }`；
+- **目标解析与诚实失败**：校验目标 Profile 存在且活跃，通过 `ctx.host.resolveSpawnTarget` 解析 `(nodeId, sourceCwd)`（远端离线即报 `409 node_offline`），创建新的顶层 `ownedBy: 'human'` 会话并提交交接提示词，返回 `{ conversationId, profileId, nodeId, cwd, sourceConversationId }`；人类直接发起的 `/handoff`、CLI 与 `plan_propose` 审批跨角色交接不受源会话 `Profile.restrictToCwd` 拦截，而 Agent 经 `run_action` 或 `process` Token 在受限会话内发起越界跨目录/跨节点交接仍会以 `403 path_outside_workspace` 显式拒绝并提示由用户执行 `/handoff @<profileId>`；
 - **Web 自动跳转**：在 Composer 执行 `/handoff @<profileId> [说明]` 成功后自动导航打开新会话；无参触发 `/handoff` 时自动在输入框预填 `/handoff `，缺少 `@<profileId>` 时给出明确错误提示。
 
 > [!NOTE]

@@ -134,18 +134,43 @@ export function validateThinkingLevel(thinkingLevel: string | undefined): string
 /**
  * Validate target profile, resolve `(nodeId, sourceCwd)` via `ctx.host.resolveSpawnTarget`,
  * and fail fast with `409 node_offline` if the resolved remote node is offline (never falls back to local).
+ *
+ * `enforceSourceCwdScope`:
+ * - `false` for human-initiated handoffs (`/handoff`, human CLI, or `plan_propose` approval card):
+ *   passes `ignoreParentCwdScope: true` so a human handing off to a cross-directory or remote-node
+ *   top-level conversation is not blocked by the source profile's `restrictToCwd` guardrail;
+ * - `true` for session-bound agent/process-token `run_action("builtin:plan.handoff")` calls:
+ *   keeps strict `Profile.restrictToCwd` enforcement and surfaces an actionable `/handoff` hint on 403.
  */
 export async function resolveAndCheckHandoffTarget(
   ctx: HelmxPluginContext,
   sourceConversationId: number,
   targetProfileId: string,
+  options: { enforceSourceCwdScope: boolean },
 ): Promise<ResolvedHandoffTarget> {
   const profile = await validateTargetProfile(ctx, targetProfileId)
-  const target = await ctx.host.resolveSpawnTarget({
-    parentConversationId: sourceConversationId,
-    profileId: profile.id,
-    fork: false,
-  })
+  let target: { nodeId: string; sourceCwd: string; parentCwd: string | undefined }
+  try {
+    target = await ctx.host.resolveSpawnTarget({
+      parentConversationId: sourceConversationId,
+      profileId: profile.id,
+      fork: false,
+      ...(options.enforceSourceCwdScope ? {} : { ignoreParentCwdScope: true }),
+    })
+  } catch (err) {
+    if (options.enforceSourceCwdScope && err instanceof HelmxError && err.code === 'path_outside_workspace') {
+      throw new HelmxError(
+        'path_outside_workspace',
+        `${err.message}; ask the user to run /handoff @${profile.id} directly`,
+        err.status,
+        {
+          ...(err.details !== undefined && typeof err.details === 'object' ? err.details : {}),
+          profileId: profile.id,
+        },
+      )
+    }
+    throw err
+  }
   if (target.nodeId !== 'local' && !ctx.host.nodeIpc.isOnline(target.nodeId)) {
     throw new HelmxError(
       'node_offline',
@@ -426,7 +451,10 @@ export async function executeCrossProfilePlanApprovalHandoff(params: {
 }> {
   const { ctx, sourceConversation, targetProfileId, draft, feedback, executionModel, executionThinkingLevel } = params
 
-  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConversation.id, targetProfileId)
+  // Human explicitly answered the AskDoc approval card with a target execution profile.
+  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConversation.id, targetProfileId, {
+    enforceSourceCwdScope: false,
+  })
   const safeThinking = validateThinkingLevel(executionThinkingLevel)
   const title = buildHandoffTitle(draft.title, `Plan v${draft.version}`, (t) => ctx.host.redact(t))
 
@@ -525,8 +553,10 @@ export async function executeStandaloneHandoff(params: {
   state: PlanStateManager
   sourceConversationId: number
   input: StandaloneHandoffInput
+  /** Enforce source conversation's `Profile.restrictToCwd` (true for agent `run_action` / process-token callers; false for human UI/CLI). */
+  enforceSourceCwdScope: boolean
 }): Promise<PlanHandoffResult> {
-  const { ctx, state, sourceConversationId, input } = params
+  const { ctx, state, sourceConversationId, input, enforceSourceCwdScope } = params
   if (state.isStopping()) {
     throw new HelmxError('plugin_stopping', 'builtin:plan is stopping', 409, { conversationId: sourceConversationId })
   }
@@ -566,7 +596,9 @@ export async function executeStandaloneHandoff(params: {
   const model = typeof input.model === 'string' && input.model.trim() !== '' ? input.model.trim() : undefined
   const safeThinking = validateThinkingLevel(input.thinkingLevel)
 
-  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId)
+  const resolved = await resolveAndCheckHandoffTarget(ctx, sourceConv.id, targetProfileId, {
+    enforceSourceCwdScope,
+  })
 
   const record = state.getRecord(sourceConv.id)
   const sourcePlan = await resolveSourcePlanForStandaloneHandoff(ctx, sourceConv.id, record)
