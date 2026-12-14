@@ -310,6 +310,14 @@ export function useRightStage(): RightStageState {
   return useHelmxSelector((s) => s.nav.rightStage)
 }
 
+export function useRememberedRightConversationIds(): ReadonlyArray<number> {
+  return useHelmxSelector((s) => s.rememberedRightConversationIds)
+}
+
+export function useHasRememberedRightConversations(): boolean {
+  return useHelmxSelector((s) => s.rememberedRightConversationIds.length > 0)
+}
+
 export function useRightMaximized(): boolean {
   return useHelmxSelector((s) => s.nav.rightMaximized)
 }

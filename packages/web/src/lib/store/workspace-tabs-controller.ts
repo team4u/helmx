@@ -59,6 +59,7 @@ import {
   activeRightStageFrame,
   canPromoteRightFrame,
   closeRightStageTab,
+  collectRightStageConversationFrameIds,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
   isDuplicateOfPrimaryTarget,
@@ -390,15 +391,29 @@ export class StoreWorkspaceTabsController {
 
   /** Drop a conversation from every companion stage: non-active memory and the live stage of the active tab. */
   pruneConversationFromRightStages = (conversationId: number): void => {
-    let changed = pruneConversationFromRightStageMemory(this.tabs.rightMemory, conversationId)
-    const nav = this.store.getNavSlice()
-    if (this.pruneLiveRightStage(nav, removeConversationFromRightStage(nav.rightStage, conversationId))) {
-      changed = true
+    this.store.runInBatch(() => {
+      let changed = pruneConversationFromRightStageMemory(this.tabs.rightMemory, conversationId)
+      const nav = this.store.getNavSlice()
+      if (this.pruneLiveRightStage(nav, removeConversationFromRightStage(nav.rightStage, conversationId))) {
+        changed = true
+      }
+      if (changed) {
+        this.sceneDirty = true
+        this.persistScene()
+      }
+    })
+  }
+
+  /** Collect sorted unique `kind === 'conversation'` IDs present in any non-active tab's remembered right stage. */
+  collectRememberedRightConversationIds(): number[] {
+    if (this.tabs.rightMemory.size === 0) return []
+    const ids = new Set<number>()
+    for (const entry of this.tabs.rightMemory.values()) {
+      for (const id of collectRightStageConversationFrameIds(entry.stage)) {
+        ids.add(id)
+      }
     }
-    if (changed) {
-      this.sceneDirty = true
-      this.persistScene()
-    }
+    return ids.size === 0 ? [] : Array.from(ids).sort((a, b) => a - b)
   }
 
   /** Return currently open workspace tabs' resolved targets ordered by MRU (then remaining tab order). */
@@ -1338,6 +1353,11 @@ export class StoreWorkspaceTabsController {
           fallbackActiveKey,
         )
         if (next !== currentState) this.commitAfterClose(currentState.strip.activeKey, next, catalog)
+        // Closed tabs' companion right stages live in `recentlyClosed` (for undo-close) rather
+        // than active `rightMemory`, so closing a workspace tab releases its kept-alive workers.
+        for (const closedKey of allowedKeys) {
+          this.tabs.rightMemory.delete(closedKey)
+        }
       }
       const afterClose = this.getState()
       const firstVetoed = vetoedKeys.find((k) => afterClose.strip.tabs.some((tab) => tab.key === k))

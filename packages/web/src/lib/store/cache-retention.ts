@@ -24,11 +24,17 @@ export interface StoreCacheRetentionDeps {
   readonly isDisposed: () => boolean
 }
 
+export type WindowStageKind = 'primary' | 'right'
+
+interface WindowStageLease {
+  readonly kind: WindowStageKind
+  ids: Set<number>
+}
+
 export class StoreCacheRetentionController {
   private readonly deps: StoreCacheRetentionDeps
   private pruningCaches = false
-  private activeWindowStageToken: symbol | null = null
-  private retainedWindowIds = new Set<number>()
+  private readonly windowStages = new Map<symbol, WindowStageLease>()
   private readonly pendingIdlePruneIds = new Set<number>()
   private idlePruneScheduled = false
   private readonly detailAccessOrder = new Set<number>()
@@ -38,41 +44,61 @@ export class StoreCacheRetentionController {
   }
 
   clearWindowTracking(): void {
-    this.retainedWindowIds.clear()
+    for (const lease of this.windowStages.values()) lease.ids.clear()
     this.pendingIdlePruneIds.clear()
     this.detailAccessOrder.clear()
   }
 
   dispose(): void {
-    this.activeWindowStageToken = null
-    this.clearWindowTracking()
+    this.windowStages.clear()
+    this.pendingIdlePruneIds.clear()
+    this.detailAccessOrder.clear()
   }
 
-  attachWindowStage(token: symbol): void {
+  attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void {
     if (this.deps.isDisposed()) return
-    this.activeWindowStageToken = token
+    if (!this.windowStages.has(token)) {
+      this.windowStages.set(token, { kind, ids: new Set() })
+    }
   }
 
   detachWindowStage(token: symbol): void {
     queueMicrotask(() => {
-      if (this.deps.isDisposed() || this.activeWindowStageToken !== token) return
-      this.activeWindowStageToken = null
-      const previous = [...this.retainedWindowIds]
-      this.retainedWindowIds.clear()
+      if (this.deps.isDisposed()) return
+      const lease = this.windowStages.get(token)
+      if (lease === undefined) return
+      const previous = [...lease.ids]
+      this.windowStages.delete(token)
       if (previous.length > 0) this.pruneConversationCaches(previous)
     })
   }
 
   syncRetainedConversationWindows(token: symbol, ids: readonly number[]): void {
-    if (this.deps.isDisposed() || this.activeWindowStageToken !== token) return
+    if (this.deps.isDisposed()) return
+    const lease = this.windowStages.get(token)
+    if (lease === undefined) return
     const next = new Set(ids)
     const dropped: number[] = []
-    for (const prevId of this.retainedWindowIds) {
+    for (const prevId of lease.ids) {
       if (!next.has(prevId)) dropped.push(prevId)
     }
-    this.retainedWindowIds = next
+    lease.ids = next
     for (const id of ids) this.touchDetailAccessOrder(id)
     if (dropped.length > 0) this.pruneConversationCaches(dropped)
+  }
+
+  private hasPrimaryWindowStage(): boolean {
+    for (const lease of this.windowStages.values()) {
+      if (lease.kind === 'primary') return true
+    }
+    return false
+  }
+
+  private isRetainedByAnyWindowStage(id: number): boolean {
+    for (const lease of this.windowStages.values()) {
+      if (lease.ids.has(id)) return true
+    }
+    return false
   }
 
   touchDetailAccessOrder(id: number): void {
@@ -107,7 +133,7 @@ export class StoreCacheRetentionController {
       const id = Number(key)
       if (!Object.hasOwn(prevDetails, id)) this.touchDetailAccessOrder(id)
     }
-    if (!this.pruningCaches && this.activeWindowStageToken === null) {
+    if (!this.pruningCaches && !this.hasPrimaryWindowStage()) {
       this.pruneUnstagedExcessDetails()
     }
   }
@@ -122,7 +148,7 @@ export class StoreCacheRetentionController {
     }
     if (info.removedSecondaryIds.length > 0) {
       this.pruneConversationCaches(info.removedSecondaryIds)
-    } else if (info.primaryChanged && this.activeWindowStageToken === null) {
+    } else if (info.primaryChanged && !this.hasPrimaryWindowStage()) {
       this.pruneUnstagedExcessDetails()
     }
   }
@@ -133,7 +159,7 @@ export class StoreCacheRetentionController {
       const next = applyUpdater(prev, update)
       if (!hasChangedRecordKeys(prev, next)) return
       this.deps.commitPatch({ conversationArtifacts: next })
-      if (!this.pruningCaches && this.activeWindowStageToken === null) {
+      if (!this.pruningCaches && !this.hasPrimaryWindowStage()) {
         for (const key of Object.keys(next)) {
           const id = Number(key)
           if (!Object.hasOwn(prev, id)) {
@@ -164,7 +190,7 @@ export class StoreCacheRetentionController {
   }
 
   private isConversationDetailProtected(id: number): boolean {
-    if (this.retainedWindowIds.has(id)) return true
+    if (this.isRetainedByAnyWindowStage(id)) return true
     const navState = this.deps.getState().nav
     if (navState.primaryTarget.kind === 'conversation' && navState.primaryTarget.conversationId === id) {
       return true

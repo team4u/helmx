@@ -1,7 +1,7 @@
 /**
  * Unified right-stage host container (`RightStageShell`).
  */
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -17,6 +17,7 @@ import {
   TabStrip,
   Tooltip,
   formatShortcutDisplay,
+  useIsomorphicLayoutEffect,
   type HelmxIconName,
   type ScreenTabMetaUpdate,
   type TabStripItem,
@@ -35,12 +36,15 @@ import { SplitOpenMenu } from '../shell/SplitOpenMenu.js'
 import {
   activeRightStageFrame,
   canPromoteRightFrame,
+  collectRightStageConversationFrameIds,
   computeRightStageKeptAliveKeys,
+  DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT,
   rightStageFrameKey,
   type RightStageFrame,
   type RightStageState,
 } from '../lib/right-stage-model.js'
 import {
+  HelmxExternalStoreContext,
   useConversationArtifacts,
   useConversationBackgroundSlice,
   useConversationDetail,
@@ -50,6 +54,7 @@ import {
   useGroupedUi,
   useLocationTargets,
   usePlugins,
+  useRememberedRightConversationIds,
   useRightLocked,
   useRightMaximized,
   useRightStage,
@@ -67,7 +72,12 @@ import {
   subscribeComposerDirty,
 } from './composer-dirty.js'
 import { ConversationPane } from './ConversationPane.js'
-import { ConversationDirtySinkContext } from './conversation-window-model.js'
+import {
+  ConversationDirtySinkContext,
+  pruneConversationWindows,
+  touchConversationWindows,
+  type ConversationWindowEntry,
+} from './conversation-window-model.js'
 import {
   clearRightStageTabDirty,
   EMPTY_RIGHT_STAGE_DIRTY_KEYS,
@@ -104,6 +114,8 @@ export interface RightStageShellProps {
   ) => ReactNode
   disablePortal?: boolean
   onSwapWithPrimary?: (key: string) => void
+  /** Bounded cross-tab keep-alive capacity for inline right-stage conversation frames. */
+  conversationWindowLimit?: number
 }
 
 function sameScreenTabMeta(a: ScreenTabMetaUpdate | undefined, b: ScreenTabMetaUpdate): boolean {
@@ -648,8 +660,11 @@ export function RightStageShell({
   renderTargetPane,
   disablePortal = false,
   onSwapWithPrimary,
+  conversationWindowLimit = DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT,
 }: RightStageShellProps): ReactNode {
+  const externalStore = useContext(HelmxExternalStoreContext)
   const rightStage = useRightStage()
+  const rememberedRightConversationIds = useRememberedRightConversationIds()
   const { rightOpen } = useLocationTargets()
   const focusedPanel = useFocusedPanel()
   const rightMaximized = useRightMaximized()
@@ -672,6 +687,75 @@ export function RightStageShell({
   const lockedWorkbenchConversationId = rightLocked ? lockedWorkbenchConvIdRef.current : undefined
 
   const activeFrame = activeRightStageFrame(rightStage)
+  const hasLiveRightTabs = rightStage.tabs.length > 0 && activeFrame !== undefined
+  const isVisibleStage = rightOpen && hasLiveRightTabs
+  const activeInlineConvId =
+    inline && isVisibleStage && activeFrame.kind === 'conversation'
+      ? activeFrame.conversationId
+      : null
+
+  const [convWindows, setConvWindows] = useState<ReadonlyArray<ConversationWindowEntry>>(() =>
+    activeInlineConvId !== null ? [{ conversationId: activeInlineConvId, lastUsedAt: 1 }] : [],
+  )
+  const stageTokenRef = useRef<symbol | null>(null)
+  const prevActiveInlineConvIdRef = useRef<number | null>(activeInlineConvId)
+  const busyIdsRef = useRef<ReadonlySet<number>>(new Set())
+  const busyIds = new Set<number>()
+  for (const conv of conversations) {
+    if (conv.status === 'working' || conv.status === 'blocked' || conv.pendingAskCount > 0) {
+      busyIds.add(conv.id)
+    }
+  }
+  busyIdsRef.current = busyIds
+
+  const eligibleConvIds = useMemo(() => {
+    const ids = new Set<number>(rememberedRightConversationIds)
+    for (const id of collectRightStageConversationFrameIds(rightStage)) {
+      ids.add(id)
+    }
+    return ids
+  }, [rightStage, rememberedRightConversationIds])
+
+  useIsomorphicLayoutEffect(() => {
+    if (!inline || !externalStore) return
+    const token = Symbol('right-stage-conversation-windows')
+    stageTokenRef.current = token
+    externalStore.attachWindowStage(token, 'right')
+    return () => {
+      if (stageTokenRef.current === token) stageTokenRef.current = null
+      externalStore.detachWindowStage(token)
+    }
+  }, [inline, externalStore])
+
+  useIsomorphicLayoutEffect(() => {
+    const prevActive = prevActiveInlineConvIdRef.current
+    prevActiveInlineConvIdRef.current = activeInlineConvId
+    if (!inline) {
+      setConvWindows((current) => (current.length === 0 ? current : []))
+      return
+    }
+    setConvWindows((current) => {
+      const pruned = pruneConversationWindows(current, eligibleConvIds)
+      const needsTouch =
+        activeInlineConvId !== null &&
+        eligibleConvIds.has(activeInlineConvId) &&
+        (prevActive !== activeInlineConvId ||
+          !pruned.some((w) => w.conversationId === activeInlineConvId) ||
+          pruned.length > conversationWindowLimit)
+      return needsTouch
+        ? touchConversationWindows(pruned, activeInlineConvId, conversationWindowLimit, busyIdsRef.current)
+        : pruned
+    })
+  }, [inline, eligibleConvIds, activeInlineConvId, conversationWindowLimit])
+
+  useIsomorphicLayoutEffect(() => {
+    const token = stageTokenRef.current
+    if (!inline || !externalStore || token === null) return
+    externalStore.syncRetainedConversationWindows(
+      token,
+      convWindows.map((window) => window.conversationId),
+    )
+  }, [inline, externalStore, convWindows])
   const activeConvDetail = useConversationDetail(activeFrame?.kind === 'conversation' ? activeFrame.conversationId : undefined)
   const workbenchScopeConvId = useMemo(
     () =>
@@ -764,68 +848,112 @@ export function RightStageShell({
     [activeFrame, conversations, activeConvDetail, artifactNames, groupedUi, locale, t],
   )
 
-  if (rightStage.tabs.length === 0 || activeFrame === undefined || (!inline && !rightOpen)) return null
+  if (!inline) {
+    if (!hasLiveRightTabs || !rightOpen) return null
+  } else if (!hasLiveRightTabs && convWindows.length === 0) {
+    return null
+  }
 
-  const isVisibleStage = rightOpen
   const closeShortcut = !inline || focusedPanel === 'split' ? formatShortcutDisplay('Alt+W') : undefined
 
   const stageContent = (
     <>
-      <RightStageTabBar
-        rightStage={rightStage}
-        tabItems={tabItems}
-        inline={inline}
-        visible={isVisibleStage}
-        rightMaximized={rightMaximized}
-        rightLocked={rightLocked}
-        closeShortcut={closeShortcut}
-        activeConversationId={activeConversationId}
-        workbenchScopeConvId={workbenchScopeConvId}
-        primaryDirty={primaryDirty}
-        dirtyTabKeySet={dirtyTabKeySet}
-        dirtyConvIds={dirtyConvIds}
-        onActivate={actions.activateRightTab}
-        onReorder={actions.reorderRightTab}
-        onPin={actions.pinRightTab}
-        onClose={actions.closeRightTab}
-        onCloseOthers={actions.closeOtherRightTabs}
-        onCloseToRight={actions.closeRightTabsToRight}
-        onCloseAll={actions.closeRightStage}
-        onCollapse={actions.collapseRightStage}
-        onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
-        onPromoteToPrimary={actions.promoteRightTargetToPrimary}
-        onSwapWithPrimary={swapHandler}
-        onToggleMaximize={actions.toggleRightMaximized}
-        onToggleLock={actions.toggleRightLocked}
-      />
+      {hasLiveRightTabs ? (
+        <RightStageTabBar
+          rightStage={rightStage}
+          tabItems={tabItems}
+          inline={inline}
+          visible={isVisibleStage}
+          rightMaximized={rightMaximized}
+          rightLocked={rightLocked}
+          closeShortcut={closeShortcut}
+          activeConversationId={activeConversationId}
+          workbenchScopeConvId={workbenchScopeConvId}
+          primaryDirty={primaryDirty}
+          dirtyTabKeySet={dirtyTabKeySet}
+          dirtyConvIds={dirtyConvIds}
+          onActivate={actions.activateRightTab}
+          onReorder={actions.reorderRightTab}
+          onPin={actions.pinRightTab}
+          onClose={actions.closeRightTab}
+          onCloseOthers={actions.closeOtherRightTabs}
+          onCloseToRight={actions.closeRightTabsToRight}
+          onCloseAll={actions.closeRightStage}
+          onCollapse={actions.collapseRightStage}
+          onOpenWorkbenchTab={(tab) => actions.openRightWorkbench({ tab, conversationId: workbenchScopeConvId })}
+          onPromoteToPrimary={actions.promoteRightTargetToPrimary}
+          onSwapWithPrimary={swapHandler}
+          onToggleMaximize={actions.toggleRightMaximized}
+          onToggleLock={actions.toggleRightLocked}
+        />
+      ) : null}
       <div className="right-stage-body">
-        {rightStage.tabs.map((frame) => {
-          const key = rightStageFrameKey(frame)
-          if (!keptAliveKeys.has(key)) return null
-          const isActive = isVisibleStage && key === rightStage.activeKey
-          return frame.kind === 'conversation' ? (
-            <RightStageConversationFrameHost
-              key={key}
-              frameKey={key}
-              conversationId={frame.conversationId}
-              isActive={isActive}
-              onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)}
-            />
-          ) : (
-            <RightStageAuxiliaryFrameHost
-              key={key}
-              frameKey={key}
-              frame={frame}
-              isActive={isActive}
-              primaryConversationId={activeConversationId}
-              rightLocked={rightLocked}
-              lockedWorkbenchConversationId={lockedWorkbenchConversationId}
-              onResetInvalidTab={actions.setWorkbenchTab}
-              onScreenTabMetaChange={handleScreenTabMetaChange}
-              renderTargetPane={renderTargetPane}
-            />
-          )
-        })}
+        {inline ? (
+          <>
+            {convWindows.map((win) => {
+              const key = `c:${win.conversationId}`
+              const isActive = isVisibleStage && key === rightStage.activeKey
+              return (
+                <RightStageConversationFrameHost
+                  key={key}
+                  frameKey={key}
+                  conversationId={win.conversationId}
+                  isActive={isActive}
+                  onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)}
+                />
+              )
+            })}
+            {hasLiveRightTabs &&
+              rightStage.tabs.map((frame) => {
+                if (frame.kind === 'conversation') return null
+                const key = rightStageFrameKey(frame)
+                if (!keptAliveKeys.has(key)) return null
+                const isActive = isVisibleStage && key === rightStage.activeKey
+                return (
+                  <RightStageAuxiliaryFrameHost
+                    key={key}
+                    frameKey={key}
+                    frame={frame}
+                    isActive={isActive}
+                    primaryConversationId={activeConversationId}
+                    rightLocked={rightLocked}
+                    lockedWorkbenchConversationId={lockedWorkbenchConversationId}
+                    onResetInvalidTab={actions.setWorkbenchTab}
+                    onScreenTabMetaChange={handleScreenTabMetaChange}
+                    renderTargetPane={renderTargetPane}
+                  />
+                )
+              })}
+          </>
+        ) : (
+          rightStage.tabs.map((frame) => {
+            const key = rightStageFrameKey(frame)
+            if (!keptAliveKeys.has(key)) return null
+            const isActive = isVisibleStage && key === rightStage.activeKey
+            return frame.kind === 'conversation' ? (
+              <RightStageConversationFrameHost
+                key={key}
+                frameKey={key}
+                conversationId={frame.conversationId}
+                isActive={isActive}
+                onPromoteToPrimary={() => actions.promoteRightTargetToPrimary(key)}
+              />
+            ) : (
+              <RightStageAuxiliaryFrameHost
+                key={key}
+                frameKey={key}
+                frame={frame}
+                isActive={isActive}
+                primaryConversationId={activeConversationId}
+                rightLocked={rightLocked}
+                lockedWorkbenchConversationId={lockedWorkbenchConversationId}
+                onResetInvalidTab={actions.setWorkbenchTab}
+                onScreenTabMetaChange={handleScreenTabMetaChange}
+                renderTargetPane={renderTargetPane}
+              />
+            )
+          })
+        )}
       </div>
     </>
   )
@@ -837,6 +965,7 @@ export function RightStageShell({
         data-right-mode="inline"
         data-right-collapsed={!isVisibleStage ? 'true' : undefined}
         data-right-tab-count={rightStage.tabs.length}
+        data-right-conversation-windows={convWindows.length}
         hidden={!isVisibleStage}
         aria-hidden={!isVisibleStage || undefined}
         aria-label={activeAriaLabel}

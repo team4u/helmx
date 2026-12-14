@@ -20,14 +20,23 @@ import type { ResolvedTarget } from '../src/lib/types.js'
 Object.assign(globalThis, { React, IS_REACT_ACT_ENVIRONMENT: true })
 const { ConversationPane } = await import('../src/conversation/ConversationPane.js')
 const { ConversationWindowStage } = await import('../src/conversation/ConversationWindowStage.js')
+const { RightStageShell } = await import('../src/conversation/RightStageShell.js')
+const { TooltipProvider } = await import('@helmx/ui')
 const { DEFAULT_CONVERSATION_WINDOW_LIMIT, touchConversationWindows } = await import(
   '../src/conversation/conversation-window-model.js'
 )
+const { RIGHT_STAGE_INLINE_MIN_WIDTH } = await import('../src/lib/types.js')
 const { HelmxStoreProvider } = await import('../src/lib/HelmxStoreProvider.js')
-const { HelmxExternalStoreContext, useHelmxStore } = await import('../src/lib/store-context.js')
+const {
+  HelmxExternalStoreContext,
+  useHasRememberedRightConversations,
+  useHelmxStore,
+  useRightStage,
+} = await import('../src/lib/store-context.js')
 const { getComposerDirtySummary } = await import('../src/conversation/composer-dirty.js')
 const { App: HelmxApp } = await import('../src/App.js')
 const e = React.createElement
+const originalMatchMedia = window.matchMedia
 
 let mounted: MountedDomRoot | undefined
 let restoreFetch: (() => void) | undefined
@@ -40,7 +49,22 @@ let detailEntriesOverride: Record<number, ConversationEntry[]> = {}
 const summary = (id: number, overrides: Partial<ConversationSummary> = {}): ConversationSummary =>
   makeConversation(id, { title: `keepalive-c${id}`, cwd: '/tmp', model: 'faux/model', createdAt: id, updatedAt: id, ...overrides })
 
-const conversations = [summary(1), summary(2), summary(3), summary(4)]
+let conversations: ConversationSummary[] = [summary(1), summary(2), summary(3), summary(4)]
+
+function mockDesktopInlineViewport(): void {
+  window.matchMedia = ((query: string) => ({
+    matches: query === `(min-width: ${RIGHT_STAGE_INLINE_MIN_WIDTH}px)`,
+    media: query,
+    onchange: null,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    dispatchEvent() {
+      return false
+    },
+  })) as typeof window.matchMedia
+}
 
 function installFetch(): void {
   restoreFetch?.()
@@ -192,12 +216,14 @@ describe('conversation-window-keepalive', () => {
     mounted = undefined
     document.body.innerHTML = ''
     window.history.replaceState(null, '', '/')
+    window.matchMedia = originalMatchMedia
     restoreFetch?.()
     restoreFetch = undefined
     sendEvent = undefined
     navigateTo = undefined
     storeRef = undefined
     detailEntriesOverride = {}
+    conversations = [summary(1), summary(2), summary(3), summary(4)]
   })
 
   test('keeps timeline scroller instance, reading offset and composer draft across A -> B -> A', async () => {
@@ -560,5 +586,237 @@ describe('conversation-window-keepalive', () => {
     windows = touchConversationWindows(windows, 4, 2, new Set([1, 3]))
     assert.equal(windows.length, 2)
     assert.deepEqual(windows.map((w) => w.conversationId), [3, 4])
+  })
+
+  test('right-stage worker conversation survives workspace tab switches without reloading, preserves DOM/scroll/draft, and merges SSE while hidden', async () => {
+    mockDesktopInlineViewport()
+    conversations = [
+      summary(1),
+      summary(2),
+      summary(3),
+      summary(4, { title: 'worker-spike', status: 'working' }),
+    ]
+    detailEntriesOverride = {
+      4: [{ id: '401', kind: 'helmx.input', data: { text: 'run spike', origin: 'human' } }],
+    }
+
+    function RightStageAppHarness({ rightLimit }: { rightLimit?: number }) {
+      const store = useHelmxStore()
+      const rightStage = useRightStage()
+      const hasRemembered = useHasRememberedRightConversations()
+      storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
+      navigateTo = (target, opts) => store.openTarget(target, opts)
+      const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
+      const mountRight = rightStage.tabs.length > 0 || hasRemembered
+      return e(
+        TooltipProvider,
+        null,
+        e(
+          'div',
+          { className: 'helmx-panes' },
+          e(
+            'div',
+            { className: 'helmx-primary-pane' },
+            e(ConversationWindowStage, { activeConversationId }),
+          ),
+          mountRight
+            ? e(
+                'div',
+                { className: 'helmx-right-pane', hidden: !store.rightOpen },
+                e(RightStageShell, {
+                  inline: true,
+                  activeConversationId: activeConversationId ?? undefined,
+                  ...(rightLimit !== undefined ? { conversationWindowLimit: rightLimit } : {}),
+                  renderTargetPane: () => e('div', { className: 'stub-right-target' }),
+                }),
+              )
+            : null,
+        ),
+      )
+    }
+
+    await mountTree('#/c/1?right=c/4', e(HelmxStoreProvider, null, e(RightStageAppHarness)))
+    assert.ok(storeRef !== undefined)
+
+    const findRightWorkerPane = (): HTMLElement | null =>
+      document.querySelector<HTMLElement>('.right-stage-conv-frame .helmx-pane')
+    const workerPane = findRightWorkerPane()!
+    assert.ok(workerPane !== null)
+    assert.ok(workerPane.querySelector('.timeline-loading-state') === null)
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
+
+    const workerScroller = paneScroller(workerPane)
+    defineScrollerMetrics(workerScroller)
+    scrollUpTo(workerScroller, 260)
+    assert.equal(workerScroller.scrollTop, 260)
+
+    const workerTextarea = paneTextarea(workerPane)
+    await act(async () => setComposerText(workerTextarea, 'worker steer draft'))
+    assert.equal(readComposerText(workerTextarea), 'worker steer draft')
+
+    // Pin Tab A (c/1) and switch to Tab B (c/2) whose rightStage is empty
+    await act(async () => {
+      storeRef!.actions.pinWorkspaceTab('c/1')
+      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+    })
+    await flushMicrotasks()
+
+    assert.equal(storeRef!.getNavSlice().rightStage.tabs.length, 0)
+    assert.deepEqual(storeRef!.zustand.getState().rememberedRightConversationIds, [4])
+    const rightShellHidden = document.querySelector<HTMLElement>('.right-stage-shell.is-inline')!
+    assert.ok(rightShellHidden !== null)
+    assert.equal(rightShellHidden.hidden, true)
+    assert.equal(rightShellHidden.getAttribute('data-right-conversation-windows'), '1')
+    assert.ok(workerPane.isConnected)
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined, 'right-stage worker detail must stay cached across tab switch')
+    assert.equal(getComposerDirtySummary().anyDirty, true)
+
+    // Push a live SSE entry for worker #4 while on Tab B (mirroring server persistence before broadcast)
+    const sseEntry402: ConversationEntry = {
+      id: '402',
+      kind: 'pi.assistant',
+      model: [{ role: 'assistant', content: [{ type: 'text', text: 'spike step done' }] }],
+    }
+    detailEntriesOverride[4] = [...(detailEntriesOverride[4] ?? []), sseEntry402]
+    await pushEvent(2, {
+      type: 'conversation.entry',
+      conversationId: 4,
+      entry: sseEntry402,
+    })
+    assert.deepEqual(
+      storeRef!.getConversationDetail(4)?.entries.map((entry) => entry.id),
+      ['401', '402'],
+    )
+
+    // Also visit Tab C (c/3) which has its own workbench right stage
+    await act(async () => {
+      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' })
+      storeRef!.actions.openRightWorkbench({ tab: 'artifacts' })
+    })
+    await flushMicrotasks()
+    assert.ok(workerPane.isConnected)
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
+
+    // Switch back to Tab A (c/1): worker pane must be the exact same DOM node, no loading spinner, scroll & draft intact
+    workerScroller.scrollTop = 0
+    await act(async () => storeRef!.actions.activateWorkspaceTab('c/1'))
+    await flushMicrotasks()
+    await waitForVisiblePaneEditors()
+
+    assert.ok(findRightWorkerPane() === workerPane)
+    assert.ok(paneScroller(workerPane) === workerScroller)
+    assert.equal(workerScroller.scrollTop, 260)
+    assert.ok(workerPane.querySelector('.timeline-loading-state') === null)
+    assert.equal(readComposerText(paneTextarea(workerPane)), 'worker steer draft')
+    assert.ok(workerPane.textContent?.includes('spike step done'))
+
+    // Switch to Tab B and explicitly close Tab A -> releases Tab A's companion right-stage worker & cache
+    await act(async () => storeRef!.actions.activateWorkspaceTab('c/2'))
+    await flushMicrotasks()
+    await act(async () => storeRef!.actions.closeWorkspaceTab('c/1', { force: true }))
+    await flushMicrotasks()
+
+    assert.deepEqual(storeRef!.zustand.getState().rememberedRightConversationIds, [])
+    assert.ok(!workerPane.isConnected)
+    assert.equal(storeRef!.getConversationDetail(4), undefined)
+    assert.equal(storeRef!.getConversationArtifactsMap()[4], undefined)
+    assert.equal(getComposerDirtySummary().anyDirty, false)
+  })
+
+  test('right-stage keep-alive evicts immediately on explicit closeRightTab/promote, respects two-tier LRU limit, and works in real App', async () => {
+    mockDesktopInlineViewport()
+    conversations = [
+      summary(1),
+      summary(2),
+      summary(3),
+      summary(4, { title: 'worker-busy', status: 'working' }),
+      summary(5, { title: 'worker-idle-a', status: 'idle' }),
+      summary(6, { title: 'worker-idle-b', status: 'idle' }),
+    ]
+
+    function LimitedRightStageHarness() {
+      const store = useHelmxStore()
+      const rightStage = useRightStage()
+      const hasRemembered = useHasRememberedRightConversations()
+      storeRef = React.useContext(HelmxExternalStoreContext) ?? undefined
+      const activeConversationId = store.primaryTarget.kind === 'conversation' ? store.primaryTarget.conversationId : null
+      const mountRight = rightStage.tabs.length > 0 || hasRemembered
+      return e(
+        TooltipProvider,
+        null,
+        e(
+          'div',
+          { className: 'helmx-panes' },
+          e('div', { className: 'helmx-primary-pane' }, e(ConversationWindowStage, { activeConversationId })),
+          mountRight
+            ? e(
+                'div',
+                { className: 'helmx-right-pane', hidden: !store.rightOpen },
+                e(RightStageShell, {
+                  inline: true,
+                  activeConversationId: activeConversationId ?? undefined,
+                  conversationWindowLimit: 2,
+                  renderTargetPane: () => e('div', { className: 'stub-right-target' }),
+                }),
+              )
+            : null,
+        ),
+      )
+    }
+
+    // 1) Two-tier LRU (limit=2): busy worker #4 stays over idle worker #5 when #6 opens
+    await mountTree('#/c/1?right=c/4', e(HelmxStoreProvider, null, e(LimitedRightStageHarness)))
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
+
+    await act(async () => {
+      storeRef!.actions.pinWorkspaceTab('c/1')
+      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 2 }, { tabMode: 'pinned' })
+      storeRef!.actions.openRightConversation(5)
+    })
+    await flushMicrotasks()
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
+    assert.ok(storeRef!.getConversationDetail(5) !== undefined)
+
+    await act(async () => {
+      storeRef!.actions.openTarget({ kind: 'conversation', conversationId: 3 }, { tabMode: 'pinned' })
+      storeRef!.actions.openRightConversation(6)
+    })
+    await flushMicrotasks()
+    const shell = document.querySelector<HTMLElement>('.right-stage-shell.is-inline')!
+    assert.equal(shell.getAttribute('data-right-conversation-windows'), '2')
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined, 'busy worker #4 must survive LRU eviction')
+    assert.equal(storeRef!.getConversationDetail(5), undefined, 'idle worker #5 must be evicted first')
+    assert.ok(storeRef!.getConversationDetail(6) !== undefined)
+
+    // 2) Explicit closeRightTab('c:6') immediately unmounts #6 and evicts its cache
+    await act(async () => storeRef!.actions.closeRightTab('c:6'))
+    await flushMicrotasks()
+    assert.equal(storeRef!.getConversationDetail(6), undefined)
+    assert.equal(shell.getAttribute('data-right-conversation-windows'), '1')
+
+    // 3) Promote #4 to primary: unmounts split frame while keeping detail cached for primary
+    await act(async () => storeRef!.actions.activateWorkspaceTab('c/1'))
+    await flushMicrotasks()
+    await act(async () => storeRef!.actions.promoteRightTargetToPrimary('c:4'))
+    await flushMicrotasks()
+    assert.equal(storeRef!.getPrimaryTarget().kind, 'conversation')
+    assert.ok(storeRef!.getConversationDetail(4) !== undefined)
+    assert.equal(document.querySelectorAll('.right-stage-conv-frame').length, 0)
+
+    // 4) Real App shell round-trip: desktop inline right stage keeps worker mounted across empty right-stage tab
+    mounted?.unmount()
+    mounted = undefined
+    document.body.innerHTML = ''
+    await mountRealApp('#/c/1?right=c/4')
+    const realWorkerPane = document.querySelector<HTMLElement>('.helmx-right-pane .right-stage-conv-frame .helmx-pane')!
+    assert.ok(realWorkerPane !== null)
+    await navigateHash('#/c/2')
+    assert.ok(realWorkerPane.isConnected)
+    assert.ok(document.querySelector('.helmx-right-pane[hidden]') !== null)
+    await navigateHash('#/c/1?right=c/4')
+    assert.ok(
+      document.querySelector<HTMLElement>('.helmx-right-pane .right-stage-conv-frame .helmx-pane') === realWorkerPane,
+    )
+    assert.ok(realWorkerPane.querySelector('.timeline-loading-state') === null)
   })
 })

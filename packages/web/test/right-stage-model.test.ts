@@ -13,8 +13,10 @@ import {
   closeOtherRightStageTabs,
   closeRightStageTab,
   closeRightStageTabsToRight,
+  collectRightStageConversationFrameIds,
   collectRightStageConversationIds,
   computeRightStageKeptAliveKeys,
+  DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT,
   DEFAULT_WORKBENCH_TAB,
   EMPTY_RIGHT_STAGE,
   excludePrimaryTargetFrame,
@@ -235,9 +237,26 @@ test('right-stage-model 原地更新（工作台面板、参数替换）与投�
     5,
   )
   assert.deepEqual(collectRightStageConversationIds(stage).sort((a, b) => a - b), [5])
-  const kept = computeRightStageKeptAliveKeys(stage, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES)
-  assert.equal(kept.size, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES)
-  assert.equal(kept.has('c:5'), true)
+  assert.deepEqual(collectRightStageConversationFrameIds(stage), [5])
+  const onlyNonConvStage = openRightStageTab(
+    openRightStageTab(EMPTY_RIGHT_STAGE, { kind: 'workbench', conversationId: 5, tab: 'artifacts' }),
+    { kind: 'file', conversationId: 5, path: 'src/index.ts' },
+  )
+  assert.deepEqual(collectRightStageConversationIds(onlyNonConvStage), [5])
+  assert.deepEqual(collectRightStageConversationFrameIds(onlyNonConvStage), [])
+
+  assert.equal(MAX_RIGHT_STAGE_KEEPALIVE_FRAMES, 6)
+  assert.equal(DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT, 8)
+  const keptThree = computeRightStageKeptAliveKeys(stage, 3)
+  assert.equal(keptThree.size, 3)
+  assert.equal(keptThree.has('c:5'), true)
+  let crowded = stage
+  for (let i = 1; i <= 4; i += 1) {
+    crowded = openRightStageTab(crowded, { kind: 'file', conversationId: 5, path: `src/f${i}.ts` })
+  }
+  const keptDefault = computeRightStageKeptAliveKeys(crowded, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES)
+  assert.equal(keptDefault.size, MAX_RIGHT_STAGE_KEEPALIVE_FRAMES)
+  assert.equal(keptDefault.has('file:5:src/f4.ts'), true)
 
   // 删除会话 #5 会同时清掉绑定 #5 的会话/工作台/文件标签
   const pruned = removeConversationFromRightStage(stage, 5)

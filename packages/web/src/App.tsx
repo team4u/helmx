@@ -45,6 +45,7 @@ import {
   useAuthConnection,
   useFocusMode,
   useGroupedUi,
+  useHasRememberedRightConversations,
   useHasWorkspaceTabs,
   useHomeLandingPending,
   useLocationTargets,
@@ -394,6 +395,7 @@ function HelmxShellInner({
   const homeLandingPending = useHomeLandingPending()
   const sidebarCollapsed = useSidebarCollapsed()
   const rightStage = useRightStage()
+  const hasRememberedRightConversations = useHasRememberedRightConversations()
   const groupedUi = useGroupedUi()
   const activeModal = useActiveModal()
   const { setActiveModal, setFocusedPanel, checkAuth, collapseRightStage } = useStoreActions()
@@ -440,7 +442,8 @@ function HelmxShellInner({
   const isDrawerViewport = useMaxWidthMediaQuery(SPLIT_NARROW_MAX_WIDTH)
   const isInlineRightStage = useMinWidthMediaQuery(RIGHT_STAGE_INLINE_MIN_WIDTH)
   const showInlineRightStage = rightOpen && isInlineRightStage
-  const mountInlineRightStage = isInlineRightStage && rightStage.tabs.length > 0
+  const mountInlineRightStage =
+    isInlineRightStage && (rightStage.tabs.length > 0 || hasRememberedRightConversations)
   const showOverlayRightStage = rightOpen && !isInlineRightStage
   const hasDockedModal = !isDrawerViewport && !focusMode && modalWindowSnap.dockedEntry !== null
   const mobileKeyboardOpen = useMobileKeyboardOpen(

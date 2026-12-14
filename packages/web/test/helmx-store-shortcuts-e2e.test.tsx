@@ -232,7 +232,7 @@ describe('helmx-store-shortcuts-e2e', () => {
     const isVisibleTa = (ta: HTMLElement) => ta.closest('.helmx-pane')?.getAttribute('style')?.includes('none') !== true
     await waitForCondition(
       () =>
-        host.querySelector('[data-helmx-panel="split"]') === null &&
+        host.querySelector('[data-helmx-panel="split"]:not([hidden])') === null &&
         [...primaryPane.querySelectorAll<HTMLElement>('[data-composer-draft-managed="true"]')].some(
           (ta) => ta !== primaryTa && isVisibleTa(ta),
         ),

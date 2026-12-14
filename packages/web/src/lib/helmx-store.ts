@@ -78,7 +78,7 @@ import {
 } from './types.js'
 import { parseLocationHash, type WorkspaceLocationState } from './url-hash-model.js'
 import { loadWorkspaceScene, resolveBootSceneFromUrl } from './workspace-scene-model.js'
-import { StoreCacheRetentionController } from './store/cache-retention.js'
+import { StoreCacheRetentionController, type WindowStageKind } from './store/cache-retention.js'
 import { applyUpdater, ESC_ABORT_NOTICE_ID } from './store/helpers.js'
 import { createStoreNavActions, type StoreNavActions } from './store/nav-actions.js'
 import { createStoreRequestActions, type StoreRequestActions } from './store/requests-actions.js'
@@ -266,6 +266,10 @@ export class HelmxExternalStore {
       },
       openTarget: (target, opts) => this.navActions.openTarget(target, opts),
     })
+    const initialRememberedRightConvIds = this.workspaceTabs.collectRememberedRightConversationIds()
+    if (initialRememberedRightConvIds.length > 0) {
+      this.zustand.setState({ rememberedRightConversationIds: initialRememberedRightConvIds })
+    }
 
     const { navActions, publicNavActions } = createStoreNavActions(
       {
@@ -356,6 +360,7 @@ export class HelmxExternalStore {
       // Catalog reconciliation lands any fallback navigation for a vanished active tab in this same pass,
       // so the strip, scene and nav settle before the single Zustand commit.
       this.workspaceTabs.reconcileFromStates(startState, this.pendingBatchState)
+      this.syncRememberedRightConversationIds()
       finalState = this.pendingBatchState
     } finally {
       this.batchDepth = 0
@@ -395,8 +400,15 @@ export class HelmxExternalStore {
     this.uiState.dispose()
   }
 
-  attachWindowStage(token: symbol): void {
-    this.cache.attachWindowStage(token)
+  private syncRememberedRightConversationIds(): void {
+    const prev = this.getState().rememberedRightConversationIds
+    const next = this.workspaceTabs.collectRememberedRightConversationIds()
+    if (prev.length === next.length && prev.every((id, index) => id === next[index])) return
+    this.commit({ rememberedRightConversationIds: next })
+  }
+
+  attachWindowStage(token: symbol, kind: WindowStageKind = 'primary'): void {
+    this.cache.attachWindowStage(token, kind)
   }
 
   detachWindowStage(token: symbol): void {

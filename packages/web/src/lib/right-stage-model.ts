@@ -20,7 +20,8 @@ import {
 
 export const DEFAULT_WORKBENCH_TAB = 'artifacts'
 export const MAX_RIGHT_STAGE_TABS = 12
-export const MAX_RIGHT_STAGE_KEEPALIVE_FRAMES = 3
+export const MAX_RIGHT_STAGE_KEEPALIVE_FRAMES = 6
+export const DEFAULT_RIGHT_STAGE_CONVERSATION_WINDOW_LIMIT = 8
 export const MAX_REMEMBERED_TAB_RIGHT_STAGES = 40
 
 export type RightStageTabMode = 'pinned' | 'preview'
@@ -776,6 +777,19 @@ export function collectRightStageConversationIds(stage: RightStageState): number
     if (id !== undefined && !seen.has(id)) {
       seen.add(id)
       ids.push(id)
+    }
+  }
+  return ids
+}
+
+/** Collect only dedicated `kind === 'conversation'` frame IDs (excludes file/artifact/workbench bindings). */
+export function collectRightStageConversationFrameIds(stage: RightStageState): number[] {
+  const ids: number[] = []
+  const seen = new Set<number>()
+  for (const frame of stage.tabs) {
+    if (frame.kind === 'conversation' && !seen.has(frame.conversationId)) {
+      seen.add(frame.conversationId)
+      ids.push(frame.conversationId)
     }
   }
   return ids

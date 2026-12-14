@@ -81,6 +81,7 @@ import type {
 } from './types.js'
 
 const EMPTY_TREE_WORKSPACES: ReadonlyArray<WorkspaceConversationNode> = Object.freeze([])
+const EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS: ReadonlyArray<number> = Object.freeze([])
 
 export interface HelmxZustandState {
   // Primary slices
@@ -91,6 +92,8 @@ export interface HelmxZustandState {
   live: LiveState
   nav: NavSlice
   workspaceTabs: WorkspaceTabsControllerState
+  /** Sorted unique `kind === 'conversation'` IDs kept in non-active workspace tabs' `rightMemory`. */
+  rememberedRightConversationIds: ReadonlyArray<number>
   conversationArtifacts: Record<number, ArtifactMetadata[]>
   loadErrors: Record<string, string>
   notices: ToastNotice[]
@@ -219,6 +222,7 @@ export function createInitialZustandState(options: {
     live,
     nav,
     workspaceTabs: createEmptyWorkspaceTabsState(),
+    rememberedRightConversationIds: EMPTY_REMEMBERED_RIGHT_CONVERSATION_IDS,
     conversationArtifacts: {},
     loadErrors: {},
     notices: [],
