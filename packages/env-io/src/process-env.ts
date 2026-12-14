@@ -78,10 +78,11 @@ export function deleteEnvEntry(
  * Remove every env variable matched by `unsetEnv` entries from `env` (in place) and return it.
  *
  * An entry without `*` is an exact key name; an entry containing `*` is a glob pattern where each `*`
- * matches any run of characters (so `PSMUX_*_DEBUG` matches `PSMUX_CC_DEBUG` and `PSMUX*` matches every
- * `PSMUX`-prefixed variable). Matching is case-insensitive on `win32` (Windows env semantics) and exact
- * on POSIX. Entries are expected to be pre-validated by `validateUnsetEnvEntry` (callers that bypass
- * validation simply get no match for malformed entries, never a throw).
+ * matches any run of characters, in any position (so `PSMUX_*_DEBUG` matches `PSMUX_CC_DEBUG`, `PSMUX_*_DEBUG*`
+ * also matches `PSMUX_CC_DEBUG2`, and `PSMUX*` matches every `PSMUX`-prefixed variable). Matching is
+ * case-insensitive on `win32` (Windows env semantics) and exact on POSIX. Entries are expected to be
+ * pre-validated by `validateUnsetEnvEntry` (callers that bypass validation simply get no match for malformed
+ * entries, never a throw).
  */
 export function applyUnsetEnv<T extends Record<string, string | undefined>>(
   env: T,

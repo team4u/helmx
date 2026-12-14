@@ -214,9 +214,13 @@ const MAX_STRING_ARG_CHARS = 4096;
 export const MAX_UNSET_ENV_ENTRIES = 64;
 /**
  * Valid `unsetEnv` entry: starts with a letter or underscore, continues with letters / digits / underscores
- * and `*` wildcards (at most 64 chars, at least one non-`*` character). A `*` is a glob matching any run of
- * characters, so `PSMUX_*_DEBUG` and `NO_PROXY*` are both accepted while `*`, `1ABC`, `A=B`, `A-B` and
- * regex metacharacters are rejected (no regex injection surface: matching escapes everything but `*`).
+ * and single `*` wildcards (at most 64 chars, at least one non-`*` character, no consecutive `**`).
+ *
+ * `*` may sit anywhere in the key (prefix / infix / suffix) because the terminal plugin's default removal
+ * list itself needs an infix glob (`PSMUX_*_DEBUG`); each `*` matches any run of characters, so the design
+ * doc's trailing-only `KEY*` form is a strict subset of this rule. Regex metacharacters other than `*` are
+ * rejected, so there is no regex injection surface (matching escapes everything but `*`). Consecutive `**`
+ * is rejected as a redundant spelling of `*`.
  */
 const UNSET_ENV_ENTRY_PATTERN = /^[A-Za-z_][A-Za-z0-9_*]{0,63}$/;
 const BASE_PIPE_KEYS = ['command', 'args', 'cwd', 'env', 'unsetEnv', 'detached', 'detachable', 'timeoutMs'] as const;
@@ -236,7 +240,7 @@ export interface NormalizedPipeProcessInput {
 
 /** Validate a single `unsetEnv` entry; returns `true` when acceptable. */
 export function validateUnsetEnvEntry(entry: string): boolean {
-  return UNSET_ENV_ENTRY_PATTERN.test(entry) && /[A-Za-z0-9_]/.test(entry);
+  return UNSET_ENV_ENTRY_PATTERN.test(entry) && /[A-Za-z0-9_]/.test(entry) && !entry.includes('**');
 }
 
 export function normalizePipeProcessInput(

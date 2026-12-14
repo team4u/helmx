@@ -149,7 +149,7 @@ describe('env-io shared pipe framing, WS raw-data decode, and input validators',
         command: 'psmux',
         cwd: 'C:\\',
         env: { PSMUX_DATA_DIR: 'C:\\data' },
-        unsetEnv: ['PSMUX_*_DEBUG', 'TMUX', 'PSMUX', 'SHELL', 'TMUX', 'PSMUX_*', 'NO_PROXY*', 'X_NO_PROXY_*'],
+        unsetEnv: ['PSMUX_*_DEBUG', 'TMUX', 'PSMUX', 'SHELL', 'TMUX', 'PSMUX_*', 'NO_PROXY*', 'X_NO_PROXY_*', 'A*_B', 'PSMUX_*_DEBUG*'],
       },
       { label: 'openPipeProcess' },
     )
@@ -163,6 +163,8 @@ describe('env-io shared pipe framing, WS raw-data decode, and input validators',
         'PSMUX_*',
         'NO_PROXY*',
         'X_NO_PROXY_*',
+        'A*_B',
+        'PSMUX_*_DEBUG*',
       ])
       assert.deepEqual(ok.value.env, { PSMUX_DATA_DIR: 'C:\\data' })
     }
@@ -182,6 +184,8 @@ describe('env-io shared pipe framing, WS raw-data decode, and input validators',
       [['TMUX', ''], /unsetEnv\[1\] must be a non-empty env key name/],
       [['*'], /unsetEnv\[0\] must be a non-empty env key name/],
       [['**'], /unsetEnv\[0\] must be a non-empty env key name/],
+      [['A**'], /unsetEnv\[0\] must be a non-empty env key name/],
+      [['A**_B'], /unsetEnv\[0\] must be a non-empty env key name/],
       [['*_DEBUG'], /unsetEnv\[0\] must be a non-empty env key name/],
       [['1TMUX'], /unsetEnv\[0\] must be a non-empty env key name/],
       [['TMUX\u0000'], /unsetEnv\[0\] must be a non-empty env key name/],
@@ -253,9 +257,12 @@ describe('env-io shared pipe framing, WS raw-data decode, and input validators',
       KEEP: '1',
     })
 
-    // Leading / infix / trailing globs on win32 (a pattern must start with a letter or underscore).
+    // Leading / infix / trailing globs on win32 (a pattern must start with a letter or underscore);
+    // `PSMUX_*_DEBUG*` combines infix and trailing `*` and must match both `PSMUX_CC_DEBUG` and `PSMUX_CC_DEBUG2`.
     const globs = applyUnsetEnv(base(), ['P*_DEBUG', 'NO_PROXY*', 'X_*_EXTRA', 'PSMUX*', 'S*'], 'win32')
     assert.deepEqual(globs, { PATH: '/usr/bin', Path: 'C:\\Windows', TMUX: '/tmp/s,1', KEEP: '1' })
+    const infixTrailing = applyUnsetEnv({ ...base(), PSMUX_CC_DEBUG2: 'x', PSMUX_CC_LOG: 'y' }, ['PSMUX_*_DEBUG*'], 'linux')
+    assert.deepEqual(Object.keys(infixTrailing).filter((k) => k.startsWith('PSMUX')), ['PSMUX', 'PSMUX_CC_LOG'])
 
     // POSIX keeps every case variant an exact-case pattern does not name (globs are case-sensitive there too).
     const posixGlobs = applyUnsetEnv(base(), ['PSMUX_*', 'no_proxy*'], 'linux')
