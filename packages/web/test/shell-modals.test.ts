@@ -650,7 +650,7 @@ test('Sidebar 会话态 vs 待命态高亮（SSR）', () => {
     !standbyHtml.includes('sidebar-overview-item-quiet nav-item-active'))
 })
 
-test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分屏时高亮与主/分微标准确呈现', () => {
+test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分屏时高亮准确呈现且会话行不渲染主/分微标', () => {
   const store = makeTestStore({
     conversations: [conv({ id: 1, title: '主屏会话', profileId: 'assistant' }),
       conv({ id: 40, title: '编码历史', profileId: 'coder' })],
@@ -661,7 +661,7 @@ test('Sidebar 分屏混开 SSR 回归：主屏会话 + 分屏待命且聚焦分�
   })
   const html = renderToString(e(HostStoreProviders, { value: store }, e(Sidebar)))
   assert.ok(html.includes('sidebar-overview-item-quiet nav-item-split'))
-  assert.ok(html.includes('<span class="nav-pane-tag" title="Open in main view">Main</span>'))
+  assert.ok(!html.includes('nav-pane-tag'))
   assert.ok(html.includes('sidebar-new-topic-btn is-active nav-item-focused'))
   const start = html.indexOf('sidebar-new-topic-btn is-active nav-item-focused')
   assert.ok(html.slice(start, html.indexOf('>', start)).includes('aria-current="page"'))
