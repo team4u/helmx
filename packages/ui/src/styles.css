@@ -23,7 +23,9 @@
 @import './primitives/TabCountButton.css' layer(ui-primitives);
 @import './primitives/TabSwitcherDialog.css' layer(ui-primitives);
 @import './primitives/Card.css' layer(ui-primitives);
+@import './primitives/TriageCard.css' layer(ui-primitives);
 @import './primitives/List.css' layer(ui-primitives);
+@import './primitives/WorkingSet.css' layer(ui-primitives);
 @import './primitives/DataTable.css' layer(ui-primitives);
 @import './primitives/Screen.css' layer(ui-primitives);
 @import './primitives/PaneToolbar.css' layer(ui-primitives);

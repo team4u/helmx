@@ -437,8 +437,44 @@ export type {
   CardVariant,
   SelectCardProps,
 } from './primitives/Card.js'
+export { TriageCard, TriageCardGrid, TriageProjectPill } from './primitives/TriageCard.js'
+export type {
+  TriageCardGridProps,
+  TriageCardProps,
+  TriageCardTone,
+  TriageProjectPillProps,
+} from './primitives/TriageCard.js'
+export {
+  TRIAGE_CARD_SELECTOR,
+  TRIAGE_CARD_TRIGGER_SELECTOR,
+  TRIAGE_CARD_ACTION_SELECTOR,
+} from './primitives/triage-card-selectors.js'
 export { List, ListRow } from './primitives/List.js'
 export type { ListDensity, ListProps, ListRowProps, ListRowTone } from './primitives/List.js'
+export {
+  WorkingSetActionBar,
+  WorkingSetControlRow,
+  WorkingSetGroupTrigger,
+  WorkingSetSection,
+  WorkingSetList,
+  WorkingSetRow,
+} from './primitives/WorkingSet.js'
+export type {
+  WorkingSetActionBarProps,
+  WorkingSetControlRowProps,
+  WorkingSetGroupTriggerProps,
+  WorkingSetSectionProps,
+  WorkingSetListProps,
+  WorkingSetListVariant,
+  WorkingSetRowProps,
+} from './primitives/WorkingSet.js'
+export {
+  WORKING_SET_SECTION_HEAD_SELECTOR,
+  WORKING_SET_SECTION_TOGGLE_SELECTOR,
+  WORKING_SET_ROW_SELECTOR,
+  WORKING_SET_ROW_TRIGGER_SELECTOR,
+  WORKING_SET_ROW_ACTION_SELECTOR,
+} from './primitives/working-set-selectors.js'
 export { MonoId } from './primitives/InlineTags.js'
 export type { MonoIdProps } from './primitives/InlineTags.js'
 export { SearchBox } from './primitives/SearchBox.js'
