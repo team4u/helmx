@@ -765,6 +765,24 @@ describe('parseWindowsProbeJson', () => {
     assert.ok(script.includes("$envOverridePath -match '^\\\\\\\\[^\\\\/]+[\\\\/]'"), 'UNC pattern is checked')
     assert.ok(script.includes("$envOverridePath -match '^\\\\\\\\[?.]'"), 'NT prefixes are rejected')
     assert.ok(script.includes('if ((-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)) {'), 'both conditions gate the override')
+
+    // The gate and its body must be contiguous: an array elision (a stray `,,`) would make `join('\n')`
+    // insert a blank line in the middle of the PowerShell statement block.
+    const lines = script.split('\n')
+    const gateIdx = lines.findIndex((l) => l.includes('(-not $overrideIsAbsolute) -or'))
+    assert.ok(gateIdx > 0, 'override gate line present')
+    assert.deepEqual(lines.slice(gateIdx, gateIdx + 6), [
+      '  if ((-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)) {',
+      '    $envOverridePath = $null',
+      '    $overrideRejected = $true',
+      '    $overrideRejectedPath = $env:HELMX_PSMUX_PATH',
+      '  } else {',
+      "    Add-Candidate $envOverridePath 'override'",
+    ])
+    // No adjacent blank lines anywhere: the intentional `''` section separators are always single.
+    for (let i = 1; i < lines.length; i += 1) {
+      assert.ok(!(lines[i] === '' && lines[i - 1] === ''), `adjacent blank lines at ${i} (array elision?)`)
+    }
   })
 })
 
