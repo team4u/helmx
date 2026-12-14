@@ -480,14 +480,17 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
   const rawStatus = caps['status']
   const knownStatus =
     rawStatus === 'ready' || rawStatus === 'missing' || rawStatus === 'incompatible' || rawStatus === 'error'
-  // An unknown backend also voids the reported status: the UI says the probe failed instead of echoing a
-  // state (e.g. "missing") that belongs to a backend it cannot identify.
-  const status: TerminalProbeNodeResult['capabilities']['status'] =
-    knownBackend && knownStatus ? rawStatus : 'error'
+  // An unknown backend or an unsupported platform voids the reported status: the UI says "probe failed" /
+  // "platform unsupported" instead of echoing a state (e.g. "missing" or "ready") that the node cannot be in.
+  // The server never pairs an unsupported platform with `ready` / `available: true`, so this only ever
+  // fires on malformed or future payloads — but it must still never surface as "tmux ready <version>".
   const supported = knownBackend && caps['supported'] === true
-  // `available` is derived from the status (the server only pairs `ready` with `available: true`), so a
-  // self-contradicting payload such as `{ status: 'missing', available: true }` can never unblock creation.
-  const available = status === 'ready' && caps['available'] === true
+  const status: TerminalProbeNodeResult['capabilities']['status'] =
+    supported && knownStatus ? rawStatus : 'error'
+  // `available` is derived from `supported` + status (the server only pairs `ready` with `available: true`),
+  // so a self-contradicting payload such as `{ status: 'missing', available: true }` can never unblock
+  // creation, and neither can `{ supported: false, status: 'ready', available: true }`.
+  const available = supported && status === 'ready' && caps['available'] === true
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
@@ -1587,13 +1590,14 @@ export function resolveBackendBadgeLabel(
 ): string {
   const caps = probe.capabilities
   const tr = (text: LocalizedText): string => resolveLocalizedText(text, locale)
-  const readyLabel = caps.backend === 'psmux' ? tr(TERMINAL_COPY.psmuxReady) : tr(TERMINAL_COPY.tmuxReady)
+  // An unsupported platform is reported first, whatever a malformed payload may claim about status /
+  // availability: never show a backend as ready on a node that cannot host terminals at all.
+  if (!caps.supported) return tr(TERMINAL_COPY.platformUnsupported)
   if (caps.status === 'ready' && caps.available) {
     const version = caps.version?.trim()
-    if (!version) return readyLabel
+    if (!version) return caps.backend === 'psmux' ? tr(TERMINAL_COPY.psmuxReady) : tr(TERMINAL_COPY.tmuxReady)
     return caps.backend === 'psmux' ? formatPsmuxVersionBadge(version) : formatTmuxVersionBadge(version)
   }
-  if (!caps.supported) return tr(TERMINAL_COPY.platformUnsupported)
   if (caps.status === 'missing') return tr(TERMINAL_COPY.backendMissing)
   if (caps.status === 'incompatible') return tr(TERMINAL_COPY.backendIncompatible)
   return tr(TERMINAL_COPY.backendProbeError)

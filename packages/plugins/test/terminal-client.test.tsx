@@ -7524,7 +7524,9 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
 
     // Fail closed: an unknown status is a probe error even when `available: true` is claimed, and
     // `available` is derived from the status so a self-contradicting payload can never unblock creation.
-    const { isProbeBlocked, isProbeInstallable } = await import('../src/terminal/client/types.ts')
+    const { isProbeBlocked, isProbeInstallable, resolveBackendBadgeLabel, resolveIsWindowsNode } = await import(
+      '../src/terminal/client/types.ts'
+    )
     assert.ok(bogusStatus.capabilities.status === 'error')
     assert.ok(bogusStatus.capabilities.available === false)
     assert.ok(isProbeBlocked(bogusStatus) === true)
@@ -7547,13 +7549,38 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     const readyP = parseProbeNodeResult('n5', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: true }, presets: [] })
     assert.ok(readyP.capabilities.available === true)
     assert.ok(isProbeBlocked(readyP) === false)
-    const unsupportedReady = parseProbeNodeResult('n6', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: false }, presets: [] })
-    assert.ok(isProbeBlocked(unsupportedReady) === true)
+    // An unsupported platform is never available, even when the payload claims `ready` + `available`:
+    // the projection normalises it to a blocked error and the badge says so (never "tmux ready <version>").
+    for (const status of ['ready', 'missing', 'incompatible', 'error'] as const) {
+      const unsupportedReady = parseProbeNodeResult('n6', {
+        capabilities: { backend: 'tmux', status, available: true, supported: false, version: 'tmux 3.5a', platform: 'freebsd' },
+        presets: [],
+      })
+      assert.ok(unsupportedReady.capabilities.supported === false)
+      assert.ok(unsupportedReady.capabilities.status === 'error', `unsupported + ${status} must normalise to error`)
+      assert.ok(unsupportedReady.capabilities.available === false, `unsupported + ${status} must never be available`)
+      assert.ok(isProbeBlocked(unsupportedReady) === true)
+      assert.ok(isProbeInstallable(unsupportedReady) === false)
+      assert.ok(resolveBackendBadgeLabel(unsupportedReady, 'en') === 'Platform unsupported')
+      assert.ok(resolveBackendBadgeLabel(unsupportedReady, 'zh-CN') === '平台不支持')
+    }
+    // Missing `supported` key is treated as unsupported (never defaults to supported).
+    const noSupportedKey = parseProbeNodeResult('n7', { capabilities: { backend: 'psmux', status: 'ready', available: true, platform: 'win32' }, presets: [] })
+    assert.ok(noSupportedKey.capabilities.supported === false)
+    assert.ok(noSupportedKey.capabilities.status === 'error')
+    assert.ok(noSupportedKey.capabilities.available === false)
+    assert.ok(isProbeBlocked(noSupportedKey) === true)
+    // The resolver itself is fail-closed even if handed a projection that was not normalised.
+    assert.ok(
+      resolveBackendBadgeLabel(
+        { capabilities: { ...readyP.capabilities, supported: false, status: 'ready', available: true } },
+        'en',
+      ) === 'Platform unsupported',
+    )
 
     // Same fail-closed rule for the backend identity: the contract enum is exactly `tmux | psmux`. An
     // unknown / missing backend is never relabelled as `tmux` (no fabricated "tmux ready" badge), even when
     // the payload claims `status: 'ready'` + `available: true` + `supported: true`.
-    const { resolveBackendBadgeLabel, resolveIsWindowsNode } = await import('../src/terminal/client/types.ts')
     for (const raw of ['unknown', 'TMUX', 'Psmux', 'tmux.exe', '', null, 7, true]) {
       const p = parseProbeNodeResult('nb', {
         capabilities: { backend: raw, status: 'ready', available: true, supported: true, platform: 'linux', version: 'tmux 3.5a' },
@@ -7958,6 +7985,50 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         assert.ok(text.includes('Install an approved psmux build') === false)
         assert.ok(text.includes('STRAY-HINT') === false)
         // Re-probe stays available as the only action.
+        assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
+      },
+    )
+
+    // Malformed payload: unsupported platform claiming `status: 'ready'` + `available: true` + a tmux version.
+    // The badge must say the platform is unsupported — never "tmux 3.5a" as a ready badge.
+    const unsupportedReadyId = 'posix-unsupported-ready'
+    const unsupportedReadyHarness = createHarness({
+      locale: 'en',
+      onAction: async (actionId) =>
+        actionId === 'probe_node'
+          ? {
+              nodeId: unsupportedReadyId, online: true,
+              capabilities: {
+                platform: 'freebsd', supported: false, backend: 'tmux', status: 'ready', available: true,
+                version: 'tmux 3.5a', arch: 'x64', buildCommit: 'deadbeefdeadbeef', defaultShell: '/bin/tcsh',
+                errorCode: 'terminal_platform_unsupported', errorMessage: 'Platform freebsd is not supported.',
+                supportsControlMode: true, supportsExtendedKeys: true, supportsAllowPassthrough: true,
+                supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: true,
+                installedBinaries: { tmux: true }, probedAt: Date.now(),
+              },
+              presets: [{ id: 'shell', name: 'Shell', available: true, builtin: true }],
+            }
+          : { ok: true },
+    })
+    await withMountedTerminal(
+      React.createElement(CreateTerminalDrawer, {
+        open: true, inline: true, nodes: [{ ...POSIX_NODE, id: unsupportedReadyId, platform: 'freebsd' }], presets: PRESETS,
+        initialNodeId: unsupportedReadyId, initialCwd: '/workspace/demo',
+        onClose: () => {}, onCreated: () => {},
+      }),
+      unsupportedReadyHarness,
+      async ({ container }) => {
+        await actFlush(10)
+        const text = container.textContent ?? ''
+        assert.ok(mustButtonByText(container, 'Create').disabled === true)
+        const badgeText = mustQuery(container, '[data-testid="terminal-backend-badges"]').textContent ?? ''
+        assert.ok(badgeText.includes('Platform unsupported'), `badge must report unsupported: ${badgeText}`)
+        assert.ok(badgeText.includes('tmux ready') === false, `must not show tmux ready: ${badgeText}`)
+        assert.ok(badgeText.includes('tmux 3.5a') === false, `must not show tmux version as ready: ${badgeText}`)
+        assert.ok(badgeText.includes('deadbeef') === false, 'commit badge must not be shown for an unsupported node')
+        assert.ok(badgeText.includes('tcsh') === false, 'default shell must not be shown for an unsupported node')
+        assert.ok(text.includes('Platform freebsd is not supported.'))
+        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
         assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
       },
     )

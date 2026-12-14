@@ -123,8 +123,11 @@ export function TerminalBackendBadges({
   const locale = usePluginLocale()
   const t = usePluginTranslator()
   const blocked = isProbeBlocked(probe)
-  const commit = formatBackendCommitLabel(probe.capabilities.buildCommit)
-  const shell = formatDefaultShellLabel(probe.capabilities.defaultShell)
+  // Identity badges (commit / shell / arch) describe a backend the node actually has; an unsupported
+  // platform has none, so only the status badge and the platform are shown — never a stray version hash.
+  const showIdentity = probe.capabilities.supported
+  const commit = showIdentity ? formatBackendCommitLabel(probe.capabilities.buildCommit) : undefined
+  const shell = showIdentity ? formatDefaultShellLabel(probe.capabilities.defaultShell) : undefined
   return (
     <div className="flex-row-sm flex-wrap" data-testid="terminal-backend-badges">
       <Badge tone={blocked ? 'warn' : 'ok'} icon={blocked ? 'alert-triangle' : 'check-circle'} mono={probe.capabilities.available}>
@@ -140,7 +143,7 @@ export function TerminalBackendBadges({
           {shell}
         </Badge>
       ) : null}
-      {probe.capabilities.arch ? (
+      {showIdentity && probe.capabilities.arch ? (
         <Badge tone="neutral" mono title={t(TERMINAL_COPY.backendArch)}>
           {probe.capabilities.arch}
         </Badge>
