@@ -7549,6 +7549,40 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
     assert.ok(isProbeBlocked(readyP) === false)
     const unsupportedReady = parseProbeNodeResult('n6', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: false }, presets: [] })
     assert.ok(isProbeBlocked(unsupportedReady) === true)
+
+    // Same fail-closed rule for the backend identity: the contract enum is exactly `tmux | psmux`. An
+    // unknown / missing backend is never relabelled as `tmux` (no fabricated "tmux ready" badge), even when
+    // the payload claims `status: 'ready'` + `available: true` + `supported: true`.
+    const { resolveBackendBadgeLabel, resolveIsWindowsNode } = await import('../src/terminal/client/types.ts')
+    for (const raw of ['unknown', 'TMUX', 'Psmux', 'tmux.exe', '', null, 7, true]) {
+      const p = parseProbeNodeResult('nb', {
+        capabilities: { backend: raw, status: 'ready', available: true, supported: true, platform: 'linux', version: 'tmux 3.5a' },
+        presets: [],
+      })
+      assert.ok(p.capabilities.supported === false, `backend ${JSON.stringify(raw)} must not be supported`)
+      assert.ok(p.capabilities.status === 'error', `backend ${JSON.stringify(raw)} must project status error`)
+      assert.ok(p.capabilities.available === false)
+      assert.ok(isProbeBlocked(p) === true)
+      assert.ok(isProbeInstallable(p) === false, 'an unidentified backend is never installable')
+      assert.ok(resolveBackendBadgeLabel(p, 'en') === 'Platform unsupported')
+      // POSIX cwd placeholder is the neutral fallback (creation is blocked regardless).
+      assert.ok(resolveIsWindowsNode(undefined, p) === false)
+    }
+    // A missing backend key is treated exactly like an unknown one.
+    const noBackend = parseProbeNodeResult('nb2', { capabilities: { status: 'ready', available: true, supported: true }, presets: [] })
+    assert.ok(noBackend.capabilities.supported === false)
+    assert.ok(noBackend.capabilities.status === 'error')
+    assert.ok(isProbeBlocked(noBackend) === true)
+    // An unknown backend also voids a non-ready status: the badge says the probe failed, not "not installed".
+    const unknownBackendMissing = parseProbeNodeResult('nb3', {
+      capabilities: { backend: 'weird', status: 'missing', available: false, supported: true, installHint: 'x' },
+      presets: [],
+    })
+    assert.ok(unknownBackendMissing.capabilities.status === 'error')
+    assert.ok(resolveBackendBadgeLabel(unknownBackendMissing, 'en') === 'Platform unsupported')
+    // Exact values are still accepted, case-sensitively.
+    assert.ok(parseProbeNodeResult('nb4', { capabilities: { backend: 'tmux', status: 'ready', available: true, supported: true }, presets: [] }).capabilities.available === true)
+    assert.ok(parseProbeNodeResult('nb5', { capabilities: { backend: 'psmux', status: 'ready', available: true, supported: true }, presets: [] }).capabilities.backend === 'psmux')
   })
 
   test('normalizeClientWorkspaceCwd / extractClientFolderName / extractClientParentAndFolder keep POSIX backslashes literal and treat Windows drive & UNC roots as directories', async () => {
@@ -7924,6 +7958,49 @@ describe('builtin:terminal Windows psmux backend guidance, install prompt, and c
         assert.ok(text.includes('Install an approved psmux build') === false)
         assert.ok(text.includes('STRAY-HINT') === false)
         // Re-probe stays available as the only action.
+        assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
+      },
+    )
+
+    // Future / malformed payload: unknown backend claiming ready + available + supported. Must stay blocked
+    // in the UI (Create disabled, no "tmux ready" badge, no install actions) instead of being relabelled tmux.
+    const unknownBackendId = 'win-unknown-backend'
+    const unknownBackendHarness = createHarness({
+      locale: 'en',
+      onAction: async (actionId) =>
+        actionId === 'probe_node'
+          ? {
+              nodeId: unknownBackendId, online: true,
+              capabilities: {
+                platform: 'win32', supported: true, backend: 'psmux-v2', status: 'ready', available: true,
+                version: 'psmux-v2 9.9.9', arch: 'x64', defaultShell: 'pwsh.exe', buildCommit: 'deadbeefdeadbeef',
+                installHint: 'STRAY-HINT',
+                supportsControlMode: true, supportsExtendedKeys: true, supportsAllowPassthrough: true,
+                supportsSubscription: false, supportsPauseAfter: false, supportsSendKeysHexUtf8: true,
+                installedBinaries: {}, probedAt: Date.now(),
+              },
+              presets: [{ id: 'shell', name: 'Shell', available: true, builtin: true }],
+            }
+          : { ok: true },
+    })
+    await withMountedTerminal(
+      React.createElement(CreateTerminalDrawer, {
+        open: true, inline: true, nodes: [{ ...WIN_NODE, id: unknownBackendId }], presets: PRESETS,
+        initialNodeId: unknownBackendId, initialCwd: 'C:\\workspace\\demo',
+        onClose: () => {}, onCreated: () => {},
+      }),
+      unknownBackendHarness,
+      async ({ container }) => {
+        await actFlush(10)
+        const text = container.textContent ?? ''
+        assert.ok(mustButtonByText(container, 'Create').disabled === true, 'unknown backend must never unblock Create')
+        assert.ok(text.includes('Platform unsupported'), 'badge must not claim a known backend')
+        assert.ok(text.includes('tmux ready') === false && text.includes('psmux ready') === false)
+        assert.ok(text.includes('psmux-v2 9.9.9') === false, 'unknown backend version must not be shown as ready')
+        assert.ok(text.includes('STRAY-HINT') === false)
+        assert.ok(container.querySelector('[data-testid="terminal-backend-install-actions"]') === null)
+        assert.ok(unknownBackendHarness.standbyCalls.length === 0)
+        // Still recoverable: the probe can be re-run.
         assert.ok(mustButtonByText(container, 'Re-probe') !== undefined)
       },
     )

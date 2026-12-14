@@ -468,23 +468,32 @@ export function parseProbeNodeResult(nodeId: string, raw: unknown): TerminalProb
     const id = p ? readStr(p, 'id') : undefined
     if (p && id !== undefined) presets.push({ id, available: p['available'] === true })
   }
-  const backend = caps['backend'] === 'psmux' ? 'psmux' : 'tmux'
+  // Fail closed on both identity fields. The contract enums are exactly `tmux | psmux` and
+  // `ready | missing | incompatible | error`; anything else (unknown, missing, wrong type) is a probe
+  // error and must never be silently relabelled — an unknown backend shown as "tmux ready" would be a
+  // fabricated badge, and an unknown status promoted on the strength of `available` would unblock creation.
+  // The backend placeholder only keeps the contract type; `supported` / `status` / `available` are forced
+  // off so every consumer (create button, install actions, badges) treats the node as blocked.
+  const rawBackend = caps['backend']
+  const knownBackend = rawBackend === 'tmux' || rawBackend === 'psmux'
+  const backend: TerminalProbeNodeResult['capabilities']['backend'] = rawBackend === 'psmux' ? 'psmux' : 'tmux'
   const rawStatus = caps['status']
-  // Fail closed: an unknown / missing status is a probe error, never promoted to `ready` on the strength of
-  // `available`. `available` is then derived from the status (the server only pairs `ready` with
-  // `available: true`), so a self-contradicting payload such as `{ status: 'missing', available: true }`
-  // can never unblock terminal creation.
-  const status: TerminalProbeNodeResult['capabilities']['status'] =
+  const knownStatus =
     rawStatus === 'ready' || rawStatus === 'missing' || rawStatus === 'incompatible' || rawStatus === 'error'
-      ? rawStatus
-      : 'error'
+  // An unknown backend also voids the reported status: the UI says the probe failed instead of echoing a
+  // state (e.g. "missing") that belongs to a backend it cannot identify.
+  const status: TerminalProbeNodeResult['capabilities']['status'] =
+    knownBackend && knownStatus ? rawStatus : 'error'
+  const supported = knownBackend && caps['supported'] === true
+  // `available` is derived from the status (the server only pairs `ready` with `available: true`), so a
+  // self-contradicting payload such as `{ status: 'missing', available: true }` can never unblock creation.
   const available = status === 'ready' && caps['available'] === true
   return {
     nodeId: readStr(rec, 'nodeId') || nodeId,
     online: rec['online'] === true,
     capabilities: {
       platform: readStr(caps, 'platform') ?? '',
-      supported: caps['supported'] === true,
+      supported,
       backend,
       status,
       available,
