@@ -23,6 +23,7 @@ import {
   buildWindowsProbeScript,
   evaluatePsmuxVersion,
   getAdapter,
+  isValidPsmuxOverridePath,
   namespaceSocketName,
   parsePsmuxVersionOutput,
   parseWindowsProbeJson,
@@ -696,9 +697,74 @@ describe('parseWindowsProbeJson', () => {
     // The probe script enforces the same rule before ever running the binary.
     const { script } = buildWindowsProbeScript([])
     assert.ok(script.includes('$overrideName = Split-Path -Leaf $envOverridePath'), 'override basename is inspected')
-    assert.ok(script.includes('if ($overrideName -ne $psmuxExeName) {'), 'override basename must equal psmux.exe')
+    assert.ok(script.includes('(-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)'), 'absolute + basename are both required')
     assert.ok(script.includes("$psmuxExeName = 'psmux.exe'"), 'the expected image name is psmux.exe')
     assert.ok(script.includes('overrideRejected = $overrideRejected'), 'rejection is reported to the Hub')
+  })
+
+  it('rejects relative and drive-relative HELMX_PSMUX_PATH overrides (they would resolve against the session cwd)', () => {
+    // The probe validates the override once, but later psmux commands run with the terminal session cwd.
+    // A relative / drive-relative value would therefore name a different file at launch time.
+    const relativeCases: Array<[string, string]> = [
+      ['.\\tools\\psmux.exe', 'relative with backslash'],
+      ['./tools/psmux.exe', 'relative with slash'],
+      ['..\\psmux.exe', 'parent-relative'],
+      ['psmux.exe', 'bare image name'],
+      ['C:psmux.exe', 'drive-relative'],
+      ['C:tools\\psmux.exe', 'drive-relative with directory'],
+      ['\\psmux.exe', 'rooted but driveless'],
+      ['\\\\?\\C:\\tools\\psmux.exe', 'NT extended-length prefix'],
+      ['\\\\.\\C:\\tools\\psmux.exe', 'NT device prefix'],
+    ]
+    for (const [override, label] of relativeCases) {
+      const viaHub = parseWindowsProbeJson(
+        probeJson({
+          envOverridePath: override,
+          candidates: [
+            { path: override, source: 'override', exists: true, versionOutput: approvedVersionOutput(), exitCode: 0, error: null },
+          ],
+        }),
+      )
+      assert.equal(viaHub.status, 'incompatible', `${label} (${override}) must be rejected`)
+      assert.equal(viaHub.available, false, label)
+      assert.equal(viaHub.errorCode, 'terminal_psmux_incompatible', label)
+      assert.equal(viaHub.runtimeContext, undefined, `${label} must never reach a runtimeContext`)
+      const message = viaHub.errorMessage ?? ''
+      assert.ok((viaHub.errorMessage ?? '').includes(override), `${label}: diagnostic names the offending path`)
+      if (override.startsWith('\\\\?\\') || override.startsWith('\\\\.\\')) {
+        // NT prefixes are refused for their own reason, not misreported as a relative path.
+        assert.match(message, /NT device \/ extended-length prefix/, label)
+      } else {
+        assert.match(message, /must be an absolute Windows path/, label)
+        assert.match(message, /session's working/, `${label}: explains the cwd hazard`)
+      }
+
+      // The pure validator agrees with the parser for every spelling.
+      assert.equal(isValidPsmuxOverridePath(override), false, `${label} must fail the shared validator`)
+    }
+    // Absolute drive and UNC spellings with the right image name are accepted by both layers.
+    for (const ok of ['C:\\tools\\psmux.exe', 'c:/TOOLS/PSMUX.exe', '\\\\srv\\share\\tools\\psmux.exe', '\\\\srv\\share\\psmux.exe']) {
+      assert.equal(isValidPsmuxOverridePath(ok), true, `${ok} should be a valid override`)
+      assert.equal(
+        parseWindowsProbeJson(
+          probeJson({
+            envOverridePath: ok,
+            candidates: [
+              { path: ok, source: 'override', exists: true, versionOutput: approvedVersionOutput(), exitCode: 0, error: null },
+            ],
+          }),
+        ).status,
+        'ready',
+        `${ok} should be accepted`,
+      )
+    }
+    // The node script refuses non-absolute values before running `-V`.
+    const { script } = buildWindowsProbeScript([])
+    assert.ok(script.includes('$overrideIsAbsolute = $false'), 'absolute check defaults to false')
+    assert.ok(script.includes("$envOverridePath -match '^[a-zA-Z]:[\\\\/]'"), 'drive-absolute pattern is checked')
+    assert.ok(script.includes("$envOverridePath -match '^\\\\\\\\[^\\\\/]+[\\\\/]'"), 'UNC pattern is checked')
+    assert.ok(script.includes("$envOverridePath -match '^\\\\\\\\[?.]'"), 'NT prefixes are rejected')
+    assert.ok(script.includes('if ((-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)) {'), 'both conditions gate the override')
   })
 })
 

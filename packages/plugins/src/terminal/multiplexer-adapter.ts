@@ -220,6 +220,11 @@ export const APPROVED_3_4_0_SHORT_COMMIT = APPROVED_3_4_0_COMMITS[0]!.slice(0, 7
 
 export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
 
+/** Windows drive-absolute (`C:\...`) or UNC (`\\server\share\...`) path, either separator. */
+export const WINDOWS_ABSOLUTE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/])/
+/** NT device / extended-length prefixes are never launchable commands (`\\?\`, `\\.\`). */
+export const WINDOWS_NT_PREFIX_RE = /^\\\\[?.]/
+
 /**
  * The image name must stay exactly `psmux.exe`: psmux looks its own server up by image name, so a renamed
  * binary (`psmux-custom.exe`) starts a server it can never find again. Applies to `HELMX_PSMUX_PATH` too.
@@ -228,6 +233,20 @@ function hasPsmuxExecutableBasename(path: string): boolean {
   // Split on both separators without a platform-dependent `path` module (Hub may be POSIX while the node is win32).
   const basename = path.slice(Math.max(path.lastIndexOf('\\'), path.lastIndexOf('/')) + 1)
   return basename.toLowerCase() === PSMUX_EXECUTABLE_NAME
+}
+
+/**
+ * `HELMX_PSMUX_PATH` acceptance rule, shared by the node script's documented contract and the Hub parser:
+ * the value must be an absolute drive / UNC path whose image name is exactly `psmux.exe`.
+ *
+ * A relative or drive-relative override is refused because later `psmux` commands run with the terminal
+ * session's `cwd`: the probe would validate one file while the session launches another (or fails).
+ * NT device / extended-length prefixes are refused as well.
+ */
+export function isValidPsmuxOverridePath(path: string): boolean {
+  if (WINDOWS_NT_PREFIX_RE.test(path)) return false
+  if (!WINDOWS_ABSOLUTE_PATH_RE.test(path)) return false
+  return hasPsmuxExecutableBasename(path)
 }
 
 /**
@@ -585,10 +604,15 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '$envOverridePath = $env:HELMX_PSMUX_PATH',
     'if ($null -ne $envOverridePath) { $envOverridePath = $envOverridePath.Trim() }',
     'if (-not [string]::IsNullOrWhiteSpace($envOverridePath)) {',
-    '  # The image name must stay psmux.exe: a renamed binary starts a server it can never find again.',
+    '  # The override must be an absolute drive / UNC path: a relative value would resolve against the',
+    '  # terminal session cwd later, so the probe could validate one file and the session launch another.',
+    '  $overrideIsAbsolute = $false',
+    '  if ($envOverridePath -match \'^[a-zA-Z]:[\\\\/]\' -or $envOverridePath -match \'^\\\\\\\\[^\\\\/]+[\\\\/]\') { $overrideIsAbsolute = $true }',
+    '  if ($envOverridePath -match \'^\\\\\\\\[?.]\') { $overrideIsAbsolute = $false }',
+    '  # The image name must also stay psmux.exe: a renamed binary starts a server it can never find again.',
     '  $overrideName = Split-Path -Leaf $envOverridePath',
-    '  if ($overrideName -ne $psmuxExeName) {',
-    "    $envOverridePath = $null",
+    '  if ((-not $overrideIsAbsolute) -or ($overrideName -ne $psmuxExeName)) {',
+    '    $envOverridePath = $null',
     "    $overrideRejected = $true",
     '    $overrideRejectedPath = $env:HELMX_PSMUX_PATH',
     '  } else {',
@@ -852,21 +876,31 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
     )
   }
 
-  // `HELMX_PSMUX_PATH` must keep the image name `psmux.exe`: a renamed binary starts a server that psmux
-  // can never find again (Spike red line #1). Enforced on both sides: the node script and this parser,
-  // so a hand-crafted / stale probe payload cannot slip a renamed binary through.
+  // `HELMX_PSMUX_PATH` must be an absolute drive / UNC path whose image name is exactly `psmux.exe`: a
+  // renamed binary starts a server psmux can never find again (Spike red line #1), and a relative or
+  // drive-relative path would resolve against the terminal session's cwd instead of the probe's.
+  // Enforced on both sides (node script + this parser) so a stale / hand-crafted payload cannot slip through.
   const overrideRejectedPath = asString(parsed.overrideRejectedPath)
-  if (parsed.overrideRejected === true || (envOverridePath !== undefined && !hasPsmuxExecutableBasename(envOverridePath))) {
+  if (parsed.overrideRejected === true || (envOverridePath !== undefined && !isValidPsmuxOverridePath(envOverridePath))) {
     const rejectedPath = overrideRejectedPath ?? envOverridePath ?? ''
+    const ntPrefixed = WINDOWS_NT_PREFIX_RE.test(rejectedPath)
+    const notAbsolute = !ntPrefixed && !WINDOWS_ABSOLUTE_PATH_RE.test(rejectedPath)
     return {
       ...common,
       status: 'incompatible',
       available: false,
       errorCode: 'terminal_psmux_incompatible',
-      errorMessage:
-        `HELMX_PSMUX_PATH must point at a binary named exactly '${PSMUX_EXECUTABLE_NAME}', but it points at `
-        + `'${rejectedPath}'. psmux locates its own server by image name, so a renamed binary can never be used. `
-        + 'No other location was probed.',
+      errorMessage: ntPrefixed
+        ? `HELMX_PSMUX_PATH must not use an NT device / extended-length prefix, but it is '${rejectedPath}' `
+          + '(use a plain drive path such as \'C:\\tools\\psmux.exe\'). No other location was probed.'
+        : notAbsolute
+          ? `HELMX_PSMUX_PATH must be an absolute Windows path (drive 'C:\\...' or UNC '\\\\server\\share\\...'), `
+            + `but it is '${rejectedPath}'. A relative path would resolve against the terminal session's working `
+            + 'directory instead of the probe, so the probe could validate one file while the session launches another. '
+            + 'No other location was probed.'
+          : `HELMX_PSMUX_PATH must point at a binary named exactly '${PSMUX_EXECUTABLE_NAME}', but it points at `
+            + `'${rejectedPath}'. psmux locates its own server by image name, so a renamed binary can never be used. `
+            + 'No other location was probed.',
     }
   }
 
@@ -952,11 +986,6 @@ export function parseWindowsProbeJson(stdout: string, probedAt = Date.now()): Wi
 export type ResolvedWindowsCommand =
   | { kind: 'resolved'; command: string; args: readonly string[] }
   | { kind: 'unresolved'; reason: string }
-
-/** Windows drive-absolute (`C:\...`) or UNC (`\\server\share\...`) path, either separator. */
-const WINDOWS_ABSOLUTE_PATH_RE = /^(?:[a-zA-Z]:[\\/]|\\\\[^\\/]+[\\/])/
-/** NT device / extended-length prefixes are never launchable commands (`\\?\`, `\\.\`). */
-const WINDOWS_NT_PREFIX_RE = /^\\\\[?.]/
 
 /** Launchable Windows shim extensions, in probe resolution priority order. */
 const WINDOWS_SHIM_EXTENSIONS = ['.exe', '.cmd', '.bat', '.ps1'] as const
