@@ -231,6 +231,19 @@ test('describeStepGroup：开放多轮、固定并行批次与失败摘要的 su
   assert.equal(fixedBatch.toolSummary.isParallel, true)
   assert.equal(fixedBatch.summaryText, 'read: c.ts')
 
+  // Multiple concurrently running tools: summary lists the running breakdown without any parallel prefix
+  const multiRunning = describeStepGroup(
+    [
+      { kind: 'tool', tool: trace({ key: 't1', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'a.ts' } }) },
+      { kind: 'tool', tool: trace({ key: 't2', toolName: 'read', status: 'running', startedAt: t0, input: { path: 'b.ts' } }) },
+      { kind: 'tool', tool: trace({ key: 't3', toolName: 'bash', status: 'running', startedAt: t0, input: { command: 'ls' } }) },
+    ],
+    true,
+    enT,
+  )
+  assert.equal(multiRunning.toolSummary.isParallel, true)
+  assert.equal(multiRunning.summaryText, 'read ×2 · bash')
+
   // Settled failure highlights failed tool name in summary
   const settledErr = describeStepGroup(
     [

@@ -1,7 +1,7 @@
 /**
  * Shared reading & editing surface for a single Vault Markdown note (`NoteBodySurface`),
  * mounted inside `NoteReaderPane` with dual-mode Headless Milkdown WYSIWYG + Source editing,
- * reading-mode `SelectionAskBar`, double-click prose-to-edit, and quiet `NoteBacklinksSection`.
+ * reading-mode `SelectionAskBar`, and quiet `NoteBacklinksSection`.
  * Fast Refresh compliant: exports only React components and TS types.
  */
 import {
@@ -39,8 +39,6 @@ import {
 } from './SelectionAskBar.tsx'
 import { NOTES_COPY } from './copy.ts'
 
-const PROSE_DBLCLICK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, blockquote'
-const PROSE_DBLCLICK_IGNORE_SELECTOR = 'a, button, pre, code, input, textarea'
 const MOBILE_SELECTION_MAX_WIDTH = 680
 const TOUCH_SELECTION_DEBOUNCE_MS = 150
 
@@ -93,7 +91,6 @@ export interface NoteBodySurfaceProps {
   onLinkClick: (href: string, event: MouseEvent<HTMLAnchorElement>) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
   onAskSelection?: (selectionText: string) => void
-  onDoubleClickParagraph?: (event: MouseEvent<HTMLDivElement>) => void
   onBodyEditorReady?: (editor: MarkdownEditorHandle) => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
@@ -142,7 +139,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     onLinkClick,
     onOpenNoteTarget,
     onAskSelection,
-    onDoubleClickParagraph,
     onBodyEditorReady,
     onSearchNotes,
     onRewriteSelection,
@@ -287,23 +283,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
     if (!isBottomDockContext()) syncReadingSelection()
   }, [isBottomDockContext, syncReadingSelection])
 
-  const handleProseDoubleClick = useCallback(
-    (event: MouseEvent<HTMLDivElement>): void => {
-      if (editing || onDoubleClickParagraph === undefined || lastPointerTypeRef.current !== 'mouse') return
-      const target = event.target
-      if (
-        !(target instanceof Element) ||
-        target.closest(PROSE_DBLCLICK_IGNORE_SELECTOR) !== null ||
-        target.closest(PROSE_DBLCLICK_SELECTOR) === null
-      ) {
-        return
-      }
-      clearSelectionBar(false)
-      onDoubleClickParagraph(event)
-    },
-    [clearSelectionBar, editing, onDoubleClickParagraph],
-  )
-
   const attachmentLinks = useMemo(
     () => (note !== undefined ? extractNoteAssetLinks(note.path, note.content) : []),
     [note],
@@ -413,7 +392,6 @@ export function NoteBodySurface(props: NoteBodySurfaceProps): ReactNode {
         onPointerDown={handleProsePointerDown}
         onPointerUp={handleProsePointerUp}
         onMouseUp={handleProsePointerUp}
-        onDoubleClick={handleProseDoubleClick}
       >
         {note.content.trim() === '' ? (
           <EmptyState compact title={t(NOTES_COPY.emptyBody)} />

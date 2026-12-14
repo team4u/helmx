@@ -482,8 +482,6 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
         onSelectFolder={model.selectFolder}
         onAskSelection={(selectedText) => model.askAiForSelection(tabKey, selectedText)}
         onOpenNoteTarget={model.openNoteTarget}
-        onDoubleClickToEdit={() => model.startEdit(tabKey, 'body')}
-        onDoubleClickTitleToEdit={() => model.startEdit(tabKey, 'title')}
         onSearchNotes={model.searchNotesForLink}
         onRewriteSelection={(request) => model.rewriteSelectionForNote(tabKey, request)}
         onTitleDraftChange={(nextTitle) => model.setDraftTitle(tabKey, nextTitle)}

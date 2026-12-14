@@ -196,12 +196,10 @@ export const conversationMessages = {
   'conv.tool.hideIo': { en: 'Hide input & output', 'zh-CN': '收起输入与输出' },
   'conv.tool.showIoAria': { en: 'Show input & output for {name}', 'zh-CN': '查看 {name} 的输入与输出' },
   'conv.tool.hideIoAria': { en: 'Hide input & output for {name}', 'zh-CN': '收起 {name} 的输入与输出' },
-  'conv.exec.parallel': { en: 'Parallel', 'zh-CN': '并行' },
   'conv.exec.failedToolSummary': { en: '{names} failed', 'zh-CN': '{names} 失败' },
   'conv.exec.runningOnlyCount': { en: '{running} running', 'zh-CN': '{running} 进行中' },
   'conv.exec.repeatRunToggle': { en: '{name} ×{count} calls', 'zh-CN': '{name} ×{count} 次调用' },
   'conv.exec.subtasksTitle': { en: 'Subtasks ({count})', 'zh-CN': '子任务 ({count})' },
-  'conv.exec.subtasksParallelTitle': { en: 'Parallel subtasks ({count})', 'zh-CN': '并行子任务 ({count})' },
   'conv.exec.swarmTasksTitle': { en: 'Swarm tasks ({count})', 'zh-CN': '协作任务 ({count})' },
   'conv.exec.batchToggle': { en: 'Toggle {title}', 'zh-CN': '展开或收起{title}' },
   'conv.exec.parallelTimeHint': {

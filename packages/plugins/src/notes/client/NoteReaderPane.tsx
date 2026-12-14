@@ -19,7 +19,6 @@ import {
   useLayoutEffect,
   useRef,
   type MouseEvent,
-  type PointerEvent,
   type ReactNode,
 } from 'react'
 import { HelmxIcon, type MarkdownEditorHandle, type MarkdownEditorLoader } from '@helmx/ui'
@@ -39,12 +38,10 @@ import { type NoteLinkCompleterItem } from './NoteLinkCompleter.tsx'
 import { type NoteRewriteRequest } from './NoteWysiwygEditor.tsx'
 import { NOTES_COPY } from './copy.ts'
 import {
-  captureNoteViewportSnapshot,
   computeEditorFocusTarget,
   restoreNoteViewportSnapshot,
   type NoteViewportSnapshot,
 } from './viewport-anchor.ts'
-
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect
 
 export interface NoteReaderPaneProps {
@@ -75,8 +72,6 @@ export interface NoteReaderPaneProps {
   onSelectFolder: (dirPath: string) => void
   onAskSelection?: (selectionText: string) => void
   onOpenNoteTarget?: (vaultId: string, relPath: string) => void
-  onDoubleClickToEdit?: () => void
-  onDoubleClickTitleToEdit?: () => void
   onSearchNotes?: (query: string) => Promise<NoteLinkCompleterItem[]>
   onRewriteSelection?: (request: NoteRewriteRequest) => Promise<string>
   onTitleDraftChange?: (nextTitle: string) => void
@@ -125,8 +120,6 @@ export function NoteReaderPane({
   onSelectFolder,
   onAskSelection,
   onOpenNoteTarget,
-  onDoubleClickToEdit,
-  onDoubleClickTitleToEdit,
   onSearchNotes,
   onRewriteSelection,
   onTitleDraftChange,
@@ -157,13 +150,11 @@ export function NoteReaderPane({
     readerBodyRef.current = el
     onReaderBodyRefRef.current?.(el)
   }, [])
-  const localPendingSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
   const activeEnterSnapshotRef = useRef<NoteViewportSnapshot | null>(null)
   const bodyReadyHandledForCycleRef = useRef(false)
   const pendingReadRestoreRafRef = useRef<number | null>(null)
   const prevEditingRef = useRef(editing)
   const prevTabIdentityRef = useRef(sessionKey ?? notePath)
-  const lastTitlePointerTypeRef = useRef<'mouse' | 'touch' | 'pen'>('mouse')
 
   const releaseHeightLock = useCallback((): void => {
     if (paperRef.current !== null && paperRef.current.style.minHeight !== '') {
@@ -184,29 +175,14 @@ export function NoteReaderPane({
       activeEnterSnapshotRef.current = null
       return snap
     }
-    const fresh =
-      localPendingSnapshotRef.current ?? consumePendingViewportSnapshotRef.current?.() ?? null
-    localPendingSnapshotRef.current = null
-    return fresh
+    return consumePendingViewportSnapshotRef.current?.() ?? null
   }, [])
-
-  const handleTitlePointerDown = useCallback((event: PointerEvent<HTMLHeadingElement>): void => {
-    lastTitlePointerTypeRef.current =
-      event.pointerType === 'touch' || event.pointerType === 'pen' ? event.pointerType : 'mouse'
-  }, [])
-
-  const handleTitleDoubleClick = useCallback((): void => {
-    if (onDoubleClickTitleToEdit === undefined || lastTitlePointerTypeRef.current !== 'mouse') return
-    localPendingSnapshotRef.current = null
-    onDoubleClickTitleToEdit()
-  }, [onDoubleClickTitleToEdit])
 
   useIsomorphicLayoutEffect(() => {
     const tabIdentity = sessionKey ?? notePath
     if (prevTabIdentityRef.current !== tabIdentity) {
       prevTabIdentityRef.current = tabIdentity
       prevEditingRef.current = editing
-      localPendingSnapshotRef.current = null
       activeEnterSnapshotRef.current = null
       bodyReadyHandledForCycleRef.current = false
       cancelPendingReadRestoreRaf()
@@ -225,9 +201,7 @@ export function NoteReaderPane({
         releaseHeightLock()
         return
       }
-      const snapshot =
-        localPendingSnapshotRef.current ?? consumePendingViewportSnapshotRef.current?.() ?? null
-      localPendingSnapshotRef.current = null
+      const snapshot = consumePendingViewportSnapshotRef.current?.() ?? null
       if (initialFocus === 'title') {
         activeEnterSnapshotRef.current = null
         releaseHeightLock()
@@ -305,18 +279,6 @@ export function NoteReaderPane({
     [releaseHeightLock, takePendingEnterSnapshot],
   )
 
-  const handleDoubleClickParagraph = useCallback(
-    (event: MouseEvent<HTMLDivElement>): void => {
-      if (onDoubleClickToEdit === undefined) return
-      localPendingSnapshotRef.current = captureNoteViewportSnapshot(readerBodyRef.current, 'read', {
-        clickedElement: event.target instanceof Element ? event.target : null,
-        clientX: event.clientX,
-        clientY: event.clientY,
-      })
-      onDoubleClickToEdit()
-    },
-    [onDoubleClickToEdit],
-  )
   const parentFolder = getParentFolder(notePath)
   const parentSegments = splitFolderSegments(parentFolder)
   const fullModifiedTs =
@@ -337,8 +299,6 @@ export function NoteReaderPane({
               <h1
                 className="notes-doc-title w-full min-w-0 break-word"
                 title={activeNote?.title ?? notePath}
-                onPointerDown={handleTitlePointerDown}
-                onDoubleClick={handleTitleDoubleClick}
               >
                 {activeNote?.title ?? notePath}
               </h1>
@@ -417,7 +377,6 @@ export function NoteReaderPane({
             onLinkClick={onLinkClick}
             onOpenNoteTarget={onOpenNoteTarget}
             onAskSelection={onAskSelection}
-            onDoubleClickParagraph={handleDoubleClickParagraph}
             onBodyEditorReady={handleBodyEditorReady}
             onSearchNotes={onSearchNotes}
             onRewriteSelection={onRewriteSelection}

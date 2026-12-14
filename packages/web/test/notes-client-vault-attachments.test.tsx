@@ -565,7 +565,7 @@ describe('notes-client-vault-attachments', () => {
     )
   })
 
-  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, standard conversation:<id> link navigation, Outline popover, Backlinks, History CAS restore, and double-click prose edit', async () => {
+  test('Phase 2 Knowledge Hub UI wiring: client.tsx exports, standard conversation:<id> link navigation, Outline popover, Backlinks, History CAS restore, and double-click never enters edit', async () => {
     const clientMod = await importBuiltinClientModule('builtin:notes', 'client.tsx')
     assert.equal(typeof clientMod['NotesLibraryScreen'], 'function')
     assert.equal(typeof clientMod['ComposerCaptureMenuItem'], 'function')
@@ -735,7 +735,8 @@ describe('notes-client-vault-attachments', () => {
         await dblWithPointer('pen')
         assert.ok(stageHost.querySelector('.notes-editor-wrap') === null)
         await dblWithPointer('mouse')
-        assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null)
+        assert.ok(stageHost.querySelector('.notes-editor-wrap') === null, 'mouse double-click must NOT enter edit mode')
+        assert.ok(stageHost.querySelector('.notes-markdown-body') !== null)
       },
     )
   })

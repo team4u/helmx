@@ -8,11 +8,6 @@
  * Zero React dependencies; Fast Refresh friendly.
  */
 
-export interface NoteViewportPointerAnchor {
-  readonly clientX: number
-  readonly ratioY: number
-}
-
 export interface NoteViewportBlockAnchor {
   /** Normalized prose block family: 'h1'..'h6' | 'pre' | 'table' | 'text'. */
   readonly tag: string
@@ -25,18 +20,14 @@ export interface NoteViewportBlockAnchor {
   /** Total prose blocks when captured. */
   readonly totalBlocks: number
   /**
-   * Distance in px from the reference top edge to `blockRect.top`:
-   * - `intent === 'viewport'`: relative to visible content top (`reading: scrollerTop`, `editing: scrollerTop + toolbarHeight` when scrolled);
-   * - `intent === 'double-click'`: relative to `scrollerRect.top` so the clicked paragraph stays put unless covered by the sticky toolbar.
+   * Distance in px from the visible content top edge to `blockRect.top`
+   * (`reading: scrollerTop`, `editing: scrollerTop + toolbarHeight` when scrolled).
    */
   readonly offsetFromVisibleTop: number
-  /** Relative click coordinates within the double-clicked block. */
-  readonly pointer?: NoteViewportPointerAnchor
 }
 
 export interface NoteViewportSnapshot {
   readonly sourceMode: 'read' | 'edit'
-  readonly intent: 'viewport' | 'double-click'
   readonly scrollTop: number
   readonly scrollRatio: number
   readonly contentHeight: number
@@ -69,7 +60,6 @@ const EXCLUDED_ANCESTOR_SELECTOR =
   '.md-frontmatter-card, .helmx-md-frontmatter, .helmx-md-codeblock-header, .notes-attachments-strip, .notes-backlinks, .notes-outline-popover'
 const TOP_SCROLL_EPSILON_PX = 4
 const VISIBLE_LINE_MARGIN_PX = 4
-const STICKY_TOOLBAR_CLEARANCE_PX = 8
 const FOCUS_PROBE_TOP_PADDING_PX = 12
 
 function normalizeBlockTag(el: Element): string {
@@ -167,30 +157,6 @@ function hasVerticalBlockGeometry(blocks: readonly CollectedProseBlock[]): boole
   return false
 }
 
-function findClickedProseBlock(
-  blocks: readonly CollectedProseBlock[],
-  clickedElement: Element | null | undefined,
-): CollectedProseBlock | null {
-  if (clickedElement == null || blocks.length === 0) return null
-  const byEl = new Map<Element, CollectedProseBlock>()
-  for (const block of blocks) {
-    byEl.set(block.el, block)
-    if (block.rectEl !== block.el) byEl.set(block.rectEl, block)
-  }
-  for (let cur: Element | null = clickedElement; cur !== null; cur = cur.parentElement) {
-    const direct = byEl.get(cur)
-    if (direct !== undefined) return direct
-    if (cur.tagName.toLowerCase() === 'blockquote') {
-      const inner = cur.querySelector('p, li, h1, h2, h3, h4, h5, h6, pre')
-      if (inner !== null) {
-        const innerHit = byEl.get(inner)
-        if (innerHit !== undefined) return innerHit
-      }
-    }
-  }
-  return null
-}
-
 function pickClosestByIndex(
   candidates: readonly CollectedProseBlock[],
   targetIndex: number,
@@ -248,11 +214,6 @@ function findMatchingProseBlock(
 export function captureNoteViewportSnapshot(
   scroller: HTMLElement | null,
   sourceMode: 'read' | 'edit',
-  options?: {
-    readonly clickedElement?: Element | null
-    readonly clientX?: number
-    readonly clientY?: number
-  },
 ): NoteViewportSnapshot | null {
   if (scroller === null) return null
 
@@ -260,8 +221,6 @@ export function captureNoteViewportSnapshot(
   const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
   const scrollRatio = maxScrollTop > 0 ? Math.max(0, Math.min(1, scrollTop / maxScrollTop)) : 0
   const contentHeight = Math.max(scroller.scrollHeight, scrollTop + scroller.clientHeight)
-  const isDoubleClick = options?.clickedElement != null
-  const intent: 'viewport' | 'double-click' = isDoubleClick ? 'double-click' : 'viewport'
 
   const proseRoot = resolveProseRoot(scroller, sourceMode)
   const blocks = collectProseBlocks(proseRoot)
@@ -274,27 +233,7 @@ export function captureNoteViewportSnapshot(
 
   let blockAnchor: NoteViewportBlockAnchor | null = null
 
-  if (isDoubleClick) {
-    const clickedBlock = findClickedProseBlock(blocks, options?.clickedElement)
-    if (clickedBlock !== null) {
-      const rect = clickedBlock.rectEl.getBoundingClientRect()
-      const ratioY =
-        rect.height > 0 && options?.clientY !== undefined
-          ? Math.max(0, Math.min(1, (options.clientY - rect.top) / rect.height))
-          : 0.5
-      blockAnchor = {
-        tag: clickedBlock.tag,
-        textKey: clickedBlock.textKey,
-        occurrence: clickedBlock.occurrence,
-        blockIndex: clickedBlock.blockIndex,
-        totalBlocks: blocks.length,
-        offsetFromVisibleTop: rect.top - scrollerRect.top,
-        ...(options?.clientX !== undefined
-          ? { pointer: { clientX: options.clientX, ratioY } }
-          : {}),
-      }
-    }
-  } else if (scrollTop > TOP_SCROLL_EPSILON_PX && hasVerticalBlockGeometry(blocks)) {
+  if (scrollTop > TOP_SCROLL_EPSILON_PX && hasVerticalBlockGeometry(blocks)) {
     let firstVisible: CollectedProseBlock | null = null
     for (const block of blocks) {
       const rect = block.rectEl.getBoundingClientRect()
@@ -319,7 +258,6 @@ export function captureNoteViewportSnapshot(
 
   return {
     sourceMode,
-    intent,
     scrollTop,
     scrollRatio,
     contentHeight,
@@ -355,7 +293,7 @@ export function restoreNoteViewportSnapshot(
   const toolbarHeight = targetMode === 'edit' ? getEditingToolbarHeight(scroller) : 0
   const maxScrollTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight)
 
-  if (snapshot.intent === 'viewport' && snapshot.scrollTop <= TOP_SCROLL_EPSILON_PX) {
+  if (snapshot.scrollTop <= TOP_SCROLL_EPSILON_PX) {
     scroller.scrollTop = 0
     return { matchedBlockEl: null, scrollerRect, toolbarHeight, appliedScrollTop: 0 }
   }
@@ -368,15 +306,8 @@ export function restoreNoteViewportSnapshot(
   if (matched !== null && snapshot.block !== null && hasGeometry) {
     const targetRect = matched.rectEl.getBoundingClientRect()
     const currentOffsetFromScrollerTop = targetRect.top - scrollerRect.top
-    let desiredOffsetFromScrollerTop: number
-    if (targetMode === 'edit' && snapshot.intent === 'double-click') {
-      const minClearTop = toolbarHeight > 0 ? toolbarHeight + STICKY_TOOLBAR_CLEARANCE_PX : 0
-      desiredOffsetFromScrollerTop = Math.max(minClearTop, snapshot.block.offsetFromVisibleTop)
-    } else if (targetMode === 'edit') {
-      desiredOffsetFromScrollerTop = toolbarHeight + snapshot.block.offsetFromVisibleTop
-    } else {
-      desiredOffsetFromScrollerTop = snapshot.block.offsetFromVisibleTop
-    }
+    const desiredOffsetFromScrollerTop =
+      targetMode === 'edit' ? toolbarHeight + snapshot.block.offsetFromVisibleTop : snapshot.block.offsetFromVisibleTop
 
     const rawNextScrollTop = scroller.scrollTop + currentOffsetFromScrollerTop - desiredOffsetFromScrollerTop
     const upperBound = maxScrollTop > 0 ? maxScrollTop : Math.max(0, rawNextScrollTop)
@@ -409,35 +340,12 @@ export function computeEditorFocusTarget(
   restoreResult: NoteViewportRestoreResult,
   snapshot: NoteViewportSnapshot,
 ): NoteViewportFocusTarget | null {
-  if (snapshot.intent === 'viewport' && snapshot.scrollTop <= TOP_SCROLL_EPSILON_PX) {
+  if (snapshot.scrollTop <= TOP_SCROLL_EPSILON_PX) {
     return null
   }
 
   const { matchedBlockEl, scrollerRect, toolbarHeight } = restoreResult
   const visibleTop = scrollerRect.top + toolbarHeight + FOCUS_PROBE_TOP_PADDING_PX
-
-  if (snapshot.intent === 'double-click') {
-    const pointer = snapshot.block?.pointer
-    if (matchedBlockEl !== null && pointer !== undefined) {
-      const rect = matchedBlockEl.getBoundingClientRect()
-      if (rect.height > 0) {
-        const clampedRatio = Math.max(0.05, Math.min(0.95, pointer.ratioY))
-        return {
-          point: {
-            clientX: pointer.clientX,
-            clientY: rect.top + clampedRatio * rect.height,
-          },
-          avoidCodeBlockPreview: false,
-        }
-      }
-    }
-    if (pointer !== undefined) {
-      return {
-        point: { clientX: pointer.clientX, clientY: visibleTop },
-        avoidCodeBlockPreview: false,
-      }
-    }
-  }
 
   if (matchedBlockEl !== null) {
     const rect = matchedBlockEl.getBoundingClientRect()
