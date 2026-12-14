@@ -5,6 +5,16 @@
 
 export type MarkdownHardBreakStyle = 'backslash' | 'newline'
 
+export type MarkdownTableAlignment = 'left' | 'center' | 'right'
+
+export interface MarkdownEditorTableState {
+  readonly inTable: boolean
+  readonly inHeaderRow: boolean
+  readonly rowCount: number
+  readonly colCount: number
+  readonly alignment: MarkdownTableAlignment
+}
+
 export type GitHubAlertKind = 'note' | 'tip' | 'important' | 'warning' | 'caution'
 
 export type HljsTokenKind =
@@ -39,6 +49,7 @@ export interface MarkdownEditorActiveState {
   taskList: boolean
   blockquote: boolean
   linkHref: string | null
+  table: MarkdownEditorTableState | null
 }
 
 export interface MarkdownEditorCursorContext {
@@ -145,17 +156,28 @@ export interface MarkdownWysiwygEditorInstance {
   toggleStrike: () => void
   toggleInlineCode: () => void
   insertCodeBlock: (language?: string) => void
+  insertCodeBlockWithLanguagePicker: () => void
+  exitCodeBlock: () => boolean
   setCodeBlockLanguage: (pos: number | undefined, language: string) => void
   toggleBulletList: () => void
   toggleOrderedList: () => void
   toggleTaskList: () => void
   toggleTaskItemChecked: () => boolean
   toggleBlockquote: () => void
+  insertAlert: (kind: GitHubAlertKind) => void
   insertHr: () => void
   setLink: (href: string) => void
   insertImage: (attrs: { src: string; alt?: string; title?: string }) => void
   insertLink: (attrs: { href: string; text: string }) => void
   insertTable: (rows?: number, cols?: number) => void
+  addTableRowBefore: () => boolean
+  addTableRowAfter: () => boolean
+  deleteTableRow: () => boolean
+  addTableColBefore: () => boolean
+  addTableColAfter: () => boolean
+  deleteTableCol: () => boolean
+  setTableColumnAlignment: (alignment: MarkdownTableAlignment) => boolean
+  deleteTable: () => boolean
   undo: () => void
   redo: () => void
   setEditable: (editable: boolean) => void

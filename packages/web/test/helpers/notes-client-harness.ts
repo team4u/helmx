@@ -90,6 +90,7 @@ const EMPTY_EDITOR_STATE: MarkdownEditorActiveState = {
   taskList: false,
   blockquote: false,
   linkHref: null,
+  table: null,
 }
 
 export function createDomWysiwygLoader(counters?: {
@@ -243,12 +244,15 @@ export function createDomWysiwygLoader(counters?: {
           toggleStrike: noop,
           toggleInlineCode: noop,
           insertCodeBlock: noop,
+          insertCodeBlockWithLanguagePicker: noop,
+          exitCodeBlock: () => false,
           setCodeBlockLanguage: noop,
           toggleBulletList: noop,
           toggleOrderedList: noop,
           toggleTaskList: noop,
           toggleTaskItemChecked: () => false,
           toggleBlockquote: noop,
+          insertAlert: noop,
           insertHr: noop,
           setLink: (href: string) => {
             const trimmed = href.trim()
@@ -261,6 +265,14 @@ export function createDomWysiwygLoader(counters?: {
           insertLink: (attrs: { href: string; text: string }) =>
             mutate(`${currentMd}\n\n[${attrs.text}](${attrs.href})`),
           insertTable: noop,
+          addTableRowBefore: () => false,
+          addTableRowAfter: () => false,
+          deleteTableRow: () => false,
+          addTableColBefore: () => false,
+          addTableColAfter: () => false,
+          deleteTableCol: () => false,
+          setTableColumnAlignment: () => false,
+          deleteTable: () => false,
           undo: () => {
             const prev = undoStack.pop()
             if (prev === undefined) return

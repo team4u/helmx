@@ -420,8 +420,10 @@ export type {
   MarkdownEditorLoader,
   MarkdownEditorResolvedImage,
   MarkdownEditorRuntime,
+  MarkdownEditorTableState,
   MarkdownHardBreakStyle,
   MarkdownSerializationOptions,
+  MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 } from './primitives/markdown-editor/loader.js'

@@ -18,7 +18,11 @@ import {
   type MarkdownWysiwygEditorInstance,
 } from '../src/index.js'
 import { extractCodeHighlightSpans } from '../src/primitives/markdown-editor/code-highlight.js'
-import { hasTrailingDoubleBraceTrigger } from '../src/primitives/markdown-editor/config.js'
+import {
+  extractSlashCommandQuery,
+  filterMarkdownSlashCommands,
+  hasTrailingDoubleBraceTrigger,
+} from '../src/primitives/markdown-editor/config.js'
 import {
   hasSemanticRichHtml,
   isSingleHttpUrl,
@@ -1255,27 +1259,25 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     }
   })
 
-  test('toolbar tooltips show platform shortcuts and Mod+Shift+K / Mod+Alt+9 / Mod+Shift+Enter work with code-block & composer guards', async () => {
+  test('toolbar tooltips show only high-value inline/history shortcuts and Mod+Shift+K / Mod+Shift+Enter work across task items and code blocks', async () => {
     const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
-    await withStatefulEditor('Buy milk', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+    await withStatefulEditor('- [ ] Buy milk', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
       const boldBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!
+      const h1Btn = host.querySelector<HTMLButtonElement>('button[aria-label="Heading 1"]')!
+      const bulletBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Bullet list"]')!
       const taskBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Task list"]')!
       const linkBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Link"]')!
       const hrBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Horizontal rule"]')!
       assert.ok(boldBtn.title.startsWith('Bold ('))
-      assert.ok(taskBtn.title.startsWith('Task list (') && taskBtn.title.includes('9'))
       assert.ok(linkBtn.title.startsWith('Link (') && linkBtn.title.includes('K'))
+      // Simple Markdown prefix blocks do not clutter toolbar tooltips with 3-key chords
+      assert.equal(h1Btn.title, 'Heading 1')
+      assert.equal(bulletBtn.title, 'Bullet list')
+      assert.equal(taskBtn.title, 'Task list')
       assert.equal(hrBtn.title, 'Horizontal rule')
 
-      // Mod+Alt+9 converts paragraph to task list (supports Option+9 composed key via code: 'Digit9')
-      await actRender(() => ref.current!.focus('end'))
-      await actEvent(
-        pm,
-        new KeyboardEvent('keydown', { key: 'ª', code: 'Digit9', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
-      )
-      assert.equal(getVal(), '- [ ] Buy milk')
-
       // Mod+Shift+Enter toggles current task item checked <-> unchecked
+      await actRender(() => ref.current!.focus('end'))
       await actEvent(
         pm,
         new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
@@ -1287,23 +1289,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       )
       assert.equal(getVal(), '- [ ] Buy milk')
 
-      // Mod+Alt+9 again lifts back out of task list; Mod+Shift+Enter on plain paragraph does not intercept
-      await actEvent(
-        pm,
-        new KeyboardEvent('keydown', { key: '9', code: 'Digit9', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
-      )
-      assert.equal(getVal(), 'Buy milk')
-      const plainEnterEv = new KeyboardEvent('keydown', {
-        key: 'Enter',
-        ctrlKey: true,
-        shiftKey: true,
-        bubbles: true,
-        cancelable: true,
-      })
-      await actEvent(pm, plainEnterEv)
-      assert.equal(plainEnterEv.defaultPrevented, false)
-
-      // Mod+Shift+K opens link popover, Enter applies link, and Mod+Shift+K inside input closes it
+      // Mod+Shift+K opens link popover and Mod+Shift+K inside input closes it
       await actEvent(
         pm,
         new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
@@ -1318,7 +1304,7 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       await waitForCondition(() => host.querySelector('.helmx-md-link-popover') === null)
     })
 
-    // Inside a code block, Mod+Shift+K and Mod+Alt+9 must not trigger formatting or open link popover
+    // Inside a code block: Mod+Shift+K is ignored, while Mod+Shift+Enter exits into a fresh paragraph below
     await withStatefulEditor('```ts\nconst x = 1\n```', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
       await actRender(() => ref.current!.focus('start'))
       assert.equal(ref.current!.getActiveState().codeBlock, true)
@@ -1334,7 +1320,24 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       assert.equal(linkEv.defaultPrevented, false)
       assert.ok(host.querySelector('.helmx-md-link-popover') === null)
 
-      const taskEv = new KeyboardEvent('keydown', {
+      const exitEv = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      await actEvent(pm, exitEv)
+      assert.equal(exitEv.defaultPrevented, true)
+      assert.equal(ref.current!.getActiveState().codeBlock, false)
+      await actRender(() => ref.current!.insertText('After code'))
+      assert.equal(getVal(), '```ts\nconst x = 1\n```\n\nAfter code')
+    })
+
+    // Plain paragraph: Mod+Alt+9 and Mod+Shift+Enter do not intercept; composer without toolbar ignores Mod+Shift+K
+    await withStatefulEditor('hello', { variant: 'composer', toolbarVisible: false, loader }, async ({ pm, ref, getVal }) => {
+      await actRender(() => ref.current!.focus('end'))
+      const taskChordEv = new KeyboardEvent('keydown', {
         key: '9',
         code: 'Digit9',
         ctrlKey: true,
@@ -1342,14 +1345,10 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
         bubbles: true,
         cancelable: true,
       })
-      await actEvent(pm, taskEv)
-      assert.equal(taskEv.defaultPrevented, false)
-      assert.equal(getVal(), '```ts\nconst x = 1\n```')
-    })
+      await actEvent(pm, taskChordEv)
+      assert.equal(taskChordEv.defaultPrevented, false)
+      assert.equal(getVal(), 'hello')
 
-    // Composer variant without toolbar ignores Mod+Shift+K
-    await withStatefulEditor('hello', { variant: 'composer', toolbarVisible: false, loader }, async ({ pm, ref }) => {
-      await actRender(() => ref.current!.focus('end'))
       const linkEv = new KeyboardEvent('keydown', {
         key: 'K',
         code: 'KeyK',
@@ -1360,6 +1359,133 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       })
       await actEvent(pm, linkEv)
       assert.equal(linkEv.defaultPrevented, false)
+    })
+  })
+
+  test('document / slash-command menu triggers strictly on standalone empty lines, ignores paths, and inserts complex blocks', async () => {
+    // Pure trigger guardrails
+    const baseCtx = {
+      textBeforeCursor: '/',
+      textAfterCursor: '',
+      hasSelection: false,
+      isAtDocStart: false,
+      isAtDocEnd: true,
+      inStructuredBlock: false,
+    }
+    assert.equal(extractSlashCommandQuery(baseCtx), '')
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: 'Intro\n/warn' }), 'warn')
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: 'Intro\n/表格' }), '表格')
+    // Paths, mid-line slashes, trailing text, spaces, selections, and structured blocks never trigger
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: '/root/code' }), null)
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: 'check /api' }), null)
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: '/table ' }), null)
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, textBeforeCursor: '/table', textAfterCursor: ' tail' }), null)
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, hasSelection: true }), null)
+    assert.equal(extractSlashCommandQuery({ ...baseCtx, inStructuredBlock: true }), null)
+
+    assert.equal(filterMarkdownSlashCommands('表格', { allowUpload: false })[0]?.id, 'table')
+    assert.equal(filterMarkdownSlashCommands('警告', { allowUpload: false })[0]?.id, 'alert-warning')
+    assert.equal(filterMarkdownSlashCommands('upload', { allowUpload: false }).length, 0)
+    assert.equal(filterMarkdownSlashCommands('upload', { allowUpload: true })[0]?.id, 'upload')
+
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+    // 1) /warn -> GitHub Alert with caret in body paragraph
+    await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      await actRender(() => ref.current!.insertText('/warn'))
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') === null)
+      await actRender(() => ref.current!.insertText('Watch out'))
+      assert.ok(getVal().includes('> [!WARNING]'))
+      assert.ok(getVal().includes('> Watch out'))
+    })
+
+    // 2) /tab -> 3x3 table, and /etc/hosts closes silently without hijacking Enter
+    await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      await actRender(() => ref.current!.insertText('/tab'))
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Tab')
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') === null)
+      assert.ok(/\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|\s*:?-+:?\s*\|/.test(getVal()), `expected 3x3 GFM table, got:\n${getVal()}`)
+      assert.ok(host.querySelector('[data-md-table-bar="true"]') !== null)
+    })
+
+    // 3) /merm -> mermaid code block; /code -> opens CodeLanguagePicker; Esc dismisses; field variant stays off
+    await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      await actRender(() => ref.current!.insertText('/merm'))
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Enter')
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      assert.equal(ref.current!.getActiveState().codeBlockLanguage, 'mermaid')
+      assert.ok(getVal().startsWith('```mermaid'))
+    })
+
+    await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref }) => {
+      await actRender(() => ref.current!.insertText('/code'))
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Enter')
+      await waitForCondition(() => host.querySelector('.helmx-md-lang-popover') !== null)
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+    })
+
+    await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref }) => {
+      await actRender(() => ref.current!.insertText('/'))
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      await actKey(pm, 'Escape')
+      await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') === null)
+
+      await actRender(() => ref.current!.insertText('root/code'))
+      assert.ok(host.querySelector('[data-md-slash-menu="true"]') === null)
+    })
+
+    await withStatefulEditor('', { variant: 'field', loader }, async ({ host, ref }) => {
+      await actRender(() => ref.current!.insertText('/tab'))
+      assert.ok(host.querySelector('[data-md-slash-menu="true"]') === null)
+    })
+  })
+
+  test('table context bar enforces GFM header/last-row guards, syncs column alignment to Markdown, and Tab in last cell appends a row', async () => {
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+    const initialTable = '| H1 | H2 |\n| --- | --- |\n| A1 | B1 |'
+    await withStatefulEditor(initialTable, { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      await actRender(() => ref.current!.focus('start'))
+      await waitForCondition(() => host.querySelector('[data-md-table-bar="true"]') !== null)
+      const bar = host.querySelector<HTMLElement>('[data-md-table-bar="true"]')!
+
+      // In header row (row 0): Insert row above & Delete row are disabled to protect GFM table_header_row
+      const addRowAboveBtn = bar.querySelector<HTMLButtonElement>('button[aria-label="Insert row above"]')!
+      const deleteRowBtn = bar.querySelector<HTMLButtonElement>('button[aria-label="Delete row"]')!
+      assert.equal(addRowAboveBtn.disabled, true)
+      assert.equal(deleteRowBtn.disabled, true)
+      assert.equal(ref.current!.getActiveState().table?.inHeaderRow, true)
+
+      // Move to last cell (B1) via focus('end') and verify Tab appends a new row automatically
+      await actRender(() => ref.current!.focus('end'))
+      assert.equal(ref.current!.getActiveState().table?.inHeaderRow, false)
+      assert.equal(ref.current!.getActiveState().table?.rowCount, 2)
+      const tabEv = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      await actEvent(pm, tabEv)
+      assert.equal(tabEv.defaultPrevented, true)
+      assert.equal(ref.current!.getActiveState().table?.rowCount, 3)
+
+      // Align column center while cursor is in a body cell: MUST sync header row so GFM serializes `:---:`
+      const alignCenterBtn = bar.querySelector<HTMLButtonElement>('button[aria-label="Align column center"]')!
+      await actClick(alignCenterBtn)
+      assert.equal(ref.current!.getActiveState().table?.alignment, 'center')
+      assert.ok(/:-+:/.test(getVal()), `expected centered column in Markdown, got:\n${getVal()}`)
+
+      // Insert column right, then delete column
+      await actClick(bar.querySelector('button[aria-label="Insert column right"]'))
+      assert.equal(ref.current!.getActiveState().table?.colCount, 3)
+      await actClick(bar.querySelector('button[aria-label="Delete column"]'))
+      assert.equal(ref.current!.getActiveState().table?.colCount, 2)
+
+      // Delete row removes one body row (3 -> 2), then deleting the last remaining body row cleanly deletes the table
+      await actClick(bar.querySelector('button[aria-label="Delete row"]'))
+      assert.equal(ref.current!.getActiveState().table?.rowCount, 2)
+      await actClick(bar.querySelector('button[aria-label="Delete row"]'))
+      await waitForCondition(() => host.querySelector('[data-md-table-bar="true"]') === null)
+      assert.equal(ref.current!.getActiveState().table, null)
     })
   })
 })

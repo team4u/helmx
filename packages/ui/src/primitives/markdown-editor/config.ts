@@ -16,7 +16,9 @@ import {
 } from '@helmx/protocol/browser'
 import type { HelmxIconName } from '../../icons.js'
 import type {
+  GitHubAlertKind,
   MarkdownEditorActiveState,
+  MarkdownEditorCursorContext,
   MarkdownWysiwygEditorInstance,
 } from './types.js'
 
@@ -103,6 +105,33 @@ export const MARKDOWN_EDITOR_COPY = {
   frontmatterTitle: { en: 'Metadata', 'zh-CN': '元数据' },
   frontmatterRemove: { en: 'Remove', 'zh-CN': '移除' },
   frontmatterTextareaLabel: { en: 'YAML frontmatter', 'zh-CN': 'YAML 元数据' },
+  slashMenuTitle: { en: 'Insert block', 'zh-CN': '插入复杂块' },
+  slashMenuHint: { en: 'Type to filter', 'zh-CN': '输入关键词筛选' },
+  slashMenuAria: { en: 'Insert block commands', 'zh-CN': '插入块命令列表' },
+  slashTable: { en: 'Table', 'zh-CN': '表格' },
+  slashTableDesc: { en: '3×3 Markdown table', 'zh-CN': '3×3 Markdown 表格' },
+  slashAlertNote: { en: 'Note callout', 'zh-CN': '提示框 (Note)' },
+  slashAlertTip: { en: 'Tip callout', 'zh-CN': '技巧框 (Tip)' },
+  slashAlertImportant: { en: 'Important callout', 'zh-CN': '重要提示 (Important)' },
+  slashAlertWarning: { en: 'Warning callout', 'zh-CN': '警告框 (Warning)' },
+  slashAlertCaution: { en: 'Caution callout', 'zh-CN': '危险警示 (Caution)' },
+  slashMermaid: { en: 'Mermaid diagram', 'zh-CN': 'Mermaid 图表' },
+  slashMermaidDesc: { en: 'Flowchart, sequence, or diagram', 'zh-CN': '流程图、时序图等可视化图表' },
+  slashCodeBlock: { en: 'Code block', 'zh-CN': '代码块' },
+  slashCodeBlockDesc: { en: 'Insert and pick language', 'zh-CN': '插入代码块并选择语言' },
+  slashUpload: { en: 'Upload attachment', 'zh-CN': '上传图片 / 附件' },
+  slashUploadDesc: { en: 'Insert image or file', 'zh-CN': '上传并插入图片或文件' },
+  tableToolbarLabel: { en: 'Table actions', 'zh-CN': '表格操作栏' },
+  tableAddRowBefore: { en: 'Insert row above', 'zh-CN': '上方插入行' },
+  tableAddRowAfter: { en: 'Insert row below', 'zh-CN': '下方插入行' },
+  tableDeleteRow: { en: 'Delete row', 'zh-CN': '删除当前行' },
+  tableAddColBefore: { en: 'Insert column left', 'zh-CN': '左侧插入列' },
+  tableAddColAfter: { en: 'Insert column right', 'zh-CN': '右侧插入列' },
+  tableDeleteCol: { en: 'Delete column', 'zh-CN': '删除当前列' },
+  tableAlignLeft: { en: 'Align column left', 'zh-CN': '列左对齐' },
+  tableAlignCenter: { en: 'Align column center', 'zh-CN': '列居中对齐' },
+  tableAlignRight: { en: 'Align column right', 'zh-CN': '列右对齐' },
+  tableDelete: { en: 'Delete table', 'zh-CN': '删除表格' },
 } as const satisfies Record<string, LocalizedText>
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
@@ -195,7 +224,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h1',
         labelKey: 'heading1',
         icon: 'heading-1',
-        shortcut: 'Mod+Alt+1',
         isActive: (s) => s.headingLevel === 1,
         run: (ed) => ed.toggleHeading(1),
       },
@@ -204,7 +232,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h2',
         labelKey: 'heading2',
         icon: 'heading-2',
-        shortcut: 'Mod+Alt+2',
         isActive: (s) => s.headingLevel === 2,
         run: (ed) => ed.toggleHeading(2),
       },
@@ -213,7 +240,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h3',
         labelKey: 'heading3',
         icon: 'heading-3',
-        shortcut: 'Mod+Alt+3',
         isActive: (s) => s.headingLevel === 3,
         run: (ed) => ed.toggleHeading(3),
       },
@@ -245,7 +271,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'strike',
         labelKey: 'strike',
         icon: 'strikethrough',
-        shortcut: 'Mod+Alt+X',
         isActive: (s) => s.strike,
         run: (ed) => ed.toggleStrike(),
       },
@@ -263,7 +288,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'codeBlock',
         labelKey: 'codeBlock',
         icon: 'file-code',
-        shortcut: 'Mod+Alt+C',
         isActive: (s) => s.codeBlock,
         run: (ed) => ed.insertCodeBlock(),
       },
@@ -277,7 +301,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'bulletList',
         labelKey: 'bulletList',
         icon: 'list',
-        shortcut: 'Mod+Alt+8',
         isActive: (s) => s.bulletList,
         run: (ed) => ed.toggleBulletList(),
       },
@@ -286,7 +309,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'orderedList',
         labelKey: 'orderedList',
         icon: 'list-ordered',
-        shortcut: 'Mod+Alt+7',
         isActive: (s) => s.orderedList,
         run: (ed) => ed.toggleOrderedList(),
       },
@@ -295,7 +317,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'taskList',
         labelKey: 'taskList',
         icon: 'check-square',
-        shortcut: 'Mod+Alt+9',
         isActive: (s) => s.taskList,
         run: (ed) => ed.toggleTaskList(),
       },
@@ -304,7 +325,6 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'blockquote',
         labelKey: 'blockquote',
         icon: 'quote',
-        shortcut: 'Mod+Shift+B',
         isActive: (s) => s.blockquote,
         run: (ed) => ed.toggleBlockquote(),
       },
@@ -348,6 +368,166 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
     ],
   },
 ] as const
+
+// ---- Document slash-command catalog & strict empty-line trigger ----
+
+export type MarkdownSlashCommandId =
+  | 'table'
+  | 'alert-note'
+  | 'alert-tip'
+  | 'alert-important'
+  | 'alert-warning'
+  | 'alert-caution'
+  | 'mermaid'
+  | 'code-block'
+  | 'upload'
+
+export interface MarkdownSlashCommandSpec {
+  readonly id: MarkdownSlashCommandId
+  readonly labelKey: MarkdownEditorCopyKey
+  readonly descKey?: MarkdownEditorCopyKey
+  readonly syntaxHint: string
+  readonly icon: HelmxIconName
+  readonly alertKind?: GitHubAlertKind
+  readonly requiresUpload?: boolean
+  readonly keywords: ReadonlyArray<string>
+}
+
+export const MARKDOWN_SLASH_COMMANDS: ReadonlyArray<MarkdownSlashCommandSpec> = [
+  {
+    id: 'table',
+    labelKey: 'slashTable',
+    descKey: 'slashTableDesc',
+    syntaxHint: '/table',
+    icon: 'table',
+    keywords: ['table', 'grid', 'tbl', '表格', '表'],
+  },
+  {
+    id: 'alert-note',
+    labelKey: 'slashAlertNote',
+    syntaxHint: '> [!NOTE]',
+    icon: 'info',
+    alertKind: 'note',
+    keywords: ['note', 'callout', 'alert', 'info', '提示', '说明', '注释'],
+  },
+  {
+    id: 'alert-tip',
+    labelKey: 'slashAlertTip',
+    syntaxHint: '> [!TIP]',
+    icon: 'sparkles',
+    alertKind: 'tip',
+    keywords: ['tip', 'callout', 'alert', '技巧', '建议'],
+  },
+  {
+    id: 'alert-important',
+    labelKey: 'slashAlertImportant',
+    syntaxHint: '> [!IMPORTANT]',
+    icon: 'alert-circle',
+    alertKind: 'important',
+    keywords: ['important', 'callout', 'alert', '重要'],
+  },
+  {
+    id: 'alert-warning',
+    labelKey: 'slashAlertWarning',
+    syntaxHint: '> [!WARNING]',
+    icon: 'alert-triangle',
+    alertKind: 'warning',
+    keywords: ['warning', 'warn', 'callout', 'alert', '警告', '注意'],
+  },
+  {
+    id: 'alert-caution',
+    labelKey: 'slashAlertCaution',
+    syntaxHint: '> [!CAUTION]',
+    icon: 'shield-alert',
+    alertKind: 'caution',
+    keywords: ['caution', 'danger', 'callout', 'alert', '危险', '警示'],
+  },
+  {
+    id: 'mermaid',
+    labelKey: 'slashMermaid',
+    descKey: 'slashMermaidDesc',
+    syntaxHint: '```mermaid',
+    icon: 'workflow',
+    keywords: ['mermaid', 'diagram', 'chart', 'flowchart', 'sequence', '图表', '流程图', '时序图'],
+  },
+  {
+    id: 'code-block',
+    labelKey: 'slashCodeBlock',
+    descKey: 'slashCodeBlockDesc',
+    syntaxHint: '/code',
+    icon: 'file-code',
+    keywords: ['code', 'codeblock', 'fence', 'snippet', '代码', '代码块'],
+  },
+  {
+    id: 'upload',
+    labelKey: 'slashUpload',
+    descKey: 'slashUploadDesc',
+    syntaxHint: '/upload',
+    icon: 'paperclip',
+    requiresUpload: true,
+    keywords: ['upload', 'image', 'img', 'file', 'attachment', '附件', '图片', '上传'],
+  },
+] as const
+
+const EMPTY_LINE_SLASH_RE = /^\/([^\s/]*)$/
+
+/**
+ * Extract the slash-command filter query ONLY when the cursor is on a standalone
+ * empty paragraph starting at column 0 with `/<token>` (no spaces, no second `/`,
+ * no trailing text on the line, no active selection, and outside structured blocks).
+ * Prevents false triggers on file paths (`/root/code/helm`), URLs, or mid-line `/`.
+ */
+export function extractSlashCommandQuery(ctx: MarkdownEditorCursorContext): string | null {
+  if (ctx.hasSelection === true || ctx.inStructuredBlock) return null
+  const after = ctx.textAfterCursor ?? ''
+  const nextNl = after.indexOf('\n')
+  const lineAfter = nextNl === -1 ? after : after.slice(0, nextNl)
+  if (lineAfter.trim() !== '') return null
+
+  const lastNl = ctx.textBeforeCursor.lastIndexOf('\n')
+  const lineBefore = lastNl === -1 ? ctx.textBeforeCursor : ctx.textBeforeCursor.slice(lastNl + 1)
+  const match = EMPTY_LINE_SLASH_RE.exec(lineBefore)
+  return match !== null ? (match[1] ?? '') : null
+}
+
+export function filterMarkdownSlashCommands(
+  rawQuery: string,
+  options?: { allowUpload?: boolean },
+): ReadonlyArray<MarkdownSlashCommandSpec> {
+  const allowUpload = options?.allowUpload === true
+  const base = allowUpload
+    ? MARKDOWN_SLASH_COMMANDS
+    : MARKDOWN_SLASH_COMMANDS.filter((item) => item.requiresUpload !== true)
+  const q = rawQuery.trim().toLowerCase()
+  if (q === '') return base
+
+  const prefixMatches: MarkdownSlashCommandSpec[] = []
+  const substringMatches: MarkdownSlashCommandSpec[] = []
+
+  for (const item of base) {
+    const labelEn = MARKDOWN_EDITOR_COPY[item.labelKey].en.toLowerCase()
+    const labelZh = MARKDOWN_EDITOR_COPY[item.labelKey]['zh-CN'].toLowerCase()
+    const isPrefix =
+      item.id.startsWith(q) ||
+      labelEn.startsWith(q) ||
+      labelZh.startsWith(q) ||
+      item.keywords.some((k) => k.toLowerCase().startsWith(q))
+    if (isPrefix) {
+      prefixMatches.push(item)
+      continue
+    }
+    const isSub =
+      item.id.includes(q) ||
+      labelEn.includes(q) ||
+      labelZh.includes(q) ||
+      item.keywords.some((k) => k.toLowerCase().includes(q))
+    if (isSub) {
+      substringMatches.push(item)
+    }
+  }
+
+  return [...prefixMatches, ...substringMatches]
+}
 
 // ---- Code block language catalog & search filter ----
 

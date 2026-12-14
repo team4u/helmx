@@ -3,6 +3,9 @@ import type { LucideIcon } from 'lucide-react'
 import Activity from 'lucide-react/icons/activity'
 import AlertCircle from 'lucide-react/icons/alert-circle'
 import AlertTriangle from 'lucide-react/icons/alert-triangle'
+import AlignCenter from 'lucide-react/icons/align-center'
+import AlignLeft from 'lucide-react/icons/align-left'
+import AlignRight from 'lucide-react/icons/align-right'
 import Archive from 'lucide-react/icons/archive'
 import ArrowDown from 'lucide-react/icons/arrow-down'
 import ArrowDownToLine from 'lucide-react/icons/arrow-down-to-line'
@@ -291,6 +294,9 @@ export type HelmxIconName =
   | 'list'
   | 'list-ordered'
   | 'quote'
+  | 'align-left'
+  | 'align-center'
+  | 'align-right'
 
 const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   sparkles: Sparkles,
@@ -442,6 +448,9 @@ const ICON_MAP: Record<HelmxIconName, LucideIcon> = {
   list: List,
   'list-ordered': ListOrdered,
   quote: Quote,
+  'align-left': AlignLeft,
+  'align-center': AlignCenter,
+  'align-right': AlignRight,
 }
 
 export interface HelmxIconProps {

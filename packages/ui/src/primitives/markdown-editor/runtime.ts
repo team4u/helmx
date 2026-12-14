@@ -31,7 +31,9 @@ import {
   type CmdKey,
 } from '@milkdown/core'
 import {
+  blockquoteSchema,
   bulletListSchema,
+  codeBlockSchema,
   commonmark,
   createCodeBlockCommand,
   hardbreakAttr,
@@ -52,6 +54,7 @@ import {
   wrapInOrderedListCommand,
 } from '@milkdown/preset-commonmark'
 import {
+  addRowWithAlignment,
   extendListItemSchemaForTask,
   gfm,
   insertTableCommand,
@@ -63,6 +66,15 @@ import { lift, setBlockType } from '@milkdown/prose/commands'
 import { Fragment, Slice, type MarkType, type Node as ProseNode, type ResolvedPos, type Schema } from '@milkdown/prose/model'
 import { liftListItem } from '@milkdown/prose/schema-list'
 import { type EditorState, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/prose/state'
+import {
+  addColumnAfter,
+  addColumnBefore,
+  deleteColumn,
+  deleteRow,
+  deleteTable as pmDeleteTable,
+  isInTable,
+  selectedRect,
+} from '@milkdown/prose/tables'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/prose/view'
 import type {
   CodeBlockLabels,
@@ -74,8 +86,10 @@ import type {
   MarkdownEditorFocusPoint,
   MarkdownEditorFocusPointOptions,
   MarkdownEditorRuntime,
+  MarkdownEditorTableState,
   MarkdownHardBreakStyle,
   MarkdownSetOptions,
+  MarkdownTableAlignment,
   MarkdownWysiwygEditorInstance,
   MarkdownWysiwygEditorOptions,
 } from './types.js'
@@ -165,6 +179,7 @@ export const EMPTY_ACTIVE_STATE: MarkdownEditorActiveState = Object.freeze({
   taskList: false,
   blockquote: false,
   linkHref: null,
+  table: null,
 })
 
 export const EMPTY_CURSOR_CONTEXT: MarkdownEditorCursorContext = Object.freeze({
@@ -336,6 +351,27 @@ function getActiveLinkHref(state: EditorState, linkType: MarkType | undefined): 
   return href
 }
 
+function computeTableState(state: EditorState): MarkdownEditorTableState | null {
+  if (!isInTable(state)) return null
+  try {
+    const rect = selectedRect(state)
+    const headerPos = rect.tableStart + rect.map.positionAt(0, rect.left, rect.table)
+    const headerCell = state.doc.nodeAt(headerPos)
+    const rawAlign = headerCell?.attrs?.alignment
+    const alignment: MarkdownTableAlignment =
+      rawAlign === 'center' || rawAlign === 'right' ? rawAlign : 'left'
+    return {
+      inTable: true,
+      inHeaderRow: rect.top === 0,
+      rowCount: rect.map.height,
+      colCount: rect.map.width,
+      alignment,
+    }
+  } catch {
+    return null
+  }
+}
+
 function computeActiveState(state: EditorState | undefined): MarkdownEditorActiveState {
   if (!state?.selection) return EMPTY_ACTIVE_STATE
   const { $from } = state.selection
@@ -388,6 +424,7 @@ function computeActiveState(state: EditorState | undefined): MarkdownEditorActiv
     taskList,
     blockquote,
     linkHref: getActiveLinkHref(state, marks.link),
+    table: computeTableState(state),
   }
 }
 
@@ -598,17 +635,28 @@ function createNoopDestroyedInstance(initialMarkdown: string): MarkdownWysiwygEd
     toggleStrike: noop,
     toggleInlineCode: noop,
     insertCodeBlock: noop,
+    insertCodeBlockWithLanguagePicker: noop,
+    exitCodeBlock: () => false,
     setCodeBlockLanguage: noop,
     toggleBulletList: noop,
     toggleOrderedList: noop,
     toggleTaskList: noop,
     toggleTaskItemChecked: () => false,
     toggleBlockquote: noop,
+    insertAlert: noop,
     insertHr: noop,
     setLink: noop,
     insertImage: noop,
     insertLink: noop,
     insertTable: noop,
+    addTableRowBefore: () => false,
+    addTableRowAfter: () => false,
+    deleteTableRow: () => false,
+    addTableColBefore: () => false,
+    addTableColAfter: () => false,
+    deleteTableCol: () => false,
+    setTableColumnAlignment: () => false,
+    deleteTable: () => false,
     undo: noop,
     redo: noop,
     setEditable: noop,
@@ -964,6 +1012,20 @@ export async function createMarkdownWysiwygEditor(
     buildGitHubAlertDecorations,
   )
 
+  const exitCodeBlockInView = (view: EditorView): boolean => {
+    if (!editable) return false
+    const { state } = view
+    const codeDepth = findEnclosingNodeDepth(state, 'code_block')
+    if (codeDepth === -1) return false
+    const paragraphType = state.schema.nodes.paragraph
+    if (paragraphType === undefined) return false
+    const afterPos = state.selection.$from.after(codeDepth)
+    let tr = state.tr.insert(afterPos, paragraphType.create())
+    tr = tr.setSelection(TextSelection.create(tr.doc, afterPos + 1))
+    view.dispatch(tr.scrollIntoView())
+    return true
+  }
+
   const toggleTaskItemCheckedInView = (view: EditorView): boolean => {
     if (!editable) return false
     const { state } = view
@@ -1060,9 +1122,41 @@ export async function createMarkdownWysiwygEditor(
               }
             }
 
+            if (
+              editable &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              !event.shiftKey &&
+              event.key === 'Tab' &&
+              isInTable(view.state) &&
+              liveInstance !== null
+            ) {
+              try {
+                const rect = selectedRect(view.state)
+                if (rect.bottom === rect.map.height && rect.right === rect.map.width) {
+                  if (liveInstance.addTableRowAfter()) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    return true
+                  }
+                }
+              } catch {
+                // Ignore malformed selection rects.
+              }
+            }
+
             if (editable && isStrictModModifier(event)) {
               const inCodeBlock = findEnclosingNodeDepth(view.state, 'code_block') !== -1
-              if (!inCodeBlock) {
+              if (inCodeBlock) {
+                if (event.shiftKey && !event.altKey && event.key === 'Enter') {
+                  if (exitCodeBlockInView(view)) {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    return true
+                  }
+                }
+              } else {
                 if (event.shiftKey && !event.altKey && keyLower === 'k' && options.onRequestLinkPopover !== undefined) {
                   const handled = options.onRequestLinkPopover()
                   if (handled !== false) {
@@ -1070,13 +1164,6 @@ export async function createMarkdownWysiwygEditor(
                     event.stopPropagation()
                     return true
                   }
-                }
-
-                if (event.altKey && !event.shiftKey && (keyLower === '9' || event.code === 'Digit9') && liveInstance !== null) {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  liveInstance.toggleTaskList()
-                  return true
                 }
 
                 if (event.shiftKey && !event.altKey && event.key === 'Enter') {
@@ -1463,6 +1550,37 @@ export async function createMarkdownWysiwygEditor(
           }
         })
       },
+      insertCodeBlockWithLanguagePicker() {
+        runEditorAction((view, ctx) => {
+          const codeType = codeBlockSchema.type(ctx)
+          if (findEnclosingNodeDepth(view.state, 'code_block') === -1) {
+            ctx.get(commandsCtx).call(createCodeBlockCommand.key, '')
+          }
+          const depth = findEnclosingNodeDepth(view.state, 'code_block')
+          if (depth === -1 || options.onRequestCodeLanguagePicker === undefined) return
+          const pos = view.state.selection.$from.before(depth)
+          const node = view.state.doc.nodeAt(pos)
+          const dom = view.nodeDOM(pos)
+          const anchorEl =
+            dom instanceof HTMLElement
+              ? (dom.querySelector<HTMLElement>('.helmx-md-codeblock-lang-btn') ?? dom)
+              : null
+          if (anchorEl !== null && node !== null && node.type === codeType) {
+            options.onRequestCodeLanguagePicker({
+              anchorEl,
+              pos,
+              language: typeof node.attrs.language === 'string' ? node.attrs.language : '',
+            })
+          }
+        })
+      },
+      exitCodeBlock() {
+        let exited = false
+        runEditorAction((view) => {
+          exited = exitCodeBlockInView(view)
+        })
+        return exited
+      },
       setCodeBlockLanguage(pos, language) {
         const normalizedLang = language.trim()
         runEditorAction((view) => {
@@ -1514,6 +1632,40 @@ export async function createMarkdownWysiwygEditor(
         return toggled
       },
       toggleBlockquote: () => toggleListOrQuote('blockquote'),
+      insertAlert(kind) {
+        runEditorAction((view, ctx) => {
+          const { state } = view
+          const bqType = blockquoteSchema.type(ctx)
+          const paraType = paragraphSchema.type(ctx)
+          const tagParagraph = paraType.create(null, [state.schema.text(`[!${kind.toUpperCase()}]`)])
+          const bodyParagraph = paraType.create()
+          const alertNode = bqType.create(null, [tagParagraph, bodyParagraph])
+          const { $from } = state.selection
+          let tr = state.tr
+          let insertPos: number
+          if (
+            state.selection.empty &&
+            $from.depth === 1 &&
+            $from.parent.type.name === 'paragraph' &&
+            $from.parent.content.size === 0
+          ) {
+            const start = $from.before(1)
+            const end = $from.after(1)
+            tr = tr.replaceWith(start, end, alertNode)
+            insertPos = start
+          } else {
+            const from = state.selection.from
+            tr = tr.replaceSelectionWith(alertNode, false)
+            insertPos = Math.min(from, tr.doc.content.size)
+          }
+          const bodyCaretPos = Math.min(insertPos + 1 + tagParagraph.nodeSize + 1, tr.doc.content.size)
+          const resolved = tr.doc.resolve(bodyCaretPos)
+          const sel = resolved.parent.isTextblock
+            ? TextSelection.create(tr.doc, bodyCaretPos)
+            : (Selection.findFrom(resolved, -1, true) ?? Selection.near(resolved, 1))
+          view.dispatch(tr.setSelection(sel).scrollIntoView())
+        })
+      },
       insertHr: () => runMilkdownCommand(insertHrCommand.key),
       setLink(href) {
         if (destroyed || editor === null) return
@@ -1599,6 +1751,119 @@ export async function createMarkdownWysiwygEditor(
       },
       insertTable(rows = 3, cols = 3) {
         runMilkdownCommand(insertTableCommand.key, { row: rows, col: cols })
+      },
+      addTableRowBefore() {
+        let ok = false
+        runEditorAction((view, ctx) => {
+          if (!isInTable(view.state)) return
+          const rect = selectedRect(view.state)
+          // GFM tableSchema enforces `table_header_row table_row+`: never insert a data row above row 0.
+          if (rect.top === 0) return
+          let rowPos = rect.tableStart
+          for (let i = 0; i < rect.top; i += 1) rowPos += rect.table.child(i).nodeSize
+          let tr = addRowWithAlignment(ctx, view.state.tr, rect, rect.top)
+          const nextSel = Selection.findFrom(tr.doc.resolve(rowPos), 1, true)
+          if (nextSel !== null) tr = tr.setSelection(nextSel)
+          view.dispatch(tr.scrollIntoView())
+          ok = true
+        })
+        return ok
+      },
+      addTableRowAfter() {
+        let ok = false
+        runEditorAction((view, ctx) => {
+          if (!isInTable(view.state)) return
+          const rect = selectedRect(view.state)
+          const targetRow = rect.bottom
+          let rowPos = rect.tableStart
+          for (let i = 0; i < targetRow; i += 1) rowPos += rect.table.child(i).nodeSize
+          let tr = addRowWithAlignment(ctx, view.state.tr, rect, targetRow)
+          const nextSel = Selection.findFrom(tr.doc.resolve(rowPos), 1, true)
+          if (nextSel !== null) tr = tr.setSelection(nextSel)
+          view.dispatch(tr.scrollIntoView())
+          ok = true
+        })
+        return ok
+      },
+      deleteTableRow() {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          const rect = selectedRect(view.state)
+          // Row 0 is the required `table_header_row`; never delete it in isolation.
+          if (rect.top === 0) return
+          // Deleting the sole data row would violate `table_header_row table_row+`; delete the whole table cleanly.
+          if (rect.map.height <= 2) {
+            ok = pmDeleteTable(view.state, view.dispatch)
+            return
+          }
+          ok = deleteRow(view.state, view.dispatch)
+        })
+        return ok
+      },
+      addTableColBefore() {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          ok = addColumnBefore(view.state, view.dispatch)
+        })
+        return ok
+      },
+      addTableColAfter() {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          ok = addColumnAfter(view.state, view.dispatch)
+        })
+        return ok
+      },
+      deleteTableCol() {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          const rect = selectedRect(view.state)
+          if (rect.map.width <= 1) {
+            ok = pmDeleteTable(view.state, view.dispatch)
+            return
+          }
+          ok = deleteColumn(view.state, view.dispatch)
+        })
+        return ok
+      },
+      setTableColumnAlignment(alignment) {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          const rect = selectedRect(view.state)
+          let tr = view.state.tr
+          const seen = new Set<number>()
+          // Sync alignment across row 0 (`table_header`) AND all body rows so DOM and GFM serialization stay identical.
+          for (let col = rect.left; col < rect.right; col += 1) {
+            for (let row = 0; row < rect.map.height; row += 1) {
+              const cellOffset = rect.map.map[row * rect.map.width + col]
+              if (cellOffset === undefined || seen.has(cellOffset)) continue
+              seen.add(cellOffset)
+              const cellPos = rect.tableStart + cellOffset
+              const cellNode = tr.doc.nodeAt(cellPos)
+              if (cellNode !== null) {
+                tr = tr.setNodeAttribute(cellPos, 'alignment', alignment)
+              }
+            }
+          }
+          if (tr.docChanged) {
+            view.dispatch(tr)
+            ok = true
+          }
+        })
+        return ok
+      },
+      deleteTable() {
+        let ok = false
+        runEditorAction((view) => {
+          if (!isInTable(view.state)) return
+          ok = pmDeleteTable(view.state, view.dispatch)
+        })
+        return ok
       },
       undo() {
         runMilkdownCommand(undoCommand.key)
