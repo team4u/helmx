@@ -109,7 +109,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
   const { boardPost, boardRead, boardStatus, completeBoardMembers } = createBoardHandlers(ctx, coordinator)
 
   function registerTool<TIn, TOut>(spec: {
-    id: string; cli: [string, string]; description: string; toolDescription?: string
+    id: string; cli: [string, string]; description: string
     scope?: ConversationScope; idempotent?: boolean; promptSnippet?: string; promptGuidelines?: string[]
     inputSchema: Schema<TIn>; outputSchema: Schema<TOut>
     handler: (input: TIn, context: PluginActionContext) => MaybePromise<TOut>
@@ -123,7 +123,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
       ...(spec.promptGuidelines ? { promptGuidelines: spec.promptGuidelines } : {}),
       cli: { command: ['swarm', spec.cli[0]], description: spec.cli[1] },
       inputSchema: spec.inputSchema, outputSchema: spec.outputSchema,
-      exposeAsTool: { name: `swarm_${spec.id}`, description: spec.toolDescription ?? spec.description, replay: 'safe', formatOutput: spec.formatOutput },
+      exposeAsTool: { name: `swarm_${spec.id}`, replay: 'safe', formatOutput: spec.formatOutput },
       presentationMetaSchema: Schemas.swarmToolPresentationMetaSchema,
       projectPresentationMeta: spec.projectPresentationMeta,
       handler: spec.handler,
@@ -132,8 +132,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'create_group', cli: ['create-group', 'Create an active swarm collaboration group'],
-    description: 'Create an active swarm collaboration group on a top-level conversation (default cap: 12 concurrent active workers per group, configurable via maxWorkersPerGroup).',
-    toolDescription:
+    description:
       'Start a peer swarm collaboration board on the current top-level human conversation (unlocks swarm_* tools; default cap is 12 concurrent active workers per group—check maxWorkersPerGroup in the output and batch/archive finished idle workers when coordinating larger workloads). Use only for open-ended multi-round peer collaboration (live peer handoffs, writer/reviewer loops, or reshaping the squad mid-flight), not for one-off concurrent role division, a single subtask, or a fixed pipeline.',
     promptGuidelines: [
       // 与 subagent / SubagentWorkflow 共用同一套「默认自己做 + 委派门槛」，避免各派工工具各说一套；
@@ -161,8 +160,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'dispatch_worker', cli: ['dispatch-worker', 'Recruit a named swarm peer worker'],
-    description: 'Recruit a named peer worker role into an active swarm collaboration group (bounded by maxWorkersPerGroup, default 12 concurrent active workers; archive finished idle workers to free slots).',
-    toolDescription:
+    description:
       'Recruit a named peer role into the active swarm collaboration group with optional worktree isolation, clean-anchor conversation forking, model/effort override, and optional wake: false standby recruitment (bounded by maxWorkersPerGroup, default 12 active workers—archive finished idle workers via swarm_archive_worker to free slots). By default starts the worker asynchronously in the background and returns immediately; with wake: false, records the brief on the board without starting a turn so its first peer handoff or coordinator wakeup delivers both together.',
     scope: COORDINATOR_SCOPE, inputSchema: Schemas.dispatchInputSchema, outputSchema: Schemas.dispatchWorkerOutputSchema,
     handler: (input, c) => dispatchWorker(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),
@@ -179,8 +177,7 @@ export function registerSwarmActions(ctx: HelmxPluginContext, coordinator: Swarm
 
   registerTool({
     id: 'board_post', cli: ['board-post', 'Publish a post to the swarm collaboration board'],
-    description: 'Publish a structured post to the swarm collaboration board.',
-    toolDescription:
+    description:
       'Publish a structured message on the swarm collaboration board with deterministic target resolution and orthogonal wake control (handoff and done posts from worktree members automatically attach a worktree snapshot).',
     scope: PARTICIPANT_SCOPE, inputSchema: Schemas.boardPostInputSchema, outputSchema: Schemas.boardPostOutputSchema,
     handler: (input, c) => boardPost(input, c.conversationId, c.signal, callKeyOf(c), readCallerPrincipal(c)),

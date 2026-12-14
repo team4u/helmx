@@ -176,7 +176,7 @@ function buildHelmxActionMetaTool(permitted: readonly ActionManifest[]): McpTool
     description:
       'Discover, inspect, or invoke permitted Helmx core:* and plugin actions. ' +
       'Call { discover: true, pluginId?, query? } to list available actions and parameter summaries, ' +
-      '{ actionId: "pluginId.actionId", describe: true } to inspect full input/output schemas, ' +
+      '{ actionId: "pluginId.actionId", describe: true } to inspect full input/output schemas and field constraints before calling an unfamiliar or mutating action, ' +
       `or { actionId: "pluginId.actionId", input: { ... } } to execute.${summarySuffix}`,
     inputSchema: HELMX_ACTION_META_INPUT_SCHEMA,
     annotations: {

@@ -805,6 +805,16 @@ test('HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID: memory 按直出/元工具投�
       }),
       [],
     )
+
+    // 5) Action manifest itself carries admission & topic-creation guidance (visible via discover/describe)
+    const setManifest = host.listActions().find((a) => a.pluginId === MEMORY_PLUGIN_ID && a.id === 'set')
+    assert.ok(setManifest !== undefined)
+    assert.ok(setManifest.description.includes('durable cross-session') && setManifest.description.includes('never task progress'))
+    const setProps = (setManifest.inputSchema as { properties?: Record<string, { description?: string }> }).properties ?? {}
+    assert.ok(setProps['topic']?.description?.includes('recurring cross-session domain'))
+    assert.ok(setProps['text']?.description?.includes('NEVER store task progress'))
+    assert.ok(setProps['mode']?.description?.includes('prefer replace'))
+    assertNoNativeLeak([{ text: `${setManifest.description}\n${JSON.stringify(setManifest.inputSchema)}` }])
   } finally {
     await host.dispose().catch(() => {})
   }

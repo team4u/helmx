@@ -9,6 +9,7 @@
  */
 import { REQUEST_SCHEMAS } from '../request-schemas.js'
 import { s, SCHEMA_PRIMITIVES } from '../schema-builder.js'
+import { SKILL_ID_PATTERN } from '../skill-contract.js'
 import { SKILL_KITS_ACTION_EXPORT, SKILL_KITS_ACTION_RECORD, SKILL_KITS_ACTION_STATUS, SKILL_KITS_PLUGIN_ID } from '../skill-kits.js'
 import {
   CORE_ARRAY_OUTPUT_SCHEMA,
@@ -134,7 +135,16 @@ export const SKILL_CORE_OPERATIONS = [
   defineCoreOp('skills.save', {
     description:
       'Create or update a Hub custom skill (<dataDir>/skills/<id>/SKILL.md + optional references; rejects managed skills)',
-    inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.skillSave, { id: CORE_SKILL_ID_SCHEMA }, ['id']),
+    inputSchema: extendCoreObjectSchema(
+      REQUEST_SCHEMAS.skillSave,
+      {
+        id: s.string({
+          pattern: SKILL_ID_PATTERN,
+          description: 'Custom skill ID (directory name under <dataDir>/skills/; cannot overwrite managed skills)',
+        }),
+      },
+      ['id'],
+    ),
     outputSchema: SKILL_SUMMARY_JSON_SCHEMA,
     http: {
       pathValidators: { id: 'id' },

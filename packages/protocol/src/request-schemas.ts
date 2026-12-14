@@ -92,8 +92,18 @@ const ConversationRuntimeModelSchema = TB.strictObj(
 )
 
 const SkillSaveSchema = TB.strictObj({
-  skillMd: TB.nonWhitespace,
-  references: Type.Optional(TB.dictOf(Type.String(), { maxProperties: 100 })),
+  skillMd: Type.String({
+    pattern: REQUEST_SCHEMA_PATTERNS.nonWhitespace.source,
+    description:
+      'Full UTF-8 SKILL.md body including YAML frontmatter (name and description) followed by Markdown instructions',
+  }),
+  references: Type.Optional(
+    TB.dictOf(Type.String(), {
+      maxProperties: 100,
+      description:
+        'Optional relative reference file map (POSIX relative path such as references/checklist.md -> UTF-8 content; max 100 files)',
+    }),
+  ),
 })
 
 /** Record route body; `SKILL_CORE_OPERATIONS` adds the path `id` to the `core:skills.kits_record` action input. */
@@ -279,33 +289,93 @@ const ProfileStarterSchema = TB.strictObj({
 })
 
 const TemplateSaveSchema = TB.strictObj({
-  label: Type.String(),
+  label: Type.String({ description: 'Short human-readable display label shown in the template picker' }),
   prompt: Type.String({
     description:
       'Reusable prompt template filled into the composer on click (or sent immediately when autoSend is true). Supports interactive template slots: {{name}}, {{name=default}}, {{name:opt1|opt2}}, {{name?}}, and typed controls {{name@directory|file|model|node|profile}}.',
   }),
   autoSend: Type.Optional(Type.Boolean({ description: AUTO_SEND_DESC })),
-  model: Type.Optional(Type.String()),
-  thinkingLevel: Type.Optional(ThinkingLevelSchema),
-  modelScope: Type.Optional(PromptModelScopeSchema),
+  model: Type.Optional(
+    Type.String({ description: 'Optional model override (provider/model or tier/<id>) applied when triggered' }),
+  ),
+  thinkingLevel: Type.Optional(
+    Type.Enum(['', ...MODEL_THINKING_LEVELS] as const, {
+      description: 'Optional reasoning effort override (empty string resets to default)',
+    }),
+  ),
+  modelScope: Type.Optional(
+    Type.Enum(PROMPT_MODEL_SCOPES, {
+      description: 'How the model override applies: "nextTurn" (one-turn override) or "session" (persists on conversation)',
+    }),
+  ),
 })
 
 const PROFILE_COMMON_PROPS = {
-  name: Type.Optional(Type.String()),
-  model: Type.Optional(Type.String()),
-  thinkingLevel: Type.Optional(ThinkingLevelSchema),
-  nodeId: Type.Optional(TB.nodeId),
-  cwd: Type.Optional(TB.nonEmpty),
-  tags: Type.Optional(Type.Array(TB.nonEmpty)),
-  skills: Type.Optional(Type.Array(TB.pattern(REQUEST_SCHEMA_PATTERNS.skillId))),
-  starters: Type.Optional(Type.Array(ProfileStarterSchema)),
-  managedByPlugin: Type.Optional(Type.String()),
-  restrictToCwd: Type.Optional(Type.Boolean()),
-  system: Type.Optional(Type.String()),
+  name: Type.Optional(Type.String({ description: 'Human-readable Profile display name' })),
+  model: Type.Optional(
+    Type.String({ description: 'Default model ref (provider/model or tier/<id>); omit to follow global default' }),
+  ),
+  thinkingLevel: Type.Optional(
+    Type.Enum(['', ...MODEL_THINKING_LEVELS] as const, {
+      description: 'Default reasoning effort for this Profile (empty string clears override)',
+    }),
+  ),
+  nodeId: Type.Optional(
+    Type.String({
+      pattern: NODE_ID_PATTERN,
+      description: 'Default compute node ID ("local" or registered remote node ID)',
+    }),
+  ),
+  cwd: Type.Optional(
+    Type.String({
+      minLength: 1,
+      description: 'Default absolute working directory on nodeId for conversations using this Profile',
+    }),
+  ),
+  tags: Type.Optional(
+    Type.Array(TB.nonEmpty, { description: 'Optional default tags applied to conversations created with this Profile' }),
+  ),
+  skills: Type.Optional(
+    Type.Array(TB.pattern(REQUEST_SCHEMA_PATTERNS.skillId), {
+      description: 'Optional skill ID allowlist (omit to allow all visible skills; empty array disables skills)',
+    }),
+  ),
+  starters: Type.Optional(
+    Type.Array(ProfileStarterSchema, { description: 'Up to 6 starter prompt buttons shown on empty standby sessions' }),
+  ),
+  managedByPlugin: Type.Optional(
+    Type.String({ description: 'Plugin ownership marker (reserved for plugin-managed Profiles; rejected for user spoofing)' }),
+  ),
+  restrictToCwd: Type.Optional(
+    Type.Boolean({
+      description:
+        'Application-layer guardrail restricting file tools and subagent cwd inside the conversation working directory (not an OS sandbox)',
+    }),
+  ),
+  system: Type.Optional(
+    Type.String({
+      description:
+        'Full Profile SYSTEM.md instructions (role responsibilities, fixed conventions, output format; omit on update to keep existing SYSTEM.md)',
+    }),
+  ),
 }
 
-const ProfileCreateSchema = TB.strictObj({ id: IdString, ...PROFILE_COMMON_PROPS })
-const ProfileUpdateSchema = TB.strictObj({ id: Type.Optional(IdString), ...PROFILE_COMMON_PROPS })
+const ProfileCreateSchema = TB.strictObj({
+  id: Type.String({
+    pattern: REQUEST_SCHEMA_PATTERNS.id.source,
+    description: 'Unique Profile ID (e.g. code-reviewer; used for @ mentions and CLI)',
+  }),
+  ...PROFILE_COMMON_PROPS,
+})
+const ProfileUpdateSchema = TB.strictObj({
+  id: Type.Optional(
+    Type.String({
+      pattern: REQUEST_SCHEMA_PATTERNS.id.source,
+      description: 'Target Profile ID (must match path/selector ID when both are provided)',
+    }),
+  ),
+  ...PROFILE_COMMON_PROPS,
+})
 
 const ProviderItemSchema = TB.strictObj({
   id: IdString,

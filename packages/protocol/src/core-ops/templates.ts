@@ -14,18 +14,21 @@ import {
   type CoreOperationSpec,
 } from './types.js'
 
-const TEMPLATE_ID_SCHEMA = s.string({ pattern: TEMPLATE_ID_PATTERN })
+const TEMPLATE_ID_SCHEMA = s.string({
+  pattern: TEMPLATE_ID_PATTERN,
+  description: 'Template ID slug (lowercase alphanumeric, hyphen, underscore)',
+})
 
 export const TEMPLATE_CORE_OPERATIONS = [
   defineCoreOp('templates.list', {
-    description: 'List prompt templates',
+    description: 'List all saved global prompt templates',
     outputSchema: CORE_ARRAY_OUTPUT_SCHEMA,
     http: { methodNotAllowed: true },
     cli: { command: ['templates', 'list'] },
     action: { idempotent: true },
   }),
   defineCoreOp('templates.save', {
-    description: 'Save prompt template',
+    description: 'Create or replace a global reusable prompt template (supports interactive {{slot}} controls and optional model override)',
     inputSchema: extendCoreObjectSchema(REQUEST_SCHEMAS.templateSave, { id: TEMPLATE_ID_SCHEMA }, ['id']),
     http: {
       pathValidators: { id: 'id' },
@@ -40,7 +43,7 @@ export const TEMPLATE_CORE_OPERATIONS = [
     },
   }),
   defineCoreOp('templates.delete', {
-    description: 'Delete prompt template',
+    description: 'Delete a saved global prompt template by ID',
     inputSchema: s.object({ id: TEMPLATE_ID_SCHEMA }),
     outputSchema: CORE_OK_OUTPUT_SCHEMA,
     http: { pathValidators: { id: 'id' }, methodNotAllowed: true },

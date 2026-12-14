@@ -403,14 +403,13 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
 
   ctx.action<Infer<typeof CLEANUP_WORKTREE_INPUT_SCHEMA>, CleanupResult>({
     id: 'cleanup_worktree',
-    description: 'Clean up a managed Git worktree',
+    description:
+      'Clean up a helmx-managed Git worktree by worktreeId, conversationId, or path (defaults to current conversation). Refuses uncommitted/unmerged changes unless force: true; pass deleteBranch: true to delete its branch.',
     inputSchema: CLEANUP_WORKTREE_INPUT_SCHEMA,
     outputSchema: CLEANUP_WORKTREE_OUTPUT_SCHEMA,
     cli: { command: ['worktrees', 'cleanup'], description: 'Clean up a managed Git worktree' },
     exposeAsTool: {
       name: 'cleanup_worktree',
-      description:
-        'Clean up a helmx-managed Git worktree by worktreeId, conversationId, or path (defaults to current conversation). Refuses uncommitted/unmerged changes unless force: true; pass deleteBranch: true to delete its branch.',
       formatOutput: (_input, result) => formatCleanupSummary(result),
     },
     presentationMetaSchema: cleanupPresentationMetaSchema,
@@ -449,7 +448,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
   ctx.action<Infer<typeof ATTACH_CURRENT_INPUT_SCHEMA>, AttachCurrentResult>({
     id: 'worktree_attach_current',
     description:
-      'Allocate a managed Git worktree for the calling conversation and switch its working directory to it in place (no subagent)',
+      'Give THIS conversation its own managed Git worktree (branch helmx/spawn-<id> from repo HEAD) and switch the session working directory to it in place: subsequent read/write/edit/bash calls and the next model request run inside that worktree, and <worktree_context> is injected every turn. Idempotent: calling it again reuses the bound worktree. Refuses dirty source repos (commit or stash first), restrictToCwd profiles, offline nodes and non-Git directories with diagnostics. Do not delegate just to obtain a worktree.',
     inputSchema: ATTACH_CURRENT_INPUT_SCHEMA,
     outputSchema: ATTACH_CURRENT_OUTPUT_SCHEMA,
     cli: {
@@ -458,8 +457,6 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     },
     exposeAsTool: {
       name: 'worktree_attach_current',
-      description:
-        'Give THIS conversation its own managed Git worktree (branch helmx/spawn-<id> from the repo HEAD) and switch the session working directory to it in place: subsequent read/write/edit/bash calls and the next model request run inside that worktree, and <worktree_context> is injected every turn. Idempotent: calling it again reuses the bound worktree. Refuses dirty source repos (commit or stash first), restrictToCwd profiles, offline nodes and non-Git directories with diagnostics. Do not delegate just to obtain a worktree.',
       formatOutput: (_input, result) => formatAttachSummary(result),
     },
     promptGuidelines: [
@@ -473,7 +470,7 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
   ctx.action<Infer<typeof DETACH_CURRENT_INPUT_SCHEMA>, DetachCurrentResult>({
     id: 'worktree_detach_current',
     description:
-      'Detach the calling conversation from its attached managed worktree: restore the original working directory and unbind (worktree and branch kept unless cleanup: true)',
+      'Return THIS conversation to the working directory it had before worktree_attach_current and unbind it from the managed worktree. The worktree and its helmx/spawn-* branch are kept for inspection and merge unless cleanup: true, which runs the same guardrails as cleanup_worktree (dirty or unmerged worktrees, holds and process occupancy refuse; the refusal is reported instead of forced). Unmerged branches are never deleted automatically.',
     inputSchema: DETACH_CURRENT_INPUT_SCHEMA,
     outputSchema: DETACH_CURRENT_OUTPUT_SCHEMA,
     cli: {
@@ -482,8 +479,6 @@ export function registerWorktreeActions(ctx: HelmxPluginContext, deps: WorktreeA
     },
     exposeAsTool: {
       name: 'worktree_detach_current',
-      description:
-        'Return THIS conversation to the working directory it had before worktree_attach_current and unbind it from the managed worktree. The worktree and its helmx/spawn-* branch are kept for inspection and merge unless cleanup: true, which runs the same guardrails as cleanup_worktree (dirty or unmerged worktrees, holds and process occupancy refuse; the refusal is reported instead of forced). Unmerged branches are never deleted automatically.',
       formatOutput: (_input, result) => formatDetachSummary(result),
     },
     promptGuidelines: [

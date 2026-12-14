@@ -424,7 +424,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action({
     id: 'list',
-    description: 'List saved workflow definitions',
+    description: 'List saved cross-conversation workflow definitions (name, metadata, inputSchema, and defaults)',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: SCHEMA_PRIMITIVES.emptyObject,
@@ -499,7 +499,8 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action<Infer<typeof RUNS_INPUT_SCHEMA>, unknown>({
     id: 'runs',
-    description: 'List workflow run records',
+    description:
+      'List workflow and subagent run records with optional conversationId, savedName, presetId, standalone, status, query, and pagination filters',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: RUNS_INPUT_SCHEMA,
@@ -552,7 +553,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
     id: 'inspect',
-    description: 'Inspect a single workflow run',
+    description: 'Inspect a single workflow or subagent run by runId (status, steps, child executions, result, and error)',
     exposeToPrompt: false,
     idempotent: true,
     inputSchema: RUN_ID_INPUT_SCHEMA,
@@ -569,7 +570,7 @@ export function registerWorkflowActions(ctx: HelmxPluginContext, deps: WorkflowA
 
   ctx.action<Infer<typeof RUN_ID_INPUT_SCHEMA>, unknown>({
     id: 'abort',
-    description: 'Abort a workflow run',
+    description: 'Abort an active workflow or background subagent run by runId and return its updated run state',
     exposeToPrompt: false,
     inputSchema: RUN_ID_INPUT_SCHEMA,
     outputSchema: RUN_OUTPUT_SCHEMA,

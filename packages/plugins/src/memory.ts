@@ -6,7 +6,6 @@ import {
   HELMX_EXTERNAL_AGENT_CONTEXT_CAPABILITY_ID,
   HelmxError,
   PROFILE_DETAIL_SECTION_SLOT,
-  SCHEMA_PRIMITIVES,
   s,
   type ExternalAgentContextCapability,
   type ExternalAgentContextContribution,
@@ -113,12 +112,26 @@ const MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMO
 const EXTERNAL_MEMORY_TRUNCATION_NOTE = `\n[ helmx note: MEMORY.md exceeds the ${MAX_MEMORY_CHARS}-character cap; the above is the first ${MAX_MEMORY_CHARS} characters ]`
 const MEMORY_USAGE_NOTE = `Follow <memory> (user overrides). Call \`update_memory\` only for explicit remember/forget or durable corrections (prefer \`mode="replace"\`; read L1 via \`builtin:memory.get\` first). L0 <=${MAX_MEMORY_CHARS}, L1 \`target\` <=8k (recurring domains only). Never store task progress/status, workspace/live facts, or memory meta-rules.`
 
-const OPT_PROFILE_ID = s.optional(SCHEMA_PRIMITIVES.nonEmptyString)
+const OPT_PROFILE_ID = s.optional(
+  s.string({
+    minLength: 1,
+    description:
+      'Target Profile ID (omit inside a conversation or CLI --current to use the current conversation Profile)',
+  }),
+)
 const PROFILE_SELECTOR_INPUT = s.object({ profileId: OPT_PROFILE_ID })
 const TOPIC_SUMMARY_SCHEMA = s.object({ topic: s.string(), description: s.string(), chars: s.number(), updatedAt: s.number() })
 const DREAM_CONFIG_OUTPUT = s.object({ enabled: s.boolean(), hour: s.number(), timezone: s.string(), nextRunAt: s.optional(s.number()) })
 
-const MEMORY_GET_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, topic: s.optional(SCHEMA_PRIMITIVES.nonEmptyString) })
+const MEMORY_GET_INPUT_SCHEMA = s.object({
+  profileId: OPT_PROFILE_ID,
+  topic: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Optional L1 topic kebab-case slug to read its full body (omit to read L0 MEMORY.md plus the L1 topic index)',
+    }),
+  ),
+})
 const MEMORY_GET_OUTPUT_SCHEMA = s.object({
   profileId: s.string(),
   enabled: s.boolean(),
@@ -131,10 +144,27 @@ const MEMORY_GET_OUTPUT_SCHEMA = s.object({
 
 const MEMORY_SET_INPUT_SCHEMA = s.object({
   profileId: OPT_PROFILE_ID,
-  topic: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
-  description: s.optional(s.string()),
-  text: s.string(),
-  mode: s.optional(s.enum(['replace', 'append'] as const)),
+  topic: s.optional(
+    s.string({
+      minLength: 1,
+      description:
+        'Optional L1 topic kebab-case slug (omit to write L0 MEMORY.md). Only create or update an L1 topic for a recurring cross-session domain — never for a one-off task; read an existing topic via builtin:memory.get before replacing it',
+    }),
+  ),
+  description: s.optional(
+    s.string({
+      description: 'Optional single-line L1 topic summary (<= 120 chars, shown in <memory_topics> index; only valid when topic is provided)',
+    }),
+  ),
+  text: s.string({
+    description:
+      `Markdown content to write (L0 cap ${MAX_MEMORY_CHARS} chars; L1 topic cap ${MAX_TOPIC_CHARS} chars). Store only durable cross-session preferences, guardrails, decisions, or non-derivable pitfalls that still matter 30 days later; NEVER store task progress/completion status ("saved", "verified", "not yet triggered"), workspace code/docs facts, live-queryable state, long write-ups that belong in builtin:notes, or meta-rules about maintaining memory`,
+  }),
+  mode: s.optional(
+    s.enum(['replace', 'append'] as const, {
+      description: 'Write mode: "replace" (default; prefer replace when updating or correcting rules so stale lines do not accumulate) or "append"',
+    }),
+  ),
 })
 const MEMORY_SET_OUTPUT_SCHEMA = s.object({
   profileId: s.string(),
@@ -144,7 +174,13 @@ const MEMORY_SET_OUTPUT_SCHEMA = s.object({
   description: s.optional(s.string()),
 })
 
-const MEMORY_DELETE_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, topic: SCHEMA_PRIMITIVES.nonEmptyString })
+const MEMORY_DELETE_INPUT_SCHEMA = s.object({
+  profileId: OPT_PROFILE_ID,
+  topic: s.string({
+    minLength: 1,
+    description: 'Existing L1 topic kebab-case slug to delete (cannot delete core MEMORY.md)',
+  }),
+})
 const MEMORY_DELETE_OUTPUT_SCHEMA = s.object({ profileId: s.string(), deleted: s.boolean(), topic: s.string() })
 
 const MEMORY_SEARCH_INPUT_SCHEMA = s.object({
@@ -154,7 +190,10 @@ const MEMORY_SEARCH_INPUT_SCHEMA = s.object({
       description: 'When true, search memories across all Profiles (mutually exclusive with profileId)',
     }),
   ),
-  query: SCHEMA_PRIMITIVES.nonEmptyString,
+  query: s.string({
+    minLength: 1,
+    description: 'Case-insensitive multi-term AND search query (supports quoted phrases)',
+  }),
   limit: s.optional(
     s.integer({
       minimum: 1,
@@ -177,14 +216,39 @@ const MEMORY_SEARCH_OUTPUT_SCHEMA = s.object({
   hasMore: s.boolean(),
 })
 
-const MEMORY_CONFIGURE_INPUT_SCHEMA = s.object({ profileId: OPT_PROFILE_ID, enabled: s.boolean(), text: s.optional(s.string()) })
+const MEMORY_CONFIGURE_INPUT_SCHEMA = s.object({
+  profileId: OPT_PROFILE_ID,
+  enabled: s.boolean({
+    description: 'Whether long-term memory injection, writes, search, and Dream are enabled for this Profile',
+  }),
+  text: s.optional(
+    s.string({
+      description: `Optional full L0 MEMORY.md replacement text (cap ${MAX_MEMORY_CHARS} chars) applied atomically before toggling enabled`,
+    }),
+  ),
+})
 const MEMORY_CONFIGURE_OUTPUT_SCHEMA = s.object({ profileId: s.string(), enabled: s.boolean() })
 
 const UPDATE_MEMORY_INPUT_SCHEMA = s.object({
-  target: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
-  mode: s.enum(['append', 'replace', 'delete'] as const),
-  description: s.optional(s.string()),
-  text: s.optional(s.string()),
+  target: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'Omit (or "MEMORY.md") for L0 core memory, or pass a kebab-case L1 topic slug (recurring domains only, never one-off tasks)',
+    }),
+  ),
+  mode: s.enum(['append', 'replace', 'delete'] as const, {
+    description: 'Prefer "replace" when updating/correcting rules; "delete" is only valid for L1 topic targets',
+  }),
+  description: s.optional(
+    s.string({
+      description: 'Optional single-line L1 topic summary (<= 120 chars; only valid for topic append/replace)',
+    }),
+  ),
+  text: s.optional(
+    s.string({
+      description: 'Durable memory markdown (required for append/replace; omit for delete; never store task progress, workspace facts, or memory meta-rules)',
+    }),
+  ),
 })
 
 const DREAM_RUN_OUTPUT_SCHEMA = s.object({
@@ -222,9 +286,24 @@ const DREAM_STATUS_OUTPUT_SCHEMA = s.object({
 })
 
 const DREAM_CONFIGURE_INPUT_SCHEMA = s.object({
-  enabled: s.optional(s.boolean()),
-  hour: s.optional(s.integer({ minimum: 0, maximum: 23 })),
-  timezone: s.optional(SCHEMA_PRIMITIVES.nonEmptyString),
+  enabled: s.optional(
+    s.boolean({
+      description: 'Enable or pause global automatic Dream consolidation across all Profiles (manual Dream and candidate collection stay active)',
+    }),
+  ),
+  hour: s.optional(
+    s.integer({
+      minimum: 0,
+      maximum: 23,
+      description: 'Local daily Dream consolidation hour in 24-hour clock (0..23)',
+    }),
+  ),
+  timezone: s.optional(
+    s.string({
+      minLength: 1,
+      description: 'IANA timezone name for the daily Dream schedule (e.g. Asia/Shanghai, UTC)',
+    }),
+  ),
 })
 
 export const isProfileMemoryEnabled = (
@@ -372,7 +451,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof MEMORY_GET_INPUT_SCHEMA>, Infer<typeof MEMORY_GET_OUTPUT_SCHEMA>>({
         id: 'get',
-        description: 'Read MEMORY.md or topic',
+        description:
+          'Read a Profile L0 MEMORY.md plus its L1 topic index, or read one L1 topic body when topic is provided',
         exposeToPrompt: false,
         idempotent: true,
         inputSchema: MEMORY_GET_INPUT_SCHEMA,
@@ -397,7 +477,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof MEMORY_SET_INPUT_SCHEMA>, Infer<typeof MEMORY_SET_OUTPUT_SCHEMA>>({
         id: 'set',
-        description: 'Write MEMORY.md or topic',
+        description:
+          'Write Profile L0 MEMORY.md or an L1 topic memory; store only durable cross-session preferences, corrections, or non-derivable pitfalls (never task progress/status, workspace-documented or live-queryable facts, one-off task topics, or memory meta-rules)',
         exposeToPrompt: false,
         inputSchema: MEMORY_SET_INPUT_SCHEMA,
         outputSchema: MEMORY_SET_OUTPUT_SCHEMA,
@@ -423,7 +504,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof MEMORY_DELETE_INPUT_SCHEMA>, Infer<typeof MEMORY_DELETE_OUTPUT_SCHEMA>>({
         id: 'delete',
-        description: 'Delete topic memory',
+        description:
+          'Delete an obsolete or empty L1 topic memory file (memory/<topic>.md); cannot delete core MEMORY.md',
         exposeToPrompt: false,
         inputSchema: MEMORY_DELETE_INPUT_SCHEMA,
         outputSchema: MEMORY_DELETE_OUTPUT_SCHEMA,
@@ -490,7 +572,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof MEMORY_CONFIGURE_INPUT_SCHEMA>, Infer<typeof MEMORY_CONFIGURE_OUTPUT_SCHEMA>>({
         id: 'configure',
-        description: 'Toggle memory switch',
+        description:
+          'Enable or disable long-term memory for a Profile (disabling suppresses injection/writes while keeping files on disk; optionally replaces MEMORY.md atomically)',
         exposeToPrompt: false,
         inputSchema: MEMORY_CONFIGURE_INPUT_SCHEMA,
         outputSchema: MEMORY_CONFIGURE_OUTPUT_SCHEMA,
@@ -729,7 +812,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof PROFILE_SELECTOR_INPUT>, DreamRunSummary>({
         id: 'dream',
-        description: 'Run Dream now',
+        description:
+          'Run Dream memory consolidation immediately for a Profile to filter settled-turn candidates into L0/L1 memory',
         exposeToPrompt: false,
         cli: { timeoutMs: 0 },
         inputSchema: PROFILE_SELECTOR_INPUT,
@@ -743,7 +827,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof PROFILE_SELECTOR_INPUT>, DreamStatusView & { profileId?: string }>({
         id: 'dream_status',
-        description: 'Dream schedule & status',
+        description:
+          'Inspect global Dream schedule, next run time, active runs, and per-Profile memory, topic, and candidate counts',
         exposeToPrompt: false,
         idempotent: true,
         inputSchema: PROFILE_SELECTOR_INPUT,
@@ -759,7 +844,8 @@ export function createMemoryPlugin(options: { dream?: DreamEngineOptions } = {})
 
       ctx.action<Infer<typeof DREAM_CONFIGURE_INPUT_SCHEMA>, Infer<typeof DREAM_CONFIG_OUTPUT>>({
         id: 'dream_configure',
-        description: 'Set Dream schedule',
+        description:
+          'Update global daily Dream consolidation schedule (enabled flag, daily hour 0..23, and IANA timezone)',
         exposeToPrompt: false,
         inputSchema: DREAM_CONFIGURE_INPUT_SCHEMA,
         outputSchema: DREAM_CONFIG_OUTPUT,
