@@ -203,8 +203,7 @@
 .msg-md-table-modal-scroll:focus-visible { outline: none; box-shadow: inset 2px 0 0 0 var(--border-focus); }
 .msg-md-table-modal-scroll table {
   width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
+  border-collapse: collapse;
   font-size: var(--reading-secondary-font-size, 13.5px);
   font-variant-numeric: tabular-nums;
 }
@@ -212,11 +211,9 @@
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
-  border-right: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line-2);
   white-space: nowrap;
 }
-.msg-md-table-modal-scroll :is(th, td):last-child { border-right: none; }
 .msg-md-table-modal-scroll thead th {
   position: sticky;
   top: 0;
@@ -233,9 +230,7 @@
   left: 0;
   z-index: var(--z-base);
   background: var(--bg-elevated);
-}
-.msg-md-table-modal-scroll[data-freeze-first-col='true'] :is(th, td):first-child:not(:last-child) {
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--line-2);
 }
 .msg-md-table-modal-scroll[data-freeze-first-col='true'] thead th:first-child {
   z-index: var(--z-pane-indicator);
@@ -288,8 +283,7 @@
   border-radius: var(--radius-sm);
   background: var(--bg-elevated);
 }
-.msg-ai-body table:not(.helmx-table) :is(th, td) { padding: 7px 12px; text-align: left; vertical-align: top; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
-.msg-ai-body table:not(.helmx-table) :is(th, td):last-child { border-right: none; }
+.msg-ai-body table:not(.helmx-table) :is(th, td) { padding: 7px 12px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line-2); }
 .msg-ai-body table:not(.helmx-table) th { font-size: 12px; font-weight: 500; color: var(--fg-secondary); background: var(--bg-subtle); border-bottom: 1px solid var(--border); white-space: nowrap; }
 .msg-ai-body table:not(.helmx-table) tr:last-child td { border-bottom: none; }
 @media (hover: hover) {
