@@ -24,6 +24,27 @@ function isNonComposerInlineRightFrame(frame: RightStageFrame | undefined): bool
   return frame?.kind === 'workbench' || frame?.kind === 'file' || frame?.kind === 'artifact'
 }
 
+function isClaimableFocusSurface(
+  kind: ResolvedTarget['kind'] | RightStageFrame['kind'] | undefined,
+): boolean {
+  return kind === 'screen' || kind === 'workbench'
+}
+
+export interface FocusInputShortcutPlan {
+  /**
+   * Optional focused non-composer surface (`screen` or `workbench`) to probe
+   * first with a cancelable `focus-composer` shortcut event so interactive
+   * plugin surfaces (e.g. a terminal viewport) can claim `Mod+I` without host
+   * plugin-ID special cases.
+   */
+  claimablePanel: FocusedPanel | null
+  /**
+   * Fallback conversation/standby composer panel when no claimable surface
+   * handles the shortcut.
+   */
+  composerPanel: FocusedPanel | null
+}
+
 export function resolveFocusedPanel(
   focusedPanel: FocusedPanel,
   rightOpen: boolean,
@@ -74,4 +95,42 @@ export function resolveComposerShortcutPanel(
     return 'primary'
   }
   return null
+}
+
+/**
+ * Resolve the two-phase `Mod+I` focus plan:
+ * 1. If the currently focused foreground pane hosts a plugin `screen` or
+ *    `workbench` panel, probe it first with a cancelable `focus-composer`
+ *    event so interactive surfaces (such as an active terminal) can claim focus.
+ * 2. Otherwise (or when unclaimed, e.g. read-only workbench tabs like Artifacts),
+ *    fall back to `resolveComposerShortcutPanel`.
+ */
+export function resolveFocusInputShortcutPlan(
+  input: ResolveComposerShortcutPanelInput,
+): FocusInputShortcutPlan {
+  const { panel, primaryTarget, rightOpen, overlayRightOpen, rightMaximized, activeRight } = input
+  const composerPanel = resolveComposerShortcutPanel(input)
+
+  if (!rightOpen) {
+    return {
+      claimablePanel: isClaimableFocusSurface(primaryTarget.kind) ? 'primary' : null,
+      composerPanel,
+    }
+  }
+  if (overlayRightOpen || rightMaximized) {
+    return {
+      claimablePanel: isClaimableFocusSurface(activeRight?.kind) ? 'split' : null,
+      composerPanel,
+    }
+  }
+  if (panel === 'split') {
+    return {
+      claimablePanel: isClaimableFocusSurface(activeRight?.kind) ? 'split' : null,
+      composerPanel,
+    }
+  }
+  return {
+    claimablePanel: isClaimableFocusSurface(primaryTarget.kind) ? 'primary' : null,
+    composerPanel,
+  }
 }

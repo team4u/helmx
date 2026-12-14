@@ -7,6 +7,7 @@ import type { ConversationSummary, PluginSummary, Profile } from '@helmx/protoco
 import {
   activeTargetForPanel,
   resolveComposerShortcutPanel,
+  resolveFocusInputShortcutPlan,
   resolveFocusedPanel,
 } from '../src/lib/panel-focus.js'
 import type { ResolvedTarget, RightStageFrame } from '../src/lib/types.js'
@@ -212,6 +213,75 @@ test('shortcuts-model pure functions: split focus, status checks, key matchers a
       activeRight: wbFrame,
     }),
     null,
+  )
+
+  // Two-phase Mod+I plan: interactive plugin screens and workbenches can claim focus first,
+  // while read-only inline workbenches still fall back to primary composer.
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'primary',
+      primaryTarget: screenPrimary,
+      rightOpen: false,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: undefined,
+    }),
+    { claimablePanel: 'primary', composerPanel: null },
+  )
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: splitScreen,
+    }),
+    { claimablePanel: 'split', composerPanel: null },
+  )
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'split',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: wbFrame,
+    }),
+    { claimablePanel: 'split', composerPanel: 'primary' },
+  )
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'primary',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: true,
+      activeRight: wbFrame,
+    }),
+    { claimablePanel: 'split', composerPanel: null },
+  )
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'primary',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: true,
+      rightMaximized: false,
+      activeRight: wbFrame,
+    }),
+    { claimablePanel: 'split', composerPanel: null },
+  )
+  assert.deepEqual(
+    resolveFocusInputShortcutPlan({
+      panel: 'primary',
+      primaryTarget: primary,
+      rightOpen: true,
+      overlayRightOpen: false,
+      rightMaximized: false,
+      activeRight: wbFrame,
+    }),
+    { claimablePanel: null, composerPanel: 'primary' },
   )
 
   assert.equal(isConversationAbortable(undefined), false)

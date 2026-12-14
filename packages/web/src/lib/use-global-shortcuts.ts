@@ -44,6 +44,7 @@ import {
 import {
   activeTargetForPanel,
   resolveComposerShortcutPanel,
+  resolveFocusInputShortcutPlan,
   resolveFocusedPanel,
 } from './panel-focus.js'
 import {
@@ -302,7 +303,7 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
 
       if (isMod && keyLower === 'i') {
         if (activeModal !== null || hasNonWorkbenchDialogOpen()) return
-        const targetPanel = resolveComposerShortcutPanel({
+        const { claimablePanel, composerPanel } = resolveFocusInputShortcutPlan({
           panel,
           primaryTarget,
           rightOpen,
@@ -310,10 +311,23 @@ export function useGlobalShortcuts(store: HelmxExternalStore): void {
           rightMaximized,
           activeRight: activeRightStageFrame(rightStage),
         })
-        if (targetPanel === null) return
+        if (claimablePanel !== null) {
+          const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: claimablePanel }
+          const claimEvent = new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', {
+            detail,
+            cancelable: true,
+          })
+          window.dispatchEvent(claimEvent)
+          if (claimEvent.defaultPrevented) {
+            event.preventDefault()
+            store.navActions.clearEscAbortPrompt()
+            return
+          }
+        }
+        if (composerPanel === null) return
         event.preventDefault()
         store.navActions.clearEscAbortPrompt()
-        const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: targetPanel }
+        const detail: HelmxShortcutDetail = { action: 'focus-composer', panel: composerPanel }
         window.dispatchEvent(new CustomEvent<HelmxShortcutDetail>('helmx:shortcut', { detail }))
         return
       }

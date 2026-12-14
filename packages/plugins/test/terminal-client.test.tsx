@@ -6858,4 +6858,110 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
       sidebarSlot.remove()
     }
   })
+
+  test('TerminalViewport claims host Mod+I focus-composer shortcut on matching active panel and gates inactive/blocked/split states', async () => {
+    const { sockets, wsOptionsOverride } = makeWsOptions({ ticket: 'tkt-mod-i' })
+    const { ctors, tracker } = createFakeXtermCtors()
+    const harness = createHarness({ locale: 'zh-CN', theme: 'dark' })
+    const terminal = makeTerminalViewItem({ id: 'term-mod-i', title: 'shell @ mod-i' })
+
+    const fireFocusComposer = (panel: 'primary' | 'split'): CustomEvent => {
+      const ev = new CustomEvent('helmx:shortcut', {
+        detail: { action: 'focus-composer', panel },
+        cancelable: true,
+      })
+      act(() => {
+        window.dispatchEvent(ev)
+      })
+      return ev
+    }
+
+    await withMountedTerminal(
+      React.createElement(
+        'div',
+        { 'data-helmx-panel': 'primary' },
+        React.createElement(TerminalViewport, {
+          terminal,
+          active: true,
+          wsOptionsOverride,
+          xtermCtors: ctors,
+        }),
+      ),
+      harness,
+      async ({ rerender }) => {
+        await actFlush(10)
+        assert.equal(sockets.length, 1)
+        await act(async () => { sockets[0]!.emitOpen(); sockets[0]!.emitJson({ type: 'ok' }) })
+
+        const liveTerm = tracker.terminals[tracker.terminals.length - 1]!
+        const initialFocus = liveTerm.focusCount
+
+        // Wrong panel does not focus or claim
+        const splitEv = fireFocusComposer('split')
+        assert.equal(splitEv.defaultPrevented, false)
+        assert.equal(liveTerm.focusCount, initialFocus)
+
+        // Matching primary panel focuses terminal and claims the shortcut
+        const primaryEv = fireFocusComposer('primary')
+        assert.equal(primaryEv.defaultPrevented, true)
+        assert.equal(liveTerm.focusCount, initialFocus + 1)
+
+        // autoFocusBlocked (e.g. open drawer/popover) gates Mod+I focus
+        await rerender(
+          React.createElement(
+            'div',
+            { 'data-helmx-panel': 'primary' },
+            React.createElement(TerminalViewport, {
+              terminal,
+              active: true,
+              autoFocusBlocked: true,
+              wsOptionsOverride,
+              xtermCtors: ctors,
+            }),
+          ),
+        )
+        const blockedEv = fireFocusComposer('primary')
+        assert.equal(blockedEv.defaultPrevented, false)
+        assert.equal(liveTerm.focusCount, initialFocus + 1)
+
+        // Inactive viewport (e.g. hidden tab) gates Mod+I focus
+        await rerender(
+          React.createElement(
+            'div',
+            { 'data-helmx-panel': 'primary' },
+            React.createElement(TerminalViewport, {
+              terminal,
+              active: false,
+              wsOptionsOverride,
+              xtermCtors: ctors,
+            }),
+          ),
+        )
+        const inactiveEv = fireFocusComposer('primary')
+        assert.equal(inactiveEv.defaultPrevented, false)
+        assert.equal(liveTerm.focusCount, initialFocus + 1)
+
+        // Split/workbench panel resolves `[data-helmx-panel="split"]` cleanly
+        await rerender(
+          React.createElement(
+            'div',
+            { 'data-helmx-panel': 'split' },
+            React.createElement(TerminalViewport, {
+              terminal,
+              active: true,
+              compact: true,
+              wsOptionsOverride,
+              xtermCtors: ctors,
+            }),
+          ),
+        )
+        await actFlush(10)
+        const splitTerm = tracker.terminals[tracker.terminals.length - 1]!
+        const splitFocusBefore = splitTerm.focusCount
+        const splitClaimEv = fireFocusComposer('split')
+        assert.equal(splitClaimEv.defaultPrevented, true)
+        assert.equal(splitTerm.focusCount, splitFocusBefore + 1)
+      },
+    )
+  })
 })

@@ -764,6 +764,30 @@ describe('helmx-store-shortcuts', () => {
       const n = fired.length
       assert.equal(dispatchWindowKey({ key: ';', ctrlKey: true }).defaultPrevented, false)
       assert.equal(fired.length, n)
+
+      // Claimable Mod+I on focused/maximized workbench: if a panel listener claims
+      // `focus-composer` via preventDefault(), Mod+I succeeds without touching primary composer.
+      let claimedPanels: string[] = []
+      const onClaim = (event: Event) => {
+        const detail = (event as CustomEvent<{ action?: string; panel?: string }>).detail
+        if (detail?.action === 'focus-composer' && detail.panel === 'split') {
+          claimedPanels.push(detail.panel)
+          event.preventDefault()
+        }
+      }
+      window.addEventListener('helmx:shortcut', onClaim)
+      try {
+        primaryTa.blur()
+        assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, true)
+        assert.deepEqual(claimedPanels, ['split'])
+        assert.ok(document.activeElement !== primaryTa)
+      } finally {
+        window.removeEventListener('helmx:shortcut', onClaim)
+      }
+      // Without a claiming listener on maximized workbench, Mod+I stays unclaimed and never focuses hidden primary.
+      primaryTa.blur()
+      assert.equal(dispatchWindowKey(modInit('i')).defaultPrevented, false)
+      assert.ok(document.activeElement !== primaryTa)
     })
   })
 

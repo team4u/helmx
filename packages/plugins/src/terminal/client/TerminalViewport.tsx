@@ -26,9 +26,12 @@ import {
 } from '@helmx/ui'
 import {
   useHostProfiles,
+  usePanelShortcut,
   usePluginContext,
   usePluginTranslator,
   usePlugins,
+  useScreenParams,
+  type HelmxPanel,
 } from '@helmx/plugin-client'
 import {
   TERMINAL_COPY,
@@ -212,6 +215,8 @@ export function TerminalViewport({
   const profiles = useHostProfiles()
   const { plugins } = usePlugins()
   const viewportId = useId()
+  const screenParams = useScreenParams()
+  const fallbackPanel: HelmxPanel = screenParams?.isSplit === true ? 'split' : 'primary'
   const { active: screenActive } = useScreenTabHost()
   const effectiveActive = active && screenActive
   const keepAliveBoundary = useKeepAliveBoundary()
@@ -1248,6 +1253,28 @@ export function TerminalViewport({
   const handleFocusTerminal = useCallback((): void => {
     if (!latestRef.current.xtermNativeKeyboardDisabled) managerRef.current?.focus()
   }, [])
+
+  usePanelShortcut(
+    stageRef,
+    'focus-composer',
+    () => {
+      if (
+        !effectiveActive ||
+        autoFocusBlocked ||
+        urlDrawerOpen ||
+        selectMode ||
+        xtermNativeKeyboardDisabled
+      ) {
+        return false
+      }
+      if (!isTerminalElementVisible(stageRef.current)) return false
+      const manager = managerRef.current
+      if (manager === null) return false
+      manager.focus()
+      return true
+    },
+    fallbackPanel,
+  )
 
   const blurMobileSendBoxIfFocused = useCallback((target: EventTarget | null): void => {
     if (mobileActivePanelRef.current !== 'sendbox' || typeof document === 'undefined') return

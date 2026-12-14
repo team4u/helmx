@@ -460,6 +460,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             key={activeTerminal.id}
             terminal={activeTerminal}
             active={tabHost.active}
+            autoFocusBlocked={shortcutsPopoverOpen || confirmCloseId !== null || renamingOpen}
             compact
             inlineDrawer={props.inlineDrawer}
             controllerRef={viewportControllerRef}

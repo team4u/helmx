@@ -152,7 +152,7 @@ export function isShortcutPanelMatch(
 export function usePanelShortcut(
   rootRef: { current: Element | null },
   action: HelmxShortcutEventDetail['action'],
-  handler: () => void,
+  handler: (event: Event) => boolean | void,
   fallback: HelmxPanel = 'primary',
 ): void {
   const handlerRef = useRef(handler)
@@ -164,7 +164,9 @@ export function usePanelShortcut(
       const detail = (event as CustomEvent<Partial<HelmxShortcutEventDetail> | undefined>).detail
       if (detail === undefined || detail === null || detail.action !== action) return
       if (!isShortcutPanelMatch(rootRef.current, detail.panel, fallback)) return
-      handlerRef.current()
+      if (handlerRef.current(event) === true) {
+        event.preventDefault()
+      }
     }
     window.addEventListener(HELMX_SHORTCUT_EVENT, onShortcut)
     return () => window.removeEventListener(HELMX_SHORTCUT_EVENT, onShortcut)

@@ -616,7 +616,12 @@ export function buildShortcutCatalog(input: BuildShortcutCatalogInput): Shortcut
 
   const conversationItems = buildCatalogItems(
     [
-      ['conv:focus-composer', formatModShortcut('I'), 'modals.shortcuts.item.focusComposer'],
+      [
+        'conv:focus-composer',
+        formatModShortcut('I'),
+        'modals.shortcuts.item.focusComposer',
+        'modals.shortcuts.item.focusComposerDesc',
+      ],
       ['conv:toggle-workbench', formatModShortcut('J'), 'modals.shortcuts.item.toggleWorkbench'],
       ['conv:toggle-outline', formatModShortcut('G'), 'modals.shortcuts.item.toggleOutline'],
       ['conv:switch-model', 'Ctrl+L', 'modals.shortcuts.item.switchModel'],

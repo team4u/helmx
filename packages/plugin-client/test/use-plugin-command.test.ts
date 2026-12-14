@@ -5,7 +5,7 @@ import { afterEach, test } from 'vitest'
 import { PLUGIN_CLIENT_SHARED_EXPORTS } from '@helmx/protocol'
 import { ScreenHostContext, type ScreenHostState } from '@helmx/ui'
 import * as SDK from '../src/index.js'
-import { PluginClientContext, ScreenParamsContext, usePluginCommand } from '../src/index.js'
+import { PluginClientContext, ScreenParamsContext, usePanelShortcut, usePluginCommand } from '../src/index.js'
 import { actEvent, makeStubPluginCtx, resetHappyDom, withMountedRoot } from './helpers/dom-harness.js'
 
 const e = React.createElement
@@ -118,5 +118,44 @@ test('usePluginCommand resolves owning [data-helmx-panel] via containerRef outsi
       commandId: 'quick-action',
     })
     assert.deepEqual(calls, ['split-widget'])
+  })
+})
+
+test('usePanelShortcut calls preventDefault on cancelable helmx:shortcut only when handler returns true', async () => {
+  let shouldClaim = false
+  const calls: string[] = []
+  function ClaimableSurface() {
+    const ref = React.useRef<HTMLDivElement | null>(null)
+    usePanelShortcut(ref, 'focus-composer', () => {
+      calls.push(shouldClaim ? 'claimed' : 'ignored')
+      return shouldClaim
+    })
+    return e('div', { 'data-helmx-panel': 'split' }, e('div', { ref }, 'surface'))
+  }
+  await withMountedRoot(e(ClaimableSurface), async () => {
+    const wrongPanelEv = new CustomEvent('helmx:shortcut', {
+      detail: { action: 'focus-composer', panel: 'primary' },
+      cancelable: true,
+    })
+    await actEvent(window, wrongPanelEv)
+    assert.equal(wrongPanelEv.defaultPrevented, false)
+    assert.deepEqual(calls, [])
+
+    const unclaimedEv = new CustomEvent('helmx:shortcut', {
+      detail: { action: 'focus-composer', panel: 'split' },
+      cancelable: true,
+    })
+    await actEvent(window, unclaimedEv)
+    assert.equal(unclaimedEv.defaultPrevented, false)
+    assert.deepEqual(calls, ['ignored'])
+
+    shouldClaim = true
+    const claimedEv = new CustomEvent('helmx:shortcut', {
+      detail: { action: 'focus-composer', panel: 'split' },
+      cancelable: true,
+    })
+    await actEvent(window, claimedEv)
+    assert.equal(claimedEv.defaultPrevented, true)
+    assert.deepEqual(calls, ['ignored', 'claimed'])
   })
 })

@@ -328,6 +328,10 @@ export const modalsMessages = {
   'modals.shortcuts.item.toggleSidebar': { en: 'Toggle sidebar', 'zh-CN': '展开 / 收起侧栏' },
   'modals.shortcuts.item.openShortcuts': { en: 'Keyboard shortcuts', 'zh-CN': '快捷键总览' },
   'modals.shortcuts.item.focusComposer': { en: 'Focus message input', 'zh-CN': '聚焦对话框' },
+  'modals.shortcuts.item.focusComposerDesc': {
+    en: 'Focus the active conversation composer or interactive screen input (such as a terminal)',
+    'zh-CN': '聚焦当前会话对话框或交互式页面输入区（如终端）',
+  },
   'modals.shortcuts.item.toggleWorkbench': { en: 'Toggle workbench', 'zh-CN': '展开 / 收起工作台' },
   'modals.shortcuts.item.switchModel': { en: 'Switch model', 'zh-CN': '切换当前模型' },
   'modals.shortcuts.item.togglePlusMenu': { en: 'Toggle attachments & actions menu', 'zh-CN': '展开 / 收起附件与操作菜单' },
