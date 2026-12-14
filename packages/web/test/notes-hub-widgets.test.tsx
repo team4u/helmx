@@ -492,6 +492,14 @@ describe('notes-hub-widgets', () => {
               author: 'Alice',
               subject: 'Refine architecture section',
             },
+            {
+              rev: '1234567abcdef',
+              shortRev: '1234567',
+              date: '2026-12-03',
+              timestamp: 1_796_284_800_000,
+              author: 'Alice',
+              subject: 'Initial draft',
+            },
           ],
           selectedRev: 'abcdef1234567',
           selectedContent: 'Historical body\nUnchanged line',
@@ -500,6 +508,8 @@ describe('notes-hub-widgets', () => {
 
         await rerender(wrap(true, readyEl))
         assert.ok(host.querySelector('.notes-history-panel') !== null)
+        assert.ok(host.querySelector('.notes-history-sidebar') === null)
+        assert.ok(host.querySelector('.notes-history-rev-select-wrap') !== null)
         assert.ok(host.querySelector('[data-window-mode="docked"]') !== null)
         assert.ok(registry.getSnapshot().dockedEntry !== null)
         assert.equal(host.querySelectorAll('[data-diff-kind="add"]').length, 1)
@@ -508,6 +518,12 @@ describe('notes-hub-widgets', () => {
         assert.ok(host.querySelectorAll('.helmx-diff-word-add').length > 0)
         assert.ok(host.querySelectorAll('.helmx-diff-word-remove').length > 0)
         assert.ok(!EMOJI_RE.test(host.textContent ?? ''))
+
+        // Step to older revision via toolbar pager button
+        const nextRevBtn = host.querySelector<HTMLButtonElement>('button[aria-label="更早版本"]')!
+        assert.ok(nextRevBtn !== null)
+        await actClick(nextRevBtn)
+        assert.deepEqual(selectedRevs, ['1234567abcdef'])
 
         // Toggle wrap off and back on
         const unwrapBtn = host.querySelector<HTMLButtonElement>('button[aria-label="取消换行"]')!
