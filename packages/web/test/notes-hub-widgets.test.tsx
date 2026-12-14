@@ -8,7 +8,15 @@ import * as React from 'react'
 import { act } from 'react'
 import { renderToString } from 'react-dom/server'
 import type { ComposerMenuSlotProps, PreviewToolbarSlotProps } from '@helmx/protocol/browser'
-import { DropdownMenuContent, DropdownMenuRoot, UiLocaleProvider } from '@helmx/ui'
+import {
+  DropdownMenuContent,
+  DropdownMenuRoot,
+  KeepAliveBoundary,
+  ModalDockStageSlot,
+  ModalWindowProvider,
+  ModalWindowRegistry,
+  UiLocaleProvider,
+} from '@helmx/ui'
 import { PluginClientContext } from '@helmx/plugin-client'
 import {
   actClick,
@@ -424,10 +432,11 @@ describe('notes-hub-widgets', () => {
     )
   })
 
-  test('NoteHistoryDrawer shows honest non-Git EmptyState + Init Git, and gates Git restore behind ConfirmDialog', async () => {
+  test('NoteHistoryDrawer opens directly docked on desktop, preserves docked across KeepAliveBoundary, and gates restore behind ConfirmDialog', async () => {
     let initCalls = 0
     const selectedRevs: string[] = []
     const restoredRevs: string[] = []
+    const registry = new ModalWindowRegistry({ canDock: true })
     const baseProps = {
       open: true,
       inline: true,
@@ -444,10 +453,18 @@ describe('notes-hub-widgets', () => {
       onRestore: (rev: string) => restoredRevs.push(rev),
     }
 
+    const wrap = (active: boolean, child: React.ReactElement) => (
+      <UiLocaleProvider locale="zh-CN">
+        <ModalWindowProvider registry={registry} canDock>
+          <KeepAliveBoundary active={active}>{child}</KeepAliveBoundary>
+          <ModalDockStageSlot />
+        </ModalWindowProvider>
+      </UiLocaleProvider>
+    )
+
     await withMountedRoot(
-      e(
-        UiLocaleProvider,
-        { locale: 'zh-CN' },
+      wrap(
+        true,
         e(mods.NoteHistoryDrawer, {
           ...baseProps,
           gitAvailable: false,
@@ -462,30 +479,29 @@ describe('notes-hub-widgets', () => {
         await actClick(buttonByText(host, '初始化 Git'))
         assert.equal(initCalls, 1)
 
-        await rerender(
-          e(
-            UiLocaleProvider,
-            { locale: 'zh-CN' },
-            e(mods.NoteHistoryDrawer, {
-              ...baseProps,
-              gitAvailable: true,
-              canInitGit: false,
-              entries: [
-                {
-                  rev: 'abcdef1234567',
-                  shortRev: 'abcdef1',
-                  date: '2026-12-04',
-                  timestamp: 1_796_371_200_000,
-                  author: 'Alice',
-                  subject: 'Refine architecture section',
-                },
-              ],
-              selectedRev: 'abcdef1234567',
-              selectedContent: 'Historical body\nUnchanged line',
-              currentContent: 'Current body\nUnchanged line',
-            }),
-          ),
-        )
+        const readyEl = e(mods.NoteHistoryDrawer, {
+          ...baseProps,
+          gitAvailable: true,
+          canInitGit: false,
+          entries: [
+            {
+              rev: 'abcdef1234567',
+              shortRev: 'abcdef1',
+              date: '2026-12-04',
+              timestamp: 1_796_371_200_000,
+              author: 'Alice',
+              subject: 'Refine architecture section',
+            },
+          ],
+          selectedRev: 'abcdef1234567',
+          selectedContent: 'Historical body\nUnchanged line',
+          currentContent: 'Current body\nUnchanged line',
+        })
+
+        await rerender(wrap(true, readyEl))
+        assert.ok(host.querySelector('.notes-history-panel') !== null)
+        assert.ok(host.querySelector('[data-window-mode="docked"]') !== null)
+        assert.ok(registry.getSnapshot().dockedEntry !== null)
         assert.equal(host.querySelectorAll('[data-diff-kind="add"]').length, 1)
         assert.equal(host.querySelectorAll('[data-diff-kind="remove"]').length, 1)
         assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
@@ -493,7 +509,7 @@ describe('notes-hub-widgets', () => {
         assert.ok(host.querySelectorAll('.helmx-diff-word-remove').length > 0)
         assert.ok(!EMOJI_RE.test(host.textContent ?? ''))
 
-        // Toggle wrap off and back on inside the drawer
+        // Toggle wrap off and back on
         const unwrapBtn = host.querySelector<HTMLButtonElement>('button[aria-label="取消换行"]')!
         assert.ok(unwrapBtn !== null)
         await actClick(unwrapBtn)
@@ -501,16 +517,12 @@ describe('notes-hub-widgets', () => {
         await actClick(host.querySelector<HTMLButtonElement>('button[aria-label="自动换行"]')!)
         assert.equal(host.querySelector('.helmx-diff-surface')?.classList.contains('is-wrap'), true)
 
-        // Expand into wide dockable ModalDialog (drawer hides to avoid double backdrop), then return to drawer
-        const expandBtn = host.querySelector<HTMLButtonElement>('button[aria-label="放大检视差异"]')!
-        assert.ok(expandBtn !== null)
-        await actClick(expandBtn)
-        assert.ok(host.querySelector('.notes-history-diff-modal') !== null)
-        assert.ok(host.querySelector('.primary-drawer-content') === null)
-        assert.equal(host.querySelectorAll('.notes-history-diff-modal [data-diff-kind="add"]').length, 1)
-        await actClick(buttonByText(host, '返回列表'))
-        assert.ok(host.querySelector('.notes-history-diff-modal') === null)
-        assert.ok(host.querySelector('.primary-drawer-content') !== null)
+        // Switching tabs away and back preserves docked state instead of reverting to centered modal
+        await rerender(wrap(false, readyEl))
+        assert.equal(registry.getSnapshot().dockedEntry, null)
+        await rerender(wrap(true, readyEl))
+        assert.ok(registry.getSnapshot().dockedEntry !== null)
+        assert.ok(host.querySelector('[data-window-mode="docked"]') !== null)
 
         await actClick(buttonByText(host, '恢复到此版本'))
         assert.equal(restoredRevs.length, 0)
