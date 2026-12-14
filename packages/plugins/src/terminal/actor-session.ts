@@ -1,8 +1,8 @@
 /**
- * Single-session `TerminalActor`: owns the single `tmux -C` control pipe,
+ * Single-session `TerminalActor`: owns the single `tmux -C` / `psmux -C` control pipe,
  * per-client WS hydration & 512 KiB backpressure fan-out, debounced resize,
- * live `capture-pane` reads, serialized input sending, and event-driven
- * screen/process-tree inspection.
+ * live `capture-pane` reads, serialized input sending (with the `psmux` named-key settle),
+ * and event-driven screen/process-tree inspection.
  */
 import { randomUUID } from 'node:crypto'
 import { HelmxError } from '@helmx/protocol'
@@ -85,6 +85,33 @@ const RECONNECT_BACKOFF_MS = [1_000, 2_000, 5_000, 15_000] as const
 const SUBSCRIPTION_NAME = 'helmx_meta'
 const REHYDRATE_DEBOUNCE_MS = 120
 const MAX_PENDING_TERMINAL_INPUTS = 128
+/**
+ * Why: `psmux` control mode reads stdin in batches. When a leading named-key / interrupt (`C-c`,
+ * `Enter`) makes ConPTY / PowerShell interrupt or redraw within the same batch, psmux silently drops
+ * the `send-keys -l` that follows it (no `%error`). Measured on Windows 10 (#90): 5ms / 10ms gaps
+ * still drop, 20ms+ is reliable; the threshold is the ~15.6ms Windows clock tick, so psmux must be
+ * allowed to consume the previous batch across a tick. 35ms clears two ticks. POSIX `tmux` never waits.
+ */
+const DEFAULT_PSMUX_NAMED_KEY_SETTLE_MS = 35
+
+/** Resolve with `undefined` as soon as `signal` aborts, otherwise with the settled `promise` value. */
+function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) return Promise.resolve(undefined)
+  return new Promise<T | undefined>((resolve) => {
+    const onAbort = (): void => resolve(undefined)
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      () => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(undefined)
+      },
+    )
+  })
+}
 
 /**
  * Permanent configuration / capability / version errors that will not self-heal on a blind timer retry;
@@ -155,6 +182,11 @@ export interface TerminalActorOptions {
   bgProcessWatchIntervalMs?: number
   controlCommandTimeoutMs?: number
   reconnectBackoffMs?: readonly number[]
+  /**
+   * Gap inserted after a named-key / interrupt control command on the `psmux` backend before the next
+   * queued input is written (see `DEFAULT_PSMUX_NAMED_KEY_SETTLE_MS`; `0` disables). Ignored on `tmux`.
+   */
+  psmuxNamedKeySettleMs?: number
   ensureRuntimeContext?: () => Promise<
     | {
         capabilities?: NodeTmuxCapabilities
@@ -195,6 +227,11 @@ export class TerminalActor {
   readonly #resizeDebounceMs: number
   readonly #controlCommandTimeoutMs: number
   readonly #reconnectBackoffMs: readonly number[]
+  readonly #psmuxNamedKeySettleMs: number
+  /** Aborted whenever the control pipe goes away (detach / disconnect) so a pending named-key settle timer is released immediately. */
+  #controlEpoch = new AbortController()
+  /** Pending `psmux` named-key settle: the next queued input must await this before writing to stdin. */
+  #namedKeySettleWait: Promise<boolean> | undefined
   readonly #ensureRuntimeContext?: TerminalActorOptions['ensureRuntimeContext']
   readonly #now: () => number
   readonly #resolveForegroundPresetPolicy?: (command: string) => TerminalPresetPolicy | null
@@ -267,6 +304,10 @@ export class TerminalActor {
       options.reconnectBackoffMs !== undefined && options.reconnectBackoffMs.length > 0
         ? options.reconnectBackoffMs
         : RECONNECT_BACKOFF_MS
+    this.#psmuxNamedKeySettleMs =
+      options.psmuxNamedKeySettleMs !== undefined && Number.isFinite(options.psmuxNamedKeySettleMs)
+        ? Math.max(0, options.psmuxNamedKeySettleMs)
+        : DEFAULT_PSMUX_NAMED_KEY_SETTLE_MS
     this.#ensureRuntimeContext = options.ensureRuntimeContext
     this.#pendingIdleRecheckMs =
       options.pendingIdleMs !== undefined && options.pendingIdleMs > 0 && options.pendingIdleMs < 250
@@ -589,6 +630,7 @@ export class TerminalActor {
         parser.failPendingCommands(
           err instanceof Error ? err : new HelmxError('node_pipe_closed', String(err), 503),
         )
+        this.#releaseControlEpoch()
         try {
           pipe.close()
         } catch {
@@ -613,6 +655,7 @@ export class TerminalActor {
     const parser = this.#parser
     this.#parser = undefined
     parser?.failPendingCommands(new HelmxError('node_pipe_closed', 'tmux control pipe disconnected', 503))
+    this.#releaseControlEpoch()
 
     if (this.#disposed || this.#session.desiredState === 'closing') return
 
@@ -653,6 +696,7 @@ export class TerminalActor {
     this.#pipe = undefined
     this.#parser = undefined
     parser?.failPendingCommands(new HelmxError('terminal_detached', 'Terminal actor detached', 409))
+    this.#releaseControlEpoch()
     if (pipe !== undefined) {
       try {
         pipe.close()
@@ -992,6 +1036,17 @@ export class TerminalActor {
       const completed = await abortableSleep(ms, linked.signal)
       if (!completed || this.#disposed) throw new HelmxError('aborted', 'Terminal send aborted', 499)
     }
+    /** Write one input control command, first honouring any named-key settle left by a previous command. */
+    const sendInputCommand = async (cmd: string): Promise<void> => {
+      assertNotAborted()
+      await this.#awaitNamedKeySettle(linked.signal)
+      await this.#sendControlCommand(cmd)
+    }
+    /** Write a named-key / interrupt command, then arm the `psmux` settle the next input must wait out. */
+    const sendNamedKeyCommand = async (cmd: string): Promise<void> => {
+      await sendInputCommand(cmd)
+      this.#armNamedKeySettle()
+    }
 
     try {
       assertNotAborted()
@@ -1020,7 +1075,7 @@ export class TerminalActor {
       const encodeLiteral = (
         raw: string | Uint8Array,
         maxBytes: number,
-      ): { commands: string[]; usedBracketedPaste: boolean } => {
+      ): { commands: string[]; usedBracketedPaste: boolean; interrupt: boolean } => {
         const rawBytes = typeof raw === 'string' ? utf8Encoder.encode(raw) : raw
         if (rawBytes.length > maxBytes) {
           throw new HelmxError('validation_error', `Input text exceeds maximum limit of ${maxBytes} bytes`, 400)
@@ -1037,6 +1092,7 @@ export class TerminalActor {
           return {
             commands: [this.#adapter.buildControlInterruptCommand(target)],
             usedBracketedPaste: false,
+            interrupt: true,
           }
         }
         const bytes = usedBracketedPaste ? utf8Encoder.encode(wrapBracketedPaste(raw)) : rawBytes
@@ -1047,12 +1103,14 @@ export class TerminalActor {
             this.#capabilities.supportsSendKeysHexUtf8,
           ),
           usedBracketedPaste,
+          interrupt: false,
         }
       }
 
       const encodedText = input.text !== undefined ? encodeLiteral(input.text, MAX_SEND_TEXT_BYTES) : undefined
       const textCommands = encodedText?.commands ?? []
       const usedBracketedPaste = encodedText?.usedBracketedPaste ?? false
+      const textIsInterrupt = encodedText?.interrupt === true
       const keyCommands = (input.keys ?? []).map((k) => encodeNamedKey(k))
       const steps = input.steps ?? []
       if (textCommands.length === 0 && input.enter !== true && keyCommands.length === 0 && steps.length === 0) {
@@ -1082,9 +1140,13 @@ export class TerminalActor {
         this.#stateMachine.onUserInput({ submitted })
       }
 
-      for (const cmd of textCommands) {
-        assertNotAborted()
-        await this.#sendControlCommand(cmd)
+      if (textIsInterrupt) {
+        // Single-byte `\x03` on psmux is the `C-c` interrupt command, not a literal: it arms the settle.
+        await sendNamedKeyCommand(textCommands[0]!)
+      } else {
+        for (const cmd of textCommands) {
+          await sendInputCommand(cmd)
+        }
       }
 
       if (input.enter === true) {
@@ -1093,25 +1155,27 @@ export class TerminalActor {
           input.enterDelayMs ?? (usedBracketedPaste || isMultiLineText ? DEFAULT_BRACKETED_ENTER_DELAY_MS : 0)
         await sleepOrAbort(effectiveEnterDelayMs)
         assertNotAborted()
-        await this.#sendControlCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
+        await sendNamedKeyCommand(this.#adapter.buildControlSendNamedKeyCommand(target, 'Enter'))
       }
 
       for (const cmd of keyCommands) {
-        assertNotAborted()
-        await this.#sendControlCommand(cmd)
+        await sendNamedKeyCommand(cmd)
       }
 
       for (const step of steps) {
         assertNotAborted()
         if (step.text !== undefined && step.text.length > 0) {
-          for (const cmd of encodeLiteral(step.text, MAX_SEND_STEP_TEXT_BYTES).commands) {
-            assertNotAborted()
-            await this.#sendControlCommand(cmd)
+          const encoded = encodeLiteral(step.text, MAX_SEND_STEP_TEXT_BYTES)
+          if (encoded.interrupt) {
+            await sendNamedKeyCommand(encoded.commands[0]!)
+          } else {
+            for (const cmd of encoded.commands) {
+              await sendInputCommand(cmd)
+            }
           }
         }
         if (step.key !== undefined) {
-          assertNotAborted()
-          await this.#sendControlCommand(encodeNamedKey(step.key))
+          await sendNamedKeyCommand(encodeNamedKey(step.key))
         }
         if (step.delayMs !== undefined && step.delayMs > 0) {
           await sleepOrAbort(step.delayMs)
@@ -1478,6 +1542,35 @@ export class TerminalActor {
       if (!client.closed && client.focused) focused += 1
     }
     return focused
+  }
+
+  /**
+   * Arm the `psmux` named-key settle after a named-key / interrupt command was acknowledged (`%end`).
+   * No-op on `tmux` (and when disabled), so the POSIX backend never pays any input latency.
+   */
+  #armNamedKeySettle(): void {
+    if (this.#adapter.kind !== 'psmux' || this.#psmuxNamedKeySettleMs <= 0) return
+    this.#namedKeySettleWait = abortableSleep(this.#psmuxNamedKeySettleMs, this.#controlEpoch.signal)
+  }
+
+  /** Block until the armed named-key settle elapsed (or the caller aborted); a no-op when none is armed. */
+  async #awaitNamedKeySettle(callerSignal: AbortSignal): Promise<void> {
+    const pending = this.#namedKeySettleWait
+    this.#namedKeySettleWait = undefined
+    if (pending === undefined) return
+    // A control-pipe loss resolves the settle early: the next control command decides the outcome
+    // (`node_pipe_closed`, or success after a reconnect on a fresh pipe with nothing buffered).
+    await raceAbort(pending, callerSignal)
+    if (callerSignal.aborted || this.#disposed) {
+      throw new HelmxError('aborted', 'Terminal send aborted', 499)
+    }
+  }
+
+  /** Release the current control epoch (and with it any pending settle timer); the next pipe gets a fresh one. */
+  #releaseControlEpoch(): void {
+    this.#namedKeySettleWait = undefined
+    this.#controlEpoch.abort()
+    this.#controlEpoch = new AbortController()
   }
 
   #sendControlCommand(commandLine: string, onSettledSync?: () => void): Promise<TmuxCommandResult> {

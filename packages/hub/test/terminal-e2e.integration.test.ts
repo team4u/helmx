@@ -1302,6 +1302,34 @@ async function waitTerminalReadContains(
   return result
 }
 
+/** Wait until `terminal.list` reports the server-side pane size applied for one terminal. */
+async function waitTerminalSize(
+  kernel: HubHttpTestEnv['kernel'],
+  id: string,
+  cols: number,
+  rows: number,
+  timeoutMs = 15_000,
+): Promise<void> {
+  let lastSeen = '<missing>'
+  const message = `terminal.list should report the applied size ${cols}x${rows}`
+  try {
+    await waitFor(
+      async () => {
+        const listed = (await kernel.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
+          items: TerminalViewItem[]
+        }
+        const item = listed.items.find((i) => i.id === id)
+        if (item === undefined) return false
+        lastSeen = `${item.cols}x${item.rows} fg=${item.foregroundCommand ?? '-'} err=${item.errorMessage ?? '-'}`
+        return item.cols === cols && item.rows === rows
+      },
+      { timeoutMs, intervalMs: 40, message },
+    )
+  } catch (err) {
+    throw new Error(`${message} (last seen: ${lastSeen}): ${err instanceof Error ? err.message : String(err)}`)
+  }
+}
+
 /** Wait until `terminal.list` reports the expected objective process state for one terminal. */
 async function waitTerminalState(
   kernel: HubHttpTestEnv['kernel'],
@@ -1333,9 +1361,21 @@ async function waitTerminalState(
   return found
 }
 
-/** Extract the first `HELMX_PID=<digits>` / `PID<n>=<digits>` style value from terminal output. */
+/** Strip ANSI CSI / SGR escape sequences (ConPTY wraps every output line in `\x1b[m...\x1b[m`). */
+function stripAnsiEscapes(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+}
+
+/**
+ * Extract the first `HELMX_PID=<digits>` / `PID<n>=<digits>` style value from terminal output.
+ *
+ * Windows ConPTY / PSReadLine wrap every output line in SGR sequences
+ * (`\x1b[mHELMX_PID=15212 中文验收测试\x1b[m`): the `\x1b[m` glued to the label defeats the
+ * "not preceded by a word character" guard, so CSI/SGR escapes are stripped first.
+ */
 function extractPidMarker(text: string, label: string): string | undefined {
-  const match = text.match(new RegExp(`(?:^|[^A-Za-z0-9_])${label}=(\\d+)`))
+  const match = stripAnsiEscapes(text).match(new RegExp(`(?:^|[^A-Za-z0-9_])${label}=(\\d+)`))
   return match?.[1]
 }
 
@@ -1529,13 +1569,23 @@ test(
     const ws1 = await openWs()
 
     ws1.sendJson({ type: 'data', data: 'Write-Output "HELMX_PID=$PID 中文验收测试"\r' })
+    // PSReadLine echoes the typed command (including the literal `$PID` and the quoted Chinese text) long
+    // before PowerShell executes it, so wait for the EXECUTED output: the expanded numeric
+    // `HELMX_PID=<n>` on the same line as the un-corrupted Chinese marker.
     await waitFor(
-      () => ws1.allOutputText().includes('中文验收测试'),
-      { timeoutMs: 15_000, intervalMs: 40, message: 'WS should stream UTF-8 PowerShell output without mojibake' },
+      () => {
+        const pid = extractPidMarker(ws1.allOutputText(), 'HELMX_PID')
+        return pid !== undefined && stripAnsiEscapes(ws1.allOutputText()).includes(`HELMX_PID=${pid} 中文验收测试`)
+      },
+      { timeoutMs: 15_000, intervalMs: 40, message: 'WS should stream the executed UTF-8 output with the expanded $PID' },
     )
     const ws1Text = ws1.allOutputText()
     const initialPid = extractPidMarker(ws1Text, 'HELMX_PID')
     assert.ok(initialPid !== undefined, `WS output should carry the expanded $PID, got: ${JSON.stringify(ws1Text)}`)
+    assert.ok(
+      stripAnsiEscapes(ws1Text).includes(`HELMX_PID=${initialPid} 中文验收测试`),
+      `executed output line must arrive without mojibake, got: ${JSON.stringify(ws1Text)}`,
+    )
     const read1 = await waitTerminalReadContains(kernel, termId, '中文验收测试')
     assert.ok(read1.content.includes(`HELMX_PID=${initialPid}`), 'terminal.read must return the same UTF-8 output')
     assert.equal(read1.alternateScreen, false)
@@ -1546,8 +1596,8 @@ test(
     ws1.close()
     const ws2 = await openWs()
     await waitFor(
-      () => ws2.allOutputText().includes('中文验收测试'),
-      { timeoutMs: 15_000, intervalMs: 40, message: 're-connected WS hydration snapshot should restore prior output' },
+      () => extractPidMarker(ws2.allOutputText(), 'HELMX_PID') === initialPid,
+      { timeoutMs: 15_000, intervalMs: 40, message: 're-connected WS hydration snapshot should restore the executed output' },
     )
     ws2.sendJson({ type: 'data', data: 'Write-Output "PID2=$PID"\r' })
     await waitFor(
@@ -1592,7 +1642,7 @@ test(
     openWsClients.push(ws3)
     await waitWsHydrated(ws3)
     await waitFor(
-      () => ws3.allOutputText().includes('中文验收测试'),
+      () => extractPidMarker(ws3.allOutputText(), 'HELMX_PID') === initialPid,
       { timeoutMs: 15_000, intervalMs: 40, message: 'history must be recovered after Hub restart' },
     )
     ws3.sendJson({ type: 'data', data: 'Write-Output "PID3=$PID"\r' })
@@ -1709,25 +1759,33 @@ test(
       )
       assert.equal(bad, undefined, `${phase}: control channel must stay healthy, got ${JSON.stringify(bad)}`)
     }
-    // Resizes only reach psmux for the focused client, exactly like a real browser viewport.
+    // Resizes only reach psmux for the focused client, exactly like a real browser viewport. By design a
+    // resize only sends `refresh-client -C` (a `reset` snapshot frame is hydration-only, never sent on
+    // resize), so the authoritative proof is the server-side pane size reported by `terminal.list`.
     wsB.sendJson({ type: 'focus', focused: true })
+    const sizeBefore = (await kernel2.plugins.invokeAction(TERMINAL_PLUGIN_ID, 'list', {})) as {
+      items: TerminalViewItem[]
+    }
+    assert.notEqual(
+      sizeBefore.items.find((i) => i.id === termBId)?.cols,
+      100,
+      'sanity: the ticket size (120x40) must differ from the first resize target',
+    )
     for (const [cols, rows] of [
       [100, 30],
       [140, 42],
       [80, 24],
     ] as const) {
       wsB.sendJson({ type: 'resize', cols, rows })
-      await waitFor(
-        () => wsB.controlFrames.some((f) => f['type'] === 'reset' && f['cols'] === cols && f['rows'] === rows),
-        { timeoutMs: 15_000, intervalMs: 25, message: `resize to ${cols}x${rows} should be applied and re-hydrated` },
-      )
+      await waitTerminalSize(kernel2, termBId, cols, rows)
       assertNoControlError(wsB, `resize ${cols}x${rows}`)
     }
     wsB.sendJson({ type: 'data', data: 'Write-Output "AFTER_RESIZE_OK"\r' })
     await waitFor(
-      () => wsB.allOutputText().includes('AFTER_RESIZE_OK'),
+      () => stripAnsiEscapes(wsB.allOutputText()).includes('AFTER_RESIZE_OK'),
       { timeoutMs: 15_000, intervalMs: 40, message: 'terminal must stay interactive after resizes' },
     )
+    await waitTerminalSize(kernel2, termBId, 80, 24)
 
     // -----------------------------------------------------------------------
     // Stage 2 / 2. `Ctrl+C` interrupts the running command without killing the session

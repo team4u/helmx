@@ -8,11 +8,14 @@
  * 4. `psmux` `clear()` executing CLI `clear-history -t <session>` via `provider.exec` instead of control channel;
  * 5. `TerminalActor.#sendControlCommand` timeout circuit breaker (reject + `detach()` + reconnect + unblocked queue);
  * 6. `list-sessions` empty vs error classification on `close` and `reconcile` (no permanent `closing` tombstone on last session);
- * 7. Windows `restart` (`respawn-pane -k` with `.cmd`/`.ps1` preset resolution) and `reconcile` recovery of live Windows sessions.
+ * 7. Windows `restart` (`respawn-pane -k` with `.cmd`/`.ps1` preset resolution) and `reconcile` recovery of live Windows sessions;
+ * 8. psmux named-key settle (#90 B1): input queued right behind a named-key / interrupt waits `psmuxNamedKeySettleMs`
+ *    before touching stdin (`tmux` never waits, `0` disables), and `detach()` / `dispose()` / caller abort release a pending settle.
  */
 import assert from 'node:assert/strict'
 import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { PassThrough } from 'node:stream'
 import { describe, it } from 'vitest'
 import { createEnvFabric } from '@helmx/envfabric'
@@ -658,6 +661,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
 
   it('reads bounded UTF-8 tail from >256KiB server-startup.log via real ScopedNodeFs.readTextTail and surfaces redacted diagnostics on create failure', async () => {
     const dir = await makeTempDir('helmx-term-oversized-log-')
+    const outsideDir = await makeTempDir('helmx-term-oversized-outside-')
     const fabric = createEnvFabric({})
     try {
       // Build a >300 KiB log whose seek boundary (size - 4096) falls inside a 3-byte Chinese UTF-8 sequence.
@@ -671,7 +675,23 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       const logPath = path.join(dir, 'server-startup.log')
       await writeFile(logPath, fullContent, 'utf8')
       await mkdir(path.join(dir, 'subdir'))
-      await symlink(logPath, path.join(dir, 'link-log.txt'))
+      await writeFile(path.join(outsideDir, 'server-startup.log'), 'OUTSIDE_MUST_NOT_LEAK\n', 'utf8')
+      // Creating a FILE symbolic link needs SeCreateSymbolicLinkPrivilege on Windows (EPERM/EACCES for a
+      // non-admin without Developer Mode); a DIRECTORY junction/symlink does not, so the escape
+      // invariant below stays covered on every machine and only the file-symlink leaf check is gated.
+      let fileSymlinkCreated = true
+      try {
+        await symlink(logPath, path.join(dir, 'link-log.txt'))
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code
+        if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) throw err
+        fileSymlinkCreated = false
+      }
+      await symlink(
+        outsideDir,
+        path.join(dir, 'escape-dir'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      )
 
       const realFs = fabric.execution.scopedFs({ nodeId: 'local', rootPath: dir })
 
@@ -690,8 +710,19 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       assert.equal(directTail.content.includes('EARLY_NOISE_LINE_SHOULD_BE_SKIPPED'), false)
       assert.ok(directTail.content.endsWith(tailMarker))
 
-      // Security invariants preserved: symlink leaves and directories are rejected.
-      await assert.rejects(realFs.readTextTail('link-log.txt', { maxBytes: 4096 }), isHelmxError('path_escape', 403))
+      // Security invariants preserved: `..` segments, directory junction/symlink escapes, symlink leaves
+      // and directories are all rejected before any byte is read.
+      await assert.rejects(
+        realFs.readTextTail('../server-startup.log', { maxBytes: 4096 }),
+        isHelmxError('validation_error', 400),
+      )
+      await assert.rejects(
+        realFs.readTextTail('escape-dir/server-startup.log', { maxBytes: 4096 }),
+        isHelmxError('path_escape', 403),
+      )
+      if (fileSymlinkCreated) {
+        await assert.rejects(realFs.readTextTail('link-log.txt', { maxBytes: 4096 }), isHelmxError('path_escape', 403))
+      }
       await assert.rejects(realFs.readTextTail('subdir', { maxBytes: 4096 }), isHelmxError('is_directory', 400))
 
       // Wire real ScopedNodeFs into createHostTerminalPipeProvider + TerminalManager Windows create failure path.
@@ -752,6 +783,7 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
     } finally {
       await fabric.dispose()
       await cleanupDir(dir)
+      await cleanupDir(outsideDir)
     }
   })
 
@@ -1913,6 +1945,211 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       )
     } finally {
       await manager.stop()
+    }
+  })
+
+  it('gaps psmux input queued behind a named-key / interrupt by psmuxNamedKeySettleMs (tmux waits nothing) and releases a pending settle on detach()/dispose()/abort', async () => {
+    const SETTLE_MS = 40
+    // libuv may fire a `setTimeout(ms)` up to ~1ms early, so a lower bound on a real timer keeps a 1ms grace.
+    const TIMER_GRACE_MS = 1
+    const assertGapAtLeastSettle = (gap: number, settleMs: number, what: string): void => {
+      assert.ok(
+        gap >= settleMs - TIMER_GRACE_MS,
+        `${what} must wait >= ${settleMs}ms, got ${gap.toFixed(2)}ms`,
+      )
+    }
+    interface StampedCommand {
+      cmd: string
+      at: number
+    }
+    /** One attached actor on a fresh fake control pipe that stamps every written control line. */
+    const makeAttachedActor = async (
+      kind: 'psmux' | 'tmux',
+      settleMs: number,
+    ): Promise<{ actor: TerminalActor; stamped: StampedCommand[] }> => {
+      const stamped: StampedCommand[] = []
+      const nodeId = kind === 'psmux' ? 'win-settle' : 'linux-settle'
+      const { provider } = makeFakeTmuxProvider({
+        nodes: {
+          [nodeId]: { id: nodeId, online: true, platform: kind === 'psmux' ? 'win32' : 'linux' },
+        },
+        onOpenPipe: () => {
+          let seq = 1
+          return new FakePipeHandle((cmdLine, p) => {
+            const s = seq++
+            stamped.push({ cmd: cmdLine, at: performance.now() })
+            if (cmdLine.startsWith('display-message')) {
+              p.pushStdout(tmuxCmdReply(s, tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' })))
+              return
+            }
+            p.pushStdout(tmuxCmdReply(s, ''))
+          })
+        },
+      })
+      const sessionName = `term_${kind}_settle`
+      const actor = new TerminalActor({
+        session: {
+          id: sessionName,
+          nodeId,
+          cwd: kind === 'psmux' ? 'C:\\work' : '/work',
+          title: 'Settle',
+          presetId: 'shell',
+          tmuxSessionName: sessionName,
+          ownerId: `owner-${kind}-settle`,
+          generation: 1,
+          createdAt: Date.now(),
+          desiredState: 'open',
+        },
+        preset: BUILTIN_TERMINAL_PRESETS.find((p) => p.id === 'shell'),
+        capabilities: makeNodeTmuxCapabilities(
+          kind === 'psmux'
+            ? { platform: 'win32', backend: 'psmux', supportsSendKeysHexUtf8: true }
+            : { platform: 'linux', backend: 'tmux', supportsSubscription: true },
+        ),
+        ...(kind === 'psmux'
+          ? { adapter: PsmuxAdapter, runtimeContext: makeWindowsRuntimeContext() }
+          : { runtimeContext: { platform: 'linux', backend: 'tmux', binaryPath: 'tmux' } }),
+        psmuxNamedKeySettleMs: settleMs,
+        provider,
+        onStateChange: () => undefined,
+        onClientCountChange: () => undefined,
+      })
+      await actor.attach()
+      return { actor, stamped }
+    }
+    const sendKeysOnly = (stamped: StampedCommand[]): StampedCommand[] =>
+      stamped.filter((s) => s.cmd.startsWith('send-keys'))
+
+    // --- 1. psmux: `C-c` named key then text queued back-to-back (the #90 reproduction: two WS frames, 0ms apart)
+    const psmux = await makeAttachedActor('psmux', SETTLE_MS)
+    try {
+      const t0 = performance.now()
+      await psmux.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      await psmux.actor.sendInput({ text: 'Write-Output "AFTER_CTRLC_OK"\r', humanInteraction: true })
+      const sends = sendKeysOnly(psmux.stamped)
+      assert.deepEqual(
+        sends.map((s) => s.cmd),
+        ['send-keys -t %1 C-c', 'send-keys -t %1 -H 57 72 69 74 65 2d 4f 75 74 70 75 74 20 22 41 46 54 45 52 5f 43 54 52 4c 43 5f 4f 4b 22 0d'],
+      )
+      const gap = sends[1]!.at - sends[0]!.at
+      assertGapAtLeastSettle(gap, SETTLE_MS, 'psmux input queued right after C-c')
+      assert.ok(gap < 2_000, `psmux settle must be the short configured gap, not a stall, got ${gap.toFixed(2)}ms`)
+      assert.ok(performance.now() - t0 < 2_000, 'a lone named-key send must not block on the settle itself')
+      // Plain `text` + `enter: true` inside ONE send: neither is a named-key/interrupt before the Enter,
+      // so the Enter follows the literal without waiting out a settle.
+      psmux.stamped.length = 0
+      await psmux.actor.sendInput({ text: 'echo A', enter: true, humanInteraction: true })
+      const pair = sendKeysOnly(psmux.stamped)
+      assert.deepEqual(
+        pair.map((s) => s.cmd),
+        ['send-keys -t %1 -H 65 63 68 6f 20 41', 'send-keys -t %1 Enter'],
+      )
+      assert.ok(pair[1]!.at - pair[0]!.at < SETTLE_MS * 10, 'literal -> Enter must not be delayed by a settle')
+    } finally {
+      psmux.actor.dispose()
+    }
+
+    // --- 2. psmux: raw single-byte `\x03` is the interrupt command and arms the settle as well
+    const psmuxRaw = await makeAttachedActor('psmux', SETTLE_MS)
+    try {
+      await psmuxRaw.actor.sendInput({ text: new Uint8Array([0x03]), humanInteraction: true })
+      await psmuxRaw.actor.sendInput({ text: 'echo B\r', humanInteraction: true })
+      const sends = sendKeysOnly(psmuxRaw.stamped)
+      assert.deepEqual(
+        sends.map((s) => s.cmd),
+        ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 42 0d'],
+      )
+      assertGapAtLeastSettle(sends[1]!.at - sends[0]!.at, SETTLE_MS, 'psmux input queued right after raw \\x03')
+    } finally {
+      psmuxRaw.actor.dispose()
+    }
+
+    // --- 3. psmux: `steps` mixing a named key and text inside ONE send also honours the settle
+    const psmuxSteps = await makeAttachedActor('psmux', SETTLE_MS)
+    try {
+      await psmuxSteps.actor.sendInput({
+        steps: [{ key: 'Enter' }, { text: 'echo C\r' }],
+        humanInteraction: true,
+      })
+      const sends = sendKeysOnly(psmuxSteps.stamped)
+      assert.equal(sends[0]!.cmd, 'send-keys -t %1 Enter')
+      assertGapAtLeastSettle(sends[1]!.at - sends[0]!.at, SETTLE_MS, 'step named-key -> step text')
+    } finally {
+      psmuxSteps.actor.dispose()
+    }
+
+    // --- 4. tmux: the very same option is ignored; back-to-back input is written with no gap
+    const TMUX_SETTLE_MS = 10_000
+    const tmux = await makeAttachedActor('tmux', TMUX_SETTLE_MS)
+    try {
+      const t0 = performance.now()
+      await tmux.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      await tmux.actor.sendInput({ text: 'echo D\r', humanInteraction: true })
+      assert.ok(performance.now() - t0 < 5_000, 'tmux must never wait for the psmux settle')
+      const sends = sendKeysOnly(tmux.stamped)
+      assert.deepEqual(sends.map((s) => s.cmd), ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 44 0d'])
+      assert.ok(sends[1]!.at - sends[0]!.at < TMUX_SETTLE_MS, 'tmux named-key -> literal must be gapless')
+    } finally {
+      tmux.actor.dispose()
+    }
+
+    // --- 5. `psmuxNamedKeySettleMs: 0` disables the settle on psmux
+    const psmuxOff = await makeAttachedActor('psmux', 0)
+    try {
+      await psmuxOff.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      await psmuxOff.actor.sendInput({ text: 'echo E\r', humanInteraction: true })
+      const sends = sendKeysOnly(psmuxOff.stamped)
+      assert.ok(sends[1]!.at - sends[0]!.at < SETTLE_MS * 10, 'settle disabled must write the next input without a settle gap')
+    } finally {
+      psmuxOff.actor.dispose()
+    }
+
+    // --- 6. detach() releases a pending settle: the next queued input re-attaches and writes without
+    //         sleeping out the (5s) settle that the previous pipe armed
+    const LONG_SETTLE_MS = 5_000
+    const psmuxDetach = await makeAttachedActor('psmux', LONG_SETTLE_MS)
+    try {
+      await psmuxDetach.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      const t0 = performance.now()
+      psmuxDetach.actor.detach()
+      await psmuxDetach.actor.sendInput({ text: 'echo F\r', humanInteraction: true })
+      assert.ok(performance.now() - t0 < 2_000, 'detach() must cancel the pending settle timer')
+      const sends = sendKeysOnly(psmuxDetach.stamped)
+      assert.deepEqual(
+        sends.map((s) => s.cmd),
+        ['send-keys -t %1 C-c', 'send-keys -t %1 -H 65 63 68 6f 20 46 0d'],
+      )
+      assert.ok(sends[1]!.at - sends[0]!.at < LONG_SETTLE_MS, 're-attached input must not wait out the released settle')
+    } finally {
+      psmuxDetach.actor.dispose()
+    }
+
+    // --- 7. dispose() releases a pending settle: a queued send resolves as `aborted` without waiting
+    const psmuxDispose = await makeAttachedActor('psmux', LONG_SETTLE_MS)
+    try {
+      await psmuxDispose.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      const pending = psmuxDispose.actor.sendInput({ text: 'echo G\r', humanInteraction: true })
+      psmuxDispose.actor.dispose()
+      const t0 = performance.now()
+      await assert.rejects(pending, isHelmxError('aborted', 499))
+      assert.ok(performance.now() - t0 < 2_000, 'dispose() must cancel the pending settle timer')
+    } finally {
+      psmuxDispose.actor.dispose()
+    }
+
+    // --- 8. caller AbortSignal cancels a settle that is already being awaited
+    const psmuxAbort = await makeAttachedActor('psmux', LONG_SETTLE_MS)
+    try {
+      await psmuxAbort.actor.sendInput({ keys: ['C-c'], humanInteraction: true })
+      const controller = new AbortController()
+      const pending = psmuxAbort.actor.sendInput({ text: 'echo H\r', signal: controller.signal })
+      controller.abort()
+      const t0 = performance.now()
+      await assert.rejects(pending, isHelmxError('aborted', 499))
+      assert.ok(performance.now() - t0 < 2_000, 'caller abort must cancel the awaited settle')
+      assert.equal(sendKeysOnly(psmuxAbort.stamped).length, 1, 'aborted input must never reach the pipe')
+    } finally {
+      psmuxAbort.actor.dispose()
     }
   })
 })
