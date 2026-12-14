@@ -130,6 +130,10 @@ const { CreateTerminalDrawer, PresetManagerDrawer } = await import(
 )
 const { TerminalWorkspaceScreen } = await import('../src/terminal/client/screen.tsx')
 const { TerminalWorkbenchPanel } = await import('../src/terminal/client/workbench.tsx')
+const {
+  hydrateTerminalRuntimeList,
+  updateTerminalRuntimeDetail,
+} = await import('../src/terminal/client/live-docs.ts')
 const { NodeTerminalsSection, TerminalSettingsPanel } = await import(
   '../src/terminal/client/slots.tsx'
 )
@@ -7162,5 +7166,153 @@ describe('SP-6a terminal client parse-helpers and bundle hygiene', () => {
         assert.equal(splitTerm.focusCount, splitFocusBefore + 1)
       },
     )
+  })
+
+  test('TerminalWorkspaceScreen hosted sidebar hydrates list on active terminal tabs, deduplicates KeepAlive tabs, and preserves monotonic WS lastActivityAt', async () => {
+    const now = Date.now()
+    const twelveHoursAgo = now - 12 * 60 * 60 * 1000
+    const recentActivity = now - 5_000
+    const fresherWsActivity = now - 1_000
+
+    const sessions = [
+      makeTerminalSession({
+        id: 't-active',
+        nodeId: 'code2',
+        cwd: '/work/action-dock',
+        title: 'Agy (action-dock)',
+        presetId: 'agy',
+        createdAt: now - 30_000,
+      }),
+      makeTerminalSession({
+        id: 't-other',
+        nodeId: 'code2',
+        cwd: '/work/helm',
+        title: 'Agy #3 (helm)',
+        presetId: 'agy',
+        createdAt: twelveHoursAgo,
+      }),
+    ]
+
+    let listCallCount = 0
+    let listResponseLastActivity = recentActivity
+    const harness = createHarness({
+      locale: 'zh-CN',
+      nodes: [
+        { id: 'local', hostname: 'local', online: true },
+        { id: 'code2', hostname: 'code2', online: true },
+      ],
+      docs: makeScreenDocs(sessions, {
+        attentionCount: 0,
+        attentionTone: 'neutral',
+        hasWorking: false,
+        terminals: sessions.map((s) => ({
+          id: s.id,
+          processState: 'running',
+          signalKind: 'idle_hint',
+          unreadAttention: false,
+          attachedClients: s.id === 't-active' ? 1 : 0,
+          statusTone: null,
+        })),
+      }),
+      onAction: async (actionId) => {
+        if (actionId === 'list') {
+          listCallCount += 1
+          return {
+            items: [
+              makeTerminalViewItem({
+                ...sessions[0]!,
+                processState: 'running',
+                lastActivityAt: now - 10_000,
+                nodeOnline: true,
+              }),
+              makeTerminalViewItem({
+                ...sessions[1]!,
+                processState: 'running',
+                lastActivityAt: listResponseLastActivity,
+                foregroundCommand: 'agy',
+                nodeOnline: true,
+              }),
+            ],
+          }
+        }
+        return { ok: true }
+      },
+    })
+
+    const sidebarSlot = document.createElement('div')
+    document.body.appendChild(sidebarSlot)
+    try {
+      await withMountedTerminal(
+        React.createElement(TerminalWorkspaceScreen, {
+          params: { id: 't-active' },
+          inlineDrawer: true,
+          wsOptionsOverride: {
+            fetchTicket: async () => { throw new Error('offline-test') },
+            reconnect: false,
+          },
+          xtermCtors: createFakeXtermCtors().ctors,
+        }),
+        harness,
+        async () => {
+          await actFlush(20)
+          assert.equal(listCallCount, 1, 'hosted sidebar on active terminal tab must hydrate list once')
+
+          const otherRow = mustQuery(sidebarSlot, '[data-terminal-row-id="t-other"]')
+          assert.ok(
+            (otherRow.textContent ?? '').includes('刚刚'),
+            `expected non-active terminal created 12h ago to show hydrated recent activity ('刚刚'), got: ${otherRow.textContent}`,
+          )
+          assert.ok(
+            !(otherRow.textContent ?? '').includes('12 小时前'),
+            'must not fall back to 12h-old createdAt when hydrated lastActivityAt is recent',
+          )
+
+          // A fresher WS runtime update shared across tabs must not be regressed by a slower stale list response.
+          await act(async () => {
+            updateTerminalRuntimeDetail({
+              id: 't-other',
+              processState: 'running',
+              lastActivityAt: fresherWsActivity,
+            })
+          })
+          listResponseLastActivity = twelveHoursAgo + 60_000
+          await act(async () => {
+            await hydrateTerminalRuntimeList(
+              (actionId, input) => harness.ctx.callAction(actionId, input),
+              { force: true },
+            )
+          })
+          assert.equal(listCallCount, 2)
+          const otherRowAfter = mustQuery(sidebarSlot, '[data-terminal-row-id="t-other"]')
+          assert.ok(
+            (otherRowAfter.textContent ?? '').includes('刚刚'),
+            'stale list response must not regress fresher WS lastActivityAt',
+          )
+        },
+        { hosted: true, active: true, multiDocHosted: true, sidebarSlot },
+      )
+
+      // Hidden KeepAlive tab (active: false) must NOT trigger a list call on mount.
+      const beforeHiddenCalls = listCallCount
+      await withMountedTerminal(
+        React.createElement(TerminalWorkspaceScreen, {
+          params: { id: 't-other' },
+          inlineDrawer: true,
+          wsOptionsOverride: {
+            fetchTicket: async () => { throw new Error('offline-test') },
+            reconnect: false,
+          },
+          xtermCtors: createFakeXtermCtors().ctors,
+        }),
+        harness,
+        async () => {
+          await actFlush(20)
+          assert.equal(listCallCount, beforeHiddenCalls, 'hidden KeepAlive terminal tab must not fire list requests')
+        },
+        { hosted: true, active: false, multiDocHosted: true, sidebarSlot: null },
+      )
+    } finally {
+      sidebarSlot.remove()
+    }
   })
 })

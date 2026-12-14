@@ -42,9 +42,15 @@ import {
   resolvePresetIcon,
   resolveTerminalContextMeta,
   type TerminalCreateResult,
-  type TerminalRuntimeDetail,
 } from './types.ts'
-import { useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import {
+  hydrateTerminalRuntimeList,
+  updateTerminalRuntimeDetail,
+  useTerminalList,
+  useTerminalLiveDocs,
+  useTerminalPreferences,
+  useTerminalRuntimeDetails,
+} from './live-docs.ts'
 import {
   TERMINAL_INPUT_COPY,
   parseDesktopShortcutPinned,
@@ -113,7 +119,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
     { tier: 'local', parse: parsePersistedRecentCwds },
   )
 
-  const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(() => new Map())
+  const runtimeById = useTerminalRuntimeDetails()
   const [launchingPresetId, setLaunchingPresetId] = useState<string | null>(null)
   const [confirmCloseId, setConfirmCloseId] = useState<string | null>(null)
   const [closing, setClosing] = useState(false)
@@ -128,6 +134,19 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
   const { presets } = liveDocs
   const preferences = useTerminalPreferences()
   const allTerminals = useTerminalList(liveDocs, nodes, runtimeById)
+  const hasOpenSessions = useMemo(
+    () => liveDocs.sessions.some((s) => s.desiredState !== 'closing'),
+    [liveDocs.sessions],
+  )
+
+  useEffect(() => {
+    if (!hasOpenSessions) return
+    void hydrateTerminalRuntimeList(ctx.callAction, {
+      minIntervalMs: 3_000,
+      rawSessions: liveDocs.rawSessions,
+      rawSummary: liveDocs.rawSummary,
+    })
+  }, [hasOpenSessions, liveDocs.rawSessions, liveDocs.rawSummary, ctx])
 
   const scopedTerminals = useMemo(
     () =>
@@ -475,11 +494,7 @@ export function TerminalWorkbenchPanel(props: TerminalWorkbenchPanelProps): Reac
             onOpenToolbarManager={() => openDrawerInScreen('toolbar')}
             onViewportStateChange={setViewportState}
             onRuntimeUpdate={(detail) => {
-              setRuntimeById((prev) => {
-                const next = new Map(prev)
-                next.set(detail.id, detail)
-                return next
-              })
+              updateTerminalRuntimeDetail(detail)
             }}
             onRestart={handleRestartActive}
             wsOptionsOverride={props.wsOptionsOverride}

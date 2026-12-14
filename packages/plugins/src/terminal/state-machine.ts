@@ -1141,6 +1141,14 @@ export class TerminalStateMachine {
     )
   }
 
+  /** Seed `lastActivityAt` from recovery metadata (e.g. tmux `window_activity`), monotonic-only. */
+  seedLastActivityAt(timestampMs: number): void {
+    if (this.#disposed || !Number.isFinite(timestampMs) || timestampMs <= 0) return
+    if (this.#lastActivityAt === undefined || timestampMs > this.#lastActivityAt) {
+      this.#lastActivityAt = timestampMs
+    }
+  }
+
   onOutputBytes(rawBytes: Uint8Array): void {
     if (this.#disposed || rawBytes.length === 0) return
     const now = this.#timers.now()

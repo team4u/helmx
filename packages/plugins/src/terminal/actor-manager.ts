@@ -1433,6 +1433,12 @@ export class TerminalManager {
           actor.markProcessState('exited')
           continue
         }
+        if (remote.windowActivityAt !== undefined) {
+          const seeded = Math.min(remote.windowActivityAt, this.#now())
+          if (seeded >= session.createdAt) {
+            actor.seedLastActivityAt(seeded)
+          }
+        }
         actor.markProcessState(remote.paneDead ? 'exited' : 'running', {
           exitCode: remote.paneDead ? remote.exitCode : null,
         })

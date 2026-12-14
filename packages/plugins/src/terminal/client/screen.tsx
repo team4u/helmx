@@ -78,7 +78,6 @@ import {
   formatRelativeActivityTime,
   isPluginActive,
   parsePersistedCollapsedNodes,
-  parseTerminalListRuntimeDetails,
   resolvePresetIcon,
   resolveTerminalRecencyTimestamp,
   resolveTerminalStatusPresentation,
@@ -105,7 +104,15 @@ import {
   type TerminalCreateSeed,
   type TerminalGroupBy,
 } from './list-model.ts'
-import { buildNodeDisplayNames, useTerminalList, useTerminalLiveDocs, useTerminalPreferences } from './live-docs.ts'
+import {
+  buildNodeDisplayNames,
+  hydrateTerminalRuntimeList,
+  updateTerminalRuntimeDetail,
+  useTerminalList,
+  useTerminalLiveDocs,
+  useTerminalPreferences,
+  useTerminalRuntimeDetails,
+} from './live-docs.ts'
 import {
   TERMINAL_INPUT_COPY,
   parseDesktopShortcutPinned,
@@ -787,7 +794,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     scope: setParamsFn !== undefined ? { params, setParams: setParamsFn } : undefined,
   })
 
-  const [runtimeById, setRuntimeById] = useState<Map<string, TerminalRuntimeDetail>>(() => new Map())
+  const runtimeById = useTerminalRuntimeDetails()
   const [sidebarSearchQuery, setSidebarSearchQuery] = useState('')
   const [overviewSearchQuery, setOverviewSearchQuery] = useState('')
   const [selectedNodeFilter, setSelectedNodeFilter] = useState('all')
@@ -928,35 +935,47 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
     setTitlePopoverOpen(false)
   }, [activeTerminalId])
 
-  const mergeRuntimeDetails = useCallback((res: unknown): void => {
-    const details = parseTerminalListRuntimeDetails(res)
-    if (details.length === 0) return
-    setRuntimeById((prev) => {
-      const next = new Map(prev)
-      for (const detail of details) {
-        const existing = next.get(detail.id)
-        next.set(detail.id, existing ? { ...existing, ...detail } : detail)
-      }
-      return next
-    })
-  }, [])
+  const hasOpenSessions = useMemo(
+    () => liveDocs.sessions.some((s) => s.desiredState !== 'closing'),
+    [liveDocs.sessions],
+  )
 
-  // Hydrate runtime fields via `list` whenever Overview is active or the title popover opens.
-  const shouldHydrateOverview = isOverviewMode
-  const shouldHydratePopover = titlePopoverOpen && activeTerminalId !== undefined
+  // Hydrate shared runtime details via `list` whenever an active terminal list surface is visible
+  // (Overview, hosted desktop sidebar, or mobile sidebar popover), or when live docs change.
+  const shouldHydrateListSurface =
+    tabHost.active && hasOpenSessions && (isOverviewMode || sidebarHosted || sidebarPopoverOpen)
+  const shouldHydratePopover = tabHost.active && titlePopoverOpen && activeTerminalId !== undefined
+
   useEffect(() => {
-    if (!shouldHydrateOverview && !shouldHydratePopover) return
-    let cancelled = false
-    void ctx
-      .callAction('list', {})
-      .then((res) => {
-        if (!cancelled) mergeRuntimeDetails(res)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
+    if (!shouldHydrateListSurface) return
+    void hydrateTerminalRuntimeList(ctx.callAction, {
+      minIntervalMs: 3_000,
+      rawSessions,
+      rawSummary,
+    })
+  }, [shouldHydrateListSurface, activeTerminalId, rawSessions, rawSummary, ctx])
+
+  useEffect(() => {
+    if (!shouldHydratePopover) return
+    void hydrateTerminalRuntimeList(ctx.callAction, { force: true, rawSessions, rawSummary })
+  }, [shouldHydratePopover, activeTerminalId, rawSessions, rawSummary, ctx])
+
+  useEffect(() => {
+    if (!shouldHydrateListSurface || typeof document === 'undefined') return
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'visible') {
+        void hydrateTerminalRuntimeList(ctx.callAction, {
+          minIntervalMs: 5_000,
+          rawSessions,
+          rawSummary,
+        })
+      }
     }
-  }, [shouldHydrateOverview, shouldHydratePopover, activeTerminalId, rawSessions, rawSummary, ctx, mergeRuntimeDetails])
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
+  }, [shouldHydrateListSurface, rawSessions, rawSummary, ctx])
 
   const nodeOptions = useMemo(
     () => buildTerminalNodeOptions(terminals, nodeNames, locale),
@@ -994,11 +1013,7 @@ export function TerminalWorkspaceScreen(props: TerminalWorkspaceScreenProps): Re
   }, [terminals, selectedNodeFilter, selectedProjectFilter])
 
   const handleRuntimeUpdate = useCallback((detail: TerminalRuntimeDetail): void => {
-    setRuntimeById((prev) => {
-      const next = new Map(prev)
-      next.set(detail.id, detail)
-      return next
-    })
+    updateTerminalRuntimeDetail(detail)
   }, [])
 
   const handleSelectTerminal = useCallback(
