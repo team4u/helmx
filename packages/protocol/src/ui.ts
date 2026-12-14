@@ -1162,8 +1162,8 @@ export interface PluginClientContext {
  *      STATUS_LIGHT_TONES / STATUS_LIGHT_PRIORITY / normalizeStatusLightTone /
  *      isKnownStatusLightStatus /
  *      Button / IconButton / Badge / ToggleChip / ToggleChipGroup / Kbd / Stack / Input / Textarea / Field /
- *      HelperText / ErrorText / Card / SelectCard / CardGrid / List / ListRow / MonoId /
- *      SearchBox / EmptyState / LoadingState;
+ *      HelperText / ErrorText / Card / SelectCard / CardGrid / TriageCard / TriageCardGrid /
+ *      TriageProjectPill / List / ListRow / WorkingSet* / MonoId / SearchBox / EmptyState / LoadingState;
  *    - layout shells: Screen / useScreenSidebarHosted / ScreenSection / ScreenToolbar /
  *      MasterDetail / BatchBar / DataTable / KvGrid / DetailDrawer / DockTray / DockTrayRow;
  *    - clipboard, icons & formatting: CopyButton / copyToClipboard / HelmxIcon /
@@ -1438,8 +1438,25 @@ export const UI_SHARED_EXPORTS = [
   'Card',
   'SelectCard',
   'CardGrid',
+  'TriageCard',
+  'TriageCardGrid',
+  'TriageProjectPill',
+  'TRIAGE_CARD_SELECTOR',
+  'TRIAGE_CARD_TRIGGER_SELECTOR',
+  'TRIAGE_CARD_ACTION_SELECTOR',
   'List',
   'ListRow',
+  'WorkingSetActionBar',
+  'WorkingSetControlRow',
+  'WorkingSetGroupTrigger',
+  'WorkingSetSection',
+  'WorkingSetList',
+  'WorkingSetRow',
+  'WORKING_SET_SECTION_HEAD_SELECTOR',
+  'WORKING_SET_SECTION_TOGGLE_SELECTOR',
+  'WORKING_SET_ROW_SELECTOR',
+  'WORKING_SET_ROW_TRIGGER_SELECTOR',
+  'WORKING_SET_ROW_ACTION_SELECTOR',
   'MonoId',
   'SearchBox',
   'EmptyState',

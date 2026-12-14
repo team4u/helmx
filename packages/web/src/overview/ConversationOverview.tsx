@@ -1,16 +1,18 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { OVERVIEW_CARD_META_SLOT, type AskSpec, type ConversationDetail, type ConversationSummary } from '@helmx/protocol/browser'
 import { PluginSlot, useSharedNowMs } from '@helmx/plugin-client'
 import {
   Button, HelmxIcon, IconButton, LoadingState, Screen, ScreenSection, ScreenToolbar,
   SearchBox, SegmentedControl, Select, StatusLight, TabCount, Tooltip,
-  useArrowItemNavigation, useContextMenuTrigger, usePersistedState, type StatusLightTone,
+  TRIAGE_CARD_ACTION_SELECTOR, TRIAGE_CARD_SELECTOR, TRIAGE_CARD_TRIGGER_SELECTOR,
+  TriageCard, TriageCardGrid, TriageProjectPill,
+  useArrowItemNavigation, useContextMenuTrigger, usePersistedState,
+  type StatusLightTone, type TriageCardTone,
 } from '@helmx/ui'
 import { AskCard } from '../conversation/ask-dock/AskCard.js'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { formatDurationMs, formatFullTimestamp, formatStopwatchMs } from '../lib/format.js'
-import { isModEnter } from '../lib/keyboard-modifiers.js'
 import {
   useAuthConnection, useConversations, useGroupedUi, useHelmxExternalStore, useLocationTargets,
   usePendingAsks, usePlugins, useProfilesSlice, useStoreActions,
@@ -24,7 +26,6 @@ import { useBulkArchive } from '../shell/use-bulk-archive.js'
 import { parsePositiveIntArray, useCollapsibleGroups } from '../shell/use-collapsible-groups.js'
 import {
   ConversationBatchCheckbox,
-  ConversationItemHeadMeta,
   ConversationUpdatedTime,
   ConversationViewActionsMenu,
 } from '../ui/ConversationItemPrimitives.js'
@@ -58,27 +59,11 @@ const SECTION_BUCKET_TONE: Record<Exclude<OverviewCardBucket, 'archived'>, Statu
 }
 
 const EMPTY_PENDING_ASKS: ReadonlyArray<AskSpec> = []
-const OVERVIEW_CARD_INTERACTIVE_SELECTOR =
-  'button, a, input, select, textarea, label, summary, [contenteditable="true"], [contenteditable=""], [role="button"], [role="switch"], [role="checkbox"], [role="radio"], [role="combobox"], [role="option"], [role="tab"], [role="slider"], [role="menuitem"], [role="link"]'
 
-function shouldActivateOverviewCardClick(event: MouseEvent<HTMLElement>): boolean {
-  if (event.defaultPrevented) return false
-  if (typeof window !== 'undefined') {
-    const selection = window.getSelection?.()
-    if (selection !== null && selection !== undefined && selection.isCollapsed !== true && selection.toString().length > 0) {
-      const { anchorNode, focusNode } = selection
-      if ((anchorNode !== null && event.currentTarget.contains(anchorNode)) ||
-          (focusNode !== null && event.currentTarget.contains(focusNode))) {
-        return false
-      }
-    }
-  }
-  const target = event.target
-  if (target instanceof Element) {
-    const interactive = target.closest(OVERVIEW_CARD_INTERACTIVE_SELECTOR)
-    if (interactive !== null && event.currentTarget.contains(interactive)) return false
-  }
-  return true
+function resolveOverviewCardTone(bucket: OverviewCardBucket): TriageCardTone {
+  if (bucket === 'needs_attention') return 'attention'
+  if (bucket === 'running') return 'running'
+  return 'default'
 }
 
 function OverviewLiveDurationReadout({
@@ -272,23 +257,25 @@ const OverviewCardView = memo(function OverviewCardView({
   // Disable custom context menu when row has zero actions so native browser context menu is preserved.
   const hasActions = hasConversationRowActions({ conversation: card.root, enableDelete: true, prependItemsCount: 1 })
   const contextMenu = useContextMenuTrigger({
-    returnFocusSelector: '.overview-card-open',
+    returnFocusSelector: TRIAGE_CARD_TRIGGER_SELECTOR,
     disabled: batchMode || !hasActions,
   })
   const visibleAsks = asksExpanded ? cardPendingAsks : cardPendingAsks.slice(0, 1)
   const hiddenAsksCount = Math.max(0, cardPendingAsks.length - visibleAsks.length)
+  const isHeadActionsOnly = !card.root.pinned && !status.hasLight && !batchMode
+  const hasSubtitle = leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null
 
-  // Real button on title cluster avoids nested interactive controls while card surface delegates click.
   return (
-    <article
-      className={`overview-card overview-card-${card.bucket}${selected ? ' is-selected' : ''}`}
-      onClick={(e) => {
-        if (shouldActivateOverviewCardClick(e)) activateCard()
-      }}
-      {...contextMenu.triggerProps}
-    >
-      <div className="overview-card-head">
-        {batchMode && (
+    <TriageCard
+      className={`overview-card overview-card-${card.bucket}`}
+      tone={resolveOverviewCardTone(card.bucket)}
+      quiet={card.bucket === 'quiet' || card.bucket === 'archived'}
+      selected={selected}
+      onActivate={activateCard}
+      onSplitOpen={batchMode ? undefined : () => onOpenSplit(card.targetConversationId)}
+      headClassName="overview-card-head"
+      batchCheckbox={
+        batchMode ? (
           <ConversationBatchCheckbox
             className="overview-card-batch-check"
             conversationId={card.root.id}
@@ -297,63 +284,102 @@ const OverviewCardView = memo(function OverviewCardView({
             selected={selected}
             onToggleSelect={onToggleSelect}
           />
-        )}
-        <button
-          type="button"
-          className="overview-card-open"
-          title={buttonLabel}
-          aria-label={batchMode ? buttonLabel : undefined}
-          aria-pressed={batchMode ? selected : undefined}
-          aria-describedby={needsAttention ? attentionId : undefined}
-          disabled={batchMode && !selectable}
-          onClick={(e) => {
-            e.stopPropagation()
-            activateCard()
-          }}
-          onKeyDown={(e) => {
-            if (batchMode || !isModEnter(e)) return
-            e.preventDefault()
-            e.stopPropagation()
-            onOpenSplit(card.targetConversationId)
-          }}
-        >
-          <span className="overview-card-id mono tabular-nums">#{card.root.id}</span>
-          <span className="overview-card-title">{cardTitleText}</span>
-        </button>
-        <ConversationItemHeadMeta
-          className="overview-card-head-meta"
-          actionsOnlyClassName="overview-card-head-meta-actions-only"
-          statusSlotClassName="overview-card-status-slot"
-          actionsClassName="overview-card-actions"
-          leading={
-            card.root.pinned ? (
-              <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}>
-                <HelmxIcon name="pin" size={11} />
-              </span>
-            ) : undefined
-          }
-          status={status}
-          actions={
-            batchMode ? null : (
-              <ConversationViewActionsMenu
-                conversation={card.root}
-                targetConversationId={card.targetConversationId}
-                onOpenSplit={onOpenSplit}
-                triggerTabIndex={-1}
-                contextMenu={contextMenu.menuProps}
-              />
-            )
-          }
-        />
-      </div>
-      {needsAttention && (
-        <p id={attentionId} className="overview-card-attention" title={errorText}>
-          {card.hasWaiting && t('shell.overview.waitingForYou')}
-          {card.hasError && card.hasWaiting && ' · '}
-          {card.hasError && t('shell.overview.hasError')}
-          {errorText && ` · ${errorText}`}
-        </p>
-      )}
+        ) : undefined
+      }
+      triggerClassName="overview-card-open"
+      triggerProps={{
+        title: buttonLabel,
+        'aria-label': batchMode ? buttonLabel : undefined,
+        'aria-pressed': batchMode ? selected : undefined,
+        disabled: batchMode && !selectable,
+      }}
+      leading={<span className="overview-card-id mono tabular-nums">#{card.root.id}</span>}
+      title={cardTitleText}
+      titleClassName="overview-card-title"
+      headMetaClassName={
+        isHeadActionsOnly
+          ? 'overview-card-head-meta overview-card-head-meta-actions-only'
+          : 'overview-card-head-meta'
+      }
+      headLeading={
+        card.root.pinned ? (
+          <span className="overview-card-pin" title={t('shell.overview.pinnedTitle')} aria-label={t('shell.overview.pinnedTitle')}>
+            <HelmxIcon name="pin" size={11} />
+          </span>
+        ) : undefined
+      }
+      statusSlotClassName="overview-card-status-slot"
+      status={
+        status.hasLight ? (
+          <ConversationStatusLight
+            conv={status.conv}
+            background={status.background}
+            aggregate={status.aggregate}
+            showDone={status.showDone}
+          />
+        ) : undefined
+      }
+      actionsClassName="overview-card-actions"
+      actions={
+        batchMode ? undefined : (
+          <ConversationViewActionsMenu
+            conversation={card.root}
+            targetConversationId={card.targetConversationId}
+            onOpenSplit={onOpenSplit}
+            triggerTabIndex={-1}
+            contextMenu={contextMenu.menuProps}
+          />
+        )
+      }
+      attentionClassName="overview-card-attention"
+      attentionId={needsAttention ? attentionId : undefined}
+      attentionProps={needsAttention && errorText ? { title: errorText } : undefined}
+      attention={
+        needsAttention ? (
+          <>
+            {card.hasWaiting && t('shell.overview.waitingForYou')}
+            {card.hasError && card.hasWaiting && ' · '}
+            {card.hasError && t('shell.overview.hasError')}
+            {errorText && ` · ${errorText}`}
+          </>
+        ) : undefined
+      }
+      subtitleClassName="overview-card-sub"
+      subtitle={
+        hasSubtitle ? (
+          <>
+            {leadingParts.flatMap((part, idx) =>
+              idx === 0
+                ? [part]
+                : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part],
+            )}
+            {liveTimerNode}
+            {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && (
+              <span className="overview-card-sub-sep" aria-hidden="true">·</span>
+            )}
+            {trailingSummary}
+            {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && (
+              <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
+            )}
+          </>
+        ) : undefined
+      }
+      contextClassName="overview-card-context"
+      context={
+        showProjectTag ? (
+          <TriageProjectPill
+            className="overview-card-project"
+            labelClassName="overview-card-project-label"
+            icon="folder"
+            label={projectLabel}
+            title={projectKey}
+            aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`}
+            onClick={() => onSelectProject?.(projectKey)}
+          />
+        ) : undefined
+      }
+      {...contextMenu.triggerProps}
+    >
       {needsAttention && card.hasError && !batchMode && (
         <div className="overview-card-inline-actions overview-card-error-actions" onClick={(e) => e.stopPropagation()}>
           {(card.errorMembers.length > 0 ? card.errorMembers : [card.representative]).slice(0, 3).map((errConv) => (
@@ -419,37 +445,6 @@ const OverviewCardView = memo(function OverviewCardView({
               {t('shell.overview.markRead')}
             </Button>
           )}
-        </div>
-      )}
-      {(leadingParts.length > 0 || liveTimerNode !== null || trailingSummary !== null) && (
-        <div className="overview-card-sub">
-          {leadingParts.flatMap((part, idx) =>
-            idx === 0
-              ? [part]
-              : [<span key={`sep-${idx}`} className="overview-card-sub-sep" aria-hidden="true">·</span>, part],
-          )}
-          {liveTimerNode}
-          {liveTimerNode === null && leadingParts.length > 0 && trailingSummary !== null && (
-            <span className="overview-card-sub-sep" aria-hidden="true">·</span>
-          )}
-          {trailingSummary}
-          {(card.bucket === 'quiet' || card.bucket === 'unread_done' || card.bucket === 'archived') && (
-            <ConversationUpdatedTime updatedAt={card.root.updatedAt} />
-          )}
-        </div>
-      )}
-      {showProjectTag && (
-        <div className="overview-card-context" onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="overview-card-project"
-            title={projectKey}
-            aria-label={`${t('shell.overview.projectFilterLabel')}: ${projectKey}`}
-            onClick={() => onSelectProject?.(projectKey)}
-          >
-            <HelmxIcon name="folder" size={11} />
-            <span className="overview-card-project-label mono">{projectLabel}</span>
-          </button>
         </div>
       )}
       {needsAttention && visibleAsks.length > 0 && !batchMode && (
@@ -558,7 +553,7 @@ const OverviewCardView = memo(function OverviewCardView({
           )}
         </div>
       )}
-    </article>
+    </TriageCard>
   )
 })
 
@@ -853,10 +848,10 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
   }, [markingSelectedRead, selectedUnreadRoots, pushNotice, t, batch])
   const { containerRef: cardStageRef, onKeyDown: onCardArrowKeyDown, onFocusCapture: onCardFocusCapture } =
     useArrowItemNavigation({
-      itemSelector: '.overview-card-open',
+      itemSelector: TRIAGE_CARD_TRIGGER_SELECTOR,
       orientation: 'grid',
-      rowSelector: 'article.overview-card',
-      rowActionSelector: '.overview-card-actions button',
+      rowSelector: TRIAGE_CARD_SELECTOR,
+      rowActionSelector: TRIAGE_CARD_ACTION_SELECTOR,
     })
   const newTopicCandidates = useMemo(
     () => buildNewTopicCandidates({ profiles, conversations, plugins, sidebarItems: groupedUi.sidebarItems, locale }),
@@ -970,7 +965,9 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
           </>
         }
       >
-        <div className="overview-grid">{renderCards(partitionAutomatedCards)}</div>
+        <TriageCardGrid className="overview-grid" keyboardNav={false}>
+          {renderCards(partitionAutomatedCards)}
+        </TriageCardGrid>
       </ScreenSection>
     ) : null
 
@@ -1177,13 +1174,13 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
       )}
 
       {!dataReady ? (
-        <div className="overview-grid">
+        <TriageCardGrid className="overview-grid" keyboardNav={false}>
           <div className="overview-empty overview-loading">
             <LoadingState label={t('shell.overview.loading')} iconSize={13} />
           </div>
-        </div>
+        </TriageCardGrid>
       ) : visibleCards.length === 0 ? (
-        <div className="overview-grid">
+        <TriageCardGrid className="overview-grid" keyboardNav={false}>
           {!isArchivedView && !anyFilterActive && sourcePoolTotal === 0 ? (
             <div className="overview-empty">{t('shell.overview.emptySystem')}</div>
           ) : (
@@ -1206,7 +1203,7 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               </Button>
             </div>
           )}
-        </div>
+        </TriageCardGrid>
       ) : showSectionHeaders ? (
         <div
           ref={cardStageRef}
@@ -1240,7 +1237,9 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               count={group.cards.length}
               titleExtra={group.bucket === 'unread_done' ? markAllReadButton : undefined}
             >
-              <div className="overview-grid">{renderCards(group.cards)}</div>
+              <TriageCardGrid className="overview-grid" keyboardNav={false}>
+                {renderCards(group.cards)}
+              </TriageCardGrid>
             </ScreenSection>
           ))}
           {automationPartitionSection}
@@ -1258,19 +1257,16 @@ export function ConversationOverview({ isSplit = false }: ConversationOverviewPr
               onFocusCapture={onCardFocusCapture}
             >
               {humanVisibleCards.length > 0 && (
-                <div className="overview-grid">{renderCards(humanVisibleCards)}</div>
+                <TriageCardGrid className="overview-grid" keyboardNav={false}>
+                  {renderCards(humanVisibleCards)}
+                </TriageCardGrid>
               )}
               {automationPartitionSection}
             </div>
           ) : (
-            <div
-              ref={cardStageRef}
-              className="overview-grid"
-              onKeyDown={onCardArrowKeyDown}
-              onFocusCapture={onCardFocusCapture}
-            >
+            <TriageCardGrid className="overview-grid" keyboardNav>
               {renderCards(humanVisibleCards)}
-            </div>
+            </TriageCardGrid>
           )}
         </>
       )}

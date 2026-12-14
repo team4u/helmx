@@ -30,9 +30,14 @@ import {
   LoadingState,
   SearchBox,
   Tooltip,
-  useArrowItemNavigation,
   useContextMenuTrigger,
   usePersistedState,
+  WorkingSetActionBar,
+  WorkingSetControlRow,
+  WorkingSetGroupTrigger,
+  WorkingSetList,
+  WorkingSetRow,
+  WorkingSetSection,
 } from '@helmx/ui'
 import type { ConversationDetail, ConversationLive, ConversationSummary } from '@helmx/protocol/browser'
 import { openStandbyWithFocus } from '../conversation/standby-focus.js'
@@ -71,6 +76,7 @@ import {
   ConversationUpdatedTime,
 } from '../ui/ConversationItemPrimitives.js'
 import { ConversationRowActionsMenu, type RowMenuPrependItem } from '../ui/ConversationRowActionsMenu.js'
+import { ConversationStatusLight } from '../ui/ConversationStatusLight.js'
 import { executeSingleArchiveWithUndo } from './archive-ops.js'
 import type { ConversationBackgroundIndex } from './conversation-status-model.js'
 import { ConversationBatchBar } from './ConversationBatchBar.js'
@@ -779,13 +785,22 @@ const SidebarWorkingSetTreeItem = memo(
       },
     ]
 
+    const isHeadActionsOnly = rootPresence.paneTag === null && !status.hasLight && !(batchMode || isRenamingRoot)
+    const hasMetaTrailing = showUpdatedTime || showDescendantToggle
+
     const rowItem = (
-      <div
+      <WorkingSetRow
         ref={rowRef}
         data-conversation-id={card.root.id}
         data-swipe-ignore={swipeEnabled ? 'true' : undefined}
         data-located={isLocatedRoot ? 'true' : undefined}
-        className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${selected ? ' is-selected' : ''}${isRenamingRoot ? ' is-renaming' : ''}${isLocatedRoot ? ' is-located' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
+        quiet={card.bucket === 'quiet'}
+        active={rootPresence.active}
+        split={rootPresence.splitSecondary}
+        selected={selected}
+        located={isLocatedRoot}
+        renaming={isRenamingRoot}
+        className={`nav-item sidebar-overview-item sidebar-overview-item-${card.bucket}${card.root.pinned ? ' sidebar-overview-item-pinned' : ''}${presenceNavClassSuffix(rootPresence)}${isBranchActive ? ' sidebar-overview-item-branch' : ''}${batchMode ? ' is-batch-mode' : ''}${swipeUi !== null ? ' is-swiping' : ''}`}
         style={
           swipeUi !== null
             ? { transform: `translate3d(${swipeUi.offsetPx}px, 0, 0)` }
@@ -797,9 +812,9 @@ const SidebarWorkingSetTreeItem = memo(
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchCancel}
-      >
-        <div className="sidebar-overview-head">
-          {batchMode && (
+        headClassName="sidebar-overview-head"
+        leading={
+          batchMode ? (
             <ConversationBatchCheckbox
               className="sidebar-batch-check"
               checkboxClassName="sidebar-batch-checkbox"
@@ -809,8 +824,10 @@ const SidebarWorkingSetTreeItem = memo(
               selected={selected}
               onToggleSelect={(id) => onToggleSelect(id)}
             />
-          )}
-          {isRenamingRoot ? (
+          ) : undefined
+        }
+        titleSlot={
+          isRenamingRoot ? (
             <InlineTitleInput
               titleDraft={titleDraft}
               pending={renamePending}
@@ -819,48 +836,59 @@ const SidebarWorkingSetTreeItem = memo(
               onCommit={() => onCommitRename(card.root)}
               onCancel={() => onCancelRename(card.root.id)}
             />
-          ) : (
-            <button
-              type="button"
-              className="nav-item-main nav-open sidebar-overview-open"
-              {...buttonHandlers}
-              aria-current={!batchMode && rootPresence.active ? 'page' : undefined}
-              aria-pressed={batchMode ? selected : undefined}
-              aria-label={batchMode ? batchToggleLabel(titleText, t) : undefined}
-              disabled={batchMode && !selectable}
-              title={titleText}
-            >
-              {card.root.pinned && (
-                <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />
-              )}
-              <span className="nav-item-label">{titleText}</span>
-            </button>
-          )}
-          <ConversationItemHeadMeta
-            className="nav-item-meta sidebar-overview-head-meta"
-            actionsOnlyClassName="sidebar-overview-head-meta-actions-only"
-            statusSlotClassName="sidebar-status-slot"
-            actionsClassName="nav-item-row-actions"
-            leading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
-            status={status}
-            actions={
-              batchMode || isRenamingRoot ? null : (
-                <ConversationRowActionsMenu
-                  conversation={card.root}
-                  enableDelete
-                  prependItems={prependItems}
-                  onRequestRename={renamableRoot ? () => onStartRename(card.root) : undefined}
-                  triggerTabIndex={-1}
-                  contextMenu={contextMenu.menuProps}
-                />
-              )
-            }
-          />
-        </div>
-
-        {(hasMetaContent || showDescendantToggle || showUpdatedTime) && (
-          <div className="sidebar-overview-meta">
-            <div className="sidebar-overview-meta-text">
+          ) : undefined
+        }
+        title={titleText}
+        titleLeading={
+          card.root.pinned ? (
+            <HelmxIcon name="pin" size={11} className="sidebar-pin-indicator" aria-hidden="true" />
+          ) : undefined
+        }
+        triggerClassName="nav-item-main nav-open sidebar-overview-open"
+        titleClassName="nav-item-label"
+        triggerProps={{
+          ...buttonHandlers,
+          'aria-current': !batchMode && rootPresence.active ? 'page' : undefined,
+          'aria-pressed': batchMode ? selected : undefined,
+          'aria-label': batchMode ? batchToggleLabel(titleText, t) : undefined,
+          disabled: batchMode && !selectable,
+          title: titleText,
+        }}
+        headMetaClassName={
+          isHeadActionsOnly
+            ? 'nav-item-meta sidebar-overview-head-meta sidebar-overview-head-meta-actions-only'
+            : 'nav-item-meta sidebar-overview-head-meta'
+        }
+        headLeading={rootPresence.paneTag !== null ? <SidebarPaneTag paneTag={rootPresence.paneTag} /> : undefined}
+        statusSlotClassName="sidebar-status-slot"
+        status={
+          status.hasLight ? (
+            <ConversationStatusLight
+              conv={status.conv}
+              background={status.background}
+              aggregate={status.aggregate}
+              showDone={status.showDone}
+            />
+          ) : undefined
+        }
+        actionsClassName="nav-item-row-actions"
+        actions={
+          batchMode || isRenamingRoot ? undefined : (
+            <ConversationRowActionsMenu
+              conversation={card.root}
+              enableDelete
+              prependItems={prependItems}
+              onRequestRename={renamableRoot ? () => onStartRename(card.root) : undefined}
+              triggerTabIndex={-1}
+              contextMenu={contextMenu.menuProps}
+            />
+          )
+        }
+        metaClassName="sidebar-overview-meta"
+        metaTextClassName="sidebar-overview-meta-text"
+        meta={
+          hasMetaContent ? (
+            <>
               {interleaveMetaSeparators(leadingParts, 'sep')}
               {runningNode}
               {runningNode === null && leadingParts.length > 0 && trailingParts.length > 0 && (
@@ -869,34 +897,40 @@ const SidebarWorkingSetTreeItem = memo(
                 </span>
               )}
               {interleaveMetaSeparators(trailingParts, 'trail-sep')}
-            </div>
-            {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
-            {showDescendantToggle && (
-              <Tooltip
-                content={
-                  subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel
-                }
-                side="top"
-              >
-                <button
-                  type="button"
-                  tabIndex={-1}
-                  className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescendantCount > 0 ? ' is-active' : ''}`}
-                  aria-expanded={expanded}
-                  aria-label={descToggleLabel}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onToggleExpanded(card.root.id)
-                  }}
+            </>
+          ) : undefined
+        }
+        metaTrailing={
+          hasMetaTrailing ? (
+            <>
+              {showUpdatedTime && <ConversationUpdatedTime updatedAt={card.root.updatedAt} />}
+              {showDescendantToggle && (
+                <Tooltip
+                  content={
+                    subtreeSignals.length > 0 ? `${descToggleLabel} · ${subtreeSignals.join(' · ')}` : descToggleLabel
+                  }
+                  side="top"
                 >
-                  <HelmxIcon name="git-branch" size={10} />
-                  <span>{String(card.descendants.length)}</span>
-                </button>
-              </Tooltip>
-            )}
-          </div>
-        )}
-      </div>
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    className={`sidebar-overview-desc-toggle tabular-nums${expanded ? ' is-expanded' : ''}${card.hasError ? ' is-error' : card.hasWaiting ? ' is-warn' : activeDescendantCount > 0 ? ' is-active' : ''}`}
+                    aria-expanded={expanded}
+                    aria-label={descToggleLabel}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onToggleExpanded(card.root.id)
+                    }}
+                  >
+                    <HelmxIcon name="git-branch" size={10} />
+                    <span>{String(card.descendants.length)}</span>
+                  </button>
+                </Tooltip>
+              )}
+            </>
+          ) : undefined
+        }
+      />
     )
 
     const swipeThreshold = resolveRowSwipeCommitThreshold(260)
@@ -937,29 +971,29 @@ const SidebarWorkingSetTreeItem = memo(
 
     return (
       <div className="sidebar-overview-tree">
-        <div className="sidebar-swipe-row">
-          {swipeBackdrop}
-          <Tooltip
-            side="right"
-            align="start"
-            sideOffset={8}
-            delayDuration={450}
-            open={previewDisabled ? false : hoverPreviewOpen}
-            onOpenChange={(next) => {
-              if (!previewDisabled) setHoverPreviewOpen(next)
-            }}
-            className="sidebar-hover-preview-tooltip"
-            content={
-              <SidebarHoverPreviewContent
-                card={card}
-                statusText={statusSummaryText}
-                readConversationCache={readConversationCache}
-              />
-            }
-          >
+        <Tooltip
+          side="right"
+          align="start"
+          sideOffset={8}
+          delayDuration={450}
+          open={previewDisabled ? false : hoverPreviewOpen}
+          onOpenChange={(next) => {
+            if (!previewDisabled) setHoverPreviewOpen(next)
+          }}
+          className="sidebar-hover-preview-tooltip"
+          content={
+            <SidebarHoverPreviewContent
+              card={card}
+              statusText={statusSummaryText}
+              readConversationCache={readConversationCache}
+            />
+          }
+        >
+          <div className="sidebar-swipe-row">
+            {swipeBackdrop}
             {rowItem}
-          </Tooltip>
-        </div>
+          </div>
+        </Tooltip>
 
         {descendantSlice.visible.length > 0 && (
           <div className="sidebar-overview-descendants">
@@ -1214,17 +1248,7 @@ export function SidebarConversationList({
   const externalStore = useHelmxExternalStore()
   const sectionIdPrefix = useId()
 
-  const {
-    containerRef: rovingContainerRef,
-    onKeyDown: onArrowKeyDown,
-    onFocusCapture: onRovingFocusCapture,
-  } = useArrowItemNavigation({
-    itemSelector: SIDEBAR_WORKING_SET_ROVING_SELECTOR,
-    orientation: 'vertical',
-    roving: true,
-    rowSelector: SIDEBAR_WORKING_SET_ROW_SELECTOR,
-    rowActionSelector: SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR,
-  })
+  const rovingContainerRef = useRef<HTMLDivElement | null>(null)
 
   const [search, setSearch] = useState('')
   const [searchOpen, setSearchOpen] = useState(false)
@@ -1871,7 +1895,7 @@ export function SidebarConversationList({
 
   return (
     <div className="sidebar-group sidebar-overview-group">
-      <div className="sidebar-topic-actions">
+      <WorkingSetActionBar className="sidebar-topic-actions">
         <Button
           size="sm"
           icon="activity"
@@ -1889,94 +1913,99 @@ export function SidebarConversationList({
           active={standbyPresence.active}
           onSelectProfile={openStandby}
         />
-      </div>
+      </WorkingSetActionBar>
       {showListControls && (
-        <div className="sidebar-group-header sidebar-working-set-header">
-          <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
-            <Tooltip content={t('shell.overview.groupByLabel')} side="top">
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  className="sidebar-group-by-btn"
-                  aria-label={`${t('shell.overview.groupByLabel')}: ${currentGroupLabel}`}
-                  aria-haspopup="menu"
-                  aria-expanded={groupMenuOpen}
-                >
-                  <span className="sidebar-group-by-label">{currentGroupLabel}</span>
-                  <HelmxIcon name="chevrons-up-down" size={12} className="sidebar-group-by-chevron" />
-                </button>
-              </DropdownMenuTrigger>
-            </Tooltip>
-            <DropdownMenuPortal>
-              <DropdownMenuContent className="pane-more-popover" align="start" sideOffset={4}>
-                {groupByOptions.map((option) => {
-                  const isSelected = groupBy === option.value
-                  return (
-                    <DropdownMenuItem
-                      key={option.value}
-                      icon={option.icon}
-                      checked={isSelected}
-                      data-group-by-option={option.value}
-                      data-active={isSelected ? 'true' : undefined}
-                      aria-checked={isSelected}
-                      onSelect={() => handleSelectGroupBy(option.value)}
-                    >
-                      {option.label}
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuContent>
-            </DropdownMenuPortal>
-          </DropdownMenu>
-          <div className="sidebar-group-header-actions">
-            {focusedConversationId !== null && workingSet.totalRootCount > 0 && (
-              <Tooltip content={t('shell.sidebar.locateCurrent')} side="top">
+        <WorkingSetControlRow
+          className="sidebar-working-set-header"
+          actionsClassName="sidebar-group-header-actions"
+          start={
+            <DropdownMenu open={groupMenuOpen} onOpenChange={setGroupMenuOpen}>
+              <Tooltip content={t('shell.overview.groupByLabel')} side="top">
+                <DropdownMenuTrigger asChild>
+                  <WorkingSetGroupTrigger
+                    className="sidebar-group-by-btn"
+                    labelClassName="sidebar-group-by-label"
+                    chevronClassName="sidebar-group-by-chevron"
+                    label={currentGroupLabel}
+                    aria-label={`${t('shell.overview.groupByLabel')}: ${currentGroupLabel}`}
+                    aria-haspopup="menu"
+                    aria-expanded={groupMenuOpen}
+                  />
+                </DropdownMenuTrigger>
+              </Tooltip>
+              <DropdownMenuPortal>
+                <DropdownMenuContent className="pane-more-popover" align="start" sideOffset={4}>
+                  {groupByOptions.map((option) => {
+                    const isSelected = groupBy === option.value
+                    return (
+                      <DropdownMenuItem
+                        key={option.value}
+                        icon={option.icon}
+                        checked={isSelected}
+                        data-group-by-option={option.value}
+                        data-active={isSelected ? 'true' : undefined}
+                        aria-checked={isSelected}
+                        onSelect={() => handleSelectGroupBy(option.value)}
+                      >
+                        {option.label}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                </DropdownMenuContent>
+              </DropdownMenuPortal>
+            </DropdownMenu>
+          }
+          actions={
+            <>
+              {focusedConversationId !== null && workingSet.totalRootCount > 0 && (
+                <Tooltip content={t('shell.sidebar.locateCurrent')} side="top">
+                  <IconButton
+                    variant="ghost"
+                    size="sm"
+                    className="sidebar-header-icon-btn sidebar-locate-btn"
+                    icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
+                    aria-label={t('shell.sidebar.locateCurrent')}
+                    onClick={handleLocateActiveConversation}
+                  />
+                </Tooltip>
+              )}
+              <Tooltip
+                content={filterOpen ? t('shell.agents.collapseFilters') : t('shell.sidebar.overviewFilter')}
+                side="top"
+              >
+                <IconButton
+                  ref={filterToggleRef}
+                  variant="ghost"
+                  size="sm"
+                  className="sidebar-header-icon-btn sidebar-filter-toggle"
+                  icon={<HelmxIcon name="list-filter" size={13} />}
+                  aria-label={t('shell.sidebar.overviewFilter')}
+                  active={filterOpen}
+                  onClick={() => {
+                    if (filterOpen) {
+                      setSearch('')
+                      setSearchOpen(false)
+                    } else {
+                      setSearchOpen(true)
+                    }
+                  }}
+                />
+              </Tooltip>
+              <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
                 <IconButton
                   variant="ghost"
                   size="sm"
-                  className="sidebar-header-icon-btn sidebar-locate-btn"
-                  icon={<HelmxIcon name="arrow-down-to-line" size={13} />}
-                  aria-label={t('shell.sidebar.locateCurrent')}
-                  onClick={handleLocateActiveConversation}
+                  className="sidebar-header-icon-btn sidebar-batch-toggle"
+                  icon={<HelmxIcon name="check-square" size={13} />}
+                  aria-label={batchModeToggleLabel(batch.batchMode, t)}
+                  active={batch.batchMode}
+                  disabled={batch.deleting || batch.archiving || batchQuickBusy}
+                  onClick={batch.toggleBatchMode}
                 />
               </Tooltip>
-            )}
-            <Tooltip
-              content={filterOpen ? t('shell.agents.collapseFilters') : t('shell.sidebar.overviewFilter')}
-              side="top"
-            >
-              <IconButton
-                ref={filterToggleRef}
-                variant="ghost"
-                size="sm"
-                className="sidebar-header-icon-btn sidebar-filter-toggle"
-                icon={<HelmxIcon name="list-filter" size={13} />}
-                aria-label={t('shell.sidebar.overviewFilter')}
-                active={filterOpen}
-                onClick={() => {
-                  if (filterOpen) {
-                    setSearch('')
-                    setSearchOpen(false)
-                  } else {
-                    setSearchOpen(true)
-                  }
-                }}
-              />
-            </Tooltip>
-            <Tooltip content={batchModeToggleLabel(batch.batchMode, t)} side="top">
-              <IconButton
-                variant="ghost"
-                size="sm"
-                className="sidebar-header-icon-btn sidebar-batch-toggle"
-                icon={<HelmxIcon name="check-square" size={13} />}
-                aria-label={batchModeToggleLabel(batch.batchMode, t)}
-                active={batch.batchMode}
-                disabled={batch.deleting || batch.archiving || batchQuickBusy}
-                onClick={batch.toggleBatchMode}
-              />
-            </Tooltip>
-          </div>
-        </div>
+            </>
+          }
+        />
       )}
 
       {filterOpen && (
@@ -2072,13 +2101,15 @@ export function SidebarConversationList({
       ) : cardGroups.length === 0 ? (
         <EmptyState compact className="sidebar-search-empty" title={t('shell.overview.emptyFiltered')} />
       ) : (
-        <div
+        <WorkingSetList
           ref={rovingContainerRef}
+          variant="sections"
           className="sidebar-overview-sections"
-          onFocusCapture={onRovingFocusCapture}
+          itemSelector={SIDEBAR_WORKING_SET_ROVING_SELECTOR}
+          rowSelector={SIDEBAR_WORKING_SET_ROW_SELECTOR}
+          rowActionSelector={SIDEBAR_WORKING_SET_ROW_ACTION_SELECTOR}
           onKeyDown={(event) => {
             handleSidebarNavKeys(event)
-            onArrowKeyDown(event)
           }}
         >
           {cardGroups.map((group) => {
@@ -2090,26 +2121,27 @@ export function SidebarConversationList({
             ) {
               const profileId = group.profileId
               return (
-                <section
+                <WorkingSetSection
                   key={group.key}
                   className="sidebar-overview-section sidebar-overview-section-profile sidebar-overview-section-empty-profile"
                   data-group-key={group.key}
-                >
-                  <div className="sidebar-overview-section-head">
-                    <button
-                      type="button"
-                      className="sidebar-overview-section-toggle sidebar-overview-section-empty-agent"
-                      title={t('shell.agents.newTopicUnder', { label: group.label })}
-                      aria-label={t('shell.agents.newTopicUnder', { label: group.label })}
-                      onClick={() => openStandby(profileId)}
-                    >
-                      <span className="sidebar-overview-section-title">{group.label}</span>
-                      <span className="sidebar-section-plus-slot" aria-hidden="true">
-                        <HelmxIcon name="plus" size={13} className="sidebar-overview-section-plus" />
-                      </span>
-                    </button>
-                  </div>
-                </section>
+                  headClassName="sidebar-overview-section-head"
+                  toggleClassName="sidebar-overview-section-toggle sidebar-overview-section-empty-agent"
+                  titleClassName="sidebar-overview-section-title"
+                  title={group.label}
+                  collapsible={false}
+                  open={false}
+                  toggleTitle={t('shell.agents.newTopicUnder', { label: group.label })}
+                  toggleProps={{
+                    'aria-label': t('shell.agents.newTopicUnder', { label: group.label }),
+                  }}
+                  badge={
+                    <span className="sidebar-section-plus-slot" aria-hidden="true">
+                      <HelmxIcon name="plus" size={13} className="sidebar-overview-section-plus" />
+                    </span>
+                  }
+                  onToggle={() => openStandby(profileId)}
+                />
               )
             }
 
@@ -2121,40 +2153,13 @@ export function SidebarConversationList({
               : []
             const allGroupSelected =
               groupSelectableIds.length > 0 && groupSelectableIds.every((id) => batch.selectedIds.has(id))
-            return (
-              <section
-                key={group.key}
-                className={`sidebar-overview-section sidebar-overview-section-${group.kind}${group.bucket ? ` sidebar-overview-section-${group.bucket}` : ''}`}
-                data-group-key={group.key}
-                aria-labelledby={headingId}
-              >
-                <div className="sidebar-overview-section-head">
-                  <button
-                    id={headingId}
-                    type="button"
-                    className="sidebar-overview-section-toggle"
-                    aria-expanded={!collapsed}
-                    title={group.kind === 'project' && group.projectKey ? group.projectKey : undefined}
-                    onClick={() => toggleGroupCollapsed(group.key)}
-                  >
-                    {group.kind === 'pinned' && (
-                      <HelmxIcon name="pin" size={11} className="sidebar-overview-section-pin" />
-                    )}
-                    <span
-                      className={`sidebar-overview-section-title${group.kind === 'node' && group.nodeId !== 'local' ? ' mono' : ''}`}
-                    >
-                      {group.label}
-                    </span>
-                    <HelmxIcon
-                      name={collapsed ? 'chevron-right' : 'chevron-down'}
-                      size={12}
-                      className="sidebar-overview-section-chevron"
-                    />
-                    {showCount && (
-                      <span className="sidebar-overview-section-count tabular-nums">{group.cards.length}</span>
-                    )}
-                  </button>
-                  {batch.batchMode && !collapsed && groupSelectableIds.length > 0 && (
+            const showGroupBatchCheck = batch.batchMode && !collapsed && groupSelectableIds.length > 0
+            const showProfileNewTopic =
+              group.kind === 'profile' && group.canCreateConversation === true && group.profileId !== undefined
+            const sectionActions =
+              showGroupBatchCheck || showProfileNewTopic ? (
+                <>
+                  {showGroupBatchCheck && (
                     <Tooltip
                       content={t(
                         allGroupSelected ? 'shell.sidebar.deselectGroup' : 'shell.sidebar.selectGroup',
@@ -2180,7 +2185,7 @@ export function SidebarConversationList({
                       />
                     </Tooltip>
                   )}
-                  {group.kind === 'profile' && group.canCreateConversation === true && group.profileId !== undefined && (
+                  {showProfileNewTopic && (
                     <Tooltip content={t('shell.agents.newTopicUnder', { label: group.label })} side="top">
                       <IconButton
                         variant="ghost"
@@ -2196,49 +2201,74 @@ export function SidebarConversationList({
                       />
                     </Tooltip>
                   )}
-                </div>
-                {!collapsed && (
-                  <div className="sidebar-overview-list">
-                    {group.cards.map((card) => (
-                      <SidebarWorkingSetTreeItem
-                        key={card.root.id}
-                        card={card}
-                        descendantSlice={descendantSlicesByRoot.get(card.root.id) ?? EMPTY_DESCENDANT_SLICE}
-                        expanded={expandedCardIds.has(card.root.id)}
-                        store={store}
-                        viewedConversationIds={effectiveViewedConversationIds}
-                        hideProfileMeta={groupBy === 'profile'}
-                        hideNodeMeta={groupBy === 'node'}
-                        batchMode={batch.batchMode}
-                        selected={batch.selectedIds.has(card.root.id)}
-                        renamingId={renamingId}
-                        titleDraft={titleDraft}
-                        renamePending={
-                          renamePendingId !== null &&
-                          (renamePendingId === card.root.id ||
-                            card.descendants.some((d) => d.conv.id === renamePendingId))
-                        }
-                        locatedConversationId={locatedConversationId}
-                        readConversationCache={readConversationCache}
-                        onTitleDraftChange={setTitleDraft}
-                        onStartRename={handleStartRename}
-                        onCommitRename={handleCommitRename}
-                        onCancelRename={handleCancelRename}
-                        onSwipeArchive={handleSwipeArchive}
-                        onSwipeTogglePin={handleSwipeTogglePin}
-                        onOpenConversation={openConversation}
-                        onOpenPinnedNoClose={openPinnedNoClose}
-                        onOpenSplit={openSplit}
-                        onToggleExpanded={toggleCardExpanded}
-                        onToggleSelect={handleToggleSelectWithShift}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
+                </>
+              ) : undefined
+
+            return (
+              <WorkingSetSection
+                key={group.key}
+                className={`sidebar-overview-section sidebar-overview-section-${group.kind}${group.bucket ? ` sidebar-overview-section-${group.bucket}` : ''}`}
+                data-group-key={group.key}
+                aria-labelledby={headingId}
+                headClassName="sidebar-overview-section-head"
+                toggleId={headingId}
+                toggleClassName="sidebar-overview-section-toggle"
+                toggleTitle={group.kind === 'project' && group.projectKey ? group.projectKey : undefined}
+                titleClassName="sidebar-overview-section-title"
+                chevronClassName="sidebar-overview-section-chevron"
+                countClassName="sidebar-overview-section-count"
+                title={group.label}
+                monoTitle={group.kind === 'node' && group.nodeId !== 'local'}
+                open={!collapsed}
+                onToggle={() => toggleGroupCollapsed(group.key)}
+                leading={
+                  group.kind === 'pinned' ? (
+                    <HelmxIcon name="pin" size={11} className="sidebar-overview-section-pin" />
+                  ) : undefined
+                }
+                count={showCount ? group.cards.length : undefined}
+                actions={sectionActions}
+              >
+                <WorkingSetList className="sidebar-overview-list" keyboardNav={false}>
+                  {group.cards.map((card) => (
+                    <SidebarWorkingSetTreeItem
+                      key={card.root.id}
+                      card={card}
+                      descendantSlice={descendantSlicesByRoot.get(card.root.id) ?? EMPTY_DESCENDANT_SLICE}
+                      expanded={expandedCardIds.has(card.root.id)}
+                      store={store}
+                      viewedConversationIds={effectiveViewedConversationIds}
+                      hideProfileMeta={groupBy === 'profile'}
+                      hideNodeMeta={groupBy === 'node'}
+                      batchMode={batch.batchMode}
+                      selected={batch.selectedIds.has(card.root.id)}
+                      renamingId={renamingId}
+                      titleDraft={titleDraft}
+                      renamePending={
+                        renamePendingId !== null &&
+                        (renamePendingId === card.root.id ||
+                          card.descendants.some((d) => d.conv.id === renamePendingId))
+                      }
+                      locatedConversationId={locatedConversationId}
+                      readConversationCache={readConversationCache}
+                      onTitleDraftChange={setTitleDraft}
+                      onStartRename={handleStartRename}
+                      onCommitRename={handleCommitRename}
+                      onCancelRename={handleCancelRename}
+                      onSwipeArchive={handleSwipeArchive}
+                      onSwipeTogglePin={handleSwipeTogglePin}
+                      onOpenConversation={openConversation}
+                      onOpenPinnedNoClose={openPinnedNoClose}
+                      onOpenSplit={openSplit}
+                      onToggleExpanded={toggleCardExpanded}
+                      onToggleSelect={handleToggleSelectWithShift}
+                    />
+                  ))}
+                </WorkingSetList>
+              </WorkingSetSection>
             )
           })}
-        </div>
+        </WorkingSetList>
       )}
 
       {!workingSet.searchActive && workingSet.omittedQuietCount > 0 && (

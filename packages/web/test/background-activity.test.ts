@@ -649,7 +649,7 @@ test('trailing status slot: root rows and expanded descendants render status lig
     true,
     'idle row marks head meta as actions-only so desktop hover wrapper collapses via display:contents',
   )
-  assert.equal((sidebarConversationHtml(html).match(/class="sidebar-status-slot"/g) ?? []).length, 3, 'only non-idle rows emit .sidebar-status-slot')
+  assert.equal((sidebarConversationHtml(html).match(/class="[^"]*\bsidebar-status-slot\b[^"]*"/g) ?? []).length, 3, 'only non-idle rows emit .sidebar-status-slot')
 
   // Interactive check: expand descendant row & toggle batch mode
   const container = document.createElement('div')
