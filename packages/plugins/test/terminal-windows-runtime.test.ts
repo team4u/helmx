@@ -1156,4 +1156,68 @@ describe('builtin:terminal Windows psmux runtime & dual-backend routing', () => 
       await manager.stop()
     }
   })
+
+  it('rejects unrestricted Windows relative, drive-less rooted, and non-existent cwd paths, and passes canonical stripped path to psmux and session record', async () => {
+    const canonCalls: Array<{ nodeId: string; targetPath: string }> = []
+    const { provider, execCalls } = makeFakeTmuxProvider({
+      nodes: { 'win-1': { id: 'win-1', online: true, platform: 'win32' } },
+      paneMeta: tmuxPaneMetaLine({ paneId: '%1', fgCmd: 'pwsh.exe' }),
+      canonicalizePath: async (nodeId, targetPath) => {
+        canonCalls.push({ nodeId, targetPath })
+        if (targetPath.toLowerCase().includes('missing-dir')) {
+          throw new HelmxError('not_found', `directory not found on node ${nodeId}: ${targetPath}`, 404)
+        }
+        if (targetPath.toLowerCase().includes('junction-app')) {
+          // Win32 GetFinalPathNameByHandleW extended prefix + resolved junction target
+          return '\\\\?\\D:\\RealProjects\\AppTarget'
+        }
+        return `\\\\?\\${targetPath.replace(/\//g, '\\')}`
+      },
+      onExec: (_nodeId, command, args) => {
+        if (command === 'powershell.exe') return { stdout: makeWindowsProbeJson(), stderr: '', exitCode: 0 }
+        if (command === WIN_PSMUX_EXE && args.includes('new-session')) {
+          return { stdout: '%1\n', stderr: '', exitCode: 0 }
+        }
+        return { stdout: '', stderr: '', exitCode: 0 }
+      },
+    })
+
+    const { manager, sessionsDoc } = createTestTerminalManager(provider, { ownerId: 'wincwd01' })
+    await manager.start()
+
+    try {
+      // 1. Unrestricted relative & drive-less rooted paths rejected before spawning or canonicalizing
+      for (const badCwd of ['work\\app', '\\rooted-without-drive', '/posix/only', 'C:drive-rel', '\\\\?\\C:\\work']) {
+        await assert.rejects(
+          manager.create({ nodeId: 'win-1', cwd: badCwd }),
+          isHelmxError('validation_error', 400),
+        )
+      }
+      assert.equal(canonCalls.length, 0)
+
+      // 2. Unrestricted non-existent directory rejected by canonicalizePath (scopedFs.canonicalRoot) before new-session
+      await assert.rejects(
+        manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\missing-dir' }),
+        isHelmxError('not_found', 404),
+      )
+      assert.equal(canonCalls.length, 1)
+      assert.equal(
+        execCalls.some((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session')),
+        false,
+      )
+
+      // 3. Unrestricted junction path is resolved & stripped of \\?\ before passing to psmux -c and persisting in sessionsDoc
+      const created = await manager.create({ nodeId: 'win-1', cwd: 'C:\\work\\junction-app' })
+      assert.equal(created.item.cwd, 'D:\\RealProjects\\AppTarget')
+      assert.equal(created.item.title, 'Shell (AppTarget)')
+      assert.equal(sessionsDoc.get().items[0]?.cwd, 'D:\\RealProjects\\AppTarget')
+
+      const spawnCall = execCalls.find((c) => c.command === WIN_PSMUX_EXE && c.args.includes('new-session'))
+      assert.ok(spawnCall !== undefined)
+      assert.equal(spawnCall.options?.cwd, 'D:\\RealProjects\\AppTarget')
+      assert.equal(spawnCall.args[spawnCall.args.indexOf('-c') + 1], 'D:\\RealProjects\\AppTarget')
+    } finally {
+      await manager.stop()
+    }
+  })
 })

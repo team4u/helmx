@@ -985,6 +985,24 @@ export function assertValidWindowsPathInput(rawPath: string): string {
 }
 
 /**
+ * Strict Windows directory input check for terminal creation: applies `assertValidWindowsPathInput` AND
+ * requires a complete drive-absolute (`C:\...` / `C:/...`) or UNC (`\\server\share...`) path so bare
+ * relative paths (`work\app`) and drive-less rooted paths (`\work`) can never resolve against psmux's CWD.
+ */
+export function assertAbsoluteWindowsPathInput(rawPath: string): string {
+  const trimmed = assertValidWindowsPathInput(rawPath)
+  const isDriveAbsolute = /^[a-zA-Z]:[\\/]/.test(trimmed)
+  const isUncAbsolute = /^\\\\[^\\/?#]+\\[^\\/?#]+(?:[\\/]|$)/.test(trimmed)
+  if (!isDriveAbsolute && !isUncAbsolute) {
+    throw windowsPathError(
+      `Windows working directory '${trimmed}' must be an absolute drive (C:\\...) or UNC (\\\\server\\share\\...) path`,
+      { path: rawPath },
+    )
+  }
+  return trimmed
+}
+
+/**
  * Normalize a real path reported by a Windows node (e.g. `fs.realpath`, whose results may carry the
  * Win32 `GetFinalPathNameByHandleW` `\\?\` / `\\?\UNC\` prefixes) into the plain absolute spelling
  * handed back to `psmux -c`. Refuses anything that is not a complete drive-absolute or UNC path.

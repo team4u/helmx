@@ -61,13 +61,14 @@ import {
 } from './contracts.js'
 import {
   allocateUniqueAutoTerminalTitle,
+  assertAbsoluteWindowsPathInput,
   assertCreateAllowedByScope,
   assertTerminalAccessAllowedByScope,
-  assertValidWindowsPathInput,
   deletePresetFromDoc,
   filterTerminalsByScope,
   injectModelFlagArgs,
   mergePresets,
+  normalizeWindowsRealPath,
   pruneSessionLaunch,
   savePresetInDoc,
   toPublicPreset,
@@ -608,15 +609,26 @@ export class TerminalManager {
         throw new HelmxError('not_found', `Terminal preset '${presetId}' not found`, 404, { presetId })
       }
 
+      const rawCanonicalizer = scope?.canonicalizePath ?? this.#provider.canonicalizePath
+      const canonCache = new Map<string, Promise<string>>()
+      const memoizedCanonicalize =
+        rawCanonicalizer !== undefined
+          ? (n: string, p: string): Promise<string> => {
+              const key = `${n}\0${p}`
+              let pending = canonCache.get(key)
+              if (pending === undefined) {
+                pending = rawCanonicalizer(n, p)
+                canonCache.set(key, pending)
+              }
+              return pending
+            }
+          : undefined
+
       const effectiveScope: TerminalScopeGuardContext | undefined =
         scope !== undefined
           ? {
               ...scope,
-              canonicalizePath:
-                scope.canonicalizePath ??
-                (this.#provider.canonicalizePath
-                  ? (n, p) => this.#provider.canonicalizePath!(n, p)
-                  : undefined),
+              ...(memoizedCanonicalize !== undefined ? { canonicalizePath: memoizedCanonicalize } : {}),
             }
           : undefined
 
@@ -629,7 +641,7 @@ export class TerminalManager {
       })
 
       const targetNode = this.#provider.getNodeInfo(nodeId)
-      const effectiveCwd = targetNode?.platform === 'win32' ? assertValidWindowsPathInput(input.cwd) : cwd
+      let effectiveCwd = targetNode?.platform === 'win32' ? assertAbsoluteWindowsPathInput(input.cwd) : cwd
 
       if (requestId.length > 0) {
         const existing = this.#getSessions().find((s) => s.desiredState === 'open' && s.requestId === requestId)
@@ -673,6 +685,23 @@ export class TerminalManager {
         | undefined
       try {
         const { capabilities: caps, runtimeContext, adapter } = await this.#requireOnlineTerminalNode(nodeId, true)
+        if (runtimeContext.platform === 'win32') {
+          effectiveCwd = assertAbsoluteWindowsPathInput(input.cwd)
+          if (memoizedCanonicalize !== undefined) {
+            try {
+              const canonical = await memoizedCanonicalize(nodeId, effectiveCwd)
+              effectiveCwd = normalizeWindowsRealPath(canonical)
+            } catch (err) {
+              if (err instanceof HelmxError) throw err
+              throw new HelmxError(
+                'validation_error',
+                `Failed to verify Windows working directory '${effectiveCwd}' on node '${nodeId}': ${errorMessageOf(err)}`,
+                400,
+                { nodeId, cwd: effectiveCwd },
+              )
+            }
+          }
+        }
         const id = `term_${randomBytes(6).toString('hex')}`
         const ownerId = assertValidOwnerId(this.ownerId)
         const tmuxSessionName = assertValidSessionName(generateTmuxSessionName(id))
