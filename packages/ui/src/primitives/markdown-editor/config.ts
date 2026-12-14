@@ -7,7 +7,9 @@
  * - Declarative WYSIWYG toolbar configuration (`MARKDOWN_TOOLBAR_GROUPS`)
  */
 import {
+  formatShortcutDisplay,
   formatTemplateSlotToken,
+  isApplePlatform,
   type LocalizedText,
   type TemplateSlotFormat,
   type TemplateSlotKind,
@@ -105,6 +107,65 @@ export const MARKDOWN_EDITOR_COPY = {
 
 export type MarkdownEditorCopyKey = keyof typeof MARKDOWN_EDITOR_COPY
 
+// ---- Shortcut matching & toolbar tooltip formatting ----
+
+export const MARKDOWN_TOOLBAR_LINK_SHORTCUT = 'Mod+Shift+K' as const
+export const MARKDOWN_TASK_TOGGLE_CHECKED_SHORTCUT = 'Mod+Shift+Enter' as const
+
+export interface EditorShortcutKeyEventLike {
+  readonly key: string
+  readonly code?: string
+  readonly metaKey: boolean
+  readonly ctrlKey: boolean
+  readonly altKey?: boolean
+  readonly shiftKey?: boolean
+}
+
+/**
+ * Strict platform `Mod` matcher: `Cmd` (`metaKey && !ctrlKey`) on Apple platforms,
+ * `Ctrl` (`ctrlKey && !metaKey`) elsewhere — never hijacks macOS `Ctrl+<key>` chords.
+ */
+export function isStrictModModifier(
+  event: Pick<EditorShortcutKeyEventLike, 'metaKey' | 'ctrlKey'>,
+  apple: boolean = isApplePlatform(),
+): boolean {
+  return apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+}
+
+/**
+ * Resolve lowercase key token for modified editor shortcuts, falling back to physical
+ * `event.code` (`KeyA`-`KeyZ`, `Digit0`-`Digit9`) when idle IME emits `Process` or
+ * Option/Alt produces a composed symbol on macOS (e.g. `Option+9` -> `ª`).
+ */
+export function resolveEditorShortcutKeyLower(
+  event: Pick<EditorShortcutKeyEventLike, 'key' | 'code'>,
+): string {
+  const code = event.code ?? ''
+  if (
+    /^Key[A-Z]$/.test(code) &&
+    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
+  ) {
+    return code.slice(3).toLowerCase()
+  }
+  if (
+    /^Digit[0-9]$/.test(code) &&
+    (event.key === 'Process' || event.key.length !== 1 || event.key.charCodeAt(0) > 127)
+  ) {
+    return code.slice(5)
+  }
+  return event.key.toLowerCase()
+}
+
+export function formatMarkdownToolbarTooltip(
+  label: string,
+  shortcut?: string,
+  options?: { apple?: boolean },
+): string {
+  if (shortcut === undefined || shortcut.trim() === '') return label
+  const formatted = formatShortcutDisplay(shortcut, options)
+  return formatted !== '' ? `${label} (${formatted})` : label
+}
+
 // ---- Declarative WYSIWYG toolbar configuration ----
 
 export type MarkdownToolbarItemSpec =
@@ -113,6 +174,7 @@ export type MarkdownToolbarItemSpec =
       readonly id: string
       readonly labelKey: MarkdownEditorCopyKey
       readonly icon: HelmxIconName
+      readonly shortcut?: string
       readonly isActive?: (state: MarkdownEditorActiveState) => boolean
       readonly run: (editor: MarkdownWysiwygEditorInstance) => void
     }
@@ -133,6 +195,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h1',
         labelKey: 'heading1',
         icon: 'heading-1',
+        shortcut: 'Mod+Alt+1',
         isActive: (s) => s.headingLevel === 1,
         run: (ed) => ed.toggleHeading(1),
       },
@@ -141,6 +204,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h2',
         labelKey: 'heading2',
         icon: 'heading-2',
+        shortcut: 'Mod+Alt+2',
         isActive: (s) => s.headingLevel === 2,
         run: (ed) => ed.toggleHeading(2),
       },
@@ -149,6 +213,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'h3',
         labelKey: 'heading3',
         icon: 'heading-3',
+        shortcut: 'Mod+Alt+3',
         isActive: (s) => s.headingLevel === 3,
         run: (ed) => ed.toggleHeading(3),
       },
@@ -162,6 +227,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'bold',
         labelKey: 'bold',
         icon: 'bold',
+        shortcut: 'Mod+B',
         isActive: (s) => s.bold,
         run: (ed) => ed.toggleBold(),
       },
@@ -170,6 +236,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'italic',
         labelKey: 'italic',
         icon: 'italic',
+        shortcut: 'Mod+I',
         isActive: (s) => s.italic,
         run: (ed) => ed.toggleItalic(),
       },
@@ -178,6 +245,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'strike',
         labelKey: 'strike',
         icon: 'strikethrough',
+        shortcut: 'Mod+Alt+X',
         isActive: (s) => s.strike,
         run: (ed) => ed.toggleStrike(),
       },
@@ -186,6 +254,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'inlineCode',
         labelKey: 'inlineCode',
         icon: 'code',
+        shortcut: 'Mod+E',
         isActive: (s) => s.inlineCode,
         run: (ed) => ed.toggleInlineCode(),
       },
@@ -194,6 +263,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'codeBlock',
         labelKey: 'codeBlock',
         icon: 'file-code',
+        shortcut: 'Mod+Alt+C',
         isActive: (s) => s.codeBlock,
         run: (ed) => ed.insertCodeBlock(),
       },
@@ -207,6 +277,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'bulletList',
         labelKey: 'bulletList',
         icon: 'list',
+        shortcut: 'Mod+Alt+8',
         isActive: (s) => s.bulletList,
         run: (ed) => ed.toggleBulletList(),
       },
@@ -215,6 +286,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'orderedList',
         labelKey: 'orderedList',
         icon: 'list-ordered',
+        shortcut: 'Mod+Alt+7',
         isActive: (s) => s.orderedList,
         run: (ed) => ed.toggleOrderedList(),
       },
@@ -223,6 +295,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'taskList',
         labelKey: 'taskList',
         icon: 'check-square',
+        shortcut: 'Mod+Alt+9',
         isActive: (s) => s.taskList,
         run: (ed) => ed.toggleTaskList(),
       },
@@ -231,6 +304,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'blockquote',
         labelKey: 'blockquote',
         icon: 'quote',
+        shortcut: 'Mod+Shift+B',
         isActive: (s) => s.blockquote,
         run: (ed) => ed.toggleBlockquote(),
       },
@@ -260,6 +334,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'undo',
         labelKey: 'undo',
         icon: 'rotate-ccw',
+        shortcut: 'Mod+Z',
         run: (ed) => ed.undo(),
       },
       {
@@ -267,6 +342,7 @@ export const MARKDOWN_TOOLBAR_GROUPS: ReadonlyArray<MarkdownToolbarGroupSpec> = 
         id: 'redo',
         labelKey: 'redo',
         icon: 'rotate-cw',
+        shortcut: 'Mod+Shift+Z',
         run: (ed) => ed.redo(),
       },
     ],

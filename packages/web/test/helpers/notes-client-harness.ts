@@ -247,6 +247,7 @@ export function createDomWysiwygLoader(counters?: {
           toggleBulletList: noop,
           toggleOrderedList: noop,
           toggleTaskList: noop,
+          toggleTaskItemChecked: () => false,
           toggleBlockquote: noop,
           insertHr: noop,
           setLink: (href: string) => {
@@ -1050,6 +1051,9 @@ export function createNotesMemoryActions(opts: {
       })
       noteStore[newPath] = doc
       return structuredClone(doc)
+    }
+    if (actionId === 'history') {
+      return { gitAvailable: true, canInitGit: false, autoCommit: true, isOwnRepo: true, entries: [] }
     }
     return {}
   }

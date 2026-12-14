@@ -354,6 +354,19 @@ const NOTES_UI_COMMANDS: readonly CommandSpec[] = [
     keywords: ['note', 'ask', 'ai', 'assistant', '提问', '笔记'],
     screenIds: [NOTES_SCREEN_ID],
   },
+  {
+    id: 'note-history',
+    title: { en: 'Note Version History', 'zh-CN': '笔记版本历史' },
+    description: {
+      en: 'Open the Git revision history panel for the currently open note.',
+      'zh-CN': '打开当前笔记的 Git 版本历史面板。',
+    },
+    icon: 'history',
+    shortcut: 'H',
+    target: 'command:note-history',
+    keywords: ['note', 'history', 'git', 'version', 'diff', '历史', '版本', '笔记'],
+    screenIds: [NOTES_SCREEN_ID],
+  },
 ]
 
 function readNotesSkillAsset() {

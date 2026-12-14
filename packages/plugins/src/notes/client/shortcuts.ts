@@ -4,7 +4,7 @@
  */
 import { isImeComposingEvent } from '@helmx/ui'
 
-export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai'
+export type NotesSingleKeyAction = 'new-note' | 'edit-note' | 'ask-ai' | 'note-history'
 
 export interface VisibilityOptions {
   checkInert?: boolean
@@ -143,17 +143,43 @@ export function resolveNotesSingleKeyAction(
   if (key === 'n') return 'new-note'
   if (key === 'e' && state.hasActiveNote) return 'edit-note'
   if (key === 'a' && state.hasActiveNote) return 'ask-ai'
+  if (key === 'h' && state.hasActiveNote) return 'note-history'
   return null
 }
 
 export interface ModEnterKeyEventShape {
   key: string
+  code?: string
   metaKey: boolean
   ctrlKey: boolean
   altKey: boolean
   shiftKey: boolean
   isComposing?: boolean
   keyCode?: number
+}
+
+function isNotesApplePlatform(): boolean {
+  const nav = (
+    globalThis as { navigator?: { platform?: string; userAgent?: string; userAgentData?: { platform?: string } } }
+  ).navigator
+  if (nav === undefined) return false
+  const platform = nav.userAgentData?.platform ?? nav.platform ?? nav.userAgent ?? ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
+}
+
+/**
+ * Strict platform `Mod+Shift+R` matcher for selection AI rewrite:
+ * uses `Cmd` (`metaKey && !ctrlKey`) on Apple platforms and `Ctrl` (`ctrlKey && !metaKey`)
+ * elsewhere, tolerating idle IME `key: 'Process'` via physical `code: 'KeyR'`.
+ */
+export function isModShiftRewriteKey(
+  event: ModEnterKeyEventShape,
+  apple: boolean = isNotesApplePlatform(),
+): boolean {
+  if (event.isComposing === true) return false
+  const hasStrictMod = apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+  if (!hasStrictMod || !event.shiftKey || event.altKey) return false
+  return event.key.toLowerCase() === 'r' || event.code === 'KeyR'
 }
 
 export function isModEnterKey(event: ModEnterKeyEventShape): boolean {

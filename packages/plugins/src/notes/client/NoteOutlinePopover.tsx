@@ -21,10 +21,14 @@ import {
   PopoverPortal,
   PopoverTrigger,
   SearchBox,
+  formatShortcutDisplay,
   resolveLocalizedText,
   useListKeyboardNav,
+  useScreenTabHost,
 } from '@helmx/ui'
+import { usePanelShortcut, useScreenParams } from '@helmx/plugin-client'
 import type { HelmxLocale, LocalizedText } from '@helmx/protocol/browser'
+import { isVisibleElement } from './shortcuts.ts'
 import { slugifyHeadingText, type MarkdownHeadingItem } from './toc.ts'
 
 export interface NoteOutlinePopoverProps {
@@ -243,6 +247,7 @@ export function NoteOutlinePopover({
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [scrollTrackedId, setScrollTrackedId] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const popoverContentRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLDivElement | null>(null)
@@ -251,6 +256,29 @@ export function NoteOutlinePopover({
   const pendingScrollRafRef = useRef<number | null>(null)
   const headingsRef = useRef(headings)
   headingsRef.current = headings
+  const { active: hostActive } = useScreenTabHost()
+  const screenParams = useScreenParams()
+  const fallbackPanel = screenParams?.isSplit === true ? 'split' : 'primary'
+
+  usePanelShortcut(
+    triggerRef,
+    'toggle-outline',
+    () => {
+      if (!hostActive || headingsRef.current.length < minHeadings) return false
+      const triggerEl = triggerRef.current
+      if (triggerEl === null || !isVisibleElement(triggerEl, { checkInert: true, checkVisibilityStyle: true })) {
+        return false
+      }
+      setOpen((prev) => {
+        const next = !prev
+        if (next) pendingJumpRef.current = false
+        else setQuery('')
+        return next
+      })
+      return true
+    },
+    fallbackPanel,
+  )
 
   const effectiveActiveHeadingId = scrollTrackedId ?? activeHeadingId
 
@@ -438,6 +466,8 @@ export function NoteOutlinePopover({
     nav.onKeyDown(event)
   }
 
+  const outlineShortcut = formatShortcutDisplay('Mod+G')
+
   return (
     <Popover
       open={open}
@@ -449,12 +479,17 @@ export function NoteOutlinePopover({
     >
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           variant="secondary"
           size="sm"
           icon="outline"
           className={['notes-outline-trigger shrink-0', open ? 'is-open' : '', className ?? ''].filter(Boolean).join(' ')}
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
-          title={locale === 'zh-CN' ? `大纲（${headings.length} 个标题）` : `Outline (${headings.length} headings)`}
+          title={
+            locale === 'zh-CN'
+              ? `大纲（${headings.length} 个标题，${outlineShortcut}）`
+              : `Outline (${headings.length} headings, ${outlineShortcut})`
+          }
           data-notes-outline-trigger="true"
         >
           <span className="pane-action-label">{t(OUTLINE_COPY.triggerLabel)}</span>
@@ -471,6 +506,7 @@ export function NoteOutlinePopover({
           align={align}
           sideOffset={6}
           className="notes-outline-popover flex-col"
+          data-helmx-outline-popover="true"
           aria-label={t(OUTLINE_COPY.accessibilityLabel)}
           onOpenAutoFocus={(event) => {
             event.preventDefault()

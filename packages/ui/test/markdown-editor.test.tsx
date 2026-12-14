@@ -1254,4 +1254,112 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
       }
     }
   })
+
+  test('toolbar tooltips show platform shortcuts and Mod+Shift+K / Mod+Alt+9 / Mod+Shift+Enter work with code-block & composer guards', async () => {
+    const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
+    await withStatefulEditor('Buy milk', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      const boldBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Bold"]')!
+      const taskBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Task list"]')!
+      const linkBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Link"]')!
+      const hrBtn = host.querySelector<HTMLButtonElement>('button[aria-label="Horizontal rule"]')!
+      assert.ok(boldBtn.title.startsWith('Bold ('))
+      assert.ok(taskBtn.title.startsWith('Task list (') && taskBtn.title.includes('9'))
+      assert.ok(linkBtn.title.startsWith('Link (') && linkBtn.title.includes('K'))
+      assert.equal(hrBtn.title, 'Horizontal rule')
+
+      // Mod+Alt+9 converts paragraph to task list (supports Option+9 composed key via code: 'Digit9')
+      await actRender(() => ref.current!.focus('end'))
+      await actEvent(
+        pm,
+        new KeyboardEvent('keydown', { key: 'ª', code: 'Digit9', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+      )
+      assert.equal(getVal(), '- [ ] Buy milk')
+
+      // Mod+Shift+Enter toggles current task item checked <-> unchecked
+      await actEvent(
+        pm,
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      )
+      assert.equal(getVal(), '- [x] Buy milk')
+      await actEvent(
+        pm,
+        new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      )
+      assert.equal(getVal(), '- [ ] Buy milk')
+
+      // Mod+Alt+9 again lifts back out of task list; Mod+Shift+Enter on plain paragraph does not intercept
+      await actEvent(
+        pm,
+        new KeyboardEvent('keydown', { key: '9', code: 'Digit9', ctrlKey: true, altKey: true, bubbles: true, cancelable: true }),
+      )
+      assert.equal(getVal(), 'Buy milk')
+      const plainEnterEv = new KeyboardEvent('keydown', {
+        key: 'Enter',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      await actEvent(pm, plainEnterEv)
+      assert.equal(plainEnterEv.defaultPrevented, false)
+
+      // Mod+Shift+K opens link popover, Enter applies link, and Mod+Shift+K inside input closes it
+      await actEvent(
+        pm,
+        new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      )
+      await waitForCondition(() => host.querySelector('.helmx-md-link-popover') !== null)
+      const linkInput = host.querySelector<HTMLInputElement>('.helmx-md-link-popover input')!
+      assert.ok(linkInput !== null)
+      await actEvent(
+        linkInput,
+        new KeyboardEvent('keydown', { key: 'K', code: 'KeyK', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }),
+      )
+      await waitForCondition(() => host.querySelector('.helmx-md-link-popover') === null)
+    })
+
+    // Inside a code block, Mod+Shift+K and Mod+Alt+9 must not trigger formatting or open link popover
+    await withStatefulEditor('```ts\nconst x = 1\n```', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
+      await actRender(() => ref.current!.focus('start'))
+      assert.equal(ref.current!.getActiveState().codeBlock, true)
+      const linkEv = new KeyboardEvent('keydown', {
+        key: 'K',
+        code: 'KeyK',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      await actEvent(pm, linkEv)
+      assert.equal(linkEv.defaultPrevented, false)
+      assert.ok(host.querySelector('.helmx-md-link-popover') === null)
+
+      const taskEv = new KeyboardEvent('keydown', {
+        key: '9',
+        code: 'Digit9',
+        ctrlKey: true,
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      await actEvent(pm, taskEv)
+      assert.equal(taskEv.defaultPrevented, false)
+      assert.equal(getVal(), '```ts\nconst x = 1\n```')
+    })
+
+    // Composer variant without toolbar ignores Mod+Shift+K
+    await withStatefulEditor('hello', { variant: 'composer', toolbarVisible: false, loader }, async ({ pm, ref }) => {
+      await actRender(() => ref.current!.focus('end'))
+      const linkEv = new KeyboardEvent('keydown', {
+        key: 'K',
+        code: 'KeyK',
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      await actEvent(pm, linkEv)
+      assert.equal(linkEv.defaultPrevented, false)
+    })
+  })
 })

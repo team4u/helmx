@@ -614,6 +614,7 @@ test('createHelmx 全部 22 个内置插件的只读契约投影完整暴露 pre
         'create-note',
         'edit-note',
         'new-note',
+        'note-history',
         'open-assistant',
         'open-library',
         'view-all-notes',

@@ -40,7 +40,7 @@ import {
 } from './helpers/notes-client-harness.js'
 
 const dispatchNotesCommand = (
-  commandId: 'new-note' | 'edit-note' | 'ask-ai-note',
+  commandId: 'new-note' | 'edit-note' | 'ask-ai-note' | 'note-history',
   panel: 'primary' | 'split' = 'primary',
 ): void => {
   window.dispatchEvent(
@@ -617,15 +617,24 @@ describe('notes-client-editor', () => {
         await act(async () => {
           pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }))
           pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))
+          pm.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true, cancelable: true }))
           dispatchNotesCommand('new-note')
           dispatchNotesCommand('ask-ai-note')
+          dispatchNotesCommand('note-history')
         })
         assert.equal(createSeq, 0)
         assert.equal(harness.logs.standbyCalls.length, 2)
+        assert.ok(document.querySelector('.notes-history-window, [data-notes-history-drawer="true"]') === null)
 
         const doneBtn = buttonByText(stageHost, 'Done')
         assert.equal(doneBtn.textContent?.trim(), 'Done')
         await clickAndSettle(doneBtn)
+
+        // Reading-mode H opens version history panel
+        await act(async () => dispatchNotesCommand('note-history'))
+        await waitForCondition(() => document.querySelector('[role="complementary"], [role="dialog"]') !== null)
+        await actKey(document.activeElement ?? document.body, 'Escape')
+        await settle()
 
         await act(async () => dispatchNotesCommand('new-note'))
         await settle()
@@ -961,6 +970,22 @@ describe('notes-client-editor', () => {
           assert.ok(stageHost.querySelector('.notes-editor-wrap') !== null)
 
           await setWysiwygBody(stageHost, 'Rewrite target sentence.')
+          // Mod+Shift+R with collapsed selection still prevents browser hard reload without opening rewrite card
+          window.getSelection()?.removeAllRanges()
+          const collapsedRewriteEv = new KeyboardEvent('keydown', {
+            key: 'R',
+            code: 'KeyR',
+            ctrlKey: true,
+            shiftKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+          await act(async () => {
+            pm.dispatchEvent(collapsedRewriteEv)
+          })
+          assert.equal(collapsedRewriteEv.defaultPrevented, true)
+          assert.ok(stageHost.querySelector('[data-notes-rewrite-card="true"]') === null)
+
           const textNode = pm.querySelector('p')!.firstChild!
           const range = document.createRange()
           range.setStart(textNode, 0)

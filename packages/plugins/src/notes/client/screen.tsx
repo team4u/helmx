@@ -302,6 +302,15 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
     { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
   )
 
+  usePluginCommand(
+    'note-history',
+    () => {
+      if (docEditing || !hasActiveNote || !isNotesShortcutScopeActive(workspaceRef.current)) return
+      model.historyDrawer.openForTab(activeNoteTabKey)
+    },
+    { containerRef: workspaceRef, enabled: !docEditing && hasActiveNote },
+  )
+
   const foldersPopover = !sidebarHosted ? (
     <Popover open={foldersPopoverOpen} onOpenChange={setFoldersPopoverOpen}>
       <PopoverTrigger asChild>
@@ -340,7 +349,11 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
           <DropdownMenuItem icon="sparkles" shortcut={<Kbd size="sm" desktopOnly>A</Kbd>} disabled={isEditing} onSelect={run(() => model.askAiForNote(item.key))}>
             {t(NOTES_COPY.askAi)}
           </DropdownMenuItem>
-          <DropdownMenuItem icon="history" onSelect={run(() => model.historyDrawer.openForTab(item.key))}>
+          <DropdownMenuItem
+            icon="history"
+            shortcut={!isEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined}
+            onSelect={run(() => model.historyDrawer.openForTab(item.key))}
+          >
             {t(NOTES_COPY.versionHistory)}
           </DropdownMenuItem>
           <DropdownMenuSeparator />
@@ -558,7 +571,12 @@ export function NotesLibraryScreen(props: NotesLibraryScreenProps): ReactNode {
                 {t(NOTES_COPY.askAi)}
               </DropdownMenuItem>
             ) : null}
-            <DropdownMenuItem icon="history" disabled={activeNote === undefined} onSelect={() => model.historyDrawer.openForTab(activeNoteTabKey)}>
+            <DropdownMenuItem
+              icon="history"
+              shortcut={!docEditing ? <Kbd size="sm" desktopOnly>H</Kbd> : undefined}
+              disabled={activeNote === undefined}
+              onSelect={() => model.historyDrawer.openForTab(activeNoteTabKey)}
+            >
               {t(NOTES_COPY.versionHistory)}
             </DropdownMenuItem>
             <DropdownMenuSeparator />
