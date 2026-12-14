@@ -319,6 +319,34 @@ describe('global-activity-ui', () => {
     await flushMacrotask(0)
     assert.ok(previewHost.querySelector('[data-testid="omnibox-item-preview"]') === null)
     assert.ok(previewHost.querySelector('.activity-list-scroll') !== null)
+
+    // Right swipe inside inline preview returns to activity list without bubbling out
+    const previewBtn2 = previewHost.querySelector<HTMLButtonElement>(
+      '[data-activity-preview-btn="plugin:builtin:workflow/library:run-1"]',
+    )!
+    await actClick(previewBtn2)
+    await flushMacrotask(0)
+    const inlinePreview2 = previewHost.querySelector<HTMLElement>('[data-testid="omnibox-item-preview"]')!
+    assert.ok(inlinePreview2 !== null)
+    let bubbledTouchEnd = 0
+    previewHost.addEventListener('touchend', () => { bubbledTouchEnd += 1 })
+    await act(async () => {
+      const mkTouch = (x: number, y: number) =>
+        ({ identifier: 1, clientX: x, clientY: y, target: inlinePreview2 }) as unknown as Touch
+      const startEv = new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mkTouch(100, 260)] })
+      Object.defineProperty(startEv, 'timeStamp', { value: 100 })
+      inlinePreview2.dispatchEvent(startEv)
+      const moveEv = new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [mkTouch(124, 261)] })
+      Object.defineProperty(moveEv, 'timeStamp', { value: 120 })
+      inlinePreview2.dispatchEvent(moveEv)
+      const endEv = new TouchEvent('touchend', { bubbles: true, cancelable: true, changedTouches: [mkTouch(180, 262)] })
+      Object.defineProperty(endEv, 'timeStamp', { value: 160 })
+      inlinePreview2.dispatchEvent(endEv)
+    })
+    await flushMacrotask(0)
+    assert.ok(previewHost.querySelector('[data-testid="omnibox-item-preview"]') === null)
+    assert.ok(previewHost.querySelector('.activity-list-scroll') !== null)
+    assert.equal(bubbledTouchEnd, 0)
   })
 
   test('GlobalActivityList supports row-level quick mark-read/dismiss and safe Mark all read in both flat and grouped views with rollback', async () => {

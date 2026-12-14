@@ -590,6 +590,36 @@ export type {
   NavigableItemHandlerOptions,
   NavigableItemHandlers,
 } from './primitives/navigation-gestures.js'
+export {
+  HORIZONTAL_SWIPE_EDGE_GUARD_PX,
+  HORIZONTAL_SWIPE_LOCK_DISTANCE_PX,
+  HORIZONTAL_SWIPE_DIRECTION_RATIO,
+  HORIZONTAL_SWIPE_THRESHOLD_PX,
+  HORIZONTAL_SWIPE_LOCK_MAX_DELAY_MS,
+  HORIZONTAL_SWIPE_MAX_DURATION_MS,
+  beginHorizontalSwipe,
+  moveHorizontalSwipe,
+  endHorizontalSwipe,
+  resolveAdjacentSwipeValue,
+  hasActiveHorizontalSwipeSelection,
+  isHorizontalSwipeExcludedTarget,
+} from './primitives/horizontal-swipe-model.js'
+export type {
+  HorizontalSwipeDirection,
+  HorizontalSwipePhase,
+  HorizontalSwipeSession,
+  BeginHorizontalSwipeInput,
+  MoveHorizontalSwipeInput,
+  EndHorizontalSwipeInput,
+  HorizontalSwipeComputedStyleLike,
+  HorizontalSwipeExcludedTargetOptions,
+} from './primitives/horizontal-swipe-model.js'
+export { useHorizontalSwipe, useTabSwipe } from './primitives/use-horizontal-swipe.js'
+export type {
+  HorizontalSwipeTarget,
+  UseHorizontalSwipeOptions,
+  UseTabSwipeOptions,
+} from './primitives/use-horizontal-swipe.js'
 
 export {
   TimelineRow,

@@ -244,7 +244,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .helmx-split-resizer,
   .helmx-sidebar-resizer { display: none; }
   .config-fields > div { grid-template-columns: minmax(0, 1fr) !important; }
-  .helmx-shell { --mobile-bottom-nav-h: 40px; }
+  .helmx-shell { --mobile-bottom-nav-h: 42px; }
   .mobile-bottom-nav {
     display: flex;
     align-items: stretch;
@@ -262,7 +262,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   .mobile-bottom-nav-btn {
     flex: 1 1 0%;
     min-width: 0;
-    min-height: 36px;
+    min-height: 38px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -275,9 +275,26 @@ button, a, input, select, textarea { touch-action: manipulation; }
     cursor: pointer;
     position: relative;
   }
+  .mobile-bottom-nav-btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 44px;
+    height: 30px;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    pointer-events: none;
+    transition: background-color 120ms ease;
+  }
+  .mobile-bottom-nav-btn:has(.mobile-bottom-nav-create-pill)::before {
+    display: none;
+  }
   .mobile-bottom-nav-btn.active {
-    background: var(--nav-list-active-bg);
     color: var(--fg);
+  }
+  .mobile-bottom-nav-btn.active::before {
+    background: var(--nav-list-active-bg);
   }
   .mobile-bottom-nav-btn:focus-visible {
     outline: 2px solid var(--border-focus);
@@ -285,34 +302,41 @@ button, a, input, select, textarea { touch-action: manipulation; }
   }
   @media (hover: hover) {
     .mobile-bottom-nav-btn:hover {
-      background: var(--bg-hover);
       color: var(--fg);
     }
+    .mobile-bottom-nav-btn:hover::before {
+      background: var(--bg-hover);
+    }
     .mobile-bottom-nav-btn.active:hover {
-      background: var(--nav-list-active-bg);
       color: var(--fg);
+    }
+    .mobile-bottom-nav-btn.active:hover::before {
+      background: var(--nav-list-active-bg);
     }
   }
   .mobile-bottom-nav-icon {
     position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 22px;
+    width: 26px;
+    height: 24px;
   }
   .mobile-bottom-nav-dot {
     position: absolute;
     top: -1px;
-    right: -3px;
+    right: -2px;
     pointer-events: none;
   }
   .mobile-bottom-nav-create-pill {
+    position: relative;
+    z-index: 1;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 32px;
-    height: 24px;
+    width: 38px;
+    height: 26px;
     border-radius: var(--radius-pill);
     background: var(--bg-muted);
     color: inherit;
@@ -327,24 +351,24 @@ button, a, input, select, textarea { touch-action: manipulation; }
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 17px;
-    height: 17px;
+    min-width: 19px;
+    height: 19px;
     padding: 0 3px;
-    border: 1.5px solid currentColor;
-    border-radius: 4.5px;
-    font-size: 10.5px;
+    border: 1.6px solid currentColor;
+    border-radius: 5px;
+    font-size: 11px;
     font-weight: 600;
     line-height: 1;
     font-variant-numeric: tabular-nums;
     box-sizing: border-box;
   }
   .mobile-bottom-nav-tabs-frame.is-overflow {
-    min-width: 22px;
+    min-width: 24px;
     padding: 0 2px;
-    font-size: 9.5px;
+    font-size: 10px;
     letter-spacing: -0.04em;
   }
-  .mobile-bottom-nav-tabs .mobile-bottom-nav-icon { width: auto; min-width: 24px; }
+  .mobile-bottom-nav-tabs .mobile-bottom-nav-icon { width: auto; min-width: 26px; }
   .mobile-bottom-nav-menu-count {
     font-size: 11px;
     color: var(--fg-muted);
@@ -355,7 +379,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
     max-width: calc(100vw - 16px);
     max-height: min(
       65dvh,
-      calc(100dvh - var(--mobile-bottom-nav-h, 40px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      calc(100dvh - var(--mobile-bottom-nav-h, 42px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
       var(--radix-dropdown-menu-content-available-height, 65dvh)
     );
     overflow-y: auto;

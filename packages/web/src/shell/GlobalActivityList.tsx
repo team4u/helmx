@@ -34,6 +34,7 @@ import {
   SearchBox,
   StatusLight,
   useArrowItemNavigation,
+  useHorizontalSwipe,
 } from '@helmx/ui'
 import { useWebLocale } from '../i18n/use-web-locale.js'
 import { useConversations, useStoreActions, useWorkspaceTabs } from '../lib/store-context.js'
@@ -216,6 +217,7 @@ export function GlobalActivityList({
   const [dismissPending, setDismissPending] = useState(false)
   const [markAllPending, setMarkAllPending] = useState(false)
   const [optimisticDismissedIds, setOptimisticDismissedIds] = useState<ReadonlySet<string>>(() => new Set())
+  const [previewRootEl, setPreviewRootEl] = useState<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
@@ -267,6 +269,16 @@ export function GlobalActivityList({
       setPreviewItemId(null)
     }
   }, [previewItemId, previewActivityItem])
+
+  // Inline preview intercepts right swipe as "Back to activity list" and shields left swipe
+  // so swiping inside a detail preview never unmounts it by switching modes.
+  useHorizontalSwipe(previewRootEl, {
+    enabled: previewActivityItem !== null && previewOmniboxItem !== null,
+    canSwipeLeft: true,
+    canSwipeRight: true,
+    onSwipeLeft: () => {},
+    onSwipeRight: () => setPreviewItemId(null),
+  })
 
   const showSearch = activeItems.length >= searchThreshold
   const normalizedQuery = query.trim().toLowerCase()
@@ -477,6 +489,7 @@ export function GlobalActivityList({
   if (previewActivityItem !== null && previewOmniboxItem !== null) {
     return (
       <div
+        ref={setPreviewRootEl}
         className={className ? `activity-list-root ${className}` : 'activity-list-root'}
         data-testid="global-activity-list"
       >

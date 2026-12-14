@@ -573,7 +573,7 @@
     );
     max-height: min(
       70dvh,
-      calc(100dvh - var(--mobile-bottom-nav-h, 40px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
+      calc(100dvh - var(--mobile-bottom-nav-h, 42px) - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)),
       var(--radix-popover-content-available-height, 70dvh)
     );
   }

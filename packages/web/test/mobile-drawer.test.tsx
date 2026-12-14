@@ -168,8 +168,8 @@ async function withMobileApp(
   }
 }
 
-test('drawer swipe state machine: opens/closes sidebar and tab switcher symmetrically, respects screen edges and stricter left-open angle', () => {
-  const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar' | 'tab-switcher',
+test('drawer swipe state machine: opens/closes sidebar and opens tab switcher symmetrically, respects screen edges and stricter left-open angle', () => {
+  const start = (x: number, timeMs: number, activeSurface: 'none' | 'sidebar',
     canOpenTabSwitcher?: boolean) =>
     beginDrawerSwipe({ x, y: 300, timeMs, viewportWidth: 390, activeSurface, canOpenTabSwitcher })
 
@@ -212,18 +212,6 @@ test('drawer swipe state machine: opens/closes sidebar and tab switcher symmetri
   assert.equal(moveDrawerSwipe(start(280, 1200, 'none', true)!, { x: 260, y: 288, timeMs: 1230 }).phase, 'canceled')
   // 无打开标签时（canOpenTabSwitcher: false）正文区左滑直接取消
   assert.equal(moveDrawerSwipe(start(280, 1300, 'none', false)!, { x: 255, y: 300, timeMs: 1330 }).phase, 'canceled')
-
-  // 标签列表展开态右滑仅关闭标签列表，左滑取消
-  let closeTabs = start(100, 1500, 'tab-switcher')!
-  closeTabs = moveDrawerSwipe(closeTabs, { x: 120, y: 302, timeMs: 1530 })
-  assert.equal(closeTabs.phase, 'locked')
-  assert.equal(closeTabs.action, 'close-tab-switcher')
-  assert.equal(endDrawerSwipe(closeTabs, { x: 140, y: 302, timeMs: 1600, hasNonCollapsedSelection: false }), null)
-  assert.equal(
-    endDrawerSwipe(closeTabs, { x: 155, y: 302, timeMs: 1600, hasNonCollapsedSelection: false }),
-    'close-tab-switcher',
-  )
-  assert.equal(moveDrawerSwipe(start(260, 1700, 'tab-switcher')!, { x: 230, y: 300, timeMs: 1730 }).phase, 'canceled')
 })
 
 test('drawer swipe state machine: 12px initial direction lock, long-press 220ms rejection, duration cap, and text selection guard', () => {
@@ -286,15 +274,10 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
       assert.equal(hasBlockingOverlay(document), false, `in-flow or hidden element must not block swipe: ${html}`)
     }
 
-    // 移动端标签切换器仅在 allowTabSwitcher 显式放行时豁免自身，其内部菜单/确认框仍阻塞
+    // 移动端标签切换器打开时同样阻塞壳层手势（内部左右滑由 TabSwitcherDialog 自管）
     const tabCls = 'helmx-modal helmx-tab-switcher mobile-workspace-tab-switcher'
     host.innerHTML = `<div role="dialog" class="${tabCls}">Tabs</div>`
-    assert.equal(hasBlockingOverlay(document), true, 'tab switcher blocks primary-stage gestures by default')
-    assert.equal(hasBlockingOverlay(document, { allowTabSwitcher: true }), false)
-    host.innerHTML = `<div role="dialog" class="${tabCls}"><div role="menu">Actions</div></div>`
-    assert.equal(hasBlockingOverlay(document, { allowTabSwitcher: true }), true)
-    host.innerHTML = `<div role="dialog" class="${tabCls}">Tabs</div><div role="alertdialog">Confirm</div>`
-    assert.equal(hasBlockingOverlay(document, { allowTabSwitcher: true }), true)
+    assert.equal(hasBlockingOverlay(document), true, 'tab switcher blocks shell drawer gestures')
     host.innerHTML = ''
 
     const shell = document.createElement('div')
@@ -397,21 +380,18 @@ test('DOM guards: Radix overlays block swipe (tooltips do not) and horizontal/in
   }
 })
 
-test('useMobileDrawerSwipe hook: handles sidebar & tab switcher swipes symmetrically and cancels on multi-touch, code blocks, or open dialogs', async () => {
+test('useMobileDrawerSwipe hook: handles sidebar & tab switcher open swipes and cancels on multi-touch, code blocks, or open dialogs', async () => {
   const originalWidth = window.innerWidth
   Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true })
   let sidebarOpens = 0
   let sidebarCloses = 0
   let tabOpens = 0
-  let tabCloses = 0
 
   function Harness({
     sidebarOpen,
-    tabSwitcherOpen = false,
     canOpenTabSwitcher = true,
   }: {
     sidebarOpen: boolean
-    tabSwitcherOpen?: boolean
     canOpenTabSwitcher?: boolean
   }) {
     const ref = React.useRef<HTMLDivElement | null>(null)
@@ -419,12 +399,10 @@ test('useMobileDrawerSwipe hook: handles sidebar & tab switcher swipes symmetric
       containerRef: ref,
       enabled: true,
       sidebarOpen,
-      tabSwitcherOpen,
       canOpenTabSwitcher,
       onOpenSidebar: () => { sidebarOpens += 1 },
       onCloseSidebar: () => { sidebarCloses += 1 },
       onOpenTabSwitcher: () => { tabOpens += 1 },
-      onCloseTabSwitcher: () => { tabCloses += 1 },
     })
     return e(
       'div',
@@ -481,15 +459,14 @@ test('useMobileDrawerSwipe hook: handles sidebar & tab switcher swipes symmetric
       assert.equal(sidebarCloses, 1)
       assert.equal(tabOpens, 1)
 
-      // 标签列表打开态下右滑仅关闭标签列表（绝不连带打开侧栏）
+      // 标签列表打开态下右滑不再关闭标签列表，也不串台打开侧栏
       const tabDialog = document.createElement('div')
       tabDialog.setAttribute('role', 'dialog')
       tabDialog.className = 'helmx-modal helmx-tab-switcher mobile-workspace-tab-switcher'
       container.querySelector('.test-shell')!.appendChild(tabDialog)
       try {
-        await rerender(e(Harness, { sidebarOpen: false, tabSwitcherOpen: true, canOpenTabSwitcher: true }))
+        await rerender(e(Harness, { sidebarOpen: false, canOpenTabSwitcher: true }))
         swipe(tabDialog, [[100, 300], [120, 301], [170, 302]], 1600)
-        assert.equal(tabCloses, 1)
         assert.equal(sidebarOpens, 1)
       } finally {
         tabDialog.remove()
@@ -540,13 +517,29 @@ test('App mobile shell: hamburger button carries the numberless attention status
     assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null)
     assert.ok(document.activeElement === toggleBtn)
 
-    // 正文区左滑打开移动端标签列表，右滑单手关闭且不串台打开侧栏
+    // 正文区左滑打开移动端标签列表；弹窗内左右滑切换「标签页 | 活动」而不右滑关闭，Escape 关闭后焦点归还主舞台
     await act(async () => swipe(stage, [[280, 320], [258, 321], [200, 322]], 700))
     const tabSwitcher = shell.querySelector<HTMLElement>('.mobile-workspace-tab-switcher')!
     assert.ok(tabSwitcher !== null && !shell.classList.contains('sidebar-open'))
-    assert.equal(hasBlockingOverlay(document, { allowTabSwitcher: true }), false)
+    assert.equal(hasBlockingOverlay(document), true)
 
+    // 在「标签页」右滑不会关闭弹窗
     await act(async () => swipe(tabSwitcher, [[100, 320], [122, 321], [175, 322]], 900))
+    await flushMacrotask(0)
+    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') !== null)
+    assert.ok(shell.querySelector('[data-testid="global-activity-list"]') === null)
+
+    // 左滑切换至「活动」，右滑切回「标签页」
+    await act(async () => swipe(tabSwitcher, [[280, 320], [256, 321], [195, 322]], 1100))
+    await flushMacrotask(0)
+    assert.ok(shell.querySelector('[data-testid="global-activity-list"]') !== null)
+
+    await act(async () => swipe(tabSwitcher, [[100, 320], [124, 321], [185, 322]], 1300))
+    await flushMacrotask(0)
+    assert.ok(shell.querySelector('[data-testid="global-activity-list"]') === null)
+    assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') !== null)
+
+    await actKey(tabSwitcher, 'Escape')
     await flushMacrotask(0)
     assert.ok(shell.querySelector('.mobile-workspace-tab-switcher') === null)
     assert.ok(!shell.classList.contains('sidebar-open'))

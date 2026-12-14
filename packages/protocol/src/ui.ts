@@ -1530,6 +1530,8 @@ export const UI_SHARED_EXPORTS = [
   'isSplitOpenClick',
   'isSplitOpenKey',
   'createNavigableItemHandlers',
+  'useHorizontalSwipe',
+  'useTabSwipe',
 ] as const
 
 /** Single source of truth of runtime symbols exported by @helmx/plugin-client for plugin client.tsx (disjoint from UI_SHARED_EXPORTS). */

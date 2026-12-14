@@ -230,7 +230,7 @@ export function MobileBottomNav({
         onClick={handleChatsClick}
       >
         <span className="mobile-bottom-nav-icon">
-          <HelmxIcon name="message-square" size={18} />
+          <HelmxIcon name="message-square" size={20} />
           {attention.tone !== null && (
             <StatusLight
               tone={attention.tone}
@@ -283,7 +283,7 @@ export function MobileBottomNav({
         onClick={handleNewClick}
       >
         <span className="mobile-bottom-nav-create-pill">
-          <HelmxIcon name="plus" size={18} />
+          <HelmxIcon name="plus" size={20} />
         </span>
       </button>
 
@@ -297,7 +297,7 @@ export function MobileBottomNav({
             data-testid="mobile-nav-apps"
           >
             <span className="mobile-bottom-nav-icon">
-              <HelmxIcon name="layout-grid" size={18} />
+              <HelmxIcon name="layout-grid" size={20} />
               {activeTab !== 'apps' && screenAttention.tone !== null && (
                 <StatusLight tone={screenAttention.tone} size="sm" decorative className="mobile-bottom-nav-dot" />
               )}
@@ -368,7 +368,7 @@ export function MobileBottomNav({
             data-testid="mobile-nav-settings"
           >
             <span className="mobile-bottom-nav-icon">
-              <HelmxIcon name="settings" size={18} />
+              <HelmxIcon name="settings" size={20} />
             </span>
           </button>
         </DropdownMenuTrigger>

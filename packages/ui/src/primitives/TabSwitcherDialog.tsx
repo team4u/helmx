@@ -18,6 +18,7 @@
  * - SSR `renderToString` safe and Fast Refresh compliant.
  */
 import {
+  useCallback,
   useEffect,
   useId,
   useMemo,
@@ -54,6 +55,7 @@ import { buildTabDisplayGroups, hasRenderableMenuItems } from './tab-group-model
 import { TabIndicatorSlot } from './TabIndicatorSlot.js'
 import type { TabStripItem } from './tab-strip-model.js'
 import { isImeComposingEvent, type SegmentedControlItem } from './primitive-helpers.js'
+import { useTabSwipe } from './use-horizontal-swipe.js'
 import { useListKeyboardNav } from './use-list-keyboard-nav.js'
 
 /** Alias for a tab item rendered inside `<TabSwitcherDialog>` (carries optional `subtitle`). */
@@ -141,6 +143,8 @@ export interface TabSwitcherDialogProps {
   activeMode?: string
   /** Invoked when the user switches the active header mode. */
   onModeChange?: (modeId: string) => void
+  /** Enable horizontal touch swipe across `modes` when `>= 2` modes are present (default `true`). */
+  swipeModes?: boolean
   /** Optional custom body replacing the built-in tab search box and tab list. */
   customBody?: ReactNode
   /** Open tabs to display in the switcher. */
@@ -223,6 +227,7 @@ export function TabSwitcherDialog({
   modes,
   activeMode,
   onModeChange,
+  swipeModes = true,
   customBody,
   items,
   activeKey,
@@ -249,6 +254,11 @@ export function TabSwitcherDialog({
   const baseId = useId()
   const listboxId = `${baseId}-list`
   const contentRef = useRef<HTMLDivElement | null>(null)
+  const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null)
+  const assignContentRef = useCallback((node: HTMLDivElement | null) => {
+    contentRef.current = node
+    setContentEl(node)
+  }, [])
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const onOpenChangeRef = useRef(onOpenChange)
   onOpenChangeRef.current = onOpenChange
@@ -349,6 +359,16 @@ export function TabSwitcherDialog({
         ) : undefined,
     }))
   }, [hasModes, modes])
+  const modeIds = useMemo(
+    () => (hasModes ? modes.map((mode) => mode.id) : []),
+    [hasModes, modes],
+  )
+  useTabSwipe(contentEl, {
+    items: modeIds,
+    value: resolvedActiveMode ?? modes?.[0]?.id,
+    onValueChange: onModeChange,
+    enabled: open && swipeModes && hasModes && onModeChange !== undefined && !menuOpen,
+  })
   const closeLabel = labels?.close ?? t(uiCopy.close)
   const moreActionsLabel = labels?.moreActions ?? t(uiCopy.tabActions)
   const closeTabLabel = labels?.closeTab ?? closeLabel
@@ -725,7 +745,7 @@ export function TabSwitcherDialog({
       <DialogPortal inline={inline} container={portalContainer ?? undefined}>
         <DialogOverlay className="helmx-modal-backdrop helmx-tab-switcher-backdrop">
           <DialogContent
-            ref={contentRef}
+            ref={assignContentRef}
             tabIndex={-1}
             aria-describedby={undefined}
             className={joinClass('helmx-modal', 'helmx-tab-switcher', className)}

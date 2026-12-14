@@ -644,9 +644,6 @@ function HelmxShellInner({
     setSidebarOpen(false)
     setMobileTabSwitcherOpen(true)
   }, [])
-  const closeMobileTabSwitcherBySwipe = useCallback(() => {
-    setMobileTabSwitcherOpen(false)
-  }, [])
   const handleMobileTabSwitcherCloseAutoFocus = useCallback((event: Event) => {
     if (!mobileTabSwitcherOpenedBySwipeRef.current) return
     mobileTabSwitcherOpenedBySwipeRef.current = false
@@ -673,12 +670,10 @@ function HelmxShellInner({
       !showOverlayRightStage &&
       !mobileBottomNavMenuOpen,
     sidebarOpen,
-    tabSwitcherOpen: mobileTabSwitcherOpen,
     canOpenTabSwitcher: canSwipeOpenMobileTabSwitcher,
     onOpenSidebar: openMobileSidebar,
     onCloseSidebar: closeMobileSidebar,
     onOpenTabSwitcher: openMobileTabSwitcherBySwipe,
-    onCloseTabSwitcher: closeMobileTabSwitcherBySwipe,
   })
   const [splitRatio, setSplitRatio] = useState<number>(() =>
     hasStoredSplitRatio() ? loadSplitRatio() : resolveInitialRightStageRatio(rightStage, groupedUi),

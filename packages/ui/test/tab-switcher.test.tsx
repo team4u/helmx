@@ -782,3 +782,138 @@ test('TabSwitcherDialog keyboard: unified Enter, Delete/Backspace close, combobo
     restoreViewport()
   }
 })
+
+test('horizontal swipe primitives are exported in UI_SHARED_EXPORTS and TabSwitcherDialog switches modes by swipe', async () => {
+  const {
+    HORIZONTAL_SWIPE_EDGE_GUARD_PX,
+    beginHorizontalSwipe,
+    moveHorizontalSwipe,
+    endHorizontalSwipe,
+    resolveAdjacentSwipeValue,
+    isHorizontalSwipeExcludedTarget,
+    useHorizontalSwipe,
+    useTabSwipe,
+  } = await import('../src/index.js')
+
+  assert.equal(typeof useHorizontalSwipe, 'function')
+  assert.equal(typeof useTabSwipe, 'function')
+  assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('useHorizontalSwipe'))
+  assert.ok((UI_SHARED_EXPORTS as readonly string[]).includes('useTabSwipe'))
+
+  // Pure state machine & adjacent value resolver
+  assert.equal(resolveAdjacentSwipeValue(['tabs', 'activity'], 'tabs', 'left'), 'activity')
+  assert.equal(resolveAdjacentSwipeValue(['tabs', 'activity'], 'tabs', 'right'), null)
+  assert.equal(resolveAdjacentSwipeValue(['tabs', 'activity'], 'activity', 'right'), 'tabs')
+  assert.equal(resolveAdjacentSwipeValue(['tabs', 'activity'], 'activity', 'left'), null)
+
+  assert.equal(
+    beginHorizontalSwipe({
+      x: HORIZONTAL_SWIPE_EDGE_GUARD_PX - 1,
+      y: 200,
+      timeMs: 0,
+      viewportWidth: 390,
+      canSwipeLeft: true,
+      canSwipeRight: true,
+    }),
+    null,
+  )
+  let sess = beginHorizontalSwipe({
+    x: 260,
+    y: 200,
+    timeMs: 0,
+    viewportWidth: 390,
+    canSwipeLeft: true,
+    canSwipeRight: false,
+  })!
+  sess = moveHorizontalSwipe(sess, { x: 240, y: 202, timeMs: 30 })
+  assert.equal(sess.phase, 'locked')
+  assert.equal(sess.direction, 'left')
+  assert.equal(endHorizontalSwipe(sess, { x: 200, y: 203, timeMs: 90, hasNonCollapsedSelection: false }), 'left')
+  assert.equal(endHorizontalSwipe(sess, { x: 200, y: 203, timeMs: 90, hasNonCollapsedSelection: true }), null)
+
+  const boundary = document.createElement('div')
+  const ignored = document.createElement('div')
+  ignored.setAttribute('data-swipe-ignore', 'true')
+  const child = document.createElement('span')
+  ignored.appendChild(child)
+  boundary.appendChild(ignored)
+  assert.equal(isHorizontalSwipeExcludedTarget(child, boundary), true)
+
+  const swipe = (target: EventTarget, points: Array<[number, number]>, startMs: number): void => {
+    const mkTouch = (x: number, y: number) => ({ identifier: 1, clientX: x, clientY: y, target }) as unknown as Touch
+    const [sx, sy] = points[0]!
+    const startTouch = mkTouch(sx, sy)
+    const startEv = new TouchEvent('touchstart', {
+      bubbles: true,
+      cancelable: true,
+      touches: [startTouch],
+      changedTouches: [startTouch],
+    })
+    Object.defineProperty(startEv, 'timeStamp', { value: startMs })
+    target.dispatchEvent(startEv)
+    for (let i = 1; i < points.length; i += 1) {
+      const [x, y] = points[i]!
+      const moveTouch = mkTouch(x, y)
+      const ev = new TouchEvent('touchmove', {
+        bubbles: true,
+        cancelable: true,
+        touches: [moveTouch],
+        changedTouches: [moveTouch],
+      })
+      Object.defineProperty(ev, 'timeStamp', { value: startMs + i * 20 })
+      target.dispatchEvent(ev)
+    }
+    const [ex, ey] = points[points.length - 1]!
+    const endEv = new TouchEvent('touchend', {
+      bubbles: true,
+      cancelable: true,
+      changedTouches: [mkTouch(ex, ey)],
+    })
+    Object.defineProperty(endEv, 'timeStamp', { value: startMs + points.length * 20 })
+    target.dispatchEvent(endEv)
+  }
+
+  const restoreViewport = mockViewport({ coarse: true, width: 390 })
+  try {
+    function ModeHarness({ swipeModes = true }: { swipeModes?: boolean }): React.ReactElement {
+      const [mode, setMode] = React.useState<'tabs' | 'activity'>('tabs')
+      return e(TabSwitcherDialog, {
+        open: true,
+        inline: true,
+        onOpenChange: () => {},
+        modes: [
+          { id: 'tabs', label: 'Tabs', count: 1 },
+          { id: 'activity', label: 'Activity', count: 2 },
+        ],
+        activeMode: mode,
+        onModeChange: (next) => setMode(next as 'tabs' | 'activity'),
+        swipeModes,
+        customBody: mode === 'activity' ? e('div', { 'data-testid': 'activity-body' }, 'Activity Body') : undefined,
+        items: [{ key: 'c/1', label: 'Topic 1' }],
+        activeKey: 'c/1',
+        onActivate: () => {},
+      })
+    }
+
+    await withMountedRoot(e(ModeHarness), async ({ host, rerender }) => {
+      const body = host.querySelector<HTMLElement>('.helmx-tab-switcher-body')!
+      assert.ok(host.querySelector('[data-testid="activity-body"]') === null)
+
+      // Swipe left on Tabs -> switches to Activity
+      await actRender(() => swipe(body, [[280, 260], [258, 261], [200, 262]], 100))
+      assert.ok(host.querySelector('[data-testid="activity-body"]') !== null)
+
+      // Swipe right on Activity -> switches back to Tabs
+      const actBody = host.querySelector<HTMLElement>('[data-testid="activity-body"]')!
+      await actRender(() => swipe(actBody, [[110, 260], [134, 261], [190, 262]], 300))
+      assert.ok(host.querySelector('[data-testid="activity-body"]') === null)
+
+      // swipeModes={false} disables horizontal swipe
+      await rerender(e(ModeHarness, { swipeModes: false }))
+      await actRender(() => swipe(body, [[280, 260], [258, 261], [200, 262]], 500))
+      assert.ok(host.querySelector('[data-testid="activity-body"]') === null)
+    })
+  } finally {
+    restoreViewport()
+  }
+})
