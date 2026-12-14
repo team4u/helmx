@@ -227,8 +227,16 @@ export const PSMUX_EXECUTABLE_NAME = 'psmux.exe'
  */
 export const PSMUX_MANAGED_BIN_SUBDIR_PATTERN = 'psmux-<commitOrVer>-<arch>'
 
-/** Directories under `binDir` that follow the current managed layout (approved commit or a release version). */
-const MANAGED_DIR_NAME_PATTERN = new RegExp(`^psmux-(${APPROVED_3_4_0_SHORT_COMMIT}|v?\\d+\\.\\d+\\.\\d+)-`)
+/**
+ * Recognised managed layout: `psmux-<commitOrVer>-<arch>` where `<commitOrVer>` is a prefix (>= 7 hex
+ * chars) of an approved commit — the on-device Spike installed `psmux-bfa1503c-x64`, so a longer prefix
+ * than `APPROVED_3_4_0_SHORT_COMMIT` must be recognised too — or a release version, and `<arch>` is the
+ * node architecture. Any other directory name is outside the managed layout and is never touched.
+ */
+const MANAGED_DIR_NAME_PATTERN = /^psmux-((?:[0-9a-f]{7,40})|v?\d+\.\d+\.\d+)-(x64|arm64)$/
+
+/** Exported so tests can lock the recognised layout against the same source the probe script uses. */
+export const PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE = MANAGED_DIR_NAME_PATTERN.source
 
 export const WINDOWS_FALLBACK_SHELL = 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
 
@@ -464,6 +472,7 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '$ProgressPreference = "SilentlyContinue"',
     `$fallbackShell = ${psSingleQuoted(WINDOWS_FALLBACK_SHELL)}`,
     `$approvedDirPattern = ${psSingleQuoted(MANAGED_DIR_NAME_PATTERN.source)}`,
+    `$approvedCommitPrefixes = @(${[APPROVED_3_4_0_COMMITS[0]!.slice(0, 7)].map(psSingleQuoted).join(', ')})`,
     '$candidates = New-Object System.Collections.ArrayList',
     'function Add-Candidate([string] $path, [string] $source) {',
     '  if ([string]::IsNullOrWhiteSpace($path)) { return }',
@@ -481,11 +490,22 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     '  }',
     '  $candidates.Add([pscustomobject]@{ path = $path; source = $source; exists = $exists; versionOutput = $versionOutput; exitCode = $exitCode; error = $probeError }) | Out-Null',
     '}',
-    'function Test-ManagedCurrent($subdir) {',
+    '# A managed directory is deleted only when it provably holds NO working psmux.exe: a directory that',
+    '# matches the layout but is empty, or whose binary fails `-V`, is stale. Directories outside the',
+    '# layout are never touched, and a working binary is kept even when another build wins selection.',
+    'function Test-ManagedLayout($subdir) {',
     '  if ($subdir.Name -notmatch $approvedDirPattern) { return $false }',
+    '  $token = $Matches[1]',
+    "  if ($token -match '^v?\\d+\\.\\d+\\.\\d+$') { return $true }",
+    '  foreach ($prefix in $approvedCommitPrefixes) { if ($token.StartsWith($prefix)) { return $true } }',
+    '  return $false',
+    '}',
+    'function Test-StaleManagedDir($subdir) {',
+    '  if (-not (Test-ManagedLayout $subdir)) { return $false }',
     "  $managedExe = Join-Path $subdir.FullName 'psmux.exe'",
+    '  if (-not (Test-Path -LiteralPath $managedExe -PathType Leaf)) { return $true }',
     '  foreach ($c in $candidates) {',
-    "    if ($c.path -eq $managedExe -and $c.exitCode -eq 0 -and $c.versionOutput -match 'psmux\\s+\\d') { return $true }",
+    "    if ($c.path -eq $managedExe) { return -not ($c.exitCode -eq 0 -and $c.versionOutput -match 'psmux\\s+\\d') }",
     '  }',
     '  return $false',
     '}',
@@ -535,16 +555,11 @@ export function buildWindowsProbeScript(probeBinaries: readonly string[]): Windo
     "      $managedExe = Join-Path $subdir.FullName 'psmux.exe'",
     "      if (Test-Path -LiteralPath $managedExe -PathType Leaf) { Add-Candidate $managedExe 'managed' }",
     '    }',
-    '    # Best-effort cleanup of stale managed directories (empty leftovers, broken binaries, names outside',
-    '    # the current layout) once at least one current directory holds a working psmux.exe. A binary that',
-    '    # is in use stays locked on Windows and silently survives.',
-    '    $hasCurrent = $false',
+    '    # Best-effort cleanup: only managed-layout directories that hold no working psmux.exe (empty or',
+    '    # broken) are removed. A working binary is never deleted, whatever other build is selected, and a',
+    '    # binary that is in use stays locked on Windows and silently survives.',
     '    foreach ($subdir in $subdirs) {',
-    '      if (Test-ManagedCurrent $subdir) { $hasCurrent = $true }',
-    '    }',
-    '    if ($hasCurrent) {',
-    '      foreach ($subdir in $subdirs) {',
-    '        if (Test-ManagedCurrent $subdir) { continue }',
+    '      if (Test-StaleManagedDir $subdir) {',
     '        try { Remove-Item -LiteralPath $subdir.FullName -Recurse -Force -ErrorAction Stop } catch { }',
     '      }',
     '    }',

@@ -13,6 +13,7 @@ import {
   PSMUX_DEFAULT_UNSET_ENV,
   PSMUX_EXECUTABLE_NAME,
   PSMUX_MANAGED_BIN_SUBDIR_PATTERN,
+  PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE,
   PsmuxAdapter,
   TmuxAdapter,
   assertValidOwnerId,
@@ -337,7 +338,7 @@ describe('Windows probe script', () => {
 
   it('keeps the managed directory name pattern aligned with the approved commit and psmux.exe file name', () => {
     const { script } = buildWindowsProbeScript([])
-    assert.ok(script.includes(`^psmux-(${APPROVED_3_4_0_SHORT_COMMIT}|v?\\d+\\.\\d+\\.\\d+)-`))
+    assert.ok(script.includes(psSingleQuotedSource()), 'the probe script embeds the exported layout pattern')
     assert.equal(PSMUX_MANAGED_BIN_SUBDIR_PATTERN, 'psmux-<commitOrVer>-<arch>')
     assert.equal(PSMUX_EXECUTABLE_NAME, 'psmux.exe')
     assert.equal(
@@ -349,7 +350,86 @@ describe('Windows probe script', () => {
       '<nodeDataDir>\\terminal\\bin\\psmux-bfa1503-x64\\psmux.exe',
     )
   })
+
+  it('recognises the on-device layout psmux-bfa1503c-x64 (8-char commit prefix) as a managed directory', () => {
+    // Regression: the Spike installed `psmux-bfa1503c-x64`. A 7-char-only pattern used to classify it as
+    // stale and the cleanup deleted a perfectly valid psmux.exe.
+    assert.equal(isManagedDirName('psmux-bfa1503c-x64'), true)
+    assert.equal(isManagedDirName('psmux-bfa1503c-arm64'), true)
+    assert.equal(isManagedDirName(`psmux-${APPROVED_3_4_0_SHORT_COMMIT}-x64`), true)
+    assert.equal(isManagedDirName(`psmux-${APPROVED_3_4_0_COMMITS[0]}-x64`), true, 'full 40-char commit')
+    assert.equal(isManagedDirName('psmux-3.4.1-x64'), true)
+    assert.equal(isManagedDirName('psmux-v3.4.1-arm64'), true)
+    // Outside the managed layout: never touched, whatever it looks like.
+    for (const foreign of [
+      'psmux-20aa1d7-x64', // official v3.4.0 build: not approved, but also not ours to delete
+      'psmux-deadbee-x64',
+      'psmux-f1cf85e-x64', // locally forged hash: not approved, still not provably stale by name
+      'psmux-abc123-x64', // commit prefix shorter than 7 hex chars
+      'psmux-bfa1503-x86',
+      'psmux',
+      'psmux-',
+      'tmux-3.4.0-x64',
+      'backups',
+      'psmux-bfa1503c-x64-old',
+    ]) {
+      assert.equal(isManagedDirName(foreign), false, `${foreign} must not be recognised as a managed layout`)
+    }
+  })
+
+  it('deletes only provably stale managed directories and keeps a working binary even when another build wins', () => {
+    const { script } = buildWindowsProbeScript([])
+    // The cleanup rule is "provably stale", not "not the winner": a working approved build is kept.
+    assert.ok(script.includes('function Test-StaleManagedDir($subdir)'))
+    assert.ok(script.includes('if (-not (Test-ManagedLayout $subdir)) { return $false }'), 'unknown names are never stale')
+    assert.ok(
+      script.includes("if (-not (Test-Path -LiteralPath $managedExe -PathType Leaf)) { return $true }"),
+      'an empty managed directory is stale',
+    )
+    assert.ok(
+      script.includes("if ($c.path -eq $managedExe) { return -not ($c.exitCode -eq 0 -and $c.versionOutput -match 'psmux\\s+\\d') }"),
+      'a managed binary is stale only when its own `-V` failed',
+    )
+    assert.ok(script.includes('if (Test-StaleManagedDir $subdir) {'), 'deletion is gated on the stale predicate')
+    // The old "delete everything that is not the current winner" shape must be gone for good.
+    assert.ok(!script.includes('Test-ManagedCurrent'), 'winner-based deletion removed')
+    assert.ok(!script.includes('$hasCurrent'), 'winner-based deletion removed')
+
+    // Executable model of the script's decision table (the PowerShell itself cannot run on Linux).
+    const decisions: Array<[string, boolean, number | null, boolean]> = [
+      // [dir, exeExists, exitCode, expectedDelete]
+      ['psmux-bfa1503c-x64', true, 0, false], // Spike layout, working -> kept (the #21 regression)
+      ['psmux-bfa1503-x64', true, 0, false], // second working approved build -> kept
+      ['psmux-3.4.1-x64', true, 0, false], // newer working build -> kept
+      ['psmux-bfa1503c-x64', false, null, true], // empty managed directory -> removed
+      ['psmux-bfa1503c-x64', true, 1, true], // binary exists but `-V` fails -> removed
+      ['psmux-20aa1d7-x64', false, null, false], // foreign name -> never touched, even when empty
+      ['backups', false, null, false], // foreign name -> never touched
+    ]
+    for (const [dir, exeExists, exitCode, expectedDelete] of decisions) {
+      assert.equal(isStaleManagedDir(dir, exeExists, exitCode), expectedDelete, `${dir} (exists=${exeExists} exit=${exitCode})`)
+    }
+  })
 })
+
+function psSingleQuotedSource(): string {
+  return `'${PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE.replace(/'/g, "''")}'`
+}
+
+function isManagedDirName(name: string): boolean {
+  const match = new RegExp(PSMUX_MANAGED_DIR_NAME_PATTERN_SOURCE).exec(name)
+  if (match === null) return false
+  const token = match[1]!
+  if (/^v?\d+\.\d+\.\d+$/.test(token)) return true
+  return APPROVED_3_4_0_COMMITS.some((approved) => approved.startsWith(token))
+}
+
+/** Mirrors `Test-ManagedLayout` + `Test-StaleManagedDir` from the probe script. */
+function isStaleManagedDir(name: string, exeExists: boolean, exitCode: number | null): boolean {
+  if (!isManagedDirName(name)) return false
+  if (!exeExists) return true
+  return !(exitCode === 0)
+}
 
 describe('parseWindowsProbeJson', () => {
   it('produces a runtimeContext only for an approved build and passes through diagnostics', () => {
