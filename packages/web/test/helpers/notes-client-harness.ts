@@ -118,6 +118,16 @@ export function createDomWysiwygLoader(counters?: {
         pm.className = 'ProseMirror helmx-md-prosemirror'
         pm.setAttribute('contenteditable', String(opts.editable !== false))
         if (opts.ariaLabel !== undefined) pm.setAttribute('aria-label', opts.ariaLabel)
+        let currentPlaceholder = opts.placeholder
+        const syncPlaceholderAttrs = (md: string): void => {
+          if (md === '') pm.setAttribute('data-empty', 'true')
+          else pm.removeAttribute('data-empty')
+          if (currentPlaceholder && currentPlaceholder !== '') {
+            pm.setAttribute('data-placeholder', currentPlaceholder)
+          } else {
+            pm.removeAttribute('data-placeholder')
+          }
+        }
 
         const clearImgDisposers = (): void => {
           while (imgDisposers.length > 0) imgDisposers.pop()!()
@@ -125,6 +135,7 @@ export function createDomWysiwygLoader(counters?: {
 
         const renderDomFromMarkdown = (md: string): void => {
           pm.setAttribute('data-markdown', md)
+          syncPlaceholderAttrs(md)
           clearImgDisposers()
           pm.replaceChildren()
           const p = document.createElement('p')
@@ -286,7 +297,10 @@ export function createDomWysiwygLoader(counters?: {
             mutate(next, undefined, false)
           },
           setEditable: (nextEditable: boolean) => pm.setAttribute('contenteditable', String(nextEditable)),
-          setPlaceholder: noop,
+          setPlaceholder: (nextPlaceholder?: string) => {
+            currentPlaceholder = nextPlaceholder
+            syncPlaceholderAttrs(currentMd)
+          },
           setHighlightTemplateSlots: noop,
           setCodeBlockLabels: noop,
           refreshCodeBlockPreviews: noop,

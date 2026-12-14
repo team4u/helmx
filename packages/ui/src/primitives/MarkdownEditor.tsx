@@ -1898,20 +1898,7 @@ export const MarkdownEditor = React.forwardRef<MarkdownEditorHandle, MarkdownEdi
               )}
             </div>
 
-            {slashCommandsEnabled ? (
-            <MarkdownSlashMenu
-              open={slashOpen}
-              query={slashQuery}
-              items={visibleSlashItems}
-              activeIndex={slashNav.activeIndex}
-              anchorOffset={slashAnchorOffset}
-              onActiveIndexChange={slashNav.setActiveIndex}
-              getItemRef={slashNav.getItemRef}
-              onPickCommand={handlePickSlashCommand}
-            />
-          ) : null}
-
-          {enableTemplateSlotInserter ? (
+            {enableTemplateSlotInserter ? (
               <div className="helmx-md-toolbar-actions">
                 <TemplateSlotBuilderPopover
                   open={builderOpen}

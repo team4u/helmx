@@ -200,6 +200,10 @@ export const NOTES_COPY = {
 export const NOTES_EDITOR_COPY = {
   titleLabel: { en: 'Title', 'zh-CN': '标题' },
   titlePlaceholder: { en: 'Note title...', 'zh-CN': '输入笔记标题...' },
+  bodyPlaceholder: {
+    en: 'Start writing, or type / for tables, callouts, diagrams...',
+    'zh-CN': '输入正文，按 / 插入表格、提示框、图表或代码块...',
+  },
   titleIllegalCharsError: {
     en: 'Title cannot contain \\ / : * ? " < > |',
     'zh-CN': '标题不能包含 \\ / : * ? " < > | 等文件名非法字符',

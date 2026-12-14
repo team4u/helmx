@@ -1389,10 +1389,12 @@ describe('MarkdownEditor SSR & DOM interactions', () => {
     assert.equal(filterMarkdownSlashCommands('upload', { allowUpload: true })[0]?.id, 'upload')
 
     const loader = createMarkdownEditorLoader(() => preloadMarkdownEditorRuntime())
-    // 1) /warn -> GitHub Alert with caret in body paragraph
+    // 1) /warn -> GitHub Alert with caret in body paragraph (and exactly one slash menu is rendered)
     await withStatefulEditor('', { variant: 'document', loader }, async ({ host, pm, ref, getVal }) => {
       await actRender(() => ref.current!.insertText('/warn'))
       await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') !== null)
+      assert.equal(host.querySelectorAll('[data-md-slash-menu="true"]').length, 1)
+      assert.equal(host.querySelectorAll('.helmx-md-toolbar [data-md-slash-menu="true"]').length, 0)
       await actKey(pm, 'Enter')
       await waitForCondition(() => host.querySelector('[data-md-slash-menu="true"]') === null)
       await actRender(() => ref.current!.insertText('Watch out'))

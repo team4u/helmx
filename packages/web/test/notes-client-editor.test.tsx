@@ -1435,4 +1435,32 @@ describe('notes-client-editor', () => {
       },
     )
   })
+
+  test('Empty note shows localized / slash-command placeholder hint and typing / opens a single slash menu', async () => {
+    const emptyPath = 'inbox/2026-04/empty.md'
+    const mem = createNotesMemoryActions({ shaPrefix: 'sha-empty' })
+    mem.noteStore[emptyPath] = makeNoteFixture(emptyPath, 'empty', '', { sha256: 'sha-empty-1' })
+
+    await withNotesMounted(
+      { locale: 'zh-CN', hostedSidebar: true, autoSaveDelayMs: 60_000, metaRev: 1, onAction: mem.onAction },
+      { path: emptyPath },
+      async ({ stageHost }) => {
+        await clickAndSettle(buttonByText(stageHost, '编辑'))
+        const pm = await waitForProseMirror(stageHost)
+        assert.equal(pm.getAttribute('data-empty'), 'true')
+        const placeholder = pm.getAttribute('data-placeholder') ?? ''
+        assert.ok(placeholder.includes('/'), `expected empty-note placeholder to guide "/", got: ${placeholder}`)
+        assert.equal(EMOJI_RE.test(placeholder), false)
+
+        await setWysiwygBody(stageHost, '/')
+        await waitForCondition(() => stageHost.querySelector('[data-md-slash-menu="true"]') !== null)
+        assert.equal(pm.getAttribute('data-empty'), null)
+        assert.equal(
+          stageHost.querySelectorAll('[data-md-slash-menu="true"]').length,
+          1,
+          'typing / in note body must open exactly one slash menu popover',
+        )
+      },
+    )
+  })
 })

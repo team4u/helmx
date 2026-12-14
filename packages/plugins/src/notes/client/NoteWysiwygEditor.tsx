@@ -747,6 +747,7 @@ export function NoteWysiwygEditor(props: NoteWysiwygEditorProps): ReactNode {
           className="notes-wysiwyg-root"
           allowSourceMode={false}
           value={draftContent}
+          placeholder={t(NOTES_EDITOR_COPY.bodyPlaceholder)}
           onChange={handleEditorChange}
           headerSlot={headerSlot}
           belowEditorSlot={
